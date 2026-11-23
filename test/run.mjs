@@ -22444,6 +22444,98 @@ if (on) try {
   rmSync(tmp, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
+// --- drift: a row is hashed by what it holds ------------------------------------
+// The November 2026 preview data was written by another serialiser (an item's
+// `faction` key moved in front of `flags`) and unit.talentTrees turned optional,
+// after which the empty list is left out: 73 item rows and 487 unit rows
+// "changed" with nothing in them changed, and 384 of the unit rows reached the
+// in-game list. The fingerprint now records which recipe hashed its rows; a
+// table an older recipe wrote is re-hashed from the old rows where they are
+// kept, or the install's side is hashed the old way where they are not.
+group('drift: a row is hashed by what it holds, not by how it was written - an older table is re-hashed from the rows kept, or compared its own way');
+if (on) try {
+  const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
+  const data = ({ order = 'faction-first', trees = true, armour = 0.3 } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0')], lines: [] },
+      { name: 'item', columns: [col('id', '0'), col('faction', '6:faction'), col('flags', '10:A,B'), col('level', '3')], lines: [
+        order === 'faction-first' ? { id: 'Sword_Start', faction: 'Guild', flags: 1, level: 1 } : { id: 'Sword_Start', flags: 1, level: 1, faction: 'Guild' },
+      ] },
+      { name: 'unit', columns: [col('id', '0'), col('talentTrees', '8', trees ? {} : { opt: true }), col('stats', '8')], lines: [
+        { id: 'Dummy', ...(trees ? { talentTrees: [] } : {}), stats: [{ attribute: 'Armor', specScaling: { armorReduction: armour } }] },
+        { id: 'Imp', ...(trees ? { talentTrees: [] } : {}), stats: [] },
+      ] },
+      { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('specScaling', '17')] },
+      { name: 'unit@talentTrees', columns: [col('root', '6:skill')] },
+      { name: 'faction', columns: [col('id', '0')], lines: [{ id: 'Guild' }] },
+      { name: 'widget', columns: [col('id', '0'), col('parts', '8')], lines: [{ id: 'W', parts: [] }] },
+    ],
+    customTypes: [],
+  }, { cdbSha: `rows-${order}-${trees}-${armour}`, bootSha: null });
+  const older = data(), newer = data({ order: 'flags-first', trees: false, armour: 0.4 });
+  const v2 = diffFingerprints(buildFingerprint(older), buildFingerprint(newer));
+  ok('a row whose keys were only re-ordered, or whose empty list was left out, is not a changed row; a number that moved is',
+    !v2.sheets.item && v2.sheets.unit?.changed?.join() === 'Dummy' && buildFingerprint(newer).hashVersion === drift.HASH_VERSION,
+    JSON.stringify(v2.sheets));
+  // The same data, hashed as a table written before the recipe was recorded.
+  const v1Old = buildFingerprint(older, { hashVersion: 1 });
+  ok('a table written by recipe 1 says so by carrying no hashVersion, and reads every such row as changed',
+    v1Old.hashVersion === undefined && diffFingerprints(v1Old, buildFingerprint(older, { hashVersion: 1 })).sheets.unit === undefined
+      && diffFingerprints(v1Old, buildFingerprint(newer, { hashVersion: 1 })).sheets.unit?.changed?.join() === 'Dummy,Imp'
+      && diffFingerprints(v1Old, buildFingerprint(newer, { hashVersion: 1 })).sheets.item?.changed?.join() === 'Sword_Start');
+  const now = buildFingerprint(newer);
+  ok('compared unaligned, two recipes disagree about rows that did not change - which is why they never are compared so',
+    diffFingerprints(v1Old, now).sheets.unit?.changed?.join() === 'Dummy,Imp' && diffFingerprints(v1Old, now).sheets.item?.changed?.join() === 'Sword_Start'
+      && diffFingerprints(v1Old, now).othersChanged.join() === 'widget');
+  const re = drift.alignHashes(v1Old, now, { oldCdb: older, cdb: newer });
+  const dr = diffFingerprints(re.stored, re.current);
+  ok('with the old rows in hand the stored side is re-hashed by this recipe: only the row that moved is changed',
+    re.rehashed.join() === 'skill,item,unit,faction' && !dr.sheets.item && !dr.sheets.faction && dr.sheets.unit?.changed?.join() === 'Dummy' && dr.sheets.unit.cosmeticOnly.length === 0,
+    JSON.stringify({ rehashed: re.rehashed, sheets: dr.sheets }));
+  const down = drift.alignHashes(v1Old, now, { cdb: newer });
+  const dd = diffFingerprints(down.stored, down.current);
+  ok('with no old rows the install\'s side is hashed the stored way - the stored table cannot tell more - and the unread sheets too',
+    down.downgraded.join() === 'skill,item,unit,faction,(the unread sheets)' && dd.sheets.unit?.changed?.join() === 'Dummy,Imp' && dd.sheets.item?.changed?.join() === 'Sword_Start'
+      && dd.othersChanged.length === 0, JSON.stringify({ downgraded: down.downgraded, sheets: dd.sheets, others: dd.othersChanged }));
+  ok('...and neither fingerprint passed in is touched: the one --accept writes stays this recipe\'s',
+    re.current !== now && down.current !== now && now.sheets.unit.Imp === buildFingerprint(newer).sheets.unit.Imp && JSON.stringify(now.others) === JSON.stringify(buildFingerprint(newer).others)
+      && v1Old.hashVersion === undefined && v1Old.sheets.unit.Imp === buildFingerprint(older, { hashVersion: 1 }).sheets.unit.Imp);
+  // The work list's second line of defence: rows that moved in their hash and
+  // in no path, with the old rows in hand, are notes that say so.
+  const w = workList(dd, newer, { oldCdb: older });
+  const imp = w.find((x) => x.id === 'Imp'), sword = w.find((x) => x.id === 'Sword_Start'), dummy = w.find((x) => x.id === 'Dummy');
+  ok('a row whose hash moved and whose old and new rows differ in no path is a note, and says how it was written',
+    imp?.needs === 'none' && /differ in no path/.test(imp.why) && sword?.needs === 'none' && /keys in another order/.test(sword.why)
+      && dummy?.needs !== 'none' && /stats\[0\]\.specScaling\.armorReduction 0\.3 -> 0\.4/.test(dummy.why), JSON.stringify([imp, sword, dummy]));
+  ok('rowPaths reads an absent list and an empty one as the same, and key order as nothing',
+    drift.rowPaths({ a: [], b: 1, c: { x: 1, y: 2 } }, { c: { y: 2, x: 1 }, b: 1 }).length === 0
+      && drift.rowPaths({ a: [] }, { a: [1] }).length === 1);
+  ok('a fingerprint hashed by an older recipe is a gap: --accept on the same build re-hashes it',
+    drift.fingerprintGaps(v1Old, now).includes('hashVersion') && !drift.fingerprintGaps(now, buildFingerprint(newer)).includes('hashVersion'));
+  // On the install's own data: every row of the sheets the bench reads,
+  // re-written with its keys reversed and its empty lists left out, hashes
+  // the same by recipe 2 - and not by recipe 1.
+  {
+    const rewrite = (v) => {
+      if (Array.isArray(v)) return v.map(rewrite);
+      if (!v || typeof v !== 'object') return v;
+      const out = {};
+      for (const k of Object.keys(v).reverse()) if (!(Array.isArray(v[k]) && v[k].length === 0)) out[k] = rewrite(v[k]);
+      return out;
+    };
+    const keep = new Set(SHEETS);
+    const raw = { ...cdb.raw, sheets: cdb.raw.sheets.map((s) => (keep.has(s.name.split('@')[0]) ? { ...s, lines: (s.lines ?? []).map(rewrite) } : s)) };
+    const twin = new Cdb(raw, { ...cdb.meta });
+    const a = buildFingerprint(cdb), b = buildFingerprint(twin);
+    const moved = (x, y) => Object.keys(x.sheets).reduce((n, s) => n + Object.keys(x.sheets[s]).filter((id) => x.sheets[s][id] !== y.sheets[s]?.[id]).length, 0);
+    const rows = Object.values(a.sheets).reduce((n, s) => n + Object.keys(s).length, 0);
+    ok(`on the installed data, a re-written copy hashes the same by recipe 2 (${rows} rows) and differs by recipe 1`,
+      rows > 1000 && moved(a, b) === 0 && JSON.stringify(a.core) === JSON.stringify(b.core) && JSON.stringify(a.numeric) === JSON.stringify(b.numeric)
+        && moved(buildFingerprint(cdb, { hashVersion: 1 }), buildFingerprint(twin, { hashVersion: 1 })) > rows / 2,
+      `${moved(a, b)} moved`);
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: the level files are in the fingerprint ----------------------------
 // Build 25959898 put the Heroic of two dungeons to Release in the level files,
 // the search offered their bosses' Heroic drops at once, and neither `bench

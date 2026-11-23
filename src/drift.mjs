@@ -114,6 +114,34 @@ export const SHEETS = [
 
 const h = (s) => createHash('sha256').update(s).digest('hex').slice(0, 12);
 
+// HOW A ROW IS HASHED, and the number of that recipe, written into every
+// fingerprint (`hashVersion`). Recipe 1 hashed JSON.stringify of the row as
+// stored, which is two facts about the serialiser besides the row: the order
+// its keys were written in, and whether an empty list was written at all. The
+// preview data of November 2026 was re-written by another serialiser - Sword_Start's
+// `faction` key moved in front of `flags` with no column moved - and
+// unit.talentTrees turned optional, after which CastleDB omits the empty list
+// it used to write: 73 item rows and 487 unit rows "changed" with nothing in
+// them changed, and 384 of the unit rows reached the in-game list as targets
+// to re-measure. Recipe 2 hashes the row with its keys sorted at every depth,
+// lists kept in their order, and a key whose value is an empty list left out:
+// to every reader here an absent list and an empty one are the same (they read
+// `row.x ?? []`). Nothing else is folded - an empty object, a null, a value
+// equal to the column's defaultValue: none of them flipped on that build, a
+// null is a value the rows hold, and `{}` is truthy to a presence test.
+export const HASH_VERSION = 2;
+function canonical(v) {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (!v || typeof v !== 'object') return v;
+  const out = {};
+  for (const k of Object.keys(v).sort()) {
+    if (Array.isArray(v[k]) && v[k].length === 0) continue;
+    out[k] = canonical(v[k]);
+  }
+  return out;
+}
+const hashOf = (v, version = HASH_VERSION) => h(JSON.stringify(version >= 2 ? canonical(v) : v));
+
 // The parts of a row no number depends on. Stripped before the second hash,
 // so a renamed skill, a recoloured item or a new hit effect is a note and not
 // a work item. Top-level keys are text; the deep keys are visual wherever
@@ -291,24 +319,46 @@ export function classesOf(code, resolved) {
 // did not -> nothing but a flag or an enum value moved.
 const SHEET_CHECKED = ['constant', 'attribute', 'rarity', 'affix', 'item', 'aptitude'];
 
-export function buildFingerprint(cdb, { code = null, srcDir = null, known = null, prev = null } = {}) {
+// The three hashes of every row of one sheet, by one recipe (see HASH_VERSION):
+// the row as stored, its core (coreOf) and, on the SHEET-checked sheets, its
+// core with the enums left out. Null when the data has no such sheet.
+function sheetHashes(cdb, name, version = HASH_VERSION) {
+  let lines;
+  try { lines = cdb.lines(name); } catch { return null; }
+  const rows = {}, cores = {};
+  const nums = SHEET_CHECKED.includes(name) ? {} : null;
+  for (const r of lines) {
+    // `craft` rows have no id: the item they make is the identity.
+    const id = r?.id ?? (name === 'craft' ? r?.item : null);
+    // A blank id is a row nobody can cite (the July data shipped one).
+    if (typeof id !== 'string' || id === '') continue;
+    rows[id] = hashOf(r, version);
+    cores[id] = hashOf(coreOf(cdb, name, r), version);
+    if (nums) nums[id] = hashOf(stripCosmetic(decodeRow(cdb, name, r, { dropEnums: true })), version);
+  }
+  return { rows, cores, nums };
+}
+
+// Every top-level sheet the bench does not read, hashed whole by one recipe.
+function othersOf(cdb, version = HASH_VERSION) {
+  const others = {};
+  for (const [name, s] of cdb.sheets ?? []) {
+    if (name.includes('@') || SHEETS.includes(name)) continue;
+    others[name] = hashOf(s.lines ?? [], version);
+  }
+  return others;
+}
+
+// `hashVersion` is for reproducing a table an older version wrote (the suite
+// does); a fingerprint for --accept is always hashed by HASH_VERSION.
+export function buildFingerprint(cdb, { code = null, srcDir = null, known = null, prev = null, hashVersion = HASH_VERSION } = {}) {
   const sheets = {}, core = {}, numeric = {};
   for (const name of SHEETS) {
-    let lines;
-    try { lines = cdb.lines(name); } catch { continue; }
-    const rows = {}, cores = {};
-    const nums = SHEET_CHECKED.includes(name) ? (numeric[name] = {}) : null;
-    for (const r of lines) {
-      // `craft` rows have no id: the item they make is the identity.
-      const id = r?.id ?? (name === 'craft' ? r?.item : null);
-      // A blank id is a row nobody can cite (the July data shipped one).
-      if (typeof id !== 'string' || id === '') continue;
-      rows[id] = h(JSON.stringify(r));
-      cores[id] = h(JSON.stringify(coreOf(cdb, name, r)));
-      if (nums) nums[id] = h(JSON.stringify(stripCosmetic(decodeRow(cdb, name, r, { dropEnums: true }))));
-    }
-    sheets[name] = rows;
-    core[name] = cores;
+    const hs = sheetHashes(cdb, name, hashVersion);
+    if (!hs) continue;
+    sheets[name] = hs.rows;
+    core[name] = hs.cores;
+    if (hs.nums) numeric[name] = hs.nums;
   }
   // Script text hashed separately from the row: the readers execute the text,
   // so a script change is a different KIND of event than a stat nudge, and the
@@ -322,15 +372,12 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
   }
   // Every top-level sheet the bench does not read, hashed whole: a system
   // arriving there cannot be modelled, but it can be named.
-  const others = {};
-  for (const [name, s] of cdb.sheets ?? []) {
-    if (name.includes('@') || SHEETS.includes(name)) continue;
-    others[name] = h(JSON.stringify(s.lines ?? []));
-  }
+  const others = othersOf(cdb, hashVersion);
   const out = {
     at: new Date().toISOString(),
     cdbSha: cdb.meta.cdbSha,
     bootSha: cdb.meta.bootSha,
+    ...(hashVersion >= 2 ? { hashVersion } : {}),
     sheets,
     core,
     numeric,
@@ -390,6 +437,50 @@ export function fingerprintAgainst(oldCdb, committed, label) {
     fp.prefabsSince = committed.at ?? 'the accepted build';
   }
   return fp;
+}
+
+// Two fingerprints whose rows were hashed by different recipes (HASH_VERSION)
+// compare nothing: under another recipe every row reads as changed. So before
+// the diff the two are brought to one recipe, sheet by sheet, the honest way
+// round first: where the OLD rows are in hand (the copy --accept leaves in
+// .cache/, keyed to the accepted data; or --against), the stored side is
+// hashed again from them by this recipe - the rows are the record, the hashes
+// only a summary of it. Where they are not (a fresh clone, a sheet the copy
+// does not hold, an unread sheet: the copy keeps the sheets the bench reads),
+// the install's side is hashed by the stored recipe instead, which says no
+// more than the stored table can - a row whose keys were only re-ordered, or
+// whose empty list was dropped, reads as changed there, and `downgraded` says
+// where. The fingerprints themselves are not touched: what --accept writes is
+// the install's, by this recipe.
+export function alignHashes(stored, current, { oldCdb = null, cdb = null } = {}) {
+  const was = stored?.hashVersion ?? 1, now = current?.hashVersion ?? 1;
+  if (!stored || !current || was === now) return { stored, current, rehashed: [], downgraded: [], unaligned: [] };
+  const s = { ...stored, sheets: { ...stored.sheets }, core: { ...(stored.core ?? {}) }, numeric: { ...(stored.numeric ?? {}) } };
+  const c = { ...current, sheets: { ...current.sheets }, core: { ...(current.core ?? {}) }, numeric: { ...(current.numeric ?? {}) } };
+  const rehashed = [], downgraded = [], unaligned = [];
+  const has = (db, name) => { try { db?.lines(name); return !!db; } catch { return false; } };
+  for (const name of new Set([...Object.keys(stored.sheets ?? {}), ...Object.keys(current.sheets ?? {})])) {
+    if (!(name in (stored.sheets ?? {})) || !(name in (current.sheets ?? {}))) continue;
+    if (has(oldCdb, name)) {
+      const hs = sheetHashes(oldCdb, name, now);
+      s.sheets[name] = hs.rows;
+      if (stored.core?.[name]) s.core[name] = hs.cores;
+      if (stored.numeric?.[name] && hs.nums) s.numeric[name] = hs.nums;
+      rehashed.push(name);
+    } else if (has(cdb, name)) {
+      const hs = sheetHashes(cdb, name, was);
+      c.sheets[name] = hs.rows;
+      if (current.core?.[name]) c.core[name] = hs.cores;
+      if (current.numeric?.[name] && hs.nums) c.numeric[name] = hs.nums;
+      downgraded.push(name);
+    } else unaligned.push(name);
+  }
+  // The unread sheets are hashed whole and no copy keeps their rows: the
+  // install's side follows the stored recipe.
+  if (stored.others && current.others) {
+    if (cdb) { c.others = othersOf(cdb, was); downgraded.push('(the unread sheets)'); } else unaligned.push('(the unread sheets)');
+  }
+  return { stored: s, current: c, rehashed, downgraded, unaligned };
 }
 
 // Where citations live: the model, the commands, the tools, the UI server,
@@ -1355,6 +1446,9 @@ export function fingerprintGaps(stored, current, { report = null } = {}) {
   for (const k of ['core', 'numeric', 'hooks', 'talents', 'others', 'schema', 'code']) {
     if (!stored?.[k] && current?.[k]) gaps.push(k);
   }
+  // Rows hashed by an older recipe (HASH_VERSION): the next diff would have to
+  // re-hash them from rows this machine may not keep.
+  if ((stored?.hashVersion ?? 1) !== (current?.hashVersion ?? 1)) gaps.push('hashVersion');
   // The level files: never recorded, or recorded unreadable and read now.
   if (current?.prefabs?.read && !stored?.prefabs?.read) gaps.push('prefabs');
   const strip = (t) => JSON.stringify(Object.fromEntries(Object.entries(t ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
@@ -1789,8 +1883,10 @@ export function rowPaths(oldRow, newRow, { cap = 6 } = {}) {
   };
   const isObj = (v) => v !== null && typeof v === 'object';
   const names = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
+  // An absent list and an empty one are the same row (see HASH_VERSION).
+  const none = (v) => v === undefined || (Array.isArray(v) && v.length === 0);
   const walk = (x, y, path) => {
-    if (JSON.stringify(x) === JSON.stringify(y)) return;
+    if (JSON.stringify(x) === JSON.stringify(y) || (none(x) && none(y))) return;
     if (names(x) && names(y)) {
       const gained = y.filter((n) => !x.includes(n)), lost = x.filter((n) => !y.includes(n));
       if (gained.length || lost.length) { push({ path, gained, lost }); return; }
@@ -2153,18 +2249,21 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     return ` - declares new hook${fresh.length > 1 ? 's' : ''} ${fresh.join(', ')}`
       + (unknown.length ? ` (never named in src/: ${unknown.join(', ')} - the readers cannot see what it does)` : '');
   };
-  // The old row beside the new one, decoded the way the second hash is.
+  // The old row beside the new one, decoded the way the second hash is. Null
+  // when either row is not in hand; an EMPTY list when both are and nothing a
+  // number depends on differs - the two answers used to be one, so a row
+  // whose hash moved for nothing was told "--against names which" with the
+  // old rows loaded.
   const oldRows = (sheet) => { try { return oldCdb?.byId?.(sheet) ?? null; } catch { return null; } };
   const newRows = (sheet) => { try { return cdb.byId(sheet); } catch { return null; } };
   const pathsOf = (sheet, id) => {
     const o = oldRows(sheet)?.get(id), n = newRows(sheet)?.get(id);
     if (!o || !n) return null;
-    const p = rowPaths(coreOf(oldCdb, sheet, o), coreOf(cdb, sheet, n));
-    return p.length ? p : null;
+    return rowPaths(coreOf(oldCdb, sheet, o), coreOf(cdb, sheet, n));
   };
   const withPaths = (item, sheet, id) => {
     const p = pathsOf(sheet, id);
-    if (p) { item.paths = p; item.why = `${describePaths(p)} - ${item.why}`; }
+    if (p?.length) { item.paths = p; item.why = `${describePaths(p)} - ${item.why}`; }
     return item;
   };
 
@@ -2175,7 +2274,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // hash cannot say, and then nothing is claimed.
   const skillDiff = diff.sheets?.skill ?? {};
   const skillRowChanged = new Set(skillDiff.coreKnown
-    ? (skillDiff.changed ?? []).filter((id) => !(skillDiff.cosmeticOnly ?? []).includes(id)) : []);
+    ? (skillDiff.changed ?? []).filter((id) => !(skillDiff.cosmeticOnly ?? []).includes(id) && pathsOf('skill', id)?.length !== 0) : []);
   const folded = new Set();
   const skillItem = (kind, id, needs, why, { script = false } = {}) => {
     const at = place(id);
@@ -2306,6 +2405,12 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       if (sheet === 'skill' && folded.has(id)) continue;
       if (cosmetic.has(id)) {
         items.push({ kind: `${sheet}-changed`, id, needs: 'none', why: 'only its texts, names or visuals changed, or the index of an enum it stores - nothing a number depends on' + devNote(id) });
+      } else if (pathsOf(sheet, id)?.length === 0) {
+        // Both rows in hand, and decoded the way the second hash decodes
+        // them they differ in no path: the hash moved on how the row was
+        // written (its keys in another order, an empty list written or left
+        // out - a stored table hashed by an older recipe sees both).
+        items.push({ kind: `${sheet}-changed`, id, needs: 'none', why: 'the old and the new row differ in no path once texts and visuals are left out - the row was written another way (its keys in another order, or an empty list written or left out), nothing a number depends on' + devNote(id) });
       } else if (sheet === 'unit' && reach?.isClass(id)) {
         items.push(blind(withPaths({ kind: 'unit-changed', id, needs: 'model', why: 'a player class row - class skills, base stats or talent trees moved; the talents are listed separately when the fingerprint holds them' }, sheet, id)));
       } else {
@@ -2315,7 +2420,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         // A row that moved in NOTHING but a flags or enum column is not a
         // SHEET check: the check compares numbers and a flag is not one. What
         // it needs is someone reading what the flag gates.
-        const flagOnly = p && p.every((x) => x.gained || x.lost);
+        const flagOnly = !!p?.length && p.every((x) => x.gained || x.lost);
         if (flagOnly && item.needs === 'sheet') {
           const flipped = p.flatMap((x) => [...x.gained, ...x.lost]);
           const unread = flipped.filter((x) => !named(x));
@@ -2329,7 +2434,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
           item.needs = 'model';
           item.why = 'only a flag or an enum value moved (no number did), which a SHEET check cannot see - --against <an older data.cdb> names which; read what it gates';
         }
-        if (p) { item.paths = p; item.why = `${describePaths(p)} - ${item.why}`; }
+        if (p?.length) { item.paths = p; item.why = `${describePaths(p)} - ${item.why}`; }
         // A row the routing itself calls a note stays as worded: "nothing a
         // number depends on" holds whatever moved in it.
         items.push(needs === 'none' ? item : blind(item));

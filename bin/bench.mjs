@@ -70,7 +70,7 @@ import {
   acceptedBuild, acceptedStampPath, loadAcceptedStamp, syncAcceptedStamp,
   acceptedRowsPath, saveAcceptedRows, loadAcceptedRows,
   deferredCitations, rowLines, fingerprintAgainst,
-  installLevelsSha,
+  installLevelsSha, alignHashes,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3848,13 +3848,20 @@ const commands = {
       console.log(f.warn('CITATIONS  UNCHECKED - every formula anchored in the bytecode is unverified until the reader parses this build'));
     }
 
-    const diff = diffFingerprints(stored, current);
+    // One recipe for the row hashes on both sides (drift.mjs HASH_VERSION):
+    // the stored table re-hashed from the rows .cache keeps, or the install's
+    // hashed the stored way where no rows are kept. `current` is untouched -
+    // it is what --accept writes.
+    const aligned = alignHashes(stored, current, { oldCdb, cdb });
+    const diff = diffFingerprints(aligned.stored, aligned.current);
     const writeJson = (extra) => {
       if (!args.flags.json) return;
       const out = typeof args.flags.json === 'string' ? args.flags.json : 'bench-drift.json';
       writeFileSync(out, JSON.stringify({
         stored: stored.at, bytecode: code ? { version: code.version, functions: code.functions.length } : { error: codeError },
-        capture: chain, diff, citations: cites.report, accept: gate, deferred, ...extra,
+        capture: chain, diff, citations: cites.report, accept: gate, deferred,
+        hashes: { stored: stored.hashVersion ?? 1, current: current.hashVersion ?? 1, rehashed: aligned.rehashed, downgraded: aligned.downgraded },
+        ...extra,
       }, null, 1));
       console.log(f.dim(`\nfull report -> ${out}`));
     };
@@ -3894,6 +3901,14 @@ const commands = {
     console.log(f.bold(`DRIFT since ${stored.at}`)
       + f.dim(`  cdb ${diff.cdbChanged ? 'CHANGED' : 'same'}, boot ${stored.bootSha == null ? 'n/a' : diff.bootChanged ? 'CHANGED' : 'same'}`
         + `, level files ${diff.prefabs.unknown && !diff.prefabs.changed ? 'n/a' : diff.prefabsChanged ? 'CHANGED' : 'same'}`));
+    // The row hashes of the two sides, brought to one recipe (alignHashes).
+    const readSheets = aligned.downgraded.filter((s) => !s.startsWith('('));
+    if (aligned.rehashed.length) {
+      console.log(f.dim(`  ${'rows'.padEnd(12)} the stored table hashed rows by recipe ${stored.hashVersion ?? 1}, which counts the order of a row's keys and an empty list as changes; ${aligned.rehashed.length} sheets re-hashed by recipe ${current.hashVersion} from the accepted rows kept in .cache/`));
+    }
+    if (readSheets.length) {
+      console.log(f.warn(`  ${'rows'.padEnd(12)} no accepted rows on this machine for ${readSheets.join(', ')}: compared by the stored table's recipe ${stored.hashVersion ?? 1}, so a row whose keys were only re-ordered, or whose empty list was left out, reads as changed there - --against <an older install> compares them row by row`));
+    }
     // A skill row's script has its own hash and its own line, so a row that
     // changed in its script alone is neither "changed in substance" nor
     // "cosmetic": it is counted with the scripts.
