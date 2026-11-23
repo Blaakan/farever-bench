@@ -19167,6 +19167,280 @@ if (on) try {
     (run.status === 0) === here.ok && run.stderr.includes(here.reason.slice(0, 40)), `exit ${run.status}, gate ${here.ok}: ${String(run.stderr).slice(0, 300)}`);
 } catch (e) { crashed(e); }
 
+// --- which build, from which branch: what Steam says ------------------------------
+// A build is accepted, and a release cut, on the LIVE update - and the
+// install can be a test-branch preview. src/lib/steam.mjs reads Steam's own
+// files to tell them apart. The fixtures, shared with the tools that read
+// them: Steam's binary key-values, appinfo.vdf in its v28 and v29 layouts, a
+// Steam folder whose library holds a Farever install (its app manifest names
+// a made-up account in LastOwner, which nothing the readers return may
+// carry), and a tool started with the upload link off.
+function steamKv(obj, key) {
+  const parts = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (v && typeof v === 'object') {
+      parts.push(Buffer.from([0x00]), key(k), steamKv(v, key));
+    } else if (typeof v === 'number') {
+      const n = Buffer.alloc(4);
+      n.writeInt32LE(v);
+      parts.push(Buffer.from([0x02]), key(k), n);
+    } else {
+      parts.push(Buffer.from([0x01]), key(k), Buffer.from(`${v}\0`, 'utf8'));
+    }
+  }
+  parts.push(Buffer.from([0x08]));
+  return Buffer.concat(parts);
+}
+function steamAppInfo(apps, { version = 29, magic = null } = {}) {
+  const strings = [];
+  const at = new Map();
+  const key = (k) => {
+    if (version !== 29) return Buffer.from(`${k}\0`, 'utf8');
+    if (!at.has(k)) {
+      at.set(k, strings.length);
+      strings.push(k);
+    }
+    const b = Buffer.alloc(4);
+    b.writeUInt32LE(at.get(k));
+    return b;
+  };
+  const entries = apps.map((a) => {
+    const kv = steamKv(a.kv, key);
+    const head = Buffer.alloc(68);
+    head.writeUInt32LE(a.appid, 0);
+    head.writeUInt32LE(60 + kv.length, 4);
+    head.writeUInt32LE(2, 8);
+    head.writeUInt32LE(a.lastUpdated ?? 0, 12);
+    head.writeUInt32LE(a.changeNumber ?? 0, 44);
+    return Buffer.concat([head, kv]);
+  });
+  const body = Buffer.concat([...entries, Buffer.alloc(4)]);
+  const top = Buffer.alloc(version === 29 ? 16 : 8);
+  top.writeUInt32LE(magic ?? (version === 29 ? 0x07564429 : 0x07564428), 0);
+  top.writeUInt32LE(1, 4);
+  if (version !== 29) return Buffer.concat([top, body]);
+  top.writeBigInt64LE(BigInt(16 + body.length), 8);
+  const count = Buffer.alloc(4);
+  count.writeUInt32LE(strings.length);
+  return Buffer.concat([top, body, count, ...strings.map((s) => Buffer.from(`${s}\0`, 'utf8'))]);
+}
+function steamApps() {
+  return [
+    { appid: 228980, lastUpdated: 1795000000, changeNumber: 7, kv: { appinfo: { appid: 228980, common: { name: 'Another app' } } } },
+    { appid: 3672400, lastUpdated: 1795190533, changeNumber: 41271252, kv: { appinfo: { appid: 3672400, depots: { branches: {
+      public: { buildid: 26297974, timeupdated: 1793284652, timebuildupdated: 1793279795 },
+      'public-test-branch': { buildid: '26790459', description: 'Major Update Playable Preview', timeupdated: '1795107041' },
+    } } } } },
+  ];
+}
+function steamFixture(root, o = {}) {
+  const f = {
+    buildid: '26790459', target: null, manifest: '6270502200469543451', branch: 'public-test-branch', selected: null, mounted: true, flags: '4',
+    installdir: 'Farever', folder: null, publicBuild: 26297974, previewBuild: '26790459', version: 29, appinfo: true, log: true, ...o,
+  };
+  const game = join(root, 'steamapps', 'common', f.folder ?? f.installdir);
+  mkdirSync(game, { recursive: true });
+  writeFileSync(join(game, 'hlboot.dat'), 'HLB fixture bytecode');
+  writeFileSync(join(game, 'Farever.exe'), 'MZ fixture');
+  const beta = (b) => (b && b !== 'public' ? [`\t\t"BetaKey"\t\t"${b}"`] : []);
+  writeFileSync(join(root, 'steamapps', 'appmanifest_3672400.acf'), [
+    '"AppState"', '{', '\t"appid"\t\t"3672400"', '\t"name"\t\t"Farever"', `\t"StateFlags"\t\t"${f.flags}"`, `\t"installdir"\t\t"${f.installdir}"`,
+    '\t"LastUpdated"\t\t"1795190571"', `\t"buildid"\t\t"${f.buildid}"`, '\t"LastOwner"\t\t"76561190000000001"', `\t"TargetBuildID"\t\t"${f.target ?? f.buildid}"`,
+    '\t"InstalledDepots"', '\t{', '\t\t"3672401"', '\t\t{', `\t\t\t"manifest"\t\t"${f.manifest}"`, '\t\t\t"size"\t\t"1000"', '\t\t}', '\t}',
+    '\t"UserConfig"', '\t{', '\t\t"language"\t\t"english"', ...beta(f.selected ?? f.branch), '\t}',
+    ...(f.mounted ? ['\t"MountedConfig"', '\t{', '\t\t"language"\t\t"english"', ...beta(f.branch), '\t}'] : []),
+    '}', '',
+  ].join('\n'));
+  if (f.appinfo) {
+    const apps = steamApps();
+    const branches = apps[1].kv.appinfo.depots.branches;
+    branches.public.buildid = f.publicBuild;
+    if (f.previewBuild) branches['public-test-branch'].buildid = f.previewBuild;
+    else delete branches['public-test-branch'];
+    mkdirSync(join(root, 'appcache'), { recursive: true });
+    writeFileSync(join(root, 'appcache', 'appinfo.vdf'), steamAppInfo(apps, { version: f.version }));
+  }
+  if (f.log) {
+    mkdirSync(join(root, 'logs'), { recursive: true });
+    writeFileSync(join(root, 'logs', 'content_log.txt'), [
+      '[2026-09-10 17:22:52] AppID 3672400 user config changed : updated depots 3672401',
+      `[2026-09-10 17:22:52] AppID 3672400 beta changed: ${f.branch}`,
+      '[2026-11-20 17:02:13] AppID 3672400 config changed : updated depots 3672401',
+      '[2026-11-20 17:02:40] AppID 228980 finished update, 1 mounted depots (BuildID 1) : 228981 (2),',
+      `[2026-11-20 17:02:51] AppID 3672400 finished update, 1 mounted depots (BuildID ${f.buildid}) : 3672401 (${f.manifest}),`,
+      '[2026-11-20 17:02:51] AppID 3672400 state changed : Fully Installed,', '',
+    ].join('\n'));
+  }
+  return { root, game };
+}
+function toolRun(tool, args, env = {}) {
+  return spawnSync(process.execPath, [fileURLToPath(new URL(`../tools/${tool}`, import.meta.url)), ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', ...env }, timeout: 300_000 });
+}
+
+group('steam: which build is installed, from which branch, and whether it is the live one - read from the app manifest, appinfo.vdf (v28 and v29) and the content log');
+if (on) try {
+  const steam = await import('../src/lib/steam.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-steam-'));
+  const OWNER = '76561190000000001';
+  try {
+    // The app manifest.
+    const acf = (name, lines) => {
+      writeFileSync(join(dir, name), Array.isArray(lines)
+        ? ['"AppState"', '{', '\t"appid"\t\t"3672400"', '\t"installdir"\t\t"Farever"', `\t"LastOwner"\t\t"${OWNER}"`, ...lines, '}', ''].join('\n') : lines);
+      return steam.readAppManifest(join(dir, name));
+    };
+    const depots = ['\t"InstalledDepots"', '\t{', '\t\t"3672401"', '\t\t{', '\t\t\t"manifest"\t\t"111"', '\t\t}', '\t}'];
+    const config = (name, key) => [`\t"${name}"`, '\t{', '\t\t"language"\t\t"english"', ...(key ? [`\t\t"BetaKey"\t\t"${key}"`] : []), '\t}'];
+    const pub = acf('public.acf', ['\t"StateFlags"\t\t"4"', '\t"buildid"\t\t"26297974"', '\t"TargetBuildID"\t\t"26297974"', ...depots,
+      ...config('UserConfig'), ...config('MountedConfig')]);
+    ok('a manifest with no BetaKey is the public branch, settled, with its build and its depot\'s manifest', pub.error === null && pub.betaKey === 'public'
+      && pub.selectedBetaKey === 'public' && pub.buildid === '26297974' && pub.manifests['3672401'] === '111' && pub.updatePending === false
+      && pub.state.join() === 'Fully Installed', JSON.stringify(pub));
+    ok('...and the account that installed the game is in nothing that is read', !JSON.stringify(pub).includes(OWNER));
+    const ptr = acf('ptr.acf', ['\t"StateFlags"\t\t"4"', '\t"buildid"\t\t"26790459"', ...depots, ...config('UserConfig', 'public-test-branch'),
+      ...config('MountedConfig', 'public-test-branch')]);
+    const userOnly = acf('user.acf', ['\t"StateFlags"\t\t"4"', '\t"buildid"\t\t"1"', ...config('UserConfig', 'other-branch')]);
+    const switching = acf('switch.acf', ['\t"StateFlags"\t\t"4"', '\t"buildid"\t\t"1"', ...config('UserConfig', 'public-test-branch'), ...config('MountedConfig')]);
+    ok('the branch installed is MountedConfig\'s BetaKey, and UserConfig\'s where the manifest has no MountedConfig', ptr.betaKey === 'public-test-branch'
+      && userOnly.betaKey === 'other-branch' && switching.betaKey === 'public' && switching.selectedBetaKey === 'public-test-branch',
+      JSON.stringify([ptr.betaKey, userOnly.betaKey, switching.betaKey, switching.selectedBetaKey]));
+    ok('...and a branch selected but not yet installed is an update pending, said', switching.updatePending === true
+      && /the branch selected is public-test-branch, the one installed public/.test(switching.pendingWhy.join(' ')), JSON.stringify(switching.pendingWhy));
+    const queued = acf('queued.acf', ['\t"StateFlags"\t\t"6"', '\t"buildid"\t\t"1"', '\t"TargetBuildID"\t\t"2"', '\t"BytesToDownload"\t\t"100"', '\t"BytesDownloaded"\t\t"40"']);
+    ok('a target build, an Update Required state and an unfinished download are each an update pending, each said', queued.updatePending === true
+      && /target build is 2, the installed one 1/.test(queued.pendingWhy.join(' ')) && /Update Required/.test(queued.pendingWhy.join(' '))
+      && /download stopped at 40 of 100 bytes/.test(queued.pendingWhy.join(' ')), JSON.stringify(queued.pendingWhy));
+    const absent = steam.readAppManifest(join(dir, 'nope.acf'));
+    const junk = acf('junk.acf', 'not { a manifest');
+    const proto = acf('proto.acf', ['\t"buildid"\t\t"5"', '\t"__proto__"', '\t{', '\t\t"polluted"\t\t"yes"', '\t}']);
+    ok('a missing or unreadable manifest is said, not thrown, and a key spelled __proto__ is only a key', absent.error === 'no such file' && /^not an app manifest/.test(junk.error)
+      && proto.buildid === '5' && ({}).polluted === undefined, JSON.stringify([absent.error, junk.error]));
+
+    // appinfo.vdf, in both layouts.
+    writeFileSync(join(dir, 'v29.vdf'), steamAppInfo(steamApps(), { version: 29 }));
+    writeFileSync(join(dir, 'v28.vdf'), steamAppInfo(steamApps(), { version: 28 }));
+    const v29 = steam.readAppInfo(join(dir, 'v29.vdf'), '3672400');
+    const v28 = steam.readAppInfo(join(dir, 'v28.vdf'), '3672400');
+    const iso = (s) => new Date(s * 1000).toISOString();
+    const want = JSON.stringify({
+      public: { buildid: '26297974', description: null, timeupdated: iso(1793284652), timebuildupdated: iso(1793279795) },
+      'public-test-branch': { buildid: '26790459', description: 'Major Update Playable Preview', timeupdated: iso(1795107041), timebuildupdated: null },
+    });
+    ok('v29, keys in a string table: every branch with its build - written as a number or as a string - its description and its times', v29.error === null && v29.format === 'v29'
+      && JSON.stringify(v29.branches) === want && v29.lastUpdated === iso(1795190533) && v29.changeNumber === 41271252, JSON.stringify(v29));
+    ok('v28, keys inline: the same', v28.error === null && v28.format === 'v28' && JSON.stringify(v28.branches) === want && v28.changeNumber === 41271252, JSON.stringify(v28));
+    const refused = (buf) => {
+      writeFileSync(join(dir, 'x.vdf'), buf);
+      try {
+        steam.readAppInfo(join(dir, 'x.vdf'), '3672400');
+        return null;
+      } catch (e) {
+        return e;
+      }
+    };
+    const v27 = refused(steamAppInfo(steamApps(), { version: 28, magic: 0x07564427 }));
+    const v30 = refused(steamAppInfo(steamApps(), { version: 29, magic: 0x07564430 }));
+    const whole = steamAppInfo(steamApps(), { version: 28 });
+    const cut = refused(whole.subarray(0, whole.length - 30));
+    ok('any other magic is refused out loud, by its value, and never guessed at', v27 instanceof steam.SteamFormatError && /0x07564427/.test(v27.message)
+      && /refusing to guess/.test(v27.message) && v30 instanceof steam.SteamFormatError && /0x07564430/.test(v30.message), `${v27?.message} / ${v30?.message}`);
+    ok('...and an entry cut short is refused rather than read past', cut instanceof steam.SteamFormatError && /past the end/.test(cut.message), String(cut?.message ?? cut));
+    const other = steam.readAppInfo(join(dir, 'v29.vdf'), '999');
+    const gone = steam.readAppInfo(join(dir, 'none.vdf'), '3672400');
+    ok('an app the file does not hold, and a file that is not there, are said and not thrown', other.error === 'app 999 is not in it' && gone.error === 'no such file');
+
+    // content_log.txt.
+    writeFileSync(join(dir, 'content_log.txt'), [
+      '[2026-07-08 22:16:08] AppID 3672400 finished update, 1 mounted depots (BuildID 23472338) : 3672401 (6215498288832991967),',
+      '[2026-09-10 17:22:52] AppID 3672400 user config changed : updated depots 3672401',
+      '[2026-09-10 17:22:52] AppID 3672400 beta changed: public-test-branch',
+      '[2026-09-10 17:23:04] AppID 3672400 finished update, 1 mounted depots (BuildID 25233752) : 3672401 (7190407951618042432),',
+      '[2026-09-10 17:23:05] AppID 36724001 finished update, 1 mounted depots (BuildID 9) : 1 (2),',
+      '[2026-10-01 10:17:50] WARNING! AppID 3672400 has missing info (Invalid Password, token 0) for private beta "public-test-branch" set, falling back to public',
+      '[2026-10-01 10:17:50] AppID 3672400 beta changed: public',
+      '[2026-10-01 19:20:49] AppID 3672400 config changed : updated depots 3672401',
+      '[2026-10-01 19:21:04] AppID 3672400 finished update, 1 mounted depots (BuildID 25658350) : 3672401 (8114313240876066090),',
+      '[2026-10-01 19:21:05] AppID 228980 finished update, 1 mounted depots (BuildID 1) : 228981 (2),',
+    ].join('\r\n'));
+    const ev = steam.readContentLog(join(dir, 'content_log.txt'), '3672400');
+    ok('the content log: each install with its build, its manifest and the branch the log last changed to; each branch change; each depot update; no other app\'s line',
+      JSON.stringify(ev.map((e) => [e.at, e.kind, e.buildid, e.manifest, e.branch])) === JSON.stringify([
+        ['2026-07-08 22:16:08', 'installed', '23472338', '6215498288832991967', null],
+        ['2026-09-10 17:22:52', 'depots-updated', null, null, null],
+        ['2026-09-10 17:22:52', 'beta-changed', null, null, 'public-test-branch'],
+        ['2026-09-10 17:23:04', 'installed', '25233752', '7190407951618042432', 'public-test-branch'],
+        ['2026-10-01 10:17:50', 'beta-changed', null, null, 'public'],
+        ['2026-10-01 19:20:49', 'depots-updated', null, null, 'public'],
+        ['2026-10-01 19:21:04', 'installed', '25658350', '8114313240876066090', 'public'],
+      ]) && ev[1].user === true && ev[5].user === false && ev[1].depotIds.join() === '3672401' && ev[0].ms === new Date(2026, 6, 8, 22, 16, 8).getTime(),
+      JSON.stringify(ev));
+    const noLog = steam.readContentLog(join(dir, 'no_log.txt'), '3672400');
+    ok('...and a log that is not there is an empty list that says why', Array.isArray(noLog) && noLog.length === 0 && noLog.error === 'no such file');
+
+    // The install in its Steam folder, and the verdict.
+    const stateOf = (name, o = {}, opts = {}) => steam.steamState(steamFixture(join(dir, name), o).game, opts);
+    const preview = stateOf('preview');
+    ok('locateSteam finds the app manifest above the install, appinfo.vdf and the content log in the Steam folder', preview.missing.length === 0
+      && /appmanifest_3672400\.acf$/.test(preview.files.acf ?? '') && /appinfo\.vdf$/.test(preview.files.appinfo ?? '') && /content_log\.txt$/.test(preview.files.contentLog ?? ''),
+      JSON.stringify(preview.files));
+    ok('a test branch is a preview whatever its build, with the live build said beside it', preview.verdict === 'preview' && preview.installed.branch === 'public-test-branch'
+      && preview.live?.buildid === '26297974' && /"Major Update Playable Preview"/.test(preview.why) && /the live build is 26297974/.test(preview.why), preview.why);
+    ok('...installed when the content log says, and every branch appinfo.vdf lists is carried', preview.installed.installedAt === '2026-11-20 17:02:51'
+      && Object.keys(preview.branches).join() === 'public,public-test-branch' && preview.appinfoFormat === 'v29' && preview.installs.length === 1,
+      JSON.stringify([preview.installed, preview.installs]));
+    const live = stateOf('live', { branch: 'public', buildid: '26297974', previewBuild: null, version: 28 });
+    const behind = stateOf('behind', { branch: 'public', buildid: '26111592' });
+    const ahead = stateOf('ahead', { branch: 'public', buildid: '26999999' });
+    ok('the public branch at the live build is live; behind it, live-behind; ahead of what appinfo.vdf names, unknown', live.verdict === 'live'
+      && behind.verdict === 'live-behind' && /lists 26297974 as the live build/.test(behind.why) && ahead.verdict === 'unknown' && /cache is behind/.test(ahead.why),
+      [live.why, behind.why, ahead.why].join(' | '));
+    const noInfo = stateOf('noinfo', { branch: 'public', appinfo: false }, { steamRoot: join(dir, 'noinfo') });
+    const loose = steam.steamState(join(dir, 'loose', 'Farever'), { steamRoot: join(dir, 'preview') });
+    const renamed = stateOf('renamed', { folder: 'Farever Copy' });
+    ok('unknown, saying what is missing: no appinfo.vdf for a public install, no app manifest above a folder, a manifest that installs another folder',
+      noInfo.verdict === 'unknown' && noInfo.missing.some((m) => /appinfo\.vdf/.test(m)) && loose.verdict === 'unknown' && /app manifest/.test(loose.why)
+        && renamed.verdict === 'unknown' && /installs "Farever", not "Farever Copy"/.test(renamed.why), [noInfo.why, loose.why, renamed.why].join(' | '));
+    const odd = steamFixture(join(dir, 'odd'), { branch: 'public', buildid: '26297974' });
+    writeFileSync(join(odd.root, 'appcache', 'appinfo.vdf'), steamAppInfo(steamApps(), { version: 29, magic: 0x07564430 }));
+    const oddState = steam.steamState(odd.game);
+    ok('an appinfo.vdf in a format the reader does not know makes the verdict unknown and says so - steamState never throws', oddState.verdict === 'unknown'
+      && oddState.missing.some((m) => /0x07564430/.test(m) && /does not know/.test(m)), JSON.stringify(oddState.missing));
+    ok('nothing a verdict carries holds the account that installed the game', [preview, live, behind, ahead, noInfo, renamed, oddState].every((x) => !JSON.stringify(x).includes(OWNER)));
+
+    // tools/steam-state.mjs prints it.
+    const pg = join(dir, 'preview', 'steamapps', 'common', 'Farever');
+    const asJson = toolRun('steam-state.mjs', ['--game', pg, '--json']);
+    let parsed = null;
+    try {
+      parsed = JSON.parse(asJson.stdout);
+    } catch {
+      parsed = null;
+    }
+    const asText = toolRun('steam-state.mjs', ['--game', pg]);
+    const mustBeLive = toolRun('steam-state.mjs', ['--game', pg, '--require', 'live']);
+    const either = toolRun('steam-state.mjs', ['--game', pg, '--require', 'live,preview']);
+    const nonsense = toolRun('steam-state.mjs', ['--game', pg, '--require', 'nonsense']);
+    ok('tools/steam-state.mjs: --json is the state, the text says the verdict and the live build, --require exits 1 on another verdict and 2 on a word that is none',
+      asJson.status === 0 && parsed?.verdict === 'preview' && asText.status === 0 && /^ {2}verdict {4}preview - /m.test(asText.stdout) && /^ {2}live {7}build 26297974/m.test(asText.stdout)
+        && mustBeLive.status === 1 && /the verdict is preview, not live/.test(mustBeLive.stderr) && either.status === 0 && nonsense.status === 2,
+      `${asText.stdout} | ${mustBeLive.status} ${mustBeLive.stderr} | ${either.status} | ${nonsense.status}`);
+
+    // This machine's own files, read only. Their branches move with every
+    // update, so only the shape of what they say is held.
+    const here = steam.steamState(cdb.meta.game);
+    ok('on this install: one of the four verdicts, its reason, and a build of digits wherever one is read', steam.VERDICTS.includes(here.verdict) && here.why.length > 20
+      && Array.isArray(here.missing) && (here.installed === null || (/^\d+$/.test(here.installed.buildid) && here.installed.branch.length > 0))
+      && (here.live === null || /^\d+$/.test(here.live.buildid)) && (here.appinfoFormat === null || ['v28', 'v29'].includes(here.appinfoFormat))
+      && Object.values(here.branches ?? {}).every((b) => b.buildid === null || /^\d+$/.test(b.buildid)) && here.installs.every((e) => /^\d+$/.test(e.buildid)),
+      `${here.verdict}: ${here.why}`);
+    ok('...a verdict other than unknown has the installed build, and live is the public branch\'s build', here.verdict === 'unknown' || (here.installed !== null
+      && (here.verdict !== 'live' || here.live?.buildid === here.installed.buildid)), JSON.stringify(here.installed));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- reading the capture ---------------------------------------------------
 group('capture: the probe log');
 if (on) try {
