@@ -22019,6 +22019,10 @@ if (on) try {
       && g(named).ok === false && g(named, { preview: true }).recorded === 'unknown');
     ok('an install that moved while the report was made is refused, whatever else is passed',
       g(live, { moved: ['hlboot.dat'], preview: true }).ok === false && /moved while this report was made \(hlboot\.dat\)/.test(g(live, { moved: ['hlboot.dat'] }).reason));
+    const queued = drift.installIdentity(steamFixture(join(dir, 'queued'), { target: '26999999' }).game);
+    ok('a preview Steam has an update queued for is refused even with --preview: the folder is not one build until Steam is done',
+      queued.verdict === 'preview' && g(queued, { preview: true }).ok === false && /Steam is not done with the install \(.*26999999/.test(g(queued, { preview: true }).reason),
+      g(queued, { preview: true }).reason);
     const both = drift.acceptGate({ report: [{ name: 'm', cached: 2, state: 'MOVED', now: 9 }], install: p });
     ok('every reason that holds is given at once', both.ok === false && /preview/.test(both.reason) && /m@2/.test(both.reason), both.reason);
     ok('a caller that passes no install is judged on its citations alone, as before', drift.acceptGate({ report: [] }).ok === true && drift.acceptGate({ report: [] }).recorded === undefined);

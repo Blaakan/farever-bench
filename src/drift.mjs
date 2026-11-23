@@ -64,7 +64,17 @@
 //                 note.
 //
 // The fingerprint only updates on --accept, so the drift report is stable and
-// repeatable while the work it names is being done.
+// repeatable while the work it names is being done. And --accept is gated on
+// more than the citations: it takes the build Steam lists as live (a preview
+// only with --preview, recorded as one and never released), and a cited
+// function whose body changed only on a re-read recorded for the body it has
+// now. What it leaves open is not lost with the old fingerprint:
+//
+//   LEDGER        model/worklog.json, committed. The builds accepted, every
+//                 work item an acceptance left open - and every server-only
+//                 rule the build cites - keyed by the fingerprint entries it
+//                 was raised on, what settled each, and the re-reads of
+//                 changed formulas. Every report reads it back.
 // ---------------------------------------------------------------------------
 
 import { createHash } from 'node:crypto';
@@ -3381,6 +3391,13 @@ export function branchVerdict(install, { preview = false } = {}) {
     return preview ? { ok: true, recorded: 'unknown', note: 'recorded as a build not known to be live - never released' }
       : { ok: false, reason: 'which build this is was not read, so it cannot be recorded as the live one - --preview records it as a build not known to be live, and never released' };
   }
+  // Steam still at work on the folder - a download queued or paused, a
+  // branch switch not yet committed, a validation: what it holds is not one
+  // build, and nothing records it, --preview or not.
+  const inst = install.steam?.installed;
+  if (inst?.updatePending) {
+    return { ok: false, reason: `Steam is not done with the install (${(inst.pendingWhy ?? []).join('; ') || 'an update is pending'}) - what the folder holds cannot be told until it is; run again once Steam has finished` };
+  }
   const v = install.verdict;
   if (v === 'live') {
     return { ok: true, recorded: 'live', note: preview ? '--preview is not needed: Steam lists this build as the live one, and it is recorded as live' : null };
@@ -3447,8 +3464,10 @@ export function loadFingerprint(repoRoot) {
   return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null;
 }
 
-// The three facts every command header needs - when, and the two hashes - in
-// a file of their own. The fingerprint is half a megabyte and ships nowhere:
+// The facts every command header needs - when, and the two hashes (and the
+// level files' where recorded; which Steam build and branch it was, and
+// whether Steam called it live; the checks the acceptance left owed) - in a
+// file of their own. The fingerprint is half a megabyte and ships nowhere:
 // neither the zip nor the exe carried model/, so `acceptedBuild` answered null
 // in every released copy and the one banner written for the user who cannot
 // know the game was patched never printed for them. This file is two hundred

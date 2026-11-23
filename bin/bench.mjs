@@ -3987,6 +3987,10 @@ const commands = {
     const owed = owedItems(worklog, current);
     const printOwed = () => {
       const c = owed.counts;
+      if (worklog.error) {
+        console.log(f.warn(`\nOWED       model/worklog.json is there and ${worklog.error} - what the last acceptance left owed cannot be read back`));
+        return;
+      }
       if (!owed.items.length) {
         console.log(f.dim(`\nOWED       nothing: ${worklog.rereads.length || existsSync(worklogPath(repoRoot)) ? 'the ledger holds no work item' : 'there is no model/worklog.json yet - the next --accept writes the work it leaves owed there'}`));
         return;
@@ -6576,15 +6580,14 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    (default 3), --show <n> prints the top layouts in full,
                    --json <file> additionally collates everything into one
   bench rotation   search for the rotation a weapon wants, and the kit with it
-  bench update     the patch-day pipeline. It opens with which build is
-                   installed, from which Steam branch, whether Steam lists it
-                   as the live one (read from Steam's own files), and which
-                   build the model was accepted on. Then it diffs the install
-                   against the
+  bench update     the patch-day pipeline: diff the install against the
                    committed fingerprint - every sheet row, every script,
-                   every bytecode citation - and prints the work list, split
+                   every bytecode citation - and print the work list, split
                    into what needs an in-game log, what the SHEET check can
-                   confirm, and what is a model re-read. A citation is opened,
+                   confirm, and what is a model re-read. The report opens
+                   with which build is installed, from which Steam branch,
+                   whether Steam lists it as live (its own files say), and
+                   which build the model was accepted on. A citation is opened,
                    not just located: MOVED, body CHANGED, STUB (the client no
                    longer carries the body) and MISSING are four different
                    answers. --reanchor lists the citations whose function
