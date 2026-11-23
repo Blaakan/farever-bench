@@ -21,6 +21,14 @@ out/
 # Same rule as above: derived from the player's own game data, never committed.
 bench-layouts-*/
 
+# What `bench update --json` and `bench update --reanchor --json` write in the
+# current folder when no file is named, and where tools/smoke.mjs keeps its
+# runs when no --out is given: derived from the game data, and the smoke's
+# capture runs print rows that name other players.
+bench-drift.json
+bench-reanchor.json
+bench-smoke-*/
+
 # Release artifacts: both are rebuilt by tools/release.mjs and the workflow.
 farever-bench-v*.zip
 FareverBench-v*.exe
