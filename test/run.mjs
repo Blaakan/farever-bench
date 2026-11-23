@@ -21530,10 +21530,12 @@ if (on) try {
       // A real body that ENDS in the throw: the last three ops are the stub's,
       // and one path returns. Not a stub.
       fn(base + 4, [{ op: 'JTrue', args: [3, 2] }, { op: 'Field', args: [3, 0, pad] }, { op: 'Ret', args: [3] }, ...stub]),
+      // (The constant is returned, and the line number set from a register of
+      // its own: a constant nothing reads is no part of what the body does.)
       fn(base + 5, strip ? stub : [
         { op: 'Field', args: [3, 0, pad + 1] },
         { op: 'Int', args: [3, pad] },
-        { op: 'Int', args: [3, pad + 1] }, { op: 'DynSet', args: [1, S('lineNumber'), 3] },
+        { op: 'Int', args: [2, pad + 1] }, { op: 'DynSet', args: [1, S('lineNumber'), 2] },
         { op: 'Call1', args: [1, base + 4, 0] },
         { op: 'CallMethod', args: [1, pad + 2], extra: [0] },
         { op: 'Ret', args: [3] },
@@ -21639,6 +21641,97 @@ if (on) try {
     done.written.length === 1 && after?.state === 'OK' && after.cached === 905 && after.body === 'CHANGED', JSON.stringify(after));
   ok('...and a second plan has nothing left to rewrite', drift.planReanchor(B2, dir, { known: stored }).edits.length === 0);
   rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- drift: a changed body says what changed ------------------------------------
+// On the preview build 115 cited functions read CHANGED with nothing but an op
+// count, and 44 of them differed in what the compiler did alone: another
+// register allocation, a constant loaded elsewhere, a cast written as
+// downcast + JNull where it was check + JFalse, a null passed to a callee's new
+// optional parameter. The listing names values instead of registers and folds
+// those two idioms; a body whose listing did not move is RECOMPILED, and one
+// that did is diffed against the accepted body when one is on hand.
+group('drift: a changed body is diffed against the accepted one, and the same program compiled otherwise is told from a rewrite');
+if (on) try {
+  const types = [{ kind: 0, kindName: 'void' }, { kind: 10, kindName: 'fun', args: [3], ret: 3 }, { kind: 9, kindName: 'dyn' }, { kind: 3, kindName: 'i32' },
+    { kind: 13, kindName: 'type' }, { kind: 11, name: 'a.Obj', fields: [], protos: [], super: -1 }, { kind: 7, kindName: 'bool' }];
+  // One cited function, x.F.a, written four ways; the callees it may call.
+  const build = (ops, regs) => {
+    const functions = [
+      { findex: 100, type: 1, regs, ops },
+      { findex: 900, type: 1, regs: [2], ops: [{ op: 'Ret', args: [0] }] },
+      { findex: 901, type: 1, regs: [2], ops: [{ op: 'Ret', args: [0] }] },
+      { findex: 902, type: 1, regs: [2], ops: [{ op: 'Ret', args: [0] }] },
+    ];
+    return { version: 6, strings: [], ints: [7, 8], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[100, 'x.F.a'], [900, 'hl.BaseType.check'], [901, 'hl.BaseType.downcast'], [902, 'x.G.log']]), byFindex: new Map(functions.map((fn) => [fn.findex, fn])), debugFiles: [] };
+  };
+  // Accepted: x + 7 copied, a cast tested by check + JFalse, a call with one argument.
+  const accepted = build([
+    { op: 'Int', args: [1, 0] }, { op: 'Add', args: [2, 0, 1] }, { op: 'Mov', args: [3, 2] },
+    { op: 'Type', args: [4, 5] }, { op: 'Call2', args: [5, 900, 4, 0] }, { op: 'JFalse', args: [5, 1] }, { op: 'Ret', args: [3] },
+    { op: 'Call1', args: [6, 902, 3] }, { op: 'Ret', args: [6] },
+  ], [3, 3, 3, 3, 4, 6, 3]);
+  // The same program from another compiler: the constant in another register,
+  // no copy, downcast + JNull, and the call passing a null last.
+  const recompiled = build([
+    { op: 'Int', args: [2, 0] }, { op: 'Add', args: [1, 0, 2] },
+    { op: 'Type', args: [3, 5] }, { op: 'Call2', args: [4, 901, 3, 0] }, { op: 'JNull', args: [4, 1] }, { op: 'Ret', args: [1] },
+    { op: 'Null', args: [5] }, { op: 'Call2', args: [6, 902, 1, 5] }, { op: 'Ret', args: [6] },
+  ], [3, 3, 3, 4, 2, 2, 3]);
+  // A rewrite: + 8.
+  const rewritten = build([
+    { op: 'Int', args: [1, 1] }, { op: 'Add', args: [2, 0, 1] }, { op: 'Mov', args: [3, 2] },
+    { op: 'Type', args: [4, 5] }, { op: 'Call2', args: [5, 900, 4, 0] }, { op: 'JFalse', args: [5, 1] }, { op: 'Ret', args: [3] },
+    { op: 'Call1', args: [6, 902, 3] }, { op: 'Ret', args: [6] },
+  ], [3, 3, 3, 3, 4, 6, 3]);
+  const la = drift.bodyListing(accepted, 100), lr = drift.bodyListing(recompiled, 100), lw = drift.bodyListing(rewritten, 100);
+  ok('the listing names values, not registers: another allocation, a hoisted constant and a copy are the same program',
+    la.lines.join('\n') === lr.lines.join('\n') && la.shape === lr.shape && drift.bodyShape(accepted, 100).shape !== drift.bodyShape(recompiled, 100).shape,
+    JSON.stringify([la.lines, lr.lines]));
+  ok('...the cast written as downcast + JNull reads as the check + JFalse it replaced, and a null passed last is said, not hidden',
+    la.lines.some((l) => /^cast a0 #a\.Obj JNull -> L1$/.test(l)) && lr.trailing.join() === 'x.G.log: 1 null last' && la.trailing.length === 0, JSON.stringify([la.lines, lr.trailing]));
+  ok('a constant that moved is a different program', lw.shape !== la.shape && drift.listingDiff(la.lines, lw.lines).removed === 1 && drift.listingDiff(la.lines, lw.lines).added === 1,
+    JSON.stringify(drift.listingDiff(la.lines, lw.lines)));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-bodies-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// x.F.a@100\n');
+    const known = drift.resolveCitations(accepted, dir).resolved;
+    ok('a citation is recorded with both shapes', typeof known['x.F.a@100']?.shape === 'string' && known['x.F.a@100'].shape2 === la.shape, JSON.stringify(known));
+    const r1 = drift.resolveCitations(recompiled, dir, { known }).report.find((c) => c.name === 'x.F.a');
+    const r2 = drift.resolveCitations(rewritten, dir, { known }).report.find((c) => c.name === 'x.F.a');
+    ok('the same program compiled otherwise is RECOMPILED, which blocks nothing; a rewrite is CHANGED',
+      r1?.body === 'RECOMPILED' && r2?.body === 'CHANGED' && drift.staleCitations([r1, r2]).length === 0, JSON.stringify([r1?.body, r2?.body]));
+    // A table written before listing shapes: every rewrite and every
+    // recompile reads CHANGED - and the accepted body on hand tells them apart.
+    const old = JSON.parse(JSON.stringify(known));
+    delete old['x.F.a@100'].shape2;
+    const rep = [drift.resolveCitations(recompiled, dir, { known: old }).report.find((c) => c.name === 'x.F.a'), drift.resolveCitations(rewritten, dir, { known: old }).report.find((c) => c.name === 'x.F.a')];
+    ok('...without a listing shape on record both read CHANGED', rep.every((c) => c.body === 'CHANGED'));
+    drift.explainChanged([rep[0]], recompiled, { oldCode: accepted, oldLabel: 'an older install', known: old });
+    drift.explainChanged([rep[1]], rewritten, { oldCode: accepted, oldLabel: 'an older install', known: old });
+    ok('the older install\'s body with the recorded shape IS the accepted body: one is the same program, the other says what moved',
+      rep[0].bodyDiff?.same === true && rep[0].bodyDiff.from === 'an older install' && /^the same program as the accepted body \(an older install\)/.test(drift.describeBodyDiff(rep[0].bodyDiff))
+        && rep[1].bodyDiff?.same === false && rep[1].bodyDiff.removed === 1 && /#7/.test(rep[1].bodyDiff.hunks[0].out[0]) && /#8/.test(rep[1].bodyDiff.hunks[0].in[0]),
+      JSON.stringify(rep.map((c) => c.bodyDiff)));
+    const kept = { bodies: { 'x.F.a': la.lines } };
+    const rep3 = drift.resolveCitations(rewritten, dir, { known: old }).report.find((c) => c.name === 'x.F.a');
+    drift.explainChanged([rep3], rewritten, { accepted: kept, known: old });
+    ok('...and so are the listings an --accept keeps; with neither on hand, the report says what would tell',
+      rep3.bodyDiff?.from === 'the accepted bodies kept in .cache/' && rep3.bodyDiff.removed === 1
+        && /--against <an older install>/.test(drift.explainChanged([{ ...rep3, bodyDiff: undefined }], rewritten, { known: old })[0].bodyDiff.none), JSON.stringify(rep3.bodyDiff));
+    // Kept on this machine, keyed to the boot they are the bodies of.
+    const tmp = mkdtempSync(join(tmpdir(), 'bench-kept-'));
+    try {
+      drift.saveAcceptedBodies(tmp, accepted, known, 'boot-a');
+      ok('the accepted bodies are kept under .cache/ and read back for the boot they belong to',
+        drift.loadAcceptedBodies(tmp, 'boot-a')?.bodies?.['x.F.a']?.join('\n') === la.lines.join('\n') && drift.loadAcceptedBodies(tmp, 'boot-b') === null);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 } catch (e) { crashed(e); }
 
 // --- drift: citations as they are written ------------------------------------

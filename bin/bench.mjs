@@ -71,6 +71,7 @@ import {
   acceptedRowsPath, saveAcceptedRows, loadAcceptedRows,
   deferredCitations, rowLines, fingerprintAgainst,
   installLevelsSha, alignHashes, rowListing,
+  explainChanged, describeBodyDiff, saveAcceptedBodies, loadAcceptedBodies, bodyListing, listingDiff,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3636,7 +3637,7 @@ const commands = {
     // changed in it: --against has them, and so does the copy --accept leaves
     // in .cache/ on the machine that accepted.
     const committed = loadFingerprint(repoRoot);
-    let stored = committed, oldCdb = null;
+    let stored = committed, oldCdb = null, oldCode = null, oldCodeError = null;
     if (args.flags.against) {
       if (typeof args.flags.against !== 'string') throw new Error('--against needs a path: a data.cdb file or an install folder');
       const p = args.flags.against;
@@ -3644,6 +3645,12 @@ const commands = {
       oldCdb = statSync(p).isDirectory()
         ? loadCdb({ game: p, quiet: true })
         : new Cdb(JSON.parse(readFileSync(p, 'utf8')), { game: p, cdbSha: null, bootSha: null });
+      // An install folder has its bytecode beside its data: a CHANGED body
+      // is then diffed against the function of that name there, when it has
+      // the shape the fingerprint recorded (explainChanged).
+      if (statSync(p).isDirectory() && existsSync(join(p, 'hlboot.dat'))) {
+        try { oldCode = readHlb(join(p, 'hlboot.dat')); } catch (e) { oldCodeError = e.message; }
+      }
       // The data of the old copy, and the code half of the committed
       // fingerprint: an old data.cdb has no bytecode beside it.
       stored = fingerprintAgainst(oldCdb, committed, `${p} (--against)`);
@@ -3667,6 +3674,40 @@ const commands = {
     const gate = acceptGate({ report: cites.report, codeError, withStale });
     // What the last acceptance deferred, against what the source says today.
     const deferred = code ? deferredCitations(committed, cites.report) : [];
+    // What each CHANGED body changed, against the accepted body where one is
+    // on hand: the older install's bytecode, or the listings kept in .cache/.
+    const acceptedBodies = loadAcceptedBodies(repoRoot, committed?.bootSha ?? null);
+    const oldLabel = args.flags.against ? `${basename(String(args.flags.against))} (--against)` : null;
+    if (code) explainChanged(cites.report, code, { oldCode, oldLabel, accepted: acceptedBodies, known });
+
+    // --fn <name>: one function's body, the accepted listing against this
+    // build's, line by line.
+    if (args.flags.fn) {
+      if (!code) die(`--fn needs the bytecode, and it is unreadable: ${codeError}`);
+      const want = String(args.flags.fn);
+      const cited = cites.report.find((c) => c.qualified === want || c.name === want);
+      const qualified = cited?.qualified ?? want;
+      const findex = cited ? (cited.now ?? cited.cached) : [...code.fnNames].find(([, n]) => n === want)?.[0];
+      if (findex == null) die(`--fn: no function named ${want} on this build (a citation's name, or a qualified name)`);
+      const now = bodyListing(code, findex);
+      const oi = oldCode ? [...oldCode.fnNames].find(([, n]) => n === qualified)?.[0] : null;
+      const was = oi != null ? bodyListing(oldCode, oi)?.lines : acceptedBodies?.bodies?.[qualified] ?? null;
+      const from = oi != null ? oldLabel : was ? 'the accepted bodies kept in .cache/' : null;
+      console.log(f.bold(`${qualified}@${findex}`) + f.dim(`  ${now.lines.length} lines on this build${cited?.body ? `, body ${cited.body}` : ''}; registers named by the value they hold, constants by value, jumps to labels`));
+      if (!was) {
+        console.log(f.dim(`  no accepted body on hand - pass --against <an older install> whose bytecode holds ${qualified}; this build's listing:`));
+        for (const l of now.lines) console.log(`    ${l}`);
+        return;
+      }
+      const d = listingDiff(was, now.lines);
+      console.log(f.dim(`  against ${from}: ${d.same ? 'the same program' : `${d.removed} lines out, ${d.added} in`}${now.trailing.length ? `; calls that now end in nulls: ${[...new Set(now.trailing)].join('; ')}` : ''}`));
+      for (const hk of d.hunks) {
+        console.log(f.dim(`  @${hk.at}`));
+        for (const l of hk.out) console.log(`  - ${l}`);
+        for (const l of hk.in) console.log(`  + ${l}`);
+      }
+      return;
+    }
 
     // --reanchor: the mechanical half, on its own. A dry run unless --write.
     if (args.flags.reanchor) {
@@ -3778,6 +3819,7 @@ const commands = {
       writeFileSync(fingerprintPath(repoRoot), JSON.stringify(current, null, 1));
       syncAcceptedStamp(repoRoot, current);
       saveAcceptedRows(repoRoot, cdb);
+      if (code) saveAcceptedBodies(repoRoot, code, current.citations, current.bootSha);
       console.log(`No fingerprint existed. Recorded the current build as the baseline:`);
       console.log(`  cdb ${current.cdbSha.slice(0, 12)}  boot ${current.bootSha?.slice(0, 12)}`);
       console.log(`  ${Object.keys(current.sheets).length} sheets, ${Object.keys(current.scripts).length} scripts, ${Object.keys(current.citations ?? {}).length} citations`);
@@ -3806,8 +3848,13 @@ const commands = {
         + (ambiguous.length ? f.dim(`  (${ambiguous.length} of the moved names match several functions - each placed by the shift its nearest unambiguous neighbour measured`) + (suspect.length ? f.warn(`, ${suspect.length} SUSPECT`) : '') + f.dim(')') : ''));
       // What a findex cannot say: whether the function under the name is still
       // the function the sentence read.
-      console.log(f.dim(`  bodies   ${rep.filter((c) => c.body === 'SAME').length} same as accepted, ${changed.length} CHANGED, ${rep.filter((c) => c.body === 'STRIPPED').length} STRIPPED to a stub`
+      const recompiled = rep.filter((c) => c.body === 'RECOMPILED').length;
+      const sameProgram = changed.filter((c) => c.bodyDiff?.same).length;
+      console.log(f.dim(`  bodies   ${rep.filter((c) => c.body === 'SAME').length} same as accepted, ${changed.length} CHANGED${sameProgram ? ` (${sameProgram} of them the same program compiled otherwise, by the accepted body on hand)` : ''}${recompiled ? `, ${recompiled} RECOMPILED (the same program, by the listing shape the fingerprint recorded)` : ''}, ${rep.filter((c) => c.body === 'STRIPPED').length} STRIPPED to a stub`
         + (unhashed ? `, ${unhashed} not comparable - the stored fingerprint predates body hashes, so MOVED says where a function is and nothing about what is in it; recorded on --accept` : '')));
+      if (oldCodeError) console.log(f.warn(`  the bytecode beside --against could not be read (${oldCodeError}): no CHANGED body is diffed against it`));
+      const noBody = changed.filter((c) => c.bodyDiff?.none);
+      if (noBody.length) console.log(f.dim(`  ${noBody.length} CHANGED with no accepted body on hand to say what moved - ${noBody[0].bodyDiff.none}`));
       for (const c of moved.filter((x) => !x.suspect).slice(0, 20)) {
         console.log(`  MOVED    ${c.name}  @${c.cached} -> @${c.now}  ${f.dim(c.qualified ?? '')}`
           + (c.ambiguous || c.via ? f.dim(`  via ${c.via}`) : '')
@@ -3815,7 +3862,11 @@ const commands = {
       }
       if (moved.length > 20) console.log(f.dim(`  ...and ${moved.length - 20} more moved (all in --json)`));
       for (const c of changed) {
-        console.log(f.warn(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: the body is not the one the fingerprint recorded (${c.opsWas ?? '?'} -> ${c.ops} ops) - re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}`));
+        // With the accepted body on hand, what moved in it - and the same
+        // program compiled otherwise is said as that, not as a re-read.
+        const what = c.bodyDiff && !c.bodyDiff.none ? ` - ${describeBodyDiff(c.bodyDiff)}` : '';
+        if (c.bodyDiff?.same) console.log(f.dim(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.opsWas ?? '?'} -> ${c.ops} ops${what}`));
+        else console.log(f.warn(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: the body is not the one the fingerprint recorded (${c.opsWas ?? '?'} -> ${c.ops} ops) - re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}${what}${c.bodyDiff && !c.bodyDiff.none ? ` (\`--fn ${c.qualified}\` prints it)` : ''}`));
       }
       for (const c of stubs) {
         const at = (c.at ?? c.in ?? []).slice(0, 4).join(', ');
@@ -3895,6 +3946,8 @@ const commands = {
       writeFileSync(fingerprintPath(repoRoot), JSON.stringify(current, null, 1));
       syncAcceptedStamp(repoRoot, current);
       const kept = saveAcceptedRows(repoRoot, cdb);
+      // ...and the bodies the citations name, so the next CHANGED says what moved.
+      if (code) saveAcceptedBodies(repoRoot, code, current.citations, current.bootSha);
       const stubbed = Object.values(current.citations ?? {}).filter((r) => r.stub).length;
       console.log(f.bold(`\nAccepted: ${what}`)
         + f.dim(` Commit model/fingerprint.json and model/accepted-build.json with the work that justified accepting.`));
@@ -6445,7 +6498,9 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    against the fingerprint), and then says what changed
                    inside each row; --row <sheet>:<id> prints one row's
                    changes in full, a skill's script among them (an added
-                   or a removed row is printed whole)
+                   or a removed row is printed whole); --fn <name> prints a
+                   function's body against the accepted one (from --against
+                   <install dir>, or the listings --accept keeps)
   bench audit      every assumption and gap in the model
   bench import     what a character sheet or a combat log says, as the bench
                    reads it: kept, dropped and why (--check for an

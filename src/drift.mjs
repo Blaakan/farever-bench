@@ -939,6 +939,257 @@ export function bodyShape(code, findex) {
   return out;
 }
 
+// THE CANONICAL LISTING of a function body - shape version 2, and what a
+// changed body is diffed by. The version-1 shape names registers by number
+// and lists their types on a line of their own, so a compiler that allocates
+// one more temporary moves every line after it; on the preview build 44 of
+// the 106 CHANGED bodies differed in nothing the source said. Here:
+//
+//   registers   named by the op that DEFINES them: `a0..` the arguments,
+//               `v1:Int`, `v2:dyn`... in the order values are made, each
+//               with the type it is made with - a use names the value, not
+//               the slot it happens to sit in
+//   jumps       to labels (`L3`), numbered in the order they stand, so an op
+//               folded away does not move every jump after it
+//   the rest    as version 1 resolves it: callees, fields and virtual slots
+//               by name, strings by text, constants by value, the line
+//               number a haxe.PosInfos carries left out
+//
+// And two rewritings the toolchain of the preview build made everywhere,
+// folded: a cast tested as `check(T, x)` then JFalse/JTrue on that result,
+// written now as `downcast(T, x)` then JNull/JNotNull on THAT result (2347
+// calls of the one, then 2780 of the other); and a null passed as the last
+// arguments of a call, which is how a callee that gained an optional
+// parameter is called by code that does not use it (`trailing` lists them,
+// to be said, never hidden). Both are folded only in that exact shape: a
+// cast's result used for anything but its test is left as written.
+const OPERANDS = {
+  Mov: 'dr', Int: 'di', Float: 'df', Bool: 'db', Bytes: 'dB', String: 'ds', Null: 'd',
+  Add: 'drr', Sub: 'drr', Mul: 'drr', SDiv: 'drr', UDiv: 'drr', SMod: 'drr', UMod: 'drr',
+  Shl: 'drr', SShr: 'drr', UShr: 'drr', And: 'drr', Or: 'drr', Xor: 'drr',
+  Neg: 'dr', Not: 'dr', Incr: 'u', Decr: 'u',
+  Call0: 'dF', Call1: 'dFr', Call2: 'dFrr', Call3: 'dFrrr', Call4: 'dFrrrr',
+  StaticClosure: 'dF', InstanceClosure: 'dFr', VirtualClosure: 'drp',
+  GetGlobal: 'dg', SetGlobal: 'gr', Field: 'drk', SetField: 'rkr', GetThis: 'dK', SetThis: 'Kr',
+  DynGet: 'drs', DynSet: 'rsr',
+  JTrue: 'rj', JFalse: 'rj', JNull: 'rj', JNotNull: 'rj',
+  JSLt: 'rrj', JSGte: 'rrj', JSGt: 'rrj', JSLte: 'rrj', JULt: 'rrj', JUGte: 'rrj', JNotLt: 'rrj', JNotGte: 'rrj',
+  JEq: 'rrj', JNotEq: 'rrj', JAlways: 'j',
+  ToDyn: 'dr', ToSFloat: 'dr', ToUFloat: 'dr', ToInt: 'dr', SafeCast: 'dr', UnsafeCast: 'dr', ToVirtual: 'dr',
+  Label: '', Ret: 'r', Throw: 'r', Rethrow: 'r', NullCheck: 'r', Trap: 'dj', EndTrap: 'b',
+  GetI8: 'drr', GetI16: 'drr', GetMem: 'drr', GetArray: 'drr', SetI8: 'rrr', SetI16: 'rrr', SetMem: 'rrr', SetArray: 'rrr',
+  New: 'd', ArraySize: 'dr', Type: 'dt', GetType: 'dr', GetTID: 'dr', Ref: 'dr', Unref: 'dr', Setref: 'rr',
+  EnumAlloc: 'dc', EnumIndex: 'dr', EnumField: 'drci', SetEnumField: 'rir',
+  Assert: '', RefData: 'dr', RefOffset: 'drr', Nop: '', Prefetch: 'rii', Asm: 'iii', Catch: 'g',
+};
+const CAST_TEST = { JFalse: 'JNull', JTrue: 'JNotNull' };
+export function bodyListing(code, findex) {
+  const f = code?.byFindex?.get?.(findex);
+  if (!f || !code.types) return null;
+  const cache = memo(code, 'listings', () => new Map());
+  if (!cache.has(findex)) cache.set(findex, listingOf(code, f));
+  return cache.get(findex);
+}
+function listingOf(code, f) {
+  const T = (i) => typeNorm(code, i);
+  const fname = (i) => code.fnNames?.get?.(i) ?? 'fn';
+  const G = (i) => {
+    const s = constantString(code, i);
+    return s != null ? JSON.stringify(s) : `g:${T(code.globals?.[i])}`;
+  };
+  const str = (i) => JSON.stringify(code.strings?.[i] ?? `s${i}`);
+  const ops = f.ops;
+  // Ints that only feed a PosInfos line number (as bodyShape).
+  const lineInts = new Set();
+  for (let i = 0; i < ops.length; i++) {
+    const o = ops[i];
+    const isLine = (o.op === 'DynSet' && code.strings?.[o.args[1]] === 'lineNumber')
+      || (o.op === 'SetField' && fieldNameOf(code, f.regs[o.args[0]], o.args[1]) === 'lineNumber');
+    if (!isLine) continue;
+    for (let j = i - 1; j >= Math.max(0, i - 4); j--) {
+      if (ops[j].op === 'Int' && ops[j].args[0] === o.args[2]) { lineInts.add(j); break; }
+    }
+  }
+  // Every register an op reads, for the folds' "used for nothing else".
+  const reads = (o) => {
+    const kinds = OPERANDS[o.op] ?? '';
+    const out = [];
+    for (let k = 0; k < kinds.length; k++) if (kinds[k] === 'r' || kinds[k] === 'u') out.push(o.args[k]);
+    if (o.extra && /^Call(N|Method|This|Closure)$/.test(o.op)) out.push(...o.extra);
+    if (o.op === 'CallClosure') out.push(o.args[1]);
+    if (o.op === 'MakeEnum') out.push(...(o.extra ?? []));
+    if (o.op === 'Switch') out.push(o.args[0]);
+    return out;
+  };
+  const target = (i, off) => i + 1 + off;
+  const defines = (o) => (OPERANDS[o.op] ?? '').startsWith('d') || /^Call/.test(o.op) || o.op === 'MakeEnum' || (OPERANDS[o.op] ?? '') === 'u';
+  // The reads of the value an op at `i` defines: every op after it that
+  // reads its register, up to the next op that defines that register again.
+  const readersOf = (i) => {
+    const r = ops[i].args[0], out = [];
+    for (let j = i + 1; j < ops.length; j++) {
+      if (reads(ops[j]).includes(r)) out.push(j);
+      if (defines(ops[j]) && ops[j].args[0] === r) break;
+    }
+    return out;
+  };
+  // The cast idiom: Call2 dst = check|downcast(T, x), the next op a test of
+  // dst, and the value read by nothing else - for downcast, by nothing but
+  // an UnsafeCast of it, which is the old code's UnsafeCast of x.
+  const castAt = new Map(), castSource = new Map();
+  for (let i = 0; i + 1 < ops.length; i++) {
+    const o = ops[i], n = ops[i + 1];
+    if (o.op !== 'Call2') continue;
+    const callee = fname(o.args[1]);
+    const kind = /\.BaseType\.check$/.test(callee) ? 'check' : /\.BaseType\.downcast$/.test(callee) ? 'downcast' : null;
+    if (!kind || n.args?.[0] !== o.args[0]) continue;
+    const test = kind === 'check' ? CAST_TEST[n.op] : (n.op === 'JNull' || n.op === 'JNotNull' ? n.op : null);
+    if (!test) continue;
+    const others = readersOf(i).filter((j) => j !== i + 1);
+    if (others.some((j) => kind === 'check' || ops[j].op !== 'UnsafeCast')) continue;
+    castAt.set(i, { test, type: o.args[2], value: o.args[3], to: target(i + 1, n.args[1]) });
+    for (const j of others) castSource.set(j, o.args[3]);
+  }
+  // Labels, in the order their targets stand.
+  const targets = new Set();
+  ops.forEach((o, i) => {
+    const kinds = OPERANDS[o.op] ?? '';
+    for (let k = 0; k < kinds.length; k++) if (kinds[k] === 'j') targets.add(target(i, o.args[k]));
+    if (o.op === 'Switch') { for (const x of o.extra) targets.add(target(i, x)); targets.add(target(i, o.args[1])); }
+  });
+  const label = new Map([...targets].sort((a, b) => a - b).map((t, k) => [t, `L${k + 1}`]));
+  // Names: an argument by its position, a value by the order it is made.
+  const nargs = code.types[f.type]?.args?.length ?? 0;
+  const name = f.regs.map((_, r) => (r < nargs ? `a${r}` : `u${r}`));
+  let made = 0;
+  const def = (r) => { name[r] = `v${++made}:${T(f.regs[r])}`; return name[r]; };
+  const lines = [`fn ${T(f.type)}`];
+  const trailing = [];
+  // A label that lands on an op the listing leaves out (a constant, a copy)
+  // goes to the next line that is written.
+  let pending = '';
+  for (let i = 0; i < ops.length; i++) {
+    const o = ops[i];
+    const A = o.args;
+    const lab = `${pending}${label.has(i) ? `${label.get(i)}: ` : ''}`;
+    pending = '';
+    const cast = castAt.get(i);
+    if (cast) {
+      lines.push(`${lab}cast ${name[cast.value]} ${name[cast.type]} ${cast.test} -> ${label.get(cast.to) ?? 'L?'}`);
+      i++;
+      continue;
+    }
+    // A constant is named by its value where it is used, and a copy by the
+    // value it copies: where the compiler loads a constant, and how many
+    // copies it makes on the way, is its own business.
+    const constant = o.op === 'Int' ? (lineInts.has(i) ? '#L' : `#${code.ints?.[A[1]]}`)
+      : o.op === 'Float' ? `#${code.floats?.[A[1]]}` : o.op === 'Bool' ? `#${A[1] !== 0}`
+        : o.op === 'String' ? str(A[1]) : o.op === 'Bytes' ? `#bytes${A[1]}` : o.op === 'Null' ? 'null'
+          : o.op === 'Type' ? `#${T(A[1])}` : o.op === 'GetGlobal' && constantString(code, A[1]) != null ? G(A[1]) : null;
+    if (constant != null || o.op === 'Mov') {
+      name[A[0]] = constant ?? name[A[1]];
+      pending = lab;
+      continue;
+    }
+    const kinds = OPERANDS[o.op];
+    let s;
+    // Arguments of a call, with the nulls it ends with set apart.
+    const callArgs = (regs, callee) => {
+      let n = regs.length;
+      while (n > 0 && name[regs[n - 1]] === 'null') n--;
+      if (n < regs.length) trailing.push(`${callee}: ${regs.length - n} null${regs.length - n === 1 ? '' : 's'} last`);
+      return regs.slice(0, n).map((r) => name[r]).join(', ');
+    };
+    if (o.op === 'UnsafeCast' && castSource.has(i)) {
+      lines.push(`${lab}${def(A[0])} = UnsafeCast ${name[castSource.get(i)]}`);
+      continue;
+    }
+    if (/^Call[0-4]$/.test(o.op)) {
+      const args = callArgs(A.slice(2), fname(A[1]));
+      s = `${def(A[0])} = call ${fname(A[1])}(${args})`;
+    } else if (o.op === 'CallN') {
+      const args = callArgs(o.extra, fname(A[1]));
+      s = `${def(A[0])} = call ${fname(A[1])}(${args})`;
+    } else if (o.op === 'CallMethod' || o.op === 'CallThis') {
+      const recv = o.op === 'CallMethod' ? o.extra[0] : 0;
+      const m = protoNameOf(code, f.regs[recv], A[1]);
+      const args = callArgs(o.op === 'CallMethod' ? o.extra.slice(1) : o.extra, m);
+      const r = name[recv];
+      s = `${def(A[0])} = ${o.op === 'CallThis' ? 'this' : r}.${m}(${args})`;
+    } else if (o.op === 'CallClosure') {
+      s = `${def(A[0])} = ${name[A[1]]}(${o.extra.map((r) => name[r]).join(', ')})`;
+    } else if (o.op === 'MakeEnum') {
+      s = `${def(A[0])} = MakeEnum ${T(f.regs[A[0]])}#${A[1]}(${(o.extra ?? []).map((r) => name[r]).join(', ')})`;
+    } else if (o.op === 'Switch') {
+      s = `switch ${name[A[0]]} [${o.extra.map((x) => label.get(target(i, x))).join(' ')}] end ${label.get(target(i, A[1]))}`;
+    } else if (kinds != null) {
+      const parts = [];
+      let dst = null;
+      for (let k = 0; k < kinds.length; k++) {
+        const a = A[k];
+        switch (kinds[k]) {
+          case 'd': dst = a; break;
+          case 'r': parts.push(name[a]); break;
+          case 'u': parts.push(name[a]); dst = a; break;
+          case 'i': parts.push(o.op === 'Int' && lineInts.has(i) ? 'L' : String(code.ints?.[a] ?? a)); break;
+          case 'f': parts.push(String(code.floats?.[a] ?? a)); break;
+          case 'b': parts.push(String(a)); break;
+          case 'B': parts.push(`bytes${a}`); break;
+          case 's': parts.push(str(a)); break;
+          case 'g': parts.push(G(a)); break;
+          case 'F': parts.push(fname(a)); break;
+          case 'j': parts.push(`-> ${label.get(target(i, a))}`); break;
+          case 't': parts.push(T(a)); break;
+          case 'k': parts.push(fieldNameOf(code, f.regs[A[k - 1]], a)); break;
+          case 'K': parts.push(`this.${fieldNameOf(code, f.regs[0], a)}`); break;
+          case 'p': parts.push(protoNameOf(code, f.regs[A[k - 1]], a)); break;
+          case 'c': parts.push(`#${a}`); break;
+          default: parts.push(String(a));
+        }
+      }
+      // A use names the value it reads; the definition is named after.
+      s = `${dst != null ? `${def(dst)} = ` : ''}${o.op}${parts.length ? ` ${parts.join(' ')}` : ''}`;
+    } else {
+      s = `${o.op} ${A.join(',')}${o.extra ? ` [${o.extra.join(',')}]` : ''}`;
+    }
+    lines.push(`${lab}${s}`);
+  }
+  if (pending) lines.push(pending.trimEnd());
+  return { lines, trailing, shape: h(lines.join('\n')) };
+}
+
+// What changed between two listings: the lines in one and not the other, in
+// the order they stand, by a longest common subsequence - an aligned diff, not
+// a set difference. `{ same, removed, added, hunks }`; each hunk is the lines
+// out and the lines in at one place.
+export function listingDiff(a, b) {
+  const x = a ?? [], y = b ?? [];
+  const n = x.length, m = y.length;
+  // A body past a few thousand ops (the generated id tables run to a hundred
+  // thousand) is compared as two lists of lines, in one hunk.
+  if (n * m > 2e7) {
+    const left = new Map();
+    for (const l of y) left.set(l, (left.get(l) ?? 0) + 1);
+    const out = x.filter((l) => { const k = left.get(l) ?? 0; if (k) left.set(l, k - 1); return !k; });
+    const inn = [...left].flatMap(([l, k]) => Array(k).fill(l));
+    return { same: !out.length && !inn.length, removed: out.length, added: inn.length, hunks: out.length || inn.length ? [{ at: 0, out, in: inn }] : [], unaligned: true };
+  }
+  // Lengths of the common subsequence of the suffixes, row by row.
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const hunks = [];
+  let cur = null, removed = 0, added = 0;
+  const flush = () => { if (cur) { hunks.push(cur); cur = null; } };
+  let i = 0, j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && x[i] === y[j]) { flush(); i++; j++; continue; }
+    cur ??= { at: i, out: [], in: [] };
+    if (j < m && (i >= n || L[i][j + 1] >= L[i + 1][j])) { cur.in.push(y[j]); j++; added++; } else { cur.out.push(x[i]); i++; removed++; }
+  }
+  flush();
+  return { same: !removed && !added, removed, added, hunks };
+}
+
 // Resolution is by suffix - `getStackFactor` matches `$HSkill.getStackFactor`,
 // a dollar in either being namespace punctuation, not identity - and a bare
 // method name routinely matches several classes (`reset` matches forty). What
@@ -1075,13 +1326,18 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
     rec ??= storedByQualified.get(entry.qualified) ?? null;
     entry.rec = rec;
     if (!hasBodies) return null;
-    const b = bodyShape(code, findex);
+    const b1 = bodyShape(code, findex);
+    // The listing's shape too (version 2, bodyListing): a body whose
+    // version-1 shape moved and whose listing did not is the same program,
+    // compiled otherwise - RECOMPILED, not CHANGED - where the stored record
+    // holds a listing shape to say so.
+    const b = b1 ? { ...b1, shape2: bodyListing(code, findex)?.shape ?? null } : null;
     const thrown = throwOnly(code, findex);
     if (b) {
       entry.ops = b.ops;
       if (rec?.shape) {
-        entry.body = rec.shape === b.shape ? 'SAME' : 'CHANGED';
-        if (entry.body === 'CHANGED') entry.opsWas = rec.ops ?? null;
+        entry.body = rec.shape === b.shape ? 'SAME' : rec.shape2 && rec.shape2 === b.shape2 ? 'RECOMPILED' : 'CHANGED';
+        if (entry.body !== 'SAME') entry.opsWas = rec.ops ?? null;
       } else entry.body = 'UNHASHED';
     }
     if (thrown?.thrown === SERVER_ONLY) {
@@ -1115,7 +1371,7 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
   };
   const record = (entry, pick, b) => {
     const out = { findex: pick.findex, qualified: pick.name };
-    if (b) { out.ops = b.ops; out.shape = b.shape; }
+    if (b) { out.ops = b.ops; out.shape = b.shape; if (b.shape2) out.shape2 = b.shape2; }
     // A stub keeps the annotation it was first accepted with; a new one says
     // what the stored record knew of the body, for buildFingerprint to date.
     const rec = entry.rec;
@@ -3963,6 +4219,89 @@ export function loadAcceptedRows(repoRoot, cdbSha) {
     const raw = JSON.parse(gunzipSync(readFileSync(p)).toString('utf8'));
     return raw.cdbSha && raw.cdbSha === cdbSha ? raw : null;
   } catch { return null; }
+}
+
+// The BODIES the model was accepted on, as their canonical listings
+// (bodyListing), kept beside the rows and for the same reason: the
+// fingerprint holds a body's shape, which can say it changed and never what
+// changed in it. Keyed by the qualified name the citation table records;
+// this machine only, like the rows - the repository ships no game code.
+export function acceptedBodiesPath(repoRoot) {
+  return join(repoRoot, '.cache', 'accepted-bodies.json.gz');
+}
+
+export function saveAcceptedBodies(repoRoot, code, citations, bootSha) {
+  const bodies = {};
+  for (const rec of Object.values(citations ?? {})) {
+    if (!rec?.qualified || rec.anon || rec.stub || bodies[rec.qualified]) continue;
+    const l = bodyListing(code, rec.findex);
+    if (l) bodies[rec.qualified] = l.lines;
+  }
+  const p = acceptedBodiesPath(repoRoot);
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, gzipSync(Buffer.from(JSON.stringify({ bootSha: bootSha ?? null, bodies }))));
+  return p;
+}
+
+// The kept listings, or null when there are none for that boot.
+export function loadAcceptedBodies(repoRoot, bootSha) {
+  const p = acceptedBodiesPath(repoRoot);
+  if (!existsSync(p) || !bootSha) return null;
+  try {
+    const raw = JSON.parse(gunzipSync(readFileSync(p)).toString('utf8'));
+    return raw.bootSha === bootSha ? raw : null;
+  } catch { return null; }
+}
+
+// WHAT A CHANGED BODY CHANGED: the accepted body beside the one on this build,
+// both as canonical listings, diffed. The accepted body comes from an older
+// install's bytecode (`bench update --against <install>`) when the function
+// of that name there has the very shape the fingerprint recorded - then it IS
+// the accepted body - or from the listings the last --accept kept on this
+// machine. Each CHANGED entry of the report gets `bodyDiff`: where the
+// accepted body came from, whether the two are one program (`same`: they
+// differ in register allocation, constant loads, copies, the cast idiom or
+// trailing nulls alone - see bodyListing), the lines out and in, the first
+// hunks, and the calls that end in nulls (a callee that gained an optional
+// parameter) - or `{ none }` saying why there is nothing to diff against.
+export function explainChanged(report, code, { oldCode = null, oldLabel = null, accepted = null, known = null } = {}) {
+  const oldByName = oldCode?.fnNames ? memo(oldCode, 'byQualified', () => {
+    const m = new Map();
+    for (const [i, n] of oldCode.fnNames) if (!m.has(String(n))) m.set(String(n), i);
+    return m;
+  }) : null;
+  const recOf = (c) => {
+    const own = known?.[`${c.name}@${c.cached}`];
+    if (own && typeof own === 'object' && own.qualified === c.qualified) return own;
+    return Object.values(known ?? {}).find((r) => r && typeof r === 'object' && r.qualified === c.qualified && r.shape) ?? null;
+  };
+  for (const c of report ?? []) {
+    if (c.body !== 'CHANGED' || !c.qualified) continue;
+    const now = bodyListing(code, c.now ?? c.cached);
+    if (!now) continue;
+    let was = null, from = null;
+    const rec = recOf(c);
+    const oi = oldByName?.get(c.qualified);
+    if (oi != null && rec?.shape && bodyShape(oldCode, oi)?.shape === rec.shape) { was = bodyListing(oldCode, oi)?.lines ?? null; from = oldLabel ?? 'the older install'; }
+    if (!was && accepted?.bodies?.[c.qualified]) { was = accepted.bodies[c.qualified]; from = 'the accepted bodies kept in .cache/'; }
+    if (!was) {
+      c.bodyDiff = { none: oldByName
+        ? `${oldLabel ?? 'the older install'} holds no ${c.qualified} with the shape the fingerprint recorded, and no listing of it was kept here`
+        : 'no accepted body on hand - pass --against <an older install> whose bytecode holds it; from the next --accept on, the listings are kept in .cache/' };
+      continue;
+    }
+    const d = listingDiff(was, now.lines);
+    c.bodyDiff = { from, same: d.same, removed: d.removed, added: d.added, hunks: d.hunks.slice(0, 8), trailing: [...new Set(now.trailing)] };
+  }
+  return report;
+}
+
+// One line saying what a CHANGED body changed, from `bodyDiff`.
+export function describeBodyDiff(d) {
+  if (!d) return '';
+  if (d.none) return d.none;
+  if (d.same) return `the same program as the accepted body (${d.from}), compiled otherwise - register allocation, constants, copies, the cast idiom${d.trailing.length ? `, and calls that now end in nulls: ${d.trailing.slice(0, 3).join('; ')}` : ''}`;
+  return `${d.removed} line${d.removed === 1 ? '' : 's'} out and ${d.added} in against the accepted body (${d.from})${d.trailing.length ? `; calls that now end in nulls: ${d.trailing.slice(0, 3).join('; ')}` : ''}`;
 }
 
 // --- the release gate that needs no game -------------------------------------
