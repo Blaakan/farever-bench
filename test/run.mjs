@@ -21971,9 +21971,9 @@ if (on) try {
 
 // --- drift: a rewritten closure points at its successor --------------------------
 // On the preview build four cited closures were MISSING with "rewritten or
-// gone", and each recorded owner creates exactly one closure now -
-// $DataCache.initUnits's fn@21317 (446 ops where 413 were recorded,
-// DataCache.hx:323). The report did not say so.
+// gone", and three of the recorded owners create exactly one closure now -
+// $DataCache.initUnits's has 446 ops where 413 were recorded, at
+// DataCache.hx:323. The report did not say so.
 group('drift: a closure whose body was rewritten is MISSING with the closures its owner creates now, the likely successor named');
 if (on) try {
   // An owner, its closures, each with a body and a place in the source.
