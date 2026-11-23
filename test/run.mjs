@@ -21876,6 +21876,41 @@ if (on) try {
   rmSync(cdir, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
+// --- drift: a rewritten closure points at its successor --------------------------
+// On the preview build four cited closures were MISSING with "rewritten or
+// gone", and each recorded owner creates exactly one closure now -
+// $DataCache.initUnits's fn@21317 (446 ops where 413 were recorded,
+// DataCache.hx:323). The report did not say so.
+group('drift: a closure whose body was rewritten is MISSING with the closures its owner creates now, the likely successor named');
+if (on) try {
+  // An owner, its closures, each with a body and a place in the source.
+  const mk = (kids) => {
+    const types = [{ kind: 0, kindName: 'void' }, { kind: 10, kindName: 'fun', args: [], ret: 0 }, { kind: 9, kindName: 'dyn' }];
+    const functions = [], fnNames = new Map();
+    const fn = (ops, name, line = 1) => { const findex = 100 + functions.length; functions.push({ findex, type: 1, regs: [2], ops, debug: [0, line] }); if (name) fnNames.set(findex, name); return findex; };
+    const owner = fn([], 'a.A.make');
+    const at = kids.map(({ n, line }) => fn([...Array(n).keys()].map((i) => ({ op: 'Int', args: [0, i % 2] })).concat([{ op: 'Ret', args: [0] }]), null, line));
+    functions[owner - 100].ops = [...at.map((k) => ({ op: 'StaticClosure', args: [0, k] })), { op: 'Ret', args: [0] }];
+    return { version: 6, strings: [], ints: [7, 8], floats: [], types, globals: [], constants: [], functions, fnNames, byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: ['src/A.hx'], at };
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'bench-successor-'));
+  try {
+    const was = mk([{ n: 4, line: 30 }]);
+    writeFileSync(join(dir, 'x.mjs'), `// fn@${was.at[0]}\n`);
+    const rec = drift.resolveCitations(was, dir).resolved;
+    ok('a closure is recorded with its place in the game\'s source', rec[`fn@${was.at[0]}`]?.at === 'src/A.hx:30' && rec[`fn@${was.at[0]}`].owner === 'a.A.make', JSON.stringify(rec));
+    const one = drift.resolveCitations(mk([{ n: 6, line: 31 }]), dir, { known: rec }).report.find((c) => c.name === 'fn');
+    ok('the owner\'s one closure now is named as the likely successor, with its length, the change in it and its place',
+      one?.state === 'MISSING' && one.hint?.successor === 101 && /creates one closure now: fn@101 \(7 ops, \+2, src\/A\.hx:31\) - very likely the one rewritten/.test(one.hint.text), JSON.stringify(one));
+    const two = drift.resolveCitations(mk([{ n: 9, line: 90 }, { n: 6, line: 31 }]), dir, { known: rec }).report.find((c) => c.name === 'fn');
+    ok('several are listed, the one nearest the recorded place first, and none is picked',
+      two?.state === 'MISSING' && two.hint.successor === undefined && /creates 2 closures now: fn@102 \(7 ops, \+2, src\/A\.hx:31\), fn@101 \(10 ops, \+5, src\/A\.hx:90\) - read them/.test(two.hint.text),
+      JSON.stringify(two));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: the walk reaches every folder ------------------------------------
 // The citation scanner and the work list read a root's top-level .mjs files
 // and its lib/ folder and nothing deeper: a reader moved into a new folder of

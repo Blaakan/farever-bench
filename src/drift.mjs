@@ -1268,7 +1268,19 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
         if (predicted != null && predicted !== n) entry.predicted = predicted;
       } else {
         entry.state = 'MISSING';
-        entry.hint = { kind: 'anon', predicted, text: `${found.why} (${rec.ops} ops) - rewritten or gone` };
+        // Where to look: the closures the recorded owner creates now, with
+        // their length and their place in the source. One alone is very
+        // likely the one rewritten; several are listed, the one nearest the
+        // recorded place first, and none is picked - a person reads them.
+        const now = rec.owner ? ownerClosures(code, rec.owner, rec) : [];
+        const one = now.length === 1 ? now[0] : null;
+        entry.hint = {
+          kind: 'anon', predicted,
+          text: `${found.why} (${rec.ops} ops) - rewritten or gone`
+            + (now.length ? `; ${rec.owner} creates ${now.length === 1 ? 'one closure' : `${now.length} closures`} now: ${now.slice(0, 6).map((c) => `fn@${c.findex} (${c.ops} ops, ${c.ops - rec.ops >= 0 ? '+' : ''}${c.ops - rec.ops}${c.at ? `, ${c.at}` : ''})`).join(', ')}${now.length > 6 ? ', ...' : ''}`
+              + (one ? ' - very likely the one rewritten: read it, and cite it by that number if it is' : ' - read them; the sentence says which') : ''),
+          ...(now.length ? { closures: now } : {}), ...(one ? { successor: one.findex } : {}),
+        };
       }
     } else {
       // Never recorded: the number is all there is. `fn@` says closure, so
@@ -1387,7 +1399,32 @@ function closureIdentity(code, findex) {
   if (!b) return {};
   const sibs = closureSiblings(code, owner, b);
   const nth = sibs.indexOf(findex) + 1;
-  return nth ? { owner, nth, of: sibs.length } : {};
+  // And where it stands in the game's source, from the debug info: when the
+  // body is rewritten, this is what tells its successor among the owner's
+  // closures.
+  const at = debugPlace(code, code.byFindex.get(findex)).replace(/^ of /, '');
+  return nth ? { owner, nth, of: sibs.length, ...(at ? { at } : {}) } : {};
+}
+
+// Every closure a named function creates now, with its length and its place
+// in the source - the one nearest the place recorded for `rec` (same file,
+// nearest line) first, then the nearest in length to the recorded body.
+function ownerClosures(code, owner, rec = null) {
+  const byOwner = memo(code, 'closuresByOwner', () => {
+    const m = new Map();
+    for (const f of code.functions ?? []) {
+      if (code.fnNames?.has?.(f.findex)) continue;
+      const o = closureOwner(code, f.findex);
+      if (o) (m.get(o) ?? m.set(o, []).get(o)).push(f.findex);
+    }
+    return m;
+  });
+  const list = (byOwner.get(owner) ?? []).map((i) => ({ findex: i, ops: code.byFindex.get(i)?.ops.length ?? 0, at: debugPlace(code, code.byFindex.get(i)).replace(/^ of /, '') || null }));
+  const place = (s) => { const m = /^(.*):(\d+)$/.exec(String(s ?? '')); return m ? { file: m[1], line: Number(m[2]) } : null; };
+  const was = place(rec?.at);
+  const dist = (c) => { const p = place(c.at); return !was || !p || p.file !== was.file ? Infinity : Math.abs(p.line - was.line); };
+  const len = (c) => (Number.isInteger(rec?.ops) ? Math.abs(c.ops - rec.ops) : 0);
+  return list.sort((a, b) => dist(a) - dist(b) || len(a) - len(b) || a.findex - b.findex);
 }
 
 // Where a recorded closure is on this build: `hit`, or the `candidates` that
