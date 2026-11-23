@@ -19572,6 +19572,71 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// tools/lanes.mjs makes the working copies patch work is done in, and checks
+// a merged copy for conflict markers.
+group('tools/lanes.mjs: clone copies the objects and the two machine-local files a copy needs, and markers finds every conflict line in what git tracks');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-'));
+  const git = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', '-c', 'core.autocrlf=false', ...args],
+    { cwd, encoding: 'utf8' });
+  try {
+    ok('premise: git runs on this machine', git(dir, '--version').status === 0);
+    const src = join(dir, 'source');
+    mkdirSync(join(src, '.cache'), { recursive: true });
+    const { game } = steamFixture(join(dir, 'Steam'));
+    writeFileSync(join(src, '.gitignore'), '.cache/\n');
+    writeFileSync(join(src, 'a.mjs'), 'export const a = 1;\n');
+    writeFileSync(join(src, 'README.md'), 'A title\n===\n\nThree = under a heading are no marker.\n');
+    writeFileSync(join(src, '.cache', 'accepted-rows.json.gz'), gzipSync('{"rows":1}'));
+    writeFileSync(join(src, '.cache', 'game-path.txt'), `${game}\n`);
+    git(src, 'init', '-q');
+    git(src, 'add', '-A');
+    const committed = git(src, 'commit', '-q', '-m', 'base');
+    writeFileSync(join(src, 'a.mjs'), 'export const a = 2; // not committed\n');
+    const lane = join(dir, 'lane');
+    const c = toolRun('lanes.mjs', ['clone', src, lane], { FAREVER_DIR: '' });
+    ok('clone holds the source\'s last commit, not what is uncommitted in it, and says so', committed.status === 0 && c.status === 0
+      && readFileSync(join(lane, 'a.mjs'), 'utf8').replace(/\r\n/g, '\n') === 'export const a = 1;\n' && /1 uncommitted path/.test(c.stdout),
+      `${c.status}: ${c.stdout} ${c.stderr}`);
+    ok('...with the accepted rows copied, and .cache/game-path.txt written from the source\'s own', existsSync(join(lane, '.cache', 'accepted-rows.json.gz'))
+      && readFileSync(join(lane, '.cache', 'accepted-rows.json.gz')).equals(readFileSync(join(src, '.cache', 'accepted-rows.json.gz')))
+      && readFileSync(join(lane, '.cache', 'game-path.txt'), 'utf8') === `${game}\n`, c.stdout);
+    const objects = [];
+    const walk = (d) => {
+      for (const e of fsx.readdirSync(d, { withFileTypes: true })) {
+        if (e.isDirectory()) walk(join(d, e.name));
+        else objects.push(join(d, e.name));
+      }
+    };
+    walk(join(lane, '.git', 'objects'));
+    ok('...its objects copied, not hard links to the source\'s (which fail across drives)', objects.length > 0 && objects.every((p) => fsx.statSync(p).nlink === 1),
+      `${objects.length} objects`);
+    const otherGame = steamFixture(join(dir, 'Steam2')).game;
+    const lane2 = join(dir, 'lane2');
+    const c2 = toolRun('lanes.mjs', ['clone', src, lane2, '--game', otherGame], { FAREVER_DIR: '' });
+    const full = toolRun('lanes.mjs', ['clone', src, lane]);
+    const notRepo = toolRun('lanes.mjs', ['clone', join(dir, 'Steam'), join(dir, 'lane3')]);
+    ok('--game names the install written instead; a folder that is not empty, or a source that is no work tree, is refused', c2.status === 0
+      && readFileSync(join(lane2, '.cache', 'game-path.txt'), 'utf8') === `${otherGame}\n` && full.status === 1 && /is not empty/.test(full.stderr)
+      && notRepo.status === 1 && /not a git work tree/.test(notRepo.stderr) && !existsSync(join(dir, 'lane3')), `${c2.stderr} | ${full.stderr} | ${notRepo.stderr}`);
+
+    const clean = toolRun('lanes.mjs', ['markers', lane]);
+    ok('markers: a clean copy passes, and a heading underlined with three = is no marker', clean.status === 0
+      && /no conflict marker in the 3 tracked text files/.test(clean.stdout), clean.stdout + clean.stderr);
+    writeFileSync(join(lane, 'a.mjs'), ['<<<<<<< ours', 'export const a = 1;', '||||||| base', 'export const a = 0;', '=======', 'export const a = 3;', '>>>>>>> theirs', ''].join('\r\n'));
+    writeFileSync(join(lane, 'untracked.mjs'), '<<<<<<< ours\n=======\n>>>>>>> theirs\n');
+    const marked = toolRun('lanes.mjs', ['markers', lane]);
+    ok('...every marker line of a tracked file, CRLF or LF, by path and line, exit 1 - and a file git does not track is not read', marked.status === 1
+      && JSON.stringify(marked.stdout.trim().split(/\r?\n/)) === JSON.stringify(['a.mjs:1: <<<<<<< ours', 'a.mjs:3: ||||||| base', 'a.mjs:5: =======', 'a.mjs:7: >>>>>>> theirs'])
+      && /4 conflict marker line\(s\) in 1 tracked file/.test(marked.stderr), marked.stdout + marked.stderr);
+    const noGit = toolRun('lanes.mjs', ['markers', join(dir, 'Steam')]);
+    ok('...and a folder that is no git work tree is exit 2', noGit.status === 2, `${noGit.status} ${noGit.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- reading the capture ---------------------------------------------------
 group('capture: the probe log');
 if (on) try {
