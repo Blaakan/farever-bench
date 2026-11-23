@@ -22749,6 +22749,27 @@ if (on) try {
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }
+  // Gear worn from a level above the cap: 84 of the preview build's SHEET
+  // items sat at 30 to 50 under a MaxLevel of 28.
+  {
+    const gear = new Cdb({
+      sheets: [
+        { name: 'skill', columns: [col('id', '0')], lines: [] },
+        { name: 'unit', columns: [col('id', '0')], lines: [] },
+        { name: 'constant', columns: [col('id', '0'), col('v', '17')], lines: [{ id: 'MaxLevel', v: { int: 28 } }] },
+        { name: 'itemType', columns: [col('id', '0'), col('slot', '17')], lines: [
+          { id: 'Slot_Weapon', slot: { isSlot: true, displayCategory: 2 } }, { id: 'Sword', slot: { equippableOn: [{ ref: 'Slot_Weapon' }] } }] },
+        { name: 'itemType@slot', columns: [col('isSlot', '2'), col('displayCategory', '5:Left,Right,Weapons,Other'), col('equippableOn', '8')] },
+        { name: 'item', columns: [col('id', '0'), col('type', '6:itemType'), col('level', '3')], lines: [
+          { id: 'Sword_28', type: 'Sword', level: 28 }, { id: 'Sword_40', type: 'Sword', level: 40 }] },
+      ], customTypes: [],
+    }, { cdbSha: 'gear-cap', bootSha: null });
+    const gw = workList({ sheets: { item: { added: ['Sword_28', 'Sword_40'], removed: [], changed: [] } }, scripts: { added: [], removed: [], changed: [] }, schema: { sheets: {}, customTypes: {} } }, gear);
+    const at = (id) => gw.find((x) => x.id === id);
+    ok('worn gear at the level cap is a SHEET check; gear worn from above it is a note that says so',
+      at('Sword_28')?.needs === 'sheet' && at('Sword_40')?.needs === 'none' && /worn from level 40, above the level cap \(MaxLevel 28\)/.test(at('Sword_40').why),
+      JSON.stringify([at('Sword_28'), at('Sword_40')]));
+  }
 } catch (e) { crashed(e); }
 
 // --- drift: a list's entries by name, and a row the other side lacks ------------

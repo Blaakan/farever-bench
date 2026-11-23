@@ -3105,6 +3105,18 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         return ['model', `not worn, so there is no wearer to SHEET-check: a consumable carrying ${[k.stats.length ? `affixes on ${[...new Set(k.stats)].join(', ')}` : '', k.statuses.length ? `status ${[...new Set(k.statuses)].join(', ')}` : ''].filter(Boolean).join(' and ')} - it reaches a sheet only as a prebuff a snapshot may show`];
       }
       if (k.kind === 'other') return ['none', `not wearable combat gear (${k.type ?? 'no type'}): no slot the model fills, no affixes, no status - nothing a number depends on`];
+      // Worn from a level no character reaches on this build: the catalog
+      // offers a piece only from its row's level (catalog.mjs minLevel), and
+      // the cap is the data's own MaxLevel. 84 of the preview build's SHEET
+      // items sat at 30 to 50 under a cap of 28.
+      if (k.kind === 'gear') {
+        const lvl = newRows('item')?.get(id)?.level;
+        let cap = null;
+        try { cap = cdb.constant('MaxLevel'); } catch { /* no such constant: no cap to hold it to */ }
+        if (typeof lvl === 'number' && typeof cap === 'number' && lvl > cap) {
+          return ['none', `worn from level ${lvl}, above the level cap (MaxLevel ${cap}) - no character can wear it on this build, so there is nothing to SHEET-check until the cap reaches it`];
+        }
+      }
     }
     if (sheet === 'constant' && src && !named(id)) {
       const token = added ? clusterOf(id) : null;
