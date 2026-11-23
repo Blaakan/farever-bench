@@ -2,7 +2,9 @@
 // files.mjs - what tools/custody.mjs and tools/capture-archive.mjs share:
 // copying a file without ever writing over one, hashing as it goes; reading
 // a file back to check it; walking a folder; and the checks on where a copy
-// may go (not inside the source, not inside a git work tree).
+// may go (not inside the source, not inside Steam's folders, not inside a
+// git work tree) - judged where a path really is, links resolved. smoke.mjs
+// and lanes.mjs use the checks too.
 //
 // Nothing here deletes, moves or renames anything. A copy opens its target
 // with 'wx', so a file that is already there is an error, never overwritten.
@@ -13,8 +15,9 @@ import {
   linkSync,
 } from 'node:fs';
 import * as fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { join, dirname, resolve, relative, isAbsolute, parse as parsePath } from 'node:path';
+import { join, dirname, basename, resolve, relative, isAbsolute, sep, parse as parsePath } from 'node:path';
 
 const CHUNK = 8 * 1024 * 1024;
 
@@ -109,19 +112,50 @@ export function walkFiles(root, skip = () => null) {
   return { files, left, links };
 }
 
-/** Whether `child` is `parent` or inside it (case-insensitive where the platform is). */
+/**
+ * Where a path really is: its nearest folder that exists, read back from the
+ * file system with every symbolic link, junction and subst drive on the way
+ * resolved, and the part that does not exist yet put back on. A path is
+ * judged by this, never by its spelling - a junction spelled anywhere can
+ * lead into the install.
+ */
+export function realOf(path) {
+  let dir = resolve(path);
+  const tail = [];
+  for (;;) {
+    try {
+      return join(fs.realpathSync.native(dir), ...tail);
+    } catch {
+      const up = dirname(dir);
+      if (up === dir) return resolve(path);
+      tail.unshift(basename(dir));
+      dir = up;
+    }
+  }
+}
+
+/** Whether `child` is `parent` or inside it, where both really are (case-insensitive where the platform is). */
 export function isInside(child, parent) {
-  const rel = relative(resolve(parent), resolve(child));
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  const rel = relative(realOf(parent), realOf(child));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+/** Every folder at or above `path`, where it really is, named steamapps: Steam's own, under a library or its own folder. */
+export function steamappsAbove(path) {
+  const out = [];
+  for (let dir = realOf(path); ; dir = dirname(dir)) {
+    if (basename(dir).toLowerCase() === 'steamapps') out.push(dir);
+    if (dirname(dir) === dir) return out;
+  }
 }
 
 /**
- * The git work tree a path is in - the nearest folder at or above it that
- * holds a .git (a folder, or the file a worktree or submodule has) - or null.
- * The path itself need not exist yet.
+ * The git work tree a path is in - the nearest folder at or above where it
+ * really is that holds a .git (a folder, or the file a worktree or submodule
+ * has) - or null. The path itself need not exist yet.
  */
 export function gitWorkTreeOf(path) {
-  let dir = resolve(path);
+  let dir = realOf(path);
   const top = parsePath(dir).root;
   for (;;) {
     if (existsSync(join(dir, '.git'))) return dir;
@@ -130,6 +164,19 @@ export function gitWorkTreeOf(path) {
     if (up === dir) return null;
     dir = up;
   }
+}
+
+/**
+ * Whether the git work tree `tree` ignores the folder `path` whole - asked
+ * of git as a folder (`check-ignore <path>/`), so a pattern that matches
+ * some of the files in it does not count. False when it does not, or when
+ * git cannot say.
+ */
+export function gitIgnoresFolder(tree, path) {
+  const rel = relative(realOf(tree), realOf(path)).split(sep).join('/');
+  if (!rel || rel === '..' || rel.startsWith('../') || isAbsolute(rel)) return false;
+  const r = spawnSync('git', ['-C', tree, 'check-ignore', '-q', `${rel}/`], { encoding: 'utf8', windowsHide: true });
+  return r.status === 0;
 }
 
 /** Free bytes on the volume that holds `path` (or its nearest existing parent), or null where Node cannot say. */

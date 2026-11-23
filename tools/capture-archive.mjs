@@ -25,8 +25,11 @@
 // game still running) is said.
 //
 // PRIVATE. The logs carry other players' names and the account's ids, so a
-// --to inside a git work tree is refused, as is one inside the install or
-// its Steam library. Never share or commit the archive.
+// --to inside a git work tree is refused, as is one inside the install, any
+// steamapps folder above it or Steam's own folder - where the path really
+// is, a junction or a link followed. Never share or commit the archive. An
+// earlier archive's record names its files; one whose path would lead out
+// of that archive is never linked to.
 //
 // Read-only on the install: nothing in it is deleted, moved or changed.
 // Exit 0 when every file was archived and checked; 1 when there was nothing
@@ -35,10 +38,10 @@
 // ---------------------------------------------------------------------------
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { findGame, isGameDir } from '../src/lib/game.mjs';
 import { steamState } from '../src/lib/steam.mjs';
-import { copyHashed, gitWorkTreeOf, hashFile, human, isInside, localDate, tryLink } from './lib/files.mjs';
+import { copyHashed, gitWorkTreeOf, hashFile, human, isInside, localDate, steamappsAbove, tryLink } from './lib/files.mjs';
 
 const USAGE = 'usage: node tools/capture-archive.mjs --to <archive root> [--game <dir>] [--steam <steam folder>] [--dry-run]';
 const MANIFEST = 'capture-archive.json';
@@ -84,9 +87,8 @@ if (tree) {
     + 'the archive is private, and goes in a folder outside every repository.');
 }
 if (isInside(root, game)) refuse(`--to ${root} is inside the install ${game} - the archive goes outside the game folder`);
-const steamapps = dirname(dirname(game));
-if (basename(steamapps).toLowerCase() === 'steamapps' && isInside(root, steamapps)) {
-  refuse(`--to ${root} is inside the Steam library's ${steamapps} - Steam manages that folder`);
+for (const steamapps of steamappsAbove(game)) {
+  if (isInside(root, steamapps)) refuse(`--to ${root} is inside the Steam library's ${steamapps} - Steam manages that folder`);
 }
 
 // --- what a session leaves ---------------------------------------------------------
@@ -121,6 +123,12 @@ const total = files.reduce((a, f) => a + f.size, 0);
 
 // --- where ---------------------------------------------------------------------------
 const state = steamState(game, { steamRoot: opts.steam });
+if (state.files.steamRoot && isInside(root, state.files.steamRoot)) {
+  refuse(`--to ${root} is inside Steam's own folder ${state.files.steamRoot} - Steam manages that folder`);
+}
+if (state.files.library && isInside(root, join(state.files.library, 'steamapps'))) {
+  refuse(`--to ${root} is inside the Steam library's ${join(state.files.library, 'steamapps')} - Steam manages that folder`);
+}
 const build = state.installed?.buildid ?? 'unknown';
 const base = `${localDate()}_build-${build}`;
 let name = base;
@@ -150,7 +158,13 @@ if (existsSync(root)) {
     }
     for (const e of Array.isArray(m?.files) ? m.files : []) {
       if (typeof e?.sha256 !== 'string' || typeof e?.path !== 'string') continue;
-      const abs = join(root, n, ...e.path.split('/'));
+      // The record is a file anyone can edit: a path that climbs out of its
+      // archive - "..", a drive, a link - could name the install's live log,
+      // and a link to that is no copy.
+      const parts = e.path.split(/[\\/]/);
+      if (isAbsolute(e.path) || parts.some((p) => p === '' || p === '.' || p === '..' || /^[A-Za-z]:/.test(p))) continue;
+      const abs = join(root, n, ...parts);
+      if (!isInside(abs, join(root, n)) || !isInside(abs, root) || isInside(abs, game)) continue;
       if (!held.has(`${e.size}:${e.sha256}`)) held.set(`${e.size}:${e.sha256}`, { abs, at: `${n}/${e.path}` });
     }
   }

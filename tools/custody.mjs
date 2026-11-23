@@ -39,8 +39,9 @@
 // build or manifest cannot be told - unless --buildid and --manifest say it,
 // for a download_depot folder (no app manifest stands above one; a value
 // that contradicts Steam's is refused); a --to inside the install, inside
-// its Steam library's steamapps folder or inside a git work tree; too little
-// free space.
+// any steamapps folder above it, inside Steam's own folder or inside a git
+// work tree - where the path really is, a junction or a link followed; too
+// little free space.
 //
 // The copy is checked: every file is read back against the hash taken while
 // it was copied, every source file against the size and time it had before,
@@ -51,11 +52,11 @@
 // ---------------------------------------------------------------------------
 
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { findGame, isGameDir } from '../src/lib/game.mjs';
 import { steamState } from '../src/lib/steam.mjs';
 import { loadCdb } from '../src/cdb.mjs';
-import { copyHashed, freeBytes, gitWorkTreeOf, hashFile, human, isInside, localDate, walkFiles } from './lib/files.mjs';
+import { copyHashed, freeBytes, gitWorkTreeOf, hashFile, human, isInside, localDate, steamappsAbove, walkFiles } from './lib/files.mjs';
 
 const USAGE = [
   'usage: node tools/custody.mjs --to <custody root> [--game <dir>] [--steam <steam folder>] [--dry-run]',
@@ -128,15 +129,20 @@ const root = resolve(opts.to);
 
 // --- where the copy may go -------------------------------------------------------
 if (isInside(root, game)) refuse(`--to ${root} is inside the install ${game} - the copy would land in what it copies`);
-const steamapps = dirname(dirname(game));
-if (basename(steamapps).toLowerCase() === 'steamapps' && isInside(root, steamapps)) {
-  refuse(`--to ${root} is inside the Steam library's ${steamapps} - Steam manages that folder`);
+for (const steamapps of steamappsAbove(game)) {
+  if (isInside(root, steamapps)) refuse(`--to ${root} is inside the Steam library's ${steamapps} - Steam manages that folder`);
 }
 const tree = gitWorkTreeOf(root);
 if (tree) refuse(`--to ${root} is inside the git work tree ${tree} - the game's files are Shiro Games', never committed; keep custody outside any repository`);
 
 // --- which build -----------------------------------------------------------------
 const state = steamState(game, { steamRoot: opts.steam });
+if (state.files.steamRoot && isInside(root, state.files.steamRoot)) {
+  refuse(`--to ${root} is inside Steam's own folder ${state.files.steamRoot} - Steam manages that folder`);
+}
+if (state.files.library && isInside(root, join(state.files.library, 'steamapps'))) {
+  refuse(`--to ${root} is inside the Steam library's ${join(state.files.library, 'steamapps')} - Steam manages that folder`);
+}
 const inst = state.installed;
 if (inst?.updatePending) refuse(`Steam is not done with ${game}: ${inst.pendingWhy.join('; ')}. Let the update finish, then copy.`);
 const pick = (flag, given, fromSteam, what) => {
@@ -157,11 +163,18 @@ function buildDate() {
   if (opts.date) return { date: opts.date, from: '--date' };
   const first = state.installs.find((e) => e.buildid === buildid);
   if (first) return { date: first.at.slice(0, 10), from: `Steam's content log: installed ${first.at}` };
+  // Said with the date that stands in for it: the day this machine installed
+  // the build is what the folder's name means, and the log that knows it
+  // could not be read.
+  const unread = state.missing.filter((m) => /content log/.test(m));
+  const instead = unread.length ? ` - not the day it was installed: missing ${unread.join('; ')}` : '';
   for (const [name, b] of Object.entries(state.branches ?? {})) {
     const when = b.buildid === buildid ? (b.timebuildupdated ?? b.timeupdated) : null;
-    if (when) return { date: localDate(Date.parse(when)), from: `appinfo.vdf: the ${name} branch got this build at ${when}` };
+    if (when) return { date: localDate(Date.parse(when)), from: `appinfo.vdf: the ${name} branch got this build at ${when}${instead}` };
   }
-  if (inst?.buildid === buildid && inst.lastUpdated) return { date: localDate(Date.parse(inst.lastUpdated)), from: `the app manifest's LastUpdated, ${inst.lastUpdated}` };
+  if (inst?.buildid === buildid && inst.lastUpdated) {
+    return { date: localDate(Date.parse(inst.lastUpdated)), from: `the app manifest's LastUpdated, ${inst.lastUpdated}${instead}` };
+  }
   return null;
 }
 const dated = buildDate();

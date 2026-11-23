@@ -15,22 +15,29 @@
 //         own answer: --game, else FAREVER_DIR, else the source's
 //         .cache/game-path.txt, else the same search every tool makes). The
 //         clone holds the source's last commit: uncommitted changes in the
-//         source are counted and said, not carried. Refuses a <dir> that
-//         exists and is not empty.
+//         source are counted and said, not carried - asked without the
+//         index lock, so the source's .git is never written. Refuses a <dir>
+//         that exists and is not empty, one inside a git work tree that does
+//         not ignore it (git add -A there would take the lane in as an
+//         embedded repository), and one inside a game install or a
+//         steamapps folder.
 //
-// markers every file git tracks in <dir> that holds a conflict marker line -
-//         a line starting "<<<<<<< ", "||||||| " (diff3's base) or ">>>>>>> ",
-//         or a line that is exactly "=======" - printed as path:line. Binary
-//         files (a NUL byte) are passed over. Exit 1 when any is found, 0
-//         when none, 2 when <dir> is not a git work tree. A Markdown heading
-//         underlined with exactly seven '=' reads as a marker too: rewrite
-//         the underline.
+// markers every file in <dir> git tracks, or would take in (new and not
+//         ignored: what a merge wrote before `git add`), that holds a
+//         conflict marker line - a line starting "<<<<<<< ", "||||||| "
+//         (diff3's base) or ">>>>>>> ", or a line that is exactly "=======" -
+//         printed as path:line, once each, however many stages an unmerged
+//         path has in the index. Binary files (a NUL byte) are passed over.
+//         Exit 1 when any is found, 0 when none, 2 when <dir> is not a git
+//         work tree. A Markdown heading underlined with exactly seven '='
+//         reads as a marker too: rewrite the underline.
 // ---------------------------------------------------------------------------
 
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { findGame, isGameDir } from '../src/lib/game.mjs';
+import { gitIgnoresFolder, gitWorkTreeOf, realOf, steamappsAbove } from './lib/files.mjs';
 
 const USAGE = [
   'usage: node tools/lanes.mjs clone <repo> <dir> [--game <install>]',
@@ -74,10 +81,23 @@ if (cmd === 'clone') {
   const dir = resolve(pos[1]);
   if (!existsSync(join(repo, '.git'))) refuse(`${repo} is not a git work tree (no .git in it) - clone takes the repository's folder`);
   if (existsSync(dir) && readdirSync(dir).length) refuse(`${dir} exists and is not empty - a lane is cloned into a new folder`);
+  const tree = gitWorkTreeOf(dir);
+  if (tree && !gitIgnoresFolder(tree, dir)) {
+    refuse(`${dir} is inside the git work tree ${tree}, which does not ignore it - git add -A there would take the lane in as an embedded repository; `
+      + 'clone it outside, or into a folder that tree ignores');
+  }
+  for (let at = realOf(dir); ; at = dirname(at)) {
+    if (isGameDir(at)) refuse(`${dir} is inside the game install ${at} - nothing is written in the game folder`);
+    if (dirname(at) === at) break;
+  }
+  const steamapps = steamappsAbove(dir);
+  if (steamapps.length) refuse(`${dir} is inside ${steamapps[0]} - Steam manages that folder`);
 
   const head = git(repo, ['rev-parse', 'HEAD']);
   if (head.status !== 0) refuse(`git cannot read ${repo}: ${String(head.stderr).trim()}`);
-  const dirty = git(repo, ['status', '--porcelain']).stdout.split('\n').filter(Boolean).length;
+  // --no-optional-locks: status refreshes the index and writes it back when
+  // it can take the lock; the source may be a tree nothing may write in.
+  const dirty = git(repo, ['--no-optional-locks', 'status', '--porcelain']).stdout.split('\n').filter(Boolean).length;
   const r = spawnSync('git', ['clone', '--no-hardlinks', repo, dir], { encoding: 'utf8', windowsHide: true });
   if (r.status !== 0) refuse(`git clone failed:\n${String(r.stderr).trim()}`);
   console.log(`lanes: cloned ${repo} at ${head.stdout.trim().slice(0, 12)} into ${dir} (objects copied, no hard links)`);
@@ -130,13 +150,15 @@ if (cmd === 'clone') {
 if (cmd === 'markers') {
   if (rest.length !== 1 || rest[0].startsWith('--')) usage('markers takes <dir>');
   const dir = resolve(rest[0]);
-  const ls = git(dir, ['ls-files', '-z']);
+  // What git tracks, and what it would take in that is new and not ignored.
+  // An unmerged path is listed once per stage: each is read once.
+  const ls = git(dir, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
   if (ls.status !== 0) refuse(`${dir} is not a git work tree: ${String(ls.stderr).trim()}`, 2);
   const MARK = /^(?:<{7} |\|{7} |>{7} |={7}$)/;
   const found = [];
   const files = new Set();
   let read = 0;
-  for (const rel of ls.stdout.split('\0').filter(Boolean)) {
+  for (const rel of [...new Set(ls.stdout.split('\0').filter(Boolean))]) {
     let buf;
     try {
       buf = readFileSync(join(dir, rel));
@@ -154,10 +176,10 @@ if (cmd === 'markers') {
   }
   for (const f of found) console.log(f);
   if (found.length) {
-    console.error(`lanes: ${found.length} conflict marker line(s) in ${files.size} tracked file(s) of ${dir}`);
+    console.error(`lanes: ${found.length} conflict marker line(s) in ${files.size} file(s) of ${dir} (tracked, or new and not ignored)`);
     process.exit(1);
   }
-  console.log(`lanes: no conflict marker in the ${read} tracked text files of ${dir}`);
+  console.log(`lanes: no conflict marker in the ${read} text files of ${dir} (tracked, or new and not ignored)`);
   process.exit(0);
 }
 

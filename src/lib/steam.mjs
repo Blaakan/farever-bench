@@ -29,11 +29,14 @@
 //   readContentLog(path, appid)        [{at, kind, buildid, manifest, branch}]
 //   locateSteam(gameDir, {steamRoot})  where those files are for an install
 //   steamState(gameDir, {steamRoot})   all of it, and a verdict:
-//       live         the public branch, at the build Steam lists as live
+//       live         the public branch, at the build Steam lists as live,
+//                    and Steam done with the install
 //       live-behind  the public branch, and Steam lists a newer live build
 //       preview      a branch other than public (a test build)
 //       unknown      something needed is missing or unreadable - `missing`
-//                    and `why` say what
+//                    and `why` say what - or Steam is still at work on a
+//                    public install (a branch switch, a commit, a
+//                    validation, a paused download)
 //
 // Read-only. Nothing here throws on a missing file: it says what is missing.
 // The one refusal is a file in a format this reader does not know -
@@ -379,9 +382,16 @@ export function readAppInfo(vdfPath, appid = APP_ID) {
       p = z + 1;
     }
   }
+  // The app list ends with an app id of 0 (in v29, just before the string
+  // table): a list that stops without it was cut, and an app missing from it
+  // cannot be told from an app the file never held.
+  let closed = false;
   while (off + 4 <= end) {
     const app = b.readUInt32LE(off);
-    if (app === 0) break;
+    if (app === 0) {
+      closed = true;
+      break;
+    }
     if (off + 8 > end) throw bad(`app ${app}'s entry is cut short`);
     const size = b.readUInt32LE(off + 4);
     const next = off + 8 + size;
@@ -411,6 +421,7 @@ export function readAppInfo(vdfPath, appid = APP_ID) {
     }
     off = next;
   }
+  if (!closed) throw bad('the app list stops without its end marker - the file is cut short');
   out.error = `app ${id} is not in it`;
   return out;
 }
@@ -433,7 +444,10 @@ export function readAppInfo(vdfPath, appid = APP_ID) {
  * the same instant read in this machine's zone. `branch` on an install is
  * the last branch the log changed to before it, or `branchAtStart` (null:
  * not known) when no line above it says. Never throws: an unreadable file is
- * an empty list whose `error` says why.
+ * an empty list whose `error` says why - and a log whose lines about the app
+ * stop being in the [YYYY-MM-DD HH:MM:SS] shape this reader knows (none of
+ * them is, or the last of them is not: Steam changed how it writes them)
+ * says so in `error` too, rather than seem to say nothing more.
  */
 export function readContentLog(path, appid = APP_ID, { branchAtStart = null, depot = DEPOT_ID } = {}) {
   const events = [];
@@ -452,10 +466,16 @@ export function readContentLog(path, appid = APP_ID, { branchAtStart = null, dep
   const DEPOTS = new RegExp(`^AppID ${id} (user )?config changed : updated depots (.*)$`);
   const tag = `AppID ${id} `;
   let branch = branchAtStart;
+  let named = 0;
+  let shaped = 0;
+  let lastShaped = true;
   for (const line of text.split(/\r?\n/)) {
     if (!line.includes(tag)) continue;
+    named++;
     const m = LINE.exec(line);
+    lastShaped = !!m;
     if (!m) continue;
+    shaped++;
     const at = `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}`;
     const ms = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
     const msg = m[7].trim();
@@ -474,6 +494,14 @@ export function readContentLog(path, appid = APP_ID, { branchAtStart = null, dep
         depotIds: x[2].split(/[\s,]+/).filter((d) => /^\d+$/.test(d)), user: !!x[1],
       });
     }
+  }
+  // A Steam client that writes its lines another way leaves the old ones
+  // above the new: the last line about the app tells, not the count.
+  if (named > 0 && shaped === 0) {
+    events.error = `${named} line${named === 1 ? ' names' : 's name'} AppID ${id} and none has the [YYYY-MM-DD HH:MM:SS] shape this reader knows`;
+  } else if (!lastShaped) {
+    events.error = `the last of the ${named} lines that name AppID ${id} is not in the [YYYY-MM-DD HH:MM:SS] shape this reader knows, `
+      + `and ${named - shaped} like it were passed over - what Steam wrote since it changed shape is not read`;
   }
   return events;
 }
@@ -629,6 +657,7 @@ export function steamState(gameDir, { steamRoot = null, appid = APP_ID, depot = 
   const before = where.contentLogPrevious ? readContentLog(where.contentLogPrevious, appid, { depot }) : [];
   const lastBranch = [...before].reverse().find((e) => e.kind === 'beta-changed')?.branch ?? null;
   const after = where.contentLog ? readContentLog(where.contentLog, appid, { branchAtStart: lastBranch, depot }) : [];
+  if (before.error) missing.push(`a readable content log (${where.contentLogPrevious}: ${before.error})`);
   if (after.error) missing.push(`a readable content log (${where.contentLog}: ${after.error})`);
   const installs = [...before, ...after].filter((e) => e.kind === 'installed')
     .map(({ at, buildid, manifest, branch }) => ({ at, buildid, manifest, branch }));
@@ -655,8 +684,12 @@ export function steamState(gameDir, { steamRoot = null, appid = APP_ID, depot = 
     verdict = 'unknown';
     why = `build ${installed.buildid} from the public branch, but the live build cannot be told - missing ${missing.join('; ') || 'the public branch\'s build'}`;
   } else if (live.buildid === installed.buildid) {
-    verdict = 'live';
-    why = `build ${installed.buildid} from the public branch, the build Steam lists as live${refreshed}`;
+    // The live build by its manifest - and, while Steam is still switching
+    // the branch, committing, validating or paused half way, not yet what
+    // the folder holds.
+    verdict = installed.updatePending ? 'unknown' : 'live';
+    why = `build ${installed.buildid} from the public branch, the build Steam lists as live${refreshed}`
+      + (installed.updatePending ? ' - but what the folder holds cannot be told until Steam is done with it' : '');
   } else if (Number(live.buildid) > Number(installed.buildid)) {
     verdict = 'live-behind';
     why = `build ${installed.buildid} from the public branch, but Steam lists ${live.buildid} as the live build${refreshed}: an update is waiting`;

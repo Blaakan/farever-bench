@@ -12,10 +12,12 @@
 // and every other branch Steam lists, when appinfo.vdf was last refreshed,
 // and the verdict:
 //
-//   live         the public branch, at the build Steam lists as live
+//   live         the public branch, at the build Steam lists as live, and
+//                Steam done with the install
 //   live-behind  the public branch, and Steam lists a newer live build
 //   preview      a test branch - never accept or release on it as live
-//   unknown      something is missing; the output says what
+//   unknown      something is missing, or Steam is still at work on the
+//                install; the output says what
 //
 // --require exits 1 unless the verdict is one of those named (so a script
 // can stop on anything but `live`). --json prints the whole state. --steam

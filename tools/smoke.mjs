@@ -24,7 +24,10 @@
 //     properties of", ...) printed as if it were a refusal
 //   - a template marker (::ref_name::, ::ref1_damage%::), the bare word
 //     undefined, NaN or Infinity, or [object Object], anywhere outside
-//     "double-quoted" text (where the bench quotes a row's own text)
+//     "double-quoted" text (where the bench quotes a row's own text) - in a
+//     JSON stdout or --json file, in any string of it, a key or a value, and
+//     outside the quotes inside that string (a file that holds the game's
+//     own rows, as update --json writes, is not judged)
 //   - a fetch the network guard refused
 //   - a --json file it was told to write that is missing or not JSON
 //
@@ -35,13 +38,18 @@
 // imported (the class the bench's refusal names, then that class), and every
 // dump with something equipped gives a character for verify, bin/capture.mjs
 // and the capture tools - those only where the install holds the HLX probe's
-// bench-probe.csv. --quick leaves out optimize, rotation, weapons and layouts
+// bench-probe.csv. A run that others are built from (the import of a dump,
+// the rotation refusal that names a weapon pair) FAILS when its output no
+// longer names what they need, and a run --only asks for that never ran
+// fails too. --quick leaves out optimize, rotation, weapons and layouts
 // (minutes each); --only takes run names, comma-separated, a trailing * for
 // a prefix, and --list prints them. --repo runs another tree's bench and
 // tools (a lane, or a stand-in in the suite); --timeout caps every run's
 // timeout, in seconds. The outputs carry the install's capture rows, which
 // name other players: keep --out private (the default, bench-smoke-<time>/
-// in the current folder, is git-ignored).
+// in the current folder, is git-ignored). An --out inside the install, a
+// steamapps folder above it, Steam's own folder, or a git work tree that
+// does not ignore it is refused.
 // ---------------------------------------------------------------------------
 
 import { spawnSync } from 'node:child_process';
@@ -50,7 +58,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findGame, isGameDir } from '../src/lib/game.mjs';
 import { steamState } from '../src/lib/steam.mjs';
-import { isInside } from './lib/files.mjs';
+import { gitIgnoresFolder, gitWorkTreeOf, isInside, steamappsAbove } from './lib/files.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const USAGE = 'usage: node tools/smoke.mjs [--game <dir>] [--out <dir>] [--quick] [--only <name,name*,...>] [--repo <dir>] [--timeout <s>] [--list]';
@@ -144,13 +152,20 @@ function plan() {
     ...['sheet-warrior.json', 'sheet-full.json', 'sheet-minimal.json', 'combat-log.jsonl'].map((n) => R(`import-${n}`, BENCH, ['import', ex(n)])),
     R('import-check-sheet-warrior.json', BENCH, ['import', ex('sheet-warrior.json'), '--check']),
     R('import-check-combat-log.jsonl', BENCH, ['import', ex('combat-log.jsonl'), '--check']),
+    // `then` builds a run's follow-ups from its output: {runs, problem}, the
+    // problem failing the run when its output no longer names what they need.
     ...dumps.map((dump) => R(`import-dump-${dump.label}`, BENCH, ['import', dump.path], {
       refuses: /does not say which class|lists nothing equipped/, mayPass: true,
       yields: [`import-dump-${dump.label}-class`],
       then: (res) => {
         const m = /every weapon it lists fits an? (\w+)|its weapons fit an? (\w+)/.exec(res.stderr);
         const cls = m?.[1] ?? m?.[2];
-        return cls ? [R(`import-dump-${dump.label}-class`, BENCH, ['import', dump.path, '--class', cls])] : [];
+        if (cls) return { runs: [R(`import-dump-${dump.label}-class`, BENCH, ['import', dump.path, '--class', cls])], problem: null };
+        return {
+          runs: [],
+          problem: /does not say which class/.test(res.stderr)
+            ? `the refusal names no class the dump's weapons fit, so import-dump-${dump.label}-class cannot run` : null,
+        };
       },
     })),
     R('submit-dry', BENCH, ['submit', '--import', ex('sheet-warrior.json'), '--log', ex('combat-log.jsonl')]),
@@ -171,9 +186,11 @@ function plan() {
     R('questlog-help', 'tools/questlog-import.mjs', ['--help']),
     R('release-check', 'tools/release.mjs', ['--check'], { refuses: /^release: /m, mayPass: true }),
     R('update', BENCH, ['update'], { timeout: 600 }),
-    R('update-json', BENCH, ['update', '--json'], { timeout: 600, writes: ['bench-drift.json'] }),
+    // What these write holds the game's own rows, templates and all: it is
+    // held to being JSON, and its text is not judged.
+    R('update-json', BENCH, ['update', '--json'], { timeout: 600, writes: ['bench-drift.json'], rawRows: true }),
     R('update-reanchor', BENCH, ['update', '--reanchor'], { timeout: 600 }),
-    R('update-reanchor-json', BENCH, ['update', '--reanchor', '--json'], { timeout: 600, writes: ['bench-reanchor.json'] }),
+    R('update-reanchor-json', BENCH, ['update', '--reanchor', '--json'], { timeout: 600, writes: ['bench-reanchor.json'], rawRows: true }),
     R('update-row-unit', BENCH, ['update', '--row', 'unit:Warrior']),
     R('unknown-flag', BENCH, ['classes', '--bogus-flag', '1'], { refuses: /^unknown flag --bogus-flag/m }),
     R('unknown-flag-opt', BENCH, ['sheet', '--class', 'Warrior', '--restart', '1'], { refuses: /^unknown flag --restart - did you mean --restarts\?/m }),
@@ -212,13 +229,16 @@ function plan() {
         const profile = /--profile (\S+)/.exec(res.stderr)?.[1];
         const w1 = pins.find((p) => p.startsWith('weapon1='))?.slice(8);
         const w2 = pins.find((p) => p.startsWith('weapon2='))?.slice(8);
-        if (!w1) return [];
-        return [
-          R('rotation-warrior', BENCH, (d) => ['rotation', '--class', 'Warrior', ...(profile ? ['--profile', profile] : []), ...pins.flatMap((p) => ['--pin', p]),
-            '--rounds', '1', '--restarts', '2', '--validate', '1', '--json', join(d, 'rotation.json')], { heavy: true, timeout: 1800, writes: ['rotation.json'] }),
-          ...(w2 ? [R('layouts-warrior', BENCH, (d) => ['layouts', '--class', 'Warrior', '--main', w1, '--arsenal', w2, '--restarts', '1', '--lookahead', '0',
-            '--out', join(d, 'layouts')], { heavy: true, timeout: 3600 })] : []),
-        ];
+        if (!w1) return { runs: [], problem: 'the refusal names no --pin weapon1=<id>, so rotation-warrior and layouts-warrior cannot run' };
+        return {
+          runs: [
+            R('rotation-warrior', BENCH, (d) => ['rotation', '--class', 'Warrior', ...(profile ? ['--profile', profile] : []), ...pins.flatMap((p) => ['--pin', p]),
+              '--rounds', '1', '--restarts', '2', '--validate', '1', '--json', join(d, 'rotation.json')], { heavy: true, timeout: 1800, writes: ['rotation.json'] }),
+            ...(w2 ? [R('layouts-warrior', BENCH, (d) => ['layouts', '--class', 'Warrior', '--main', w1, '--arsenal', w2, '--restarts', '1', '--lookahead', '0',
+              '--out', join(d, 'layouts')], { heavy: true, timeout: 3600 })] : []),
+          ],
+          problem: w2 ? null : 'the refusal names no --pin weapon2=<id>, so layouts-warrior cannot run',
+        };
       },
     }),
   );
@@ -250,6 +270,19 @@ const stamp = new Date();
 const p2 = (n) => String(n).padStart(2, '0');
 const out = resolve(opts.out ?? `bench-smoke-${stamp.getFullYear()}${p2(stamp.getMonth() + 1)}${p2(stamp.getDate())}-${p2(stamp.getHours())}${p2(stamp.getMinutes())}${p2(stamp.getSeconds())}`);
 if (isInside(out, game)) usage(`--out ${out} is inside the install ${game} - nothing is written in the game folder; run from another folder or give --out`);
+const state = steamState(game);
+for (const steamapps of [...steamappsAbove(game), ...(state.files.library ? [join(state.files.library, 'steamapps')] : [])]) {
+  if (isInside(out, steamapps)) usage(`--out ${out} is inside the Steam library's ${steamapps} - Steam manages that folder; give another --out`);
+}
+if (state.files.steamRoot && isInside(out, state.files.steamRoot)) {
+  usage(`--out ${out} is inside Steam's own folder ${state.files.steamRoot} - Steam manages that folder; give another --out`);
+}
+// The runs hold capture rows that name other players: in a repository, only
+// where git ignores the folder whole (the default bench-smoke-*/ is).
+const tree = gitWorkTreeOf(out);
+if (tree && !gitIgnoresFolder(tree, out)) {
+  usage(`--out ${out} is inside the git work tree ${tree} and not ignored by it - the runs name other players; give an --out outside it, or one it ignores`);
+}
 if (existsSync(join(out, 'smoke.json'))) usage(`${out} already holds a smoke run - give another --out`);
 mkdirSync(join(out, 'runs'), { recursive: true });
 
@@ -311,6 +344,49 @@ function scanText(stream, text, problems) {
     if (count) problems.push(`${what}${count > 1 ? ` x${count}` : ''} (${first.hit}) - ${stream} line ${first.line}: ${first.text}`);
   }
 }
+// JSON is quoted text throughout - every value stands in "..." - so the
+// quote rule would pass a raw template that is a value of its own ("name":
+// "::ref_name::") unseen. JSON is read as JSON: each string in it, key or
+// value, is scanned as a line of its own, the quotes inside it (a row's own
+// text the bench quotes) still passed over.
+function scanJson(stream, value, problems) {
+  const strings = [];
+  const walk = (v, at) => {
+    if (typeof v === 'string') strings.push({ at, s: v });
+    else if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${at}[${i}]`));
+    else if (v && typeof v === 'object') {
+      for (const [k, x] of Object.entries(v)) {
+        strings.push({ at: `${at}, the key ${JSON.stringify(k).slice(0, 60)}`, s: k });
+        walk(x, `${at}.${k}`);
+      }
+    }
+  };
+  walk(value, '$');
+  for (const [what, re] of WORDS) {
+    let count = 0;
+    let first = null;
+    for (const { at, s } of strings) {
+      const hits = unquote(s).match(re);
+      if (!hits) continue;
+      count += hits.length;
+      if (!first) first = { at, hit: hits[0], text: `${s.slice(0, 140).trim()}${s.length > 140 ? '...' : ''}` };
+    }
+    if (count) problems.push(`${what}${count > 1 ? ` x${count}` : ''} (${first.hit}) - ${stream} at ${first.at}: ${first.text}`);
+  }
+}
+// A stdout that is JSON is read as JSON; any other, line by line.
+function scanOut(stream, text, problems) {
+  if (/^\s*[[{]/.test(text)) {
+    let value;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      value = undefined;
+    }
+    if (value !== undefined) return scanJson(stream, value, problems);
+  }
+  return scanText(stream, text, problems);
+}
 const firstLine = (s) => String(s).split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? '';
 
 function judge(run, res, dir) {
@@ -334,7 +410,7 @@ function judge(run, res, dir) {
     const line = stderr.split(/\r?\n/).find((l) => INTERNAL.test(l)).trim();
     problems.push(`an internal error printed as if it were a refusal: ${line.slice(0, 160)}`);
   }
-  scanText('stdout', stdout, problems);
+  (run.rawRows ? scanText : scanOut)('stdout', stdout, problems);
   scanText('stderr', stderr, problems);
   if (stderr.includes(GUARD_TAG)) problems.push(`reached for the network: ${stderr.split(/\r?\n/).find((l) => l.includes(GUARD_TAG)).trim()}`);
   if (res.status === 0) {
@@ -342,11 +418,14 @@ function judge(run, res, dir) {
       const p = join(dir, w);
       if (!existsSync(p)) problems.push(`wrote no ${w}: the --json it was given was taken and not acted on`);
       else {
+        let value;
         try {
-          JSON.parse(readFileSync(p, 'utf8'));
+          value = JSON.parse(readFileSync(p, 'utf8'));
         } catch (e) {
           problems.push(`${w} is not JSON: ${e.message}`);
+          continue;
         }
+        if (!run.rawRows) scanJson(w, value, problems);
       }
     }
     if (run.stdoutJson) {
@@ -361,7 +440,6 @@ function judge(run, res, dir) {
 }
 
 // --- the run ------------------------------------------------------------------------------
-const state = steamState(game);
 console.log(`smoke: ${opts.repo} against ${game}`);
 console.log(`  steam: ${state.verdict} - ${state.why}`);
 console.log(`  ${characters.length} character(s) from the modkit's dumps; ${hasCapture ? 'a probe capture' : 'no probe capture: the capture runs are left out'}; outputs in ${out}`);
@@ -387,6 +465,15 @@ while (pending.length) {
     timedOut: r.error?.code === 'ETIMEDOUT' || (r.status === null && seconds >= limit),
   };
   const problems = judge(run, res, dir);
+  // The follow-ups this run's output names - and, when it names none of
+  // what they need, a problem of this run's own, so the gate cannot stay
+  // green with them never run.
+  let next = [];
+  if (run.then) {
+    const t = run.then(res);
+    next = t.runs.filter((n) => !opts.only || wanted(n.name));
+    if (t.problem) problems.push(t.problem);
+  }
   try {
     if (!readdirSync(dir).length) rmdirSync(dir);
   } catch {
@@ -401,21 +488,27 @@ while (pending.length) {
   writeFileSync(join(out, 'runs', `${run.name}.meta.json`), `${JSON.stringify(meta, null, 2)}\n`);
   results.push(meta);
   console.log(`  ${meta.ok ? 'ok  ' : 'FAIL'}  ${run.name.padEnd(36)} ${String(meta.seconds).padStart(7)} s  exit ${res.status ?? res.signal}${meta.refusal ? ' (refused, as it should)' : ''}`);
-  if (run.then) {
-    const next = run.then(res).filter((n) => !opts.only || wanted(n.name));
-    pending.unshift(...next);
-  }
+  pending.unshift(...next);
+}
+// A run --only asked for by name that never ran - a follow-up its parent's
+// output gave nothing to build from - fails: asked for, and not done.
+for (const p of opts.only ?? []) {
+  if (results.some((r) => matches(p, r.name))) continue;
+  results.push({ name: p, cmd: null, exit: null, signal: null, timedOut: false, seconds: 0, refusal: false, ok: false, neverRan: true,
+    problems: ['asked for with --only, and never ran: the run it is built from did not name what it needs'] });
+  console.log(`  FAIL  ${p.padEnd(36)} never ran`);
 }
 
 const failed = results.filter((r) => !r.ok);
+const never = results.filter((r) => r.neverRan);
 writeFileSync(join(out, 'smoke.json'), `${JSON.stringify({
   tool: 'tools/smoke.mjs', made: stamp.toISOString(), repo: opts.repo, game,
   steam: { verdict: state.verdict, why: state.why, buildid: state.installed?.buildid ?? null, branch: state.installed?.branch ?? null, live: state.live?.buildid ?? null },
   quick: opts.quick, only: opts.only, timeoutCap: opts.timeout, characters, capture: hasCapture,
-  passed: results.length - failed.length, failed: failed.length, runs: results,
+  passed: results.length - failed.length, failed: failed.length, neverRan: never.map((r) => r.name), runs: results,
 }, null, 2)}\n`);
 
 console.log('');
 for (const r of failed) for (const p of r.problems) console.log(`FAIL ${r.name}: ${p}`);
-console.log(`smoke: ${results.length} runs, ${failed.length} failed - ${join(out, 'smoke.json')}`);
+console.log(`smoke: ${results.length - never.length} runs, ${failed.length - never.length} failed${never.length ? `, and ${never.length} asked for never ran` : ''} - ${join(out, 'smoke.json')}`);
 process.exit(failed.length ? 1 : 0);
