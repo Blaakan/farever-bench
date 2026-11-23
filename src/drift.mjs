@@ -2932,6 +2932,98 @@ function parseLoaderLog(text) {
   return out;
 }
 
+// The names a Windows DLL exports, and when it was linked: its PE export
+// directory, and the COFF header's TimeDateStamp. Throws on a file that is not
+// a PE image - nothing is guessed past.
+export function peExports(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 64 || buf[0] !== 0x4d || buf[1] !== 0x5a) throw new Error('not a PE image (no MZ header)');
+  const pe = buf.readUInt32LE(0x3c);
+  if (pe + 24 > buf.length || buf.toString('latin1', pe, pe + 4) !== 'PE\0\0') throw new Error('not a PE image (no PE signature)');
+  const sections = buf.readUInt16LE(pe + 6);
+  const linked = buf.readUInt32LE(pe + 8);
+  const optSize = buf.readUInt16LE(pe + 20);
+  const opt = pe + 24;
+  const magic = buf.readUInt16LE(opt);
+  if (magic !== 0x10b && magic !== 0x20b) throw new Error(`not a PE image (optional header magic 0x${magic.toString(16)})`);
+  const dir = opt + (magic === 0x20b ? 112 : 96);
+  const exportRva = buf.readUInt32LE(dir);
+  const secs = [];
+  for (let i = 0; i < sections; i++) {
+    const s = opt + optSize + i * 40;
+    if (s + 40 > buf.length) throw new Error('the section table runs past the end of the file');
+    secs.push({ va: buf.readUInt32LE(s + 12), size: Math.max(buf.readUInt32LE(s + 8), buf.readUInt32LE(s + 16)), raw: buf.readUInt32LE(s + 20) });
+  }
+  const at = (rva) => {
+    const s = secs.find((x) => rva >= x.va && rva < x.va + x.size);
+    const o = s ? rva - s.va + s.raw : -1;
+    if (o < 0 || o >= buf.length) throw new Error(`an export points outside the file (rva 0x${rva.toString(16)})`);
+    return o;
+  };
+  const names = [];
+  if (exportRva) {
+    const e = at(exportRva);
+    const count = buf.readUInt32LE(e + 24);
+    const table = at(buf.readUInt32LE(e + 32));
+    for (let i = 0; i < count; i++) {
+      const p = at(buf.readUInt32LE(table + 4 * i));
+      const end = buf.indexOf(0, p);
+      names.push(buf.toString('latin1', p, end < 0 ? buf.length : end));
+    }
+  }
+  return { linked: linked ? new Date(linked * 1000).toISOString() : null, names };
+}
+
+// The natives a boot requires of "std" - the library hlx-boot stands in for.
+// A "?std" native is optional and may be missing; a "std" one may not, and the
+// VM looks each up as hlp_<name> in whatever answers for "std".
+export function requiredStd(code) {
+  return [...new Set((code?.natives ?? []).filter((n) => n.lib === 'std').map((n) => n.name))].sort();
+}
+
+// hlx-boot as it lies in the install: the DLL the game loads in place of its
+// std library (libhl64.dll), or - when that is gone - the newest copy renamed
+// aside beside it, judged by what it EXPORTS against what this boot requires.
+// A name is a convention and the date of a parked copy is a fact, but only the
+// export table says whether the VM can boot with it: on 2026-11-18 a DLL
+// built for the October boot stopped the game before the loader ran, lacking
+// ten std natives the new boot required (date_new2, sys_stat2 and eight
+// more), and the bench said only "not installed".
+function bootDllOf(gameDir, std) {
+  let names = [];
+  try { names = readdirSync(gameDir); } catch { return { dll: null, parked: [] }; }
+  const stat = (f) => { try { return statSync(join(gameDir, f)); } catch { return null; } };
+  const parked = names.filter((f) => /^libhl64\.dll.+/i.test(f) && stat(f)?.isFile())
+    .map((f) => ({ file: f, mtime: stat(f).mtime.toISOString() })).sort((a, b) => (a.mtime < b.mtime ? 1 : a.mtime > b.mtime ? -1 : 0));
+  const live = names.find((f) => f.toLowerCase() === 'libhl64.dll');
+  const file = live ?? parked[0]?.file ?? null;
+  if (!file) return { dll: null, parked };
+  // `judged`: the boot's natives were given, so what it lacks is said.
+  const dll = { file, installed: !!live, mtime: stat(file)?.mtime?.toISOString() ?? null, judged: Array.isArray(std) };
+  try {
+    const ex = peExports(readFileSync(join(gameDir, file)));
+    dll.linked = ex.linked;
+    dll.exports = ex.names.length;
+    if (Array.isArray(std)) {
+      const have = new Set(ex.names);
+      dll.missingStd = std.filter((n) => !have.has(`hlp_${n}`));
+    }
+  } catch (e) {
+    dll.unreadable = e.message;
+  }
+  return { dll, parked };
+}
+
+// Whether the in-game half can capture anything on this build, as one
+// sentence, or null when nothing in the install says it cannot: hlx-boot
+// missing, or present and lacking natives this boot requires.
+export function captureBlocked(chain) {
+  if (!chain?.present) return null;
+  const d = chain.bootDll;
+  if (d?.missingStd?.length) return `hlx-boot (${d.file}) lacks ${d.missingStd.length} std native${d.missingStd.length === 1 ? '' : 's'} this boot requires, so the game cannot start with it`;
+  if (!chain.loaderDll) return d ? `hlx-boot is not installed - renamed aside as ${d.file}` : 'hlx-boot is not installed (no libhl64.dll)';
+  return null;
+}
+
 // The in-game half of the pipeline lives in the install's hlx/ folder: a
 // loader DLL and its bytecode, a probe mod, and the logs they write. Whether
 // that chain WORKS on this build is not something a version byte can say -
@@ -2940,7 +3032,9 @@ function parseLoaderLog(text) {
 // refused for an unrelated reason. So this reads the evidence instead: what
 // the loader logged about its last launch, and what each probe log says about
 // the boot its last rows were recorded against. This looks, and says.
-export function captureChain(gameDir, bootVersion = null, { functions = null } = {}) {
+//
+// `std` is requiredStd(code): with it, hlx-boot is judged by its exports.
+export function captureChain(gameDir, bootVersion = null, { functions = null, std = null } = {}) {
   const hlx = join(gameDir, 'hlx');
   if (!existsSync(hlx)) return { present: false };
   const versionOf = (p) => {
@@ -2989,12 +3083,16 @@ export function captureChain(gameDir, bootVersion = null, { functions = null } =
   // row and nothing else is not "nothing captured on this build" over a log
   // whose earlier sessions on the same boot hold ninety thousand hits.
   const onThisBoot = (era) => !!(era.exists && era.session?.matchesBoot && (era.onBoot?.rows ?? era.session.rows) > 0);
+  const { dll: bootDll, parked } = bootDllOf(gameDir, std);
   return {
     present: true, parts, bootVersion, boot,
     bootMtime: boot?.mtime ?? null,
     // hlx-boot IS this DLL: it stands in for the game's std library and loads
     // the loader from there. Without it nothing in hlx/ runs.
     loaderDll: existsSync(join(gameDir, 'libhl64.dll')),
+    // ...judged by its exports where the boot's natives were read (bootDllOf),
+    // or, when it is gone, the newest copy renamed aside; and every copy.
+    bootDll, parked,
     log, lastLog: log?.mtime ?? null, logPredatesBoot: !!log?.predatesBoot,
     damage, bake, archived,
     // The two answers everything else is for.
@@ -3012,12 +3110,29 @@ export function captureLine(chain) {
   const parts = [];
   let warn = false;
   const log = chain.log;
+  // hlx-boot judged by what it exports, first: a DLL the boot cannot start
+  // with stops the game before anything below can happen.
+  const dll = chain.bootDll;
+  if (dll?.missingStd?.length) {
+    const m = dll.missingStd;
+    parts.push(`hlx-boot (${dll.file}${dll.installed ? '' : ', renamed aside'}, linked ${day(dll.linked)}) cannot boot this build: it lacks ${m.length} std native${m.length === 1 ? '' : 's'} the boot requires `
+      + `(${m.slice(0, 4).join(', ')}${m.length > 4 ? ', ...' : ''}) - its forward table (hlp_forwards.inc) has to be regenerated from this install's libhl.dll before it goes back, and a rebuild that keeps the old table fails the same way`);
+    warn = true;
+  } else if (dll?.unreadable && dll.judged) {
+    parts.push(`hlx-boot (${dll.file}) cannot be read as a DLL (${dll.unreadable}), so whether it can boot this build is not known`);
+    warn = true;
+  }
+  // Where hlx-boot is, when it is not installed: gone, or renamed aside.
+  const notInstalled = dll && !dll.installed ? `hlx-boot is not installed now - renamed aside as ${dll.file} (${day(dll.mtime)})` : 'hlx-boot is not installed now (no libhl64.dll)';
+  // What an unfinished launch still says: how far it got, and on which boot.
+  const stopped = (l) => (l.complete ? '' : `; its last launch (${day(l.mtime)}${l.bootParse?.ok ? `, a boot of ${l.bootParse.functions} functions` : ''}) stopped before "boot complete" `
+    + (l.loaded.some((x) => x.ok) ? `with ${l.loaded.filter((x) => x.ok).length} mod${l.loaded.filter((x) => x.ok).length === 1 ? '' : 's'} loaded` : 'with no mod loaded'));
   if (!log) {
-    parts.push(chain.loaderDll ? 'no hlx.log - the loader has not run in this install' : 'hlx-boot is not installed (no libhl64.dll) and has left no log');
+    parts.push(chain.loaderDll ? 'no hlx.log - the loader has not run in this install' : `${notInstalled.replace(' now', '')} and has left no log`);
     warn = true;
   } else if (log.predatesBoot) {
     parts.push(`the loader last ran ${day(log.mtime)}, before this hlboot.dat (${day(chain.boot?.mtime)}) - not launched on this build yet`
-      + (chain.loaderDll ? '' : ', and hlx-boot is not installed now (no libhl64.dll)'));
+      + (chain.loaderDll ? '' : `, and ${notInstalled}`) + stopped(log));
     warn = true;
   } else {
     const said = [];
@@ -3036,7 +3151,7 @@ export function captureLine(chain) {
     }
     if (!log.complete) { said.push('the log stops before "boot complete"'); warn = true; }
     parts.push(`the loader ran on this boot (${day(log.mtime)}): ${said.join(', ') || 'it logged nothing about mods or hooks'}`
-      + (chain.loaderDll ? '' : '; hlx-boot is not installed now (no libhl64.dll)'));
+      + (chain.loaderDll ? '' : `; ${notInstalled}`));
     if (!chain.loaderDll) warn = true;
   }
   const era = (what, e) => {

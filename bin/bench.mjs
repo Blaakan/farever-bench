@@ -78,7 +78,7 @@ import {
   installIdentity, installMarks, installMoved, installLines, acceptedLines, steamRecordOf, levelsShaOf,
   describeSteamRecord,
   loadWorklog, saveWorklog, worklogPath, changedBodies, rereadOf, findChangedBodies, recordReread, buildOf,
-  recordAcceptance, owedItems, settleItem,
+  recordAcceptance, owedItems, settleItem, requiredStd, captureBlocked,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3881,7 +3881,7 @@ const commands = {
 
     opening();
     // Citations first - they are free to check and they gate everything else.
-    const chain = captureChain(game, code?.version ?? null, { functions: code?.functions.length ?? null });
+    const chain = captureChain(game, code?.version ?? null, { functions: code?.functions.length ?? null, std: code ? requiredStd(code) : null });
     if (code) {
       const rep = cites.report;
       const of = (st) => rep.filter((c) => c.state === st);
@@ -4227,7 +4227,12 @@ const commands = {
     console.log(f.bold(`WORK LIST  ${work.length - notes.length} items: ${needsGame.length} need an in-game log, ${needsSheet.length} a SHEET check, ${needsModel.length} a model re-read`)
       + f.dim(`  (+${notes.length} notes needing nothing)`));
     // Both evidence buckets stand on a capture of THIS build. Say whether
-    // there is one before listing what needs it.
+    // there is one before listing what needs it - and, first, whether one CAN
+    // be made: an hlx-boot the boot cannot start with stops the game.
+    const blocked = captureBlocked(chain);
+    if (blocked && (needsGame.length || needsSheet.length)) {
+      console.log(f.warn(`  BLOCKED: in-game capture cannot start on this install - ${blocked} (see CAPTURE). The in-game and SHEET buckets wait on that first.`));
+    }
     if (chain.present && !chain.capturedOnThisBoot && (needsGame.length || needsSheet.length)) {
       console.log(f.warn(`  nothing has been captured in combat on this build yet (see CAPTURE): the in-game and SHEET buckets have no evidence to be checked against${chain.bakedOnThisBoot ? ' - except the item bakes, which tools/bake-diff.mjs holds against the model' : ''}. A snapshot or log from before the patch is evidence about the old build.`));
     }

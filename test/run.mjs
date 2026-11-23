@@ -23246,6 +23246,126 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: hlx-boot is judged by what it exports --------------------------------
+// On 2026-11-18 a launch of the preview build stopped before the loader ran:
+// hlx-boot stands in for the game's std library, its forward table was the
+// October one, and the new boot required ten std natives it did not export
+// (date_new2, sys_stat2 and eight more - the game's own libhl.dll of that day
+// exports them all). The DLL was renamed aside to let the game start, and
+// `bench update` said "hlx-boot is not installed (no libhl64.dll)", dropped what
+// the loader's last log said, and left the in-game half of the work list to be
+// found blocked by the first session. The line reads the export table now.
+group('drift: the capture line judges hlx-boot by what it exports, says where a parked one is, and keeps what an unfinished launch said');
+if (on) try {
+  // A DLL with an export directory, as the PE format lays one out: a DOS header,
+  // the PE signature, a COFF header, a PE32+ optional header with its data
+  // directories, one section holding the directory and the names.
+  const tinyPe = (exports, linked = 1791451614) => {
+    const nameBytes = exports.map((n) => Buffer.from(`${n}\0`, 'latin1'));
+    const dirAt = 0x1000, namesAt = dirAt + 40, strAt = namesAt + 4 * exports.length;
+    const body = Buffer.alloc(40 + 4 * exports.length + nameBytes.reduce((n, b) => n + b.length, 0));
+    body.writeUInt32LE(exports.length, 24);
+    body.writeUInt32LE(namesAt, 32);
+    let s = strAt;
+    exports.forEach((_, i) => { body.writeUInt32LE(s, 40 + 4 * i); s += nameBytes[i].length; });
+    Buffer.concat(nameBytes).copy(body, 40 + 4 * exports.length);
+    const head = Buffer.alloc(0x200);
+    head.write('MZ', 0, 'latin1');
+    head.writeUInt32LE(64, 0x3c);
+    head.write('PE\0\0', 64, 'latin1');
+    head.writeUInt16LE(0x8664, 68);
+    head.writeUInt16LE(1, 70);
+    head.writeUInt32LE(linked, 72);
+    head.writeUInt16LE(240, 84);
+    head.writeUInt16LE(0x20b, 88);
+    head.writeUInt32LE(dirAt, 88 + 112);
+    head.writeUInt32LE(body.length, 88 + 116);
+    const sec = 88 + 240;
+    head.write('.edata', sec, 'latin1');
+    head.writeUInt32LE(body.length, sec + 8);
+    head.writeUInt32LE(dirAt, sec + 12);
+    head.writeUInt32LE(body.length, sec + 16);
+    head.writeUInt32LE(0x200, sec + 20);
+    return Buffer.concat([head, body]);
+  };
+  const pe = drift.peExports(tinyPe(['hlp_date_new', 'hlp_sys_stat', 'other']));
+  ok('a DLL\'s export names and its link date are read off its PE export directory', pe.names.join() === 'hlp_date_new,hlp_sys_stat,other'
+    && pe.linked === new Date(1791451614 * 1000).toISOString(), JSON.stringify(pe));
+  let refused = null;
+  try { drift.peExports(Buffer.from('not a dll at all, just some text that is long enough to hold a header .........')); } catch (e) { refused = e.message; }
+  ok('...and a file that is not a PE image is refused, not guessed past', /not a PE image/.test(refused ?? ''), refused);
+  ok('the natives a boot requires of std are its "std" ones - a "?std" one is optional',
+    drift.requiredStd({ natives: [{ lib: 'std', name: 'b' }, { lib: 'std', name: 'a' }, { lib: 'std', name: 'a' }, { lib: '?std', name: 'c' }, { lib: 'fmt', name: 'd' }] }).join() === 'a,b');
+
+  const T0 = new Date('2026-11-20T16:02:51.000Z');
+  const install = ({ dll = null, parked = [], log = null, logAt = T0.getTime() - 48 * 3600e3 } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), 'bench-hlxboot-'));
+    writeFileSync(join(dir, 'hlboot.dat'), Buffer.alloc(1234, 7));
+    utimesSync(join(dir, 'hlboot.dat'), T0, T0);
+    mkdirSync(join(dir, 'hlx', 'logs'), { recursive: true });
+    if (dll) writeFileSync(join(dir, 'libhl64.dll'), tinyPe(dll));
+    for (const [name, names, at] of parked) {
+      writeFileSync(join(dir, name), tinyPe(names));
+      utimesSync(join(dir, name), new Date(at), new Date(at));
+    }
+    if (log != null) {
+      writeFileSync(join(dir, 'hlx', 'logs', 'hlx.log'), log);
+      utimesSync(join(dir, 'hlx', 'logs', 'hlx.log'), new Date(logAt), new Date(logAt));
+    }
+    return dir;
+  };
+  const std = ['date_new', 'date_new2', 'sys_stat', 'sys_stat2'];
+  const OLD = ['hlp_date_new', 'hlp_sys_stat'];
+  const ALL = [...OLD, 'hlp_date_new2', 'hlp_sys_stat2'];
+  const STOPPED = "[hlx-boot] reflection_init_constructor_table: parsed 'X\\hlboot.dat' and scanned in 47ms - 50531/50531 function(s) scanned (0 faulted)\n";
+  const made = [];
+  try {
+    const short = install({ dll: OLD, log: STOPPED });
+    made.push(short);
+    const a = captureChain(short, 6, { functions: 50713, std });
+    const al = drift.captureLine(a);
+    ok('an installed hlx-boot that lacks natives the boot requires is named first, with what it lacks and why a rebuild from the old table fails',
+      a.bootDll?.missingStd?.join() === 'date_new2,sys_stat2' && al.level === 'warn' && /^hlx-boot \(libhl64\.dll, linked .*\) cannot boot this build: it lacks 2 std natives the boot requires \(date_new2, sys_stat2\)/.test(al.text)
+        && /forward table/.test(al.text) && /fails the same way/.test(al.text), al.text);
+    ok('...and the work list is told the in-game half is blocked, and why', /lacks 2 std natives this boot requires/.test(drift.captureBlocked(a) ?? ''), drift.captureBlocked(a));
+    ok('...and the last launch it stopped is said: when, on a boot of how many functions, and that no mod loaded',
+      /its last launch \(\d{4}-\d{2}-\d{2}, a boot of 50531 functions\) stopped before "boot complete" with no mod loaded/.test(al.text), al.text);
+
+    const whole = install({ dll: ALL, log: STOPPED });
+    made.push(whole);
+    const b = captureChain(whole, 6, { functions: 50713, std });
+    ok('one that exports every native the boot requires is not called unable to boot it', b.bootDll?.missingStd?.length === 0
+      && !/cannot boot this build/.test(drift.captureLine(b).text) && drift.captureBlocked(b) === null);
+
+    const parked = install({ parked: [['libhl64.dll.off-build-1', OLD, '2026-10-08T10:49:00Z'], ['libhl64.dll.pre-august', OLD, '2026-08-11T01:14:00Z']], log: STOPPED });
+    made.push(parked);
+    const c = captureChain(parked, 6, { functions: 50713, std });
+    const cl = drift.captureLine(c);
+    ok('with no libhl64.dll, the newest copy renamed aside is the one judged, and every copy is listed with its date',
+      c.loaderDll === false && c.bootDll?.file === 'libhl64.dll.off-build-1' && c.bootDll.installed === false
+        && c.parked.map((p) => p.file).join() === 'libhl64.dll.off-build-1,libhl64.dll.pre-august', JSON.stringify(c.parked));
+    ok('...and the line says it is renamed aside, not that it is not there', /renamed aside as libhl64\.dll\.off-build-1 \(2026-10-08\)/.test(cl.text)
+      && !/no libhl64\.dll/.test(cl.text) && /cannot boot this build/.test(cl.text), cl.text);
+
+    const none = install({ log: STOPPED });
+    made.push(none);
+    const d = captureChain(none, 6, { functions: 50713, std });
+    ok('with no copy anywhere, it is not installed, as before', d.bootDll === null && /hlx-boot is not installed now \(no libhl64\.dll\)/.test(drift.captureLine(d).text)
+      && /not installed/.test(drift.captureBlocked(d) ?? ''));
+    ok('without the boot\'s natives nothing is judged by exports - the facts are still read', captureChain(short, 6, { functions: 50713 }).bootDll?.missingStd === undefined
+      && captureChain(short, 6, { functions: 50713 }).bootDll?.exports === 2);
+  } finally {
+    for (const dir of made) rmSync(dir, { recursive: true, force: true });
+  }
+
+  // This install, read only: whatever lies there is judged against this boot.
+  const code = readHlb(requireBoot([]));
+  const here = captureChain(cdb.meta.game, code.version, { functions: code.functions.length, std: drift.requiredStd(code) });
+  ok('on this install the chain names its hlx-boot (or says there is none), and judges it by this boot\'s natives',
+    here.present === false || here.bootDll === null || Array.isArray(here.bootDll.missingStd) || typeof here.bootDll.unreadable === 'string',
+    JSON.stringify({ dll: here.bootDll, parked: here.parked }));
+} catch (e) { crashed(e); }
+
 // --- drift: what ships, and the release gate -------------------------------------
 // model/ was in neither the zip nor the exe, so `acceptedBuild` answered null
 // in every released copy and the build-mismatch banner never printed for the
