@@ -14,29 +14,41 @@
 // reported from play and confirmed by exactly this arithmetic; this tool runs
 // it over everything, always.
 //
-//   node tools/timing-audit.mjs <character> [--capture <path>] [--game <path>]
+//   node tools/timing-audit.mjs <character> [--capture <path>] [--all] [--game <path>]
 //
 // Reads the same bench-probe.csv `bench verify` does, and says - as verify
 // does, off the capture's own session rows - which build the character's rows
 // were recorded on: the occupancy each skill is billed is today's row, and
 // rows of another build are held to timings the patch may have moved. Zero
 // dependencies, streaming, never loads the log into memory.
+//
+// WHICH ROWS. The probe appends every launch to one file, across builds. By
+// default only the rows recorded on the INSTALLED hlboot.dat are read: the
+// sessions, counted back from the last, whose row names it (drift.mjs
+// bootRun) - a session that names another file ends them. When the log holds
+// none, nothing is read and the tool exits 1: it never falls back to another
+// build's rows on its own. --all reads the whole log, and --capture <file>
+// reads the file named whole (an archived capture is named on purpose); a log
+// written before session rows existed is read whole too. Either way the first
+// line says which build the rows are of.
 // ---------------------------------------------------------------------------
 import { createInterface } from 'node:readline';
 import { createReadStream } from 'node:fs';
 import { createEngine } from '../src/engine.mjs';
 import { freeFrame } from '../src/capture.mjs';
 import { requireGame } from '../src/lib/game.mjs';
-import { resolveCapture, describeMissingCapture, parseSession, captureEra, bootFacts } from '../src/capture.mjs';
+import { resolveCapture, describeMissingCapture, describeOtherCaptures, parseSession, captureEra, bootFacts } from '../src/capture.mjs';
+import { bootRun } from '../src/drift.mjs';
 
 const args = process.argv.slice(2);
-const character = args.find((a) => !a.startsWith('--'));
 const flagOf = (name) => {
   const i = args.indexOf('--' + name);
   return i >= 0 ? args[i + 1] : null;
 };
+const valued = new Set(['--capture', '--game']);
+const character = args.find((a, i) => !a.startsWith('--') && !valued.has(args[i - 1]));
 if (!character) {
-  console.error('usage: node tools/timing-audit.mjs <character> [--capture <path>]');
+  console.error('usage: node tools/timing-audit.mjs <character> [--capture <path>] [--all]');
   process.exit(2);
 }
 
@@ -50,12 +62,33 @@ if (!resolved.exists) {
 }
 const capture = resolved.path;
 
+// Where to start reading: the first row of this boot's run (see the header).
+const boot = bootFacts(game);
+const whole = args.includes('--all') || !resolved.defaulted;
+const run = whole ? null : bootRun(capture, boot);
+let start = 0;
+let read = whole ? `the whole log (${args.includes('--all') ? '--all' : 'the file named'})` : null;
+if (!whole) {
+  if (run?.sessionRows === false) read = 'the whole log: it has no session row (probe v9 or older), so only dates can place its rows';
+  else if (!run?.run) {
+    const last = run?.last;
+    console.error(`no rows recorded on this build in ${capture}: its last session row names ${last ? `another hlboot.dat (${last.bootBytes ?? '?'} bytes, `
+      + `${last.bootMtimeMs ? new Date(last.bootMtimeMs).toISOString().slice(0, 10) : '?'})` : 'no hlboot.dat'} and the installed one is ${boot ? `${boot.bytes} bytes` : 'unreadable'}.`);
+    console.error('Nothing of another build is read on its own: --all reads the whole log, --capture <file> reads one named.');
+    console.error(describeOtherCaptures(resolved));
+    process.exit(1);
+  } else {
+    start = run.run.offset;
+    read = `the ${run.run.sessions} session${run.run.sessions === 1 ? '' : 's'} recorded on this hlboot.dat${run.run.capped ? ' (in the last 256 MB: there may be more before)' : ''} - --all reads the whole log`;
+  }
+}
+
 // A cast holds the hero 1.5 frames past its span (damage.mjs `frameCost`;
 // `stepLate` where a step's clock ends it), so
 // the occupancy billed here is the one at the frame this capture ran at - the
 // character's mean Free state before an action (capture.mjs `freeFrame`) -
-// not the engine's default 60.
-const frame = await freeFrame(capture, { source: character });
+// not the engine's default 60. Over the same rows as the rest.
+const frame = await freeFrame(capture, { source: character, windows: run?.run ? [{ from: run.run.firstTs }] : null });
 const engine = createEngine({ quiet: true, game, assume: frame.n >= 20 ? { fps: 1000 / frame.meanMs } : {} });
 
 // One pass: every inflict row this character produced, in order - and every
@@ -72,7 +105,7 @@ const actionOf = (skill) => {
   return a;
 };
 await new Promise((resolve, reject) => {
-  const rl = createInterface({ input: createReadStream(capture) });
+  const rl = createInterface({ input: createReadStream(capture, { start }) });
   rl.on('line', (line) => {
     const c = line.split(',');
     if (c[1] === 'session') { sessionRows.push(parseSession({ ts: +c[0], extra: c.slice(9).join(',') })); return; }
@@ -90,13 +123,14 @@ await new Promise((resolve, reject) => {
   rl.on('error', reject);
 });
 if (!events.length) {
-  console.error(`no inflict rows for "${character}" - check the name (sources are player handles)`);
+  console.error(`no inflict rows for "${character}" in ${read} - check the name (sources are player handles)`);
   process.exit(1);
 }
 
 // Which build those rows were recorded on, before anything is judged by them.
-const era = captureEra({ sessionRows, from: firstTs, to: lastTs, boot: bootFacts(game) });
+const era = captureEra({ sessionRows, from: firstTs, to: lastTs, boot });
 console.log(capture);
+console.log(`read: ${read}`);
 if (era.onThisBuild === true) console.log(`capture: ${era.reason}`);
 else {
   console.log(`${era.onThisBuild === false ? 'this capture is not this build\'s' : 'this capture cannot be placed on a build'} - ${era.reason}.`);

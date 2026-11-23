@@ -23503,7 +23503,9 @@ if (on) try {
   for (const s of cdb.lines('skill')) for (const m of String(s.script ?? '').matchAll(/function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) declared.add(m[1]);
   const text = readers.map((r) => r.text).join('\n');
   const named = [...declared].filter((h) => text.includes(h)).length;
-  const hc = spawnSync(process.execPath, [join(repoRoot, 'tools', 'hook-coverage.mjs'), '--top', '1', '--game', cdb.meta.game], { encoding: 'utf8', timeout: 300_000 });
+  // (--all: which modules count as readers does not depend on which build the
+  // rows are of, and the live log may hold none of this one's.)
+  const hc = spawnSync(process.execPath, [join(repoRoot, 'tools', 'hook-coverage.mjs'), '--top', '1', '--all', '--game', cdb.meta.game], { encoding: 'utf8', timeout: 300_000 });
   ok('tools/hook-coverage.mjs judges a hook read against those modules, and names them',
     hc.status === 0 && new RegExp(`named in a script reader:\\s+${named}\\b`).test(hc.stdout) && hc.stdout.includes('src/infusion.mjs'),
     `exit ${hc.status}: ${String(hc.stdout).split('\n').filter((x) => /named|readers/.test(x)).join(' | ')}${hc.stderr}`);
@@ -24599,6 +24601,76 @@ if (on) try {
     ok(`${tool}: a capture that is not there is said so the way verify says it`, c.status === 2 && /no capture at .*nope\.csv/.test(c.stderr), `exit ${c.status}: ${c.stderr}`);
   }
   rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- ...and read only that build's rows unless told otherwise --------------------
+// Saying which build was not enough: both tools read every row of the
+// character in the whole log, so the first driven session of a new build was
+// summed with the old build's rows (a log of 684 old rows and 200 new ones
+// read as "884 action events", one verdict over two builds). The probe
+// appends every launch to one file. By default they read only the sessions,
+// counted back from the last, whose row names the installed hlboot.dat - and
+// with none, nothing: they exit 1 and say what the log holds, never falling
+// back to another build's rows on their own. --all, or a file named with
+// --capture, is read whole and labelled.
+group('capture: the timing audit and the hook coverage read only the rows recorded on the installed boot unless told otherwise, and refuse when there are none');
+if (on) try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const T0 = new Date('2026-11-20T16:02:51.000Z');
+  const boot = { bytes: 1234, mtimeMs: T0.getTime() };
+  const HERE = `probe=v10;boot_bytes=1234;boot_mtime_ms=${T0.getTime()}`;
+  const ELSE = 'probe=v10;boot_bytes=999;boot_mtime_ms=1700000000000';
+  const dir = mkdtempSync(join(tmpdir(), 'bench-bootrun-'));
+  try {
+    const log = (name, sessions) => {
+      let t = 1;
+      const lines = ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra'];
+      for (const [extra, hits] of sessions) {
+        lines.push(`${t++},session,,,bench-probe,10,,,,${extra}`);
+        for (let i = 0; i < hits; i++) lines.push(`${t++},inflict,Tester,Dummy#1,Slash,10,0,,,hits=1`);
+      }
+      writeFileSync(join(dir, name), lines.join('\n') + '\n');
+      return join(dir, name);
+    };
+    const mixed = log('mixed.csv', [[ELSE, 684], [HERE, 120], [HERE, 80]]);
+    const r = drift.bootRun(mixed, boot);
+    const text = readFileSync(mixed, 'utf8');
+    ok('the rows of this boot start at the first session row of the run that names it, counted back from the last', r.sessionRows === true && r.run?.sessions === 2
+      && text.slice(r.run.offset).startsWith(`686,session,,,bench-probe,10,,,,${HERE}`) && r.run.firstTs === 686 && r.run.capped === false, JSON.stringify(r));
+    ok('...so what is read from there is this boot\'s 200 rows and none of the other build\'s 684',
+      text.slice(r.run.offset).split('\n').filter((l) => /,inflict,/.test(l)).length === 200);
+    const split = drift.bootRun(log('split.csv', [[HERE, 50], [ELSE, 9], [HERE, 4]]), boot);
+    ok('a session that names another hlboot.dat ends the run - an earlier match behind it is another stretch', split.run?.sessions === 1 && split.run.firstTs === 62, JSON.stringify(split.run));
+    const stale = drift.bootRun(log('stale.csv', [[HERE, 50], [ELSE, 9]]), boot);
+    ok('a log whose last session names another file has no run, and says what that session names', stale.run === null && stale.last?.bootBytes === 999);
+    const old = drift.bootRun(log('old.csv', [['probe=v9', 0]]).replace('old.csv', 'none.csv'), boot);
+    writeFileSync(join(dir, 'v9.csv'), 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra\n1,inflict,Tester,Dummy#1,Slash,10,0,,,\n');
+    ok('a log with no session row is said to have none, and a file that is not there is null', drift.bootRun(join(dir, 'v9.csv'), boot)?.sessionRows === false && old === null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // The tools on this install's live log, read only: whatever it holds of this
+  // build is what they read, and with nothing of it they refuse.
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const game = cdb.meta.game;
+  const live = join(game, 'hlx', 'logs', 'bench-probe.csv');
+  if (existsSync(live)) {
+    const here = drift.bootRun(live, bootFacts(game));
+    for (const [tool, argv] of [['timing-audit.mjs', ['NoSuchCharacterHere']], ['hook-coverage.mjs', ['--source', 'NoSuchCharacterHere', '--top', '1']]]) {
+      const res = spawnSync(process.execPath, [join(repoRoot, 'tools', tool), ...argv, '--game', game], { encoding: 'utf8', timeout: 600_000 });
+      if (here?.run) {
+        ok(`${tool}: on this install the live log holds ${here.run.sessions} session(s) of this build, and only those are read`,
+          /^read: the \d+ sessions? recorded on this hlboot\.dat/m.test(res.stdout + res.stderr) || /in the \d+ sessions? recorded on this hlboot\.dat/.test(res.stderr), `exit ${res.status}: ${res.stdout.slice(0, 300)}${res.stderr.slice(0, 300)}`);
+      } else if (here?.sessionRows === false) {
+        ok(`${tool}: on this install the live log has no session row, and is read whole and said to be`, /no session row/.test(res.stdout + res.stderr), `exit ${res.status}: ${res.stderr.slice(0, 300)}`);
+      } else {
+        ok(`${tool}: on this install the live log holds nothing of this build - it refuses, exit 1, says what its last session names, and lists the other logs`,
+          res.status === 1 && /^no rows recorded on this build in /m.test(res.stderr) && /--all reads the whole log|--all weighs the whole log/.test(res.stderr) && /Other logs|No other bench-probe log/.test(res.stderr),
+          `exit ${res.status}: ${res.stderr.slice(0, 400)}`);
+      }
+    }
+  }
 } catch (e) { crashed(e); }
 
 // --- whose figures the RATE entry quotes -----------------------------------------

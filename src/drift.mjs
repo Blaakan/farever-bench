@@ -2870,6 +2870,35 @@ function countRows(path, from, to = Infinity) {
   } finally { closeSync(fd); }
 }
 
+// Does a session row name THIS hlboot.dat: the same size, and the same
+// modification time to the second (the probe reads it in whole seconds).
+const sessionNamesBoot = (x, boot) => !!boot && x.bootBytes === boot.bytes && x.bootMtimeMs != null && Math.abs(x.bootMtimeMs - boot.mtimeMs) < 2000;
+
+// The rows of a log that were recorded on the installed boot, for a tool that
+// reads a log from where they start: the unbroken run of sessions, counted
+// back from the last, whose row names this hlboot.dat (sessionNamesBoot) - the
+// byte offset and timestamp of the run's first session row, how many sessions
+// it holds, and whether the walk stopped at its cap with every row so far a
+// match. A build is recorded over many launches, so the LAST session alone is
+// the wrong window; and a session that names another file ends the run,
+// whatever lies before it. Null when there is no such file. `{ sessionRows:
+// false }` for a log with none (probe v9 or older: only dates can place it);
+// `run: null` when the last session names another hlboot.dat, with that row
+// as `last`.
+export function bootRun(path, boot) {
+  const all = sessionRows(path);
+  if (!all) return null;
+  if (!all.sessions.length) return { sessionRows: false, capped: !!all.capped, size: all.size };
+  const run = [];
+  for (const x of all.sessions) { if (!sessionNamesBoot(x, boot)) break; run.push(x); }
+  if (!run.length) return { sessionRows: true, run: null, last: all.sessions[0], size: all.size };
+  const first = run[run.length - 1];
+  return {
+    sessionRows: true, last: all.sessions[0], size: all.size,
+    run: { sessions: run.length, offset: first.offset, firstTs: first.ts, capped: run.length === all.sessions.length && !!all.capped },
+  };
+}
+
 // One probe log against the boot it sits beside: is there a session row, was
 // it written against THIS hlboot.dat, and is there anything after it.
 function logEra(path, boot) {
@@ -2881,7 +2910,7 @@ function logEra(path, boot) {
   if (!s) { out.session = null; out.scanCapped = !!all?.capped; return out; }
   const isSameBytes = (x) => !!boot && x.bootBytes === boot.bytes;
   // The probe reads the file's mtime in whole seconds.
-  const matches = (x) => isSameBytes(x) && x.bootMtimeMs != null && Math.abs(x.bootMtimeMs - boot.mtimeMs) < 2000;
+  const matches = (x) => sessionNamesBoot(x, boot);
   // The LAST session, and what follows its row - `rows` and `inflict` are its
   // own, as they always were.
   out.session = {
