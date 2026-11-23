@@ -15,6 +15,8 @@
 //   node test/run.mjs --only "<regex>"   the groups whose title matches (case-
 //                                        insensitive); the shared setup still runs
 //   node test/run.mjs --list             the group titles, nothing run
+//   node test/run.mjs --failures <f>     the failures written to <f> as JSON as
+//                                        well, for tools/suite-diff.mjs
 //
 // THE SHAPE. A group is `group('title');` followed by one or more blocks, and a
 // block is written
@@ -95,6 +97,7 @@ process.env.FAREVER_BENCH_UPLOAD_LINK = 'none';
 
 let pass = 0;
 const failures = [];
+const failureRows = [];     // the same failures as {group, name, detail}, for --failures
 
 // --- which groups run, and what a throw costs --------------------------------
 const ARGV = process.argv.slice(2);
@@ -115,13 +118,36 @@ const ONLY = (() => {
   process.exit(2);
 })();
 {
-  const known = new Set(['--list', '--only']);
-  const stray = ARGV.filter((a, i) => !known.has(a) && ARGV[i - 1] !== '--only');
+  const known = new Set(['--list', '--only', '--failures']);
+  const stray = ARGV.filter((a, i) => !known.has(a) && ARGV[i - 1] !== '--only' && ARGV[i - 1] !== '--failures');
   if (stray.length) {
-    console.error(`test/run.mjs: unknown argument ${stray.join(' ')} - the suite takes --only "<regex>" and --list`);
+    console.error(`test/run.mjs: unknown argument ${stray.join(' ')} - the suite takes --only "<regex>", --list and --failures <file.json>`);
     process.exit(2);
   }
 }
+// --failures <file.json>: the failure list written as JSON too, [{group, name,
+// detail}] - every ok() that failed and every failure of a group (a crash, a
+// group that asserted nothing, a death outside a block) - for
+// tools/suite-diff.mjs. What the run prints is the same with it and without.
+// A file an earlier run left there is removed first, so a run killed before
+// its summary leaves no list that could be read as its own.
+const FAILURES_OUT = (() => {
+  const i = ARGV.indexOf('--failures');
+  if (i < 0) return null;
+  const p = ARGV[i + 1];
+  if (ARGV.indexOf('--failures', i + 1) >= 0 || !p || p.startsWith('--')) {
+    console.error(`test/run.mjs: --failures is given once, with the file to write the failures to as JSON - got ${JSON.stringify(p ?? null)}`);
+    process.exit(2);
+  }
+  try {
+    if (!existsSync(join(p, '..'))) throw new Error('its folder does not exist');
+    rmSync(p, { force: true });
+  } catch (e) {
+    console.error(`test/run.mjs: --failures ${p}: ${e.message}`);
+    process.exit(2);
+  }
+  return p;
+})();
 // This module's own name as a stack frame spells it, taken from a frame rather
 // than from import.meta.url so that a copy of the file still finds its lines.
 const SELF = /(?:\()?(\S+?):\d+:\d+\)?\s*$/.exec(String(new Error().stack).split('\n')[1] ?? '')?.[1] ?? '';
@@ -136,6 +162,17 @@ let running = null;
 function ok(name, cond, detail = '') {
   if (cond) { pass++; return; }
   failures.push(`[${current}] ${name}${detail ? ` - ${detail}` : ''}`);
+  failureRows.push({ group: current, name: `${name}`, detail: detail ? `${detail}` : '' });
+}
+// --failures: the list as JSON, written once as the run ends.
+function writeFailures(...extra) {
+  if (!FAILURES_OUT) return;
+  try {
+    writeFileSync(FAILURES_OUT, `${JSON.stringify([...failureRows, ...extra], null, 2)}\n`);
+  } catch (e) {
+    process.stderr.write(`test/run.mjs: --failures ${FAILURES_OUT} could not be written: ${e.message}\n`);
+    process.exitCode = 2;
+  }
 }
 function near(name, got, want, tol = 1e-6) {
   const d = Math.abs(got - want);
@@ -155,6 +192,7 @@ function ownLine(stack) {
 function closeGroup() {
   if (running && pass + failures.length === running.counted) {
     failures.push(`[${running.title}] the group ran and asserted nothing`);
+    failureRows.push({ group: running.title, name: 'the group ran and asserted nothing', detail: '' });
   }
   running = null;
 }
@@ -185,6 +223,7 @@ function crashLine(e) {
 function crashed(e) {
   const what = crashLine(e);
   failures.push(`[${current}] ${what}`);
+  failureRows.push({ group: current, name: what, detail: '' });
   process.stdout.write(`  ${what}\n`);
 }
 // A throw OUTSIDE a block - the shared setup, a helper at the top level - still
@@ -208,6 +247,7 @@ process.on('uncaughtException', (e) => {
     console.log('\nFAILURES');
     for (const f of failures) console.log('  - ' + f);
   }
+  writeFailures({ group: '(run)', name: 'the run DIED outside a block', detail: `${diedIn(e)} - ${String(e?.stack ?? e).split('\n')[0]}` });
   process.exit(1);
 });
 
@@ -363,6 +403,141 @@ if (on) try {
   ok('the summary and the stamp are inside the beforeExit handler, in that order', handler > tail && summary > handler && stamp > summary
     && src[src.length - 1 - (src[src.length - 1] === '' ? 1 : 0)] === '});', `${tail} ${handler} ${summary} ${stamp}`);
   ok('...and nothing after the last group awaits a turn of the loop in place of it', !src.slice(tail).some((l) => /await new Promise|setImmediate/.test(l)));
+} catch (e) { crashed(e); }
+
+// --- the failures as data --------------------------------------------------------
+// On a new build the suite is run twice on the same install - the tree as it
+// was, and the tree with the change - and the two failure lists are diffed by
+// tools/suite-diff.mjs. --failures <file> writes the list as JSON for that,
+// and must not move a byte of what the run prints: the text output is what
+// every earlier run was kept as.
+group('the suite: --failures writes the failure list as JSON too, and what the run prints does not change by a byte');
+if (on) try {
+  const self = fileURLToPath(import.meta.url);
+  const DRILL = 'the suite: a fault drill for the run itself';
+  const dir = mkdtempSync(join(tmpdir(), 'bench-failures-'));
+  const out = join(dir, 'failures.json');
+  const run = (drill, extra = []) => spawnSync(process.execPath, [self, '--only', `^${DRILL}$`, ...extra], { encoding: 'utf8', env: { ...process.env, SUITE_DRILL: drill } });
+  const listed = () => (existsSync(out) ? readFileSync(out, 'utf8') : null);
+  try {
+    const greenText = run('');
+    const green = run('', ['--failures', out]);
+    ok('a green run prints the same and exits the same with --failures, and its list is empty', greenText.status === 0 && green.status === 0
+      && green.stdout === greenText.stdout && JSON.stringify(JSON.parse(listed() ?? 'null')) === '[]', `${green.status}: ${listed()}`);
+    // A failed ok(): the drill with an unknown fault fails 'no drill was asked
+    // for', its detail the fault's name - here one holding " - ".
+    const failedText = run('one - two');
+    const failed = run('one - two', ['--failures', out]);
+    ok('a failed assertion: the same text and exit, and the list names its group, its name and its detail apart', failed.status === 1 && failedText.status === 1
+      && failed.stdout === failedText.stdout && failed.stdout.includes(`  - [${DRILL}] no drill was asked for - one - two`)
+      && listed() === `${JSON.stringify([{ group: DRILL, name: 'no drill was asked for', detail: 'one - two' }], null, 2)}\n`, listed());
+    const silentText = run('silent');
+    const silent = run('silent', ['--failures', out]);
+    ok('a group that asserted nothing is listed as its group\'s failure', silent.status === 1 && silent.stdout === silentText.stdout
+      && JSON.stringify(JSON.parse(listed())) === JSON.stringify([{ group: DRILL, name: 'the group ran and asserted nothing', detail: '' }]), listed());
+    const diedText = run('timer');
+    const died = run('timer', ['--failures', out]);
+    const dead = JSON.parse(listed() ?? 'null');
+    ok('a run that DIED outside a block: the same text and exit, and the death is listed with where it happened', died.status === 1 && died.stdout === diedText.stdout
+      && dead?.length === 1 && dead[0].group === '(run)' && dead[0].name === 'the run DIED outside a block'
+      && dead[0].detail.includes(`in "${DRILL}"`) && /drill: a timer/.test(dead[0].detail), JSON.stringify(dead));
+    // A list an earlier run left is gone before this run starts, so a run
+    // that ends before its summary leaves no list to be read as its own.
+    writeFileSync(out, 'an earlier run\'s list');
+    const none = spawnSync(process.execPath, [self, '--only', 'zz no title reads like this zz', '--failures', out], { encoding: 'utf8' });
+    ok('an earlier run\'s list is removed as the run starts, and a run that never reaches its summary writes none', none.status === 2 && !existsSync(out),
+      `${none.status}: ${none.stderr}`);
+    const bare = spawnSync(process.execPath, [self, '--failures'], { encoding: 'utf8' });
+    const twice = spawnSync(process.execPath, [self, '--failures', out, '--failures', out], { encoding: 'utf8' });
+    const nowhere = spawnSync(process.execPath, [self, '--only', `^${DRILL}$`, '--failures', join(dir, 'no', 'such', 'folder', 'f.json')], { encoding: 'utf8' });
+    ok('--failures with no file, given twice, or into a folder that does not exist is refused before anything runs',
+      [bare, twice, nowhere].every((r) => r.status === 2 && /--failures/.test(r.stderr) && !/passed/.test(r.stdout)),
+      [bare, twice, nowhere].map((r) => `${r.status}: ${r.stderr.trim()}`).join(' | '));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// tools/suite-diff.mjs reads a --failures list or a run's text, and sorts
+// the failures of two runs on one install into both, new and fixed.
+group('tools/suite-diff.mjs: a failure in both runs is moved data, one only after is new - explained when a --ref run fails it too - and one only before is fixed');
+if (on) try {
+  const tool = fileURLToPath(new URL('../tools/suite-diff.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-suite-diff-'));
+  const file = (name, text) => { writeFileSync(join(dir, name), text); return join(dir, name); };
+  const diff = (...args) => spawnSync(process.execPath, [tool, ...args], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+  const section = (stdout, head) => {
+    const lines = stdout.split(/\r?\n/);
+    const at = lines.findIndex((l) => l.startsWith(head));
+    const end = lines.findIndex((l, i) => i > at && l === '');
+    return at < 0 ? null : lines.slice(at + 1, end < 0 ? undefined : end);
+  };
+  try {
+    const CAP = 'capture: a combat log\'s initial[] stands when a window opens on it';
+    const before = file('before.txt', ['', 'budget curve', '', CAP, '', '5 passed, 3 failed', '', 'FAILURES',
+      '  - [budget curve] level 1 returns start - got 31, want 30',
+      `  - [${CAP}] a name - with a dash`,
+      '  - [budget curve] CRASH at line 12: TypeError: x is not a function (raised at file:///a/b.mjs:1:2)', ''].join('\n'));
+    const after = file('after.txt', ['', 'budget curve', '', CAP, '', 'rating -> percent', '', '7 passed, 4 failed', '', 'FAILURES',
+      '  - [budget curve] level 1 returns start - got 32, want 30',
+      '  - [budget curve] CRASH at line 15: TypeError: x is not a function (raised at file:///a/b.mjs:9:9)',
+      '  - [rating -> percent] a new one - its detail',
+      '  - [rating -> percent] another new one - a detail that runs', 'over two lines', ''].join('\n'));
+    const ref = file('ref.txt', ['1 passed, 1 failed', '', 'FAILURES', '  - [rating -> percent] a new one - other numbers', ''].join('\n'));
+    const r = diff(before, after, '--ref', ref, '--json', join(dir, 'diff.json'));
+    const j = existsSync(join(dir, 'diff.json')) ? JSON.parse(readFileSync(join(dir, 'diff.json'), 'utf8')) : null;
+    ok('failing in both: the same test whatever its numbers, and a CRASH whatever its line', JSON.stringify(section(r.stdout, 'FAILING IN BOTH')?.filter((l) => /^ {2}\[/.test(l)))
+      === JSON.stringify(['  [budget curve] level 1 returns start', '  [budget curve] CRASH at line 15: TypeError: x is not a function (raised at file:///a/b.mjs:9:9)']), r.stdout);
+    ok('new: the one a --ref run fails too is explained, the other UNEXPLAINED, and the exit says so', r.status === 1
+      && /^ {2}explained {4}\[rating -> percent\] a new one - its detail$/m.test(r.stdout) && /^ {2}UNEXPLAINED {2}\[rating -> percent\] another new one - a detail that runs \| over two lines$/m.test(r.stdout)
+      && /fails in .*ref\.txt too/.test(r.stdout) && /1 new failure is UNEXPLAINED\./.test(r.stdout), `${r.status}: ${r.stdout}`);
+    ok('fixed: the one only before - its group found though the title holds "[]"', JSON.stringify(section(r.stdout, 'FIXED')) === JSON.stringify([`  [${CAP}] a name`]), r.stdout);
+    ok('the counts of every run, and the note that a text output is split at its first " - "', /before .*before\.txt {2}text: 5 passed, 3 failed/.test(r.stdout)
+      && /after .*after\.txt {2}text: 7 passed, 4 failed/.test(r.stdout) && /ref .*ref\.txt {2}text: 1 passed, 1 failed/.test(r.stdout)
+      && /a text output is split at its first " - "/.test(r.stdout), r.stdout);
+    ok('--json holds the same sorting', j?.both.length === 2 && j.new.length === 2 && j.fixed.length === 1 && j.unexplained === 1
+      && j.new.find((n) => n.name === 'a new one')?.explainedBy.length === 1 && j.textSplit === true, JSON.stringify(j));
+    const ref2 = file('ref2.txt', ['1 passed, 1 failed', '', 'FAILURES', '  - [rating -> percent] another new one - elsewhere', ''].join('\n'));
+    const r2 = diff(before, after, '--ref', ref, '--ref', ref2);
+    ok('every new failure explained by one --ref or another: exit 0', r2.status === 0 && /No new failure is unexplained \(2 new/.test(r2.stdout), `${r2.status}: ${r2.stdout}`);
+
+    // JSON (test/run.mjs --failures) against JSON: names are exact.
+    const ja = file('a.json', JSON.stringify([{ group: 'g', name: 'a - b', detail: 'd1' }]));
+    const jb = file('b.json', JSON.stringify([{ group: 'g', name: 'a - c', detail: 'd2' }]));
+    const jj = diff(ja, jb);
+    ok('two JSON lists: a name holding " - " is the whole name, so a - b and a - c are two tests', jj.status === 1 && /UNEXPLAINED {2}\[g\] a - c - d2/.test(jj.stdout)
+      && JSON.stringify(section(jj.stdout, 'FIXED')) === JSON.stringify(['  [g] a - b']) && !/is split at its first/.test(jj.stdout)
+      && /json: 1 failed \(a --failures file holds no pass count\)/.test(jj.stdout), jj.stdout);
+    // ...and a JSON list against a text one is keyed the way the text is split.
+    const jt = file('b.txt', ['3 passed, 1 failed', '', 'FAILURES', '  - [g] a - b - d3', ''].join('\n'));
+    const mixed = diff(ja, jt);
+    ok('a JSON list against a text output: both keyed by the text\'s split, so the same test still matches', mixed.status === 0
+      && JSON.stringify(section(mixed.stdout, 'FAILING IN BOTH')?.filter((l) => /^ {2}\[/.test(l))) === JSON.stringify(['  [g] a']), mixed.stdout);
+
+    // A run that died, and one with no summary at all.
+    const died = file('died.txt', ['1 passed, 0 failed - and the run DIED outside a block, at line 9, in "budget curve":', 'Error: x', '    at f (file:///a.mjs:1:1)', ''].join('\n'));
+    const cut = file('cut.txt', ['budget curve', '  CRASH at line 3: boom', ''].join('\n'));
+    const rd = diff(before, died);
+    const rc = diff(before, cut);
+    ok('an after run that DIED, or that never printed its summary, is an unexplained new failure', rd.status === 1 && /UNEXPLAINED {2}\[\(run\)\] the run DIED outside a block/.test(rd.stdout)
+      && rc.status === 1 && /UNEXPLAINED {2}\[\(run\)\] the run did not finish/.test(rc.stdout) && /no summary line - the run did not finish/.test(rc.stdout), `${rd.stdout}\n${rc.stdout}`);
+    const one = diff(before);
+    const missing = diff(before, join(dir, 'no-such-run.txt'));
+    const notList = diff(before, file('obj.json', '[{"x": 1}]'));
+    ok('one run, an unreadable one, or JSON that is no failure list: refused with exit 2', [one, missing, notList].every((x) => x.status === 2 && /^suite-diff: /.test(x.stderr)),
+      [one, missing, notList].map((x) => `${x.status} ${x.stderr.trim()}`).join(' | '));
+
+    // The round trip: one run of the suite, its --failures list against its
+    // own text, is the same failures and nothing new.
+    const self = fileURLToPath(import.meta.url);
+    const drill = spawnSync(process.execPath, [self, '--only', '^the suite: a fault drill for the run itself$', '--failures', join(dir, 'drill.json')],
+      { encoding: 'utf8', env: { ...process.env, SUITE_DRILL: 'x - y' } });
+    const own = diff(join(dir, 'drill.json'), file('drill.txt', drill.stdout));
+    ok('a run\'s --failures list against its own text: the same failures, none new, none fixed', drill.status === 1 && own.status === 0
+      && /FAILING IN BOTH \(1\)/.test(own.stdout) && /NEW \(0\)/.test(own.stdout) && /FIXED \(0\)/.test(own.stdout), `${drill.status} ${own.status}: ${own.stdout}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 } catch (e) { crashed(e); }
 
 // --- the curve -------------------------------------------------------------
@@ -30384,6 +30559,7 @@ process.once('beforeExit', () => {
   closeGroup();
   console.log(`\n${pass} passed, ${failures.length} failed`);
   if (ONLY) console.log(`(${groupsRun} of ${groupsSeen} groups: --only ${ONLY}. A filtered run says nothing about the rest and writes no stamp.)`);
+  writeFailures();
   if (failures.length) {
     console.log('\nFAILURES');
     for (const f of failures) console.log('  - ' + f);
