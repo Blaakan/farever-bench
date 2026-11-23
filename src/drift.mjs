@@ -76,6 +76,9 @@ import { join, basename, dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { COMBAT_CATEGORIES } from './catalog.mjs';
 import { prefabRecord, releaseStatusOpens, buildSources } from './sources.mjs';
+// Which build an install is, and from which branch (installIdentity).
+import { resolve } from 'node:path';
+import { steamState } from './lib/steam.mjs';
 
 // Every top-level sheet the bench reads anywhere - the model in src/, the
 // commands in bin/ and tools/, and the UI server in ui/. A sheet not listed
@@ -1303,22 +1306,35 @@ export function staleCitations(report) {
 //               goes into the fingerprint so the deferral stays visible:
 //               every later `bench update` reads it back (deferredCitations)
 //               and says which of them are still owed.
-export function acceptGate({ report = [], codeError = null, against = false, withStale = false } = {}) {
+//   the build   (`install`, installIdentity's answer) only Steam's `live` is
+//               the live update; any other verdict blocks unless --preview,
+//               and is then recorded as what it is (`recorded`) - see
+//               branchVerdict. Left out (undefined), the branch is not
+//               judged: the command always passes it.
+//   moved       what changed in the install while the report was made
+//               (installMoved): a report made while Steam rewrites the folder
+//               describes no build, and nothing passes that.
+// Every reason that holds is given, joined, so one run says all of what is
+// left to do.
+export function acceptGate({ report = [], codeError = null, against = false, withStale = false, install = undefined, preview = false, moved = [] } = {}) {
   if (against) return { ok: false, stale: [], reason: '--accept cannot be combined with --against: the diff shown is against another copy of the data, not against the fingerprint being replaced' };
   if (codeError) return { ok: false, stale: [], reason: `the bytecode is unreadable (${codeError}), so the citation table cannot be recorded - fix the reader first` };
+  const reasons = [];
+  if (moved?.length) reasons.push(`the install moved while this report was made (${moved.join(', ')}) - Steam is at work on it; run again once it is done`);
+  const branch = install === undefined ? null : branchVerdict(install, { preview });
+  if (branch && !branch.ok) reasons.push(branch.reason);
   const stale = staleCitations(report);
   if (stale.length && !withStale) {
     const by = (st) => stale.filter((x) => x.state === st).length;
     const parts = ['MOVED', 'MISSING', 'SUSPECT', 'STUB', 'ANON'].filter((st) => by(st))
       .map((st) => `${by(st)} ${st === 'STUB' ? 'STUB with a stale number' : st === 'ANON' ? 'anonymous and stale' : st}`);
-    return {
-      ok: false, stale,
-      reason: `${stale.length} citation${stale.length > 1 ? 's are' : ' is'} stale (${parts.join(', ')}): ${stale.slice(0, 8).map((x) => x.key).join(', ')}${stale.length > 8 ? ', ...' : ''}. `
-        + 'Run `bench update --reanchor` to see what can be rewritten mechanically and what needs a person, '
-        + 'or pass --with-stale-citations to accept anyway and have the list recorded in the fingerprint',
-    };
+    reasons.push(`${stale.length} citation${stale.length > 1 ? 's are' : ' is'} stale (${parts.join(', ')}): ${stale.slice(0, 8).map((x) => x.key).join(', ')}${stale.length > 8 ? ', ...' : ''}. `
+      + 'Run `bench update --reanchor` to see what can be rewritten mechanically and what needs a person, '
+      + 'or pass --with-stale-citations to accept anyway and have the list recorded in the fingerprint');
   }
-  return { ok: true, stale };
+  const verdict = branch ? { recorded: branch.ok ? branch.recorded : null, note: branch.note ?? null } : {};
+  if (reasons.length) return { ok: false, stale, reason: reasons.join('; and '), ...verdict };
+  return { ok: true, stale, ...verdict };
 }
 
 // What became of the citations a previous --accept --with-stale-citations let
@@ -1357,6 +1373,11 @@ export function fingerprintGaps(stored, current, { report = null } = {}) {
   }
   // The level files: never recorded, or recorded unreadable and read now.
   if (current?.prefabs?.read && !stored?.prefabs?.read) gaps.push('prefabs');
+  // Which Steam build and branch it is: never recorded, or recorded as
+  // another - the same hashes on the public branch after the preview that
+  // carried them went live are a live build now, and only an --accept says so.
+  const s = stored?.steam, c = current?.steam;
+  if (c && (!s || s.build !== c.build || s.branch !== c.branch || s.verdict !== c.verdict)) gaps.push('steam');
   const strip = (t) => JSON.stringify(Object.fromEntries(Object.entries(t ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
   if (current?.citations && strip(stored?.citations) !== strip(current.citations)) gaps.push('citations');
   if (report && deferredCitations(stored, report).some((d) => !d.open)) gaps.push('staleCitations');
@@ -3028,6 +3049,233 @@ export function captureLine(chain) {
   return { level: warn ? 'warn' : 'ok', text: parts.join('; ') };
 }
 
+// --- which build this is, and from which branch -------------------------------
+//
+// The fingerprint and the stamp knew a build by its hashes, and nothing said
+// whether those were the live update or a test-branch preview: an install on
+// the public-test-branch read like any other, `bench update --accept` would
+// have recorded the preview as the model's build, and the release gate would
+// have shipped numbers for a game no live player had. Steam writes all of it
+// to disk, and src/lib/steam.mjs `steamState` is the one reader of its files.
+// A copy kept outside a Steam library carries its own record (tools/custody.mjs
+// writes custody.json beside the game files). A copy made by hand is named
+// <build>_<date>_manifest-<manifest> by convention, and a name is said to be
+// one: it is never taken for Steam's word.
+//
+// The verdict is steamState's - live, live-behind, preview or unknown - and
+// says only what the files say. A custody copy is `live` when its record's
+// two hashes are the copy's own and the build it names is the one Steam lists
+// as live now: a copy of the live build, read from a folder Steam does not
+// move.
+
+const dayOf = (d) => (d ? String(new Date(d).toISOString()).slice(0, 10) : '?');
+const short12 = (sha) => (sha ? String(sha).slice(0, 12) : 'n/a');
+
+// What the game wrote at its last launch. game.log is rewritten every launch:
+// it opens with the Steam branch the client says it runs on - which the client
+// maps to the server branch it plays ($Main.getServerBranch), so what was
+// captured then is evidence about that branch's game - and later says which
+// realm it connected to. Only those two lines are read: the same file names
+// the account and the character, and nothing else of it is kept.
+export function readClientLog(gameDir) {
+  const p = join(gameDir, 'game.log');
+  let st;
+  try { st = statSync(p); } catch { return null; }
+  if (!st.isFile()) return null;
+  let text;
+  try { text = readFileSync(p).subarray(0, 4 * 1024 * 1024).toString('utf8'); } catch { return null; }
+  const branch = /\[Main\] On Steam branch ([A-Za-z0-9_.-]+)/.exec(text)?.[1] ?? null;
+  const realm = [...text.matchAll(/\[Network\] Change realmId to: ([A-Za-z0-9_.-]+)/g)].pop()?.[1] ?? null;
+  return { at: st.mtime.toISOString(), branch, realm };
+}
+
+// The record tools/custody.mjs leaves in a copy: which build, branch and
+// manifest it holds, what Steam called it when it was copied, and the bench's
+// own two hashes of it. `error` when there is a custody.json and it cannot be
+// read as one.
+export function readCustodyRecord(gameDir) {
+  const p = join(gameDir, 'custody.json');
+  if (!existsSync(p)) return null;
+  try {
+    const r = JSON.parse(readFileSync(p, 'utf8'));
+    if (!r || typeof r !== 'object' || !/^\d+$/.test(String(r.buildid ?? ''))) return { error: 'it names no build' };
+    return {
+      buildid: String(r.buildid), branch: typeof r.branch === 'string' && r.branch ? r.branch : null,
+      manifest: r.manifest != null ? String(r.manifest) : null, made: typeof r.made === 'string' ? r.made : null,
+      cdbSha: typeof r.cdbSha === 'string' ? r.cdbSha : null, bootSha: typeof r.bootSha === 'string' ? r.bootSha : null,
+      steam: r.steam && typeof r.steam === 'object' ? { verdict: r.steam.verdict ?? null, live: r.steam.live ?? null } : null,
+    };
+  } catch (e) {
+    return { error: `it cannot be read (${e.message})` };
+  }
+}
+
+// Which build an install is, from which branch, whether it is the live one,
+// and on whose word: { verdict, why, source: 'steam' | 'custody' | 'folder' |
+// null, build, branch, manifest, live, installedAt, client, steam }.
+// `meta` is the install's own two hashes (cdb.meta), which a custody record is
+// held to. Never throws.
+export function installIdentity(gameDir, { steamRoot = null, meta = null } = {}) {
+  let steam;
+  try {
+    steam = steamState(gameDir, { steamRoot });
+  } catch (e) {
+    steam = { verdict: 'unknown', why: `Steam's files could not be read (${e.message})`, installed: null, live: null, branches: null, missing: [String(e.message)] };
+  }
+  const client = readClientLog(gameDir);
+  const out = {
+    verdict: steam.verdict, why: steam.why, source: null, build: null, branch: null, manifest: null,
+    live: steam.live?.buildid ?? null, installedAt: null, client, steam,
+  };
+  if (steam.installed) {
+    Object.assign(out, {
+      source: 'steam', build: steam.installed.buildid, branch: steam.installed.branch,
+      manifest: steam.installed.manifest, installedAt: steam.installed.installedAt,
+    });
+    return out;
+  }
+  const rec = readCustodyRecord(gameDir);
+  if (rec?.buildid) {
+    Object.assign(out, { source: 'custody', build: rec.buildid, branch: rec.branch, manifest: rec.manifest, installedAt: rec.made, custody: rec });
+    const own = meta?.cdbSha ? rec.cdbSha === meta.cdbSha && (rec.bootSha ?? null) === (meta.bootSha ?? null) : null;
+    const what = `a custody copy of build ${rec.buildid} from the ${rec.branch ?? 'unnamed'} branch (custody.json, made ${dayOf(rec.made)})`;
+    if (own === false) {
+      out.verdict = 'unknown';
+      out.why = `${what}, and this copy's data.cdb or hlboot.dat is not the one the record hashed - it was changed after it was made`;
+    } else if (rec.branch !== 'public') {
+      out.verdict = 'preview';
+      out.why = `${what}, a test build and not the live update${out.live ? `; the live build is ${out.live}` : ''}`;
+    } else if (!out.live) {
+      out.verdict = 'unknown';
+      out.why = `${what}, and the live build cannot be told - missing ${steam.missing?.join('; ') || 'appinfo.vdf'}`;
+    } else if (own !== true) {
+      out.verdict = 'unknown';
+      out.why = `${what}, whose hashes were not checked against the copy`;
+    } else if (out.live === rec.buildid) {
+      out.verdict = 'live';
+      out.why = `${what}, the build Steam lists as live now${steam.appinfoUpdated ? ` (appinfo.vdf refreshed ${steam.appinfoUpdated})` : ''}`;
+    } else if (Number(out.live) > Number(rec.buildid)) {
+      out.verdict = 'live-behind';
+      out.why = `${what}, and Steam lists ${out.live} as the live build now`;
+    } else {
+      out.verdict = 'unknown';
+      out.why = `${what}, newer than the live build appinfo.vdf names (${out.live})`;
+    }
+    return out;
+  }
+  if (rec?.error) {
+    out.why = `custody.json is here and ${rec.error}; ${steam.why}`;
+    return out;
+  }
+  const named = /^(\d{5,})_(\d{4}-\d{2}-\d{2})_manifest-(\d+)$/.exec(basename(resolve(String(gameDir))));
+  if (named) {
+    Object.assign(out, { source: 'folder', build: named[1], manifest: named[3], verdict: 'unknown' });
+    out.why = `named by its folder as build ${named[1]} (manifest ${named[3]}, ${named[2]}) - a name, not a record: nothing on disk says which branch it is from or whether it is the live build`
+      + (out.live ? `; the live build is ${out.live}` : '');
+  }
+  return out;
+}
+
+// What an acceptance records of the build: Steam's build and branch, the
+// verdict it had when accepted (`live` is the only one a release is cut
+// from), the live build Steam listed then, the depot manifest, and on whose
+// word (`source`).
+export function steamRecordOf(identity) {
+  if (!identity) return null;
+  return {
+    build: identity.build ?? null, branch: identity.branch ?? null, verdict: identity.verdict ?? 'unknown',
+    live: identity.live ?? null, manifest: identity.manifest ?? null, source: identity.source ?? null,
+  };
+}
+
+// The record in words: "build 26790459 from the public-test-branch branch, a
+// preview when accepted".
+export function describeSteamRecord(s) {
+  if (!s) return 'its Steam build and branch are not recorded (accepted before the bench read Steam\'s files)';
+  const as = { live: 'the live build when accepted', 'live-behind': 'behind the live build when accepted', preview: 'a preview when accepted', unknown: 'not known to be live when accepted' };
+  return `${s.build ? `build ${s.build}` : 'a build of unknown number'} from the ${s.branch ?? 'unknown'} branch, ${as[s.verdict] ?? `${s.verdict} when accepted`}`
+    + (s.verdict !== 'live' && s.live ? ` (the live build was ${s.live})` : '');
+}
+
+// What says the install did not move under a run: Steam's build, manifest,
+// state flags and pending state, and the size and time of the two files every
+// hash is of. Taken when the report starts and again before anything is
+// written: a report made while Steam rewrites the folder describes no build.
+export function installMarks(gameDir, identity = null) {
+  const stat = (f) => {
+    try { const s = statSync(join(gameDir, f)); return `${s.size}:${Math.round(s.mtimeMs)}`; } catch { return null; }
+  };
+  const inst = identity?.steam?.installed ?? null;
+  return {
+    build: inst?.buildid ?? null, manifest: inst?.manifest ?? null, flags: inst?.stateFlags ?? null, pending: !!inst?.updatePending,
+    'hlboot.dat': stat('hlboot.dat'), 'res.light.pak': stat('res.light.pak'),
+  };
+}
+export function installMoved(before, after) {
+  return Object.keys(before ?? {}).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after?.[k]));
+}
+
+// May this build be recorded as the model's, as far as its branch goes? Only
+// Steam's `live` is the live update. Any other verdict needs --preview, and is
+// then recorded as what it is - and tools/release.mjs refuses to release an
+// acceptance that is not live.
+export function branchVerdict(install, { preview = false } = {}) {
+  if (!install) {
+    return preview ? { ok: true, recorded: 'unknown', note: 'recorded as a build not known to be live - never released' }
+      : { ok: false, reason: 'which build this is was not read, so it cannot be recorded as the live one - --preview records it as a build not known to be live, and never released' };
+  }
+  const v = install.verdict;
+  if (v === 'live') {
+    return { ok: true, recorded: 'live', note: preview ? '--preview is not needed: Steam lists this build as the live one, and it is recorded as live' : null };
+  }
+  if (preview) {
+    return { ok: true, recorded: v, note: `recorded as ${v === 'preview' ? 'a preview' : v === 'live-behind' ? 'a build behind the live one' : 'a build not known to be live'} (--preview): tools/release.mjs refuses to release it` };
+  }
+  const reason = v === 'preview'
+    ? `this install is a preview: ${install.why}. A build that is not the live one is accepted only with --preview, recorded as one, and never released`
+    : v === 'live-behind'
+      ? `Steam lists a newer live build than this install holds: ${install.why} - let Steam update it, or pass --preview to record this build as one that is not the live one`
+      : `which build this is cannot be told as the live one: ${install.why} - --preview records it as a build not known to be live, and never released`;
+  return { ok: false, reason };
+}
+
+// The opening lines of `bench update`: which build this is, on whose word,
+// its hashes, and what the client last ran on. [level, text] pairs; the
+// command colours them.
+export function installLines(identity, { meta = null, levelsSha = null, gameDir = null } = {}) {
+  const label = { live: 'LIVE', 'live-behind': 'BEHIND THE LIVE BUILD', preview: 'PREVIEW', unknown: 'UNKNOWN' };
+  const id = identity ?? { verdict: 'unknown', why: 'Steam\'s files were not read' };
+  const lines = [[id.verdict === 'live' ? 'ok' : 'warn', `INSTALL    ${label[id.verdict] ?? id.verdict.toUpperCase()} - ${id.why}`]];
+  const where = [
+    id.installedAt ? `${id.source === 'custody' ? 'copied' : 'installed'} ${id.installedAt}` : null,
+    id.manifest ? `manifest ${id.manifest}` : null,
+    gameDir ? `at ${gameDir}` : null,
+  ].filter(Boolean).join(', ');
+  if (where) lines.push(['dim', `           ${where}`]);
+  if (meta) lines.push(['dim', `           cdb ${short12(meta.cdbSha)}  boot ${short12(meta.bootSha)}  levels ${short12(levelsSha)}`]);
+  const c = id.client;
+  if (!c) lines.push(['dim', '           no game.log: the client has not run from this folder, so nothing says which branch it played']);
+  else {
+    const other = c.branch && id.branch && c.branch !== id.branch;
+    lines.push([other ? 'warn' : 'dim', `           the client last ran ${dayOf(c.at)} on Steam branch ${c.branch ?? '(not said)'}${c.realm ? `, realm ${c.realm}` : ''} (game.log)`
+      + (other ? ` - another branch than the one installed now: whatever was captured on that launch is the ${c.branch} branch's game` : '')]);
+  }
+  return lines;
+}
+
+// ...and which build the model was accepted on, and whether this is it.
+export function acceptedLines(stamp, acc) {
+  if (!stamp) return [['warn', 'ACCEPTED   nothing - no model/accepted-build.json and no fingerprint']];
+  const lines = [['dim', `ACCEPTED   ${dayOf(stamp.at)} on cdb ${short12(stamp.cdbSha)}  boot ${short12(stamp.bootSha)}  levels ${stamp.levelsSha ? short12(stamp.levelsSha) : 'not recorded'} - ${describeSteamRecord(stamp.steam)}`]];
+  if (stamp.steam && stamp.steam.verdict !== 'live') lines[0][0] = 'warn';
+  if (acc) {
+    const differ = [!acc.cdbSame ? 'data.cdb' : null, !acc.bootSame ? 'hlboot.dat' : null, !acc.levelsSame ? 'the level files' : null].filter(Boolean);
+    lines.push([acc.same ? 'dim' : 'warn', `           this install is ${acc.same ? 'that build' : `NOT that build (${differ.join(', ')} differ)`}`
+      + (stamp.levelsSha ? '' : ' - the accepted build\'s level files were not recorded, so a patch to them alone cannot be told from here')]);
+  }
+  return lines;
+}
+
 // --- what was accepted, and where that is written ----------------------------
 
 export function fingerprintPath(repoRoot) {
@@ -3074,10 +3322,14 @@ export function installLevelsSha(cdb) {
 }
 
 // What the stamp says of a fingerprint: the date, the two hashes and, where
-// the fingerprint recorded the level files, theirs (`levelsSha`).
+// the fingerprint recorded the level files, theirs (`levelsSha`) - and, where
+// the acceptance recorded it, which Steam build and branch that was and
+// whether Steam called it live (`steam`, steamRecordOf): a downloaded copy
+// and the release gate both need that, and neither has the fingerprint.
 const stampOf = (fp) => ({
   at: fp.at, cdbSha: fp.cdbSha ?? null, bootSha: fp.bootSha ?? null,
   ...(levelsShaOf(fp.prefabs) ? { levelsSha: levelsShaOf(fp.prefabs) } : {}),
+  ...(fp.steam ? { steam: fp.steam } : {}),
 });
 export const acceptedStampOf = stampOf;
 
@@ -3117,7 +3369,9 @@ export function acceptedBuild(repoRoot, meta, levelsSha = null) {
   const bootSame = fp.bootSha == null || meta?.bootSha == null || fp.bootSha === meta.bootSha;
   const stored = fp.levelsSha ?? levelsShaOf(fp.prefabs);
   const levelsSame = stored == null || levelsSha == null || stored === levelsSha;
-  return { at: fp.at, cdbSame, bootSame, levelsSame, same: cdbSame && bootSame && levelsSame };
+  // `steam`: which Steam build and branch the acceptance was, where recorded
+  // (null before the bench read Steam's files).
+  return { at: fp.at, cdbSame, bootSame, levelsSame, same: cdbSame && bootSame && levelsSame, steam: fp.steam ?? null };
 }
 
 // The rows the model was accepted on, kept on THIS machine. The fingerprint
@@ -3219,13 +3473,29 @@ export function writeSuiteStamp(repoRoot, { cdbSha, bootSha, levelsSha = null, p
   return true;
 }
 
-// May this tree be released without running the suite here? Three things
-// have to line up: there is a stamp, it describes THIS tree, and the game
-// build it passed on is the build the model is accepted on.
-export function suiteGate({ stamp, tree, accepted }) {
-  if (!stamp) return { ok: false, reason: 'no model/suite-pass.json - nothing says test/run.mjs ever passed on this tree; run it to the end on a machine that owns the game and commit the stamp it writes' };
-  if (stamp.tree !== tree) return { ok: false, reason: `the suite passed on another tree (stamp ${stamp.tree}, this tree ${tree}) - something under src/, bin/, tools/, test/ or the UI server changed since; run test/run.mjs again and commit the stamp` };
+// May this tree be released without running the suite here? Four things have
+// to line up: a build is accepted and Steam called it the live one when it
+// was (an acceptance made with --preview - a test-branch build, or one Steam
+// did not list as live - is never released), there is a stamp, it describes
+// THIS tree, and the game build it passed on is the build the model is
+// accepted on. An acceptance from before the bench read Steam's files
+// records no verdict, and is judged by its hashes alone, as it always was.
+//
+// `installed` (optional): the install's own two hashes where the caller has
+// read them. A stamp for this tree can only be written by a run on the
+// accepted build, so when the install is another build the refusal says
+// where such a run can happen.
+export function suiteGate({ stamp, tree, accepted, installed = null }) {
   if (!accepted) return { ok: false, reason: 'no accepted build is recorded (model/accepted-build.json) - run `bench update` and accept a build before releasing numbers computed on it' };
+  if (accepted.steam && accepted.steam.verdict !== 'live') {
+    return { ok: false, reason: `the model is accepted on a build that is not the live one - ${describeSteamRecord(accepted.steam)}, accepted ${String(accepted.at).slice(0, 10)} with --preview - and nothing computed on such a build is released: accept the live build once Steam has it (\`bench update --accept\` there), run the suite on it, and commit both` };
+  }
+  if (!stamp) return { ok: false, reason: 'no model/suite-pass.json - nothing says test/run.mjs ever passed on this tree; run it to the end on a machine that owns the game and commit the stamp it writes' };
+  if (stamp.tree !== tree) {
+    const elsewhere = installed?.cdbSha && installed.cdbSha !== accepted.cdbSha;
+    return { ok: false, reason: `the suite passed on another tree (stamp ${stamp.tree}, this tree ${tree}) - something under src/, bin/, tools/, test/ or the UI server changed since; run test/run.mjs to the end on the accepted build (cdb ${String(accepted.cdbSha).slice(0, 12)}${accepted.steam?.build ? `, Steam build ${accepted.steam.build}` : ''}) and commit the stamp it writes`
+      + (elsewhere ? ` - this install is another build (cdb ${String(installed.cdbSha).slice(0, 12)}), so a run here cannot write it: run the suite with FAREVER_DIR=<a copy of the accepted build> (tools/custody.mjs keeps one), or accept the installed build first` : '') };
+  }
   if (stamp.cdbSha !== accepted.cdbSha || (stamp.bootSha && accepted.bootSha && stamp.bootSha !== accepted.bootSha)) {
     return { ok: false, reason: `the suite passed on game build cdb ${String(stamp.cdbSha).slice(0, 12)} and the model is accepted on ${String(accepted.cdbSha).slice(0, 12)} (${String(accepted.at).slice(0, 10)}) - the patch work is not finished: \`bench update\`, then --accept, then the suite again` };
   }
@@ -3234,5 +3504,6 @@ export function suiteGate({ stamp, tree, accepted }) {
   if (stamp.levelsSha && accepted.levelsSha && stamp.levelsSha !== accepted.levelsSha) {
     return { ok: false, reason: `the suite passed on level files ${String(stamp.levelsSha).slice(0, 12)} and the model is accepted on level files ${String(accepted.levelsSha).slice(0, 12)} (${String(accepted.at).slice(0, 10)}) - the patch work is not finished: \`bench update\`, then --accept, then the suite again` };
   }
-  return { ok: true, reason: `test/run.mjs passed (${stamp.passed ?? '?'} checks, ${String(stamp.at).slice(0, 10)}) on this tree and on the accepted game build` };
+  return { ok: true, reason: `test/run.mjs passed (${stamp.passed ?? '?'} checks, ${String(stamp.at).slice(0, 10)}) on this tree and on the accepted game build`
+    + (accepted.steam ? ` (${describeSteamRecord(accepted.steam)})` : ' (its Steam build and branch are not recorded)') };
 }

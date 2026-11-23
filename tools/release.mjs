@@ -39,6 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import { findGame } from '../src/lib/game.mjs';
 import { treeHash, loadSuiteStamp, suiteGate, loadAcceptedStamp, loadFingerprint, levelsShaOf } from '../src/drift.mjs';
+import { loadCdb } from '../src/cdb.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const say = (...a) => console.error(...a);
@@ -322,10 +323,29 @@ function unreleasedOf(src) {
 //
 // --skip-tests skips the run, not the gate. --unverified skips both, and the
 // release says so in its own changelog entry and notes.
+//
+// And the acceptance must be of the LIVE build: one made with --preview (a
+// test-branch build, or one Steam did not list as live) is recorded as such
+// in the stamp (`steam.verdict`), and the gate refuses it whatever the suite
+// says.
 function releaseGate() {
   const fp = loadAcceptedStamp(ROOT) ?? loadFingerprint(ROOT);
-  const accepted = fp ? { at: fp.at, cdbSha: fp.cdbSha, bootSha: fp.bootSha ?? null, levelsSha: fp.levelsSha ?? levelsShaOf(fp.prefabs) } : null;
-  return suiteGate({ stamp: loadSuiteStamp(ROOT), tree: treeHash(ROOT), accepted });
+  const accepted = fp ? { at: fp.at, cdbSha: fp.cdbSha, bootSha: fp.bootSha ?? null, levelsSha: fp.levelsSha ?? levelsShaOf(fp.prefabs), steam: fp.steam ?? null } : null;
+  return suiteGate({ stamp: loadSuiteStamp(ROOT), tree: treeHash(ROOT), accepted, installed: installedHashes() });
+}
+
+// The install's own two hashes, where this machine has one - so a refusal
+// for a stale stamp can say whether a run here could write a new one. Read
+// once; none on a runner with no game.
+let installedCache;
+function installedHashes() {
+  if (installedCache !== undefined) return installedCache;
+  installedCache = null;
+  try {
+    const game = findGame([]);
+    if (game) installedCache = loadCdb({ game, quiet: true }).meta;
+  } catch { /* no readable install: the refusal says less, and nothing else changes */ }
+  return installedCache;
 }
 
 const UNVERIFIED_NOTE = '> **Unverified release.** Cut with `--unverified`: no run of `test/run.mjs` '

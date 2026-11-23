@@ -72,6 +72,12 @@ import {
   deferredCitations, rowLines, fingerprintAgainst,
   installLevelsSha,
 } from '../src/drift.mjs';
+// The front and the back of `bench update`: which build this is and on whose
+// word, and what an acceptance records of it.
+import {
+  installIdentity, installMarks, installMoved, installLines, acceptedLines, steamRecordOf, levelsShaOf,
+  describeSteamRecord,
+} from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
 import { FLAGS, REPEATABLE, nearestFlags } from '../src/flags.mjs';
@@ -3617,6 +3623,12 @@ const commands = {
     const srcDir = fileURLToPath(new URL('../src', import.meta.url));
     const repoRoot = fileURLToPath(new URL('..', import.meta.url));
     const withStale = !!args.flags['with-stale-citations'];
+    // Which build this is, from which branch, and whether Steam calls it the
+    // live one - read before anything else, and marked so that an --accept
+    // can tell the folder did not move under the report.
+    const identity = installIdentity(game, { meta: cdb.meta });
+    const marks = installMarks(game, identity);
+    const preview = !!args.flags.preview;
 
     // Refused before anything is computed: nothing below may tempt a write.
     if (args.flags.accept && args.flags.against) {
@@ -3660,11 +3672,29 @@ const commands = {
     // comment lines of the suite.
     const roots = citationRoots(repoRoot);
     const current = buildFingerprint(cdb, { code, srcDir: roots, known, prev: committed });
+    // What an acceptance of this run records of the build (steamRecordOf).
+    current.steam = steamRecordOf(identity);
     // ...and with them what the last acceptance deferred: where each of
     // those citations was estimated to be when it was let through.
     const deferredList = committed?.staleCitations ?? null;
     const cites = code ? resolveCitations(code, roots, { known, deferred: deferredList }) : { resolved: {}, report: [], sites: [] };
-    const gate = acceptGate({ report: cites.report, codeError, withStale });
+    const gate = acceptGate({ report: cites.report, codeError, withStale, install: identity, preview });
+    // The gate once more just before anything is written, with what moved in
+    // the install since the report began: Steam's state and the two files.
+    const finalGate = () => acceptGate({
+      report: cites.report, codeError, withStale, install: identity, preview,
+      moved: installMoved(marks, installMarks(game, installIdentity(game, { meta: cdb.meta }))),
+    });
+    // The report's opening: this build, and the one the model was accepted on.
+    const accStamp = loadAcceptedStamp(repoRoot) ?? (committed ? { at: committed.at, cdbSha: committed.cdbSha, bootSha: committed.bootSha, steam: committed.steam ?? null } : null);
+    const levelsHere = levelsShaOf(current.prefabs);
+    const opening = () => {
+      const paint = { ok: (t) => t, dim: f.dim, warn: f.warn };
+      for (const [level, text] of [...installLines(identity, { meta: cdb.meta, levelsSha: levelsHere, gameDir: game }),
+        ...acceptedLines(accStamp, accStamp ? acceptedBuild(repoRoot, cdb.meta, levelsHere) : null)]) {
+        console.log((paint[level] ?? ((t) => t))(text));
+      }
+    };
     // What the last acceptance deferred, against what the source says today.
     const deferred = code ? deferredCitations(committed, cites.report) : [];
 
@@ -3726,6 +3756,7 @@ const commands = {
     }
 
     if (!stored) {
+      opening();
       // A packaged copy carries the accepted build's two hashes and not the
       // fingerprint: it can say whether the game moved, and nothing more.
       const stamp = loadAcceptedStamp(repoRoot);
@@ -3749,23 +3780,26 @@ const commands = {
         console.log(f.dim(`Recording this build as the baseline is an acceptance like any other: re-run with --accept. ${gate.ok ? 'The citation gate is open.' : `It would be refused now: ${gate.reason}.`}`));
         return;
       }
-      if (!gate.ok) {
-        console.log(f.warn(`No fingerprint existed, and this build cannot be recorded as the baseline: ${gate.reason}.`));
+      const last = finalGate();
+      if (!last.ok) {
+        console.log(f.warn(`No fingerprint existed, and this build cannot be recorded as the baseline: ${last.reason}.`));
         process.exitCode = 1;
         return;
       }
-      if (gate.stale.length) current.staleCitations = gate.stale;
+      if (last.stale.length) current.staleCitations = last.stale;
+      current.steam = { ...current.steam, verdict: last.recorded ?? current.steam?.verdict ?? 'unknown' };
       mkdirSync(join(repoRoot, 'model'), { recursive: true });
       writeFileSync(fingerprintPath(repoRoot), JSON.stringify(current, null, 1));
       syncAcceptedStamp(repoRoot, current);
       saveAcceptedRows(repoRoot, cdb);
       console.log(`No fingerprint existed. Recorded the current build as the baseline:`);
-      console.log(`  cdb ${current.cdbSha.slice(0, 12)}  boot ${current.bootSha?.slice(0, 12)}`);
+      console.log(`  cdb ${current.cdbSha.slice(0, 12)}  boot ${current.bootSha?.slice(0, 12)}  - ${describeSteamRecord(current.steam)}${last.note ? f.dim(`; ${last.note}`) : ''}`);
       console.log(`  ${Object.keys(current.sheets).length} sheets, ${Object.keys(current.scripts).length} scripts, ${Object.keys(current.citations ?? {}).length} citations`);
       console.log(f.dim('Commit model/fingerprint.json and model/accepted-build.json. Future runs diff against them.'));
       return;
     }
 
+    opening();
     // Citations first - they are free to check and they gate everything else.
     const chain = captureChain(game, code?.version ?? null, { functions: code?.functions.length ?? null });
     if (code) {
@@ -3853,28 +3887,40 @@ const commands = {
       if (!args.flags.json) return;
       const out = typeof args.flags.json === 'string' ? args.flags.json : 'bench-drift.json';
       writeFileSync(out, JSON.stringify({
+        // Which build this is (installIdentity, Steam's own files) and the
+        // build the model was accepted on, as the report opens with them.
+        install: identity, accepted: accStamp,
         stored: stored.at, bytecode: code ? { version: code.version, functions: code.functions.length } : { error: codeError },
         capture: chain, diff, citations: cites.report, accept: gate, deferred, ...extra,
       }, null, 1));
       console.log(f.dim(`\nfull report -> ${out}`));
     };
-    // The one place a fingerprint is written. Gated: see acceptGate.
+    // The one place a fingerprint is written. Gated: see acceptGate - and
+    // gated again just before the write (finalGate), so that a folder Steam
+    // moved while the report was made is never recorded.
     const accept = (what) => {
-      if (!gate.ok) {
-        console.log(f.warn(`\nNot accepted: ${gate.reason}.`));
+      const last = finalGate();
+      if (!last.ok) {
+        console.log(f.warn(`\nNot accepted: ${last.reason}.`));
         process.exitCode = 1;
         return;
       }
-      if (gate.stale.length) current.staleCitations = gate.stale;
+      if (last.stale.length) current.staleCitations = last.stale;
+      current.steam = { ...current.steam, verdict: last.recorded ?? current.steam?.verdict ?? 'unknown' };
       writeFileSync(fingerprintPath(repoRoot), JSON.stringify(current, null, 1));
       syncAcceptedStamp(repoRoot, current);
       const kept = saveAcceptedRows(repoRoot, cdb);
       const stubbed = Object.values(current.citations ?? {}).filter((r) => r.stub).length;
       console.log(f.bold(`\nAccepted: ${what}`)
         + f.dim(` Commit model/fingerprint.json and model/accepted-build.json with the work that justified accepting.`));
+      console.log((current.steam.verdict === 'live' ? f.dim : f.warn)(`  recorded as ${describeSteamRecord(current.steam).replace(/ when accepted/, '')}`
+        + (last.note ? ` - ${last.note}` : '')));
       console.log(f.dim(`  recorded ${Object.keys(current.citations ?? {}).length} citations with their body shapes, ${stubbed} of them annotated as server-only stubs`
-        + (gate.stale.length ? `, and ${gate.stale.length} accepted STALE (--with-stale-citations): ${gate.stale.map((x) => x.key).join(', ')}` : '')));
+        + (last.stale.length ? `, and ${last.stale.length} accepted STALE (--with-stale-citations): ${last.stale.map((x) => x.key).join(', ')}` : '')));
       console.log(f.dim(`  the accepted rows are kept in ${kept} (this machine only, never committed) so the next report can say what changed inside a row`));
+      // The suite stamp a release needs can only be written by a run on this
+      // build, and Steam moves the install on at its next update: keep a copy.
+      console.log(f.dim('  keep a copy of this build before Steam moves the install (node tools/custody.mjs --to <folder>): the suite stamp a release needs is written only by a run on it'));
     };
     if (diff.same) {
       console.log(`\nNo drift: the install matches the fingerprint from ${stored.at}.`);
@@ -6371,9 +6417,13 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    (default 3), --show <n> prints the top layouts in full,
                    --json <file> additionally collates everything into one
   bench rotation   search for the rotation a weapon wants, and the kit with it
-  bench update     the patch-day pipeline: diff the install against the
+  bench update     the patch-day pipeline. It opens with which build is
+                   installed, from which Steam branch, whether Steam lists it
+                   as the live one (read from Steam's own files), and which
+                   build the model was accepted on. Then it diffs the install
+                   against the
                    committed fingerprint - every sheet row, every script,
-                   every bytecode citation - and print the work list, split
+                   every bytecode citation - and prints the work list, split
                    into what needs an in-game log, what the SHEET check can
                    confirm, and what is a model re-read. A citation is opened,
                    not just located: MOVED, body CHANGED, STUB (the client no
@@ -6384,7 +6434,10 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    records the new build once addressed, and is refused while
                    a citation is stale (--with-stale-citations defers them,
                    on the record: every later run lists the ones still
-                   owed); --json <file> dumps the report; --against
+                   owed), and on a build Steam does not list as the live one
+                   (--preview accepts a test-branch preview, recorded as one;
+                   tools/release.mjs never releases it); --json <file> dumps
+                   the report; --against
                    <data.cdb or install dir> diffs the game data against an
                    older copy instead of the fingerprint (the code still
                    against the fingerprint), and then says what changed

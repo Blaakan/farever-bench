@@ -21951,6 +21951,164 @@ if (on) try {
     `exit ${run.status}: ${String(run.stdout).slice(0, 200)}`);
 } catch (e) { crashed(e); }
 
+// --- drift: which build, from which branch, and is it the live one ------------
+// Nothing in the pipeline read Steam's own records: an install on the
+// public-test-branch ("Major Update Playable Preview", build 26790459, while
+// the live build was 26297974) opened `bench update` like any other build,
+// `--accept` would have recorded the preview as the model's build, and the
+// release gate - which compares hashes - would have shipped it. The report now
+// opens with which build is installed, from which branch, whether Steam lists
+// it as live and which build the model was accepted on; --accept takes only
+// the live build unless --preview says otherwise, and records which it was;
+// and tools/release.mjs refuses an acceptance that was not of the live build.
+group('drift: bench update opens with which build is installed, from which branch, whether it is live and what was accepted - and --accept and the release gate hold to it');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-identity-'));
+  try {
+    const OWNER = 'S0000000(Somebody)';
+    // A client log as the game writes it: the branch first, the account, then the realm.
+    const clientLog = (game, branch, realm) => writeFileSync(join(game, 'game.log'), [
+      `[GAME] 1.406    [Main] On Steam branch ${branch}`, '[GAME] 1.406    [DataTools] Using language en', `[GAME] 1.488    [Main] user: User#${OWNER}`,
+      '[GAME] 19.6     [Api] [MPMAN] [26/11/23 14:15:58] [INFO] Connecting to master', `[GAME] 19.72    [Network] Change realmId to: ${realm}`, ''].join('\r\n'));
+    const preview = steamFixture(join(dir, 'preview'));
+    clientLog(preview.game, 'public-test-branch', 'beta-eu');
+    const p = drift.installIdentity(preview.game);
+    ok('a test-branch install is a preview on Steam\'s word: its build, its branch, its manifest and the live build beside it',
+      p.verdict === 'preview' && p.source === 'steam' && p.build === '26790459' && p.branch === 'public-test-branch' && p.manifest === '6270502200469543451'
+        && p.live === '26297974' && p.installedAt === '2026-11-20 17:02:51', JSON.stringify({ ...p, steam: undefined }));
+    ok('...and game.log is read for two facts only - the branch the client ran on and the realm it joined - never the account it names',
+      p.client?.branch === 'public-test-branch' && p.client.realm === 'beta-eu' && !JSON.stringify(p).includes('Somebody') && !JSON.stringify(p).includes('S0000000'),
+      JSON.stringify(p.client));
+    const live = drift.installIdentity(steamFixture(join(dir, 'live'), { branch: 'public', buildid: '26297974', previewBuild: null }).game);
+    const behind = drift.installIdentity(steamFixture(join(dir, 'behind'), { branch: 'public', buildid: '26111592' }).game);
+    ok('the public branch at the build Steam lists as live is live, and behind it is live-behind', live.verdict === 'live' && live.client === null
+      && behind.verdict === 'live-behind', `${live.verdict} / ${behind.verdict}`);
+
+    // A copy outside any Steam library: a custody record, a folder's name, nothing.
+    const meta = { cdbSha: 'c'.repeat(64), bootSha: 'b'.repeat(64) };
+    const copy = (name, record) => {
+      const d = join(dir, 'custody', name);
+      mkdirSync(d, { recursive: true });
+      if (record) writeFileSync(join(d, 'custody.json'), JSON.stringify(record));
+      return d;
+    };
+    const rec = (o = {}) => ({ tool: 'tools/custody.mjs', made: '2026-11-21T10:00:00.000Z', buildid: '26297974', branch: 'public', manifest: '1546933623725261372', cdbSha: meta.cdbSha, bootSha: meta.bootSha, ...o });
+    const steamRoot = preview.root;
+    const kept = drift.installIdentity(copy('kept', rec()), { steamRoot, meta });
+    const old = drift.installIdentity(copy('old', rec({ buildid: '25959898' })), { steamRoot, meta });
+    const ptr = drift.installIdentity(copy('ptr', rec({ buildid: '26790459', branch: 'public-test-branch' })), { steamRoot, meta });
+    const touched = drift.installIdentity(copy('touched', rec()), { steamRoot, meta: { ...meta, cdbSha: 'd'.repeat(64) } });
+    ok('a custody copy is live when its record\'s hashes are the copy\'s and Steam lists its build as live now - behind, a preview or unknown otherwise',
+      kept.verdict === 'live' && kept.source === 'custody' && /custody\.json/.test(kept.why) && old.verdict === 'live-behind' && ptr.verdict === 'preview'
+        && touched.verdict === 'unknown' && /changed after it was made/.test(touched.why), [kept, old, ptr, touched].map((x) => `${x.verdict}: ${x.why}`).join(' | '));
+    const named = drift.installIdentity(copy('25632706_2026-09-30_manifest-7973671432997178945', null), { steamRoot, meta });
+    ok('a copy known only by its folder\'s name says so, and is not known to be live', named.source === 'folder' && named.build === '25632706'
+      && named.verdict === 'unknown' && /a name, not a record/.test(named.why), named.why);
+    const bare = drift.installIdentity(copy('bare', null), { steamRoot, meta });
+    ok('...and a folder with neither is unknown, with Steam\'s reason', bare.source === null && bare.verdict === 'unknown' && bare.why.length > 10, bare.why);
+
+    // The gate.
+    const g = (install, o = {}) => drift.acceptGate({ report: [], install, ...o });
+    ok('the live build is accepted, and recorded as live', g(live).ok === true && g(live).recorded === 'live');
+    const refused = g(p);
+    ok('a preview is refused, and the refusal says it is a preview and what --preview does', refused.ok === false && /preview/.test(refused.reason)
+      && /--preview/.test(refused.reason) && /never released/.test(refused.reason), refused.reason);
+    ok('...with --preview it is accepted, and recorded as a preview', g(p, { preview: true }).ok === true && g(p, { preview: true }).recorded === 'preview'
+      && /release/.test(g(p, { preview: true }).note));
+    ok('a build behind the live one and a build of unknown standing are refused the same way', g(behind).ok === false && /newer live build/.test(g(behind).reason)
+      && g(named).ok === false && g(named, { preview: true }).recorded === 'unknown');
+    ok('an install that moved while the report was made is refused, whatever else is passed',
+      g(live, { moved: ['hlboot.dat'], preview: true }).ok === false && /moved while this report was made \(hlboot\.dat\)/.test(g(live, { moved: ['hlboot.dat'] }).reason));
+    const both = drift.acceptGate({ report: [{ name: 'm', cached: 2, state: 'MOVED', now: 9 }], install: p });
+    ok('every reason that holds is given at once', both.ok === false && /preview/.test(both.reason) && /m@2/.test(both.reason), both.reason);
+    ok('a caller that passes no install is judged on its citations alone, as before', drift.acceptGate({ report: [] }).ok === true && drift.acceptGate({ report: [] }).recorded === undefined);
+
+    // What moved: Steam's state and the two files every hash is of.
+    const marks = drift.installMarks(preview.game, p);
+    utimesSync(join(preview.game, 'hlboot.dat'), new Date('2026-11-24T00:00:00Z'), new Date('2026-11-24T00:00:00Z'));
+    ok('the install\'s marks see a rewritten hlboot.dat', drift.installMoved(marks, drift.installMarks(preview.game, p)).join() === 'hlboot.dat'
+      && drift.installMoved(marks, marks).length === 0);
+
+    // What is recorded, and read back.
+    const rec2 = drift.steamRecordOf(p);
+    ok('an acceptance records the build, the branch, the verdict, the live build, the manifest and whose word it is', JSON.stringify(rec2)
+      === JSON.stringify({ build: '26790459', branch: 'public-test-branch', verdict: 'preview', live: '26297974', manifest: '6270502200469543451', source: 'steam' }));
+    const fp = { at: '2026-11-24T00:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', steam: rec2 };
+    ok('the stamp carries it beside the hashes, and acceptedBuild hands it back', JSON.stringify(drift.acceptedStampOf(fp).steam) === JSON.stringify(rec2)
+      && (() => { const t = join(dir, 'stamp'); drift.syncAcceptedStamp(t, fp); return acceptedBuild(t, { cdbSha: 'aaa', bootSha: 'bbb' })?.steam?.verdict === 'preview'; })());
+    ok('a fingerprint that never recorded the branch, or recorded another verdict, is a gap --accept fills on the same build',
+      drift.fingerprintGaps({}, { steam: rec2 }).includes('steam') && drift.fingerprintGaps({ steam: rec2 }, { steam: { ...rec2, verdict: 'live', branch: 'public' } }).includes('steam')
+        && !drift.fingerprintGaps({ steam: rec2 }, { steam: { ...rec2, live: '26999999' } }).includes('steam'));
+
+    // The release gate.
+    const stamp = { at: '2026-11-24T01:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', tree: 'T1', passed: 10 };
+    const accepted = { at: fp.at, cdbSha: 'aaa', bootSha: 'bbb' };
+    const pv = drift.suiteGate({ stamp, tree: 'T1', accepted: { ...accepted, steam: rec2 } });
+    ok('a release is refused on an acceptance that was not of the live build, even with a stamp for this tree and build',
+      pv.ok === false && /not the live one/.test(pv.reason) && /26790459/.test(pv.reason), pv.reason);
+    ok('...and an acceptance of the live build, or one from before the branch was recorded, releases as before',
+      drift.suiteGate({ stamp, tree: 'T1', accepted: { ...accepted, steam: { ...rec2, verdict: 'live', branch: 'public' } } }).ok === true
+        && drift.suiteGate({ stamp, tree: 'T1', accepted }).ok === true && /not recorded/.test(drift.suiteGate({ stamp, tree: 'T1', accepted }).reason));
+    const elsewhere = drift.suiteGate({ stamp: { ...stamp, tree: 'T0' }, tree: 'T1', accepted, installed: { cdbSha: 'zzz' } });
+    ok('a stamp for another tree says it is written by a run on the accepted build, and where, when this install is another build',
+      elsewhere.ok === false && /on the accepted build/.test(elsewhere.reason) && /FAREVER_DIR=/.test(elsewhere.reason) && /tools\/custody\.mjs/.test(elsewhere.reason)
+        && !/FAREVER_DIR=/.test(drift.suiteGate({ stamp: { ...stamp, tree: 'T0' }, tree: 'T1', accepted, installed: { cdbSha: 'aaa' } }).reason), elsewhere.reason);
+
+    // The opening lines.
+    const lines = drift.installLines(p, { meta, levelsSha: null, gameDir: preview.game }).map(([, t]) => t);
+    ok('the report opens with the verdict, the build, the branch, the live build, the hashes and what the client last ran on',
+      /^INSTALL {4}PREVIEW - build 26790459 from the public-test-branch branch/.test(lines[0]) && /the live build is 26297974/.test(lines[0])
+        && lines.some((l) => /cdb cccccccccccc {2}boot bbbbbbbbbbbb/.test(l)) && lines.some((l) => /Steam branch public-test-branch, realm beta-eu \(game\.log\)/.test(l)), lines.join('\n'));
+    const switched = drift.installLines({ ...live, client: { at: '2026-11-23T00:00:00.000Z', branch: 'public-test-branch', realm: 'beta-eu' } }).map(([lv, t]) => [lv, t]);
+    ok('...and says when the client last ran another branch than the one installed now', switched.some(([lv, t]) => lv === 'warn' && /another branch than the one installed now/.test(t)));
+    const acc = drift.acceptedLines({ at: '2026-10-17T11:10:55.474Z', cdbSha: 'bc7ee48e6b3f', bootSha: 'c7173926' }, { same: false, cdbSame: false, bootSame: false, levelsSame: true });
+    ok('the accepted build is said with its hashes, says when its branch and level files were not recorded, and whether this is it',
+      /^ACCEPTED {3}2026-10-17 on cdb bc7ee48e6b3f/.test(acc[0][1]) && /not recorded \(accepted before the bench read Steam's files\)/.test(acc[0][1])
+        && /levels not recorded/.test(acc[0][1]) && /NOT that build \(data\.cdb, hlboot\.dat differ\)/.test(acc[1][1]) && /level files were not recorded/.test(acc[1][1]), acc.map((x) => x[1]).join('\n'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// The command, end to end on this install, in a copy of the tree: whatever
+// --accept writes lands in the copy, never in the repository under test.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const box = mkdtempSync(join(tmpdir(), 'bench-accept-'));
+  try {
+    for (const d of ['src', 'bin', 'model']) cpSync(join(repoRoot, d), join(box, d), { recursive: true });
+    cpSync(join(repoRoot, 'package.json'), join(box, 'package.json'));
+    mkdirSync(join(box, 'tools'), { recursive: true });
+    cpSync(join(repoRoot, 'tools', 'release.mjs'), join(box, 'tools', 'release.mjs'));
+    const env = { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', FAREVER_DIR: cdb.meta.game };
+    const bench = (...a) => spawnSync(process.execPath, [join(box, 'bin', 'bench.mjs'), 'update', ...a], { encoding: 'utf8', env, timeout: 600_000 });
+    const here = drift.installIdentity(cdb.meta.game, { meta: cdb.meta });
+    const first = bench();
+    ok('bench update opens with the install\'s verdict, on Steam\'s word, and with the accepted build', first.status === 0
+      && first.stdout.startsWith(`INSTALL    ${{ live: 'LIVE', 'live-behind': 'BEHIND THE LIVE BUILD', preview: 'PREVIEW', unknown: 'UNKNOWN' }[here.verdict]} - `)
+      && /^ACCEPTED {3}/m.test(first.stdout), `exit ${first.status}: ${first.stdout.split('\n').slice(0, 6).join(' | ')}`);
+    const files = () => ['fingerprint.json', 'accepted-build.json'].map((n) => (existsSync(join(box, 'model', n)) ? readFileSync(join(box, 'model', n), 'utf8') : null)).join('\u0000');
+    const before = files();
+    if (here.verdict !== 'live') {
+      const plain = bench('--accept', '--with-stale-citations');
+      ok(`this install is ${here.verdict}: --accept is refused, names --preview, and writes nothing`, plain.status === 1 && /Not accepted:/.test(plain.stdout)
+        && /--preview/.test(plain.stdout) && files() === before, `exit ${plain.status}: ${plain.stdout.split('\n').slice(-3).join(' | ')}`);
+    }
+    const pv = bench('--accept', '--preview', '--with-stale-citations');
+    const stamp = existsSync(join(box, 'model', 'accepted-build.json')) ? JSON.parse(readFileSync(join(box, 'model', 'accepted-build.json'), 'utf8')) : null;
+    ok('with --preview it is accepted, and the stamp records the Steam build, its branch and its verdict', pv.status === 0 && /Accepted:/.test(pv.stdout)
+      && stamp?.steam?.build === here.build && stamp.steam.branch === here.branch && stamp.steam.verdict === here.verdict && stamp.cdbSha === cdb.meta.cdbSha,
+      `exit ${pv.status}: ${pv.stdout.split('\n').slice(-6).join(' | ')} / ${JSON.stringify(stamp)}`);
+    const check = spawnSync(process.execPath, [join(box, 'tools', 'release.mjs'), '--check'], { encoding: 'utf8', env, timeout: 120_000 });
+    ok(here.verdict === 'live' ? 'tools/release.mjs --check does not refuse a live acceptance for its branch'
+      : 'tools/release.mjs --check refuses the tree, because its acceptance is not of the live build',
+    check.status === 1 && (here.verdict === 'live' ? !/not the live one/.test(check.stderr) : /not the live one/.test(check.stderr)), check.stderr.trim());
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: the work list routes by what a row IS -----------------------------
 // The October 2026 report sent foe skills to "a dummy session on class
 // Gatsbee", merchants to a boss re-measure, currencies to a SHEET check and
