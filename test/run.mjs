@@ -19441,6 +19441,137 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// tools/custody.mjs keeps a copy of a build before Steam replaces it. Two
+// more fixtures: a .pak small enough to write here (src/lib/pak.mjs's
+// layout), and a folder's files and hashes, to show a tool changed nothing.
+function tinyPak(files) {
+  const u32 = (n) => {
+    const b = Buffer.alloc(4);
+    b.writeUInt32LE(n);
+    return b;
+  };
+  const data = files.map(([name, d]) => [name, Buffer.from(d)]);
+  const tree = [Buffer.from([0, 1]), u32(data.length)];
+  let pos = 0;
+  for (const [name, d] of data) {
+    tree.push(Buffer.from([Buffer.byteLength(name)]), Buffer.from(name), Buffer.from([0]), u32(pos), u32(d.length), u32(0));
+    pos += d.length;
+  }
+  const entries = Buffer.concat(tree);
+  const head = Buffer.alloc(12);
+  head.write('PAK', 0, 'ascii');
+  head[3] = 1;
+  head.writeUInt32LE(entries.length + 16, 4);
+  head.writeUInt32LE(pos, 8);
+  return Buffer.concat([head, entries, Buffer.from('DATA'), ...data.map(([, d]) => d)]);
+}
+function treeState(dir) {
+  const out = [];
+  const walk = (rel) => {
+    for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(r);
+      else out.push(`${r} ${submitHash('sha256').update(readFileSync(join(dir, r))).digest('hex')}`);
+    }
+  };
+  walk('');
+  return out.sort().join('\n');
+}
+
+group('tools/custody.mjs: the install copied into <buildid>_<date>_manifest-<manifest>/ with custody.json and without what is not the game\'s - refused where it would overwrite, copy an install Steam is not done with, or land in the install or a repository');
+if (on) try {
+  const { isGameDir } = await import('../src/lib/game.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-'));
+  const sha = (p) => submitHash('sha256').update(readFileSync(p)).digest('hex');
+  const cdbBytes = Buffer.from('{"sheets":[]}');
+  try {
+    const { root, game } = steamFixture(join(dir, 'Steam'));
+    const put = (rel, data) => {
+      mkdirSync(join(game, rel, '..'), { recursive: true });
+      writeFileSync(join(game, rel), data);
+    };
+    put('libhl.dll', 'MZ libhl');
+    put('res.light.pak', tinyPak([['data.cdb', cdbBytes]]));
+    put('res.pak', tinyPak([['a.bin', 'payload']]));
+    put('refpsoconfig.dx12', 'a cache the game ships');
+    put('D3D12/D3D12Core.dll', 'MZ d3d');
+    put('res/Audio/Master.bank', 'bank');
+    const theirs = ['hlx/logs/bench-probe.csv', 'hlx/loader/hlx-loader.hl', 'dxgi.dll', 'farever-inventory-Someone.json', 'farever-modkit.log',
+      '_farever-minimap-backup/dinput8.dll', 'libhl64.dll', 'libhl64.dll.off-build-1', 'libhl64.pdb', 'game.log', 'save/EMPTY', 'shadercache.dx', 'psoconfig.dx12',
+      'options.ini', 'res/Audio/debug.log'];
+    for (const rel of theirs) put(rel, `not the game's: ${rel}`);
+    const gameFiles = ['D3D12/D3D12Core.dll', 'Farever.exe', 'hlboot.dat', 'libhl.dll', 'refpsoconfig.dx12', 'res.light.pak', 'res.pak', 'res/Audio/Master.bank'];
+    const before = treeState(game);
+    const to = join(dir, 'custody');
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const custody = (...args) => toolRun('custody.mjs', ['--game', game, ...args]);
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    const dry = custody('--to', to, '--dry-run');
+    const [copyPart, leftPart = ''] = dry.stdout.split('would leave out');
+    ok('--dry-run: the game\'s files with their sizes, everything else as left out with why, and nothing written', dry.status === 0 && dry.stdout.includes(name)
+      && gameFiles.every((f) => new RegExp(`^ +[\\d,]+  ${esc(f)}$`, 'm').test(copyPart)) && theirs.every((t) => !copyPart.includes(`  ${t}`))
+      && ['hlx/', 'save/', '_farever-minimap-backup/', 'dxgi.dll', 'libhl64.pdb', 'options.ini', 'res/Audio/debug.log'].every((t) => leftPart.includes(`  ${t}  (`))
+      && !existsSync(to), `${dry.status}: ${dry.stdout} ${dry.stderr}`);
+
+    const made = custody('--to', to);
+    const target = join(to, name);
+    const record = existsSync(join(target, 'custody.json')) ? JSON.parse(readFileSync(join(target, 'custody.json'), 'utf8')) : null;
+    const copied = existsSync(target) ? treeState(target).split('\n').map((l) => l.split(' ')[0]).filter((f) => f !== 'custody.json') : [];
+    ok('the copy is named <buildid>_<the day Steam installed it>_manifest-<manifest> and holds the game\'s files, byte for byte, and nothing else', made.status === 0
+      && JSON.stringify(copied) === JSON.stringify([...gameFiles].sort()) && gameFiles.every((f) => sha(join(target, f)) === sha(join(game, f))),
+      `${made.status}: ${made.stdout} ${made.stderr}`);
+    ok('custody.json: build, branch, manifest and date; the sha256 of hlboot.dat, Farever.exe, libhl.dll and each .pak; the bench\'s cdbSha and bootSha',
+      record?.buildid === '26790459' && record.branch === 'public-test-branch' && record.manifest === '6270502200469543451' && record.date === '2026-11-20'
+        && /content log/.test(record.dateFrom) && JSON.stringify(Object.keys(record.sha256).sort()) === JSON.stringify(['Farever.exe', 'hlboot.dat', 'libhl.dll', 'res.light.pak', 'res.pak'])
+        && Object.entries(record.sha256).every(([f, h]) => h === sha(join(game, f))) && record.cdbSha === submitHash('sha256').update(cdbBytes).digest('hex')
+        && record.bootSha === sha(join(game, 'hlboot.dat')) && record.problems.length === 0 && record.list.length === gameFiles.length && record.steam.verdict === 'preview',
+      JSON.stringify(record));
+    ok('...the copy is a folder FAREVER_DIR can point at, no account is named in it, and the install is exactly as it was', isGameDir(target) && treeState(game) === before
+      && !readFileSync(join(target, 'custody.json'), 'utf8').includes('76561190000000001'));
+
+    const held = treeState(to);
+    const again = custody('--to', to);
+    ok('a second copy of the same build is refused, and the first left as it was', again.status === 1 && /exists - custody never writes into or over a folder/.test(again.stderr)
+      && treeState(to) === held, `${again.status}: ${again.stderr}`);
+    mkdirSync(join(dir, 'other', '26790459_2026-11-21_manifest-6270502200469543451'), { recursive: true });
+    const elsewhere = custody('--to', join(dir, 'other'));
+    ok('...and so is the same build and manifest held under another date', elsewhere.status === 1 && /is already held in/.test(elsewhere.stderr), elsewhere.stderr);
+    mkdirSync(join(dir, 'repo', '.git'), { recursive: true });
+    const inGame = custody('--to', join(game, 'custody'));
+    const inLibrary = custody('--to', join(root, 'steamapps', 'custody'));
+    const inRepo = custody('--to', join(dir, 'repo', 'custody'));
+    ok('a --to inside the install, inside its Steam library or inside a git work tree is refused, with nothing written', inGame.status === 1 && /inside the install/.test(inGame.stderr)
+      && inLibrary.status === 1 && /Steam library/.test(inLibrary.stderr) && inRepo.status === 1 && /inside the git work tree/.test(inRepo.stderr)
+      && !existsSync(join(root, 'steamapps', 'custody')) && !existsSync(join(dir, 'repo', 'custody')) && treeState(game) === before,
+      [inGame.stderr, inLibrary.stderr, inRepo.stderr].join(' | '));
+    const moving = steamFixture(join(dir, 'Moving'), { target: '26800000' });
+    const pending = toolRun('custody.mjs', ['--game', moving.game, '--to', join(dir, 'moving-custody')]);
+    ok('an install Steam is not done with is refused, and the reason given', pending.status === 1 && /Steam is not done with .*target build is 26800000/.test(pending.stderr)
+      && !existsSync(join(dir, 'moving-custody')), pending.stderr);
+
+    const depot = join(dir, 'depot');
+    for (const f of gameFiles) {
+      mkdirSync(join(depot, f, '..'), { recursive: true });
+      writeFileSync(join(depot, f), readFileSync(join(game, f)));
+    }
+    const nosteam = join(dir, 'no-steam');
+    const unnamed = toolRun('custody.mjs', ['--game', depot, '--to', join(dir, 'depot-custody'), '--steam', nosteam]);
+    const named = toolRun('custody.mjs', ['--game', depot, '--to', join(dir, 'depot-custody'), '--steam', nosteam,
+      '--buildid', '25632706', '--manifest', '7973671432997178945', '--date', '2026-09-30']);
+    ok('a folder no app manifest names (a download_depot copy) is refused until --buildid and --manifest say what it is, then copied under them',
+      unnamed.status === 1 && /cannot be told/.test(unnamed.stderr) && /--buildid <n> --manifest <m>/.test(unnamed.stderr) && named.status === 0
+        && existsSync(join(dir, 'depot-custody', '25632706_2026-09-30_manifest-7973671432997178945', 'custody.json')),
+      `${unnamed.stderr} | ${named.status} ${named.stderr}`);
+    const contradicted = custody('--to', join(dir, 'contra'), '--buildid', '1');
+    const notGame = toolRun('custody.mjs', ['--game', to, '--to', join(dir, 'x')]);
+    ok('...and a --buildid that contradicts Steam, or a folder that is no install, is refused', contradicted.status === 1 && /contradicts Steam/.test(contradicted.stderr)
+      && notGame.status !== 0 && /Not a Farever install/.test(notGame.stderr) && !existsSync(join(dir, 'contra')), `${contradicted.stderr} | ${notGame.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- reading the capture ---------------------------------------------------
 group('capture: the probe log');
 if (on) try {
@@ -19708,6 +19839,78 @@ if (on) try {
 
   rmSync(dir, { recursive: true, force: true });
   rmSync(game, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- the captures, kept --------------------------------------------------------
+// The probe's CSVs, hlx.log, game.log and the modkit's dumps exist in one
+// copy, in the game folder. tools/capture-archive.mjs copies them into a
+// private archive after a session, with their hashes and the Steam state -
+// the steamFixture install above, with captures written into it.
+group('tools/capture-archive.mjs: a session\'s captures copied into <date>_build-<buildid>/ with their sha256s and the Steam state, the install untouched, an unchanged file linked rather than copied again, never inside a repository');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-archive-'));
+  const sha = (p) => submitHash('sha256').update(readFileSync(p)).digest('hex');
+  try {
+    const { game } = steamFixture(join(dir, 'Steam'));
+    const put = (rel, data) => {
+      mkdirSync(join(game, rel, '..'), { recursive: true });
+      writeFileSync(join(game, rel), data);
+    };
+    const captured = ['hlx/logs/bench-probe.csv', 'hlx/logs/bench-probe-bakes.csv', 'hlx/logs/bench-probe.2026-08-02_2026-08-29.build-2026-07-29.csv', 'hlx/logs/hlx.log',
+      'game.log', 'farever-modkit.log', 'farever-inventory-Someone.json', 'farever-inventory-0.json'];
+    for (const rel of captured) put(rel, `rows of ${rel}\n`);
+    put('hlx/loader/hlx-loader.hl', 'not a capture');
+    put('farever-modkit.ini', 'not a capture');
+    const before = treeState(game);
+    const to = join(dir, 'archive');
+    const archive = (...args) => toolRun('capture-archive.mjs', ['--game', game, '--to', to, ...args]);
+    const now = new Date();
+    const p2 = (n) => String(n).padStart(2, '0');
+    const day = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}`;
+    const filesOf = (d) => treeState(d).split('\n').map((l) => l.split(' ')[0]).filter((f) => f !== 'capture-archive.json');
+    const recordOf = (d) => (existsSync(join(d, 'capture-archive.json')) ? JSON.parse(readFileSync(join(d, 'capture-archive.json'), 'utf8')) : null);
+
+    const dry = archive('--dry-run');
+    ok('--dry-run lists every capture with its size, nothing else, and writes nothing', dry.status === 0 && captured.every((f) => dry.stdout.includes(`  ${f}`))
+      && !dry.stdout.includes('hlx-loader.hl') && !dry.stdout.includes('farever-modkit.ini') && !existsSync(to), dry.stdout + dry.stderr);
+    const first = archive();
+    const target = join(to, `${day}_build-26790459`);
+    const record = recordOf(target);
+    ok('the archive is <today>_build-<the installed build>, holding every capture at its path in the install, byte for byte, and nothing else', first.status === 0
+      && existsSync(target) && JSON.stringify(filesOf(target)) === JSON.stringify([...captured].sort()) && captured.every((f) => sha(join(target, f)) === sha(join(game, f))),
+      `${first.status}: ${first.stdout} ${first.stderr}`);
+    ok('capture-archive.json: each file\'s size and sha256, the Steam state, the word that it is private, and no account', record?.files.length === captured.length
+      && record.files.every((e) => e.sha256 === sha(join(game, e.path)) && e.size === fsx.statSync(join(game, e.path)).size)
+      && record.steam.verdict === 'preview' && record.steam.buildid === '26790459' && record.steam.branch === 'public-test-branch' && /Never commit or share/.test(record.private)
+      && !JSON.stringify(record).includes('76561190000000001') && record.problems.length === 0, JSON.stringify(record));
+    ok('...and the install is exactly as it was', treeState(game) === before);
+
+    const second = archive();
+    const target2 = join(to, `${day}_build-26790459_2`);
+    const record2 = recordOf(target2);
+    ok('a second archive the same day goes beside the first, never into it, and what the first holds byte for byte is linked to it, not written again',
+      second.status === 0 && record2?.files.length === captured.length && record2.files.every((e) => e.linkedTo === `${day}_build-26790459/${e.path}`
+        && sha(join(target2, e.path)) === e.sha256) && filesOf(target).length === captured.length, `${second.stdout} ${second.stderr}`);
+    put('hlx/logs/bench-probe.csv', 'rows of a longer session\n');
+    const third = archive();
+    const record3 = recordOf(join(to, `${day}_build-26790459_3`));
+    ok('...while a file that changed since is copied anew', third.status === 0 && record3?.files.find((e) => e.path === 'hlx/logs/bench-probe.csv')?.linkedTo === undefined
+      && record3.files.filter((e) => e.linkedTo).length === captured.length - 1, JSON.stringify(record3?.files));
+
+    mkdirSync(join(dir, 'repo', '.git'), { recursive: true });
+    const inRepo = toolRun('capture-archive.mjs', ['--game', game, '--to', join(dir, 'repo', 'captures')]);
+    const inGame = toolRun('capture-archive.mjs', ['--game', game, '--to', join(game, 'captures')]);
+    ok('a --to inside a git work tree is refused, saying the captures name other players, and so is one inside the install; nothing is written',
+      inRepo.status === 1 && /inside the git work tree/.test(inRepo.stderr) && /other players/.test(inRepo.stderr) && !existsSync(join(dir, 'repo', 'captures'))
+        && inGame.status === 1 && /inside the install/.test(inGame.stderr) && !existsSync(join(game, 'captures')), `${inRepo.stderr} | ${inGame.stderr}`);
+    const bare = steamFixture(join(dir, 'Bare'));
+    const nothing = toolRun('capture-archive.mjs', ['--game', bare.game, '--to', join(dir, 'bare-archive')]);
+    ok('an install with no capture in it has nothing to archive: exit 1, and nothing written', nothing.status === 1 && /nothing to archive/.test(nothing.stderr)
+      && !existsSync(join(dir, 'bare-archive')), nothing.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 } catch (e) { crashed(e); }
 
 // --- what the importers carry ------------------------------------------------

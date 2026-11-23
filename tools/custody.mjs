@@ -1,0 +1,284 @@
+#!/usr/bin/env node
+// ---------------------------------------------------------------------------
+// custody.mjs - keep a copy of the installed game build before Steam replaces
+// it.
+//
+//   node tools/custody.mjs --to <custody root> [--game <dir>] [--dry-run]
+//   node tools/custody.mjs --to <custody root> --game <a folder with no app
+//        manifest> --buildid <n> --manifest <m> [--branch <b>] [--date YYYY-MM-DD]
+//
+// Steam keeps one build of a game: the next update overwrites it, and an old
+// test-branch build cannot be downloaded again (its manifest answers Access
+// Denied). Every comparison across a patch - `bench update --against <old
+// install>`, re-stamping a tree on the build the model is accepted on - needs
+// the old build on disk, so it is copied the day it is installed, into
+//
+//   <root>/<buildid>_<YYYY-MM-DD>_manifest-<manifest>/
+//
+// the naming the custody folder already uses: the build, the day this
+// machine installed it (Steam's content log; else the day appinfo.vdf says
+// the branch got that build; else the app manifest's LastUpdated), and the
+// depot manifest. custody.json, written in the folder beside the game's
+// files, records the build, branch, manifest and date, the sha256 of
+// hlboot.dat, Farever.exe, libhl.dll and every .pak (`sha256`) and of every
+// file copied (`list`), the bench's own cdbSha and bootSha (src/cdb.mjs), and
+// what Steam said of the build (tools/steam-state.mjs) - so a folder is
+// matched to model/accepted-build.json by its hashes, not by its name.
+//
+// Left out, because they are not the game's: hlx/ (the HLX loader, its mods
+// and the probe's captures), the modkit's dxgi.dll and farever-* files (and
+// _farever-* backups), libhl64.* (HLX's runtime and its kept copies), any
+// *.log, save/, the caches the game rebuilds on each machine (shadercache.dx,
+// psoconfig.dx12), options.ini, and an earlier custody.json. refshadercache.dx
+// and refpsoconfig.dx12 ship with the game and are kept. --dry-run lists what
+// would be copied and left out, with sizes, and writes nothing.
+//
+// Refused, with nothing written: a target that exists, or the same build and
+// manifest already held under another date; a source Steam is not done with
+// (an update queued, running or paused, a branch switch); a source whose
+// build or manifest cannot be told - unless --buildid and --manifest say it,
+// for a download_depot folder (no app manifest stands above one; a value
+// that contradicts Steam's is refused); a --to inside the install, inside
+// its Steam library's steamapps folder or inside a git work tree; too little
+// free space.
+//
+// The copy is checked: every file is read back against the hash taken while
+// it was copied, every source file against the size and time it had before,
+// the folder is held to isGameDir (what FAREVER_DIR needs) and loaded by
+// src/cdb.mjs, and Steam's state is read again after. Nothing is ever
+// deleted, moved or changed - a copy that fails a check stays where it is,
+// says why, and exits 1.
+// ---------------------------------------------------------------------------
+
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { findGame, isGameDir } from '../src/lib/game.mjs';
+import { steamState } from '../src/lib/steam.mjs';
+import { loadCdb } from '../src/cdb.mjs';
+import { copyHashed, freeBytes, gitWorkTreeOf, hashFile, human, isInside, localDate, walkFiles } from './lib/files.mjs';
+
+const USAGE = [
+  'usage: node tools/custody.mjs --to <custody root> [--game <dir>] [--steam <steam folder>] [--dry-run]',
+  '       node tools/custody.mjs --to <custody root> --game <dir> --buildid <n> --manifest <m> [--branch <b>] [--date YYYY-MM-DD]',
+].join('\n');
+
+function refuse(msg, code = 1) {
+  console.error(`custody: ${msg}`);
+  process.exit(code);
+}
+function usage(msg) {
+  console.error(`custody: ${msg}`);
+  console.error(USAGE);
+  process.exit(2);
+}
+
+// --- what is not the game's ------------------------------------------------------
+// Matched on the first path segment (lower case), except *.log at any depth.
+function notTheGames(rel, isDir) {
+  const parts = rel.toLowerCase().split('/');
+  const top = parts[0];
+  const atTop = parts.length === 1;
+  if (top === 'hlx') return 'the HLX loader, its mods and its captures';
+  if (top === 'save') return "the player's saves";
+  if (/^_?farever-/.test(top)) return "the modkit's files";
+  if (atTop && !isDir && top === 'dxgi.dll') return "the modkit's loader";
+  if (/^libhl64\./.test(top)) return "HLX's libhl64 and its kept copies";
+  if (!isDir && /\.log$/.test(parts[parts.length - 1])) return 'a log';
+  if (atTop && !isDir && (top === 'shadercache.dx' || top === 'psoconfig.dx12')) return 'a cache the game rebuilds on each machine';
+  if (atTop && !isDir && top === 'options.ini') return "the player's settings";
+  if (atTop && !isDir && top === 'custody.json') return 'an earlier custody record';
+  return null;
+}
+
+// --- the command line ------------------------------------------------------------
+const argv = process.argv.slice(2);
+const opts = { to: null, game: null, steam: null, dryRun: false, buildid: null, manifest: null, branch: null, date: null };
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  const value = () => {
+    const v = argv[i + 1];
+    if (v === undefined || v.startsWith('--')) usage(`${a} needs a value`);
+    i++;
+    return v;
+  };
+  if (a === '--help' || a === '-h') {
+    console.log(USAGE);
+    process.exit(0);
+  } else if (a === '--to') opts.to = value();
+  else if (a === '--game') opts.game = value();
+  else if (a === '--steam') opts.steam = value();
+  else if (a === '--dry-run') opts.dryRun = true;
+  else if (a === '--buildid') opts.buildid = value();
+  else if (a === '--manifest') opts.manifest = value();
+  else if (a === '--branch') opts.branch = value();
+  else if (a === '--date') opts.date = value();
+  else usage(`unknown argument ${a}`);
+}
+if (!opts.to) usage('--to <custody root> is required: the folder the build folders go in');
+for (const [flag, v] of [['--buildid', opts.buildid], ['--manifest', opts.manifest]]) {
+  if (v != null && !/^\d{1,20}$/.test(v)) usage(`${flag} is digits, got ${v}`);
+}
+if (opts.date != null && !/^\d{4}-\d{2}-\d{2}$/.test(opts.date)) usage(`--date is YYYY-MM-DD, got ${opts.date}`);
+if (opts.branch != null && !/^[\w.-]+$/.test(opts.branch)) usage(`--branch is a Steam branch name, got ${opts.branch}`);
+
+const game = findGame(opts.game ? ['--game', opts.game] : []);
+if (!game) refuse('no Farever install found - name it with --game <dir> or FAREVER_DIR', 2);
+if (!isGameDir(game)) refuse(`${game} is not a Farever install (no hlboot.dat and Farever.exe in it)`);
+const root = resolve(opts.to);
+
+// --- where the copy may go -------------------------------------------------------
+if (isInside(root, game)) refuse(`--to ${root} is inside the install ${game} - the copy would land in what it copies`);
+const steamapps = dirname(dirname(game));
+if (basename(steamapps).toLowerCase() === 'steamapps' && isInside(root, steamapps)) {
+  refuse(`--to ${root} is inside the Steam library's ${steamapps} - Steam manages that folder`);
+}
+const tree = gitWorkTreeOf(root);
+if (tree) refuse(`--to ${root} is inside the git work tree ${tree} - the game's files are Shiro Games', never committed; keep custody outside any repository`);
+
+// --- which build -----------------------------------------------------------------
+const state = steamState(game, { steamRoot: opts.steam });
+const inst = state.installed;
+if (inst?.updatePending) refuse(`Steam is not done with ${game}: ${inst.pendingWhy.join('; ')}. Let the update finish, then copy.`);
+const pick = (flag, given, fromSteam, what) => {
+  if (given != null && fromSteam != null && given !== fromSteam) refuse(`${flag} ${given} contradicts Steam, which says the ${what} is ${fromSteam}`);
+  return given ?? fromSteam ?? null;
+};
+const buildid = pick('--buildid', opts.buildid, inst?.buildid ?? null, 'installed build');
+const manifest = pick('--manifest', opts.manifest, inst?.manifest ?? null, 'depot manifest');
+const branch = pick('--branch', opts.branch, inst?.branch ?? null, 'branch');
+if (!buildid || !manifest) {
+  refuse(`the ${!buildid ? 'build' : 'depot manifest'} of ${game} cannot be told - ${state.missing.join('; ') || state.why}. `
+    + 'A folder with no app manifest (a download_depot folder) is named with --buildid <n> --manifest <m>.');
+}
+
+// The day the build came: this machine's first install of it, as Steam's log
+// says; else when appinfo.vdf says a branch got it; else the manifest's time.
+function buildDate() {
+  if (opts.date) return { date: opts.date, from: '--date' };
+  const first = state.installs.find((e) => e.buildid === buildid);
+  if (first) return { date: first.at.slice(0, 10), from: `Steam's content log: installed ${first.at}` };
+  for (const [name, b] of Object.entries(state.branches ?? {})) {
+    const when = b.buildid === buildid ? (b.timebuildupdated ?? b.timeupdated) : null;
+    if (when) return { date: localDate(Date.parse(when)), from: `appinfo.vdf: the ${name} branch got this build at ${when}` };
+  }
+  if (inst?.buildid === buildid && inst.lastUpdated) return { date: localDate(Date.parse(inst.lastUpdated)), from: `the app manifest's LastUpdated, ${inst.lastUpdated}` };
+  return null;
+}
+const dated = buildDate();
+if (!dated) refuse(`no record says when build ${buildid} came - name the day with --date YYYY-MM-DD`);
+
+const name = `${buildid}_${dated.date}_manifest-${manifest}`;
+const target = join(root, name);
+if (existsSync(target)) refuse(`${target} exists - custody never writes into or over a folder`);
+if (existsSync(root)) {
+  const held = readdirSync(root).filter((n) => n !== name && n.startsWith(`${buildid}_`) && n.endsWith(`_manifest-${manifest}`));
+  if (held.length) refuse(`build ${buildid} (manifest ${manifest}) is already held in ${held.map((n) => join(root, n)).join(', ')}`);
+}
+
+// --- what is copied --------------------------------------------------------------
+const { files, left, links } = walkFiles(game, notTheGames);
+const total = files.reduce((a, f) => a + f.size, 0);
+const pad = (n) => n.toLocaleString('en-US').padStart(15);
+
+console.log(`custody: ${game}`);
+console.log(`      -> ${target}`);
+console.log(`  build ${buildid} from ${branch ?? 'an unknown branch'}, manifest ${manifest}, dated ${dated.date} (${dated.from})`);
+console.log(`  steam: ${state.verdict} - ${state.why}`);
+if (links.length) console.log(`  symbolic links, not followed or copied: ${links.join(', ')}`);
+
+if (opts.dryRun) {
+  console.log(`\nwould copy ${files.length} files, ${human(total)}:`);
+  for (const f of files) console.log(`${pad(f.size)}  ${f.rel}`);
+  console.log(`\nwould leave out ${left.length} entries, ${human(left.reduce((a, l) => a + l.size, 0))}:`);
+  for (const l of left) console.log(`${pad(l.size)}  ${l.rel}  (${l.why})`);
+  console.log('\ndry run: nothing was written.');
+  process.exit(0);
+}
+
+const free = freeBytes(root);
+if (free != null && free < total + 64 * 1024 * 1024) refuse(`the copy needs ${human(total)} and the volume holding ${root} has ${human(free)} free`);
+
+// --- the copy ----------------------------------------------------------------------
+mkdirSync(root, { recursive: true });
+mkdirSync(target);
+const problems = [];
+const list = [];
+const started = Date.now();
+for (const f of files) {
+  const dst = join(target, ...f.rel.split('/'));
+  const t0 = Date.now();
+  let r;
+  try {
+    mkdirSync(dirname(dst), { recursive: true });
+    r = copyHashed(f.abs, dst);
+  } catch (e) {
+    refuse(`the copy stopped at ${f.rel}: ${e.message}. ${target} holds a partial copy and no custody.json - nothing was removed; `
+      + 'move it aside before trying again');
+  }
+  list.push({ path: f.rel, size: r.size, sha256: r.sha256 });
+  if (r.size !== f.size) problems.push(`${f.rel}: ${r.size} bytes copied of the ${f.size} it had when listed`);
+  if (f.size >= 256 * 1024 * 1024) console.log(`  ${f.rel}  ${human(f.size)}  ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+}
+console.log(`  copied ${list.length} files, ${human(total)}, in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+
+// --- the checks ----------------------------------------------------------------------
+for (const [i, f] of files.entries()) {
+  let st = null;
+  try {
+    st = statSync(f.abs);
+  } catch (e) {
+    problems.push(`${f.rel}: gone from the source during the copy (${e.code ?? e.message})`);
+  }
+  if (st && (st.size !== f.size || st.mtimeMs !== f.mtimeMs)) problems.push(`${f.rel}: changed in the source during the copy`);
+  const again = hashFile(join(target, ...f.rel.split('/')));
+  if (again !== list[i].sha256) problems.push(`${f.rel}: the copy reads back as ${again.slice(0, 12)}, not the ${list[i].sha256.slice(0, 12)} written`);
+}
+console.log(`  read back ${list.length} files${problems.length ? '' : ': every hash matches'}`);
+
+const sha256 = {};
+for (const e of list) {
+  if (['hlboot.dat', 'farever.exe', 'libhl.dll'].includes(e.path.toLowerCase()) || /\.pak$/i.test(e.path)) sha256[e.path] = e.sha256;
+}
+for (const need of ['hlboot.dat', 'Farever.exe', 'libhl.dll']) {
+  if (!Object.keys(sha256).some((k) => k.toLowerCase() === need.toLowerCase())) problems.push(`${need} is not in the copy`);
+}
+if (!Object.keys(sha256).some((k) => /\.pak$/i.test(k))) problems.push('no .pak is in the copy');
+if (!isGameDir(target)) problems.push(`${target} is not a game folder FAREVER_DIR can point at (isGameDir: no hlboot.dat and Farever.exe)`);
+let cdbSha = null;
+let bootSha = null;
+try {
+  const meta = loadCdb({ game: target, quiet: true }).meta;
+  cdbSha = meta.cdbSha;
+  bootSha = meta.bootSha;
+} catch (e) {
+  problems.push(`src/cdb.mjs cannot load the copy: ${String(e?.message ?? e).split('\n')[0]}`);
+}
+const after = steamState(game, { steamRoot: opts.steam });
+if (inst && (after.installed?.buildid !== inst.buildid || after.installed?.manifest !== inst.manifest || after.installed?.updatePending)) {
+  problems.push(`Steam's state moved during the copy: build ${after.installed?.buildid ?? '?'}, manifest ${after.installed?.manifest ?? '?'}`
+    + (after.installed?.updatePending ? `, ${after.installed.pendingWhy.join('; ')}` : ''));
+}
+
+const record = {
+  tool: 'tools/custody.mjs',
+  made: new Date().toISOString(),
+  source: game,
+  buildid, branch, manifest, depot: state.depot,
+  branchDescription: (branch && state.branches?.[branch]?.description) ?? null,
+  date: dated.date, dateFrom: dated.from,
+  steam: { verdict: state.verdict, why: state.why, live: state.live?.buildid ?? null, appinfoUpdated: state.appinfoUpdated },
+  sha256, cdbSha, bootSha,
+  files: list.length, bytes: total,
+  leftOut: left.map((l) => l.rel),
+  problems,
+  list,
+};
+writeFileSync(join(target, 'custody.json'), `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
+
+if (problems.length) {
+  console.error(`\ncustody: ${target} was written, and ${problems.length} check(s) failed - nothing was removed:`);
+  for (const p of problems) console.error(`  - ${p}`);
+  process.exit(1);
+}
+console.log(`\ncustody: ${target} holds build ${buildid} - cdb ${cdbSha.slice(0, 12)}, boot ${bootSha?.slice(0, 12) ?? 'none'}.`);
+console.log(`  FAREVER_DIR=${target} runs the bench on it; custody.json says what it is.`);
