@@ -59,8 +59,9 @@ One request per Send, and one per deletion request:
 ```
 POST https://eapi.pcloud.com/uploadtolink?code=<code>&names=farever-bench&nopartial=1
 body  multipart/form-data, one file:
-      <id>.zip            application/zip    a send
-      <id>.withdraw.json  application/json   a deletion request
+      <id>.zip             application/zip    a send
+      <id>.incomplete.zip  application/zip    a send the player uploaded anyway, marked incomplete
+      <id>.withdraw.json   application/json   a deletion request
 ```
 
 `<id>` is the submission's full id, 32 lowercase hex characters. The bench
@@ -105,6 +106,39 @@ bundle again or ask for its deletion with it.
   encounter, when the bundle was made) and carries `deleteTokenSha256`: the
   lowercase hex SHA-256 of the delete token in the player's receipt. The
   token itself is never in the zip.
+- **`<id>.incomplete.zip`**: a submission the bench found incomplete, which
+  the player uploaded anyway (Upload anyway in the app, `--send
+  --incomplete` on the command line). It holds the same files. Every
+  manifest says which it is (one made by bench 0.6.0 or earlier carries
+  neither field): `complete` (`true` or `false`) and `missing`, the parts
+  the bench found missing, in a fixed order, as `[{part, text}]` - the list
+  the player was shown. Its `text` is built from game ids, the bench's own
+  talent and faction names, slot names and counts ("talents - the fight
+  shows Blessed Spirituality or Luminous Bastion or Sunlight, Purging
+  Strikes, Soothing Rays"; a part the bench dropped on import from the
+  player's file says "(dropped on import)"), and its `part` is one of these:
+
+  | part | missing |
+  |---|---|
+  | `log.perHit` | per-hit rows: only Wink's summary was given |
+  | `log.myHits` | a damage row of the character's own |
+  | `log.class` | the character's class, in the log |
+  | `log.solo` | a fight known to be solo: a group fight, or one that does not say |
+  | `sheet.level` | the level: a modkit dump's is guessed |
+  | `sheet.slots` | combat slots not recorded |
+  | `sheet.openSlots` | slots a modkit dump's unplaceable entries may have filled |
+  | `sheet.rarity`, `sheet.upgrade`, `sheet.flawless`, `sheet.sockets` | a weapon's or shield's rolled rarity, its stars, a piece's Flawless flag, its sockets - one entry each, listing the slots |
+  | `sheet.infusion`, `sheet.infusionStat`, `sheet.prismatic` | an armour piece's infusion, its bonus stat where the bonus is lit, Prismatic on a piece of another faction - one entry each, listing the slots |
+  | `sheet.talents` | the talents, from level 10 |
+  | `sheet.runes` | the runes |
+  | `sheet.pools` | skill picks that are a real choice |
+  | `sheet.ranks` | the weapon-skill ranks |
+  | `sheet.infusionEvidence` | the armour slots of an infusion the fight shows |
+
+  A complete bundle's `missing` is empty. A copy of the bench never sends a
+  bundle it refused - a build that was not exported from the game is not
+  packed, and a sheet that does not match its log is not sent, whatever the
+  player clicks - but the folder takes any file from anyone (below).
 - **`<id>.withdraw.json`**: a deletion request.
 
   ```json
@@ -142,8 +176,11 @@ It touches no network, deletes nothing and exits 0 with its report (1 when
 the folder cannot be read). It is in the repository, not in the release
 download. For every zip it reads `manifest.json` (the format, the id, the
 bench version, the class, the level, the encounter, when it was made,
-`deleteTokenSha256`) and the file's own SHA-256; for every deletion request,
-the id and the token, held against the manifests of that id. Per id it says:
+`deleteTokenSha256`, `complete` and `missing`) and the file's own SHA-256;
+for every deletion request, the id and the token, held against the
+manifests of that id. A zip is known by its manifest's id, not by its name:
+`<id>.zip`, `<id>.incomplete.zip` and pCloud's renamed copies of either are
+read alike. Per id it says:
 
 - **the zip to keep**;
 - **duplicates**: the same SHA-256 again - drop all but one;
@@ -160,12 +197,24 @@ the id and the token, held against the manifests of that id. Per id it says:
   be read at all, the request is kept and looked at - "a zip of this id, or
   a folder, could not be read - keep the request until it is": it is the
   player's only proof, and the zip it asks about may be the one unread;
+- **incomplete**: a zip whose manifest says it is not complete, with the
+  manifest's `missing` list; `--json` carries `complete` and `missing` for
+  every zip. The list is a stranger's data like the rest: an entry of
+  another shape (a part the bench does not name, a text longer than any it
+  writes) is listed as such; each text is shown with its runs of blanks as
+  one space, cut at 300 characters, and with every control, format
+  (direction, zero-width, tag, soft hyphen) or separator character as `?`;
+  past 19 entries (one per part) one line says how many more there are;
 - **files that are not submissions**: a test file of your own, or anything
   someone else put there.
 
 A zip to keep is checked the way any capture is: `bench import --check` on
 its `sheet.json` and `combat-log.jsonl`, and `bench verify --import
-sheet.json --capture combat-log.jsonl`.
+sheet.json --capture combat-log.jsonl`. An incomplete one is read with its
+`missing` list beside it: a summary alone cannot be held to a formula hit by
+hit, and a part of the sheet that was not recorded is priced at the reader's
+fallback, not at what the character wore
+([CHARACTER-SHEET.md](CHARACTER-SHEET.md#what-a-fight-sent-to-the-project-needs)).
 
 ## Carrying out a deletion request
 
@@ -247,7 +296,9 @@ points it at that stand-in.
 Fights filed by hand arrive as public issues on Blaakan/farever-bench, with
 the zip attached, from the form
 [`.github/ISSUE_TEMPLATE/data-submission.yml`](../.github/ISSUE_TEMPLATE/data-submission.yml).
-The form asks GitHub for the label `data-submission`, which GitHub applies
-only when the label already exists in the repository. A form submission is
+The title the bench fills in says "(incomplete)" for a bundle that is not
+complete, and the zip's own manifest says the same. The form asks GitHub
+for the label `data-submission`, which GitHub applies only when the label
+already exists in the repository. A form submission is
 public from the moment it is filed; a player who wants it gone closes the
 issue and asks on it, and only a repository admin can delete an issue.

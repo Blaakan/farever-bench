@@ -172,8 +172,9 @@ The same page whether it arrived as an exe or through `bench ui`. Three tabs —
 game's own layout, with the game's own icons and tooltips. Beside
 **Optimize** in the top band, **Import** reads a character sheet, a saved
 build or a modkit dump into the editor ([Importing a character
-sheet](#importing-a-character-sheet)), and **Send a fight** packs a fight
-and the build it was fought in for the project ([Sending a fight to the
+sheet](#importing-a-character-sheet)), and **Send a fight** packs a fight's
+log and the character sheet an exporter wrote of the build it was fought
+in, for the project ([Sending a fight to the
 project](#sending-a-fight-to-the-project)).
 
 ### The character sheet
@@ -367,7 +368,7 @@ of the answer worth reading before you trust the rest of it.
 | [`ui`](#quick-setup) | the same sheet in your own browser |
 | [`update`, `verify`](#two-more-commands) | the patch-day pipeline, and the model against a recorded capture or another program's combat log |
 | [`import`](#importing-a-character-sheet) | what a character sheet or a combat log says, as the bench reads it |
-| [`submit`](#sending-a-fight-to-the-project) | one fight for the project: the build and its log, names removed, as one zip |
+| [`submit`](#sending-a-fight-to-the-project) | one fight for the project: its log and the build an exporter wrote, checked, names removed, as one zip |
 
 Every command takes `--class`, `--level`, `--target`, `--fight`, `--goal`,
 `--game` and the pins, and every command that builds takes `--import <file>`,
@@ -1496,9 +1497,10 @@ character is the default `--character`. A header that names the difficulty
 (Veteran, Heroic) prices the target in that mode unless `--price-as`, or a
 mode on `--target`, says otherwise. A log whose header names another class
 than the build's is refused, and so is a Wink summary on its own: it holds
-per-skill totals, filed under the skill that started each hit, and no row. A
-log whose header carries the installed `hlboot.dat`'s sha256 is said to be
-on this build; any other is "cannot tell", never "another build". `--import
+per-skill totals, filed under the id that dealt each hit (a status's own,
+a pet's own skill), and no row. A log whose header carries the installed
+`hlboot.dat`'s sha256 is said to be on this build; any other is "cannot
+tell", never "another build". `--import
 <sheet>` builds the character from a [character
 sheet](#importing-a-character-sheet) instead of a snapshot or the modkit
 dump, and no snapshot is chosen then unless `--snapshot` names one.
@@ -1579,9 +1581,11 @@ infusion and sockets, the talents it spent, the skills and runes it
 slotted - by whatever can read it: an in-game mod, a memory reader, a
 converter. The bench ships no exporter for the game itself.
 [docs/CHARACTER-SHEET.md](docs/CHARACTER-SHEET.md) is the format for whoever
-writes one, with a [JSON Schema](docs/schema/character-sheet.v1.json) and two
+writes one, with a [JSON Schema](docs/schema/character-sheet.v1.json) and three
 examples ([minimal](docs/examples/sheet-minimal.json),
-[full](docs/examples/sheet-full.json)).
+[full](docs/examples/sheet-full.json), and a
+[Warrior](docs/examples/sheet-warrior.json) that is the build of the example
+[combat log](docs/examples/combat-log.jsonl)).
 
 Every command that builds takes one as its build:
 
@@ -1641,11 +1645,12 @@ pins.
 ### Sending a fight to the project
 
 The bench gets closer to the game each time its numbers are held against a
-real fight. A player who records one can send it: the build it was fought in
-and its combat log, packed as one zip with every other player's name taken
-out and the player's own made `Submitter`.
-[docs/SUBMITTING.md](docs/SUBMITTING.md) is the player's account of it: what
-is sent, where it goes, what stays private, and how to ask for its deletion.
+real fight. A player who records one can send it: its combat log and the
+character sheet of the build it was fought in, as an exporter in the game
+wrote it, packed as one zip with every other player's name taken out and the
+player's own made `Submitter`. [docs/SUBMITTING.md](docs/SUBMITTING.md) is
+the player's account of it: what the bench asks of the two files, what is
+sent, where it goes, what stays private, and how to ask for its deletion.
 
 Send uploads the zip to the project's folder on pCloud, in pCloud's EU
 region (`eapi.pcloud.com`), where only the maintainer can read it: no issue
@@ -1658,32 +1663,52 @@ replaces it (`none` or `off` switches Send off).
 limits, and reading what arrived.
 
 ```bash
-bench submit --log fight.jsonl --import me.json                # what would be sent, and nothing else
-bench submit --log <id>.json.timeline --class Rogue --pin weapon1=<item>
-bench submit --log fight.jsonl --import me.json --zip --send   # save it, and send it
-bench submit --delete <receipt.json>                           # ask for a sent fight's deletion
+bench submit --log fight.jsonl --import me.json                       # what would be sent, and nothing else
+bench submit --log <id>.json.timeline --import farever-inventory-<Name>.json
+bench submit --log fight.jsonl --import me.json --zip --send          # save it, and send it
+bench submit --log fight.jsonl --import me.json --send --incomplete   # send it marked incomplete
+bench submit --delete <receipt.json>                                  # ask for a sent fight's deletion
 ```
 
 - `--log <file>` is the fight: a [`farever-combat-log`](docs/COMBAT-LOG.md),
   gzipped or not, or Wink's `<id>.json.timeline` as the DPS Meter saved it -
   the `<id>.json` beside it is read with it, and said (`--summary <file>`
-  names another). A summary on its own goes as totals only.
-- The build is `--import <file>` (any shape `bench import` reads),
-  `--build <file>`, or flags as `bench sheet` takes them (`--class`,
-  `--pin`, `--skills`, `--rune`, `--talent`...), which go as typed: what no
-  flag stated is sent as not recorded, and named. A typed build is written
-  by the same rule as the app's editor build and labelled the same way
-  (`bench-editor`); a piece's Prismatic flag goes with its `~infusion`
-  (true with the trailing `!`, false without), never on its own. A typed
-  build that wears nothing, no weapon or none of the log's weapons is told
-  so, as the app's editor build is.
+  names another). A summary on its own makes the fight incomplete.
+- The build is `--import <file>`: a character sheet an exporter in the game
+  wrote, or a modkit inventory dump. The bench sends no build of its own,
+  since its own guess proves nothing about the fight: the flags that would
+  state one (`--class`, `--pin`, `--skills`, `--rune`, `--talent`,
+  `--stars`, `--rank`, `--questlog`...) are refused before anything is
+  read, and so are `--build`, a saved build or a bare loadout given to
+  `--import`, and a sheet whose `source.exporter` is `farever-bench` or
+  missing. The refusal reads "The build was not exported from the game.",
+  then why, then the way on: give the character sheet your in-game
+  exporter wrote, or a modkit inventory dump. `--class` beside `--import`
+  still gives the class of a file that names none, and vouches for a
+  sheet's own (below).
+- Before anything is sent, the run says whether the fight is complete:
+  "Complete.", or "Incomplete - missing:" and the parts the log or the sheet
+  leaves out - every hit (a timeline, not a summary alone), the character's
+  class, a fight known to be solo; every combat slot, the weapons' rarity
+  and stars, Flawless, sockets, infusions, talents, runes, the picks that
+  are a choice, the weapon-skill ranks
+  ([docs/CHARACTER-SHEET.md](docs/CHARACTER-SHEET.md#what-a-fight-sent-to-the-project-needs)
+  says what a sheet must record). A part the import dropped from the file
+  (an id this install lacks, a value of the wrong shape) counts as not
+  recorded, and its line says "(dropped on import)". `--send` on an
+  incomplete fight sends nothing and exits 1 with the list; `--send
+  --incomplete` uploads it anyway, marked incomplete (`--incomplete`
+  without `--send` is refused). With no upload link set, `--send` says Send
+  is off instead.
 - `--note <text>` is up to 2,000 characters for the maintainer, and
   `--keep-name` keeps your character's name where your files had it.
 - `--zip [<file>]` saves the bundle; with no name, as
-  `farever-bench-submission-<first 8 of its id>.zip`, which names nothing of
-  yours.
-- `--send` sends it, as `<id>.zip`. Its receipt is written before anything
-  leaves - beside the zip as `<name>.receipt.json`, or with no `--zip` in
+  `farever-bench-submission-<first 8 of its id>.zip` (or
+  `farever-bench-submission-<first 8 of its id>-incomplete.zip`), which
+  names nothing of yours.
+- `--send` sends it, as `<id>.zip`, or as `<id>.incomplete.zip` when it is
+  incomplete. Its receipt is written before anything leaves - beside the
+  zip as `<name>.receipt.json`, or with no `--zip` in
   `.cache/submit-receipts/` - so the deletion of a send whose answer is
   lost can still be asked for; pCloud's answer completes the receipt.
   `--receipt <file>` builds the same bundle again under that receipt's id,
@@ -1696,12 +1721,18 @@ bench submit --delete <receipt.json>                           # ask for a sent 
   receipt whose send pCloud confirmed is built again (`--zip`) but not
   sent - a second copy would only be stored beside the first - and so is
   one written for another upload link than this copy's: it goes there or
-  nowhere. A sheet of one
-  class with a log of another is refused (a `--class` beside a sheet that
-  names its own class, naming the same, says the log is the one that is
-  wrong - in the app, the same class chosen beside the file; a modkit dump
-  names no class and cannot; `bench verify` holds the pair to the same
-  rule). Every refusal is `src/submit.mjs`'s, the same sentence the app's
+  nowhere. A sheet that does not match the log is refused - "The character
+  sheet does not match the combat log.", every reason, and to send the
+  sheet of the build this fight was fought in: another class than the log
+  names (a `--class` beside a sheet that names its own class, naming the
+  same, says the log is the one that is wrong - in the app, the same class
+  chosen beside the file; a modkit dump names no class and cannot; `bench
+  verify` holds the pair to the same rule), another level, or a part of the
+  build the fight shows beyond doubt - a weapon, a talent node, a prayer,
+  class skill or conduit, an infusion - that the sheet records otherwise.
+  `--incomplete` overrides neither this nor "The build was not exported
+  from the game.", and both stop `--zip` too, with no form address
+  printed. Every refusal is `src/submit.mjs`'s, the same sentence the app's
   Send gives, with the remedy in each one's words. When pCloud turns the
   upload away - the link closed, the folder full - nothing was kept, and
   the receipt saved for that send is removed; a receipt named by
@@ -1730,24 +1761,32 @@ not built.
 
 **The manual route.** Save the zip (**Save .zip**, or `--zip`) and attach it
 to a new issue with the [issue form](.github/ISSUE_TEMPLATE/data-submission.yml)
-(**Open the GitHub form** in the app). It needs a GitHub account, and on
-that route every file in the zip, and the zip's own name, is public.
+(**Open the GitHub form** in the app), whose title says "(incomplete)" for
+an incomplete fight. It needs a GitHub account, and on that route every
+file in the zip, and the zip's own name, is public. A build that was not
+exported from the game, or a sheet that does not match its log, is not
+saved and gets no form: the route holds to the rules Send does.
 
-In the UI, **Send a fight** in the top band opens a dialog: the build (the
-one in the editor - sent as its pins state it, so what no pin holds goes as
-not recorded rather than as empty - or a sheet file, with *Its class*
-beside it as `--class` is beside `--import`), the log files (a
-Wink `.json.timeline` and its `.json` chosen together, or dropped on the
-dialog), a note, and *Keep my character's name*. **Preview** packs the
-bundle and shows what Send does with it - the zip goes to the project's
-folder on pCloud, and nothing is made public - and every file with its
-size. **Send** needs the consent box ticked, and is there only when an
-upload link is set and the module does not refuse the bundle - the sheet
-and the log naming different classes (unless *Its class*, beside a file
-that names its own, names the same), or a bundle built again from a
-receipt whose send pCloud confirmed or that was written for another upload
-link than this copy's; **Save .zip** and **Open the GitHub
-form** always are. A send pCloud did not answer can be sent again as
+In the UI, **Send a fight** in the top band opens a dialog: the character
+sheet file your exporter wrote, or a modkit dump, with *Its class* beside
+it as `--class` is beside `--import` - the build in the editor is not
+offered, since it is the bench's own and proves nothing about the fight -
+the log files (a Wink `.json.timeline` and its `.json` chosen together, or
+dropped on the dialog), a note, and *Keep my character's name*.
+**Preview** packs the bundle and shows whether the fight is complete
+("Complete: the log and the sheet carry what the bench needs.", or
+"Incomplete - missing:" and the list), what Send does with it - the zip
+goes to the project's folder on pCloud, and nothing is made public - and
+every file with its size. **Send** needs the consent box ticked, and is
+there only when an upload link is set and the module does not refuse the
+bundle; for an incomplete fight it reads **Upload anyway**, and needs a
+second tick, "I understand it is sent marked incomplete". A build not
+exported from the game, or a sheet that does not match the log, is stopped
+with that headline in bold and the reasons under it, and has no Send, no
+**Save .zip** and no **Open the GitHub form**. A bundle built again from a
+receipt whose send pCloud confirmed, or that was written for another upload
+link than this copy's, has no Send, and keeps **Save .zip** and **Open the
+GitHub form**. A send pCloud did not answer can be sent again as
 itself (**Send again**); if the first did arrive, the maintainer drops the
 duplicate. After a send comes **Save receipt**, and the UI
 keeps its own copy of every receipt in the same `submit-receipts` folder

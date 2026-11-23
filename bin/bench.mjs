@@ -26,7 +26,7 @@ import { join } from 'node:path';
 // A build or a fight written by another program (--import, `bench import`).
 import { basename } from 'node:path';
 import {
-  readSheet, recordedSheet, pinnedSheet, reportItems as sheetReportItems, SheetError, detectSheetDialect, logClass, benchVersion,
+  readSheet, recordedSheet, reportItems as sheetReportItems, SheetError, detectSheetDialect, logClass, benchVersion,
   dumpClassFromLog, classVouch,
 } from '../src/charsheet.mjs';
 import { logReportItems, detectLogDialect, CombatLogError, DIFFICULTIES, MAX_LOG_BYTES } from '../src/combatlog.mjs';
@@ -35,7 +35,7 @@ import { combatLogOf, readCombatLogAt, winkCompanion } from '../src/capture.mjs'
 // and its deletion asked for, by src/submit.mjs, the module the UI's Send
 // dialog calls too.
 import {
-  buildSubmission, reportItems as submitReportItems, sendRefusal, pendingReceipt, sendSubmission, deleteSubmission,
+  buildSubmission, reportItems as submitReportItems, sendRefusal, incompleteRefusal, pendingReceipt, sendSubmission, deleteSubmission,
   receiptText, parseReceipt, uploadLink,
 } from '../src/submit.mjs';
 import { SubmissionError } from '../src/submission-public.mjs';
@@ -306,10 +306,6 @@ function applyPins(engine, loadout, args, { stars, rarityRoll, saved = null }) {
   // Slots whose infusion the user stated - `~something` or `~none`. A pin
   // without a `~` part fixes the item and leaves its infusion to the search.
   const pinnedInfusion = new Set();
-  // What each typed --pin stated of its piece beyond the item: the parts of
-  // the grammar below that were written, so `bench submit` sends what was
-  // typed and not the defaults the bench prices an unstated part at.
-  const typedPieces = new Map();
   const augPins = [];
 
   // What a saved envelope (--build) or an imported sheet (--import) holds:
@@ -334,7 +330,7 @@ function applyPins(engine, loadout, args, { stars, rarityRoll, saved = null }) {
 
     const slot = resolve(lhs, slotIds, 'slot');
     pinnedGear.add(slot);
-    if (/^(none|empty|-)$/i.test(rhs)) { delete loadout.gear[slot]; typedPieces.delete(slot); held.replaced(loadout, slot, null, false); continue; }
+    if (/^(none|empty|-)$/i.test(rhs)) { delete loadout.gear[slot]; held.replaced(loadout, slot, null, false); continue; }
 
     // item [ ^instanceLevel ] [ @rarity ] [ *stars ] [ +generic ] [ ~infusion[/stat][!] ]
     // The infusion part is split off first: the item group below takes
@@ -450,10 +446,7 @@ function applyPins(engine, loadout, args, { stars, rarityRoll, saved = null }) {
     }
     loadout.gear[slot] = { item: itemId, rarity, stars: capped, level: instanceLevel, generic, ...inf };
     // (The Prismatic flag is not a part of its own here: it is stated with the
-    // infusion, `~` with or without its `!`, and charsheet.mjs pinnedSheet
-    // writes it from the infusion's pin - the one rule the editor's build
-    // goes by too.)
-    typedPieces.set(slot, { level: m[2] != null, rarity: m[3] != null, stars: m[4] != null });
+    // infusion, `~` with or without its `!`.)
     held.replaced(loadout, slot, itemId, infPart != null);
   }
 
@@ -592,7 +585,7 @@ function applyPins(engine, loadout, args, { stars, rarityRoll, saved = null }) {
     pinnedRunes.add(skill);
   }
 
-  return { pinnedGear, pinnedAug, pinnedSkills, pinnedRunes, pinnedTalents, pinnedInfusion, typedPieces };
+  return { pinnedGear, pinnedAug, pinnedSkills, pinnedRunes, pinnedTalents, pinnedInfusion };
 }
 
 function parseWeights(args) {
@@ -1897,71 +1890,26 @@ function zipTargetProblem(zipPath, inputs) {
   return other;
 }
 
-// --- bench submit: the build typed on the command line ----------------------
-// The build typed on the command line, as a build somebody stated:
-// buildSubmission's editor input ({loadout, rank, pins, pieces}), the input
-// the UI's editor build goes as, given the pins the flags set (applyPins).
-// So src writes it by its one rule (charsheet.mjs pinnedSheet), says what it
-// records empty (sub.problems, the report's Problem lines) and labels it as
-// it labels the editor's (the manifest's sourceFormat 'bench-editor': a
-// stated build, not a file an exporter wrote). A loadout has no "not
-// stated", and sent whole every slot the flags left alone went as recorded
-// empty and every pool as the character's - the maintainer held the model
-// against a character with one weapon and nothing else. So what a flag
-// stated is kept, and the rest is left out and named as a gap:
-//
-//   - a slot a --pin named (`none` is recorded empty), with its item, and of
-//     the rest only what the pin wrote: ^level, @rarity, *stars (or --stars,
-//     for every piece), the infusion after ~ with its /stat - and with it the
-//     Prismatic flag, true with a trailing ! and false without (pinnedSheet's
-//     rule, the editor's too). Flawless has no word in the pin grammar, so it
-//     is never stated;
-//   - a piece's sockets when a --pin or --no-augment named one of them;
-//   - the pools --skills filled, the tree when --talent was given, the runes
-//     when --rune was, the weapon-skill rank when --rank was;
-//   - the level, always: a sheet must name one, so the default is written,
-//     and said, when --level was not typed.
-//
-// A sheet records a piece's sockets, and the rune slots, WHOLE: what is not
-// listed is empty. src says what it so records empty, and a socket pinned
-// with no piece to sit on (its Problem lines); returned here beside the
-// build are only the CLI's own words: `said`, the level nobody typed, and
-// `hints`, the flag that names what each of those held - read off the same
-// pinnedSheet, so the hints and src's sentences cannot disagree.
-function typedBuild(engine, loadout, pins, { rank, typedLevel, typedStars }) {
-  // What each pinned piece's --pin wrote; --stars states every piece's stars.
-  const pieces = Object.fromEntries([...pins.pinnedGear].map((slot) => {
-    const t = pins.typedPieces.get(slot) ?? {};
-    return [slot, { ...t, stars: !!t.stars || !!typedStars }];
-  }));
-  const stated = {
-    gear: [...pins.pinnedGear], augments: [...pins.pinnedAug], skills: [...pins.pinnedSkills],
-    runes: [...pins.pinnedRunes], talents: !!pins.pinnedTalents, infusions: [...pins.pinnedInfusion],
-  };
-  const build = { loadout, name: null, rank: Number.isInteger(rank) ? rank : null, pins: stated, pieces };
-  const said = [];
-  if (!typedLevel) said.push(`--level was not given, and a sheet names one: it says ${loadout.level}, the bench's default - --level <n> says the character's`);
-  const { emptied, unplaced } = pinnedSheet(engine, loadout, stated, { pieces });
-  const hints = [
-    ...emptied.sockets.map(({ slot }) => `--pin ${f.short(slot).toLowerCase()}/<socket>=<augment> names what a socket of ${slot} held.`),
-    ...(emptied.runes.length ? ['--rune <skill>=<rune> names what a rune slot held.'] : []),
-    ...unplaced.map((slot) => `--pin ${f.short(slot).toLowerCase()}=<item> names the piece ${slot}'s pinned sockets sit on.`),
-  ];
-  return { build, said, hints };
-}
-// --- end bench submit: the build typed on the command line ------------------
-
 // What `bench submit` reads, by the way it is asked. Anything else typed
 // beside it was stored and never looked at - `--json out.json` wrote
 // nothing and exited 0, `--check` checked nothing, `--delete` with a --pin
 // beside it asked for a deletion and said nothing of the pin - so it is
 // refused, as the command's own flags are refused on every other command
 // (SUBMIT_ONLY).
-const SUBMIT_READS = ['log', 'summary', 'import', 'build', 'note', 'keep-name', 'zip', 'send', 'receipt', 'class', 'level', 'game', 'class-skills'];
-// The flags that assemble a build the way `bench sheet` takes them: read
-// when no file (--import, --build) is the build. Beside one, each would send
-// another build than the one the file recorded.
+const SUBMIT_READS = ['log', 'summary', 'import', 'note', 'keep-name', 'zip', 'send', 'incomplete', 'receipt', 'class', 'level', 'game', 'class-skills'];
+// The flags that assemble a build the way `bench sheet` takes them. A build
+// they state - and a build the bench saved (--build) - is the bench's own
+// guess at the build, which proves nothing about the fight, and is not sent
+// (src/submit.mjs refuses the same in a file --import is given): refused
+// before anything is read, in src's headline. Beside --import, each would
+// send another build than the one the file recorded. (--class and --level
+// beside --import keep their meaning: the class and level of a file that
+// carries none, and the class that vouches for the file's own.)
 const SUBMIT_BUILD = ['pin', 'no-augment', 'skills', 'rune', 'talent', 'stars', 'rank', 'questlog', 'questlog-build'];
+const NOT_EXPORTED = 'The build was not exported from the game.';
+const GUESS = 'the bench\'s own guess at the build, which proves nothing about the fight';
+const notExported = (why) => `${NOT_EXPORTED} ${why[0].toUpperCase()}${why.slice(1)}. `
+  + 'Give the character sheet your in-game exporter wrote, or a modkit inventory dump: --import <file>.';
 
 // The refusal for a flag `bench submit` would not read as it is asked, or
 // null. Asked in main() before a questlog link is fetched, so that a refusal
@@ -1977,6 +1925,9 @@ function submitUnread(args) {
     return `--delete asks for the deletion of a fight sent earlier and builds nothing, so --${beside[0]} has nothing to do beside it: `
       + `bench submit --delete ${typeof args.flags.delete === 'string' ? args.flags.delete : '<receipt.json>'}`;
   }
+  if (args.flags.build != null) {
+    return notExported(`--build ${args.flags.build === true ? '<file>' : args.flags.build} is a build the bench saved - ${GUESS}`);
+  }
   const unread = typed.filter((flag) => !SUBMIT_READS.includes(flag) && !SUBMIT_BUILD.includes(flag));
   if (unread.length) {
     return `--${unread[0]} is not read by \`bench submit\`, which would ignore it`
@@ -1984,12 +1935,16 @@ function submitUnread(args) {
         : unread[0] === 'check' ? ' - bench import <file> --check checks a sheet or a log.'
           : ' - it packs the build and the fight as they are and prices nothing (bench sheet prices the build).');
   }
-  const file = args.flags.import ?? args.flags.build ?? null;
-  const beside = file != null ? typed.filter((flag) => SUBMIT_BUILD.includes(flag)) : [];
-  if (beside.length) {
-    return `--${args.flags.import != null ? 'import' : 'build'} ${file === true ? '<file>' : file} is the build the fight was fought in, as the file recorded it, `
-      + `and --${beside[0]} would send another - give the file alone (with --class and --level for a file that does not carry them), `
-      + 'or the build by flags without a file';
+  if (args.flags.incomplete != null && args.flags.send == null) {
+    return '--incomplete is read with --send only: it uploads a fight the bench found incomplete all the same, marked incomplete - '
+      + 'bench submit <the same files> --send --incomplete';
+  }
+  const file = args.flags.import ?? null;
+  const stated = typed.filter((flag) => SUBMIT_BUILD.includes(flag) || (file == null && (flag === 'class' || flag === 'level')));
+  if (stated.length && file == null) return notExported(`a build typed with flags (--${stated[0]}) is ${GUESS}`);
+  if (stated.length) {
+    return `--import ${file === true ? '<file>' : file} is the build the fight was fought in, as its exporter recorded it, `
+      + `and --${stated[0]} would send another - give the file alone (with --class and --level for a file that does not carry them)`;
   }
   return null;
 }
@@ -4266,13 +4221,15 @@ const commands = {
    *   --log <file>        the fight, in any dialect combatlog.mjs reads; a
    *                       Wink <id>.json.timeline brings the <id>.json beside it
    *   --summary <file>    Wink's summary, named by hand
-   *   --import <file>     the build as a sheet recorded it (--build <file>
-   *                       reads a saved build the same way); without either,
-   *                       the build as typed by flags (typedBuild)
+   *   --import <file>     the build, as an exporter in the game recorded it (a
+   *                       character sheet, a modkit dump); the bench's own -
+   *                       --build, the build flags, a sheet it wrote - is
+   *                       refused (submitUnread, src/submit.mjs)
    *   --note <text>, --keep-name   what the player adds, and keeps
    *   --zip [<file>]      save the bundle
    *   --send              upload it to the project's pCloud folder, its
-   *                       receipt written first
+   *                       receipt written first; --incomplete with it sends
+   *                       a fight the bench found incomplete, marked so
    *   --receipt <file>    build it again as the bundle a receipt names
    *   --delete <receipt>  ask for the deletion of a fight sent earlier
    *
@@ -4325,7 +4282,7 @@ const commands = {
     }
 
     // --- the flags, held to their shapes before a file is read
-    for (const flag of ['send', 'keep-name']) {
+    for (const flag of ['send', 'incomplete', 'keep-name']) {
       if (typeof args.flags[flag] === 'string') {
         die(`--${flag} takes no value, and "${args.flags[flag]}" was given after it - bench submit takes its files by flag (--log, --import)`);
       }
@@ -4338,11 +4295,7 @@ const commands = {
     if (args.flags.zip === '') die('--zip needs a file name, or nothing at all for the bundle\'s own');
     if (args.flags.receipt === true || args.flags.receipt === '') die('--receipt needs the receipt a send wrote: --receipt <receipt.json>');
     if (args.flags.import === true || args.flags.import === '') {
-      die('--import needs a file: a character sheet, a build the bench saved, or a modkit inventory dump');
-    }
-    if (args.flags.build === true || args.flags.build === '') die('--build needs a file: a build the bench saved (optimize --json, the UI\'s Save build)');
-    if (args.flags.import != null && args.flags.build != null) {
-      die('--import and --build are both the build the fight was fought in - give one of them (bench submit reads a saved build the same way either way)');
+      die('--import needs a file: the character sheet your in-game exporter wrote, or a modkit inventory dump');
     }
     if (args.flags.log == null && args.flags.summary == null) {
       die('bench submit needs the fight: --log <file> - a farever-combat-log (docs/COMBAT-LOG.md), gzipped or not, '
@@ -4364,49 +4317,26 @@ const commands = {
       }
     }
 
-    // --- the build the fight was fought in. A file (--import, or --build
-    // for a build the bench saved) goes as the file recorded it, which is
-    // what the maintainer is to read: sheet.json leaves open what the file
-    // left open (charsheet.mjs recordedSheet), and a pin typed beside it
-    // is refused in main(). Without one, the build typed by flags, given
-    // as a stated build - the input the UI's editor build goes as
-    // (typedBuild) - and `hints` names the flag for what src sends empty.
-    const sheetPath = typeof args.flags.import === 'string' ? args.flags.import : typeof args.flags.build === 'string' ? args.flags.build : null;
-    const sheetFlag = args.flags.build != null ? '--build' : '--import';
-    let engine;
-    let sheet;
-    let sheetOptions = null;
-    let typedSaid = [];
-    let typedHints = [];
-    if (sheetPath) {
-      const part = readSubmitPart(sheetPath, sheetFlag);
-      engine = createEngine(engineOptions(args));
-      sheet = { name: part.name, data: part.data };
-      // What was typed beside the file, and nothing more: a modkit dump with
-      // no --class takes the class its log gives it there, or is asked one
-      // (src/submit.mjs buildSubmission, the rule the UI's Send reads it by).
-      sheetOptions = {
-        cls: typeof args.flags.class === 'string' ? args.flags.class : null,
-        level: args.flags.level != null && args.flags.level !== true ? String(args.flags.level) : null,
-      };
-    } else {
-      if (typeof args.flags.class !== 'string') {
-        die('bench submit needs the build the fight was fought in: --import <character sheet> (bench import says what one holds) '
-          + 'or --build <a build the bench saved>, or the build as bench sheet takes it (--class <class> with --pin and the rest)');
-      }
-      const s = commonSetup(args);
-      engine = s.engine;
-      const loadout = loadBuild(args, s.engine, s.level, s.saved);
-      const pins = applyPins(s.engine, loadout, args, { stars: s.stars, rarityRoll: s.rarityRoll, saved: s.saved });
-      const typed = typedBuild(s.engine, loadout, pins, {
-        rank: args.flags.rank != null && args.flags.rank !== true ? s.rank : null,
-        typedLevel: args.flags.level != null && args.flags.level !== true,
-        typedStars: args.flags.stars != null && args.flags.stars !== true,
-      });
-      sheet = typed.build;
-      typedSaid = typed.said;
-      typedHints = typed.hints;
+    // --- the build the fight was fought in, as its exporter recorded it: what
+    // the maintainer is to read - sheet.json leaves open what the file left
+    // open (charsheet.mjs recordedSheet). A pin typed beside it, a saved
+    // build and a build typed by flags are refused in main() (submitUnread),
+    // and a file the bench wrote by src/submit.mjs.
+    if (typeof args.flags.import !== 'string') {
+      die('bench submit needs the build the fight was fought in: --import <the character sheet your in-game exporter wrote, or a modkit '
+        + 'inventory dump> (bench import says what one holds)');
     }
+    const sheetPath = args.flags.import;
+    const part = readSubmitPart(sheetPath, '--import');
+    const engine = createEngine(engineOptions(args));
+    const sheet = { name: part.name, data: part.data };
+    // What was typed beside the file, and nothing more: a modkit dump with
+    // no --class takes the class its log gives it there, or is asked one
+    // (src/submit.mjs buildSubmission, the rule the UI's Send reads it by).
+    const sheetOptions = {
+      cls: typeof args.flags.class === 'string' ? args.flags.class : null,
+      level: args.flags.level != null && args.flags.level !== true ? String(args.flags.level) : null,
+    };
 
     // --- the fight. Wink saves one as two files, and the timeline alone
     // carries no start time: the summary beside it is read with it unless
@@ -4457,12 +4387,6 @@ const commands = {
     // reports follow, and they name what the player's files named - the
     // player's own screen, not the bundle - so a line says so above them.
     console.log(f.header(engine, VERSION) + '\n');
-    if (!sheetPath) {
-      console.log(f.dim('The build goes as the flags typed it: a sheet of what they stated, and each Gap in its report below is a part '
-        + 'no flag stated - sent as not recorded, not as empty.'));
-    }
-    for (const line of typedSaid) console.log(f.warn(`note: ${line}`));
-    if (!sheetPath || typedSaid.length) console.log('');
     if (beside) {
       // Said from what was packed: a summary beside the timeline that the
       // log reader did not take is not "read with it".
@@ -4485,12 +4409,14 @@ const commands = {
     // with below), never as "no upload link is set". And what src/submit.mjs
     // sendRefusal refuses to send - a receipt whose fight arrived, a receipt
     // written for another upload link than this copy's (or for one, when this
-    // copy has none), a sheet of one class with a log of another (unless the
-    // --class typed beside a file that names its own class names the same:
-    // buildSubmission decided that from sheetOptions) - the rule the UI's
-    // Send asks too. Said first in the report, as the UI's preview says it,
-    // in a dry run as well: its closing line must not offer --send for a
-    // bundle --send refuses.
+    // copy has none), a sheet that does not match its log (another class -
+    // unless the --class typed beside a file that names its own class names
+    // the same: buildSubmission decided that from sheetOptions - another
+    // level, a part of the build the fight shows and the sheet records
+    // otherwise) - the rule the UI's Send asks too. Said first in the report,
+    // as the UI's preview says it, in a dry run as well: its closing line
+    // must not offer --send for a bundle --send refuses, nor --zip for one
+    // that goes on no route (route 'content').
     let link = null;
     let uploadProblem = null;
     try {
@@ -4519,26 +4445,34 @@ const commands = {
       }
       console.log(warnedLine(report[i]) ? f.warn(report[i].text) : report[i].text);
     }
-    // The flag that names what a Problem line above says the typed build
-    // sends empty, or does not send (typedBuild).
-    for (const hint of typedHints) console.log(f.dim(hint));
     if (!sub.manifest.log.perEvent) {
       const timeline = [args.flags.log, args.flags.summary].filter((p) => typeof p === 'string').map((p) => `${p}.timeline`).find(isFileAt);
       if (timeline) console.log(f.dim(`Its timeline is beside it: --log ${timeline} sends every hit, with this summary.`));
     }
+    // Whether the log and the sheet carry what the bench needs (src's
+    // verdict, which the manifest carries), and what --send makes of it.
+    if (sub.complete) {
+      console.log('\nComplete.');
+    } else {
+      console.log(f.warn('\nIncomplete - missing:'));
+      for (const m of sub.missing) console.log(f.warn(`  ${m.text}`));
+    }
+    const shut = refused?.route === 'content';
 
     // --- where it goes. Whatever would stop the run is asked before
-    // anything is written, so a refusal leaves the folder as it was: a --zip
-    // over a file it must not replace; and with --send, an upload link set
-    // and readable, what src/submit.mjs sendRefusal refuses to send (both
-    // read above), a receipt of another submission standing where this
-    // one's goes.
+    // anything is written, so a refusal leaves the folder as it was: a bundle
+    // that goes on no route (sendRefusal's content rule); a --zip over a file
+    // it must not replace; and with --send, an upload link set and readable,
+    // what src/submit.mjs sendRefusal refuses to send (both read above), an
+    // incomplete fight sent without --incomplete (incompleteRefusal), a
+    // receipt of another submission standing where this one's goes.
     const zipPath = args.flags.zip == null ? null : args.flags.zip === true ? sub.zipName : args.flags.zip;
+    if (zipPath != null && shut) die(refused.message);
     if (zipPath != null) {
       const wrong = zipTargetProblem(zipPath, [
         ['the fight\'s log (--log)', args.flags.log],
         [beside ? 'the summary beside the timeline' : 'the summary (--summary)', summaryPath ?? beside?.path],
-        [`the build (${sheetFlag})`, sheetPath],
+        ['the build (--import)', sheetPath],
         ['the receipt --receipt names', args.flags.receipt],
       ]);
       if (wrong) die(wrong);
@@ -4552,7 +4486,12 @@ const commands = {
       // sendSubmission's order: before whether there is a link at all. Said
       // as it is: its remedy is in the command line's words.
       if (refused) die(refused.message);
+      // An incomplete fight without --incomplete - asked only where there is
+      // a link: with none, --send stops below on that, and the way on is
+      // the manual route, not --incomplete.
       if (link) {
+        const gate = incompleteRefusal(sub, { front: 'cli', incomplete: args.flags.incomplete === true });
+        if (gate) die(gate.message);
         receiptPath = again ? args.flags.receipt : submitReceiptPath(sub, zipPath);
         standing = receiptStanding(receiptPath, sub);
       }
@@ -4572,17 +4511,25 @@ const commands = {
     }
     if (!args.flags.send) {
       // What --send would do with it, as the report above said it: sent,
-      // refused (sendRefusal), or off - for no link, or for one that is none.
-      // A bundle --receipt built again is that receipt's submission, under
-      // its id; any other run packs a new one.
+      // refused (sendRefusal), refused while it is incomplete
+      // (incompleteRefusal: --incomplete sends it), or off - for no link, or
+      // for one that is none. A bundle on no route is not offered to --zip
+      // either. A bundle --receipt built again is that receipt's submission,
+      // under its id; any other run packs a new one.
       if (zipPath == null) {
         const id = again
           ? `it is submission ${again.id.slice(0, 8)}, built again under the id --receipt ${args.flags.receipt} names `
             + '(without --receipt, a run packs it anew, under a new id)'
           : 'each run packs it anew, under a new id';
-        if (link) {
-          console.log(f.dim('\nNothing was saved or sent. --zip [<file>] saves this bundle; '
-            + `${refused ? '--send refuses it - the first Problem line above says why' : '--send sends it'}. ${id[0].toUpperCase()}${id.slice(1)}.`));
+        if (shut) {
+          console.log(f.dim(`\nNothing was saved or sent: ${link ? '--zip and --send refuse this bundle - the first Problem line above says why.'
+            : `--zip refuses this bundle - the first Problem line above says why - and --send is ${uploadProblem
+              ? 'off until the upload link is set right' : 'not available in this copy (no upload link is set)'}.`}`));
+        } else if (link) {
+          const send = refused ? '--send refuses it - the first Problem line above says why'
+            : sub.complete ? '--send sends it'
+              : '--send refuses it while it is incomplete, and --send --incomplete uploads it, marked incomplete';
+          console.log(f.dim(`\nNothing was saved or sent. --zip [<file>] saves this bundle; ${send}. ${id[0].toUpperCase()}${id.slice(1)}.`));
         } else {
           console.log(f.dim(`\nNothing was saved or sent. --zip [<file>] saves this bundle (${id}); `
             + (uploadProblem
@@ -4618,8 +4565,9 @@ const commands = {
     console.log(`\nSending to the project's pCloud folder - the receipt ${receiptPath} is saved first.`);
     let receipt;
     try {
-      // (sendSubmission asks sendRefusal again, in the same words.)
-      receipt = await sendSubmission(sub, { link, benchVersion: VERSION, front: 'cli' });
+      // (sendSubmission asks sendRefusal and incompleteRefusal again, in the
+      // same words.)
+      receipt = await sendSubmission(sub, { link, benchVersion: VERSION, front: 'cli', incomplete: args.flags.incomplete === true });
     } catch (e) {
       if (!(e instanceof SubmissionError)) throw e;
       // Refused by pCloud (src/submit.mjs: `arrived: false`, and no
@@ -6640,33 +6588,39 @@ Sending a fight to the project
   sent, where it goes, and how its deletion is asked for.
 
   bench submit --log fight.jsonl --import sheet.json
-  bench submit --log <id>.json.timeline --class Rogue --pin weapon1=<item>
+  bench submit --log <id>.json.timeline --import farever-inventory-<Name>.json
   bench submit --log fight.jsonl --import sheet.json --zip fight.zip --send
 
   --log <file>            the fight: a farever-combat-log (docs/COMBAT-LOG.md),
                           gzipped or not, or Wink's <id>.json.timeline - its
                           <id>.json beside it is read with it, and said
   --summary <file>        Wink's summary for that timeline, named by hand
-                          (given with no --log, it is sent as totals only)
-  --import <file>         the build, as a sheet recorded it (any shape bench
-                          import reads; --class and --level for a file that
-                          does not carry them); --build <file> reads a build
-                          the bench saved the same way. Without either, the
+                          (given with no --log, it is sent as totals only,
+                          and the fight is incomplete)
+  --import <file>         the build, as an exporter in the game wrote it: a
+                          character sheet whose source.exporter names one,
+                          or a modkit inventory dump (--class and --level
+                          for a file that does not carry them). The bench's
+                          own builds are refused before anything is read -
+                          "The build was not exported from the game." - a
                           build typed by flags (--class, --level, --pin,
                           --no-augment, --skills, --rune, --talent, --stars,
-                          --rank, or --questlog <slug>) is sent as typed:
-                          what no flag stated is sent as not recorded, and
-                          named. Nothing else the build commands take is read
-                          here
+                          --rank, --questlog <slug>), a saved one (--build,
+                          or given to --import) and a sheet farever-bench
+                          wrote: each is the bench's guess, and proves
+                          nothing about the fight. Nothing else the build
+                          commands take is read here
   --note <text>           a note for the maintainer, 2000 characters at most
                           (private with --send, public on the manual route)
   --keep-name             keep your character's name where your files had it
   --zip [<file>]          save the bundle; with no name, as farever-bench-
-                          submission-<first 8 of its id>.zip, which names
-                          nothing of yours. Never written over a file it was
-                          built from, a receipt, or anything but a bundle.
+                          submission-<first 8 of its id>.zip (-incomplete.zip
+                          for an incomplete fight), which names nothing of
+                          yours. Never written over a file it was built
+                          from, a receipt, or anything but a bundle.
                           Attached to a new issue by hand, every file in it
-                          is public
+                          is public. Refused for a sheet that does not
+                          match its log, as --send is
   --send                  upload it to the project's folder on pCloud, where
                           only the maintainer can read it; nothing is made
                           public. Its receipt is written BEFORE it is
@@ -6676,9 +6630,16 @@ Sending a fight to the project
                           current folder - so the deletion of a fight whose
                           answer is lost can still be asked for. Refused
                           while no upload link is set (naming the GitHub
-                          form to use instead), and when the sheet and the
-                          log name different classes (beside a file, a
-                          --class naming the sheet's own class sends it)
+                          form to use instead), and when the sheet does not
+                          match the log - another class (a --class naming
+                          the sheet's own class says the log is wrong),
+                          another level, or a part of the build the fight
+                          shows and the sheet records otherwise. A run
+                          says "Complete." or "Incomplete - missing:" and
+                          the list; an incomplete fight is not sent
+  --incomplete            with --send: upload an incomplete fight anyway,
+                          as <id>.incomplete.zip, its manifest saying what
+                          is missing. It overrides no other refusal
   --receipt <file>        build the bundle again as the one that receipt names
                           (its id, key and time), held to the SHA-256 the
                           receipt carries: anything but that zip is refused -
@@ -6799,7 +6760,7 @@ const NO_BUILD = new Set(['classes', 'slots', 'targets', 'talents', 'profiles', 
 // The flags `bench submit` reads and no other command does. Anywhere else
 // they would be stored and never looked at - `bench verify --log <fight>`
 // pricing the live capture instead of the fight named - so they are refused.
-const SUBMIT_ONLY = ['log', 'summary', 'note', 'keep-name', 'zip', 'send', 'receipt', 'delete'];
+const SUBMIT_ONLY = ['log', 'summary', 'note', 'keep-name', 'zip', 'send', 'incomplete', 'receipt', 'delete'];
 
 async function main(argv) {
   const args = parseArgs(argv);

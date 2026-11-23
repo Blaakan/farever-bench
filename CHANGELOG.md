@@ -6,6 +6,113 @@ Every release of farever-bench, newest first:
 `ui/package.json` always carry the same version - `tools/release.mjs` moves
 them together and refuses to run when they disagree.
 
+## [Unreleased]
+
+A fight sent to the project is its combat log and the build it was fought
+in, as programs that read the game wrote them, and the bench now checks
+both before anything leaves: it sends no build of its own, refuses a sheet
+that does not match its fight, and says what a fight leaves out - which the
+player may upload anyway, marked incomplete.
+
+### Changed
+
+- **Send takes only a build exported from the game**: a character sheet
+  whose `source.exporter` names an exporter other than `farever-bench`, or
+  a modkit inventory dump. The build in the editor, a build typed with
+  `bench submit`'s flags (`--pin`, `--talent`, `--rune`, `--skills`,
+  `--stars`, `--rank`, `--questlog`, `--class` without `--import`...), a
+  saved bench build (`--build`, or one given to `--import`), a bare
+  loadout, a sheet the bench wrote (`bench import --json`, a bundle's
+  `sheet.json`) and a sheet that names no exporter are the bench's own
+  guess, and are refused before anything is packed: "The build was not
+  exported from the game.", the reason, and the way on - give the character
+  sheet your in-game exporter wrote, or a modkit inventory dump. The app's
+  dialog no longer offers the editor's build and asks for the character
+  sheet file your exporter wrote, and the API refuses `sheet.editor` with
+  the same sentence. The `bench-editor` label, and what a build stated in
+  the editor or by flags was told (it wears nothing, no weapon, none of the
+  log's weapons, or holds what nothing pins), went with that route.
+- **A sheet that does not match its fight is refused**, with every reason
+  and the way on (send the sheet of the build this fight was fought in):
+  "The character sheet does not match the combat log." A class other than
+  the one the log names was already refused, and is vouched for as before;
+  a level other than the log's, which was only a problem line, is now
+  refused too, and so is a part of the build the fight shows beyond doubt
+  that the sheet records otherwise - a weapon, a talent node, a prayer,
+  class skill or conduit, an infusion. The fight's evidence is traced
+  through the game's data (`src/evidence.mjs`) and held against the sheet
+  only where it leaves no doubt: a false refusal is worse than a missed one.
+  Only what the character did during the fight refuses - a skill used, a
+  status put up; a status already standing when the log opens (a buff cast
+  before the pull, from a bar changed since) shows the build had it once,
+  and never refuses.
+- **Both refusals stop the manual route too.** For such a bundle the app
+  shows no Save .zip and no Open the GitHub form, `bench submit --zip`
+  refuses it and prints no form address, and `/api/submit/bundle` answers
+  it with a 409. The receipt refusals (a send pCloud confirmed, another
+  upload link) still stop Send alone.
+- **Complete or incomplete.** Every bundle says whether the log and the
+  sheet carry what the bench needs: of the log, every hit (a timeline, not
+  Wink's summary alone), a hit of the character's own, its class and a
+  fight known to be solo; of the sheet, every part that can change the
+  numbers - each combat slot, a weapon's rarity and stars, Flawless,
+  sockets, infusions where they apply, talents from level 10, runes, the
+  skill picks that are a real choice (a Mage's three conduit slots of three
+  conduits among them: one may fill two), the weapon-skill ranks where a
+  held skill takes one - and none of the parts that cannot (a Priest's
+  prayers, an offhand that cannot be held). A part the import dropped from
+  the file (an id this install lacks, a value of the wrong shape) is not
+  recorded either: it is missing, said "(dropped on import)", and never a
+  mismatch. An incomplete fight is still sent when the player says so:
+  **Upload anyway** in the app, with a second tick ("I understand it is
+  sent marked incomplete"), and `--send --incomplete` on the command line,
+  where `--send` alone exits 1 with the list (in a copy with no upload
+  link, Send is off is said first, and no "upload anyway" offered). It goes as
+  `<id>.incomplete.zip` (saved as
+  `farever-bench-submission-<id8>-incomplete.zip`), its manifest carries
+  `complete` and `missing`, and the manual form's title says
+  "(incomplete)".
+
+### Added
+
+- `--incomplete` on `bench submit`, read with `--send` only.
+- `complete`, `missing` and `refusal` (`kind`, `headline`, `reasons`) in
+  `/api/submit/preview`'s answer; `complete` and `missing` in a bundle's
+  `manifest.json`, and `complete` in its public manifest.
+- `docs/examples/sheet-warrior.json`: a complete level-25 Warrior sheet
+  that is the build of `docs/examples/combat-log.jsonl`, so the example
+  pair is a complete submission.
+- `tools/inbox.mjs` reads `<id>.incomplete.zip`, marks an incomplete
+  submission with its `missing` list, and carries `complete` and `missing`
+  in `--json`. The list is a stranger's data: entries of another shape are
+  named as such, at most 19 are shown and one line says how many more, each
+  text has its blanks run together and is cut at 300 characters.
+- What a fight sent to the project needs of a sheet
+  (`docs/CHARACTER-SHEET.md`, for exporter authors) and of a log
+  (`docs/COMBAT-LOG.md`).
+
+### Fixed
+
+- A Wink summary given alone was said to file its rows under the skill that
+  started each hit; the first real one filed them under the ids that dealt
+  them - a status's own, a pet's own skill - and the note, the report's
+  heading and the docs now say so.
+- `tools/inbox.mjs` shows every control, format (direction marks,
+  zero-width and tag characters, the word joiner, the soft hyphen) and
+  separator character of a file name or a manifest's text as `?`; it let
+  the format characters other than the direction marks through.
+
+### Known issues
+
+- **A modkit dump always makes a fight incomplete**: it carries no
+  sockets, talents, skill picks, runes or weapon-skill ranks.
+- **A Wink log never names its character's level**, so the level is never
+  held against the sheet for one; and a Wink timeline without its summary
+  names neither the class nor the party, so its fight is incomplete.
+- A piece's instance `level` is not asked for: the format reads `0`,
+  `null` and absent alike, so a missing level cannot be told from the
+  row's own.
+
 ## [0.6.0] - 2026-10-20
 
 Real characters and real fights, from outside the bench: a character sheet

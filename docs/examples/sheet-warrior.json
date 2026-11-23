@@ -1,0 +1,182 @@
+{
+  "format": "farever-character-sheet",
+  "version": 1,
+  "source": {
+    "exporter": "example-exporter",
+    "exporterVersion": "1.0.0",
+    "writtenAt": "2026-10-19T12:00:00Z",
+    "steamBuild": "25959898",
+    "bootSha256": "c7173926f28c2419dc71662012e8c8c30acf32b9e7b4dfa351482d9041d57cd4"
+  },
+  "character": {
+    "name": "Example",
+    "class": "Warrior",
+    "level": 25
+  },
+  "gear": {
+    "Slot_Weapon1": {
+      "item": "GA_Craft",
+      "level": 25,
+      "upgrade": 5,
+      "rarity": "Legendary",
+      "flawless": false,
+      "prismatic": false,
+      "infusion": null,
+      "sockets": []
+    },
+    "Slot_Weapon2": {
+      "item": "Axe_Boomerang",
+      "level": 25,
+      "upgrade": 4,
+      "rarity": "Epic",
+      "flawless": false,
+      "prismatic": false,
+      "infusion": null,
+      "sockets": []
+    },
+    "Slot_OffhandWeapon": null,
+    "Slot_Head": {
+      "item": "Head_EManfish_Fig",
+      "level": 25,
+      "upgrade": 0,
+      "flawless": false,
+      "prismatic": false,
+      "infusion": null,
+      "sockets": []
+    },
+    "Slot_Neck": {
+      "item": "Necklace_Z1_Vit",
+      "level": 25,
+      "upgrade": 0,
+      "flawless": false,
+      "prismatic": false,
+      "infusion": null,
+      "sockets": []
+    },
+    "Slot_Shoulders": {
+      "item": "Shoulders_EKobold_Fig",
+      "level": 25,
+      "upgrade": 0,
+      "flawless": false,
+      "prismatic": false,
+      "infusion": null,
+      "sockets": []
+    },
+    "Slot_Chest": {
+      "item": "Chest_EBee_Fig",
+      "level": 25,
+      "upgrade": 0,
+      "flawless": false,
+      "prismatic": false,
+      "infusion": null,
+      "sockets": []
+    },
+    "Slot_Back": {
+      "item": "Back_ECrimson_Fig",
+      "level": 25,
+      "upgrade": 0,
+      "flawless": false,
+      "prismatic": false,
+      "infusion": null,
+      "sockets": []
+    },
+    "Slot_Hands": {
+      "item": "Hands_ECrimson_Fig",
+      "level": 25,
+      "upgrade": 0,
+      "flawless": false,
+      "prismatic": false,
+      "infusion": null,
+      "sockets": []
+    },
+    "Slot_Waist": {
+      "item": "Waist_EManfish_Fig",
+      "level": 25,
+      "upgrade": 0,
+      "flawless": false,
+      "prismatic": false,
+      "infusion": null,
+      "sockets": []
+    },
+    "Slot_Legs": {
+      "item": "Legs_EKobold_Fig",
+      "level": 25,
+      "upgrade": 0,
+      "flawless": false,
+      "prismatic": false,
+      "infusion": null,
+      "sockets": []
+    },
+    "Slot_Feet": {
+      "item": "Feet_EBee_Fig",
+      "level": 25,
+      "upgrade": 0,
+      "flawless": false,
+      "prismatic": false,
+      "infusion": null,
+      "sockets": []
+    },
+    "Slot_FingerLeft": {
+      "item": "Finger_Z1_Vit",
+      "level": 25,
+      "upgrade": 0,
+      "flawless": false,
+      "prismatic": false,
+      "infusion": null,
+      "sockets": []
+    },
+    "Slot_Trinket": {
+      "item": "StoneOfPower",
+      "level": 25,
+      "upgrade": 0,
+      "flawless": false,
+      "prismatic": false,
+      "infusion": null,
+      "sockets": []
+    },
+    "Slot_FingerRight": {
+      "item": "Finger_Z1_Vit",
+      "level": 25,
+      "upgrade": 0,
+      "flawless": false,
+      "prismatic": false,
+      "infusion": null,
+      "sockets": []
+    }
+  },
+  "talents": {
+    "Warrior_Hemorrhage": 1,
+    "Warrior_Talent_Sever": 1,
+    "Warrior_RedTempo": 2,
+    "Warrior_Talent_CrackingBlood": 1,
+    "Warrior_Talent_SeasonedSoldier": 1,
+    "Warrior_Talent_Bloodletting": 2,
+    "Warrior_ExposedEssence": 2,
+    "Warrior_Talent_MasterAtArms": 2,
+    "Warrior_Talent_Exsanguination": 2,
+    "Warrior_Talent_MagicConduction": 1,
+    "Warrior_Talent_InfusedWound": 1
+  },
+  "weaponSkills": {
+    "Slot_Weapon2": ["Axe_Boomerang_Skill1", "Axe_Boomerang_Skill_Passive"]
+  },
+  "classSkills": {
+    "ClassSkill": ["Warrior_Charge", "Warrior_IgnorePain", "Warrior_BattleShout", "Warrior_SurgingForce"]
+  },
+  "runes": [
+    "Warrior_RageStrike_M1",
+    "Warrior_Charge_M1",
+    "Warrior_IgnorePain_M1",
+    "Warrior_BattleShout_M1",
+    "Warrior_SurgingForce_M1",
+    "Warrior_Berserk_M1"
+  ],
+  "weaponSkillRanks": {
+    "GA_Craft_FinalCombo": 3,
+    "GA_Craft_Skill1": 3,
+    "GA_Craft_Skill2": 3,
+    "GA_Craft_Passive": 3,
+    "Axe_Boomerang_Skill1": 3,
+    "Axe_Boomerang_Skill_Passive": 3
+  }
+}

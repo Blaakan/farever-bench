@@ -10,6 +10,23 @@
 // what is packed, where it goes and what is refused cannot differ between
 // them.
 //
+// ONLY WHAT THE GAME EXPORTED, HELD TO THE FIGHT. The build must come from a
+// program that read the game: a character sheet an exporter wrote (its
+// source.exporter names one, and not farever-bench) or a modkit inventory
+// dump. The build in the bench's editor, a build the bench saved, a bare
+// loadout and a sheet the bench wrote are the bench's own guess at the
+// build, which proves nothing about the fight: buildSubmission refuses them,
+// and nothing is packed ("The build was not exported from the game.").
+// Then the pair is held together (verdictOf): a sheet whose class or level
+// is not the log's, or that records otherwise a part of the build the fight
+// shows beyond doubt (evidence.mjs), does not match - sendRefusal refuses
+// it, and the manual route with it ("The character sheet does not match the
+// combat log."). And what the two carry is checked: a part the bench needs
+// that one of them leaves out makes the fight incomplete (sub.missing). An
+// incomplete fight is sent only when the player says so (sendSubmission's
+// `incomplete`), as <id>.incomplete.zip, and its manifest says what was
+// missing.
+//
 // THE BUNDLE. One zip with fixed entry names (ZIP_ENTRIES in
 // submission-public.mjs), never the player's own file names - a modkit dump
 // is named after the character:
@@ -17,10 +34,12 @@
 //   manifest.json      what the bundle is: the bench and game builds, the
 //                      sheet's class and level and what the import dropped,
 //                      the log's dialect, counts and encounter, how many
-//                      names were removed, and the SHA-256 of the bundle's
-//                      delete token (deleteTokenSha256), which is how the
-//                      maintainer knows a request for its deletion is its
-//                      sender's. Private, like everything here.
+//                      names were removed, whether the fight is complete and
+//                      what is missing (complete, missing), and the SHA-256
+//                      of the bundle's delete token (deleteTokenSha256),
+//                      which is how the maintainer knows a request for its
+//                      deletion is its sender's. Private, like everything
+//                      here.
 //   sheet.json         the imported build, written again - never the bytes
 //                      the player gave - and recording exactly what the
 //                      import recorded (charsheet.mjs recordedSheet). The
@@ -93,42 +112,50 @@
 //     uploadProblem}?)               off), the manual route, the names and
 //                                    the readers' reports, as {kind, text};
 //                                    reportLines the same as text
-//   problemsOf(sub, {front}?)        its Problem lines' sentences, in the
-//                                    front end's words
+//   problemsOf(sub, {front}?)        its Problem lines' sentences
 //   readZip(buf)                     a bundle's entries, inflated
 //   sendRefusal(sub, {front, link}?) why a bundle is not sent, or null - the
 //                                    module's own rules (a receipt whose
 //                                    fight arrived, a receipt of another
-//                                    upload link, a log of another class);
-//                                    the caller has no say, and says the
-//                                    sentence as it is
+//                                    upload link, a sheet that does not
+//                                    match its log); the caller has no say,
+//                                    and says the sentence as it is
+//   incompleteRefusal(sub, {front,   why an incomplete bundle is not sent
+//     incomplete}?)                  unless the player says so, or null
 //   pendingReceipt(sub, {link}?)     the receipt to save BEFORE sending
 //   sendSubmission(sub, opts)        -> receipt (async)
 //   deleteSubmission(receipt, opts)  -> { ok, status, id, requested } (async)
 //   receiptText(receipt) / parseReceipt(text)
 //
 // Every refusal is a SubmissionError (submission-public.mjs) with `.status`:
-// 400 for input that cannot be packed, 413 for one over a cap, 502 for
-// pCloud unreached or an answer that is not its API's, and 503, 507, 429 or
-// 502 for an upload pCloud refused (`arrived: false`: nothing of it was
-// kept) - always one sentence that opens with what was wrong and, where
-// something can be done, says what.
+// 400 for input that cannot be packed, 413 for one over a cap, 409 for an
+// incomplete fight sent without the player's say-so, 502 for pCloud
+// unreached or an answer that is not its API's, and 503, 507, 429 or 502 for
+// an upload pCloud refused (`arrived: false`: nothing of it was kept) -
+// always one sentence that opens with what was wrong and, where something
+// can be done, says what. The two that nothing overrides - a build that was
+// not exported from the game, a sheet that does not match its log - and the
+// receipt rules carry `.refusal` ({kind, headline, reasons, remedy}: the
+// sentence as parts, for a front end to set out) and `.route`: 'content'
+// when it stops the manual route too (Save .zip, --zip, the GitHub form),
+// 'receipt' when it stops Send alone.
 // ---------------------------------------------------------------------------
 
 import { randomBytes, createHash } from 'node:crypto';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import {
-  readSheet, toSheet, pinnedSheet, recordedSheet, reportItems as sheetReportItems, SheetError, benchVersion, logClass,
-  dumpClassFromLog, classVouch,
+  readSheet, recordedSheet, reportItems as sheetReportItems, SheetError, benchVersion, logClass,
+  dumpClassFromLog, classVouch, detectSheetDialect, heldRankable, SHEET_FORMAT,
 } from './charsheet.mjs';
 import {
   readCombatLog, anonymizeLog, logReportItems, CombatLogError, inflateCapped, nameFinder, findName,
 } from './combatlog.mjs';
+import { fightEvidence } from './evidence.mjs';
 import {
   SUBMISSION_FORMAT, SUBMISSION_VERSION, MAX_ZIP_BYTES, MAX_ENTRY_BYTES, ID_RE, TOKEN_RE, GAME_ID_RE,
   SubmissionError, publicManifest, checkPublicManifest, issueTitle as publicTitle, readZipDirectory, zipEntryProblem,
-  CLOCKS, GAME_VERSION_RE, OUTCOMES,
+  CLOCKS, GAME_VERSION_RE, OUTCOMES, MISSING_PARTS,
 } from './submission-public.mjs';
 import { steamBuildId } from './lib/game.mjs';
 
@@ -523,15 +550,20 @@ function dateOf(now) {
 // Unicode form, spelt with a lookalike letter (combatlog.mjs nameFinder). A
 // name of two letters, which inside text would be found everywhere ("of",
 // "al"), is cut where it stands as a word of its own, as written, '_'
-// counting as a separator.
+// counting as a separator. What stands in for a name is "<name removed>" -
+// unless a name is spelt inside those very words ("Nam", "Ame", "Oved"),
+// where the cut would put the name back into the text it was cut from, and
+// the check of the whole bundle (checkNames) refuse it: then it is a mark of
+// no letters, which no name is found in.
 function scrubber(names) {
   const inside = nameFinder(names);
   const short = [...names].filter((n) => str(n) && n.trim().length === 2);
   const res = short.map((n) => new RegExp(`(?<![\\p{L}\\p{N}])${n.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'gu'));
+  const repl = [NAME_REMOVED, '***', '###', '~~~'].find((r) => !inside.has(r)) ?? '';
   return (v) => {
     if (typeof v !== 'string') return v;
-    let s = inside.cut(v, NAME_REMOVED);
-    for (const re of res) s = s.replace(re, NAME_REMOVED);
+    let s = inside.cut(v, repl);
+    for (const re of res) s = s.replace(re, repl);
     return s;
   };
 }
@@ -568,8 +600,8 @@ function gameIds(cdb) {
 // The words the bench itself writes into a bundle, which no name rides.
 const FORMAT_WORDS = new Set([
   'farever-bench', 'farever-bench-submission', 'farever-character-sheet', 'farever-combat-log', 'wink-dps-meter',
-  'wink-timeline', 'wink-summary', 'bench-editor', 'bench-envelope', 'bench-loadout', 'modkit-inventory',
-  'physical', 'magical', 'raw', 'unclassified', 'Hit', 'Blocked', 'Used', 'Submitter', ...CLOCKS, ...OUTCOMES,
+  'wink-timeline', 'wink-summary', 'modkit-inventory',
+  'physical', 'magical', 'raw', 'unclassified', 'Hit', 'Blocked', 'Used', 'Submitter', ...CLOCKS, ...OUTCOMES, ...MISSING_PARTS,
 ]);
 // Values whose shape holds no name: hex (ids, hashes), dates and times, numbers.
 const NAMELESS = [/^[0-9a-f]{16,}$/i, /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z?)?$/, /^-?\d+(?:\.\d+)?$/];
@@ -613,35 +645,34 @@ function nameInsideCheck(files, names, { isGameId, words, allowed }) {
 const pretty = (v) => `${JSON.stringify(v, null, 2)}\n`;
 
 /**
- * Pack one fight: read the sheet and the log, anonymise both, check the
- * whole bundle for names, zip it and work out the manual route's title.
- * Synchronous; nothing leaves the machine. In five steps, each a function
- * below: the sheet (readSheetPart), the log (readLogPart), the manifest
- * (manifestOf), the names (checkNames) and the zip with its public summary
- * (packBundle).
+ * Pack one fight: read the sheet and the log, anonymise both, hold them to
+ * each other and to what the bench needs, check the whole bundle for names,
+ * zip it and work out the manual route's title. Synchronous; nothing leaves
+ * the machine. In six steps, each a function below: the sheet
+ * (readSheetPart), the log (readLogPart), the manifest (manifestOf, with
+ * the verdict: verdictOf), the names (checkNames) and the zip with its
+ * public summary (packBundle).
  *
- * @param input.sheet         { name, data }: a sheet file in any dialect
- *                            readSheet reads (text, bytes or a parsed object),
- *                            or { loadout, name?, rank?, pins?, pieces? }: a
- *                            build somebody stated - the editor's, or the one
- *                            `bench submit` was typed with. With `pins` (the
- *                            UI's App.state.pins, sets as lists) only what they
- *                            hold is recorded (charsheet.mjs pinnedSheet), and
- *                            everything else is left open and named as a gap;
- *                            without them every part of the loadout goes as
- *                            recorded. Either way it takes the path a file does,
- *                            and the manifest labels it 'bench-editor' (a
- *                            stated build, not a file an exporter wrote)
- *                            whichever front end stated it
+ * @param input.sheet         { name, data }: the build, as a file an exporter
+ *                            in the game wrote - a farever-character-sheet
+ *                            whose source.exporter names one, or a modkit
+ *                            inventory dump (text, bytes or a parsed object).
+ *                            Anything else the bench reads as a build is the
+ *                            bench's own and is refused, 400 with
+ *                            `.notExported` ({kind, reason}): a saved build
+ *                            (bench-envelope), a bare loadout (bench-loadout),
+ *                            a sheet that names farever-bench as its exporter
+ *                            or names none - and { loadout, ... }, the build
+ *                            in the bench's editor (bench-editor)
  * @param input.sheetOptions  { cls, level }: what was given BESIDE a file (--class,
  *                            --level, the UI's class choice): for a dialect that
  *                            does not say (a modkit dump). A cls that names the
  *                            class a file names itself also vouches for it
- *                            against a log of another class (classMismatch);
- *                            beside the editor's build it vouches for nothing
+ *                            against a log of another class (classMismatch)
  * @param input.log           { name, data, mtimeMs? }: a combat log in any
  *                            dialect readCombatLog reads; a Wink summary alone
- *                            is taken as totals only
+ *                            is taken as totals only, and the fight is then
+ *                            incomplete
  * @param input.summary       { name, data }: the Wink summary beside a timeline
  * @param input.note          the player's note, at most NOTE_MAX characters
  * @param input.keepName      keep the character's name where the files had it:
@@ -687,30 +718,36 @@ const pretty = (v) => `${JSON.stringify(v, null, 2)}\n`;
  *   sheetReport: string[], logReport: string[], sheetItems, logItems,
  *   privacy: {namesRemoved, ownNameKept}, keptNameIn: string[],
  *   logClass, classMismatch: {sheet, log, vouched, vouchable} | null,
- *   answered: {sentAt} | null, sentTo: string | null,
- *   statedProblems: object[], problems: string[] }}
+ *   complete: boolean, missing: {part, text}[], mismatch: {part, text}[],
+ *   answered: {sentAt} | null, sentTo: string | null, problems: string[] }}
  *   `receiptSha256` is what a receipt of this bundle says it is: its own
  *   SHA-256, or null for a bundle built again under an id with no SHA to hold
  *   it to. `classMismatch` is set when the log names its character another
  *   class than the sheet's: `vouchable` when the file names its own class (a
  *   class given beside it could confirm it), `vouched` when the one given
- *   does. sendRefusal refuses such a bundle unless it is vouched for.
- *   `answered` is input.sentAt: when the first send under this id was
- *   confirmed, which sendRefusal refuses to send again. `sentTo` is
- *   input.receipt's upload link (canonical). `issueTitle` is the manual
- *   route's (formUrl prefills it). `statedProblems` is what a stated build is told
- *   (statedFindings), as data: problemsOf words it per front end.
+ *   does. `mismatch` is why the sheet does not match the log (verdictOf: the
+ *   class unless vouched for, the level, a part of the build the fight shows
+ *   beyond doubt), [] when it does: sendRefusal refuses a bundle with any.
+ *   `complete` and `missing` are what the bench needs and does not have
+ *   (verdictOf), as the manifest carries them; an incomplete bundle is sent
+ *   only when the player says so (incompleteRefusal). `zipName` says
+ *   -incomplete when it is. `answered` is input.sentAt: when the first send
+ *   under this id was confirmed, which sendRefusal refuses to send again.
+ *   `sentTo` is input.receipt's upload link (canonical). `issueTitle` is the
+ *   manual route's (formUrl prefills it).
  *
  *   A MODKIT DUMP WITH NO CLASS given beside it is read in the class the
  *   fight's log gives it when the log is of the dump's own character and its
  *   weapons fit that class (charsheet.mjs dumpClassFromLog), and a problem
  *   says so; otherwise the class is asked for (below).
- * @throws SubmissionError with .status 400 or 413, one sentence. A sheet the
- *   importer refused passes its facts on (`needs`, `classes`, `character`,
- *   `empty`, `combatLog`: see charsheet.mjs SheetError); with needs 'class'
- *   it also carries `logClass`, the class the fight's log names its
- *   character (charsheet.mjs logClass; null when it names none or the log
- *   cannot be read)
+ * @throws SubmissionError with .status 400 or 413, one sentence. A build the
+ *   game did not export carries `notExported`, `refusal` and `route`
+ *   'content' (see input.sheet), and is refused before anything else is
+ *   read. A sheet the importer refused passes its facts on (`needs`,
+ *   `classes`, `character`, `empty`, `combatLog`: see charsheet.mjs
+ *   SheetError); with needs 'class' it also carries `logClass`, the class the
+ *   fight's log names its character (charsheet.mjs logClass; null when it
+ *   names none or the log cannot be read)
  */
 export function buildSubmission(engine, input = {}) {
   const given = isObj(input) ? input : {};
@@ -773,7 +810,7 @@ export function buildSubmission(engine, input = {}) {
   let S;
   let logRead = null;
   try {
-    S = readSheetPart(engine, sheet, sheetOptions, { createdAt, problems });
+    S = readSheetPart(engine, sheet, sheetOptions);
   } catch (e) {
     if (!(e instanceof SubmissionError) || e.needs !== 'class') throw e;
     // The importer's "which class?" of a modkit dump: the fight's log gives
@@ -794,22 +831,71 @@ export function buildSubmission(engine, input = {}) {
       }
       throw e;
     }
-    S = readSheetPart(engine, sheet, { cls: unit, level: sheetOptions?.level ?? null }, { createdAt, problems });
+    S = readSheetPart(engine, sheet, { cls: unit, level: sheetOptions?.level ?? null });
     problems.push(`a modkit dump names no class: it is read as a ${unit} - the class the fight's log gives the dump's own character, `
       + 'and one every weapon the dump lists fits (a class given beside the dump says otherwise)');
   }
   const L = readLogPart(engine, log, summary, { keep, sheetName: S.R.name, read: logRead });
   const M = manifestOf(engine, S, L, { keep, createdAt, subId, key, problems });
   checkNames(engine, S, L, M);
-  const stated = statedFindings(engine, S, L.L, M.classMismatch);
-  return packBundle(engine, { S, L, M, noteText, when, createdAt, subId, key, expectedSha, rebuilt, answered, sentTo, stated, problems });
+  return packBundle(engine, { S, L, M, noteText, when, createdAt, subId, key, expectedSha, rebuilt, answered, sentTo, problems });
 }
 
-// --- the sheet: read by the one importer, whatever it came as ----------------------
-function readSheetPart(engine, sheet, sheetOptions, { createdAt, problems }) {
-  if (!isObj(sheet)) {
-    throw fail(400, 'No character sheet was given - a submission carries the build the fight was fought in: a sheet file, or the build itself, as stated.');
+// --- the sheet: what the game exported, read by the one importer -------------------
+// THE BUILD MUST BE EXPORTED FROM THE GAME. The bench's own builds - the
+// editor's, a saved one, a bare loadout, a sheet it wrote (toSheet names it
+// as the exporter, `bench import --json` and every bundle's sheet.json among
+// them) - are its guess at the build, and a fight held against its own guess
+// proves nothing. So a sheet is taken when an exporter the bench does not
+// manage wrote it (source.exporter, trimmed, any case, not farever-bench),
+// and a modkit dump as it is. Told from the file's own shape before it is
+// read, so the refusal stands whatever else is wrong with it.
+const NOT_EXPORTED = 'The build was not exported from the game.';
+const EXPORTED_REMEDY = 'give the character sheet your in-game exporter wrote, or a modkit inventory dump';
+const GUESS = 'the bench\'s own guess at the build, which proves nothing about the fight';
+const NOT_EXPORTED_WHY = {
+  'bench-editor': `this is the build in the bench's editor - ${GUESS}`,
+  'bench-envelope': `this is a build the bench saved (optimize --json, the app's Save build) - ${GUESS}`,
+  'bench-loadout': `this is a bench loadout - ${GUESS}`,
+  'farever-bench': 'this sheet was written by farever-bench, not by an exporter in the game - send the file the exporter wrote',
+  'no-exporter': 'this sheet names no exporter (source.exporter)',
+};
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
+// The refusal of a build the game did not export: `kind` one of
+// NOT_EXPORTED_WHY's keys.
+function notExported(kind) {
+  const reason = NOT_EXPORTED_WHY[kind];
+  const e = fail(400, `${NOT_EXPORTED} ${cap(reason)}. ${cap(EXPORTED_REMEDY)}.`);
+  e.notExported = { kind, reason };
+  e.refusal = { kind: 'notExported', headline: NOT_EXPORTED, reasons: [reason], remedy: `${cap(EXPORTED_REMEDY)}.` };
+  e.route = 'content';
+  return e;
+}
+
+// Which of NOT_EXPORTED_WHY a sheet file is, or null: taken (an exporter's
+// sheet, a modkit dump), or not readable as one - which readSheet says.
+function notExportedKind(data) {
+  let obj = data;
+  try {
+    if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) obj = new TextDecoder('utf-8').decode(asBuffer(data));
+    if (typeof obj === 'string') obj = JSON.parse(obj.replace(/^\uFEFF/, ''));
+  } catch {
+    return null;
   }
+  const dialect = detectSheetDialect(obj);
+  if (dialect === 'bench-envelope' || dialect === 'bench-loadout') return dialect;
+  if (dialect !== SHEET_FORMAT) return null;
+  const exporter = isObj(obj.source) && typeof obj.source.exporter === 'string' ? obj.source.exporter.trim() : '';
+  if (!exporter) return 'no-exporter';
+  return exporter.toLowerCase() === 'farever-bench' ? 'farever-bench' : null;
+}
+
+function readSheetPart(engine, sheet, sheetOptions) {
+  if (!isObj(sheet)) {
+    throw fail(400, `No character sheet was given - a submission carries the build the fight was fought in: ${EXPORTED_REMEDY}.`);
+  }
+  if (sheet.loadout !== undefined || sheet.editor !== undefined) throw notExported('bench-editor');
   const opts = { cls: sheetOptions?.cls ?? null, level: sheetOptions?.level ?? null };
   const readAs = (data, what) => {
     try {
@@ -824,59 +910,18 @@ function readSheetPart(engine, sheet, sheetOptions, { createdAt, problems }) {
       throw err;
     }
   };
-  // A build somebody stated - the UI's editor, the CLI's flags - is "the
-  // build" in every sentence here: both front ends give it this way, and
-  // neither may print the other's word for it.
-  if (sheet.loadout !== undefined) {
-    if (!isObj(sheet.loadout)) throw fail(400, 'The build is not a loadout.');
-    let draft;
-    try {
-      const said = {
-        name: str(sheet.name) ? sheet.name : null,
-        rank: Number.isInteger(sheet.rank) ? sheet.rank : null,
-        source: { writtenAt: createdAt },
-      };
-      if (sheet.pins != null) {
-        if (!isObj(sheet.pins)) throw new TypeError('its pins are not {gear, augments, skills, runes, talents, infusions}');
-        const typed = pinnedSheet(engine, sheet.loadout, sheet.pins, { ...said, pieces: sheet.pieces ?? null });
-        draft = typed.sheet;
-        // What a sheet records whole, said: the rest of a pinned piece's
-        // sockets, and the rune slots no pin set, go as empty.
-        for (const { slot, types } of typed.emptied.sockets) {
-          problems.push(`${slot}: a sheet records a piece's sockets whole, so ${types.join(' and ')}, which no pin held, `
-            + `${types.length === 1 ? 'is' : 'are'} sent as empty`);
-        }
-        if (typed.emptied.runes.length) {
-          problems.push(`a sheet records the rune slots whole, so the ${typed.emptied.runes.length} no pin held `
-            + `(${typed.emptied.runes.join(', ')}) ${typed.emptied.runes.length === 1 ? 'is' : 'are'} sent as empty`);
-        }
-        for (const slot of typed.unplaced) {
-          problems.push(`${slot}: its sockets were pinned and no piece in it was, and a sheet records sockets on the piece that holds them - they are not sent`);
-        }
-      } else {
-        draft = toSheet(engine, sheet.loadout, said);
-      }
-    } catch (e) {
-      throw fail(400, sentence(`The build could not be written as a sheet: ${e?.message ?? e}`));
-    }
-    // A build somebody stated has no class but the one they stated: nothing
-    // given beside it can confirm it (classVouch's `stated`). What it holds
-    // is kept beside it, for what the player is told of it (statedFindings).
-    return {
-      R: readAs(draft, 'The build'), sourceFormat: 'bench-editor', opts,
-      stated: { loadout: sheet.loadout, pins: isObj(sheet.pins) ? sheet.pins : null },
-    };
-  }
   const label = str(sheet.name) ? `The character sheet ${sheet.name}` : 'The character sheet';
   const bytes = sizeOf(sheet.data);
   if (bytes === null) throw fail(400, `${label} holds nothing to read.`);
   if (bytes > SHEET_MAX_BYTES) {
     throw fail(413, `${label} is ${fmt(bytes)} bytes; a sheet may be at most ${fmt(SHEET_MAX_BYTES)} (512 KB).`);
   }
+  const kind = notExportedKind(sheet.data);
+  if (kind) throw notExported(kind);
   const R = readAs(sheet.data, label);
   // (Whether the class given beside the file confirms the file's own is
   // charsheet.mjs classVouch's to say: see manifestOf's classMismatch.)
-  return { R, sourceFormat: R.format, opts, stated: null };
+  return { R, sourceFormat: R.format, opts };
 }
 
 // --- the log: capped, read, anonymised (allowlist, fail closed) --------------------
@@ -990,34 +1035,23 @@ function manifestOf(engine, S, P, { keep, createdAt, subId, key, problems }) {
   const outcomeWord = outcome === null ? null : OUTCOMES.find((o) => o.toLowerCase() === outcome.trim().toLowerCase());
 
   // --- what the bench can tell the player before it is sent
-  // A LOG OF ANOTHER CLASS: sendRefusal refuses the pair, unless it is
-  // VOUCHED for - the file names its own class (a written sheet, a saved
-  // build) and the class given beside it (--class, the UI's sheetOptions)
-  // names the same: two words on the class against the log's one, which
-  // says the log's header is the one that is wrong, as `bench verify` takes
-  // it. A modkit dump names no class, a sheet with none takes the one given,
-  // and a stated build (the editor's, the CLI's flags) has only the class it
-  // was stated as: there the given class is the sheet's only word on it,
-  // and vouches for nothing. One rule (charsheet.mjs classVouch, which
-  // `bench verify` asks too) for every front end: they pass what was typed
-  // (sheetOptions) and nothing else.
+  // A LOG OF ANOTHER CLASS does not match the sheet (verdictOf), unless it is
+  // VOUCHED for - the file names its own class (a written sheet) and the
+  // class given beside it (--class, the UI's sheetOptions) names the same:
+  // two words on the class against the log's one, which says the log's
+  // header is the one that is wrong, as `bench verify` takes it. A modkit
+  // dump names no class, and a sheet with none takes the one given: there
+  // the given class is the sheet's only word on it, and vouches for nothing.
+  // One rule (charsheet.mjs classVouch, which `bench verify` asks too) for
+  // every front end: they pass what was typed (sheetOptions) and nothing
+  // else. The refusal says the rest (sendRefusal); a vouched pair is said
+  // here, since it is not refused.
   const logUnit = logClass(engine.cat, L);
-  const { vouchable, vouched } = classVouch(engine.cat, R, opts.cls, { stated: S.stated !== null });
+  const { vouchable, vouched } = classVouch(engine.cat, R, opts.cls);
   const classMismatch = logUnit && logUnit !== R.unit ? { sheet: R.unit, log: logUnit, vouched, vouchable } : null;
-  if (classMismatch) {
-    problems.push(vouched
-      ? `the sheet is a ${R.unit} and the log's character a ${logUnit} - the class given beside the sheet names the sheet's own, `
-        + 'which says the log\'s header is the one that is wrong, so the pair is sent all the same'
-      : `the sheet is a ${R.unit} and the log's character a ${logUnit} - the sheet should be the build this fight was fought in, `
-        + 'and a bundle that pairs the two is not sent');
-  }
-  const logLevel = L.header?.character?.level;
-  if (Number.isInteger(logLevel) && logLevel !== R.level) {
-    problems.push(`the sheet is level ${R.level} and the log's character level ${logLevel}`);
-  }
-  if (!L.perEvent) {
-    problems.push('only the fight\'s summary was given: per-skill totals, no per-event rows - the .json.timeline Wink saved beside it '
-      + 'carries every hit, and is the evidence a formula can be held to');
+  if (classMismatch?.vouched) {
+    problems.push(`the sheet is a ${R.unit} and the log's character a ${logUnit} - the class given beside the sheet names the sheet's own, `
+      + 'which says the log\'s header is the one that is wrong, so the pair is not refused');
   }
   if (s.startedAtEstimated) problems.push('the fight\'s start time is estimated from the file\'s time - its summary (the .json beside the timeline) carries the real one');
   for (const p of L.problems) problems.push(`combat log: ${p}`);
@@ -1029,6 +1063,16 @@ function manifestOf(engine, S, P, { keep, createdAt, subId, key, problems }) {
       : `${which} is not in the bundle: it was not read as this log's summary - the combat log's report says why`);
   }
   if (R.dropped.length) problems.push(`character sheet: ${R.dropped.length} field(s) dropped on import - the sheet report says which and why`);
+
+  // --- the verdict: what the sheet and the log disagree on, and what the
+  // bench needs that they leave out. The missing parts' sentences travel in
+  // the manifest as verdictOf wrote them: they are made of the game's ids,
+  // slot names, the bench's own talent and faction names and counts, never
+  // of a file's text, so there is no name in them to cut - and a cut where a
+  // name is spelt inside a game word ("Slot" in Slot_Neck) would leave a
+  // sentence nobody can read. (checkNames still holds them as whole values.)
+  const V = verdictOf(engine, R, L, classMismatch);
+  const missing = V.missing.map(({ part, text }) => ({ part, text }));
 
   // --- privacy, counted, and where a kept name actually stands: in
   // sheet.json when the sheet had one, in the log's header when the log had
@@ -1055,6 +1099,10 @@ function manifestOf(engine, S, P, { keep, createdAt, subId, key, problems }) {
     // bundle's deletion carries the token, and is its sender's when the two
     // agree. The token itself is never in the zip - it is the receipt's.
     deleteTokenSha256: createHash('sha256').update(key, 'ascii').digest('hex'),
+    // Whether the log and the sheet carry what the bench needs, and what they
+    // leave out: [{part, text}], in verdictOf's order.
+    complete: missing.length === 0,
+    missing,
     bench: { version: benchVersion(), accepted: acceptedBuild() },
     install,
     sheet: {
@@ -1091,133 +1139,367 @@ function manifestOf(engine, S, P, { keep, createdAt, subId, key, problems }) {
     },
     privacy,
   };
-  return { manifest, sheetOut: rs.sheet, names, keptSheetName, keptNameIn, privacy, logUnit, classMismatch };
+  return { manifest, sheetOut: rs.sheet, names, keptSheetName, keptNameIn, privacy, logUnit, classMismatch, mismatch: V.mismatch };
 }
 
-// --- a stated build, held to the fight it is said to have been fought in ----------
-// Every skill a weapon grants, and the weapons that grant it - once per catalog.
-const weaponSkillsByCat = new WeakMap();
-function weaponSkillOwners(cat) {
-  let map = weaponSkillsByCat.get(cat);
-  if (map) return map;
-  map = new Map();
-  for (const it of cat.items) {
-    if (it.isAugment || !cat.isWeaponType(it.type)) continue;
-    for (const s of it.skills ?? []) {
-      if (!map.has(s)) map.set(s, []);
-      map.get(s).push(it.id);
+// --- the verdict: does the sheet match the fight, and do the two carry enough -------
+//
+// THE LOG is complete when it holds every hit (a farever-combat-log, or
+// Wink's timeline - its summary alone is per-skill totals), a hit of the
+// character's own, the character's class, and a fight known to be solo:
+// Wink records what touched the character, so in a group what the others
+// did to the target is not in it.
+//
+// THE SHEET is complete when it records every part that can move the bench's
+// numbers - `bench verify` prices a part not recorded at the reader's
+// fallback, silently. What is open is charsheet.mjs's R.missing, and the
+// paths the exporter listed as unreadable (read as absent, and kept apart):
+// never the gap sentences. A part that cannot move the numbers is not asked
+// for: a slot nothing fits for the character (a Rogue's offhand, an offhand
+// under a two-hander), Prismatic on a piece of its infusion's own faction, a
+// bonus stat whose line is not lit, a skill pool whose every option is held.
+//
+// THE FIGHT shows parts of the build (evidence.mjs fightEvidence). Where the
+// sheet records that part it must hold what the fight shows, or the sheet
+// does not match - on strong evidence only: a false refusal is worse than a
+// missed one. Where the sheet does not record it, the part is missing, and
+// its sentence says what the fight showed (strong or not), so the player
+// knows what their exporter left out.
+//
+//   { missing: [{part, text}], mismatch: [{part, text}] }
+//
+// missing in MISSING_PARTS' order (submission-public.mjs), the log's first;
+// mismatch the class, the level, then what the fight shows, in its order.
+// Every sentence is made of the game's ids, slot names, the bench's own
+// names for talents and factions, and counts - never a name from the files.
+const NO_MATCH = 'The character sheet does not match the combat log.';
+const MATCH_REMEDY = 'send the sheet of the build this fight was fought in';
+const WEAPON_SLOTS = ['Slot_Weapon1', 'Slot_Weapon2', 'Slot_OffhandWeapon'];
+// What a piece may leave unsaid (R.missing's lists), as a sentence names it,
+// in the order the missing parts go.
+const PIECE_PARTS = [
+  ['rarity', 'rolled rarity'], ['upgrade', 'upgrade stars'], ['flawless', 'Flawless'], ['sockets', 'sockets'],
+  ['infusion', 'infusion'], ['infusionStat', 'the infusion\'s bonus stat'], ['prismatic', 'Prismatic'],
+];
+
+// The slots an infusion can be worn in, and the talent nodes a DemonSigil
+// socketed in a piece grants - once per catalog.
+const verdictFactsByCat = new WeakMap();
+function verdictFacts(engine) {
+  const { cat, talents } = engine;
+  let f = verdictFactsByCat.get(cat);
+  if (f) return f;
+  const combat = cat.combatSlots().map((s) => s.id);
+  const nodes = new Set(cat.classes.flatMap((c) => [...talents.treeFor(c.unit).byId.keys()]));
+  f = {
+    combat,
+    armour: combat.filter((slot) => cat.items.some((it) => it.slots.includes(slot) && cat.canInfuse(it))),
+    sigilNodes: new Set(cat.items.filter((it) => it.isAugment).flatMap((it) => (it.skills ?? []).filter((sk) => nodes.has(sk)))),
+  };
+  verdictFactsByCat.set(cat, f);
+  return f;
+}
+
+// What a read left open: R.missing, each path the exporter listed as
+// unreadable where it names something the build has (a flag of a piece that
+// carries it, a pool the build holds) - and what the reader DROPPED: the file
+// wrote it and this install could not take it (an id a patch renamed or
+// removed, a value of the wrong shape), so sheet.json leaves it out and
+// `bench verify` prices the fallback, as for a part the file left out. A
+// part open by a drop is named in `dropped` ('slots:<slot>', '<flag>:<slot>',
+// 'talents', 'runes', 'ranks', 'pools:<key>', 'level'), for its sentence to
+// say so.
+function openOf(engine, R, facts) {
+  const { cat } = engine;
+  const m = R.missing ?? {};
+  const gear = R.loadout.gear ?? {};
+  const o = {
+    level: m.level === true, openSlots: [...(m.openSlots ?? [])], slots: new Set(m.slots ?? []),
+    talents: m.talents === true, runes: m.runes === true, ranks: m.ranks === true, pools: new Set(m.pools ?? []),
+    dropped: new Set(),
+  };
+  for (const [f] of PIECE_PARTS) o[f] = new Set(m[f] ?? []);
+  const carries = (f, slot) => {
+    const item = cat.itemById.get(gear[slot]?.item);
+    if (!item) return false;
+    if (f === 'rarity') return cat.isWeaponType(item.type);
+    if (f === 'upgrade') return cat.maxStars(item, gear[slot].rarity ?? item.rarity) > 0;
+    if (f === 'sockets') return cat.socketsFor(item).length > 0;
+    if (f === 'infusion') return cat.canInfuse(item);
+    return f === 'flawless' || !!gear[slot].infusion;
+  };
+  const live = engine.plan.pools(R.loadout).map((p) => p.key);
+  // A pool a path names: the block's every pool, or the one it names.
+  const poolsOf = (head, second) => {
+    const block = head === 'weaponSkills' ? (k) => !k.startsWith('class/') : (k) => k.startsWith('class/');
+    return live.filter((k) => block(k) && (second === undefined || k === second || k === `class/${second}`));
+  };
+  // (An item id the exporter could not read is the slot's: a piece is its item.)
+  for (const p of R.unreadable ?? []) {
+    const [head, second, third] = p.split('.');
+    if (head === 'gear') {
+      if (second === undefined) for (const slot of facts.combat) o.slots.add(slot);
+      else if (third === undefined || third === 'item') o.slots.add(second);
+      else if (o[third] instanceof Set && PIECE_PARTS.some(([f]) => f === third) && carries(third, second)) o[third].add(second);
+    } else if (head === 'talents') {
+      if (R.level >= engine.talents.unlockLevel) o.talents = true;
+    } else if (head === 'runes') {
+      if (engine.talents.runePools(R.loadout).length) o.runes = true;
+    } else if (head === 'weaponSkillRanks') {
+      o.ranks = true;
+    } else if (head === 'weaponSkills' || head === 'classSkills') {
+      for (const k of poolsOf(head, second)) o.pools.add(k);
     }
   }
-  weaponSkillsByCat.set(cat, map);
-  return map;
-}
-
-// What the player is told of a STATED build (the editor's, the CLI's flags)
-// before it is sent, as data - statedText words each for the front end that
-// says it. One that wears nothing, or no weapon, or none of the weapons whose
-// skills the log's character used, is not likely the build the fight was
-// fought in: the app opens on an empty Mage and "Send a fight" on it is one
-// click, and `bench submit --class Warrior --log <fight>` with no --pin packs
-// a character with nothing on. And what it holds that no pin states - what
-// the app's Apply to editor put there, which leaves the pins as they were, or
-// the rest of a saved build whose import pinned what its run held - goes as
-// not recorded: said, so a player who fought in it states it. A file is the
-// build its exporter recorded, and is told none of this.
-//
-//   {kind: 'nothing'} | {kind: 'noWeapon'} | {kind: 'skills', missing, from}
-//   | {kind: 'unstated', pieces: slot[], augments: n, talents: bool, runes: n}
-//
-// (A build of another class than the log's holds none of its weapons: the
-// refusal says so, and the skills line would only say it again.)
-function statedFindings(engine, S, L, classMismatch) {
-  if (!S.stated) return [];
-  const { cat } = engine;
-  const { loadout } = S.stated;
-  const gear = isObj(loadout.gear) ? loadout.gear : {};
-  const worn = [];
-  for (const g of Object.values(gear)) {
-    const item = isObj(g) && str(g.item) ? cat.itemById.get(g.item) : null;
-    if (item) worn.push(item);
+  // The drops, by the field each names. Only what the sheet then does not
+  // hold is open: a slot no entry of the file was kept for (one given twice
+  // keeps the first), a flag of a piece that carries it, a pool short of its
+  // picks, a rune pool with no rune, a held skill with no rank.
+  const held = new Set(R.pins?.gear ?? []);
+  const pinnedPool = new Set(R.pins?.skills ?? []);
+  const open = (set, key, mark) => { set.add(key); o.dropped.add(mark); };
+  for (const d of R.dropped ?? []) {
+    const [head, second, third] = String(d?.field ?? '').split('.');
+    if (head === 'gear') {
+      if (second === undefined) {
+        for (const slot of facts.combat) if (!held.has(slot)) open(o.slots, slot, `slots:${slot}`);
+      } else if (!facts.combat.includes(second)) {
+        continue;
+      } else if (third === undefined) {
+        if (!held.has(second)) open(o.slots, second, `slots:${second}`);
+      } else {
+        const f = third === 'infusionBonusStat' ? 'infusionStat' : third;
+        // (A bonus stat given under the game's name beside a different one
+        // under the sheet's is a drop of the second: the first is kept.)
+        if (o[f] instanceof Set && PIECE_PARTS.some(([x]) => x === f) && carries(f, second) && !(f === 'infusionStat' && gear[second]?.infusionStat)) {
+          open(o[f], second, `${f}:${second}`);
+        }
+      }
+    } else if (head === 'talents') {
+      if (R.level >= engine.talents.unlockLevel) { o.talents = true; o.dropped.add('talents'); }
+    } else if (head === 'runes') {
+      if (engine.talents.runePools(R.loadout).some((p) => !R.loadout.runes?.[p.skill])) { o.runes = true; o.dropped.add('runes'); }
+    } else if (head === 'weaponSkillRanks') {
+      // A rank moves a number only where a skill the build holds is left
+      // without its own: the block dropped, a held skill's rank, or an id
+      // this install lacks (a skill a patch renamed) while a held one has
+      // none. A rank of a skill the build does not hold prices nothing.
+      const ranked = R.observed?.weaponSkillRanks ?? {};
+      const heldSkills = heldRankable(engine, R.loadout).map((h) => h.skill);
+      if (second === undefined || heldSkills.includes(second)
+        || (!engine.cdb.has('skill', second) && heldSkills.some((sk) => !Object.hasOwn(ranked, sk)))) {
+        o.ranks = true;
+        o.dropped.add('ranks');
+      }
+    } else if (head === 'weaponSkills' || head === 'classSkills') {
+      // (A weaponSkills entry is keyed by a hand, a spelling of one or the
+      // arsenal weapon's id: either hand's pool, whichever is short.)
+      for (const k of poolsOf(head, head === 'weaponSkills' ? undefined : second)) if (!pinnedPool.has(k)) open(o.pools, k, `pools:${k}`);
+    } else if (head === 'character' && second === 'level') {
+      o.level = true;
+      o.dropped.add('level');
+    }
   }
-  if (!worn.length) return [{ kind: 'nothing' }];
-  const out = [];
-  if (!worn.some((it) => cat.isWeaponType(it.type))) {
-    out.push({ kind: 'noWeapon' });
-  } else if (!(classMismatch && !classMismatch.vouched) && L.perEvent && L.me != null) {
-    // The skills the log's character used: every record of it that names one.
-    const used = new Set();
-    for (const e of [...(L.initial ?? []), ...(L.events ?? [])]) if (e.source === L.me && str(e.skill)) used.add(e.skill);
-    const granted = new Set(worn.flatMap((it) => it.skills ?? []));
-    const owners = weaponSkillOwners(cat);
-    const missing = [...used].filter((s) => !granted.has(s) && owners.has(s)).sort();
-    if (missing.length) out.push({ kind: 'skills', missing, from: [...new Set(missing.flatMap((s) => owners.get(s)))].sort() });
-  }
-  // Held, and stated by no pin: a piece in a slot no pin holds; augments on
-  // a pinned piece none of whose sockets is pinned; the tree; the runes.
-  const pins = S.stated.pins;
-  if (pins) {
-    const set = (v) => new Set(v instanceof Set ? v : Array.isArray(v) ? v : []);
-    const gearPins = set(pins.gear);
-    const augPins = [...set(pins.augments)].map(String);
-    const pieces = Object.keys(gear).filter((s) => isObj(gear[s]) && str(gear[s].item) && !gearPins.has(s));
-    const augs = isObj(loadout.augments) ? loadout.augments : {};
-    const augments = Object.keys(augs).filter((k) => {
-      const slot = k.split('/')[0];
-      return str(augs[k]) && gearPins.has(slot) && !augPins.some((a) => a.split('/')[0] === slot);
-    }).length;
-    const talents = pins.talents !== true
-      && Object.values(isObj(loadout.talents) ? loadout.talents : {}).some((r) => Number.isInteger(r) && r > 0);
-    const runes = set(pins.runes).size ? 0 : Object.values(isObj(loadout.runes) ? loadout.runes : {}).filter(str).length;
-    if (pieces.length || augments || talents || runes) out.push({ kind: 'unstated', pieces, augments, talents, runes });
-  }
-  return out;
+  return o;
 }
 
 // A few ids, and how many more there are.
 const fewOf = (ids, n = 3) => (ids.length <= n ? ids.join(', ') : `${ids.slice(0, n).join(', ')} and ${ids.length - n} more`);
+// A skill pool as a sheet writes it.
+const poolPath = (key) => (key.startsWith('class/') ? `classSkills.${key.slice('class/'.length)}` : `weaponSkills.${key}`);
+// "label: a, b; c - the fight shows X": the keys, those with what the fight
+// showed of them last, each as `named` writes it.
+function withShown(label, keys, shown, named = (k) => k) {
+  const plain = keys.filter((k) => !shown.get(k)?.length).map(named);
+  const said = keys.filter((k) => shown.get(k)?.length).map((k) => `${named(k)} - the fight shows ${shown.get(k).join(', ')}`);
+  return `${label}: ${[plain.join(', '), ...said].filter(Boolean).join('; ')}`;
+}
+// What a sentence adds to a part the reader dropped.
+const DROPPED = ' (dropped on import)';
+// A value added once to the list a map keeps under key.
+const addOnce = (map, key, v) => { if (!map.has(key)) map.set(key, []); if (!map.get(key).includes(v)) map.get(key).push(v); };
 
-// One of statedFindings' items as the front end that says it words it:
-// 'app' (the build in the editor; Preview again) or 'cli' (the build as
-// typed; --pin, --import).
-function statedText(p, front) {
-  const cli = front === 'cli';
-  const build = cli ? 'the build as typed' : 'the build in the editor';
-  const ask = cli
-    ? 'is it the build this fight was fought in? --pin what the character wore (bench sheet takes the same flags), or --import its character sheet'
-    : 'is it the build this fight was fought in? Put that build in the editor (or choose its character sheet file), then Preview again';
-  if (p.kind === 'nothing') return `${build} wears nothing - ${ask}`;
-  if (p.kind === 'noWeapon') return `${build} wears no weapon - ${ask}`;
-  if (p.kind === 'skills') {
-    const one = p.missing.length === 1;
-    return `the log's character used ${fewOf(p.missing)} - ${one ? 'a skill' : 'skills'} of ${fewOf(p.from)} - and no weapon `
-      + `${build} wears grants ${one ? 'it' : 'them'}: ${ask}`;
+function verdictOf(engine, R, L, classMismatch) {
+  const { cat, talents } = engine;
+  const facts = verdictFacts(engine);
+  const open = openOf(engine, R, facts);
+  const evidence = fightEvidence(engine, L, { cls: R.unit });
+  const gear = R.loadout.gear ?? {};
+  const itemIn = (slot) => cat.itemById.get(gear[slot]?.item) ?? null;
+
+  // A slot nothing fits for this character holds nothing, recorded or not: no
+  // item of its class goes there at its level - or it is the offhand, and no
+  // main hand it may wear (the one recorded, or any) leaves a hand free.
+  const fits = (slot) => cat.candidates(slot, { aptitude: R.aptitude, charLevel: R.level, includeUnreleased: true });
+  const holdsNothing = (slot) => {
+    if (!fits(slot).length) return true;
+    if (slot !== 'Slot_OffhandWeapon') return false;
+    if (!open.slots.has('Slot_Weapon1')) return !cat.allowsOffhand(itemIn('Slot_Weapon1'));
+    return !fits('Slot_Weapon1').some((c) => cat.allowsOffhand(c.item));
+  };
+  const openSlots = facts.combat.filter((slot) => open.slots.has(slot) && !holdsNothing(slot));
+  const unrecorded = new Set([...openSlots, ...open.openSlots]);
+
+  // What the sheet holds of what the fight can show.
+  const worn = new Set(WEAPON_SLOTS.map((slot) => gear[slot]?.item).filter(Boolean));
+  const nodes = new Set(Object.keys(R.loadout.talents ?? {}).filter((n) => R.loadout.talents[n] > 0));
+  for (const [key, aug] of Object.entries(R.loadout.augments ?? {})) {
+    if (key.endsWith('/AugmentDemonSigil')) for (const sk of cat.itemById.get(aug)?.skills ?? []) nodes.add(sk);
   }
-  const held = [
-    p.pieces.length ? `${p.pieces.length === 1 ? 'a piece' : `${p.pieces.length} pieces`} (${fewOf(p.pieces)})` : null,
-    p.augments ? `${p.augments === 1 ? 'an augment' : `${p.augments} augments`} in sockets no pin holds` : null,
-    p.talents ? 'its talent points' : null,
-    p.runes ? `${p.runes === 1 ? 'a rune' : `${p.runes} runes`}` : null,
-  ].filter(Boolean);
-  return `${build} holds what no pin states - ${held.join(', ')} - and that goes as not recorded, not as the character's `
-    + (cli
-      ? '(what a questlog link or a saved build put in it and no flag pinned). --pin, --talent and --rune state what the character wore, '
-        + 'or --import its character sheet'
-      : '(Apply to editor, and importing a saved build, leave what the search chose unpinned). Set what the character wore yourself in '
-        + 'the editor (equip a piece again, change a talent or a rune), or choose the build\'s file as the character sheet, then Preview again');
+  const firstCap = cat.infusionCaps[0] ?? 1;
+  const carrying = (id) => facts.armour.filter((slot) => gear[slot]?.infusion === id).length;
+  const held = (c) => (c.item ? worn.has(c.item) : c.node ? nodes.has(c.node)
+    : c.pool ? (R.loadout.skills?.[c.pool] ?? []).includes(c.skill) : carrying(c.infusion) >= firstCap);
+  const tree = talents.treeFor(R.unit).byId;
+  const nodeName = (id) => tree.get(id)?.name ?? id;
+  // An infusion by its faction, and in brackets what showed it (its id, by default).
+  const infusionName = (id, by = id) => (cat.infusions.get(id)?.faction ? `the ${cat.infusions.get(id).faction} infusion (${by})` : `the infusion ${id} (${by})`);
+  const armourOpen = facts.armour.filter((slot) => unrecorded.has(slot) || open.infusion.has(slot));
+  // A node no talent of the sheet holds may sit on a sigil in a socket the
+  // sheet does not record.
+  const sigilOpen = unrecorded.size > 0 || open.sockets.size > 0;
+  const recordedPool = (key) => R.pins.skills.includes(key) && !open.pools.has(key);
+
+  // --- does not match: the class (unless vouched for), the level, and what
+  // the fight shows beyond doubt of a part the sheet records otherwise
+  const mismatch = [];
+  if (classMismatch && classMismatch.vouched !== true) {
+    mismatch.push({ part: 'class', text: `the sheet is a ${classMismatch.sheet}, the log's character is a ${classMismatch.log}` });
+  }
+  const logLevel = L.header?.character?.level;
+  if (Number.isInteger(logLevel) && logLevel !== R.level && !open.level) {
+    mismatch.push({ part: 'level', text: `the sheet is level ${R.level}, the log's character is level ${logLevel}` });
+  }
+  for (const e of evidence) {
+    if (!e.strong || e.anyOf.some(held)) continue;
+    const by = fewOf(e.via);
+    if (e.kind === 'weapon' && WEAPON_SLOTS.every((slot) => !unrecorded.has(slot))) {
+      mismatch.push({ part: 'weapon', text: `the fight shows ${e.anyOf.map((c) => c.item).join(' or ')} (${by}), and no weapon slot of the sheet `
+        + `holds ${e.anyOf.length === 1 ? 'it' : 'one of them'}` });
+    } else if (e.kind === 'talent' && R.pins.talents && !open.talents && !(sigilOpen && e.anyOf.some((c) => facts.sigilNodes.has(c.node)))) {
+      mismatch.push({ part: 'talent', text: `the fight shows the talent ${e.anyOf.map((c) => nodeName(c.node)).join(' or ')} (${by}), and the sheet's `
+        + 'talents do not hold it' });
+    } else if (e.kind === 'pool' && e.anyOf.every((c) => recordedPool(c.pool))) {
+      const bars = [...new Set(e.anyOf.map((c) => poolPath(c.pool)))];
+      mismatch.push({ part: 'pool', text: `the fight shows ${e.anyOf.map((c) => c.skill).join(' or ')} (${by}), and the sheet's ${bars.join(' and ')} `
+        + `${bars.length === 1 ? 'does' : 'do'} not hold it` });
+    } else if (e.kind === 'infusion' && !armourOpen.length) {
+      const n = carrying(e.anyOf[0].infusion);
+      mismatch.push({ part: 'infusion', text: `the fight shows ${infusionName(e.anyOf[0].infusion, by)}, and ${n ? `only ${n}` : 'none'} of the `
+        + `sheet's armour pieces ${n === 1 ? 'carries' : 'carry'} it - its first rank takes ${firstCap}` });
+    }
+  }
+
+  // --- missing: the log's parts, then the sheet's
+  const missing = [];
+  const add = (part, text) => missing.push({ part, text });
+  const wink = L.dialect !== 'farever-combat-log';
+  if (!L.perEvent) {
+    add('log.perHit', 'per-hit rows: only Wink\'s summary was given - its timeline (the .json.timeline file beside it, written while the '
+      + 'meter\'s detailed history is on) is the fight hit by hit');
+  } else if (!(L.stats?.myDamageEvents > 0)) {
+    add('log.myHits', 'a hit of the character\'s own: the log holds no damage row whose source is the character');
+  }
+  if (!logClass(cat, L)) {
+    add('log.class', wink ? 'the character\'s class (Wink\'s .json beside its timeline says)' : 'the character\'s class (the log\'s header gives it: character.class)');
+  }
+  const party = L.stats?.encounter?.partySize;
+  if (L.stats?.solo === false) {
+    add('log.solo', `the fight was in a group${Number.isInteger(party) && party > 1 ? ` of ${party}` : ''}: what the others did to the target is not in the log`);
+  } else if (L.stats?.solo !== true) {
+    add('log.solo', wink ? 'whether the fight was solo (Wink\'s .json beside its timeline says)'
+      : 'whether the fight was solo (the log\'s header says: encounter.partySize)');
+  }
+
+  // A part the reader dropped says so: the file wrote it, and the sheet's
+  // own report says why it was not taken.
+  const dropped = (mark, label) => (open.dropped.has(mark) ? `${label}${DROPPED}` : label);
+  // A list of keys under its label: the label marked when every key was
+  // dropped (a whole gear block), else each key that was. `mark` gives a
+  // key's mark in open.dropped, `name` how the sentence writes it.
+  const listed = (label, keys, mark, name = (k) => k) => {
+    const all = keys.length > 0 && keys.every((k) => open.dropped.has(mark(k)));
+    return { label: all ? `${label}${DROPPED}` : label, named: (k) => (all ? name(k) : dropped(mark(k), name(k))) };
+  };
+  if (open.level) {
+    add('sheet.level', open.dropped.has('level') ? `the character's level${DROPPED} (taken as ${R.level})`
+      : `the character's level: a modkit dump holds none (taken as ${R.level})`);
+  }
+  // A weapon the fight shows that no recorded weapon slot holds, by the open
+  // weapon slot it can be worn in.
+  const shownIn = new Map();
+  for (const e of evidence) {
+    if (e.kind !== 'weapon' || e.anyOf.some(held)) continue;
+    for (const slot of WEAPON_SLOTS) {
+      const fit = e.anyOf.filter((c) => unrecorded.has(slot) && cat.itemById.get(c.item)?.slots.includes(slot)).map((c) => c.item);
+      if (fit.length) addOnce(shownIn, slot, fit.join(' or '));
+    }
+  }
+  if (openSlots.length) {
+    const l = listed('combat slots', openSlots, (slot) => `slots:${slot}`);
+    add('sheet.slots', withShown(l.label, openSlots, shownIn, l.named));
+  }
+  if (open.openSlots.length) {
+    add('sheet.openSlots', withShown('slots an entry of the modkit dump that could not be placed may have filled', open.openSlots, shownIn));
+  }
+  for (const [f, label] of PIECE_PARTS) {
+    const slots = facts.combat.filter((slot) => {
+      if (!open[f].has(slot)) return false;
+      if (f !== 'prismatic' && f !== 'infusionStat') return true;
+      // Prismatic lights the bonus of a piece of another faction, and the
+      // bonus stat is priced where the line is lit.
+      const inf = cat.infusions.get(gear[slot]?.infusion);
+      const own = !!inf?.faction && inf.faction === cat.factionOrigin(itemIn(slot));
+      return f === 'prismatic' ? !!inf && !own : own || gear[slot]?.prismatic === true || (!own && open.prismatic.has(slot));
+    });
+    const l = listed(label, slots, (slot) => `${f}:${slot}`);
+    if (slots.length) add(`sheet.${f}`, `${l.label}: ${slots.map(l.named).join(', ')}`);
+  }
+  if (open.talents) {
+    const shown = evidence.filter((e) => e.kind === 'talent' && !e.anyOf.some(held)).map((e) => e.anyOf.map((c) => nodeName(c.node)).join(' or '));
+    const talentsLabel = dropped('talents', 'talents');
+    add('sheet.talents', shown.length ? `${talentsLabel} - the fight shows ${shown.join(', ')}` : talentsLabel);
+  }
+  if (open.runes) add('sheet.runes', dropped('runes', 'runes'));
+  // A pool holds a real choice when it offers more options than it has
+  // slots - or, where an option may fill more than one slot (a Mage's
+  // conduits), when it offers two or more and has a slot for each at least:
+  // three conduit slots of three conduits hold [A, A, B] as well as [A, B,
+  // C]. Not a choice: the prayers, which a Priest holds every one of, and
+  // which fire together, so their order is not priced (skills.mjs); and, as
+  // an exception of its own, a Mage's conduits before level 4 while there
+  // are no more of them than slots (the design's rule).
+  const live = engine.plan.pools(R.loadout);
+  const choice = (p) => {
+    if (p.key === 'class/PriestPrayer') return false;
+    if (p.options.length > p.slots) return true;
+    if (p.key === 'class/MageConduit' && R.level < 4) return false;
+    return p.repeats === true && p.options.length > 1 && p.slots >= p.options.length;
+  };
+  const pools = live.filter((p) => open.pools.has(p.key) && choice(p)).map((p) => p.key);
+  if (pools.length) {
+    const shownPool = new Map();
+    for (const e of evidence) if (e.kind === 'pool') for (const c of e.anyOf) if (pools.includes(c.pool)) addOnce(shownPool, c.pool, c.skill);
+    const l = listed('skill picks', pools, (k) => `pools:${k}`, poolPath);
+    add('sheet.pools', withShown(l.label, pools, shownPool, l.named));
+  }
+  // The ranks only where the build holds a skill to rank: with none (no
+  // weapon, or one whose skills take no rank) no rank moves a number.
+  if (open.ranks && heldRankable(engine, R.loadout).length) add('sheet.ranks', dropped('ranks', 'weapon-skill ranks'));
+  for (const e of evidence) {
+    if (e.kind !== 'infusion' || e.anyOf.some(held) || !armourOpen.length) continue;
+    add('sheet.infusionEvidence', `the fight shows ${infusionName(e.anyOf[0].infusion)} - the armour that would carry it is not recorded: ${armourOpen.join(', ')}`);
+  }
+  return { missing, mismatch };
 }
 
 /**
- * Every problem a bundle is told with, as sentences in the words of the
- * front end that says them: what a stated build is told (see statedFindings
- * - first, being the likeliest mistake) and then the bundle's own
- * (sub.problems). reportItems prints these as its Problem lines; the UI
- * answers its preview's `problems` with them.
- *
- * @param opts.front  'app' (the default) or 'cli'
+ * Every problem a bundle is told with, as sentences: sub.problems, which
+ * reportItems prints as its Problem lines and the UI answers its preview's
+ * `problems` with. (A front end may pass {front}; no sentence differs.)
  */
-export function problemsOf(sub, { front = 'app' } = {}) {
-  const stated = Array.isArray(sub?.statedProblems) ? sub.statedProblems.map((p) => statedText(p, front)) : [];
-  return [...stated, ...(Array.isArray(sub?.problems) ? sub.problems : [])];
+export function problemsOf(sub) {
+  return Array.isArray(sub?.problems) ? [...sub.problems] : [];
 }
 
 // --- the whole bundle, held to the names once more (fail closed) --------------------
@@ -1239,6 +1521,14 @@ function checkNames(engine, S, P, M) {
   }
   // ...and every name INSIDE every value, the game's ids and the format's
   // words aside (nameInsideCheck). The kept name stands where it was asked to.
+  // So do the verdict's own sentences (manifest.missing[].text), and this is
+  // the one clean way to hold them: verdictOf composes them from the
+  // game's data and the bench's words alone - nothing of the files - so a
+  // name found inside one is spelt inside a game word ("Slot" in
+  // "Slot_Neck", "Ved" in a talent's name), and the search would refuse a
+  // fight that holds no name, with no way past it. Cutting it out instead
+  // garbles the sentence. They are still held as whole values above
+  // (leakCheck), and every other value of the manifest is searched.
   const ids = gameIds(engine.cdb);
   const words = new Set([...FORMAT_WORDS, ...engine.cat.rarityOrder.keys()]);
   const kept = an.handle !== SUBMITTER ? an.handle : null;
@@ -1252,17 +1542,18 @@ function checkNames(engine, S, P, M) {
     isGameId: (s) => ids.has(s),
     words,
     allowed: (file, where, v) => (file === 'sheet.json' && keptHere(where, v))
-      || (file === 'combat-log.jsonl' && kept !== null && v === kept && where === '[0].character.name'),
+      || (file === 'combat-log.jsonl' && kept !== null && v === kept && where === '[0].character.name')
+      || (file === 'manifest.json' && /^missing\[\d+\]\.text$/.test(where)),
   });
 }
 
 // --- the zip, and its public summary ---------------------------------------------------
 function packBundle(engine, {
-  S, L: P, M, noteText, when, createdAt, subId, key, expectedSha, rebuilt, answered, sentTo, stated, problems,
+  S, L: P, M, noteText, when, createdAt, subId, key, expectedSha, rebuilt, answered, sentTo, problems,
 }) {
   const { R } = S;
   const { L, an } = P;
-  const { manifest, sheetOut, privacy, keptNameIn, logUnit, classMismatch } = M;
+  const { manifest, sheetOut, privacy, keptNameIn, logUnit, classMismatch, mismatch } = M;
   const files = [
     { name: 'manifest.json', data: pretty(manifest) },
     { name: 'sheet.json', data: pretty(sheetOut) },
@@ -1320,8 +1611,9 @@ function packBundle(engine, {
     // holds under that id cannot be told from here.
     receiptSha256: rebuilt && expectedSha === null ? null : zipSha256,
     // A name for the saved file that says nothing about the player: on the
-    // manual route it is shown on a public issue.
-    zipName: `farever-bench-submission-${subId.slice(0, 8)}.zip`,
+    // manual route it is shown on a public issue. It says when the fight is
+    // incomplete, as the name Send uploads it under does.
+    zipName: `farever-bench-submission-${subId.slice(0, 8)}${manifest.complete ? '' : '-incomplete'}.zip`,
     files: files.map((f) => ({ name: f.name, bytes: Buffer.byteLength(f.data, 'utf8') })),
     // The manual route's: the issue form's title, and its address with the
     // title filled in.
@@ -1340,6 +1632,13 @@ function packBundle(engine, {
     // sheet's (manifestOf says when it is vouched for).
     logClass: logUnit,
     classMismatch,
+    // Why the sheet does not match the log ([{part, text}]: verdictOf), []
+    // when it does: sendRefusal refuses such a bundle, on every route.
+    mismatch,
+    // Whether the log and the sheet carry what the bench needs, and what
+    // they leave out: the manifest's own two fields.
+    complete: manifest.complete,
+    missing: manifest.missing,
     // When the first send under this id was confirmed ({sentAt}: a
     // receipt's, given as input.sentAt), or null: set, there is nothing left
     // to send.
@@ -1348,9 +1647,6 @@ function packBundle(engine, {
     // (input.receipt's link, canonical), or null: a send goes there or
     // nowhere.
     sentTo,
-    // What a stated build is told, as data (statedFindings); problemsOf
-    // words it for the front end that says it, before `problems`.
-    statedProblems: stated,
     problems,
   };
 }
@@ -1369,7 +1665,9 @@ function packBundle(engine, {
  * the form's title is shown. When there is none because the one set is no
  * upload link (FAREVER_BENCH_UPLOAD_LINK set to something uploadLink()
  * refuses), the report opens on a Problem line with uploadLink()'s sentence,
- * and never says that no link is set.
+ * and never says that no link is set. A sheet that does not match its log
+ * (sub.mismatch, sendRefusal's content rule) goes on no route: its report
+ * says so, and prints neither the form's address nor its title.
  *
  * Kinds: 'private' (the Send route's heading), 'title' (the form's title,
  * when the manual route is the only one), 'file' (a file of the zip),
@@ -1408,11 +1706,26 @@ export function reportItems(sub, { link = undefined, front = 'app', uploadProble
     + 'to the millisecond included';
   const send = cli ? '--send' : 'Send';
   const save = cli ? '--zip, then the GitHub form' : 'Save .zip, then the GitHub form';
-  if (live) {
+  const shut = Array.isArray(sub.mismatch) && sub.mismatch.length > 0;
+  const noRoute = 'a sheet that does not match its log goes on no route';
+  if (live && shut) {
+    // Send refuses it (the Problem line says why): what the zip would hold,
+    // and not where it would go.
+    out('manual', `The zip (${fmt(sub.zipBytes)} bytes) would hold -`);
+    files();
+    out('manual', `The manual route (${save}) refuses this bundle as well: ${noRoute}.`);
+  } else if (live) {
     out('private', `What ${send} does: the zip (${fmt(sub.zipBytes)} bytes) goes to the project's folder on pCloud (pcloud.com), `
       + 'where only the project\'s maintainer can read it - nothing is made public -');
     files();
     out('manual', `On the manual route instead (${save}: ${sub.formUrl}), ${manual}.`);
+  } else if (shut) {
+    if (problem) out('problem', `Problem: ${send} is off: ${sentence(problem)}`, true);
+    out('manual', `${problem ? `${send} is off in this copy of the bench until that link is set right`
+      : `${send} is not available in this copy of the bench: no upload link is set`}, and the manual route (${save}) refuses this bundle `
+      + `as well: ${noRoute}.`);
+    out('manual', `The zip (${fmt(sub.zipBytes)} bytes) would hold -`);
+    files();
   } else {
     if (problem) {
       // A link is set, and is none: said as what it is, warned of, first.
@@ -1539,8 +1852,11 @@ function refusedBy(r, { form = null, asking = false }) {
   return e;
 }
 
+// A bundle buildSubmission made, verdict and all: one without it is not
+// taken as complete, or as matching its log.
 function checkSub(sub) {
-  if (!isObj(sub) || !ID_RE.test(sub.id ?? '') || !TOKEN_RE.test(sub.deleteToken ?? '') || !Buffer.isBuffer(sub.zip) || !isObj(sub.pub)) {
+  if (!isObj(sub) || !ID_RE.test(sub.id ?? '') || !TOKEN_RE.test(sub.deleteToken ?? '') || !Buffer.isBuffer(sub.zip) || !isObj(sub.pub)
+    || typeof sub.complete !== 'boolean' || !Array.isArray(sub.missing) || !Array.isArray(sub.mismatch)) {
     throw fail(400, 'That is not a bundle buildSubmission made - build it again.');
   }
 }
@@ -1556,7 +1872,10 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
  * Why a bundle is not sent, as a SubmissionError (400), or null when nothing
  * stands in its way. The CLI and the UI ask this and nothing else, and say
  * its sentence as it is; `front` only decides how the remedy is named. Three
- * rules, in this order:
+ * rules, in this order - the first two of the receipt a bundle was built
+ * again from, which stop Send alone (`route: 'receipt'`: saving it is not
+ * refused), the third of what the bundle holds, which stops every route
+ * (`route: 'content'`: the manual one too):
  *
  *   ANSWERED (sub.answered, from buildSubmission's input.sentAt or receipt):
  *   the bundle was built again from a receipt whose send pCloud confirmed.
@@ -1575,25 +1894,30 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
  *   refused either. The error carries `sentTo`, and its remedy is the one
  *   sentence that prints a link: the environment that sends it there.
  *
- *   ANOTHER CLASS (sub.classMismatch): a sheet of one class with a log whose
- *   character is another. Sent, it becomes the project's evidence for the
- *   wrong build - `bench verify` refuses the same pair. Unless the bundle was
- *   vouched for (classMismatch.vouched): the file names its own class and the
- *   class given beside it (buildSubmission's sheetOptions.cls: --class on the
- *   command line, the class choice beside the file in the app) names the
- *   same, which says the log's header is the one that is wrong, as verify
- *   takes it. That is decided when the bundle is built, from what was given,
- *   and nowhere else: a caller has no say here, so no front end can vouch for
- *   a modkit dump with the very class it was read as. The error carries
- *   `classMismatch`.
+ *   THE SHEET DOES NOT MATCH THE LOG (sub.mismatch, buildSubmission's
+ *   verdict): another class (unless the bundle was vouched for - the file
+ *   names its own class and the class given beside it names the same, which
+ *   says the log's header is the one that is wrong, decided when the bundle
+ *   is built, from what was given, and nowhere else: a caller has no say
+ *   here, so no front end can vouch for a modkit dump with the very class it
+ *   was read as), another level, or a part of the build the fight shows
+ *   beyond doubt and the sheet records otherwise. Sent, it becomes the
+ *   project's evidence for a build that did not fight it - `bench verify`
+ *   refuses the class the same way - and saved for the manual route it would
+ *   be filed as such: so it goes on no route. Its sentence is the headline
+ *   "The character sheet does not match the combat log.", every reason, and
+ *   what to do. The error carries `mismatch` ([{part, text}]), and
+ *   `classMismatch` when the class is among them.
  *
- * sendSubmission asks this first; a caller may ask it earlier, before
- * anything is written.
+ * Each error carries `route` ('receipt' or 'content') and `refusal` ({kind:
+ * 'answered' | 'sentTo' | 'mismatch', headline, reasons, remedy}: the
+ * sentence as parts). sendSubmission asks this first; a caller may ask it
+ * earlier, before anything is written.
  *
  * @param opts.front  who says it, which decides how the remedy is named:
  *                    'app' (the default: the class choice beside the file,
- *                    the editor, preview without the receipt, Delete) or
- *                    'cli' (--class, --import, --receipt, --delete)
+ *                    preview without the receipt, Delete) or 'cli' (--class,
+ *                    --receipt, --delete)
  * @param opts.link   the upload link this copy would send through, null for
  *                    none; by default uploadLink() (a value it refuses counts
  *                    as none)
@@ -1602,10 +1926,18 @@ export function sendRefusal(sub, { front = 'app', link = undefined } = {}) {
   if (!isObj(sub)) return null;
   const cli = front === 'cli';
   const from = `The receipt this bundle is built again from${cli ? ' (--receipt)' : ''} is of submission ${String(sub.id).slice(0, 8)}`;
+  // A refusal of one of the receipt's rules: its sentence, and the remedy
+  // after it.
+  const receiptRule = (kind, said, remedy) => {
+    const e = fail(400, `${said} ${remedy}`);
+    e.route = 'receipt';
+    e.refusal = { kind, headline: said, reasons: [], remedy };
+    return e;
+  };
   const a = isObj(sub.answered) ? sub.answered : null;
   if (a) {
-    const e = fail(400, `${from}, whose fight arrived (${a.sentAt}): sending it again would only store a second copy beside the first. `
-      + 'A changed bundle goes as a new submission - '
+    const e = receiptRule('answered', `${from}, whose fight arrived (${a.sentAt}): sending it again would only store a second copy beside the first.`,
+      'A changed bundle goes as a new submission - '
       + (cli ? 'leave --receipt out - and bench submit --delete <that receipt> asks for the first one\'s deletion.'
         : 'preview it without the receipt - and Delete, with that receipt, asks for the first one\'s deletion.'));
     e.answered = { sentAt: a.sentAt };
@@ -1619,33 +1951,57 @@ export function sendRefusal(sub, { front = 'app', link = undefined } = {}) {
       try { here = parseUploadLink(link).link; } catch { here = link; }
     }
     if (here !== sub.sentTo) {
-      const e = fail(400, `${from}, written for ${here ? 'another upload link than this copy\'s' : 'an upload link, and this copy has none'}: `
+      const e = receiptRule('sentTo', `${from}, written for ${here ? 'another upload link than this copy\'s' : 'an upload link, and this copy has none'}: `
         + 'a bundle is sent again where it may already be, or not at all - sent elsewhere, the fight would be kept twice, and a request '
-        + 'for its deletion would go to the wrong folder. '
-        + (cli
-          ? `The same command run with FAREVER_BENCH_UPLOAD_LINK=${sub.sentTo} sends it there.`
-          : `The bench started with FAREVER_BENCH_UPLOAD_LINK=${sub.sentTo} sends it there; Save .zip keeps this copy of it meanwhile.`));
+        + 'for its deletion would go to the wrong folder.',
+      cli
+        ? `The same command run with FAREVER_BENCH_UPLOAD_LINK=${sub.sentTo} sends it there.`
+        : `The bench started with FAREVER_BENCH_UPLOAD_LINK=${sub.sentTo} sends it there; Save .zip keeps this copy of it meanwhile.`);
       e.sentTo = sub.sentTo;
       return e;
     }
   }
-  const m = sub.classMismatch;
-  if (!isObj(m) || m.vouched === true) return null;
-  const dump = sub.manifest?.sheet?.sourceFormat === 'modkit-inventory';
-  let remedy = cli
-    ? `Give the build the fight was fought in: --import <the ${m.log}'s sheet>, or --class ${m.log} with its pins.`
-    : `Give the build the fight was fought in - the ${m.log}'s sheet, or that build in the editor.`;
-  if (dump) {
+  const mm = (Array.isArray(sub.mismatch) ? sub.mismatch : []).filter((x) => isObj(x) && str(x.text));
+  if (!mm.length) return null;
+  const m = isObj(sub.classMismatch) && sub.classMismatch.vouched !== true && mm.some((x) => x.part === 'class') ? sub.classMismatch : null;
+  let remedy = `${cap(MATCH_REMEDY)}.`;
+  if (m && sub.manifest?.sheet?.sourceFormat === 'modkit-inventory') {
     remedy += ` A modkit dump names no class, so the class ${cli ? `given for it (--class ${m.sheet})` : 'chosen for it'} is the sheet's `
       + 'only word on it, and cannot say the log is the one that is wrong.';
-  } else if (m.vouchable === true) {
-    remedy += cli
-      ? ` If the log's header is the one that is wrong, --class ${m.sheet} beside the sheet says so, and it is sent.`
-      : ` If the log's header is the one that is wrong, choosing ${m.sheet} as the class beside the sheet file says so, and it is sent.`;
+  } else if (m?.vouchable === true) {
+    // (Not refused is all a vouch makes it: an incomplete fight still goes
+    // only when the player says so.)
+    const says = cli ? `--class ${m.sheet} beside the sheet says so` : `choosing ${m.sheet} as the class beside the sheet file says so`;
+    remedy += ` If the log's header is the one that is wrong, ${says}${mm.length === 1 ? ', and the pair is not refused' : ''}.`;
   }
-  const e = fail(400, `The sheet is a ${m.sheet} and the fight's log names its character a ${m.log}, so it is not sent: the bundle would hold `
-    + `a ${m.log}'s fight against a ${m.sheet}'s build as the project's evidence. ${remedy}`);
-  e.classMismatch = { ...m };
+  const reasons = mm.map((x) => x.text);
+  const e = fail(400, `${NO_MATCH} ${reasons.map((r) => `${cap(r)}.`).join(' ')} ${remedy}`);
+  e.route = 'content';
+  e.refusal = { kind: 'mismatch', headline: NO_MATCH, reasons, remedy };
+  e.mismatch = mm.map(({ part, text }) => ({ part, text }));
+  if (m) e.classMismatch = { ...m };
+  return e;
+}
+
+/**
+ * Why an incomplete bundle is not sent, as a SubmissionError (409), or null:
+ * a fight the bench found incomplete (sub.complete false) goes only when the
+ * player says so - Upload anyway in the app, --incomplete on the command
+ * line - and then as <id>.incomplete.zip, its manifest saying what is
+ * missing. The error carries `incomplete: true` and `missing` (sub.missing),
+ * and its sentence lists the parts, one per line. It waives nothing else:
+ * sendRefusal's rules stand whatever the player says.
+ *
+ * @param opts.front       'app' (the default) or 'cli': how the way on is named
+ * @param opts.incomplete  true when the player said to send it all the same
+ */
+export function incompleteRefusal(sub, { front = 'app', incomplete = false } = {}) {
+  if (!isObj(sub) || sub.complete !== false || incomplete === true) return null;
+  const missing = (Array.isArray(sub.missing) ? sub.missing : []).map(({ part, text }) => ({ part, text }));
+  const e = fail(409, `This fight is incomplete:\n${missing.map((x) => `  ${x.text}`).join('\n')}\n`
+    + (front === 'cli' ? 'Nothing was sent: add --incomplete to upload it anyway, marked incomplete.' : 'Upload it anyway to send it marked incomplete.'));
+  e.incomplete = true;
+  e.missing = missing;
   return e;
 }
 
@@ -1693,10 +2049,11 @@ export function pendingReceipt(sub, { link = undefined } = {}) {
 
 /**
  * Send a bundle: upload its zip to the project's folder on pCloud as
- * <id>.zip - POST <api>/uploadtolink?code=<code>&names=farever-bench
- * &nopartial=1, one multipart file part and nothing more (uploadCall).
- * pCloud answers {result: 0}, and nothing else, when it kept the file. Save
- * pendingReceipt(sub) before calling this.
+ * <id>.zip - <id>.incomplete.zip for a fight the bench found incomplete,
+ * which goes only with opts.incomplete - POST <api>/uploadtolink?code=
+ * <code>&names=farever-bench&nopartial=1, one multipart file part and
+ * nothing more (uploadCall). pCloud answers {result: 0}, and nothing else,
+ * when it kept the file. Save pendingReceipt(sub) before calling this.
  *
  * pCloud keeps every upload: a second one under a name it holds is renamed
  * beside the first. A bundle sent again after a lost answer is the same id
@@ -1708,11 +2065,15 @@ export function pendingReceipt(sub, { link = undefined } = {}) {
  * @param opts.timeoutMs     how long to wait for pCloud's answer (SEND_TIMEOUT_MS)
  * @param opts.benchVersion  when given, must be the version that built the bundle
  * @param opts.front         how a sentence names the remedy ('app', 'cli')
+ * @param opts.incomplete    true: the player says to send an incomplete fight
+ *                           all the same (Upload anyway, --incomplete)
  * @returns {Promise<{id, deleteToken, link, sentAt, createdAt, zipSha256, uploadedAs}>}
  *   the pending receipt completed - sentAt is when pCloud answered - and
  *   uploadedAs, the name the zip went under, which is no field of a receipt
  * @throws SubmissionError: sendRefusal's (400) before anything leaves; 503
- *   with no link; 502 when pCloud cannot be reached, does not answer in
+ *   with no link; then incompleteRefusal's (409) without opts.incomplete -
+ *   after the link, so a copy with none never offers to upload anything
+ *   anyway; 502 when pCloud cannot be reached, does not answer in
  *   time, or answers other than as its API does - each of those carries
  *   `.receipt`, the pending receipt, since nothing here can tell that the
  *   fight did not arrive. A refusal from pCloud (a result other than 0)
@@ -1722,13 +2083,18 @@ export function pendingReceipt(sub, { link = undefined } = {}) {
  */
 export async function sendSubmission(sub, {
   link = undefined, fetchImpl = globalThis.fetch, timeoutMs = SEND_TIMEOUT_MS, benchVersion: version = null, front = 'app',
+  incomplete = false,
 } = {}) {
   checkSub(sub);
   const here = linkFor(link);
   const refused = sendRefusal(sub, { front, link: here });
   if (refused) throw refused;
   const form = sub.formUrl ?? formUrl(sub.pub);
+  // No link before the incomplete gate: with none, "upload it anyway" is a
+  // way on this copy does not have.
   if (!here) throw fail(503, `Send is off in this copy of the bench (no upload link is set) - save the .zip and attach it to a new issue: ${form}`);
+  const gate = incompleteRefusal(sub, { front, incomplete });
+  if (gate) throw gate;
   if (version != null && version !== sub.pub.bench?.version) {
     throw fail(400, `This bundle was built by farever-bench ${sub.pub.bench?.version} and this is ${version} - build it again before sending.`);
   }
@@ -1744,7 +2110,8 @@ export async function sendSubmission(sub, {
       + `and bench submit --delete <file> asks for the fight's deletion if it did arrive. Or save the .zip (--zip <file>) and attach it to a new issue instead: ${form}`
     : 'Keep this bundle\'s receipt: sending the same bundle again stores at most a duplicate the maintainer drops, and Delete with it '
       + `asks for the fight's deletion if it did arrive. Or save the .zip and attach it to a new issue instead: ${form}`;
-  const uploadedAs = `${sub.id}.zip`;
+  // The name says what the manifest says: an incomplete fight is marked so.
+  const uploadedAs = `${sub.id}${sub.complete ? '' : '.incomplete'}.zip`;
   let answer;
   try {
     answer = await uploadCall(fetchImpl, here, { data: sub.zip, type: 'application/zip', name: uploadedAs }, timeoutMs);

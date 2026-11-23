@@ -2,16 +2,18 @@
 
 The bench gets closer to the game every time its numbers are held against a
 real fight. If you play a class and record your fights, you can send one to
-the project: the build you wore and what happened when you fought in it. This
-page says what is sent, where it goes, what stays private, and how to ask for
-its deletion.
+the project: the fight's combat log, and the build you fought it in, both as
+programs that read the game wrote them. This page says what the bench asks
+of the two, what is sent, where it goes, what stays private, and how to ask
+for its deletion.
 
-**Nothing is ever sent unless you click Send** ("Send a fight" in the app, or
-`bench submit --send` on the command line). Building the bundle, looking at
-it and saving it as a .zip all happen on your computer. Apart from Send, and
-asking with its receipt for the deletion of a fight you sent, the only
-network call the bench makes is to fetch a questlog.gg build link you hand a
-command (or `--questlog <slug>`).
+**Nothing is ever sent unless you click Send** ("Send a fight" in the app,
+where the button reads **Upload anyway** for an incomplete fight, or `bench
+submit --send` on the command line). Building the bundle, looking at it and
+saving it as a .zip all happen on your computer. Apart from Send, and asking
+with its receipt for the deletion of a fight you sent, the only network call
+the bench makes is to fetch a questlog.gg build link you hand a command (or
+`--questlog <slug>`).
 
 ## Where Send puts it
 
@@ -34,33 +36,184 @@ with `FAREVER_BENCH_UPLOAD_LINK=none` in its environment has no Send: the app
 shows no Send button, `bench submit --send` refuses, and the route is
 [the manual one](#the-manual-route-the-github-form).
 
+## What a fight is made of
+
+A fight sent to the project is two files' worth of evidence: the combat log
+of the fight, and the build the character wore in it. Both must come from
+the game, and both must carry enough of it.
+
+- **The log** comes from Wink's DPS Meter ([below](#getting-winks-files)), or
+  from any logger that writes the [combat log format](COMBAT-LOG.md).
+- **The build** comes from a [character sheet](CHARACTER-SHEET.md) that an
+  exporter in the game wrote - any program that reads your character from
+  the game and writes the format - or from a modkit inventory dump
+  (`farever-inventory-<Name>.json`).
+
+The project makes neither: the bench ships no exporter, and it never sends a
+build of its own.
+
+### The build must be exported from the game
+
+The bench refuses every build it made itself: the build in the app's
+editor; a build typed with `bench submit`'s flags (`--class`, `--pin`,
+`--talent`, `--rune`, `--skills`, `--stars`, `--rank`, `--questlog`...); a
+build the bench saved (`--build`, the app's **Save build (.json)**, or such
+a file given to `--import`) and a bare bench loadout; and a character sheet
+the bench wrote, which names `farever-bench` as its exporter (`bench import
+--json` writes one, and the `sheet.json` in a bundle is one). Each of those
+is the bench's own guess at your build, so it proves nothing about the
+fight. A sheet that names no exporter at all is refused too.
+
+The refusal reads **"The build was not exported from the game."**, then why -
+for a sheet the bench wrote, "this sheet was written by farever-bench, not
+by an exporter in the game - send the file the exporter wrote"; for a sheet
+with no exporter, "this sheet names no exporter (source.exporter)" - and
+what to do: give the character sheet your in-game exporter wrote, or a
+modkit inventory dump. Nothing is packed, so there is nothing to preview,
+save, file or send. On the command line the build flags are refused before
+anything is read; `--class` beside `--import` keeps its meaning (the class
+of a file that names none, and the vouch below).
+
+### The sheet must match the fight
+
+The sheet must be the build the fight was fought in. The bench holds the two
+against each other and refuses a pair that disagrees, under **"The character
+sheet does not match the combat log."**, with every reason it found, one
+short sentence each, and what to do: send the sheet of the build this fight
+was fought in. The reasons:
+
+- **The class.** The log names its character's class, and the sheet's is
+  another. If it is the log that names the wrong class, a sheet file that
+  names its own class can say so: choose that same class as "Its class"
+  beside the file in the app, or give `--class <the sheet's class>` beside
+  `--import`, and the pair is not refused. A modkit dump names no class - the
+  class chosen for it is the only one it has - so it cannot. Given beside a
+  log of its own character with no class, a modkit dump is read in the log's
+  class when its weapons fit that class, and the preview says so; otherwise
+  you are asked the class, in the app and on the command line. (`bench
+  verify` holds a sheet and a log to the same rule.)
+- **The level.** The log names its character's level, and the sheet's is
+  another: "the sheet is level 20, the log's character is level 25".
+- **The build.** The fight shows, beyond doubt, a part of the build that the
+  sheet records otherwise: a weapon the character fought with, while the
+  sheet records every weapon slot and none holds it; a talent node, while it
+  records the talents and does not hold that node; a prayer, a class skill
+  or a conduit, while it records that bar and the bar does not hold it; an
+  infusion, while it records every armour slot and fewer pieces carry it
+  than the set's first rank takes.
+
+The bench reads the build from your character's own events - the skills it
+used and the statuses they put up - traced through the game's data to what
+grants them. It holds the sheet only to evidence the data leaves no doubt
+about: an id the data traces to nothing, to a consumable or food, or to a
+creature, is not evidence, and in a fight not known to be solo, neither is a
+status another player could have put on you. Nor is what stood before the
+fight: a status already up when the log opens (cast a minute before the pull,
+from a bar you may have changed since) shows the build had it once, not that
+it fought with it, so only skills used and statuses put up during the fight
+can refuse a sheet. A part of the build the sheet does not record is not a
+mismatch: it is missing, and the fight is incomplete (below).
+
+Both refusals stand whatever you click: Upload anyway does not override
+them, and they stop [the manual route](#the-manual-route-the-github-form)
+too. For a sheet that does not match its log, the preview still opens, with
+the refusal first and what was read below it, so you can see why; but the
+app offers no Send, no Save .zip and no Open the GitHub form for it, and
+`bench submit` refuses `--zip` and prints no form address.
+
+### Complete or incomplete
+
+Then the bench checks what the two carry, and says it before anything is
+sent: "Complete: the log and the sheet carry what the bench needs.", or
+"Incomplete - missing:" and one line per part. The lines are built from the
+game's ids, the bench's own talent and faction names, slot names and counts,
+never from text in your files.
+
+The log is complete when it holds:
+
+- **every hit**: a combat log in the format, or Wink's `.json.timeline` -
+  not Wink's `.json` summary alone ("per-hit rows: only Wink's summary was
+  given - its timeline (the .json.timeline file beside it, written while the
+  meter's detailed history is on) is the fight hit by hit");
+- **at least one hit of your character's**;
+- **your character's class**: the format's header names it, and so does
+  Wink's summary beside its timeline (a timeline alone does not);
+- **a fight known to be solo**: `encounter.partySize` 1 in the format, or
+  Wink's summary saying so. A group fight is incomplete - "the fight was in a
+  group of 4: what the others did to the target is not in the log" - and so
+  is one that does not say: "whether the fight was solo (Wink's .json beside
+  its timeline says)".
+
+The sheet is complete when it records every part of the build that can
+change the bench's numbers. The [character sheet
+format](CHARACTER-SHEET.md#what-a-fight-sent-to-the-project-needs) says, for
+whoever writes an exporter, what each one is and why it matters:
+
+- every combat slot (`null` for an empty one), except an offhand slot that
+  cannot hold anything for the character;
+- each weapon's and shield's rolled rarity, and the stars of every piece
+  that takes them;
+- every piece's Flawless flag, and its sockets when it has any;
+- each armour piece's infusion, the infusion's bonus stat where the bonus
+  is lit, and the Prismatic flag on an infused piece of another faction;
+- the talents, from level 10, and the runes, when the class has rune slots
+  at its level;
+- the skill picks that are a real choice: the class bar from level 20, a
+  Mage's conduits from level 4 (a conduit may fill two slots, so three slots
+  of three conduits are a choice too), an arsenal weapon that offers more
+  skills than it has slots, and the main hand at level 1;
+- the weapon-skill ranks, when the build holds a weapon skill that takes one.
+
+A part that cannot change the numbers - a Priest's prayers (all of them are
+always held, and their order is not priced), the offhand of a Rogue or a
+Mage - is not asked for. A modkit dump holds no sockets, talents, skill
+picks, runes or weapon-skill ranks, and its level is guessed, so a fight
+sent with one is incomplete. When the fight itself shows a part the sheet leaves
+out, the line says what it showed: "Slot_Weapon2 - the fight shows
+Halos_Totem", "talents - the fight shows Blessed Spirituality or Luminous
+Bastion or Sunlight, Purging Strikes, Soothing Rays" (the first fight anybody
+sent: Sunlight's status comes from any of three nodes), "the fight shows the
+Bee infusion".
+
+A part your file wrote that this copy of the bench could not take - an item
+id a patch renamed or removed, a value of the wrong shape, a talents block
+its tree does not allow - is dropped on import (the preview says which and
+why), and is not recorded: sheet.json leaves it out, and the bench would
+price its fallback. So it is missing too, and its line says so: "combat
+slots (dropped on import): Slot_Weapon1 - the fight shows GA_Craft",
+"talents (dropped on import)". It is never a mismatch.
+
+**Upload anyway.** An incomplete fight can still be sent, marked incomplete,
+so the maintainer knows what it cannot show. In the app, Send reads
+**Upload anyway** for it, and needs a second tick beside the consent box:
+"I understand it is sent marked incomplete". On the command line, `bench
+submit` without `--send` prints "Complete." or "Incomplete - missing:" and
+the list, and its last line says what `--send` will do; `--send` on an
+incomplete fight sends nothing, lists what is missing and exits 1, saying
+`add --incomplete to upload it anyway, marked incomplete` - in a copy of the
+bench with an upload link; in one with none, `--send` says Send is off, and
+the way on is the manual route.
+`--send --incomplete` uploads it (`--incomplete` without `--send` is
+refused). It goes to the project's folder as `<id>.incomplete.zip`, and its
+`manifest.json` says what was missing. Upload anyway overrides nothing
+else: the two refusals above stand.
+
 ## What "Send a fight" does
 
-1. You choose the build (by default the one in the editor, or a character
-   sheet file) and the fight's log files, and you can write a note. The
-   build in the editor goes as what you stated: what you pinned (an import
-   pins what its file recorded) goes as recorded, an empty slot included,
-   and what no pin holds goes as not recorded - named as a gap, never sent
-   as empty. A piece's Prismatic flag goes with its infusion: chosen with
-   one, it is recorded (the box unticked is "not Prismatic"); with the
-   infusion left to Optimize, neither is. A build typed with `bench submit`'s
-   flags goes by the same rule (`~<infusion>` with a trailing `!` is
-   Prismatic, without one it is not), and both are labelled in the bundle as
-   a build somebody stated (`bench-editor`), not as a file an exporter
-   wrote. A sheet you imported and did not change since says of each piece
-   only what its file said: a rarity or upgrade stars the file left out stay
-   left out, as they do when you send the file itself. And a build that
-   wears nothing, no weapon, none of the weapons the log's character fought
-   with, or holds what nothing pins, is told so before you send it - in the
-   app and on the command line alike.
-2. The bench reads both, removes the names (below), and packs one .zip.
-3. It shows you what Send does with it - the zip goes to the project's
-   folder on pCloud, where only the maintainer can read it, and nothing is
-   made public - and every file in the zip, with its size. Nothing has left
-   your computer yet.
+1. You choose the character sheet file your exporter wrote (or a modkit
+   inventory dump) and the fight's log files, and you can write a note. The
+   build in the editor is not offered: it is the bench's own, and proves
+   nothing about the fight.
+2. The bench reads them, holds them to the rules above, removes the names
+   (below), and packs one .zip.
+3. It shows you whether the fight is complete, and if not, what is missing;
+   what Send does with it - the zip goes to the project's folder on pCloud,
+   where only the maintainer can read it, and nothing is made public - and
+   every file in the zip, with its size. Nothing has left your computer yet.
 4. When you tick the consent box and click Send, the zip goes to the
-   project's folder on pCloud, named `<id>.zip` after the submission id. No
-   issue is opened, and nothing is published.
+   project's folder on pCloud, named `<id>.zip` after the submission id. An
+   incomplete fight goes only with Upload anyway and its second tick, named
+   `<id>.incomplete.zip`. No issue is opened, and nothing is published.
 5. The bench gives you a **receipt**: keep it, it is how you ask for the
    fight's deletion later. It is saved before the zip leaves, so you have
    one even when pCloud's answer never comes back (a timeout - the bench
@@ -87,15 +240,16 @@ could otherwise send fights to the project's folder from your address, read
 the receipts the bench keeps and ask for those fights' deletion. `bench
 submit` is not affected.
 
-On the command line, `bench submit --log <file>` with the build flags (or
-`--import <sheet>`) prints the same preview and sends nothing. Each run packs
-the bundle anew, under a new id - except with `--receipt` (below), which
-builds it again under that receipt's id, and says first when `--send` would
-refuse it. `--zip <out.zip>` saves it, and a bare `--zip` names the file
-after the submission id
-(`farever-bench-submission-<first 8 characters of the id>.zip`). `--send`
-sends it, `--note "<text>"` adds a note and `--keep-name` keeps your
-character's name.
+On the command line, `bench submit --log <file> --import <sheet>` prints the
+same preview and sends nothing. Each run packs the bundle anew, under a new
+id - except with `--receipt` (below), which builds it again under that
+receipt's id, and says first when `--send` would refuse it.
+`--zip <out.zip>` saves it, and a bare `--zip` names the file after the
+submission id (`farever-bench-submission-<first 8 characters of the id>.zip`, or
+`farever-bench-submission-<first 8 characters of the id>-incomplete.zip`
+for an incomplete fight). `--send` sends it (`--send --incomplete` for an
+incomplete fight), `--note "<text>"` adds a note and `--keep-name` keeps
+your character's name.
 
 `--send` writes the receipt before anything leaves, and prints where: beside
 the zip as `<name>.receipt.json` when `--zip` was given, and otherwise in the
@@ -135,7 +289,7 @@ your own files:
 
 | file | what it holds |
 |---|---|
-| `manifest.json` | what the bundle is: when it was made, the bench version, the game build, your class and level, what the importer could not use, the log's kind and size, when the fight started, the encounter, how many names were removed, and the SHA-256 of your receipt's delete token (below) |
+| `manifest.json` | what the bundle is: when it was made, the bench version, the game build, your class and level, what the importer could not use, the log's kind and size, when the fight started, the encounter, how many names were removed, whether the fight is complete and what is missing when it is not (`complete`, `missing`), and the SHA-256 of your receipt's delete token (below) |
 | `sheet.json` | your build, written anew by the bench from what it read - never your file as you gave it. It records what your file recorded and nothing more: a slot, a flag or a block your file left out stays left out, so whoever reads it sees the same gaps you had |
 | `combat-log.jsonl` | the fight, converted to the [combat log format](COMBAT-LOG.md), with the time it started to the millisecond |
 | `summary.json` | Wink's fight summary, when you gave one beside its timeline |
@@ -248,14 +402,19 @@ nothing under that id, and the maintainer deletes the request alone.
 If Send is not available, or you prefer it:
 
 1. Click **Save .zip** (or add a bare `--zip` to `bench submit`). Both name
-   the file after the submission id, not after you. `--zip <name>` saves it
-   under a name of your own - pick one that does not name you, because on
-   this route the file's name is public too.
+   the file after the submission id, not after you, with `-incomplete` at
+   the end for an incomplete fight. `--zip <name>` saves it under a name of
+   your own - pick one that does not name you, because on this route the
+   file's name is public too.
 2. Click **Open the GitHub form**. It opens a new issue on
-   Blaakan/farever-bench with a short title filled in; nothing else travels
-   in the link.
+   Blaakan/farever-bench with a short title filled in, which says
+   "(incomplete)" for an incomplete fight; nothing else travels in the link.
 3. Drag the .zip into the box and submit the issue. You need a GitHub
    account.
+
+The rules are the ones Send holds to: a build that was not exported from the
+game, or a sheet that does not match its log, is not saved and gets no form,
+and an incomplete fight is marked so in the zip and in the form's title.
 
 **This route makes your files public**: anything attached to a public issue
 can be downloaded by anyone. The zip has the same names removed as with Send,
@@ -269,7 +428,8 @@ form submission back, close your issue and ask on it for its deletion.
 
 - **Solo.** Wink records an event only when you are its source or its target,
   so in a group what the others did to the boss is missing: a party fight
-  shows your totals, but it cannot show why a hit landed for what it did.
+  shows your totals, but it cannot show why a hit landed for what it did. A
+  group fight goes marked incomplete.
 - **The training dummy, alone.** Nobody else hits it, and it stands still.
 - **One block per press pattern.** Play one pattern of presses at a time -
   for example one skill on cooldown with basic attacks between, for a
@@ -277,21 +437,12 @@ form submission back, close your issue and ask on it for its deletion.
   fight that mixes patterns can only be compared as a mix.
 - **The timeline, not only the summary.** Wink's summary alone holds totals
   per skill; the timeline holds every hit, and that is what a formula can be
-  checked against.
-- **The build you fought in.** The sheet should be your build at the time of
-  the fight. The bench says so when the sheet's level differs from the log's.
-  A sheet of one class with a log of another is not sent at all: the app
-  turns Send off for that bundle, and `bench submit --send` refuses it, by
-  the same rule. If it is the log that names the wrong class, a sheet
-  file that names its own class can say so: choose that same class as "Its
-  class" beside the file in the app, or give `--class <the sheet's class>`
-  beside `--import`, and the bundle goes. A modkit dump names no class - the
-  class chosen for it is the only one it has - and the build in the editor
-  (or typed with flags) has only the class it was set to, so neither can.
-  (`bench verify` holds a sheet and a log to the same rule.) Given beside
-  a log of its own character with no class, a modkit dump is read in the
-  log's class when its weapons fit that class, and the preview says so;
-  otherwise you are asked the class, in the app and on the command line.
+  checked against. A summary alone goes marked incomplete.
+- **The sheet of the build you fought in.** Export it with nothing changed
+  since the fight. A sheet of another class, another level, or another build
+  than the one the fight shows is refused (above); one that differs where
+  the fight shows nothing would hold the fight against a build that did not
+  fight it.
 - Use the note for what the files cannot show - for example a buff you know
   was up, or a talent you changed halfway.
 
@@ -316,12 +467,14 @@ Give the bench **both**: select the two files together in the app's log
 picker. On the command line `--log <...>.json.timeline` is enough: the
 `.json` beside it with the same name is read with it, and the run says so
 (`--summary <file>` names another). A timeline with no summary is read too,
-but its start time is then estimated from the file's date. A summary goes
-beside its own timeline only: given beside a log in the combat log format,
-it is not packed, and the preview says so. A rift recap (`recap_*.json`) is
-not read yet: Wink also saves each phase of a rift as an ordinary `fight_`
-pair in the rift's history folder, and those are.
+but its start time is then estimated from the file's date, and it names
+neither your character's class nor whether the fight was solo, so the fight
+is incomplete. A summary goes beside its own timeline only: given beside a
+log in the combat log format, it is not packed, and the preview says so. A
+rift recap (`recap_*.json`) is not read yet: Wink also saves each phase of a
+rift as an ordinary `fight_` pair in the rift's history folder, and those
+are.
 
 Any other logger that writes the [combat log format](COMBAT-LOG.md) works the
-same way, and any exporter that writes a [character sheet](CHARACTER-SHEET.md)
-can stand in for the build in the editor.
+same way, and the build comes from any exporter that writes a [character
+sheet](CHARACTER-SHEET.md).

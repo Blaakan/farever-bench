@@ -94,8 +94,11 @@ const INERT_TYPES = new Set([
 // Buff)` - so the aliases are resolved before the call sites are matched.
 // Without that, every skill whose script does this reads as granting nothing
 // and disappears from the build entirely.
-const ADD_STATUS = /(?:addStatus|enforceStatus|setStatus)\s*\(\s*([A-Za-z_.]+)\s*,\s*(?:Skill\.)?([A-Za-z0-9_]+)\s*([,)])/g;
-const SKILL_ALIAS = /\b(?:var|final)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*Skill\.([A-Za-z0-9_]+)\s*;/g;
+//
+// (These two, SELF_TARGETS and liveScript are exported for evidence.mjs, which
+// walks the same links backwards: from an id a fight logged to what holds it.)
+export const ADD_STATUS = /(?:addStatus|enforceStatus|setStatus)\s*\(\s*([A-Za-z_.]+)\s*,\s*(?:Skill\.)?([A-Za-z0-9_]+)\s*([,)])/g;
+export const SKILL_ALIAS = /\b(?:var|final)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*Skill\.([A-Za-z0-9_]+)\s*;/g;
 // `ownerHero` is the game's own alias for the owning hero - its scripts use it
 // interchangeably with `owner` (`consumeStatus(ownerHero, ...)`,
 // `ownerHero?.mage`), and reading it as a third party filed HighVoltage's
@@ -108,7 +111,7 @@ const SKILL_ALIAS = /\b(?:var|final)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*Skill\.(
 // ally or a summon"; the 2026-10-13 capture has that status on the hero whose
 // skill applied it in 360 rows of 360 (the weapon passive's applications and
 // this one's are one id in the log).
-const SELF_TARGETS = new Set(['owner', 'ownerHero', 'skill.owner', 'hit.source', 'this.owner', 'dmg.source', 'ctx.source', 'self']);
+export const SELF_TARGETS = new Set(['owner', 'ownerHero', 'skill.owner', 'hit.source', 'this.owner', 'dmg.source', 'ctx.source', 'self']);
 // The thing you just hit. Everything NOT in this set and not in SELF_TARGETS
 // is a third party - an ally, a party member, a summoned pet, usually bound to
 // a lambda parameter - and a Buff handed to one of those is not YOUR buff.
@@ -640,7 +643,7 @@ function guardOf(scope, { rank = 1, runes = null, talents = null } = {}) {
 // Whitespace is preserved so an index into the result still points at the same
 // place in the original.
 const blank = (s) => s.replace(/[^\n]/g, ' ');
-const liveScript = (src) => String(src)
+export const liveScript = (src) => String(src)
   .replace(/\/\*[\s\S]*?\*\//g, blank)
   .replace(/\/\/[^\n]*/g, blank);
 

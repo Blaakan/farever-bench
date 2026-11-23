@@ -72,13 +72,13 @@ not use and why; it exits 1 when anything was wrong.
 | `source.recordsPresses` | boolean | no | `true` says the log writes a `press` for every press of the character (an exporter that hooks the input path). See [presses](#presses-and-skill-starts). |
 | `source.gameVersion` | string | no | The game's own version string, if the exporter can read it. |
 | `character.name` | string | no | The character's name: the handle its rows are written under, and what `bench verify --character` selects. Replaced by `Submitter` in a submission unless the player keeps it. |
-| `character.class` | string | no | Unit id (`Warrior`, `Rogue`, `Mage`, `Priest`) or aptitude id (`Fighter`, `Assassin`, `Wizard`, `Cleric`), any case. |
-| `character.level` | integer | no | The character's level. |
+| `character.class` | string | no | Unit id (`Warrior`, `Rogue`, `Mage`, `Priest`) or aptitude id (`Fighter`, `Assassin`, `Wizard`, `Cleric`), any case. A fight sent to the project without it is incomplete, and one whose sheet is of another class is refused (see [what a fight sent to the project needs](#what-a-fight-sent-to-the-project-needs)). |
+| `character.level` | integer | no | The character's level. A fight sent to the project whose sheet is of another level is refused. |
 | `encounter.bossKind` | string | no | Unit id of the boss or the target (`Ratsar`, `Dummy`). |
 | `encounter.difficulty` | integer or string | no | The game's ActivityDifficulty: `0` Normal, `1` Veteran, `2` Heroic, `-1` unknown. The case names (`"Heroic"`) are read too, in any case. A value that is none of these is read as unknown, and said. |
 | `encounter.activityId` | string | no | The activity row id. |
 | `encounter.targetDummy` | boolean | no | A training-dummy fight. |
-| `encounter.partySize` | integer | no | How many players were in the fight. `1` makes it solo (see [what a log is evidence of](#what-a-log-is-evidence-of)). |
+| `encounter.partySize` | integer | no | How many players were in the fight. `1` makes it solo (see [what a log is evidence of](#what-a-log-is-evidence-of)); a fight sent to the project is complete only when it is known to be solo. |
 | `encounter.outcome` | string | no | `Victory`, `Defeat` or empty. |
 | `encounter.name` | string | no | A display name. Read for nothing, dropped from a submission. |
 | `initial` | array of events | no | What was already standing at time 0: the statuses on the character and on the target, written as `status_present` events. They tell `bench verify` what stood when a window opens: a DoT already ticking on the dummy is named as "standing when the log opens" beside the hits it deals. Whether a hit was carried into a window is decided from the build's own fight, not from this list. An entry without a `time` stands at 0, or at the first event's time when the file opens earlier (a lead-in); either way it stands at a window that opens there. |
@@ -312,7 +312,8 @@ hits in a party fight are evidence of totals only, unless the exporter wrote
 every player's events: what the others put on the target (an armour shred, a
 damage-taken debuff) raised the live damage, and if it is not in the file, a
 correct model reads low beside it. So a fight with `partySize` 1, or a dummy
-with nobody else near, is the useful kind.
+with nobody else near, is the useful kind, and a fight sent to the project
+is complete only when its log says it was solo.
 
 ## Which build
 
@@ -353,11 +354,14 @@ timeline's modification time minus the fight's duration, and the bench says
 so. When sending a fight, select both files.
 
 A `.json` on its own is a **summary-only log**: per-skill totals, no events.
-It can travel with a submission as evidence of totals, and `bench verify`
-refuses it, because its per-skill rows are filed under the skill that STARTED
-each hit (a status's ticks under the skill that applied it, a pet's swings
-under the skill that summoned it) and sum every target - they cannot be joined
-to the bench's per-hit lines.
+A fight sent to the project with nothing else is incomplete, and `bench
+verify` refuses it, because its per-skill rows are filed under the id that
+dealt each hit - a status's ticks under the status's own id, a pet's actions
+under the pet's own skill (the first summary sent filed its rows under
+`Infusion_Bee_DPS_Dot`, `Shield_OrbitWater_S1_OrbStatus` and the totem's
+`Halos_Totem_SummonPassive`, not under the skills that applied or summoned
+them) - and sum every target: they cannot be joined to the bench's per-hit
+lines.
 
 A rift recap is not read in v1: `recap_<id>.json` (`"kind": "rift-recap"`, a
 rift's gate and boss phases in one record) and its `recap_<id>.json.timeline`
@@ -384,8 +388,9 @@ These are true of every Wink file, and the bench says the ones that apply:
 - The SUMMARY leaves out dodged and invulnerable hits; the timeline keeps them
   as `avoided`, amount 0. A blocked hit is still `damage`, with
   `outcome` `Blocked` or the blocker's id.
-- The summary writes no target level, and its per-skill ids are origin ids
-  (above).
+- The summary writes no target level, and its per-skill ids are the ids
+  that dealt each hit - a status's own, a pet's own skill (above) - not the
+  skill that started it.
 
 When both files are read, the bench folds the timeline's damage by `origin`
 and compares it with the summary per skill, and says where the two differ.
@@ -435,6 +440,55 @@ unchanged.
 | `status_stacks` | `status_stacks` |
 | `status_removed` | `status_off`, extra `reason=<outcome>` |
 | anything else, in the events or in `initial[]` (Wink writes a proc standing at the opening there as `proc_present`) | a row of that kind, which `verify` ignores |
+
+## What a fight sent to the project needs
+
+A fight sent to the project (`bench submit`, the UI's "Send a fight";
+[SUBMITTING.md](SUBMITTING.md) is the player's side of it) is a log and the
+sheet of the build it was fought in, and the bench checks both before
+anything leaves. Of the log it asks four things. Without one of them the
+fight is incomplete: it can still be sent when the player says so, marked
+incomplete, and the bench names the part that is missing.
+
+- **Every hit**: per-event rows, from a `farever-combat-log` or Wink's
+  `.json.timeline`. Wink's `.json` alone is a summary
+  ([below](#winks-own-files)) and is not enough.
+- **A hit of the character's own**: at least one `damage` event whose
+  `source` is `me`.
+- **The character's class**: `character.class` in the header. A Wink
+  timeline names none; its summary beside it does.
+- **A fight known to be solo**: `encounter.partySize` 1 in the header, or a
+  Wink summary that says so. A party fight is incomplete, since what the
+  others did to the target is not in the log ([what a log is evidence
+  of](#what-a-log-is-evidence-of)), and so is a fight that does not say.
+
+The bench also holds the log against the sheet, and refuses a pair that
+does not match - "The character sheet does not match the combat log." - on
+three things:
+
+- the class `character.class` names, against the sheet's (a sheet file that
+  names its own class, with the same class chosen beside it, says the
+  header is the one that is wrong);
+- the level `character.level` names, against the sheet's;
+- the build the character's own events show. The bench reads the `skill`
+  and the `origin` of every event and `initial` entry whose `source` is
+  `me` (from a Wink summary alone, the ids under the character's damage and
+  healing) and traces each through the game's data to what grants it: a
+  weapon, a talent node, a prayer, class skill or conduit, an infusion. Only
+  evidence the data leaves no doubt about is held against the sheet. An id
+  that traces to nothing, to a consumable or food, or to a creature is not
+  evidence, and in a fight not known to be solo, neither is a status
+  another player could have put on the character. Nor is what stood before
+  the fight: an `initial` entry, a `status_present`, a change or removal of
+  a status the fight never applied, a hit of a status that stood at the
+  start - they show the build had that part once, not that it fought with
+  it, and may only name a part the sheet left out. A skill used and a
+  status applied during the fight can refuse a sheet.
+
+A log that names no class or no level is held to neither. Write `origin` as
+the game gives it, and every event of the character's own: they are what
+tells the bench which build fought. What the bench asks of the sheet is in
+[CHARACTER-SHEET.md](CHARACTER-SHEET.md#what-a-fight-sent-to-the-project-needs).
 
 ## Sending a fight
 

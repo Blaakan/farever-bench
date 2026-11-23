@@ -407,7 +407,7 @@ export const isInitialRow = (r) => r?.event === 'status_on' && parseExtra(r.extr
 // The parsed log and its rows for a capture path, or null when the file is a
 // probe CSV. Throws CombatLogError - the reader's sentence when the file
 // cannot be read, and the refusal of a summary on its own: its rows are
-// totals under origin ids, and every reader here needs rows.
+// per-skill totals over every target, and every reader here needs rows.
 //
 // `heroKinds`: the unit ids a player can be (the game's classes, from an
 // engine), for a caller that has one at hand - a uid of such a kind is a

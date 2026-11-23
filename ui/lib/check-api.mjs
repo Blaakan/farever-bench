@@ -42,8 +42,9 @@
 // and the modkit dump asks for its class.
 //
 // THE SUBMIT block holds "Send a fight" (/api/submit/*) to src/submit.mjs and
-// to its own promises: a preview of the documented examples names nobody in
-// the manual route's title, the bundle is the fixed entries and its manifest
+// to its own promises: a preview of the documented examples (the Warrior's
+// sheet and its combat log, a complete pair) names nobody in the manual
+// route's title, the bundle is the fixed entries and its manifest
 // carries the SHA-256 of the delete token, never the token, a send needs
 // consent and a held preview, uploads the zip once - byte for byte, as
 // <id>.zip, through pCloud's uploadtolink with the link's code, the uploader
@@ -65,18 +66,20 @@
 // door; the preview takes the file routes' 40 MB and the others 1 MB; and a
 // server bound beyond this machine refuses every one of them - one started
 // here configured so (host 0.0.0.0) while it listens on 127.0.0.1 alone,
-// so no port opens to the network. Send refuses a sheet of another class
-// than the log's by the module's rule, as `bench submit --send` does; it
-// sends one a file that names its
-// own class was vouched for by the class chosen beside it, never a modkit
-// dump read as the class chosen for it; and Save .zip still saves either.
-// Every report line a reader warns of carries the module's `warn`. The build
-// in the editor goes as what its pins state, written by the module - an
-// empty slot nobody pinned is not recorded - and the page is told when it
-// wears nothing, none of the weapons the log's character fought with, or
-// holds what no pin states. pCloud is a stand-in server on 127.0.0.1 started
-// here (FAREVER_BENCH_UPLOAD_LINK), never the real one, and the receipts a
-// run makes the bench keep go with it.
+// so no port opens to the network. A build the game did not export - the
+// build in the editor (`sheet.editor`), a sheet that names no exporter or
+// names farever-bench, a bare loadout - is a 400 in the module's words, its
+// parts as data, and nothing is held. A sheet that does not match its log
+// (another class, another level) is previewed with the refusal first and no
+// form, and refused by Send and by Save .zip alike; one a file that names
+// its own class was vouched for by the class chosen beside it is sent, never
+// a modkit dump read as the class chosen for it. An incomplete fight says
+// what it leaves out, is refused by Send without `incomplete: true` (409,
+// what is missing as data) and goes with it as <id>.incomplete.zip. Every
+// report line a reader warns of carries the module's `warn`. pCloud is a
+// stand-in server on 127.0.0.1 started here (FAREVER_BENCH_UPLOAD_LINK),
+// never the real one, and the receipts a run makes the bench keep go with
+// it.
 // ---------------------------------------------------------------------------
 
 import http from 'node:http';
@@ -1765,21 +1768,28 @@ try {
   // --- submit: "Send a fight" ----------------------------------------------
   // /api/submit/* is `bench submit` behind five routes: the files travel once,
   // to the preview, and the bundle the server keeps is what Save .zip saves
-  // and Send sends. The fixtures are the documented examples (a Warrior's
-  // sheet and the Warrior "Tester"'s log) and a synthetic modkit dump built
-  // from a catalog row. Nothing reaches pCloud: FAREVER_BENCH_UPLOAD_LINK is
-  // 'none', and then the stand-in below.
+  // and Send sends. The fixtures are the documented examples (the Warrior's
+  // sheet an exporter wrote, and the Warrior "Tester"'s log of that build: a
+  // complete pair), sheets written from it here, and a synthetic modkit dump.
+  // Nothing reaches pCloud: FAREVER_BENCH_UPLOAD_LINK is 'none', and then the
+  // stand-in below.
   {
     const sub = (route, body) => api(`/api/submit/${route}`, body);
     const logBytes = readFileSync(join(ROOT, 'docs', 'examples', 'combat-log.jsonl'));
-    const minimalText = readFileSync(join(ROOT, 'docs', 'examples', 'sheet-minimal.json'), 'utf8');
+    const warriorText = readFileSync(join(ROOT, 'docs', 'examples', 'sheet-warrior.json'), 'utf8');
     const fight = (extra = {}) => ({
-      sheet: { file: { name: 'sheet-minimal.json', text: minimalText } },
+      sheet: { file: { name: 'sheet-warrior.json', text: warriorText } },
       log: { name: 'combat-log.jsonl', base64: logBytes.toString('base64'), mtimeMs: 1792324809200 },
       ...extra,
     });
-    // Every name the fixtures carry: the log's character, the full sheet's,
-    // the page's default.
+    // The Warrior's sheet with a change, as a file part.
+    const warriorWith = (change) => {
+      const s = JSON.parse(warriorText);
+      change(s);
+      return { file: { name: 'sheet-warrior.json', text: JSON.stringify(s, null, 2) } };
+    };
+    // Every name the fixtures carry: the log's character, the sheets', the
+    // page's default.
     const NAMES = ['Tester', 'Example', 'Bencher'];
     const named = (text) => NAMES.filter((n) => new RegExp(`\\b${n}\\b`).test(String(text ?? '')));
     const entriesOf = (b64) => {
@@ -1791,13 +1801,16 @@ try {
     process.env.FAREVER_BENCH_UPLOAD_LINK = 'none';
     const pv = await sub('preview', fight({ note: 'Battle Shout was up the whole time.' }));
     const p = pv.data;
-    check('submit: a preview of docs/examples (minimal sheet, combat log, a note) is the manual route\'s title, the files with their sizes, and the report',
+    check('submit: a preview of docs/examples (the Warrior\'s sheet, its combat log, a note) is the manual route\'s title, the files with their sizes, and the report',
       pv.status === 200 && /^[0-9a-f]{32}$/.test(p.previewId) && /^Data submission: Warrior 25 vs Dummy, Normal \([0-9a-f]{8}\)$/.test(p.title)
       && !('body' in p)
       && JSON.stringify(p.files?.map((f) => f.name)) === '["manifest.json","sheet.json","combat-log.jsonl","note.txt"]'
       && p.files.every((f) => Number.isInteger(f.bytes) && f.bytes > 0) && p.report?.length > 10 && p.formUrl?.startsWith(FORM)
       && p.problems?.length === 0 && Date.parse(p.expiresAt) > Date.now(),
       `HTTP ${pv.status} ${JSON.stringify(p).slice(0, 200)}`);
+    check('submit: ...the pair is complete and matches: complete true, nothing missing, no refusal',
+      p.complete === true && JSON.stringify(p.missing) === '[]' && p.refusal === null && p.sendRefused === null,
+      JSON.stringify({ complete: p.complete, missing: p.missing, refusal: p.refusal }).slice(0, 200));
     check('submit: ...its title names nobody and carries no note',
       named(p.title).length === 0 && !/Battle Shout/.test(p.title ?? ''), named(p.title).join(', '));
     check('submit: ...with no upload link it says upload: false, and the report opens on the manual route',
@@ -1813,6 +1826,14 @@ try {
       offSend.status === 409
       && offSend.data.error === `Send is off in this copy of the bench (no upload link is set) - save the .zip and attach it to a new issue: ${p.formUrl}`,
       `HTTP ${offSend.status} ${offSend.data.error}`);
+    // An incomplete fight in such a copy: the way on is the manual route,
+    // not "upload it anyway" - the link is asked before the gate.
+    const offThin = (await sub('preview', fight({ sheet: warriorWith((s) => { delete s.gear.Slot_Head; }) }))).data;
+    const offThinSend = await sub('send', { previewId: offThin.previewId, consent: true });
+    check('submit: ...an incomplete fight\'s Send in it is the same no-upload-link 409, with no incomplete, no missing and no "Upload it anyway"',
+      offThin.complete === false && offThinSend.status === 409 && offThinSend.data.error === `Send is off in this copy of the bench (no upload link is set) - save the .zip `
+        + `and attach it to a new issue: ${offThin.formUrl}` && !('incomplete' in offThinSend.data) && !('missing' in offThinSend.data),
+      `HTTP ${offThinSend.status} ${JSON.stringify(offThinSend.data).slice(0, 200)}`);
 
     // THE BUNDLE: the fixed entries, and a manifest that names the delete
     // token by its SHA-256 alone.
@@ -1830,132 +1851,53 @@ try {
     check('submit: ...its manifest names the delete token by its SHA-256 (deleteTokenSha256), and carries no token',
       /^[0-9a-f]{64}$/.test(manifest?.deleteTokenSha256 ?? '') && !('deleteToken' in (manifest ?? {})),
       JSON.stringify(manifest?.deleteTokenSha256 ?? null));
+    check('submit: ...and says the fight is complete (complete, missing), as the preview did',
+      manifest?.complete === true && JSON.stringify(manifest?.missing) === '[]', JSON.stringify({ complete: manifest?.complete, missing: manifest?.missing }));
     check('submit: ...the files the preview listed, at the sizes it gave',
       ent && p.files.every((f) => Buffer.byteLength(ent[f.name] ?? '', 'utf8') === f.bytes), JSON.stringify(p.files));
-    check('submit: ...the character is "Submitter" in the log, the note is the player\'s',
+    check('submit: ...the character is "Submitter" in the log and the sheet, the note is the player\'s',
       ent && /"Submitter"/.test(ent['combat-log.jsonl']) && named(ent['combat-log.jsonl']).length === 0
-      && ent['note.txt'] === 'Battle Shout was up the whole time.\n', ent ? named(ent['combat-log.jsonl']).join(', ') : '');
+      && JSON.parse(ent['sheet.json']).character?.name === 'Submitter' && named(ent['sheet.json']).length === 0
+      && ent['note.txt'] === 'Battle Shout was up the whole time.\n', ent ? named(ent['combat-log.jsonl'] + ent['sheet.json']).join(', ') : '');
     const bz2 = await sub('bundle', { previewId: p.previewId });
     check('submit: the bundle is fetched again as the same bytes', bz2.status === 200 && bz2.data.base64 === bz.data.base64);
 
-    // THE EDITOR'S BUILD, and keeping the name.
-    const ed = await sub('preview', { sheet: { editor: { loadout: bare('Warrior'), name: 'Bencher', rank: 3 } }, log: fight().log });
-    const edEnt = ed.status === 200 ? entriesOf((await sub('bundle', { previewId: ed.data.previewId })).data.base64) : null;
-    const edSheet = JSON.parse(edEnt?.['sheet.json'] ?? 'null');
-    check('submit: the build in the editor is a sheet like a file: a Warrior 25 whose name is "Submitter" in sheet.json and not in the form\'s title',
-      ed.status === 200 && /^Data submission: Warrior 25 vs Dummy/.test(ed.data.title) && edSheet?.character?.name === 'Submitter'
-      && edSheet?.character?.class === 'Warrior' && named(ed.data.title).length === 0,
-      `HTTP ${ed.status} ${ed.data.error ?? JSON.stringify(edSheet?.character)}`);
-    check('submit: ...written by the module from the editor input, so the manifest says it came from the editor (bench-editor)',
-      JSON.parse(edEnt?.['manifest.json'] ?? '{}').sheet?.sourceFormat === 'bench-editor',
-      JSON.stringify(JSON.parse(edEnt?.['manifest.json'] ?? '{}').sheet?.sourceFormat));
-    const kept = await sub('preview', { sheet: { editor: { loadout: bare('Warrior'), name: 'Bencher', rank: 3 } }, log: fight().log, keepName: true });
+    // KEEPING THE NAME.
+    const kept = await sub('preview', fight({ keepName: true }));
     const keptEnt = kept.status === 200 ? entriesOf((await sub('bundle', { previewId: kept.data.previewId })).data.base64) : null;
     check('submit: keepName keeps the name in the zip\'s files only - sheet.json and the log\'s header, never the form\'s title',
-      kept.status === 200 && JSON.parse(keptEnt?.['sheet.json'] ?? '{}').character?.name === 'Bencher' && /"Tester"/.test(keptEnt?.['combat-log.jsonl'] ?? '')
+      kept.status === 200 && JSON.parse(keptEnt?.['sheet.json'] ?? '{}').character?.name === 'Example' && /"Tester"/.test(keptEnt?.['combat-log.jsonl'] ?? '')
       && named(kept.data.title).length === 0 && kept.data.report.some((l) => /^Names: .*kept in sheet\.json and the log's header, as you asked\./.test(l)),
       `HTTP ${kept.status} ${kept.data.error ?? kept.data.report?.find((l) => l.startsWith('Names:'))}`);
 
-    // THE EDITOR'S BUILD GOES AS WHAT ITS PINS STATE, written by the module
-    // (charsheet.mjs pinnedSheet, the rule `bench submit` writes a typed
-    // build by): a pinned slot is recorded - an empty one as empty - and a
-    // slot nobody pinned is "not recorded", never "recorded empty", whatever
-    // the editor holds there. And the page is told when the build wears
-    // nothing, none of the weapons whose skills the log's character used, or
-    // holds what no pin states. The log is the Warrior "Tester"'s, who fought
-    // with GA_Craft (its skills are in the log); GA_Demon is another great axe.
+    // A BUILD THE GAME DID NOT EXPORT is the module's 400 - "The build was
+    // not exported from the game.", the reason and what to do - with its
+    // parts as data (`notExported`, `refusal`), and nothing is held: the
+    // build in the editor, whatever else the body carries; a sheet that
+    // names no exporter (the minimal example); one farever-bench wrote; a
+    // bare loadout.
     {
-      const sheetOf = async (pv) => (pv.status === 200
-        ? JSON.parse(entriesOf((await sub('bundle', { previewId: pv.data.previewId })).data.base64)?.['sheet.json'] ?? 'null') : null);
-      const NO_PINS = { gear: [], augments: [], skills: [], runes: [], talents: false, infusions: [] };
-      const editorFight = (loadout, pins) => ({ sheet: { editor: { loadout, pins, name: 'Bencher', rank: null } }, log: fight().log });
-      const combat = witness.cat.combatSlots().length;
-
-      const naked = await sub('preview', editorFight(bare('Warrior'), NO_PINS));
-      const nakedSheet = await sheetOf(naked);
-      check('submit: an empty editor build with no pins records no slot, no tree, no rune and no skill bar - each is a gap, not "recorded empty"',
-        naked.status === 200 && nakedSheet && Object.keys(nakedSheet.gear ?? {}).length === 0
-        && !('talents' in nakedSheet) && !('runes' in nakedSheet) && !('classSkills' in nakedSheet) && !('weaponSkillRanks' in nakedSheet)
-        && naked.data.report.some((l) => l.includes(`Gap: ${combat} gear slots are not recorded`)),
-        `HTTP ${naked.status} ${naked.data.error ?? JSON.stringify(nakedSheet).slice(0, 160)}`);
-      check('submit: ...and the page is told it wears nothing, first among the problems and in the report',
-        /^the build in the editor wears nothing - is it the build this fight was fought in\?/.test(naked.data.problems?.[0] ?? '')
-        && naked.data.report.some((l) => l.startsWith('Problem: the build in the editor wears nothing')) && naked.data.sendRefused === null,
-        JSON.stringify(naked.data.problems).slice(0, 200));
-
-      const axe = witness.cat.itemById.get('GA_Craft');
-      const sockets = axe ? witness.cat.socketsFor(axe) : [];
-      const craft = await sub('preview', editorFight(bare('Warrior', { Slot_Weapon1: { item: 'GA_Craft', stars: 0 } }),
-        { ...NO_PINS, gear: ['Slot_Weapon1', 'Slot_Head'], augments: sockets.length > 1 ? [`Slot_Weapon1/${sockets[0]}`] : [] }));
-      const craftSheet = await sheetOf(craft);
-      const own = (craft.data.problems ?? []).filter((x) => /the build in the editor|a sheet records/.test(x));
-      check('submit: a worn piece is recorded, a slot pinned empty is null, and the slots nobody pinned are absent',
-        craft.status === 200 && JSON.stringify(Object.keys(craftSheet?.gear ?? {}).sort()) === '["Slot_Head","Slot_Weapon1"]'
-        && craftSheet.gear.Slot_Weapon1?.item === 'GA_Craft' && craftSheet.gear.Slot_Weapon1.upgrade === 0 && craftSheet.gear.Slot_Head === null
-        && !('flawless' in craftSheet.gear.Slot_Weapon1) && !('infusion' in craftSheet.gear.Slot_Weapon1),
-        `HTTP ${craft.status} ${craft.data.error ?? JSON.stringify(craftSheet?.gear).slice(0, 200)}`);
-      check(`submit: ...a piece's sockets go whole once one is pinned - the ${sockets.length - 1} left open said (by the module) to be sent as empty - and GA_Craft is the log's weapon, so no other problem`,
-        sockets.length > 1 && JSON.stringify(craftSheet?.gear?.Slot_Weapon1?.sockets) === '[]' && own.length === 1
-        && own[0] === `Slot_Weapon1: a sheet records a piece's sockets whole, so ${sockets.slice(1).join(' and ')}, which no pin held, `
-          + `${sockets.length === 2 ? 'is' : 'are'} sent as empty`,
-        `${JSON.stringify(sockets)} ${JSON.stringify(own)}`);
-
-      // Held and pinned by nothing - what Apply to editor leaves behind: not
-      // recorded, and the page is told.
-      const loose = await sub('preview', editorFight(bare('Warrior', { Slot_Weapon1: { item: 'GA_Craft', stars: 0 } }), NO_PINS));
-      const looseSheet = await sheetOf(loose);
-      check('submit: a piece the editor holds and no pin states goes as not recorded, and the page is told what no pin states',
-        loose.status === 200 && looseSheet && !('Slot_Weapon1' in (looseSheet.gear ?? {}))
-        && (loose.data.problems ?? []).some((x) => /^the build in the editor holds what no pin states - a piece \(Slot_Weapon1\) - and that goes as not recorded/.test(x)),
-        `HTTP ${loose.status} ${loose.data.error ?? JSON.stringify(loose.data.problems).slice(0, 220)}`);
-
-      const demon = await sub('preview', editorFight(bare('Warrior', { Slot_Weapon1: { item: 'GA_Demon', stars: 0 } }), { ...NO_PINS, gear: ['Slot_Weapon1'] }));
-      check('submit: an editor build wearing none of the weapons whose skills the log\'s character used is told so, naming them',
-        demon.status === 200 && /^the log's character used GA_Craft_\w+(, GA_Craft_\w+)* - skills of GA_Craft - and no weapon the build in the editor wears grants them: is it the build/
-          .test(demon.data.problems?.[0] ?? ''), `HTTP ${demon.status} ${demon.data.error ?? demon.data.problems?.[0]}`);
-
-      const { data: warCat } = await api(`/api/catalog?class=Warrior&level=${MAX_LEVEL}`);
-      const hat = warCat.slots?.Slot_Head?.[0]?.id;
-      const bareHead = await sub('preview', editorFight(bare('Warrior', { Slot_Head: { item: hat, stars: 0 } }), { ...NO_PINS, gear: ['Slot_Head'] }));
-      check('submit: ...and one that wears no weapon at all is told that',
-        !!hat && bareHead.status === 200 && /^the build in the editor wears no weapon - /.test(bareHead.data.problems?.[0] ?? ''),
-        `${hat} HTTP ${bareHead.status} ${bareHead.data.error ?? bareHead.data.problems?.[0]}`);
-
-      const badPins = await sub('preview', editorFight(bare('Warrior'), { ...NO_PINS, gear: 'Slot_Head' }));
-      check('400: submit preview of the editor\'s build with pins that are not the pins\' shape',
-        badPins.status === 400 && /^sheet\.editor\.pins\.gear must be a list of ids, not "Slot_Head"$/.test(badPins.data.error ?? ''),
-        `HTTP ${badPins.status} ${badPins.data.error}`);
-
-      // AN IMPORT SENT FROM THE EDITOR states what its FILE stated of each
-      // piece (/api/import's `pieces`, charsheet.mjs recordedPieces), never
-      // what the loadout filled in: the same sheet sent as a file and from
-      // the editor packs the same pieces (review: the editor sent the row
-      // rarity and the 0 stars sheet-minimal never recorded, and dropped the
-      // Flawless flags sheet-full did). Item levels aside: they are what the
-      // game showed beside the build, which a loadout has no place for.
-      const noILevel = (gear) => JSON.stringify(Object.fromEntries(Object.entries(gear ?? {}).map(([s, e]) => [s, e && Object.fromEntries(Object.entries(e).filter(([k]) => k !== 'iLevel'))])));
-      for (const name of ['sheet-minimal.json', 'sheet-full.json']) {
-        const text = readFileSync(join(ROOT, 'docs', 'examples', name), 'utf8');
-        const imported = (await api('/api/import', { file: { name, text } })).data;
-        const ip = imported.pins ?? {};
-        const asFile = await sub('preview', fight({ sheet: { file: { name, text } }, ...(imported.unit !== 'Warrior' ? { sheetOptions: { class: imported.unit } } : {}) }));
-        const asEditor = await sub('preview', {
-          sheet: { editor: { loadout: imported.loadout, name: imported.name, rank: imported.rank, pieces: imported.pieces,
-            pins: { gear: ip.gear, augments: ip.augments, skills: ip.skills, runes: ip.runes, talents: ip.talents === true, infusions: ip.infusions } } },
-          log: fight().log,
-        });
-        const [fileSheet, edSheet] = [await sheetOf(asFile), await sheetOf(asEditor)];
-        const gapsOf = (pv) => (pv.data.reportItems ?? []).filter((i) => i.kind === 'sheet:gap').map((i) => i.text).join('\n');
-        check(`submit: ${name} imported and sent from the editor states the pieces the file did, and leaves open what it left open (/api/import's pieces)`,
-          asFile.status === 200 && asEditor.status === 200 && imported.pieces && typeof imported.pieces === 'object'
-          && noILevel(fileSheet?.gear) === noILevel(edSheet?.gear) && gapsOf(asFile) === gapsOf(asEditor),
-          `file HTTP ${asFile.status} editor HTTP ${asEditor.status} ${asEditor.data.error ?? ''} ${noILevel(fileSheet?.gear).slice(0, 120)} | ${noILevel(edSheet?.gear).slice(0, 120)}`);
+      const HEADLINE = 'The build was not exported from the game.';
+      const REMEDY = 'Give the character sheet your in-game exporter wrote, or a modkit inventory dump.';
+      const minimalText = readFileSync(join(ROOT, 'docs', 'examples', 'sheet-minimal.json'), 'utf8');
+      const cases = [
+        ['the build in the editor', { sheet: { editor: { loadout: bare('Warrior'), name: 'Bencher', rank: 3 } }, log: fight().log }, 'bench-editor'],
+        ['the build in the editor beside a sheet file', fight({ sheet: { file: fight().sheet.file, editor: { loadout: bare('Warrior') } } }), 'bench-editor'],
+        ['the build in the editor, with no log', { sheet: { editor: { loadout: bare('Warrior') } } }, 'bench-editor'],
+        ['docs/examples/sheet-minimal.json, which names no exporter', fight({ sheet: { file: { name: 'sheet-minimal.json', text: minimalText } } }), 'no-exporter'],
+        ['a sheet whose exporter is farever-bench (any case)', fight({ sheet: warriorWith((s) => { s.source.exporter = ' Farever-Bench '; }) }), 'farever-bench'],
+        ['a bare bench loadout', fight({ sheet: { file: { name: 'loadout.json', text: JSON.stringify(bare('Warrior')) } } }), 'bench-loadout'],
+      ];
+      for (const [what, body, kind] of cases) {
+        const r = await sub('preview', body);
+        const d = r.data;
+        check(`submit: ${what} is not exported from the game - a 400 in the module's words, notExported.kind ${kind}, the refusal as parts, nothing held`,
+          r.status === 400 && d.error?.startsWith(`${HEADLINE} `) && d.error.endsWith(` ${REMEDY}`) && d.notExported?.kind === kind
+          && typeof d.notExported.reason === 'string' && d.error.includes(`${d.notExported.reason.charAt(0).toUpperCase()}${d.notExported.reason.slice(1)}.`)
+          && d.refusal?.kind === 'notExported' && d.refusal.headline === HEADLINE && JSON.stringify(d.refusal.reasons) === JSON.stringify([d.notExported.reason])
+          && d.refusal.remedy === REMEDY && !('previewId' in d),
+          `HTTP ${r.status} ${JSON.stringify(d).slice(0, 240)}`);
       }
-      const badPieces = await sub('preview', { sheet: { editor: { loadout: bare('Warrior', { Slot_Weapon1: { item: 'GA_Craft' } }), pins: { ...NO_PINS, gear: ['Slot_Weapon1'] },
-        pieces: { Slot_Weapon1: { rarity: 'yes' } } } }, log: fight().log });
-      check('400: submit preview of the editor\'s build with pieces that are not /api/import\'s shape',
-        badPieces.status === 400 && /^sheet\.editor\.pieces\.Slot_Weapon1 must be \{level, rarity, stars, flawless, prismatic, infusionStat\}, each true or false/.test(badPieces.data.error ?? ''),
-        `HTTP ${badPieces.status} ${badPieces.data.error}`);
     }
 
     // THE CAPS the dialog holds a file to are the module's, served - and the
@@ -2009,9 +1951,9 @@ try {
       check(`${status}: submit ${what}`, s === status && typeof data.error === 'string' && about.test(data.error) && more(data),
         `HTTP ${s} ${JSON.stringify(data).slice(0, 160)}`);
     };
-    await refusedSubmit('preview with no sheet', 'preview', { log: fight().log }, 400, /^sheet needs one of two things: file .* or editor/);
-    await refusedSubmit('preview with both a sheet file and the editor\'s build', 'preview',
-      fight({ sheet: { file: { name: 'a.json', text: '{}' }, editor: { loadout: bare('Warrior') } } }), 400, /^sheet needs one of two things/);
+    await refusedSubmit('preview with no sheet', 'preview', { log: fight().log }, 400,
+      /^sheet needs a file: the character sheet your exporter wrote, or a modkit inventory dump - \{name, text\} or \{name, base64\}$/);
+    await refusedSubmit('preview with a sheet that carries no file', 'preview', fight({ sheet: { name: 'sheet-warrior.json' } }), 400, /^sheet needs a file: /);
     await refusedSubmit('preview with no combat log (the module\'s sentence)', 'preview', { sheet: fight().sheet }, 400, /^No combat log was given - a submission carries the fight/);
     await refusedSubmit('preview of a log whose base64 is not base64', 'preview', fight({ log: { name: 'x.jsonl', base64: '#not base64#' } }), 400, /^log\.base64 is not base64$/);
     await refusedSubmit('preview with keepName that is not a boolean', 'preview', fight({ keepName: 'yes' }), 400, /^keepName must be true or false, not "yes"$/);
@@ -2039,9 +1981,11 @@ try {
     // A DUMP OF THE LOG'S OWN CHARACTER IN A CLASS ITS WEAPONS FIT is read in
     // the log's class, and the report says so - the module's rule
     // (charsheet.mjs dumpClassFromLog), `bench submit`'s and `bench verify`'s.
-    const { data: warriorCat } = await api(`/api/catalog?class=Warrior&level=${MAX_LEVEL}`);
+    // It wears the log's weapon, so it matches; and a dump is incomplete -
+    // its level is guessed, and it holds no talent, rune or skill pick - which
+    // the preview says, its names with it.
     const warDump = JSON.stringify({ character: 'Tester', bankSlots: 0, bank: [], bags: [], equipped: [
-      { kind: warriorCat.slots.Slot_Weapon1[0].id, level: MAX_LEVEL, upgrade: 0, rarity: -1, count: 1, class: 'st.item.Weapon',
+      { kind: 'GA_Craft', level: MAX_LEVEL, upgrade: 0, rarity: -1, count: 1, class: 'st.item.Weapon',
         infusion: null, infusionStat: null, prismatic: false, flawless: false },
     ] });
     const fromLog = await sub('preview', fight({ sheet: { file: { name: 'farever-inventory-Tester.json', text: warDump } } }));
@@ -2050,11 +1994,19 @@ try {
       && (fromLog.data.problems ?? []).some((x) => /^a modkit dump names no class: it is read as a Warrior - the class the fight's log gives the dump's own character/.test(x))
       && fromLog.data.report.some((l) => /^Problem: a modkit dump names no class: it is read as a Warrior/.test(l)),
       `HTTP ${fromLog.status} ${fromLog.data.error ?? JSON.stringify(fromLog.data.problems).slice(0, 200)}`);
+    check('submit: ...and it is incomplete: complete false, what it leaves out (its level first), the names and the form\'s title saying so',
+      fromLog.data.complete === false && fromLog.data.missing?.[0]?.part === 'sheet.level'
+      && fromLog.data.missing.every((x) => typeof x.part === 'string' && typeof x.text === 'string' && named(x.text).length === 0)
+      && /-incomplete\.zip$/.test(fromLog.data.zipName ?? '') && /^Data submission: Warrior 25 vs Dummy, Normal \(incomplete\) \([0-9a-f]{8}\)$/.test(fromLog.data.title ?? ''),
+      JSON.stringify({ missing: fromLog.data.missing, zipName: fromLog.data.zipName, title: fromLog.data.title }).slice(0, 300));
+    // ...and one of a class its weapons do not fit, read as the class chosen
+    // for it: the log names another, and the class chosen for a dump vouches
+    // for nothing - the preview answers, with the refusal and no form.
     const asClass = await sub('preview', fight({ sheet: { file: { name: 'farever-inventory-Tester.json', text: dump } }, sheetOptions: { class: 'Rogue', level: MAX_LEVEL } }));
-    check('submit: ...and previewed again with sheetOptions.class, it packs - the dump\'s character name not in the form\'s title, the log\'s class said',
-      asClass.status === 200 && /^Data submission: Rogue 25 vs Dummy/.test(asClass.data.title) && named(asClass.data.title).length === 0
-      && asClass.data.logClass === 'Warrior',
-      `HTTP ${asClass.status} ${asClass.data.error ?? asClass.data.title} ${asClass.data.logClass}`);
+    check('submit: ...previewed again with sheetOptions.class, it packs as that class, the log\'s class said - and, the log\'s being another, no form',
+      asClass.status === 200 && asClass.data.refusal?.kind === 'mismatch' && asClass.data.title === null && asClass.data.formUrl === null
+      && asClass.data.logClass === 'Warrior' && /^farever-bench-submission-[0-9a-f]{8}(-incomplete)?\.zip$/.test(asClass.data.zipName ?? ''),
+      `HTTP ${asClass.status} ${asClass.data.error ?? asClass.data.sendRefused} ${asClass.data.logClass}`);
     await refusedSubmit('bundle of a previewId that is not one', 'bundle', { previewId: 'nope' }, 400, /^previewId must be the id \/api\/submit\/preview answered with/);
     await refusedSubmit('bundle of a preview nobody made - in the player\'s words, not the API\'s `again`', 'bundle', { previewId: 'a'.repeat(32) }, 404,
       /^No preview with that id is held: .* - the files are to be previewed again, and a bundle whose send was not answered is built again from its receipt as the same submission$/,
@@ -2493,44 +2445,95 @@ try {
         && uploads().length === heardOnWay && onWayDone.status === 200 && keptNow(onWay.id)?.sentAt === onWayDone.data.receipt?.sentAt,
         `receipt ${onWayReceipt?.receipt?.sentAt}; delete HTTP ${onWayDelete.status} ${onWayDelete.data.error ?? ''}; send HTTP ${onWayDone.status}`);
 
-      // A SHEET OF ANOTHER CLASS THAN THE LOG'S is not sent - the module's
-      // sendRefusal, the rule `bench submit --send` asks, and `bench verify`
-      // will not price the pair - but Save .zip still saves it. The full
-      // example sheet is a Rogue's.
+      // AN INCOMPLETE FIGHT goes only on the player's say-so: the preview
+      // says what it leaves out (the module's verdict), Send without
+      // `incomplete: true` is the module's 409 with the list as data -
+      // nothing written, nothing sent - and with it the zip goes as
+      // <id>.incomplete.zip. The Warrior's sheet with its helmet left out
+      // records one slot less.
+      const partial = (await sub('preview', fight({ sheet: warriorWith((s) => { delete s.gear.Slot_Head; }) }))).data;
+      check('submit: a sheet that leaves a slot out is incomplete - complete false, the slot said, the names and the form\'s title saying so',
+        partial.complete === false && JSON.stringify(partial.missing) === JSON.stringify([{ part: 'sheet.slots', text: 'combat slots: Slot_Head' }])
+        && partial.refusal === null && partial.sendRefused === null
+        && partial.zipName === `farever-bench-submission-${partial.id?.slice(0, 8)}-incomplete.zip`
+        && partial.title === `Data submission: Warrior 25 vs Dummy, Normal (incomplete) (${partial.id?.slice(0, 8)})`,
+        JSON.stringify({ complete: partial.complete, missing: partial.missing, zipName: partial.zipName, title: partial.title }).slice(0, 300));
+      const heardPartial = seen.length;
+      const gated = await sub('send', { previewId: partial.previewId, consent: true });
+      check('submit: ...Send without incomplete: true is a 409 that lists it, with incomplete and missing as data - the stand-in hears nothing, no receipt is kept',
+        gated.status === 409 && gated.data.error === 'This fight is incomplete:\n  combat slots: Slot_Head\nUpload it anyway to send it marked incomplete.'
+        && gated.data.incomplete === true && JSON.stringify(gated.data.missing) === JSON.stringify(partial.missing)
+        && seen.length === heardPartial && keptNow(partial.id) === null && !('receipt' in gated.data),
+        `HTTP ${gated.status} ${JSON.stringify(gated.data).slice(0, 200)}`);
+      await refusedSubmit('send with incomplete that is not true or false', 'send', { previewId: partial.previewId, consent: true, incomplete: 'yes' }, 400,
+        /^Nothing was sent: incomplete must be true or false, not "yes"$/);
+      const partialZip = await sub('bundle', { previewId: partial.previewId });
+      const partialSent = await sub('send', { previewId: partial.previewId, consent: true, incomplete: true });
+      const partialPost = uploads().at(-1);
+      check('submit: ...Save .zip saves it under its -incomplete name, and with incomplete: true it is sent - uploaded as <id>.incomplete.zip, the same bytes',
+        partialZip.status === 200 && partialZip.data.name === partial.zipName
+        && partialSent.status === 200 && partialSent.data.sent?.uploadedAs === `${partial.id}.incomplete.zip`
+        && partialPost?.fileName === `${partial.id}.incomplete.zip` && partialPost.bytes?.toString('base64') === partialZip.data.base64
+        && JSON.parse(entriesOf(partialZip.data.base64)?.['manifest.json'] ?? '{}').complete === false,
+        `bundle HTTP ${partialZip.status} ${partialZip.data.name}; send HTTP ${partialSent.status} ${JSON.stringify(partialSent.data.sent ?? partialSent.data.error).slice(0, 120)}; ${partialPost?.fileName}`);
+
+      // A SHEET THAT DOES NOT MATCH ITS LOG goes on no route - the module's
+      // content rule (sendRefusal), the one `bench submit` asks, and `bench
+      // verify` will not price the pair: the preview answers, with the
+      // refusal first and as parts, and names no form; Send and Save .zip
+      // are each a 409 with its sentence. The full example sheet is a
+      // Rogue's.
+      const NO_MATCH = 'The character sheet does not match the combat log.';
+      const MATCH_REMEDY = 'Send the sheet of the build this fight was fought in.';
       const fullText = readFileSync(join(ROOT, 'docs', 'examples', 'sheet-full.json'), 'utf8');
       const heardBefore2 = seen.length;
       const rogue = (await sub('preview', fight({ sheet: { file: { name: 'sheet-full.json', text: fullText } } }))).data;
-      check('submit: a Rogue\'s sheet with a Warrior\'s log - the preview says Send refuses it, in the module\'s words, first in the report, '
+      const rogueRemedy = `${MATCH_REMEDY} If the log's header is the one that is wrong, choosing Rogue as the class beside the sheet file says so, and the pair is not refused.`;
+      check('submit: a Rogue\'s sheet with a Warrior\'s log - the preview says it does not match, in the module\'s words, first in the report, '
         + 'with the app\'s remedy: the class chosen beside the sheet file',
-        rogue.upload === true && /^The sheet is a Rogue and the fight's log names its character a Warrior, so it is not sent: .*\.$/.test(rogue.sendRefused ?? '')
-        && / If the log's header is the one that is wrong, choosing Rogue as the class beside the sheet file says so, and it is sent\.$/.test(rogue.sendRefused ?? '')
+        rogue.upload === true && rogue.sendRefused === `${NO_MATCH} The sheet is a Rogue, the log's character is a Warrior. ${rogueRemedy}`
         && !/--class/.test(rogue.sendRefused ?? '')
         && rogue.report?.[0] === `Problem: ${rogue.sendRefused}` && rogue.reportItems?.[0]?.kind === 'refused' && rogue.logClass === 'Warrior',
         `${rogue.sendRefused} / ${rogue.report?.[0]} / ${rogue.reportItems?.[0]?.kind}`);
+      check('submit: ...the refusal as parts (kind mismatch, the headline, each reason, what to do) - and no form: no title, no formUrl, no form address in the report',
+        JSON.stringify(rogue.refusal) === JSON.stringify({ kind: 'mismatch', headline: NO_MATCH, reasons: ['the sheet is a Rogue, the log\'s character is a Warrior'], remedy: rogueRemedy })
+        && rogue.title === null && rogue.formUrl === null && !rogue.report?.some((l) => l.includes(FORM))
+        && rogue.report?.some((l) => /^The manual route \(Save \.zip, then the GitHub form\) refuses this bundle as well: a sheet that does not match its log goes on no route\.$/.test(l)),
+        JSON.stringify({ refusal: rogue.refusal, title: rogue.title, formUrl: rogue.formUrl }).slice(0, 300));
       // Every line a reader warns of carries the module's `warn`, the flag
       // the page marks by (and `bench` colours by): every problem, the
-      // refusal, and nothing the report only states.
-      const flagged = (rogue.reportItems ?? []).filter((i) => i.warn === true).map((i) => i.kind);
+      // refusal, and nothing the report only states. (The modkit dump read
+      // in the log's class, above, has a problem.)
+      const warnItems = [...(rogue.reportItems ?? []), ...(fromLog.data.reportItems ?? [])];
+      const flagged = warnItems.filter((i) => i.warn === true).map((i) => i.kind);
       check('submit: the preview\'s report flags what it warns of (`warn`, the module\'s) - the refusal and every problem - and not what Send does or the names line',
         flagged.includes('refused') && flagged.includes('problem')
-        && (rogue.reportItems ?? []).filter((i) => i.kind === 'problem').every((i) => i.warn === true)
-        && (rogue.reportItems ?? []).filter((i) => i.kind === 'names' || i.kind === 'private').every((i) => i.warn === undefined),
-        JSON.stringify((rogue.reportItems ?? []).map((i) => [i.kind, i.warn ?? null])).slice(0, 300));
-      const rogueSend = await sub('send', { previewId: rogue.previewId, consent: true });
+        && warnItems.filter((i) => i.kind === 'problem').every((i) => i.warn === true)
+        && warnItems.filter((i) => i.kind === 'names' || i.kind === 'private' || i.kind === 'manual').every((i) => i.warn === undefined),
+        JSON.stringify(warnItems.map((i) => [i.kind, i.warn ?? null])).slice(0, 300));
+      const rogueSend = await sub('send', { previewId: rogue.previewId, consent: true, incomplete: true });
       const rogueZip = await sub('bundle', { previewId: rogue.previewId });
-      const rogueId = rogueZip.status === 200 ? JSON.parse(entriesOf(rogueZip.data.base64)?.['manifest.json'] ?? '{}').id : null;
-      check('submit: ...Send is a 409 with that sentence: the stand-in hears nothing and no receipt is kept - and Save .zip still saves the bundle',
+      check('submit: ...Send is a 409 with that sentence, incomplete: true or not, and so is Save .zip - the stand-in hears nothing and no receipt is kept',
         rogueSend.status === 409 && rogueSend.data.error === rogue.sendRefused && seen.length === heardBefore2
-        && rogueZip.status === 200 && /^[0-9a-f]{32}$/.test(rogueId ?? '') && keptNow(rogueId) === null,
+        && rogueZip.status === 409 && rogueZip.data.error === rogue.sendRefused && !('base64' in rogueZip.data)
+        && /^[0-9a-f]{32}$/.test(rogue.id ?? '') && keptNow(rogue.id) === null,
         `send HTTP ${rogueSend.status} ${String(rogueSend.data.error ?? '').slice(0, 80)}; ${seen.length - heardBefore2} heard; bundle HTTP ${rogueZip.status}`);
+      // Another level is refused the same way, the reason its own.
+      const lower = (await sub('preview', fight({ sheet: warriorWith((s) => { s.character.level = 20; }) }))).data;
+      const lowerZip = await sub('bundle', { previewId: lower.previewId });
+      check('submit: a sheet of another level than the log\'s character does not match it either - the reason said, and Save .zip refused',
+        lower.refusal?.kind === 'mismatch' && JSON.stringify(lower.refusal.reasons) === JSON.stringify(['the sheet is level 20, the log\'s character is level 25'])
+        && lower.sendRefused === `${NO_MATCH} The sheet is level 20, the log's character is level 25. ${MATCH_REMEDY}`
+        && lowerZip.status === 409 && lowerZip.data.error === lower.sendRefused,
+        `${lower.sendRefused ?? lower.error}; bundle HTTP ${lowerZip.status}`);
       // As on the CLI, a class chosen beside a file that names its own class,
       // naming the same, says the log's header is the one that is wrong: the
       // module decides that when it builds the bundle, and the page passes
       // only what was chosen (sheetOptions).
       const vouched = (await sub('preview', fight({ sheet: { file: { name: 'sheet-full.json', text: fullText } }, sheetOptions: { class: 'Rogue' } }))).data;
-      check('submit: ...unless the class chosen beside a file that names its own class names the same - then the mismatch is a problem that says it is sent, and Send takes it',
-        vouched.sendRefused === null
-        && vouched.problems?.some((x) => /^the sheet is a Rogue and the log's character a Warrior - the class given beside the sheet names the sheet's own, .*so the pair is sent all the same$/.test(x))
+      check('submit: ...unless the class chosen beside a file that names its own class names the same - then the mismatch is a problem that says it is not refused, and Send takes it',
+        vouched.sendRefused === null && vouched.refusal === null && vouched.formUrl?.startsWith(FORM)
+        && vouched.problems?.some((x) => /^the sheet is a Rogue and the log's character a Warrior - the class given beside the sheet names the sheet's own, .*so the pair is not refused$/.test(x))
         && !vouched.problems?.some((x) => /is not sent/.test(x)),
         `${vouched.error ?? vouched.sendRefused} ${JSON.stringify(vouched.problems).slice(0, 160)}`);
       // ...and sent: the module asks its rule again before the request
@@ -2545,11 +2548,11 @@ try {
       // dialog's question starts on included.
       const dumpPair = (await sub('preview', fight({ sheet: { file: { name: 'farever-inventory-Tester.json', text: dump } }, sheetOptions: { class: 'Rogue' } }))).data;
       const heardBefore4 = uploads().length;
-      const dumpSend = dumpPair.previewId ? await sub('send', { previewId: dumpPair.previewId, consent: true }) : null;
+      const dumpSend = dumpPair.previewId ? await sub('send', { previewId: dumpPair.previewId, consent: true, incomplete: true }) : null;
       check('submit: a modkit dump read as the Rogue chosen for it, with a Warrior\'s log, is refused: the class chosen for a dump vouches for nothing - '
         + 'Send is a 409 and the stand-in hears nothing',
-        /^The sheet is a Rogue and the fight's log names its character a Warrior, so it is not sent: .*A modkit dump names no class, so the class chosen for it is the sheet's only word on it, and cannot say the log is the one that is wrong\.$/
-          .test(dumpPair.sendRefused ?? '')
+        dumpPair.sendRefused?.startsWith(`${NO_MATCH} The sheet is a Rogue, the log's character is a Warrior. ${MATCH_REMEDY}`)
+        && dumpPair.sendRefused.endsWith(' A modkit dump names no class, so the class chosen for it is the sheet\'s only word on it, and cannot say the log is the one that is wrong.')
         && dumpSend?.status === 409 && dumpSend.data.error === dumpPair.sendRefused && uploads().length === heardBefore4,
         `${dumpPair.error ?? dumpPair.sendRefused}; send HTTP ${dumpSend?.status}`);
     } finally {

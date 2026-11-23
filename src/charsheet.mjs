@@ -59,8 +59,10 @@
 // write, so the two cannot come to disagree about what a file left open.
 // `pinnedSheet` writes a build somebody STATED (the editor's, the CLI's
 // flags) as a sheet of what they stated, and `recordedPieces` says, of an
-// import, what its file stated of each piece, for an imported build sent
-// from the editor to state no more than the file did.
+// import, what its file stated of each piece. Both were written for a build
+// sent from the editor or typed on `bench submit`; the submission route no
+// longer uses either - it takes only a build the game exported
+// (src/submit.mjs) - and they stay as the writers of a stated build.
 //
 // The class, read once for every caller: `resolveClass` (a class as typed),
 // `logClass` (the class a combat log names its character), `dumpClassFromLog`
@@ -407,8 +409,11 @@ function classSkillTypes(engine) {
   return new Set(['ClassSkill', ...Object.keys(engine.plan.mechanicTypes ?? {})]);
 }
 
-/** The rankable weapon skills a loadout holds, each with the slot that holds it. */
-function heldRankable(engine, loadout) {
+/**
+ * The rankable weapon skills a loadout holds, each with the slot that holds
+ * it. (src/submit.mjs asks it too: a build that holds none needs no ranks.)
+ */
+export function heldRankable(engine, loadout) {
   const { cat, plan } = engine;
   const out = [];
   const seen = new Set();
@@ -1960,9 +1965,13 @@ export function toSheet(engine, loadout, { name = null, rank = null, source = nu
 // pinnedSheet - a build somebody STATED, as a sheet of what they stated
 // =============================================================================
 //
-// The editor's build, or the build `bench submit` was typed with, sent as the
-// character's own. toSheet writes a loadout, and a loadout has no "not
-// stated": every slot left alone is in it empty, every piece at the stars and
+// The editor's build, or the build `bench submit` was typed with, as the
+// character's own. (Written for the submission route when it sent such a
+// build; the submission route no longer uses it - Send takes only a build
+// the game exported, src/submit.mjs - and no command calls it today. It
+// stays as the one writer of a stated build.) toSheet writes a loadout, and
+// a loadout has no "not stated": every slot left alone is in it empty, every
+// piece at the stars and
 // rarity the bench assumes, the tree and the runes empty, every pool at its
 // default picks - and sent like that, all of it went as the character's,
 // recorded: the maintainer held the model against a character with one weapon
@@ -2075,11 +2084,12 @@ export function pinnedSheet(engine, loadout, pins = {}, { name = null, rank = nu
  * readSheet returns fills in what a file left open - a weapon's row rarity,
  * 0 stars - and a build put in the editor by Import and sent from there
  * went with those fills as the character's own, where the same file sent as
- * a file left them open: one sheet, two bundles. The UI's /api/import
- * answers with this beside the loadout, and the page sends it back for the
- * pieces the editor still holds as imported, so the editor's build states
- * what the file did. (A piece's level is stated whenever the loadout holds
- * one: a file that left it out leaves none in the loadout either.)
+ * a file left them open: one sheet, two bundles. That route is gone: the
+ * submission route no longer sends the editor's build (src/submit.mjs takes
+ * only a build the game exported), and /api/import no longer answers with
+ * this; it stays beside pinnedSheet, the writer it feeds. (A piece's level is
+ * stated whenever the loadout holds one: a file that left it out leaves none
+ * in the loadout either.)
  *
  * @param R  readSheet's result
  */

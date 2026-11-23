@@ -20,10 +20,10 @@ import { createEngine, GOALS } from '../src/engine.mjs';
 import { illegalReason, infusionIllegalReason, infusionSets } from '../src/loadout.mjs';
 import { ratingGiven, affixSummary } from '../src/format.mjs';
 import { acceptedBuild } from '../src/drift.mjs';
-import { readSheet, reportItems, recordedPieces, SheetError, benchVersion } from '../src/charsheet.mjs';
+import { readSheet, reportItems, SheetError, benchVersion } from '../src/charsheet.mjs';
 import {
   buildSubmission, reportItems as submitItems, problemsOf, uploadLink, receiptText, parseReceipt, pendingReceipt,
-  sendRefusal, SHEET_MAX_BYTES, LOG_MAX_BYTES, NOTE_MAX, SEND_TIMEOUT_MS,
+  sendRefusal, incompleteRefusal, SHEET_MAX_BYTES, LOG_MAX_BYTES, NOTE_MAX, SEND_TIMEOUT_MS,
   sendSubmission, deleteSubmission,
 } from '../src/submit.mjs';
 import { SubmissionError } from '../src/submission-public.mjs';
@@ -34,7 +34,9 @@ import {
 // A thrown ApiError picks the status; anything else is a bug and reads 500.
 // `extra` is merged into the error body beside the sentence, for the
 // refusals a page can act on rather than only print (`needs: "class"` from
-// /api/import and /api/submit/preview, a send's receipt).
+// /api/import and /api/submit/preview, a build the game did not export as
+// the preview's `notExported` and `refusal`, an incomplete fight's `missing`
+// from /api/submit/send, a send's receipt).
 class ApiError extends Error {
   constructor(status, message, extra = null) { super(message); this.status = status; this.extra = extra; }
 }
@@ -2625,10 +2627,6 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       rank: r.rank,
       loadout: r.loadout,
       pins: r.pins,
-      // Of each piece, what the FILE stated (the loadout fills in what it
-      // left open): the page sends it back with the build in the editor for
-      // the pieces it still holds as imported (/api/submit/preview).
-      pieces: recordedPieces(r),
       report: items.map((i) => i.text),
       reportItems: items,
       dropped: r.dropped,
@@ -2731,42 +2729,50 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
   // read the folder. Asked through this copy's own link only - the module's
   // rule (deleteSubmission), which `bench submit --delete` asks too.
   //
-  // WHAT IS NOT SENT is the module's to say (sendRefusal), the rule `bench
-  // submit --send` asks, and this server keeps no rule of its own: the
-  // preview says its sentence as `sendRefused`, and /send refuses it (409)
-  // before anything is written or sent. Save .zip still saves the bundle,
-  // as --zip does. Three things are refused:
+  // WHAT IS NOT SENT is the module's to say, the rules `bench submit` asks,
+  // and this server keeps no rule of its own. Two refusals stand whatever
+  // the player says, and stop the manual route too:
   //
-  //   - a bundle built again from a receipt whose fight arrived (`again`
-  //     with its sentAt set): sent again, it would only be stored as a
-  //     second copy beside the first;
-  //   - a bundle built again from a receipt written for another upload link
-  //     than this copy's, or when this copy has none: it is sent again where
-  //     it may already be, or not at all;
-  //   - a sheet of another class than the log's: sent, it would be the
-  //     project's evidence for the wrong build - unless the module decided,
-  //     building it, that the class given beside the file
-  //     (`sheetOptions.class`, what --class is to the CLI) names the class
-  //     the file names itself, which says the log's header is the one that
-  //     is wrong. A modkit dump, whose only class is the one chosen for it,
-  //     and the build in the editor are never vouched for.
+  //   - a build the game did not export (buildSubmission's `notExported`):
+  //     the build in the editor (`sheet.editor`, which the dialog no longer
+  //     offers), a build the bench saved, a bare loadout, a sheet the bench
+  //     wrote or one that names no exporter - the bench's own guess at the
+  //     build, which proves nothing about the fight. Nothing is packed: the
+  //     preview is a 400 with the module's sentence and its parts;
+  //   - a sheet that does not match its log (sendRefusal's content rule):
+  //     another class - unless the module decided, building it, that the
+  //     class given beside a file (`sheetOptions.class`, what --class is to
+  //     the CLI) names the class the file names itself, which says the log's
+  //     header is the one that is wrong; a modkit dump, whose only class is
+  //     the one chosen for it, is never vouched for -, another level, or a
+  //     part of the build the fight shows beyond doubt and the sheet records
+  //     otherwise. The preview still answers, so the player sees what was
+  //     read, and says why first (`sendRefused`, `refusal`); /send and
+  //     /bundle refuse it (409), and the preview names no form.
   //
-  // THE BUILD IN THE EDITOR goes as what the editor STATED: its loadout with
-  // the page's pins, written by the module (buildSubmission's editor input,
-  // charsheet.mjs pinnedSheet) by the rule `bench submit` writes a build
-  // typed with flags by. What it is told - it wears nothing, no weapon, or
-  // none of the weapons the log's character fought with, or holds what no
-  // pin states - is the module's too (submit.mjs problemsOf), in the page's
-  // words, as `bench submit` is told it in its own.
+  // Two more are of the receipt a bundle was built again from (`again`), and
+  // stop Send alone - Save .zip still saves the bundle, as --zip does: a
+  // receipt whose fight arrived (sent again, it would only be stored as a
+  // second copy beside the first), and one written for another upload link
+  // than this copy's, or when this copy has none (it is sent again where it
+  // may already be, or not at all).
+  //
+  // And one the player may waive: a fight the module found incomplete
+  // (`complete`, `missing`) is sent only with `incomplete: true` - the
+  // dialog's Upload anyway, --incomplete on the command line - and then as
+  // <id>.incomplete.zip; without it /send is the module's 409
+  // (incompleteRefusal), before anything is written or sent.
 
   const PREVIEW_TTL_MS = 30 * 60 * 1000;
   const PREVIEW_MAX = 8;
   const PREVIEW_ID_RE = /^[0-9a-f]{32}$/;
-  // previewId -> { sub, link, uploadProblem, sendRefused, at, sending,
-  // receipt }, where `link` is the upload link the preview was made with
-  // (null for none) and `receipt` is set once a send of it failed after
-  // leaving: it may have arrived, and the preview is then not dropped for a
-  // newer one.
+  // previewId -> { sub, link, uploadProblem, sendRefused, route, at,
+  // sending, receipt }, where `link` is the upload link the preview was made
+  // with (null for none), `route` is sendRefusal's ('content' when the
+  // manual route is refused too, 'receipt' when Send alone is, null when
+  // nothing is) and `receipt` is set once a send of it failed after leaving:
+  // it may have arrived, and the preview is then not dropped for a newer
+  // one.
   const previews = new Map();
   // previewId -> { at, receipt }: a preview already sent, for the 409 that
   // says so (and hands the first send's receipt back to a page whose answer
@@ -2945,115 +2951,56 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
   }
 
   const isPlain = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
-  const named = (v) => typeof v === 'string' && v !== '';
   const asSentence = (t) => (/[.!?]$/.test(t) ? t : `${t}.`);
 
-  // --- the build in the editor, as what the editor STATED ------------------
-  // A loadout has no "not stated": a slot the editor left alone is in it
-  // empty, the tree and the rune slots empty - and written whole, all of it
-  // went to the project as the character's, recorded ("15 slots recorded
-  // empty, no talent point spent, 0 runes") from a page that opens on an
-  // empty Mage. The page's pins are what the player stated, as `bench
-  // submit`'s flags are, and the module writes the build from them
-  // (buildSubmission's editor input, charsheet.mjs pinnedSheet - one rule
-  // for the CLI and the page): a slot, a piece's infusion, its sockets, a
-  // skill pool, the tree and the rune slots are recorded when pinned, and
-  // left out - not recorded, a gap the sheet report names - when not.
-  //
-  // The pins are checked here for their shape only, so a page that sent a
-  // wrong one is told in this route's words. Absent is no pin at all.
-  function editorPins(p) {
-    const out = { talents: false };
-    if (p != null && !isPlain(p)) {
-      throw new ApiError(400, `sheet.editor.pins must be the page's pins {gear, augments, skills, runes, talents, infusions}, not ${quoted(p)}`);
-    }
-    for (const k of ['gear', 'augments', 'skills', 'runes', 'infusions']) {
-      const v = p?.[k] ?? [];
-      if (!Array.isArray(v) || v.some((x) => typeof x !== 'string')) {
-        throw new ApiError(400, `sheet.editor.pins.${k} must be a list of ids, not ${quoted(p[k])}`);
-      }
-      out[k] = new Set(v);
-    }
-    if (p?.talents != null && typeof p.talents !== 'boolean') {
-      throw new ApiError(400, `sheet.editor.pins.talents must be true or false, not ${quoted(p.talents)}`);
-    }
-    out.talents = p?.talents === true;
-    return out;
-  }
+  // A refusal as the page sets it out: the module's sentence in parts
+  // (`refusal` on its error) - the headline, the reasons, and what to do.
+  const refusalParts = (r) => ({
+    kind: r.kind, headline: r.headline, reasons: [...(r.reasons ?? [])], remedy: r.remedy,
+  });
 
-  // Of a pinned piece, the fields the editor STATES (pinnedSheet's
-  // `pieces`). A piece the editor still holds as an import put it there goes
-  // with what its FILE stated (`sheet.editor.pieces`: charsheet.mjs
-  // recordedPieces, which /api/import answered with and the page sends back
-  // for those pieces alone): the loadout an import fills in what the file
-  // left open - a weapon's row rarity, 0 stars - and those fills are not the
-  // character's. Any other piece was put there by the picker, which writes
-  // the rarity always, the stars when rolled and the level when set, so a
-  // field the entry lacks was not stated and goes as not recorded, never as
-  // the value the bench would assume. Flawless has no control on the page:
-  // stated only where the loadout carries it. The Prismatic flag is not one
-  // of a picker piece's: pinnedSheet states it with a pinned infusion and
-  // only then (the picker's box beside the infusion, unticked, is "not
-  // Prismatic", as `~infusion` with no `!` is on the command line).
-  const PIECE_FIELDS = ['level', 'rarity', 'stars', 'flawless', 'prismatic', 'infusionStat'];
-  function editorPieces(loadout, given) {
-    if (given != null && !isPlain(given)) {
-      throw new ApiError(400, `sheet.editor.pieces must be /api/import's pieces {slot: {level, rarity, ...}}, not ${quoted(given)}`);
+  // buildSubmission's refusal as this route answers it: its status and
+  // sentence, and what it carries that a page acts on - a refusal of the
+  // receipt itself (the module's `receipt` fact), named by the field it came
+  // in; a build the game did not export (`notExported`, and the sentence as
+  // parts, which the dialog sets out as it does a sheet that does not match
+  // its log); the reader's "which class?", as /api/import asks it, with the
+  // class the fight's log names (the module's `logClass` on its refusal:
+  // null when the log names none or does not read), which the dialog offers
+  // first.
+  function packRefused(e) {
+    if (e.receipt === true) return new ApiError(e.status ?? 400, `again: ${e.message}`);
+    if (e.notExported) {
+      return new ApiError(e.status ?? 400, e.message, {
+        notExported: { kind: e.notExported.kind, reason: e.notExported.reason },
+        refusal: refusalParts(e.refusal),
+      });
     }
-    const out = {};
-    for (const [slot, g] of Object.entries(isPlain(loadout.gear) ? loadout.gear : {})) {
-      if (!isPlain(g)) continue;
-      const file = given?.[slot];
-      if (file != null) {
-        if (!isPlain(file) || Object.entries(file).some(([k, v]) => !PIECE_FIELDS.includes(k) || typeof v !== 'boolean')) {
-          throw new ApiError(400, `sheet.editor.pieces.${slot} must be {${PIECE_FIELDS.join(', ')}}, each true or false, not ${quoted(file)}`);
-        }
-        out[slot] = { ...file };
-        continue;
-      }
-      out[slot] = {
-        level: Number.isInteger(g.level),
-        rarity: named(g.rarity),
-        stars: Number.isInteger(g.stars),
-        flawless: typeof g.flawless === 'boolean',
-      };
-    }
-    return out;
+    const asked = classAsked(e);
+    if (asked) asked.logClass = typeof e.logClass === 'string' ? e.logClass : null;
+    return new ApiError(e.status ?? 400, e.message, asked);
   }
 
   function submitPreview(body) {
     if (body == null || typeof body !== 'object' || Array.isArray(body)) throw new ApiError(400, 'body needs a sheet and a log');
-    // --- the build: the editor's, or a file
+    // --- the build: a file the game's exporter wrote (see the header)
     const given = body.sheet;
-    if (!isPlain(given) || (given.file == null) === (given.editor == null)) {
-      throw new ApiError(400, 'sheet needs one of two things: file (a character sheet: {name, text} or {name, base64}) '
-        + 'or editor (the build in the editor: {loadout, pins, name, rank})');
+    if (!isPlain(given) || (given.file == null && given.editor == null)) {
+      throw new ApiError(400, 'sheet needs a file: the character sheet your exporter wrote, or a modkit inventory dump - '
+        + '{name, text} or {name, base64}');
     }
-    let sheet;
-    // The editor's build, as given, and its pins.
-    let ed = null;
-    let pins = null;
+    // The build in the editor is the bench's own guess at the build: the
+    // module refuses it before it reads anything else, in its own sentence,
+    // and nothing more of the body is read.
     if (given.editor != null) {
-      ed = given.editor;
-      if (!isPlain(ed) || !isPlain(ed.loadout)) {
-        throw new ApiError(400, 'sheet.editor needs the loadout of the build in the editor, as /api/sheet takes it');
+      try {
+        buildSubmission(eng, { sheet: { editor: given.editor } });
+      } catch (e) {
+        if (!(e instanceof SubmissionError)) throw e;
+        throw packRefused(e);
       }
-      if (ed.name != null && typeof ed.name !== 'string') {
-        throw new ApiError(400, `sheet.editor.name must be the character's name, not ${quoted(ed.name)}`);
-      }
-      if (ed.rank != null && !Number.isInteger(ed.rank)) {
-        throw new ApiError(400, `sheet.editor.rank must be a whole weapon-skill rank, not ${quoted(ed.rank)}`);
-      }
-      pins = editorPins(ed.pins);
-      // Written by the module from the pins (see above): the rule `bench
-      // submit` writes a build typed with flags by.
-      sheet = {
-        loadout: structuredClone(ed.loadout), name: ed.name || null, rank: ed.rank ?? null,
-        pins, pieces: editorPieces(ed.loadout, ed.pieces),
-      };
-    } else {
-      sheet = parseFilePart(given.file, 'sheet.file');
     }
+    const sheet = parseFilePart(given.file, 'sheet.file');
     // --- what a sheet that does not say is taken to be (/api/import's
     // class and level, by the same rules)
     let sheetOptions = null;
@@ -3102,32 +3049,24 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       });
     } catch (e) {
       if (!(e instanceof SubmissionError)) throw e;
-      // A refusal of the receipt itself (the module's `receipt` fact), named
-      // by the field it came in.
-      if (e.receipt === true) throw new ApiError(e.status ?? 400, `again: ${e.message}`);
-      // The reader's "which class?", as /api/import asks it - with the class
-      // the fight's log names (the module's `logClass` on its refusal: null
-      // when the log names none or does not read), which the dialog offers
-      // first.
-      const asked = classAsked(e);
-      if (asked) asked.logClass = typeof e.logClass === 'string' ? e.logClass : null;
-      throw new ApiError(e.status ?? 400, e.message, asked);
+      throw packRefused(e);
     }
 
     // --- what stops Send - the module's rules and sentence, the ones
     // `bench submit --send` asks (a receipt whose fight arrived, a receipt
-    // of another upload link than this copy's, a sheet of another class
-    // than the log's unless the class given beside the file vouched for it).
+    // of another upload link than this copy's, a sheet that does not match
+    // its log). The last stops the manual route as well (`route`
+    // 'content'): the preview then names no form, and /bundle refuses it.
     const refusal = sendRefusal(sub, { link });
     const sendRefused = refusal ? refusal.message : null;
+    const shut = refusal?.route === 'content';
 
-    const entry = { sub, link, uploadProblem, sendRefused, at: Date.now(), sending: false, receipt: null };
+    const entry = { sub, link, uploadProblem, sendRefused, route: refusal?.route ?? null, at: Date.now(), sending: false, receipt: null };
     const previewId = holdPreview(entry);
     // The module's report, each line with its kind (and `warn` where the
-    // module warns of it) - its problems, a stated build's included, in the
-    // page's words; why Send is off (the module's first line, when the link
-    // set is none) and what stops Send, first - each warned of, as every
-    // problem is.
+    // module warns of it) - its problems in the page's words; why Send is
+    // off (the module's first line, when the link set is none) and what
+    // stops Send, first - each warned of, as every problem is.
     // (After the module's own first two lines when the link set is none:
     // its Problem line and the manual route "until that link is set right".)
     const items = submitItems(sub, { link, uploadProblem });
@@ -3141,22 +3080,36 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       upload: link !== null,
       uploadProblem,
       sendRefused,
+      // The same refusal as parts, for the page to set out; null when
+      // nothing stops Send.
+      refusal: refusal ? refusalParts(refusal.refusal) : null,
+      // Whether the log and the sheet carry what the bench needs, and what
+      // they leave out (the module's verdict, as the manifest carries it):
+      // an incomplete fight goes only with /send's `incomplete`.
+      complete: sub.complete,
+      missing: sub.missing.map(({ part, text }) => ({ part, text })),
       logClass: sub.logClass ?? null,
-      // the manual route's issue title (the GitHub form opens with it)
-      title: sub.issueTitle,
+      // the manual route's issue title (the GitHub form opens with it), and
+      // the form - neither for a bundle that goes on no route, as the
+      // module's report prints neither
+      title: shut ? null : sub.issueTitle,
       files: sub.files,
       zipName: sub.zipName,
       zipBytes: sub.zipBytes,
-      formUrl: sub.formUrl,
+      formUrl: shut ? null : sub.formUrl,
       report: items.map((i) => i.text),
       reportItems: items,
       problems: problemsOf(sub),
     };
   }
 
-  // Save .zip: the held bundle, byte for byte, as often as the page asks.
+  // Save .zip: the held bundle, byte for byte, as often as the page asks -
+  // unless it goes on no route: a sheet that does not match its log is not
+  // handed out for the manual route either (the module's content rule, which
+  // --zip asks too).
   function submitBundle(body) {
     const { held } = previewFor(body);
+    if (held.route === 'content') throw new ApiError(409, held.sendRefused);
     return { name: held.sub.zipName, base64: held.sub.zip.toString('base64'), bytes: held.sub.zip.length };
   }
 
@@ -3174,8 +3127,9 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
   // address turned away, 502 anything else - `arrived: false`: nothing of
   // it was kept, and it carries no receipt), 502 for pCloud unreached or an
   // answer that is not its API's (with the receipt: the fight may have
-  // arrived), 400 for what the module refuses before anything leaves. A
-  // receipt the module attached travels with the sentence.
+  // arrived), 400 or 409 for what the module refuses before anything leaves.
+  // A receipt the module attached travels with the sentence, and so does
+  // what an incomplete fight leaves out (`incomplete`, `missing`).
   // It never throws: the two routes that use it are not awaited by anyone,
   // and a rejection nobody handles ends a plain Node process.
   function replyError(res, e) {
@@ -3186,6 +3140,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
         const status = Number.isInteger(s) && s >= 400 && s < 600 ? s : 500;
         reply(res, status, {
           error: e.message, ...(e.arrived === false ? { arrived: false } : {}), ...(e.receipt ? receiptFields(e.receipt) : {}),
+          ...(e.incomplete === true ? { incomplete: true, missing: e.missing } : {}),
         });
         return;
       }
@@ -3199,14 +3154,19 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
   const sendWait = () => (SEND_TIMEOUT_MS >= 60_000 ? `${Math.round(SEND_TIMEOUT_MS / 60_000)} minutes` : `${Math.round(SEND_TIMEOUT_MS / 1000)} s`);
 
   // Send: the held bundle to the project's pCloud folder, on the player's
-  // consent. Called from its `case` alone (see the header).
+  // consent - and an incomplete one on their say-so too (`incomplete`).
+  // Called from its `case` alone (see the header).
   async function submitSend(res, body) {
     let id;
     let held;
+    const incomplete = body?.incomplete === true;
     try {
       if (body?.consent !== true) {
         throw new ApiError(400, 'Nothing was sent: a send needs consent: true, which the dialog sends once '
           + '"I understand the zip goes to the project\'s folder on pCloud, where only the maintainer can read it" is ticked');
+      }
+      if (body.incomplete != null && typeof body.incomplete !== 'boolean') {
+        throw new ApiError(400, `Nothing was sent: incomplete must be true or false, not ${quoted(body.incomplete)}`);
       }
       ({ id, held } = previewFor(body));
       if (held.sending) {
@@ -3218,11 +3178,18 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       // receipt kept for it stays as it is. The module asks the same rules
       // again before its request leaves.
       if (held.sendRefused) throw new ApiError(409, held.sendRefused);
+      // No link before the incomplete gate, as sendSubmission asks: with
+      // none, "upload it anyway" is a way on this copy does not have.
       if (held.link === null) {
         throw new ApiError(409, held.uploadProblem
           ? `Send is off: ${held.uploadProblem}`
           : `Send is off in this copy of the bench (no upload link is set) - save the .zip and attach it to a new issue: ${held.sub.formUrl}`);
       }
+      // An incomplete fight without the player's say-so (the dialog sends
+      // `incomplete: true` once "I understand it is sent marked incomplete"
+      // is ticked): the module's 409, with what it leaves out.
+      const gate = incompleteRefusal(held.sub, { incomplete });
+      if (gate) throw new ApiError(409, gate.message, { incomplete: true, missing: gate.missing });
     } catch (e) {
       replyError(res, e);
       return;
@@ -3239,8 +3206,10 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
     held.sending = true;
     try {
       // The bench version that built the bundle, which the module holds the
-      // send to - as `bench submit --send` passes its own.
-      const done = await sendSubmission(held.sub, { link: held.link, benchVersion: benchVersion() });
+      // send to - as `bench submit --send` passes its own - and the
+      // player's say-so for an incomplete fight, which it uploads as
+      // <id>.incomplete.zip.
+      const done = await sendSubmission(held.sub, { link: held.link, benchVersion: benchVersion(), incomplete });
       // The receipt is its six fields; the name the zip went under is no
       // field of it, and travels beside it.
       const { uploadedAs, ...receipt } = done;

@@ -10,6 +10,16 @@
 // data, no network (fetch is the stand-in's). Each block is one rule the
 // page keeps:
 //
+//   - the build is the character sheet file an exporter wrote: the build in
+//     the editor is not offered, and the first page says why;
+//   - the two refusals nothing overrides are set out as the module's parts -
+//     the headline in bold, the reasons, what to do: a build the game did
+//     not export (the preview's 400) on the first page, and a sheet that does
+//     not match its log on the review page with no Send, no Save .zip and no
+//     GitHub form; a receipt's rule stops Send alone;
+//   - a complete fight says so and is sent; an incomplete one lists what it
+//     leaves out, and goes only as Upload anyway, with the second box
+//     ticked, asking /send with `incomplete: true`;
 //   - asking, from the list at the bottom, for the deletion of the
 //     submission whose bundle is on screen takes that bundle off it: no
 //     Send puts a withdrawn id back in the folder;
@@ -133,7 +143,7 @@ const fields = (r) => ({ receipt: r, receiptText: JSON.stringify(r), receiptName
 let previewN = 0;
 const previewOf = (extra = {}) => ({
   previewId: String(++previewN).padStart(32, '0'), id: X, expiresAt: '2026-10-20T11:00:00.000Z', upload: true, uploadProblem: null, sendRefused: null,
-  logClass: 'Warrior', title: `Data submission: Warrior 25 vs Dummy, Normal (${X.slice(0, 8)})`, files: [{ name: 'manifest.json', bytes: 10 }],
+  refusal: null, complete: true, missing: [], logClass: 'Warrior', title: `Data submission: Warrior 25 vs Dummy, Normal (${X.slice(0, 8)})`, files: [{ name: 'manifest.json', bytes: 10 }],
   zipName: `farever-bench-submission-${X.slice(0, 8)}.zip`, zipBytes: 100, formUrl: 'https://github.com/Blaakan/farever-bench/issues/new',
   report: ['What Send does: ...'], reportItems: [{ kind: 'private', text: 'What Send does: ...' }], problems: [], ...extra,
 });
@@ -180,9 +190,233 @@ async function chooseLog() {
   input.dispatch('change');
   await flush();
 }
+async function chooseSheet() {
+  const input = byId('send-sheet-file');
+  input.files = [fakeFile('sheet-warrior.json', '{"format":"farever-character-sheet"}')];
+  input.dispatch('change');
+  await flush();
+}
+async function chooseFiles() { await chooseSheet(); await chooseLog(); }
 async function previewIt() { button('Preview')?.click(); await flush(12); }
-async function consent() { const cb = byId('send-consent'); if (cb) { cb.checked = true; cb.dispatch('change'); } await flush(1); }
+const tick = async (id) => { const cb = byId(id); if (cb) { cb.checked = true; cb.dispatch('change'); } await flush(1); };
+const consent = () => tick('send-consent');
+// The text of an element and its children, by id; the bold parts of it.
+const textOf = (id) => byId(id)?.textContent ?? '';
+const boldIn = (id) => (byId(id) ? walk(byId(id)).filter((n) => n.tagName === 'STRONG').map((n) => n.textContent) : []);
 const esc = async () => { for (const fn of doc.listeners.keydown ?? []) fn({ key: 'Escape', defaultPrevented: false, preventDefault() {} }); await flush(); };
+
+// THE BUILD IS THE FILE AN EXPORTER WROTE: the editor's is not offered, and
+// Preview asks for the file first.
+{
+  routes = {
+    '/api/submit/receipts': async () => keptList(),
+    '/api/submit/preview': async () => ok200(previewOf()),
+  };
+  await openDialog();
+  await chooseLog();
+  const page = shown();
+  button('Preview')?.click();
+  await flush(12);
+  check('dialog: the first page asks for the character sheet file your exporter wrote, offers no build in the editor, and says why',
+    page.includes('The character sheet file your exporter wrote') && !page.includes('The build in the editor -')
+      && page.includes('The build in the editor is not sent: it is the bench\'s own guess at the build, which proves nothing about the fight.')
+      && !walk(doc.body).some((n) => n.tagName === 'INPUT' && n.type === 'radio'), page.slice(0, 400));
+  check('dialog: ...and Preview with no sheet file asks for it, and asks the bench nothing',
+    shown().includes('Choose the character sheet file your exporter wrote first.') && !calls.some((c) => c.path === '/api/submit/preview'),
+    calls.map((c) => c.path).join(' '));
+}
+
+// A BUILD THE GAME DID NOT EXPORT: the preview's 400, set out on the first
+// page - the headline in bold, the reason, what to do - and nothing to send
+// or save.
+{
+  const headline = 'The build was not exported from the game.';
+  const reason = 'this sheet names no exporter (source.exporter)';
+  const remedy = 'Give the character sheet your in-game exporter wrote, or a modkit inventory dump.';
+  routes = {
+    '/api/submit/receipts': async () => keptList(),
+    '/api/submit/preview': async () => ({ status: 400, data: {
+      error: `${headline} This sheet names no exporter (source.exporter). ${remedy}`,
+      notExported: { kind: 'no-exporter', reason }, refusal: { kind: 'notExported', headline, reasons: [reason], remedy } } }),
+  };
+  await openDialog();
+  await chooseFiles();
+  await previewIt();
+  const box = textOf('send-refused');
+  check('dialog: a build the game did not export - the headline in bold, the reason as a sentence, what to do, on the first page',
+    JSON.stringify(boldIn('send-refused')) === JSON.stringify([headline]) && box.includes('This sheet names no exporter (source.exporter).')
+      && box.includes(remedy) && !!button('Preview'), box.slice(0, 300));
+  check('dialog: ...and no Send, no Save .zip, no GitHub form',
+    !button('Send') && !button('Upload anyway') && !button('Save .zip') && !button('Open the GitHub form'), buttons().map((b) => b.textContent).join('|'));
+  await chooseSheet();
+  check('dialog: ...until another sheet file is chosen', !byId('send-refused'), textOf('send-refused').slice(0, 120));
+}
+
+// ...AFTER A GOOD PREVIEW: Back, another sheet - one the game did not
+// export - and Preview again. The refusal stands on the first page, and the
+// earlier preview's Send, Save .zip and form are not offered for it.
+{
+  const headline = 'The build was not exported from the game.';
+  const reason = 'this sheet was written by farever-bench, not by an exporter in the game - send the file the exporter wrote';
+  const remedy = 'Give the character sheet your in-game exporter wrote, or a modkit inventory dump.';
+  let refuse = false;
+  routes = {
+    '/api/submit/receipts': async () => keptList(),
+    '/api/submit/preview': async () => (refuse ? { status: 400, data: {
+      error: `${headline} This sheet was written by farever-bench, not by an exporter in the game - send the file the exporter wrote. ${remedy}`,
+      notExported: { kind: 'farever-bench', reason }, refusal: { kind: 'notExported', headline, reasons: [reason], remedy } } } : ok200(previewOf())),
+  };
+  await openDialog();
+  await chooseFiles();
+  await previewIt();
+  const offered = !!button('Send') && !!button('Save .zip') && !!button('Open the GitHub form');
+  button('Back')?.click();
+  await flush();
+  refuse = true;
+  await chooseSheet();
+  await previewIt();
+  check('dialog: a good preview, Back, then a sheet the game did not export previewed in its place - refused on the first page, and the earlier preview\'s '
+    + 'Send, Save .zip and GitHub form are gone',
+    offered && JSON.stringify(boldIn('send-refused')) === JSON.stringify([headline]) && !!button('Preview')
+      && !button('Send') && !button('Upload anyway') && !button('Send again') && !button('Save .zip') && !button('Open the GitHub form'),
+    `offered ${offered}; ${buttons().map((b) => b.textContent).join('|')}`);
+}
+
+// A SHEET THAT DOES NOT MATCH ITS LOG: the review page sets out the
+// refusal, and the bundle goes on no route.
+{
+  const headline = 'The character sheet does not match the combat log.';
+  const reasons = ['the sheet is a Rogue, the log\'s character is a Warrior', 'the sheet is level 20, the log\'s character is level 25'];
+  const remedy = 'Send the sheet of the build this fight was fought in.';
+  routes = {
+    '/api/submit/receipts': async () => keptList(),
+    '/api/submit/preview': async () => ok200(previewOf({
+      sendRefused: `${headline} The sheet is a Rogue, the log's character is a Warrior. The sheet is level 20, the log's character is level 25. ${remedy}`,
+      refusal: { kind: 'mismatch', headline, reasons, remedy }, title: null, formUrl: null,
+    })),
+  };
+  await openDialog();
+  await chooseFiles();
+  await previewIt();
+  const box = textOf('send-refused');
+  check('dialog: a sheet that does not match its log - the headline in bold, each reason as a sentence, what to do',
+    JSON.stringify(boldIn('send-refused')) === JSON.stringify([headline])
+      && box.includes('The sheet is a Rogue, the log\'s character is a Warrior.') && box.includes('The sheet is level 20, the log\'s character is level 25.')
+      && box.includes(remedy), box.slice(0, 300));
+  check('dialog: ...and it goes on no route: no Send, no Save .zip, no GitHub form - Back alone',
+    !button('Send') && !button('Upload anyway') && !button('Save .zip') && !button('Open the GitHub form') && !!button('Back')
+      && !byId('send-consent'), buttons().map((b) => b.textContent).join('|'));
+}
+
+// A RECEIPT'S RULE stops Send alone: Save .zip and the form stay.
+{
+  routes = {
+    '/api/submit/receipts': async () => keptList(),
+    '/api/submit/preview': async () => ok200(previewOf({
+      sendRefused: `The receipt this bundle is built again from is of submission ${X.slice(0, 8)}, whose fight arrived (2026-10-20T10:05:00.000Z): `
+        + 'sending it again would only store a second copy beside the first. A changed bundle goes as a new submission.',
+      refusal: { kind: 'answered', headline: 'The receipt this bundle is built again from is of submission …', reasons: [], remedy: 'A changed bundle goes as a new submission.' },
+    })),
+  };
+  await openDialog();
+  await chooseFiles();
+  await previewIt();
+  check('dialog: a receipt whose fight arrived stops Send alone - Save .zip and the GitHub form stay, and the sentence is said as it is',
+    !button('Send') && !!button('Save .zip') && !!button('Open the GitHub form') && boldIn('send-refused').length === 0
+      && textOf('send-refused').includes('sending it again would only store a second copy beside the first'), buttons().map((b) => b.textContent).join('|'));
+}
+
+// COMPLETE: said, and Send as ever.
+{
+  const sent = ok200({ sent: { id: X, uploadedAs: `${X}.zip`, sentAt: '2026-10-20T10:05:00.000Z', zipSha256: 'f'.repeat(64) }, ...fields(receiptOf('2026-10-20T10:05:00.000Z')) });
+  routes = {
+    '/api/submit/receipts': async () => keptList(),
+    '/api/submit/preview': async () => ok200(previewOf()),
+    '/api/submit/send': async () => sent,
+  };
+  await openDialog();
+  await chooseFiles();
+  await previewIt();
+  const said = textOf('send-complete');
+  await consent();
+  button('Send')?.click();
+  await flush(12);
+  const body = calls.find((c) => c.path === '/api/submit/send')?.body;
+  check('dialog: a complete fight says so, and Send sends it on the consent box alone - no incomplete asked',
+    said === 'Complete: the log and the sheet carry what the bench needs.' && !byId('send-incomplete') && body?.consent === true
+      && !('incomplete' in (body ?? {})) && shown().includes(`Sent. Submission ${X.slice(0, 8)} is in the project's pCloud folder; only the maintainer`),
+    `${said} | ${JSON.stringify(body)}`);
+}
+
+// INCOMPLETE: what it leaves out, and Upload anyway with the second box.
+{
+  const missing = [{ part: 'log.perHit', text: 'per-hit rows: only Wink\'s summary was given' }, { part: 'sheet.slots', text: 'combat slots: Slot_Head' }];
+  let releaseSend = null;
+  routes = {
+    '/api/submit/receipts': async () => keptList(),
+    '/api/submit/preview': async () => ok200(previewOf({ complete: false, missing, zipName: `farever-bench-submission-${X.slice(0, 8)}-incomplete.zip` })),
+    '/api/submit/send': () => new Promise((resolve) => {
+      releaseSend = () => resolve(ok200({ sent: { id: X, uploadedAs: `${X}.incomplete.zip`, sentAt: '2026-10-20T10:05:00.000Z', zipSha256: 'f'.repeat(64) },
+        ...fields(receiptOf('2026-10-20T10:05:00.000Z')) }));
+    }),
+  };
+  await openDialog();
+  await chooseFiles();
+  await previewIt();
+  const said = textOf('send-complete');
+  const up = button('Upload anyway');
+  await consent();
+  const offOnConsent = button('Upload anyway')?.disabled === true;
+  button('Upload anyway')?.click();
+  await flush();
+  const unasked = !calls.some((c) => c.path === '/api/submit/send');
+  check('dialog: an incomplete fight lists what it leaves out, and its button reads Upload anyway - off until the second box is ticked too',
+    said.startsWith('Incomplete - missing:') && said.includes('per-hit rows: only Wink\'s summary was given') && said.includes('combat slots: Slot_Head')
+      && said.includes(`farever-bench-submission-${X.slice(0, 8)}-incomplete.zip`) && said.includes('and Upload anyway sends it marked incomplete')
+      && !!up && !button('Send') && offOnConsent && unasked
+      && shown().includes('I understand it is sent marked incomplete'), `${said.slice(0, 200)} | off ${offOnConsent} unasked ${unasked}`);
+  await tick('send-incomplete');
+  button('Upload anyway')?.click();
+  await flush();
+  const sending = shown().includes('Sending to the project\'s pCloud folder, marked incomplete');
+  releaseSend?.();
+  await flush(12);
+  const body = calls.find((c) => c.path === '/api/submit/send')?.body;
+  check('dialog: ...ticked, Upload anyway asks /send with incomplete: true, says it goes marked incomplete, and the sent line says so',
+    body?.consent === true && body.incomplete === true && sending
+      && shown().includes(`Sent. Submission ${X.slice(0, 8)} is in the project's pCloud folder, marked incomplete; only the maintainer can read it.`),
+    `${JSON.stringify(body)} sending ${sending}`);
+}
+
+// THE INCOMPLETE BOX names the button only where the page shows it, and as
+// it reads: with no upload link, or Send refused by a receipt's rule, there
+// is none; a bundle built again from a receipt is sent with Send again.
+{
+  const missing = [{ part: 'sheet.slots', text: 'combat slots: Slot_Head' }];
+  const thin = (extra = {}) => previewOf({ complete: false, missing, zipName: `farever-bench-submission-${X.slice(0, 8)}-incomplete.zip`, ...extra });
+  const hintOf = async (preview, receipts = keptList(), again = false) => {
+    routes = { '/api/submit/receipts': async () => receipts, '/api/submit/preview': async () => ok200(preview) };
+    await openDialog();
+    if (again) { button('Send again…')?.click(); await flush(); }
+    await chooseFiles();
+    await previewIt();
+    return { said: textOf('send-complete'), buttons: buttons().map((b) => b.textContent) };
+  };
+  const plain = 'The bundle is made all the same, marked incomplete: its name says so';
+  const off = await hintOf(thin({ upload: false }));
+  const answered = await hintOf(thin({
+    sendRefused: `The receipt this bundle is built again from is of submission ${X.slice(0, 8)}, whose fight arrived (2026-10-20T10:05:00.000Z): `
+      + 'sending it again would only store a second copy beside the first. A changed bundle goes as a new submission.',
+    refusal: { kind: 'answered', headline: 'The receipt this bundle is built again from is of submission …', reasons: [], remedy: 'A changed bundle goes as a new submission.' },
+  }));
+  check('dialog: an incomplete fight in a copy with no upload link, or one a receipt\'s rule stops, names no Upload anyway - there is none - and says the zip is marked',
+    [off, answered].every((x) => x.said.includes(plain) && !/Upload anyway|Send again/.test(x.said) && !x.buttons.includes('Upload anyway') && x.buttons.includes('Save .zip')),
+    `${off.said.slice(-160)} | ${answered.said.slice(-160)} | ${off.buttons.join('|')} | ${answered.buttons.join('|')}`);
+  const rebuilt = await hintOf(thin(), keptList(receiptOf()), true);
+  check('dialog: ...and one built again from its receipt names the button it has, Send again',
+    rebuilt.said.includes('and Send again sends it marked incomplete') && !/Upload anyway/.test(rebuilt.said) && rebuilt.buttons.includes('Send again')
+      && !rebuilt.buttons.includes('Upload anyway'), `${rebuilt.said.slice(-160)} | ${rebuilt.buttons.join('|')}`);
+}
 
 // THE BUNDLE ON SCREEN, its deletion asked from the list: it goes.
 {
@@ -194,7 +428,7 @@ const esc = async () => { for (const fn of doc.listeners.keydown ?? []) fn({ key
   await openDialog();
   button('Send again…')?.click();
   await flush();
-  await chooseLog();
+  await chooseFiles();
   await previewIt();
   const onReview = !!button('Send again');
   button('Delete…')?.click();
@@ -219,7 +453,7 @@ const esc = async () => { for (const fn of doc.listeners.keydown ?? []) fn({ key
   await openDialog();
   button('Send again…')?.click();
   await flush();
-  await chooseLog();
+  await chooseFiles();
   await previewIt();
   await consent();
   button('Send again')?.click();
@@ -249,7 +483,7 @@ const esc = async () => { for (const fn of doc.listeners.keydown ?? []) fn({ key
     },
   };
   await openDialog();
-  await chooseLog();
+  await chooseFiles();
   await previewIt();
   await consent();
   button('Send')?.click();
@@ -295,7 +529,7 @@ const esc = async () => { for (const fn of doc.listeners.keydown ?? []) fn({ key
       : ok200({ name: `farever-bench-submission-${X.slice(0, 8)}.zip`, base64: Buffer.from('PK').toString('base64'), bytes: 2 })),
   };
   await openDialog();
-  await chooseLog();
+  await chooseFiles();
   await previewIt();
   await consent();
   button('Send')?.click();
@@ -321,7 +555,7 @@ const esc = async () => { for (const fn of doc.listeners.keydown ?? []) fn({ key
       : ok200({ sent: { id: X, uploadedAs: `${X}.zip`, sentAt: '2026-10-20T10:05:00.000Z', zipSha256: 'f'.repeat(64) }, ...fields(receiptOf('2026-10-20T10:05:00.000Z')) })),
   };
   await openDialog();
-  await chooseLog();
+  await chooseFiles();
   await previewIt();
   await consent();
   button('Send')?.click();

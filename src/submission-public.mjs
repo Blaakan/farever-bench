@@ -26,7 +26,8 @@
 //
 //   issueTitle(pub)
 //     the title the manual route's issue form is prefilled with: the class
-//     and level, what was fought, and the id's first eight characters.
+//     and level, what was fought, "(incomplete)" for a fight the bench found
+//     incomplete, and the id's first eight characters.
 //   issueRows(pub) -> [[label, value]]
 //     the public manifest as a short table, for whoever reads a bundle
 //     (tools/inbox.mjs prints it for each fight in the project's folder).
@@ -42,6 +43,9 @@
 //     only, so a class a patch adds is taken without a bench release.
 //   WINK_NO_BOSS, OUTCOMES, DIFFICULTY_NAMES, CLOCKS, GAME_VERSION_RE
 //     the words a fight is described in, for every module that reads them.
+//   MISSING_PARTS
+//     what a bundle can miss (the manifest's missing[].part), in the order
+//     the bench lists them.
 //
 // `manifest` is the full manifest.json of the bundle. `zipSha256` and
 // `zipBytes` describe the finished zip, which holds manifest.json and so
@@ -54,6 +58,8 @@
 //
 //   { format: 'farever-bench-submission', version: 1,
 //     id: <32 hex>, createdAt: 'YYYY-MM-DD',
+//     complete: boolean | null (null: a bundle bench 0.6.0 or earlier made
+//               does not say),
 //     bench:   { version: '1.2.3' },
 //     install: { steamBuild: '<digits>' | null },
 //     sheet:   { class: a capitalised game id (CLASS_ID_RE), level: 1..999 },
@@ -159,6 +165,15 @@ export const OUTCOMES = Object.freeze(['Victory', 'Defeat']);
 export const DIFFICULTY_NAMES = Object.freeze(['Normal', 'Veteran', 'Heroic']);
 // The clocks docs/COMBAT-LOG.md names for a log's times.
 export const CLOCKS = Object.freeze(['client-observed', 'server']);
+// What a bundle can miss, as its manifest names each part (missing[].part),
+// in the order the bench lists them: the log's, then the sheet's. A bundle
+// that misses one is incomplete (docs/INTAKE.md says what each is).
+export const MISSING_PARTS = Object.freeze([
+  'log.perHit', 'log.myHits', 'log.class', 'log.solo',
+  'sheet.level', 'sheet.slots', 'sheet.openSlots', 'sheet.rarity', 'sheet.upgrade', 'sheet.flawless', 'sheet.sockets',
+  'sheet.infusion', 'sheet.infusionStat', 'sheet.prismatic', 'sheet.talents', 'sheet.runes', 'sheet.pools', 'sheet.ranks',
+  'sheet.infusionEvidence',
+]);
 // A game version as a log may state it: one token of at most 40 letters,
 // digits and . _ + - ( ), with a digit in it. What Config.getVersion()
 // returns has not been seen in a real file, so the shape keeps prose out (no
@@ -244,6 +259,7 @@ export function publicManifest(manifest, { zipSha256 = null, zipBytes = null } =
     version: orNull(m.version),
     id: orNull(m.id),
     createdAt: utcDay(m.createdAt),
+    complete: orNull(m.complete),
     bench: { version: orNull(m.bench?.version) },
     install: { steamBuild: typeof steam === 'number' && Number.isInteger(steam) ? String(steam) : orNull(steam) },
     sheet: { class: orNull(m.sheet?.class), level: orNull(m.sheet?.level) },
@@ -289,6 +305,7 @@ const SCHEMA = {
   version: leaf.exact(SUBMISSION_VERSION),
   id: leaf.str(ID_RE, '32 lowercase hex characters'),
   createdAt: leaf.day(),
+  complete: leaf.orNull(leaf.bool()),
   bench: { version: leaf.str(VERSION_RE, 'a version written like 1.2.3') },
   install: { steamBuild: leaf.orNull(leaf.str(STEAM_BUILD_RE, 'a Steam build number')) },
   sheet: { class: leaf.str(CLASS_ID_RE, 'a class id (one capitalised word of letters, digits and _, at most 24 characters)'), level: leaf.int(1, 999) },
@@ -377,16 +394,17 @@ function yesNo(v, unknown = 'not recorded') {
 
 /**
  * A short title that names nothing personal: the class and level, what was
- * fought, and the first eight characters of the id so two sends of the same
- * boss are told apart in a list. The prefilled title of the manual issue
- * form (submit.mjs formUrl), and the name tools/inbox.mjs gives a fight.
+ * fought, "(incomplete)" when the bench found the fight incomplete, and the
+ * first eight characters of the id so two sends of the same boss are told
+ * apart in a list. The prefilled title of the manual issue form (submit.mjs
+ * formUrl), and the name tools/inbox.mjs gives a fight.
  */
 export function issueTitle(pub) {
   const p = checked(pub);
   const enc = p.log.encounter;
   const diff = enc.difficulty != null && DIFFICULTY_NAMES[enc.difficulty] ? `, ${DIFFICULTY_NAMES[enc.difficulty]}` : '';
   const what = enc.bossKind ? `${enc.bossKind}${diff}` : enc.targetDummy ? 'a target dummy' : 'an unnamed fight';
-  return `Data submission: ${p.sheet.class} ${p.sheet.level} vs ${what} (${p.id.slice(0, 8)})`;
+  return `Data submission: ${p.sheet.class} ${p.sheet.level} vs ${what}${p.complete === false ? ' (incomplete)' : ''} (${p.id.slice(0, 8)})`;
 }
 
 /**

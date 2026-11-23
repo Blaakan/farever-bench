@@ -56,40 +56,41 @@
 // its report under the dialog's veil.
 //
 // SEND A FIGHT. #send-btn opens the exchange modal on a dialog that packs the
-// build the player fought in (the editor's, or a sheet file) with the fight's
-// combat log, shows what Send does with it, and only then offers Send,
-// Save .zip and the GitHub form. The packing is the server's
-// (POST /api/submit/*, src/submit.mjs - the module `bench submit` uses), so
-// the page composes no sentence about privacy of its own beyond the route
-// it lays out: the files are listed with the sizes the server gave, the
-// manual route's title as the server wrote it, the report as `bench submit`
-// prints it. Send uploads the zip to the project's folder on pCloud, where
-// only the maintainer can read it, and makes nothing public. The files are
-// uploaded once, to the preview; Save .zip and Send name the bundle the
-// server kept by its previewId, so what is sent is what was shown. Send
-// exists only when the server says this copy has an upload link
-// (`upload`), only when the preview does not refuse it (`sendRefused`: the
-// module's sentence for what `bench submit --send` refuses too - a sheet of
-// another class than the log's, unless the class chosen beside a sheet file
-// names the file's own), and only after the consent box is ticked. The caps
-// a file is held to before it is read are the module's, served in bootstrap
+// build the player fought in - the character sheet file their exporter
+// wrote, or the modkit's inventory dump - with the fight's combat log, shows
+// what Send does with it, and only then offers Send, Save .zip and the
+// GitHub form. The packing is the server's (POST /api/submit/*,
+// src/submit.mjs - the module `bench submit` uses), so the page composes no
+// sentence about privacy of its own beyond the route it lays out: the files
+// are listed with the sizes the server gave, the manual route's title as the
+// server wrote it, the report as `bench submit` prints it. Send uploads the
+// zip to the project's folder on pCloud, where only the maintainer can read
+// it, and makes nothing public. The files are uploaded once, to the preview;
+// Save .zip and Send name the bundle the server kept by its previewId, so
+// what is sent is what was shown. Send exists only when the server says this
+// copy has an upload link (`upload`), only when the preview does not refuse
+// it (`sendRefused`: the module's sentence for what `bench submit --send`
+// refuses too), and only after the consent box is ticked. The caps a file is
+// held to before it is read are the module's, served in bootstrap
 // (`App.boot.submit`), and so are how long a send waits for pCloud and the
 // sentence that switches the whole dialog off on a server bound beyond this
 // machine.
 //
-// THE BUILD IN THE EDITOR goes with the page's pins, which are what the
-// player stated, and the server writes it by the rule `bench submit` writes a
-// build typed with flags by: what a pin holds is recorded - an empty slot
-// pinned is "recorded empty" - and what no pin holds is "not recorded",
-// whatever the editor shows there (what Apply to editor put in, which leaves
-// the pins as they were; the preview says so). The weapon-skill rank, which
-// the page has no control for, goes only when the last import recorded it
-// and the editor is still that file's class at that rank. And a piece the
-// editor still holds as the last import put it there goes with what that
-// file stated of it (/api/import's `pieces`): the loadout fills in what a
-// file left open - a row's rarity, 0 stars - and those are not the
-// character's, so the same sheet sent as a file and sent from the editor
-// says the same of each piece.
+// ONLY WHAT THE GAME EXPORTED, HELD TO THE FIGHT. The build in the editor is
+// not offered: it is the bench's own guess at the build, which proves
+// nothing about the fight, and the compose page says so. Two refusals stand
+// whatever the player does, and are the module's: a build the game did not
+// export (the preview's 400 carries `refusal`: the page stays on its first
+// page and sets it out), and a sheet that does not match its log (the
+// preview's `refusal`, kind 'mismatch'). Each is set out in the stop box -
+// its headline in bold, then the reasons and what to do - and such a bundle
+// goes on no route: no Send, no Save .zip, no GitHub form. The receipt
+// refusals (`answered`, `sentTo`) stop Send alone. And a fight the module
+// found incomplete (`complete: false`) is said, with what it leaves out
+// (`missing`), and goes only on the player's say-so: the button reads
+// Upload anyway, a second box ("I understand it is sent marked incomplete")
+// must be ticked, and /send is asked with `incomplete: true` - the zip then
+// goes as <id>.incomplete.zip, saved as the preview's `zipName`.
 //
 // ONE SEND IS ONE SUBMISSION, AND ITS RECEIPT IS NEVER DROPPED UNSAID. The
 // receipt is the one thing that asks for a sent fight's deletion: an
@@ -116,9 +117,9 @@
 // bundle off the screen and is never asked while the dialog is busy.
 //
 // DROPS. The dialog sets `onDrop`. Files dropped on it go where they most
-// likely belong - the fight's log files, or a lone .json while the dialog
-// waits for a character sheet file - and it says where it put them, with
-// the other place one click away. Once a send was tried, a drop is refused
+// likely belong - the fight's log files, or a lone .json while no character
+// sheet file is chosen - and it says where it put them, with the other
+// place one click away. Once a send was tried, a drop is refused
 // with a sentence: it would start another submission.
 //
 // ESC closes the topmost thing only: the picker's handler runs first (it is
@@ -353,22 +354,6 @@ function askClass(src, message, { cls = App.state.cls, level = null, refused = f
 
 let busy = false;
 
-// The weapon-skill rank the last import RECORDED, with the class it was
-// recorded for - null when it recorded none. The page has no control for the
-// rank, so this is the only way the editor's rank is ever a statement: the
-// build in the editor is sent with it only while the editor is still that
-// class at that rank (see the header).
-let importedRank = null;
-
-// What the last import's FILE stated of each piece (/api/import's `pieces`,
-// src's charsheet.mjs recordedPieces), with the very entry it was about: the
-// loadout an import installs fills in what the file left open (a weapon's
-// row rarity, 0 stars), and the build in the editor is sent with what the
-// file stated for each piece it still holds as imported - the same object,
-// unchanged (App.setGear replaces a slot's entry, never edits it) - so an
-// imported sheet sent from the editor states no more than the file did.
-let importedPieces = null;
-
 // The answer of /api/import, installed. Every field at once and the catalog
 // before the first render, so no view draws the new loadout against the old
 // class's catalog for longer than the one await.
@@ -391,11 +376,6 @@ async function applyImport(r) {
   // The file's rank, or the page's starting one when it records none - never
   // a rank the file imported before this one left behind (see the header).
   App.state.options.rank = r.rank ?? PAGE_RANK;
-  importedRank = Number.isInteger(r.rank) ? { rank: r.rank, cls: r.unit } : null;
-  const gear = App.state.loadout?.gear ?? {};
-  importedPieces = Object.fromEntries(Object.entries(r.pieces ?? {})
-    .filter(([slot]) => gear[slot] && typeof gear[slot] === 'object')
-    .map(([slot, stated]) => [slot, { entry: gear[slot], json: JSON.stringify(gear[slot]), stated }]));
   // An optimize result is about the build that was in the editor, not this one.
   App.result = null;
   await App.loadCatalog();
@@ -547,30 +527,36 @@ const sizeText = (n) => (n < 1024 ? bytesText(n) : n < 1024 * 1024 ? `${(n / 102
 const capText = (n) => (n % (1024 * 1024) === 0 ? `${n / (1024 * 1024)} MB` : n % 1024 === 0 ? `${n / 1024} KB` : bytesText(n));
 const short = (id) => String(id ?? '').slice(0, 8);
 
-// The build in the editor as /api/submit/preview takes it: the loadout, the
-// pins that say what the player stated (in /api/optimize/start's shape), the
-// band's name, the rank only when an import recorded it, and what the
-// import's file stated of each piece still held as imported (see the header).
-function editorBuild() {
-  const p = App.state.pins;
-  const rank = importedRank && importedRank.cls === App.state.cls && importedRank.rank === App.state.options.rank
-    ? importedRank.rank : null;
-  const gear = App.state.loadout?.gear ?? {};
-  const pieces = {};
-  for (const [slot, was] of Object.entries(importedPieces ?? {})) {
-    if (gear[slot] === was.entry && JSON.stringify(gear[slot]) === was.json) pieces[slot] = was.stated;
+// A refusal's reason as a sentence: the module's are clauses ("the sheet is
+// a Rogue, the log's character is a Warrior"), its sentence capitalises
+// each and ends it.
+const asReason = (t) => ended(`${String(t).charAt(0).toUpperCase()}${String(t).slice(1)}`);
+
+// One of the two refusals nothing overrides - a build the game did not
+// export, a sheet that does not match its log - set out as the module's
+// parts (`refusal`): the headline in bold, the reasons, and what to do.
+// `after` is what the page adds of its own: where that leaves the bundle.
+function refusalBox(r, after) {
+  const box = el('div', 'xstop xhard');
+  box.id = 'send-refused';
+  const head = el('p', 'xmsg xheadline');
+  head.append(el('strong', null, r.headline));
+  box.append(head);
+  const reasons = Array.isArray(r.reasons) ? r.reasons : [];
+  if (reasons.length) {
+    const ul = el('ul', 'xreasons');
+    for (const t of reasons) ul.append(el('li', null, asReason(t)));
+    box.append(ul);
   }
-  return {
-    loadout: App.state.loadout,
-    pins: {
-      gear: [...p.gear], augments: [...p.augments], skills: [...p.skills],
-      runes: [...p.runes], talents: p.talents === true, infusions: [...(p.infusions ?? [])],
-    },
-    name: App.state.name || null,
-    rank,
-    ...(Object.keys(pieces).length ? { pieces } : {}),
-  };
+  if (r.remedy) box.append(el('p', 'xmsg', r.remedy));
+  if (after) box.append(el('p', 'xhint', after));
+  return box;
 }
+
+// A preview no route takes: the module's refusal of a sheet that does not
+// match its log (`refusal.kind` 'mismatch', its content rule - the receipt
+// rules, 'answered' and 'sentTo', stop Send alone).
+const closed = (p) => p?.refusal?.kind === 'mismatch';
 
 // A receipt's time as a person reads it, in UTC, as the receipt writes it.
 const whenText = (iso) => {
@@ -652,16 +638,19 @@ function freshSend() {
     // `character`, `classes`, `logClass`) while the sheet file needs a class,
     // and `fileCls` the class chosen beside a sheet file otherwise (null: as
     // the file says) - what --class is beside --import
-    sheetFrom: 'editor', sheetFile: null, cls: null, level: null, askClass: null, fileCls: null,
+    sheetFile: null, cls: null, level: null, askClass: null, fileCls: null,
     logs: { log: null, summary: null, error: null },
     note: '', keepName: false,
-    // where it is, and what it says
-    page: 'compose', busy: false, error: null, status: null, drop: null,
+    // where it is, and what it says; `refused` is the module's refusal of a
+    // build the game did not export ({headline, reasons, remedy}), set out
+    // on the first page until the files change
+    page: 'compose', busy: false, error: null, refused: null, status: null, drop: null,
     // a question shown in place of the buttons: { text, buttons: [[label, run, primary]] }
     ask: null,
     // the preview the server answered with, the body it was made from (to
-    // build it again as itself), and the consent box
-    preview: null, body: null, consent: false,
+    // build it again as itself), the consent box, and the second box an
+    // incomplete fight needs ("I understand it is sent marked incomplete")
+    preview: null, body: null, consent: false, incompleteOk: false,
     // This dialog's submission once a send of it was tried: its receipt
     // { receipt, receiptText, receiptName, kept } and whether the player
     // saved it (`savedPending`: the copy saved was the pending one, and the
@@ -710,10 +699,10 @@ function openSendDialog() {
 
   const setSheet = (f) => {
     st.sheetFile = f;
-    st.sheetFrom = 'file';
     st.askClass = null;
     st.fileCls = null;
     st.error = null;
+    st.refused = null;
   };
   sheetInput.addEventListener('change', () => {
     const f = sheetInput.files?.[0];
@@ -776,8 +765,8 @@ function openSendDialog() {
 
   // --- page 1: what to send
   function renderCompose() {
-    main.append(el('p', 'xlead', 'Packs the build you fought in and the fight\'s combat log into one .zip, then shows what '
-      + 'Send does with it. Nothing leaves this computer until you click Send.'));
+    main.append(el('p', 'xlead', 'Packs the character sheet of the build you fought in and the fight\'s combat log into one .zip, '
+      + 'then shows what Send does with it. Nothing leaves this computer until you click Send.'));
     // A server bound beyond this machine refuses every submit route, and
     // bootstrap says why: said here, before anything is filled in.
     const off = caps().off;
@@ -790,7 +779,7 @@ function openSendDialog() {
       const r = st.again.receipt;
       const box = el('div', 'xagain');
       box.append(el('p', 'xmsg', `Sending again: submission ${short(r.id)}, made ${whenText(r.createdAt)}, whose send was not answered. `
-        + 'Choose the same build, combat log, note and name choice as the first time: the bench holds the bundle to the one the '
+        + 'Choose the same character sheet file, combat log, note and name choice as the first time: the bench holds the bundle to the one the '
         + 'receipt names, byte for byte, and refuses any other - other files, or the same ones after an update of the game or of '
         + 'the bench. If the first send did arrive, the project\'s folder then holds two identical copies under one id, and the '
         + 'maintainer drops one.'));
@@ -814,27 +803,14 @@ function openSendDialog() {
 
     const sheetSec = el('fieldset', 'xsec');
     sheetSec.append(el('legend', null, 'The build'));
-    const cls = App.boot?.classes?.find((c) => c.unit === App.state.cls);
-    const radio = (value, label, extra) => {
-      const lab = el('label', 'xradio');
-      const r = el('input');
-      r.type = 'radio';
-      r.name = 'xs-sheet';
-      r.value = value;
-      r.checked = st.sheetFrom === value;
-      r.addEventListener('change', () => { st.sheetFrom = value; st.error = null; render(); });
-      lab.append(r, document.createTextNode(` ${label}`));
-      if (extra) lab.append(extra);
-      return lab;
-    };
-    sheetSec.append(radio('editor', 'The build in the editor',
-      el('span', 'xdim', ` - ${cls?.name ?? App.state.cls}, level ${App.state.level}${App.state.name ? `, "${App.state.name}"` : ''}`)));
     const fileRow = el('div', 'xrow');
-    fileRow.append(radio('file', 'A character sheet file'),
+    fileRow.append(el('span', null, 'The character sheet file your exporter wrote'),
       button('btn btn-tan xsmall', 'Choose file…', () => { sheetInput.value = ''; sheetInput.click(); }),
       el('span', st.sheetFile ? 'xfile' : 'xfile xdim', st.sheetFile ? `${st.sheetFile.name} (${sizeText(st.sheetFile.size)})` : 'none chosen'));
     sheetSec.append(fileRow);
-    if (st.sheetFrom === 'file' && st.askClass) {
+    sheetSec.append(el('p', 'xhint', 'The file an exporter in the game wrote - a character sheet, or the modkit\'s inventory dump. '
+      + 'The build in the editor is not sent: it is the bench\'s own guess at the build, which proves nothing about the fight.'));
+    if (st.askClass) {
       sheetSec.append(el('p', 'xmsg', classQuestion(st.sheetFile?.name ?? 'The character sheet file', st.askClass)));
       const form = el('div', 'xform');
       const clsLabel = el('label', null, 'Class');
@@ -859,7 +835,7 @@ function openSendDialog() {
       lvlLabel.append(lvl);
       form.append(clsLabel, lvlLabel);
       sheetSec.append(form);
-    } else if (st.sheetFrom === 'file' && st.sheetFile) {
+    } else if (st.sheetFile) {
       // The class beside the file, as --class is beside --import: for a file
       // that names none, and - the module's rule, which its refusal names -
       // to say a file's own class is right where the fight's log names
@@ -927,6 +903,10 @@ function openSendDialog() {
       + 'either way.'));
 
     renderDrop();
+    // A build the game did not export: the module's refusal, set out where
+    // the build is chosen - nothing was packed, so there is no bundle to
+    // send or to save.
+    if (st.refused) main.append(refusalBox(st.refused, 'Nothing was packed: a build the game did not export goes on no route.'));
     if (st.error) main.append(el('p', 'xmsg xerrline', st.error));
     if (st.ask) { renderAsk(); return; }
     const row = el('div', 'xbtnrow');
@@ -965,28 +945,67 @@ function openSendDialog() {
 
     // What stops Send: what `bench submit --send` refuses too (the module's
     // rule and sentence, which names the way out). Said first, as what it
-    // is - the reason this bundle is not offered to Send.
-    if (p.sendRefused) {
+    // is - the reason this bundle is not offered to Send. A sheet that does
+    // not match its log is one of the two refusals nothing overrides, set
+    // out as its parts, and stops every route; a receipt's rule stops Send
+    // alone.
+    const shut = closed(p);
+    if (shut) {
+      main.append(refusalBox(p.refusal, 'This bundle goes on no route: Send, Save .zip and the GitHub form all refuse it. Back changes '
+        + 'the sheet, the class beside it, or the log.'));
+    } else if (p.sendRefused) {
       const stop = el('div', 'xstop');
       stop.id = 'send-refused';
-      stop.append(el('p', 'xmsg', /[.!?]$/.test(p.sendRefused) ? p.sendRefused : `${p.sendRefused}.`),
-        el('p', 'xhint', 'Send is off for this bundle. Back changes the build, the class beside its file, or the log; '
-          + 'Save .zip still saves the bundle as it is.'));
+      stop.append(el('p', 'xmsg', ended(p.sendRefused)),
+        el('p', 'xhint', 'Send is off for this bundle; Save .zip still saves it as it is.'));
       main.append(stop);
+    }
+    // Whether the log and the sheet carry what the bench needs (the
+    // module's verdict): an incomplete fight is said with what it leaves
+    // out, and goes only on the player's say-so.
+    if (p.complete === false) {
+      const box = el('div', 'xwarn xincomplete');
+      box.id = 'send-complete';
+      box.append(el('p', 'xmsg', 'Incomplete - missing:'));
+      const ul = el('ul');
+      for (const x of p.missing ?? []) ul.append(el('li', null, x.text));
+      box.append(ul);
+      // The button is named as the page shows it, and only where it is: with
+      // no link, after Send was refused or once it is sent, there is none.
+      if (!shut) {
+        const send = sendOffered(p) && !st.sent ? sendLabel(p) : null;
+        box.append(el('p', 'xhint', send
+          ? `The bundle is made all the same, and ${send} sends it marked incomplete: its name says so (${p.zipName}), and its manifest `
+            + 'lists what is missing.'
+          : `The bundle is made all the same, marked incomplete: its name says so (${p.zipName}), and its manifest lists what is missing.`));
+      }
+      main.append(box);
+    } else if (p.complete === true) {
+      const box = el('div', 'xcomplete');
+      box.id = 'send-complete';
+      box.append(el('p', 'xmsg', 'Complete: the log and the sheet carry what the bench needs.'));
+      main.append(box);
     }
     // What the bench found on the way. A problem does not stop the bundle;
     // it is the player's to weigh before the bundle goes anywhere.
     if (p.problems?.length) {
       const warn = el('div', 'xwarn');
-      warn.append(el('p', 'xmsg', p.problems.length === 1
-        ? 'The bench found one problem. The bundle is made all the same - weigh it before you send or save it:'
-        : `The bench found ${p.problems.length} problems. The bundle is made all the same - weigh them before you send or save it:`));
+      const one = p.problems.length === 1;
+      warn.append(el('p', 'xmsg', shut
+        ? `The bench also found ${one ? 'one problem' : `${p.problems.length} problems`}:`
+        : one
+          ? 'The bench found one problem. The bundle is made all the same - weigh it before you send or save it:'
+          : `The bench found ${p.problems.length} problems. The bundle is made all the same - weigh them before you send or save it:`));
       const ul = el('ul');
       for (const pr of p.problems) ul.append(el('li', null, pr));
       warn.append(ul);
       main.append(warn);
     }
-    if (p.upload) {
+    if (shut) {
+      // No route takes it: what it holds, and nothing about where it goes.
+      const held = sec('What the zip would hold');
+      held.append(el('p', 'xhint', `${p.zipName}, ${bytesText(p.zipBytes)}:`), fileList());
+    } else if (p.upload) {
       // Send makes nothing public: the zip goes to a folder only the
       // maintainer reads, and that is the whole of it.
       const what = sec('What Send does');
@@ -1015,23 +1034,39 @@ function openSendDialog() {
     main.append(rep);
   }
 
-  // Consent, then Send (with an upload link, and a bundle Send takes),
-  // Save .zip, the GitHub form.
+  // Consent, then Send (with an upload link, and a bundle Send takes) -
+  // Upload anyway, with a second box, for an incomplete one - Save .zip, the
+  // GitHub form. A bundle that goes on no route has Back alone.
+  // Whether the review page offers Send for a bundle, and what its button
+  // reads: Send again after a send was tried (or a bundle rebuilt from a
+  // receipt), Upload anyway for an incomplete fight, Send otherwise.
+  function sendOffered(p) { return !!p.upload && !p.sendRefused; }
+  function sendLabel(p) {
+    return st.receipt || st.again || st.lost ? 'Send again' : p.complete === false ? 'Upload anyway' : 'Send';
+  }
+
   function renderActions(p) {
     let sendB = null;
     const r = st.receipt;
-    const canSend = p.upload && !p.sendRefused;
-    if (canSend) {
+    const shut = closed(p);
+    const canSend = sendOffered(p);
+    const incomplete = p.complete === false;
+    const ready = () => st.consent && (!incomplete || st.incompleteOk);
+    const box = (id, text, get, set) => {
       const lab = el('label', 'xcheck xconsent');
       const cb = el('input');
       cb.type = 'checkbox';
-      cb.id = 'send-consent';
-      cb.checked = st.consent;
+      cb.id = id;
+      cb.checked = get();
       cb.disabled = st.busy;
-      lab.append(cb, document.createTextNode(' I understand the zip goes to the project\'s folder on pCloud, where only the '
-        + 'maintainer can read it'));
+      lab.append(cb, document.createTextNode(` ${text}`));
       main.append(lab);
-      cb.addEventListener('change', () => { st.consent = cb.checked; if (sendB) sendB.disabled = st.busy || !st.consent; });
+      cb.addEventListener('change', () => { set(cb.checked); if (sendB) sendB.disabled = st.busy || !ready(); });
+    };
+    if (canSend) {
+      box('send-consent', 'I understand the zip goes to the project\'s folder on pCloud, where only the maintainer can read it',
+        () => st.consent, (v) => { st.consent = v; });
+      if (incomplete) box('send-incomplete', 'I understand it is sent marked incomplete', () => st.incompleteOk, (v) => { st.incompleteOk = v; });
     }
     if (st.status) main.append(el('p', 'xmsg xstatus', st.status));
     if (st.error) main.append(el('p', 'xmsg xerrline', st.error));
@@ -1043,9 +1078,9 @@ function openSendDialog() {
     }
     const row = el('div', 'xbtnrow');
     if (canSend) {
-      sendB = button('btn btn-tan xprimary', st.busy ? 'Sending…' : r || st.again || st.lost ? 'Send again' : 'Send', runSend);
+      sendB = button('btn btn-tan xprimary', st.busy ? 'Sending…' : sendLabel(p), runSend);
       sendB.id = 'send-send';
-      sendB.disabled = st.busy || !st.consent;
+      sendB.disabled = st.busy || !ready();
       row.append(sendB);
     }
     if (r) {
@@ -1053,10 +1088,16 @@ function openSendDialog() {
       save.id = 'send-save-receipt';
       row.append(save);
     }
+    const back = button('btn btn-tan', 'Back', goBack);
+    back.disabled = st.busy;
+    if (shut) {
+      row.append(back);
+      main.append(row);
+      return;
+    }
     const zipB = button('btn btn-tan', 'Save .zip', saveZip);
     const formB = button('btn btn-tan', 'Open the GitHub form', () => window.open(p.formUrl, '_blank', 'noopener,noreferrer'));
-    const back = button('btn btn-tan', 'Back', goBack);
-    for (const b of [zipB, formB, back]) b.disabled = st.busy;
+    for (const b of [zipB, formB]) b.disabled = st.busy;
     row.append(zipB, formB, back);
     main.append(row);
     main.append(el('p', 'xhint xroute', p.sendRefused
@@ -1077,7 +1118,9 @@ function openSendDialog() {
     const r = st.receipt;
     const box = el('div', 'xsent');
     if (st.error) box.append(el('p', 'xmsg xerrline', st.error));
-    box.append(el('p', 'xmsg', `Sent. Submission ${short(s.id)} is in the project's pCloud folder; only the maintainer can read it. `
+    // The name it went under says whether it went marked incomplete.
+    const marked = /\.incomplete\.zip$/.test(s.uploadedAs ?? '') ? ', marked incomplete' : '';
+    box.append(el('p', 'xmsg', `Sent. Submission ${short(s.id)} is in the project's pCloud folder${marked}; only the maintainer can read it. `
       + 'Save the receipt: it is how you ask for this fight\'s deletion later ("Delete a submission I sent…" below, or bench submit '
       + '--delete). Anyone holding it can ask for that, and do nothing else with it.'));
     if (r?.kept) {
@@ -1176,6 +1219,7 @@ function openSendDialog() {
     st.lost = false;
     st.preview = null;
     st.consent = false;
+    st.incompleteOk = false;
     st.ask = null;
     st.again = null;
     st.error = null;
@@ -1220,7 +1264,7 @@ function openSendDialog() {
       return;
     }
     const lone = files.length === 1 && /\.json$/i.test(files[0].name) ? files[0] : null;
-    const before = { sheetFrom: st.sheetFrom, sheetFile: st.sheetFile, logs: st.logs };
+    const before = { sheetFile: st.sheetFile, refused: st.refused, logs: st.logs };
     const asSheet = () => {
       st.logs = before.logs;
       setSheet(lone);
@@ -1228,13 +1272,13 @@ function openSendDialog() {
       render();
     };
     const asLog = () => {
-      st.sheetFrom = before.sheetFrom;
       st.sheetFile = before.sheetFile;
+      st.refused = before.refused;
       st.logs = assignLogs(files);
       st.drop = { text: `${lone.name} is the fight's combat log now.` };
       render();
     };
-    if (lone && st.sheetFrom === 'file' && !st.sheetFile) {
+    if (lone && !st.sheetFile) {
       setSheet(lone);
       st.drop = { text: `${lone.name} was taken as the character sheet.`, swap: ['It is the combat log', asLog] };
     } else {
@@ -1255,10 +1299,11 @@ function openSendDialog() {
   async function runPreview() {
     if (st.busy || caps().off) return;
     st.error = null;
-    if (st.sheetFrom === 'file' && !st.sheetFile) { st.error = 'Choose a character sheet file, or use the build in the editor.'; render(); return; }
+    st.refused = null;
+    if (!st.sheetFile) { st.error = 'Choose the character sheet file your exporter wrote first.'; render(); return; }
     if (!st.logs.log) { st.error = st.logs.error ?? 'Choose the fight\'s combat log first.'; render(); return; }
     const sheetMax = capOf('sheetMaxBytes');
-    if (st.sheetFrom === 'file' && sheetMax && st.sheetFile.size > sheetMax) {
+    if (sheetMax && st.sheetFile.size > sheetMax) {
       st.error = `${st.sheetFile.name} is ${sizeText(st.sheetFile.size)}, and a character sheet may be at most ${capText(sheetMax)} - this is likely not one.`;
       render();
       return;
@@ -1275,13 +1320,9 @@ function openSendDialog() {
     render();
     try {
       const body = { keepName: st.keepName };
-      if (st.sheetFrom === 'editor') {
-        body.sheet = { editor: editorBuild() };
-      } else {
-        body.sheet = { file: { name: st.sheetFile.name, base64: await readBase64(st.sheetFile) } };
-        if (st.askClass) body.sheetOptions = { class: st.cls, level: st.level };
-        else if (st.fileCls) body.sheetOptions = { class: st.fileCls };
-      }
+      body.sheet = { file: { name: st.sheetFile.name, base64: await readBase64(st.sheetFile) } };
+      if (st.askClass) body.sheetOptions = { class: st.cls, level: st.level };
+      else if (st.fileCls) body.sheetOptions = { class: st.fileCls };
       body.log = { name: st.logs.log.name, base64: await readBase64(st.logs.log), mtimeMs: st.logs.log.lastModified };
       if (st.logs.summary) body.summary = { name: st.logs.summary.name, base64: await readBase64(st.logs.summary) };
       if (st.note.trim()) body.note = st.note;
@@ -1290,15 +1331,21 @@ function openSendDialog() {
       st.preview = p;
       st.body = body;
       st.consent = false;
+      st.incompleteOk = false;
+      st.refused = null;
       st.status = null;
       st.drop = null;
       st.page = 'review';
     } catch (e) {
       // The reader's class question: asked on the first page, the log's class
       // (or the first the dump's weapons fit) chosen to start with.
+      // A build the game did not export: the module's refusal, set out as
+      // its parts (refusalBox) until the sheet file changes.
       if (e.needs === 'class') {
         st.askClass = e.data ?? {};
         st.cls = firstClass(st.askClass);
+      } else if (e.data?.refusal) {
+        st.refused = e.data.refusal;
       } else {
         st.error = e.message;
       }
@@ -1346,6 +1393,12 @@ function openSendDialog() {
     }
   }
 
+  // The name a send of this dialog's bundle went under, for a send whose
+  // answer came back another way (the 409 of one sent already, a kept
+  // receipt): <id>.zip, or <id>.incomplete.zip for an incomplete fight - the
+  // module's names.
+  const uploadName = (id) => `${id}${st.preview?.complete === false ? '.incomplete' : ''}.zip`;
+
   // The receipt an answer carries becomes this dialog's; saved stays saved
   // while it is the same submission's (a receipt kept before the send still
   // asks for its deletion once it is answered) - unless the copy saved was
@@ -1379,7 +1432,7 @@ function openSendDialog() {
     const p = await post('/api/submit/preview', { ...st.body, again: st.receipt.receiptText });
     st.preview = p;
     const same = p.title === before.title && p.zipBytes === before.zipBytes;
-    if (!same) st.consent = false;
+    if (!same) { st.consent = false; st.incompleteOk = false; }
     const off = !p.upload || p.sendRefused
       ? `Send is off for it, though: ${p.sendRefused ? ended(p.sendRefused)
         : p.uploadProblem ? ended(p.uploadProblem) : 'this copy of the bench has no upload link now.'}`
@@ -1390,23 +1443,27 @@ function openSendDialog() {
         + (off ?? 'Send again sends it.')
       : `The bench no longer held this bundle, so it built it again as the same submission ${id} - the same id and delete token - `
         + 'but it is not the bundle shown before: the files or the bench changed since. '
-        + (off ? `Read it again. ${off}` : 'Read it again, and tick the box to send it.');
+        + (off ? `Read it again. ${off}` : `Read it again, and tick ${p.complete === false ? 'both boxes' : 'the box'} to send it.`);
     return same;
   }
 
   async function runSend() {
     if (st.busy || !st.consent || !st.preview?.upload || st.preview?.sendRefused) return;
+    // An incomplete fight goes on the second box alone, and says so to /send.
+    const incomplete = st.preview.complete === false;
+    if (incomplete && !st.incompleteOk) return;
     st.busy = true;
     st.error = null;
     st.drop = null;
     const wait = waitText();
-    st.status = `Sending to the project's pCloud folder - the dialog stays open until pCloud answers${wait ? ` (${wait} at most)` : ''}…`;
+    st.status = `Sending to the project's pCloud folder${incomplete ? ', marked incomplete' : ''} - the dialog stays open until pCloud `
+      + `answers${wait ? ` (${wait} at most)` : ''}…`;
     m.locked = true;
     render();
     try {
       let r;
       try {
-        r = await post('/api/submit/send', { previewId: st.preview.previewId, consent: true });
+        r = await post('/api/submit/send', { previewId: st.preview.previewId, consent: true, ...(incomplete ? { incomplete: true } : {}) });
       } catch (e) {
         // The bench let go of the bundle (see rebuild): built again from its
         // receipt - found first among the kept ones after a send the bench
@@ -1448,7 +1505,7 @@ function openSendDialog() {
         // send's receipt came back with the refusal.
         if (e.status === 409 && e.data.receipt.sentAt) {
           const f = e.data.receipt;
-          st.sent = { id: f.id, uploadedAs: `${f.id}.zip`, sentAt: f.sentAt, zipSha256: f.zipSha256 };
+          st.sent = { id: f.id, uploadedAs: uploadName(f.id), sentAt: f.sentAt, zipSha256: f.zipSha256 };
         }
       }
     } finally {
@@ -1502,7 +1559,7 @@ function openSendDialog() {
     }
     holdReceipt(x);
     if (x.receipt.sentAt) {
-      st.sent = { id: x.receipt.id, uploadedAs: `${x.receipt.id}.zip`, sentAt: x.receipt.sentAt, zipSha256: x.receipt.zipSha256 };
+      st.sent = { id: x.receipt.id, uploadedAs: uploadName(x.receipt.id), sentAt: x.receipt.sentAt, zipSha256: x.receipt.zipSha256 };
       st.status = null;
     } else {
       st.status = `The bench answers again, and keeps the receipt of submission ${short(id)} it saved before sending, with no answer from `

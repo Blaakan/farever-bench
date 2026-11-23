@@ -6,11 +6,12 @@
 //   node tools/inbox.mjs <folder> [--json]
 //
 // Send uploads a player's fight to the project's folder on pCloud as
-// <id>.zip, and "Delete a submission I sent" uploads <id>.withdraw.json
-// beside it (src/submit.mjs). An uploader can put files there and do nothing
-// else, so the folder is the maintainer's to read and to tidy. This reads a
-// local copy of it - pCloud Drive's view of the folder, or a downloaded copy
-// - with every folder under it, and says, id by id:
+// <id>.zip - <id>.incomplete.zip for one the bench found incomplete, which
+// the player sent anyway - and "Delete a submission I sent" uploads
+// <id>.withdraw.json beside it (src/submit.mjs). An uploader can put files
+// there and do nothing else, so the folder is the maintainer's to read and to
+// tidy. This reads a local copy of it - pCloud Drive's view of the folder, or
+// a downloaded copy - with every folder under it, and says, id by id:
 //
 //   keep    the zip to keep
 //   drop    a copy of it: the same SHA-256 under the same id - a send made
@@ -28,6 +29,10 @@
 //           with no zip of its id asks for a fight that never arrived
 //   other   a file that is not a submission (a test upload, a stray)
 //
+// and, for each zip, whether its manifest says the fight is complete, and
+// what it says is missing when it is not (complete, missing): an incomplete
+// fight is read with that list beside it.
+//
 // It changes nothing: it reads, and prints; deleting is the maintainer's,
 // in pCloud. It makes no network call - the folder is read from disk. Exit
 // 0 with the report; 1 for a folder that cannot be read. --json prints one
@@ -39,9 +44,10 @@
 // no further than the bench's own reader takes it (submit.mjs readZip, after
 // the directory alone has been held to the fixed entry set and a size); a
 // value of a manifest is printed only through the public manifest's check,
-// which holds each to a shape; a file name is printed with its control and
-// direction characters replaced; a request's token is compared by its
-// SHA-256 and never printed.
+// which holds each to a shape - and the missing list, held to the parts the
+// bench names and a line of text, shown as a file name is; a file name is
+// printed with its control and direction characters replaced; a request's
+// token is compared by its SHA-256 and never printed.
 // ---------------------------------------------------------------------------
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -50,7 +56,7 @@ import { createHash } from 'node:crypto';
 import { readZip, WITHDRAWAL_FORMAT } from '../src/submit.mjs';
 import {
   SUBMISSION_FORMAT, ID_RE, TOKEN_RE, MAX_ZIP_BYTES, MAX_ENTRY_BYTES, readZipDirectory, zipEntryProblem,
-  publicManifest, checkPublicManifest, issueTitle, issueRows,
+  publicManifest, checkPublicManifest, issueTitle, issueRows, MISSING_PARTS,
 } from '../src/submission-public.mjs';
 
 const USAGE = 'node tools/inbox.mjs <folder> [--json] - reads a local copy of the project\'s pCloud folder and says what to keep, drop and delete';
@@ -58,6 +64,14 @@ const USAGE = 'node tools/inbox.mjs <folder> [--json] - reads a local copy of th
 // something else, and is not read.
 const MAX_REQUEST_BYTES = 64 * 1024;
 const SHA256_RE = /^[0-9a-f]{64}$/;
+// The longest line of a manifest's missing list read as one the bench wrote,
+// and the most of one printed: the bench's are a few hundred characters at
+// most, and a whole gear block dropped is the longest of them.
+const MAX_MISSING_TEXT = 1000;
+const SHOWN_MISSING_TEXT = 300;
+// The most entries of a missing list printed: the bench writes about one per
+// part it names (MISSING_PARTS).
+const MAX_MISSING = MISSING_PARTS.length;
 const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 
 const argv = process.argv.slice(2);
@@ -82,13 +96,16 @@ if (!isFolder) {
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const sha256 = (data, enc) => createHash('sha256').update(data, enc).digest('hex');
 const fmt = (n) => Number(n).toLocaleString('en-US');
+const plural = (n, one, many = `${one}s`) => `${fmt(n)} ${n === 1 ? one : many}`;
 // A path as printed: relative to the folder, with / between its parts, and
-// every control or direction character (a name can carry a terminal escape,
-// or turn its own text around) shown as '?': Unicode's controls (Cc) and
-// direction controls (Bidi_Control, U+061C among them), the zero-width
-// space, non-joiner and joiner, the line and paragraph separators and the
-// byte order mark.
-const HIDDEN = /[\p{Cc}\p{Bidi_Control}\u200b-\u200d\u2028\u2029\ufeff]/u;
+// every control, format or separator character (a name can carry a terminal
+// escape, turn its own text around, or hide a sentence a person does not see
+// and a program reading the report does) shown as '?': Unicode's controls
+// (Cc), its format characters (Cf: the direction controls, U+061C among
+// them, the zero-width space, non-joiner and joiner, the word joiner, the
+// soft hyphen, the byte order mark and the tag characters), and the line and
+// paragraph separators (Zl, Zp).
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const shown = (s) => [...String(s)].map((c) => (HIDDEN.test(c) ? '?' : c)).join('');
 const rel = (at) => shown(relative(folder, at).split(/[\\/]/).join('/'));
 
@@ -144,6 +161,29 @@ const walk = (dir) => {
   }
 };
 walk(folder);
+
+// What a manifest says is missing, held to the shape the bench writes - a
+// part it names (MISSING_PARTS) and a line of text, shown as a path is, then
+// its runs of blanks one space and cut at SHOWN_MISSING_TEXT - or null when it
+// says nothing (bench 0.6.0 or earlier). An entry of another shape is listed
+// as such, not printed; past MAX_MISSING entries, one line says how many
+// more there are. Anyone can upload to the folder: a list the bench did not
+// write is no longer than one it did.
+function missingOf(manifest) {
+  if (!Array.isArray(manifest.missing)) return null;
+  const list = manifest.missing.slice(0, MAX_MISSING).map((m) => {
+    if (!(isObj(m) && MISSING_PARTS.includes(m.part) && typeof m.text === 'string' && m.text.length <= MAX_MISSING_TEXT)) {
+      return { part: null, text: '(an entry of a shape the bench does not write)' };
+    }
+    // (Shown first: a hidden character, the byte order mark and the line
+    // separators among them, is a '?' to see, not a blank to fold away.)
+    const chars = [...shown(m.text).replace(/\s+/g, ' ').trim()];
+    return { part: m.part, text: chars.length > SHOWN_MISSING_TEXT ? `${chars.slice(0, SHOWN_MISSING_TEXT).join('')}...` : chars.join('') };
+  });
+  const more = manifest.missing.length - list.length;
+  if (more > 0) list.push({ part: null, text: `(and ${plural(more, 'more entry', 'more entries')})` });
+  return list;
+}
 
 // --- a zip: a submission, or not one -----------------------------------------
 function readBundle(at) {
@@ -207,6 +247,10 @@ function readBundle(at) {
     level: pub.sheet.level,
     encounter: { bossKind: enc.bossKind, difficulty: enc.difficulty, outcome: enc.outcome, targetDummy: enc.targetDummy },
     deleteTokenSha256: typeof manifest.deleteTokenSha256 === 'string' && SHA256_RE.test(manifest.deleteTokenSha256) ? manifest.deleteTokenSha256 : null,
+    // true, false, or null when the manifest does not say (bench 0.6.0 or
+    // earlier); missing likewise.
+    complete: pub.complete,
+    missing: missingOf(manifest),
     title: issueTitle(pub),
     rows: issueRows(pub).map(([k, v]) => [k, v.replace(/`/g, '')]),
   });
@@ -288,11 +332,12 @@ for (const id of [...byId.keys()].sort()) {
     z.action = 'delete';
     z.why = `its sender asked for its deletion (${q.path})`;
   }
-  // The rest: one zip kept per SHA-256 - the one named <id>.zip when it is
-  // among them - and its copies dropped; two SHA-256s under one id are both
-  // kept, and looked at. Two counted over EVERY zip of the id, those whose
-  // deletion was asked for included: a bundle of another SHA-256 that
-  // claims the id of one withdrawn is still not that player's to keep.
+  // The rest: one zip kept per SHA-256 - the one named <id>.zip (or
+  // <id>.incomplete.zip) when it is among them - and its copies dropped; two
+  // SHA-256s under one id are both kept, and looked at. Two counted over
+  // EVERY zip of the id, those whose deletion was asked for included: a
+  // bundle of another SHA-256 that claims the id of one withdrawn is still
+  // not that player's to keep.
   const bySha = new Map();
   for (const z of g.zips.filter((x) => !withdrawn.has(x))) {
     if (!bySha.has(z.sha256)) bySha.set(z.sha256, []);
@@ -300,7 +345,7 @@ for (const id of [...byId.keys()].sort()) {
   }
   const conflict = new Set(g.zips.map((z) => z.sha256)).size > 1;
   for (const group of bySha.values()) {
-    const keeper = group.find((z) => z.name === `${id}.zip`) ?? group[0];
+    const keeper = group.find((z) => z.name === `${id}.zip` || z.name === `${id}.incomplete.zip`) ?? group[0];
     keeper.action = conflict ? 'look' : 'keep';
     keeper.why = !conflict ? 'the zip to keep'
       : bySha.size > 1 ? 'keep it, and look: another zip under this id is another bundle (another SHA-256)'
@@ -344,7 +389,6 @@ if (asJson) {
 }
 
 // --- the report --------------------------------------------------------------
-const plural = (n, one, many = `${one}s`) => `${fmt(n)} ${n === 1 ? one : many}`;
 console.log(`${shown(folder)}: ${plural(files.length + passed, 'entry', 'entries')} - `
   + `${plural(zips.length, 'zip')} of ${plural(submissions.filter((s) => s.zips.length).length, 'submission')}, `
   + `${plural(requests.length, 'request')} for a deletion, ${plural(other.length, 'other entry', 'other entries')}. `
@@ -358,10 +402,18 @@ for (const s of submissions) {
   console.log(`\n${s.id}  ${s.title ?? (unread.has(s.id) ? '(a zip of this id is here, and was not read as a bundle - see Not submissions)'
     : '(no zip of this id is here)')}`);
   for (const [k, v] of s.rows) console.log(`    ${k}: ${v}`);
+  // An incomplete fight is read with what its manifest says is missing:
+  // once per bundle (a copy says the same), named by its zip when the id
+  // holds two.
+  const bundles = new Set(s.zips.map((x) => x.sha256)).size;
+  for (const z of new Map(s.zips.filter((x) => x.complete === false).map((x) => [x.sha256, x])).values()) {
+    console.log(`    Incomplete${bundles > 1 ? ` (${z.path})` : ''} - missing:`);
+    for (const m of z.missing ?? []) console.log(`      ${m.text}`);
+  }
   for (const z of s.zips) {
     const made = z.createdAt ? `, made ${z.createdAt}` : '';
     line(z.action, z.path, z.action === 'keep' || z.action === 'look'
-      ? `${z.why} - ${fmt(z.bytes)} bytes, SHA-256 ${z.sha256.slice(0, 12)}...${made}, farever-bench ${z.benchVersion}`
+      ? `${z.why} - ${z.complete === false ? 'incomplete, ' : ''}${fmt(z.bytes)} bytes, SHA-256 ${z.sha256.slice(0, 12)}...${made}, farever-bench ${z.benchVersion}`
       : z.why);
   }
   for (const q of s.requests) line(q.action, q.path, q.why);

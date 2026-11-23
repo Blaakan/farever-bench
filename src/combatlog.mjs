@@ -71,8 +71,11 @@ const MAX_EPOCH_MS = 1e13;
 const MAX_EVENT_SECONDS = 1e7;
 
 // The sentence every reader of rows says about a summary on its own. The
-// summary's per-skill rows are filed under the skill that STARTED each hit and
-// summed over every target, so they cannot stand where rows are needed.
+// summary's per-skill rows are filed under the id that dealt each hit - a
+// status's ticks under the status's own id, a pet's actions under the pet's
+// own skill (the first real one sent: Infusion_Bee_DPS_Dot,
+// Halos_Totem_SummonPassive) - and summed over every target, so they cannot
+// stand where rows are needed.
 export const SUMMARY_ONLY = 'summary-only log: per-skill totals, no per-event rows';
 
 // The one error this module throws, always one sentence a player can act on.
@@ -502,9 +505,10 @@ function readEvents(main, head, uid, problems) {
   return { events, initial, malformed };
 }
 
-// A summary alone: no event, totals per skill under their ORIGIN ids. Read so
-// that it can travel with a submission and be printed; refused wherever rows
-// are needed.
+// A summary alone: no event, totals per skill under the ids that dealt them
+// (a status's own, a pet's own skill - SUMMARY_ONLY above). Read so that it
+// can travel with a submission, which it makes incomplete, and be printed;
+// refused wherever rows are needed.
 function readSummaryOnly(main, comp, problems, notes) {
   const s = main.head;
   if (s.version !== undefined && s.version !== 1) {
@@ -535,9 +539,9 @@ function readSummaryOnly(main, comp, problems, notes) {
   if (difficultyOf(s.difficulty) === undefined) problems.push(`the encounter's difficulty ${JSON.stringify(s.difficulty)} is none of -1, 0, 1, 2: read as unknown`);
   index(log);
   log.stats = statsOf(log);
-  notes.push(`${SUMMARY_ONLY}. Its per-skill rows are filed under the skill that STARTED each hit (a status's ticks under the `
-    + 'skill that applied it, a pet\'s swings under the skill that summoned it) and sum every target, so they cannot be joined to the '
-    + 'bench\'s per-hit lines: it travels with a submission as evidence of totals, and `bench verify` refuses it');
+  notes.push(`${SUMMARY_ONLY}. Its per-skill rows are filed under the id that dealt each hit (a status's ticks under the `
+    + 'status\'s own id, a pet\'s actions under the pet\'s own skill) and sum every target, so they cannot be joined to the '
+    + 'bench\'s per-hit lines: alone, it makes a submission incomplete, and `bench verify` refuses it');
   limitsNotes(log);
   return log;
 }
@@ -708,7 +712,7 @@ function statsOf(log) {
     skills.set(e.skill, s);
   }
   const summary = log.summary;
-  // A summary alone: its own per-skill totals, under their ORIGIN ids.
+  // A summary alone: its own per-skill totals, under the ids that dealt them.
   if (!log.perEvent) {
     const mine = (summary.players ?? []).find((p) => isObj(p) && (p.isMe === true || (log.me && String(p.uid) === log.me)));
     for (const s of Array.isArray(mine?.skills) ? mine.skills : []) {
@@ -1539,7 +1543,7 @@ export function logReportItems(log, { top = 20 } = {}) {
         + 'the model\'s own rotation against it, and what the model does not press there is its choice, not evidence.');
   }
   if (s.skills.length) {
-    out('heading', log.perEvent ? 'The character\'s damage by skill:' : 'The character\'s damage by skill, as the summary files it (under origin ids):');
+    out('heading', log.perEvent ? 'The character\'s damage by skill:' : 'The character\'s damage by skill, as the summary files it (a status\'s ticks under its own id, a pet\'s under its own skill):');
     for (const k of s.skills.slice(0, top)) {
       out('skill', `  ${k.skill}  ${plural(k.hits, 'hit')}, ${fmt(k.total)} total, ${plural(k.crits, 'crit')}`);
     }

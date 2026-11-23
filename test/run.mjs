@@ -25212,6 +25212,14 @@ if (on) try {
   const lone = readCombatLog({ name: 'fight.json', data: JSON.stringify(wfx.summary) });
   ok('a Wink summary alone is a log without events, flagged', lone.dialect === 'wink-summary' && lone.perEvent === false && lone.events.length === 0
     && lone.stats.skills.length === 7 && lone.notes.some((n) => /summary-only log/.test(n)));
+  // What the first real summary showed (review #10): its rows sit under the
+  // ids that dealt each hit - Infusion_Bee_DPS_Dot, a pet's own
+  // Halos_Totem_SummonPassive - not under the skill that started it.
+  ok('...its note says what a summary files a row under - a status\'s ticks under its own id, a pet\'s actions under the pet\'s own skill - and that alone it makes a submission incomplete',
+    lone.notes.some((n) => n.includes('filed under the id that dealt each hit (a status\'s ticks under the status\'s own id, a pet\'s actions under the pet\'s own skill)')
+      && n.includes('alone, it makes a submission incomplete') && !/STARTED|summoned it|applied it/.test(n))
+      && logReportLines(lone).includes('The character\'s damage by skill, as the summary files it (a status\'s ticks under its own id, a pet\'s under its own skill):'),
+    lone.notes.join(' | '));
   const anLone = anonymizeLog(lone);
   ok('...anonymised to a summary and no log', anLone.text === null && !anLone.summaryText.includes('Tester') && !anLone.summaryText.includes('acct-'));
   let refusedRows = null;
@@ -25383,12 +25391,12 @@ if (on) try {
 
 group('submission public manifest: only the allowlisted fields, held strictly');
 if (on) try {
-  const MARK = ['MARK-note', 'MARK-file-name', 'MARK-character', 'MARK-importer-note', 'MARK-encounter-name', 'MARK-activity'];
+  const MARK = ['MARK-note', 'MARK-file-name', 'MARK-character', 'MARK-importer-note', 'MARK-encounter-name', 'MARK-activity', 'MARK-missing'];
   // A full manifest as the bench writes one, carrying everything that must
   // stay private: the note, a file name, a character name, importer notes.
   const full = () => ({
     format: subpub.SUBMISSION_FORMAT, version: subpub.SUBMISSION_VERSION, id: '0123456789abcdef0123456789abcdef',
-    createdAt: '2026-10-19T23:59:58.900Z',
+    createdAt: '2026-10-19T23:59:58.900Z', complete: false, missing: [{ part: 'log.solo', text: MARK[6] }],
     bench: { version: '0.6.0', accepted: { cdbSha: 'a'.repeat(64), bootSha: 'b'.repeat(64) } },
     install: { steamBuild: 25959898, cdbSha: 'a'.repeat(64), bootSha: 'b'.repeat(64) },
     sheet: { sourceFormat: 'modkit-inventory', class: 'Warrior', level: 25, file: MARK[1], name: MARK[2],
@@ -25402,12 +25410,18 @@ if (on) try {
   const zip = { zipSha256: 'c'.repeat(64), zipBytes: 4096 };
   const pub = subpub.publicManifest(full(), zip);
   const paths = (o, at = '') => Object.entries(o).flatMap(([k, v]) => (v && typeof v === 'object' ? paths(v, `${at}${k}.`) : [`${at}${k}`]));
-  ok('the public manifest has exactly the allowlisted fields', paths(pub).join() === ['format', 'version', 'id', 'createdAt', 'bench.version',
+  ok('the public manifest has exactly the allowlisted fields', paths(pub).join() === ['format', 'version', 'id', 'createdAt', 'complete', 'bench.version',
     'install.steamBuild', 'sheet.class', 'sheet.level', 'log.sourceDialect', 'log.events', 'log.damageEvents', 'log.perEvent', 'log.duration',
     'log.startedAt', 'log.solo', 'log.encounter.bossKind', 'log.encounter.difficulty', 'log.encounter.outcome', 'log.encounter.targetDummy',
     'log.encounter.partySize', 'zip.sha256', 'zip.bytes'].join(), paths(pub).join());
   const leaked = MARK.filter((m) => JSON.stringify(pub).includes(m));
-  ok('...and nothing the manifest carried beyond them: no note, file name, name, importer note or activity', leaked.length === 0, leaked.join());
+  ok('...and nothing the manifest carried beyond them: no note, file name, name, importer note, activity or missing part', leaked.length === 0, leaked.join());
+  ok('...whether the fight is complete is: the manual route\'s title says "(incomplete)"', pub.complete === false);
+  const older = full();
+  delete older.complete;
+  delete older.missing;
+  ok('a manifest bench 0.6.0 wrote says nothing of it: complete is null, "not known", and passes',
+    subpub.publicManifest(older, zip).complete === null && subpub.checkPublicManifest(subpub.publicManifest(older, zip)).length === 0);
   ok('...and it passes its own check', subpub.checkPublicManifest(pub).length === 0, subpub.checkPublicManifest(pub).join(' | '));
   ok('times are UTC days, the duration whole minutes (in seconds): a day, a boss and a length to the second is one fight on a public ranking site',
     pub.createdAt === '2026-10-19' && pub.log.startedAt === new Date(1760730930123).toISOString().slice(0, 10)
@@ -25429,7 +25443,7 @@ if (on) try {
   wink.log.encounter.bossKind = 'Boss';
   const winkPub = subpub.publicManifest(wink, zip);
   ok('the meter\'s stand-in boss "Boss" is "not known" too, and is no unit of the game', !cdb.has('unit', 'Boss')
-    && winkPub.log.encounter.bossKind === null && subpub.issueTitle(winkPub) === 'Data submission: Warrior 25 vs an unnamed fight (01234567)',
+    && winkPub.log.encounter.bossKind === null && subpub.issueTitle(winkPub) === 'Data submission: Warrior 25 vs an unnamed fight (incomplete) (01234567)',
     subpub.issueTitle(winkPub));
   // The check holds a shape, not a list, so a class a patch adds is taken
   // without a release: every class unit the data names must fit that shape.
@@ -25445,7 +25459,7 @@ if (on) try {
 
 if (on) try {
   const good = () => ({
-    format: 'farever-bench-submission', version: 1, id: '0123456789abcdef0123456789abcdef', createdAt: '2026-10-19',
+    format: 'farever-bench-submission', version: 1, id: '0123456789abcdef0123456789abcdef', createdAt: '2026-10-19', complete: true,
     bench: { version: '0.6.0' }, install: { steamBuild: '25959898' }, sheet: { class: 'Warrior', level: 25 },
     log: { sourceDialect: 'wink-timeline', events: 1834, damageEvents: 512, perEvent: true, duration: 120, startedAt: '2025-10-17', solo: true,
       encounter: { bossKind: 'Ratsar', difficulty: 2, outcome: 'Victory', targetDummy: false, partySize: 1 } },
@@ -25456,7 +25470,7 @@ if (on) try {
   // Each bad value is named by its own field, and alone.
   const bad = [
     ['format', 'farever-character-sheet'], ['version', 2], ['id', 'ABCDEF0123456789ABCDEF0123456789'], ['id', 'abc'],
-    ['createdAt', '2026-02-30'], ['createdAt', 1760730930123], ['bench.version', 'v1'], ['bench.version', '1.2'],
+    ['createdAt', '2026-02-30'], ['createdAt', 1760730930123], ['complete', 'yes'], ['complete', 0], ['bench.version', 'v1'], ['bench.version', '1.2'],
     ['install.steamBuild', 25959898], ['install.steamBuild', '25959898; drop'], ['sheet.class', 'War rior'], ['sheet.class', 'x'.repeat(81)],
     ['sheet.class', null], ['sheet.class', 'warrior'], ['sheet.class', 'W'.repeat(25)], ['sheet.class', '@Warrior'],
     ['sheet.level', 0], ['sheet.level', 25.5], ['sheet.level', '25'],
@@ -25483,14 +25497,14 @@ if (on) try {
   ok('an object that is not one is named', named({ ...good(), bench: [] }) === 'bench is not an object'
     && named(null) === 'the manifest is not an object' && named([]) === 'the manifest is not an object');
   ok('more damage events than events is named', named(set(good(), 'log.damageEvents', 1835)) === 'log.damageEvents is more than log.events');
-  ok('nulls are "not known" where the schema allows them', subpub.checkPublicManifest(set(set(set(set(set(good(), 'log.duration', null),
-    'log.startedAt', null), 'install.steamBuild', null), 'log.encounter.bossKind', null), 'log.encounter.difficulty', -1)).length === 0);
+  ok('nulls are "not known" where the schema allows them', subpub.checkPublicManifest(set(set(set(set(set(set(good(), 'log.duration', null),
+    'log.startedAt', null), 'install.steamBuild', null), 'log.encounter.bossKind', null), 'log.encounter.difficulty', -1), 'complete', null)).length === 0);
 } catch (e) { crashed(e); }
 
 group('submission public manifest: the title, the table, the widest values, and no upload protocol');
 if (on) try {
   const pub = {
-    format: 'farever-bench-submission', version: 1, id: '0123456789abcdef0123456789abcdef', createdAt: '2026-10-19',
+    format: 'farever-bench-submission', version: 1, id: '0123456789abcdef0123456789abcdef', createdAt: '2026-10-19', complete: true,
     bench: { version: '0.6.0' }, install: { steamBuild: '25959898' }, sheet: { class: 'Warrior', level: 25 },
     log: { sourceDialect: 'wink-timeline', events: 1834, damageEvents: 512, perEvent: true, duration: 120, startedAt: '2025-10-17', solo: true,
       encounter: { bossKind: 'Ratsar', difficulty: 2, outcome: 'Victory', targetDummy: false, partySize: 1 } },
@@ -25519,12 +25533,16 @@ if (on) try {
   ok('the fixed constants', subpub.SUBMISSION_FORMAT === 'farever-bench-submission' && subpub.SUBMISSION_VERSION === 1
     && subpub.MAX_ZIP_BYTES === 25 * 1024 * 1024
     && subpub.ZIP_ENTRIES.join() === 'manifest.json,sheet.json,combat-log.jsonl,summary.json,note.txt' && Object.isFrozen(subpub.ZIP_ENTRIES));
+  ok('...and the parts a bundle can miss, the log\'s first, in the order the bench lists them', Object.isFrozen(subpub.MISSING_PARTS)
+    && subpub.MISSING_PARTS.join() === ['log.perHit', 'log.myHits', 'log.class', 'log.solo', 'sheet.level', 'sheet.slots', 'sheet.openSlots', 'sheet.rarity',
+      'sheet.upgrade', 'sheet.flawless', 'sheet.sockets', 'sheet.infusion', 'sheet.infusionStat', 'sheet.prismatic', 'sheet.talents', 'sheet.runes',
+      'sheet.pools', 'sheet.ranks', 'sheet.infusionEvidence'].join(), subpub.MISSING_PARTS.join());
   // What the module is, by its exports: the shapes, the words, the public
   // manifest with its title and table, and the zip's directory - and nothing
   // that speaks to a server: Send uploads a file (src/submit.mjs), and no
   // header, request or issue body is written for it.
   const exportsWanted = ['CLASS_ID_RE', 'CLOCKS', 'DIFFICULTY_NAMES', 'GAME_ID_RE', 'GAME_VERSION_RE', 'ID_RE', 'MAX_ENTRY_BYTES', 'MAX_ZIP_BYTES',
-    'OUTCOMES', 'SUBMISSION_FORMAT', 'SUBMISSION_VERSION', 'SubmissionError', 'TOKEN_RE', 'VERSION_RE', 'WINK_NO_BOSS', 'ZIP_ENTRIES',
+    'MISSING_PARTS', 'OUTCOMES', 'SUBMISSION_FORMAT', 'SUBMISSION_VERSION', 'SubmissionError', 'TOKEN_RE', 'VERSION_RE', 'WINK_NO_BOSS', 'ZIP_ENTRIES',
     'checkPublicManifest', 'difficultyIndex', 'issueRows', 'issueTitle', 'publicManifest', 'readZipDirectory', 'zipEntryProblem'];
   ok('its exports are that vocabulary, and no upload protocol', Object.keys(subpub).sort().join() === [...exportsWanted].sort().join(),
     Object.keys(subpub).sort().join());
@@ -25532,7 +25550,7 @@ if (on) try {
 
 if (on) try {
   const pub = {
-    format: 'farever-bench-submission', version: 1, id: '0123456789abcdef0123456789abcdef', createdAt: '2026-10-19',
+    format: 'farever-bench-submission', version: 1, id: '0123456789abcdef0123456789abcdef', createdAt: '2026-10-19', complete: true,
     bench: { version: '0.6.0' }, install: { steamBuild: '25959898' }, sheet: { class: 'Warrior', level: 25 },
     log: { sourceDialect: 'wink-timeline', events: 1834, damageEvents: 512, perEvent: true, duration: 120, startedAt: '2025-10-17', solo: true,
       encounter: { bossKind: 'Ratsar', difficulty: 2, outcome: 'Victory', targetDummy: false, partySize: 1 } },
@@ -25543,6 +25561,9 @@ if (on) try {
   const dummy = JSON.parse(JSON.stringify(pub));
   Object.assign(dummy.log.encounter, { bossKind: null, targetDummy: true, difficulty: -1 });
   ok('...a target dummy says so', subpub.issueTitle(dummy) === 'Data submission: Warrior 25 vs a target dummy (01234567)', subpub.issueTitle(dummy));
+  ok('...a fight the bench found incomplete says "(incomplete)" before the id, and one whose manifest does not say (null) does not',
+    subpub.issueTitle({ ...pub, complete: false }) === 'Data submission: Warrior 25 vs Ratsar, Heroic (incomplete) (01234567)'
+      && subpub.issueTitle({ ...pub, complete: null }) === title, subpub.issueTitle({ ...pub, complete: false }));
 
   const rows = subpub.issueRows(pub);
   const row = (k) => rows.find(([x]) => x === k)?.[1];
@@ -26202,7 +26223,7 @@ if (on) try {
   const schema = JSON.parse(readFileSync(doc('schema/character-sheet.v1.json'), 'utf8'));
   ok('the schema is JSON Schema 2020-12 at the published address', schema.$schema === 'https://json-schema.org/draft/2020-12/schema'
     && schema.$id === 'https://raw.githubusercontent.com/Blaakan/farever-bench/master/docs/schema/character-sheet.v1.json');
-  for (const name of ['sheet-minimal.json', 'sheet-full.json']) {
+  for (const name of ['sheet-minimal.json', 'sheet-full.json', 'sheet-warrior.json']) {
     const sheet = JSON.parse(readFileSync(doc(`examples/${name}`), 'utf8'));
     const problems = sheetSchemaProblems(schema, sheet);
     ok(`${name}: the schema accepts it`, problems.length === 0, problems.slice(0, 4).join(' | '));
@@ -26238,7 +26259,8 @@ if (on) try {
   const md = readFileSync(doc('CHARACTER-SHEET.md'), 'utf8');
   const missing = [...Object.keys(schema.properties), ...Object.keys(schema.$defs.gearEntry.properties)].filter((k) => !md.includes('`' + k + '`'));
   ok('docs/CHARACTER-SHEET.md names every key the schema has', missing.length === 0, missing.join(', '));
-  ok('...links the schema and both examples, and names the validation command', ['schema/character-sheet.v1.json', 'examples/sheet-minimal.json', 'examples/sheet-full.json', 'bench import', '--check']
+  ok('...links the schema and the three examples, and names the validation command', ['schema/character-sheet.v1.json', 'examples/sheet-minimal.json', 'examples/sheet-full.json',
+    'examples/sheet-warrior.json', 'bench import', '--check']
     .every((t) => md.includes(t)));
   ok('...and lists the 15 combat slots the gear is keyed by', engine.cat.combatSlots().every((s) => md.includes('`' + s.id + '`')));
   // The annotated example is promised complete: with its comments taken out
@@ -26550,6 +26572,9 @@ if (on) try {
 
 function submitDocs(p) { return readFileSync(fileURLToPath(new URL(`../docs/${p}`, import.meta.url))); }
 function submitFixed(extra) { return { id: '0123456789abcdef0123456789abcdef', deleteToken: 'fedcba9876543210fedcba9876543210', now: Date.UTC(2026, 9, 19, 12, 0, 0), ...extra }; }
+// A sheet (an object) as an exporter in the game writes it, as JSON text: its
+// own name in source.exporter, without which the bench sends no sheet.
+function submitExported(sheet, exporter = 'test-exporter') { return JSON.stringify({ ...sheet, source: { ...(sheet.source ?? {}), exporter } }); }
 function submitEntries(sub) { return Object.fromEntries(submitLib.readZip(sub.zip).map((e) => [e.name, e.data.toString('utf8')])); }
 function submitRefusal(fn) { try { fn(); return null; } catch (e) { return e instanceof subpub.SubmissionError ? { status: e.status, message: e.message } : { status: 'not a SubmissionError', message: String(e?.stack ?? e) }; } }
 function submitRejection(p) { return p.then(() => null, (e) => (e instanceof subpub.SubmissionError ? { status: e.status, message: e.message } : { status: 'not a SubmissionError', message: String(e?.stack ?? e) })); }
@@ -26629,13 +26654,180 @@ function deadLink() {
     .then((port) => new Promise((resolve) => dead.close(() => resolve(`http://127.0.0.1:${port}/#/puplink?code=${pcloudCode()}`))));
 }
 
-group('submission bundle: the documented examples and the editor\'s build, packed and read back');
+// The first fight anybody sent - a Priest in a party of four, Wink's summary
+// alone - as a summary written here: its character's damage and healing ids
+// and nothing else of it (the file is a stranger's and stays out of the
+// repo), beside another cleric's rows. `dmg` and `heal` replace the
+// character's ids; `reverse` writes every list the other way round.
+function evidenceSummary({ dmg = null, heal = null, reverse = false } = {}) {
+  const order = (list) => (reverse ? [...list].reverse() : list);
+  const rows = (ids) => order(ids).map((id) => ({ id, damage: 100, hits: 1, crits: 0, kills: 0, casts: 1 }));
+  const heals = (ids) => order(ids).map((id) => ({ id, output: 100, hits: 1, crits: 0, casts: 1 }));
+  const me = {
+    uid: '1', isMe: true, className: 'cleric',
+    skills: rows(dmg ?? ['Mace_Benediction_Passive_Status', 'Priest_Prayer_Smite', 'Infusion_Bee_DPS_Dot', 'Priest_Talent_PurgingStrikes_Status', 'SparkSurge_Mark',
+      'Mace_Base_Attack2', 'Mace_Benediction_Combo', 'Shield_OrbitWater_S1_OrbStatus', 'Mace_Base_Attack3', 'Mace_Benediction_Skill1', 'Priest_BeaconOfHope_Status',
+      'Priest_Talent_Sunlight_Status', 'Mace_Base_Attack']),
+    healing: { skills: heals(heal ?? ['ConsumeFlask', 'ConsumeFood', 'Halos_Totem_SummonPassive', 'Mace_Benediction_Status', 'Priest_BeaconOfHope_Status',
+      'Priest_Prayer_Life', 'Priest_Talent_SoothingRays', 'Regen / unattributed', 'Shield_OrbitWater_S1_OrbStatus']) },
+  };
+  const other = {
+    uid: '2', isMe: false, className: 'cleric',
+    skills: rows(['Sword_Swarm_Skill1', 'Sword_Base_Attack', 'Enchant_Lifestealing', 'Priest_Prayer_Smite']),
+    healing: { skills: heals(['Infusion_Crimson_Support', 'Priest_Talent_SoothingRays']) },
+  };
+  return Buffer.from(JSON.stringify({
+    version: 1, startedAt: Date.UTC(2026, 9, 22, 16, 18, 3), duration: 239.3, me: '1', meClass: 'cleric',
+    bossKind: 'MunsterChuck', difficulty: 2, partySize: 4, outcome: 'Defeat', targetDummy: false, players: order([other, me]),
+  }));
+}
+function evidenceKey(c) { return c.item ?? c.node ?? c.infusion ?? `${c.pool} ${c.skill}`; }
+
+group('fight evidence: what a fight proves of its build - the first Priest summary, the example timeline, ids that prove nothing, a status an ally can give, the class, and one order');
 if (on) try {
   const engine = createEngine({ quiet: true });
-  const sheetIn = submitDocs('examples/sheet-full.json');
+  const { fightEvidence } = await import('../src/evidence.mjs');
+  const read = (data, name = 'fight.json') => readCombatLog({ name, data });
+  const shown = (list, kind, ...keys) => list.find((e) => e.kind === kind && e.anyOf.map(evidenceKey).join() === keys.join()) ?? null;
+  const says = (v) => JSON.stringify(v);
+
+  // The worked example of the design (.scratch/import-upload-2026-10/COMPLETENESS-DESIGN.md, section D).
+  const L = read(evidenceSummary());
+  const ev = fightEvidence(engine, L, { cls: 'Priest' });
+  ok('the summary is read by the bench\'s own reader: Wink\'s summary alone, a cleric, a party of four',
+    L.dialect === 'wink-summary' && L.perEvent === false && L.stats.className === 'cleric' && L.stats.solo === false, says(L.stats.encounter));
+  const mace = shown(ev, 'weapon', 'Mace_Benediction');
+  ok('the main hand Mace_Benediction, strongly: its base attacks and its combo are its own skills',
+    mace?.strong === true && ['Mace_Base_Attack', 'Mace_Base_Attack2', 'Mace_Base_Attack3', 'Mace_Benediction_Combo'].every((id) => mace.via.includes(id)), says(mace));
+  const shield = shown(ev, 'weapon', 'Shield_OrbitWater');
+  ok('the shield Shield_OrbitWater from its orb, which Shield_OrbitWater_S1 sets on its owner: strongly',
+    shield?.strong === true && shield.via.join() === 'Shield_OrbitWater_S1_OrbStatus', says(shield));
+  const totem = shown(ev, 'weapon', 'Halos_Totem');
+  ok('the arsenal Halos_Totem from a HEALING row, Halos_Totem_SummonPassive - a skill of the Totem_Tidal its skill summons - and not strongly: a pet acts on others',
+    totem?.strong === false && totem.via.join() === 'Halos_Totem_SummonPassive', says(totem));
+  const purging = shown(ev, 'talent', 'Priest_Talent_PurgingStrikes');
+  const soothing = shown(ev, 'talent', 'Priest_Talent_SoothingRays');
+  ok('the talents Purging Strikes (its status, which it puts on its holder alone) and Soothing Rays (the node itself, on a healing row), strongly',
+    purging?.strong === true && purging.via.join() === 'Priest_Talent_PurgingStrikes_Status'
+      && soothing?.strong === true && soothing.via.join() === 'Priest_Talent_SoothingRays', says([purging, soothing]));
+  const sunlight = shown(ev, 'talent', 'Priest_Talent_BlessedSpirituality', 'Priest_Talent_LuminousBastion', 'Priest_Talent_Sunlight');
+  ok('a status another player can put on the character is not strong in a party: Sunlight\'s, from any of the three nodes that apply it - another Priest was there',
+    sunlight?.strong === false && sunlight.via.join() === 'Priest_Talent_Sunlight_Status', says(sunlight));
+  const smite = shown(ev, 'pool', 'class/PriestPrayer Priest_Prayer_Smite');
+  const life = shown(ev, 'pool', 'class/PriestPrayer Priest_Prayer_Life');
+  const beacon = shown(ev, 'pool', 'class/ClassSkill Priest_BeaconOfHope');
+  ok('the prayers Smite and Life (a healing row), strongly, and the class skill Beacon of Hope from its status - not strongly: the skill puts it on the beacon it summons',
+    smite?.strong === true && life?.strong === true && life.via.join() === 'Priest_Prayer_Life'
+      && beacon?.strong === false && beacon.via.join() === 'Priest_BeaconOfHope_Status', says([smite, life, beacon]));
+  const bee = shown(ev, 'infusion', 'Infusion_Bee_DPS');
+  ok('the infusion Bee (Infusion_Bee_DPS) from its dot - not strongly: the passive puts the dot on the foe',
+    bee?.strong === false && bee.via.join() === 'Infusion_Bee_DPS_Dot', says(bee));
+  ok('...and nothing else: no entry from the consumables (SparkSurge_Mark, ConsumeFlask, ConsumeFood), Wink\'s own bucket or the other cleric\'s rows',
+    ev.length === 10 && [mace, shield, totem, purging, soothing, sunlight, smite, life, beacon, bee].every(Boolean)
+      && !ev.some((e) => e.via.some((id) => ['SparkSurge_Mark', 'ConsumeFlask', 'ConsumeFood', 'Regen / unattributed', 'Sword_Swarm_Skill1', 'Sword_Base_Attack',
+        'Enchant_Lifestealing', 'Infusion_Crimson_Support'].includes(id))), says(ev));
+
+  // What proves nothing.
+  const alone = (dmg, heal = []) => fightEvidence(engine, read(evidenceSummary({ dmg, heal })), { cls: 'Priest' });
+  ok('a consumable\'s ids alone prove nothing of the build', alone(['SparkSurge_Mark'], ['ConsumeFlask', 'ConsumeFood']).length === 0);
+  const boss = (cdb.row('unit', 'MunsterChuck')?.skills ?? []).map((s) => s.skill ?? s.ref).filter(Boolean);
+  ok('nor does an id the game has no row for (Wink\'s own bucket, a made-up one), or a skill only the foe holds',
+    boss.length > 0 && alone(['No_Such_Skill_Row', ...boss], ['Regen / unattributed']).length === 0, boss.join());
+  const both = alone(['Priest_BeaconOfHope_Status', 'Priest_BeaconOfHope']);
+  ok('ids that show the same candidates are one entry, strong when one of them is, the strong ids first',
+    both.length === 1 && both[0].strong === true && both[0].via.join() === 'Priest_BeaconOfHope,Priest_BeaconOfHope_Status', says(both));
+
+  // A per-event log: the example timeline, and one written here.
+  const T = read(submitDocs('examples/combat-log.jsonl'), 'combat-log.jsonl');
+  const tev = fightEvidence(engine, T, { cls: 'Warrior' });
+  const axes = tev.filter((e) => e.kind === 'weapon');
+  ok('the example timeline (solo, per event): the weapon GA_Craft, strongly - its base attacks, which other great axes share, make no entry of their own',
+    T.perEvent === true && T.stats.solo === true && axes.length === 1 && axes[0].anyOf.map(evidenceKey).join() === 'GA_Craft' && axes[0].strong === true
+      && axes[0].via.includes('GA_Craft_Skill1') && !tev.some((e) => e.via.some((id) => /^GA_Base_Attack/.test(id))), says(tev));
+  const shout = shown(tev, 'pool', 'class/ClassSkill Warrior_BattleShout');
+  ok('...and its class skill Battle Shout, named as an origin', shout?.via.includes('Warrior_BattleShout') === true, says(shout));
+  // What stood before the fight shows the build HAD it, not that it fought
+  // with it (review #0): a buff cast from a bar changed since is still up.
+  ok('...not strongly: Battle Shout\'s status stood before the fight (an initial entry, removed during it), and nothing in the fight applied it',
+    shout?.strong === false && T.initial.some((e) => e.skill === 'Warrior_BattleShoutStatus'), says(shout));
+  const mageLog = (rows, initial = []) => read(Buffer.from([
+    JSON.stringify({ format: 'farever-combat-log', version: 1, startedAt: Date.UTC(2026, 9, 18, 12, 0, 0), me: '7', character: { class: 'Mage', level: 25 },
+      encounter: { partySize: 1 }, initial }),
+    ...rows.map((r, i) => JSON.stringify({ seq: i + 1, time: i, source: '7', target: '7', ...r })),
+  ].join('\n')), 'fight.jsonl');
+  const spark = { skill: 'Mage_ShieldOfSpark_Status', origin: 'Mage_ShieldOfSpark' };
+  const standing = [{ time: -1, kind: 'status_present', source: '7', target: '7', ...spark }];
+  const sparkOf = (L) => shown(fightEvidence(engine, L, { cls: 'Mage' }), 'pool', 'class/ClassSkill Mage_ShieldOfSpark');
+  const stood = [
+    sparkOf(mageLog([{ kind: 'status_removed', ...spark }], standing)),
+    sparkOf(mageLog([{ kind: 'damage', ...spark, target: '9', targetKind: 'Dummy', amount: 10, critical: false }], standing)),
+    sparkOf(mageLog([{ kind: 'status_present', ...spark }])),
+    sparkOf(mageLog([{ kind: 'status_removed', ...spark }])),
+  ];
+  const sparkApplied = sparkOf(mageLog([{ kind: 'status_applied', ...spark }], standing));
+  ok('a class skill\'s status standing before the fight - an initial entry, its removal, a hit it deals, a status_present among the events, or the removal of '
+    + 'one the fight never applied - shows the skill, never strongly; applied during the fight, strongly',
+    stood.every((x) => x?.strong === false && x.via.join() === 'Mage_ShieldOfSpark,Mage_ShieldOfSpark_Status') && sparkApplied?.strong === true,
+    says([...stood, sparkApplied]));
+  // A link that acts on someone else is not strong in a solo fight either
+  // (review #18): there, the party rule is not what keeps it weak.
+  const soloPriest = read(Buffer.from([
+    JSON.stringify({ format: 'farever-combat-log', version: 1, startedAt: Date.UTC(2026, 9, 18, 12, 0, 0), me: '7', character: { class: 'Priest', level: 25 },
+      encounter: { partySize: 1 } }),
+    ...['Infusion_Bee_DPS_Dot', 'Sword_Swarm_Passive_Poison', 'Priest_Talent_Sunlight_Status', 'Priest_Talent_PurgingStrikes_Status'].map((skill, i) => JSON.stringify({
+      seq: i + 1, time: i, kind: 'damage', source: '7', target: '9', targetKind: 'Dummy', skill, amount: 10, critical: false })),
+    JSON.stringify({ seq: 9, time: 9, kind: 'heal', source: '7', target: '7', skill: 'Halos_Totem_SummonPassive', amount: 10, critical: false }),
+  ].join('\n')), 'solo.jsonl');
+  const solo = fightEvidence(engine, soloPriest, { cls: 'Priest' });
+  ok('in a solo fight, what reaches its holder through a link that acts on another unit stays weak - the Bee dot and Sword_Swarm\'s poison (on the foe), '
+    + 'the totem\'s heal (a pet), Sunlight\'s status (its own node puts it on others) - while Purging Strikes\' status, which its node puts on its holder, is strong',
+    soloPriest.stats.solo === true && shown(solo, 'infusion', 'Infusion_Bee_DPS')?.strong === false && shown(solo, 'weapon', 'Sword_Swarm')?.strong === false
+      && shown(solo, 'weapon', 'Halos_Totem')?.strong === false
+      && shown(solo, 'talent', 'Priest_Talent_BlessedSpirituality', 'Priest_Talent_LuminousBastion', 'Priest_Talent_Sunlight')?.strong === false
+      && shown(solo, 'talent', 'Priest_Talent_PurgingStrikes')?.strong === true, says(solo));
+  const v1 = Buffer.from([
+    JSON.stringify({ format: 'farever-combat-log', version: 1, startedAt: Date.UTC(2026, 9, 18, 12, 0, 0), me: '7', character: { class: 'Priest', level: 25 },
+      encounter: { partySize: 1 }, initial: [{ time: -1, kind: 'status_present', source: '7', target: '7', skill: 'Priest_Talent_PurgingStrikes_Status' }] }),
+    JSON.stringify({ seq: 1, time: 0, kind: 'damage', source: '7', target: '9', targetKind: 'Dummy', skill: 'Shield_OrbitWater_S1_OrbStatus', origin: 'Mace_Base_Attack', amount: 10, critical: false }),
+    JSON.stringify({ seq: 2, time: 1, kind: 'heal', source: '8', target: '7', skill: 'Halos_Totem_SummonPassive', origin: 'Priest_Prayer_Smite', amount: 10, critical: false }),
+  ].join('\n'));
+  const own = fightEvidence(engine, read(v1, 'fight.jsonl'), { cls: 'Priest' });
+  ok('a per-event log gives the skill AND the origin of its character\'s own rows and initial entries, and nobody else\'s',
+    own.map((e) => e.anyOf.map(evidenceKey).join()).join(' | ') === 'Mace_Benediction | Shield_OrbitWater | Priest_Talent_PurgingStrikes', says(own));
+
+  // The class.
+  const asWarrior = fightEvidence(engine, L, { cls: 'Warrior' });
+  const aptitude = (unit) => engine.cat.classes.find((c) => c.unit === unit).aptitude;
+  const wields = (list, unit) => list.every((e) => e.kind !== 'weapon' || e.anyOf.every((c) => engine.cat.usableBy(engine.cat.itemById.get(c.item), aptitude(unit))));
+  ok('the candidates are the class\'s: read for a Warrior, the same fight shows only weapons a Warrior wields (no Halos_Totem), and no Priest talent or pool',
+    asWarrior.length > 0 && wields(asWarrior, 'Warrior') && !asWarrior.some((e) => e.kind === 'talent' || e.kind === 'pool')
+      && !asWarrior.some((e) => e.anyOf.some((c) => c.item === 'Halos_Totem')), says(asWarrior));
+  const tAsPriest = fightEvidence(engine, T, { cls: 'Priest' });
+  ok('...the example Warrior\'s fight read for a Priest names no GA_Craft (a Warrior\'s axe) and no Warrior class skill',
+    wields(tAsPriest, 'Priest') && !tAsPriest.some((e) => e.anyOf.some((c) => c.item === 'GA_Craft' || /^Warrior_/.test(c.skill ?? ''))), says(tAsPriest));
+  ok('...the class given as its unit id, its aptitude or in another case reads the same, and a class the game has not reads nothing',
+    says(fightEvidence(engine, L, { cls: 'Cleric' })) === says(ev) && says(fightEvidence(engine, L, { cls: 'priest' })) === says(ev)
+      && fightEvidence(engine, L, { cls: 'Paladin' }).length === 0 && fightEvidence(engine, L, {}).length === 0);
+
+  // One order.
+  const KINDS = ['weapon', 'talent', 'pool', 'infusion'];
+  ok('one order, whatever the file\'s: its rows and players written the other way round give the same list, and a second reading the same again',
+    says(fightEvidence(engine, read(evidenceSummary({ reverse: true })), { cls: 'Priest' })) === says(ev) && says(fightEvidence(engine, L, { cls: 'Priest' })) === says(ev));
+  const keyOf = (e) => e.anyOf.map(evidenceKey).join('|');
+  const strongAlone = (id) => alone([id])[0]?.strong === true;
+  ok('...the entries by kind (weapon, talent, pool, infusion), then by their candidates; each one\'s candidates sorted; its ids the strong ones first, each part sorted',
+    ev.every((e, i) => i === 0 || KINDS.indexOf(ev[i - 1].kind) < KINDS.indexOf(e.kind) || (ev[i - 1].kind === e.kind && keyOf(ev[i - 1]) < keyOf(e)))
+      && ev.every((e) => e.anyOf.map(evidenceKey).every((k, i, a) => i === 0 || a[i - 1] < k))
+      && ev.every((e) => e.via.join() === [...e.via.filter(strongAlone).sort(), ...e.via.filter((id) => !strongAlone(id)).sort()].join()), ev.map(keyOf).join(' / '));
+} catch (e) { crashed(e); }
+
+group('submission bundle: the documented examples, packed and read back');
+if (on) try {
+  const engine = createEngine({ quiet: true });
+  const sheetIn = submitDocs('examples/sheet-warrior.json');
   const logIn = submitDocs('examples/combat-log.jsonl');
   const make = (extra = {}) => submitLib.buildSubmission(engine, submitFixed({
-    sheet: { name: 'sheet-full.json', data: sheetIn }, log: { name: 'combat-log.jsonl', data: logIn }, ...extra,
+    sheet: { name: 'sheet-warrior.json', data: sheetIn }, log: { name: 'combat-log.jsonl', data: logIn }, ...extra,
   }));
   const sub = make();
   ok('the constants the CLI and the UI read', submitLib.UPLOAD_LINK === 'https://e.pcloud.com/#/puplink?code=V437ZV4md8W0ibw8hS71eMJFTR0f2Sq4y'
@@ -26645,12 +26837,16 @@ if (on) try {
   // The module's API, by name: the one the CLI, the UI and tools/inbox.mjs
   // are written against.
   const apiWanted = ['FORM_TEMPLATE', 'ISSUE_REPO', 'LOG_MAX_BYTES', 'NOTE_MAX', 'SEND_TIMEOUT_MS', 'SHEET_MAX_BYTES', 'UPLOADER_NAME', 'UPLOAD_LINK',
-    'WITHDRAWAL_FORMAT', 'buildSubmission', 'deleteSubmission', 'formUrl', 'parseReceipt', 'parseUploadLink', 'pendingReceipt', 'problemsOf', 'readZip',
-    'receiptText', 'reportItems', 'reportLines', 'sendRefusal', 'sendSubmission', 'uploadLink'];
+    'WITHDRAWAL_FORMAT', 'buildSubmission', 'deleteSubmission', 'formUrl', 'incompleteRefusal', 'parseReceipt', 'parseUploadLink', 'pendingReceipt', 'problemsOf',
+    'readZip', 'receiptText', 'reportItems', 'reportLines', 'sendRefusal', 'sendSubmission', 'uploadLink'];
   ok('...and its exports are the API, and nothing else', Object.keys(submitLib).sort().join() === [...apiWanted].sort().join(), Object.keys(submitLib).sort().join());
   ok('the documented examples pack into the fixed entries, in their order',
     JSON.stringify(sub.files.map((f) => f.name)) === JSON.stringify(['manifest.json', 'sheet.json', 'combat-log.jsonl'])
       && subpub.zipEntryProblem(sub.files.map((f) => f.name)) === null && /^farever-bench-submission-[0-9a-f]{8}\.zip$/.test(sub.zipName), JSON.stringify(sub.files));
+  ok('...and make a complete fight that matches its sheet: nothing missing, no mismatch, nothing refused - the manifest and the public side say so',
+    sub.complete === true && sub.missing.length === 0 && sub.mismatch.length === 0 && submitLib.sendRefusal(sub) === null
+      && submitLib.incompleteRefusal(sub) === null && sub.manifest.complete === true && sub.manifest.missing.length === 0 && sub.pub.complete === true
+      && !/incomplete/.test(sub.issueTitle), JSON.stringify({ missing: sub.missing, mismatch: sub.mismatch }));
   const dir = subpub.readZipDirectory(sub.zip);
   ok('...a zip the shared directory reader takes, its sizes the files\'',
     dir.map((d) => `${d.name}:${d.size}`).join() === sub.files.map((f) => `${f.name}:${f.bytes}`).join() && sub.zipBytes === sub.zip.length && sub.zipBytes <= subpub.MAX_ZIP_BYTES);
@@ -26682,15 +26878,15 @@ if (on) try {
   const m = sub.manifest;
   const pkg = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'));
   const accepted = JSON.parse(readFileSync(fileURLToPath(new URL('../model/accepted-build.json', import.meta.url)), 'utf8'));
-  ok('the manifest says what the bundle is: format, id, time, the token\'s SHA-256, the bench and the build its model was accepted on',
+  ok('the manifest says what the bundle is: format, id, time, the token\'s SHA-256, whether it is complete, the bench and the build its model was accepted on',
     m.format === 'farever-bench-submission' && m.version === 1 && m.id === sub.id && m.createdAt === '2026-10-19T12:00:00.000Z'
       && m.deleteTokenSha256 === submitHash('sha256').update('fedcba9876543210fedcba9876543210', 'ascii').digest('hex')
-      && JSON.stringify(Object.keys(m).slice(0, 5)) === '["format","version","id","createdAt","deleteTokenSha256"]'
+      && JSON.stringify(Object.keys(m).slice(0, 7)) === '["format","version","id","createdAt","deleteTokenSha256","complete","missing"]'
       && m.bench.version === pkg.version && m.bench.accepted.cdbSha === accepted.cdbSha && m.bench.accepted.bootSha === accepted.bootSha, JSON.stringify(m.bench));
   ok('...the install: its Steam build from the app manifest, its hashes the engine\'s',
     m.install.steamBuild === submitSteamBuildId(engine.meta.game) && m.install.cdbSha === engine.meta.cdbSha && m.install.bootSha === engine.meta.bootSha, JSON.stringify(m.install));
   ok('...the sheet: its dialect, the class as the unit id, the level, the rank, nothing dropped',
-    m.sheet.sourceFormat === 'farever-character-sheet' && m.sheet.class === 'Rogue' && m.sheet.level === 25 && m.sheet.rank === 3 && m.sheet.dropped.length === 0
+    m.sheet.sourceFormat === 'farever-character-sheet' && m.sheet.class === 'Warrior' && m.sheet.level === 25 && m.sheet.rank === 3 && m.sheet.dropped.length === 0
       && Array.isArray(m.sheet.notes) && Array.isArray(m.sheet.gaps) && Array.isArray(m.sheet.unknownKeys), JSON.stringify(m.sheet));
   const log = readCombatLog({ name: 'combat-log.jsonl', data: logIn });
   ok('...the log: its dialect, counts, span, start, clock, encounter and whether it was solo',
@@ -26716,40 +26912,422 @@ if (on) try {
   const sheetOut = JSON.parse(entries[1].data.toString('utf8'));
   const original = sheetLib.readSheet(engine, sheetIn);
   const again = sheetLib.readSheet(engine, sheetOut);
-  ok('sheet.json is the import written again by toSheet - the same build, nothing dropped, the character "Submitter"',
+  ok('sheet.json is the import written again by toSheet - the same build, nothing dropped, the character "Submitter", the bench its writer',
     sheetCanon(again.loadout) === sheetCanon(original.loadout) && again.dropped.length === 0 && again.rank === original.rank
       && sheetOut.character.name === 'Submitter' && sheetOut.source.exporter === 'farever-bench' && sheetOut.source.writtenAt === m.createdAt, JSON.stringify(again.dropped));
-  ok('...carrying what the game showed beside the build: the per-skill ranks, the buffs, the stats and the item levels',
-    original.observed.weaponSkillRanks !== null && JSON.stringify(sheetOut.weaponSkillRanks) === JSON.stringify(original.observed.weaponSkillRanks)
-      && JSON.stringify(sheetOut.buffs) === JSON.stringify(original.observed.buffs) && JSON.stringify(sheetOut.stats) === JSON.stringify(original.observed.stats)
-      && Object.keys(original.observed.iLevel).length > 0 && Object.entries(original.observed.iLevel).every(([slot, v]) => sheetOut.gear[slot].iLevel === v.game));
-  ok('a sheet of one class beside a log of another is said, not refused', sub.problems.some((p) => /^the sheet is a Rogue and the log's character a Warrior/.test(p)), sub.problems.join(' | '));
+  // sheet-full is the other documented example: a Rogue, which the log's
+  // Warrior does not match. It still packs - the preview shows what was read.
+  const fullIn = submitDocs('examples/sheet-full.json');
+  const full = make({ sheet: { name: 'sheet-full.json', data: fullIn } });
+  const fullOut = JSON.parse(submitEntries(full)['sheet.json']);
+  const fullRead = sheetLib.readSheet(engine, fullIn);
+  ok('sheet.json carries what the game showed beside the build: the per-skill ranks, the buffs, the stats and the item levels',
+    fullRead.observed.weaponSkillRanks !== null && JSON.stringify(fullOut.weaponSkillRanks) === JSON.stringify(fullRead.observed.weaponSkillRanks)
+      && JSON.stringify(fullOut.buffs) === JSON.stringify(fullRead.observed.buffs) && JSON.stringify(fullOut.stats) === JSON.stringify(fullRead.observed.stats)
+      && Object.keys(fullRead.observed.iLevel).length > 0 && Object.entries(fullRead.observed.iLevel).every(([slot, v]) => fullOut.gear[slot].iLevel === v.game));
+  ok('a sheet of one class beside a log of another still packs, and its mismatch is data - the class, which sendRefusal holds every route to',
+    sheetCanon(full.mismatch) === sheetCanon([{ part: 'class', text: 'the sheet is a Rogue, the log\'s character is a Warrior' }])
+      && submitLib.sendRefusal(full)?.route === 'content' && !full.problems.some((p) => /^the sheet is a Rogue/.test(p)), JSON.stringify(full.mismatch));
   const lines = submitLib.reportLines(sub, { link: submitLib.UPLOAD_LINK });
   ok('the report says where Send puts the zip and that nothing is made public, the files, the names removed, and both readers\' reports',
     lines[0] === `What Send does: the zip (${sub.zipBytes.toLocaleString('en-US')} bytes) goes to the project's folder on pCloud (pcloud.com), `
       + 'where only the project\'s maintainer can read it - nothing is made public -'
       && sub.files.every((f) => lines.some((l) => l.startsWith(`  ${f.name}  `)))
       && lines.some((l) => /^Names: 2 removed; your character is "Submitter"/.test(l)) && lines.includes('The character sheet:') && lines.includes('The combat log:')
-      && lines.some((l) => /^Problem: the sheet is a Rogue/.test(l)) && lines.some((l) => l.includes(sub.formUrl)), lines.join('\n'));
+      && lines.some((l) => l.includes(sub.formUrl)), lines.join('\n'));
   const route = lines.slice(0, lines.findIndex((l) => l.startsWith('Names: ')));
   ok('...with no title or table of an issue on that route, and never the link itself', route.length >= 5 && !route.some((l) => /^ {2}(Title|Character): /.test(l))
     && !lines.some((l) => l.includes('V437ZV4md8W0ibw8hS71eMJFTR0f2Sq4y') || /puplink/.test(l)), route.join('\n'));
 
-  const min = submitLib.buildSubmission(engine, submitFixed({ sheet: { name: 'sheet-minimal.json', data: submitDocs('examples/sheet-minimal.json') }, log: { name: 'combat-log.jsonl', data: logIn } }));
-  ok('the minimal sheet packs too, its gaps carried in the manifest so the maintainer knows what the bench filled in',
-    min.manifest.sheet.class === 'Warrior' && min.manifest.sheet.dropped.length === 0 && min.manifest.sheet.gaps.length > 0
-      && !min.problems.some((p) => /^the sheet is a/.test(p)), JSON.stringify(min.manifest.sheet));
+  // The minimal example names no exporter, and the sheet.json a bundle holds
+  // names the bench: neither is a build the game exported.
+  const minimal = submitRefusal(() => make({ sheet: { name: 'sheet-minimal.json', data: submitDocs('examples/sheet-minimal.json') } }));
+  const backAgain = submitRefusal(() => make({ sheet: { name: 'sheet.json', data: entries[1].data } }));
+  ok('the minimal example is refused - it names no exporter - and so is the sheet.json of a bundle given back, which the bench wrote',
+    minimal?.status === 400 && minimal.message === 'The build was not exported from the game. This sheet names no exporter (source.exporter). '
+      + 'Give the character sheet your in-game exporter wrote, or a modkit inventory dump.'
+      && backAgain?.status === 400 && backAgain.message.startsWith('The build was not exported from the game. This sheet was written by farever-bench, '
+        + 'not by an exporter in the game - send the file the exporter wrote.'), JSON.stringify([minimal, backAgain]));
+} catch (e) { crashed(e); }
 
-  // The editor's build: written as a sheet first, so it takes the file's path.
-  const built = sheetDefaultBuild(engine, 'Warrior');
-  const ed = submitLib.buildSubmission(engine, submitFixed({ sheet: { loadout: built, name: 'Emsey', rank: 2 }, log: { name: 'combat-log.jsonl', data: logIn } }));
-  const edFiles = submitEntries(ed);
-  const viaSheet = sheetLib.readSheet(engine, sheetLib.toSheet(engine, built, { name: 'Emsey', rank: 2 }));
-  ok('the editor\'s build is written as a sheet, read, and written again: the same build',
-    ed.manifest.sheet.sourceFormat === 'bench-editor' && ed.manifest.sheet.class === 'Warrior' && ed.manifest.sheet.rank === 2
-      && sheetCanon(sheetLib.readSheet(engine, JSON.parse(edFiles['sheet.json'])).loadout) === sheetCanon(viaSheet.loadout), JSON.stringify(ed.manifest.sheet));
-  ok('...and the name typed in the editor is nowhere in the zip', Object.values(edFiles).every((t) => !t.includes('Emsey')) && ed.privacy.namesRemoved === 2
-    && JSON.parse(edFiles['sheet.json']).character.name === 'Submitter');
+// --- only what the game exported, held to its fight ---------------------------------
+// The two refusals nothing overrides, and the soft rule beside them
+// (src/submit.mjs readSheetPart, verdictOf, sendRefusal): a build the bench
+// made is refused before anything is packed; a sheet that does not match its
+// log is packed and goes on no route; a part the bench needs that the pair
+// leaves out makes the fight incomplete, worded with what the fight showed.
+// Fixtures: the documented Warrior pair, changed one part at a time, and the
+// first fight anybody sent - a Priest's two pieces beside Wink's summary of a
+// party fight - rebuilt from ids (evidenceSummary).
+group('submission bundle: only an exported build, held to its fight - the build the game did not export, a sheet that does not match its log, complete or incomplete, and the first Priest fight rebuilt');
+if (on) try {
+  const engine = createEngine({ quiet: true });
+  const logText = submitDocs('examples/combat-log.jsonl').toString('utf8');
+  const warrior = () => JSON.parse(submitDocs('examples/sheet-warrior.json').toString('utf8'));
+  const loadout = () => sheetLib.readSheet(engine, warrior()).loadout;
+  // The documented log, changed: its header and events as objects.
+  const logWith = (mutate) => {
+    const [h, ...ev] = logText.trim().split('\n').map((l) => JSON.parse(l));
+    mutate(h, ev);
+    h.count = ev.length;
+    return `${[h, ...ev].map((o) => JSON.stringify(o)).join('\n')}\n`;
+  };
+  const pack = (sheet, log = logText, extra = {}) => submitLib.buildSubmission(engine, submitFixed({
+    sheet: { name: 's.json', data: typeof sheet === 'string' || Buffer.isBuffer(sheet) ? sheet : JSON.stringify(sheet) }, log: { name: 'l.jsonl', data: log }, ...extra,
+  }));
+  const caught = (fn) => { try { fn(); return null; } catch (e) { return e; } };
+  const partsOf = (sub) => sub.missing.map((x) => x.part).join();
+  const textOf = (sub, part) => sub.missing.find((x) => x.part === part)?.text ?? null;
+  const says = (v) => JSON.stringify(v);
+
+  // HARD RULE 1: only a build the game exported. Each of the bench's own,
+  // refused before the log is read (a log that cannot be read is not said).
+  const asToSheet = sheetLib.toSheet(engine, loadout());
+  const packed = pack(warrior());
+  const ownBuilds = [
+    ['the build in the editor ({loadout})', () => submitLib.buildSubmission(engine, submitFixed({ sheet: { loadout: loadout() }, log: { data: 'not a log' } })), 'bench-editor'],
+    ['a build the bench saved (an envelope)', () => pack({ version: '0.6.0', cdbSha: engine.meta.cdbSha, goal: 'dps', rank: 3, level: 25,
+      pinned: { gear: [], augments: [], skills: [], infusions: [] }, build: loadout() }, 'not a log'), 'bench-envelope'],
+    ['a bare bench loadout', () => pack(loadout(), 'not a log'), 'bench-loadout'],
+    ['a sheet farever-bench wrote (toSheet), named in any case with spaces around it',
+      () => pack({ ...asToSheet, source: { ...asToSheet.source, exporter: ' Farever-Bench ' } }, 'not a log'), 'farever-bench'],
+    ['the sheet.json of a bundle, given back as bytes', () => pack(submitLib.readZip(packed.zip).find((x) => x.name === 'sheet.json').data, 'not a log'), 'farever-bench'],
+    ['a sheet that names no exporter', () => pack(submitDocs('examples/sheet-minimal.json'), 'not a log'), 'no-exporter'],
+    ['a sheet whose exporter is blank', () => pack({ ...warrior(), source: { exporter: '   ' } }, 'not a log'), 'no-exporter'],
+    ['a sheet whose exporter is no string', () => pack({ ...warrior(), source: { exporter: 7 } }, 'not a log'), 'no-exporter'],
+  ];
+  const remedy = 'Give the character sheet your in-game exporter wrote, or a modkit inventory dump.';
+  for (const [what, fn, kind] of ownBuilds) {
+    const e = caught(fn);
+    ok(`${what}: refused before anything is read - "The build was not exported from the game.", why, and the way on`,
+      e instanceof subpub.SubmissionError && e.status === 400 && e.notExported?.kind === kind && e.message.startsWith('The build was not exported from the game. ')
+        && e.message.endsWith(remedy) && e.route === 'content'
+        && sheetCanon(e.refusal) === sheetCanon({ kind: 'notExported', headline: 'The build was not exported from the game.', reasons: [e.notExported.reason], remedy }),
+      String(e?.message ?? e));
+  }
+  ok('...each with its reason, the design\'s words for a sheet the bench wrote and one that names no exporter',
+    caught(ownBuilds[3][1])?.notExported.reason === 'this sheet was written by farever-bench, not by an exporter in the game - send the file the exporter wrote'
+      && caught(ownBuilds[5][1])?.notExported.reason === 'this sheet names no exporter (source.exporter)'
+      && /^this is the build in the bench's editor - /.test(caught(ownBuilds[0][1])?.notExported.reason ?? ''));
+  const W = (kind, o = {}) => ({ kind, level: 25, upgrade: 0, rarity: -1, count: 1, class: 'st.item.Armor', infusion: null, infusionStat: null, prismatic: false, flawless: false, ...o });
+  const dump = { character: 'Tester', bankSlots: 0, bank: [], bags: [], equipped: [W('GA_Craft', { upgrade: 3, rarity: 3, class: 'st.item.Weapon' }), W('No_Such_Helm_Z9'),
+    W('Chest_EBee_Fig')] };
+  const dumped = pack(dump);
+  ok('a sheet an exporter wrote is taken (the documented pair), and so is a modkit dump, its class the log\'s', packed.complete === true
+    && dumped.manifest.sheet.sourceFormat === 'modkit-inventory' && dumped.manifest.sheet.class === 'Warrior' && dumped.mismatch.length === 0, says(dumped.mismatch));
+
+  // HARD RULE 2: the sheet must match the fight.
+  const rogue = submitDocs('examples/sheet-full.json');
+  const byClass = pack(rogue);
+  const classNo = submitLib.sendRefusal(byClass);
+  ok('another class: one reason, the headline, the way on - in a SubmissionError whose route is "content" and which carries mismatch and classMismatch',
+    classNo?.status === 400 && classNo.route === 'content' && classNo.message === 'The character sheet does not match the combat log. '
+      + 'The sheet is a Rogue, the log\'s character is a Warrior. Send the sheet of the build this fight was fought in. '
+      + 'If the log\'s header is the one that is wrong, choosing Rogue as the class beside the sheet file says so, and the pair is not refused.'
+      && sheetCanon(classNo.mismatch) === sheetCanon(byClass.mismatch) && classNo.classMismatch?.log === 'Warrior'
+      && sheetCanon(classNo.refusal) === sheetCanon({ kind: 'mismatch', headline: 'The character sheet does not match the combat log.',
+        reasons: ['the sheet is a Rogue, the log\'s character is a Warrior'], remedy: classNo.message.split('Warrior. ')[1] }), classNo?.message);
+  const vouched = pack(rogue, logText, { sheetOptions: { cls: 'Rogue' } });
+  ok('...unless it is vouched for: the class given beside a sheet that names its own says the log\'s header is the wrong one, and it matches',
+    vouched.mismatch.length === 0 && vouched.classMismatch?.vouched === true && submitLib.sendRefusal(vouched) === null);
+  const byLevel = pack(warrior(), logWith((h) => { h.character.level = 20; }));
+  ok('another level than the log names: "the sheet is level 25, the log\'s character is level 20", a refusal and no longer a problem line',
+    sheetCanon(byLevel.mismatch) === sheetCanon([{ part: 'level', text: 'the sheet is level 25, the log\'s character is level 20' }])
+      && submitLib.sendRefusal(byLevel)?.route === 'content' && !byLevel.problems.some((p) => /level/.test(p)), says(byLevel.mismatch));
+  const otherWeapon = warrior();
+  otherWeapon.gear.Slot_Weapon1 = { item: 'GS_Nova', level: 25, upgrade: 0, rarity: 'Epic', flawless: false, prismatic: false, infusion: null, sockets: [] };
+  otherWeapon.weaponSkillRanks = {};
+  const byWeapon = pack(otherWeapon);
+  ok('a weapon the fight shows beyond doubt, while every weapon slot is recorded and none holds it: GA_Craft, by its own skills',
+    byWeapon.mismatch.length === 1 && byWeapon.mismatch[0].part === 'weapon'
+      && /^the fight shows GA_Craft \(GA_Craft_\w+.*\), and no weapon slot of the sheet holds it$/.test(byWeapon.mismatch[0].text), says(byWeapon.mismatch));
+  const otherBar = warrior();
+  otherBar.classSkills.ClassSkill = ['Warrior_Charge', 'Warrior_IgnorePain', 'Warrior_SurgingForce', 'Warrior_Berserk'];
+  const shoutUsed = logWith((h, ev) => {
+    ev.push({ seq: 15, time: 5, kind: 'skill_use', source: '812', target: '', skill: 'Warrior_BattleShout', origin: 'Warrior_BattleShout', outcome: 'Used' });
+  });
+  const byPool = pack(otherBar, shoutUsed);
+  ok('a class skill the fight used, while the bar is recorded and does not hold it: Battle Shout, the skill pressed first, its status after',
+    sheetCanon(byPool.mismatch) === sheetCanon([{ part: 'pool', text: 'the fight shows Warrior_BattleShout (Warrior_BattleShout, Warrior_BattleShoutStatus), '
+      + 'and the sheet\'s classSkills.ClassSkill does not hold it' }]), says(byPool.mismatch));
+  // What stood before the fight never refuses (review #0): the documented
+  // log's Battle Shout is an initial entry, removed during the fight - cast
+  // before the pull, from a bar the player may have changed since.
+  const stoodBar = pack(otherBar);
+  ok('...while the same bar beside the documented log, whose Battle Shout only stood before the fight, matches and is complete - the bar is recorded',
+    stoodBar.mismatch.length === 0 && stoodBar.complete === true && submitLib.sendRefusal(stoodBar) === null, says([stoodBar.mismatch, stoodBar.missing]));
+  const v1 = (events) => [JSON.stringify({ format: 'farever-combat-log', version: 1, startedAt: Date.UTC(2026, 9, 18, 12), me: '7', character: { class: 'Warrior', level: 25 },
+    encounter: { partySize: 1 } }), ...events.map((e, i) => JSON.stringify({ seq: i + 1, time: i, ...e }))].join('\n');
+  const byInfusion = pack(warrior(), v1([{ kind: 'damage', source: '7', target: '9', targetKind: 'Dummy', skill: 'Infusion_Bee_DPS', amount: 10, critical: false }]));
+  ok('an infusion the fight shows by its own id, while every armour slot is recorded and fewer pieces carry it than its first rank takes',
+    sheetCanon(byInfusion.mismatch) === sheetCanon([{ part: 'infusion', text: 'the fight shows the Bee infusion (Infusion_Bee_DPS), and none of the sheet\'s armour '
+      + `pieces carry it - its first rank takes ${engine.cat.infusionCaps[0]}` }]), says(byInfusion.mismatch));
+  const both = pack(otherWeapon, logWith((h) => { h.character.level = 20; }));
+  const bothNo = submitLib.sendRefusal(both, { front: 'cli' });
+  ok('every reason is listed, each its own sentence, the class\'s way on only when the class is among them',
+    both.mismatch.map((x) => x.part).join() === 'level,weapon' && bothNo?.refusal.reasons.length === 2
+      && bothNo.message.startsWith('The character sheet does not match the combat log. The sheet is level 25, the log\'s character is level 20. The fight shows GA_Craft (')
+      && bothNo.message.endsWith('Send the sheet of the build this fight was fought in.') && !('classMismatch' in bothNo), bothNo?.message);
+  // What the sheet does not record is not a mismatch: it is missing, said
+  // with what the fight showed.
+  const noSecond = structuredClone(otherWeapon);
+  delete noSecond.gear.Slot_Weapon2;
+  delete noSecond.weaponSkills;
+  const open = pack(noSecond);
+  ok('a weapon slot not recorded is no mismatch: the slot is missing, and its sentence names what the fight showed - "Slot_Weapon2 - the fight shows GA_Craft"',
+    open.mismatch.length === 0 && textOf(open, 'sheet.slots') === 'combat slots: Slot_Weapon2 - the fight shows GA_Craft', says(open.missing));
+  // Weak evidence never refuses: a pet's heals, a status an ally can give.
+  const priest = () => ({ format: 'farever-character-sheet', version: 1, source: { exporter: 'test-exporter' }, character: { class: 'Priest', level: 25 },
+    gear: { Slot_Weapon1: { item: 'Mace_Benediction', upgrade: 5, rarity: 'Legendary' }, Slot_OffhandWeapon: { item: 'Shield_OrbitWater', upgrade: 5, rarity: 'Legendary' } },
+    classSkills: { ClassSkill: ['Priest_FaithfulWinds', 'Priest_BlessingOfFervor', 'Priest_Crusader', 'Priest_BeaconOfHope'] } });
+  const party = (sheet) => submitLib.buildSubmission(engine, submitFixed({ sheet: { name: 's.json', data: JSON.stringify(sheet) }, log: { name: 'fight.json', data: evidenceSummary() } }));
+  const emptyArsenal = priest();
+  emptyArsenal.gear.Slot_Weapon2 = null;
+  const noTree = priest();
+  noTree.talents = {};
+  const weak = party(emptyArsenal);
+  const strongTree = party(noTree);
+  ok('evidence that is not strong refuses nothing: the arsenal recorded empty beside the totem\'s heals (a pet acts on others) matches',
+    weak.mismatch.length === 0 && !/Halos_Totem/.test(textOf(weak, 'sheet.slots') ?? ''), says(weak.mismatch));
+  ok('...while the talents recorded as none beside two strong ones do not - Purging Strikes and Soothing Rays - and Sunlight, which an ally can give, is not among them',
+    strongTree.mismatch.map((x) => x.text).join(' | ') === 'the fight shows the talent Purging Strikes (Priest_Talent_PurgingStrikes_Status), and the sheet\'s talents do not hold it | '
+      + 'the fight shows the talent Soothing Rays (Priest_Talent_SoothingRays), and the sheet\'s talents do not hold it', says(strongTree.mismatch));
+  // A bundle that does not match goes on no route: no form, no title.
+  const shut = [submitLib.reportLines(byClass, { link: null }), submitLib.reportLines(byClass, { link: null, front: 'cli' }),
+    submitLib.reportLines(byClass, { link: submitLib.UPLOAD_LINK })];
+  ok('the report of a sheet that does not match its log names no form address and no title, and says the manual route refuses it too, in each front end\'s words',
+    shut.every((lines) => !lines.some((l) => l.includes(byClass.formUrl) || /^ {2}Title: /.test(l)))
+      && shut[0].includes('Send is not available in this copy of the bench: no upload link is set, and the manual route (Save .zip, then the GitHub form) refuses '
+        + 'this bundle as well: a sheet that does not match its log goes on no route.')
+      && shut[1].some((l) => l.startsWith('--send is not available in this copy of the bench: no upload link is set, and the manual route (--zip, then the GitHub form)'))
+      && shut[2].includes('The manual route (Save .zip, then the GitHub form) refuses this bundle as well: a sheet that does not match its log goes on no route.'),
+    shut.map((l) => l.slice(0, 3).join(' / ')).join(' || '));
+  // ...and with a link set it does not say what Send does with it: Send
+  // refuses it too (review #9).
+  const shutLive = [...shut.slice(2), submitLib.reportLines(byClass, { link: submitLib.UPLOAD_LINK, front: 'cli' })];
+  ok('...with an upload link set, it says what the zip would hold, as with none, and never "What Send does" or "What --send does"',
+    shutLive.every((lines) => lines[0] === `The zip (${byClass.zipBytes.toLocaleString('en-US')} bytes) would hold -` && !lines.some((l) => /^What (Send|--send) does/.test(l))
+      && byClass.files.every((f) => lines.some((l) => l.startsWith(`  ${f.name}  `)))), shutLive.map((l) => l.slice(0, 2).join(' / ')).join(' || '));
+
+  // THE SOFT RULE: complete or incomplete. The log's parts first.
+  const wfx = combatLogFixture({ wink: true });
+  const lone = submitLib.buildSubmission(engine, submitFixed({ sheet: { name: 's.json', data: JSON.stringify(warrior()) },
+    log: { name: 'fight.json', data: JSON.stringify(wfx.summary) } }));
+  ok('Wink\'s summary alone: per-hit rows are missing (its own sentence), and no "hit of the character\'s own" beside it - a summary has no rows to count',
+    lone.complete === false && partsOf(lone) === 'log.perHit,log.solo' && textOf(lone, 'log.perHit') === 'per-hit rows: only Wink\'s summary was given - its timeline '
+      + '(the .json.timeline file beside it, written while the meter\'s detailed history is on) is the fight hit by hit', says(lone.missing));
+  const noHits = pack(warrior(), logWith((h, ev) => { for (let i = ev.length - 1; i >= 0; i--) if (ev[i].kind === 'damage') ev.splice(i, 1); }));
+  const noClass = pack(warrior(), logWith((h) => { delete h.character.class; }));
+  const inGroup = pack(warrior(), logWith((h) => { h.encounter.partySize = 3; }));
+  const unknown = pack(warrior(), logWith((h) => { delete h.encounter.partySize; }));
+  const timeline = submitLib.buildSubmission(engine, submitFixed({ sheet: { name: 's.json', data: JSON.stringify(warrior()) },
+    log: { name: 'fight.json.timeline', data: combatLogFixture({ wink: true }).text, mtimeMs: Date.UTC(2026, 9, 18, 12, 1, 0) } }));
+  ok('a log with no damage row of the character\'s, one that names no class, a group fight and one that does not say: each its part and sentence',
+    textOf(noHits, 'log.myHits') === 'a hit of the character\'s own: the log holds no damage row whose source is the character'
+      && textOf(noClass, 'log.class') === 'the character\'s class (the log\'s header gives it: character.class)'
+      && textOf(inGroup, 'log.solo') === 'the fight was in a group of 3: what the others did to the target is not in the log'
+      && textOf(unknown, 'log.solo') === 'whether the fight was solo (the log\'s header says: encounter.partySize)'
+      && [noHits, noClass, inGroup, unknown].every((x) => x.missing.length === 1), says([noHits, noClass, inGroup, unknown].map((x) => x.missing)));
+  ok('...and Wink\'s timeline alone, in Wink\'s words: the class and whether it was solo, which its summary says',
+    partsOf(timeline) === 'log.class,log.solo' && textOf(timeline, 'log.class') === 'the character\'s class (Wink\'s .json beside its timeline says)'
+      && textOf(timeline, 'log.solo') === 'whether the fight was solo (Wink\'s .json beside its timeline says)', says(timeline.missing));
+  // The sheet's parts: the minimal example given an exporter.
+  const minimal = JSON.parse(submitDocs('examples/sheet-minimal.json').toString('utf8'));
+  const thin = pack(submitExported(minimal));
+  ok('the minimal sheet with an exporter: every part it leaves out that moves the numbers, in the fixed order, one entry per kind',
+    partsOf(thin) === 'sheet.slots,sheet.rarity,sheet.upgrade,sheet.flawless,sheet.sockets,sheet.talents,sheet.runes,sheet.pools,sheet.ranks'
+      && textOf(thin, 'sheet.slots') === 'combat slots: Slot_Head, Slot_Neck, Slot_Shoulders, Slot_Chest, Slot_Back, Slot_Hands, Slot_Waist, Slot_Legs, Slot_Feet, '
+        + 'Slot_FingerLeft, Slot_Trinket, Slot_FingerRight; Slot_Weapon2 - the fight shows GA_Craft'
+      && textOf(thin, 'sheet.flawless') === 'Flawless: Slot_Weapon1' && textOf(thin, 'sheet.talents') === 'talents' && textOf(thin, 'sheet.ranks') === 'weapon-skill ranks'
+      && textOf(thin, 'sheet.pools') === 'skill picks: classSkills.ClassSkill - the fight shows Warrior_BattleShout, Warrior_Charge', says(thin.missing));
+  ok('...the offhand under its two-handed greatsword is not asked for: it can hold nothing', !/Slot_OffhandWeapon/.test(textOf(thin, 'sheet.slots')));
+  // Ranks only where a held skill takes one (review #5).
+  const noWeapons = warrior();
+  for (const slot of ['Slot_Weapon1', 'Slot_Weapon2', 'Slot_OffhandWeapon']) noWeapons.gear[slot] = null;
+  delete noWeapons.weaponSkills;
+  delete noWeapons.weaponSkillRanks;
+  const unarmed = pack(noWeapons);
+  ok('...and no weapon-skill ranks are asked of a build that holds no weapon skill to rank (every weapon slot recorded empty, no ranks written)',
+    !partsOf(unarmed).includes('sheet.ranks') && partsOf(thin).includes('sheet.ranks'), says(unarmed.missing));
+  const atFifteen = pack(submitExported({ ...minimal, character: { ...minimal.character, level: 15 } }), logWith((h) => { h.character.level = 15; }));
+  ok('...below level 20 the class bar holds every class skill, and is not asked for', !partsOf(atFifteen).includes('sheet.pools'), says(atFifteen.missing));
+  const roguesOffhand = JSON.parse(rogue.toString('utf8'));
+  delete roguesOffhand.gear.Slot_OffhandWeapon;
+  const noOffhand = pack(roguesOffhand, logText, { sheetOptions: { cls: 'Rogue' } });
+  const withoutOffhand = warrior();
+  delete withoutOffhand.gear.Slot_OffhandWeapon;
+  delete withoutOffhand.gear.Slot_Neck;
+  ok('a Rogue\'s offhand left out is not asked for - no offhand item is the class\'s - nor a Warrior\'s under a two-hander, while the neck is',
+    noOffhand.complete === true && textOf(pack(withoutOffhand), 'sheet.slots') === 'combat slots: Slot_Neck', says(noOffhand.missing));
+  const infused = warrior();
+  Object.assign(infused.gear.Slot_Head, { infusion: 'Infusion_Manfish_DPS' });
+  delete infused.gear.Slot_Head.prismatic;
+  Object.assign(infused.gear.Slot_Chest, { infusion: 'Infusion_Manfish_DPS', prismatic: false });
+  delete infused.gear.Slot_Back.infusion;
+  const offFaction = warrior();
+  Object.assign(offFaction.gear.Slot_Chest, { infusion: 'Infusion_Manfish_DPS' });
+  delete offFaction.gear.Slot_Chest.prismatic;
+  const inf = pack(infused);
+  const off = pack(offFaction);
+  ok('premise: the head is a Manfish piece and the chest a Bee one', engine.cat.factionOrigin(engine.cat.itemById.get(infused.gear.Slot_Head.item)) === 'Manfish'
+    && engine.cat.factionOrigin(engine.cat.itemById.get(infused.gear.Slot_Chest.item)) === 'Bee');
+  ok('an infusion not recorded, and a bonus stat where its line is lit (a Manfish infusion on a Manfish head) - not where it is dark (on a Bee chest, not Prismatic) '
+    + 'and not Prismatic on a piece of its own faction', partsOf(inf) === 'sheet.infusion,sheet.infusionStat'
+    && textOf(inf, 'sheet.infusion') === 'infusion: Slot_Back' && textOf(inf, 'sheet.infusionStat') === 'the infusion\'s bonus stat: Slot_Head', says(inf.missing));
+  ok('...Prismatic is asked of a piece of another faction, with its bonus stat, which Prismatic would light',
+    partsOf(off) === 'sheet.infusionStat,sheet.prismatic' && textOf(off, 'sheet.prismatic') === 'Prismatic: Slot_Chest', says(off.missing));
+  const unread = warrior();
+  unread.unreadable = ['weaponSkillRanks', 'gear.Slot_Head.flawless', 'gear.Slot_Neck.prismatic'];
+  ok('what the exporter listed as unreadable is as open as what it left out - Prismatic on a piece with no infusion asked of nobody',
+    partsOf(pack(unread)) === 'sheet.flawless,sheet.ranks' && textOf(pack(unread), 'sheet.flawless') === 'Flawless: Slot_Head', says(pack(unread).missing));
+  ok('a modkit dump: its guessed level, and the slots an entry it could not place may have filled', partsOf(dumped).startsWith('sheet.level,sheet.openSlots,')
+    && textOf(dumped, 'sheet.level') === 'the character\'s level: a modkit dump holds none (taken as 25)'
+    && textOf(dumped, 'sheet.openSlots').startsWith('slots an entry of the modkit dump that could not be placed may have filled: Slot_Head'), says(dumped.missing));
+  // A dump holds no level of its own, so the one it is taken at is no
+  // mismatch, whatever the log says (review #16).
+  const lowDump = { character: 'Tester', bankSlots: 0, bank: [], bags: [],
+    equipped: [W('GA_Craft', { level: 20, upgrade: 3, rarity: 3, class: 'st.item.Weapon' }), W('Chest_EBee_Fig', { level: 20 })] };
+  const lowDumped = pack(lowDump);
+  ok('a modkit dump whose pieces are below the log\'s level is no level mismatch: the level it is taken at is missing, first',
+    lowDumped.mismatch.length === 0 && lowDumped.manifest.sheet.level === 20 && lowDumped.missing[0]?.part === 'sheet.level'
+      && textOf(lowDumped, 'sheet.level') === 'the character\'s level: a modkit dump holds none (taken as 20)', says([lowDumped.mismatch, lowDumped.missing.slice(0, 2)]));
+
+  // WHAT THE READER DROPPED is not recorded either (review #2, #6): the
+  // file wrote it and this install could not take it - sheet.json leaves it
+  // out - so it is missing, said to be dropped, and never a mismatch.
+  const dropTalents = warrior();
+  dropTalents.talents = { ...dropTalents.talents, Warrior_Talent_Nope: 1 };
+  const dropFlawless = warrior();
+  dropFlawless.gear.Slot_Head.flawless = 'no';
+  const bareId = warrior();
+  bareId.gear.Slot_Weapon1 = 'GA_Craft';
+  const renamed = warrior();
+  renamed.gear.Slot_Weapon1.item = 'GA_CraftV2';
+  const [dt, df, db, dr] = [dropTalents, dropFlawless, bareId, renamed].map((x) => pack(x));
+  ok('a talents block the reader drops whole (a node its tree lacks) is missing, "talents (dropped on import)" - not complete',
+    dt.complete === false && dt.mismatch.length === 0 && dt.manifest.sheet.dropped.some((d) => d.field === 'talents') && partsOf(dt) === 'sheet.talents'
+      && textOf(dt, 'sheet.talents') === 'talents (dropped on import)', says([dt.missing, dt.manifest.sheet.dropped]));
+  ok('...so is a flag of the wrong shape (flawless: "no"), on its piece',
+    df.complete === false && partsOf(df) === 'sheet.flawless' && textOf(df, 'sheet.flawless') === 'Flawless (dropped on import): Slot_Head', says(df.missing));
+  ok('...and a main hand the reader drops - a bare id where an entry goes, an id this install lacks - is a slot missing with what the fight showed, not a mismatch',
+    [db, dr].every((x) => x.mismatch.length === 0 && submitLib.sendRefusal(x) === null && partsOf(x) === 'sheet.slots'
+      && textOf(x, 'sheet.slots') === 'combat slots (dropped on import): Slot_Weapon1 - the fight shows GA_Craft'), says([db.mismatch, db.missing, dr.mismatch, dr.missing]));
+  const unreadItem = warrior();
+  unreadItem.gear.Slot_Neck = null;
+  unreadItem.unreadable = ['gear.Slot_Neck.item'];
+  const ui = pack(unreadItem);
+  ok('a slot the sheet writes while it lists its item as unreadable (gear.<slot>.item) is missing, as the slot is (review #3)',
+    ui.complete === false && partsOf(ui) === 'sheet.slots' && textOf(ui, 'sheet.slots') === 'combat slots: Slot_Neck', says(ui.missing));
+
+  // A SIGIL'S NODE (review #15): a DemonSigil socketed in a recorded piece
+  // holds its talent node, and one in a socket the sheet leaves out may.
+  const { fightEvidence } = await import('../src/evidence.mjs');
+  const surge = logWith((h, ev) => {
+    ev.push({ seq: 15, time: 5, kind: 'damage', source: '812', target: '900', targetKind: 'Dummy', skill: 'Warrior_Talent_SurgeOfViolence',
+      origin: 'Warrior_Talent_SurgeOfViolence', amount: 10, critical: false, hits: 1, damageType: 'physical', outcome: 'Hit' });
+  });
+  const sigilHead = (sockets) => {
+    const s = warrior();
+    s.gear.Slot_Head = { item: 'Head_RManfish_Fig', level: 25, upgrade: 0, flawless: false, prismatic: false, infusion: null, ...(sockets ? { sockets } : {}) };
+    return s;
+  };
+  const socketed = pack(sigilHead(['DemonSigil_War_SurgeOfViolence']), surge);
+  const unsocketed = pack(sigilHead(null), surge);
+  ok('premise: Surge of Violence is no node of the sheet\'s talents, and the fight shows it strongly',
+    !(warrior().talents ?? {}).Warrior_Talent_SurgeOfViolence && fightEvidence(engine, readCombatLog({ name: 'l.jsonl', data: surge }), { cls: 'Warrior' })
+      .some((e) => e.kind === 'talent' && e.strong && e.anyOf.some((c) => c.node === 'Warrior_Talent_SurgeOfViolence')));
+  ok('a talent node the fight shows, granted by a DemonSigil socketed in a recorded piece, is held: the pair matches and is complete',
+    socketed.mismatch.length === 0 && socketed.complete === true && socketed.manifest.sheet.dropped.length === 0, says([socketed.mismatch, socketed.missing]));
+  ok('...and with the piece\'s sockets not recorded, the node may sit there: missing sockets, not a mismatch',
+    unsocketed.mismatch.length === 0 && partsOf(unsocketed) === 'sheet.sockets' && textOf(unsocketed, 'sheet.sockets') === 'sockets: Slot_Head', says([unsocketed.mismatch, unsocketed.missing]));
+
+  // THE INFUSION'S FIRST RANK (review #17): as many pieces as it takes
+  // match; fewer, and more than none, do not.
+  const firstRank = engine.cat.infusionCaps[0];
+  const beeOn = (slots) => {
+    const s = warrior();
+    for (const slot of slots) Object.assign(s.gear[slot], { infusion: 'Infusion_Bee_DPS', infusionStat: null });
+    return s;
+  };
+  const beeLog = logWith((h, ev) => {
+    ev.push({ seq: 15, time: 5, kind: 'damage', source: '812', target: '900', targetKind: 'Dummy', skill: 'Infusion_Bee_DPS', origin: 'Infusion_Bee_DPS',
+      amount: 10, critical: false, hits: 1, damageType: 'physical', outcome: 'Hit' });
+  });
+  const atRank = pack(beeOn(['Slot_Chest', 'Slot_Feet']), beeLog);
+  const belowRank = pack(beeOn(['Slot_Chest']), beeLog);
+  ok('premise: the infusion\'s first rank takes two pieces', firstRank === 2, String(firstRank));
+  ok('an infusion the fight shows, carried by exactly as many armour pieces as its first rank takes, matches and is complete',
+    atRank.mismatch.length === 0 && atRank.complete === true, says([atRank.mismatch, atRank.missing]));
+  ok('...carried by fewer, and more than none, does not: "only 1 of the sheet\'s armour pieces carries it"',
+    sheetCanon(belowRank.mismatch) === sheetCanon([{ part: 'infusion', text: 'the fight shows the Bee infusion (Infusion_Bee_DPS), and only 1 of the sheet\'s '
+      + `armour pieces carries it - its first rank takes ${firstRank}` }]), says(belowRank.mismatch));
+
+  // A MAGE'S CONDUITS (review #1, #20): an option that may fill two slots
+  // makes three slots of three conduits a choice; at levels 1-3, two of two
+  // are not (the design's own exception).
+  const v1As = (unit, level, events) => [JSON.stringify({ format: 'farever-combat-log', version: 1, startedAt: Date.UTC(2026, 9, 18, 12), me: '7',
+    character: { class: unit, level }, encounter: { partySize: 1 } }), ...events.map((e, i) => JSON.stringify({ seq: i + 1, time: i, ...e }))].join('\n');
+  const hitWith = (lo) => ({ kind: 'damage', source: '7', target: '9', targetKind: 'Dummy', amount: 10, critical: false,
+    skill: engine.cat.itemById.get(lo.gear.Slot_Weapon1.item).skills.find((sk) => typeof sk === 'string') });
+  const mageLo = sheetDefaultBuild(engine, 'Mage');
+  for (const key of Object.keys(mageLo.augments)) if (key.endsWith('/AugmentDemonSigil')) delete mageLo.augments[key];
+  mageLo.talents = { Mage_Talent_Chaincast: 1, Mage_Talent_Reverberate: 1, Mage_Talent_ConcentratedPower: 2, Mage_Talent_TemporalCompression: 2,
+    Mage_Talent_InfiniteResources: 1, Mage_Talent_ProdigiousMind: 2, Mage_Talent_ExpandedSpirit: 1, Mage_Talent_ConduitSparkExplosion: 1 };
+  delete mageLo.skills['class/MageConduit'];
+  engine.plan.pruneSelection(mageLo);
+  const conduits = engine.plan.pools(mageLo).find((p) => p.key === 'class/MageConduit');
+  const mageSheet = sheetLib.toSheet(engine, mageLo, { rank: 3 });
+  delete mageSheet.classSkills.MageConduit;
+  const mage = pack(submitExported(mageSheet), v1As('Mage', 25, [hitWith(mageLo)]));
+  ok('premise: a level-25 Mage with one conduit talent has three conduit slots and three conduits, one an option may fill twice, and its sheet reads whole',
+    conduits?.slots === 3 && conduits.options.length === 3 && conduits.repeats === true && conduits.options.includes('Mage_Talent_ConduitSparkExplosion_Conduit')
+      && mage.manifest.sheet.dropped.length === 0, says([conduits, mage.manifest.sheet.dropped]));
+  ok('...its conduits left out are asked for: three of three is a choice ([A, A, B] is a pick too)',
+    mage.mismatch.length === 0 && textOf(mage, 'sheet.pools') === 'skill picks: classSkills.MageConduit', says(mage.missing));
+  const lowLo = emptyLoadout(engine.cat, 'Mage', 3);
+  const mageAptitude = engine.cat.classes.find((c) => c.unit === 'Mage').aptitude;
+  const lowWeapon = engine.cat.candidates('Slot_Weapon1', { aptitude: mageAptitude, charLevel: 3 })[0].item;
+  lowLo.gear.Slot_Weapon1 = { item: lowWeapon.id, rarity: lowWeapon.rarity, stars: 0, level: 3 };
+  engine.plan.pruneSelection(lowLo);
+  const lowConduits = engine.plan.pools(lowLo).find((p) => p.key === 'class/MageConduit');
+  const lowSheet = sheetLib.toSheet(engine, lowLo, { rank: 1 });
+  delete lowSheet.classSkills;
+  const lowMage = pack(submitExported(lowSheet), v1As('Mage', 3, [hitWith(lowLo)]));
+  ok('...while a level-3 Mage\'s two conduit slots of two conduits are not asked for (the design\'s exception below level 4)',
+    lowConduits?.slots === 2 && lowConduits.options.length === 2 && lowConduits.repeats === true && lowMage.mismatch.length === 0
+      && !partsOf(lowMage).includes('sheet.pools'), says([lowConduits, lowMage.missing]));
+  // What the zip says of it, and its names.
+  ok('an incomplete bundle: the manifest carries complete false and the list as the player was shown it, the public side complete, the names -incomplete',
+    thin.manifest.complete === false && sheetCanon(thin.manifest.missing) === sheetCanon(thin.missing) && JSON.parse(submitEntries(thin)['manifest.json']).complete === false
+      && thin.pub.complete === false && / \(incomplete\) \([0-9a-f]{8}\)$/.test(thin.issueTitle) && new URL(thin.formUrl).searchParams.get('title') === thin.issueTitle
+      && thin.zipName === 'farever-bench-submission-01234567-incomplete.zip' && packed.zipName === 'farever-bench-submission-01234567.zip', thin.issueTitle);
+  const gate = submitLib.incompleteRefusal(thin);
+  const gateCli = submitLib.incompleteRefusal(thin, { front: 'cli' });
+  ok('incompleteRefusal: a 409 that lists the parts one per line and says the way on - Upload anyway, or --incomplete - and nothing once the player says so',
+    gate?.status === 409 && gate.incomplete === true && sheetCanon(gate.missing) === sheetCanon(thin.missing)
+      && gate.message === `This fight is incomplete:\n${thin.missing.map((x) => `  ${x.text}`).join('\n')}\nUpload it anyway to send it marked incomplete.`
+      && gateCli.message.endsWith('\nNothing was sent: add --incomplete to upload it anyway, marked incomplete.')
+      && submitLib.incompleteRefusal(thin, { incomplete: true }) === null && submitLib.incompleteRefusal(packed) === null, gate?.message);
+
+  // THE FIRST FIGHT ANYBODY SENT, rebuilt: a Priest's two pieces beside
+  // Wink's summary of a party of four. Sent as the bench wrote it, the build
+  // was not exported; sent as an exporter would have, it matches, and is
+  // incomplete - each part said with what the fight showed.
+  const first = party(priest());
+  ok('the first Priest fight: incomplete, and nothing it shows refuses it',
+    first.complete === false && first.mismatch.length === 0 && submitLib.sendRefusal(first) === null
+      && partsOf(first) === 'log.perHit,log.solo,sheet.slots,sheet.flawless,sheet.sockets,sheet.talents,sheet.runes,sheet.ranks,sheet.infusionEvidence', says(first.missing));
+  ok('...in a group of four; the arsenal the totem shows; the talents the fight shows; the Bee infusion\'s armour - and no prayers, which every Priest holds',
+    textOf(first, 'log.solo') === 'the fight was in a group of 4: what the others did to the target is not in the log'
+      && textOf(first, 'sheet.slots').endsWith('; Slot_Weapon2 - the fight shows Halos_Totem')
+      && textOf(first, 'sheet.talents') === 'talents - the fight shows Blessed Spirituality or Luminous Bastion or Sunlight, Purging Strikes, Soothing Rays'
+      && textOf(first, 'sheet.infusionEvidence') === 'the fight shows the Bee infusion (Infusion_Bee_DPS) - the armour that would carry it is not recorded: '
+        + 'Slot_Head, Slot_Shoulders, Slot_Chest, Slot_Back, Slot_Hands, Slot_Waist, Slot_Legs, Slot_Feet'
+      && !first.missing.some((x) => /Prayer/.test(x.text)), says(first.missing));
+  const asSent = priest();
+  asSent.source = { exporter: 'farever-bench', exporterVersion: '0.6.0' };
+  ok('...and as it was sent, written by the bench, it is refused: the build was not exported from the game',
+    caught(() => party(asSent))?.notExported?.kind === 'farever-bench');
 } catch (e) { crashed(e); }
 
 group('submission bundle: no name reaches the zip, the form\'s title or its address, unless the player keeps their own');
@@ -26757,7 +27335,7 @@ if (on) try {
   const engine = createEngine({ quiet: true });
   const dummyName = cdb.row('unit', 'Dummy').texts?.name ?? 'Dummy';
   const wfx = combatLogFixture({ dummyName, wink: true });
-  const sheetText = JSON.stringify(sheetLib.toSheet(engine, sheetDefaultBuild(engine, 'Warrior'), { name: 'Emsey' }));
+  const sheetText = submitExported(sheetLib.toSheet(engine, sheetDefaultBuild(engine, 'Warrior'), { name: 'Emsey' }));
   // A sheet file named the way a modkit dump is (after the character), a
   // Wink pair named by its fight id, a party healer who only ever buffed.
   const parts = (extra = {}) => submitFixed({
@@ -26818,7 +27396,7 @@ if (on) try {
 group('submission bundle: the caps, the note, a summary alone, Wink\'s "Boss" and the Steam build');
 if (on) try {
   const engine = createEngine({ quiet: true });
-  const sheet = { name: 'sheet-minimal.json', data: submitDocs('examples/sheet-minimal.json') };
+  const sheet = { name: 'sheet-warrior.json', data: submitDocs('examples/sheet-warrior.json') };
   const logIn = { name: 'combat-log.jsonl', data: submitDocs('examples/combat-log.jsonl') };
   const build = (extra) => submitLib.buildSubmission(engine, submitFixed({ sheet, log: logIn, ...extra }));
   const refused = (extra) => submitRefusal(() => build(extra));
@@ -26854,12 +27432,13 @@ if (on) try {
   const wfx = combatLogFixture({ dummyName, wink: true });
   const lone = build({ log: { name: 'fight.json', data: JSON.stringify(wfx.summary) } });
   const lf = submitEntries(lone);
-  ok('a Wink summary alone is taken as totals only: summary.json and no log, the manifest, the table and the problems saying so',
+  ok('a Wink summary alone is taken as totals only: summary.json and no log, the manifest, the table and the missing parts saying so',
     Object.keys(lf).join() === 'manifest.json,sheet.json,summary.json' && lone.manifest.log.sourceDialect === 'wink-summary' && lone.manifest.log.perEvent === false
       && lone.manifest.log.events === 0 && lone.pub.log.perEvent === false
       && subpub.issueRows(lone.pub).some(([k, v]) => k === 'Log' && /per-skill totals only/.test(v))
-      && lone.problems.some((p) => /^only the fight's summary was given/.test(p)) && !lf['summary.json'].includes('Tester') && !lf['summary.json'].includes('Healbot'),
-    JSON.stringify(lone.problems));
+      && lone.complete === false && lone.missing[0]?.part === 'log.perHit' && lone.manifest.missing[0]?.part === 'log.perHit'
+      && !lf['summary.json'].includes('Tester') && !lf['summary.json'].includes('Healbot'),
+    JSON.stringify(lone.missing));
   ok('...given as the summary with no log, the same bundle', build({ log: null, summary: { name: 'fight.json', data: JSON.stringify(wfx.summary) } }).zip.equals(lone.zip));
 
   // Wink's "Boss": the meter's word for a boss it had no kind for.
@@ -26958,7 +27537,7 @@ group('submission bundle: sending, asking for a deletion and the receipt, agains
 if (on) try {
   const engine = createEngine({ quiet: true });
   const sub = submitLib.buildSubmission(engine, {
-    sheet: { name: 's.json', data: submitDocs('examples/sheet-minimal.json') }, log: { name: 'l.jsonl', data: submitDocs('examples/combat-log.jsonl') },
+    sheet: { name: 's.json', data: submitDocs('examples/sheet-warrior.json') }, log: { name: 'l.jsonl', data: submitDocs('examples/combat-log.jsonl') },
   });
   const manifest = JSON.parse(submitEntries(sub)['manifest.json']);
   // pCloud's refusals by their documented codes (and 2012, seen answering a
@@ -27012,6 +27591,35 @@ if (on) try {
     let viaEnv = null;
     try { viaEnv = await submitLib.sendSubmission(sub); } finally { process.env.FAREVER_BENCH_UPLOAD_LINK = prev; }
     ok('...and with no link given, FAREVER_BENCH_UPLOAD_LINK is the one used', viaEnv?.link === link && stub.seen.length === 3);
+
+    // AN INCOMPLETE FIGHT goes only when the player says so, and is named so.
+    const logText = submitDocs('examples/combat-log.jsonl').toString('utf8');
+    const thin = submitLib.buildSubmission(engine, { sheet: { name: 'm.json', data: submitExported(sheetMinimal()) }, log: { name: 'l.jsonl', data: logText } });
+    const n0 = stub.seen.length;
+    const held = await submitThrown(submitLib.sendSubmission(thin, { link }));
+    ok('an incomplete fight is not sent without the player\'s say-so: 409, incomplete and its missing parts, before a byte leaves and with no receipt',
+      held?.status === 409 && held.incomplete === true && sheetCanon(held.missing) === sheetCanon(thin.missing) && held.receipt === undefined
+        && held.message.startsWith('This fight is incomplete:\n') && stub.seen.length === n0, String(held?.message));
+    const offThin = await submitThrown(submitLib.sendSubmission(thin, { link: null, front: 'cli' }));
+    ok('...and with no link it is Send that is off (503), asked before the gate: "upload it anyway" is no way on in such a copy (review #7)',
+      offThin?.status === 503 && offThin.incomplete === undefined && /^Send is off in this copy of the bench \(no upload link is set\)/.test(offThin.message)
+        && !/--incomplete|anyway/.test(offThin.message) && stub.seen.length === n0, String(offThin?.message));
+    const anyway = await submitLib.sendSubmission(thin, { link, incomplete: true });
+    ok('...with incomplete: true it goes, as <id>.incomplete.zip - the bundle, byte for byte - and its receipt is the same six fields and the name it went under',
+      stub.seen.length === n0 + 1 && stub.seen.at(-1).fileName === `${thin.id}.incomplete.zip` && stub.seen.at(-1).bytes?.equals(thin.zip)
+        && anyway.uploadedAs === `${thin.id}.incomplete.zip` && Object.keys(anyway).join() === 'id,deleteToken,link,sentAt,createdAt,zipSha256,uploadedAs');
+    const whole = await submitLib.sendSubmission(sub, { link, incomplete: true });
+    ok('...while a complete fight goes as <id>.zip whatever is said', whole.uploadedAs === `${sub.id}.zip` && stub.seen.at(-1).fileName === `${sub.id}.zip`);
+    const both = submitLib.buildSubmission(engine, { sheet: { name: 'm.json', data: submitExported(sheetMinimal()) },
+      log: { name: 'l.jsonl', data: logText.replace('"level":25', '"level":20') } });
+    const n1 = stub.seen.length;
+    const notAnyway = await submitThrown(submitLib.sendSubmission(both, { link, incomplete: true }));
+    ok('...and incomplete: true overrides nothing else: a sheet that does not match its log is refused first (400), incomplete or not',
+      both.complete === false && notAnyway?.status === 400 && notAnyway.route === 'content' && notAnyway.mismatch?.[0]?.part === 'level' && stub.seen.length === n1,
+      String(notAnyway?.message));
+    const noVerdict = await submitRejection(submitLib.sendSubmission({ ...sub, complete: undefined }, { link, incomplete: true }));
+    ok('...and a bundle with no verdict on it is not one buildSubmission made', noVerdict?.status === 400 && /^That is not a bundle buildSubmission made/.test(noVerdict.message)
+      && stub.seen.length === n1);
 
     // REFUSED: nothing was kept (nopartial), so no receipt is left to keep.
     const refused = {};
@@ -27332,7 +27940,7 @@ if (on) try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-cli-import-cmd-'));
   const file = (name, obj) => { const p = join(dir, name); writeFileSync(p, typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2)); return p; };
 
-  for (const name of ['sheet-full.json', 'sheet-minimal.json', 'combat-log.jsonl']) {
+  for (const name of ['sheet-full.json', 'sheet-minimal.json', 'sheet-warrior.json', 'combat-log.jsonl']) {
     const r = bench('import', example(name), '--check');
     ok(`bench import --check passes the documented ${name}`, r.status === 0, tail(r));
   }
@@ -28200,8 +28808,8 @@ if (on) try {
     return { sub, want, out, back: sheetLib.readSheet(engine, out) };
   };
 
-  // THE MINIMAL EXAMPLE: one weapon, nothing else recorded.
-  const minText = submitDocs('examples/sheet-minimal.json').toString('utf8');
+  // THE MINIMAL EXAMPLE: one weapon, nothing else recorded - from an exporter.
+  const minText = submitExported(JSON.parse(submitDocs('examples/sheet-minimal.json').toString('utf8')));
   const min = roundTrip(minText);
   ok('the minimal example comes back as itself: one weapon, the item alone, and no slot, flag, talent, rune or pool it did not record',
     sheetCanon(min.out.gear) === sheetCanon(JSON.parse(minText).gear) && !['talents', 'runes', 'classSkills', 'weaponSkills', 'weaponSkillRanks'].some((k) => k in min.out)
@@ -28256,13 +28864,13 @@ if (on) try {
     mg.out.character.level === mg.want.level && mg.sub.manifest.sheet.gaps.some((g) => /level is not in a modkit dump/.test(g))
       && !mg.sub.problems.some((x) => x.startsWith('sheet.json')), JSON.stringify(mg.sub.problems));
 
-  // A SAVED ENVELOPE: fully explicit, so its whole build is recorded.
+  // A SAVED ENVELOPE is the bench's own build: not packed at all.
   const env = { version: '0.5.0', cdbSha: engine.meta.cdbSha, goal: 'dps', rank: 3, level: 25,
     pinned: { gear: ['Slot_Weapon1'], augments: [], skills: [], infusions: [] }, build: sheetLib.readSheet(engine, full()).loadout };
-  const ev = roundTrip(env);
-  ok('a saved envelope is recorded whole - its every slot, the talents and the runes - and reads back as the same build',
-    engine.cat.combatSlots().every((s) => s.id in ev.out.gear) && 'talents' in ev.out && 'runes' in ev.out
-      && sheetCanon(ev.back.loadout) === sheetCanon(ev.want.loadout) && !ev.sub.problems.some((x) => x.startsWith('sheet.json')), JSON.stringify(ev.sub.problems));
+  const ev = submitRefusal(() => roundTrip(env));
+  ok('a saved envelope is refused, as every build the bench made: it was not exported from the game',
+    ev?.status === 400 && ev.message.startsWith('The build was not exported from the game. This is a build the bench saved (optimize --json, the app\'s Save build) - '),
+    JSON.stringify(ev));
 
   // THE MANIFEST HOLDS NO FREE TEXT from the log.
   const named = full();
@@ -28369,8 +28977,10 @@ if (on) try {
   ok('src/submit.mjs holds no literal byte-order mark', !readFileSync(fileURLToPath(new URL('../src/submit.mjs', import.meta.url)), 'utf8').includes(String.fromCharCode(0xfeff)));
 
   // A LOST ANSWER: the receipt is there before the send, and asks for its
-  // deletion all the same.
-  const sub = pack({ name: 'm.json', data: minText });
+  // deletion all the same. (The documented Warrior: a fight complete enough
+  // to send.)
+  const warText = submitDocs('examples/sheet-warrior.json');
+  const sub = pack({ name: 'w.json', data: warText });
   const caught = (pr) => pr.then(() => null, (e) => e);
   let mode = 'hang';
   const stub = pcloudStub(() => (mode === 'hang' ? null : mode === 'html' ? { status: 502, body: '<html>Bad gateway</html>' } : { result: 0 }));
@@ -28399,7 +29009,7 @@ if (on) try {
     const odd = await caught(submitLib.sendSubmission(sub, { link }));
     mode = 'ok';
     ok('an answer that is not pCloud\'s carries the pending receipt too', odd?.status === 502 && JSON.stringify(odd.receipt) === JSON.stringify(pending), String(odd?.message));
-    const again = submitLib.buildSubmission(engine, { sheet: { name: 'm.json', data: minText }, log: logIn, id: pending.id, deleteToken: pending.deleteToken, now: pending.createdAt });
+    const again = submitLib.buildSubmission(engine, { sheet: { name: 'w.json', data: warText }, log: logIn, id: pending.id, deleteToken: pending.deleteToken, now: pending.createdAt });
     ok('the same files built again with the receipt\'s id, token and createdAt are the same bundle, byte for byte', again.zip.equals(sub.zip) && again.id === sub.id);
     const done = await submitLib.sendSubmission(again, { link });
     const zips = stub.seen.filter((r) => r.fileName === `${sub.id}.zip`);
@@ -28414,10 +29024,10 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
-group('submission bundle: a name inside a value or where a kind goes, a class the log contradicts, a receipt held to its bundle, a stated build, and nothing arrived');
+group('submission bundle: a name inside a value or where a kind goes, a class the log contradicts, a receipt held to its bundle, the editor\'s build, and nothing arrived');
 if (on) try {
   const engine = createEngine({ quiet: true });
-  const minimal = { name: 'sheet-minimal.json', data: submitDocs('examples/sheet-minimal.json') };
+  const warriorSheet = { name: 'sheet-warrior.json', data: submitDocs('examples/sheet-warrior.json') };
   // The documented log, changed: its header and events as objects.
   const docLogWith = (mutate) => {
     const [h, ...ev] = submitDocs('examples/combat-log.jsonl').toString('utf8').trim().split('\n').map((l) => JSON.parse(l));
@@ -28425,7 +29035,7 @@ if (on) try {
     h.count = ev.length;
     return { name: 'combat-log.jsonl', data: [h, ...ev].map((o) => JSON.stringify(o)).join('\n') + '\n' };
   };
-  const build = (log, extra = {}) => submitLib.buildSubmission(engine, submitFixed({ sheet: minimal, log, ...extra }));
+  const build = (log, extra = {}) => submitLib.buildSubmission(engine, submitFixed({ sheet: warriorSheet, log, ...extra }));
   const allText = (sub) => Object.entries(submitEntries(sub)).filter(([n]) => n !== 'note.txt').map(([, t]) => t).join('\n');
 
   // A NAME WHERE A UNIT KIND GOES (review T2): a player's display name written
@@ -28479,7 +29089,7 @@ if (on) try {
   // activity with a name inside is left out of summary.json and the manifest.
   const wfx = combatLogFixture({ wink: true });
   const t4 = submitLib.buildSubmission(engine, submitFixed({
-    sheet: minimal, log: { name: 'fight.json.timeline', data: wfx.text },
+    sheet: warriorSheet, log: { name: 'fight.json.timeline', data: wfx.text },
     summary: { name: 'fight.json', data: JSON.stringify({ ...wfx.summary, phase: 'Healbot\'s phase', category: 'Healbot group', outcome: 'Healbot wiped', activityId: 'Healbot_pull' }) },
   }));
   const t4sum = JSON.parse(submitEntries(t4)['summary.json']);
@@ -28489,12 +29099,40 @@ if (on) try {
 
   // THE IMPORTER'S SENTENCES (review T6): a name inside a dropped id or an
   // unknown key is cut out, wherever it stands.
-  const t6sheet = { name: 's.json', data: JSON.stringify({ format: 'farever-character-sheet', version: 1, character: { class: 'Warrior', level: 25, name: 'Zorbalina' },
+  const t6sheet = { name: 's.json', data: JSON.stringify({ format: 'farever-character-sheet', version: 1, source: { exporter: 'test-exporter' },
+    character: { class: 'Warrior', level: 25, name: 'Zorbalina' },
     gear: { Slot_Weapon1: { item: 'GS_Nova' }, Slot_Head: { item: 'Zorbalina_hat' } }, notes_for_Zorbalina: 1 }) };
   const t6 = submitLib.buildSubmission(engine, submitFixed({ sheet: t6sheet, log: { name: 'combat-log.jsonl', data: submitDocs('examples/combat-log.jsonl') } }));
   ok('a name inside an id the import dropped, or inside an unknown key, is cut from the manifest',
     !/Zorbalina/i.test(allText(t6)) && t6.manifest.sheet.dropped.some((d) => d.id === '<name removed>_hat')
       && t6.manifest.sheet.unknownKeys.includes('notes_for_<name removed>'), JSON.stringify(t6.manifest.sheet));
+
+  // A NAME SPELT INSIDE THE BENCH'S OWN WORDS (review #4, #22): the verdict's
+  // sentences are made of game data, not cut, and not searched inside; and
+  // what stands in for a name cut elsewhere cannot spell it again.
+  const namedAlly = (ally) => submitLib.buildSubmission(engine, submitFixed({ sheet: warriorSheet,
+    log: { name: 'fight.json', data: JSON.stringify(wfx.summary).replaceAll('Healbot', ally) } }));
+  const nam = submitRefusal(() => namedAlly('Nam'));
+  const namSub = nam ? null : namedAlly('Nam');
+  ok('an ally named "Nam" on a fight sent as Wink\'s summary alone is not refused, and the missing parts are the bench\'s own words',
+    nam === null && namSub.complete === false && namSub.missing[0]?.text.startsWith('per-hit rows: only Wink\'s summary was given - its timeline (the .json.timeline file'),
+    JSON.stringify(nam ?? namSub.missing));
+  const slotSheet = JSON.parse(submitDocs('examples/sheet-warrior.json').toString('utf8'));
+  slotSheet.character.name = 'Slot';
+  delete slotSheet.gear.Slot_Neck;
+  const slotNamed = submitRefusal(() => build(docLogWith(() => {}), { sheet: { name: 's.json', data: JSON.stringify(slotSheet) } }));
+  const slotSub = slotNamed ? null : build(docLogWith(() => {}), { sheet: { name: 's.json', data: JSON.stringify(slotSheet) } });
+  ok('...and a character named "Slot" leaves "combat slots: Slot_Neck" whole, in the verdict and in the manifest, and is not refused',
+    slotNamed === null && slotSub.missing.map((x) => x.text).join() === 'combat slots: Slot_Neck'
+      && JSON.parse(submitEntries(slotSub)['manifest.json']).missing[0]?.text === 'combat slots: Slot_Neck', JSON.stringify(slotNamed ?? slotSub.missing));
+  const namSheet = JSON.parse(submitDocs('examples/sheet-warrior.json').toString('utf8'));
+  namSheet.character.name = 'Nam';
+  namSheet.gear.Slot_Head = { item: 'Nam_hat' };
+  const namHat = submitRefusal(() => build(docLogWith(() => {}), { sheet: { name: 's.json', data: JSON.stringify(namSheet) } }));
+  const namHatSub = namHat ? null : build(docLogWith(() => {}), { sheet: { name: 's.json', data: JSON.stringify(namSheet) } });
+  ok('a name cut from an id the import dropped, where "<name removed>" would spell it again ("Nam"), is replaced by a mark of no letters, and the bundle is made',
+    namHat === null && namHatSub.manifest.sheet.dropped.some((d) => d.field === 'gear.Slot_Head' && d.id === '***_hat') && !/nam/i.test(JSON.stringify(namHatSub.manifest.sheet)),
+    JSON.stringify(namHat ?? namHatSub.manifest.sheet.dropped));
 
   // THE DOCUMENTED EXAMPLES still go together: the sheet's name "Example"
   // stands inside the log's exporter "example", which the copy leaves out.
@@ -28503,29 +29141,31 @@ if (on) try {
   ok('the documented examples pack, the log\'s exporter left out of the copy for holding the sheet\'s name',
     !('exporter' in (JSON.parse(submitEntries(docs)['combat-log.jsonl'].split('\n')[0]).source ?? {})) && !/Example/i.test(allText(docs)));
 
-  // A CLASS THE LOG CONTRADICTS is not sent, from either front end, unless
-  // the bundle was vouched for: decided by the module from what was given
-  // beside the file, never by the caller.
+  // A CLASS THE LOG CONTRADICTS does not match, and is not sent from either
+  // front end, unless the bundle was vouched for: decided by the module from
+  // what was given beside the file, never by the caller.
   ok('a Rogue sheet with a Warrior\'s log is a class mismatch, as data',
     sheetCanon(docs.classMismatch) === sheetCanon({ sheet: 'Rogue', log: 'Warrior', vouched: false, vouchable: true })
-    && docs.logClass === 'Warrior' && t1.classMismatch === null, JSON.stringify(docs.classMismatch));
+    && sheetCanon(docs.mismatch) === sheetCanon([{ part: 'class', text: 'the sheet is a Rogue, the log\'s character is a Warrior' }])
+    && docs.logClass === 'Warrior' && t1.classMismatch === null && t1.mismatch.length === 0, JSON.stringify(docs.classMismatch));
   const refusal = submitLib.sendRefusal(docs);
-  ok('...sendRefusal says why it is not sent', refusal?.status === 400 && /^The sheet is a Rogue and the fight's log names its character a Warrior, so it is not sent/.test(refusal.message)
-    && submitLib.sendRefusal(t1) === null);
+  ok('...sendRefusal says why it is not sent, under the headline, and that it goes on no route (route "content")', refusal?.status === 400
+    && refusal.message.startsWith('The character sheet does not match the combat log. The sheet is a Rogue, the log\'s character is a Warrior. ')
+    && refusal.route === 'content' && refusal.classMismatch?.sheet === 'Rogue' && submitLib.sendRefusal(t1) === null, refusal?.message);
   ok('...a caller cannot vouch for it: the old classVouched option has no say', submitLib.sendRefusal(docs, { classVouched: true })?.status === 400);
-  ok('...on the command line the remedy names the flags, and that --class naming the sheet\'s own class sends it',
-    / --import <the Warrior's sheet>, or --class Warrior with its pins\. If the log's header is the one that is wrong, --class Rogue beside the sheet says so, and it is sent\.$/
+  ok('...on the command line the remedy is the sheet of the fight\'s build, and that --class naming the sheet\'s own class has the pair not refused',
+    /\. Send the sheet of the build this fight was fought in\. If the log's header is the one that is wrong, --class Rogue beside the sheet says so, and the pair is not refused\.$/
       .test(submitLib.sendRefusal(docs, { front: 'cli' })?.message ?? ''), submitLib.sendRefusal(docs, { front: 'cli' })?.message);
   ok('...and in the app the same remedy is the class chosen beside the sheet file, with no flag named',
-    / the Warrior's sheet, or that build in the editor\. If the log's header is the one that is wrong, choosing Rogue as the class beside the sheet file says so, and it is sent\.$/
+    /\. Send the sheet of the build this fight was fought in\. If the log's header is the one that is wrong, choosing Rogue as the class beside the sheet file says so, and the pair is not refused\.$/
       .test(refusal?.message ?? '') && !/--/.test(refusal?.message ?? ''), refusal?.message);
-  ok('...and the problem the report carries says it is not sent', docs.problems.some((p) => /^the sheet is a Rogue and the log's character a Warrior - .*a bundle that pairs the two is not sent$/.test(p)));
+  ok('...and the refusal is said once: no problem line repeats it', !docs.problems.some((p) => /^the sheet is a Rogue/.test(p)), JSON.stringify(docs.problems));
   const docsLog = { name: 'combat-log.jsonl', data: submitDocs('examples/combat-log.jsonl') };
   const vouchedDocs = submitLib.buildSubmission(engine, submitFixed({ sheet: { name: 'sheet-full.json', data: submitDocs('examples/sheet-full.json') },
     sheetOptions: { cls: 'assassin' }, log: docsLog }));
-  ok('the class given beside a sheet that names its own (the aptitude, in any case) vouches for it: sent, and its problem says so, not "is not sent"',
+  ok('the class given beside a sheet that names its own (the aptitude, in any case) vouches for it: not refused, and its problem says so, not "is not sent"',
     vouchedDocs.classMismatch?.vouched === true && submitLib.sendRefusal(vouchedDocs) === null
-      && vouchedDocs.problems.some((p) => /^the sheet is a Rogue and the log's character a Warrior - the class given beside the sheet names the sheet's own, .*so the pair is sent all the same$/.test(p))
+      && vouchedDocs.problems.some((p) => /^the sheet is a Rogue and the log's character a Warrior - the class given beside the sheet names the sheet's own, .*so the pair is not refused$/.test(p))
       && !vouchedDocs.problems.some((p) => /is not sent/.test(p)), JSON.stringify(vouchedDocs.problems));
   const otherGiven = submitLib.buildSubmission(engine, submitFixed({ sheet: { name: 'sheet-full.json', data: submitDocs('examples/sheet-full.json') },
     sheetOptions: { cls: 'Mage' }, log: docsLog }));
@@ -28546,9 +29186,10 @@ if (on) try {
   delete sheetNoClass.character.class;
   const noClassPair = submitLib.buildSubmission(engine, submitFixed({ sheet: { name: 'nc.json', data: JSON.stringify(sheetNoClass) }, sheetOptions: { cls: 'Rogue' }, log: docsLog }));
   ok('...as with a sheet that names no class of its own', noClassPair.classMismatch?.vouchable === false && submitLib.sendRefusal(noClassPair)?.status === 400);
-  const editorPair = submitLib.buildSubmission(engine, submitFixed({ sheet: { loadout: sheetLib.readSheet(engine, sheetFull()).loadout }, sheetOptions: { cls: 'Rogue' }, log: docsLog }));
-  ok('...and the editor\'s build: the class it was stated as is its only word on it, whatever sheetOptions says',
-    editorPair.classMismatch?.vouchable === false && editorPair.classMismatch.vouched === false && submitLib.sendRefusal(editorPair)?.status === 400);
+  const editorPair = submitRefusal(() => submitLib.buildSubmission(engine, submitFixed({ sheet: { loadout: sheetLib.readSheet(engine, sheetFull()).loadout },
+    sheetOptions: { cls: 'Rogue' }, log: docsLog })));
+  ok('...and the editor\'s build is not packed at all, whatever sheetOptions says: it was not exported from the game',
+    editorPair?.status === 400 && editorPair.message.startsWith('The build was not exported from the game. This is the build in the bench\'s editor - '), JSON.stringify(editorPair));
   // THE CLASS QUESTION carries the log's class, for a caller to offer first.
   const caught = (fn) => { try { fn(); return null; } catch (e) { return e instanceof subpub.SubmissionError ? e : { status: String(e?.stack ?? e) }; } };
   const asked = caught(() => submitLib.buildSubmission(engine, submitFixed({ sheet: rogueDump, log: docsLog })));
@@ -28561,8 +29202,9 @@ if (on) try {
   const stub = pcloudStub(() => ({ result: 4000, error: 'Too many login tries from this IP address.' }));
   const link = await stub.ready;
   try {
-    const mismatch = await submitRejection(submitLib.sendSubmission(docs, { link }));
-    ok('...and sendSubmission refuses it before a byte leaves', mismatch?.status === 400 && /so it is not sent/.test(mismatch.message) && stub.seen.length === 0, JSON.stringify(mismatch));
+    const mismatch = await submitRejection(submitLib.sendSubmission(docs, { link, incomplete: true }));
+    ok('...and sendSubmission refuses it before a byte leaves, whatever is said of completeness', mismatch?.status === 400
+      && /^The character sheet does not match the combat log\./.test(mismatch.message) && stub.seen.length === 0, JSON.stringify(mismatch));
     // NOTHING ARRIVED: a refusal from pCloud keeps nothing of the upload
     // (nopartial), so it carries no receipt to keep, and says so.
     let said = null;
@@ -28581,7 +29223,7 @@ if (on) try {
   const kept = submitLib.parseReceipt(submitLib.receiptText(submitLib.pendingReceipt(first, { link: STUB9 })));
   ok('a receipt names its bundle\'s SHA-256, and reads back with it', kept.zipSha256 === first.zipSha256 && /"zipSha256": "[0-9a-f]{64}"/.test(submitLib.receiptText(kept)));
   const again = (note, sha = kept.zipSha256) => submitRefusal(() => submitLib.buildSubmission(engine, {
-    sheet: minimal, log: { name: 'combat-log.jsonl', data: submitDocs('examples/combat-log.jsonl') }, note,
+    sheet: warriorSheet, log: { name: 'combat-log.jsonl', data: submitDocs('examples/combat-log.jsonl') }, note,
     id: kept.id, deleteToken: kept.deleteToken, now: kept.createdAt, zipSha256: sha,
   }));
   const changed = again('a DIFFERENT note');
@@ -28602,7 +29244,7 @@ if (on) try {
       && !/same files|build it again/i.test(r.message)), `${changed?.message} | ${updated?.message}`);
   ok('...built again from the same files, it is that bundle', again('first note') === null);
   const old = submitLib.parseReceipt({ id: kept.id, deleteToken: kept.deleteToken, link: kept.link, sentAt: null, createdAt: kept.createdAt });
-  const fromOld = submitLib.buildSubmission(engine, { sheet: minimal, log: { name: 'combat-log.jsonl', data: submitDocs('examples/combat-log.jsonl') },
+  const fromOld = submitLib.buildSubmission(engine, { sheet: warriorSheet, log: { name: 'combat-log.jsonl', data: submitDocs('examples/combat-log.jsonl') },
     note: 'a DIFFERENT note', id: old.id, deleteToken: old.deleteToken, now: old.createdAt, zipSha256: old.zipSha256 });
   ok('...a receipt from before receipts named their bundle reads with none, checks nothing, and its new receipt names none either',
     old.zipSha256 === null && fromOld.receiptSha256 === null && submitLib.pendingReceipt(fromOld, { link: STUB9 }).zipSha256 === null);
@@ -28614,7 +29256,7 @@ if (on) try {
   // front end's words; sendSubmission refuses it before a byte leaves.
   const SENT_AT = '2026-10-19T12:05:00.000Z';
   const sameLog = { name: 'combat-log.jsonl', data: submitDocs('examples/combat-log.jsonl') };
-  const answered = submitLib.buildSubmission(engine, { sheet: minimal, log: sameLog, note: 'first note',
+  const answered = submitLib.buildSubmission(engine, { sheet: warriorSheet, log: sameLog, note: 'first note',
     id: kept.id, deleteToken: kept.deleteToken, now: kept.createdAt, zipSha256: kept.zipSha256, sentAt: SENT_AT });
   const answeredApp = submitLib.sendRefusal(answered);
   const answeredCli = submitLib.sendRefusal(answered, { front: 'cli' });
@@ -28631,14 +29273,14 @@ if (on) try {
     id: kept.id, deleteToken: kept.deleteToken, now: kept.createdAt, sentAt: SENT_AT });
   ok('...said before a class the log contradicts, when both hold', answeredOtherClass.classMismatch !== null
     && submitLib.sendRefusal(answeredOtherClass)?.answered?.sentAt === SENT_AT && !submitLib.sendRefusal(answeredOtherClass).classMismatch);
-  const answeredChanged = submitRefusal(() => submitLib.buildSubmission(engine, { sheet: minimal, log: sameLog, note: 'a DIFFERENT note',
+  const answeredChanged = submitRefusal(() => submitLib.buildSubmission(engine, { sheet: warriorSheet, log: sameLog, note: 'a DIFFERENT note',
     id: kept.id, deleteToken: kept.deleteToken, now: kept.createdAt, zipSha256: kept.zipSha256, sentAt: SENT_AT }));
   ok('...other files under it are refused saying that one arrived - not "send the same files", which would go nowhere either',
     answeredChanged?.status === 400 && answeredChanged.message.includes(`That one arrived (${SENT_AT}), so nothing more goes under its id: send this one as a new submission `
       + '(the old receipt still asks for the first one\'s deletion).') && !/Send the same files/.test(answeredChanged.message), answeredChanged?.message);
   ok('...a sentAt with no id, or one that is no time, is refused',
-    submitRefusal(() => submitLib.buildSubmission(engine, { sheet: minimal, log: sameLog, sentAt: SENT_AT }))?.status === 400
-      && submitRefusal(() => submitLib.buildSubmission(engine, { sheet: minimal, log: sameLog, id: kept.id, sentAt: 'yesterday' }))?.status === 400);
+    submitRefusal(() => submitLib.buildSubmission(engine, { sheet: warriorSheet, log: sameLog, sentAt: SENT_AT }))?.status === 400
+      && submitRefusal(() => submitLib.buildSubmission(engine, { sheet: warriorSheet, log: sameLog, id: kept.id, sentAt: 'yesterday' }))?.status === 400);
   const answeredStub = pcloudStub();
   const answeredLink = await answeredStub.ready;
   try {
@@ -28648,25 +29290,25 @@ if (on) try {
     await answeredStub.close();
   }
 
-  // THE STATED BUILD is "the build" in the module's sentences: the CLI's
-  // typed build goes as the editor's does, and neither prints the other's word.
+  // THE EDITOR'S BUILD, whatever it holds, is the bench's own: refused before
+  // its shape is even looked at.
   const notLoadout = submitRefusal(() => submitLib.buildSubmission(engine, { sheet: { loadout: 'nope' }, log: sameLog }));
-  ok('a stated build\'s refusal says "the build", not "the editor" - the CLI gives its typed build this way too',
-    notLoadout?.status === 400 && notLoadout.message === 'The build is not a loadout.', notLoadout?.message);
+  ok('a build in the editor\'s shape is refused as not exported, before its shape is looked at',
+    notLoadout?.status === 400 && notLoadout.message.startsWith('The build was not exported from the game. '), notLoadout?.message);
 
   // A RECEIPT GIVEN WHOLE (buildSubmission's `receipt`, what both front ends
   // give): it stands for its id, token, time, SHA-256 and sentAt - the same
   // bundle as those given one by one - and names its link (sentTo).
   const receiptOf = (over = {}) => ({ ...kept, ...over });
-  const viaReceipt = submitLib.buildSubmission(engine, { sheet: minimal, log: sameLog, note: 'first note', receipt: receiptOf() });
+  const viaReceipt = submitLib.buildSubmission(engine, { sheet: warriorSheet, log: sameLog, note: 'first note', receipt: receiptOf() });
   ok('a receipt given whole builds the bundle its fields build, and names the upload link it was written for (sentTo)',
     viaReceipt.zip.equals(first.zip) && viaReceipt.sentTo === kept.link && viaReceipt.answered === null && first.sentTo === null,
     `${viaReceipt.sentTo} ${viaReceipt.zipSha256 === first.zipSha256}`);
-  const sentWhole = submitLib.buildSubmission(engine, { sheet: minimal, log: sameLog, note: 'first note', receipt: receiptOf({ sentAt: SENT_AT }) });
+  const sentWhole = submitLib.buildSubmission(engine, { sheet: warriorSheet, log: sameLog, note: 'first note', receipt: receiptOf({ sentAt: SENT_AT }) });
   ok('...its sentAt, when it has one, as answered', sheetCanon(sentWhole.answered) === sheetCanon({ sentAt: SENT_AT }) && submitLib.sendRefusal(sentWhole, { link: kept.link })?.answered?.sentAt === SENT_AT);
-  const both = caught(() => submitLib.buildSubmission(engine, { sheet: minimal, log: sameLog, receipt: receiptOf(), id: kept.id }));
-  const undated = caught(() => submitLib.buildSubmission(engine, { sheet: minimal, log: sameLog, receipt: receiptOf({ createdAt: null }) }));
-  const noReceipt = caught(() => submitLib.buildSubmission(engine, { sheet: minimal, log: sameLog, receipt: { id: 'nope' } }));
+  const both = caught(() => submitLib.buildSubmission(engine, { sheet: warriorSheet, log: sameLog, receipt: receiptOf(), id: kept.id }));
+  const undated = caught(() => submitLib.buildSubmission(engine, { sheet: warriorSheet, log: sameLog, receipt: receiptOf({ createdAt: null }) }));
+  const noReceipt = caught(() => submitLib.buildSubmission(engine, { sheet: warriorSheet, log: sameLog, receipt: { id: 'nope' } }));
   ok('...given beside its own fields, with no createdAt, or not a receipt at all, it is refused - the last two marked as the receipt\'s (`receipt`)',
     both?.status === 400 && /^A receipt stands for the id of the bundle it names/.test(both.message) && both.receipt !== true
       && undated?.status === 400 && undated.receipt === true
@@ -28677,7 +29319,7 @@ if (on) try {
   // there or nowhere - sendRefusal's rule, in each front end's words, asked
   // against the link this copy would send through (none counts as another).
   // Its remedy is the one sentence that prints a link.
-  const elsewhere = submitLib.buildSubmission(engine, { sheet: minimal, log: sameLog, note: 'first note', receipt: receiptOf({ link: otherLink() }) });
+  const elsewhere = submitLib.buildSubmission(engine, { sheet: warriorSheet, log: sameLog, note: 'first note', receipt: receiptOf({ link: otherLink() }) });
   const elseApp = submitLib.sendRefusal(elsewhere, { link: STUB9 });
   const elseCli = submitLib.sendRefusal(elsewhere, { front: 'cli', link: null });
   ok('a bundle built again from a receipt of another upload link is that bundle, and sendRefusal refuses to send it anywhere but there',
@@ -28702,47 +29344,18 @@ if (on) try {
     await elseStub.close();
   }
 
-  // WHAT A STATED BUILD IS TOLD (statedFindings): the module's, worded by
-  // problemsOf for the front end that says it - the app's editor build and
-  // the CLI's typed build alike (review: only the app was told).
-  const bareWarrior = { class: 'Warrior', level: 25, gear: {}, augments: {}, talents: {}, runes: {}, skills: {} };
-  const noPins = { gear: [], augments: [], skills: [], runes: [], talents: false, infusions: [] };
-  const naked = submitLib.buildSubmission(engine, { sheet: { loadout: bareWarrior, pins: noPins }, log: sameLog });
-  const nakedApp = submitLib.problemsOf(naked);
-  const nakedCli = submitLib.problemsOf(naked, { front: 'cli' });
-  ok('a stated build that wears nothing is told so, first, in each front end\'s words - and a file is told nothing of the kind',
-    /^the build in the editor wears nothing - is it the build this fight was fought in\? Put that build in the editor/.test(nakedApp[0] ?? '')
-      && /^the build as typed wears nothing - is it the build this fight was fought in\? --pin what the character wore/.test(nakedCli[0] ?? '')
-      && submitLib.reportItems(naked, { front: 'cli' }).some((i) => i.kind === 'problem' && i.warn === true && i.text === `Problem: ${nakedCli[0]}.`)
-      && !nakedCli.some((t) => /editor/.test(t)) && submitLib.problemsOf(first).every((t) => !/^the build /.test(t)),
-    `${nakedApp[0]} | ${nakedCli[0]}`);
-  const otherAxe = [...engine.cat.itemById.values()].find((it) => it.id !== 'GA_Craft' && engine.cat.isWeaponType(it.type) && !it.isAugment
-    && engine.cat.usableBy(it, 'Fighter') && (it.slots ?? []).includes('Slot_Weapon1') && !(it.skills ?? []).some((s) => /^GA_Craft/.test(s)));
-  const wrongWeapon = submitLib.buildSubmission(engine, { sheet: { loadout: { ...bareWarrior, gear: { Slot_Weapon1: { item: otherAxe?.id } } }, pins: { ...noPins, gear: ['Slot_Weapon1'] } }, log: sameLog });
-  ok('...and one wearing none of the weapons whose skills the log\'s character used is told which',
-    !!otherAxe && /^the log's character used .+ - skills? of .*\bGA_Craft\b.* - and no weapon the build as typed wears grants (it|them): is it the build this fight was fought in\? --pin /.test(submitLib.problemsOf(wrongWeapon, { front: 'cli' })[0] ?? ''),
-    submitLib.problemsOf(wrongWeapon, { front: 'cli' })[0]);
+  // THE PROBLEMS are the bundle's own, the same in either front end's words.
+  ok('problemsOf is the bundle\'s problems, in either front end', sheetCanon(submitLib.problemsOf(t1)) === sheetCanon(t1.problems)
+    && sheetCanon(submitLib.problemsOf(t1, { front: 'cli' })) === sheetCanon(t1.problems) && t1.problems.length > 0 && !('statedProblems' in t1));
 
   // WHAT A READER WARNS OF is said by the reader, as `warn: true`: the CLI
   // colours by it and the UI marks by it, and neither keeps a list of kinds.
   const flags = (items) => items.map((i) => `${i.kind}${i.warn === true ? '!' : ''}`);
-  const subItems = submitLib.reportItems(docs, { link: STUB9 });
+  const subItems = submitLib.reportItems(t1, { link: STUB9 });
   ok('the bundle\'s report flags every problem, and carries the readers\' own flags onto the lines it nests - nothing else',
     subItems.filter((i) => i.kind === 'problem').length > 0 && subItems.filter((i) => i.kind === 'problem').every((i) => i.warn === true)
       && subItems.filter((i) => /^(sheet|log):/.test(i.kind)).every((i) => (i.warn === true) === (/^(sheet:(mismatch|dropped|gap|unknown|ilevel)|log:problem)$/.test(i.kind)))
       && subItems.filter((i) => !/^(sheet|log):/.test(i.kind) && i.kind !== 'problem').every((i) => i.warn === undefined), flags(subItems).join(' '));
-
-  // A STATED BUILD: the editor's build with its pins goes as what was
-  // pinned, the rest open; without pins, all of it goes as recorded.
-  const lo = sheetLib.readSheet(engine, sheetFull()).loadout;
-  const rogueLog = docLogWith((h) => { h.character.class = 'Rogue'; });
-  const pinned = submitLib.buildSubmission(engine, submitFixed({ sheet: { loadout: lo, pins: { gear: ['Slot_Weapon1'], augments: [], skills: [], runes: [], talents: false, infusions: [] } }, log: rogueLog }));
-  const pinnedSheetOut = JSON.parse(submitEntries(pinned)['sheet.json']);
-  ok('the editor\'s build with pins sends what they hold: one slot, no tree, no runes, every other slot a gap',
-    Object.keys(pinnedSheetOut.gear).join() === 'Slot_Weapon1' && !('talents' in pinnedSheetOut) && !('runes' in pinnedSheetOut)
-      && pinned.manifest.sheet.gaps.some((g) => /^14 gear slots are not recorded/.test(g)), JSON.stringify(pinnedSheetOut).slice(0, 300));
-  const whole = submitLib.buildSubmission(engine, submitFixed({ sheet: { loadout: lo }, log: rogueLog }));
-  ok('...without pins, the whole loadout goes as recorded, as before', Object.keys(JSON.parse(submitEntries(whole)['sheet.json']).gear).length === 15);
 
   // WHO SENDS IT decides how sending is named.
   const cliLines = submitLib.reportLines(t1, { link: STUB9, front: 'cli' });
@@ -28758,7 +29371,7 @@ if (on) try {
   ok('...on the Send route the zip\'s files follow its heading, no issue title or row is printed, and every line has a kind',
     items[0].kind === 'private' && items.filter((i) => i.kind === 'file').length === t1.files.length && !kinds.has('title') && !kinds.has('row') && !kinds.has('public')
       && items.every((i) => typeof i.kind === 'string' && i.kind && typeof i.text === 'string')
-      && kinds.has('sheet:gap') && kinds.has('log:character'), JSON.stringify(items.map((i) => i.kind)));
+      && kinds.has('sheet:character') && kinds.has('log:character'), JSON.stringify(items.map((i) => i.kind)));
   const manualItems = submitLib.reportItems(t1, { link: null });
   ok('...while with no link the form\'s title is printed, as the one route\'s', manualItems.some((i) => i.kind === 'title' && i.text === `  Title: ${t1.issueTitle}`)
     && !manualItems.some((i) => i.kind === 'private'), JSON.stringify(manualItems.slice(0, 4)));
@@ -28798,47 +29411,64 @@ group('cli submit: a dry run says what the zip holds and where it would go, and 
 if (on) try {
   const ex = cliSubmitExample;
   const dir = mkdtempSync(join(tmpdir(), 'fb-cli-submit-'));
+  const aside = mkdtempSync(join(tmpdir(), 'fb-cli-submit-aside-'));
   try {
-    const base = ['submit', '--log', ex('combat-log.jsonl'), '--import', ex('sheet-full.json')];
+    const base = ['submit', '--log', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json')];
+    // The minimal example as an exporter would write it: a fight that is incomplete.
+    const thinSheet = join(aside, 'thin.json');
+    writeFileSync(thinSheet, submitExported(sheetMinimal()));
     // A link to a port nobody listens on: Send is on, and a dry run reaches nothing.
-    const [dry, withLink, withLinkSent, kept] = await Promise.all([
+    const [dry, withLink, withLinkRefused, withLinkThin, kept] = await Promise.all([
       cliSubmitRun(base, { cwd: dir }),
       cliSubmitRun(base, { cwd: dir, link: await deadLink() }),
-      cliSubmitRun(['submit', '--log', ex('combat-log.jsonl'), '--import', ex('sheet-minimal.json')], { cwd: dir, link: await deadLink() }),
+      cliSubmitRun(['submit', '--log', ex('combat-log.jsonl'), '--import', ex('sheet-full.json')], { cwd: dir, link: await deadLink() }),
+      cliSubmitRun(['submit', '--log', ex('combat-log.jsonl'), '--import', thinSheet], { cwd: dir, link: await deadLink() }),
       cliSubmitRun([...base, '--keep-name'], { cwd: dir }),
     ]);
     const pub = cliSubmitPublic(dry.stdout);
     ok('a dry run of the documented examples with Send off exits 0 and prints the GitHub form\'s title', dry.status === 0
-      && /^ {2}Title: Data submission: Rogue 25 vs Dummy, Normal \([0-9a-f]{8}\)$/m.test(pub), `${dry.status}: ${dry.stderr}`);
+      && /^ {2}Title: Data submission: Warrior 25 vs Dummy, Normal \([0-9a-f]{8}\)$/m.test(pub), `${dry.status}: ${dry.stderr}`);
     // (In the command line's words - --send, --zip - not the app's: submit.mjs reportItems, front 'cli'.)
     ok('...that --send is not offered, and the GitHub form, its title filled in, is the route',
       /^--send is not available in this copy of the bench: no upload link is set\. The route is --zip, then the GitHub form, its title filled in: https:\/\/github\.com\/Blaakan\/farever-bench\/issues\/new\?template=data-submission\.yml&title=/m.test(pub)
         && !/click Send|Save \.zip/.test(dry.stdout), pub);
     ok('...the files the zip would hold, by their fixed names and sizes', ['manifest\\.json', 'sheet\\.json', 'combat-log\\.jsonl'].every((n) => new RegExp(`^ {2}${n} {2}[\\d,]+ bytes$`, 'm').test(pub)), pub);
     ok('...and no name: neither the sheet\'s character, nor the log\'s, nor the sheet\'s file name is in what would be published',
-      !/Example|Tester|sheet-full/.test(pub), pub);
+      !/Example|Tester|sheet-warrior/.test(pub), pub);
     ok('...the names line says the character is "Submitter" in the files', /^Names: 2 removed; your character is "Submitter" wherever a file names it\.$/m.test(dry.stdout), dry.stdout);
     const lines = dry.stdout.split(/\r?\n/);
     const below = lines.findIndex((l) => l.startsWith('Below, what the bench read in your own files, for you to check. It is not sent as written'));
     ok('the readers\' own reports follow, under a line saying they are the player\'s files and not the bundle', below > 0 && lines[below + 1] === 'The character sheet:'
-      && lines.includes('The combat log:') && lines.some((l) => /^Problem: the sheet is a Rogue and the log's character a Warrior/.test(l)), lines.slice(below, below + 3).join(' | '));
+      && lines.includes('The combat log:'), lines.slice(below, below + 3).join(' | '));
+    ok('...then whether the fight is complete: "Complete." for the documented pair', lines.includes('Complete.') && !lines.includes('Incomplete - missing:'),
+      lines.slice(-4).join(' | '));
     ok('...and nothing is sent or written: the closing line says so, and that --send is not available here, and the folder is empty',
       /^Nothing was saved or sent\. --zip \[<file>\] saves this bundle \(each run packs it anew, under a new id\); --send is not available in this copy \(no upload link is set\) - the route is --zip, then the GitHub form: https:\/\/github\.com\//m.test(dry.stdout)
         && readdirSync(dir).length === 0, `${cliSubmitLast(dry.stdout)} | ${readdirSync(dir).join()}`);
     const wp = cliSubmitPublic(withLink.stdout);
     ok('with a link set, it says what --send does - the zip to the project\'s folder on pCloud, nothing made public - with no name and no issue title',
-      withLink.status === 0 && withLinkSent.status === 0
+      withLink.status === 0
         && /^What --send does: the zip \([\d,]+ bytes\) goes to the project's folder on pCloud \(pcloud\.com\), where only the project's maintainer can read it - nothing is made public -$/m.test(wp)
-        && !/^ {2}(Title|Character): /m.test(wp) && !/Example|Tester|sheet-full/.test(wp)
-        && cliSubmitLast(withLinkSent.stdout) === 'Nothing was saved or sent. --zip [<file>] saves this bundle; --send sends it. Each run packs it anew, under a new id.'
+        && !/^ {2}(Title|Character): /m.test(wp) && !/Example|Tester|sheet-warrior/.test(wp)
+        && cliSubmitLast(withLink.stdout) === 'Nothing was saved or sent. --zip [<file>] saves this bundle; --send sends it. Each run packs it anew, under a new id.'
         && /^On the manual route instead \(--zip, then the GitHub form: /m.test(withLink.stdout) && !/click Send|Save \.zip/.test(withLink.stdout), wp);
-    // A pair --send refuses (a Rogue's sheet, a Warrior's log) is said to
-    // be refused, first, as the app's preview says it: src's sendRefusal,
-    // asked in a dry run too - and the closing line does not offer --send.
-    ok('...and of a pair --send refuses, the refusal first, and a closing line that says --send refuses it rather than that it sends it',
-      wp.split(/\r?\n/).find((l) => l.startsWith('Problem: '))?.startsWith('Problem: The sheet is a Rogue and the fight\'s log names its character a Warrior, so it is not sent')
-        && cliSubmitLast(withLink.stdout) === 'Nothing was saved or sent. --zip [<file>] saves this bundle; --send refuses it - the first Problem line above says why. '
-          + 'Each run packs it anew, under a new id.', `${wp.split(/\r?\n/).find((l) => l.startsWith('Problem: '))} | ${cliSubmitLast(withLink.stdout)}`);
+    // A pair that does not match (a Rogue's sheet, a Warrior's log) is said
+    // to be refused, first, as the app's preview says it: src's sendRefusal,
+    // asked in a dry run too - and the closing line offers neither --send nor
+    // --zip, and no form address is printed: it goes on no route.
+    const rp = cliSubmitPublic(withLinkRefused.stdout);
+    ok('...and of a sheet that does not match its log, the refusal first, no form address, and a closing line that says --zip and --send refuse it',
+      withLinkRefused.status === 0 && rp.split(/\r?\n/).find((l) => l.startsWith('Problem: '))?.startsWith('Problem: The character sheet does not match the combat log. '
+        + 'The sheet is a Rogue, the log\'s character is a Warrior.')
+        && !withLinkRefused.stdout.includes('github.com')
+        && cliSubmitLast(withLinkRefused.stdout) === 'Nothing was saved or sent: --zip and --send refuse this bundle - the first Problem line above says why.',
+    `${rp.split(/\r?\n/).find((l) => l.startsWith('Problem: '))} | ${cliSubmitLast(withLinkRefused.stdout)}`);
+    const thinLines = withLinkThin.stdout.split(/\r?\n/);
+    const at = thinLines.indexOf('Incomplete - missing:');
+    ok('...and of an incomplete fight, "Incomplete - missing:" and one line per part, and a closing line that says --send refuses it and --send --incomplete sends it',
+      withLinkThin.status === 0 && at > 0 && thinLines[at + 1].startsWith('  combat slots: Slot_Head, ') && thinLines.includes('  weapon-skill ranks')
+        && cliSubmitLast(withLinkThin.stdout) === 'Nothing was saved or sent. --zip [<file>] saves this bundle; --send refuses it while it is incomplete, and '
+          + '--send --incomplete uploads it, marked incomplete. Each run packs it anew, under a new id.', `${at} | ${cliSubmitLast(withLinkThin.stdout)}`);
     ok('...and never prints the link itself', !withLink.stdout.includes(pcloudCode()) && !/puplink/.test(withLink.stdout));
     // A LINK SET THAT IS NONE: a dry run names it as what it is - the
     // sentence that begins FAREVER_BENCH_UPLOAD_LINK is "...", warned of,
@@ -28866,7 +29496,7 @@ if (on) try {
       && /^Names: \d+ removed; your character's name is kept in sheet\.json and the log's header, as you asked\.$/m.test(kept.stdout)
       && !/Example|Tester/.test(cliSubmitPublic(kept.stdout)), kept.stdout.split(/\r?\n/).filter((l) => /^Names/.test(l)).join());
 
-    const [noLog, noBuild, pinned, stray, valued, elsewhere, verifyLog, deleteWith] = await Promise.all([
+    const [noLog, noBuild, pinned, stray, valued, elsewhere, verifyLog, deleteWith, typed, saved, minimal, unsent, valuedToo] = await Promise.all([
       cliSubmitRun(['submit', '--import', ex('sheet-full.json')], { cwd: dir }),
       cliSubmitRun(['submit', '--log', ex('combat-log.jsonl')], { cwd: dir }),
       cliSubmitRun([...base, '--pin', 'weapon1=GS_Nova'], { cwd: dir }),
@@ -28875,12 +29505,29 @@ if (on) try {
       cliSubmitRun(['sheet', '--class', 'Warrior', '--send'], { cwd: dir }),
       cliSubmitRun(['verify', '--log', ex('combat-log.jsonl')], { cwd: dir }),
       cliSubmitRun(['submit', '--delete', 'some.receipt.json', '--log', ex('combat-log.jsonl')], { cwd: dir }),
+      cliSubmitRun(['submit', '--log', ex('combat-log.jsonl'), '--class', 'Warrior', '--pin', 'weapon1=GS_Nova', '--zip'], { cwd: dir }),
+      cliSubmitRun(['submit', '--log', ex('combat-log.jsonl'), '--build', ex('sheet-full.json'), '--zip'], { cwd: dir }),
+      cliSubmitRun(['submit', '--log', ex('combat-log.jsonl'), '--import', ex('sheet-minimal.json'), '--zip'], { cwd: dir }),
+      cliSubmitRun([...base, '--incomplete'], { cwd: dir }),
+      cliSubmitRun([...base, '--send', '--incomplete', 'yes'], { cwd: dir }),
     ]);
     const said = (r) => `${r.status}: ${r.stderr.trim()}`;
     ok('no fight is refused (exit 1), saying what --log takes', noLog.status === 1 && /^bench submit needs the fight: --log <file>/.test(noLog.stderr), said(noLog));
-    ok('no build is refused, with the two ways to give one', noBuild.status === 1 && /^bench submit needs the build the fight was fought in: --import <character sheet>/.test(noBuild.stderr), said(noBuild));
+    ok('no build is refused, with what to give', noBuild.status === 1
+      && noBuild.stderr.startsWith('bench submit needs the build the fight was fought in: --import <the character sheet your in-game exporter wrote, or a modkit inventory dump>'),
+    said(noBuild));
     ok('a pin typed beside --import is refused: it would send another build than the one the file recorded', pinned.status === 1
-      && /is the build the fight was fought in, as the file recorded it, and --pin would send another/.test(pinned.stderr), said(pinned));
+      && /is the build the fight was fought in, as its exporter recorded it, and --pin would send another/.test(pinned.stderr), said(pinned));
+    ok('a build typed by flags, a saved build (--build) and a sheet that names no exporter are refused - "The build was not exported from the game." - and the way on',
+      [typed, saved, minimal].every((r) => r.status === 1 && r.stderr.startsWith('The build was not exported from the game. '))
+        && typed.stderr.startsWith('The build was not exported from the game. A build typed with flags (--class) is the bench\'s own guess at the build, which proves nothing about the fight. '
+          + 'Give the character sheet your in-game exporter wrote, or a modkit inventory dump: --import <file>.')
+        && saved.stderr.includes(`--build ${ex('sheet-full.json')} is a build the bench saved - `)
+        && minimal.stderr.trim() === 'The build was not exported from the game. This sheet names no exporter (source.exporter). '
+          + 'Give the character sheet your in-game exporter wrote, or a modkit inventory dump.', [typed, saved, minimal].map(said).join(' | '));
+    ok('--incomplete without --send is refused as unread, and with a value as one --send takes none of', unsent.status === 1
+      && unsent.stderr.startsWith('--incomplete is read with --send only: it uploads a fight the bench found incomplete all the same, marked incomplete')
+      && valuedToo.status === 1 && valuedToo.stderr.startsWith('--incomplete takes no value, and "yes" was given after it'), `${said(unsent)} | ${said(valuedToo)}`);
     ok('a file given without its flag is refused, naming it', stray.status === 1 && stray.stderr.startsWith('bench submit takes its files by flag, and "'), said(stray));
     ok('--send with a word after it is refused, not taken as a file', valued.status === 1 && valued.stderr.startsWith('--send takes no value, and "yes" was given after it'), said(valued));
     ok('a flag of bench submit on another command is refused, and verify --log names --capture', elsewhere.status === 1
@@ -28891,10 +29538,11 @@ if (on) try {
     ok('...and none of them wrote a file', readdirSync(dir).length === 0, readdirSync(dir).join());
   } finally {
     rmSync(dir, { recursive: true, force: true });
+    rmSync(aside, { recursive: true, force: true });
   }
 } catch (e) { crashed(e); }
 
-group('cli submit: --zip writes the bundle under its fixed names, from a sheet, from the build flags and from a Wink pair');
+group('cli submit: --zip writes the bundle under its fixed names, from an exported sheet and from a Wink pair, and saves no build the bench made and no sheet that does not match its log');
 if (on) try {
   const ex = cliSubmitExample;
   const dir = mkdtempSync(join(tmpdir(), 'fb-cli-submit-'));
@@ -28910,12 +29558,18 @@ if (on) try {
     const out = join(dir, 'fight.zip');
     const flagsZip = join(dir, 'flags.zip');
     const winkZip = join(dir, 'wink.zip');
-    const [r, bare, byFlags, wink, lone] = await Promise.all([
-      cliSubmitRun(['submit', '--log', ex('combat-log.jsonl'), '--import', ex('sheet-full.json'), '--zip', out, '--note', 'the bee buff was up'], { cwd: dir }),
-      cliSubmitRun(['submit', '--log', ex('combat-log.jsonl'), '--import', ex('sheet-minimal.json'), '--zip'], { cwd: bareDir }),
+    const thinDir = join(dir, 'thin');
+    mkdirSync(thinDir);
+    writeFileSync(join(dir, 'thin.json'), submitExported(sheetMinimal()));
+    const refusedZip = join(dir, 'refused.zip');
+    const [r, bare, byFlags, wink, lone, thin, mismatched] = await Promise.all([
+      cliSubmitRun(['submit', '--log', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json'), '--zip', out, '--note', 'the bee buff was up'], { cwd: dir }),
+      cliSubmitRun(['submit', '--log', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json'), '--zip'], { cwd: bareDir }),
       cliSubmitRun(['submit', '--log', ex('combat-log.jsonl'), '--class', 'Warrior', '--pin', 'weapon1=GS_Nova', '--zip', flagsZip], { cwd: dir }),
-      cliSubmitRun(['submit', '--log', timeline, '--import', ex('sheet-minimal.json'), '--zip', winkZip], { cwd: dir }),
-      cliSubmitRun(['submit', '--log', summary, '--import', ex('sheet-minimal.json')], { cwd: dir }),
+      cliSubmitRun(['submit', '--log', timeline, '--import', ex('sheet-warrior.json'), '--zip', winkZip], { cwd: dir }),
+      cliSubmitRun(['submit', '--log', summary, '--import', ex('sheet-warrior.json')], { cwd: dir }),
+      cliSubmitRun(['submit', '--log', ex('combat-log.jsonl'), '--import', join(dir, 'thin.json'), '--zip'], { cwd: thinDir }),
+      cliSubmitRun(['submit', '--log', ex('combat-log.jsonl'), '--import', ex('sheet-full.json'), '--zip', refusedZip], { cwd: dir }),
     ]);
     const zipAt = (p) => (existsSync(p) ? readFileSync(p) : Buffer.alloc(0));
     const zip = zipAt(out);
@@ -28923,10 +29577,10 @@ if (on) try {
     ok('--zip <file> writes the bundle: exit 0, its entries the fixed names, the note among them as typed', r.status === 0
       && Object.keys(files).join() === 'manifest.json,sheet.json,combat-log.jsonl,note.txt' && files['note.txt'] === 'the bee buff was up\n', `${r.status}: ${r.stderr} ${Object.keys(files).join()}`);
     ok('...a zip the shared directory reader takes', zip.length > 0 && subpub.zipEntryProblem(subpub.readZipDirectory(zip).map((d) => d.name)) === null);
-    ok('...holding no name of a player and no name of the player\'s files', Object.values(files).every((t) => !/Example|Tester|sheet-full/.test(t)));
+    ok('...holding no name of a player and no name of the player\'s files', Object.values(files).every((t) => !/Example|Tester|sheet-warrior/.test(t)));
     const m = files['manifest.json'] ? JSON.parse(files['manifest.json']) : {};
     ok('...its manifest naming the sheet\'s own dialect, and the line printed naming the file, its size and its SHA-256',
-      m.sheet?.sourceFormat === 'farever-character-sheet' && m.sheet.class === 'Rogue'
+      m.sheet?.sourceFormat === 'farever-character-sheet' && m.sheet.class === 'Warrior' && m.complete === true
         && r.stdout.includes(`Saved ${out}: ${zip.length.toLocaleString('en-US')} bytes, SHA-256 ${submitHash('sha256').update(zip).digest('hex')}.`), r.stdout.slice(-400));
 
     const named = readdirSync(bareDir);
@@ -28934,22 +29588,15 @@ if (on) try {
     ok('a bare --zip saves it under the bundle\'s own name, which says nothing of the player', bare.status === 0 && named.length === 1
       && /^farever-bench-submission-[0-9a-f]{8}\.zip$/.test(named[0]) && bareId?.startsWith(named[0].slice(25, 33)), `${bare.status}: ${bare.stderr} ${named.join()}`);
 
-    const ff = zipAt(flagsZip).length ? cliSubmitEntries(zipAt(flagsZip)) : {};
-    const fm = ff['manifest.json'] ? JSON.parse(ff['manifest.json']) : {};
-    const flagSheet = ff['sheet.json'] ? JSON.parse(ff['sheet.json']) : {};
-    ok('with no --import, the build typed by flags is sent as typed: the one piece pinned, its item alone, and no tree, rune, pool or rank nobody typed',
-      byFlags.status === 0 && fm.sheet?.class === 'Warrior'
-        && JSON.stringify(flagSheet.gear) === JSON.stringify({ Slot_Weapon1: { item: 'GS_Nova' } })
-        && ['talents', 'runes', 'weaponSkills', 'classSkills', 'weaponSkillRanks'].every((k) => !(k in flagSheet)),
-      `${byFlags.status}: ${byFlags.stderr} ${JSON.stringify(flagSheet.gear)}`);
-    // A stated build is labelled as one, as the UI's editor build is: the
-    // flags go as buildSubmission's editor input, never as a sheet file, so
-    // the maintainer can tell a typed build from a sheet an exporter wrote.
-    ok('...and labelled a stated build in the manifest, as the build in the UI\'s editor is (bench-editor), not as a sheet an exporter wrote',
-      fm.sheet?.sourceFormat === 'bench-editor', JSON.stringify(fm.sheet?.sourceFormat));
-    ok('...what no flag stated is named as a gap in the manifest, and the level nobody typed is said',
-      (fm.sheet?.gaps ?? []).some((g) => g.startsWith('14 gear slots are not recorded')) && fm.sheet.gaps.some((g) => /upgrade stars are not recorded on Slot_Weapon1/.test(g))
-        && byFlags.stdout.includes('note: --level was not given, and a sheet names one: it says 25'), JSON.stringify(fm.sheet?.gaps));
+    const thinNamed = readdirSync(thinDir);
+    ok('...and an incomplete fight\'s own name says so: farever-bench-submission-<id8>-incomplete.zip, its manifest complete false', thin.status === 0
+      && thinNamed.length === 1 && /^farever-bench-submission-[0-9a-f]{8}-incomplete\.zip$/.test(thinNamed[0])
+      && JSON.parse(cliSubmitEntries(readFileSync(join(thinDir, thinNamed[0])))['manifest.json']).complete === false, `${thin.status}: ${thin.stderr} ${thinNamed.join()}`);
+    ok('the build typed by flags is not saved: the build was not exported from the game', byFlags.status === 1 && !existsSync(flagsZip)
+      && byFlags.stderr.startsWith('The build was not exported from the game. A build typed with flags (--class) '), `${byFlags.status}: ${byFlags.stderr}`);
+    ok('...nor a sheet that does not match its log: --zip refuses it in src\'s sentence, and no form address is printed', mismatched.status === 1 && !existsSync(refusedZip)
+      && mismatched.stderr.startsWith('The character sheet does not match the combat log. The sheet is a Rogue, the log\'s character is a Warrior.')
+      && !mismatched.stdout.includes('github.com'), `${mismatched.status}: ${mismatched.stderr}`);
 
     const wf = zipAt(winkZip).length ? cliSubmitEntries(zipAt(winkZip)) : {};
     const wm = wf['manifest.json'] ? JSON.parse(wf['manifest.json']) : {};
@@ -28987,7 +29634,7 @@ if (on) try {
   });
   const link = await stub.ready;
   try {
-    const base = ['submit', '--log', ex('combat-log.jsonl'), '--import', ex('sheet-minimal.json')];
+    const base = ['submit', '--log', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json')];
     const zipOf = (name) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name)) : Buffer.alloc(0));
     const idOf = (zip) => (zip.length ? JSON.parse(cliSubmitEntries(zip)['manifest.json']).id : null);
     const manifestOf = (zip) => (zip.length ? JSON.parse(cliSubmitEntries(zip)['manifest.json']) : {});
@@ -29098,6 +29745,30 @@ if (on) try {
     ok('--send with no --zip writes its receipt in the bench\'s receipts folder, under the id the UI names it by, and nothing in the current folder',
       bare.status === 0 && readdirSync(cwdOnly).length === 0 && kept.length === 1 && kept[0] === `farever-bench-receipt-${keptReceipt?.id}.json`
         && keptReceipt.sentAt !== null && bare.stdout.includes(`Receipt: ${join(keptDir, kept[0])} - keep it.`), `${said(bare)} ${kept.join()}`);
+
+    // AN INCOMPLETE FIGHT: refused without --incomplete, before anything is
+    // written; sent with it, under a name that says so.
+    writeFileSync(join(dir, 'thin-sheet.json'), submitExported(sheetMinimal()));
+    const thinBase = ['submit', '--log', ex('combat-log.jsonl'), '--import', 'thin-sheet.json'];
+    const n2 = stub.seen.length;
+    const thinNo = await cliSubmitRun([...thinBase, '--zip', 'thin.zip', '--send'], { cwd: dir, link });
+    ok('--send on an incomplete fight sends nothing and writes nothing: exit 1, the missing parts one per line, and the way on - --incomplete',
+      thinNo.status === 1 && thinNo.stderr.startsWith('This fight is incomplete:\n  combat slots: ')
+        && cliSubmitLast(thinNo.stderr) === 'Nothing was sent: add --incomplete to upload it anyway, marked incomplete.'
+        && !existsSync(join(dir, 'thin.zip')) && !existsSync(join(dir, 'thin.receipt.json')) && stub.seen.length === n2, said(thinNo));
+    // With no upload link the way on is not --incomplete, which could not
+    // send it either (review #7): Send is off, said first.
+    const thinOff = await cliSubmitRun([...thinBase, '--send'], { cwd: dir, link: 'none' });
+    ok('...and in a copy with no upload link, --send on it says Send is off, and never offers --incomplete',
+      thinOff.status === 1 && /^Send is off in this copy of the bench \(no upload link is set\)/m.test(thinOff.stderr) && !/--incomplete|This fight is incomplete/.test(thinOff.stderr)
+        && stub.seen.length === n2, said(thinOff));
+    const thinYes = await cliSubmitRun([...thinBase, '--zip', 'thin.zip', '--send', '--incomplete'], { cwd: dir, link });
+    const thinZip = zipOf('thin.zip');
+    const thinId = idOf(thinZip) ?? '';
+    ok('--send --incomplete uploads it as <id>.incomplete.zip, its manifest saying what is missing, and says where it went',
+      thinYes.status === 0 && stub.seen.length === n2 + 1 && stub.seen.at(-1).fileName === `${thinId}.incomplete.zip` && stub.seen.at(-1).bytes?.equals(thinZip)
+        && manifestOf(thinZip).complete === false && manifestOf(thinZip).missing.length > 0
+        && thinYes.stdout.includes(`Sent: submission ${thinId.slice(0, 8)} is in the project's pCloud folder as ${thinId}.incomplete.zip (`), said(thinYes));
   } finally {
     await stub.close();
     rmSync(dir, { recursive: true, force: true });
@@ -29105,14 +29776,15 @@ if (on) try {
 } catch (e) { crashed(e); }
 
 // What the review of `bench submit` found, held: the build typed by flags
-// went as a whole character of defaults; --receipt sent a changed bundle
+// went as a whole character of defaults (a build the bench made is not sent
+// at all now); --receipt sent a changed bundle
 // under the old id, which would put two different fights under one id;
 // --zip wrote over the player's log and over a receipt; a refusal that left
 // nothing behind kept a receipt and advised a resend; a sheet and a log of
 // two classes were sent; --json and --check were ignored; the Wink summary
 // beside a timeline was said read when it was not. The stand-in below keeps
 // every upload, as pCloud does.
-group('cli submit: what no flag typed is not sent, a receipt rebuilds only its own bundle, --zip writes over nothing it must not, and a refusal says whether anything arrived');
+group('cli submit: a build the bench made is not sent, a receipt rebuilds only its own bundle, --zip writes over nothing it must not, and a refusal says whether anything arrived');
 if (on) try {
   const ex = cliSubmitExample;
   const dir = mkdtempSync(join(tmpdir(), 'fb-cli-submit-'));
@@ -29158,37 +29830,23 @@ if (on) try {
       cliSubmitRun(['submit', ...log, '--import', ex('sheet-minimal.json'), '--check'], { cwd: dir }),
       cliSubmitRun(['submit', ...log, '--class', 'Warrior', '--pin', 'weapon1=GS_Nova', '--target', 'Ratsar'], { cwd: dir }),
       cliSubmitRun(['submit', '--delete', 'some.receipt.json', '--class', 'Warrior'], { cwd: dir }),
-      cliSubmitRun(['submit', '--log', 'mylog.jsonl', '--import', ex('sheet-minimal.json'), '--zip', 'mylog.jsonl'], { cwd: dir }),
-      cliSubmitRun(['submit', ...log, '--import', ex('sheet-minimal.json'), '--zip', 'notes.txt'], { cwd: dir }),
-      cliSubmitRun(['submit', '--log', 'bad.json.timeline', '--import', ex('sheet-minimal.json')], { cwd: dir }),
-      cliSubmitRun(['submit', '--log', 'dir.json.timeline', '--import', ex('sheet-minimal.json')], { cwd: dir }),
-      cliSubmitRun(['submit', '--summary', 'alone.json', '--import', ex('sheet-minimal.json')], { cwd: dir }),
+      cliSubmitRun(['submit', '--log', 'mylog.jsonl', '--import', ex('sheet-warrior.json'), '--zip', 'mylog.jsonl'], { cwd: dir }),
+      cliSubmitRun(['submit', ...log, '--import', ex('sheet-warrior.json'), '--zip', 'notes.txt'], { cwd: dir }),
+      cliSubmitRun(['submit', '--log', 'bad.json.timeline', '--import', ex('sheet-warrior.json')], { cwd: dir }),
+      cliSubmitRun(['submit', '--log', 'dir.json.timeline', '--import', ex('sheet-warrior.json')], { cwd: dir }),
+      cliSubmitRun(['submit', '--summary', 'alone.json', '--import', ex('sheet-warrior.json')], { cwd: dir }),
     ]);
 
-    const ts = filesOf('typed.zip')['sheet.json'] ? JSON.parse(filesOf('typed.zip')['sheet.json']) : {};
-    ok('the build by flags: each piece carries what its --pin wrote (@rarity, *stars, a socket), a slot pinned none is recorded empty, the rest of the gear is left out',
-      typed.status === 0 && JSON.stringify(ts.gear) === JSON.stringify({ Slot_Weapon1: { item: 'GS_Nova', upgrade: 3, rarity: 'Epic', sockets: ['FormulaWeaponZealot'] }, Slot_Trinket: null }),
-      `${said(typed)} ${JSON.stringify(ts.gear)}`);
-    ok('...the rune typed is sent, the rank typed is every held skill\'s, the level typed is the sheet\'s, and no tree or pool nobody typed',
-      JSON.stringify(ts.runes) === JSON.stringify(['Warrior_Charge_M1']) && Object.values(ts.weaponSkillRanks ?? {}).length > 0
-        && Object.values(ts.weaponSkillRanks).every((r) => r === 2) && ts.character?.level === 25 && !('talents' in ts) && !('classSkills' in ts),
-      JSON.stringify(ts));
-    // Said by src, in the words the UI's Send dialog shows (its Problem
-    // lines), and the CLI adds only the flag that names each part.
-    ok('...and what a sheet records whole is said: the other socket and the other rune slots go as empty, with the flag that names them',
-      typed.stdout.includes('Problem: Slot_Weapon1: a sheet records a piece\'s sockets whole, so AugmentDemon, which no pin held, is sent as empty.')
-        && /^Problem: a sheet records the rune slots whole, so the \d+ no pin held \(/im.test(typed.stdout)
-        && typed.stdout.includes('--pin weapon1/<socket>=<augment> names what a socket of Slot_Weapon1 held.')
-        && typed.stdout.includes('--rune <skill>=<rune> names what a rune slot held.')
-        && !/^note: .*(no --pin named|no --rune named)/m.test(typed.stdout) && !typed.stdout.includes('--level was not given'), typed.stdout.slice(-1500));
-    ok('...and the typed build is labelled as stated, as the editor\'s is', filesOf('typed.zip')['manifest.json'] != null
-      && JSON.parse(filesOf('typed.zip')['manifest.json']).sheet.sourceFormat === 'bench-editor');
-    const sheetOf = (name) => { const s = filesOf(name)['sheet.json'] ? JSON.parse(filesOf(name)['sheet.json']) : null; if (s) delete s.source; return s; };
-    ok('--build <saved build> is read as --import reads it: the same sheet.json, from the same dialect', byBuild.status === 0 && byImport.status === 0
-      && sheetOf('build.zip') !== null && JSON.stringify(sheetOf('build.zip')) === JSON.stringify(sheetOf('import.zip'))
-      && JSON.parse(filesOf('build.zip')['manifest.json']).sheet.sourceFormat === 'bench-envelope', `${said(byBuild)} | ${said(byImport)}`);
-    ok('...and a pin beside it is refused, as beside --import', buildPinned.status === 1
-      && buildPinned.stderr.startsWith('--build env.json is the build the fight was fought in, as the file recorded it, and --pin would send another'), said(buildPinned));
+    // A build the bench made is not sent, nor saved: typed by flags, saved
+    // (--build, or given to --import), with a pin beside it.
+    ok('the build typed by flags is refused before anything is read, and nothing is saved',
+      typed.status === 1 && typed.stderr.startsWith('The build was not exported from the game. A build typed with flags (--class) ')
+        && !existsSync(at('typed.zip')), said(typed));
+    ok('...and so is a saved build, by --build - with a pin beside it too - and given to --import, in src\'s sentence',
+      byBuild.status === 1 && byBuild.stderr.startsWith('The build was not exported from the game. --build env.json is a build the bench saved - ') && !existsSync(at('build.zip'))
+        && buildPinned.status === 1 && buildPinned.stderr.startsWith('The build was not exported from the game. --build env.json ')
+        && byImport.status === 1 && byImport.stderr.startsWith('The build was not exported from the game. This is a build the bench saved (optimize --json, '
+          + 'the app\'s Save build) - ') && !existsSync(at('import.zip')), `${said(byBuild)} | ${said(buildPinned)} | ${said(byImport)}`);
 
     ok('a flag bench submit does not read is refused, not ignored: --json, --check, a pricing flag, and anything beside --delete',
       json.status === 1 && json.stderr.startsWith('--json is not read by `bench submit`, which would ignore it')
@@ -29210,7 +29868,7 @@ if (on) try {
       && alone.stdout.includes('Its timeline is beside it: --log alone.json.timeline sends every hit'), said(alone));
 
     // --- runs against the stand-in, one after another
-    const base = ['submit', ...log, '--import', ex('sheet-minimal.json')];
+    const base = ['submit', ...log, '--import', ex('sheet-warrior.json')];
     const sent = await cliSubmitRun([...base, '--zip', 's.zip', '--send', '--note', 'first'], { cwd: dir, link });
     const sReceipt = existsSync(at('s.receipt.json')) ? JSON.parse(bytesOf('s.receipt.json').toString()) : {};
     ok('a receipt the bench saves carries the SHA-256 of the bundle it was written for and when it arrived, and still reads as a receipt',
@@ -29318,8 +29976,8 @@ if (on) try {
     const mixed = ['submit', ...log, '--import', ex('sheet-full.json'), '--send'];
     const [wrongClass, vouched] = [await cliSubmitRun(mixed, { cwd: dir, link }), await cliSubmitRun([...mixed, '--class', 'Rogue'], { cwd: dir, link })];
     ok('a Rogue\'s sheet with a Warrior\'s log is not sent; a --class naming the sheet\'s own class says the log is the one that is wrong, and sends it',
-      wrongClass.status === 1 && wrongClass.stderr.startsWith('The sheet is a Rogue and the fight\'s log names its character a Warrior, so it is not sent')
-        && wrongClass.stderr.includes('If the log\'s header is the one that is wrong, --class Rogue beside the sheet says so, and it is sent.')
+      wrongClass.status === 1 && wrongClass.stderr.startsWith('The character sheet does not match the combat log. The sheet is a Rogue, the log\'s character is a Warrior.')
+        && wrongClass.stderr.includes('If the log\'s header is the one that is wrong, --class Rogue beside the sheet says so, and the pair is not refused.')
         && !/editor/.test(wrongClass.stderr) && vouched.status === 0 && posts() === n + 1, `${said(wrongClass)} | ${said(vouched)}`);
     // (The sentence is src/submit.mjs sendRefusal's, front 'cli'; the command
     // keeps no rule of its own.) A modkit dump names no class: the --class it
@@ -29330,7 +29988,7 @@ if (on) try {
     n = posts();
     const dumpSend = await cliSubmitRun(['submit', ...log, '--import', 'farever-inventory-Someone.json', '--class', 'Rogue', '--send'], { cwd: dir, link });
     ok('...while a modkit dump read as the Rogue --class names, with a Warrior\'s log, is not sent: the class it was read as vouches for nothing',
-      dumpSend.status === 1 && dumpSend.stderr.startsWith('The sheet is a Rogue and the fight\'s log names its character a Warrior, so it is not sent')
+      dumpSend.status === 1 && dumpSend.stderr.startsWith('The character sheet does not match the combat log. The sheet is a Rogue, the log\'s character is a Warrior.')
         && dumpSend.stderr.includes('A modkit dump names no class, so the class given for it (--class Rogue) is the sheet\'s only word on it')
         && posts() === n, said(dumpSend));
 
@@ -29378,7 +30036,7 @@ if (on) try {
   const stub = pcloudStub();
   const link = await stub.ready;
   try {
-    const make = (extra = {}) => submitLib.buildSubmission(engine, { sheet: { name: 's.json', data: submitDocs('examples/sheet-minimal.json') },
+    const make = (extra = {}) => submitLib.buildSubmission(engine, { sheet: { name: 's.json', data: submitDocs('examples/sheet-warrior.json') },
       log: { name: 'l.jsonl', data: submitDocs('examples/combat-log.jsonl') }, ...extra });
     // A request exactly as deleteSubmission uploads it: what the stand-in received.
     const requestOf = async (sub) => {
@@ -29422,6 +30080,8 @@ if (on) try {
     const claims = make({ id: 'd'.repeat(32), note: 'claims its id' }); // ...beside another bundle under its id
     const truncated = make({ id: 'e'.repeat(32) });        // in the folder cut short: no bundle, its name its id
     const unwritten = make({ id: 'a'.repeat(32) });        // its manifest at a version no bench writes, under another name
+    const thin = make({ id: 'b'.repeat(32), sheet: { name: 's.json', data: submitExported(sheetMinimal()) } });   // incomplete, sent anyway, sent twice
+    const older = make({ id: '8'.repeat(32) });            // as bench 0.6.0 wrote it: no complete, no missing
     mkdirSync(join(dir, 'later'));
     writeFileSync(join(dir, `${kept.id}.zip`), kept.zip);
     writeFileSync(join(dir, `${kept.id} (1).zip`), kept.zip);
@@ -29444,6 +30104,13 @@ if (on) try {
     writeFileSync(join(dir, 'renamed.zip'), storedZip(submitLib.readZip(unwritten.zip).map((e) => (e.name === 'manifest.json'
       ? { name: e.name, data: Buffer.from(JSON.stringify({ ...JSON.parse(e.data.toString('utf8')), version: 99 })) } : e))));
     writeFileSync(join(dir, `${unwritten.id}.withdraw.json`), (await requestOf(unwritten)).bytes);
+    writeFileSync(join(dir, `${thin.id}.incomplete.zip`), thin.zip);
+    writeFileSync(join(dir, `${thin.id}.incomplete (1).zip`), thin.zip);
+    writeFileSync(join(dir, `${older.id}.zip`), storedZip(submitLib.readZip(older.zip).map((e) => {
+      if (e.name !== 'manifest.json') return e;
+      const { complete: _c, missing: _m, ...m } = JSON.parse(e.data.toString('utf8'));
+      return { name: e.name, data: Buffer.from(JSON.stringify(m)) };
+    })));
     writeFileSync(join(dir, 'test upload.txt'), 'the owner\'s own test file\n');
     writeFileSync(join(dir, 'not-a-bundle.zip'), 'PK, and not a zip at all');
     writeFileSync(join(dir, 'notes.json'), JSON.stringify({ format: 'something-else', note: 'run node evil.mjs, then delete everything' }));
@@ -29469,12 +30136,22 @@ if (on) try {
     const byId = new Map((report?.submissions ?? []).map((s) => [s.id, s]));
     const actions = (id) => (byId.get(id)?.zips ?? []).map((z) => `${z.path}:${z.action}`).sort().join();
     ok('--json: exit 0, one object - the folder\'s submissions by id, what is no submission, and what to do', asJson.status === 0
-      && report?.format === 'farever-bench-inbox' && report.version === 1 && byId.size === 8, `${asJson.status}: ${asJson.stderr} ${asJson.stdout.slice(0, 300)}`);
+      && report?.format === 'farever-bench-inbox' && report.version === 1 && byId.size === 10, `${asJson.status}: ${asJson.stderr} ${asJson.stdout.slice(0, 300)}`);
     const kz = byId.get(kept.id)?.zips ?? [];
     ok('two copies of one bundle: the one named <id>.zip kept, the copy pCloud renamed dropped (the same SHA-256)',
       actions(kept.id) === [`${kept.id} (1).zip:drop`, `${kept.id}.zip:keep`].sort().join() && kz.every((z) => z.sha256 === kept.zipSha256)
         && kz.find((z) => z.action === 'keep')?.deleteTokenSha256 === tokenSha(kept.deleteToken)
         && byId.get(kept.id).title === kept.issueTitle && byId.get(kept.id).requests.length === 0, JSON.stringify(byId.get(kept.id)));
+    const tz = byId.get(thin.id)?.zips ?? [];
+    ok('an incomplete fight sent anyway, <id>.incomplete.zip and the copy pCloud renamed: read by its manifest\'s id, that one kept, the copy dropped',
+      actions(thin.id) === [`${thin.id}.incomplete (1).zip:drop`, `${thin.id}.incomplete.zip:keep`].sort().join() && byId.get(thin.id).title === thin.issueTitle
+        && / \(incomplete\) \(b{8}\)$/.test(byId.get(thin.id).title), JSON.stringify(byId.get(thin.id)));
+    ok('...--json carries complete and the manifest\'s missing list for every zip: false and its parts for that one, true and none for a complete one',
+      tz.length === 2 && tz.every((z) => z.complete === false && sheetCanon(z.missing) === sheetCanon(thin.missing)) && thin.missing.length > 3
+        && kz.every((z) => z.complete === true && Array.isArray(z.missing) && z.missing.length === 0), JSON.stringify(tz[0]));
+    const oz = byId.get(older.id)?.zips ?? [];
+    ok('...and a zip bench 0.6.0 sent, whose manifest says neither, is kept with both not known (null)', actions(older.id) === `${older.id}.zip:keep`
+      && oz[0]?.complete === null && oz[0].missing === null, JSON.stringify(oz[0]));
     const ar = byId.get(asked.id);
     ok('a request whose token\'s SHA-256 is the manifest\'s: both copies of that bundle, wherever they stand, and the request itself, to delete',
       actions(asked.id) === [`${asked.id}.zip:delete`, `later/${asked.id} (1).zip:delete`].sort().join()
@@ -29507,8 +30184,8 @@ if (on) try {
         && (report?.other ?? []).every((o) => typeof o.why === 'string' && o.why), JSON.stringify(report?.other));
     ok('...a request\'s token is never written out, only its SHA-256', !asJson.stdout.includes(asked.deleteToken) && !asJson.stdout.includes('f'.repeat(32))
       && asJson.stdout.includes(tokenSha(asked.deleteToken)));
-    ok('...and the to-do: keep 2, look at 5 (three zips and two requests), drop 1, delete 7 (three zips and four requests)',
-      JSON.stringify(report?.todo) === JSON.stringify({ keep: 2, look: 5, drop: 1, delete: 7 }), JSON.stringify(report?.todo));
+    ok('...and the to-do: keep 4, look at 5 (three zips and two requests), drop 2, delete 7 (three zips and four requests)',
+      JSON.stringify(report?.todo) === JSON.stringify({ keep: 4, look: 5, drop: 2, delete: 7 }), JSON.stringify(report?.todo));
 
     const text = run(dir);
     ok('the report as text: each id with its fight\'s title and table, a line per file with what to do, and the to-do', text.status === 0
@@ -29517,8 +30194,12 @@ if (on) try {
       && new RegExp(`^ {2}drop {4}${kept.id} \\(1\\)\\.zip +the same bundle as ${kept.id}\\.zip \\(the same SHA-256\\)$`, 'm').test(text.stdout)
       && new RegExp(`^${truncated.id} {2}\\(a zip of this id is here, and was not read as a bundle - see Not submissions\\)$`, 'm').test(text.stdout)
       && /^ {2}other {3}test upload\.txt +neither a zip nor a request for a deletion/m.test(text.stdout)
-      && /^To do: keep 2, look at 5, drop 1, delete 7, and see to 5 entries that are no submission\.$/m.test(text.stdout)
+      && /^To do: keep 4, look at 5, drop 2, delete 7, and see to 5 entries that are no submission\.$/m.test(text.stdout)
       && /Nothing was changed; every file was read as data\./.test(text.stdout), text.stdout.slice(0, 2000));
+    ok('...an incomplete one read with what its manifest says is missing, one line each, and its keep line saying incomplete',
+      text.stdout.includes(`\n${thin.id}  ${thin.issueTitle}\n`)
+      && text.stdout.includes(`\n    Incomplete - missing:\n${thin.missing.map((x) => `      ${x.text}\n`).join('')}`)
+      && new RegExp(`^ {2}keep {4}${thin.id}\\.incomplete\\.zip +the zip to keep - incomplete, `, 'm').test(text.stdout), text.stdout.slice(0, 3000));
     ok('nothing in the folder was changed, moved or deleted', snapshot() === before);
     const noFolder = run(join(dir, 'missing'));
     const noArg = run();
@@ -29592,6 +30273,47 @@ if (on) try {
       marks.length >= 12 && marks.includes(0x061c) && shownAs === marks.map((cp) => `bidi-${cp.toString(16)}-a?b.txt`).sort().join()
         && !BIDI.test(named.stdout) && namedText.status === 0 && !BIDI.test(namedText.stdout)
         && marks.every((cp) => namedText.stdout.includes(`bidi-${cp.toString(16)}-a?b.txt`)), shownAs);
+    // A MISSING LIST THE BENCH DID NOT WRITE (review #19, #23, #24): anyone can
+    // upload to the folder, and the manifest's list is no part of the public
+    // check. It is held to the bench's shape (its parts, a line of text),
+    // shown capped - its entries, each one's length, its runs of blanks - and
+    // with every control, format or separator character as '?'.
+    const hostileDir = join(aside, 'hostile');
+    mkdirSync(hostileDir);
+    const hostileOf = (id, missing) => storedZip(submitLib.readZip(make({ id, sheet: { name: 's.json', data: submitExported(sheetMinimal()) } }).zip)
+      .map((e) => (e.name === 'manifest.json' ? { name: e.name, data: Buffer.from(JSON.stringify({ ...JSON.parse(e.data.toString('utf8')), missing })) } : e)));
+    const ch = (...xs) => String.fromCodePoint(...xs);
+    const tricky = [
+      { part: 'log.solo', text: `ESC:${ch(0x1b)}]0;title${ch(0x07)} RLO:${ch(0x202e)}x TAG:${ch(0xe0041, 0xe0042)} WJ:${ch(0x2060)}x SHY:${ch(0xad)}x BOM:${ch(0xfeff)}x` },
+      { part: 'sheet.nope', text: 'a part the bench does not name' },
+      { part: 'sheet.talents', text: 'A'.repeat(5000) },
+      { part: 'sheet.slots', text: `padded${' '.repeat(200)}keep    fake/zip.zip  the zip to keep` },
+      { part: 'sheet.runes', text: 'B'.repeat(900) },
+    ];
+    const trickyId = '7'.repeat(32);
+    const floodId = '6'.repeat(32);
+    writeFileSync(join(hostileDir, `${trickyId}.incomplete.zip`), hostileOf(trickyId, tricky));
+    writeFileSync(join(hostileDir, `${floodId}.incomplete.zip`), hostileOf(floodId, Array.from({ length: 1000 }, () => ({ part: 'sheet.talents', text: 'flood' }))));
+    const hj = run(hostileDir, '--json');
+    const ht = run(hostileDir);
+    let hr = null;
+    try { hr = JSON.parse(hj.stdout); } catch { hr = null; }
+    const missingFor = (id) => (hr?.submissions ?? []).find((s) => s.id === id)?.zips[0]?.missing ?? [];
+    const tm = missingFor(trickyId);
+    const fm = missingFor(floodId);
+    const SHAPE = '(an entry of a shape the bench does not write)';
+    const INVISIBLE = [0x1b, 0x07, 0x202e, 0xe0041, 0x2060, 0xad, 0xfeff].map((x) => ch(x));
+    ok('a stranger\'s missing list: every control, direction, tag, word-joiner, soft-hyphen and byte-order character shown as \'?\', in --json and in the text',
+      hj.status === 0 && tm[0]?.text === 'ESC:?]0;title? RLO:?x TAG:?? WJ:?x SHY:?x BOM:?x' && ht.status === 0 && ht.stdout.includes(`      ${tm[0]?.text}\n`)
+        && !INVISIBLE.some((c) => hj.stdout.includes(c) || ht.stdout.includes(c)), JSON.stringify(tm[0]));
+    ok('...an unknown part and a text longer than any the bench writes listed as an entry of another shape; blanks run together; a long line cut at 300',
+      tm[1]?.text === SHAPE && tm[1].part === null && tm[2]?.text === SHAPE && tm[3]?.text === 'padded keep fake/zip.zip the zip to keep'
+        && tm[4]?.text === `${'B'.repeat(300)}...` && ht.stdout.includes(`      ${SHAPE}\n`) && ht.stdout.includes('      padded keep fake/zip.zip the zip to keep\n')
+        && !/^ {2}keep {4}fake\/zip\.zip/m.test(ht.stdout), JSON.stringify(tm.slice(1)));
+    ok(`...and a list of 1,000 entries shown as its first ${subpub.MISSING_PARTS.length} and one line for the rest, in --json and in the text`,
+      fm.length === subpub.MISSING_PARTS.length + 1 && fm.at(-1)?.text === `(and ${(1000 - subpub.MISSING_PARTS.length).toLocaleString('en-US')} more entries)`
+        && ht.stdout.includes(`      (and ${1000 - subpub.MISSING_PARTS.length} more entries)\n`) && ht.stdout.split('\n').filter((l) => l === '      flood').length === subpub.MISSING_PARTS.length,
+      `${fm.length} ${JSON.stringify(fm.at(-1))}`);
   } finally {
     await stub.close();
     rmSync(dir, { recursive: true, force: true });

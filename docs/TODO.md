@@ -32,8 +32,10 @@ open:
   --import sheet.json --capture combat-log.jsonl`, and report what the
   fight says about the model - a solo fight per hit, a party fight as
   totals only - with the duplicates to drop and the deletion requests to
-  carry out. Forms filed by hand carry the same zip, attached in public to
-  a `data-submission` issue.
+  carry out. A zip sent marked incomplete (`<id>.incomplete.zip`, its
+  manifest's `complete` false) is read with its `missing` list beside it:
+  what the list names is not evidence either way. Forms filed by hand carry
+  the same zip, attached in public to a `data-submission` issue.
 - **Limits on the upload link.** Its code ships in every copy. Since
   2026-10-20 the link takes 1,000 MiB in all; it has no file limit and no
   expiry, which pCloud sets only through its API with the owner's login.

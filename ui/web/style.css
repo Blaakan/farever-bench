@@ -1141,8 +1141,10 @@ body {
   border-radius: 3px;
 }
 .xsend .xwarn .xmsg { margin: 0 0 4px; color: #6e4a12; }
-/* What stops Send (a sheet of another class than the log's): above the
-   problems, in the error colour, since it is not one to weigh. */
+/* What stops Send (a receipt's rule, or one of the two refusals nothing
+   overrides): above the problems, in the error colour, since it is not one
+   to weigh. A refusal nothing overrides opens on its headline, in bold, and
+   lists its reasons under it. */
 .xsend .xstop {
   margin: 0 0 12px;
   padding: 6px 10px;
@@ -1151,7 +1153,20 @@ body {
   border-radius: 3px;
 }
 .xsend .xstop .xmsg { margin: 0 0 4px; color: #7a3428; }
+.xsend .xstop .xheadline strong { font-weight: bold; }
+.xsend .xstop .xreasons { margin: 0 0 4px; padding-left: 18px; font-size: 13.5px; color: #7a3428; line-height: 1.4; }
 .xsend .xwarn ul { margin: 0; padding-left: 18px; font-size: 13px; color: var(--ink); line-height: 1.4; }
+/* A fight that carries what the bench needs: said, in the colour of what
+   went well. (An incomplete one is an .xwarn box, with what it leaves out.) */
+.xsend .xcomplete {
+  margin: 0 0 12px;
+  padding: 6px 10px;
+  background: var(--parchment-2);
+  border-left: 3px solid var(--teal);
+  border-radius: 3px;
+}
+.xsend .xcomplete .xmsg { margin: 0; color: var(--teal-dark); }
+.xsend .xincomplete ul { margin: 0 0 4px; word-break: break-word; }
 .xsend .xmsg.xstatus { color: var(--teal-dark); }
 .xsend .xroute { margin-top: 8px; }
 .xsend .xsent { margin-top: 6px; padding: 8px 12px; border-left: 3px solid var(--teal); background: var(--parchment-2); border-radius: 3px; }

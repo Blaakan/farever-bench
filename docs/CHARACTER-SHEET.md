@@ -14,7 +14,9 @@ it needs a real build instead of a searched one:
   build nothing - `classes`, `slots`, `targets`, `talents`, `profiles`,
   `rarity`, `audit`, `ui`, `update` - refuse it;
 - the UI's **Import** button loads it into the editor;
-- a fight sent to the project carries the sheet it was fought with.
+- a fight sent to the project carries the sheet it was fought with, as an
+  exporter wrote it ([what a fight sent to the project
+  needs](#what-a-fight-sent-to-the-project-needs)).
 
 This page is the contract for whoever writes one - an in-game mod, a memory
 reader, a converter. The bench does not ship an exporter for the game itself.
@@ -25,11 +27,16 @@ display names. A display name joins nothing: the bench checks every id against
 the install it runs on.
 
 The machine-readable schema is [schema/character-sheet.v1.json](schema/character-sheet.v1.json)
-(JSON Schema 2020-12). Two legal examples, both level-25 characters on build
-25959898, are [examples/sheet-minimal.json](examples/sheet-minimal.json) - the
-required keys and nothing else - and [examples/sheet-full.json](examples/sheet-full.json),
-which uses every block. The bench's suite reads both on every run and fails if
-either loses an id.
+(JSON Schema 2020-12). Three legal examples, all level-25 characters on
+build 25959898, are [examples/sheet-minimal.json](examples/sheet-minimal.json) -
+the required keys and nothing else - [examples/sheet-full.json](examples/sheet-full.json),
+which uses every block, and [examples/sheet-warrior.json](examples/sheet-warrior.json),
+a Warrior with the great axe `GA_Craft` in its main hand, which records
+everything a fight sent to the project needs of a sheet
+([below](#what-a-fight-sent-to-the-project-needs)): it is the build of the
+example combat log, [examples/combat-log.jsonl](examples/combat-log.jsonl),
+and the two make a complete submission. The bench's suite reads all three on
+every run and fails if any loses an id.
 
 ## The smallest sheet
 
@@ -46,7 +53,10 @@ It reads, and the bench names as a gap each thing it could not know: the
 other fourteen slots; the greatsword's rolled rarity, its stars, its Flawless
 flag and its sockets; the talents, the class skills, the runes and the
 weapon-skill rank. All of them are *not recorded*. A search may fill each of
-them, and a sheet that records them holds them.
+them, and a sheet that records them holds them. Given with a fight sent to
+the project, it is refused: it names no exporter (`source.exporter`), and
+it leaves out most of what a fight needs
+([below](#what-a-fight-sent-to-the-project-needs)).
 
 ## One rule for presence
 
@@ -502,6 +512,96 @@ recognised by its keys:
 
 Whatever the shape, the result is the same: a loadout, what is held fixed,
 and the report.
+
+## What a fight sent to the project needs
+
+A player sends the project a fight with the sheet of the build it was fought
+in (`bench submit --import`, the UI's "Send a fight"; [SUBMITTING.md](SUBMITTING.md)
+is the player's side of it), and the bench checks the sheet before anything
+leaves. This section is for whoever writes an exporter: what a sheet must
+hold to be sent at all, and what it must record for the fight to be
+complete. A fight whose sheet leaves a part out can still be sent when the
+player says so, marked incomplete; a sheet that records it is evidence the
+model can be held to.
+
+**Name the exporter.** `source.exporter` must be a non-empty string other
+than `farever-bench` (in any case, spaces around it ignored). A sheet that
+names none is refused - "this sheet names no exporter (source.exporter)" -
+and so is one the bench wrote itself, which names `farever-bench`
+(`bench import --json` writes one, and the `sheet.json` in a submission is
+one), under "The build was not exported from the game.": a build the bench
+made is its own guess, and proves nothing about a fight. A modkit inventory
+dump is taken as it is.
+
+**Be the build of the fight.** The class and the level must be the ones the
+log names for its character, and each part of the build the fight shows - a
+weapon, a talent node, a prayer, class skill or conduit, an infusion - must
+be held wherever the sheet records that part. A sheet that records it
+otherwise is refused: "The character sheet does not match the combat log."
+[COMBAT-LOG.md](COMBAT-LOG.md#what-a-fight-sent-to-the-project-needs) says
+what the bench reads in the log for it.
+
+**Record what moves the numbers.** `bench verify` prices a sheet as it
+reads it, with no search: a part that is not recorded is priced at the
+reader's fallback - an empty slot, the row's rarity, 0 stars, no talent, the
+default picks, rank 3 - and every line of the ledger is priced on that. So
+the fight is complete only when the sheet records each part below that
+applies to its character. Not recorded is what [the rule for
+presence](#one-rule-for-presence) says: the key absent, or its path listed
+in `unreadable`; `null` or empty is recorded - except `rarity`, `flawless`
+and `prismatic`, where `null` reads as absent (see [a gear
+entry](#a-gear-entry)): write the rarity id, or `true` or `false`. `bench
+import` names each such part as a gap. A value the bench drops on import (an id
+this install does not have, a value of the wrong shape, a talents block the
+tree does not allow) is not recorded either: the part is missing, and its
+line says "(dropped on import)".
+
+| Record | Where it applies | Why it moves the numbers |
+|---|---|---|
+| every combat slot in `gear`, `null` for an empty one | all fifteen, except `Slot_OffhandWeapon` when it can hold nothing: for a Rogue, which has no offhand item, and under a two-handed main hand, as a Mage's always is | an absent slot is priced empty |
+| `rarity` | each weapon and shield (`Slot_Weapon1`, `Slot_Weapon2`, `Slot_OffhandWeapon`) | the rolled rarity adds item level, caps the stars and sets the rank of the upgrade perk; absent, the piece is priced at its row's rarity |
+| `upgrade` | each piece that takes stars (the same three slots) | each star adds item level, and three or more unlock the weapon's upgrade perk; absent is priced at 0 stars |
+| `flawless` | every piece | Flawless adds item level, so every stat line on the piece moves |
+| `sockets` | each piece with a socket | augments are priced: their affixes, the item level an Epic demon gift adds, the talent node a DemonSigil grants |
+| `infusion` | each armour piece that can carry one (armour of sufficient rarity that belongs to a faction) | the set's rank, and whether it fires at all, comes from how many pieces carry it |
+| `infusionStat` | each infused piece whose bonus is lit (on its own faction, or Prismatic) | the bonus line is priced only when its stat is known |
+| `prismatic` | each infused piece of another faction | Prismatic is what lights its bonus there |
+| `talents` | from level 10 | talents add riders and statuses to the rotation |
+| `runes` | when the class has rune slots at its level | many runes change their skill's numbers |
+| `classSkills`, `weaponSkills` | each bar that holds a real choice: `ClassSkill` from level 20 (four of five), `MageConduit` from level 4 (a conduit may fill two slots, so three slots of three conduits are a choice too), `Slot_Weapon2` when the arsenal weapon offers more skills than the arsenal has slots, `Slot_Weapon1` at level 1 | the rotation follows the picks |
+| `weaponSkillRanks` | when the build holds a weapon skill that takes a rank | not recorded is priced at rank 3 and `{}` at rank 1 for every skill: the one part where absent and empty price apart |
+
+On one level-25 Priest build, which the bench priced at 79.0 damage a
+second, each of these alone moved it: weapon-skill rank 1, 68.7; the mace
+at its row's rarity, 69.5; at 0 stars, 72.3; Flawless, 80.4; the arsenal
+weapon its fight showed, worn, 95.2; three talents its fight showed, a point
+each, 90.8; RadiantVerdict in place of Crusader on the class bar, 77.5.
+
+Not asked, because it cannot change the numbers: the `PriestPrayer` bar (a
+Priest always holds every prayer, and they fire together, so their order is
+not priced); `ClassSkill` below level 20, `MageConduit` at levels 1 to 3 and
+an arsenal whose skills fit its slots, where every option is held; the main
+hand's picks above level 1; an offhand where none can be held; `prismatic`
+on a piece of its own faction; `infusionStat` on a piece whose bonus is not
+lit. Write them all the same when the exporter reads them. A piece's
+`level` is not asked either - the format reads `0`, `null` and absent alike,
+so a missing one cannot be told from the row's own - but it sets the
+piece's item level: write it as the game holds it.
+
+When the fight shows a part the sheet does not record, the missing part is
+named with what the fight showed - "Slot_Weapon2 - the fight shows
+Halos_Totem", "talents - the fight shows Blessed Spirituality or Luminous
+Bastion or Sunlight, Purging Strikes, Soothing Rays" (the first fight sent:
+Sunlight's status comes from any of three nodes), "the fight shows the Bee
+infusion" - so the player knows what the exporter left out. Only what the
+character did during the fight is held against the sheet: a status already
+up when the log opens shows the build had it once, not that it fought with
+it.
+
+A modkit inventory dump holds no sockets, talents, skill picks, runes or
+weapon-skill ranks, its level is guessed from the highest equipped item,
+and a slot an entry it could not place may have filled is left open: a
+fight sent with one is incomplete.
 
 ## Validating a sheet
 

@@ -31,20 +31,23 @@ not pins — `ui/lib/check-api.mjs` holds the assertions.
   and 403, 404, 405, 413 or 415 for a request the server refuses before any
   route runs (see "Who may call `/api/`" below). The `/api/submit/` routes
   add 404 (a preview that is not held), 409 (one already sent or being sent,
-  no upload link, a sheet of another class than the log's, a bundle built
-  again from a receipt whose fight arrived, or one built again from a
-  receipt of another upload link; a deletion asked for a submission being
-  sent), 413 (a part over the bundle's caps), 507
+  no upload link, a sheet that does not match its log - which Save .zip
+  refuses too -, an incomplete fight sent without `incomplete: true`, a
+  bundle built again from a receipt whose fight arrived, or one built again
+  from a receipt of another upload link; a deletion asked for a submission
+  being sent), 413 (a part over the bundle's caps), 507
   (a send's receipt could not be kept on disk, so nothing was sent - or
   pCloud's folder is full), and pCloud's answers in `src/submit.mjs`'s
   words: 503 (the upload link closed, or unknown to pCloud; a deletion asked
   with no upload link), 429 (pCloud turns this address away for now) and
   502 (pCloud could not store it, could not be reached, or answered other
   than as its API does).
-  Two kinds of refusal carry fields beside the sentence: the reader's
+  Four kinds of refusal carry fields beside the sentence: the reader's
   class question (`needs: "class"`, `character`, `classes` - `/api/import`
-  and `/api/submit/preview`, which adds `logClass`), and a send's receipt
-  (`receipt`, `receiptText`, `receiptName`, `kept` - see
+  and `/api/submit/preview`, which adds `logClass`), a build the game did
+  not export (`notExported`, `refusal` - `/api/submit/preview`), an
+  incomplete fight (`incomplete`, `missing` - `/api/submit/send`), and a
+  send's receipt (`receipt`, `receiptText`, `receiptName`, `kept` - see
   `/api/submit/send`); a send, or a request for a deletion, that pCloud
   refused says so with `arrived: false` - nothing of it was kept - and
   carries no receipt.
@@ -972,8 +975,6 @@ a bare loadout, and the modkit's `farever-inventory-<Name>.json`. Response:
   "pins": { "gear": ["Slot_Weapon1", …], "augments": ["Slot_Weapon1/AugmentDemon", …],
             "skills": ["Slot_Weapon2", …], "runes": ["Rogue_Shadowstep", …],
             "talents": true, "infusions": ["Slot_Chest", …] },
-  "pieces": { "Slot_Weapon1": { "level": true, "rarity": false, "stars": false, "flawless": true,
-                                "prismatic": true, "infusionStat": true }, … },   // what the FILE stated of each piece
   "report": [ "Read as a character sheet (farever-character-sheet), version 1.",
               "Character: Example, Rogue (aptitude Assassin), level 25.", … ],
   "reportItems": [ { "kind": "read", "text": "Read as a character sheet (farever-character-sheet), version 1." },
@@ -1000,14 +1001,6 @@ a bare loadout, and the modkit's `farever-inventory-<Name>.json`. Response:
   empty); a slot the file leaves out is left open to the search and named in
   `gaps`. A skill pool is pinned only when its picks fill it, as the page's
   own rule is. `infusions` only names slots that are also in `gear`.
-* **`pieces` is what the file STATED of each piece** (`src/charsheet.mjs`
-  `recordedPieces`): a field is false where the import names it not
-  recorded (a gap). `loadout` fills those in - a weapon's row rarity, 0
-  stars, not Flawless - because a loadout has no "not recorded"; sent from
-  the editor as they are, they went as the character's own, where the same
-  file sent as a file left them open. So the page keeps `pieces` and sends
-  it back with the build in the editor (`/api/submit/preview`'s
-  `sheet.editor.pieces`) for each piece the editor still holds as imported.
 * **`report` is what to print** — the lines `bench import` prints, in the
   order a person checks a file: what it was, who wrote it, the other-build
   sentence first when there is one, who the character is, what was kept,
@@ -1095,21 +1088,24 @@ Behind all five is `src/submit.mjs`, the module `bench submit` uses: the
 bundle, the names it removes, the manual route's title, the receipt and
 every sentence are its own, so the page and the CLI cannot pack or say one
 fight two ways (docs/SUBMITTING.md is the player's account of it). So are the
-rules a page might think its own: Send refuses a sheet of another class
-than the log's, and a bundle built again from a receipt whose fight
-arrived, by the module's `sendRefusal`, the rule `--send` asks
-(`sendRefused`, below); which report lines are warned of is the readers'
-`warn`; and the build in the editor is written from the
-page's pins by the module (`pinnedSheet`), the rule `bench submit` writes a
-build typed with flags by (`editor`, below). **`send` and `delete`
+rules a page might think its own: only a build the game exported is packed
+(`buildSubmission` refuses the build in the editor and every other build
+the bench made - the preview's 400, below); a sheet that does not match its
+log goes on no route, and a bundle built again from a receipt whose fight
+arrived is not sent, by the module's `sendRefusal`, the rule `--send` asks
+(`sendRefused`, `refusal`, below); a fight the module finds incomplete goes
+only on the player's say-so (`complete`, `missing`, and `send`'s
+`incomplete`); and which report lines are warned of is the readers'
+`warn`. **`send` and `delete`
 are the only routes of this server that reach the network**, through that
 module's `sendSubmission` / `deleteSubmission`, and only on the click that
 calls them; the suite's "network call sites" group holds api.mjs to calling
 them from those two routes and nowhere else.
 
 **Where Send goes.** Send uploads the zip to the project's folder on pCloud
-through an upload link, named `<id>.zip` (the full 32-hex submission id),
-with the uploader name `farever-bench` - never the character's, the
+through an upload link, named `<id>.zip` (the full 32-hex submission id) -
+`<id>.incomplete.zip` for a fight the module found incomplete, sent with
+`incomplete: true` -, with the uploader name `farever-bench` - never the character's, the
 account's or the computer's. Nothing is published: the folder's owner, the
 maintainer, is the one who can read it, and an uploader can put files there
 and do nothing else - list, read or delete. pCloud is a third party: it sees
@@ -1182,12 +1178,7 @@ fight was ever public.
 ### POST /api/submit/preview
 
 ```jsonc
-{ "sheet": { "editor": { "loadout": { …the editor's loadout… },
-                         "pins": { "gear": ["Slot_Weapon1"], "augments": [], "skills": [], "runes": [],
-                                   "talents": false, "infusions": [] },   // App.state.pins, as /api/optimize/start takes them
-                         "name": "Bencher", "rank": null,
-                         "pieces": { "Slot_Weapon1": { "level": true, "rarity": false, … } } } },   // optional: /api/import's, for the pieces still held as imported
-           // or { "file": { "name": "sheet.json", "text": "…" } } - or "base64" for its bytes
+{ "sheet": { "file": { "name": "sheet.json", "text": "…" } },   // or "base64" for its bytes: the file an exporter in the game wrote
   "sheetOptions": { "class": "Rogue", "level": 25 },   // optional: for a file that does not say (a modkit dump)
   "log": { "name": "fight_….json.timeline", "base64": "…", "mtimeMs": 1792324809200 },   // or "text"
   "summary": { "name": "fight_….json", "base64": "…" },   // optional: Wink's summary beside its timeline
@@ -1196,63 +1187,47 @@ fight was ever public.
   "again": "<a receipt's text>" }   // optional: build the submission that receipt names again (or the receipt as an object)
 ```
 
-* **`sheet`** is exactly one of the two. `file` is any shape `/api/import`
-  reads, sent the same way (`text`, or `base64` for bytes - exactly one);
-  `sheetOptions` are that route's `class` and `level`, read by the same
-  rules - what `--class` and `--level` are beside `--import`: the class a
-  file that names none (a modkit dump) is read as, and, beside a file that
-  names its own, a second word on it that can vouch for the sheet against a
-  log of another class (`sendRefused`, below). The dialog sends them with a
-  dump's class question, and with the class chosen beside any sheet file.
-  `editor` is the build on the page (`App.state.loadout`,
-  `App.state.pins` with its Sets as lists, `App.state.name`), handed to
-  `buildSubmission` as its editor input `{loadout, name, rank, pins,
-  pieces}` and written there as a sheet of what the editor STATED
-  (`src/charsheet.mjs` `pinnedSheet`) - the rule `bench submit` writes the
-  build its flags typed by, so the page and the CLI cannot record one build
-  two ways. Its `manifest.sheet.sourceFormat` is `bench-editor`. A loadout
-  has no "not stated", and written whole every slot the editor left alone
-  went as recorded empty: the page opens on an empty Mage, and sent from
-  there that was "15 slots recorded empty, no talent point spent, 0 runes",
-  sent as the character's. So the pins decide, as the CLI's flags do:
-  - a pinned slot is recorded, with its piece (an empty one as empty); a
-    slot no pin holds is absent - not recorded, and the sheet report names
-    it as a gap - whatever the editor holds there;
-  - of a pinned piece, the fields it STATES. A piece the editor still holds
-    as the last import put it there states what its FILE did: the page sends
-    `/api/import`'s `pieces` back for it (`sheet.editor.pieces`,
-    `{slot: {level, rarity, stars, flawless, prismatic, infusionStat}}`,
-    each true or false - anything else is a 400), so an imported sheet sent
-    from the editor packs the same pieces as the same file sent as a file,
-    and not the row rarity or the 0 stars the loadout filled in. Any other
-    piece was put there by the picker, and states what its entry carries:
-    the rarity and the level when the entry carries them, the stars when it
-    carries a whole number (the picker writes none for 0), Flawless (no
-    control on the page) only where the loadout carries it. The infusion
-    itself goes when `infusions` pins it, and with it the Prismatic flag
-    (the picker's box beside the infusion, unticked, is "not Prismatic", as
-    `~infusion` without `!` is on the command line) - unless an imported
-    piece's file stated the flag otherwise (`pieces` prismatic: the
-    infusion recorded and the flag not, or the flag and not the infusion);
-  - a piece's sockets when one of them is pinned (`augments`), a skill pool
-    when pinned (`skills` - the page pins one only when its picks fill it),
-    the tree when `talents` is true, the runes when any rune slot is pinned;
-  - `rank` only when given: the page sends the rank the last import
-    recorded, while the editor is still that file's class at that rank, and
-    null otherwise (it has no control for the rank).
+* **`sheet.file`** is the build the fight was fought in, as a program that
+  read the game wrote it: a `farever-character-sheet` whose
+  `source.exporter` names an exporter other than `farever-bench` (trimmed,
+  any case), or a modkit inventory dump. It is sent as `/api/import` takes
+  a file (`text`, or `base64` for bytes - exactly one); `sheetOptions` are
+  that route's `class` and `level`, read by the same rules - what `--class`
+  and `--level` are beside `--import`: the class a file that names none (a
+  modkit dump) is read as, and, beside a file that names its own, a second
+  word on it that can vouch for the sheet against a log of another class
+  (`sendRefused`, below). The dialog sends them with a dump's class
+  question, and with the class chosen beside any sheet file.
 
-  What the editor holds and no pin states - what **Apply to editor** put
-  there, since it leaves the pins as they were, or the rest of a saved
-  build whose import pinned what its run held - goes as not recorded, and
-  the page is told (below, the module's `problemsOf`). A sheet records a piece's sockets and the rune
-  slots whole, so one socket pinned of two, or one rune of three slots,
-  sends the rest as empty; the module says each such case as a problem.
-  `pins` absent is no pin at all. Refused (400): `pins` that is not an
-  object, a list field that is not a list of ids, a `talents` that is not a
-  boolean.
+  **Only a build the game exported is packed.** Every build the bench made
+  is its own guess at the build, which proves nothing about the fight, and
+  `buildSubmission` refuses it before anything else is read - 400, its
+  sentence `The build was not exported from the game. <The reason>. Give
+  the character sheet your in-game exporter wrote, or a modkit inventory
+  dump.`, with the reason and the parts as data:
+
+  ```jsonc
+  { "error": "The build was not exported from the game. This sheet names no exporter (source.exporter). Give the character sheet your in-game exporter wrote, or a modkit inventory dump.",
+    "notExported": { "kind": "no-exporter",          // bench-editor | bench-envelope | bench-loadout | farever-bench | no-exporter
+                     "reason": "this sheet names no exporter (source.exporter)" },
+    "refusal": { "kind": "notExported", "headline": "The build was not exported from the game.",
+                 "reasons": [ "this sheet names no exporter (source.exporter)" ],
+                 "remedy": "Give the character sheet your in-game exporter wrote, or a modkit inventory dump." } }
+  ```
+
+  Refused so: the build in the editor (`sheet.editor`, the route this
+  preview once took: `bench-editor`, whatever else the body carries - the
+  dialog no longer offers it), a build the bench saved (`bench-envelope`:
+  `optimize --json`, **Save build**), a bare loadout (`bench-loadout`), a
+  sheet whose exporter is `farever-bench` (the bench's own export, a
+  bundle's `sheet.json`) and one that names no exporter (`no-exporter` -
+  `docs/examples/sheet-minimal.json`). Nothing is held, and there is no
+  previewId: no Send, no Save .zip, no form. The dialog sets `refusal` out
+  on its first page - the headline in bold, the reasons, what to do.
 * **`log`** is the fight: a farever-combat-log file (plain or gzip), Wink's
-  `.json.timeline`, or a Wink summary alone (taken as per-skill totals, and
-  said). `summary` is the `.json` Wink saves beside a timeline: it gives the
+  `.json.timeline`, or a Wink summary alone (taken as per-skill totals, which
+  leaves the fight incomplete: `missing` names its per-hit rows). `summary`
+  is the `.json` Wink saves beside a timeline: it gives the
   timeline its real start time. `mtimeMs` is the file's modification time
   (`File.lastModified`): a timeline with no summary is dated from it, and
   the report says the start time is estimated. Send logs as `base64`: a log
@@ -1302,43 +1277,71 @@ Response:
   "upload": true,                        // false: no upload link - no Send, the manual route only
   "uploadProblem": null | "FAREVER_BENCH_UPLOAD_LINK is \"ftp://x\": it is not an http(s) address - give the upload link pCloud shows for the folder, https://...pcloud.../#/puplink?code=...",
   // null, or why Send refuses this bundle - `bench submit --send`'s rule and sentence
-  "sendRefused": null | "The sheet is a Mage and the fight's log names its character a Warrior, so it is not sent: … Give the build the fight was fought in - the Warrior's sheet, or that build in the editor."
+  "sendRefused": null | "The character sheet does not match the combat log. The sheet is a Rogue, the log's character is a Warrior. Send the sheet of the build this fight was fought in. If the log's header is the one that is wrong, choosing Rogue as the class beside the sheet file says so, and the pair is not refused."
                       | "The receipt this bundle is built again from is of submission 2e5d004c, whose fight arrived (2026-10-19T14:02:11.000Z): sending it again would only store a second copy beside the first. …",
+  // null, or the same refusal as parts, for a page to set out
+  "refusal": null | { "kind": "mismatch",            // mismatch | answered | sentTo
+                      "headline": "The character sheet does not match the combat log.",
+                      "reasons": [ "the sheet is a Rogue, the log's character is a Warrior" ],
+                      "remedy": "Send the sheet of the build this fight was fought in. If the log's header is …" },
+  // whether the log and the sheet carry what the bench needs, and what they leave out
+  "complete": false,
+  "missing": [ { "part": "log.perHit", "text": "per-hit rows: only Wink's summary was given - its timeline (the .json.timeline file beside it, …) is the fight hit by hit" },
+               { "part": "sheet.slots", "text": "combat slots: Slot_Head" } ],   // [] when complete
   "logClass": "Warrior" | null,          // the class the log names its character (unit id), null when it names none
-  "title": "Data submission: Warrior 25 vs Dummy, Normal (2e5d004c)",   // the manual route's issue title (formUrl fills it in)
+  "title": "Data submission: Warrior 25 vs Dummy, Normal (incomplete) (2e5d004c)" | null,   // the manual route's issue title (formUrl fills it in); null when no route takes the bundle
   "files": [ { "name": "manifest.json", "bytes": 1696 }, { "name": "sheet.json", "bytes": 886 },
              { "name": "combat-log.jsonl", "bytes": 3725 } ],   // the zip's entries, uncompressed
-  "zipName": "farever-bench-submission-2e5d004c.zip", "zipBytes": 2320,
-  "formUrl": "https://github.com/Blaakan/farever-bench/issues/new?template=data-submission.yml&title=…",
+  "zipName": "farever-bench-submission-2e5d004c-incomplete.zip", "zipBytes": 2320,   // -incomplete only when it is
+  "formUrl": "https://github.com/Blaakan/farever-bench/issues/new?template=data-submission.yml&title=…" | null,   // null when no route takes the bundle
   "report": [ "What Send does: the zip (2,320 bytes) goes to the project's folder on pCloud (pcloud.com), where only the project's maintainer can read it - nothing is made public -",
               "  manifest.json  1,696 bytes", …, "On the manual route instead (Save .zip, then the GitHub form: https://github.com/…), the zip is attached to a public issue, …",
               "Names: 2 removed; your character is \"Submitter\" wherever a file names it.",
-              "The character sheet:", …, "The combat log:", …, "Problem: the sheet is a Mage and …" ],
-  "reportItems": [ { "kind": "refused", "text": "Problem: The sheet is a Mage and …", "warn": true },
+              "The character sheet:", …, "The combat log:", …, "Problem: a modkit dump names no class: it is read as a Warrior …" ],
+  "reportItems": [ { "kind": "refused", "text": "Problem: The character sheet does not match the combat log. …", "warn": true },
                    { "kind": "private", "text": "What Send does: …" }, { "kind": "file", "text": "  manifest.json  1,696 bytes" }, …,
                    { "kind": "manual", "text": "On the manual route instead …" },
                    { "kind": "sheet:gap", "text": "  Gap: …", "warn": true }, { "kind": "log:problem", "text": "  Problem: …", "warn": true }, …,
-                   { "kind": "problem", "text": "Problem: the sheet is a Mage and …", "warn": true } ],
-  "problems": [ "the sheet is a Mage and the log's character a Warrior - the sheet should be the build this fight was fought in, and a bundle that pairs the two is not sent" ] }
+                   { "kind": "problem", "text": "Problem: a modkit dump names no class: …", "warn": true } ],
+  "problems": [ "a modkit dump names no class: it is read as a Warrior - the class the fight's log gives the dump's own character, …" ] }
 ```
 
 * **`title` is the manual route's issue title** - GitHub's form opens with
   it filled in (`formUrl`): written by `submission-public.mjs` from a fixed
-  list of fields (class, level, what was fought, the id's first eight
-  characters). No note, no file name, no name. Send publishes nothing, so
-  there is no issue body to show: on the manual route the player writes the
-  issue in GitHub's form - print the title, and say that on that route the
-  zip itself is public.
+  list of fields (class, level, what was fought, "(incomplete)" for a fight
+  that is, the id's first eight characters). No note, no file name, no
+  name. Send publishes nothing, so there is no issue body to show: on the
+  manual route the player writes the issue in GitHub's form - print the
+  title, and say that on that route the zip itself is public. Both are null
+  for a bundle no route takes (a sheet that does not match its log, below),
+  as the module's report prints neither.
 * **`files` is what Send uploads** - the zip's entries, to the project's
   folder on pCloud, where only the maintainer reads them. On the manual
   route (`formUrl`: Save .zip, then the form) every file in it is public,
   the note and the fight's start time to the millisecond included.
+* **`complete` and `missing` are the module's verdict** on what the log and
+  the sheet carry (`buildSubmission`'s `complete` and `missing`, which the
+  bundle's `manifest.json` carries too): complete when nothing the bench
+  needs is left out; otherwise `missing` lists each part left out, in a
+  fixed order (`MISSING_PARTS` in `src/submission-public.mjs`: the log's -
+  `log.perHit`, `log.myHits`, `log.class`, `log.solo` - then the sheet's -
+  `sheet.level`, `sheet.slots`, `sheet.openSlots`, `sheet.rarity`,
+  `sheet.upgrade`, `sheet.flawless`, `sheet.sockets`, `sheet.infusion`,
+  `sheet.infusionStat`, `sheet.prismatic`, `sheet.talents`, `sheet.runes`,
+  `sheet.pools`, `sheet.ranks`, `sheet.infusionEvidence`), each with a
+  sentence made of game ids, the bench's own talent and faction names, slot
+  names and counts, and what the fight shows of it where it shows something
+  (`combat slots: Slot_Weapon2 - the fight shows Halos_Totem`). A part the
+  import dropped from the file (an id this install lacks, a value of the
+  wrong shape) is not recorded either, and its sentence says `(dropped on
+  import)`. Only parts that can change the bench's numbers
+  are asked for. An incomplete fight is built all the same - `zipName` and
+  `title` say so - and sent only with `send`'s `incomplete: true`.
 * **`report` is what to print**, the lines `bench submit` prints (the
   module's `reportItems(sub, {link})` - the route this copy actually
   offers, the names removed, the sheet's and the log's own reports, then
-  every problem as `Problem: …`), with the page's own problems after the
-  module's and `uploadProblem`'s line (the module's) and `sendRefused`'s
-  first. `reportItems` is the
+  every problem as `Problem: …`), with `uploadProblem`'s line (the module's)
+  and `sendRefused`'s first. `reportItems` is the
   same lines with the kind of each: the module's (`private` - what Send
   does -, `file`, `manual`, `title` - the form's title, with no upload link
   only -, `names`, `heading`, `sheet:<kind>` and `log:<kind>` - the readers'
@@ -1350,30 +1353,33 @@ Response:
   and no other line has the key: the readers' one table of it, which
   `bench` colours by too. A page marks a line by `warn` (and picks its look
   by its kind), never by the words it opens with. `problems`
-  is the problems as data, without the prefix - the module's `problemsOf`:
-  what the build in the editor is told first (below), then the bundle's
-  own. A problem does not stop
-  the bundle: it is the player's to read before sending (a summary that was
-  not packed, an estimated start time, a level that differs from the
-  log's).
-* **`sendRefused` stops Send**, and only Send. The rules and the sentence
-  are the module's `sendRefusal` (in the app's words: the remedy names the
-  class choice, the editor, Delete - never a flag), the one `bench submit
-  --send` asks, and this server keeps none of its own: `/send` refuses it
-  too (409, the same sentence) before anything is written or sent, and
-  the page offers no Send for it: Back, to change the build, the class
-  beside its file or the log, and Save .zip, which still saves the bundle
-  as it is (as `--zip` does). Three things are refused, in this order:
-  - a bundle built again from a receipt whose fight arrived (`again` with
-    its `sentAt` set, given to the module as `buildSubmission`'s `sentAt`):
-    pCloud keeps every upload, so sending it again would only store a second
-    copy beside the first (`The receipt this bundle is built again from is
-    of submission <id8>, whose fight arrived (<sentAt>): sending it again
-    would only store a second copy beside the first. A changed bundle goes
-    as a new submission - preview it without the receipt - and Delete, with
-    that receipt, asks for the first one's deletion.`);
-  - a bundle built again from a receipt written for another upload link
-    than the one this copy sends through, or for one when this copy has
+  is the problems as data, without the prefix - the module's `problemsOf`.
+  A problem does not stop the bundle: it is the player's to read before
+  sending (an estimated start time, a dump read in the log's class, a class
+  vouched for).
+* **`sendRefused` stops Send**, and `refusal` is the same refusal as its
+  parts - `kind`, the `headline`, the `reasons` (clauses, each said as a
+  sentence in `sendRefused`) and the `remedy` - for a page to set out. The
+  rules and the sentence are the module's `sendRefusal` (in the app's
+  words: the remedy names the class choice, Delete - never a flag), the one
+  `bench submit --send` asks, and this server keeps none of its own: `/send`
+  refuses it too (409, the same sentence) before anything is written or
+  sent, and the page offers no Send for it. Three things are refused, in
+  this order - the first two of the receipt a bundle was built again from,
+  which stop Send alone (Save .zip still saves the bundle as it is, as
+  `--zip` does), the third of what the bundle holds, which stops every
+  route:
+  - `answered`: a bundle built again from a receipt whose fight arrived
+    (`again` with its `sentAt` set, given to the module as
+    `buildSubmission`'s `sentAt`): pCloud keeps every upload, so sending it
+    again would only store a second copy beside the first (`The receipt this
+    bundle is built again from is of submission <id8>, whose fight arrived
+    (<sentAt>): sending it again would only store a second copy beside the
+    first. A changed bundle goes as a new submission - preview it without the
+    receipt - and Delete, with that receipt, asks for the first one's
+    deletion.`);
+  - `sentTo`: a bundle built again from a receipt written for another upload
+    link than the one this copy sends through, or for one when this copy has
     none: it is sent again where it may already be, or not at all - sent
     anywhere else, one fight would be kept twice, and a request for its
     deletion would go to the wrong folder (`The receipt this bundle is built
@@ -1382,41 +1388,41 @@ Response:
     sent again where it may already be, or not at all - … The bench started
     with FAREVER_BENCH_UPLOAD_LINK=<its link> sends it there; Save .zip keeps
     this copy of it meanwhile.` - the one sentence that prints a link);
-  - a sheet of another class than the log's character (the log's header,
-    or a Wink summary's `meClass`) - `bench verify` refuses the same pair.
-    One case sends, as on the CLI: a file that names its own class, with a
-    class given beside it (`sheetOptions.class` - the class chosen beside
+  - `mismatch`: **a sheet that does not match its log** - `The character
+    sheet does not match the combat log.`, every reason, and `Send the sheet
+    of the build this fight was fought in.` A reason is one of: another
+    class than the log's character (the log's header, or a Wink summary's
+    `meClass` - `bench verify` refuses the same pair); another level than
+    the log's character (`the sheet is level 20, the log's character is
+    level 25`); a part of the build the fight shows beyond doubt
+    (`src/evidence.mjs`) that the sheet records otherwise - a weapon, a
+    talent node, a pool skill, an infusion (`the fight shows GA_Craft
+    (GA_Craft_Skill1, …), and no weapon slot of the sheet holds it`). One
+    class case sends, as on the CLI: a file that names its own class, with
+    a class given beside it (`sheetOptions.class` - the class chosen beside
     the file in the dialog, what `--class` is to the CLI) that names the
     same, which says the log's header is the one that is wrong; the
     refusal of such a file says so (`… If the log's header is the one that
     is wrong, choosing <A> as the class beside the sheet file says so, and
-    it is sent.`). The module decides that when it builds the bundle
+    the pair is not refused.`) - not refused is all it is: an incomplete
+    fight still goes only with `incomplete: true`. The module decides that when it builds the bundle
     (`classMismatch.vouched`), from what was given and nothing else, and
     `sendSubmission` asks `sendRefusal` again before its request leaves: a
-    modkit dump, whose only class is the one chosen for it, and the build
-    in the editor are never vouched for (`… A modkit dump names no class,
-    so the class chosen for it is the sheet's only word on it, and cannot
-    say the log is the one that is wrong.`).
+    modkit dump, whose only class is the one chosen for it, is never
+    vouched for (`… A modkit dump names no class, so the class chosen for
+    it is the sheet's only word on it, and cannot say the log is the one
+    that is wrong.`). Such a bundle goes on no route: `/send` and `/bundle`
+    are each a 409 with the sentence (`incomplete: true` waives nothing),
+    the preview names no form (`title` and `formUrl` null, and the report's
+    manual line says `… refuses this bundle as well: a sheet that does not
+    match its log goes on no route.`), its report says what the zip would
+    hold (`The zip (<n> bytes) would hold -` and the files) and, with an
+    upload link set or not, never what Send does, and the page offers Back
+    alone. The preview still answers, so the player sees what was read.
 
   The report's first line says it (after `uploadProblem`'s).
 * **`logClass`** is the class the log names its character (`sub.logClass`,
   a unit id), or null: what a page offers first when it asks a class.
-* **The build in the editor** is told more, since the page opens on an
-  empty Mage and Send a fight on it is one click - the module's problems for
-  a stated build (`src/submit.mjs` `statedFindings`, worded for the app;
-  `bench submit` tells a build typed with flags the same in its own words,
-  `the build as typed …`), first among them: one that
-  wears nothing (`the build in the editor wears nothing - is it the build
-  this fight was fought in? …`), wears no weapon, or wears none of the
-  weapons whose skills the log's character used (`the log's character used
-  GA_Craft_Skill1 - a skill of GA_Craft - and no weapon the build in the
-  editor wears grants it: …`); and one that holds what no pin states (`the
-  build in the editor holds what no pin states - 2 pieces (Slot_Weapon1,
-  Slot_Chest), its talent points - and that goes as not recorded, not as
-  the character's …`). The sockets and rune slots sent as empty because a
-  sheet records them whole are the module's problems (`Slot_Weapon1: a
-  sheet records a piece's sockets whole, so …, which no pin held, is sent
-  as empty`).
 * `uploadProblem` is the module's sentence when `FAREVER_BENCH_UPLOAD_LINK`
   is set to something that is not an upload link (`FAREVER_BENCH_UPLOAD_LINK
   is "<value>": it <why> - give the upload link pCloud shows for the folder,
@@ -1432,18 +1438,19 @@ Response:
   it waited) finds that send's kept receipt by it in `receipts`.
 
 Refused before anything is packed, each a 400 with the route's sentence: a
-body with no `sheet`, or both or neither of `file` / `editor`; a file part
-that is not `{name, text}` or `{name, base64}` (both, neither, base64 that is
-not base64, a name that is not text); an `editor.loadout` that is not an
-object, an `editor.name` that is not text, an `editor.rank` that is not a
-whole number, `editor.pins` not of the pins' shape, `editor.pieces` not of
-`/api/import`'s; a `log` missing; an
+body whose `sheet` carries no `file` (`sheet needs a file: the character
+sheet your exporter wrote, or a modkit inventory dump - …`); `sheet.editor`
+(the module's `The build was not exported from the game.`, above); a file
+part that is not `{name, text}` or `{name, base64}` (both, neither, base64
+that is not base64, a name that is not text); a `log` missing; an
 `mtimeMs` that is not a number; a `note` that is not text; a `keepName`
 that is not `true` / `false`; `sheetOptions` whose `class` or `level`
 `/api/import` would refuse (`/api/import` and this route read a file part,
 and a class and level, with the same two readers - `parseFilePart`,
 `parseClassLevel` - so they refuse in the same words). Then `buildSubmission`'s
-own refusals, with its sentences and statuses: a sheet or a log that does not
+own refusals, with its sentences and statuses: a build the game did not
+export (400, `notExported` and `refusal` - above, told from the file's own
+shape before anything else is read), a sheet or a log that does not
 read (400 - the reader's sentence, prefixed with which file), a name still
 found in the bundle (400, and nothing was built), a sheet over 512 KB, a log
 over 20 MB once inflated, a note over 2000 characters or a zip over 25 MB
@@ -1470,13 +1477,19 @@ the preview again with `sheetOptions.class`.
 byte for byte, for **Save .zip** (the page saves it as a Blob download).
 Asked as often as the page likes while the preview is held. The name says
 nothing about the player: on the manual route it is shown on a public issue.
+It is the preview's `zipName`: `farever-bench-submission-<id8>-incomplete.zip`
+for a fight the module found incomplete. A bundle no route takes - a sheet
+that does not match its log (the preview's `refusal` kind `mismatch`) - is
+a 409 with the preview's `sendRefused`, and no zip: the manual route
+refuses it too, as `--zip` does. The receipt rules (`answered`, `sentTo`)
+stop Send alone, and such a bundle is saved.
 
 ### POST /api/submit/send
 
-`{ "previewId": "…", "consent": true }` → 200:
+`{ "previewId": "…", "consent": true, "incomplete": true }` → 200:
 
 ```jsonc
-{ "sent": { "id": "<32 hex>", "uploadedAs": "<32 hex>.zip",   // the name the zip went under in the folder
+{ "sent": { "id": "<32 hex>", "uploadedAs": "<32 hex>.zip",   // the name the zip went under in the folder: <id>.incomplete.zip for an incomplete fight
             "sentAt": "2026-10-19T14:02:11.000Z", "zipSha256": "<64 hex>" },
   "receipt": { "id": "<32 hex>", "deleteToken": "<32 hex>", "link": "https://e.pcloud.com/#/puplink?code=…",
                "sentAt": "2026-10-19T14:02:11.000Z", "createdAt": "2026-10-19T14:00:00.284Z",
@@ -1488,13 +1501,30 @@ nothing about the player: on the manual route it is shown on a public issue.
 
 `consent` must be the literal `true`: the page sends it only once the box
 "I understand the zip goes to the project's folder on pCloud, where only the
-maintainer can read it" is ticked. The route writes the pending receipt
+maintainer can read it" is ticked. `incomplete` (optional, `true` or
+`false`) is the player's say-so for a fight the module found incomplete (the
+preview's `complete: false`): the page sends `true` only once the second box
+"I understand it is sent marked incomplete" is ticked too, and the button
+reads **Upload anyway**. Without it such a bundle is the module's 409
+(`incompleteRefusal`), before anything is written or sent:
+
+```jsonc
+{ "error": "This fight is incomplete:\n  combat slots: Slot_Head\nUpload it anyway to send it marked incomplete.",
+  "incomplete": true,
+  "missing": [ { "part": "sheet.slots", "text": "combat slots: Slot_Head" } ] }   // the preview's `missing`
+```
+
+With it the zip goes as `<id>.incomplete.zip`, its manifest saying what is
+missing; for a complete bundle it changes nothing. It waives nothing else:
+`sendRefused` stands whatever is sent beside it. The route writes the
+pending receipt
 (`pendingReceipt`: `sentAt` null) to the bench's folder first - see "The
 receipt is kept before a byte leaves" - then uploads the zip through the
 module's one call site (`sendSubmission`: `POST
 <api>/uploadtolink?code=<code>&names=farever-bench&nopartial=1`, one
-multipart file part `<id>.zip`, `application/zip`; no header of the bench's
-own, never the delete token; a redirect refused rather than followed), with
+multipart file part `<id>.zip` or `<id>.incomplete.zip`, `application/zip`;
+no header of the bench's own, never the delete token; a redirect refused
+rather than followed), with
 the same bench version `bench submit --send` holds it to, and waits for
 pCloud's answer: `bootstrap.submit.sendTimeoutMs` at most (10 minutes, the
 module's `SEND_TIMEOUT_MS` - a 25 MB zip on a slow line). It puts the
@@ -1531,9 +1561,9 @@ arrived.
 
 | status | when | body |
 |---|---|---|
-| 400 | `consent` is not `true`; `previewId` is not 32 hex characters; the bundle was built by another bench version than this one (the module's sentence) | `{error}` - nothing was sent |
+| 400 | `consent` is not `true`; `incomplete` is neither `true` nor `false`; `previewId` is not 32 hex characters; the bundle was built by another bench version than this one (the module's sentence) | `{error}` - nothing was sent |
 | 404 | no preview has that id: it expired (30 min), was dropped for a newer one (8 held), or the server restarted - `No preview with that id is held: … - the files are to be previewed again, and a bundle whose send was not answered is built again from its receipt as the same submission` | `{error}` |
-| 409 | the preview was sent already - `This preview was sent already (submission <id8>): a preview is sent once, and its bundle is in the project's folder now`, with the first send's `receipt`, `receiptText`, `receiptName`, `kept`, so a page whose answer was lost can still save it; a send of it is on its way; the preview's `sendRefused` - `The receipt this bundle is built again from is of submission <id8>, whose fight arrived (<sentAt>): sending it again would only store a second copy beside the first. …`, `The receipt this bundle is built again from is of submission <id8>, written for another upload link than this copy's (or: for an upload link, and this copy has none): …`, or `The sheet is a <A> and the fight's log names its character a <B>, so it is not sent: …` - asked first, as `sendSubmission` asks it; then there being no upload link - `Send is off in this copy of the bench (no upload link is set) - save the .zip and attach it to a new issue: <formUrl>`, or `Send is off: <uploadProblem>` when `FAREVER_BENCH_UPLOAD_LINK` is set to something that is not an upload link | `{error}` (+ the receipt fields for the first) - nothing was written or sent by this request |
+| 409 | the preview was sent already - `This preview was sent already (submission <id8>): a preview is sent once, and its bundle is in the project's folder now`, with the first send's `receipt`, `receiptText`, `receiptName`, `kept`, so a page whose answer was lost can still save it; a send of it is on its way; the preview's `sendRefused` - `The receipt this bundle is built again from is of submission <id8>, whose fight arrived (<sentAt>): sending it again would only store a second copy beside the first. …`, `The receipt this bundle is built again from is of submission <id8>, written for another upload link than this copy's (or: for an upload link, and this copy has none): …`, or `The character sheet does not match the combat log. …` - asked first, as `sendSubmission` asks it; then there being no upload link - `Send is off in this copy of the bench (no upload link is set) - save the .zip and attach it to a new issue: <formUrl>`, or `Send is off: <uploadProblem>` when `FAREVER_BENCH_UPLOAD_LINK` is set to something that is not an upload link - asked before the next, so a copy with no link never offers to upload anything anyway; then an incomplete fight sent without `incomplete: true` - `This fight is incomplete:` and each part left out on a line of its own, then `Upload it anyway to send it marked incomplete.`, with `incomplete: true` and `missing` | `{error}` (+ the receipt fields for the first, `incomplete` and `missing` for an incomplete fight) - nothing was written or sent by this request |
 | 507 | the receipt could not be written to the bench's folder - `Nothing was sent: the bench could not keep this send's receipt as <path> (<code>), and with no receipt kept, the deletion of a fight whose answer was lost could not be asked for - …` | `{error}` - nothing was sent; the preview stays held |
 | 503 | pCloud: the project's upload link is closed (result 7002 or 7004 - `The project's upload link is closed (pCloud: <its sentence>) - nothing was sent; save the .zip and attach it to a new issue: <formUrl>`), or pCloud does not know it (2012 - `pCloud does not know this copy's upload link (pCloud: …) - nothing was sent; …`) | `{error, arrived: false}` |
 | 507 | pCloud: the folder is full (7007, 7008 - `The project's pCloud folder is full (pCloud: …) - nothing was kept; try again another day, or save the .zip and attach it to a new issue: <formUrl>`) | `{error, arrived: false}` |
@@ -1605,47 +1635,80 @@ arrived. Nothing here reaches the network.
 
 ### The dialog (`components/exchange.js`)
 
-**Send a fight** opens it on the build in the editor (sent with the page's
-pins, and with the rank only as the last import recorded it - see
-`/preview`'s `editor`), or a sheet file - a modkit dump asks for its class
-there, as Import does: a question the page words from the refusal's
-`character` and `classes`, with `logClass` chosen first when the dump's
-weapons allow it, else the first of `classes`; any other sheet file has
-"Its class" beside it, "as the file says" unless changed, which goes as
-`sheetOptions.class` (what `--class` is beside `--import`: the class of a
-file that names none, or the file's own class said again where the log
-names another, which the module's refusal names as the way to send it) -,
-the fight's log files, a
+**Send a fight** opens it on "The character sheet file your exporter wrote"
+and nothing else: the build in the editor is not offered, and the hint
+under it says why (`The file an exporter in the game wrote - a character
+sheet, or the modkit's inventory dump. The build in the editor is not sent:
+it is the bench's own guess at the build, which proves nothing about the
+fight.`). A modkit dump asks for its class there, as Import does: a
+question the page words from the refusal's `character` and `classes`, with
+`logClass` chosen first when the dump's weapons allow it, else the first of
+`classes`; any other sheet file has "Its class" beside it, "as the file
+says" unless changed, which goes as `sheetOptions.class` (what `--class` is
+beside `--import`: the class of a file that names none, or the file's own
+class said again where the log names another, which the module's refusal
+names as the way to send it). Then the fight's log files, a
 note (`bootstrap.submit.noteMax` characters) and "Keep my character's
 name" (off). On a server
 bound beyond this machine it opens on `bootstrap.submit.off` instead, with
 Preview and the delete link switched off. The
 log picker takes several files: one is the log, whatever it is; two are one
 fight only as Wink's `<name>.json.timeline` (the log) with its `<name>.json`
-(the summary); anything else is said and not sent. **Preview** uploads
-them and shows, from the answer and nothing else: `sendRefused` first,
-when there is one, as what stops Send (in the error colour, with Back and
-Save .zip as the ways on); the problems; then, with `upload`, "What Send
-does" (`The zip - <zipName>, <n> bytes - goes to the project's folder on
-pCloud, where only the project's maintainer can read it. Nothing is made
-public.`, then `files` with their sizes), or without it the title the form
-is filled with and the files as public; the consent box ("I understand the
-zip goes to the project's folder on pCloud, where only the maintainer can
-read it"), the buttons, the sentence that the GitHub form route makes the
-files public while Send makes nothing public; then `report` line for line,
-each warned line (`reportItems`' `warn`) marked, in the look of its kind (a
-drop, a gap, a key not understood, else a warning). **Send** exists only
-with `upload` and no `sendRefused`, and only after the consent box is
-ticked; while it waits the dialog cannot be closed (Esc, ✕ and the veil say
-why instead, with `bootstrap.submit.sendTimeoutMs` in minutes as the most it
-waits), since the answer completes the receipt. A sent fight shows `Sent.
-Submission <id8> is in the project's pCloud folder; only the maintainer can
-read it. Save the receipt: it is how you ask for this fight's deletion
-later (…)` and **Save receipt** - no link, since nothing was published; a
-failure shows the server's sentence, where the bench kept the receipt,
-**Save receipt** and **Send again**. **Save .zip** saves `/bundle` as a Blob
-download; **Open the GitHub form** is `window.open(formUrl)` (Electron hands
-`window.open` to the user's browser). The page sends logs and sheets as
+(the summary); anything else is said and not sent. **Preview** with no sheet
+file asks for one (`Choose the character sheet file your exporter wrote
+first.`) and asks the server nothing.
+
+**The two refusals nothing overrides** are set out in the stop box, from
+the module's parts (`refusal`) and nothing else: the headline in bold, each
+reason as a sentence, what to do, and a line of the page's own on where
+that leaves the bundle. A build the game did not export (the preview's
+400) is set out on the first page, until another sheet file is chosen:
+nothing was packed, so there is nothing to send or save. A sheet that does
+not match its log (the preview's `refusal`, kind `mismatch`) is set out
+first on the review page, and the bundle goes on no route: no consent box,
+no Send, no Save .zip, no Open the GitHub form - Back alone (`This bundle
+goes on no route: Send, Save .zip and the GitHub form all refuse it. Back
+changes the sheet, the class beside it, or the log.`). A receipt's rule
+(`answered`, `sentTo`) is said as `sendRefused`'s sentence, plain, and
+stops Send alone: Save .zip and the form stay.
+
+The review page shows, from the answer and nothing else: the stop box,
+when there is one; then whether the fight is complete - `Complete: the log
+and the sheet carry what the bench needs.`, or `Incomplete - missing:`
+with `missing`'s texts as a list and `The bundle is made all the same, and
+<button> sends it marked incomplete: its name says so (<zipName>), and its
+manifest lists what is missing.` - `<button>` as the page labels it, Upload
+anyway or, after a send was tried, Send again; where Send is not offered
+(no `upload`, a `sendRefused`, or once sent) it reads `The bundle is made
+all the same, marked incomplete: its name says so (<zipName>), and its
+manifest lists what is missing.`; the problems; then, with `upload`,
+"What Send does" (`The zip - <zipName>, <n> bytes - goes to the project's
+folder on pCloud, where only the project's maintainer can read it. Nothing
+is made public.`, then `files` with their sizes), or without it the title
+the form is filled with and the files as public (for a bundle no route
+takes, only "What the zip would hold" and its files); the consent box ("I
+understand the zip goes to the project's folder on pCloud, where only the
+maintainer can read it") - and for an incomplete fight a second box, "I
+understand it is sent marked incomplete" -, the buttons, the sentence that
+the GitHub form route makes the files public while Send makes nothing
+public; then `report` line for line, each warned line (`reportItems`'
+`warn`) marked, in the look of its kind (a drop, a gap, a key not
+understood, else a warning). **Send** exists only with `upload` and no
+`sendRefused`, and only after the consent box is ticked; for an incomplete
+fight it reads **Upload anyway**, needs the second box ticked too, and
+posts `incomplete: true` (the status while it waits says `marked
+incomplete`). While it waits the dialog cannot be closed (Esc, ✕ and the
+veil say why instead, with `bootstrap.submit.sendTimeoutMs` in minutes as
+the most it waits), since the answer completes the receipt. A sent fight
+shows `Sent. Submission <id8> is in the project's pCloud folder; only the
+maintainer can read it. Save the receipt: it is how you ask for this
+fight's deletion later (…)` - `…pCloud folder, marked incomplete; …` when
+`uploadedAs` is `<id>.incomplete.zip` - and **Save receipt** - no link,
+since nothing was published; a failure shows the server's sentence, where
+the bench kept the receipt, **Save receipt** and **Send again**. **Save
+.zip** saves `/bundle` as a Blob download, under `zipName`; **Open the
+GitHub form** is `window.open(formUrl)` (Electron hands `window.open` to the
+user's browser). The page sends logs and sheets as
 `base64`, holds a sheet and a log to `bootstrap.submit`'s caps before
 reading either (the module's own, never a copy), never asks the server about
 pCloud before Preview, and never shows the upload link.
@@ -1684,8 +1747,8 @@ or "Stay". A file dropped on the dialog once a send was tried is refused
 with a sentence for the same reason.
 
 **Drops.** The dialog sets `onDrop`. Dropped files go where they most likely
-belong - the fight's log files, or a lone `.json` while "A character sheet
-file" is chosen with none picked - and a line says where they went, with the
+belong - the fight's log files, or a lone `.json` while no character sheet
+file is chosen - and a line says where they went, with the
 other place one click away ("It is the character sheet" / "It is the combat
 log"), since a lone `.json` is a sheet or Wink's summary alone.
 
@@ -1931,8 +1994,8 @@ accepts `atlas:<cellIndex>` as the path for `farever-atlas-icons.dds` cells
     `showuploadlink`, which tells anyone holding the code the owner's e-mail
     address: Send's own upload is the only contact; `/receipts` reads the
     bench's own folder and nothing else), and the send takes only
-    `previewId` and `consent` - never a file, a path or a link from the
-    request; the link is the one the preview was made with. Its order is the
+    `previewId`, `consent` and `incomplete` - never a file, a path or a link
+    from the request; the link is the one the preview was made with. Its order is the
     receipt on disk (`keepPending`), then `held.sending`, then
     `sendSubmission` - nothing awaited between the `sending` test and the
     flag, so two sends cannot both pass it, and nothing sent before the
