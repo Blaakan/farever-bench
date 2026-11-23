@@ -3733,9 +3733,11 @@ const commands = {
         }
       }
       if (args.flags.json) {
+        // A bare --json names a file in the current folder - git ignores the
+        // name wherever it lands - and says where that is.
         const out = typeof args.flags.json === 'string' ? args.flags.json : 'bench-reanchor.json';
         writeFileSync(out, JSON.stringify({ edits: plan.edits, manual: plan.manual }, null, 1));
-        console.log(f.dim(`\nfull plan -> ${out}`));
+        console.log(f.dim(`\nfull plan -> ${resolvePath(out)}`));
       }
       if (args.flags.write) {
         const done = applyReanchor(plan);
@@ -3854,7 +3856,7 @@ const commands = {
         + (unhashed ? `, ${unhashed} not comparable - the stored fingerprint predates body hashes, so MOVED says where a function is and nothing about what is in it; recorded on --accept` : '')));
       if (oldCodeError) console.log(f.warn(`  the bytecode beside --against could not be read (${oldCodeError}): no CHANGED body is diffed against it`));
       const noBody = changed.filter((c) => c.bodyDiff?.none);
-      if (noBody.length) console.log(f.dim(`  ${noBody.length} CHANGED with no accepted body on hand to say what moved - ${noBody[0].bodyDiff.none}`));
+      if (noBody.length) console.log(f.dim(`  ${noBody.length} CHANGED, and nothing says what moved in them: ${noBody[0].bodyDiff.none}`));
       for (const c of moved.filter((x) => !x.suspect).slice(0, 20)) {
         console.log(`  MOVED    ${c.name}  @${c.cached} -> @${c.now}  ${f.dim(c.qualified ?? '')}`
           + (c.ambiguous || c.via ? f.dim(`  via ${c.via}`) : '')
@@ -3933,7 +3935,7 @@ const commands = {
         hashes: { stored: stored.hashVersion ?? 1, current: current.hashVersion ?? 1, rehashed: aligned.rehashed, downgraded: aligned.downgraded },
         ...extra,
       }, null, 1));
-      console.log(f.dim(`\nfull report -> ${out}`));
+      console.log(f.dim(`\nfull report -> ${resolvePath(out)}`));
     };
     // The one place a fingerprint is written. Gated: see acceptGate.
     const accept = (what) => {
