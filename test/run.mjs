@@ -22069,8 +22069,10 @@ if (on) try {
     const w = workList(d1, both).find((x) => x.id === 'Tip_Status');
     ok('...and a row a step also names is placed by the step, not by the tooltip', /\(on item Sword_Iron > Sword_Slash\)$/.test(w.why), w.why);
   }
-  ok('a unit that fights is re-measured even with no stats list of its own; one with no skill and no stats is an NPC',
-    one('Boss', 'unit').needs === 'in-game' && /unit Boss \("The Boss"\)/.test(one('Boss', 'unit').why)
+  // (Which units are re-measured - the targets the model prices, a player's
+  // summons, the class chain - is its own group below.)
+  ok('a unit that fights and that no priced target is or inherits from is a note naming it; one with no skill and no stats is an NPC',
+    one('Boss', 'unit').needs === 'none' && /^new row - unit Boss \("The Boss"\): a foe - no target the model prices is it or inherits from it/.test(one('Boss', 'unit').why)
       && one('Merchant', 'unit').needs === 'none' && /an NPC/.test(one('Merchant', 'unit').why), JSON.stringify([one('Boss', 'unit'), one('Merchant', 'unit')]));
   ok('worn gear goes to the SHEET check - on a snapshot of THIS build',
     one('Sword_Iron').needs === 'sheet' && /taken on THIS build/.test(one('Sword_Iron').why), JSON.stringify(one('Sword_Iron')));
@@ -22361,6 +22363,78 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: a unit is routed by what it is to the model ------------------------
+// The preview build's work list sent 494 unit rows in-game as "target
+// mitigation or base stats moved - re-measure it": the player base every class
+// inherits (BaseHero) at #608, the Mage's new Spark Golem at #624, the Dummy
+// every session stands on at #226, among Z4 foes no target inherits from.
+group('drift: a unit is routed by what it is to the model - the class chain, a player summon, a priced target and what it inherits, or a foe');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = ({ heroVit = 1, mobVit = 1.8, mobArmour = 0.3, dummyArmour = 0.4, gruntVit = 1, bossScript = 'function onEnterPhase(p) {}', golem = true } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('script', '1'), col('steps', '8')], lines: [
+        { id: 'Class_Strike' },
+        { id: 'Talent_Golem', script: 'function onStart() { requestSummonFoe(Unit.Golem, 1); }' },
+        { id: 'Grunt_Hit' }, { id: 'Boss_Slam' }, ...(golem ? [{ id: 'Golem_Zap' }] : []),
+      ] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('talentTrees', '8'), col('stats', '8'), col('inherit', '8'), col('props', '17'), col('script', '1')], lines: [
+        { id: 'BaseHero', stats: [{ attribute: 'Vitality', value: heroVit }] },
+        { id: 'Hero', inherit: [{ ref: 'BaseHero' }], skills: [{ skill: 'Class_Strike' }], talentTrees: [{ root: 'Talent_Golem', talents: [{ skill: 'Talent_Golem', tier: 0 }] }] },
+        { id: 'BaseMob', stats: [{ attribute: 'Vitality', multiplier: mobVit }, { attribute: 'Armor', specScaling: { armorReduction: mobArmour } }] },
+        { id: 'Dummy', inherit: [{ ref: 'BaseMob' }], stats: [{ attribute: 'Armor', specScaling: { armorReduction: dummyArmour } }] },
+        { id: 'Grunt', inherit: [{ ref: 'BaseMob' }], skills: [{ skill: 'Grunt_Hit' }], stats: [{ attribute: 'Vitality', multiplier: gruntVit }] },
+        { id: 'Queen', inherit: [{ ref: 'BaseMob' }], skills: [{ skill: 'Boss_Slam' }], props: { heroicLootTable: 'Queen_HM' }, script: bossScript },
+        ...(golem ? [{ id: 'Golem', skills: [{ skill: 'Golem_Zap' }], stats: [{ attribute: 'Vitality', multiplier: 0 }] }] : []),
+      ] },
+      { name: 'unit@talentTrees', columns: [col('root', '6:skill'), col('talents', '8')] },
+      { name: 'unit@talentTrees@talents', columns: [col('skill', '6:skill'), col('tier', '3')] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+    ], customTypes: [],
+  }, { cdbSha: `units-${heroVit}-${mobVit}-${mobArmour}-${dummyArmour}-${gruntVit}-${golem}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-units-'));
+  try {
+    // The model's own shortcut table, as src/ writes it: a unit id quoted.
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' } };\n");
+    const older = world({ golem: false });
+    const newer = world({ heroVit: 2, mobVit: 2, dummyArmour: 0.5, gruntVit: 2, bossScript: 'function onEnterPhase(p) { slam(); }' });
+    const d = diffFingerprints(buildFingerprint(older), buildFingerprint(newer));
+    const w = workList(d, newer, { oldCdb: older, srcDir: sdir });
+    const u = (id) => w.find((x) => x.id === id && x.kind.startsWith('unit-'));
+    ok('a unit every class inherits is the player base: base stats that moved are a SHEET check, first in its bucket',
+      u('BaseHero')?.needs === 'sheet' && u('BaseHero').role === 'class-base' && /the base class Hero inherits - player base stats moved: SHEET check from a snapshot taken on THIS build/.test(u('BaseHero').why),
+      JSON.stringify(u('BaseHero')));
+    ok('a unit a player\'s skill summons by script (Unit.<id>) is the player\'s: in-game on a dummy session with its summoner, the chain named',
+      u('Golem')?.needs === 'in-game' && u('Golem').role === 'summon' && /a player summon \(Hero talent tree > Talent_Golem > unit Golem\)/.test(u('Golem').why), JSON.stringify(u('Golem')));
+    ok('...and what it casts is on the player\'s side too, not "a foe skill"',
+      /\(on Hero talent tree > Talent_Golem > unit Golem\)$/.test(w.find((x) => x.id === 'Golem_Zap')?.why ?? '') && w.find((x) => x.id === 'Golem_Zap').needs !== 'none',
+      JSON.stringify(w.find((x) => x.id === 'Golem_Zap')));
+    ok('a target the model prices whose armour moved is re-measured, first in the in-game bucket',
+      u('Dummy')?.needs === 'in-game' && u('Dummy').role === 'target' && /a target the model prices \(src\/ names it\) - its mitigation is read from this row and it moved/.test(u('Dummy').why), JSON.stringify(u('Dummy')));
+    ok('a unit a target inherits from, where only a stat its mitigation is not read from moved, is a note that says what moved',
+      u('BaseMob')?.needs === 'none' && /inherited by 2 targets the model prices, among them Dummy, Queen/.test(u('BaseMob').why) && /stats\[attribute=Vitality\] only\)$/.test(u('BaseMob').why),
+      JSON.stringify(u('BaseMob')));
+    ok('a heroic boss is a target, and one whose script alone moved is a note',
+      u('Queen')?.needs === 'none' && /a heroic boss/.test(u('Queen').why) && /\(script only\)$/.test(u('Queen').why), JSON.stringify(u('Queen')));
+    ok('a foe nothing prices and nothing a player owns summons is a note',
+      u('Grunt')?.needs === 'none' && u('Grunt').role === 'foe' && /a foe - no target the model prices is it or inherits from it, and nothing a player owns summons it/.test(u('Grunt').why), JSON.stringify(u('Grunt')));
+    // The same armour change on the base every target inherits: in-game.
+    const armour = workList(diffFingerprints(buildFingerprint(older), buildFingerprint(world({ golem: false, mobArmour: 0.35 }))), world({ golem: false, mobArmour: 0.35 }), { oldCdb: older, srcDir: sdir });
+    ok('...but an Armor line that moves on that base moves every target built on it: in-game',
+      armour.find((x) => x.id === 'BaseMob')?.needs === 'in-game' && /its mitigation is read from this row and it moved/.test(armour.find((x) => x.id === 'BaseMob').why), JSON.stringify(armour.find((x) => x.id === 'BaseMob')));
+    // Without the old rows nothing can say what moved: a target is re-measured
+    // and the class chain is read, never waved through.
+    const blind = workList(d, newer, { srcDir: sdir });
+    const b = (id) => blind.find((x) => x.id === id && x.kind.startsWith('unit-'));
+    ok('without the old rows a target and its bases are re-measured, and the class chain is a model read, saying why',
+      b('BaseMob')?.needs === 'in-game' && b('Queen')?.needs === 'in-game' && b('BaseHero')?.needs === 'model' && /cannot be told without the old rows/.test(b('BaseHero').why) && b('Grunt')?.needs === 'none',
+      JSON.stringify([b('BaseMob'), b('BaseHero')]));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: a list's entries by name, and a row the other side lacks ------------
 // The preview build split Demon_Sigils into four tables per class: paired by
 // position, its first line read as an item "removed" and a table "added" at
@@ -22563,7 +22637,7 @@ if (on) try {
   const imp = w.find((x) => x.id === 'Imp'), sword = w.find((x) => x.id === 'Sword_Start'), dummy = w.find((x) => x.id === 'Dummy');
   ok('a row whose hash moved and whose old and new rows differ in no path is a note, and says how it was written',
     imp?.needs === 'none' && /differ in no path/.test(imp.why) && sword?.needs === 'none' && /keys in another order/.test(sword.why)
-      && dummy?.needs !== 'none' && /stats\[attribute=Armor\]\.specScaling\.armorReduction 0\.3 -> 0\.4/.test(dummy.why), JSON.stringify([imp, sword, dummy]));
+      && !/differ in no path/.test(dummy?.why ?? '') && /^stats\[attribute=Armor\]\.specScaling\.armorReduction 0\.3 -> 0\.4 - /.test(dummy?.why ?? ''), JSON.stringify([imp, sword, dummy]));
   ok('rowPaths reads an absent list and an empty one as the same, and key order as nothing',
     drift.rowPaths({ a: [], b: 1, c: { x: 1, y: 2 } }, { c: { y: 2, x: 1 }, b: 1 }).length === 0
       && drift.rowPaths({ a: [] }, { a: [1] }).length === 1);

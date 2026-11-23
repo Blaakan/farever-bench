@@ -1895,7 +1895,9 @@ export function rowPaths(oldRow, newRow, { cap = 6 } = {}) {
   let more = 0;
   const brief = (v) => {
     if (v === undefined) return undefined;
-    const s = typeof v === 'string' ? v : JSON.stringify(v);
+    // One line: a unit's script is a value too, and its newlines broke the
+    // report's one-item-per-line listing.
+    const s = (typeof v === 'string' ? v : JSON.stringify(v)).replace(/\s+/g, ' ');
     return s.length > 60 ? `${s.slice(0, 57)}...` : s;
   };
   const isObj = (v) => v !== null && typeof v === 'object';
@@ -2082,6 +2084,11 @@ function skillReach(cdb) {
   let skills, units;
   try { skills = cdb.byId('skill'); units = cdb.byId('unit'); } catch { return null; }
   const TOKEN = /[A-Za-z_][A-Za-z0-9_]*/g;
+  // A script names a unit the way it names a skill row, through the table of
+  // its sheet: `requestSummonFoe(Unit.Mage_SparkGolem, ...)`. The preview
+  // build's Spark Golem is summoned from scripts alone, and nothing else in
+  // the data names it.
+  const UNIT_TOKEN = /\bUnit\.([A-Za-z_][A-Za-z0-9_]*)/g;
   const tipCols = (cdb.sheets?.get?.('skill@texts@refs')?.columns ?? [])
     .filter((c) => String(c.typeStr) === '6:skill').map((c) => c.name);
   // Every skill id and unit id a row mentions outside its texts, and (`tips`)
@@ -2092,7 +2099,11 @@ function skillReach(cdb) {
     const sk = new Set(), un = new Set(), tips = new Set();
     const walk = (v, k) => {
       if (typeof v === 'string') {
-        if (k === 'script') { for (const m of v.matchAll(TOKEN)) if (skills.has(m[0])) sk.add(m[0]); return; }
+        if (k === 'script') {
+          for (const m of v.matchAll(TOKEN)) if (skills.has(m[0])) sk.add(m[0]);
+          for (const m of v.matchAll(UNIT_TOKEN)) if (units.has(m[1])) un.add(m[1]);
+          return;
+        }
         if (skills.has(v)) sk.add(v);
         if (k === 'unit' && units.has(v)) un.add(v);
         return;
@@ -2109,7 +2120,9 @@ function skillReach(cdb) {
   const parentsOf = (u) => (Array.isArray(u?.inherit) ? u.inherit : u?.inherit ? [u.inherit] : [])
     .map((p) => (typeof p === 'string' ? p : p?.ref)).filter((p) => typeof p === 'string');
   const isClass = (u) => (u?.talentTrees ?? []).length > 0;
-  const closure = (roots) => {
+  // `unitsOut`, when given, collects every unit the closure reaches through a
+  // skill: unit id -> the skill that names it.
+  const closure = (roots, unitsOut = null) => {
     // skill id -> { root: 'item X', via: parent skill | null }
     const seen = new Map();
     const queue = [];
@@ -2124,6 +2137,7 @@ function skillReach(cdb) {
         for (const u of un) {
           if (unitsSeen.has(u)) continue;
           unitsSeen.add(u);
+          unitsOut?.set(u, id);
           // What a summoned unit casts belongs to the summoner.
           for (const s of refsOf(units.get(u)).sk) visit(s, seen.get(id).root, `${id} > unit ${u}`);
         }
@@ -2160,6 +2174,9 @@ function skillReach(cdb) {
   }
   const skillRef = (sheet) => [...(cdb.sheets ?? [])].some(([name, s]) => (
     name.split('@')[0] === sheet && (s.columns ?? []).some((c) => String(c.typeStr) === '6:skill')));
+  // A unit a kit row names itself - an item that hands out a pet - is the
+  // kit's summon as much as one a kit skill summons.
+  const kitUnitsDirect = new Map();
   for (const [name, s] of cdb.sheets ?? []) {
     if (name.includes('@') || name === 'skill' || name === 'unit' || !skillRef(name)) continue;
     const into = name === 'item' || name === 'itemType' ? kitRoots : otherRoots;
@@ -2167,7 +2184,11 @@ function skillReach(cdb) {
       const { sk, un } = refsOf(row);
       const root = `${name} ${row.id ?? '?'}`;
       if (sk.size) into.push({ ids: [...sk], root });
-      for (const u of un) if (units.has(u)) into.push({ ids: [...refsOf(units.get(u)).sk], root: `${root} > unit ${u}` });
+      for (const u of un) {
+        if (!units.has(u)) continue;
+        into.push({ ids: [...refsOf(units.get(u)).sk], root: `${root} > unit ${u}` });
+        if (into === kitRoots && !kitUnitsDirect.has(u)) kitUnitsDirect.set(u, root);
+      }
     }
   }
   try {
@@ -2180,7 +2201,8 @@ function skillReach(cdb) {
     const name = u.texts?.name ? ` ("${u.texts.name}")` : '';
     foeRoots.push({ ids: [...refsOf(u).sk], root: `unit ${u.id}${name}` });
   }
-  const kit = closure(kitRoots), other = closure(otherRoots), foe = closure(foeRoots);
+  const kitUnits = new Map();
+  const kit = closure(kitRoots, kitUnits), other = closure(otherRoots), foe = closure(foeRoots);
   const chain = (seen, id) => {
     const { root, via } = seen.get(id);
     const hops = [];
@@ -2209,6 +2231,28 @@ function skillReach(cdb) {
   };
   return {
     isClass: (id) => isClass(units.get(id)),
+    // A class, or a unit a class inherits from (BaseHero): the player's own
+    // rows - base stats every character is built on (model.mjs baseStats
+    // walks this chain).
+    onClassChain: (id) => classChain.has(id),
+    // A unit something a player owns summons: the chain to it, or null.
+    kitSummon(id) {
+      if (classChain.has(id)) return null;
+      const by = kitUnits.get(id);
+      if (by && kit.has(by)) return `${chain(kit, by)} > ${by} > unit ${id}`;
+      return kitUnitsDirect.has(id) ? `${kitUnitsDirect.get(id)} > unit ${id}` : null;
+    },
+    // Every unit a unit inherits from, nearest first.
+    ancestors(id) {
+      const out = [], stack = parentsOf(units.get(id)).reverse();
+      while (stack.length) {
+        const cur = stack.pop();
+        if (out.includes(cur) || cur === id || !units.has(cur)) continue;
+        out.push(cur);
+        stack.push(...parentsOf(units.get(cur)).reverse());
+      }
+      return out;
+    },
     // { side: 'kit' | 'other' | 'foe' | 'none', host } - and for 'none', the
     // skill rows that name it (`namedBy`), which may be none either.
     place(id) {
@@ -2325,10 +2369,10 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // old rows loaded.
   const oldRows = (sheet) => { try { return oldCdb?.byId?.(sheet) ?? null; } catch { return null; } };
   const newRows = (sheet) => { try { return cdb.byId(sheet); } catch { return null; } };
-  const pathsOf = (sheet, id) => {
+  const pathsOf = (sheet, id, cap = 6) => {
     const o = oldRows(sheet)?.get(id), n = newRows(sheet)?.get(id);
     if (!o || !n) return null;
-    return rowPaths(coreOf(oldCdb, sheet, o), coreOf(cdb, sheet, n));
+    return rowPaths(coreOf(oldCdb, sheet, o), coreOf(cdb, sheet, n), { cap });
   };
   const withPaths = (item, sheet, id) => {
     const p = pathsOf(sheet, id);
@@ -2420,7 +2464,48 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   const addedClusters = clusters(diff);
   const clusterOf = (id) => addedClusters.find((g) => Object.values(g.sheets).some((ids) => ids.includes(id)))?.token ?? null;
   const unitName = (id) => { const n = newRows('unit')?.get(id)?.texts?.name; return n ? ` ("${n}")` : ''; };
-  // The routing one row earns, beyond what its sheet says.
+  // THE UNITS THE MODEL PRICES AGAINST. A target's mitigation is read off its
+  // row through its inherit chain (damage.mjs armourIntent, mergedStats,
+  // mergedFlags), so a target is: a unit src/ quotes by id in executed code
+  // (the named shortcuts - Dummy, W_Base and the rest), or a heroic boss -
+  // a unit with a heroic loot table (unit.props.heroicLootTable) whose Heroic
+  // the level files do not hold shut (sources.mjs heroicOf, the gate the
+  // `heroic` target is chosen behind) - and every unit one of those inherits
+  // from. Everything else is a foe the bench prices only when someone names it
+  // with --target, and then off the row as it stands.
+  let targetsMemo = null;
+  const targets = () => {
+    if (targetsMemo) return targetsMemo;
+    const direct = new Map(), base = new Map();
+    const quoted = new Set(src ? [...code.matchAll(/['"`]([A-Za-z_][A-Za-z0-9_]*)['"`]/g)].map((m) => m[1]) : []);
+    let heroicOf = null;
+    try { heroicOf = buildSources(cdb).heroicOf; } catch { /* no level files: every authored Heroic counts */ }
+    for (const u of newRows('unit')?.values() ?? []) {
+      if (reach?.onClassChain(u.id)) continue;
+      if (quoted.has(u.id)) direct.set(u.id, 'a target the model prices (src/ names it)');
+      else if (u.props?.heroicLootTable) {
+        let st = null;
+        try { st = heroicOf?.(u.id) ?? null; } catch { st = null; }
+        if (st?.known && st.open === false) continue;
+        direct.set(u.id, 'a heroic boss (a heroic loot table, and a Heroic the level files do not hold shut) - a target the model prices in Heroic');
+      }
+    }
+    for (const t of direct.keys()) for (const a of reach?.ancestors(t) ?? []) (base.get(a) ?? base.set(a, []).get(a)).push(t);
+    return (targetsMemo = { direct, base });
+  };
+  const targetOf = (id) => {
+    const t = targets();
+    if (t.direct.has(id)) return t.direct.get(id);
+    const heirs = t.base.get(id);
+    return heirs ? `inherited by ${heirs.length === 1 ? 'the target' : `${heirs.length} targets the model prices, among them`} ${heirs.slice(0, 3).join(', ')}` : null;
+  };
+  // What a target's mitigation is read from: its Armor and MagicArmor stat
+  // lines (a line paired by position may be either), its flags (crowd-control
+  // immunity, NoHit), its parents, its level and its heroic table.
+  const MITIGATION = /^(stats\[attribute=(Armor|MagicArmor)\]|stats\[\d+\]|stats( \(order\))?$|inherit|flags|lvl|maxLvl|props\.heroicLootTable)/;
+  const classesInheriting = (id) => [...(newRows('unit')?.values() ?? [])].filter((u) => reach.isClass(u.id) && reach.ancestors(u.id).includes(id)).map((u) => u.id);
+  // The routing one row earns, beyond what its sheet says. A unit's third
+  // element is its role, which the report orders the in-game list by.
   const route = (sheet, id, added) => {
     const [needs, why] = sheetNeeds[sheet] ?? ['model', 'a sheet the model reads changed'];
     if (sheet === 'skill') {
@@ -2431,8 +2516,29 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       return [needs, at.host ? `${why} (on ${at.host})` : why];
     }
     if (sheet === 'unit' && reach) {
-      if (reach.isNpc(id)) return ['none', `unit ${id}${unitName(id)} has no skill anywhere on its inherit chain and no stats of its own - an NPC, not something a build fights`];
-      return [needs, `unit ${id}${unitName(id)}: ${why}`];
+      if (reach.isNpc(id)) return ['none', `unit ${id}${unitName(id)} has no skill anywhere on its inherit chain and no stats of its own - an NPC, not something a build fights`, 'npc'];
+      // (A changed class row never gets here: it has its own item.)
+      if (reach.isClass(id)) return ['model', 'a new player class - its skills, base stats and talent trees are all unread', 'class'];
+      const p = added ? null : pathsOf('unit', id, Infinity);
+      const all = p?.some((x) => x.more) ? null : p;
+      if (reach.onClassChain(id)) {
+        const heirs = classesInheriting(id);
+        const what = `the base ${heirs.length > 1 ? `classes ${heirs.join(', ')} inherit` : `${heirs.length ? `class ${heirs[0]}` : 'a player class'} inherits`}`;
+        if (all?.length && all.every((x) => /^stats(\[|$| \()/.test(x.path))) {
+          return ['sheet', `unit ${id}: ${what} - player base stats moved: SHEET check ${ON_THIS_BUILD}`, 'class-base'];
+        }
+        return ['model', `unit ${id}: ${what} - ${added ? 'a new row on the class chain' : all ? 'skills, talent trees or a script moved, not base stats alone' : 'what moved cannot be told without the old rows'}: read it`, 'class-base'];
+      }
+      const summon = reach.kitSummon(id);
+      if (summon) return ['in-game', `unit ${id}${unitName(id)}: a player summon (${summon}) - what it deals or takes moved: a dummy session with its summoner on this build`, 'summon'];
+      const t = targetOf(id);
+      if (t) {
+        if (all && !all.some((x) => MITIGATION.test(x.path))) {
+          return ['none', `unit ${id}${unitName(id)}: ${t} - and nothing its mitigation is read from moved (${[...new Set(all.map((x) => x.path.replace(/^([A-Za-z0-9_]+(\[[^\]]*\])?).*$/, '$1')))].join(', ')} only)`, 'target'];
+        }
+        return ['in-game', `unit ${id}${unitName(id)}: ${t} - its mitigation is read from this row${added ? '' : ' and it moved'}: re-measure it on this build`, 'target'];
+      }
+      return ['none', `unit ${id}${unitName(id)}: a foe - no target the model prices is it or inherits from it, and nothing a player owns summons it (\`--target ${id}\` reads its row as it stands)`, 'foe'];
     }
     if (sheet === 'item' && kindOfItem) {
       const k = kindOfItem(newRows('item')?.get(id));
@@ -2483,8 +2589,8 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       } else if (sheet === 'unit' && reach?.isClass(id)) {
         items.push(blind(withPaths({ kind: 'unit-changed', id, needs: 'model', why: 'a player class row - class skills, base stats or talent trees moved; the talents are listed separately when the fingerprint holds them' }, sheet, id)));
       } else {
-        const [needs, why] = route(sheet, id, false);
-        const item = { kind: `${sheet}-changed`, id, needs: isDev(id) ? 'none' : needs, why: why + devNote(id) };
+        const [needs, why, role] = route(sheet, id, false);
+        const item = { kind: `${sheet}-changed`, id, needs: isDev(id) ? 'none' : needs, why: why + devNote(id), ...(role ? { role } : {}) };
         const p = pathsOf(sheet, id);
         // A row that moved in NOTHING but a flags or enum column is not a
         // SHEET check: the check compares numbers and a flag is not one. What
@@ -2511,8 +2617,8 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     }
     for (const id of d.added) {
       if (sheet === 'skill' && folded.has(id)) continue;
-      const [needs, why] = route(sheet, id, true);
-      items.push({ kind: `${sheet}-added`, id, needs: isDev(id) ? 'none' : needs, why: `new row - ${why}${devNote(id)}` });
+      const [needs, why, role] = route(sheet, id, true);
+      items.push({ kind: `${sheet}-added`, id, needs: isDev(id) ? 'none' : needs, why: `new row - ${why}${devNote(id)}`, ...(role ? { role } : {}) });
     }
     for (const id of d.removed) {
       const at = citedAt(stated, id);

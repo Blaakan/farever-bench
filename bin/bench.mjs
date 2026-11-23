@@ -4077,10 +4077,11 @@ const commands = {
       for (const w of list.slice(0, cap)) console.log(`  [${w.needs}] ${w.kind.padEnd(22)} ${w.id}\n${f.dim('           ' + w.why)}`);
       if (list.length > cap) console.log(f.dim(`  ...and ${list.length - cap} more (all in --json)`));
     };
-    // The SHEET bucket in the order a sheet is built: the tables every item
-    // goes through first (a rarity row prices every item of that rarity),
-    // then the items themselves.
-    const SHEET_ORDER = ['rarity', 'attribute', 'aptitude', 'affix', 'constant', 'item'];
+    // The SHEET bucket in the order a sheet is built: the player base every
+    // class inherits (a unit on the class chain), then the tables every item
+    // goes through (a rarity row prices every item of that rarity), then the
+    // items themselves.
+    const SHEET_ORDER = ['unit', 'rarity', 'attribute', 'aptitude', 'affix', 'constant', 'item'];
     const rank = (w) => { const i = SHEET_ORDER.indexOf(w.kind.split('-')[0]); return i < 0 ? SHEET_ORDER.length : i; };
     const sheetOrdered = [...needsSheet].sort((a, b) => rank(a) - rank(b));
     // Schema items first among the model re-reads: they are few, and each one
@@ -4088,7 +4089,11 @@ const commands = {
     // items next: as few, and each one moves what the search offers.
     const lead = (w) => (w.kind.startsWith('schema-') ? 0 : /^prefabs?-/.test(w.kind) ? 1 : 2);
     const modelOrdered = [...needsModel].sort((a, b) => lead(a) - lead(b));
-    show(needsGame); show(sheetOrdered, 10); show(modelOrdered, 20);
+    // The in-game bucket: the targets every session is measured on first,
+    // then what a player summons, then the rest.
+    const gameLead = (w) => (w.role === 'target' ? 0 : w.role === 'summon' ? 1 : 2);
+    const gameOrdered = [...needsGame].sort((a, b) => gameLead(a) - gameLead(b));
+    show(gameOrdered); show(sheetOrdered, 10); show(modelOrdered, 20);
     const dev = work.filter((w) => / dev\/test row/.test(w.why));
     if (dev.length) console.log(f.warn(`  ${dev.length} rows read like dev/test rows: ${dev.map((w) => w.id).join(', ')}`));
     const todo = work.filter((w) => /named TODO_/.test(w.why));
