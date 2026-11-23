@@ -42,7 +42,8 @@ export const FLAGS = {
   fight: one, fights: one, lookahead: one, 'rotation-file': one,
   // the model's assumptions
   'fervor-scope': one, 'no-fervor-damage': one, 'no-mastery': one, 'tick-source': one,
-  'chain-persists': one, 'behind-fraction': one, 'swing-floor': one, pickups: one,
+  'chain-persists': one, 'behind-fraction': one, 'swing-floor': one, pickups: one, fps: one,
+  'spark-surge': one, 'spark-cube': one,
   // the search
   restarts: one, 'no-empty': one,
   // profiles, weapons, rotation, layouts

@@ -28,6 +28,8 @@ import { slugOf, endpoints, normalize, translate } from '../src/questlog.mjs';
 import {
   aggregate, sessions, snapshots, streamCapture, resolveCapture, captureEra, bootFacts,
   describeMissingCapture, describeOtherCaptures, buildDiff, snapshotAt, mechanicEvidence, poolAt, openingState, stretches, parseExtra,
+  freeFrame,
+  statusHits,
 } from '../src/capture.mjs';
 import {
   compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, replaySchedule,
@@ -43,6 +45,7 @@ import {
   acceptedBuild, acceptedStampPath, loadAcceptedStamp, syncAcceptedStamp,
   acceptedRowsPath, saveAcceptedRows, loadAcceptedRows,
   deferredCitations, rowLines, fingerprintAgainst,
+  installLevelsSha,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -495,7 +498,7 @@ const DEFAULT_LOOKAHEAD = 8;
 //
 // Everything the envelope recorded becomes a DEFAULT, so re-reading a file
 // reproduces the run it came from, and any flag you pass still wins.
-export const ENVELOPE_KEYS = ['goal', 'weights', 'target', 'fervorScope', 'tickSource', 'stars', 'rank', 'level', 'mix'];
+export const ENVELOPE_KEYS = ['goal', 'weights', 'target', 'fervorScope', 'tickSource', 'stars', 'rank', 'level', 'mix', 'fps'];
 
 function readBuildFile(args) {
   if (typeof args.flags.build !== 'string') return null;
@@ -565,9 +568,25 @@ function commonSetup(args) {
     assume.pickupShare = args.flags.pickups === true ? NaN : Number(args.flags.pickups);
     if (!(assume.pickupShare >= 0 && assume.pickupShare <= 1)) die('--pickups needs 0..1 (the share of the drops you walk into)');
   }
+  // Spark Surge: pressed whenever its gauge is full, and/or one Spark Cube at
+  // the pull. Neither is in a number unless asked (engine.mjs DEFAULT_ASSUME;
+  // `bench audit` says why).
+  if (args.flags['spark-surge']) assume.sparkSurge = true;
+  if (args.flags['spark-cube']) assume.sparkCube = true;
   if (args.flags['swing-floor'] != null && args.flags['swing-floor'] !== true) {
     assume.swingFloor = Number(args.flags['swing-floor']);
     if (!Number.isFinite(assume.swingFloor) || assume.swingFloor < 0) die('--swing-floor needs a number of seconds');
+  }
+  // The frame rate the hero is played at: a cast holds the hero 1.5 frames
+  // past its authored span (damage.mjs `frameCost`, and `stepLate` where a
+  // step's clock ends the hold). Default 60 (engine.mjs
+  // DEFAULT_ASSUME); 0 prices the authored clock alone. Saved with the build
+  // like the fervor scope: a file written at one rate is re-read at it.
+  if (Number.isFinite(env.fps) && env.fps >= 0) assume.fps = env.fps;
+  if (args.flags.fps != null) {
+    if (args.flags.fps === true) die('--fps needs a value (frames a second, 0 for none)');
+    assume.fps = Number(args.flags.fps);
+    if (!Number.isFinite(assume.fps) || assume.fps < 0) die('--fps needs a number of frames a second (0 for the authored clock alone)');
   }
 
   // The fight the numbers are computed over. Every one of these is an input,
@@ -1308,7 +1327,8 @@ const commands = {
       ]), { align: [null, null, null, 'r', 'r', 'r'] }));
     if (anyRaised) {
       console.log(f.dim('\nLVL: the level an unpinned piece is priced at. "N (row n)": the row authors level n and the piece is priced at N - a weapon '
-        + 'or worn armour as a drop at yours, its row level being a floor, or a piece every source of which makes it higher '
+        + 'or worn armour as a drop at yours, its row level being a floor, a world-loot piece as one up to the top of the band '
+        + 'world loot makes it in, or a piece every source of which makes it higher '
         + '(--drops authored prices a drop at n; --pin <slot>=<item>^n names one instance).'));
     }
     if (anyInfusable) {
@@ -1520,6 +1540,7 @@ const commands = {
         target: s.targetName, targetLabel: target.name,
         fervorScope: s.engine.opts.assume.fervorScope,
         tickSource: s.engine.opts.assume.tickSource,
+        fps: s.engine.opts.assume.fps,
         stars: s.stars, rank: s.rank, level: s.level, mix: s.mix,
         rarityRoll: s.rarityRoll,
         fight: s.fight.seconds, fights: s.fight.count, targets: s.fight.targets,
@@ -2072,6 +2093,7 @@ const commands = {
       goal: s.goal, weights: s.weights, target: s.targetName, targetLabel: target.name,
       fervorScope: s.engine.opts.assume.fervorScope,
       tickSource: s.engine.opts.assume.tickSource,
+      fps: s.engine.opts.assume.fps,
       stars: s.stars, rank: s.rank, level: s.level, mix: s.mix,
       rarityRoll: s.rarityRoll,
       fight: s.fight.seconds, fights: s.fight.count, targets: s.fight.targets,
@@ -2578,6 +2600,7 @@ const commands = {
         goal: s.goal, weights: s.weights, target: s.targetName, targetLabel: target.name,
         fervorScope: s.engine.opts.assume.fervorScope,
         tickSource: s.engine.opts.assume.tickSource,
+        fps: s.engine.opts.assume.fps,
         stars: s.stars, rank: s.rank, level: s.level, mix: s.mix, rarityRoll: s.rarityRoll,
         fight: s.fight.seconds, fights: s.fight.count, targets: s.fight.targets,
         targetHealth: s.fight.targetHealth,
@@ -2911,10 +2934,14 @@ const commands = {
       // fingerprint: it can say whether the game moved, and nothing more.
       const stamp = loadAcceptedStamp(repoRoot);
       if (stamp) {
-        const acc = acceptedBuild(repoRoot, cdb.meta);
+        // (The level files too, which this command can afford to read.)
+        const levelsHere = installLevelsSha(cdb);
+        const acc = acceptedBuild(repoRoot, cdb.meta, levelsHere);
         console.log(`This copy carries no model/fingerprint.json - a download ships the accepted build's hashes only (${acceptedStampPath(repoRoot)}).`);
-        console.log(`  the model was accepted on ${String(stamp.at).slice(0, 10)}: cdb ${String(stamp.cdbSha).slice(0, 12)}  boot ${String(stamp.bootSha ?? '').slice(0, 12) || 'n/a'}`);
-        console.log(`  this install:                       cdb ${cdb.meta.cdbSha.slice(0, 12)}  boot ${cdb.meta.bootSha?.slice(0, 12) ?? 'n/a'}`);
+        console.log(`  the model was accepted on ${String(stamp.at).slice(0, 10)}: cdb ${String(stamp.cdbSha).slice(0, 12)}  boot ${String(stamp.bootSha ?? '').slice(0, 12) || 'n/a'}`
+          + `  levels ${String(stamp.levelsSha ?? '').slice(0, 12) || 'n/a'}`);
+        console.log(`  this install:                       cdb ${cdb.meta.cdbSha.slice(0, 12)}  boot ${cdb.meta.bootSha?.slice(0, 12) ?? 'n/a'}`
+          + `  levels ${levelsHere?.slice(0, 12) ?? 'n/a'}`);
         console.log(acc?.same
           ? '  The same build: every number is computed on the data the model was accepted on.'
           : f.warn('  NOT the same build: the game was patched after this copy was released. What changed can only be listed from a clone of the repository (it holds the fingerprint) - or wait for a release accepted on the new build.'));
@@ -3069,7 +3096,8 @@ const commands = {
     }
     console.log('');
     console.log(f.bold(`DRIFT since ${stored.at}`)
-      + f.dim(`  cdb ${diff.cdbChanged ? 'CHANGED' : 'same'}, boot ${stored.bootSha == null ? 'n/a' : diff.bootChanged ? 'CHANGED' : 'same'}`));
+      + f.dim(`  cdb ${diff.cdbChanged ? 'CHANGED' : 'same'}, boot ${stored.bootSha == null ? 'n/a' : diff.bootChanged ? 'CHANGED' : 'same'}`
+        + `, level files ${diff.prefabs.unknown && !diff.prefabs.changed ? 'n/a' : diff.prefabsChanged ? 'CHANGED' : 'same'}`));
     // A skill row's script has its own hash and its own line, so a row that
     // changed in its script alone is neither "changed in substance" nor
     // "cosmetic": it is counted with the scripts.
@@ -3099,6 +3127,34 @@ const commands = {
       console.log(f.dim(`  ${'unread'.padEnd(12)} sheets nothing reads are not in the stored fingerprint - recorded on --accept`));
     } else if (diff.othersChanged.length) {
       console.log(`  ${'unread'.padEnd(12)} sheets nothing in the bench reads changed: ${diff.othersChanged.join(', ')}`);
+    }
+    // The level files: what the search reads there and data.cdb does not
+    // hold - a Heroic's release, a merchant's list. Every gate that moved is
+    // named here, whatever the work list's length cuts off.
+    const pd = diff.prefabs;
+    if (pd.unread?.was && !pd.unread.now) {
+      console.log(f.warn(`  ${'levels'.padEnd(12)} the accepted build's level files were read and this install's cannot be: ${pd.unread.nowWhy} - nothing in them is judged`));
+    } else if (pd.unknown) {
+      // Each side says its own reason. Under --against nothing is accepted
+      // (the gate above), so the record comes from the next --accept on an
+      // install, and a copy is diffed against that record from then on.
+      const was = pd.unread && !pd.unread.was ? `the stored side read no level files (${pd.unread.wasWhy ?? 'no reason given'})` : 'the level files are not in the stored fingerprint';
+      const now = pd.unread && !pd.unread.now ? `, nor can this install's be read (${pd.unread.nowWhy ?? 'no reason given'})` : '';
+      console.log(f.dim(`  ${'levels'.padEnd(12)} ${was}${now}`
+        + (args.flags.against ? ' - and the committed fingerprint records none yet: the next --accept on an install records them, and --against diffs against that record from then on'
+          : ' - recorded on --accept, diffed from then on')
+        + ' (a Heroic\'s release, a merchant\'s list or a chest\'s table moving there is invisible in this report)'));
+    } else if (pd.changed) {
+      const n = (d) => d.added.length + d.removed.length + d.changed.length;
+      console.log(`  ${'levels'.padEnd(12)} ${n(pd.gates)} release gate${n(pd.gates) === 1 ? '' : 's'} moved, ${n(pd.shops)} shop list${n(pd.shops) === 1 ? '' : 's'}, ${n(pd.levels)} level${n(pd.levels) === 1 ? '' : 's'} in what they name`
+        + (n(pd.statusEnum) ? `, the release-status enum` : '')
+        + (pd.since ? f.dim(`  against the accepted build's level files (${String(pd.since).slice(0, 10)}) - the copy it is diffed against holds none`) : ''));
+      const at = (key) => key.lastIndexOf(' ');
+      const named = (key) => { const row = key.slice(0, at(key)); return pd.names?.[row] ? `${pd.names[row]} (${row})` : row; };
+      const said = (key) => (key.slice(at(key) + 1) === 'heroicReleaseStatus' ? `the Heroic of ${named(key)}` : `${named(key)} ${key.slice(at(key) + 1)}`);
+      for (const c of pd.gates.changed) console.log(`    ~ ${said(c.key)}  ${c.from} -> ${c.to}`);
+      for (const c of pd.gates.added) console.log(`    + ${said(c.key)}  ${c.to}`);
+      for (const c of pd.gates.removed) console.log(`    - ${said(c.key)}  (was ${c.from})`);
     }
     // Schema: what the row hashes cannot see - a column or an enum case that
     // appeared. The readers decode those by name, so a new case is silent.
@@ -3198,8 +3254,10 @@ const commands = {
     const rank = (w) => { const i = SHEET_ORDER.indexOf(w.kind.split('-')[0]); return i < 0 ? SHEET_ORDER.length : i; };
     const sheetOrdered = [...needsSheet].sort((a, b) => rank(a) - rank(b));
     // Schema items first among the model re-reads: they are few, and each one
-    // is a whole kind of thing the readers cannot see yet.
-    const modelOrdered = [...needsModel.filter((w) => w.kind.startsWith('schema-')), ...needsModel.filter((w) => !w.kind.startsWith('schema-'))];
+    // is a whole kind of thing the readers cannot see yet. The level files'
+    // items next: as few, and each one moves what the search offers.
+    const lead = (w) => (w.kind.startsWith('schema-') ? 0 : /^prefabs?-/.test(w.kind) ? 1 : 2);
+    const modelOrdered = [...needsModel].sort((a, b) => lead(a) - lead(b));
     show(needsGame); show(sheetOrdered, 10); show(modelOrdered, 20);
     const dev = work.filter((w) => / dev\/test row/.test(w.why));
     if (dev.length) console.log(f.warn(`  ${dev.length} rows read like dev/test rows: ${dev.map((w) => w.id).join(', ')}`));
@@ -3638,6 +3696,35 @@ const commands = {
     // One list of ranges from here on, whichever way the window was arrived at.
     windows ??= [{ from: since, to: until }];
     const inWindow = (ts) => windows.some((w) => ts >= (w.from ?? -Infinity) && ts <= (w.to ?? Infinity));
+    // THE FRAME the window was played at. A cast holds the hero 1.5 frames past
+    // its span (damage.mjs `frameCost`), and the frame is the machine's and the
+    // sitting's: the 2026-10-13 Rogue ran a Free state of 16.6ms in the first
+    // sitting and 9.8 in the second, and the default 60 frames a second would
+    // price the second's chain 2.5% slow. So the window is priced at the frame
+    // its own rows show - the mean Free state before the hero's next action,
+    // over at least 20 of them - unless --fps names one; the whole run starts
+    // over at that rate, the engine's every occupancy carrying it. A window
+    // too short to read its own takes the frame of the sitting it was played
+    // in (capture.mjs freeFrame `sitting`), and only a sitting with none
+    // either falls back to the engine's default.
+    const frameSeen = args.frameSeen ?? await freeFrame(capturePath, { source: character, windows });
+    const frameRead = frameSeen.n >= 20 ? frameSeen : frameSeen.sitting?.n >= 20 ? frameSeen.sitting : null;
+    if (args.flags.fps == null && frameRead) {
+      return commands.verify({ ...args, flags: { ...args.flags, fps: String(1000 / frameRead.meanMs) }, frameSeen });
+    }
+    const frameFrom = args.frameSeen ? (frameSeen.n >= 20 ? 'capture' : 'sitting') : args.flags.fps == null ? 'default' : 'given';
+    const pricedFrame = engine.combat.clock.fps > 0
+      ? `${+engine.combat.clock.fps.toFixed(1)} a second priced (${{ capture: 'the capture\'s own', sitting: 'the sitting\'s', default: 'the default', given: 'given' }[frameFrom]}), `
+        + 'every cast holding the hero 1.5 frames past its span (a frame more where a step that starts with it holds it, half a frame where one that starts later does)'
+      : 'none priced (--fps 0: the authored clock alone)';
+    const frameNote = `frame: ${pricedFrame}; ` + (frameSeen.n >= 20
+      ? `the window's rows show a Free state of ${frameSeen.meanMs.toFixed(1)}ms before ${frameSeen.n.toLocaleString()} actions `
+        + `(${+(1000 / frameSeen.meanMs).toFixed(1)} a second)`
+      : `the window holds ${frameSeen.n} Free state${frameSeen.n === 1 ? '' : 's'} before an action, too few to read its own`
+        + (frameSeen.sitting?.n >= 20
+          ? `; the sitting it was played in shows ${frameSeen.sitting.meanMs.toFixed(1)}ms before ${frameSeen.sitting.n.toLocaleString()} `
+            + `(${+(1000 / frameSeen.sitting.meanMs).toFixed(1)} a second)`
+          : ''));
     // WHICH INSTANCE of the unit. The model fights one target; three yard
     // dummies are three, and what a rotation lands on the two it is not
     // fighting (Acidic Splatter spreads to the enemies around the one hit,
@@ -3769,6 +3856,36 @@ const commands = {
       source: character, event: 'press', groupBy: 'skill', windows,
     });
     const pressed = new Set(pressAgg.groups.map((g) => g.key));
+    // THE CLASS BAR, which no snapshot row carries: the probe writes the
+    // weapons' skills (snap_wskill, snap_arsenal) and the runes, and not the
+    // class skills slotted. So the model's bar was its own default, and a
+    // class skill the window PRESSED and the default left off was in no fight
+    // and in no replay - Urge to Kill, pressed twenty times in the Rogue's
+    // sixteen talent steps of 2026-10-13 (the default bar holds Shadowstep,
+    // Smoke Bomb, Death Mark and Knives Tempest), and with it every point it
+    // hands out and every Finisher its window allows. A skill that was
+    // pressed was on the bar: the window's class presses are slotted first,
+    // and what is left of the default fills the rest (`--skills
+    // classskills=<a,b,...>` names the bar outright, and is then left alone).
+    if (snap && pressed.size) {
+      const pool = engine.plan.pools(built.loadout).find((p) => p.kind === 'class');
+      const pressedClass = pool ? [...pressed].filter((id) => pool.options.includes(id)) : [];
+      if (pool && !(built.loadout.skills?.[pool.key]?.length) && pressedClass.length) {
+        const rest = (engine.plan.defaultSelection(built.loadout)[pool.key] ?? []).filter((id) => !pressedClass.includes(id));
+        const fill = [...pressedClass, ...rest].slice(0, pool.slots);
+        built.loadout.skills = { ...(built.loadout.skills ?? {}), [pool.key]: fill };
+        const nameOf = (id) => engine.cdb.byId('skill').get(id)?.texts?.name ?? id;
+        const dropped = pressedClass.slice(pool.slots);
+        poolFacts.push({
+          key: pool.key, label: pool.label, how: 'pressed', fill,
+          note: `${pool.label}: the snapshot does not say what the ${pool.slots} slots hold; the ${Math.min(pressedClass.length, pool.slots)} this window pressed are slotted `
+            + `(${pressedClass.slice(0, pool.slots).map(nameOf).join(', ')})`
+            + (dropped.length ? ` and ${dropped.length} more it pressed do not fit` : '')
+            + (fill.length > pressedClass.length ? `, the rest as the model fills it (${fill.slice(pressedClass.length).map(nameOf).join(', ')})` : '')
+            + `. --skills ${pool.label.replace(/\s+/g, '')}=<a,b,...> names them outright.`,
+        });
+      }
+    }
     // NO PRESS ROW IS AN ANSWER TOO, where the log writes them. A window
     // opened by a session row was written by probe v10 or later, which logs
     // every press - and a held basic chain writes none (2026-10-13: sixty
@@ -3865,10 +3982,14 @@ const commands = {
           if (a.via && (pressed.has(a.via) || allowed.has(a.via))) allowed.add(a.prof.id);
         }
       } catch { /* the rotation still resolves inside evaluate */ }
-      policy = ({ ready, actives }) => {
+      // A SET of presses, not a sequence (`pressSet`): the fight still makes
+      // the choices the set does not, as the model's own does - when to
+      // spend a pool inside a window that answers its spender's cooldown
+      // (sim.mjs `spendChoice`).
+      policy = Object.assign(({ ready, actives }) => {
         for (const i of ready) if (allowed.has(actives[i].prof.id)) return i;
         return -1;
-      };
+      }, { pressSet: true });
     } else if (nothingPressed) {
       policy = () => -1;
     }
@@ -4054,6 +4175,62 @@ const commands = {
       for (const g of ev.conduitRamps ?? []) {
         stateMixes.push({ kind: 'ramp', id: g.id, name: nameOf(g.id), mean: g.mean, cap: g.cap });
       }
+      // A stack the fight counts: each hit is priced at the count standing
+      // when it lands, which the window's own hits stood at in their own mix.
+      for (const s of ev.throughput?.stackBuffs ?? []) {
+        if (!(s.cap - s.mean > 0.005)) continue;
+        stateMixes.push({ kind: 'counted', id: s.status, name: s.name ?? nameOf(s.status), mean: s.mean, cap: s.cap });
+      }
+      // A CONTROL ON THE TARGET a line's hits read (a rider gated on one -
+      // Domination on every hit, Chaotic Distorsion on its own, a Slow for
+      // Pyroclasm and Riptide): the fight holds each control it lands as a
+      // window on the foe and prices each press or swing at what stands at
+      // its hit (sim.mjs "CROWD CONTROL ON THE FOE"), so a reader's line is
+      // a mix of hits inside one and outside - how many, by the model's
+      // fight, per line the window has a row for (`crowdControl.hits`).
+      {
+        const cc = ev.throughput?.crowdControl;
+        const entries = [...(ev.rotation?.active ?? []), ...(ev.rotation?.filler ?? []), ...(ev.rotation?.triggered ?? [])];
+        const readers = [
+          ...(ev.rotation?.ownerRiders ?? []).filter((rd) => rd.gate === 'cc')
+            .map((rd) => ({ id: rd.from, name: rd.name ?? nameOf(rd.from), ccType: rd.ccType ?? null, lines: null })),
+          ...entries.flatMap((e) => (e.prof.runeDamage ?? []).filter((rd) => rd.gate === 'cc' && !rd.ownerWide)
+            .map((rd) => ({ id: e.prof.id, name: e.prof.name ?? nameOf(e.prof.id), ccType: rd.ccType ?? null, lines: [e.prof.id] }))),
+        ];
+        // ...and the window's own: each of its rows of those lines against the
+        // controls standing on the instance it landed on (capture.mjs
+        // `statusHits`, on the target) - the statuses of the controls the
+        // model's fight landed, whoever applied them in the window, as the
+        // game asks the target.
+        // (The controls the build can land, where its fight landed none - a
+        // window that pressed nothing plays the chain alone.)
+        const runesHeld = new Set(ev.rotation?.runes ?? []);
+        const statusesOf = (r) => [...new Set([
+          ...(cc?.windows ?? []).map((w) => ({ status: w.status, types: w.types ?? [] })),
+          ...entries.flatMap((e) => engine.plan.crowdControlOf(e.via ?? String(e.prof.id).split('#')[0], { rank, runes: runesHeld })
+            .map((c) => ({ status: c.status, types: c.types ?? [] }))),
+        ].filter((w) => w.status && (!r.ccType || w.types.includes(r.ccType))).map((w) => w.status))];
+        for (const r of cc?.hits ? readers : []) {
+          const lines = Object.entries(cc.hits)
+            .filter(([id, h]) => (r.lines ? r.lines.includes(id) : true) && inLedger.has(String(id).split('#')[0]) && h.hits > 0)
+            .map(([id, h]) => ({ id, name: nameOf(String(id).split('#')[0]), hits: h.hits, under: r.ccType ? (h.byType?.[r.ccType] ?? 0) : h.any }));
+          if (!lines.length) continue;
+          const sts = statusesOf(r);
+          let got = null;
+          if (sts.length) {
+            try { got = await statusHits(capturePath, { source: character, target: wantArchetype, windows, statuses: sts, on: 'target' }); } catch { got = null; }
+          }
+          for (const x of lines) {
+            const w = got?.bySkill?.[String(x.id).split('#')[0]];
+            x.window = w ? { hits: w.hits, under: w.any } : null;
+            // A cast whose own hits land inside the control it applies is
+            // priced inside it by the one reader of its own (`ccOwn`), not by
+            // a window the fight held: said apart, not counted as outside.
+            x.own = !!engine.plan.ownCrowdControlOf(String(x.id).split('#')[0], { rank, runes: new Set(ev.rotation?.runes ?? []) });
+          }
+          stateMixes.push({ kind: 'control', id: r.id, name: r.name, ccType: r.ccType, statuses: sts, lines });
+        }
+      }
       // The side perks, when the window holds a base attack for them to ride
       // (BaseSkill.isBasicAttack@6152: skill types Attack..Attack4).
       const skillTypes = engine.cdb.enumValues('skill', 'type');
@@ -4145,6 +4322,41 @@ const commands = {
         }
       }
     }
+    // WHAT A PRESSED SELF-BUFF STOOD AT, on both sides. The model's fight
+    // presses a self-buff whenever it is ready; the window may have pressed
+    // it a handful of times in an hour of blocks. Each status a press of the
+    // model's fight put up on the character (sim.mjs `selfBuffs`) is named
+    // with the share of the window's hits it stood at in the capture
+    // (capture.mjs `statusHits`) beside the share of the model's fight it
+    // stood: a buff the fight holds far longer than the window did prices
+    // every line it rides above the rows by that mix, before any formula.
+    let selfBuffFacts = [];
+    {
+      const held = (ev.throughput?.selfBuffs ?? []).filter((b) => b.seconds > 0);
+      if (held.length) {
+        let got = null;
+        try {
+          got = await statusHits(capturePath, { source: character, target: wantArchetype, windows, statuses: held.map((b) => b.status) });
+        } catch { got = null; }
+        const nameOf = (id) => engine.cdb.byId('skill').get(id)?.texts?.name ?? id;
+        if (got?.hits > 0) {
+          selfBuffFacts = held.map((b) => ({
+            status: b.status, name: nameOf(b.status) === b.status ? (b.name ?? b.status) : nameOf(b.status),
+            from: b.from, fromName: b.from ? nameOf(b.from) : null,
+            hits: got.statuses[b.status]?.hits ?? 0, of: got.hits, applications: got.statuses[b.status]?.applications ?? 0,
+            capture: (got.statuses[b.status]?.hits ?? 0) / got.hits, model: b.uptime,
+          }));
+        }
+      }
+    }
+    const pct1 = (x) => `${(100 * x).toFixed(1)}%`;
+    const selfBuffNote = selfBuffFacts.length
+      ? 'PRESSED SELF-BUFFS, the window against the model\'s fight: '
+        + selfBuffFacts.map((b) => `${b.name} stood at ${pct1(b.capture)} of the window's hits (${b.hits} of ${b.of}, `
+          + `${b.applications} application${b.applications === 1 ? '' : 's'}) and ${pct1(b.model)} of the model's fight`).join('; ')
+        + '.' + (selfBuffFacts.some((b) => b.model > b.capture * 1.5 + 0.02)
+          ? ' Where the fight holds a buff longer than the window did, every line it rides reads above the rows by that mix.' : '')
+      : null;
     // THE SAME BUILD, WRITTEN AGAIN. The probe writes a snapshot at every
     // login as well as at every change, so the span of the snapshot chosen
     // above can stop where the same build goes on: the Warrior's second
@@ -4178,6 +4390,10 @@ const commands = {
         // fewer than half of those that press - PER-HIT then mixes states).
         // Null when the window is one stretch, or the log holds no press.
         span: spanFacts,
+        // Each self-buff a press of the model's fight put up: the share of
+        // the window's hits it stood at in the capture against the share of
+        // the model's fight it stood (`capture`, `model`).
+        selfBuffs: selfBuffFacts,
         // Neighbouring snapshots that are the same build as the one whose
         // span is the window, with the rows each holds: not in this ledger.
         sameBuild,
@@ -4202,6 +4418,10 @@ const commands = {
         // No hit of the build's base-attack chain in the window: the model
         // stood still between presses.
         holdChain: holdChain || nothingToPlay,
+        // The frame rate priced, and the Free states the window's rows show
+        // (their mean is the frame verify prices at when --fps is not given;
+        // `seen.sitting`'s, when the window holds too few - `from` says which).
+        frame: { fps: engine.combat.clock.fps, seen: frameSeen, from: frameFrom },
         // ...and what was priced as down for it: every timed status on the
         // character that is not a pressed skill's own - a swing's, and also
         // a proc's or a conduit's (bench audit, "with the chain held").
@@ -4351,6 +4571,7 @@ const commands = {
     // and nothing for the capture left the one number a reader came for to
     // be worked out by hand - and it was worked out against three dummies.
     const rate = cmp.totals.rate;
+    console.log(f.dim(frameNote));
     console.log(f.dim(`capture: ${cap.matched.toLocaleString()} events over ${cap.groups.length} skills`
       + (rate ? `, ${rate.liveDps.toFixed(1)} damage a second over the ${rate.liveSeconds.toFixed(1)}s it was in play` : '')
       + `   model: ${ev.throughput.dps.toFixed(1)} dps${rate ? ` over a ${rate.modelSeconds.toFixed(1).replace(/\.0$/, '')}s fight` : ''}`));
@@ -4395,6 +4616,7 @@ const commands = {
     const n = (x, d = 1) => (x === null || x === undefined ? '-' : x.toFixed(d));
     const sd = (x) => (x === null || x === undefined ? '-' : `${x > 0 ? '+' : ''}${(100 * x).toFixed(1)}%`);
     if (spanNote) console.log(f.warn(spanNote) + '\n');
+    if (selfBuffNote) console.log((selfBuffFacts.some((b) => b.model > b.capture * 1.5 + 0.02) ? f.warn(selfBuffNote) : f.dim(selfBuffNote)) + '\n');
     console.log(
 f.dim('SKILL'.padEnd(38) + 'STATUS'.padEnd(9) + 'MODEL'.padStart(8) + 'LIVE'.padStart(8)
         + 'PER-HIT'.padStart(9) + 'SHARE'.padStart(8) + 'RATE'.padStart(8) + 'HITS'.padStart(8) + 'CRIT'.padStart(7))
@@ -4543,7 +4765,10 @@ f.dim('SKILL'.padEnd(38) + 'STATUS'.padEnd(9) + 'MODEL'.padStart(8) + 'LIVE'.pad
       + 'A disagreement there is a formula error or a STATE - something the hit found standing,\n'
       + 'which the window holds in one mix and the model\'s fight in another: a charge level, a\n'
       + 'buff\'s stack count, a register another press had spent, the side of the target you\n'
-      + 'stood on. Over a few hits it is also the die: which of them happened to crit. It is the\n'
+      + 'stood on. The model\'s mix is its own fight\'s press order, so it moves with anything\n'
+      + 'that moves a press - the frame rate it was priced at (--fps) among them; --replay\n'
+      + 'prices the recorded presses instead.\n'
+      + 'Over a few hits it is also the die: which of them happened to crit. It is the\n'
       + 'formula only where the ORDINARY and CRITICAL halves (--split) disagree on a window that\n'
       + 'is one state: one block of play (--window <from>..<to>, or --since / --until), played\n'
       + 'as it was pressed (--replay) or for as long as it lasted (--fight <s>).\n'
@@ -4556,7 +4781,16 @@ f.dim('SKILL'.padEnd(38) + 'STATUS'.padEnd(9) + 'MODEL'.padStart(8) + 'LIVE'.pad
             : m.kind === 'side'
               ? `  A base attack landed from behind the target takes +${Math.round(m.amount * 100)}% (the upgrade perk of ${m.weapons.map((w) => w.name).join(' and of ')}), and the model\n`
                 + `  bills it on ${Math.round(m.fraction * 100)}% of the swings: a window fought from one side holds all of them or none - --behind-fraction 1 from behind, 0 from the front.\n`
-              : `  ${m.name} is priced at ${m.mean.toFixed(1)} of its ${m.cap} stacks, the mean over the model's fight: a hit landed at another count is off by the difference.\n`)).join('')
+              : m.kind === 'counted'
+                ? `  ${m.name} is counted: each hit is priced at the count the model's fight holds when it lands, ${m.mean.toFixed(m.cap > 1 ? 1 : 2)} of its ${m.cap} stack${m.cap === 1 ? '' : 's'}\n`
+                  + `  on average over that fight, from cold - a window whose hits stood at another count (several cold starts, a long press) reads the difference.\n`
+              : m.kind === 'control'
+                ? `  ${m.name} pays only on a target ${m.ccType ? `under a ${m.ccType}` : 'under crowd control'}, and each line it rides is a mix of hits inside one and outside -\n`
+                  + `  model / window: ${m.lines.map((x) => `${x.name} ${x.own ? 'own' : `${+x.under.toFixed(1)} of ${+x.hits.toFixed(1)}`} / `
+                    + (x.window ? `${x.window.under} of ${x.window.hits}` : '-')).join(', ')}\n`
+                  + `  (the model's presses and swings priced inside a control another of its casts landed - 'own': its hits land inside its own;\n`
+                  + `  the window's rows on a target wearing ${m.statuses.join(', ') || 'one'}).\n`
+                : `  ${m.name} is priced at ${m.mean.toFixed(1)} of its ${m.cap} stacks, the mean over the model's fight: a hit landed at another count is off by the difference.\n`)).join('')
         : '')
       + (spanFacts?.mixed
         ? 'This window is several stretches that were not played alike (see above the table):\n'
@@ -4974,18 +5208,39 @@ Common flags
                           lands and is not a measurement - a build that holds
                           such a passive says what rides on it, and bench
                           audit names the rows and their numbers
+  --spark-surge           play Spark Surge, pressed the moment its gauge is
+                          full: 10 particles a first hit to 100, then 20s
+                          that bank 20% of your damage and pay it back as Raw
+                          damage at the end. Off by default: the gauge's skill
+                          sits on no class's own unit row (bench audit)
+  --spark-cube            use one Spark Cube at the pull (the same 20s; one
+                          charge, refilled at an Obelisk). Off by default
   --drops <s>            authored | scaled   (default scaled)
                           whether an unpinned WEAPON or piece of WORN ARMOUR
                           is priced at its own row's level or as a drop at
                           yours, the row's level then being a floor (measured:
                           armour whose row authors level 1 logs 25 on a
-                          level-25 character). Necks, rings, trinkets and
-                          whatever is crafted are priced at their row's level
-                          either way - for a dropped necklace that is an
-                          assumption the capture does not hold (bench audit).
+                          level-25 character). A neck or ring that is not
+                          crafted is world loot, and so is some armour: made
+                          only within a band of its row's level, so scaled it
+                          stands at yours up to that band's top (a level-15
+                          necklace at 17, as the capture logged; a level-2
+                          chest at 4; bench audit says what is inferred).
+                          Whatever is crafted keeps its row's level either way.
                           Only a weapon rolls its rarity
   --swing-floor <s>       the measured floor on a chain link's swing period
                           (default 0; --swing-floor 0.7 restores the old read)
+  --fps <n>               the frame rate you play at (default 60). Every cast
+                          ends on a frame and the next starts on the frame
+                          after, 1.5 frames a cast, a frame more where a
+                          step that starts with it holds it and half a
+                          frame where one that starts later does (measured on the
+                          dummies: 4.9% on a dagger chain at 102 fps, 8.4%
+                          at 60); 0 prices every span as its rows author it
+                          with no frame (not an older tree's numbers). The game's
+                          own Framerate setting is a cap, not the rate you
+                          reach. bench verify prices a window at the frame
+                          its capture ran at, and --json records the rate
   --build <file.json>     start from a saved build - either a bare loadout or
                           the envelope --json writes, whose recorded goal,
                           target, level, fight and pins become the defaults

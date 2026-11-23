@@ -364,7 +364,7 @@ try {
     const WEAPON_SLOTS = new Set(['Slot_Weapon1', 'Slot_Weapon2', 'Slot_OffhandWeapon']);
     const phantom = [], unsorted = [], noRange = [], offKey = [];
     const noLevel = { rows: 0, crafted: 0, off: [] };
-    let gearRows = 0, weaponRows = 0, spreads = 0, pricedLow = 0;
+    let gearRows = 0, weaponRows = 0, spreads = 0, pricedLow = 0, banded = 0;
     let mageHeads = null;
     // The level the server PRICES a row at when the request names no instance
     // level - asked of /api/tooltip/item rather than read back off the catalog
@@ -416,6 +416,7 @@ try {
             offKey.push(`${cls} ${slot} ${r.id}: range ${JSON.stringify(r.levelRange)}, levelScales ${r.levelScales}, priced at ${lvl}`);
           }
           if (lvl < r.levelRange?.[1]) pricedLow++;
+          if (r.levelRange?.[1] > r.levelRange?.[0]) banded++;
           // A row that authors no level is priced at the character's, which
           // is the one thing the picker prints for it ("at your level"). It
           // may not print "drops": some of these rows are a recipe's output.
@@ -438,8 +439,11 @@ try {
       gearRows > 0 && phantom.length === 0, phantom.slice(0, 3).join(' | '));
     check(`catalog: weapons still roll - ${spreads} of ${weaponRows} weapon-slot rows offer a spread`,
       spreads > 0, `${spreads}/${weaponRows}`);
-    check(`catalog: no row sits above one the server prices at a higher level, nor above a better rarity at the same level (${pricedLow} rows are priced under the top of their range)`,
-      unsorted.length === 0 && pricedLow > 0, unsorted.slice(0, 3).join(' | '));
+    // (A row priced under the top of a wider band was a world-loot jewel
+    // before world loot's band was read; every such row is priced at its band's
+    // top now, so the sweep's premise is rows with a band at all.)
+    check(`catalog: no row sits above one the server prices at a higher level, nor above a better rarity at the same level (${banded} rows have a band of levels, ${pricedLow} are priced under its top)`,
+      unsorted.length === 0 && banded > 0, unsorted.slice(0, 3).join(' | '));
     check('catalog: a row is priced at the top of its level range when it scales and at the bottom when it does not',
       offKey.length === 0, offKey.slice(0, 3).join(' | '));
     check(`catalog: a row that authors no level is priced at the character's (${noLevel.rows} rows; ${noLevel.crafted} of them crafted, so not "drops")`,
@@ -1652,7 +1656,10 @@ try {
       pins: { gear: ['Slot_Chest', 'Slot_Legs', 'Slot_Head'], augments: [], skills: [], runes: [], talents: false,
         infusions: ['Slot_Chest', 'Slot_Legs'] },
       options: { goal: 'dps', target: 'boss', fight: 60, lookahead: 0, restarts: 1, rank: 3, mix: 0.5 },
-    });
+    // (A Mage search has more to climb since Chrono Reset and its three runes
+    // price: this job ran 90.7s against the old 120s budget before, and over it
+    // after. What it checks is where the pins land, not how fast.)
+    }, 300000);
     const g = run.done?.data?.envelope?.build?.gear ?? {};
     const free = Object.entries(g).filter(([slot, e]) => e.infusion && !['Slot_Chest', 'Slot_Legs'].includes(slot));
     check(`optimize: a pinned infusion is kept (${kept.name} on the chest, with its roll), a pinned "none" stays none, and the rest is planned`,
@@ -1686,7 +1693,9 @@ try {
           infusions: 'none', includeUnreleased: true,
           exclude: `^(${c.slots[slot].map((r) => r.id).join('|')})$`,
         },
-      });
+      // (The same Mage search: 52s before Chrono Reset priced, 108-117s after,
+      // against the old 120s budget.)
+      }, 300000);
       const d = run.done?.data;
       const got = d?.envelope?.build?.gear?.[slot]?.item;
       check(`optimize: with includeUnreleased and every offered ${slot.replace('Slot_', '')} row shut, the search wears one of the withheld (${unreleased.join(', ')})`,

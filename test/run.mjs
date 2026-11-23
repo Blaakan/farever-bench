@@ -952,10 +952,10 @@ if (on) try {
 // entry ("GEAR is authored and keeps both ... gear is unaffected either
 // way", citing craft rings "logged 160 for an authored 15" whose rows author
 // 25), the --drops help ("Gear is unaffected either way") and `bench items`,
-// which printed LVL 1 for rows the search wears at 25. And the half that is
+// which printed LVL 1 for rows the search wears at 25. And the half that was
 // NOT held - two world-loot necklaces logged level 17 for an authored 15,
-// priced at 150 - is an assumption with both numbers, not part of a verified
-// sentence.
+// priced at 150 - is read now (world loot's band, the next group) and priced at
+// 17; what is still inferred in it is an assumption, not a verified sentence.
 group('the level a piece is priced at is what the audit, the help and bench items say');
 if (on) try {
   const eng = createEngine({ quiet: true });
@@ -975,8 +975,15 @@ if (on) try {
   const jewels = eng.cdb.lines('item').filter((i) => i.type === 'GearNeck' || i.type === 'GearFinger');
   const levelled = jewels.filter((i) => i.level != null);
   ok('premise: jewellery rows author a level, some under the character\'s', levelled.some((i) => i.level < L), String(levelled.length));
-  ok('a necklace or a ring is priced at its row\'s level either way (the assumption the audit states)',
-    levelled.every((i) => priced(eng, i.id) === Math.max(i.level, floorOf(i)) && priced(eng, i.id) === priced(flat, i.id)));
+  // Scaled, a jewel is priced at the character's level up to the highest its
+  // sources make it at (crafted: its row); under --drops authored, at its row.
+  const top = (i) => eng.cat.maxInstanceLevel(eng.cat.itemById.get(i.id));
+  ok('a necklace or a ring is priced at your level up to the top its sources make it at, and at its row under --drops authored',
+    levelled.every((i) => priced(flat, i.id) === Math.max(i.level, floorOf(i))
+      && priced(eng, i.id) === (eng.cat.isCrafted(i.id) ? priced(flat, i.id) : Math.max(i.level, Math.min(L, top(i) ?? i.level)))),
+    levelled.filter((i) => priced(flat, i.id) !== Math.max(i.level, floorOf(i))
+      || priced(eng, i.id) !== (eng.cat.isCrafted(i.id) ? priced(flat, i.id) : Math.max(i.level, Math.min(L, top(i) ?? i.level))))
+      .map((i) => `${i.id}:${priced(eng, i.id)}/${priced(flat, i.id)}`).join(' '));
 
   // The audit.
   const audit = eng.audit;
@@ -989,14 +996,26 @@ if (on) try {
   ok('...with the capture rows that hold it', /level=25;ilevel=260/.test(worn?.why ?? '') && /level=24;ilevel=250/.test(worn.why));
   ok('...and the count of level-1 armour rows the sheet gives, with their faction',
     (worn?.why ?? '').includes(`${low.length} armour rows author level 1 / iLevel 1 on this build, all of faction ${[...new Set(low.map((i) => i.faction))].join(', ')}`));
-  const jewel = audit.find((a) => /jewellery is priced at the level its row authors/.test(a.what));
-  ok('the jewellery half is its own entry and is not verified', !!jewel && jewel.severity === 'assumption');
+  // The capture measured faction and table armour, none of it world loot; a
+  // world-loot armour row is held to world loot's band, which rests on the
+  // same inferred bridge as the jewellery - so the verified entry may not
+  // cover it, and says which entry does, with the count off the sheet.
+  const wlArmour = armour.filter((i) => !eng.cat.isCrafted(i.id) && (eng.cat.release(i).sources ?? []).some((x) => x.kind === 'world-loot'));
+  ok('premise: world loot makes some armour rows, and none of the level-1 ones the capture measured', wlArmour.length > 0
+    && !low.some((i) => wlArmour.includes(i)), String(wlArmour.length));
+  ok('...the verified entry scopes its rule to armour that is not world loot, and names the world-loot rows as not covered',
+    /worn-armour types that is not world loot stand at/.test(worn?.why ?? '') && worn.why.includes(`NOT COVERED HERE: the ${wlArmour.length} armour rows a world-loot roll makes`)
+      && /world loot's band, an assumption and the next entry/.test(worn.why), worn?.why ?? '');
+  const jewel = audit.find((a) => /a necklace, a ring or a world-loot piece of armour stands where world loot can make it/.test(a.what));
+  ok('the jewellery half is its own entry, and not verified while a half of it is inferred', !!jewel && jewel.severity === 'assumption'
+    && /INFERRED, not read/.test(jewel.why) && !audit.some((a) => /jewellery is priced at the level its row authors/.test(a.what)));
   const necklace = eng.cat.itemById.get('Necklace_Z2_Mp');
   ok('...carrying what the capture logged and what the model prices, the second being the model\'s own figure',
-    /level=17;ilevel=170/.test(jewel?.why ?? '') && jewel.why.includes(`model prices iLevel ${Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10)}`),
+    /level=17;ilevel=170/.test(jewel?.why ?? '') && jewel.why.includes(`Necklace of Clarity at iLevel ${Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10)}`)
+      && Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10) === 170,
     String(Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10)));
-  ok('...the rows counted off the sheet, and what would settle it', (jewel?.why ?? '').includes(`${levelled.length} of the ${jewels.length} jewellery rows author one`)
-    && /WHAT SETTLES IT/.test(jewel.why) && /neither confirms nor refutes the crafted half/.test(jewel.why));
+  ok('...the rows counted off the sheet, and what would settle it', (jewel?.why ?? '').includes(`${levelled.length} author a level`)
+    && /WHAT SETTLES IT/.test(jewel.why) && /logged level=0/.test(jewel.why));
 
   // The help and the item list.
   const bench = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
@@ -1005,7 +1024,9 @@ if (on) try {
   const drops = help.slice(help.indexOf('  --drops <s>'), help.indexOf('  --swing-floor'));
   ok('--drops is said to move a weapon or worn armour, the row\'s level a floor', /WEAPON or piece of WORN ARMOUR/.test(drops) && /a floor/.test(drops)
     && !/Gear is unaffected/.test(help), drops);
-  ok('...and names the necklace assumption', /Necks, rings, trinkets/.test(drops) && /assumption/.test(drops) && /bench audit/.test(drops));
+  ok('...and says a neck or ring is world loot held to its band, and what is crafted keeps its row', /world loot/.test(drops) && /band/.test(drops)
+    && /crafted keeps its row/.test(drops.replace(/\s+/g, ' ')) && /bench audit/.test(drops) && !/assumption the capture does not hold/.test(drops.replace(/\s+/g, ' ')), drops);
+  ok('...and that the band holds world-loot armour too', /world loot, and so is some armour/.test(drops.replace(/\s+/g, ' ')), drops);
   const legs = low.find((i) => i.type === 'Legs' && !floorOf(i)
     && eng.cat.usableBy(eng.cat.itemById.get(i.id), eng.cat.classes.find((c) => c.unit === 'Mage').aptitude));
   ok('premise: a Mage can wear one of the level-1 leg rows, one no source holds up', !!legs);
@@ -1017,6 +1038,93 @@ if (on) try {
     const authored = bench('items', '--class', 'Mage', '--slot', 'legs', '--drops', 'authored');
     ok('...and under --drops authored the row\'s own, alone', new RegExp(`\\s${legs.level}\\s`).test(rowOf(authored)) && !/\(row/.test(rowOf(authored)), rowOf(authored));
   }
+} catch (e) { crashed(e); }
+
+// --- world loot makes a row only within a band of its level -------------------
+// ent.Hero.generateWorldLootItem@7947 keeps a WorldLoot row (Recipes aside)
+// only when its level R lies in [L + WorldLootLevel[0], L + WorldLootLevel[1]]
+// (ops 78-136), L being the roll's level capped at 20 (ops 46-50: after
+// `r9 = round(r22)`, `r14 = 20; if r14 >= r9 skip; r13 = 20; r9 = r13` - the 20
+// is an Int literal of the function, read off the disassembly by hand). And
+// st.$Item.create@8806 hands the loot level to the Gear constructor, which
+// st.item.Gear.updateInf@9757 writes over the row's. Every necklace and ring
+// not crafted is world loot, and the two the capture of 2026-10-13 logged
+// (Necklace_Z2_Ap, Necklace_Z2_Mp, rows of level 15) stood at 17 = 15 + 2 on
+// level-25 characters: the band's top, where the bench priced 15. A test that
+// restates the rule would pass on any band; these hold it to the read numbers
+// and to the logged 17.
+group('a world-loot roll makes a row only within a band of its level, and a jewel is priced to that band\'s top');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const flat = createEngine({ quiet: true, assume: { dropsScale: false } });
+  const cat = eng.cat;
+  const wl = cat.sources().worldLoot;
+  const band = eng.cdb.constantFloats('WorldLootLevel');
+  ok('the band is the sheet\'s Const.Items.WorldLootLevel, and on this build it is [-2, +1]', JSON.stringify(wl.band) === JSON.stringify(band)
+    && band[0] === -2 && band[1] === 1, JSON.stringify(wl.band));
+  ok('the cap is read off generateWorldLootItem by name: 20 (ops 46-50)', wl.cap === 20 && /^ent\.Hero\.generateWorldLootItem@\d+$/.test(wl.capAt ?? ''), JSON.stringify(wl));
+  const at = (id, C, e = eng) => e.cat.instanceLevel(e.cat.itemById.get(id), { charLevel: C });
+  // The capture's two necklaces, and the rows beside them.
+  ok('a level-15 world-loot necklace is priced at 17 on a level-25 character - what the capture logged worn',
+    at('Necklace_Z2_Mp', 25) === 17 && at('Necklace_Z2_Ap', 25) === 17, `${at('Necklace_Z2_Mp', 25)} ${at('Necklace_Z2_Ap', 25)}`);
+  ok('...at your level while you are inside its band (16 at 16, 15 at 15)', at('Necklace_Z2_Mp', 16) === 16 && at('Necklace_Z2_Mp', 15) === 15);
+  ok('...and at its row under --drops authored', at('Necklace_Z2_Mp', 25, flat) === 15);
+  ok('the level-6 necklace stops at 8, the old 260 nowhere', at('Necklace_Z1_Cri', 25) === 8);
+  // A row whose band reaches the cap is rolled at every level above it: the
+  // inferred half (the server hands the item the loot level it rolled at).
+  const ringlet = cat.itemById.get('Finger_Z2_Cri');
+  ok('a ring authored 20, whose band reaches the cap, is priced at your level (the inferred half)', ringlet?.level === 20 && at('Finger_Z2_Cri', 25) === 25
+    && cat.maxInstanceLevel(ringlet) === Infinity);
+  // Crafted keeps its recipe's level, scaled or not.
+  ok('a crafted necklace keeps its row', at('Necklace_Z2RCraft', 25) === cat.itemById.get('Necklace_Z2RCraft').level);
+  // The band is not a jewellery rule: a world-loot armour row is held to it too,
+  // and a faction or table drop is not.
+  const looted = eng.cdb.lines('item').filter((i) => i.level != null && !cat.isCrafted(i.id)
+    && (cat.isArmorType(i.type) || cat.isJewelleryType(i.type))
+    && (cat.release(i).sources ?? []).length && cat.release(i).sources.every((x) => x.kind === 'world-loot'));
+  const expect = (i, C) => Math.max(i.level, Math.min(C, i.level - band[0] >= wl.cap ? Infinity : i.level - band[0]));
+  ok('premise: world-loot armour and jewellery rows exist on both sides of the cap', looted.some((i) => cat.isArmorType(i.type) && i.level - band[0] < wl.cap)
+    && looted.some((i) => i.level - band[0] >= wl.cap), String(looted.length));
+  ok('every world-loot row is priced at your level up to its band\'s top', looted.every((i) => at(i.id, 25) === expect(i, 25) && at(i.id, 10) === expect(i, 10)),
+    looted.filter((i) => at(i.id, 25) !== expect(i, 25) || at(i.id, 10) !== expect(i, 10)).map((i) => `${i.id}:${at(i.id, 25)}/${expect(i, 25)}`).slice(0, 6).join(' '));
+  const demon = cat.itemById.get('Waist_RDemon_FigCle');
+  ok('...while a faction drop authored level 1 still stands at yours', demon && at('Waist_RDemon_FigCle', 25) === 25 && cat.maxInstanceLevel(demon) === Infinity);
+
+  // UNREAD IS UNJUDGED, NOT A NUMBER. With the cap unread a row authored 20
+  // would price 22 (R+2) where the read says every roll above the cap picks
+  // it; with the band unread world-loot armour authored 2 priced 2 at level
+  // 25, under the 25 it stood at before the band was read. Either way the top
+  // is null, and the reader falls back: a jewel to its row, armour to yours.
+  const { worldLootTop, buildSources } = await import('../src/sources.mjs');
+  ok('the top a world-loot roll makes a row at: R - band[0], Infinity once it reaches the cap or for a row with no level',
+    worldLootTop(15, band, wl.cap) === 15 - band[0] && worldLootTop(wl.cap + band[0], band, wl.cap) === Infinity && worldLootTop(null, band, wl.cap) === Infinity);
+  ok('...and null, unjudged, when the cap or the band is unread', worldLootTop(20, band, null) === null && worldLootTop(15, null, wl.cap) === null
+    && worldLootTop(15, [band[0]], wl.cap) === null);
+  {
+    const cdb = eng.cdb;
+    const sheets = new Map([...cdb.sheets].map(([k, v]) => (k === 'constant' ? [k, { ...v, lines: v.lines.filter((l) => l.id !== 'WorldLootLevel') }] : [k, v])));
+    const moved = Object.create(cdb, { sheets: { value: sheets }, _byId: { value: new Map() },
+      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-no-world-loot-band` } } });
+    const src = buildSources(moved);
+    const chest = looted.find((i) => cat.isArmorType(i.type) && i.level - band[0] < wl.cap && i.level < 25);
+    ok('the band moved out from under the reader: a world-loot row\'s top is unjudged', src.worldLoot.band === null
+      && src.release('Necklace_Z2_Mp').ceiling === null && !!chest && src.release(chest.id).ceiling === null, chest?.id);
+    const movedCat = buildCatalog(moved, eng.ctx);
+    movedCat.setDropsScale(true);   // the engine's default, `--drops scaled`
+    const atM = (id, C) => movedCat.instanceLevel(movedCat.itemById.get(id), { charLevel: C });
+    ok('...so the jewel keeps its row and the armour rides your level, as before the band was read',
+      atM('Necklace_Z2_Mp', 25) === 15 && !!chest && atM(chest.id, 25) === 25, chest ? `${atM('Necklace_Z2_Mp', 25)} ${chest.id}:${atM(chest.id, 25)}` : '');
+  }
+  // The entry prints the band and the cap it priced with, not literals.
+  const entry = eng.audit.find((a) => /stands where world loot can make it/.test(a.what));
+  const off = (n) => (n === 0 ? 'R' : n > 0 ? `R+${n}` : `R-${-n}`);
+  ok('the audit entry\'s band and cap are the reads', !!entry && entry.what.includes(`at most ${off(-band[0])} below level ${wl.cap}`)
+    && entry.what.includes(`where its band reaches ${wl.cap}`) && entry.why.includes(`made at ${off(-band[1])} to ${off(-band[0])}`)
+    && entry.why.includes(`authored ${wl.cap + band[0]} to ${wl.cap + band[1]}`), entry?.what ?? '');
+  // Nothing calls generateWorldLootItem in the client; the caller is an
+  // inference from signatures, and the entry says so.
+  ok('...and the caller is said to be inferred from the signatures, not read', /taken for its caller from the signatures alone/.test(entry?.why ?? '')
+    && !/resolveLootItem@\d+, the caller, is/.test(entry.why));
 } catch (e) { crashed(e); }
 
 // --- hit counts, areas and the fight ---------------------------------------
@@ -3056,6 +3164,389 @@ if (on) try {
     `${count(asOther, 'Proc')} procs over ${count(asOther, 'Press')} presses`);
 } catch (e) { crashed(e); }
 
+// --- a weapon sub-skill's use: its Spark, the chain, the throws it makes ----
+// A recast is started like any press (the client's tryUseSkill sends the
+// useSkill RPC, and Skill.start runs tryConsumeCharge, with no type gate), so
+// the Mage's class passive sees it as the weapon skill isWeaponSkill calls
+// it: it spends an armed chain or pays its own Spark. Void Fangs' recast is a
+// sub-skill with no line of its own - one use per stack the press lays, each
+// throwing one fang - and the fight played none of those uses and priced one
+// fang a press.
+group('a weapon sub-skill\'s use pays its Spark or takes the chain');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const code = readHlb(requireBoot([]));
+  const listing = (name) => disasm(code, [...code.fnNames].find(([, n]) => n === name)?.[0]) ?? '';
+  const calls = (text, fn) => new RegExp(`\\b${fn.replace(/\./g, '\\.')}@\\d+\\(`).test(text);
+  // The press path, read: the client's funnel sends the RPC, and a started
+  // skill runs the hook dispatch.
+  ok('the client\'s press funnel sends the useSkill RPC',
+    calls(listing('client.UnitController.tryUseSkill'), 'ent.GameObject.useSkill'));
+  ok('...and a started skill reaches tryConsumeCharge', calls(listing('st.skill.Skill.start'), 'st.skill.Skill.tryConsumeCharge'));
+  // The spend: weapon skills and the finisher, the chain for weapon skills,
+  // the cost off the skill in hand.
+  const spend = listing('script.skills.Mage_SparkMaster.onPreSkillProc');
+  const at = (fn) => spend.search(new RegExp(`\\b${fn.replace(/\./g, '\\.')}@\\d+\\(`));
+  ok('the Spark spend is gated on isWeaponSkill and reads getSparkCost after it',
+    at('st.skill.BaseSkill.isWeaponSkill') >= 0 && at('st.skill.Skill.getSparkCost') > at('st.skill.BaseSkill.isWeaponSkill')
+      && calls(spend, 'ent.hero.MageComponent.propagateMageChainCast'));
+
+  // The reader: one use per stack a press lays, at the row's own count.
+  const PARENT = 'Daggers_Demondash_Skill2';
+  const row = eng.cdb.byId('skill').get(PARENT);
+  for (const r of [1, 3]) {
+    const ru = eng.plan.recastUsesOf(PARENT, r);
+    const lays = Math.round(eng.combat.profile(PARENT, r).vars.var1);
+    const sub = row.props.subskills[0].skill;
+    ok(`Void Fangs at rank ${r} hands over one use per fang it lays (${lays})`,
+      ru.length === 1 && ru[0].skill === sub && ru[0].uses === Math.min(lays, eng.plan.maxStacksOf(ru[0].counter, r))
+        && eng.plan.typeOf(sub) === 'WeaponSubSkill', JSON.stringify(ru));
+  }
+  ok('...and a recast that spends a charge another skill lays is not this shape',
+    eng.plan.recastUsesOf('Book_WaterOrbs_Skill2', 3).length === 0, JSON.stringify(eng.plan.recastUsesOf('Book_WaterOrbs_Skill2', 3)));
+
+  // The plan, on a Mage with the weapon: the press prices every throw, and
+  // the uses carry the sub-skill's own Spark price.
+  const l = emptyLoadout(eng.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
+  eng.plan.pruneSelection(l);
+  const rot = eng.plan.resolve(l, { rank: 3 });
+  const ru = (rot.recastUses ?? []).find((x) => x.parent === PARENT);
+  const own = eng.combat.profile(PARENT, 3).effects.filter((e) => e.kind === 'Damage');
+  const priced = rot.active.find((a) => a.prof.id === PARENT).prof.effects.filter((e) => e.kind === 'Damage');
+  // (Every fang is priced as one of the press's SHOTS - `shots`, lane KITW's
+  // multiplier in the fight - so the profile keeps the one fang it makes, and
+  // the uses played are those shots: three fangs, never nine.)
+  const shot = (rot.shots ?? []).find((s) => s.parent === PARENT);
+  ok('the press is priced for every fang it lays', !!ru && ru.plays === ru.uses && ru.uses > 1 && shot?.perPress === ru.uses
+    && priced.length === own.length && priced.every((e, i) => e.hits === own[i].hits),
+  JSON.stringify({ ru: ru && { uses: ru.uses, plays: ru.plays }, shot: shot?.perPress, own: own.map((e) => e.hits), priced: priced.map((e) => e.hits) }));
+  const num = (id) => eng.cdb.byId('constant').get(id)?.v?.float ?? eng.cdb.byId('constant').get(id)?.v?.int;
+  const want = Math.round(Math.max(num('Mage_Spark_SpellMinCost'), ru.prof.cooldown * num('Mage_Spark_SpellCDCostRatio')));
+  ok('...and each use pays the sub-skill\'s own Spark price', (ru.prof.costs ?? []).some((c) => c.atb === 'Spark' && c.amount === want),
+    JSON.stringify(ru.prof.costs));
+  const ev = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 });
+  const line = ev.throughput.lines.find((x) => x.id === PARENT);
+  ok('the fight plays them: every press, every use', !!line && Math.abs(line.recastUses - line.casts * ru.plays) < 1e-9,
+    JSON.stringify(line && { casts: line.casts, recastUses: line.recastUses, why: line.why }));
+
+  // The fight, on a schedule this test controls. A press every 10 s lays
+  // three uses at 5 Spark each from a pool of 100; a conduit fires on every
+  // spend made from above half - the gauge's own rule. Then the chain: armed
+  // by every active press, it is taken by the first use after it, which
+  // pays nothing and fires one volley.
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const spark = { atb: 'Spark', amount: 5, cdCost: { min: 5, ratio: 1 }, spendOnly: true };
+  const fightOf = (empowerments) => simulate({
+    rotation: {
+      active: [{ prof: P('Press', 10, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } }],
+      filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [{ prof: P('Conduit', 0, 'MageConduit'), source: 't', rule: { kind: 'per-conduit-trigger', chance: 1 } }],
+      recastUses: [{ parent: 'Press', skill: 'Sub', name: 'Sub', uses: 3, plays: 3, prof: P('Sub', 0.5, 'WeaponSubSkill', { costs: [spark] }) }],
+      passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    },
+    cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60,
+    resources: { Spark: { max: 100, start: 100 } }, sparkGauge: { atb: 'Spark', ratio: 0.5, finisherCost: 0, residues: 0 },
+    empowerments,
+  });
+  const fires = (r) => r.lines.find((x) => x.id === 'Conduit')?.hits ?? 0;
+  const presses = (r) => r.lines.find((x) => x.id === 'Press')?.casts ?? 0;
+  {
+    const r = fightOf([]);
+    // Independently: the pool before each spend, and whether it was above 50.
+    let pool = 100, want2 = 0;
+    for (let i = 0; i < presses(r) * 3; i++) { if (pool > 50) want2++; pool = Math.max(0, pool - 5); }
+    ok('each use pays 5 Spark, and fires the conduits while the pool was above half',
+      presses(r) >= 5 && fires(r) === want2, `${fires(r)} fires over ${presses(r)} presses, ${want2} expected`);
+  }
+  {
+    const chain = { status: 'Arm', skill: null, from: 'C', chainFrom: 'C', chance: 0, on: 'combo', consume: 'combo',
+      armEveryActiveCasts: 1, armWindow: 15, firesConduits: true, conduitVolleys: 1,
+      chainSpend: { on: 'weapon-skill', freeSpark: true, resetsCooldown: true, status: 'Arm' } };
+    const r = fightOf([chain]);
+    // Every press arms; the press after it would take it, but its own first
+    // use comes first: one volley and two paid spends a press.
+    let pool = 100, want3 = 0;
+    for (let i = 0; i < presses(r); i++) {
+      want3++;                                             // the arm's volley
+      for (let k = 0; k < 2; k++) { if (pool > 50) want3++; pool = Math.max(0, pool - 5); }
+    }
+    ok('an armed chain is taken by the use, free, with its volley', fires(r) === want3,
+      `${fires(r)} fires over ${presses(r)} presses, ${want3} expected`);
+  }
+} catch (e) { crashed(e); }
+
+// Each of those uses is a skill of its own, and it holds the hero: on the
+// 2026-10-13 rows a throw of Void Fangs' Shoot holds 0.32 s, thrown back to
+// back the next one starts 0.50 s after the last (the row's cooldown), and a
+// held swing chain waited for every throw to end. The fight bills that time
+// on the press: (plays - 1) x max(hold, cooldown x Cooldown Reduction) + hold.
+group('a press\'s recast uses hold the hero, thrown back to back at the recast\'s own cooldown');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  // The row: all of Void Fangs' damage is its throws' (so the press itself
+  // lands nothing), and the Shoot's span is shorter than its cooldown - the
+  // case in which the cooldown, not the hold, spaces the throws.
+  const PARENT = 'Daggers_Demondash_Skill2';
+  const l = emptyLoadout(eng.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
+  eng.plan.pruneSelection(l);
+  const ru = (eng.plan.resolve(l, { rank: 3 }).recastUses ?? []).find((x) => x.parent === PARENT);
+  ok('Void Fangs\' hits are all its throws\'', !!ru && ru.throwHits === true && ru.plays > 1, JSON.stringify(ru && { plays: ru.plays, throwHits: ru.throwHits }));
+  ok('premise: the throw\'s own span is under its cooldown', ru.prof.occupancy > 0 && ru.prof.cooldown > ru.prof.occupancy,
+    JSON.stringify({ occupancy: ru.prof.occupancy, cooldown: ru.prof.cooldown }));
+  // The fight, on a schedule this test controls: a press of 1 s every 10 s
+  // and 1 s swings, 60 s. What a press costs is its share of the clock over
+  // its casts.
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const fightOf = (recastUses, cooldownMult = 1) => simulate({
+    rotation: {
+      active: [{ prof: P('Press', 10, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } }],
+      filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [], recastUses, passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    },
+    cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60, cooldownMult,
+  });
+  const sub = (plays, cooldown, hold) => [{ parent: 'Press', skill: 'Sub', name: 'Sub', uses: 3, plays, throwHits: true,
+    prof: P('Sub', cooldown, 'WeaponSubSkill', { occupancy: hold }) }];
+  const perPress = (r) => { const p = r.lines.find((x) => x.id === 'Press'); return p.share * r.elapsed / p.casts; };
+  const swings = (r) => r.lines.find((x) => x.id === 'Swing')?.hits ?? 0;
+  const bare = fightOf([]);
+  near('a press with no recast costs its own second', perPress(bare), 1, 1e-9);
+  // Hand-derived: 1 + 2 x 0.5 + 0.3; at half the cooldown the hold spaces
+  // them, 1 + 2 x 0.3 + 0.3; one throw is its hold alone.
+  const three = fightOf(sub(3, 0.5, 0.3));
+  near('three throws: two cooldowns and a hold on top of the press', perPress(three), 2.3, 1e-9);
+  near('...and the hold, where Cooldown Reduction takes the cooldown under it', perPress(fightOf(sub(3, 0.5, 0.3), 0.5)), 1.9, 1e-9);
+  near('...and one throw is its hold', perPress(fightOf(sub(1, 0.5, 0.3))), 1.3, 1e-9);
+  // ...and the time is spent: the swings lose it.
+  const pressCount = three.lines.find((x) => x.id === 'Press').casts;
+  ok('the swings give up the throws\' time', swings(bare) - swings(three) >= Math.floor(pressCount * 1.3) - 1,
+    `${swings(bare)} swings bare, ${swings(three)} with ${pressCount} presses of three throws`);
+  ok('...and the press line says so', /holds you 0\.3s and the next waits out its 0\.5s cooldown, 1\.3s of yours a press/.test(three.lines.find((x) => x.id === 'Press').why ?? ''),
+    three.lines.find((x) => x.id === 'Press').why);
+} catch (e) { crashed(e); }
+
+// A throw's cooldown is latched when that throw starts (Skill.onTriggerCD@9634
+// op 0, getEffectiveCooldown@9605: the row's cooldown times the owner's
+// modifier as it stands then), the rule every cooldown of the fight follows -
+// so throws begun under a timed Cooldown Reduction status are spaced closer,
+// and only those. By hand: a 1 s press on a 10 s clock with three throws of
+// 0.3 s on a 0.5 s cooldown is 2.3 s at rest; under a status that halves the
+// multiplier the cooldown (0.25 s) falls under the hold, 1 + 2 x 0.3 + 0.3 =
+// 1.9 s. The status goes up after the first press and stays.
+group('a press\'s throws are spaced at the Cooldown Reduction each throw\'s cooldown starts at');
+if (on) try {
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const buff = { status: 'Haste', name: 'Haste', duration: 1000, affixes: [], trigger: { on: 'cast', chance: 1 } };
+  const play = (cooldownFactor) => simulate({
+    rotation: {
+      active: [
+        { prof: P('Press', 10, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } },
+        { prof: P('Haster', 1000, 'ClassSkill'), source: 'class', applies: { self: [buff], target: [] } },
+      ],
+      filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      recastUses: [{ parent: 'Press', skill: 'Sub', name: 'Sub', uses: 3, plays: 3, throwHits: true, prof: P('Sub', 0.5, 'WeaponSubSkill', { occupancy: 0.3 }) }],
+    },
+    cast: (prof) => ({ damage: prof.id === 'Press' ? 10 : 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }),
+    goal: 'dps', fight: 60, timedBuffs: [buff], cooldownMult: 1, cooldownFactor,
+  });
+  const press = (r) => r.lines.find((x) => x.id === 'Press');
+  const perPress = (r) => press(r).share * r.elapsed / press(r).casts;
+  const rest = play(() => 1);
+  near('at rest every press holds 2.3 s', perPress(rest), 2.3, 1e-9);
+  const half = play((state) => (state.self.some((b) => b.status === 'Haste') ? 0.5 : 1));
+  const n = press(half).casts;
+  ok('premise: the status takes the press\'s own cooldown with it, so it is pressed more', n > press(rest).casts, `${n} / ${press(rest).casts}`);
+  near('...and every press after the first holds 1.9 s', perPress(half), (2.3 + 1.9 * (n - 1)) / n, 1e-9);
+  // ...and spaced AT the latched scale, not at the hold: a status that keeps
+  // the cooldown above it (0.8 x 0.5 = 0.4 s against the 0.3 s hold) spaces
+  // every press after the first 1 + 2 x 0.4 + 0.3 = 2.1 s.
+  const most = play((state) => (state.self.some((b) => b.status === 'Haste') ? 0.8 : 1));
+  const m = press(most).casts;
+  ok('premise: that status too is up from the second press on', m > press(rest).casts, `${m} / ${press(rest).casts}`);
+  near('...and every press after the first holds 2.1 s', perPress(most), (2.3 + 2.1 * (m - 1)) / m, 1e-9);
+} catch (e) { crashed(e); }
+
+// --- a weapon sub-skill's use is a use ----------------------------------------
+// Skill.tryConsumeCharge@9631 raises onPreSkillProc and onSkillProc on every
+// script of the owner and then the used skill's own onProc, with no skill-type
+// gate, and op 124 is the only site of this client that raises a script's
+// onProc. Expulse's recast removes its Recast_Proc in its onProc, and the
+// 2026-10-13 rows show that status going off at the recast; Kotori's Void Fangs
+// shots each raised Tide Rising by one. So a use of a weapon sub-skill spends
+// a next-weapon-skill register waiting for it and banks a Tide Rising stack -
+// and a press that hands its sub-skill several shots is worth that many
+// projectiles. Each on a schedule the test controls, against a follow-up of
+// another type, and the shots off the one row that has them.
+group('a weapon sub-skill\'s use spends a waiting register and banks a stack');
+if (on) try {
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const none = { self: [], target: [] };
+  // A CLASS skill parent spends no weapon-skill register itself, so only its
+  // follow-up can; the finisher arms the register.
+  const regRot = (subType, level) => ({
+    active: [{ prof: P('Press', 10, 'ClassSkill'), source: 't', applies: none }],
+    filler: [
+      { prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: none },
+      { prof: { ...P('Fin', 0, 'AttackCombo'), isFiller: true, isCombo: true }, applies: none },
+    ],
+    triggered: [{ prof: P('Recast', 0, subType), source: 't', rule: { kind: 'per-parent-cast', chance: 1, parent: 'Press' } }],
+    passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    wsRiders: [{ amount: 0.5, level, forcedCrit: false, status: 'Reg', from: 'Fin', armedBy: 'combo' }],
+  });
+  const price = (p, st, xr) => ({
+    damage: p.id === 'Recast' ? 1 + (xr && typeof xr === 'object' ? (xr.add ?? 0) : 0) : p.id === 'Up' ? 1 + (typeof xr === 'number' ? xr : 0) : 0.001,
+    heal: 0, shield: 0, hits: 1,
+  });
+  const fight = (rotation) => simulate({ rotation, cast: price, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60 });
+  const line = (r, id) => r.lines.find((x) => x.id === id);
+  for (const level of ['hit', 'ctx']) {
+    const sub = fight(regRot('WeaponSubSkill', level)), other = fight(regRot('Passive', level));
+    // Every recast but the first, which the pull's press makes before any
+    // finisher has armed it, finds the register and is priced with it.
+    const n = line(sub, 'Recast')?.hits ?? 0, spends = sub.wsRiders?.[0]?.fires ?? 0;
+    ok(`a sub-skill recast spends the register a finisher armed (${level})`, n >= 3 && spends === n - 1
+      && Math.abs(line(sub, 'Recast').total.damage - (n + 0.5 * spends)) < 1e-6, `${line(sub, 'Recast')?.total.damage} over ${n} recasts, ${spends} spends`);
+    ok(`...which a follow-up of another type does not (${level})`, Math.abs(line(other, 'Recast').total.damage - line(other, 'Recast').hits) < 1e-6
+      && !(other.wsRiders?.[0]?.fires > 0), `${line(other, 'Recast')?.total.damage} over ${line(other, 'Recast')?.hits}`);
+  }
+  // The bank: one feeder and its follow-up, a spender worth 1 + its stacks.
+  const bankRot = (subType) => ({
+    active: [
+      { prof: P('Up', 20, 'WeaponSkill'), source: 't', applies: none },
+      { prof: P('Press', 5, 'WeaponSkill'), source: 't', applies: none },
+    ],
+    filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: none }],
+    triggered: [{ prof: P('Recast', 0, subType), source: 't', rule: { kind: 'per-parent-cast', chance: 1, parent: 'Press' } }],
+    passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    stackMult: { skill: 'Up', name: 'Up', status: 'Bank', statusName: 'Bank', per: 1, cap: 10, window: 6 },
+  });
+  const bSub = fight(bankRot('WeaponSubSkill')), bOther = fight(bankRot('Passive'));
+  const spent = (r) => Number(/([0-9.]+) stacks of Bank/.exec(line(r, 'Up')?.why ?? '')?.[1]);
+  ok('a sub-skill use banks a stack beside its parent\'s', spent(bSub) > spent(bOther) && line(bSub, 'Up').casts === line(bOther, 'Up').casts,
+    `${spent(bSub)} against ${spent(bOther)} stacks a spend`);
+  ok('...and the bank still holds no more than its cap', spent(bSub) <= 10, String(spent(bSub)));
+
+  // A register written on ONE HIT (onInflictDamageEval) waits through a
+  // weapon-skill press that lands none, and the first orb of the recast after
+  // it takes it - one orb of the eight, not all of them; one written on the
+  // USE (onSkillProc) is the press's own. Expulse's shape: a Rise feeds the
+  // bank, the press deals nothing, its recast throws what it gathered.
+  const orbRot = (level) => ({
+    active: [
+      { prof: P('Rise', 30, 'ClassSkill'), source: 't', applies: none },
+      { prof: P('Exp', 30, 'WeaponSkill'), source: 't', applies: none },
+    ],
+    filler: [
+      { prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: none },
+      { prof: { ...P('Fin', 0, 'AttackCombo'), isFiller: true, isCombo: true }, applies: none },
+    ],
+    triggered: [{ prof: P('Recast', 0, 'WeaponSubSkill'), source: 't', rule: { kind: 'per-parent-cast', chance: 1, parent: 'Exp' } }],
+    passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    wsRiders: [{ amount: 0.5, level, forcedCrit: false, status: 'Reg', from: 'Fin', armedBy: 'combo' }],
+    sphereBank: { source: 'Rise', parent: 'Exp', recast: 'Recast', tide: 'T', tideCap: 10, plus: 1, walked: 0, every: 4,
+      combo: { id: 'Fin', amount: 2 }, life: 6, most: 8, charge: 'C', chargeCap: 10,
+      names: { source: 'Rise', parent: 'Exp', tide: 'T', finisher: 'Fin' } },
+  });
+  const orbFight = (level) => {
+    let riseAt = null;
+    return simulate({
+      rotation: orbRot(level),
+      cast: (p, st, xr) => ({
+        damage: p.id === 'Recast' ? 1 + (xr && typeof xr === 'object' ? (xr.add ?? 0) : 0) : p.id === 'Exp' ? 0 : 0.001,
+        heal: 0, shield: 0, hits: p.id === 'Exp' ? 0 : 1,
+      }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60,
+      policy: ({ ready, actives, t }) => {
+        const i = (id) => ready.find((k) => actives[k].prof.id === id) ?? -1;
+        if (riseAt == null && t >= 20 && i('Rise') >= 0) { riseAt = t; return i('Rise'); }
+        if (riseAt != null) return i('Exp');
+        return -1;
+      },
+    });
+  };
+  for (const level of ['hit', 'ctx']) {
+    const r = orbFight(level), rc = line(r, 'Recast');
+    // A Rise at 20 s finds the cap (the timer and a finisher of 2): eleven
+    // spheres, eight gathered, eight orbs of 1.
+    const want = level === 'hit' ? 8 + 0.5 : 8;
+    ok(`a ${level === 'hit' ? 'hit' : 'use'} register: ${level === 'hit' ? 'kept through the hitless press, paid on one orb of the recast' : 'spent by the press, not by the recast'}`,
+      line(r, 'Exp')?.casts === 1 && rc?.hits === 8 && Math.abs(rc.total.damage - want) < 1e-9 && r.wsRiders?.[0]?.fires === 1,
+      JSON.stringify([line(r, 'Exp')?.casts, rc?.hits, rc?.total?.damage, r.wsRiders?.[0]?.fires]));
+  }
+
+  // Each shot holds the hero for its own hold, billed on the press that
+  // hands it out: a press of 0.5s with three shots of 0.4s holds 1.7s.
+  {
+    const shotRot = (hold) => ({
+      active: [{ prof: { ...P('VF', 10, 'WeaponSkill'), occupancy: 0.5 }, source: 't', applies: none }],
+      filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: none }],
+      triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      shots: [{ parent: 'VF', sub: 'Sh', counter: 'C', perPress: 3, hold, why: 'three shots' }],
+    });
+    const run = (hold) => line(fight(shotRot(hold)), 'VF');
+    const held = run(0.4), free = run(0);
+    near('a press holds its own time plus each shot\'s hold', held.share * held.interval, 0.5 + 3 * 0.4, 1e-9);
+    near('...and with shots that hold nothing, its own time alone', free.share * free.interval, 0.5, 1e-9);
+    ok('...and either way it is worth its three shots', held.hits === 3 * held.casts && free.hits === 3 * free.casts,
+      JSON.stringify([held.hits, held.casts, free.hits, free.casts]));
+  }
+
+  // The shots, off the row: Void Fangs makes vars.var1 fangs a press and each
+  // recast throws one, and the fight prices that many.
+  const eng = createEngine({ quiet: true });
+  const vfRow = eng.cdb.byId('skill').get('Daggers_Demondash_Skill2');
+  const subId = (vfRow.props?.subskills ?? [])[0]?.skill;
+  ok('Void Fangs\' recast consumes one fang and fires one of its parent\'s projectiles',
+    /consumeStatus\s*\(\s*owner\s*,\s*Skill\.Daggers_Demondash_Skill2_Counter\s*\)\s*;\s*s\.fireProjectiles\s*\([^;]*,\s*1\s*,/.test(eng.cdb.byId('skill').get(subId)?.script ?? ''));
+  const build = (w2) => {
+    const l = emptyLoadout(eng.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    if (w2) l.gear.Slot_Weapon2 = { item: w2, rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  for (const rank of [1, 3]) {
+    const made = Math.round(eng.combat.profile('Daggers_Demondash_Skill2', rank).vars.var1);
+    const sh = (eng.plan.resolve(build(null), rank).shots ?? []).find((s) => s.parent === 'Daggers_Demondash_Skill2');
+    ok(`rank ${rank}: a press hands its recast vars.var1 shots (${made})`, sh?.perPress === made && sh.sub === subId, JSON.stringify(sh ?? null));
+  }
+  const boss = eng.combat.foe('boss', 25);
+  const l = build('Fists_WaterUppecut');
+  const ev = eng.evaluate(l, { target: boss, rank: 3 });
+  const rot = eng.plan.resolve(l, 3);
+  const A = { assume: { ...eng.opts.assume }, targets: 1, fight: 200 };
+  const withShots = eng.combat.throughput(rot, ev.sheet, boss, A);
+  const without = eng.combat.throughput({ ...rot, shots: [] }, ev.sheet, boss, A);
+  const vf = (r) => line(r, 'Daggers_Demondash_Skill2');
+  const per = (r) => vf(r).hits / vf(r).casts;
+  const made3 = Math.round(eng.combat.profile('Daggers_Demondash_Skill2', 3).vars.var1);
+  near('the press lands that many projectiles', per(withShots), made3 * per(without), 1e-9);
+  // ...and each shot holds the hero for the Shoot row's own occupancy, on the
+  // press (the press's own time is whatever the clock bills it). The shots are
+  // the press's recast uses too (lane KITM's `recastUses`), so they are billed
+  // once, as those are: thrown back to back, each its hold and the next after
+  // the row's cooldown - (shots - 1) x max(hold, cooldown x Cooldown
+  // Reduction) + hold.
+  const sh3 = (rot.shots ?? []).find((s) => s.parent === 'Daggers_Demondash_Skill2');
+  const ru3 = (rot.recastUses ?? []).find((x) => x.parent === 'Daggers_Demondash_Skill2');
+  const vfProf = eng.combat.profile('Daggers_Demondash_Skill2', 3);
+  const own = vfProf.takesControl === false ? 0 : Math.max(vfProf.occupancy, 0.05);
+  ok('a shot holds the hero for its own row\'s occupancy', sh3?.hold > 0 && Math.abs(sh3.hold - eng.combat.profile(subId, 3).occupancy) < 1e-12,
+    JSON.stringify(sh3 ?? null));
+  const cdm = Math.max(0, 1 - (ev.sheet.get('CooldownReduction') ?? 0) / 100);
+  const hold3 = Math.max(sh3.hold, 0.05);
+  ok('...and the throws the fight plays are those shots', ru3?.plays === made3 && ru3.skill === subId, JSON.stringify(ru3 && { plays: ru3.plays, skill: ru3.skill }));
+  near('...billed on the press, once for each shot', vf(withShots).share * vf(withShots).interval,
+    own + (made3 - 1) * Math.max(hold3, (ru3.prof.cooldown ?? 0) * cdm) + hold3, 1e-9);
+  ok('...and the line says how long a shot holds you', new RegExp(`holds you ${+sh3.hold.toFixed(2)}s`).test(vf(withShots).why ?? ''), vf(withShots).why);
+  const stacks = (r) => Number(/([0-9.]+) stacks of Tide Rising/.exec(line(r, 'Fists_WaterUppercut_S1')?.why ?? '')?.[1]);
+  ok('...and each shot banks a Tide Rising stack', stacks(withShots) > stacks(without), `${stacks(without)} -> ${stacks(withShots)}`);
+} catch (e) { crashed(e); }
+
 // --- pool dots -------------------------------------------------------------
 // Hemorrhage is the node the whole Warrior tree is built around, and the model
 // used to refuse it outright: "its magnitude is the third argument to
@@ -3701,12 +4192,13 @@ if (on) try {
 // against 27.5-28.9 over 42", "each in the buff state the block was in". The
 // block was in two. The staff's finisher rolls, at rank 3, a status worth +10
 // MagicMastery for 10s; it stood 66% of the 2026-10-13 block (7 applications
-// in 76 finisher rows) where the model prices 93% from the row's roll, so
-// the block mean reads 3.2% under the model's figure - and state by state
-// the rule holds: 14 swings without it averaged 27.14 against a priced 26.5,
-// 28 with it 29.00 against 28.9 (half a point up each, for the ceiling).
-// The model side of that - what the two states are and where 93% comes
-// from - is held here; the rows are the capture's.
+// in 76 finisher rows) where the model's sixty seconds of the chain hold it
+// about 90% from the row's roll on every bolt, so the block mean reads 3.2%
+// under the model's figure - and state by state the rule holds: 14 swings
+// without it averaged 27.14 against a priced 26.5, 28 with it 29.00 against
+// 28.9 (half a point up each, for the ceiling). The model side of that -
+// what the two states are and how the fight counts the status - is held
+// here; the rows are the capture's.
 group('a base attack under a rolled buff: two states, and the audit holds the rule to each');
 if (on) try {
   const eng = createEngine({ quiet: true });
@@ -3729,42 +4221,50 @@ if (on) try {
       const rot = eng.plan.resolve(l, 3);
       const chain = new Set((rot.filler ?? []).map((x) => x.prof.id));
       const ev3 = eng.evaluate(l, { rank: 3, target, policy: () => -1 });
-      const b = (ev3.buffs ?? []).map((x) => ({ ...x })).find((x) => chain.has(x.from) && x.proc && x.duration > 0
+      const b = (ev3.buffs ?? []).map((x) => ({ ...x })).find((x) => chain.has(x.from) && (x.trigger?.chance ?? 1) < 1 && x.duration > 0
         && (x.affixes ?? []).some((a) => a.ref === 'TAttribute_Flat' && a.target?.attribute === 'MagicMastery'));
       if (!b) continue;
       const swing = (rot.filler ?? []).find((x) => !x.prof.isCombo)?.prof.id;
-      found = { l, b, swing, up: swingOf(ev3, swing), mm3: ev3.averaged.get('MagicMastery') };
+      found = {
+        l, b, swing, up: swingOf(ev3, swing), mm3: ev3.averaged.get('MagicMastery'),
+        counted: (ev3.throughput.stackBuffs ?? []).find((s) => s.status === b.status) ?? null,
+        bolts: ev3.throughput.lines.find((x) => x.id === b.from)?.hits ?? 0,
+      };
       break;
     }
   }
   ok('a Mage main hand exists whose finisher rolls a MagicMastery status at rank 3', !!found && found.up > 0, 'none');
   if (found) {
-    const { b } = found;
+    const { b, counted } = found;
     const gain = (b.affixes ?? []).find((a) => a.target?.attribute === 'MagicMastery').val;
     const row = skillRows.get(b.from);
     // The roll is the finisher's own vars.chance at that rank: the row's
     // value, or the last rank override at or under 3 that names one.
     const chance = (row.props?.rankOverride ?? []).filter((o) => o.minRank <= 3 && o.vars?.chance != null)
       .reduce((v, o) => o.vars.chance, row.vars?.chance);
-    ok('the status and the roll are the rows\' own', gain > 0 && chance > 0 && chance < 1 && b.duration === skillRows.get(b.status).duration && b.proc.chance === chance,
-      JSON.stringify([gain, chance, b.duration, b.proc.chance]));
-    // Where the model's uptime comes from: every row of the finisher rolls,
-    // and a status that is refreshed is up 1 - e^(-rate x duration).
-    near('its uptime is the closed form of that roll', b.uptime, 1 - Math.exp(-b.proc.rate * b.duration), 1e-12);
-    ok('...which a chain swung without a pause puts above nine tenths', b.uptime > 0.9 && b.uptime < 1, String(b.uptime));
+    ok('the status and the roll are the rows\' own', gain > 0 && chance > 0 && chance < 1 && b.duration === skillRows.get(b.status).duration && b.trigger.chance === chance,
+      JSON.stringify([gain, chance, b.duration, b.trigger.chance]));
+    // How the fight holds it: it counts the status itself, one roll on each
+    // damage instance of the finisher it lands (the clause is in onDamage),
+    // and a roll that lands seldom enough is not up for good.
+    ok('the fight counts it, as a stack of one', !!counted && counted.cap === 1, JSON.stringify(counted));
+    near('...rolled on every bolt the fight landed', counted?.applications ?? 0, chance * found.bolts, 1e-9);
+    ok('...and holds it below the cap for part of the fight', counted?.mean > 0 && counted.mean < 1, String(counted?.mean));
     // One rank down the script's clause is off and the status never goes up:
     // the same swing, in the other state.
     const ev2 = eng.evaluate(found.l, { rank: 2, target, policy: () => -1 });
     const down = swingOf(ev2, found.swing);
     const mm2 = ev2.averaged.get('MagicMastery');
-    ok('without the clause there is no such status', !(ev2.buffs ?? []).some((x) => x.status === b.status && x.uptime > 0));
-    near('the fight\'s sheet carries the status at its uptime', found.mm3 - mm2, gain * b.uptime, 1e-9);
-    near('...and a swing in the fight is the swing without it, times what that MagicMastery is worth',
-      found.up / down, (1 + found.mm3 / 100) / (1 + mm2 / 100), 1e-9);
+    ok('without the clause there is no such status', !(ev2.throughput.stackBuffs ?? []).some((x) => x.status === b.status));
+    near('the fight\'s sheet carries the status at the mean the fight held it at', found.mm3 - mm2, gain * counted.mean, 1e-9);
     // So the two STATES of a swing are a fixed ratio apart, whatever the
     // uptime: what the audit's two figures (26.5 down, 28.9 up) are.
     const twoStates = (1 + (mm2 + gain) / 100) / (1 + mm2 / 100);
     ok('up over down is the status\'s own worth, more than the +-3% a block mean is read to', twoStates > 1.05, String(twoStates));
+    // ...and a swing in the fight is one of the two, priced at the count
+    // standing when it lands: its mean lies between them.
+    ok('a swing in the fight is priced between the two states', found.up > down * (1 + 1e-9) && found.up < down * twoStates * (1 - 1e-9),
+      `${found.up} against ${down} .. ${down * twoStates}`);
 
     const entry = eng.combat.audit.find((a) => /^a base attack scales on/.test(a.what));
     const name = eng.cdb.byId('item').get(found.l.gear.Slot_Weapon1.item)?.texts?.name;
@@ -4306,6 +4806,135 @@ if (on) try {
     JSON.stringify(rot2.unmodelled.filter((u) => u.id === 'GA_Craft_Skill1').map((u) => u.why)));
 } catch (e) { crashed(e); }
 
+// --- a cooldown clause is rolled as often as the event raises its hook -------
+// Chaos Bolts' `onDamage` rolls vars.chance to reset Summon: Vile Imps, and
+// onDamage is raised once per damage instance: four bolts, four rolls. The
+// fight rolled every host clause once per cast. MEASURED 2026-10-13 (Mage,
+// rank 3, the clause's rank-3 status as the trace): 0 / 1 / 2 / 3 applications
+// beside 32 / 25 / 9 / 3 of 69 finishers - twelve finishers with two or more,
+// which one roll a finisher cannot give (the audit has the counts).
+group('a cooldown clause is rolled as often as the event raises its hook: per bolt, per hit, per cast');
+if (on) try {
+  const { hookCount } = await import('../src/skills.mjs');
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const live = (id) => String(row(id).script ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
+  const muOf = (cls, item, host) => {
+    const l = emptyLoadout(eng.cat, cls, 25);
+    l.gear.Slot_Weapon1 = { item, rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    return (eng.plan.resolve(l, 3).cdMutations ?? []).find((m) => m.host === host) ?? null;
+  };
+  // The rule, hook by hook.
+  ok('a damage hook counts damage instances', ['onDamage', 'onDamageEval', 'onInflictDamage', 'onInflictDamageEval'].every((h) => hookCount(h, '') === 'instance'));
+  ok('a hit hook counts hits', hookCount('onHit', '') === 'hit' && hookCount('onInflictHit', '') === 'hit');
+  ok('a first-hit hook, a new-target hook and a use count once',
+    ['onFirstHit', 'onHitNewTarget', 'onSkillProc'].every((h) => hookCount(h, '') === 'cast'));
+  ok('...and so does any damage or hit hook behind isFirstHit or hitCount == 1',
+    hookCount('onInflictDamage', 'dmg.isFirstHit && dmg.skillId == Skill.X') === 'cast'
+    && hookCount('onInflictDamage', 'dmg.hitCount == 1 && x') === 'cast' && hookCount('onDamage', 'dmg.hitCount == 3') === 'instance');
+  // ...as the reader files the rows.
+  const cb = muOf('Mage', 'Staff_SummonDemon', 'Staff_SummonDemon_Combo');
+  ok('Chaos Bolts\' reset is written in onDamage, with no first-hit guard',
+    /function\s+onDamage\s*\([^)]*\)\s*\{\s*if\s*\(\s*checkProba\s*\(\s*vars\.chance\s*\)\s*\)\s*\{\s*resetCooldown\s*\(\s*Skill\.Staff_SummonDemon_Skill2\s*\)/.test(live('Staff_SummonDemon_Combo')));
+  ok('...so it is rolled per damage instance of the finisher', cb?.on === 'host' && cb?.per === 'instance' && cb?.kind === 'reset', JSON.stringify(cb));
+  const smite = muOf('Warrior', 'Mace_Benediction', 'Mace_Benediction_Combo');
+  ok('Smite\'s reset waits for the first hit, and is rolled once', /dmg\.isFirstHit/.test(live('Mace_Benediction_Combo')) && smite?.per === 'cast', JSON.stringify(smite));
+  const plunge = muOf('Rogue', 'Daggers_Demondash', 'Daggers_Demondash_Skill1');
+  ok('Infernal Plunge\'s is in onHit: once per hit', plunge?.per === 'hit', JSON.stringify(plunge && { per: plunge.per }));
+  const rip = muOf('Priest', 'Halos_Totem', 'Halos_Totem_Skill2');
+  ok('Riptide\'s is in onHitNewTarget: once, against the one target the fight has', rip?.per === 'cast', JSON.stringify(rip && { per: rip.per }));
+  // A guard naming ANOTHER skill's id is that skill's hits, even where the
+  // host's own id is a prefix of it: Expulse's refund is written behind
+  // `dmg.skillId == Skill.Book_WaterOrbs_Skill2_Recast`, and the parent
+  // itself lands nothing - filed on the parent and rolled per instance, it
+  // never fired.
+  const expulse = muOf('Mage', 'Book_WaterOrbs', 'Book_WaterOrbs_Skill2');
+  ok('Expulse\'s refund sits behind its recast\'s id', /function\s+onInflictDamage\s*\([^)]*\)\s*\{\s*if\s*\(\s*dmg\.skillId\s*==\s*Skill\.Book_WaterOrbs_Skill2_Recast\s*\)/.test(live('Book_WaterOrbs_Skill2'))
+    && eng.combat.profile('Book_WaterOrbs_Skill2', 3).effects.filter((e) => e.kind === 'Damage').length === 0);
+  ok('...so it is rolled on each hit of the recast, not on the parent\'s own', expulse?.on === 'skill-hit'
+    && expulse?.of === 'Book_WaterOrbs_Skill2_Recast' && expulse?.per === 'instance', JSON.stringify(expulse && { on: expulse.on, of: expulse.of, per: expulse.per }));
+  {
+    // ...and it fires: the recast lands an orb for each sphere Expulse
+    // gathered (7.5 a press on this build), the refund at the crit chance of
+    // each. With the refund taken out the cooldown
+    // is longer, so the fight presses Expulse no more often than with it.
+    // At its crit chance it is a second back on some of a fight's orbs, which
+    // moves a deterministic fight or not by where they fall (with the orbs
+    // gathered it bought one press here, 14 against 13); paid on every
+    // recast hit, it must buy presses - a refund that never fires buys none.
+    const lx = emptyLoadout(eng.cat, 'Mage', 25);
+    lx.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+    lx.profile = 'crit';
+    eng.plan.pruneSelection(lx);
+    const evx = eng.evaluate(lx, { rank: 3, target: eng.combat.foe('none', 25) });
+    const mx = evx.rotation.cdMutations.find((m) => m.host === 'Book_WaterOrbs_Skill2');
+    const recastHits = (t) => t.lines.find((x) => x.id === 'Book_WaterOrbs_Skill2_Recast')?.hits ?? 0;
+    const presses = (t) => t.lines.find((x) => x.id === 'Book_WaterOrbs_Skill2')?.casts ?? 0;
+    let without, everyHit;
+    try { mx.chance = 0; without = eng.evaluate(lx, { rank: 3, target: eng.combat.foe('none', 25) }).throughput; } finally { mx.chance = 1; }
+    try { mx.critGated = false; everyHit = eng.evaluate(lx, { rank: 3, target: eng.combat.foe('none', 25) }).throughput; } finally { mx.critGated = true; }
+    ok('...the recast lands in the fight', recastHits(evx.throughput) > 0 && presses(evx.throughput) > 0, String(recastHits(evx.throughput)));
+    ok('...and the refund it rolls changes the fight (a refund that never fires would not)',
+      presses(everyHit) > presses(without) && presses(evx.throughput) >= presses(without),
+      `${presses(everyHit)} presses paid on every recast hit, ${presses(evx.throughput)} at the crit chance, ${presses(without)} with none (${everyHit.dps} / ${evx.throughput.dps} / ${without.dps} dps)`);
+  }
+
+  // By hand: H lands four instances a cast, T waits out a long cooldown, and
+  // H's clause resets T at 0.2 a roll. T is pressed the moment it is ready, so
+  // each reset is one more cast of T.
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const run = (per, kind = 'reset', seconds = 0) => simulate({
+    rotation: {
+      active: [entry(P('T', kind === 'reset' ? 1000 : 60)), entry(P('H', 0.5))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      cdMutations: [{ host: 'H', target: 'T', on: 'host', per, supply: null, chance: 0.2, critGated: false, kind, seconds, alt: null, via: null, instant: null, why: '' }],
+    },
+    cast: (prof) => ({ damage: 1, heal: 0, shield: 0, hits: prof.id === 'H' ? 4 : 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 100,
+    policy: ({ ready, actives }) => ready.find((i) => actives[i].prof.id === 'T') ?? ready[0] ?? -1,
+  });
+  const casts = (r, id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+  const perInst = run('instance'), perCast = run('cast');
+  const share = (r) => (casts(r, 'T') - 1) / casts(r, 'H');
+  near('four instances: a reset on 1 - 0.8^4 of the casts', share(perInst), 1 - 0.8 ** 4, 1.5 / casts(perInst, 'H'));
+  near('one roll a cast: 0.2 of them', share(perCast), 0.2, 1.5 / casts(perCast, 'H'));
+  // A refund is paid for each instance that rolls: 4 x 0.2 x 3 s a cast of H.
+  const refund = run('instance', 'reduce', 3), once = run('cast', 'reduce', 3);
+  ok('a per-instance refund buys more of T than one roll a cast', casts(refund, 'T') > casts(once, 'T'), `${casts(refund, 'T')} vs ${casts(once, 'T')}`);
+  // An event that lands no instance raises no damage hook.
+  const none = simulate({
+    rotation: {
+      active: [entry(P('T', 1000)), entry(P('H', 0.5))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      cdMutations: [{ host: 'H', target: 'T', on: 'host', per: 'instance', supply: null, chance: 1, critGated: false, kind: 'reset', seconds: 0, alt: null, via: null, instant: null, why: '' }],
+    },
+    cast: (prof) => ({ damage: prof.id === 'H' ? 0 : 1, heal: 0, shield: 0, hits: prof.id === 'H' ? 0 : 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 20,
+    policy: ({ ready, actives }) => ready.find((i) => actives[i].prof.id === 'T') ?? ready[0] ?? -1,
+  });
+  ok('...and a cast that lands none resets nothing', casts(none, 'T') === 1, String(casts(none, 'T')));
+  // In the Mage's own fight the Imps come back on more finishers than one roll each gives.
+  const l = emptyLoadout(eng.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: 'Staff_SummonDemon', rarity: 'Legendary', stars: 5 };
+  eng.plan.pruneSelection(l);
+  const evOf = () => eng.evaluate(l, { rank: 3, target: eng.combat.foe('none', 25) });
+  const ev0 = evOf(), tp = ev0.throughput;
+  const fin = tp.lines.find((x) => x.id === 'Staff_SummonDemon_Combo');
+  ok('Chaos Bolts is four bolts in the fight', fin.hits > 0 && Number.isInteger(fin.hits / 4)
+    && eng.combat.profile('Staff_SummonDemon_Combo', 3).effects.filter((e) => e.kind === 'Damage').reduce((n, e) => n + (e.hits ?? 1), 0) === 4, String(fin.hits));
+  // The same fight with the clause rolled once a finisher (the fight's own
+  // cached mutation, put back afterwards).
+  const mu = ev0.rotation.cdMutations.find((m) => m.host === 'Staff_SummonDemon_Combo');
+  let once1;
+  try { mu.per = 'cast'; once1 = evOf().throughput; } finally { mu.per = 'instance'; }
+  // What the resets buy is Imps on the field: their swings. The PRESS count
+  // is the policy's and moves with the frame (17 against 18 here at 60
+  // frames a second, 18 against 14 at 30, 17 against 16 at 0), the swings do
+  // not (80.8 against 73.9, 86.3 against 71.9, 86.1 against 73.6).
+  const impsOf = (t) => t.lines.find((x) => x.id === 'Staff_SummonDemon_Skill2').casts;
+  const swingsOf = (t) => t.lines.find((x) => x.id === 'Staff_SummonDemon_Skill2#pets')?.hits ?? 0;
+  ok('...and the Imps come back on more of them than one roll a finisher gives', swingsOf(tp) > swingsOf(once1),
+    `${swingsOf(tp).toFixed(1)} Imp swings against ${swingsOf(once1).toFixed(1)} (${impsOf(tp)} presses against ${impsOf(once1)})`);
+} catch (e) { crashed(e); }
+
 // --- a reset one hop away, and the instant cast that comes with it ----------
 // Build 25782799 moved Deadeye Focus's reset out of the passive and into the
 // status the passive applies: Bow_Craft_Passive rolls on a base attack and
@@ -4352,8 +4981,14 @@ if (on) try {
   // test and the consume.
   const gate = Number(/if\s*\(\s*rank\s*>=\s*(\d+)\s*\)\s*\{\s*ctx\.dmgMult\s*\+=\s*vars\.var1/.exec(status.script)?.[1]);
   ok('the status script gates its bonus on a rank', gate > 1, status.script);
-  ok('...so the cast takes no rider below that rank', muAt(gate - 1)?.instant?.rider == null, JSON.stringify(muAt(gate - 1)?.instant));
-  near('...and the status\'s var from it', muAt(gate)?.instant?.rider?.amount ?? -1, status.vars.var1, 1e-12);
+  ok('...so the cast takes no rider below that rank', muAt(gate - 1)?.instant?.rider == null && !muAt(gate - 1)?.instant?.riderRefused, JSON.stringify(muAt(gate - 1)?.instant));
+  // From it the read is the status's var - and the 2026-10-13 rows refuse it:
+  // on another player at rank 3 the Aimed Shots that spent the status hit
+  // for what a plain one did (skills.mjs INSTANT_RIDER_ROWS), so it is said
+  // with those numbers and not paid.
+  near('...and from it the status\'s var is read', muAt(gate)?.instant?.riderRefused?.amount ?? -1, status.vars.var1, 1e-12);
+  ok('...and refused on the capture\'s rows, the instant cast kept', muAt(gate)?.instant?.rider === null && muAt(gate).instant.consumed === true
+    && muAt(gate).instant.riderRefused.minRank === gate && /capture shows unpaid/.test(muAt(gate).why) && /not priced/.test(muAt(gate).why), muAt(gate)?.why);
   // It is one cast's bonus and the fight plays it there: the status row must
   // not ALSO read as a flat rider on every Aimed Shot.
   ok('the status is not booked as a flat one-skill rider beside it',
@@ -4388,7 +5023,7 @@ if (on) try {
   const castBar = shot.steps.find((st) => stepTypes[st.type] === 'Cast');
   ok('Aimed Shot authors a cast bar and a step an instant cast skips',
     castBar?.duration > 0 && shot.steps.some((st) => st.cond?.skipWhenInstant === true));
-  near('an instant Aimed Shot holds the hero for its longest step that still runs', p.instant?.occupancy ?? -1, longest, 1e-9);
+  near('an instant Aimed Shot holds the hero for its longest step that still runs', p.instant?.occupancy ?? -1, longest + eng.combat.clock.frameCost, 1e-9);
   ok('...which is less than the cast bar it skips', p.instant.occupancy < castBar.duration && p.occupancy >= castBar.duration,
     `${p.instant.occupancy} / ${p.occupancy}`);
   near('...and its cooldown anchors at the press, the cast bar being gone', p.instant.execOffset, 0, 1e-9);
@@ -4400,7 +5035,7 @@ if (on) try {
   const pyroCast = pyro.steps.find((st) => stepTypes[st.type] === 'Cast');
   ok('Pyroclasm authors a duration longer than its cast bar', pyro.duration > pyroCast.duration && pyroCast.duration > 0);
   near('...and instantly it holds the hero for the difference',
-    eng.combat.profile('Staff_Craft_S1', 3).instant?.occupancy ?? -1, pyro.duration - pyroCast.duration, 1e-9);
+    eng.combat.profile('Staff_Craft_S1', 3).instant?.occupancy ?? -1, pyro.duration - pyroCast.duration + eng.combat.clock.frameCost, 1e-9);
 
   // In the fight. Without the reset a 200-second fight has room for
   // fight / cooldown presses and one more; every cast past that is a reset.
@@ -4426,8 +5061,8 @@ if (on) try {
   ok('the rank that adds the rider changes neither the roll nor the cast count',
     muAt(gate).chance === muAt(gate - 1).chance && sg.casts === sb.casts && sg.instantCasts === sb.instantCasts,
     `${sb.casts}/${sb.instantCasts} -> ${sg.casts}/${sg.instantCasts}`);
-  near('the rider is paid on the instant casts and only on those',
-    sg.perCast.damage / sb.perCast.damage, (sg.instantCasts * (1 + status.vars.var1) + (sg.casts - sg.instantCasts)) / sg.casts, 0.004);
+  near('the rider is paid on none of them: the rank that reads it prices Aimed Shot as the rank below',
+    sg.perCast.damage / sb.perCast.damage, 1, 0.004);
   ok('Deadeye Focus is no longer listed as living in its script',
     !(e1.throughput.unmodelled ?? []).some((u) => u.id === 'Bow_Craft_Passive'),
     (e1.throughput.unmodelled ?? []).filter((u) => u.id === 'Bow_Craft_Passive').map((u) => u.why).join(' | '));
@@ -4446,6 +5081,37 @@ if (on) try {
       && vm(veilRank).instant.consumed === true && vm(veilRank).instant.rider === null,
     JSON.stringify(vm(veilRank)));
   ok('...and below the rank its script asks for there is no reset at all', vm(veilRank - 1) === null);
+} catch (e) { crashed(e); }
+
+// --- the cast bar's own modifier -------------------------------------------------
+// SkillStep.get_duration@5998 multiplies a Cast step by the caster's
+// getSpellCastTimeModifier@4599 - 1 minus SpellCastTimeReduction - and the
+// model prices every cast bar at its authored length. That is the game's only
+// while nothing hands the attribute out: this group holds both halves, and the
+// first build whose rows grant it fails here, by name, so it is priced then.
+group('a cast bar lasts what its row authors while nothing grants Spell Cast Time reduction');
+if (on) try {
+  const { readHlb, disasm } = await import('../src/lib/hl.mjs');
+  const { findBoot } = await import('../src/lib/game.mjs');
+  const code = readHlb(findBoot([]));
+  const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
+  const eng = createEngine({ quiet: true });
+  const ATTR = 'SpellCastTimeReduction';
+  const idx = eng.cdb.lines('attribute').findIndex((a) => a.id === ATTR);
+  const mod = listing('ent.GameObject.getSpellCastTimeModifier');
+  ok('the modifier is 1 minus the caster\'s Spell Cast Time reduction, read at that attribute\'s index',
+    idx >= 0 && new RegExp(`= ${idx} ;`).test(mod) && /atbVal@\d+/.test(mod), mod.split('\n').slice(3, 9).join(' | '));
+  const dur = listing('st.skill.SkillStep.get_duration');
+  ok('...and a Cast step\'s duration takes it, and nothing else does', /getSpellCastTimeModifier@\d+/.test(dur)
+    && eng.cdb.enumValues('skill@steps', 'type')[3] === 'Cast' && /r\d+ = 3 ;/.test(dur));
+  // Every sheet, every row: the attribute's own row is its only mention.
+  const named = [];
+  for (const sh of eng.cdb.raw.sheets ?? []) {
+    (sh.lines ?? []).forEach((ln, i) => { if (JSON.stringify(ln).includes(ATTR) && !(sh.name === 'attribute' && ln.id === ATTR)) named.push(`${sh.name}#${ln.id ?? i}`); });
+  }
+  ok('nothing on this build grants Spell Cast Time reduction - price it the day this fails', named.length === 0, named.slice(0, 12).join(', '));
+  const audit = eng.audit.find((a) => /a cast bar lasts what its row authors/.test(a.what));
+  ok('...and the audit says so', audit?.severity === 'verified' && /get_duration@\d+/.test(audit.why) && /no row of any sheet/i.test(audit.why));
 } catch (e) { crashed(e); }
 
 // --- "this skill", said with less --------------------------------------------
@@ -4780,7 +5446,11 @@ if (on) try {
 // than the column says (the capture: A A A on Flame of Argol, A1 A2 A3 A3 on
 // Twin Pillars of Justice), and this model used to pad those chains with the
 // weapon type's other rows. It pads nothing now: a read, the flattering
-// direction, unmeasured on this build - so the plan says so on the weapon.
+// direction - and measured since, by the capture of 2026-10-13 on build
+// 25782799 (other players' rows: Flame of Argol one swing then Searing Furnace
+// in 86 of 87 chains, Twin Pillars of Justice A1 A2 A3 then Sentence in 113 of 167,
+// never padded, no finisher after a finisher). So the plan no longer says it
+// on the weapon as an assumption, and the audit entry is verified.
 group('the base-attack chain');
 if (on) try {
   const eng = createEngine({ quiet: true });
@@ -4826,14 +5496,17 @@ if (on) try {
   ok('Twin Pillars of Justice is its three swings and its finisher',
     dc.links.length === 4 && typeOf(dc.links[3]) === 'AttackCombo' && dc.links.every((id) => dm.skills.includes(id)),
     dc.links.join(','));
-  // The read is unmeasured and flattering, so the plan carries it on the weapon.
+  // The read is measured now, so the plan no longer files it on the weapon as
+  // an assumption, and the audit says what measured it.
   const priest = emptyLoadout(eng.cat, 'Priest', 25);
   priest.gear.Slot_Weapon1 = { item: 'Scepter_Flamie', rarity: 'Rare', stars: 3 };
   eng.plan.pruneSelection(priest);
   const pev = eng.evaluate(priest, { target: eng.combat.foe('boss', 25), rank: 3 });
-  const note = (pev.throughput.unmodelled ?? []).find((u) => u.id === 'Scepter_Flamie' && u.kind === 'assumption');
-  ok('...and the plan says the chain is played as listed, and what to count in game',
-    !!note && /1 swing between two finishers/.test(note.why) && /not measured/.test(note.why), note?.why ?? '(none)');
+  const note = (pev.throughput.unmodelled ?? []).find((u) => u.id === 'Scepter_Flamie' && u.kind === 'assumption' && /base-attack chain/.test(u.why));
+  ok('...and the plan no longer calls the chain an assumption on the weapon', !note, note?.why ?? '');
+  const entry = eng.audit.find((a) => /the base-attack chain is the weapon's own swing rows/.test(a.what));
+  ok('...the audit entry is verified, with the capture\'s counts', entry?.severity === 'verified'
+    && /86 of 87 chains/.test(entry.why) && /113 of the 167 chains/.test(entry.why) && /none of them\s+A1 A2 A3 A3/.test(entry.why) && !/NOT\s+MEASURED on this build/.test(entry.why), entry?.severity ?? 'none');
   const swing = pev.throughput.lines.find((x) => x.id === fc.links[0]);
   const fin = pev.throughput.lines.find((x) => x.id === fc.links[1]);
   ok('in the fight the finisher lands once per swing', Math.abs(fin.hits / swing.hits - 1) < 0.05,
@@ -4856,13 +5529,8 @@ if (on) try {
     `${nc.links.map(typeOf).join(',')} of ${nc.want}`);
   ok('...so nothing is said about how often its finisher lands', chainNote('Warrior', 'Net_Basic') === null,
     chainNote('Warrior', 'Net_Basic')?.why ?? '');
-  const dmNote = chainNote('Warrior', 'DM_Multispin');
-  const dmSwings = dc.links.filter((id) => typeOf(id) !== 'AttackCombo').length;
-  ok('Twin Pillars of Justice is told to count its own swings, against the padded count',
-    !!dmNote && new RegExp(`${dc.links.length} links it lists`).test(dmNote.why)
-      && new RegExp(`\\b${dmSwings} swings between two finishers`).test(dmNote.why)
-      && new RegExp(`\\b${dc.want - 1} means something still pads`).test(dmNote.why),
-    dmNote?.why ?? '(none)');
+  ok('...and nor about Twin Pillars of Justice, measured', chainNote('Warrior', 'DM_Multispin') === null,
+    chainNote('Warrior', 'DM_Multispin')?.why ?? '');
 
   // The tripwire, on the two functions that decide it: the next attack is
   // picked from the hero's own lists, and neither function consults the
@@ -4966,7 +5634,7 @@ if (on) try {
       .some((x) => x.id === 'DA_Water_Combo_PassiveRank3'));
   // (It used to be refused here for its max-stack guard. The guard asks about
   // a counter the build fills itself - see the group 'a counter the build
-  // fills itself is taken as full' - so it is priced, and what is pinned here
+  // fills itself is asked of the fight's own count' - so it is priced, and what is pinned here
   // is that the price carries the guard as a stated assumption rather than
   // dropping it.)
   const axeRule = r3.triggered.find((x) => x.prof.id === 'DA_Water_Combo_PassiveRank3')?.rule;
@@ -5253,10 +5921,12 @@ if (on) try {
   const span = (ranged) => Math.max(fin.duration ?? 0, ...fin.steps
     .filter((st) => (st.cond?.weapons?.isRanged ?? ranged) === ranged)
     .map((st) => (st.delay ?? 0) + Math.max(0, st.duration ?? 0)));
+  // (On the authored clock: what the frames add on top is the frame group's.)
+  const e0 = createEngine({ quiet: true, assume: { fps: 0 } });
   near('the melee Finisher is as long as its melee steps',
-    eng.combat.profile('Rogue_Sig_Finisher', 3, null, { ranged: false }).occupancy, span(false), 1e-9);
+    e0.combat.profile('Rogue_Sig_Finisher', 3, null, { ranged: false }).occupancy, span(false), 1e-9);
   near('...and the ranged one as long as its ranged steps',
-    eng.combat.profile('Rogue_Sig_Finisher', 3, null, { ranged: true }).occupancy, span(true), 1e-9);
+    e0.combat.profile('Rogue_Sig_Finisher', 3, null, { ranged: true }).occupancy, span(true), 1e-9);
   ok('...which are not the same length', Math.abs(span(false) - span(true)) > 1e-9, `${span(false)} vs ${span(true)}`);
 
   // THE EXEC STEP, re-derived from the bytecode by type INDEX rather than by
@@ -5579,28 +6249,83 @@ if (on) try {
     // easy to lose: the pool's own multiplier already carries one, which is
     // the modifier the BANKED HIT was dealt under (the ledger takes the hit
     // with it divided out; the ticks put it back). The context's is a second
-    // one. Priced straight through `throughput` against an AVERAGED sheet
-    // that carries a 20% damage buff: once under the carrier rule, twice
-    // under the instigator rule, and the two rules differ by the whole ratio.
-    const bleedAt = (e, damageModifier) => {
+    // one. Priced straight through `throughput` with a 20% damage buff
+    // standing at every cast and every tick - the banked hit's copy is taken
+    // at the tick, the context's at the feed (damage.mjs `poolContext`): once
+    // under the carrier rule, twice under the instigator rule, and the two
+    // rules differ by the whole ratio. `averaged` puts the same buff in the
+    // AVERAGED sheet only, standing at no feed and no tick: the fight no
+    // longer reads that for a pool's ticks.
+    const bleedAt = (e, damageModifier, { averaged = false } = {}) => {
       const l = emptyLoadout(e.cat, 'Warrior', 25);
       l.profile = 'crit';
       l.gear.Slot_Weapon1 = { item: 'Axe_Boomerang', rarity: 'Rare', stars: 3 };
       e.plan.pruneSelection(l);
       const ev = e.evaluate(l, { rank: 3, target: zero });
-      const averaged = new Map(ev.sheet);
-      averaged.set('DamageModifier', damageModifier);
+      const buffed = new Map(ev.sheet);
+      buffed.set('DamageModifier', damageModifier);
       const tp = e.combat.throughput(ev.rotation, ev.sheet, zero, { ...e.opts, rank: 3, targets: 1 },
-        { averagedSheet: averaged });
+        averaged ? { averagedSheet: buffed } : { restat: () => buffed, averagedSheet: ev.sheet });
       const line = tp.lines.find((x) => x.id === 'Axe_Boomerang_Skill1_Status');
       return { bleed: line?.total.damage ?? 0, why: line?.why ?? '',
         own: 1 + (ev.sheet.get('Fervor') + ev.sheet.get('PhysicalMastery')) / 100 };
     };
     const c100 = bleedAt(old, 100), c120 = bleedAt(old, 120), i100 = bleedAt(eng, 100), i120 = bleedAt(eng, 120);
     ok('the bleed prices through throughput directly', c100.bleed > 0 && i100.bleed > 0, `${c100.bleed} / ${i100.bleed}`);
-    near('carrier rule: an averaged damage buff reaches the pool tick once, with the hit it banked',
+    near('carrier rule: a damage buff up at the feed reaches the pool tick once, with the hit it banked',
       c120.bleed / c100.bleed, 1.2, 1e-9);
     near('instigator rule: and once more in the tick\'s own context', i120.bleed / i100.bleed, 1.2 * 1.2, 1e-9);
+    near('...and one in the averaged sheet that stood at no feed and no tick reaches neither copy',
+      bleedAt(eng, 120, { averaged: true }).bleed / i100.bleed, 1, 1e-9);
+    // WHEN each copy is taken, against the one measurement of it (in play,
+    // docs/MODEL.md "A pool dot banks BASE damage", Hemorrhage and Berserk): a
+    // bleed fed with nothing up went 21 -> 26 when Berserk was pressed over
+    // it, and one fed inside Berserk dropped 30 -> 25 when Berserk ended -
+    // the banked hit's modifier is live at the tick, nothing of the feed's is
+    // banked. A hand-built fight: one 100-damage hit banks half of it into an
+    // 8 s / 2 s pool (four ticks of 12.5), and `poolContext` answers for a
+    // state holding a +20% buff what damage.mjs's does - x1.2 on the banked
+    // hit's copy, and x1.2 on the context's under the instigator rule for a
+    // tick that is not Raw. Whichever cast costs Rage waits three seconds for it.
+    {
+      const P = (id, costs) => ({ id, name: id, cooldown: 100, occupancy: 0.5, charges: 1, isCombo: false, type: 'ClassSkill', costs });
+      const pool = {
+        from: 'Hit', fromName: 'Hit', status: 'Hit_Pool', name: 'Hit pool', to: 'Target', types: ['Bleed'],
+        tick: 2, duration: 8, stacks: -1, stacking: 'DurationBased',
+        pool: { fraction: 0.5, own: true, crit: false, physical: true, magic: false },
+        trigger: { on: 'cast', chance: 1 }, on: 'cast', chance: 1,
+      };
+      const handCast = (p) => (p.id === 'Hit'
+        ? { damage: 100, heal: 0, shield: 0, totalPhysical: 100, critPhysical: 0, hits: 1 } : { damage: 0, heal: 0, shield: 0 });
+      const run = (late, status, duration, raw, fight) => {
+        const rage = [{ atb: 'Rage', amount: 1 }];
+        const r = simulate({
+          rotation: {
+            filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3, dots: [pool],
+            active: [
+              { prof: P('Hit', late === 'Hit' ? rage : []), source: 't', applies: { self: [], target: [] } },
+              { prof: P('Roar', late === 'Roar' ? rage : []), source: 't',
+                applies: { self: [{ status, duration, stacks: 1, affixes: [] }], target: [] } },
+            ],
+            resources: { tracked: ['Rage'], gains: [{ atb: 'Rage', amount: 1, on: 'time', every: 3, from: 'income' }] },
+          },
+          resources: { Rage: { max: 20, start: 0, factor: 1 } },
+          cast: handCast, dotOutput: () => ({ damage: 0, heal: 0 }), fight, timedBuffs: [{ status }],
+          poolContext: (d, state) => (state.key.includes('Berserk')
+            ? { hit: 1.2, bracket: 1, context: raw ? 1 : 1.2 } : { hit: 1, bracket: 1, context: 1 }),
+        });
+        return r.lines.find((x) => x.id === 'Hit_Pool')?.total.damage ?? 0;
+      };
+      // Fed at 0 with nothing up, the buff pressed at 3 over the last three ticks.
+      near('a buff pressed over a ticking pool reaches the ticks after it, and only those',
+        run('Roar', 'Berserk', 30, true, 10), 12.5 + 3 * 12.5 * 1.2, 1e-9);
+      near('...the control (a buff of no worth, the same clock) pays the bare ledger', run('Roar', 'Calm', 30, true, 10), 50, 1e-9);
+      // The buff from 0 to 4, the feed at 3 inside it, every tick after it ends.
+      near('a pool fed inside a buff that ends before its ticks keeps none of it on a Raw tick',
+        run('Hit', 'Berserk', 4, true, 12), 50, 1e-9);
+      near('...and on a tick that is not Raw, only the context it seeded at the feed (the instigator rule)',
+        run('Hit', 'Berserk', 4, false, 12), 50 * 1.2, 1e-9);
+    }
     near('...so the two rules differ by bracket x DamageModifier, not by the bracket alone',
       i120.bleed / c120.bleed, i120.own * 1.2, 1e-6);
     near('...and by the bracket alone when no damage buff is up', i100.bleed / c100.bleed, i100.own, 1e-6);
@@ -6135,10 +6860,14 @@ if (on) try {
     const trig = un.find((u) => u.id === `${GW}#step`);
     ok('Gaping Wound\'s Trigger step no longer blames a script the row does not have',
       !skill(GW).script && !!trig && !/played only from script/.test(trig.why), trig?.why);
+    // Urge to Kill was refused here as a press "not pressed in this fight";
+    // its window is played now (the group on Urge to Kill's window, after
+    // the Combo Points one), so there is no refusal left to word.
     const utk = eng.evaluate((() => { const l = build({}); l.skills['class/ClassSkill'] = ['Rogue_Shadowstep', 'Rogue_DeathMark', 'Rogue_KnivesTempest', 'Rogue_UrgeToKill']; return l; })(), { target: none, rank: 3 });
-    const u2 = (utk.throughput.unmodelled ?? []).find((u) => u.id === 'Rogue_UrgeToKill' && u.kind === 'conditional');
-    ok('Urge to Kill\'s refusal names the reset AND the Finisher\'s own cooldown answer',
-      !!u2 && /resets Finisher's cooldown/.test(u2.why) && /onCooldownEval/.test(u2.why) && !/own damage IS scored/.test(u2.why), u2?.why);
+    ok('Urge to Kill is no longer refused: it is pressed, and its line says what its window did',
+      !(utk.throughput.unmodelled ?? []).some((u) => u.id === 'Rogue_UrgeToKill' && u.kind === 'conditional')
+        && utk.throughput.lines.some((x) => x.id === 'Rogue_UrgeToKill' && x.casts > 0 && /Finisher's cooldown is \d+s inside it/.test(x.why ?? '')),
+      JSON.stringify(utk.throughput.lines.find((x) => x.id === 'Rogue_UrgeToKill')));
   }
   {
     const kind = (id, rank = 1) => eng.talents.readableValue(id, rank).kind;
@@ -6545,6 +7274,153 @@ if (on) try {
     ok('the status ticks ten times', ln?.hits === 10, String(ln?.hits));
     near('each tick is priced against what the target wears when it lands', ln.total.damage, 10 * (10 - inside) + 15 * inside, 1e-9);
   }
+} catch (e) { crashed(e); }
+
+// Gash counts every status of the owner's on the target, and the 2026-10-13
+// rows counted a Stun among them; since the fight holds the owner's controls
+// on the foe (`ccOnFoe`), a tick inside one counts it. By hand: S lays G at 0
+// (ticks at 2, 4, 6, 1 plus a half per other status of the owner's); T stuns
+// from its press at 0.5 for `d` seconds.
+group('Gash counts the owner\'s controls standing on the target');
+if (on) try {
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const stun = (d, status = 'Stun') => [{ status, types: ['Stun', 'Debuff'], duration: d, at: null, atInstant: null }];
+  const gash = (ccOnFoe, more = []) => simulate({
+    rotation: {
+      active: [entry(P('S', 100)), entry(P('T', 100)), ...more.map((id) => entry(P(id, 100)))], filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+      dots: [{ status: 'G', name: 'G', from: 'S', fromName: 'S', to: 'Target', on: 'cast', chance: 1, duration: 6, tick: 2, stacks: 1, scaleByStacks: false,
+        types: ['Debuff'], prof: { id: 'G', effects: [] }, perOtherStatus: 0.5 }],
+    },
+    cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 1, heal: 0 }), fight: 6.5, ccOnFoe,
+    policy: ({ ready, actives }) => ready[0] ?? -1,
+  }).lines.find((x) => x.id === 'G');
+  const ticks = (x) => x?.hits ?? 0;
+  const g0 = gash(null);
+  ok('(three ticks, at 2, 4 and 6)', ticks(g0) === 3, String(ticks(g0)));
+  near('without a control held, each tick counts nothing else', g0.total.damage, 3, 1e-9);
+  near('a stun standing at every tick is one status more at each', gash(new Map([['T', stun(100)]])).total.damage, 3 * 1.5, 1e-9);
+  near('...and at the ticks it stands at only: [0.5, 3) holds the first', gash(new Map([['T', stun(2.5)]])).total.damage, 1.5 + 1 + 1, 1e-9);
+  // Two landings of one status are one status on the target; two statuses are two.
+  near('two landings of one control are one status', gash(new Map([['T', stun(100)], ['U', stun(100)]]), ['U']).total.damage, 3 * 1.5, 1e-9);
+  near('...two different controls are two', gash(new Map([['T', stun(100)], ['U', stun(100, 'Root')]]), ['U']).total.damage, 3 * 2, 1e-9);
+
+  // As the plan reads the rows: the Rogue's Gash (Daggers_DuplicatePoison)
+  // with Shadowstep, which stuns, against a dummy that takes the stun and its
+  // twin that refuses it.
+  const eng = createEngine({ quiet: true });
+  const l = emptyLoadout(eng.cat, 'Rogue', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Legendary', stars: 5, level: 25 };
+  eng.plan.pruneSelection(l);
+  const dummy = eng.combat.foe('dummy', 25);
+  const takes = { ...dummy, ccImmune: false, stunImmune: false }, refuses = { ...dummy, stunImmune: true, stunImmuneWhy: 'stated by this test' };
+  const ev = (t) => eng.evaluate(l, { target: t, rank: 3 });
+  const eT = ev(takes), eR = ev(refuses);
+  const gashDot = eT.rotation.dots.find((d) => d.perOtherStatus > 0);
+  const stuns = [...eT.rotation.active, ...eT.rotation.filler].filter((e) => eng.plan.crowdControlOf(e.prof.id, { rank: 3 }).some((c) => c.types.includes('Stun')));
+  ok('(the build counts with Gash and presses a stun)', !!gashDot && stuns.length > 0, JSON.stringify([gashDot?.status, stuns.map((e) => e.prof.id)]));
+  const line = (e) => e.throughput.lines.find((x) => x.id === gashDot?.status);
+  ok('the fight holds the stun where Gash counts, and not where the target refuses it',
+    (eT.throughput.crowdControl?.seconds ?? 0) > 0 && !(eR.throughput.crowdControl?.seconds > 0), JSON.stringify([eT.throughput.crowdControl?.seconds, eR.throughput.crowdControl?.seconds]));
+  ok('...and a Gash tick is worth more on the target that takes it', line(eT).total.damage / line(eT).hits > line(eR).total.damage / line(eR).hits,
+    `${line(eT).total.damage / line(eT).hits} / ${line(eR).total.damage / line(eR).hits}`);
+} catch (e) { crashed(e); }
+
+// A debuff a cast's script lands at a chance - a roll, or a critical one of
+// the cast's own hits - was put up on every cast (`setUp` read no chance), or
+// refused when the chance was a crit ("lands only while critical() holds").
+// By hand: S pressed every second puts D (1.5 s) on the target at a chance;
+// the next press, priced before its own application, finds D standing with
+// the chance the last one landed - the one before it has run out.
+group('a debuff a cast lands at a chance stands at that chance, a critical hit of its own included');
+if (on) try {
+  const P = (id) => ({ id, name: id, cooldown: 1, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const D = (trigger) => ({ from: 'S', status: 'D', name: 'D', stacks: 1, duration: 1.5, types: ['Debuff'], to: 'Target', affixes: [], trigger });
+  const run = (trigger, { hits = 1, fights = 1, critChance = 0 } = {}) => {
+    const seen = [];
+    const r = simulate({
+      rotation: { active: [{ prof: P('S'), source: 't', applies: { self: [], target: [D(trigger)] } }], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: (prof, st) => {
+        const up = (st?.target ?? []).filter((x) => x.status === 'D').reduce((n, x) => n + (x.stacks ?? 1), 0);
+        seen.push(up);
+        return { damage: 1 + 1000 * up, heal: 0, shield: 0, hits };
+      },
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 40, fights, critChance,
+      policy: ({ ready }) => ready[0] ?? -1,
+    });
+    return { r, seen, per: r.lines.find((x) => x.id === 'S')?.total?.damage / r.lines.find((x) => x.id === 'S')?.casts };
+  };
+  const sure = run({ on: 'cast', chance: 1 });
+  ok('(a certain debuff stands at every press after the first)', sure.seen.slice(2, 8).every((x) => x === 1), sure.seen.slice(0, 8).join());
+  const half = run({ on: 'cast', chance: 0.5, per: 'cast' });
+  ok('at an even chance a press finds it half there', half.seen.slice(2, 8).every((x) => Math.abs(x - 0.5) < 1e-9), half.seen.slice(0, 8).join());
+  const two = run({ on: 'cast', chance: 0.5, per: 'instance' }, { hits: 2 });
+  ok('...rolled on each of two instances where its hook is raised per instance: 1 - 0.5 x 0.5', two.seen.slice(2, 8).every((x) => Math.abs(x - 0.75) < 1e-9), two.seen.slice(0, 8).join());
+  const crit = run({ on: 'cast', chance: 1, per: 'instance', critGated: true }, { hits: 2, critChance: 0.2 });
+  ok('...and a critical one of its own two hits at a 20% crit chance: 1 - 0.8 x 0.8', crit.seen.slice(2, 8).every((x) => Math.abs(x - 0.35) < 1e-9 || Math.abs(x - 0.36) < 1e-9), crit.seen.slice(0, 8).join());
+  // The deterministic share is the rolled fights' mean.
+  const det = run({ on: 'cast', chance: 0.3, per: 'cast' }).per, mc = run({ on: 'cast', chance: 0.3, per: 'cast' }, { fights: 400 }).per;
+  near('the deterministic share is what the rolled fights land on average', det / mc, 1, 0.03);
+
+  // As the plan reads the rows: Sinister Strike (Rusty Knives' finisher) at
+  // rank 3 puts Sinister Fracture on the target when one of its two hits
+  // crits - a debuff, priced, not a refusal.
+  const eng = createEngine({ quiet: true });
+  const row = eng.cdb.byId('skill').get('Daggers_Start_Combo');
+  ok('Sinister Strike lands its debuff behind its own critical hit, at rank 3', /function onDamage\(hit\) \{\s*if\( rank >= 3 && hit\.critical \) \{\s*addStatus\(hit\.target, Skill\.Daggers_Start_Combo_Status\);/.test(row.script), row.script);
+  const l = emptyLoadout(eng.cat, 'Rogue', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_Start', rarity: 'Rare', stars: 3, level: 25 };
+  eng.plan.pruneSelection(l);
+  const rot = eng.plan.resolve(l, 3);
+  const fin = rot.filler.find((x) => x.prof.id === 'Daggers_Start_Combo');
+  const frac = fin?.applies?.target?.find((d) => d.status === 'Daggers_Start_Combo_Status');
+  ok('...applied by the finisher at the crit of each of its hits', frac?.trigger?.critGated === true && frac.trigger.per === 'instance' && !frac.trigger.unread, JSON.stringify(frac?.trigger));
+  ok('...and no longer refused', !rot.unmodelled.some((u) => u.id === 'Daggers_Start_Combo_Status'), JSON.stringify(rot.unmodelled.map((u) => u.id)));
+  ok('below rank 3 it is not applied at all', !eng.plan.resolve(l, 2).filler.find((x) => x.prof.id === 'Daggers_Start_Combo')?.applies?.target?.length);
+  // What it is worth: the finisher's mean hit lies between the build with no
+  // such debuff (the row's script without the call, a fresh engine) and the
+  // same build against a target whose armour stood 15% lower all fight.
+  const tgt = eng.combat.foe('Dummy', 25);
+  const lineOf = (e) => e.throughput.lines.find((x) => x.id === 'Daggers_Start_Combo');
+  const withIt = lineOf(eng.evaluate(l, { target: tgt, rank: 3 }));
+  const eng2 = createEngine({ quiet: true });
+  const row2 = eng2.cdb.byId('skill').get('Daggers_Start_Combo');
+  row2.script = row2.script.replace(/addStatus\(hit\.target, Skill\.Daggers_Start_Combo_Status\);/, '');
+  const l2 = emptyLoadout(eng2.cat, 'Rogue', 25);
+  l2.gear.Slot_Weapon1 = { ...l.gear.Slot_Weapon1 };
+  eng2.plan.pruneSelection(l2);
+  const cut = (frac?.affixes ?? []).find((a) => a.target?.attribute === 'Armor')?.val ?? 0;
+  const without = lineOf(eng2.evaluate(l2, { target: tgt, rank: 3 }));
+  const always = lineOf(eng2.evaluate(l2, { target: { ...tgt, armor: tgt.armor * (1 + cut) }, rank: 3 }));
+  const mean = (x) => x.total.damage / x.hits;
+  ok('...worth something on an armoured target, and less than the armour cut standing all fight', cut < 0
+    && mean(without) < mean(withIt) && mean(withIt) < mean(always), `${mean(without)} < ${mean(withIt)} < ${mean(always)}`);
+  // The deterministic fight's share is priced at the share, every time: a
+  // state keyed by the debuff's id alone kept the price of whichever share
+  // the cast cache met first (Sinister Fracture at 77% of what the rolled
+  // fights land, on this build). The rolled fights put the whole cut up on
+  // a share of the casts, and what armour lets through is convex in the cut
+  // (D / (pool + D), model.mjs damageReduction), so they may land a little
+  // more. The worth is a difference of two rolled means whose fights part
+  // ways at the first roll, so it is noisy: at 400 fights it scattered by
+  // +-6% from seed to seed (0.87 to 1.05 of the deterministic worth over
+  // eight seeds and counts), at 16,000 within 2% (0.99 to 1.02, four seeds);
+  // the cache's error was ten times that.
+  const worthOf = (fight) => {
+    const e1 = createEngine({ quiet: true, ...(fight ? { fight } : {}) });
+    const e2 = createEngine({ quiet: true, ...(fight ? { fight } : {}) });
+    const r2 = e2.cdb.byId('skill').get('Daggers_Start_Combo');
+    r2.script = r2.script.replace(/addStatus\(hit\.target, Skill\.Daggers_Start_Combo_Status\);/, '');
+    const dpsOf = (e) => {
+      const lo = emptyLoadout(e.cat, 'Rogue', 25);
+      lo.gear.Slot_Weapon1 = { ...l.gear.Slot_Weapon1 };
+      e.plan.pruneSelection(lo);
+      return e.evaluate(lo, { target: e.combat.foe('Dummy', 25), rank: 3 }).throughput.dps;
+    };
+    return dpsOf(e1) - dpsOf(e2);
+  };
+  const wDet = worthOf(null), wRolled = worthOf({ count: 16000 });
+  near('...and the deterministic fight prices it at what 16,000 rolled fights land', wDet / wRolled, 1, 0.06);
 } catch (e) { crashed(e); }
 
 // --- cooldown a talent hands to a skill the fight may not cast ---------------
@@ -7981,7 +8857,11 @@ if (on) try {
 // fight scores through a reader of its own.
 group('the search hands back a talent point that bought nothing, and tags the ones a tier stands on');
 if (on) try {
-  const eng = createEngine({ quiet: true });
+  // The bookkeeping below needs a search that stands a tier on an unreadable
+  // point somewhere, and which builds do is the search's to say: on the
+  // authored clock (--fps 0) one does, at the default 60 frames a second the
+  // searched builds stand none. The clock is not what this group holds.
+  const eng = createEngine({ quiet: true, assume: { fps: 0 } });
   const T = eng.talents;
   const target = eng.combat.foe('boss', 25);
   const { talentBlock } = await import('../src/format.mjs');
@@ -8013,11 +8893,61 @@ if (on) try {
       runs.push({ unit: cls.unit, item: c.item.id, walk, res });
     }
   }
-  ok('premise: on some tree the walk alone buys a point in a node that reads as nothing', walkedBlind > 0, String(walkedBlind));
+  // THE HAND-BACK needs a walk that buys a point blind, and at a level-25
+  // budget no tree's walk does any more: the Mage tree held the last nodes
+  // such a walk reached (Life Current, two points of it) until its six
+  // unread talents were priced. So it is asked of the search at MORE POINTS
+  // than that budget - four, six or eight, the first at which some search
+  // hands a point back: an input of this test, not a fact of the game, and one
+  // every price moves (with Void Fangs' throws billed the Mage spends all four
+  // extra points on what reads, and the Priest hands two back at six) - on
+  // every tree whose walk buys blind there, its first two main hands. (The
+  // count is the one below, asked here to pick the budget.)
+  const handedBackOf = ({ unit, walk, res }) => {
+    const a = res.talentAlloc, ranks = res.loadout.talents ?? {};
+    const granted = new Set(a.granted ?? []);
+    const here = dpsOf(res.loadout);
+    let n = 0;
+    for (const id of walk.blind) {
+      if ((ranks[id] ?? 0) >= walk.ranks[id]) continue;
+      if (!(a.unspent > 0)) continue;
+      const back = { ...ranks, [id]: walk.ranks[id] };
+      if (T.illegalAllocation(unit, back, { level: 25, points: a.budget, granted })) continue;
+      if (Math.abs(dpsOf({ ...res.loadout, talents: back }) - here) <= 1e-9) n++;
+    }
+    return n;
+  };
+  let more = 0, moreRuns = [];
+  for (const extra of [4, 6, 8]) {
+    more = T.pointsAt(25, null) + extra;
+    moreRuns = [];
+    walkedBlind = 0;
+    for (const cls of eng.cat.classes) {
+      const walk = T.suggest(cls.unit, { level: 25, points: more });
+      if (!walk.blind.length) continue;
+      walkedBlind += walk.blind.length;
+      const seen = new Set();
+      for (const c of eng.cat.candidates('Slot_Weapon1', { aptitude: cls.aptitude, charLevel: 25 })) {
+        if (seen.has(c.item.id)) continue;
+        seen.add(c.item.id);
+        if (seen.size > 2) break;
+        const l = emptyLoadout(eng.cat, cls.unit, 25);
+        l.gear.Slot_Weapon1 = { item: c.item.id, rarity: c.rarity, stars: 3, level: 25 };
+        eng.plan.pruneSelection(l);
+        const res = optimize(eng, {
+          loadout: l, goal: 'dps', target, rank: 3, restarts: 1, talentPoints: more,
+          pinnedGear: new Set(eng.cat.combatSlots().map((s) => s.id)),
+        });
+        moreRuns.push({ unit: cls.unit, item: c.item.id, walk, res });
+      }
+    }
+    if (moreRuns.some((r) => handedBackOf(r) > 0)) break;
+  }
+  ok(`premise: at ${more} points, on some tree the walk alone buys a point in a node that reads as nothing`, walkedBlind > 0, String(walkedBlind));
 
   let wasted = 0, gates = 0, handedBack = 0;
   const offBook = [];
-  for (const { unit, item, walk, res } of runs) {
+  for (const { unit, item, walk, res } of [...runs, ...moreRuns]) {
     const a = res.talentAlloc, ranks = res.loadout.talents ?? {};
     const granted = new Set(a.granted ?? []);
     const legalWithout = (id) => !T.illegalAllocation(unit, lose(ranks, id), { level: 25, points: a.budget, granted });
@@ -8158,7 +9088,22 @@ if (on) try {
     /function onConduitTriggers/.test(skills.get('Mage_Talent_ConduitResidues').script)
       && refund?.amount === skills.get('Mage_Talent_ConduitResidues').vars.var1
       && refund.chance === skills.get('Mage_Talent_ConduitResidues').vars.chance, JSON.stringify(refund));
-  ok('...which the fight pays, through the gauge', moves('Mage_Talent_ConduitResidues'));
+  // (A refund buys a trigger only where some spend finds the pool at or under
+  // the threshold: on a weapon whose every spend already triggers - the
+  // Censer's, since a hold a step's clock ends runs a frame later - it has
+  // none left to buy. So it is asked of three staves and books, and must buy
+  // one somewhere.)
+  const movesOn = (id, item) => {
+    const at = (talents) => {
+      const l = emptyLoadout(eng.cat, 'Mage', 25);
+      l.gear.Slot_Weapon1 = { item, rarity: 'Rare', stars: 3, level: 25 };
+      l.talents = talents;
+      return eng.evaluate(l, { target: eng.combat.foe('none', 25), rank: 3 }).throughput.dps;
+    };
+    return Math.abs(at({ [id]: 1 }) - at({})) > 1e-9;
+  };
+  ok('...which the fight pays, through the gauge',
+    ['Staff_Censer', 'Staff_SummonDemon', 'Book_WaterOrbs'].some((item) => movesOn('Mage_Talent_ConduitResidues', item)));
   ok('...so the table calls it a value, in its own words', residues.readable === true && residues.unpaidGains.length === 0
     && /conduit trigger/.test(residues.kind) && residues.kind.includes(String(refund.amount)), residues.kind);
   // The reason given for an unpaid one is the hook's own.
@@ -8519,8 +9464,9 @@ if (on) try {
       b.uptime < 1 && b.uptime > 0, String(b.uptime));
   }
 
-  // The two enchant rows the roadmap freezes must NOT be re-priced: they are
-  // folded in permanent at the cap, and the cost of that is in the audit.
+  // The two enchant rows that used to be frozen at the cap are refreshed, not
+  // blocked, so they are not this closed form either: the sheet holds them at
+  // the cap and the fight counts them (see "a stack on the hero is counted").
   const l2 = emptyLoadout(eng.cat, 'Warrior', 25);
   l2.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Legendary', stars: 5 };
   eng.plan.pruneSelection(l2);
@@ -8530,10 +9476,171 @@ if (on) try {
     const ev2 = eng.evaluate(l2, { target, rank: 3 });
     const z = ev2.buffs.find((x) => x.status === 'Enchant_Zealot_Status');
     ok('Zealot is still read', !!z, ev2.buffs.map((x) => x.status).join(','));
-    ok('...and is still folded in permanent at the cap, not thinned',
+    ok('...and is on the sheet at the cap, not thinned into a closed form',
       !z || (z.uptime === 1 && !z.proc), JSON.stringify({ up: z?.uptime, proc: z?.proc }));
     ok('...at five stacks of +6 CritChanceRating',
       !z || z.stacks === 5, String(z?.stacks));
+    ok('...which the fight counts from cold', (ev2.throughput.stackBuffs ?? []).some((s) => s.status === 'Enchant_Zealot_Status' && s.cap === 5 && s.mean < 5),
+      JSON.stringify(ev2.throughput.stackBuffs ?? null));
+  }
+} catch (e) { crashed(e); }
+
+// --- a stack on the hero is counted --------------------------------------------------
+// A self buff with a duration and nothing on a cooldown behind it, that a
+// swing, a finisher or a press hands out a stack of, used to be credited at
+// its cap from the first second. The rule is read (GameObject.addStacks@4637:
+// one stack an application up to the cap, the whole status's window restarted;
+// the whole status goes at once) and the fight has the events, so it counts.
+// MEASURED 2026-10-13, the Warrior's sixty seconds of the chain from cold: the
+// Raclette Pan's count at the hits read 0, 1, 2 ... 10 and stood there (a mean
+// of 9.32 over 81 hits, which one stack a damage instance gives exactly), and
+// Brutal Frenzy 0, 1, 2 at the first three finishers, then 3.
+group('a stack on the hero is counted, from cold, at the count the fight holds');
+if (on) try {
+  // By hand: three links, each priced at the count standing when it swings
+  // (the cap sits in the sheet; the fight's state carries what is missing).
+  const link = (id, isCombo) => ({ prof: { id, name: id, cooldown: 0, occupancy: 0.5, charges: 1, isCombo, isFiller: true, type: isCombo ? 'AttackCombo' : 'Attack', costs: [] }, source: 't', applies: { self: [], target: [] } });
+  const press = (id, cooldown, occupancy) => ({ prof: { id, name: id, cooldown, occupancy, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] }, source: 't', applies: { self: [], target: [] } });
+  const SB = (o) => ({ status: 'S', from: 'X', name: 'S', cap: 3, duration: 10, on: 'attack-or-combo', per: 'instance', chance: 1, affixes: [], ...o });
+  const run = ({ sb, fight = 30, active = [], fights = 1, hits = 1 }) => {
+    const priced = [];
+    const r = simulate({
+      rotation: { active, filler: [link('A', false), link('B', false), link('C', true)], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: (prof, state) => {
+        const short = (state?.self ?? []).filter((b) => b.deficitOf === sb.status).reduce((n, b) => n + b.stacks, 0);
+        if (prof.isFiller) priced.push(sb.cap + short);
+        return { damage: sb.cap + short, heal: 0, shield: 0, hits };
+      },
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight, fights, stackBuffs: [sb],
+      policy: ({ ready }) => ready[0] ?? -1,
+    });
+    return { priced, s: r.stackBuffs[0] };
+  };
+  const one = run({ sb: SB({}) });
+  ok('one stack a damage instance: the swings are priced at 0, 1, 2, then the cap', one.priced.slice(0, 6).join() === '0,1,2,3,3,3', one.priced.slice(0, 8).join());
+  // (each swing's stack goes on at the swing's own event, half a second apart)
+  near('...and the mean over the fight is that ramp, from cold', one.s.mean, (1 * 0.5 + 2 * 0.5 + 3 * 29) / 30, 1e-9);
+  ok('...applied once an instance', one.s.applications === one.priced.length, `${one.s.applications} / ${one.priced.length}`);
+  ok('two instances a swing are two stacks', run({ sb: SB({}), hits: 2 }).priced.slice(0, 3).join() === '0,2,3');
+  ok('a finisher\'s own status is a stack a finisher', run({ sb: SB({ on: 'cast', from: 'C', per: 'cast' }) }).priced.slice(0, 10).join() === '0,0,0,1,1,1,2,2,2,3');
+  // A press longer than the status lasts: it is gone whole, and climbs again.
+  const lapse = run({ sb: SB({ duration: 2 }), active: [press('P', 10, 3)] }).priced;
+  const after = lapse.findIndex((x, i) => i > 3 && x === 0);
+  ok('a gap longer than its duration takes the whole count, and it climbs again from none',
+    after > 3 && lapse.slice(after, after + 4).join() === '0,1,2,3', lapse.slice(0, after + 5).join());
+  // A ROLL is not thinned into evenly spaced successes. 10% a swing, two
+  // seconds of life, a swing every half second: four rolls in every window,
+  // up 1 - 0.9^4 of the time - where one success every ten swings, evenly
+  // spaced, would hold it 40%.
+  const rolled = run({ sb: SB({ cap: 1, chance: 0.1, duration: 2 }), fight: 200 });
+  near('a rolled stack of one is up for the chance any roll of its life succeeded', rolled.s.mean, 1 - 0.9 ** 4, 0.005);
+  // ...and the deterministic count is the expectation of the rolled one,
+  // where it lapses as well as where it saturates.
+  for (const [D, p] of [[2, 0.2], [3, 0.3], [15, 0.3]]) {
+    const sb = SB({ cap: 5, chance: p, duration: D, per: 'hit' });
+    const det = run({ sb, fight: 200, active: [press('P', 6, 2.5)] }).s.mean;
+    const mc = run({ sb, fight: 200, fights: 300, active: [press('P', 6, 2.5)] }).s.mean;
+    near(`five stacks at ${p} a hit, ${D}s: the fight's count is the rolled fights' mean`, det / mc, 1, 0.03);
+  }
+  // An INFUSION's dot is priced as it was before the fight counted stacks: at
+  // the cap, whatever the count stands at; the build's own dot at the count.
+  {
+    const sb = SB({});
+    const seen = { infusion: [], own: [] };
+    const dot = (id, source) => ({ status: id, name: id, from: 'C', fromName: 'C', to: 'Target', on: 'cast', chance: 1, duration: 4, tick: 1,
+      stacks: 1, scaleByStacks: false, types: ['Debuff'], prof: { id, effects: [] }, ...(source ? { source } : {}) });
+    simulate({
+      rotation: { active: [], filler: [link('A', false), link('B', false), link('C', true)], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+        dots: [dot('I', 'infusion'), dot('O')] },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: (d, state) => {
+        const short = (state?.self ?? []).filter((b) => b.deficitOf === sb.status).reduce((n, b) => n + b.stacks, 0);
+        (d.source === 'infusion' ? seen.infusion : seen.own).push(sb.cap + short);
+        return { damage: 1, heal: 0 };
+      },
+      fight: 10, stackBuffs: [sb], policy: ({ ready }) => ready[0] ?? -1,
+    });
+    ok('an infusion\'s dot is priced with the stack at its cap, the build\'s own at the count',
+      seen.infusion.length > 0 && seen.infusion.every((x) => x === sb.cap) && seen.own.some((x) => x < sb.cap),
+      JSON.stringify(seen));
+  }
+
+  // As the plan reads the rows: the Raclette Pan on a Warrior swinging, and
+  // the infusion statuses left as they were.
+  const eng = createEngine({ quiet: true });
+  const l = emptyLoadout(eng.cat, 'Warrior', 25);
+  l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Legendary', stars: 5 };
+  l.gear.Slot_Trinket = { item: 'Trinket_Kobold', rarity: 'Rare', stars: 0 };
+  eng.plan.pruneSelection(l);
+  const ev = eng.evaluate(l, { rank: 3, target: eng.combat.foe('none', 25), policy: () => -1 });
+  const pan = (ev.throughput.stackBuffs ?? []).find((s) => s.status === 'Trinket_Kobold_Status');
+  const row = eng.cdb.byId('skill').get('Trinket_Kobold_Status');
+  ok('the Raclette Pan is counted, to its row\'s cap', !!pan && pan.cap === row.props.status.maxStacks && pan.cap > 1, JSON.stringify(pan ?? null));
+  ok('...on every damage instance of the chain', /onInflictDamage/.test(eng.cdb.byId('skill').get('Trinket_Kobold').script)
+    && /isBaseAttack/.test(eng.cdb.byId('skill').get('Trinket_Kobold').script) && pan.applications === ev.throughput.lines.filter((x) => x.chainLink).reduce((n, x) => n + x.hits, 0));
+  const frenzy = (ev.throughput.stackBuffs ?? []).find((s) => s.status === 'GA_Craft_FinalCombo_Status');
+  ok('Brutal Frenzy is counted, a stack a finisher', !!frenzy && Math.abs(frenzy.applications - ev.throughput.lines.find((x) => x.id === 'GA_Craft_FinalCombo').hits / (eng.combat.profile('GA_Craft_FinalCombo', 3).effects.filter((e) => e.kind === 'Damage').length || 1)) < 1e-9,
+    JSON.stringify(frenzy ?? null));
+  // A guard WIDER than the one event the reader files it on is not counted on
+  // that event: Heart of the Furnace is laid on the first hit of every swing,
+  // finisher and weapon skill (the script's own isSkillValid), and the reader
+  // files it on the finisher - counted there, its Armor came out a third short.
+  {
+    const lh = emptyLoadout(eng.cat, 'Rogue', 25);
+    lh.gear.Slot_Weapon1 = { item: 'Spear_Eruption', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(lh);
+    const eh = eng.evaluate(lh, { rank: 3, target: eng.combat.foe('none', 25) });
+    const hotf = (eh.buffs ?? []).find((b) => b.status === 'Spear_Eruption_Passive_Status');
+    ok('Heart of the Furnace\'s guard names more events than the one it is filed on',
+      /isWeaponSkill\s*\|\|\s*dmg\.isFinalCombo\s*\|\|\s*isSkillValid\(dmg\.skill\)/.test(String(eng.cdb.byId('skill').get('Spear_Eruption_Passive').script))
+      && hotf?.trigger?.on === 'combo' && (hotf?.trigger?.wider ?? []).includes('isSkillValid()'), JSON.stringify(hotf?.trigger ?? null));
+    ok('...so it is not counted on finishers alone: it stays at its cap, as before',
+      !(eh.throughput.stackBuffs ?? []).some((s) => s.status === 'Spear_Eruption_Passive_Status') && hotf.uptime === 1,
+      JSON.stringify(eh.throughput.stackBuffs));
+  }
+  // A counted status with no name of its own is named by what grants it and
+  // what it gives - the ledger's "X is counted" must not read as the
+  // finisher holding a stack.
+  {
+    const lm = emptyLoadout(eng.cat, 'Mage', 25);
+    lm.gear.Slot_Weapon1 = { item: 'Staff_SummonDemon', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(lm);
+    const em = eng.evaluate(lm, { rank: 3, target: eng.combat.foe('none', 25) });
+    const r3 = (em.throughput.stackBuffs ?? []).find((s) => s.status === 'Staff_SummonDemon_Combo_R3_Buff');
+    const fin = eng.cdb.byId('skill').get('Staff_SummonDemon_Combo').texts.name;
+    ok('a nameless status is named by its granter and what it gives',
+      !eng.cdb.byId('skill').get('Staff_SummonDemon_Combo_R3_Buff').texts?.name && !!r3
+      && r3.name.startsWith(fin) && r3.name !== fin
+      && eng.cdb.byId('skill').get('Staff_SummonDemon_Combo_R3_Buff').affixes
+        .every((a) => r3.name.includes(eng.cdb.byId('attribute').get(a.target.attribute).name)), JSON.stringify(r3 ?? null));
+  }
+  ok('the audit says the rule and the rows', (() => {
+    const e = eng.combat.audit.find((a) => /^a stack on the hero is counted/.test(a.what));
+    return e?.severity === 'verified' && /GameObject\.addStacks@4637/.test(e.why) && /9\.32/.test(e.why) && /INFUSION/.test(e.why);
+  })());
+  // An infusion's own status keeps the reading it had - worn at its top cap,
+  // every set, nothing of it is counted (Tide, Life-giving Spring's stack on
+  // you, is the one that would otherwise qualify).
+  {
+    const { cat } = eng;
+    const slots = cat.combatSlots().map((s) => s.id)
+      .filter((id) => cat.items.some((i) => i.slots.includes(id) && cat.canInfuse(i)));
+    const counted = [];
+    let worn = 0;
+    for (const id of cat.infusions.keys()) {
+      const L = emptyLoadout(cat, 'Warrior', 25);
+      L.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Epic', stars: 4 };
+      for (const slot of slots) {
+        const c = cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 }).find((x) => cat.canInfuse(x.item));
+        if (c) L.gear[slot] = { item: c.item.id, infusion: id };
+      }
+      eng.plan.pruneSelection(L);
+      const e2 = eng.evaluate(L, { rank: 3, target: eng.combat.foe('reference', 25) });
+      if ((e2.infusions?.sets ?? []).length) worn++;
+      const own = new Set((e2.buffs ?? []).filter((b) => /^Infusion_/.test(b.status)).map((b) => b.status));
+      for (const s of e2.throughput.stackBuffs ?? []) if (own.has(s.status) || /^Infusion_/.test(s.status)) counted.push(s.status);
+    }
+    ok('no infusion status is counted, whichever set is worn', worn > 0 && !counted.length, `${worn} sets worn; counted ${counted.join(', ')}`);
   }
 } catch (e) { crashed(e); }
 
@@ -9208,16 +10315,20 @@ if (on) try {
     !(ev.rotation.unmodelled ?? []).some((u) => u.id === 'GS_Nova_Ultimate'),
     (ev.rotation.unmodelled ?? []).map((u) => u.id).join(', '));
 
-  // A COLD START. `floor` is what makes that honest: stacks short of the cap at
-  // the bell are stacks nobody spent, and the status has no authored duration,
-  // so in game they would have carried in from the previous pull.
+  // A COLD START. Stacks short of the cap at the bell are stacks nobody spent,
+  // and the status has no authored duration, so in game they would have
+  // carried in from the previous pull. The counter is kept IN the fight now
+  // (sim.mjs `ults`): a full counter arms the cast for its proc's life, the
+  // cast is pressed like any weapon skill, and no hit counts while it is armed
+  // (nor the rest of the press that fills it: what it took is its arms' worth
+  // and what stands toward the next).
   const hits = ev.throughput.lines.reduce((s, x) => s + (x.hits ?? 0), 0);
-  ok('the fire count floors the events over the cap',
-    Math.abs(line.total.damage / line.perCast.damage - Math.floor(line.total.damage / line.perCast.damage)) < 1e-6,
-    `${line.total.damage} / ${line.perCast.damage}`);
+  const u = line?.ultimate;
+  ok('it is a press of the fight, armed by its counter: each cast is one the counter filled',
+    line?.kind === 'active' && u?.cap === p.cap && line.casts === u.arms - u.lost - u.open && u.arms === Math.floor(u.taken / p.cap + 1e-9),
+    JSON.stringify({ kind: line?.kind, casts: line?.casts, u }));
   ok('...and the line says the start was cold', /cold start/.test(line.why ?? ''), line.why ?? '');
-  // It is priced post-hoc, so it must still be inside the headline.
-  near('a post-hoc line still counts toward dps',
+  near('its line closes on the headline with the rest',
     ev.throughput.lines.reduce((s, x) => s + (x.total?.damage ?? 0), 0),
     ev.throughput.dps * ev.throughput.fight, 1e-6);
   ok('there are enough events in a 200s fight to fire it', hits > 100, String(hits));
@@ -9263,11 +10374,12 @@ if (on) try {
       fired++;
       const tag = `${name} slotted in the arsenal under ${main.name}`;
       ok(`${tag}: its follow-up is on one line`, mine.length === 1, `${mine.length} lines`);
-      // ...and that line is the rate the fight's own events give ONE counter.
-      const fires = mine[0].total.damage / mine[0].perCast.damage;
-      const events = Number(/\((\d+) in this fight\)/.exec(mine[0].why ?? '')?.[1]);
-      const want = p.on === 'timer' ? Math.floor(t.elapsed / p.period) : Math.floor(events / p.cap);
-      near(`${tag}: ...fired as often as one counter fills`, fires, want, 1e-9);
+      // ...and that line is the rate the fight's own events give ONE counter
+      // (kept in the fight: what it took over its cap, each fill pressed, lost,
+      // or still standing when the fight ends).
+      const fires = mine[0].casts ?? mine[0].total.damage / mine[0].perCast.damage;
+      const u = mine[0].ultimate;
+      near(`${tag}: ...fired as often as one counter fills`, fires, Math.floor((u?.taken ?? NaN) / p.cap + 1e-9) - (u?.lost ?? 0) - (u?.open ?? 0), 1e-9);
       const ids = t.lines.map((x) => `${x.id}|${x.kind}|${x.source ?? ''}`);
       ok(`${tag}: no line of the build is there twice`, new Set(ids).size === ids.length,
         ids.filter((x, i) => ids.indexOf(x) !== i).join(', '));
@@ -9276,6 +10388,176 @@ if (on) try {
     }
     ok(`${name}: some main hand lets it fire from the arsenal, so the above was asked`, fired > 0, `${mains.length} tried`);
   }
+} catch (e) { crashed(e); }
+
+// --- an ultimate a counter arms is a press of the fight --------------------------
+// Anger Release and Hidden Power were priced after the fight off the count
+// alone: their uses raised no event, paid no Spark and took none of the hero's
+// time. A full counter puts a status up (GS_Nova_Ultimate_Proc, 10 s;
+// Staff_Censer_Ultimate_Proc, until used) whose skillOverride hands the
+// ultimate to the Signature slot and whose onSkillProc stops it on the use, so
+// the fight now presses it inside that window, a use of a weapon skill.
+group('an ultimate a counter arms is pressed in the fight, inside the window its status opens');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const rows = eng.cdb.byId('skill');
+  const procs = eng.plan.stackProcsOf(eng.cdb.lines('skill').map((s) => s.id), { rank: 3 });
+  for (const p of procs) {
+    const pr = rows.get(p.proc);
+    ok(`${rows.get(p.from).texts.name}: the status a full counter puts up is read - its life, its slot, its stop on the use`,
+      !!pr && p.window === (Number(pr.duration) > 0 ? Number(pr.duration) : Infinity)
+        && p.slot === pr.props.status.skillOverride[0].slot && pr.props.status.skillOverride[0].skill === p.skill && p.stopsOnUse === true,
+      JSON.stringify({ proc: p.proc, window: p.window, slot: p.slot, stopsOnUse: p.stopsOnUse }));
+  }
+  // A fight by hand: one swing a second, one physical hit each; a counter of
+  // 10 arms a 2 s cast for 10 s; the cast's own hit counts toward the next.
+  // Armed at the 10th swing (t 9), pressed at 10, swings 12..20 bring it to
+  // 10 again (its own hit and nine), pressed at 21, then 32, 43, 54: five.
+  const P = (id, type, occ, extra = {}) => ({ id, name: id, cooldown: 0, occupancy: occ, charges: 1, isCombo: false, type, ...extra });
+  const ult = P('Ult', 'WeaponSubSkill', 2);
+  const sp = { from: 'Pass', fromName: 'Pass', skill: 'Ult', on: 'physicalHit', cap: 10, prof: ult, out: { damage: 3, heal: 0, shield: 0, hits: 1, hitsPhysical: 1 },
+    proc: 'Proc', window: 10, slot: 'SignatureSkill', stopsOnUse: true };
+  const sig = { prof: { ...P('Sig', 'SignatureSkill', 1), cooldown: 5 }, source: 't', applies: { self: [], target: [] } };
+  const play = (extra = {}, actives = []) => simulate({
+    rotation: {
+      active: actives, filler: [{ prof: { ...P('Swing', 'Attack', 1), isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: extra.triggered ?? [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    },
+    cast: (prof) => (prof.id === 'Ult' ? { damage: 3, heal: 0, shield: 0, hits: 1, hitsPhysical: 1 }
+      : prof.id === 'Sig' ? { damage: 5, heal: 0, shield: 0, hits: 1, hitsPhysical: 0 }
+        : prof.id === 'Conduit' ? { damage: 1, heal: 0, shield: 0, hits: 1 }
+          : { damage: 1, heal: 0, shield: 0, hits: 1, hitsPhysical: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60, stackProcs: [sp], ...extra,
+  });
+  const line = (r, id) => r.lines.find((x) => x.id === id);
+  const r = play();
+  ok('pressed five times, by hand: armed at 9, pressed at 10, 21, 32, 43 and 54', line(r, 'Ult')?.kind === 'active' && line(r, 'Ult').casts === 5
+    && line(r, 'Ult').ultimate.arms === 5 && line(r, 'Ult').ultimate.lost === 0, JSON.stringify(line(r, 'Ult')?.ultimate));
+  ok('...and each press takes its 2 s from the swings: 50 of them, by hand', line(r, 'Swing')?.casts === 50 || line(r, 'Swing')?.hits === 50,
+    `${line(r, 'Swing')?.casts} / ${line(r, 'Swing')?.hits}`);
+  ok('...and no line of it after the fight', !r.lines.some((x) => x.id === 'Ult' && x.postHoc));
+  // A press of several hits that crosses the cap: the hits after the one that
+  // fills it land under the proc and add nothing (GS_Nova_Passive's
+  // onInflictDamage stacks only while the proc is not up, and converts in the
+  // call that fills it). By hand: a 4-hit press on a 3 s clock, swings and the
+  // ultimate's own hit counting nothing, a counter of 10. Presses at 0, 3, 6:
+  // 4, 8, 12 - armed at the third with nothing left over; the ultimate at 7
+  // (2 s), the press again at 9, 12, 15 (armed), the ultimate at 16, ... - one
+  // arm every three presses: presses at 0, 3, ... 57, twenty of them, six arms.
+  // Carried, the 2 past the cap would make it 2, 6, 10: eight arms.
+  {
+    const burst = { prof: { ...P('Burst', 'WeaponSkill', 1), cooldown: 3 }, source: 't', applies: { self: [], target: [] } };
+    const cross = simulate({
+      rotation: {
+        active: [burst], filler: [{ prof: { ...P('Swing', 'Attack', 1), isFiller: true }, applies: { self: [], target: [] } }],
+        triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      },
+      cast: (prof) => (prof.id === 'Ult' ? { damage: 100, heal: 0, shield: 0, hits: 1, hitsPhysical: 0 }
+        : prof.id === 'Burst' ? { damage: 1, heal: 0, shield: 0, hits: 4, hitsPhysical: 4 }
+          : { damage: 0.1, heal: 0, shield: 0, hits: 1, hitsPhysical: 0 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60, stackProcs: [{ ...sp, out: { damage: 100, heal: 0, shield: 0, hits: 1, hitsPhysical: 0 } }],
+    });
+    const bu = line(cross, 'Burst'), cu = line(cross, 'Ult');
+    ok('a press of four hits crossing a cap of 10 arms it once every three presses, by hand: twenty presses, six arms, none carried',
+      bu?.casts === 20 && cu?.ultimate?.arms === 6 && cu.casts === 6 && Math.abs(cu.ultimate.taken - (20 * 4 - 6 * 2)) < 1e-9,
+      JSON.stringify({ presses: bu?.casts, u: cu?.ultimate, casts: cu?.casts }));
+  }
+  // A window nobody presses runs out, and the counting starts again then:
+  // armed at 9, 28 and 47, each lost 10 s later.
+  const never = play({ policy: () => -1 });
+  const nu = (never.ultimates ?? []).find((x) => x.id === 'Ult');
+  ok('a window nobody presses is lost after the status\'s life, and the counter waits for it',
+    !line(never, 'Ult') && nu?.arms === 3 && nu?.lost === 3, JSON.stringify(nu ?? null));
+  // The slot it takes presses nothing else while it is armed: a policy that
+  // presses the Signature whenever it is ready finds it ready less often.
+  const sigOnly = (s) => s.ready.find((i) => s.actives[i].prof.id === 'Sig') ?? -1;
+  const withUlt = play({ policy: sigOnly }, [sig]), noUlt = play({ policy: sigOnly, stackProcs: [] }, [sig]);
+  ok('the Signature slot answers with the ultimate while it is armed, so the Signature is pressed less',
+    line(withUlt, 'Sig').casts < line(noUlt, 'Sig').casts, `${line(noUlt, 'Sig').casts} -> ${line(withUlt, 'Sig').casts}`);
+  // The lookahead plays the same two rules. A 1.5 s window, a weapon skill
+  // worth more a second than the ultimate ready beside it: the priority order
+  // presses the weapon skill first and one window runs out under it; a
+  // lookahead that knows the window closes presses the ultimate first and
+  // loses none. (One that took the ultimate for pressable whenever it held a
+  // charge lost the same window as the priority order.)
+  {
+    const shortSp = { ...sp, window: 1.5, out: { damage: 6, heal: 0, shield: 0, hits: 1, hitsPhysical: 1 } };
+    const look = (la) => simulate({
+      rotation: {
+        active: [{ prof: { ...P('Sig', 'SignatureSkill', 1), cooldown: 8 }, source: 't', applies: { self: [], target: [] } },
+          { prof: { ...P('WS', 'WeaponSkill', 1), cooldown: 5 }, source: 't', applies: { self: [], target: [] } }],
+        filler: [{ prof: { ...P('Swing', 'Attack', 1), isFiller: true }, applies: { self: [], target: [] } }],
+        triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      },
+      cast: (prof) => (prof.id === 'Ult' ? { damage: 6, heal: 0, shield: 0, hits: 1, hitsPhysical: 1 }
+        : prof.id === 'WS' ? { damage: 4, heal: 0, shield: 0, hits: 1, hitsPhysical: 1 }
+          : prof.id === 'Sig' ? { damage: 5, heal: 0, shield: 0, hits: 1, hitsPhysical: 0 } : { damage: 1, heal: 0, shield: 0, hits: 1, hitsPhysical: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60, stackProcs: [shortSp], lookahead: la,
+    });
+    const order = look(0), ahead = look(4);
+    const lostOf = (r) => (r.ultimates ?? []).find((x) => x.id === 'Ult')?.lost;
+    ok('a lookahead knows an ultimate\'s window closes: it loses no window the priority order loses, and the fight reads higher for it',
+      lostOf(order) >= 1 && lostOf(ahead) === 0 && ahead.dps > order.dps, `lost ${lostOf(order)} -> ${lostOf(ahead)}; ${order.dps.toFixed(4)} -> ${ahead.dps.toFixed(4)}`);
+  }
+  // On a Mage it is a weapon skill's use and pays its price: five presses
+  // from a full pool, each spent from above half, fire the conduits five times.
+  const cond = { prof: P('Conduit', 'MageConduit', 0), source: 't', rule: { kind: 'per-conduit-trigger', chance: 1 } };
+  const gauge = (subCost) => play({
+    triggered: [cond], resources: { Spark: { max: 100, start: 100 } },
+    sparkGauge: { atb: 'Spark', ratio: 0.5, finisherCost: 0, residues: 0, ...(subCost ? { subCost } : {}) },
+  });
+  ok('on the Mage\'s gauge each use pays round(max(SpellMinCost, cooldown x ratio)) and fires the conduits from above half',
+    line(gauge({ min: 5, ratio: 1 }), 'Conduit')?.hits === 5 && !(line(gauge(null), 'Conduit')?.hits > 0),
+    `${line(gauge({ min: 5, ratio: 1 }), 'Conduit')?.hits} / ${line(gauge(null), 'Conduit')?.hits}`);
+  // The real rows: Hysteria on the greatsword it comes with.
+  const l = emptyLoadout(eng.cat, 'Warrior', 25);
+  l.gear.Slot_Weapon1 = { item: 'GS_Nova', rarity: 'Legendary', stars: 5, level: 25 };
+  eng.plan.pruneSelection(l);
+  const tp = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 }).throughput;
+  const ar = tp.lines.find((x) => x.id === 'GS_Nova_Ultimate');
+  ok('Anger Release in a real build: a press of the fight, its line says what armed it and the window',
+    ar?.kind === 'active' && ar.casts > 0 && /armed by 100 physical hits/.test(ar.why ?? '') && /each for 10s/.test(ar.why ?? ''), ar?.why);
+  // WHAT ITS HITS PUT ON THE TARGET, as any press's. Hysteria's rank-3
+  // onInflictHit slows what Anger Release hits (`hit.skillId ==
+  // Skill.GS_Nova_Ultimate`), and Hidden Power's Damage effect lays the
+  // Censer's Luon Mark like the Censer's other hits.
+  const hy = (r) => eng.plan.stackProcsOf(['GS_Nova_Passive', 'Staff_Censer_Passive'], { rank: r, runes: new Set() });
+  const slowRow = rows.get('GS_Nova_Ultimate_Slow');
+  ok('the reader: Hysteria lays its Slow on the ultimate\'s hits from rank 3 only; the Censer lays nothing so',
+    JSON.stringify(hy(3).find((x) => x.from === 'GS_Nova_Passive')?.onHit) === JSON.stringify([slowRow.id])
+      && !hy(2).find((x) => x.from === 'GS_Nova_Passive')?.onHit?.length && !hy(3).find((x) => x.from === 'Staff_Censer_Passive')?.onHit?.length,
+    JSON.stringify(hy(3).map((x) => [x.from, x.onHit])));
+  // On a build that reads a control (Judgement's Domination, rank 3, in the
+  // main hand) with Hysteria slotted from the arsenal: every Slow on the dummy
+  // is one of Anger Release's presses, for the slow's own life; none on a boss.
+  const nova = eng.cat.items.find((x) => x.moveSet && (x.skills ?? []).includes('GS_Nova_Passive'));
+  const judge = eng.cat.items.find((x) => x.moveSet && (x.skills ?? []).includes('GA_Craft_Passive') && (x.slots ?? []).includes('Slot_Weapon1'));
+  const both = emptyLoadout(eng.cat, 'Warrior', 25);
+  both.gear.Slot_Weapon1 = { item: judge.id, rarity: 'Legendary', stars: 5 };
+  both.gear.Slot_Weapon2 = { item: nova.id, rarity: 'Legendary', stars: 5 };
+  eng.plan.pruneSelection(both);
+  const apool = eng.plan.pools(both).find((q) => q.slot === 'Slot_Weapon2');
+  both.skills = { ...both.skills, [apool.key]: ['GS_Nova_Passive', ...apool.options.filter((id) => id !== 'GS_Nova_Passive')].slice(0, apool.slots) };
+  const onDummy = eng.evaluate(both, { target: eng.combat.foe('dummy', 25), rank: 3 }).throughput;
+  const ar2 = onDummy.lines.find((x) => x.id === 'GS_Nova_Ultimate');
+  const slows = (onDummy.crowdControl?.windows ?? []).filter((w) => (w.types ?? []).includes('Slow'));
+  ok('Anger Release slows the dummy once a press, for the slow\'s life, and nothing else of the build slows it',
+    ar2?.casts > 0 && slows.length === ar2.casts && slows.every((w) => w.by === 'GS_Nova_Ultimate' && w.status === slowRow.id
+      && Math.abs(w.until - w.from - slowRow.duration) < 1e-9), JSON.stringify({ casts: ar2?.casts, slows }));
+  const onBoss = eng.evaluate(both, { target: eng.combat.foe('boss', 25), rank: 3 }).throughput;
+  ok('...and a target immune to control takes none of it', !(onBoss.crowdControl?.byType?.Slow > 0));
+  const cl = emptyLoadout(eng.cat, 'Mage', 25);
+  cl.gear.Slot_Weapon1 = { item: 'Staff_Censer', rarity: 'Legendary', stars: 5 };
+  eng.plan.pruneSelection(cl);
+  const ct = eng.evaluate(cl, { target: eng.combat.foe('boss', 25), rank: 3 }).throughput;
+  const mark = ct.lines.find((x) => x.id === 'Staff_Censer_Mark');
+  const laid = Number(/\((\d+) in this fight\)/.exec(mark?.why ?? '')?.[1]);
+  // (A press's casts; the finisher's fires, its total over its one fire.)
+  const byAppliers = ct.lines.filter((x) => String(mark?.source ?? '').split('+').includes(x.id))
+    .reduce((s, x) => s + (x.casts ?? (x.perCast?.damage > 0 ? x.total.damage / x.perCast.damage : 0)), 0);
+  ok('Hidden Power\'s presses lay the Luon Mark: the mark counts them among its applications',
+    String(mark?.source ?? '').split('+').includes('Staff_Censer_Ultimate') && ct.lines.find((x) => x.id === 'Staff_Censer_Ultimate')?.casts > 0
+      && Math.abs(laid - Math.round(byAppliers)) <= 1, `${mark?.source}: ${laid} laid, ${byAppliers} presses of its appliers`);
 } catch (e) { crashed(e); }
 
 // --- a cast armed by ground pickups is priced on a stated share ----------------
@@ -9338,11 +10620,12 @@ if (on) try {
     ok(`${name}: none collected is no cast and no line`, none.line == null && none.casts === 0);
     ok(`${name}: fewer drops never make more casts`, full.casts > half.casts && half.casts >= third.casts && third.casts > 0,
       `${full.casts} / ${half.casts} / ${third.casts}`);
-    // Nothing else in the fight reads the share: the build without the line
-    // is the same build at every share.
-    const rest = (r) => r.t.dps * r.t.elapsed - (r.line?.total.damage ?? 0);
-    near(`${name}: the share moves that line and nothing else`, rest(half), rest(full), 1e-6);
-    near(`${name}: ...down to none of it`, rest(none), rest(full), 1e-6);
+    // The cast is PRESSED in the fight once armed (sim.mjs `ults`), so the
+    // share reaches the rest of the fight through its presses: the time they
+    // take is the hero's.
+    ok(`${name}: each cast the share arms is a press that takes the hero's time`,
+      full.line?.kind === 'active' && full.t.busy > half.t.busy && half.t.busy > none.t.busy,
+      `busy ${full.t.busy} / ${half.t.busy} / ${none.t.busy}`);
 
     // What the build is told, at any share and in the short form.
     ok(`${name}: the build carries the input - its flag, its value and the line's size`, full.un?.kind === 'assumption' && full.un.input.flag === '--pickups'
@@ -9350,7 +10633,7 @@ if (on) try {
       && full.un.input.says.includes(`${(full.line.total.damage / full.t.elapsed).toFixed(1)} dps (${full.casts} cast`)
       && half.un.input.says.includes(`${(half.line.total.damage / half.t.elapsed).toFixed(1)} dps (${half.casts} cast`), JSON.stringify(full.un?.input ?? null));
     ok(`${name}: ...and says where the drop lands and that reaching it is not in the data`, new RegExp(`${p.drop.from} to ${p.drop.to} units from you`).test(full.un?.why ?? '')
-      && /Whether you reach it is not in the data/.test(full.un.why) && /bills no step toward it and no press/.test(full.un.why), full.un?.why ?? '');
+      && /Whether you reach it is not in the data/.test(full.un.why) && /bills no step toward it \(the cast itself is pressed, its time billed\)/.test(full.un.why), full.un?.why ?? '');
     const short = stripAnsi(skillsBlock(eng, build(), eng.evaluate(build(), { target: eng.combat.foe('dummy', 25), rank: 3 }), { verbose: false }));
     ok(`${name}: the short form of the build prints it, under the count of what is not scored`,
       /not scored in this build \(\d+\) - --verbose for what and why\npriced on an input: /.test(short) && short.includes(full.un.input.says), short.slice(-400));
@@ -9363,7 +10646,7 @@ if (on) try {
     const why = entry?.why ?? '';
     ok(`${name}: ...with the timer, the spot, the life and the count off the rows`, why.includes(`its ${played} step every ${p.drop.every}s`)
       && why.includes(`a random spot ${p.drop.from} to ${p.drop.to} units from the hero`) && why.includes(`that lies ${p.drop.lasts}s`)
-      && why.includes(`at ${p.cap} stacks`) && why.includes(`one cast per ${p.period}s of combat`), why.slice(0, 400));
+      && why.includes(`at ${p.cap} stacks`) && why.includes(`one cast armed per ${p.period}s of combat`), why.slice(0, 400));
     ok(`${name}: ...not measured, off in both directions, and what settles it`, /NOT MEASURED on\s+this build/.test(why) && /IT READS HIGH by every drop that is missed/.test(why)
       && /WHAT SETTLES IT/.test(why) && /NOT ONE RULE YET/.test(why));
     // The drops the timer does not make: the same step from another hook.
@@ -9774,12 +11057,15 @@ if (on) try {
   const parent = both.throughput.lines.find((x) => x.id === 'Book_WaterOrbs_Skill2');
   const follow = both.throughput.lines.find((x) => x.id === recastId);
   ok('Expulse is pressed although it emits nothing', parent?.casts > 0 && !(parent.total.damage > 0), JSON.stringify(parent ?? null));
-  ok('...and its recast fires once for each of those presses', !!follow && Math.abs(follow.hits - parent.casts) < 1e-9 && follow.total.damage > 0,
+  // Its recast throws what each press gathered - one orb at the least, the
+  // break's count at most (the next group plays the banks behind it).
+  ok('...and its recast throws at least one orb and at most the most a press gathers, for each of those presses',
+    !!follow && follow.hits >= parent.casts - 1e-9 && follow.hits <= most * parent.casts + 1e-9 && follow.total.damage > 0,
     JSON.stringify(follow ? [follow.hits, parent?.casts] : null));
   const said = (both.throughput.unmodelled ?? []).filter((u) => u.id === recastId);
-  ok('the recast says it is priced at one and names what it leaves out: the source, the most, how long they lie',
-    said.some((u) => u.kind === 'assumption' && /priced at ONE/.test(u.why) && u.why.includes(row(srcId).texts.name)
-      && u.why.includes(`${most} at most`) && u.why.includes(`${obj.duration}s`)), said.map((u) => `[${u.kind}] ${u.why}`).join(' | '));
+  ok('the recast says what the fight keeps and what it leaves out: the source, the most, how long they lie',
+    said.some((u) => u.kind === 'assumption' && /keeps the count/.test(u.why) && /LEFT OUT/.test(u.why) && u.why.includes(row(srcId).texts.name)
+      && u.why.includes(`up to ${most}`) && u.why.includes(`${obj.duration}s`)), said.map((u) => `[${u.kind}] ${u.why}`).join(' | '));
   // Without the skill whose objects it pulls in, there is nothing to throw.
   const alone = eng.evaluate(build(['Book_WaterOrbs_Skill2']), { target: boss, rank: 3 });
   const saidAlone = (alone.throughput.unmodelled ?? []).filter((u) => u.id === recastId);
@@ -9787,6 +11073,228 @@ if (on) try {
     !alone.throughput.lines.some((x) => x.id === recastId)
       && saidAlone.some((u) => u.kind === 'off in this build' && u.why.includes(row(srcId).texts.name)),
     saidAlone.map((u) => `[${u.kind}] ${u.why}`).join(' | ') || '(nothing said)');
+} catch (e) { crashed(e); }
+
+// --- Expulse throws what Abyssal Rise left --------------------------------------
+// Three banks with a lifetime between them, read off the two scripts and kept
+// by the fight: Abyssal Rise's Tide (one every vars.time seconds of combat, and
+// the weapon finisher's vars.var1 on its first hit, to the row's cap), a press
+// of Abyssal Rise spending it into that many spheres plus a literal, each lying
+// its object step's duration, and Expulse gathering up to its break's count of
+// those still lying, each a charge its recast throws. MEASURED 2026-10-13 on
+// four other players' books: 53 of 56 Expulses pressed within 2 s of a Rise
+// gathered exactly min(8, the Tide it consumed + 1).
+group('Expulse throws what Abyssal Rise left: the fight keeps Tide, spheres and charges');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const build = () => {
+    const l = emptyLoadout(eng.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  // The reader, against the rows themselves.
+  const rise = row('Book_WaterOrbs_Skill1'), fin = row('Book_WaterOrbs_Combo');
+  const plus = Number(/getStatusCount\s*\(\s*Orb\s*\)\s*\+\s*(\d+)/.exec(rise.script)?.[1]);
+  const T = eng.cdb.enumValues('skill@steps', 'type');
+  const obj = rise.steps.find((st) => T[st.type] === 'SkillObject');
+  for (const rank of [1, 3]) {
+    const sb = eng.plan.resolve(build(), rank).sphereBank;
+    ok(`rank ${rank}: the bank is read off the two scripts and the rows`, !!sb && sb.source === rise.id && sb.parent === 'Book_WaterOrbs_Skill2'
+      && sb.plus === plus && sb.every === eng.combat.profile(rise.id, rank).vars.time && sb.life === obj.duration
+      && sb.combo?.id === fin.id && sb.combo.amount === eng.combat.profile(fin.id, rank).vars.var1
+      && sb.tideCap === row(sb.tide).props.status.maxStacks && sb.most === 8, JSON.stringify(sb ?? null));
+  }
+  ok('...and the finisher\'s feed is the rank\'s: one, then more from rank 2',
+    eng.combat.profile(fin.id, 1).vars.var1 === 1 && eng.combat.profile(fin.id, 3).vars.var1 > 1);
+  // The press of Abyssal Rise is priced at what its Pickup step hands you -
+  // one sphere walked through - so the bank takes that one out of the spawn.
+  {
+    const ON = eng.cdb.enumValues('skill@steps', 'on');
+    const pickedUp = rise.steps.filter((st) => ON[st.on ?? 0] === 'Pickup').map((st) => st.props?.status?.ref);
+    const rr = eng.plan.resolve(build(), 3);
+    const pricedAt = rr.active.filter((a) => a.via === rise.id && pickedUp.includes(a.prof.id));
+    ok('the press of the source is priced at its Pickup, so one sphere a press is walked through', pricedAt.length >= 1 && rr.sphereBank?.walked === 1,
+      JSON.stringify([pickedUp, pricedAt.map((a) => a.prof.id), rr.sphereBank?.walked]));
+  }
+
+  // The fight, on a schedule this test controls. A Rise, then Expulse straight
+  // after it; Tide filled by the combat timer alone (no finisher in the chain)
+  // or by the timer and a finisher of 2.
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type, ...extra });
+  const none = { self: [], target: [] };
+  const rot = (withFinisher, walked = 0) => ({
+    active: [
+      { prof: P('Rise', 30, 'WeaponSkill'), source: 't', applies: none },
+      { prof: P('Exp', 30, 'WeaponSkill'), source: 't', applies: none },
+    ],
+    filler: withFinisher
+      ? [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: none }, { prof: { ...P('Fin', 0, 'AttackCombo'), isFiller: true, isCombo: true }, applies: none }]
+      : [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: none }],
+    triggered: [{ prof: P('Recast', 0, 'WeaponSubSkill'), source: 't', rule: { kind: 'per-parent-cast', chance: 1, parent: 'Exp' } }],
+    passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    sphereBank: { source: 'Rise', parent: 'Exp', recast: 'Recast', tide: 'T', tideCap: 10, plus: 1, walked, every: 4,
+      combo: withFinisher ? { id: 'Fin', amount: 2 } : null, life: 6, most: 8, charge: 'C', chargeCap: 10,
+      names: { source: 'Rise', parent: 'Exp', tide: 'T', finisher: 'Fin' } },
+  });
+  // Rise at the first chance from `at`, Expulse at the first chance `gap`
+  // seconds after the Rise; a policy that never presses Expulse first.
+  const play = (withFinisher, at, gap, walked = 0) => {
+    let riseAt = null;
+    return simulate({
+      rotation: rot(withFinisher, walked), cast: (p) => ({ damage: p.id === 'Recast' ? 1 : 0.001, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60,
+      policy: ({ ready, actives, t }) => {
+        const i = (id) => ready.find((k) => actives[k].prof.id === id) ?? -1;
+        if (riseAt == null && t >= at && i('Rise') >= 0) { riseAt = t; return i('Rise'); }
+        if (riseAt != null && t >= riseAt + gap) return i('Exp');
+        return -1;
+      },
+    });
+  };
+  const line = (r, id) => r.lines.find((x) => x.id === id);
+  // Without a finisher, a Rise at 9 s finds the timer's two Tide (4 s, 8 s):
+  // three spheres, and the recast throws three.
+  const bare = play(false, 9, 0);
+  ok('a Rise spends the timer\'s Tide into that many spheres plus one, and the recast throws them',
+    line(bare, 'Exp')?.casts === 1 && line(bare, 'Recast')?.hits === 3, JSON.stringify([line(bare, 'Exp')?.casts, line(bare, 'Recast')?.hits]));
+  // A sphere walked through for its shield is consumed: of the three, two
+  // are left to gather. (Of the capture's 55 Expulses within 2s of a Rise,
+  // min(8, spawned - walked through) held on 54 and min(8, spawned) on 53.)
+  const walkedOne = play(false, 9, 0, 1);
+  ok('...less the sphere walked through for its shield, which is not there to gather',
+    line(walkedOne, 'Recast')?.hits === 2, String(line(walkedOne, 'Recast')?.hits));
+  // ...and with eleven spawned, one walked through still leaves eight.
+  ok('...which a full spawn does not feel', line(play(true, 20, 0, 1), 'Recast')?.hits === 8);
+  // With a finisher of 2 as well, a Rise at 20 s finds the cap: ten Tide,
+  // eleven spheres, eight gathered.
+  const full = play(true, 20, 0);
+  ok('...a finisher feeds it, the cap holds it, and Expulse gathers its most',
+    line(full, 'Recast')?.hits === 8, String(line(full, 'Recast')?.hits));
+  // Pressed after the spheres are gone, Expulse would gather nothing: it is
+  // not pressed, and nothing is thrown.
+  const late = play(true, 20, 7);
+  ok('an Expulse with nothing lying to gather is not pressed, and nothing is thrown',
+    !(line(late, 'Exp')?.casts > 0) && !(line(late, 'Recast')?.hits > 0), JSON.stringify([line(late, 'Exp')?.casts, line(late, 'Recast')?.hits]));
+
+  // The kit, in the default fight: more than one orb a press, never more than
+  // the most, and the line says what the three banks held.
+  const ev = eng.evaluate(build(), { target: eng.combat.foe('boss', 25), rank: 3 });
+  const exp = line(ev.throughput, 'Book_WaterOrbs_Skill2'), rc = line(ev.throughput, 'Book_WaterOrbs_Skill2_Recast');
+  ok('in the default fight Expulse throws more than one orb a press, and never more than eight',
+    exp?.casts > 0 && rc?.hits > 1.5 * exp.casts && rc.hits <= 8 * exp.casts + 1e-9, JSON.stringify([exp?.casts, rc?.hits]));
+  const m = /^([0-9.]+) orbs a recast on average: Abyssal Rise spawned ([0-9.]+) spheres a press/.exec(rc?.why ?? '');
+  ok('...and the line names the orbs and the spheres behind them', !!m && Math.abs(Number(m[1]) - rc.hits / exp.casts) < 0.06,
+    rc?.why ?? '(no why)');
+} catch (e) { crashed(e); }
+
+// --- the recast is a press of its own ------------------------------------------
+// Expulse's recast enters the Skill state like any use, and the fight billed it
+// nothing. On the 2026-10-13 rows (build 25782799, whose row authored 0.35 s)
+// 70 recasts of four players held it 312-388 ms, median 359 - its duration and
+// half a frame. It is billed on the Expulse it fires off, when there is
+// something to throw, at its own occupancy: this build's 0.5 s and the frames.
+group('Expulse\'s recast holds the hero, billed on the press it fires off');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const l = emptyLoadout(eng.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+  eng.plan.pruneSelection(l);
+  const sb = eng.plan.resolve(l, 3).sphereBank;
+  const recast = eng.combat.profile('Book_WaterOrbs_Skill2_Recast', 3);
+  const row = eng.cdb.byId('skill').get('Book_WaterOrbs_Skill2_Recast');
+  ok('the recast takes control', recast.takesControl === true);
+  near('...and the hold billed is its row\'s duration and the frames', sb?.recastHold, row.duration + 1.5 / eng.combat.clock.fps, 1e-12);
+  // A hand-built bank: a Rise, then Expulse; the recast throws what was
+  // gathered. Expulse's press is its own 0.5 s and, when it throws, 0.3 more.
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type, ...extra });
+  const none = { self: [], target: [] };
+  const play = (recastHold) => {
+    let riseAt = null;
+    return simulate({
+      rotation: {
+        active: [{ prof: P('Rise', 30, 'WeaponSkill'), source: 't', applies: none }, { prof: P('Exp', 30, 'WeaponSkill'), source: 't', applies: none }],
+        filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: none }],
+        triggered: [{ prof: P('Recast', 0, 'WeaponSubSkill'), source: 't', rule: { kind: 'per-parent-cast', chance: 1, parent: 'Exp' } }],
+        passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+        sphereBank: { source: 'Rise', parent: 'Exp', recast: 'Recast', tide: 'T', tideCap: 10, plus: 1, walked: 0, every: 4,
+          combo: null, life: 6, most: 8, charge: 'C', chargeCap: 10, names: { source: 'Rise', parent: 'Exp', tide: 'T', finisher: 'Fin' }, recastHold },
+      },
+      cast: (p) => ({ damage: p.id === 'Recast' ? 1 : 0.001, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60,
+      policy: ({ ready, actives, t }) => {
+        const i = (id) => ready.find((k) => actives[k].prof.id === id) ?? -1;
+        if (riseAt == null && t >= 9 && i('Rise') >= 0) { riseAt = t; return i('Rise'); }
+        if (riseAt != null) return i('Exp');
+        return -1;
+      },
+    });
+  };
+  const exp = (r) => r.lines.find((x) => x.id === 'Exp');
+  const held = play(0.3), free = play(0);
+  ok('premise: one Expulse, and it throws', exp(held)?.casts === 1 && held.lines.find((x) => x.id === 'Recast')?.hits === 3);
+  near('an Expulse that throws holds its own time and its recast\'s', exp(held).share * exp(held).interval, 0.8, 1e-9);
+  near('...and with no recast hold, its own alone', exp(free).share * exp(free).interval, 0.5, 1e-9);
+} catch (e) { crashed(e); }
+
+// --- the spheres played without a Rise lie in the bank too ------------------------
+// Abyssal Rise's object step carries a global id, and a script that plays that
+// global step plays it on the caster's own Abyssal Rise
+// (SkillScript.playGlobalStep@6839), so what it lays is one more sphere to
+// gather. Two rows do: Aquatic Embrace's rank-3 roll on its own use, and the
+// recast's onProjectileEnd where each orb ends. Both were left out.
+group('the spheres played without a Rise lie in the bank too: the finisher\'s roll and where each orb ends');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const build = () => {
+    const l = emptyLoadout(eng.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  const fin = eng.cdb.byId('skill').get('Book_WaterOrbs_Combo');
+  const sb3 = eng.plan.resolve(build(), 3).sphereBank, sb2 = eng.plan.resolve(build(), 2).sphereBank;
+  ok('read off the rows: the finisher lays one on its vars.chance from rank 3, and every orb leaves one',
+    sb3?.comboSphere?.id === fin.id && sb3.comboSphere.chance === eng.combat.profile(fin.id, 3).vars.chance && !sb2?.comboSphere
+      && sb3.landSphere === true && sb2?.landSphere === true, JSON.stringify([sb3?.comboSphere, sb3?.landSphere, sb2?.comboSphere]));
+  ok('...both through the global id of the sphere the Rise lays', /playGlobalStep\s*\(\s*StepGlobal\.Book_WaterOrb_WaterOrb\b/.test(fin.script)
+    && eng.cdb.byId('skill').get('Book_WaterOrbs_Skill1').steps.some((st) => st.props?.stepGlobal?.globalId === 'Book_WaterOrb_WaterOrb'));
+  // Fights by hand: no Rise at all. Swing and finisher alternate half a second
+  // each; the finisher lays a sphere on every use (chance 1 here, to see it);
+  // Expulse first pressed at 10 s finds the six laid in the six seconds
+  // before (finishers at 4.5 ... 9.5).
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type, ...extra });
+  const none = { self: [], target: [] };
+  const rot = (bank, expCd = 30) => ({
+    active: [{ prof: P('Rise', 300, 'WeaponSkill'), source: 't', applies: none }, { prof: P('Exp', expCd, 'WeaponSkill'), source: 't', applies: none }],
+    filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: none }, { prof: { ...P('Fin', 0, 'AttackCombo'), isFiller: true, isCombo: true }, applies: none }],
+    triggered: [{ prof: P('Recast', 0, 'WeaponSubSkill'), source: 't', rule: { kind: 'per-parent-cast', chance: 1, parent: 'Exp' } }],
+    passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    sphereBank: { source: 'Rise', parent: 'Exp', recast: 'Recast', tide: 'T', tideCap: 10, plus: 1, walked: 0, every: 4,
+      combo: null, life: 6, most: 8, charge: 'C', chargeCap: 10, names: { source: 'Rise', parent: 'Exp', tide: 'T', finisher: 'Fin' }, ...bank },
+  });
+  const play = (bank, policy, expCd) => simulate({
+    rotation: rot(bank, expCd), cast: (p) => ({ damage: p.id === 'Recast' ? 1 : 0.001, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60, policy,
+  });
+  const line = (r, id) => r.lines.find((x) => x.id === id);
+  const expAt10 = () => { let done = false; return ({ ready, actives, t }) => { const i = ready.find((k) => actives[k].prof.id === 'Exp') ?? -1; if (done || t < 10 || i < 0) return -1; done = true; return i; }; };
+  const rolled = play({ comboSphere: { id: 'Fin', chance: 1 } }, expAt10());
+  ok('the finisher\'s spheres lie six seconds and Expulse gathers what is still there, by hand: six',
+    line(rolled, 'Exp')?.casts === 1 && line(rolled, 'Recast')?.hits === 6, JSON.stringify([line(rolled, 'Exp')?.casts, line(rolled, 'Recast')?.hits]));
+  ok('...and without the roll there is nothing to gather, so Expulse is not pressed', !line(play({}, expAt10()), 'Exp'));
+  // The orbs' own spheres: a Rise at 9 s (three spheres), Expulse on a 5 s
+  // cooldown pressed whenever it may - each recast's three orbs leave three,
+  // and the next Expulse, back inside their six seconds, gathers them.
+  const after9 = ({ ready, actives, t }) => {
+    const i = (id) => ready.find((k) => actives[k].prof.id === id) ?? -1;
+    if (t >= 9 && i('Rise') >= 0) return i('Rise');
+    return t >= 9 ? i('Exp') : -1;
+  };
+  const land = play({ landSphere: true }, after9, 5), noLand = play({}, after9, 5);
+  ok('an Expulse back inside six seconds gathers what the last recast\'s orbs left', line(land, 'Exp')?.casts > 1
+    && line(land, 'Recast')?.hits === 3 * line(land, 'Exp').casts && line(noLand, 'Exp')?.casts === 1 && line(noLand, 'Recast')?.hits === 3,
+    JSON.stringify([line(land, 'Exp')?.casts, line(land, 'Recast')?.hits, line(noLand, 'Exp')?.casts, line(noLand, 'Recast')?.hits]));
 } catch (e) { crashed(e); }
 
 // --- a press that interrupts nothing takes no control -------------------------
@@ -9809,6 +11317,158 @@ if (on) try {
   ok('...carried by a row whose own steps would hold the hero', held.length > 0, flagged.map((s) => s.id).join(', '));
   const takes = flagged.filter((s) => eng.combat.profile(s.id, 3).takesControl !== false);
   ok('...and none of them takes control', flagged.length > 0 && takes.length === 0, takes.map((s) => s.id).join(', '));
+} catch (e) { crashed(e); }
+
+// --- every other use takes control --------------------------------------------
+// ent.GameObject.doUseSkill@4651 is the one client function that puts the hero
+// in the Skill state, Skill(s) with the used skill, and a press, a chain link
+// and a forced use all go through it. Whether a row took control used to be
+// read off its steps ("no planned span" rode alongside the chain), and the
+// 2026-10-13 rows have every such press in the Skill state for its span -
+// Void Fangs median 337ms (n 38), Swirling Embers 509 (n 23), Depth Shield one
+// frame (n 152) - with a held chain waiting each out (takesControlOf has the
+// rest). A prayer is started through BaseSkill.rpcStart, whose client half is
+// BaseSkill.start alone, and never entered the state (1,122 rows).
+group('every use the hero makes holds the Skill state, whatever its steps; a prayer, a conduit and a status never do');
+if (on) try {
+  const { readHlb, disasm } = await import('../src/lib/hl.mjs');
+  const { findBoot } = await import('../src/lib/game.mjs');
+  const code = readHlb(findBoot([]));
+  const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
+  const eng = createEngine({ quiet: true });
+  const FLAGS = eng.cdb.enumValues('skill', 'flags');
+  const mask = 2 ** FLAGS.indexOf('NonInterupting');
+  // doUseSkill: Skill(s) is built from its skill argument (r1) and handed to
+  // the state's setter, past one test, of the NonInterupting bit.
+  const use = listing('ent.GameObject.doUseSkill').split('\n');
+  const mk = use.findIndex((l) => /MakeEnum \d+, 1 \[1\]/.test(l));
+  const guard = use.slice(Math.max(0, mk - 12), mk);
+  ok('doUseSkill builds the Skill state with the used skill and sets it', mk > 0 && /= this\.proto\d+\(r\d+\)/.test(use[mk + 1] ?? ''),
+    use.slice(mk - 1, mk + 2).join(' | '));
+  ok('...past a test of the NonInterupting bit and of nothing else', guard.some((l) => new RegExp(`= ${mask} ;`).test(l))
+    && guard.filter((l) => /^\s*\d+: if /.test(l)).length === 1, guard.join(' | '));
+  ok('...and the state holds until the skill stops running', /BaseSkill\.isRunning@/.test(listing('ent.GameObject.update')));
+  // A prayer goes the other way.
+  ok('a prayer is started through rpcStart, a server body here', /BaseSkill\.rpcStart@/.test(listing('ent.hero.PriestComponent.divineInterventionProc'))
+    && /Throw /.test(listing('st.skill.BaseSkill.rpcStart')));
+  const client = listing('st.skill.BaseSkill.clientStart__impl');
+  ok('...whose client half starts the skill and puts nobody in a state', /this\.proto\d+\(/.test(client) && !/doUseSkill|goState/.test(client), client.slice(0, 200));
+
+  // The rows: every named row of a kind the hero uses takes control unless
+  // flagged; a prayer, a conduit, a poison, a passive, a talent and a status
+  // never do.
+  const TYPES = eng.cdb.enumValues('skill', 'type');
+  const NATURE = eng.cdb.enumValues('skill', 'nature');
+  const flagged = (s) => (((s.flags ?? 0) / mask) | 0) % 2 === 1;
+  const isStatus = (s) => !!s.props?.status || NATURE[s.nature ?? -1] === 'Status';
+  const USED = new Set(['Attack', 'Attack2', 'Attack3', 'Attack4', 'AttackCombo', 'WeaponSkill', 'WeaponSubSkill', 'ClassSkill', 'SignatureSkill']);
+  const NEVER = new Set(['PriestPrayer', 'MageConduit', 'RoguePoison', 'Passive', 'ClassPassive', 'WeaponPassive', 'Talent', 'InfusionPassive']);
+  const rows = eng.cdb.lines('skill').filter((s) => s.texts?.name);
+  const used = rows.filter((s) => USED.has(TYPES[s.type ?? -1]) && !isStatus(s) && !flagged(s));
+  const wrongUsed = used.filter((s) => eng.combat.profile(s.id, 3).takesControl !== true);
+  ok('every named row the hero presses or chains takes control', used.length > 100 && wrongUsed.length === 0, wrongUsed.map((s) => s.id).join(', '));
+  const never = rows.filter((s) => NEVER.has(TYPES[s.type ?? -1]) || isStatus(s));
+  const wrongNever = never.filter((s) => eng.combat.profile(s.id, 3).takesControl !== false);
+  ok('...and no prayer, conduit, poison, passive, talent or status does', never.some((s) => TYPES[s.type] === 'PriestPrayer')
+    && never.some((s) => TYPES[s.type] === 'MageConduit') && wrongNever.length === 0, wrongNever.map((s) => s.id).join(', '));
+  // Its steps do not decide: rows with no planned span of their own, by the
+  // reading this replaced, take control all the same.
+  const STEP_TYPE = eng.cdb.enumValues('skill@steps', 'type');
+  const STEP_ON = eng.cdb.enumValues('skill@steps', 'on');
+  const LING = new Set(['Area', 'Aura', 'Summon', 'SkillObject', 'Status', 'Visuals']);
+  const noSpan = (s) => !(s.steps ?? []).some((st) => ['Start', 'CastEnd', 'StepEnd'].includes(STEP_ON[st.on ?? 0])
+    && !LING.has(STEP_TYPE[st.type ?? -1]) && (Number(st.delay) || 0) + (Number(st.duration) || 0) > 0);
+  for (const id of ['Shield_OrbitWater_S1', 'Spear_Eruption_Skill1', 'Daggers_Demondash_Skill2', 'Crescent_FlowerSpiral_Skill_1']) {
+    const s = eng.cdb.byId('skill').get(id);
+    ok(`${s.texts.name}: no planned span by its steps, and it takes control`, noSpan(s) && eng.combat.profile(id, 3).takesControl === true);
+  }
+
+  // A use that holds nothing holds two frames: the Skill state for the frame
+  // of its first update, then the Free one (Depth Shield: 15.0 and 11.3ms in
+  // the two sittings, one frame of each). The authored clock keeps its floor.
+  for (const fps of [60, 100]) {
+    const e = fps === 60 ? eng : createEngine({ quiet: true, assume: { fps } });
+    near(`Depth Shield at ${fps} frames a second holds two of them`, e.combat.profile('Shield_OrbitWater_S1', 3).occupancy, 2 / fps, 1e-12);
+  }
+  near('...and the 0.1s floor on the authored clock', createEngine({ quiet: true, assume: { fps: 0 } }).combat.profile('Shield_OrbitWater_S1', 3).occupancy, 0.1, 1e-12);
+
+  // The fight bills them. Void Fangs' press holds its own time on top of its
+  // throws; Spark Shield, priced off the status it puts up, holds the pressed
+  // row's time, not the status's none.
+  const boss = eng.combat.foe('boss', 25);
+  const lv = emptyLoadout(eng.cat, 'Mage', 25);
+  lv.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+  eng.plan.pruneSelection(lv);
+  const slot = Object.keys(lv.skills).find((k) => /ClassSkill/.test(k));
+  if (slot && !lv.skills[slot].includes('Mage_ShieldOfSpark')) lv.skills[slot][lv.skills[slot].length - 1] = 'Mage_ShieldOfSpark';
+  const rot = eng.plan.resolve(lv, 3);
+  const evm = eng.evaluate(lv, { target: boss, rank: 3 });
+  const tp = eng.combat.throughput(rot, evm.sheet, boss, { assume: { ...eng.opts.assume }, targets: 1, fight: 200 });
+  const lineOf = (id) => tp.lines.find((x) => x.id === id);
+  const vf = lineOf('Daggers_Demondash_Skill2');
+  const vfOcc = eng.combat.profile('Daggers_Demondash_Skill2', 3).occupancy;
+  const ru = (rot.recastUses ?? []).find((x) => x.parent === 'Daggers_Demondash_Skill2');
+  const cdm = Math.max(0, 1 - (evm.sheet.get('CooldownReduction') ?? 0) / 100);
+  const hold = Math.max(ru?.prof?.occupancy ?? 0, eng.combat.clock.holdFloor);
+  near('a Void Fangs press is billed its own hold and its throws', vf.share * vf.interval,
+    vfOcc + (ru.plays - 1) * Math.max(hold, (ru.prof.cooldown ?? 0) * cdm) + hold, 1e-9);
+  // (Its Start Visuals authors no duration, so it holds nothing: the row's
+  // own duration does, and no step's clock is on it.)
+  const vfRow = eng.cdb.byId('skill').get('Daggers_Demondash_Skill2');
+  ok('...its own hold being its row\'s duration and the frame', vfRow.duration > 0
+    && Math.abs(vfOcc - (vfRow.duration + 1.5 / 60)) < 1e-9, `${vfOcc} for ${vfRow.duration}`);
+  const ss = rot.active.find((a) => a.via === 'Mage_ShieldOfSpark');
+  const ssOcc = eng.combat.profile('Mage_ShieldOfSpark', 3).occupancy;
+  ok('Spark Shield is priced off its status and holds as its press does', !!ss && ss.prof.takesControl === true
+    && Math.abs(ss.prof.occupancy - ssOcc) < 1e-12, JSON.stringify(ss && { id: ss.prof.id, tc: ss.prof.takesControl, occ: ss.prof.occupancy }));
+  const ssl = lineOf(ss.prof.id);
+  near('...billed that time in the fight', ssl.share * ssl.interval, ssOcc, 1e-9);
+  // Every press priced off a status is: Abyssal Rise (off
+  // Book_WaterOrbs_Skill1_Shield; 32 Skill states of 387-432 ms, median 411,
+  // in the 2026-10-13 rows, for its 0.4s and half a frame) and Depth Shield
+  // (off its orb status) beside Spark Shield, each billed nothing before.
+  // Depth Shield holds nothing, so the fight bills it the profile's two
+  // frames - not a floor of its own.
+  const buildOf = (cls, gear) => {
+    const l = emptyLoadout(eng.cat, cls, 25);
+    Object.assign(l.gear, gear);
+    eng.plan.pruneSelection(l);
+    return { l, rot: eng.plan.resolve(l, 3) };
+  };
+  const leg = (item) => ({ item, rarity: 'Legendary', stars: 5 });
+  const book = buildOf('Mage', { Slot_Weapon1: leg('Book_WaterOrbs') });
+  const depth = buildOf('Priest', { Slot_Weapon1: leg('Sword_Swarm'), Slot_OffhandWeapon: leg('Shield_OrbitWater') });
+  const vias = [rot, book.rot, depth.rot].flatMap((r) => r.active.filter((a) => a.via));
+  ok('premise: the three status-priced presses are built', ['Mage_ShieldOfSpark', 'Book_WaterOrbs_Skill1', 'Shield_OrbitWater_S1']
+    .every((id) => vias.some((a) => a.via === id)), vias.map((a) => `${a.prof.id} via ${a.via}`).join(', '));
+  for (const a of vias) {
+    const pressed = eng.combat.profile(a.via, 3);
+    ok(`${a.viaName}, priced off ${a.prof.id}, takes control and holds as its press does`, pressed.takesControl === true
+      && a.prof.takesControl === pressed.takesControl && Math.abs(a.prof.occupancy - pressed.occupancy) < 1e-12,
+      JSON.stringify({ tc: a.prof.takesControl, occ: a.prof.occupancy, pressedOcc: pressed.occupancy }));
+  }
+  for (const [name, b, via] of [['Abyssal Rise', book, 'Book_WaterOrbs_Skill1'], ['Depth Shield', depth, 'Shield_OrbitWater_S1']]) {
+    const a = b.rot.active.find((x) => x.via === via);
+    const tpb = eng.evaluate(b.l, { target: boss, rank: 3 }).throughput;
+    const l = tpb.lines.find((x) => x.id === a.prof.id);
+    ok(`premise: ${name} is pressed in its fight`, l?.casts > 1, JSON.stringify(l && { casts: l.casts }));
+    near(`...and billed its press's time there`, l.share * l.interval, eng.combat.profile(via, 3).occupancy, 1e-9);
+  }
+  near('...which for Depth Shield is two frames at 60', eng.combat.profile('Shield_OrbitWater_S1', 3).occupancy, 2 / 60, 1e-12);
+
+  // Flower Spiral holds 0.8s past its last spin and plays a spin vars.delay
+  // after the one before, so a press holds its own time plus that per petal
+  // (41 of 45 presses to within 30ms in the rows), and the line's share of
+  // the clock says so.
+  const lf = emptyLoadout(eng.cat, 'Priest', 25);
+  lf.gear.Slot_Weapon1 = { item: 'Crescent_FlowerSpiral', rarity: 'Legendary', stars: 5 };
+  eng.plan.pruneSelection(lf);
+  const spiral = eng.cdb.byId('skill').get('Crescent_FlowerSpiral_Skill_1');
+  const evf = eng.evaluate(lf, { target: boss, rank: 3 });
+  const fl = evf.throughput.lines.find((x) => x.id === 'Crescent_FlowerSpiral_Skill_1');
+  ok('Flower Spiral spends petals in the fight', fl?.bankSpent > 0.5, String(fl?.bankSpent));
+  near('...and each press holds its own time and vars.delay a petal', fl.share * fl.interval,
+    eng.combat.profile('Crescent_FlowerSpiral_Skill_1', 3).occupancy + spiral.vars.delay * fl.bankSpent, 1e-6);
 } catch (e) { crashed(e); }
 
 // --- a refusal names who loses out -------------------------------------------
@@ -10531,6 +12191,324 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- Urge to Kill: a window on the Finisher's cooldown -------------------------------
+// "Finisher has no cooldown and you generate 1 Combo Point every 1s for 10s".
+// The press resets the Finisher, the status it puts on the Rogue answers the
+// Finisher's cooldown with one second, and the status's own clock pays a
+// point a second. It was in no number: the fight did not cast it, and
+// verify's class bar - which no snapshot row carries - did not hold it,
+// though the 2026-10-13 Rogue pressed it twenty times in her sixteen talent
+// steps. The rows are found by their shape; the fight's rule is pinned by
+// hand-derived timelines.
+group('Urge to Kill opens a window on the Finisher\'s cooldown: read off its rows, played in the fight, the spend inside it chosen by score');
+if (on) try {
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const { replaySchedule } = await import('../src/verify.mjs');
+  const code = readHlb(requireBoot([]));
+  const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '').replace(/\s+/g, ' ');
+
+  // THE ROWS. A signature whose own script answers its cooldown while a
+  // status stands on its owner, and the press whose step puts that status up.
+  let target = null, status = null, seconds = null;
+  for (const s of eng.cdb.lines('skill')) {
+    if (s.type == null || !s.script) continue;
+    const m = /function onCooldownEval\(ctx,\s*val\) \{ if \(hasStatus\(owner, Skill\.(\w+)\)\) \{ return ([\d.]+); \} return val; \}/.exec(live(s.id));
+    if (m && eng.plan.typeOf(s.id) === 'SignatureSkill') { target = s.id; status = m[1]; seconds = Number(m[2]); break; }
+  }
+  ok('a signature answers its own cooldown with a number while a status stands on its owner', !!target && seconds > 0, `${target} ${status} ${seconds}`);
+  const host = eng.cdb.lines('skill').find((s) => (s.steps ?? []).some((st) => st.props?.status?.ref === status) && eng.plan.typeOf(s.id) === 'ClassSkill');
+  const step = (host?.steps ?? []).find((st) => st.props?.status?.ref === status);
+  ok('...a class skill\'s step puts that status on its caster, and its script resets the signature on its own press', !!host && step.props.status.target === 0
+    && new RegExp(`function onSkillProc\\(ctx\\) \\{ if\\( ?ctx\\.skill == skill\\) \\{ resetCooldown\\(Skill\\.${target}\\); \\} \\}`).test(live(host.id)), host?.id);
+  const sRow = skills.get(status);
+  const clock = /var timer = 0\.; function onRegUpdate\(dt\) \{ timer \+= dt; if \(timer >= vars\.(\w+)\) \{ addAtb\(owner, Attribute\.(\w+), (\d+)\); timer -= vars\.\1; \} \}/.exec(live(status));
+  ok('...and the status pays an attribute on its own clock for as long as it lasts', !!clock && sRow.duration > 0, live(status).slice(0, 160));
+  // The cooldown the script answers is written as the cooldown, after the
+  // row's cooldown and Cooldown Reduction were taken.
+  const trig = listing('st.skill.Skill.onTriggerCD');
+  ok('onTriggerCD takes the effective cooldown first and stores what the script hands back', /getEffectiveCooldown@\d+/.test(trig) && /this\.cooldownDuration = r1/.test(trig)
+    && trig.indexOf('getEffectiveCooldown') < trig.indexOf('this.script') && trig.indexOf('this.script') < trig.indexOf('this.cooldownDuration'), trig.split('\n').slice(0, 12).join(' | '));
+  const ev = listing(`script.skills.${target}.onCooldownEval`);
+  ok('...and the compiled answer is the row\'s number behind hasStatus', /hasStatus@\d+/.test(ev) && new RegExp(`= ${seconds} ;`).test(ev), ev.split('\n').length + ' lines');
+
+  // THE PLAN, on a Rogue with the press slotted.
+  const runeOf = (hook, re) => new RegExp(re).exec(live(status).slice(live(status).indexOf(`function ${hook}`)))?.[1];
+  const rampRune = runeOf('onUseSkill', 'hasMastery\\(Mastery\\.(\\w+)\\)');
+  const killRune = runeOf('onKill', 'hasMastery\\(Mastery\\.(\\w+)\\)');
+  const rogue = (runes = {}) => {
+    const l = emptyLoadout(eng.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    l.skills = { ...l.skills, 'class/ClassSkill': ['Rogue_Shadowstep', 'Rogue_DeathMark', 'Rogue_KnivesTempest', host.id] };
+    l.runes = runes;
+    return l;
+  };
+  const rot = eng.plan.resolve(rogue(), 3);
+  const win = (rot.cooldownWindows ?? []).find((w) => w.host === host.id);
+  ok('the plan reads the window: the status, its life, the step\'s delay', !!win && win.status === status && win.duration === sRow.duration && win.delay === step.delay, JSON.stringify(win));
+  ok('...the clock: the attribute, the amount and the period its script names', win?.income?.atb === clock?.[2] && win.income.amount === Number(clock[3]) && win.income.every === sRow.vars[clock[1]], JSON.stringify(win?.income));
+  ok('...and the skill it answers, with the number it answers', win?.overrides?.length === 1 && win.overrides[0].target === target && win.overrides[0].seconds === seconds, JSON.stringify(win?.overrides));
+  ok('the press is in the rotation, and its reset is a mutation of its own press', rot.active.some((a) => a.prof.id === host.id)
+    && rot.cdMutations.some((m) => m.host === host.id && m.target === target && m.on === 'host' && m.kind === 'reset'));
+  ok('...and nothing refuses it any more', !rot.unmodelled.some((u) => u.id === host.id));
+  ok('Ramp-up is read only with its rune slotted, at its status\'s own amount', !win?.rampUp && !!rampRune
+    && (() => { const w = eng.plan.resolve(rogue({ [host.id]: rampRune }), 3).cooldownWindows[0]; return w?.rampUp?.target === target && w.rampUp.per > 0 && w.rampUp.per === skills.get(w.rampUp.status).vars.var1; })());
+  ok('...and the rune that extends it on a kill is said to buy nothing in a fight where nothing dies', !!killRune
+    && eng.plan.resolve(rogue({ [host.id]: killRune }), 3).unmodelled.some((u) => u.id === host.id && /nothing dies in this fight/.test(u.why)));
+
+  // THE RULE, by hand. A press U (deals nothing) and a spender F (+30% a
+  // point on a hit of 100, full bar five, cooldown 8, its clock starting at
+  // the press), no chain, no other income; the window up 0.5 s after U, for
+  // 10 s, F answered with 1 s inside it, a point at +1 .. +10 s:
+  //    0.0 F  finds 0: 100, back at 8
+  //    1.0 U  F reset; the window 1.5 .. 11.5, points at 2.5 .. 11.5
+  //    1.6 F  inside: finds 0: 100, back at 2.6
+  //    3.0 F  finds 1: 130          6.0 F  finds 3: 190
+  //   11.0 F  finds 5: 250, back at 12 (begun inside)
+  //   12.0 F  finds 1 (11.5): 130, outside now: back at 20
+  //   13.0 F  refused
+  const P = (id, more = {}) => ({ id, name: id, cooldown: 1, occupancy: 0.5, charges: 1, isCombo: false, type: 'WeaponSkill', execOffset: 0, costs: [], ...more });
+  const U = P('U', { type: 'ClassSkill', cooldown: 100 });
+  const F = P('F', { type: 'SignatureSkill', cooldown: 8, costs: [{ atb: 'CP', amount: 5, all: true }], poolRider: { atb: 'CP', per: 0.3, full: 5 } });
+  const W = { host: 'U', hostName: 'U', status: 'S', statusName: 'S', duration: 10, delay: 0.5, income: { atb: 'CP', amount: 1, every: 1 },
+    overrides: [{ target: 'F', targetName: 'F', seconds: 1 }], rampUp: null, onKill: null };
+  const reset = { host: 'U', target: 'F', on: 'host', supply: null, chance: 1, critGated: false, kind: 'reset', seconds: 0, alt: null, via: null, instant: null, why: 'U resets F' };
+  const rotation = (win, filler = []) => ({
+    active: [{ prof: U, source: 'class', applies: { self: [], target: [] } }, { prof: F, source: 'class', applies: { self: [], target: [] } }],
+    filler, triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    resources: { tracked: ['CP'], gains: [] }, cdMutations: [reset], cooldownWindows: win ? [win] : [],
+  });
+  const cast = (prof, st, xr) => ({ damage: prof.id === 'F' ? 100 * (1 + 0.3 * 5 + (xr?.add ?? 0)) : prof.id === 'C' ? prof.dealt : 0, heal: 0, shield: 0, hits: prof.id === 'U' ? 0 : 1 });
+  const seq = [0, 1, 1.6, 3, 6, 11, 12, 13].map((t, i) => ({ t, id: i === 1 ? 'U' : 'F' }));
+  const play = (win, { max = 5, more = {} } = {}) => {
+    const s = replaySchedule(seq, { fight: 14 });
+    const r = simulate({ rotation: rotation(win), cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 14, resources: { CP: { max, start: 0 } }, policy: s.policy, ...more });
+    return { r, tally: s.tally, F: r.lines.find((x) => x.id === 'F'), U: r.lines.find((x) => x.id === 'U') };
+  };
+  const one = play(W);
+  near('inside the window the spender comes back in its answer and finds the clock\'s points: 100 + 100 + 130 + 190 + 250 + 130', one.F?.total?.damage ?? 0, 900, 1e-6);
+  ok('...six presses go off and the one after the window is refused', one.F?.casts === 6 && one.tally.notReady === 1, JSON.stringify(one.tally));
+  ok('...the window paid its ten points, and four presses fell inside it', one.r.cdWindows?.[0]?.paid === 10 && one.r.cdWindows[0].presses === 4 && one.r.cdWindows[0].opens === 1, JSON.stringify(one.r.cdWindows));
+  ok('...and the press says so on its line', /opens S 0\.5s after the press, for 10s/.test(one.U?.why ?? '') && /F's cooldown is 1s inside it/.test(one.U.why) && /10 into the pool/.test(one.U.why), one.U?.why);
+  const none = play(null);
+  near('without the window the press is no cast and the spender keeps its own cooldown: 100 + 100', none.F?.total?.damage ?? 0, 200, 1e-6);
+  // A point that arrives on a full bar is lost: a bar of two takes 1, 2, 2, 1.
+  const small = play(W, { max: 2 });
+  near('a point on a full bar is lost: 100 + 100 + 130 + 160 + 160 + 130', small.F?.total?.damage ?? 0, 780, 1e-6);
+  ok('...and the window says what it actually put in', small.r.cdWindows?.[0]?.paid === 6, JSON.stringify(small.r.cdWindows));
+  // The answer is the whole cooldown: Cooldown Reduction does not halve it.
+  // At 50% the spender's own cooldown is 4 s; inside the window a press 0.6 s
+  // after the last is refused and one 1.1 s after goes off.
+  {
+    const s = replaySchedule([{ t: 0, id: 'F' }, { t: 1, id: 'U' }, { t: 1.6, id: 'F' }, { t: 2.2, id: 'F' }, { t: 2.7, id: 'F' }], { fight: 4 });
+    simulate({ rotation: rotation(W), cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 4, cooldownMult: 0.5, resources: { CP: { max: 5, start: 0 } }, policy: s.policy });
+    ok('Cooldown Reduction does not shorten the window\'s answer', s.tally.replayed === 4 && s.tally.notReady === 1, JSON.stringify(s.tally));
+  }
+  // Ramp-up: the k-th press inside the window takes +10% x k in its bracket.
+  const ramp = play({ ...W, rampUp: { target: 'F', rune: 'M1', status: 'S2', name: 'R', per: 0.1, cap: 100 } });
+  near('Ramp-up: 100 + 110 + 150 + 220 + 290 + 130', ramp.F?.total?.damage ?? 0, 1000, 1e-6);
+
+  // THE SPEND INSIDE THE WINDOW is the fight's choice, made by what scores:
+  // with a chain worth little a second, the bare press beats the swing it
+  // displaces and the spender is pressed whenever it is ready; with a chain
+  // worth more a second than the bare press, it is held for points (here for
+  // four of five, 100 over the full bar: one bare press more, which costs the
+  // chain no swing before the bell).
+  const chain = (dealt) => [{ prof: { ...P('C', { cooldown: 0, occupancy: 1, type: 'AttackCombo', isCombo: true, isFiller: true }), dealt }, applies: { self: [], target: [] } }];
+  const own = (dealt) => simulate({ rotation: { ...rotation(W), filler: chain(dealt) }, cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60, resources: { CP: { max: 5, start: 0 } } });
+  const cheap = own(1), dear = own(300);
+  const best = (r) => Math.max(...(r.spendSearched?.holds ?? [-Infinity]));
+  ok('a cheap chain: pressed whenever it is ready, every hold played', cheap.spendSearched?.kept === 0 && cheap.spendSearched.holds.length === 6
+    && cheap.spendSearched.whenReady === best(cheap) && cheap.spendSearched.holds.slice(1).every((x) => x < cheap.spendSearched.whenReady)
+    && Math.abs(cheap.dps - cheap.spendSearched.whenReady) < 1e-9, JSON.stringify(cheap.spendSearched));
+  ok('a dear chain: held inside the window, the best of every hold kept', dear.spendSearched?.kept > 0 && dear.spendSearched.full === 5 && dear.spendSearched.holds.length === 6
+    && dear.spendSearched.whenReady < best(dear) && Math.abs(dear.dps - best(dear)) < 1e-9 && dear.spendSearched.holds[dear.spendSearched.kept] === best(dear), JSON.stringify(dear.spendSearched));
+  ok('...and the spender\'s line says which, with every number', new RegExp(`held there until the pool holds ${dear.spendSearched?.kept} \\(every hold was played, a second: [\\d.]+ pressed whenever it is ready there, [\\d.]+ held for 1, .* held for 5\\)`).test(dear.lines.find((x) => x.id === 'F')?.why ?? '')
+    && /pressed there whenever it is ready as well \(every hold was played/.test(cheap.lines.find((x) => x.id === 'F')?.why ?? ''), dear.lines.find((x) => x.id === 'F')?.why);
+  ok('...and the press is in the fight\'s own rotation', (dear.lines.find((x) => x.id === 'U')?.casts ?? 0) >= 1);
+  // ...and the best number can lie between the two ends, so every one is
+  // played. A spender worth 60 a point UP TO THREE (a payload that saturates,
+  // as a roll of a share a point does at certainty) and nothing bare, on a
+  // bar of six; a chain of half-second swings of 50, so a press costs a
+  // swing; a 12 s fight is 24 half-seconds. The order presses F at 0 (it
+  // finds nothing) and U at 0.5: the window 1.0 .. 11.0, a point at 2.0 ..
+  // 11.0, the last at its end, where F is no longer held. Holding F for
+  //   0: at 1.0 (0) and on every point - 12 presses, 600 + 11 swings: 1,150
+  //   1: on every point - 11 presses, 600 + 12 x 50 = 1,200
+  //   2: 2 at 3, 5, 7, 9, 11 - 6 presses, 600 + 17 x 50 = 1,450
+  //   3: 3 at 4, 7, 10 and 1 at 11 - 5 presses, 600 + 18 x 50 = 1,500
+  //   4: 4, 4, 2 - 480 + 19 x 50 = 1,430
+  //   5: 5, 5, and 6: 6, 4 - 360 + 20 x 50 = 1,360
+  {
+    const F6 = P('F', { type: 'SignatureSkill', cooldown: 8, costs: [{ atb: 'CP', amount: 6, all: true }], poolRider: { atb: 'CP', per: 0.3, full: 6 } });
+    const C = P('C', { cooldown: 0, occupancy: 0.5, type: 'AttackCombo', isCombo: true, isFiller: true });
+    const rot6 = { ...rotation(W), active: [{ prof: U, source: 'class', applies: { self: [], target: [] } }, { prof: F6, source: 'class', applies: { self: [], target: [] } }],
+      filler: [{ prof: C, applies: { self: [], target: [] } }] };
+    const sat = (prof, st, xr) => (prof.id === 'F' ? { damage: 60 * Math.min(3, Math.round(6 + (xr?.add ?? 0) / 0.3)), heal: 0, shield: 0, hits: 1 }
+      : { damage: prof.id === 'C' ? 50 : 0, heal: 0, shield: 0, hits: prof.id === 'U' ? 0 : 1 });
+    const r = simulate({ rotation: rot6, cast: sat, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 12, resources: { CP: { max: 6, start: 0 } } });
+    const want = [1150, 1200, 1450, 1500, 1430, 1360, 1360];
+    ok('a hold between the ends is played and kept: 1,150 / 1,200 / 1,450 / 1,500 / 1,430 / 1,360 / 1,360 for holding 0 .. 6',
+      r.spendSearched?.kept === 3 && r.spendSearched.holds.length === 7 && r.spendSearched.holds.every((x, k) => Math.abs(x * 12 - want[k]) < 1e-6)
+        && Math.abs(r.dps * 12 - 1500) < 1e-6, JSON.stringify(r.spendSearched));
+    ok('...and the line names the number it was held for', /held there until the pool holds 3 \(every hold was played/.test(r.lines.find((x) => x.id === 'F')?.why ?? ''), r.lines.find((x) => x.id === 'F')?.why);
+  }
+  // A recorded schedule keeps its own hands: no spend choice is played.
+  ok('a replay plays no spend choice', !one.r.spendSearched);
+
+  // VERIFY: a class skill the window pressed is on the model's bar, though no
+  // snapshot row says what the bar holds.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-classbar-'));
+  try {
+    const file = join(dir, 'probe.csv');
+    const t0 = 1_700_000_000_000;
+    const apt = eng.cat.classes.find((c) => c.unit === 'Rogue').aptitude;
+    const gear = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet']
+      .map((slot) => eng.cat.candidates(slot, { aptitude: apt, charLevel: 25 })[0]).filter(Boolean);
+    const rowsOut = ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      `${t0},snap,Tester,,,,,,,level=25;key=k1`,
+      ...gear.map((g) => `${t0},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+      `${t0 + 1000},press,Tester,T:Dummy#3,${host.id},,,,,kind=${host.id}`,
+      `${t0 + 2000},press,Tester,T:Dummy#3,${target},,,,,kind=${target}`,
+      `${t0 + 2200},inflict,Tester,Dummy#3,${target},300,0,,,affinity=Physical;hits=1;tlvl=1`,
+      `${t0 + 3000},press,Tester,T:Dummy#3,${target},,,,,kind=${target}`,
+      `${t0 + 3200},inflict,Tester,Dummy#3,${target},330,0,,,affinity=Physical;hits=1;tlvl=1`,
+      ''];
+    writeFileSync(file, rowsOut.join('\n'));
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Rogue',
+      '--capture', file, '--target', 'Dummy', '--json'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
+    let j = null; try { j = JSON.parse(run.stdout); } catch { j = null; }
+    const bar = (j?.pools ?? []).find((p) => p.key === 'class/ClassSkill');
+    ok('verify slots the class skill the window pressed, the bar being on no snapshot row', bar?.how === 'pressed' && bar.fill[0] === host.id && bar.fill.length === 4,
+      JSON.stringify(j?.pools ?? (run.stderr || '').slice(-300)));
+    const text = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Rogue',
+      '--capture', file, '--target', 'Dummy'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
+    ok('...and the ledger says so, with how to name the bar outright', /class skills: the snapshot does not say what the 4 slots hold; the 1 this window pressed are slotted/.test(text.stdout)
+      && /--skills classskills=<a,b,\.\.\.>/.test(text.stdout), (text.stdout || text.stderr).split('\n').slice(0, 14).join(' | '));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); }
+
+// --- the Finisher's runes, where the fight prices them -------------------------------
+// The Finisher's script names three masteries: Combo Ruler's keeps a State
+// of one more point of bar up, Killing Spree's pays a point back at the step
+// that consumes them, Finality's lives in Combo Points' own critical lane.
+// The bar's gate took ANY mastery the script names, so Killing Spree read as
+// a bar of six and its point was priced nowhere; and the rune column said
+// "nothing this model can read" beside all three and beside Urge to Kill's
+// Ramp-up, which the fight prices.
+group('the Finisher\'s runes: Killing Spree pays a point back after the spend, the bar is Combo Ruler\'s alone, and the rune column reads what the fight prices');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '').replace(/\s+/g, ' ');
+  // The spender, and its masteries by what their blocks do in its script.
+  const fin = eng.cdb.lines('skill').find((s) => /Steps\.ConsumeCP/.test(s.script ?? '') && eng.plan.typeOf(s.id) === 'SignatureSkill');
+  const src = fin ? live(fin.id) : '';
+  const ruler = /if \(hasMastery\(Mastery\.(\w+)\)\) \{ if \(!hasStatus\(owner, comboPoint\)\) \{ addStatus\(owner, comboPoint\);/.exec(src)?.[1];
+  const ks = /Steps\.ConsumeCP\) \{ addAtb\(owner, Attribute\.ComboPoint, -getCp\(\)\); if\( ?hasMastery\( ?Mastery\.(\w+) ?\) ?\) \{ addAtb\(owner, Attribute\.ComboPoint, vars\.(\w+)\);/.exec(src);
+  ok('the spender\'s script keeps the State behind one mastery and pays a point back behind another', !!ruler && !!ks && ks[1] !== ruler, src.slice(0, 200));
+  const runeVar = (fin?.mastery ?? []).find((m) => m.id === ks?.[1])?.vars?.[ks?.[2]];
+  // The bar: Combo Ruler's one more, and nothing for the other.
+  const cap = (r) => eng.plan.comboPointCapOf(new Set(r));
+  ok('the bar holds one more with Combo Ruler, and not with the mastery that pays a point back', cap([ruler]) === cap([]) + 1 && cap([ks?.[1]]) === cap([]), `${cap([])} ${cap([ruler])} ${cap([ks?.[1]])}`);
+  // The point back: a gain of the spender's own press, after its spend.
+  const g = eng.plan.comboPointGainsOf(new Set([ks?.[1]])).find((x) => x.from === fin?.id);
+  ok('...which is a gain of the spender\'s own cast, at the rune\'s amount', !!g && JSON.stringify(g.on) === JSON.stringify(['cast']) && g.amount === runeVar && runeVar > 0, JSON.stringify(g));
+  ok('...and only with the rune', !eng.plan.comboPointGainsOf(new Set()).some((x) => x.from === fin?.id));
+  // In a plan: the gain is there and the bar is the bare one.
+  const rogue = (runes) => {
+    const l = emptyLoadout(eng.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    l.runes = runes;
+    return l;
+  };
+  const rotKs = eng.plan.resolve(rogue({ [fin.id]: ks[1] }), 3);
+  ok('a Rogue with it: the bar is the bare one and the point back is income', rotKs.resources.capOverride?.ComboPoint === cap([])
+    && rotKs.resources.gains.some((x) => x.from === fin.id && JSON.stringify(x.on) === '["cast"]'), JSON.stringify(rotKs.resources));
+  // ...and Combo Ruler's State is not listed as a buff the reader cannot evaluate: the bar counts it.
+  const rotR = eng.plan.resolve(rogue({ [fin.id]: ruler }), 3);
+  ok('with Combo Ruler the State is priced in the bar and listed nowhere as unread', rotR.resources.capOverride?.ComboPoint === cap([ruler])
+    && !rotR.unmodelled.some((u) => /lands only while checkComboPoints\(\) holds/.test(u.why ?? '')), JSON.stringify(rotR.unmodelled.map((u) => u.id)));
+  // THE RULE, by hand: a spender of +30% a point on a hit of 100 (full bar
+  // five), cooldown 1, no other income, a cast gain of one point back. At
+  // 0, 1, 2, 3 it finds 0, 1, 1, 1: 100 + 130 + 130 + 130 = 490; without the
+  // gain, 400.
+  const P = (id, more = {}) => ({ id, name: id, cooldown: 1, occupancy: 0.5, charges: 1, isCombo: false, type: 'SignatureSkill', execOffset: 0, costs: [], ...more });
+  const F = P('F', { costs: [{ atb: 'CP', amount: 5, all: true }], poolRider: { atb: 'CP', per: 0.3, full: 5 } });
+  const play = (gains) => simulate({
+    rotation: { active: [{ prof: F, source: 'class', applies: { self: [], target: [] } }], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      resources: { tracked: ['CP'], gains } },
+    cast: (prof, st, xr) => ({ damage: 100 * (1 + 0.3 * 5 + (xr?.add ?? 0)), heal: 0, shield: 0, hits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 4, resources: { CP: { max: 5, start: 0 } },
+  }).lines.find((x) => x.id === 'F')?.total?.damage ?? 0;
+  near('a point paid back after the spend is found by the next press: 100 + 130 + 130 + 130', play([{ atb: 'CP', amount: 1, on: ['cast'], from: 'F' }]), 490, 1e-6);
+  near('...and without it every press finds nothing', play([]), 400, 1e-6);
+  // THE RUNE COLUMN says what the fight prices.
+  const said = (skill, rune) => eng.talents.runesFor(skill).find((r) => r.id === rune);
+  const fr = (id) => said(fin.id, id);
+  ok('the column reads the Finisher\'s three runes', (fin.mastery ?? []).every((m) => fr(m.id)?.readable)
+    && /bar holds/.test(fr(ruler).scripted.join(' ')) && /back after each press/.test(fr(ks[1]).scripted.join(' ')), JSON.stringify((fin.mastery ?? []).map((m) => fr(m.id)?.scripted)));
+  const utk = eng.cdb.lines('skill').find((s) => new RegExp(`resetCooldown\\(Skill\\.${fin.id}\\)`).test(s.script ?? '')
+    && eng.plan.cooldownWindowOf(s.id, { rank: 3 })?.overrides?.some((o) => o.target === fin.id));
+  const bare = utk ? eng.plan.cooldownWindowOf(utk.id, { rank: 3, runes: new Set() }) : null;
+  const ramp = (utk?.mastery ?? []).find((m) => eng.plan.cooldownWindowOf(utk.id, { rank: 3, runes: new Set([m.id]) })?.rampUp);
+  ok('...and the window\'s Ramp-up, with its amount, where it printed "nothing this model can read"', !!ramp && !bare?.rampUp && said(utk.id, ramp.id)?.readable
+    && new RegExp(`\\+${Math.round(eng.plan.cooldownWindowOf(utk.id, { rank: 3, runes: new Set([ramp.id]) }).rampUp.per * 100)}% `).test(said(utk.id, ramp.id).scripted.join(' ')),
+    JSON.stringify(said(utk?.id, ramp?.id)));
+} catch (e) { crashed(e); }
+
+// Finality's critical lane was keyed on the literal rune id and amount
+// ('Rogue_Finisher_M1', 1), not on what Rogue_ComboPoints' tryGetComboPoint
+// asks hasGlobalMastery for.
+group('Finality\'s critical lane is the mastery the Combo Points script asks for, by name');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '').replace(/\s+/g, ' ');
+  const base = eng.plan.comboPointGainsOf(new Set()).find((g) => g.distinct && !g.critGated);
+  const src = live(base?.from);
+  const m = /isCrit && lastSkillCritProc != skind && hasGlobalMastery\(Mastery\.(\w+)\)\) \{ points \+= (\d+);/.exec(src);
+  ok('the script names a mastery and an amount behind the critical lane', !!m, src.slice(0, 300));
+  const rune = m ? eng.cdb.lines('skill').flatMap((s) => s.mastery ?? []).find((x) => x.id === m[1]) : null;
+  ok('...a rune a player can slot', !!rune, m?.[1]);
+  const crit = eng.plan.comboPointGainsOf(new Set([m?.[1]])).find((g) => g.critGated);
+  ok('with it, a critical gain of the script\'s amount, named as the rune', !!crit && crit.amount === Number(m[2]) && crit.from === m[1] && crit.fromName === rune?.text?.name, JSON.stringify(crit));
+  ok('...and none without it', !eng.plan.comboPointGainsOf(new Set()).some((g) => g.critGated));
+  // A patch that moves the lane to another rune and amount: the gain follows the script.
+  const eng2 = createEngine({ quiet: true });
+  const row = eng2.cdb.byId('skill').get(base.from);
+  const other = (eng2.cdb.lines('skill').find((s) => (s.mastery ?? []).some((x) => x.id === m[1]))?.mastery ?? []).find((x) => x.id !== m[1]);
+  row.script = row.script.replace(new RegExp(`hasGlobalMastery\\(Mastery\\.${m[1]}\\)\\)(\\s*\\{\\s*)points \\+= ${m[2]};`), `hasGlobalMastery(Mastery.${other.id}))$1points += 2;`);
+  ok('(the fixture moved the lane)', row.script.includes(`Mastery.${other.id}`), row.script.slice(0, 400));
+  const moved = eng2.plan.comboPointGainsOf(new Set([other.id])).find((g) => g.critGated);
+  ok('a lane moved to another rune pays with that rune, at the new amount', moved?.amount === 2 && moved?.from === other.id, JSON.stringify(moved));
+  ok('...and no longer with the old one', !eng2.plan.comboPointGainsOf(new Set([m[1]])).some((g) => g.critGated));
+  // A patch that respells the guard's body (the same rule, another shape):
+  // the lane is not read, and a build that slots the rune is told so rather
+  // than priced at nothing in silence.
+  const gapOf = (e) => {
+    const l = emptyLoadout(e.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Start', rarity: 'Rare', stars: 3, level: 25 };
+    e.plan.pruneSelection(l);
+    const host = e.cdb.lines('skill').find((s) => (s.mastery ?? []).some((x) => x.id === m[1]));
+    l.runes = { ...(l.runes ?? {}), [host.id]: m[1] };
+    return e.plan.resolve(l, 3).unmodelled.find((u) => u.id === m[1]);
+  };
+  ok('the lane as read leaves no gap behind the rune', !gapOf(eng), JSON.stringify(gapOf(eng)));
+  const eng3 = createEngine({ quiet: true });
+  const row3 = eng3.cdb.byId('skill').get(base.from);
+  row3.script = row3.script.replace(new RegExp(`(hasGlobalMastery\\(Mastery\\.${m[1]}\\)\\)\\s*\\{\\s*)points \\+= ${m[2]};`), '$1points = points + 1;');
+  ok('(the fixture respelled the lane)', /points = points \+ 1;/.test(row3.script), row3.script.slice(0, 400));
+  ok('a respelled guard pays nothing the read cannot see', !eng3.plan.comboPointGainsOf(new Set([m[1]])).some((g) => g.critGated));
+  const gap = gapOf(eng3);
+  ok('...and the build that slots the rune names the lane as a gap, under the rune\'s name', gap?.name === rune?.text?.name
+    && /critical lane/.test(gap?.why ?? '') && /not in the shape read/.test(gap?.why ?? ''), JSON.stringify(gap));
+} catch (e) { crashed(e); }
+
 // --- what the audit says about a rate ------------------------------------------------
 // Per hit the 2026-10-13 Rogue's rotations agreed with the model and in rate
 // they did not, and the audit held one cause as "unexplained" under a
@@ -10552,12 +12530,225 @@ if (on) try {
   ok('the audit states the income rule in the row\'s own words', !!gain && said.length > 10 && String(gain.texts?.desc ?? '').includes(said), said);
   ok('...and no longer files the full bar as a choice the game does not make', !/full bar, which is a choice of rotation and not a rule of the game/.test(fin?.why ?? '') && /whenever it is ready/.test(fin?.what ?? ''));
   const link = find(/a chain link swings at its authored duration/);
-  const round = find(/Free state sits before every link/);
+  const round = find(/Free state of one frame sits before every link and press/);
   ok('a verified entry does not hold an unexplained residue: the round has its own entry', !!link && !/Still unexplained/.test(link.why) && round?.severity === 'assumption');
-  ok('...which prices nothing for it and says why', /NOTHING IS PRICED/.test(round?.why ?? '') && /INFERRED/.test(round.why));
+  ok('...which prices it at a stated frame rate and says what is not read', /PRICED/.test(round?.why ?? '') && /NOT READ/.test(round.why) && /--fps/.test(round.what));
   ok('the audit carries the rate against the capture, by cause', !!find(/^RATE against the capture, like for like/));
   const acid = eng.audit.find((a) => /ACIDIC SPLATTER rolls/.test(a.why));
   ok('Acidic Splatter\'s roll is held to its Finishers by the points they found', /2 applications in 7 Finishers at one point/.test(acid?.why ?? '') && !/10 applications for 11 Finishers/.test(acid.why));
+} catch (e) { crashed(e); }
+
+// --- the frame ------------------------------------------------------------------
+// The 2026-10-13 rows put a Free state of one frame before every link and
+// every press, and a skill's end on the first frame past its duration: the
+// dagger chain's round ran 4.9% over its authored sum at 102 frames a second
+// and 8.2% at 60, and nothing priced it. Now every cast that takes control
+// holds the hero 1.5 frames past its span, at a frame rate that is an input.
+group('a cast holds the hero 1.5 frames past its span, at the frame rate stated');
+if (on) try {
+  const { readHlb, disasm } = await import('../src/lib/hl.mjs');
+  const { findBoot } = await import('../src/lib/game.mjs');
+  const code = readHlb(findBoot([]));
+  const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
+  // The order the price rests on: the input is polled before the update that
+  // ends a running skill, and a skill ends once its elapsed time EXCEEDS its
+  // duration, so an end and the next use are never one frame.
+  const app = listing('GameApp.update');
+  const at = (re) => app.split('\n').findIndex((l) => re.test(l));
+  ok('a frame polls the controller before the game update that ends a skill',
+    at(/PlayerController\.update@/) > 0 && at(/GameApp\.gameStateUpdate@/) > at(/PlayerController\.update@/),
+    `${at(/PlayerController\.update@/)} / ${at(/GameApp\.gameStateUpdate@/)}`);
+  const upd = listing('st.skill.BaseSkill.update');
+  ok('...and a skill is stopped once its elapsed time exceeds its duration, with no step pending',
+    /getElapsedTime@/.test(upd) && /this\.duration/.test(upd) && /isPreventingStop@/.test(upd));
+  ok('...a use refused while the hero is not Free', /this\.goState/.test(listing('ent.GameObject.canUseSkill'))
+    && /canUseSkill@/.test(listing('ent.Hero.canAttack')));
+  const c60 = createEngine({ quiet: true });
+  const c0 = createEngine({ quiet: true, assume: { fps: 0 } });
+  const c120 = createEngine({ quiet: true, assume: { fps: 120 } });
+  ok('the engine prices 60 frames a second unless told otherwise, 1.5 frames a cast',
+    c60.combat.clock.fps === 60 && c60.combat.clock.framesPerCast === 1.5, JSON.stringify(c60.combat.clock));
+  near('...a frame cost of 1.5 / fps', c60.combat.clock.frameCost, 1.5 / 60, 1e-12);
+  ok('...and none at 0, the authored clock alone', c0.combat.clock.frameCost === 0);
+  // A chain link, a press, an instant cast: each pays the same frames - and
+  // the dagger finisher, held by a step that starts with it, one more
+  // (damage.mjs `stepLate`; its own group below).
+  for (const id of ['Daggers_Base_Attack', 'Daggers_Demondash_Combo', 'Rogue_KnivesTempest', 'Staff_Craft_S1']) {
+    const p0 = c0.combat.profile(id, 3), p60 = c60.combat.profile(id, 3), p120 = c120.combat.profile(id, 3);
+    const k = id === 'Daggers_Demondash_Combo' ? 2.5 : 1.5;
+    near(`${id}: at 60 it holds ${k}/60 s longer than the authored clock`, p60.occupancy - p0.occupancy, k / 60, 1e-9);
+    near(`...and at 120, ${k}/120 s`, p120.occupancy - p0.occupancy, k / 120, 1e-9);
+    if (p0.instant) near('...its instant cast too', p60.instant.occupancy - p0.instant.occupancy, 1.5 / 60, 1e-9);
+  }
+  // The authored clock is the row's: Nibsham's Liberators' five links.
+  const row = (id) => c0.cdb.byId('skill').get(id);
+  const links = ['Daggers_Base_Attack', 'Daggers_Base_Attack2', 'Daggers_Base_Attack3', 'Daggers_Base_Attack4'];
+  for (const id of links) near(`${id} at 0 is its row's duration`, c0.combat.profile(id, 3).occupancy, row(id).duration, 1e-9);
+
+  // A Start Visuals with a duration holds the hero to its end; an Area does
+  // not (needsUpdate ends only a Status, a Summon and an instantiated Area at
+  // once - the cases its switch sends to `false`, named here by index).
+  const types = c0.cdb.enumValues('skill@steps', 'type');
+  const sw = /switch r\d+ \[([^\]]+)\]/.exec(listing('st.skill.SkillStep.needsUpdate'))?.[1] ?? '';
+  const target = Object.fromEntries(sw.split(' ').map((x) => x.split(':').map(Number)));
+  const falseAt = target[types.indexOf('Status')];
+  ok('needsUpdate sends a Status and a Summon to one end, a Visuals to the other',
+    falseAt != null && target[types.indexOf('Summon')] === falseAt && target[types.indexOf('Visuals')] !== falseAt
+      && target[types.indexOf('Area')] !== falseAt, sw);
+  const ON = c0.cdb.enumValues('skill@steps', 'on');
+  const visualsEnd = (s) => Math.max(0, ...(s.steps ?? [])
+    .filter((st) => types[st.type] === 'Visuals' && ON[st.on ?? 0] === 'Start' && (st.duration ?? 0) > 0)
+    .map((st) => (st.delay ?? 0) + st.duration));
+  for (const id of ['Staff_SummonDemon_Combo', 'Mage_ShieldOfSpark']) {
+    const s = row(id);
+    ok(`${s.texts?.name ?? id}: a Start Visuals runs past the row's duration`, visualsEnd(s) > (s.duration ?? 0), `${visualsEnd(s)} / ${s.duration}`);
+    near('...and the cast holds the hero to its end', c0.combat.profile(id, 3).occupancy, visualsEnd(s), 1e-9);
+  }
+  const winds = row('Priest_FaithfulWinds');
+  const area = winds.steps.find((st) => types[st.type] === 'Area' && ON[st.on ?? 0] === 'Start');
+  ok('an Area outliving the cast does not hold it (Faithful Winds: 510ms measured)',
+    !!area && (area.delay ?? 0) + (area.duration ?? 0) > winds.duration
+      && Math.abs(c0.combat.profile('Priest_FaithfulWinds', 3).occupancy - winds.duration) < 1e-9);
+
+  // The frame a capture ran at: the Free state before the hero's next action.
+  const { freeFrame } = await import('../src/capture.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-frame-'));
+  try {
+    const file = join(dir, 'bench-probe.csv');
+    const rowAt = (ts, who, skill, state) => `${ts},go_state,,${who},${skill},,,,,state=${state};rage=0;spark=0`;
+    writeFileSync(file, ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      '1000,session,,,bench-probe,10,,,,probe=v10',
+      rowAt(1010, 'Hero', 'X_Base_Attack', 'Skill'), rowAt(1210, 'Hero', '', 'Free'),
+      rowAt(1220, 'Hero', 'X_Base_Attack2', 'Skill'), rowAt(1530, 'Hero', '', 'Free'),
+      rowAt(1542, 'Hero', 'X_Base_Attack3', 'Skill'), rowAt(1800, 'Hero', '', 'Free'),
+      rowAt(1805, 'Other', 'Y', 'Skill'),
+      rowAt(2900, 'Hero', 'X_Base_Attack', 'Skill'), rowAt(3100, 'Hero', '', 'Free'),
+      '3105,session,,,bench-probe,10,,,,probe=v10',
+      rowAt(3109, 'Hero', 'X_Base_Attack', 'Skill'),
+    ].join('\n') + '\n');
+    const fr = await freeFrame(file, { source: 'Hero' });
+    ok('a Free state is read before the hero\'s next action only: another unit\'s, a wait of 1.1s and a new boot are not one',
+      fr.n === 2 && Math.abs(fr.meanMs - 11) < 1e-9 && fr.medianMs === 11, JSON.stringify(fr));
+    const inWin = await freeFrame(file, { source: 'Hero', windows: [{ from: 1500, to: 2000 }] });
+    ok('...and a window keeps the pairs inside it', inWin.n === 1 && inWin.meanMs === 12, JSON.stringify(inWin));
+    // A window too short to read its own takes its sitting's: the boot
+    // sitting it touches, whole, and no other.
+    ok('...beside the frame of the sitting the window was played in, whole', inWin.sitting?.n === 2 && inWin.sitting.meanMs === 11, JSON.stringify(inWin.sitting));
+    const late = await freeFrame(file, { source: 'Hero', windows: [{ from: 3106, to: 4000 }] });
+    ok('...and a window in a sitting with no pair reads none from the sitting before it', late.n === 0 && late.sitting?.n === 0, JSON.stringify(late));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  // The Visuals hold is measured on two skills and read for the rest: the
+  // audit names every named skill of a kit it moves, and that list is what
+  // the rows give, found here without the fight's own reader.
+  {
+    const visEntry = c0.audit.find((a) => /a Start Visuals step with a duration holds the hero/.test(a.what));
+    const named = new Set([...(visEntry?.why ?? '').matchAll(/\(([A-Za-z0-9_]+)\) [\d.,]+ (?:s|ms)/g)].map((x) => x[1]));
+    const LING = new Set(['Area', 'Aura', 'Summon', 'SkillObject', 'Status', 'Visuals']);
+    const KIT = new Set(['Attack', 'Attack2', 'Attack3', 'Attack4', 'AttackCombo', 'WeaponSkill', 'WeaponSubSkill', 'ClassSkill',
+      'SignatureSkill', 'PriestPrayer', 'MageConduit', 'RoguePoison']);
+    const skillTypes = c0.cdb.enumValues('skill', 'type');
+    const num = (v) => (typeof v === 'number' ? v : 0);
+    const derived = c0.cdb.lines('skill').filter((s) => s.texts?.name && KIT.has(skillTypes[s.type ?? -1])).filter((s) => {
+      const steps = s.steps ?? [];
+      const vis = Math.max(0, ...steps.filter((st) => types[st.type] === 'Visuals' && ON[st.on ?? 0] === 'Start' && num(st.duration) > 0)
+        .map((st) => num(st.delay) + num(st.duration)));
+      const solid = steps.filter((st) => !LING.has(types[st.type] ?? '')).map((st) => num(st.delay) + Math.max(0, num(st.duration)));
+      let rest = Math.max(num(s.duration), 0, ...solid);
+      if (!(rest > 0)) rest = Math.max(0, ...steps.filter((st) => LING.has(types[st.type] ?? '')).map((st) => num(st.delay) + Math.max(0, num(st.duration))));
+      return vis > Math.max(rest, 0.1) + 1e-9;
+    }).map((s) => s.id);
+    ok('the audit lists every named skill of a kit a Start Visuals holds past the rest of its row, and no other',
+      derived.length >= 2 && derived.length === named.size && derived.every((id) => named.has(id)),
+      `rows: ${derived.join(', ')} / audit: ${[...named].join(', ')}`);
+    ok('...says how many are measured and how many only read', /measured on 2 skills, read for \d+ more/.test(visEntry?.what ?? '')
+      && Number(/read for (\d+) more/.exec(visEntry.what)[1]) === derived.length - 2, visEntry?.what);
+    ok('...and how to settle the ones no measured skill holds like', /WHAT WOULD SETTLE IT: five isolated presses each of /.test(visEntry?.why ?? ''));
+  }
+
+  // The rate a number was priced at travels with it: on every header, in
+  // the envelope --json writes, and back through --build.
+  {
+    const { buildEnvelope } = await import('../ui/view.mjs');
+    const l = emptyLoadout(c120.cat, 'Rogue', 25);
+    c120.plan.pruneSelection(l);
+    const ev = c120.evaluate(l, { target: c120.combat.foe('boss', 25), rank: 3 });
+    const envUi = buildEnvelope({ engine: c120, loadout: l, metrics: {}, ev, pinned: { gear: [], augments: [], skills: [] } });
+    ok('the UI\'s envelope records the frame rate its numbers were priced at', envUi.fps === 120, String(envUi.fps));
+    // Every envelope the CLI writes records the tick source beside it; each
+    // of them records the frame rate too.
+    const cliText = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+    const ticks = (cliText.match(/^\s*tickSource: s\.engine\.opts\.assume\.tickSource,\s*$/gm) ?? []).length;
+    const frames = (cliText.match(/^\s*tickSource: s\.engine\.opts\.assume\.tickSource,\s*\n\s*fps: s\.engine\.opts\.assume\.fps,\s*$/gm) ?? []).length;
+    ok('...and so does every envelope the CLI writes', ticks >= 3 && frames === ticks, `${frames} of ${ticks}`);
+    const benchCli = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 300_000 });
+    const d2 = mkdtempSync(join(tmpdir(), 'bench-frame-env-'));
+    try {
+      const f120 = join(d2, 'at120.json');
+      writeFileSync(f120, JSON.stringify({ ...envUi, build: l }));
+      const sheet = benchCli('sheet', '--build', f120);
+      ok('sheet --build re-prices a saved build at the rate it was saved at, and says so on its header',
+        sheet.status === 0 && /priced at 120 frames a second/.test(sheet.stdout), (sheet.stderr || sheet.stdout).split('\n').slice(0, 3).join(' | '));
+      const flag = benchCli('sheet', '--build', f120, '--fps', '0');
+      ok('...and a flag still wins', flag.status === 0 && /priced on the authored clock \(--fps 0\)/.test(flag.stdout), (flag.stderr || flag.stdout).split('\n').slice(0, 3).join(' | '));
+    } finally { rmSync(d2, { recursive: true, force: true }); }
+  }
+
+  // The audit says what is priced, at what default, and what is not read.
+  const entry = c60.audit.find((a) => /1\.5 frames/.test(a.what));
+  ok('the audit carries the frame as an input with a default', entry?.severity === 'assumption' && /--fps/.test(entry.what) && /default 60/.test(entry.what), entry?.what);
+  ok('...the read and the rows behind it, and what is not read', /GameApp\.update@\d+/.test(entry?.why ?? '') && /MEASURED 2026-10-13/.test(entry.why)
+    && /NOT READ/.test(entry.why) && !/NOTHING IS PRICED/.test(entry.why));
+} catch (e) { crashed(e); }
+
+// --- why 1.5, and the frame a step's clock adds -------------------------------
+// A skill's clock starts at the time as it stood before the frame's
+// Time.update, so its first update reads a frame already; the hero's own
+// update runs before its skills', so the Free state comes a frame after the
+// stop. The two cancel on a hold that ends on the row's duration (half a frame
+// past it, then the Free frame: 1.5). A step's clock starts when the step does,
+// and steps start only in the skill's update - so a hold a step's end sets
+// runs a frame later from no delay, half a frame from a delay. On the
+// 2026-10-13 rows the dagger finisher (its 0.6 s LockTarget from no delay) ran
+// 1.43 and 1.46 frames past the plain links' 1.5, Staff_Base_Attack (a 0.4 s
+// Start Visuals) 1.29, Staff_Base_Attack3 (a Dash from 0.4) 0.71.
+group('a hold a step\'s clock ends runs a frame later, from no delay, and half a frame from one');
+if (on) try {
+  const { readHlb, disasm } = await import('../src/lib/hl.mjs');
+  const { findBoot } = await import('../src/lib/game.mjs');
+  const code = readHlb(findBoot([]));
+  const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
+  const at = (text, re) => text.split('\n').findIndex((l) => re.test(l));
+  const app = listing('GameApp.update');
+  ok('a frame polls the controller before Time.update, which alone moves the clock',
+    at(app, /PlayerController\.update@/) > 0 && at(app, /Time\.update@/) > at(app, /PlayerController\.update@/)
+      && /\.serverNow = /.test(listing('Time.update')));
+  ok('...and a skill takes that clock as its start', /serverNow/.test(listing('st.skill.BaseSkill.start')) && /this\.startTime = /.test(listing('st.skill.BaseSkill.start'))
+    && /serverNow/.test(listing('st.skill.BaseSkill.getElapsedTime')));
+  const doUpd = listing('st.State.doUpdate');
+  ok('a state runs its own update before its child states\'', at(doUpd, /this\.proto\d+\(r\d+\)/) > 0 && at(doUpd, /this\.childStates/) > at(doUpd, /this\.proto\d+\(r\d+\)/)
+    && /State\.doUpdate@\d+\(/.test(doUpd));
+  ok('...and a skill is its owner\'s child', /\$Skill\.create@\d+\(r\d+, r\d+, r0\)/.test(listing('ent.GameObject.createSkill')));
+  ok('the hero leaves the Skill state in its own update, once the skill has stopped', /BaseSkill\.isRunning@/.test(listing('ent.GameObject.update')));
+  const stepStart = listing('st.skill.SkillStep.start');
+  ok('a step\'s clock starts at the skill\'s elapsed time when it starts', at(stepStart, /getElapsedTime@/) >= 0 && at(stepStart, /this\.startTime = /) === at(stepStart, /getElapsedTime@/) + 1);
+  ok('...which is in the skill\'s update, at a delay its elapsed time has reached', /getElapsedTime@/.test(listing('st.skill.BaseSkill.canStartDelayStep'))
+    && /canAutoStartStep@/.test(listing('st.skill.BaseSkill.update')) && listing('st.skill.BaseSkill.doStart').split('\n').filter((l) => /^\s+\d+:/.test(l)).length === 1);
+
+  // The rows, at 60 and at 0. Hand-derived from the steps: the dagger links
+  // end on their row's duration (Daggers_Base_Attack 0.2; its Dash ends at
+  // 0.1); the finisher has no row duration and a 0.6 s LockTarget from no
+  // delay; Staff_Base_Attack's row and its Start Visuals both say 0.4, the
+  // Visuals from no delay; Staff_Base_Attack3's 0.55 is its row's and its
+  // Dash's, 0.4 + 0.15; Chaos Bolts' Start Visuals run 0.2 + 1.3.
+  const c60 = createEngine({ quiet: true }), c0 = createEngine({ quiet: true, assume: { fps: 0 } });
+  const cases = [['Daggers_Base_Attack', 0.2, 1.5], ['Daggers_Demondash_Combo', 0.6, 2.5], ['Staff_Base_Attack', 0.4, 2.5],
+    ['Staff_Base_Attack3', 0.55, 2.0], ['Staff_SummonDemon_Combo', 1.5, 2.0]];
+  for (const [id, span, frames] of cases) {
+    near(`${id}: ${span} s on the authored clock`, c0.combat.profile(id, 3).occupancy, span, 1e-9);
+    near(`...and ${frames} frames on top at 60`, c60.combat.profile(id, 3).occupancy, span + frames / 60, 1e-9);
+  }
 } catch (e) { crashed(e); }
 
 // --- a mark that detonates ----------------------------------------------------
@@ -10634,6 +12825,61 @@ if (on) try {
   const evNo = eng.evaluate(noDet, { target: boss, rank: 3 });
   ok('with no Magic weapon skill to detonate it, the mark deals nothing',
     !evNo.throughput.lines.some((x) => x.id === `${markId}#${stepId}`));
+} catch (e) { crashed(e); }
+
+// --- a counter every Magic hit climbs on the target, popping at its cap -----------
+// Flame Bomb, Radiance's passive: each non-periodic Magic hit of yours puts a
+// stack on the target (two on a critical one from rank 3), and at maxStacks the
+// status plays its Code step and is gone; Scorching Embers' fireballs roll for
+// one more each from rank 3. It was filed "everything it does lives in its
+// hscript body" and priced at nothing. MEASURED on twenty other wielders: 1,167
+// endings at 10 stacks (the pop), a critical Magic row adding 2 (2,304) and a
+// plain one 1 (2,263), a Physical row none (454).
+group('a counter every Magic hit climbs on the target pops at its cap: Flame Bomb');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const row = eng.cdb.byId('skill').get('Staff_Craft_Passive_Status');
+  const all = eng.cdb.lines('skill').map((s) => s.id);
+  const at = (r) => eng.plan.magicCountersOf(all, { rank: r });
+  const capAt = (r) => (row.props.rankOverride ?? []).filter((o) => (o.minRank ?? 0) <= r && o.props?.maxStacks != null)
+    .map((o) => o.props.maxStacks).pop() ?? row.props.status.maxStacks;
+  ok('the reader, against the row: one counter in the sheet, its cap the rank\'s', [1, 2, 3].every((r) => at(r).length === 1
+    && at(r)[0].status === row.id && at(r)[0].cap === capAt(r)) && capAt(1) > capAt(2), JSON.stringify(at(3)));
+  ok('...a second stack on a critical hit only from rank 3, and Scorching Embers\' roll only there',
+    !at(2)[0].critExtra && at(3)[0].critExtra && !at(2)[0].feeders.length
+      && at(3)[0].feeders.some((f) => f.id === 'Staff_Craft_C' && f.chance === eng.combat.profile('Staff_Craft_C', 3).vars.chance), JSON.stringify(at(3)[0].feeders));
+  // A fight by hand: a press every 5 s whose cast lands 3 Magic hits, one of
+  // them critical in expectation, swings that land Physical hits only; 30 s,
+  // six presses. Counted plain: 18 stacks, one pop at 10. Counting crits too:
+  // 24, two pops.
+  const P = (id, cooldown, type) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type });
+  const pop = { ...P('FB', 0, null), isStatusTick: true };
+  const play = (critExtra) => simulate({
+    rotation: {
+      active: [{ prof: P('Bolt', 5, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } }],
+      filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    },
+    cast: (prof) => (prof.id === 'Bolt' ? { damage: 1, heal: 0, shield: 0, hits: 3, hitsMagic: 3, magicCrits: 1, magicCritHits: 3 }
+      : prof.id === 'FB' ? { damage: 50, heal: 0, shield: 0, hits: 1 }
+        : { damage: 1, heal: 0, shield: 0, hits: 1, hitsPhysical: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30,
+    magicCounters: [{ status: 'FB', name: 'FB', step: 'Code', cap: 10, critExtra, feeders: [], host: 'P', prof: pop, out: { damage: 50 } }],
+  });
+  const fb = (r) => r.lines.find((x) => x.id === 'FB');
+  ok('six presses of three Magic hits pop it once, by hand; the swings\' Physical hits lay nothing', fb(play(false))?.total.damage === 50
+    && /18 stacks laid/.test(fb(play(false)).why), fb(play(false))?.why);
+  ok('...and twice when its critical hits count double', fb(play(true))?.total.damage === 100 && /24 stacks laid/.test(fb(play(true)).why), fb(play(true))?.why);
+  // The real kit: a bare Mage with Radiance on the dummy.
+  const l = emptyLoadout(eng.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: 'Staff_Craft', rarity: 'Legendary', stars: 5 };
+  eng.plan.pruneSelection(l);
+  const ev = eng.evaluate(l, { target: eng.combat.foe('dummy', 25), rank: 3 });
+  const line = ev.throughput.lines.find((x) => x.id === row.id);
+  const fed = Number(/([0-9.]+) stacks laid/.exec(line?.why ?? '')?.[1]);
+  ok('in a real build it pops as often as the stacks laid fill it, and the passive is no longer filed as not scored',
+    line?.hits > 0 && Math.abs(line.hits - Math.floor(fed / capAt(3) + 1e-9)) < 1e-6
+      && !(ev.rotation.unmodelled ?? []).some((u) => u.id === 'Staff_Craft_Passive'), line?.why);
 } catch (e) { crashed(e); }
 
 // --- the Mage chain is Chaincast's, and High Voltage only rides it -----------
@@ -10788,6 +13034,33 @@ if (on) try {
     nukes([80, 81, 82, 83], 30) === 2, String(nukes([80, 81, 82, 83], 30)));
 } catch (e) { crashed(e); }
 
+// --- Flame Bomb is accounted for once -----------------------------------------
+// Two readers of Radiance's passive were written in one round, each with its
+// own names and its own line under the status's id; joined as they stood they
+// priced every explosion twice (+26 dps on a bare Radiance) and raised no
+// conflict. Whatever reads it, a Radiance build carries each line once, and
+// Flame Bomb is one line or one refusal - never two lines, never both.
+group('a Radiance build carries each line once, and Flame Bomb is one line or one refusal');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const staff = eng.cat.itemById.get('Staff_Craft');
+  const passive = (staff?.skills ?? []).find((id) => eng.plan.typeOf(id) === 'WeaponPassive');
+  const bomb = /addStatus\(\s*\w+\.target\s*,\s*Skill\.(\w+)\s*\)/.exec(eng.cdb.byId('skill').get(passive)?.script ?? '')?.[1];
+  ok('(Radiance\'s passive lays a status on what it hits)', !!bomb, passive);
+  const l = emptyLoadout(eng.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: staff.id, rarity: 'Legendary', stars: 5, level: 25 };
+  eng.plan.pruneSelection(l);
+  for (const tgt of ['Dummy', null]) {
+    const ev = eng.evaluate(l, { target: tgt ? eng.combat.foe(tgt, 25) : undefined, rank: 3 });
+    const ids = ev.throughput.lines.map((x) => x.id);
+    const dup = ids.filter((x, i) => ids.indexOf(x) !== i);
+    ok(`${tgt ?? 'the reference target'}: one line per id`, dup.length === 0, dup.join(', '));
+    const lines = ev.throughput.lines.filter((x) => x.id === bomb).length;
+    const refused = (ev.throughput.unmodelled ?? []).some((u) => u.id === passive || u.id === bomb);
+    ok('...and Flame Bomb is one line or one refusal', (lines === 1 && !refused) || (lines === 0 && refused), `${lines} line(s), refused: ${refused}`);
+  }
+} catch (e) { crashed(e); }
+
 // --- a node owned twice arms one chain, not two -------------------------------
 // A talent held as a point AND handed over by a sigil is in the build's skill
 // list twice, and the register reader walked the list as given: a Mage with
@@ -10831,6 +13104,356 @@ if (on) try {
   ok('...and the fight is the same fight: no second chain', wsCasts(b) === wsCasts(a)
     && Math.abs(b.throughput.dps - a.throughput.dps) < 1e-9,
     `${wsCasts(a)} casts, ${a.throughput.dps.toFixed(3)} dps -> ${wsCasts(b)} casts, ${b.throughput.dps.toFixed(3)} dps`);
+} catch (e) { crashed(e); }
+
+// --- six Mage talents, each read off its own script ----------------------------
+// Nimble Fingers, Temporal Compression, Kinetic Surge, Prodigious Mind,
+// Infinite Resources and Power Circuit read as nothing: each is a script the
+// readers did not take, and each is now a reader of its shape, with the
+// fight playing what it reads. The amounts are the rows' own vars at the
+// node's points; the fight is asked on schedules this test controls.
+group('six Mage talents are priced off their own scripts');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const vars = (id, r) => eng.combat.profile(id, r).vars;
+  const SIX = ['Mage_Talent_NimbleFingers', 'Mage_Talent_TemporalCompression', 'Mage_Talent_KineticSurge',
+    'Mage_Talent_ProdigiousMind', 'Mage_Talent_InfiniteResources', 'Mage_Talent_PowerCircuit'];
+  for (const id of SIX) {
+    const top = eng.talents.readableValue(id, 1).maxPoints;
+    ok(`${eng.cdb.byId('skill').get(id).texts.name} reads as something at every rank`,
+      [...Array(top).keys()].every((i) => eng.talents.readableValue(id, i + 1).readable),
+      eng.talents.readableValue(id, top).kind);
+  }
+  // The readers, against the rows.
+  {
+    const NF = 'Mage_Talent_NimbleFingers', TC = 'Mage_Talent_TemporalCompression';
+    for (const r of [1, 2]) {
+      const [nf] = eng.plan.allWeaponSkillCdOf(NF, r), [tc] = eng.plan.allWeaponSkillCdOf(TC, r);
+      ok(`Nimble Fingers at ${r}: ${vars(NF, r).time}s off every weapon skill on swings and finishers, ${vars(NF, r).chance}`,
+        nf?.on === 'attack-or-combo' && nf.seconds === vars(NF, r).time && nf.chance === vars(NF, r).chance, JSON.stringify(nf));
+      ok(`Temporal Compression at ${r}: ${vars(TC, r).time}s, ${vars(TC, r).chance} a Spark point spent`,
+        tc?.on === 'spend' && tc.atb === 'Spark' && tc.seconds === vars(TC, r).time && tc.perPoint === vars(TC, r).chance, JSON.stringify(tc));
+    }
+    const PM = 'Mage_Talent_ProdigiousMind';
+    ok('Prodigious Mind: its share of the price at its roll, and the second point is the override\'s',
+      [1, 2].every((r) => { const s = eng.plan.sparkRefundOf(PM, r); return s && s.chance === vars(PM, r).chance && s.share === vars(PM, r).var1; })
+        && eng.plan.sparkRefundOf(PM, 2).share > eng.plan.sparkRefundOf(PM, 1).share);
+    const IR = 'Mage_Talent_InfiniteResources';
+    const [ir] = eng.plan.resourceGainsOf(IR, { rank: 1 });
+    ok('Infinite Resources: its amount on its own clock of combat time', ir?.on === 'time' && ir.amount === vars(IR, 1).var1
+      && ir.every === vars(IR, 1).dur1 && ir.atb === 'Spark', JSON.stringify(ir));
+    const PC = 'Mage_Talent_PowerCircuit';
+    const pc = eng.plan.selfCritProcsOf(PC, 2);
+    const pcs = eng.cdb.byId('skill').get('Mage_Talent_PowerCircuit_Status');
+    ok('Power Circuit: its status\'s amount at the talent\'s points, its row\'s duration, Physical hits after Magic crits',
+      pc?.status === pcs.id && pc.duration === pcs.duration && pc.amount === vars(pcs.id, 2).chance && pc.amount > vars(pcs.id, 1).chance
+        && pc.on === 'Magic' && pc.affinity === 'Physical', JSON.stringify(pc));
+    const ks = eng.plan.empowermentsOf(['Mage_Talent_Chaincast', 'Mage_SparkMaster', 'Mage_Talent_KineticSurge'], { rank: 3 });
+    ok('Kinetic Surge: the chain cast\'s Physical bracket, by its own var', ks.length === 1
+      && ks[0].castBracket?.Physical === vars('Mage_Talent_KineticSurge', 1).damage, JSON.stringify(ks.map((e) => e.castBracket)));
+  }
+  // The bytecode the readers rest on.
+  {
+    const { disasm } = await import('../src/lib/hl.mjs');
+    const code = readHlb(requireBoot([]));
+    const listing = (name) => disasm(code, [...code.fnNames].find(([, n]) => n === name)?.[0]) ?? '';
+    const calls = (text, fn) => new RegExp(`\\b${fn.replace(/\./g, '\\.')}@\\d+\\(`).test(text);
+    ok('forAllWeaponSkills hands its closure the skills isWeaponSkill passes',
+      calls(listing('script.SkillScript.forAllWeaponSkills'), 'st.skill.BaseSkill.isWeaponSkill'));
+    ok('reduceCooldown adds time / cooldown to the charges', /\/ r\d+/.test(listing('st.skill.Skill.reduceCooldown'))
+      && calls(listing('st.skill.Skill.reduceCooldown'), 'st.skill.Skill.getCooldown'));
+    ok('a spend raises the owner hook with what the pool fell by',
+      /r\d+ = r\d+ - r\d+/.test(listing('ent.Unit.addResource')) && /proto67\(/.test(listing('ent.Unit.addResource')));
+  }
+
+  // The fight, on schedules this test controls.
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const rot = (over) => ({
+    active: [], filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+    triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, ...over,
+  });
+  const play = (over, extra = {}) => simulate({
+    rotation: rot(over), cast: extra.cast ?? (() => ({ damage: 1, heal: 0, shield: 0, hits: 1 })),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 120, ...extra,
+  });
+  const casts = (r, id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+  const A = { prof: P('A', 10, 'WeaponSkill', { costs: [{ atb: 'Spark', amount: 25, spendOnly: true }] }), source: 't', applies: { self: [], target: [] } };
+  const B = { prof: P('B', 10, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } };
+  const spark = { resources: { Spark: { max: 1000, start: 1000 } }, sparkGauge: { atb: 'Spark', ratio: 2, finisherCost: 0, residues: 0 } };
+  // Temporal Compression: A's 25-point spend is certain at 0.04 a point and
+  // gives B (15 s) three seconds - here, to make it visible - while B's
+  // cooldown runs; A's own cooldown starts after its spend and gets none.
+  {
+    const mu = (target) => ({ host: 'TC', target, on: 'spend', atb: 'Spark', perPoint: 0.04, seconds: 3, kind: 'reduce', chance: 1, group: 'g' });
+    const B15 = { ...B, prof: { ...B.prof, cooldown: 15 } };
+    const bare = play({ active: [A, B15] }, spark);
+    const with_ = play({ active: [A, B15], cdMutations: [mu('A'), mu('B')] }, spark);
+    ok('a Spark spend hands every other weapon skill its second', casts(with_, 'B') > casts(bare, 'B'),
+      `B ${casts(bare, 'B')} -> ${casts(with_, 'B')}`);
+    ok('...and not the skill whose press paid it', casts(with_, 'A') === casts(bare, 'A'), `A ${casts(bare, 'A')} -> ${casts(with_, 'A')}`);
+  }
+  // Nimble Fingers: every swing gives both their half second, on one roll.
+  {
+    const mu = (target, chance) => ({ host: 'NF', target, on: 'attack-or-combo', seconds: 0.5, kind: 'reduce', chance, group: 'g' });
+    const bare = play({ active: [{ ...A, prof: { ...A.prof, costs: [] } }, B] });
+    const with_ = play({ active: [{ ...A, prof: { ...A.prof, costs: [] } }, B], cdMutations: [mu('A', 1), mu('B', 1)] });
+    ok('a swing gives every weapon skill its half second', casts(with_, 'A') > casts(bare, 'A') && casts(with_, 'B') > casts(bare, 'B'),
+      `A ${casts(bare, 'A')} -> ${casts(with_, 'A')}, B ${casts(bare, 'B')} -> ${casts(with_, 'B')}`);
+  }
+  // Prodigious Mind: a paid press gets its share of the price back - here
+  // half, certain - so the pool falls 10 a press where it fell 20, and the
+  // gauge's spends from above half last longer. Counted independently.
+  {
+    const P20 = { prof: P('A', 1, 'WeaponSkill', { occupancy: 1, costs: [{ atb: 'Spark', amount: 20, spendOnly: true }] }), source: 't', applies: { self: [], target: [] } };
+    const cond = { prof: P('Conduit', 0, 'MageConduit'), source: 't', rule: { kind: 'per-conduit-trigger', chance: 1 } };
+    const fires = (refund) => {
+      const r = play({ active: [P20], triggered: [cond] }, {
+        resources: { Spark: { max: 100, start: 100 } }, sparkGauge: { atb: 'Spark', ratio: 0.5, finisherCost: 0, residues: 0, refund }, fight: 30,
+      });
+      return r.lines.find((x) => x.id === 'Conduit')?.hits ?? 0;
+    };
+    const want = (refund) => { let pool = 100, n = 0; for (let i = 0; i < 30 && pool > 50; i++) { n++; pool = Math.min(100, Math.max(0, pool - 20) + 20 * refund); } return n; };
+    ok('a share of the price back keeps the gauge open longer, by the arithmetic', fires(0.5) === want(0.5) && fires(0) === want(0) && want(0.5) > want(0),
+      `${fires(0)} / ${want(0)} without, ${fires(0.5)} / ${want(0.5)} with`);
+  }
+  // Kinetic Surge: the press that spends the chain is priced with the
+  // bracket the hook writes; the first press (nothing armed yet) is not.
+  {
+    const chain = { status: 'Arm', skill: null, from: 'C', chainFrom: 'C', chance: 0, on: 'combo', consume: 'combo',
+      armEveryActiveCasts: 1, armWindow: 15, firesConduits: false, conduitVolleys: 0, castBracket: { Physical: 0.5 },
+      chainSpend: { on: 'weapon-skill', freeSpark: true, resetsCooldown: false, status: 'Arm' } };
+    const r = play({ active: [B] }, {
+      empowerments: [chain],
+      cast: (prof, st, xr) => ({ damage: 1 + (xr?.bracket?.Physical ?? 0), heal: 0, shield: 0, hits: 1 }),
+    });
+    const line = r.lines.find((x) => x.id === 'B');
+    near('every press after the first spends the arm, +0.5 each', line.total.damage, line.casts + 0.5 * (line.casts - 1), 1e-9);
+  }
+  // Power Circuit: a certain Magic crit every 10 s holds +0.15 on Physical
+  // hits for 6 s; the swings of the other 4 s take nothing.
+  {
+    const M = { prof: P('M', 10, 'ClassSkill'), source: 't', applies: { self: [], target: [] } };
+    const r = play({ active: [M], selfProcs: [{ status: 'PC', duration: 6, on: 'Magic', affinity: 'Physical', amount: 0.15 }] }, {
+      cast: (prof, st, xr) => (prof.id === 'M'
+        ? { damage: 1, heal: 0, shield: 0, hits: 1, magicCrits: 1, magicCritHits: 1 }
+        : { damage: 1 + (xr?.critAddBy?.Physical ?? 0), heal: 0, shield: 0, hits: 1 }),
+    });
+    const sw = r.lines.find((x) => x.id === 'Swing');
+    const boosted = (sw.total.damage - sw.hits) / 0.15;
+    ok('the swings inside the 6 s after a Magic crit take the crit chance, the rest none',
+      boosted > 0.4 * sw.hits && boosted < 0.8 * sw.hits && Math.abs(boosted - Math.round(boosted)) < 1e-6,
+      `${boosted.toFixed(2)} of ${sw.hits} swings`);
+  }
+} catch (e) { crashed(e); }
+
+// --- Chrono Reset, a press whose payload is the other cooldowns ------------------
+// "Fully regenerates your Spark and resets the cooldowns of all your Weapon
+// Skills": its onStart hands every weapon skill a charge back, its rune
+// Alignment takes 15 s off every other class skill, and Rekindle takes a
+// second off its own cooldown each time the conduits trigger. It deals
+// nothing, so it was filed under a rune's description and never pressed.
+group('a press that hands the other cooldowns back as it starts is pressed for them: Chrono Reset');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const CR = 'Mage_ChronoReset';
+  const vars = (runes) => eng.combat.profile(CR, 3, runes).vars;
+  const none = new Set(), m2 = new Set(['Mage_ChronoReset_M2']), m3 = new Set(['Mage_ChronoReset_M3']);
+  // The reader, against the row.
+  const bare = eng.plan.pressCooldownsOf(CR, 3, none), al = eng.plan.pressCooldownsOf(CR, 3, m3);
+  ok('its onStart resets every weapon skill, and that is all it does without Alignment',
+    bare.length === 1 && bare[0].of === 'weapon' && bare[0].kind === 'reset', JSON.stringify(bare));
+  ok('with Alignment, every OTHER class skill loses the rune\'s dur1, not the row\'s',
+    al.length === 2 && al[1].of === 'class' && al[1].kind === 'reduce' && al[1].exceptSelf === true
+      && al[1].seconds === vars(m3).dur1 && vars(m3).dur1 !== vars(none).dur1, JSON.stringify(al));
+  ok('Rekindle\'s second comes off its own cooldown on a conduit trigger, and only with the rune',
+    eng.plan.conduitCooldownOf(CR, 3, none) === null && eng.plan.conduitCooldownOf(CR, 3, m2)?.seconds === vars(m2).time);
+  ok('a row without the shape reads nothing (Nimble Fingers\' closure is on swings, not on a press)',
+    eng.plan.pressCooldownsOf('Mage_Talent_NimbleFingers', 2, none).length === 0);
+  // The bytecode the reading rests on.
+  {
+    const { disasm } = await import('../src/lib/hl.mjs');
+    const code = readHlb(requireBoot([]));
+    const listing = (name) => disasm(code, [...code.fnNames].find(([, n]) => n === name)?.[0]) ?? '';
+    const start = listing('st.skill.BaseSkill.start');
+    ok('a skill\'s start runs its script\'s onStart (proto 5) where it simulates the server',
+      /simulatingServer[\s\S]{0,200}proto5\(/.test(start), start.slice(0, 200));
+    ok('Chrono Reset\'s onStart hands its closure to forAllWeaponSkills, and the closure resets',
+      /forAllWeaponSkills@\d+\(/.test(listing('script.skills.Mage_ChronoReset.onStart'))
+        && /forAllClassSkills@\d+\(/.test(listing('script.skills.Mage_ChronoReset.onStart')));
+    const reset = listing('st.skill.Skill.resetCooldown');
+    ok('a reset is one charge back, floored and capped: min(maxCharges, floor(charges + 1))',
+      /math_floor/.test(reset) && /maxCharges/.test(reset) && /set_charges@\d+\(/.test(reset), reset);
+  }
+  // The fight, on a schedule this test controls. A 30 s weapon skill and a
+  // 60 s press that resets it, 120 s, priority order: A at 0, the reset at 1
+  // finds A cooling (a charge back) and A goes again at 2, then 32, 62 and 92;
+  // the second reset at 61 finds A cooling too (due 62: a charge back that
+  // buys nothing). Without the reset, A at 0, 30, 60 and 90.
+  {
+    const P = (id, cooldown, type) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type });
+    const act = (id, cd, type) => ({ prof: P(id, cd, type), source: 't', applies: { self: [], target: [] } });
+    const mu = { host: 'CR', target: 'A', on: 'host', per: 'cast', chance: 1, kind: 'reset', seconds: 0, atPress: true };
+    const play = (muts) => simulate({
+      rotation: {
+        active: [act('A', 30, 'WeaponSkill'), act('CR', 60, 'ClassSkill')],
+        filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+        triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, cdMutations: muts,
+      },
+      cast: (prof) => ({ damage: prof.id === 'CR' ? 0 : 1, heal: 0, shield: 0, hits: prof.id === 'CR' ? 0 : 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 120,
+    });
+    const casts = (r, id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+    const w = play([mu]), wo = play([]);
+    ok('the press that deals nothing is in the fight for the reset it hands, and pressed', casts(w, 'CR') === 2, String(casts(w, 'CR')));
+    ok('...and the skill it resets is cast 5 times where it was 4, by hand', casts(w, 'A') === 5 && casts(wo, 'A') === 4,
+      `${casts(wo, 'A')} -> ${casts(w, 'A')}`);
+    ok('...without the reset it is not in the fight at all (it deals nothing and puts nothing up)', !wo.lines.some((x) => x.id === 'CR'));
+    ok('its line says the two charges it handed back', /handed 2 charges back/.test(w.lines.find((x) => x.id === 'CR')?.why ?? ''),
+      w.lines.find((x) => x.id === 'CR')?.why);
+  }
+  // A real build: a bare Mage with Nibsham's Liberators and Chrono Reset slotted.
+  {
+    const l = emptyLoadout(eng.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    const pool = l.skills['class/ClassSkill'] ?? [];
+    l.skills['class/ClassSkill'] = [CR, ...pool.filter((x) => x !== CR)].slice(0, Math.max(1, pool.length));
+    const r = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 });
+    const line = r.throughput.lines.find((x) => x.id === CR);
+    ok('in a real build it is a line of the fight, pressed, and no longer filed as not scored',
+      line?.casts > 0 && !r.throughput.unmodelled.some((u) => u.id === CR), JSON.stringify(line ? { casts: line.casts, why: line.why } : null));
+    ok('...and its line says what it handed back and the Spark it fills', /charges back to weapon skills/.test(line?.why ?? '')
+      && /Spark/.test(line?.why ?? ''), line?.why);
+  }
+} catch (e) { crashed(e); }
+
+// --- Spark Surge, priced when asked and in no default number --------------------
+// Its status banks a share of everything you deal for its duration and pays
+// it back as Raw damage when it ends; the gauge that presses it fills on the
+// first hit of each context. Read from the rows; the bank measured on other
+// players' rows of the capture. No class's own unit row lists the gauge's
+// skill, which is why no default fight plays it - and a Spark Cube is a
+// consumable, which no default fight uses.
+group('Spark Surge is priced when asked, and in no default number');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const ss = eng.plan.sparkSurgeOf({ class: 'Mage', level: 25 });
+  ok('the bank is its status\'s share, for its duration, paid off its mark\'s Consume step a point a stack',
+    !!ss && ss.share === row(ss.status).vars.var1 && ss.duration === row(ss.status).duration && ss.perStack === 1
+      && ss.unmodifiable && ss.proxies && row(ss.mark)?.props?.status != null, JSON.stringify(ss && { share: ss.share, duration: ss.duration, mark: ss.mark }));
+  ok('the gauge fills by the script\'s own literal toward its attribute\'s cap',
+    ss.gauge?.per > 0 && new RegExp(`gainSparkParticle\\(${ss.gauge.per}\\)`).test(row(ss.gauge.skill).script.replace(/\s+/g, ''))
+      && ss.gauge.max === eng.cdb.byId('attribute').get(eng.cdb.byId('attribute').get('SparkParticle').maxAtb).defVal,
+    JSON.stringify(ss.gauge));
+  ok('...and the cube is the item whose use effect is the status, with its charges',
+    ss.cube?.item && (eng.cdb.byId('item').get(ss.cube.item).props.effects ?? []).some((e) => (e.status ?? []).some((x) => x.ref === ss.status))
+      && ss.cube.charges > 0, JSON.stringify(ss.cube));
+  // No class's own unit row hands the gauge's skill over: the merge takes a
+  // parent's skills only for a unit that lists none of its own.
+  {
+    const { disasm } = await import('../src/lib/hl.mjs');
+    const code = readHlb(requireBoot([]));
+    // The merge is the closure initUnits hands its loader (`&fn@N`).
+    const init = disasm(code, [...code.fnNames].find(([, n]) => /DataCache\.initUnits$/.test(n))?.[0]) ?? '';
+    const merge = [...init.matchAll(/&fn@(\d+)/g)].map((m) => disasm(code, Number(m[1])) ?? '')
+      .find((text) => /\.skills = /.test(text)) ?? '';
+    ok('premise: the unit merge takes the parent\'s skills only behind a length test',
+      /r(\d+) = r\d+\.skills[\s\S]{0,120}?\.length[\s\S]{0,120}?if r\d+ != r\d+ ->[\s\S]{0,160}?r\d+\.skills = r\d+/.test(merge));
+    for (const cls of eng.cat.classes) {
+      ok(`${cls.unit} lists skills of its own, and not the gauge's`,
+        (eng.cdb.byId('unit').get(cls.unit).skills ?? []).length > 0 && eng.plan.sparkSurgeOf({ class: cls.unit, level: 25 }).gauge.owned === false);
+    }
+  }
+  // Default: nothing; asked: a line under the mark, Raw.
+  {
+    const l = emptyLoadout(eng.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
+    eng.plan.pruneSelection(l);
+    const target = eng.combat.foe('boss', 25);
+    const bare = eng.evaluate(l, { target, rank: 3 });
+    ok('no default fight holds it', !bare.throughput.lines.some((x) => x.id === ss.mark));
+    const cubeEng = createEngine({ quiet: true, assume: { sparkCube: true } });
+    const cube = cubeEng.evaluate(l, { target, rank: 3 });
+    const line = cube.throughput.lines.find((x) => x.id === ss.mark);
+    ok('asked for, the cube is one window at the pull, under the mark, Raw', !!line && line.hits === 1 && line.affinity === 'Raw'
+      && cube.throughput.dps > bare.throughput.dps, JSON.stringify(line && { hits: line.hits, why: line.why }));
+  }
+  // The fight's arithmetic, on a schedule this test controls: a swing a
+  // second dealing 1, 200 s. The cube: 20 swings banked, 0.2 each. The
+  // gauge: 10 a first hit to 100, nothing while the window stands, each
+  // window paid at the first swing at or after its end - counted here.
+  {
+    const P = { id: 'Swing', name: 'Swing', cooldown: 0, occupancy: 1, charges: 1, isCombo: false, type: 'Attack', isFiller: true };
+    const fightOf = (viaGauge, viaCube) => simulate({
+      rotation: { active: [], filler: [{ prof: P, applies: { self: [], target: [] } }], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 200,
+      sparkSurge: { ...ss, viaGauge, viaCube },
+    });
+    const lineOf = (r) => r.lines.find((x) => x.id === ss.mark);
+    near('a cube at the pull pays the share of the first 20 swings', lineOf(fightOf(false, true))?.total.damage, ss.share * ss.duration, 1e-9);
+    let gauge = 0, until = -Infinity, bank0 = 0, dealt = 0, paid = 0;
+    for (let t = 0; t < 200; t++) {
+      if (until > -Infinity && t >= until) { paid += ss.share * (dealt - bank0); until = -Infinity; }
+      dealt += 1;
+      if (!(until > t)) { gauge = Math.min(ss.gauge.max, gauge + ss.gauge.per); if (gauge >= ss.gauge.max) { gauge = 0; until = t + ss.duration; bank0 = dealt; } }
+    }
+    near('the gauge presses it the moment it is full, and each window pays its share', lineOf(fightOf(true, false))?.total.damage, paid, 1e-9);
+  }
+  // A press whose hits are all its throws' lands none of its own: each throw
+  // is a fresh context and fills the gauge once, the press not at all. A
+  // press every 2 s, three throws each, nothing else, 200 s - counted here.
+  {
+    const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type, ...extra });
+    const r = simulate({
+      rotation: {
+        active: [{ prof: P('Press', 2, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } }], filler: [],
+        triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+        recastUses: [{ parent: 'Press', skill: 'Sub', name: 'Sub', uses: 3, plays: 3, throwHits: true, prof: P('Sub', 0.1, 'WeaponSubSkill', { occupancy: 0.1 }) }],
+      },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 200,
+      sparkSurge: { ...ss, viaGauge: true, viaCube: false },
+    });
+    const windowsOf = (gains) => {
+      let gauge = 0, until = -Infinity, n = 0;
+      for (let t = 0; t + 0.8 <= 200; t += 2) {
+        for (let k = 0; k < gains; k++) {
+          if (until > t) continue;
+          gauge = Math.min(ss.gauge.max, gauge + ss.gauge.per);
+          if (gauge >= ss.gauge.max) { gauge = 0; n++; until = t + ss.duration; }
+        }
+      }
+      return n;
+    };
+    const got = Number(/([\d.]+) off the gauge/.exec(r.lines.find((x) => x.id === ss.mark)?.why ?? '')?.[1]);
+    ok('premise: a press counted with its throws would fill it at another pace', windowsOf(3) !== windowsOf(4), `${windowsOf(3)} / ${windowsOf(4)}`);
+    ok('a thrown press fills the gauge once a throw, and not for itself', got === windowsOf(3), `${got} windows, ${windowsOf(3)} expected`);
+  }
+} catch (e) { crashed(e); }
+
+// --- each orb a recast throws is a first hit of its own ---------------------------
+// Spark Surge's gauge fills on a context's FIRST hit, and the fight counts a
+// first hit for every orb Expulse's recast throws (`surgeGain(at, share)` at the
+// trigger site). Whether each orb is a context of its own is not readable: the
+// recast's closures play its Shoot step through BaseSkill.playStep, a
+// server-only stub. The capture answers it - the probe's `hits=` is the hit's
+// context count, and the orb rows of four players read 1 on 180 of 186 - so
+// what this holds is the reading that count rests on, and the stub, which a
+// patch that hands the client the body would turn into a read.
+group('each orb a recast throws is a first hit of its own: what the count rests on');
+if (on) try {
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const code = readHlb(requireBoot([]));
+  const listing = (name) => disasm(code, [...code.fnNames].find(([, n]) => n === name)?.[0]) ?? '';
+  ok('a hit counts itself into its context (BaseSkill.onHit: ctx.hitCount + 1)',
+    /r\d+ = r\d+\.hitCount[\s\S]{0,60}Incr[\s\S]{0,60}\.hitCount = r\d+/.test(listing('st.skill.BaseSkill.onHit')));
+  ok('the damage a probe row is made from copies that count (the row\'s hits=)',
+    /ctx[\s\S]{0,80}hitCount[\s\S]{0,40}this\._hitCount = r\d+/.test(listing('st.skill.$DamageResult.__constructor__')));
+  ok('the gauge pays on the context\'s first hit only (hitCount == 1)',
+    /hitCount[\s\S]{0,80}r\d+ = 1\b[\s\S]{0,80}if r\d+ != r\d+[\s\S]{0,400}gainSparkParticle/.test(listing('script.skills.SparkSurge.onInflictHit')));
+  ok('the recast delays one closure an orb, and a script\'s playStep is BaseSkill.playStep, a server-only stub here',
+    /SkillScript\.delay@\d+\(/.test(listing('script.skills.Book_WaterOrbs_Skill2_Recast.onStep'))
+      && /BaseSkill\.playStep@\d+\(/.test(listing('script.SkillScript.playStep')) && /Throw/.test(listing('st.skill.BaseSkill.playStep')));
 } catch (e) { crashed(e); }
 
 // --- the three riders that were refused --------------------------------------
@@ -10965,9 +13588,12 @@ if (on) try {
   near('Charge stuns what it hits, so it takes the whole rider',
     per(s3, 'Warrior_Charge') / per(h3, 'Warrior_Charge'), 1 + dom.vars.var1, 1e-9);
   near('...and none of it at rank 2', per(s2, 'Warrior_Charge') / per(h2, 'Warrior_Charge'), 1, 1e-9);
-  // A swing applies nothing, so it takes the rider for the share of the fight
-  // the target spends controlled: the union of every applier's own window at
-  // the interval THE FIGHT played it. Durations re-derived from the rows here.
+  // A swing applies nothing, so it takes the rider only where a stun stands
+  // at its hit - the fight carries each one as state of the foe (the group
+  // "crowd control is state of the foe" times it hit by hit). The SHARE of
+  // the fight the target spends controlled is still what a price asked
+  // outside the fight takes: the union of every applier's own window at the
+  // interval THE FIGHT played it. Durations re-derived from the rows here.
   const stunSeconds = (id, rank) => {
     const r = row(id);
     const st = r.steps.find((x) => x.props?.status?.ref === 'Stun');
@@ -10990,10 +13616,49 @@ if (on) try {
   const lift = per(s3, swing) / per(h3, swing) - 1;
   ok('the target is controlled for a real share of the fight, and not all of it',
     uptime > 0.05 && uptime < 0.6, uptime.toFixed(4));
-  near('a swing takes the rider for exactly that share', lift, dom.vars.var1 * uptime, 0.005);
+  // ...which the fight's own windows come close to: the same stuns, held
+  // where the fight played them (two that overlap are one stretch there).
+  const held = s3.throughput.crowdControl;
+  ok('the fight holds those stuns on the foe for about that share',
+    held?.share > 0.05 && held.share < 0.6 && Math.abs(held.share - uptime) < 0.1,
+    `${held?.share?.toFixed(4)} held, ${uptime.toFixed(4)} by the intervals`);
+  ok('a swing takes some of the rider and not all of it: the swings a stun stands at',
+    lift > 0.001 && lift < dom.vars.var1 - 0.001, lift.toFixed(4));
+  // ...pinned to the fight's own count: each link's lift is C times the share
+  // of ITS swings a stun stood at when they hit (`crowdControl.hits`), not C
+  // times the share of the fight the foe spent controlled. To a few
+  // ten-thousandths, not exactly: Battle Shout's crit lines up with some
+  // stuns, and Brutal Frenzy's stacks are counted from cold (the swings of
+  // the first finishers stand at fewer of them), so a stunned swing and a
+  // free one weigh a little apart.
+  const byCount = s3.rotation.chain.links.map((id) => {
+    const h = held.hits?.[id];
+    return { id, lift: per(s3, id) / per(h3, id) - 1, f: h ? h.any / h.hits : NaN };
+  });
+  ok('...each link\'s lift is C x the share of its own swings a stun stood at',
+    byCount.length >= 2 && byCount.every((x) => x.f > 0 && x.f < 1 && Math.abs(x.lift - dom.vars.var1 * x.f) < 0.001),
+    byCount.map((x) => `${x.id} ${x.lift.toFixed(5)} vs ${(dom.vars.var1 * x.f).toFixed(5)}`).join(', '));
+  ok('...which is not the share of the fight: paid at it, the links would not tell apart',
+    byCount.some((x) => Math.abs(x.f - held.share) > 0.05),
+    byCount.map((x) => `${x.id} ${x.f.toFixed(4)}`).join(', ') + ` against ${held.share.toFixed(4)}`);
   // Zero, and SAID: a boss is never "under any CC" (GameObject.canReceiveStatus@4634).
+  // Asked of the same rank-3 fight with the rider's amount taken out (the
+  // fight's own cached rider, put back afterwards): the rank-2 fight is
+  // another fight now that a stack is counted from cold - Brutal Frenzy
+  // stands at another count where Charge is pressed - and it differs from
+  // this one by that alone.
+  const rider3 = h3.rotation.ownerRiders[0], amount3 = rider3.amount;
+  let h3bare, s3bare;
+  try {
+    rider3.amount = 0;
+    h3bare = eng.evaluate(build(), { target: hard, rank: 3 });
+    s3bare = eng.evaluate(build(), { target: soft, rank: 3 });
+  } finally { rider3.amount = amount3; }
+  ok('(the fight reads the amount: taken out, it costs Charge on a target that takes the stun)',
+    per(s3bare, 'Warrior_Charge') < per(s3, 'Warrior_Charge') - 1e-6,
+    `${per(s3bare, 'Warrior_Charge')} vs ${per(s3, 'Warrior_Charge')}`);
   near('against a target that refuses crowd control the rider is worth nothing',
-    per(h3, 'Warrior_Charge'), per(h2, 'Warrior_Charge'), 1e-9);
+    per(h3, 'Warrior_Charge'), per(h3bare, 'Warrior_Charge'), 1e-9);
   ok('...and the plan says so, with the reason',
     (h3.throughput.unmodelled ?? []).some((u) => u.id === 'GA_Craft_Passive' && /immune to crowd control/.test(u.why)),
     (h3.throughput.unmodelled ?? []).filter((u) => u.id === 'GA_Craft_Passive').map((u) => u.why).join(' | '));
@@ -11488,15 +14153,32 @@ if (on) try {
   // The rider is one member of the swing's additive bracket, and this build
   // puts another there from the target's side: a status whose own script adds
   // to what its wearer receives (Sentence, `dmg.dmgMult += vars.damage`). So
-  // against the stunnable target the swing is worth (1 + C x share + s) /
-  // (1 + s) of the immune one, with s somewhere between nothing and that
-  // status's whole amount - not 1 + C x share, which is the same bracket with
-  // nothing else in it.
+  // against the stunnable target a swing a stun stands at is worth
+  // (1 + C + s) / (1 + s) of the immune one, with s somewhere between nothing
+  // and that status's whole amount, and one no stun stands at is worth the
+  // same: the line's lift is above nothing and under C.
   const sMax = [...ps.rotation.active, ...ps.rotation.filler, ...(ps.rotation.triggered ?? [])]
     .flatMap((x) => x.applies?.target ?? []).reduce((m, d) => Math.max(m, d.scriptTaken ?? 0), 0);
-  ok('...it feeds the share a swing takes the rider for',
-    per(ps, swing) / per(ph, swing) - 1 <= C * share + 0.005 && per(ps, swing) / per(ph, swing) - 1 >= C * share / (1 + sMax) - 0.005,
-    `${(per(ps, swing) / per(ph, swing) - 1).toFixed(4)} against ${(C * share / (1 + sMax)).toFixed(4)}..${(C * share).toFixed(4)}`);
+  ok('...it feeds the swings it stands at, and not the others',
+    per(ps, swing) / per(ph, swing) - 1 > 0.001 && per(ps, swing) / per(ph, swing) - 1 < C - 0.001
+      && ps.throughput.crowdControl?.seconds > 0,
+    `${(per(ps, swing) / per(ph, swing) - 1).toFixed(4)} against 0..${C} (s up to ${sMax}); `
+      + `${ps.throughput.crowdControl?.seconds?.toFixed(1)}s held`);
+  // ...and by the fight's own count: with f the share of the swing's own
+  // swings a stun stood at when they hit, the lift is at most C x f - the
+  // other member of the bracket only ever shrinks a +C - where paid at the
+  // share of the fight (0.2 here, f under 0.1) it would be C x that share
+  // over (1 + s), above it. (No floor: Sentence and the crits weigh the
+  // stunned swings apart from the free ones, so C x f / (1 + sMax) is not
+  // one.)
+  {
+    const h = ps.throughput.crowdControl?.hits?.[swing];
+    const f = h ? h.any / h.hits : NaN, lift = per(ps, swing) / per(ph, swing) - 1;
+    ok('...as many of them as a stun stood at when they hit, by the fight\'s own count',
+      f > 0 && f < 1 && lift > 0 && lift <= C * f + 1e-9,
+      `${lift.toFixed(5)} against C x f ${(C * f).toFixed(5)} (${JSON.stringify(h)}); `
+        + `the share ${ps.throughput.crowdControl?.share?.toFixed(4)}`);
+  }
   ok('...a share that is some of the fight and not all of it', share > 0.05 && share < 0.6, share.toFixed(4));
   // ...and it pays the rider whole on its own hits. Per press it is 1 + C
   // against the stunnable target and 1 + D, its own rank-3 clause, against
@@ -11558,8 +14240,17 @@ if (on) try {
   const shackles = ms.throughput.lines.find((x) => x.id === 'Staff_Censer_Skill1');
   const stunned = Math.min(1, cc('Staff_Censer_Skill1', 3)[0].duration / shackles.interval);
   ok('the stun is up for a real share of the fight', stunned > 0.03 && stunned < 0.6, stunned.toFixed(4));
-  near('Chaotic Distorsion takes its rider for exactly that share',
-    per(ms, 'Halos_Demon_Skill1') / per(mh, 'Halos_Demon_Skill1') - 1, cdAmount * stunned, 0.005);
+  // Per hit: the presses a stun stands at take the whole +40%, the others
+  // none (timed in "crowd control is state of the foe"), so the line's lift
+  // is some of it and not all of it.
+  const cdLift = per(ms, 'Halos_Demon_Skill1') / per(mh, 'Halos_Demon_Skill1') - 1;
+  ok('Chaotic Distorsion takes its rider on the presses a stun stands at, and not on the others',
+    cdLift > 0.001 && cdLift < cdAmount - 0.001, cdLift.toFixed(4));
+  {
+    const h = ms.throughput.crowdControl?.hits?.Halos_Demon_Skill1;
+    near('...exactly as many of them as a stun stood at when they hit, by the fight\'s own count',
+      cdLift, cdAmount * (h ? h.any / h.hits : NaN), 1e-9);
+  }
   ok('against an immune target the clause is zero, and the plan says which input decides it',
     said(mh, 'Halos_Demon_Skill1').some((u) => u.kind === 'off against this target' && u.why.includes(hard.ccImmuneWhy)),
     said(mh, 'Halos_Demon_Skill1').map((u) => `[${u.kind}] ${u.why}`).join(' | '));
@@ -11586,6 +14277,442 @@ if (on) try {
     said(bs, 'Halos_Demon_Skill2').map((u) => `[${u.kind}] ${u.why}`).join(' | '));
   ok('...which is not the same as "nothing in this build applies crowd control"',
     !said(bs, 'Halos_Demon_Skill1').some((u) => u.kind === 'off in this build'));
+} catch (e) { crashed(e); }
+
+// --- crowd control is state of the foe -----------------------------------------
+// The gate's riders ask GameObject.isUnderAnyCC of the hit's target as the hit
+// is evaluated, so the fight holds every control a cast lands as a window on
+// the foe and each hit reads the windows standing at ITS instant. It used to
+// pay every hit the share of the fight a stun stood, and the 2026-10-13
+// capture measured that wrong per hit (Emsai, P1d-what-arms: Raging Smash
+// outside any stun 248 on 3 of 3, priced 261.1 at the share; Tear Reality
+// 324 on 3 of 3, priced 339.3). First the mechanism on a hand-built fight
+// whose every hit time is worked out in the comments, then the measured
+// shapes on the kits that carry them.
+group('crowd control is state of the foe: a hit reads what stands at it');
+if (on) try {
+  const P = (id, cooldown, occupancy, execOffset, type = 'WeaponSkill') => ({
+    id, name: id, cooldown, occupancy, execOffset, charges: 1, isCombo: false, type,
+  });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const rot = (extra) => ({ active: [], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, ...extra });
+  // What a hit found, written into its damage: 1, plus 1000 x the chance the
+  // foe is under any control, plus a million x the chance it is slowed - and
+  // 7 when the state says nothing about control, which is the closed-form
+  // price (the priority order asks `bare`).
+  const read = (p, st) => ({
+    damage: st?.cc ? 1 + 1000 * st.cc.any + 1e6 * (st.cc.types.Slow ?? 0) : 7, heal: 0, shield: 0, hits: 1,
+  });
+  // An authored schedule: each id pressed at the first decision at or after
+  // its time, in order.
+  const sched = (plan) => {
+    const steps = plan.map((s) => ({ ...s, done: false }));
+    const pick = ({ ready, actives, t }) => {
+      const s = steps.find((x) => !x.done);
+      if (!s || t < s.at - 1e-9) return -1;
+      const i = actives.findIndex((a) => a.prof.id === s.id);
+      if (!ready.includes(i)) return -1;
+      s.done = true;
+      return i;
+    };
+    pick.nextAt = (t) => Math.min(Infinity, ...steps.filter((x) => !x.done && x.at > t).map((x) => x.at));
+    pick.reset = () => { for (const x of steps) x.done = false; };
+    return pick;
+  };
+  const run = (actives, plan, ccOnFoe, extra = {}) => simulate({
+    rotation: rot({ active: actives.map(entry), ...extra }), cast: read,
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 12, policy: sched(plan), ccOnFoe,
+  });
+  const line = (r, id) => r.lines.find((x) => x.id === id);
+  const stun = (d) => [{ status: 'Stun', types: ['Stun', 'Debuff'], duration: d }];
+  // The stunner hits 0.5 s into its press and holds the foe 2 s: [0.5, 2.5).
+  // The reader is pressed when the stunner frees the hero, at 1.0.
+  const stunner = P('Stunner', 100, 1, 0.5);
+  const two = [{ id: 'Stunner', at: 0 }, { id: 'Reader', at: 0 }];
+  const withStun = new Map([['Stunner', stun(2)]]);
+  const a = run([stunner, P('Reader', 100, 0.5, 0.2)], two, withStun);
+  near('a hit inside a control the fight holds on the foe finds it whole (hit at 1.2)', line(a, 'Reader').total.damage, 1001, 1e-9);
+  near('...and the cast that lands it does not find its own window: which of its own hits are inside is the one reader\'s answer',
+    line(a, 'Stunner').total.damage, 1, 1e-9);
+  near('it is the HIT that reads it: pressed inside the stun, landing after it (1.0 + 1.6 = 2.6), nothing',
+    line(run([stunner, P('Reader', 100, 0.5, 1.6)], two, withStun), 'Reader').total.damage, 1, 1e-9);
+  near('...and a window is gone at the instant it ends (1.0 + 1.5 = 2.5)',
+    line(run([stunner, P('Reader', 100, 0.5, 1.5)], two, withStun), 'Reader').total.damage, 1, 1e-9);
+  near('a stun is not a slow', line(a, 'Reader').total.damage % 1e6, line(a, 'Reader').total.damage, 1e-9);
+  near('...and a slow is crowd control AND a Slow',
+    line(run([stunner, P('Reader', 100, 0.5, 0.2)], two, new Map([['Stunner', [{ status: 'S', types: ['Debuff', 'Slow'], duration: 2 }]]])),
+      'Reader').total.damage, 1 + 1000 + 1e6, 1e-9);
+  ok('the fight says what it held: one landing, two seconds of the twelve',
+    Math.abs(a.crowdControl?.applications - 1) < 1e-9 && Math.abs(a.crowdControl.seconds - 2) < 1e-9
+      && Math.abs(a.crowdControl.share - 2 / 12) < 1e-9 && Math.abs(a.crowdControl.byType.Stun - 2 / 12) < 1e-9,
+    JSON.stringify(a.crowdControl));
+  // Two stunners: [0.5, 2.5) and, pressed at 1.0, [1.5, 3.5). One stretch of
+  // three seconds, and a hit at 2.2 inside both is under control once.
+  const twice = run([stunner, P('Again', 100, 1, 0.5), P('Reader', 100, 0.5, 0.2)],
+    [{ id: 'Stunner', at: 0 }, { id: 'Again', at: 0 }, { id: 'Reader', at: 0 }],
+    new Map([['Stunner', stun(2)], ['Again', stun(2)]]));
+  near('two controls that overlap are one controlled stretch', twice.crowdControl.seconds, 3, 1e-9);
+  near('...and a hit inside both is under control, not twice under it', line(twice, 'Reader').total.damage, 1001, 1e-9);
+  // A proc: a rider on every skill used, at an even chance, that stuns for
+  // five seconds. It rides the opener's press at 0 and opens [0, 5) at 0.5.
+  const proc = { prof: P('Proc', 0, 0, 0), source: 't', rule: { kind: 'per-skill', chance: 0.5, why: 'p' } };
+  const d = run([P('Opener', 100, 1, 0), P('Reader', 100, 0.5, 0.2)], [{ id: 'Opener', at: 0 }, { id: 'Reader', at: 0 }],
+    new Map([['Proc', stun(5)]]), { triggered: [proc] });
+  near('a control a proc lands is there with the chance the proc fired', line(d, 'Reader').total.damage, 501, 1e-9);
+  near('...and is counted as that much of a landing', d.crowdControl.applications, 1, 1e-9);
+  // WHERE THE ROW SAYS IT LANDS (`at`, from the press): a press at 0 that
+  // hits at 0.2 and lands a 2.5 s stun 3 s in holds the foe [3, 5.5), not
+  // [0.2, 2.7). A reader pressed when it frees the hero (1.0) and hitting
+  // 0.2 later finds nothing; one hitting 2.5 later (3.5) finds it whole.
+  const late = P('Late', 100, 1, 0.2);
+  const lateCc = new Map([['Late', [{ status: 'Stun', types: ['Stun', 'Debuff'], duration: 2.5, at: 3, atInstant: 3 }]]]);
+  const lateTwo = [{ id: 'Late', at: 0 }, { id: 'Reader', at: 0 }];
+  near('a control lands where its row says the step that applies it plays: not yet at 1.2',
+    line(run([late, P('Reader', 100, 0.5, 0.2)], lateTwo, lateCc), 'Reader').total.damage, 1, 1e-9);
+  near('...and standing at 3.5', line(run([late, P('Reader', 100, 0.5, 2.5)], lateTwo, lateCc), 'Reader').total.damage, 1001, 1e-9);
+  // ...and every swing reads it at its own hit: the chain swings from 1.0,
+  // one swing a second, each hitting 0.7 s in - 1.7, 2.7, 3.7, 4.7, 5.7 ... -
+  // so the two at 3.7 and 4.7 are inside [3, 5.5) and no other. Opened at
+  // the press's hit, [0.2, 2.7) would have held one (1.7); read at each
+  // swing's start, three (3.0, 4.0, 5.0).
+  const swingP = { ...P('Swing', 0, 1, 0.7, 'Attack'), isFiller: true };
+  const chained = simulate({
+    rotation: rot({ active: [entry(late)], filler: [{ prof: swingP, applies: { self: [], target: [] } }] }), cast: read,
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 12, policy: sched([{ id: 'Late', at: 0 }]), ccOnFoe: lateCc,
+  });
+  const sw = line(chained, 'Swing');
+  const swingHits = Array.from({ length: Math.round(sw?.hits ?? 0) }, (_, k) => 1 + k + 0.7);
+  const swungIn = swingHits.filter((h) => h >= 3 && h < 5.5).length;
+  ok('the chain swung once a second from the press\'s end, two of its hits inside the stun',
+    sw?.hits >= 10 && swungIn === 2, `${sw?.hits} swings`);
+  near('...and a swing takes the control on exactly the hits it stands at', sw.total.damage, sw.hits + 1000 * swungIn, 1e-9);
+  ok('...which the fight counts the same way', chained.crowdControl?.hits?.Swing?.hits === sw.hits
+    && Math.abs(chained.crowdControl.hits.Swing.any - swungIn) < 1e-9, JSON.stringify(chained.crowdControl?.hits));
+  ok('...and it reports the window where it stood',
+    chained.crowdControl?.windows?.length === 1 && chained.crowdControl.windows[0].by === 'Late'
+      && Math.abs(chained.crowdControl.windows[0].from - 3) < 1e-9 && Math.abs(chained.crowdControl.windows[0].until - 5.5) < 1e-9,
+    JSON.stringify(chained.crowdControl?.windows));
+  // Not handed the controls, a fight says nothing about them and every price
+  // is the closed-form one - the share the pricing was given.
+  const none = run([stunner, P('Reader', 100, 0.5, 0.2)], two, null);
+  ok('without the controls the fight carries none, and its prices are the closed-form ones',
+    line(none, 'Reader').total.damage === 7 && line(none, 'Stunner').total.damage === 7 && none.crowdControl === null,
+    JSON.stringify([line(none, 'Reader').total, none.crowdControl]));
+
+  // --- the measured shapes, on the kits ------------------------------------------
+  const eng = createEngine({ quiet: true });
+  const cc = (id, rank, runes = new Set()) => eng.plan.crowdControlOf(id, { rank, runes });
+  const prof = (id) => eng.combat.profile(id, 3);
+  const dummy = eng.combat.foe('dummy', 25);
+  const soft = { ...dummy, ccImmune: false };
+  const hard = { ...dummy, ccImmune: true, ccImmuneWhy: 'stated by this test' };
+  const per = (e, id) => e.throughput.lines.find((x) => x.id === id)?.perCast.damage;
+  const casts = (e, id) => e.throughput.lines.find((x) => x.id === id)?.casts ?? 0;
+  const enginePolicy = (plan) => sched(plan);
+  // Judgement in the main hand, rank 3. Everything about which hit is inside
+  // which stun is read off the rows here: each press goes off when the one
+  // before it frees the hero (its occupancy), its hit lands its exec offset
+  // later, and a stun stands from its caster's hit for the reader's seconds.
+  const warrior = () => {
+    const l = emptyLoadout(eng.cat, 'Warrior', 25);
+    l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Epic', stars: 4, level: 25 };
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  const dom = eng.cdb.byId('skill').get('GA_Craft_Passive');
+  const C = dom.vars.var1;
+  const pair = (target, first, then, fight = 10) => eng.evaluate(warrior(), {
+    target, rank: 3, holdChain: true, fight,
+    policy: enginePolicy([{ id: first, at: 0 }, { id: then, at: 0 }]),
+  });
+  const hitAfter = (first, then) => prof(first).occupancy + prof(then).execOffset;
+  // (A control stands from where its row lands it, else its caster's hit.)
+  const stunFrom = (id) => cc(id, 3)[0].at ?? prof(id).execOffset;
+  const stunUntil = (id) => stunFrom(id) + cc(id, 3)[0].duration;
+  // Surging Force then Rampage: the measured shape - a full-charge Rampage
+  // pressed after a short stun lands after it has ended.
+  ok('by the rows, a Rampage pressed after Surging Force lands after its stun, and one after Shockwave inside it',
+    hitAfter('Warrior_SurgingForce', 'GA_Craft_Skill1') >= stunUntil('Warrior_SurgingForce')
+      && hitAfter('GA_Craft_Skill2', 'GA_Craft_Skill1') < stunUntil('GA_Craft_Skill2'),
+    `${hitAfter('Warrior_SurgingForce', 'GA_Craft_Skill1')} vs ${stunUntil('Warrior_SurgingForce')}; `
+      + `${hitAfter('GA_Craft_Skill2', 'GA_Craft_Skill1')} vs ${stunUntil('GA_Craft_Skill2')}`);
+  const sfS = pair(soft, 'Warrior_SurgingForce', 'GA_Craft_Skill1'), sfH = pair(hard, 'Warrior_SurgingForce', 'GA_Craft_Skill1');
+  const swS = pair(soft, 'GA_Craft_Skill2', 'GA_Craft_Skill1'), swH = pair(hard, 'GA_Craft_Skill2', 'GA_Craft_Skill1');
+  ok('each fight pressed the two once', [sfS, sfH, swS, swH].every((e) => casts(e, 'GA_Craft_Skill1') === 1),
+    [sfS, sfH, swS, swH].map((e) => casts(e, 'GA_Craft_Skill1')).join(', '));
+  // Both are armed by the stun before them, on both targets (the register
+  // is armed by the attempt): the +a is in the bracket either way.
+  const a3 = (swS.rotation.wsRiders ?? []).find((w) => w.status === 'GA_Craft_Passive_Proc')?.amount;
+  near('a Rampage that lands after the stun takes none of Domination\'s clause (measured: 1507 armed, the register alone)',
+    per(sfS, 'GA_Craft_Skill1') / per(sfH, 'GA_Craft_Skill1'), 1, 1e-9);
+  near('...and one that lands inside it the whole clause, beside the register in the one bracket',
+    per(swS, 'GA_Craft_Skill1') / per(swH, 'GA_Craft_Skill1'), (1 + C + a3) / (1 + a3), 1e-9);
+  // The swing: Shockwave once, then the chain. Over a fight that ends inside
+  // the stun every swing is inside it; over a longer one only those are.
+  const swingFight = (target, fight) => eng.evaluate(warrior(), {
+    target, rank: 3, fight, policy: enginePolicy([{ id: 'GA_Craft_Skill2', at: 0 }]),
+  });
+  const swing = sfS.rotation.filler[0].prof.id;
+  const inside = stunUntil('GA_Craft_Skill2') - 0.1;
+  near('a swing inside a stun takes the whole clause',
+    per(swingFight(soft, inside), swing) / per(swingFight(hard, inside), swing), 1 + C, 1e-9);
+  const longS = swingFight(soft, 12);
+  const longer = per(longS, swing) / per(swingFight(hard, 12), swing) - 1;
+  ok('...and over a fight that outlasts it, only the swings it covers do', longer > 0.01 && longer < C - 0.01, longer.toFixed(4));
+  {
+    // The swings the stun stood at are the ones a fight that ends inside it
+    // swings, and the fight counts exactly those. Each is priced at the
+    // stacks standing when it lands - Brutal Frenzy is counted from cold, so
+    // the first swings stand at fewer - which makes the lift C x the share
+    // of the swings' DAMAGE the stun stood at: their count's share only
+    // where every swing stands at one state.
+    const h = longS.throughput.crowdControl?.hits?.[swing];
+    const of = (e) => e.throughput.lines.find((x) => x.id === swing);
+    const shortH = swingFight(hard, inside), longH = swingFight(hard, 12);
+    ok('...the fight holds the stun at exactly the swings a fight ending inside it swings',
+      h && of(shortH)?.hits > 0 && Math.abs(h.any - of(shortH).hits) < 1e-9, `${JSON.stringify(h)} against ${of(shortH)?.hits}`);
+    near('...exactly C x the share of those swings\' damage the stun stood at when they hit',
+      longer, C * of(shortH).total.damage / of(longH).total.damage, 1e-9);
+  }
+
+  // Chaotic Distorsion's own +40%, behind the direct spelling, inside Luon
+  // Shackles' stun and before it.
+  const cd = eng.cdb.byId('skill').get('Halos_Demon_Skill1');
+  const cdAmount = cd.vars.damage;
+  const mage = () => {
+    const l = emptyLoadout(eng.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Halos_Demon', rarity: 'Epic', stars: 4, level: 25 };
+    l.gear.Slot_Weapon2 = { item: 'Staff_Censer', rarity: 'Epic', stars: 4, level: 25 };
+    eng.plan.pruneSelection(l);
+    const cls = eng.plan.pools(l).find((p) => p.key === 'class/ClassSkill');
+    l.skills = { ...l.skills, 'class/ClassSkill': cls.options.filter((id) => cc(id, 3).length === 0).slice(0, cls.slots),
+      Slot_Weapon1: ['Halos_Demon_Skill1'], Slot_Weapon2: ['Staff_Censer_Skill1'] };
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  const mpair = (target, first, then) => eng.evaluate(mage(), {
+    target, rank: 3, holdChain: true, fight: 8, policy: enginePolicy([{ id: first, at: 0 }, { id: then, at: 0 }]),
+  });
+  ok('by the rows, Chaotic Distorsion pressed after Luon Shackles lands inside its stun, and pressed first lands before it',
+    hitAfter('Staff_Censer_Skill1', 'Halos_Demon_Skill1') < stunUntil('Staff_Censer_Skill1')
+      && prof('Halos_Demon_Skill1').execOffset < prof('Halos_Demon_Skill1').occupancy + prof('Staff_Censer_Skill1').execOffset,
+    `${hitAfter('Staff_Censer_Skill1', 'Halos_Demon_Skill1')} vs ${stunUntil('Staff_Censer_Skill1')}`);
+  near('Chaotic Distorsion inside the stun takes its whole +40%',
+    per(mpair(soft, 'Staff_Censer_Skill1', 'Halos_Demon_Skill1'), 'Halos_Demon_Skill1')
+      / per(mpair(hard, 'Staff_Censer_Skill1', 'Halos_Demon_Skill1'), 'Halos_Demon_Skill1'), 1 + cdAmount, 1e-9);
+  near('...and none of it pressed before the stun lands',
+    per(mpair(soft, 'Halos_Demon_Skill1', 'Staff_Censer_Skill1'), 'Halos_Demon_Skill1')
+      / per(mpair(hard, 'Halos_Demon_Skill1', 'Staff_Censer_Skill1'), 'Halos_Demon_Skill1'), 1, 1e-9);
+
+  // ONE TYPE: Pyroclasm's rank-2 +30% asks for a Slow, owner-wide, and the
+  // Grimoire's own Blazing Beam lays one from rank 3. Pressed after the beam
+  // it is inside the slow; pressed first, nothing slows the foe yet.
+  const pyro = eng.combat.profile('Staff_Craft_S1', 3).runeDamage.find((rd) => rd.gate === 'cc' && rd.ccType === 'Slow');
+  ok('Pyroclasm asks for a Slow, on every hit of its owner', !!pyro && pyro.ownerWide === true, JSON.stringify(pyro));
+  const radiance = () => {
+    const l = emptyLoadout(eng.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Staff_Craft', rarity: 'Epic', stars: 4, level: 25 };
+    eng.plan.pruneSelection(l);
+    const cls = eng.plan.pools(l).find((p) => p.key === 'class/ClassSkill');
+    l.skills = { ...l.skills, 'class/ClassSkill': cls.options.filter((id) => cc(id, 3).length === 0).slice(0, cls.slots),
+      Slot_Weapon1: ['Staff_Craft_S1', 'Staff_Craft_S2'] };
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  ok('Blazing Beam slows from rank 3, and the slow is a Slow',
+    cc('Staff_Craft_S2', 3).some((c) => c.types.includes('Slow') && c.duration > 0), JSON.stringify(cc('Staff_Craft_S2', 3)));
+  const rpair = (target, first, then) => eng.evaluate(radiance(), {
+    target, rank: 3, holdChain: true, fight: 8, policy: enginePolicy([{ id: first, at: 0 }, { id: then, at: 0 }]),
+  });
+  // WHEN THE SLOW LANDS, off the row: the beam's script adds it from onHit
+  // behind `hit.stepId == Steps.Blast` - its rank-3 Blast, authored on
+  // CastEnd after the channelled Cast step (`delay` + `duration`, a vars
+  // key). So it stands from the end of the channel, 3.25 s after the press -
+  // where the 2026-10-13 capture puts it (a median 3.271 s on 25 beams) -
+  // and not from the first tick of the beam.
+  const beamRow = eng.cdb.byId('skill').get('Staff_Craft_S2');
+  const onNames = eng.cdb.enumValues('skill@steps', 'on'), typeNames = eng.cdb.enumValues('skill@steps', 'type');
+  const val = (v) => (typeof v === 'string' ? beamRow.vars[v] : v ?? 0);
+  const blastStep = beamRow.steps.find((x) => x.id === /hit\.stepId\s*==\s*Steps\.(\w+)/.exec(beamRow.script)?.[1]);
+  const channel = beamRow.steps.find((x) => onNames[x.on ?? 0] === 'Start' && typeNames[x.type] === 'Cast');
+  const channelEnd = val(channel?.delay) + val(channel?.duration);
+  ok('Blazing Beam\'s slow rides a step on CastEnd, after a channel of seconds',
+    onNames[blastStep?.on] === 'CastEnd' && channelEnd > 1, JSON.stringify([blastStep?.id, onNames[blastStep?.on], channelEnd]));
+  near('...so it lands at the channel\'s end, from the press', cc('Staff_Craft_S2', 3)[0].at, channelEnd + val(blastStep.delay), 1e-9);
+  ok('...which is not its first hit', cc('Staff_Craft_S2', 3)[0].at > prof('Staff_Craft_S2').execOffset + 1,
+    `${cc('Staff_Craft_S2', 3)[0].at} vs ${prof('Staff_Craft_S2').execOffset}`);
+  ok('by the rows, a Pyroclasm pressed after the beam lands inside the slow',
+    hitAfter('Staff_Craft_S2', 'Staff_Craft_S1') >= stunFrom('Staff_Craft_S2')
+      && hitAfter('Staff_Craft_S2', 'Staff_Craft_S1') < stunUntil('Staff_Craft_S2'),
+    `${hitAfter('Staff_Craft_S2', 'Staff_Craft_S1')} vs ${stunFrom('Staff_Craft_S2')}..${stunUntil('Staff_Craft_S2')}`);
+  near('Pyroclasm inside the slow takes its whole +30%',
+    per(rpair(soft, 'Staff_Craft_S2', 'Staff_Craft_S1'), 'Staff_Craft_S1')
+      / per(rpair(hard, 'Staff_Craft_S2', 'Staff_Craft_S1'), 'Staff_Craft_S1'), 1 + pyro.amount, 1e-9);
+  near('...and pressed before anything slows the foe, none of it',
+    per(rpair(soft, 'Staff_Craft_S1', 'Staff_Craft_S2'), 'Staff_Craft_S1')
+      / per(rpair(hard, 'Staff_Craft_S1', 'Staff_Craft_S2'), 'Staff_Craft_S1'), 1, 1e-9);
+  // The beam at 0, then the chain, over a fight that ends 0.1 s before the
+  // slow does: every swing lands between the end of the channel and the end
+  // of the slow, and takes the whole of Pyroclasm's owner-wide var. Opened
+  // at the beam's first hit, the slow would have been gone for the last
+  // three seconds of it.
+  const beamEnd = stunUntil('Staff_Craft_S2') - 0.1;
+  ok('that fight runs past where a slow opened at the beam\'s first hit would end',
+    beamEnd > prof('Staff_Craft_S2').execOffset + cc('Staff_Craft_S2', 3)[0].duration + 1, beamEnd.toFixed(2));
+  const beamSwings = (target) => eng.evaluate(radiance(), {
+    target, rank: 3, fight: beamEnd, policy: enginePolicy([{ id: 'Staff_Craft_S2', at: 0 }]),
+  });
+  const bS = beamSwings(soft), bH = beamSwings(hard);
+  const swung = bS.rotation.chain.links.filter((id) => (bS.throughput.crowdControl?.hits?.[id]?.hits ?? 0) > 0);
+  ok('the chain swung after the beam', swung.length >= 3, JSON.stringify(bS.throughput.crowdControl?.hits));
+  ok('...and every swing of it takes the whole of Pyroclasm\'s var, the last ones included',
+    swung.every((id) => Math.abs(per(bS, id) / per(bH, id) - (1 + pyro.amount)) < 1e-9),
+    swung.map((id) => `${id} ${(per(bS, id) / per(bH, id)).toFixed(5)}`).join(', '));
+  ok('...the slow standing from the end of the channel',
+    Math.abs((bS.throughput.crowdControl?.windows ?? [])[0]?.from - cc('Staff_Craft_S2', 3)[0].at) < 1e-9,
+    JSON.stringify(bS.throughput.crowdControl?.windows));
+} catch (e) { crashed(e); }
+
+// --- each hit of a cast at its own instant ---------------------------------------
+// The press's hits were all read at its exec instant, so a channel whose later
+// ticks outlast a stun was paid the stun on every tick. Each hit now reads what
+// stands at its own instant (the profile's `hitTimes`: a step on Start at its
+// delay, a loop's ticks across it, a CastEnd step at the cast bar's end), and
+// the press is priced at the share of its hits a control stands at.
+group('a cast\'s hits read the control on the foe at their own instants');
+if (on) try {
+  const P = (id, cooldown, occupancy, execOffset, extra = {}) => ({
+    id, name: id, cooldown, occupancy, execOffset, charges: 1, isCombo: false, type: 'WeaponSkill', ...extra,
+  });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const read = (p, st) => ({ damage: st?.cc ? 1 + 1000 * st.cc.any : 7, heal: 0, shield: 0, hits: 1 });
+  const sched = (plan) => {
+    const steps = plan.map((s) => ({ ...s, done: false }));
+    const pick = ({ ready, actives, t }) => {
+      const s = steps.find((x) => !x.done);
+      if (!s || t < s.at - 1e-9) return -1;
+      const i = actives.findIndex((a) => a.prof.id === s.id);
+      if (!ready.includes(i)) return -1;
+      s.done = true;
+      return i;
+    };
+    pick.nextAt = (t) => Math.min(Infinity, ...steps.filter((x) => !x.done && x.at > t).map((x) => x.at));
+    pick.reset = () => { for (const x of steps) x.done = false; };
+    return pick;
+  };
+  const run = (reader) => simulate({
+    rotation: { active: [entry(P('Stunner', 100, 1, 0.5)), entry(reader)], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+    cast: read, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 12,
+    policy: sched([{ id: 'Stunner', at: 0 }, { id: 'Reader', at: 0 }]),
+    ccOnFoe: new Map([['Stunner', [{ status: 'Stun', types: ['Stun', 'Debuff'], duration: 2 }]]]),
+  });
+  const dealt = (r) => r.lines.find((x) => x.id === 'Reader').total.damage;
+  // The stun stands over [0.5, 2.5); the reader is pressed at 1.0.
+  const ticks = (ats, w = ats.map(() => 1)) => ats.map((at, i) => ({ at, w: w[i] }));
+  near('four hits at 1.2, 1.7, 2.2 and 2.7: three of four inside the stun', dealt(run(P('Reader', 100, 2, 0.2, { hitTimes: ticks([0.2, 0.7, 1.2, 1.7]) }))), 751, 1e-9);
+  near('...weighed by their landings', dealt(run(P('Reader', 100, 2, 0.2, { hitTimes: ticks([0.2, 1.7], [3, 1]) }))), 751, 1e-9);
+  near('...all inside it, the whole of it', dealt(run(P('Reader', 100, 2, 0.2, { hitTimes: ticks([0.2, 0.7, 1.2]) }))), 1001, 1e-9);
+  near('...a hit an event plays, at the exec instant', dealt(run(P('Reader', 100, 2, 0.2, { hitTimes: ticks([null, 1.7]) }))), 501, 1e-9);
+  near('...and a cast with no schedule at its exec instant, as before', dealt(run(P('Reader', 100, 2, 0.2))), 1001, 1e-9);
+
+  // On the rows: Blazing Beam's thirteen ticks across its channel and its
+  // rank-3 Blast at the cast bar's end; Iron Cyclone's four hits.
+  const eng = createEngine({ quiet: true });
+  const beam = eng.combat.profile('Staff_Craft_S2', 3), row = eng.cdb.byId('skill').get('Staff_Craft_S2');
+  const loop = row.steps.find((st) => st.props?.loop);
+  const tick = loop.props.loop.tick;
+  const at = beam.hitTimes.map((h) => h.at);
+  ok('a beam\'s ticks start at its loop\'s delay and come a tick apart, 0.95 of one in after the spawn hit',
+    Math.abs(at[0] - loop.delay) < 1e-9 && Math.abs(at[1] - (loop.delay + 0.95 * tick)) < 1e-9 && Math.abs(at[2] - at[1] - tick) < 1e-9,
+    JSON.stringify(at));
+  ok('...and its Blast lands where the cast bar ends', Math.abs(at[at.length - 1] - beam.castEnd) < 1e-9, `${at[at.length - 1]} / ${beam.castEnd}`);
+  const spin = eng.combat.profile('DM_Multispin_Skill2', 3);
+  ok('Iron Cyclone\'s four hits each at their own step\'s delay', spin.hitTimes.length === 4
+    && new Set(spin.hitTimes.map((h) => h.at)).size === 4, JSON.stringify(spin.hitTimes));
+} catch (e) { crashed(e); }
+
+// A control a rider lands is held on the foe wherever the rider fires: four
+// sites fired riders without holding what they land (a step the fight's own
+// state plays by name, a dot's tick, a dot's application, a conduit) - a
+// floor - and a proc's window opened at its fire where its own step plays
+// later. By hand, the reader of the group above: a press at 1.0 hitting at
+// 1.2 writes 1 + 1000 x the chance the foe stands controlled at its hit.
+group('a control a rider lands is held on the foe from every site it fires at, from its own step\'s time');
+if (on) try {
+  const P = (id, cooldown, occupancy, execOffset, type = 'WeaponSkill', more = {}) => ({
+    id, name: id, cooldown, occupancy, execOffset, charges: 1, isCombo: false, type, ...more,
+  });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const rot = (extra) => ({ active: [], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, ...extra });
+  const read = (p, st) => ({ damage: st?.cc ? 1 + 1000 * st.cc.any : 7, heal: 0, shield: 0, hits: 1 });
+  const sched = (plan) => {
+    const steps = plan.map((s) => ({ ...s, done: false }));
+    const pick = ({ ready, actives, t }) => {
+      const s = steps.find((x) => !x.done);
+      if (!s || t < s.at - 1e-9) return -1;
+      const i = actives.findIndex((a) => a.prof.id === s.id);
+      if (!ready.includes(i)) return -1;
+      s.done = true;
+      return i;
+    };
+    pick.nextAt = (t) => Math.min(Infinity, ...steps.filter((x) => !x.done && x.at > t).map((x) => x.at));
+    pick.reset = () => { for (const x of steps) x.done = false; };
+    return pick;
+  };
+  const stun = (d, at = null) => [{ status: 'Stun', types: ['Stun', 'Debuff'], duration: d, at, atInstant: at }];
+  const run = (actives, plan, ccOnFoe, extra = {}, more = {}) => simulate({
+    rotation: rot({ active: actives.map(entry), ...extra }), cast: read,
+    dotOutput: () => ({ damage: 1, heal: 0 }), fight: 12, policy: sched(plan), ccOnFoe, ...more,
+  });
+  const reader = (r) => r.lines.find((x) => x.id === 'Reader')?.total?.damage;
+  const opener = P('Opener', 100, 1, 0);
+  const two = [{ id: 'Opener', at: 0 }, { id: 'Reader', at: 0 }];
+  const R = P('Reader', 100, 0.5, 0.2);
+  // A dot the opener lays at 0, ticking every second: its first tick at 1.0
+  // fires a rider that stuns half a second, [1.0, 1.5).
+  const dot = { status: 'D', name: 'D', from: 'Opener', fromName: 'Opener', to: 'Target', on: 'cast', chance: 1, duration: 10, tick: 1,
+    stacks: 1, scaleByStacks: false, types: ['Debuff'], prof: { id: 'D', effects: [] } };
+  const ticker = { prof: P('Tick', 0, 0, 0, 'Passive'), source: 't', rule: { kind: 'per-dot-tick', chance: 1, status: 'D' } };
+  near('a dot tick\'s rider holds the stun it lands', reader(run([opener, R], two, new Map([['Tick', stun(0.5)]]), { dots: [dot], triggered: [ticker] })), 1001, 1e-9);
+  // ...the dot's application at 0 fires one that stuns two seconds, [0, 2).
+  const applier = { prof: P('Apply', 0, 0, 0, 'Passive'), source: 't', rule: { kind: 'per-dot-apply', chance: 1, status: 'D' } };
+  near('...and so does a dot application\'s', reader(run([opener, R], two, new Map([['Apply', stun(2)]]), { dots: [dot], triggered: [applier] })), 1001, 1e-9);
+  // A stacking mark a weapon skill's hit lays, consumed by the next hit,
+  // which plays the step 'K' by name: W1 lays it at 0, W2 consumes it at 0.5
+  // and the step stuns a second, [0.5, 1.5); the reader is pressed at 1.0.
+  const W = (id) => P(id, 100, 0.5, 0);
+  const mark = { status: 'F', name: 'F', on: ['weapon-skill-hit'], cap: 1, consumeAt: 1, consumePlays: 'K', affixes: [], duration: 10 };
+  const linked = { prof: P('Linked', 0, 0, 0, 'Passive'), source: 't', rule: { kind: 'linked', key: 'K', chance: 1 } };
+  const lk = run([W('W1'), W('W2'), R], [{ id: 'W1', at: 0 }, { id: 'W2', at: 0 }, { id: 'Reader', at: 0 }],
+    new Map([['Linked', stun(1)]]), { foeDebuffs: [mark], triggered: [linked] });
+  ok('(the mark was consumed and its step played once)', Math.abs((lk.lines.find((x) => x.id === 'Linked')?.hits ?? 0) - 1) < 1e-9, JSON.stringify(lk.lines.map((x) => [x.id, x.hits])));
+  near('...a step the fight\'s own state plays by name holds its stun', reader(lk), 1001, 1e-9);
+  // A spend from a full pool fires the conduits at the press, 0: two seconds of stun.
+  const spender = P('Opener', 100, 1, 0, 'WeaponSkill', { costs: [{ atb: 'Spark', amount: 20, spendOnly: true }] });
+  const conduit = { prof: P('Conduit', 0, 0, 0, 'MageConduit'), source: 't', rule: { kind: 'per-conduit-trigger', chance: 1 } };
+  const cd = run([spender, R], two, new Map([['Conduit', stun(2)]]), { triggered: [conduit] },
+    { resources: { Spark: { max: 100, start: 100 } }, sparkGauge: { atb: 'Spark', ratio: 0.5, finisherCost: 0, residues: 0 } });
+  ok('(the conduit fired)', (cd.lines.find((x) => x.id === 'Conduit')?.hits ?? 0) >= 1, JSON.stringify(cd.lines.map((x) => [x.id, x.hits])));
+  near('...and a conduit holds its stun', reader(cd), 1001, 1e-9);
+  // A proc on every skill used fires at the opener's press, 0. Its step lands
+  // the stun 1.1 s after the fire, [1.1, 2.1): inside at the reader's 1.2 -
+  // opened at the fire, [0, 1.0), it was over.
+  const proc = { prof: P('Proc', 0, 0, 0, 'Passive'), source: 't', rule: { kind: 'per-skill', chance: 1 } };
+  near('a proc\'s control opens where its own step plays from the fire', reader(run([opener, R], two, new Map([['Proc', stun(1, 1.1)]]), { triggered: [proc] })), 1001, 1e-9);
+  near('...and not before', reader(run([opener, P('Reader', 100, 0.5, 0.05)], two, new Map([['Proc', stun(1, 1.1)]]), { triggered: [proc] })), 1, 1e-9);
+
+  // As the plan reads the rows: Going With the Flow (Clawdius) plays its
+  // Eruption from a script, the Area 0.1 s after the call (`delay`), and its
+  // onHit - any hit of the row, no step named - puts the slow on.
+  const eng = createEngine({ quiet: true });
+  const host = eng.cdb.byId('skill').get('Fists_WaterUppercut_P');
+  const eruption = (host.steps ?? []).find((s) => s.id === 'Eruption');
+  const own = eng.plan.ccStepOf('Fists_WaterUppercut_P#Eruption', { rank: 3 });
+  ok('a script-played step lands what rides it its own delay after the call', !!own && own.step === 'Eruption'
+    && typeof eruption?.delay === 'number' && Math.abs(own.lag - eruption.delay) < 1e-12, JSON.stringify(own));
+  const slow = eng.plan.crowdControlOf('Fists_WaterUppercut_P', { rank: 3 });
+  ok('...and the slow it lands rides any hit of the row (its onHit names no step)', slow.length > 0 && slow.every((c) => c.step == null), JSON.stringify(slow));
+  ok('a row that is not a script-played step keeps its own answer', eng.plan.ccStepOf('Fists_WaterUppercut_P', { rank: 3 }) === null);
 } catch (e) { crashed(e); }
 
 // --- one chain clock, not two tests ------------------------------------------
@@ -11934,8 +15061,9 @@ if (on) try {
   // The two the live bakes name, to the integer.
   near('an authored-level necklace keeps its own level', iLevel('Necklace_Z2RCraft'), 210, 1e-9);
   near('...and an authored-level ring keeps its own', iLevel('Finger_Z2RCraft_CriAP'), 160, 1e-9);
-  // The one the player caught: authored level 6, offered at 260.
-  near('the level-6 necklace prices at 60, not 260', iLevel('Necklace_Z1_Cri'), 60, 1e-9);
+  // The one the player caught: authored level 6, offered at 260. World loot
+  // makes it within [-2, +1] of a roll's level, so it exists at 8 at most.
+  near('the level-6 necklace prices at 80, the top of its world-loot band, not 260', iLevel('Necklace_Z1_Cri'), 80, 1e-9);
   // A weapon still scales - authored level 4, generated at the character's.
   near('a weapon still generates at the source level', iLevel('GA_Craft'), 260, 1e-9);
   // Gear with NO authored level has nothing to keep, so it takes yours.
@@ -16942,11 +20070,26 @@ if (on) try {
   const beamLine = rs.throughput.lines.find((x) => x.id === 'Staff_Craft_S2');
   const share = Math.min(1, slowOf('Staff_Craft_S2', top)[0].duration / beamLine.interval);
   ok('the Slow is up for a real share of the fight', share > 0.05 && share < 0.9, share.toFixed(4));
-  near('Pyroclasm takes its rider for exactly that share',
-    per(rs, 'Staff_Craft_S1') / per(rh, 'Staff_Craft_S1') - 1, pyAmount * share, 0.005);
+  // Per hit (the fight carries the slow as state of the foe - "crowd control
+  // is state of the foe" times it): the hits a Slow stands at take the whole
+  // var and the others none, so each line's lift is some of it and not all.
+  const pyLift = per(rs, 'Staff_Craft_S1') / per(rh, 'Staff_Craft_S1') - 1;
+  ok('Pyroclasm takes its rider on the presses a Slow stands at, and not on the others',
+    pyLift > 0.001 && pyLift < pyAmount - 0.001, pyLift.toFixed(4));
   // Owner-wide: the finisher takes it too.
   const fin = rs.rotation.chain.links[rs.rotation.chain.links.length - 1];
-  near('...and so does everything else its owner lands', per(rs, fin) / per(rh, fin) - 1, pyAmount * share, 0.005);
+  const finLift = per(rs, fin) / per(rh, fin) - 1;
+  ok('...and so does everything else its owner lands, where a Slow stands at it',
+    finLift > 0.001 && finLift < pyAmount - 0.001, finLift.toFixed(4));
+  // ...each on exactly the hits a Slow stood at, by the fight's own count
+  // (`crowdControl.hits`: per press or swing, the Slow standing at its hit).
+  const slowedShare = (id) => {
+    const h = rs.throughput.crowdControl?.hits?.[id];
+    return h ? (h.byType.Slow ?? 0) / h.hits : NaN;
+  };
+  near('Pyroclasm\'s lift is its var on the share of its presses a Slow stood at',
+    pyLift, pyAmount * slowedShare('Staff_Craft_S1'), 1e-9);
+  near('...and the finisher\'s on the share of its swings', finLift, pyAmount * slowedShare(fin), 1e-9);
   ok('against a target that refuses crowd control the clause is zero and said so',
     said(rh, 'Staff_Craft_S1').some((u) => u.kind === 'off against this target' && /Slow/.test(u.why)),
     said(rh, 'Staff_Craft_S1').map((u) => `[${u.kind}] ${u.why}`).join(' | '));
@@ -17387,17 +20530,16 @@ if (on) try {
     // Everything that reads a cdb: the model, the commands, the tools and the
     // UI server (not ui/dist, a build artefact, and not ui/web, browser code).
     const repoRoot = fileURLToPath(new URL('..', import.meta.url));
-    const dirs = ['src', 'bin', 'tools', 'ui', 'ui/lib'].map((d) => join(repoRoot, d)).filter((d) => existsSync(d));
+    // Every .mjs under them at any depth, by the walk the citation gate
+    // uses: a reader moved into a new folder stays under the lint.
+    const files = drift.sourceFiles(['src', 'bin', 'tools', 'ui'].map((d) => join(repoRoot, d)));
     const read = new Set();
     // Only calls on a cdb receiver: Sets and Maps have .has() too.
     const CALL = /\bcdb\.(?:lines|byId|row|has|column|enumValues|enumName|flagNames|sheet|sheets\.get|sheets\.has)\(\s*'([A-Za-z0-9_]+)(?:@[A-Za-z0-9_@]+)?'/g;
-    for (const dir of dirs) {
-      for (const f of readdirSync(dir)) {
-        if (!f.endsWith('.mjs')) continue;
-        const text = readFileSync(join(dir, f), 'utf8');
-        CALL.lastIndex = 0;
-        for (let m; (m = CALL.exec(text));) read.add(m[1]);
-      }
+    for (const file of files) {
+      const text = readFileSync(file, 'utf8');
+      CALL.lastIndex = 0;
+      for (let m; (m = CALL.exec(text));) read.add(m[1]);
     }
     const unlisted = [...read].filter((s) => !SHEETS.includes(s));
     ok(`every sheet the source reads is fingerprinted (${read.size} read, ${SHEETS.length} listed)`,
@@ -18078,6 +21220,46 @@ if (on) try {
   rmSync(cdir, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
+// --- drift: the walk reaches every folder ------------------------------------
+// The citation scanner and the work list read a root's top-level .mjs files
+// and its lib/ folder and nothing deeper: a reader moved into a new folder of
+// src/ took its citations out of the gate, and the cases and ids it quotes out
+// of the work list, without a word. ui/dist, on the other side, holds a
+// packaged copy of the whole tree and must stay out.
+group('drift: the walk reaches every folder of a root, and nothing that is not source');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-walk-'));
+  const put = (rel, text) => { mkdirSync(join(dir, rel, '..'), { recursive: true }); writeFileSync(join(dir, rel), text); };
+  put('top.mjs', '// frob@3000\n');
+  put('lib/inner.mjs', "// frob@3001\nconst op = 'Synthetic_Walk_Lib';\n");
+  put('model/deep/reader.mjs', "// frob@3002\nconst k = row.kind === 'Synthetic_Walk_Case';\nconst gone = 'Synthetic_Walk_Row';\n");
+  for (const skip of ['node_modules/pkg', 'dist/win-unpacked', 'out', '.cache']) put(`${skip}/copy.mjs`, "// frob@3009\nconst k = 'Synthetic_Walk_Dist';\n");
+  const label = dir.split(/[\\/]/).pop();
+  const sites = drift.scanCitationSites(dir);
+  ok('a citation in a folder at any depth is scanned, under its own path - top level, then lib/, then the rest',
+    sites.map((s) => `${s.file}:${s.cached}`).join() === [`${label}/top.mjs:3000`, `${label}/lib/inner.mjs:3001`, `${label}/model/deep/reader.mjs:3002`].join(),
+    sites.map((s) => `${s.file}:${s.cached}`).join());
+  ok('...and installed packages, build output and dotted folders are not', !sites.some((s) => s.cached === 3009));
+  // The work list asks the same tree. A case added to a column the deep
+  // reader reads, and quoted there; one quoted only in a skipped copy; one
+  // quoted only in lib/, whose strings are not a reader's.
+  const sd = {
+    sheets: { constant: { added: [], removed: ['Synthetic_Walk_Row'], changed: [] } },
+    scripts: { added: [], removed: [], changed: [] },
+    schema: { unknown: false, customTypes: {}, sheets: {
+      'skill@walk': { added: [], removed: [], changed: [{ col: 'kind', from: '5:A', to: '5:A,Synthetic_Walk_Case,Synthetic_Walk_Dist,Synthetic_Walk_Lib', casesAdded: ['Synthetic_Walk_Case', 'Synthetic_Walk_Dist', 'Synthetic_Walk_Lib'], casesRemoved: [], reordered: false }] },
+    } },
+  };
+  const w = workList(sd, cdb, { srcDir: dir, roots: [dir] });
+  rmSync(dir, { recursive: true, force: true });
+  const en = w.find((x) => x.id === 'skill@walk.kind');
+  ok('a case quoted by a reader in a deep folder counts as quoted; one quoted only in a skipped copy, or only in lib/, does not',
+    en?.needs === 'model' && /never quoted in src\/: Synthetic_Walk_Dist, Synthetic_Walk_Lib\)$/.test(en.why), JSON.stringify(en));
+  const gone = w.find((x) => x.id === 'Synthetic_Walk_Row');
+  ok('a removed row named in a deep folder is model work naming that line',
+    gone?.needs === 'model' && gone.why.includes(`${label}/model/deep/reader.mjs:3`), JSON.stringify(gone));
+} catch (e) { crashed(e); }
+
 // --- drift: re-anchoring -----------------------------------------------------
 group('drift: re-anchoring rewrites what moved and nothing else');
 if (on) try {
@@ -18698,6 +21880,208 @@ if (on) try {
   rmSync(tmp, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
+// --- drift: the level files are in the fingerprint ----------------------------
+// Build 25959898 put the Heroic of two dungeons to Release in the level files,
+// the search offered their bosses' Heroic drops at once, and neither `bench
+// update` nor `--against` said a word: the fingerprint recorded nothing of the
+// level files, nor of the enum their gates are written in. The record is held
+// against the reader's own read of this install, then moved by hand.
+group('drift: the fingerprint records the level files, and a gate that moves there is a work item');
+if (on) try {
+  const { readPrefabRows, readCodeLiterals, releaseStatusOpens } = await import('../src/sources.mjs');
+  const fp = buildFingerprint(cdb);
+  const rec = fp.prefabs;
+  const game = cdb.meta.game;
+  const named = readCodeLiterals(game, { lootTable: new Set(cdb.byId('lootTable').keys()), item: new Set(cdb.byId('item').keys()) }).paks;
+  const rows = readPrefabRows(game, { named }).rows.filter((r) => cdb.sheets.has(r.sheet));
+  const COLS = ['releaseStatus', 'heroicReleaseStatus'];
+  const declared = rows.flatMap((r) => COLS.filter((c) => r.row.props && c in r.row.props).map((c) => ({ r, c })));
+  const merchants = rows.filter((r) => Array.isArray(r.row.props?.shop));
+  const keyOf = (r) => Object.keys({ ...rec?.shops, ...rec?.names }).find((k) => k === `${r.sheet}:${r.row.id}` || k.startsWith(`${r.sheet}:${r.row.id} @ `));
+  ok(`the fingerprint holds the level files as the reader reads them: every gate they state (${declared.length}) and every shop list (${merchants.length})`,
+    rec?.read === true && declared.length > 0 && Object.keys(rec.gates).length === declared.length && merchants.length > 0
+      && Object.keys(rec.shops).length === merchants.length && Object.values(rec.shops).every((v) => /^\d+:[0-9a-f]{12}$/.test(v))
+      && JSON.stringify(Object.values(rec.shops).map((v) => Number(v.split(':')[0])).sort((a, b) => a - b))
+        === JSON.stringify(merchants.map((r) => r.row.props.shop.length).sort((a, b) => a - b)),
+    JSON.stringify({ read: rec?.read, gates: Object.keys(rec?.gates ?? {}).length, shops: Object.keys(rec?.shops ?? {}).length }));
+  const casesOf = (sheet, c) => /^5:(.*)$/.exec(rec.statusEnum[`${sheet}@props.${c}`] ?? '')?.[1].split(',') ?? null;
+  // Decoded as the READER decodes them, never by the record's own copy of the
+  // enum (a record that took the wrong column's enum would agree with itself):
+  // the Heroic of every dungeon a heroic boss stands in, as heroicOf reports
+  // it through checkStatus; and every gate by the enum its column borrows,
+  // looked up in the cdb here.
+  const { buildSources } = await import('../src/sources.mjs');
+  const reader = buildSources(cdb);
+  const gateFor = (sheet, id, c) => Object.entries(rec.gates).find(([k]) => k === `${sheet}:${id} ${c}` || (k.startsWith(`${sheet}:${id} @ `) && k.endsWith(` ${c}`)))?.[1];
+  const heroicLevels = cdb.lines('unit').filter((u) => u.props?.heroicLootTable).flatMap((u) => reader.heroicOf(u.id).levels ?? []);
+  ok(`...each Heroic as the reader decodes it: every dungeon of every heroic boss (${heroicLevels.length}), by the status heroicOf names`,
+    heroicLevels.length > 0 && heroicLevels.every((l) => gateFor('activity', l.activity, 'heroicReleaseStatus') === (l.status ?? '(none)')),
+    heroicLevels.filter((l) => gateFor('activity', l.activity, 'heroicReleaseStatus') !== (l.status ?? '(none)')).map((l) => `${l.activity}: ${l.status} / ${gateFor('activity', l.activity, 'heroicReleaseStatus')}`).join(', '));
+  const borrowed = (sheet, c) => {
+    const col = cdb.sheets.get(`${sheet}@props`).columns.find((x) => x.name === c);
+    const at = col.structRef ? col.structRef.lastIndexOf('@') : -1;
+    return at < 0 ? cdb.enumValues(`${sheet}@props`, c) : cdb.enumValues(col.structRef.slice(0, at), col.structRef.slice(at + 1));
+  };
+  ok('...every gate by the name its index has in the enum its column borrows, and that enum recorded column by column',
+    declared.every(({ r, c }) => {
+      const v = r.row.props[c];
+      return gateFor(r.sheet, r.row.id, c) === (v == null ? '(none)' : borrowed(r.sheet, c)[v] ?? `#${v}`)
+        && rec.statusEnum[`${r.sheet}@props.${c}`] === `5:${borrowed(r.sheet, c).join(',')}`;
+    }), JSON.stringify(rec?.statusEnum));
+  const activityLevels = [...new Set(rows.filter((r) => r.sheet === 'activity').map((r) => r.level ?? '(templates)'))];
+  ok('...a hash per level of what else the search follows there, every level with an activity among them',
+    Object.values(rec.levels).every((v) => /^\d+:[0-9a-f]{12}$/.test(v)) && activityLevels.every((l) => l in rec.levels), activityLevels.filter((l) => !(l in rec.levels)).join(', '));
+  ok('...the rows named as the game names them',
+    declared.filter(({ r }) => r.row.texts?.name).every(({ r }) => rec.names[keyOf(r) ?? `${r.sheet}:${r.row.id}`] === r.row.texts.name));
+  // A second read in THIS process would be the cached one (readPrefabRows and
+  // readCodeLiterals keep what they read): the second read is another process.
+  const second = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import { loadCdb } from ${JSON.stringify(new URL('../src/cdb.mjs', import.meta.url).href)};`
+    + `import { prefabRecord } from ${JSON.stringify(new URL('../src/sources.mjs', import.meta.url).href)};`
+    + `process.stdout.write(JSON.stringify(prefabRecord(loadCdb({ game: ${JSON.stringify(game)}, quiet: true }))));`],
+  { encoding: 'utf8', maxBuffer: 1 << 26 });
+  ok('...and the same record, byte for byte, read again by another process', second.status === 0 && second.stdout === JSON.stringify(rec),
+    `exit ${second.status}: ${String(second.stderr).slice(0, 300)}`);
+
+  // The record of the build before: a Heroic that is open now, still shut.
+  const heroic = Object.keys(rec.gates).find((k) => k.endsWith(' heroicReleaseStatus') && releaseStatusOpens(rec.gates[k]) === true);
+  const row = heroic.slice(0, heroic.lastIndexOf(' '));
+  const shutCase = casesOf(row.split(':')[0], 'heroicReleaseStatus').find((x) => releaseStatusOpens(x) === false);
+  const before = JSON.parse(JSON.stringify(fp));
+  before.prefabs.gates[heroic] = shutCase;
+  const d = diffFingerprints(before, fp);
+  ok('a Heroic that opened in the level files alone is drift, on the same data.cdb and hlboot.dat',
+    d.same === false && d.prefabsChanged === true && !d.cdbChanged && !d.bootChanged
+      && d.prefabs.gates.changed.length === 1 && d.prefabs.gates.changed[0].key === heroic && d.prefabs.gates.changed[0].from === shutCase,
+    JSON.stringify(d.prefabs.gates));
+  const w = workList(d, cdb, {});
+  const moved = w.find((x) => x.kind === 'prefab-gate-moved');
+  ok('...and a work item, shown with the model re-reads, naming the dungeon as the game does, its boss, which way the gate went and what that opens',
+    w.length === 1 && moved?.needs === 'model' && moved.why.startsWith(`the Heroic of ${rec.names[row]} (${row}, its boss`)
+      && moved.why.includes(`: ${shutCase} -> ${rec.gates[heroic]}, `) && /opens it: what its bosses drop on Heroic is offered/.test(moved.why), JSON.stringify(w));
+  const back = workList(diffFingerprints(fp, before), cdb, {}).find((x) => x.kind === 'prefab-gate-moved');
+  ok('a Heroic that shut is said to withhold what only it drops', /refuses it: what its bosses drop on Heroic alone is withheld/.test(back?.why ?? ''), back?.why);
+  const odd = JSON.parse(JSON.stringify(fp));
+  odd.prefabs.gates[heroic] = 'Synthetic_Status';
+  const oddItem = workList(diffFingerprints(fp, odd), cdb, {}).find((x) => x.kind === 'prefab-gate-moved');
+  ok('a status the reader has no rule for is said to stop the level files being judged', /has no rule for: a single one stops the whole level-file read/.test(oddItem?.why ?? ''), oddItem?.why);
+  // The reader opens a Heroic on TWO gates of the dungeon's row - its
+  // heroicReleaseStatus and its own releaseStatus (sources.mjs heroicOf) - so
+  // a work item judged on the one that moved would say "opens" of a Heroic the
+  // other keeps shut. On the new side the row also states a shut releaseStatus.
+  const plain = Object.keys(rec.gates).find((k) => k.endsWith(' heroicReleaseStatus') && releaseStatusOpens(rec.gates[k]) === true
+    && !(`${k.slice(0, k.lastIndexOf(' '))} releaseStatus` in rec.gates));
+  const plainRow = plain.slice(0, plain.lastIndexOf(' '));
+  const shutBefore = JSON.parse(JSON.stringify(fp));
+  shutBefore.prefabs.gates[plain] = shutCase;
+  const shutBoth = JSON.parse(JSON.stringify(fp));
+  shutBoth.prefabs.gates[`${plainRow} releaseStatus`] = shutCase;
+  const bw = workList(diffFingerprints(shutBefore, shutBoth), cdb, {});
+  const bm = bw.find((x) => x.kind === 'prefab-gate-moved' && x.id === plain);
+  ok('a Heroic gate that opens on a dungeon whose own releaseStatus is shut changes nothing, and says which gate keeps it shut',
+    /, nothing the search offers changes: .*shut before and after - its own releaseStatus is /.test(bm?.why ?? '') && !/opens it/.test(bm.why), bm?.why);
+  const ba = workList(diffFingerprints(fp, shutBoth), cdb, {}).find((x) => x.kind === 'prefab-gate-added' && x.id === `${plainRow} releaseStatus`);
+  ok('...and a releaseStatus that shuts on a dungeon\'s row says it shuts that Heroic as well',
+    (ba?.why ?? '').includes(`shut on the build Steam ships: what only this row hands out is withheld; and it gates the Heroic of ${rec.names[plainRow] ?? plainRow} as well - the game's status check refuses it`), ba?.why);
+
+  // A shop list, a level, a gate that appeared; the enum gaining a case.
+  const shopKey = Object.keys(rec.shops)[0];
+  const lv = Object.keys(rec.levels)[0];
+  const less = JSON.parse(JSON.stringify(fp));
+  less.prefabs.shops[shopKey] = `${Number(rec.shops[shopKey].split(':')[0]) + 1}:000000000000`;
+  less.prefabs.levels[lv] = '1:000000000000';
+  delete less.prefabs.gates[heroic];
+  const lw = workList(diffFingerprints(less, fp), cdb, {});
+  ok('a shop list, a level and a gate that appeared are model items too, each saying what moved',
+    /lines where it sold/.test(lw.find((x) => x.kind === 'prefab-shop-changed' && x.id === shopKey)?.why ?? '')
+      && lw.find((x) => x.kind === 'prefab-level-changed' && x.id === lv)?.needs === 'model'
+      && lw.find((x) => x.kind === 'prefab-gate-added' && x.id === heroic)?.needs === 'model' && lw.length === 3, JSON.stringify(lw.map((x) => x.kind)));
+  const grown = JSON.parse(JSON.stringify(fp));
+  for (const k of Object.keys(grown.prefabs.statusEnum)) grown.prefabs.statusEnum[k] += ',Synthetic_Case';
+  const ew = workList(diffFingerprints(fp, grown), cdb, {}).filter((x) => x.kind === 'prefab-status-enum-changed');
+  ok('a case the release-status enum gains is a model item, and says the reader has no rule for it',
+    ew.length === Object.keys(rec.statusEnum).length && ew.every((x) => x.needs === 'model' && /gained Synthetic_Case - the reader has no rule for Synthetic_Case/.test(x.why)), JSON.stringify(ew));
+  // A key of that enum is a sheet's column on rows the level files hold: it
+  // comes with the column or with the sheet's first rows there, and the reader
+  // judges it on every sheet - it is not a column "the reader does not judge".
+  const wider = JSON.parse(JSON.stringify(fp));
+  wider.prefabs.statusEnum['synthetic@props.releaseStatus'] = '5:Disabled,Development,Beta,Release';
+  const nw = workList(diffFingerprints(fp, wider), cdb, {}).find((x) => x.id === 'synthetic@props.releaseStatus');
+  const gw = workList(diffFingerprints(wider, fp), cdb, {}).find((x) => x.id === 'synthetic@props.releaseStatus');
+  ok('a release-status column that appears on a sheet\'s rows in the level files is said to be judged like the others, and one that goes, to leave its rows open',
+    /appeared on synthetic's rows in the level files .*the reader judges it as it judges the others/.test(nw?.why ?? '') && !/does not judge/.test(nw.why)
+      && /no row of synthetic in the level files carries this release-status column any more .*a row that states no status is open/.test(gw?.why ?? ''),
+    `${nw?.why}\n${gw?.why}`);
+
+  // No record to diff, a record that cannot be read now, and --against.
+  const older = { ...fp, prefabs: undefined };
+  ok('a fingerprint written before the level files were recorded says so, invents no drift, and leaves --accept them to record',
+    diffFingerprints(older, fp).prefabs.unknown === true && diffFingerprints(older, fp).same === true
+      && drift.fingerprintGaps(older, fp).includes('prefabs') && !drift.fingerprintGaps(fp, buildFingerprint(cdb)).includes('prefabs')
+      && !workList(diffFingerprints(older, fp), cdb, {}).some((x) => /^prefab/.test(x.kind)));
+  const lost = { ...fp, prefabs: { read: false, why: 'res.levels.pak is not in X, and the game\'s loader opens it' } };
+  ok('level files the accepted build read and this install cannot are drift, and a model item with the reason',
+    diffFingerprints(fp, lost).same === false
+      && workList(diffFingerprints(fp, lost), cdb, {}).find((x) => x.kind === 'prefabs-unread')?.why.includes('res.levels.pak is not in X'));
+  const neither = drift.diffPrefabs({ read: false, why: 'the stored reason' }, { read: false, why: 'this install\'s reason' });
+  ok('...and where neither side could read them, each keeps its own reason',
+    neither.unknown === true && neither.changed === false && neither.unread.wasWhy === 'the stored reason' && neither.unread.nowWhy === 'this install\'s reason', JSON.stringify(neither.unread));
+  // A bare data.cdb that IS a file: said so, not as the error of listing it.
+  const bareDir = mkdtempSync(join(tmpdir(), 'bench-bare-'));
+  writeFileSync(join(bareDir, 'data.cdb'), '{}');
+  const bare = drift.fingerprintAgainst(new Cdb(cdb.raw, { game: join(bareDir, 'data.cdb'), cdbSha: null, bootSha: null }), { ...fp, prefabs: undefined }, 'a bare copy (--against)');
+  rmSync(bareDir, { recursive: true, force: true });
+  ok('a bare data.cdb carries no level files, and the record says that rather than a filesystem error',
+    bare.prefabs?.read === false && /^a bare data\.cdb carries no level files/.test(bare.prefabs.why) && !/ENOTDIR|could not be listed/.test(bare.prefabs.why)
+      && diffFingerprints(bare, fp).prefabs.unread?.wasWhy === bare.prefabs.why, JSON.stringify(bare.prefabs));
+  // A bare data.cdb, as --against reads one: no level files beside it.
+  const copy = new Cdb(cdb.raw, { game: join(tmpdir(), 'an-old-data.cdb'), cdbSha: null, bootSha: null });
+  const ag = drift.fingerprintAgainst(copy, { ...fp, at: '2026-10-17T00:00:00.000Z' }, 'an old copy (--against)');
+  ok('under --against a bare data.cdb is diffed against the committed record of the level files, and the report says whose it is',
+    ag.prefabs === fp.prefabs && ag.prefabsSince === '2026-10-17T00:00:00.000Z' && diffFingerprints(ag, fp).prefabs.since === ag.prefabsSince
+      && /accepted build's level files of 2026-10-17/.test(workList(diffFingerprints({ ...ag, prefabs: before.prefabs }, fp), cdb, {}).find((x) => x.kind === 'prefab-gate-moved')?.why ?? ''));
+} catch (e) { crashed(e); }
+// ...and what `bench update` prints of it, run as a command: a sandbox holding
+// src/ and bin/ and a fingerprint whose record of the level files is this
+// install's with one Heroic set back to a shut status - the record the build
+// before the hotfix left - and then no record at all, under --against.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const { releaseStatusOpens } = await import('../src/sources.mjs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-levels-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const { prefabs: _committed, ...committed } = JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8'));
+    const now = buildFingerprint(cdb).prefabs;
+    const heroic = Object.keys(now.gates).find((k) => k.endsWith(' heroicReleaseStatus') && releaseStatusOpens(now.gates[k]) === true);
+    const row = heroic.slice(0, heroic.lastIndexOf(' '));
+    const shut = /^5:(.*)$/.exec(now.statusEnum[`${row.split(':')[0]}@props.heroicReleaseStatus`])[1].split(',').find((x) => releaseStatusOpens(x) === false);
+    const store = (fpObj) => writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(fpObj, null, 1) + '\n');
+    const update = (argv) => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game, ...argv],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    store({ ...committed, prefabs: { ...now, gates: { ...now.gates, [heroic]: shut } } });
+    const a = update([]);
+    ok('bench update prints a Heroic that moved in the level files alone: the header, the levels line, the dungeon by its game name, the work item among the model re-reads',
+      a.status === 0 && /DRIFT since .*cdb same, boot same, level files CHANGED/.test(a.stdout)
+        && /levels\s+1 release gate moved, 0 shop lists, 0 levels in what they name/.test(a.stdout)
+        && a.stdout.includes(`~ the Heroic of ${now.names[row]} (${row})  ${shut} -> ${now.gates[heroic]}`)
+        && new RegExp(`\\[model\\] prefab-gate-moved\\s+${row.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} heroicReleaseStatus`).test(a.stdout),
+      `exit ${a.status}: ${String(a.stdout).split('\n').filter((l) => /DRIFT|levels|~ |prefab/.test(l)).join('\n')}${String(a.stderr).slice(0, 300)}`);
+    store(committed);
+    writeFileSync(join(parent, 'data.cdb'), JSON.stringify(cdb.raw));
+    const b = update(['--against', join(parent, 'data.cdb')]);
+    ok('...and under --against a bare data.cdb with no record committed yet, it says the copy carries none and which --accept records them',
+      b.status === 0 && /level files n\/a/.test(b.stdout) && /levels\s+the stored side read no level files \(a bare data\.cdb carries no level files/.test(b.stdout)
+        && /the next --accept on an install records them/.test(b.stdout) && !/ENOTDIR|recorded on --accept, diffed/.test(b.stdout),
+      `exit ${b.status}: ${String(b.stdout).split('\n').filter((l) => /DRIFT|levels/.test(l)).join('\n')}${String(b.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: the capture line reads evidence -------------------------------------
 // It used to read the fourth byte of the loader's .hl and conclude: on the
 // first October 2026 launch a v4 loader and probe loaded on the v6 boot, and
@@ -18926,7 +22310,7 @@ if (on) try {
   ok('the path the code reads is the path the lists name', drift.acceptedStampPath(repoRoot).replace(/\\/g, '/').endsWith(`/${stampRel}`));
   const committed = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
   ok('the committed stamp restates the committed fingerprint',
-    committed === null || JSON.stringify(drift.loadAcceptedStamp(repoRoot)) === JSON.stringify({ at: committed.at, cdbSha: committed.cdbSha, bootSha: committed.bootSha ?? null }),
+    committed === null || JSON.stringify(drift.loadAcceptedStamp(repoRoot)) === JSON.stringify(drift.acceptedStampOf(committed)),
     JSON.stringify(drift.loadAcceptedStamp(repoRoot)));
 
   // The tree hash: content, not line endings; the shipped code and the suite.
@@ -18966,6 +22350,180 @@ if (on) try {
   const run = spawnSync(process.execPath, [join(repoRoot, 'tools', 'release.mjs'), '--check'], { encoding: 'utf8' });
   ok('tools/release.mjs --check answers what the gate answers for this tree, and says why',
     (run.status === 0) === here.ok && run.stderr.includes(here.reason.slice(0, 40)), `exit ${run.status}, gate ${here.ok}: ${String(run.stderr).slice(0, 300)}`);
+} catch (e) { crashed(e); }
+
+// The fingerprint records the level files (a release gate, a merchant's list,
+// each level's hash - sources.mjs prefabRecord), and the stamp, the release
+// gate and the build banner compared data.cdb and hlboot.dat only: a patch
+// that ships only the level archives was drift for `bench update` and for
+// nothing else. And tools/hook-coverage.mjs judged a hook read against six
+// files named in it, which the reader added since (infusion.mjs) was not.
+group('drift: the stamp and the release gate follow the level files, and hook coverage follows the modules that read the scripts');
+if (on) try {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const tmp = mkdtempSync(join(tmpdir(), 'bench-levels-'));
+  const rec = { read: true, statusEnum: { 'activity@props.heroicReleaseStatus': '5:Disabled,Development,Beta,Release' },
+    gates: { 'activity:A heroicReleaseStatus': 'Disabled' }, shops: { 'npc:S': '3:abc' }, levels: { 'L.dat': 'h1' }, names: { 'activity:A': 'A' } };
+  const sha = drift.levelsShaOf(rec);
+  ok('the level files are one hash where they were read, and none where not', /^[0-9a-f]{64}$/.test(sha ?? '')
+    && drift.levelsShaOf({ read: false, why: 'x' }) === null && drift.levelsShaOf(null) === null, String(sha));
+  ok('...that a moved gate moves', drift.levelsShaOf({ ...rec, gates: { 'activity:A heroicReleaseStatus': 'Release' } }) !== sha);
+  ok('...and a name, which is for the report, does not', drift.levelsShaOf({ ...rec, names: { 'activity:A': 'B' } }) === sha);
+  ok('...nor the order the record was written in', drift.levelsShaOf({ ...rec, levels: { 'M.dat': 'h2', 'L.dat': 'h1' } }) === drift.levelsShaOf({ ...rec, levels: { 'L.dat': 'h1', 'M.dat': 'h2' } }));
+  // The stamp says it; a fingerprint that read none says nothing of them.
+  const fp = { at: '2026-10-17T00:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', prefabs: rec };
+  drift.syncAcceptedStamp(tmp, fp);
+  ok('the stamp carries the level files\' hash beside the two others', JSON.stringify(drift.loadAcceptedStamp(tmp)) === JSON.stringify({ at: fp.at, cdbSha: 'aaa', bootSha: 'bbb', levelsSha: sha }),
+    JSON.stringify(drift.loadAcceptedStamp(tmp)));
+  ok('...and not where the fingerprint read none', !('levelsSha' in drift.acceptedStampOf({ ...fp, prefabs: { read: false, why: 'x' } })));
+  const meta = { cdbSha: 'aaa', bootSha: 'bbb' };
+  ok('an install whose level files moved is not the accepted build', acceptedBuild(tmp, meta, 'other')?.same === false && acceptedBuild(tmp, meta, 'other').levelsSame === false);
+  ok('...the same ones are', acceptedBuild(tmp, meta, sha)?.same === true);
+  ok('...and level files nobody read are not taken for a difference', acceptedBuild(tmp, meta)?.same === true && acceptedBuild(tmp, meta).levelsSame === true);
+  // The release gate.
+  const accepted = { at: '2026-10-17', cdbSha: 'aaa', bootSha: 'bbb', levelsSha: sha };
+  const stamp = { at: '2026-10-17T01:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', levelsSha: sha, tree: 'T1', passed: 10 };
+  ok('a suite that passed on other level files than the model is accepted on does not release',
+    drift.suiteGate({ stamp: { ...stamp, levelsSha: 'other' }, tree: 'T1', accepted }).ok === false
+      && /level files/.test(drift.suiteGate({ stamp: { ...stamp, levelsSha: 'other' }, tree: 'T1', accepted }).reason));
+  ok('...the same ones do', drift.suiteGate({ stamp, tree: 'T1', accepted }).ok === true);
+  ok('...and a side that recorded none holds nothing back', drift.suiteGate({ stamp: { ...stamp, levelsSha: undefined }, tree: 'T1', accepted }).ok === true
+    && drift.suiteGate({ stamp, tree: 'T1', accepted: { ...accepted, levelsSha: null } }).ok === true);
+  ok('the suite\'s stamp records the level files it ran on', drift.writeSuiteStamp(tmp, { cdbSha: 'aaa', bootSha: 'bbb', levelsSha: sha, passed: 3 }) === true
+    && drift.loadSuiteStamp(tmp).levelsSha === sha && drift.writeSuiteStamp(tmp, { cdbSha: 'aaa', bootSha: 'bbb', levelsSha: sha, passed: 3 }) === false
+    && drift.writeSuiteStamp(tmp, { cdbSha: 'aaa', bootSha: 'bbb', levelsSha: 'moved', passed: 3 }) === true);
+  rmSync(tmp, { recursive: true, force: true });
+  // This install's: read, and what the gate compares after an --accept - the
+  // stamp, from the fingerprint as model/fingerprint.json holds it (written
+  // as JSON and read back), against the suite stamp's `installLevelsSha` of
+  // the install the suite ran on. A record whose shape does not survive the
+  // round trip (a key order, a nested object) would refuse every release.
+  const here = drift.installLevelsSha(cdb);
+  const written = JSON.parse(JSON.stringify(drift.buildFingerprint(cdb), null, 1));
+  ok('this install\'s level files are read, and the fingerprint written and read back hashes them as the suite stamp does',
+    /^[0-9a-f]{64}$/.test(here ?? '') && drift.levelsShaOf(written.prefabs) === here && drift.acceptedStampOf(written).levelsSha === here,
+    `${here} / ${drift.levelsShaOf(written.prefabs)} / ${drift.acceptedStampOf(written).levelsSha}`);
+
+  // --- hook coverage ----------------------------------------------------------------
+  const srcDir = join(repoRoot, 'src');
+  const readers = drift.scriptReaders(srcDir);
+  const all = drift.sourceFiles([srcDir]).filter((p) => !/[\\/]lib[\\/]/.test(p));
+  const asks = all.filter((p) => /\.script\b/.test(readFileSync(p, 'utf8')));
+  ok('the script readers are every module under src/ that asks a row for its script, and only those',
+    readers.length === asks.length && readers.every((r) => asks.includes(r.path)) && readers.some((r) => /infusion\.mjs$/.test(r.path)) && readers.some((r) => /skills\.mjs$/.test(r.path)),
+    readers.map((r) => r.label).join(', '));
+  const declared = new Set();
+  for (const s of cdb.lines('skill')) for (const m of String(s.script ?? '').matchAll(/function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) declared.add(m[1]);
+  const text = readers.map((r) => r.text).join('\n');
+  const named = [...declared].filter((h) => text.includes(h)).length;
+  const hc = spawnSync(process.execPath, [join(repoRoot, 'tools', 'hook-coverage.mjs'), '--top', '1', '--game', cdb.meta.game], { encoding: 'utf8', timeout: 300_000 });
+  ok('tools/hook-coverage.mjs judges a hook read against those modules, and names them',
+    hc.status === 0 && new RegExp(`named in a script reader:\\s+${named}\\b`).test(hc.stdout) && hc.stdout.includes('src/infusion.mjs'),
+    `exit ${hc.status}: ${String(hc.stdout).split('\n').filter((x) => /named|readers/.test(x)).join(' | ')}${hc.stderr}`);
+} catch (e) { crashed(e); }
+
+// --- release: what a bump writes into the changelog ----------------------------
+// A patch|minor|major bump inserted its section above the first `## `
+// heading - the hand-written `## [Unreleased]` one - and stranded that
+// section below the version it described; the entry and the release notes
+// were the commit subjects alone. Each case runs the real script on a
+// sandbox: a copy of src/ (it imports from there), stubs for whatever the
+// download carries, no git anywhere above it, and --unverified (no suite runs,
+// and the warning goes into the entry). Nothing outside the sandbox is read
+// or written, no git state either.
+group('release: a bump releases the changelog\'s Unreleased section, and none releases what is already written');
+if (on) try {
+  const { cpSync, statSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const src = readFileSync(join(repoRoot, 'tools', 'release.mjs'), 'utf8');
+  const shipped = [...(/const SHIPPED = \[([\s\S]*?)\];/.exec(src)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  const HEAD = '# Changelog\n\nEvery release, newest first.\n';
+  const OLD = '## [0.3.0] - 2026-08-22\n\nThe old entry.\n';
+  const made = [];
+  const sandbox = (changelog) => {
+    const parent = mkdtempSync(join(tmpdir(), 'bench-release-'));
+    made.push(parent);
+    const dir = join(parent, 'repo');
+    mkdirSync(join(dir, 'tools'), { recursive: true });
+    mkdirSync(join(dir, 'ui'), { recursive: true });
+    cpSync(join(repoRoot, 'src'), join(dir, 'src'), { recursive: true });
+    cpSync(join(repoRoot, 'tools', 'release.mjs'), join(dir, 'tools', 'release.mjs'));
+    writeFileSync(join(dir, 'package.json'), '{\n  "name": "farever-bench",\n  "version": "0.3.0"\n}\n');
+    writeFileSync(join(dir, 'ui', 'package.json'), '{\n  "name": "farever-bench-ui",\n  "version": "0.3.0"\n}\n');
+    writeFileSync(join(dir, 'CHANGELOG.md'), changelog);
+    for (const p of shipped) {
+      if (existsSync(join(dir, p))) continue;
+      if (statSync(join(repoRoot, p)).isDirectory()) { mkdirSync(join(dir, p), { recursive: true }); writeFileSync(join(dir, p, 'stub.txt'), 'stub\n'); }
+      else { mkdirSync(join(dir, p, '..'), { recursive: true }); writeFileSync(join(dir, p), 'stub\n'); }
+    }
+    const notes = join(parent, 'notes.md');
+    const release = (argv) => spawnSync(process.execPath, [join(dir, 'tools', 'release.mjs'), ...argv, '--notes-out', notes],
+      { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_CEILING_DIRECTORIES: parent } });
+    const read = (p) => readFileSync(join(dir, p), 'utf8');
+    return { dir, notes, release, read };
+  };
+  // The text under one `## ` heading, the way release.mjs reads it.
+  const section = (text, v) => {
+    const lines = text.split('\n');
+    const at = lines.findIndex((l) => l.startsWith(`## [${v}]`));
+    if (at < 0) return null;
+    const rest = lines.slice(at + 1);
+    const end = rest.findIndex((l) => l.startsWith('## '));
+    return rest.slice(0, end < 0 ? rest.length : end).join('\n').trim();
+  };
+  const headings = (text) => text.split('\n').filter((l) => l.startsWith('## ')).join(' | ').replace(/\d{4}-\d{2}-\d{2}(?= \|)/, 'DATE');
+  const WARN = '> **Unverified release.**';
+  try {
+    // A written Unreleased section, and --notes.
+    const a = sandbox(`${HEAD}\n## [Unreleased]\n\nWhat this version does, by hand.\n\n### Fixed\n\n- A fix a user can see.\n\n${OLD}`);
+    const ra = a.release(['patch', '--unverified', '--notes', 'Top prose.']);
+    const ca = a.read('CHANGELOG.md');
+    const entry = section(ca, '0.3.1');
+    ok('a bump puts the new version under the Unreleased heading, which stays, empty, at the top',
+      ra.status === 0 && ra.stdout.trim() === '0.3.1' && headings(ca) === '## [Unreleased] | ## [0.3.1] - DATE | ## [0.3.0] - 2026-08-22'
+        && section(ca, 'Unreleased') === '', `exit ${ra.status} ${ra.stderr.slice(-300)}\n${headings(ca)}`);
+    ok('...its entry is the Unreleased text, under the warning and the notes, and the commit list is left out',
+      entry?.startsWith(WARN) && entry.endsWith('\n\nTop prose.\n\nWhat this version does, by hand.\n\n### Fixed\n\n- A fix a user can see.')
+        && !/No commits since/.test(entry) && /the entry is the changelog's Unreleased section/.test(ra.stderr), entry);
+    ok('...the release notes are that entry', readFileSync(a.notes, 'utf8').trim() === entry, readFileSync(a.notes, 'utf8'));
+    ok('...and the versions below it, and both manifests, say what they should',
+      section(ca, '0.3.0') === 'The old entry.' && /"version": "0\.3\.1"/.test(a.read('package.json')) && /"version": "0\.3\.1"/.test(a.read('ui/package.json')));
+    // An Unreleased heading with nothing under it: the commit list, under it.
+    const b = sandbox(`${HEAD}\n## [Unreleased]\n\n${OLD}`);
+    const rb = b.release(['minor', '--unverified']);
+    const cb = b.read('CHANGELOG.md');
+    ok('an empty Unreleased section leaves the commit list as the entry, and still the version goes under the heading',
+      rb.status === 0 && headings(cb) === '## [Unreleased] | ## [0.4.0] - DATE | ## [0.3.0] - 2026-08-22'
+        && /- No commits since the previous release\./.test(section(cb, '0.4.0')) && readFileSync(b.notes, 'utf8').trim() === section(cb, '0.4.0'),
+      `${headings(cb)}\n${section(cb, '0.4.0')}`);
+    // No Unreleased heading at all: as a bump always did.
+    const c = sandbox(`${HEAD}\n${OLD}`);
+    const rc = c.release(['patch', '--unverified']);
+    const cc = c.read('CHANGELOG.md');
+    ok('a changelog with no Unreleased heading gets the new version above the newest one, as before',
+      rc.status === 0 && headings(cc) === '## [0.3.1] - DATE | ## [0.3.0] - 2026-08-22' && /- No commits since/.test(section(cc, '0.3.1')), headings(cc));
+    // The link-reference definitions the format keeps at the foot of the file
+    // belong to no section: with Unreleased the last one, they stay at the foot.
+    const LINKS = '[unreleased]: https://example.invalid/compare/v0.3.0...HEAD\n[0.3.0]: https://example.invalid/releases/tag/v0.3.0\n';
+    const e = sandbox(`${HEAD}\n## [Unreleased]\n\nThe first entry, by hand.\n\n${LINKS}`);
+    const re = e.release(['patch', '--unverified']);
+    const ce = e.read('CHANGELOG.md');
+    const ne = readFileSync(e.notes, 'utf8');
+    ok('a bump leaves the link references at the foot of the file, out of the entry and out of the notes',
+      re.status === 0 && /^## \[Unreleased\] \| ## \[0\.3\.1\] - \d{4}-\d{2}-\d{2}$/.test(headings(ce))
+        && ce.endsWith(`\n\nThe first entry, by hand.\n\n${LINKS}`) && ne.trim().endsWith('The first entry, by hand.') && !ne.includes('example.invalid'),
+      `exit ${re.status}\n${ce.slice(-400)}\n---\n${ne}`);
+    // `none`: what is already written under the version, exactly as before.
+    const before = `${HEAD}\n## [Unreleased]\n\nNot this release.\n\n${OLD}`;
+    const d = sandbox(before);
+    const rd = d.release(['none', '--unverified']);
+    const nd = readFileSync(d.notes, 'utf8');
+    ok('none moves no version, writes no changelog, and releases the section already written',
+      rd.status === 0 && rd.stdout.trim() === '0.3.0' && d.read('CHANGELOG.md') === before && /"version": "0\.3\.0"/.test(d.read('package.json'))
+        && nd.startsWith(WARN) && nd.trim().endsWith('\n\nThe old entry.') && !nd.includes('Not this release'), `exit ${rd.status}: ${nd}`);
+  } finally {
+    for (const p of made) rmSync(p, { recursive: true, force: true });
+  }
 } catch (e) { crashed(e); }
 
 // --- reading the capture ---------------------------------------------------
@@ -19235,6 +22793,136 @@ if (on) try {
 
   rmSync(dir, { recursive: true, force: true });
   rmSync(game, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- the tools that read a capture say which build it is of -----------------
+// `bench verify` opens every ledger with the build its window was recorded on;
+// tools/timing-audit.mjs and tools/hook-coverage.mjs read the same file and
+// said nothing of it, so a capture of the old build was weighed against the
+// new build's rows and scripts without a word.
+group('capture: the timing audit and the hook coverage say which build their capture is of');
+if (on) try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const game = cdb.meta.game;
+  const boot = bootFacts(game);
+  const HEADER = 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra';
+  // A basic attack of this install: an action, whatever a patch calls it.
+  const swing = cdb.lines('skill').find((s) => /_Base_Attack$/.test(s.id))?.id;
+  const dir = mkdtempSync(join(tmpdir(), 'bench-tool-era-'));
+  const log = (name, bytes, mtime) => {
+    const t0 = Date.now() - 3600e3;
+    writeFileSync(join(dir, name), [HEADER, `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${bytes};boot_mtime_ms=${mtime}`,
+      ...Array.from({ length: 5 }, (_, i) => `${t0 + 1000 * (i + 1)},inflict,Tester,Dummy#1,${swing},10,0,,,affinity=Physical;hits=1`), ''].join('\n'));
+    return join(dir, name);
+  };
+  const here = log('here.csv', boot?.bytes, Math.round(boot?.mtimeMs ?? 0));
+  const other = log('other.csv', 999, 1700000000000);
+  const run = (tool, argv) => spawnSync(process.execPath, [join(repoRoot, 'tools', tool), ...argv, '--game', game], { encoding: 'utf8' });
+  for (const [tool, argv] of [['timing-audit.mjs', ['Tester']], ['hook-coverage.mjs', ['--source', 'Tester']]]) {
+    const a = run(tool, [...argv, '--capture', here]);
+    ok(`${tool}: rows whose session row names the installed hlboot.dat are said to be this build's`,
+      !!swing && !!boot && a.status === 0 && /capture: recorded on this build \(v10 session row/.test(a.stdout), `exit ${a.status}: ${String(a.stdout).slice(0, 300)}${a.stderr}`);
+    const b = run(tool, [...argv, '--capture', other]);
+    ok(`${tool}: rows of another hlboot.dat are said to be another build's, and what that does to the table`,
+      b.status === 0 && /this capture is not this build's - recorded on another build: its session row \(v10, .*\) names an hlboot\.dat of 999 bytes/.test(b.stdout)
+        && /THIS install's/.test(b.stdout), `exit ${b.status}: ${String(b.stdout).slice(0, 300)}${b.stderr}`);
+    const c = run(tool, [...argv, '--capture', join(dir, 'nope.csv')]);
+    ok(`${tool}: a capture that is not there is said so the way verify says it`, c.status === 2 && /no capture at .*nope\.csv/.test(c.stderr), `exit ${c.status}: ${c.stderr}`);
+  }
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- whose figures the RATE entry quotes -----------------------------------------
+// The audit's RATE entry quoted the Rogue's rate against the 2026-10-13 rows
+// as the model stood before the hotfixes (528.5 where the tree in hand counts
+// 530.1) and nothing said so: the count is sixteen verify ledgers over windows
+// only the session's journal held, too slow to redo as the audit prints. Now
+// tools/rate-ledger.mjs holds the windows and records a count with the tree
+// and the install it was made on (model/rate-ledger.json), and the entry says,
+// as it is built, whether that record is of the tree and install in hand.
+// (The count itself - sixteen processes over the player's own capture - is
+// not run here; this holds its pieces and the record it leaves.)
+group('capture: the RATE entry says whose count it quotes, and the record names the tree and install it was counted on');
+if (on) try {
+  const rr = await import('../src/rate-record.mjs');
+  const tool = await import('../tools/rate-ledger.mjs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const eng = createEngine({ quiet: true });
+  const rate = eng.audit.find((a) => rr.RATE_ENTRY.test(a.what));
+  const at = rate?.why.lastIndexOf(rr.PROVENANCE) ?? -1;
+  ok('the entry closes on its own sentence saying whose figures they are', at > 0 && rate.why.indexOf(rr.PROVENANCE) === at && /\.$/.test(rate.why), rate?.why.slice(at));
+
+  // The sentence, every way a record can stand to the tree in hand.
+  const figures = { model: 530.11, capture: 505.688, delta: 0.04829, perHit: -0.03784, count: 0.08952, steps: { max: 0.12243, min: -0.05497 } };
+  const entry = { what: 'RATE against the capture, like for like: it reads +4.8% a second', why: 'the model\'s 530.1 against 505.7, step by step from +12.2% to -5.5%, -3.8% in size and +9.0% in number.' };
+  const record = { at: '2026-10-17T14:00:00.000Z', tree: 'T1', cdbSha: 'C1', bootSha: 'B1', rows: { reason: 'recorded on another build: its session row names another hlboot.dat' }, figures };
+  const say = (o) => rr.rateProvenance({ record, tree: 'T1', cdbSha: 'C1', bootSha: 'B1', entry, ...o });
+  ok('a record of this tree and this install: they are this model\'s, and the rows\' build is said',
+    /counted 2026-10-17 by tools\/rate-ledger\.mjs on this source tree \(T1\) and this install's data\.cdb and hlboot\.dat .* they are this model's\. The rows: recorded on another build/.test(say({})), say({}));
+  ok('a record of another tree: a change to the model since is not in them, and how to count again',
+    /on source tree T1 \(this one is T2\) - a change to the model since is NOT in them; `node tools\/rate-ledger\.mjs --write`/.test(say({ tree: 'T2' })), say({ tree: 'T2' }));
+  ok('...of another install\'s data: a change to the data since is not in them', /data\.cdb C1 \(this install's is C2\) - a change to the data since is NOT in them/.test(say({ cdbSha: 'C2' })), say({ cdbSha: 'C2' }));
+  const reworded = { ...entry, why: entry.why.replace('530.1', '515.6') };
+  ok('figures the record does not hold: nothing records whose they are, whatever the tree',
+    /the figures above are NOT the count recorded in model\/rate-ledger\.json \(2026-10-17, source tree T1: \+4\.8%, 530\.1 against 505\.7\)/.test(say({ entry: reworded })), say({ entry: reworded }));
+  ok('no record: nothing says whose they are', /no count of them is recorded \(there is no model\/rate-ledger\.json\)/.test(say({ record: null })), say({ record: null }));
+  // What the entry has to quote of a count, and the sentence not vouching.
+  ok('every piece of a count is asked of the entry, a rate as a whole number',
+    rr.unquoted(entry, figures).length === 0 && rr.unquoted(reworded, figures).join() === 'why: 530.1'
+      && rr.unquoted({ ...entry, why: entry.why.replace('530.1', '1530.1') }, figures).join() === 'why: 530.1'
+      && rr.unquoted({ ...entry, what: entry.what.replace('+4.8%', '+4.5%') }, figures).join() === 'what: reads +4.8% a second');
+  ok('...and the sentence that quotes the record does not stand in for the entry\'s own text',
+    rr.unquoted({ ...reworded, why: `${reworded.why} ${say({ entry: reworded })}` }, figures).join() === 'why: 530.1');
+
+  // The tree hash: what ships of the code that prices the fight and counts it.
+  const tree = (files) => {
+    const d = mkdtempSync(join(tmpdir(), 'bench-rate-tree-'));
+    for (const [rel, text] of Object.entries(files)) { mkdirSync(join(d, rel, '..'), { recursive: true }); writeFileSync(join(d, rel), text); }
+    const h = rr.modelTreeHash(d);
+    rmSync(d, { recursive: true, force: true });
+    return h;
+  };
+  const base = { 'src/a.mjs': 'const a = 1;\nconst b = 2;\n', 'bin/b.mjs': '// b\n', 'test/run.mjs': '// t\n', 'model/rate-ledger.json': '{}\n' };
+  ok('the source tree is src/ and bin/ by content, line endings normalised',
+    tree(base) === tree({ ...base, 'src/a.mjs': 'const a = 1;\r\nconst b = 2;\r\n' })
+      && tree(base) !== tree({ ...base, 'src/a.mjs': 'const a = 1;\nconst b = 3;\n' }) && tree(base) !== tree({ ...base, 'bin/b.mjs': '// c\n' }));
+  ok('...and not the suite, the record, or what the download leaves out',
+    tree(base) === tree({ ...base, 'test/run.mjs': '// u\n', 'model/rate-ledger.json': '{"x":1}\n', 'src/node_modules/p.mjs': 'x', 'src/.cache/x': 'y', 'bin/dist/z.mjs': 'z' }));
+
+  // The committed record: written only for a count the entry quoted, so when
+  // it names this tree and install the entry quotes it; and it ships.
+  const rec = rr.loadRateRecord(repoRoot);
+  const here = rec && rec.tree === rr.modelTreeHash(repoRoot) && rec.cdbSha === cdb.meta.cdbSha;
+  ok('the committed record, when it is of this tree and install, is what the entry quotes - and the entry says so; when it is not, the entry says that',
+    !!rec?.figures && (here ? rr.unquoted(rate, rec.figures).length === 0 && /they are this model's/.test(rate.why) : !/they are this model's/.test(rate.why)),
+    `${here ? 'this tree' : `record ${rec?.tree}, tree ${rr.modelTreeHash(repoRoot)}`}: ${rate?.why.slice(at)}`);
+  const rel = readFileSync(join(repoRoot, 'tools', 'release.mjs'), 'utf8');
+  const shipped = /const SHIPPED = \[([\s\S]*?)\];/.exec(rel)?.[1] ?? '';
+  const uiPkg = JSON.parse(readFileSync(join(repoRoot, 'ui', 'package.json'), 'utf8'));
+  ok('the zip and the exe ship the record, at the path the code reads',
+    /'model\/rate-ledger\.json'/.test(shipped) && (uiPkg.build?.extraResources ?? []).some((r) => r.from === '..' && (r.filter ?? []).includes('model/rate-ledger.json'))
+      && rr.rateRecordPath(repoRoot).replace(/\\/g, '/').endsWith('/model/rate-ledger.json'));
+
+  // The windows the count is made over, as the journal marked them.
+  const all = tool.STEPS.flatMap(([, w]) => w);
+  ok('sixteen steps of three windows, each a sitting of 25 s or more, in the order they were played, none overlapping',
+    tool.STEPS.length === 16 && tool.STEPS.every(([, w]) => w.length === 3) && all.every(([a, b]) => b - a >= 25000)
+      && all.every(([a], i) => i === 0 || a > all[i - 1][1]), JSON.stringify(tool.STEPS.map(([l, w]) => [l, w.length])));
+  // --row: a cell set as the sheet is read, and a cell that is not there refused.
+  const cell = (spec, code) => spawnSync(process.execPath, ['--import', tool.rowPreload([tool.parseRow(spec)]), '--input-type=module', '-e',
+    `import { Cdb } from ${JSON.stringify(new URL('../src/cdb.mjs', import.meta.url).href)}; ${code}`], { encoding: 'utf8' });
+  const raw = JSON.stringify({ sheets: [{ name: 'skill', columns: [], lines: [{ id: 'A', duration: 10, props: { x: { y: 1 } } }] }] });
+  const set = cell('skill:A.duration=3', `const c = new Cdb(${raw}, {}); process.stdout.write(String(c.row('skill', 'A').duration) + ' ' + c.raw.sheets[0].lines[0].duration);`);
+  const deep = cell('skill:A.props.x.y="z"', `const c = new Cdb(${raw}, {}); process.stdout.write(c.row('skill', 'A').props.x.y);`);
+  const none = cell('skill:B.duration=3', `new Cdb(${raw}, {});`);
+  const nocol = cell('skill:A.cooldown=3', `new Cdb(${raw}, {});`);
+  ok('--row sets the cell before the sheet is indexed, at any depth, and a row or a column that is not there is a failure',
+    set.stdout === '3 3' && deep.stdout === 'z' && none.status !== 0 && /--row: no skill row B/.test(none.stderr) && nocol.status !== 0 && /--row: A has no cooldown/.test(nocol.stderr),
+    `${set.stdout}|${deep.stdout}|${none.stderr.slice(0, 200)}|${nocol.stderr.slice(0, 200)}`);
+  let bad = null;
+  try { tool.parseRow('skill-A=3'); } catch (e) { bad = e.message; }
+  ok('...and a --row that is not <sheet>:<id>.<column>=<value> is refused', /expected <sheet>:<id>\.<column>=<value>/.test(bad ?? ''), bad);
 } catch (e) { crashed(e); }
 
 // --- what the importers carry ------------------------------------------------
@@ -20086,8 +23774,24 @@ if (on) try {
       kept.every((x) => Math.abs(x.split.ncDamage + x.split.cDamage - x.total.damage) <= 1e-6 * x.total.damage));
     ok('...and for every one of its hits',
       kept.every((x) => Math.abs(x.split.ncHits + x.split.cHits - x.hits) <= 1e-6 * Math.max(1, x.hits)));
-    const swing = kept.find((x) => x.id === 'GA_Base_Attack');
-    const cd = (ev.sheet.get('CritDamage') ?? 0) / 100;
+    // Asked against the same target refusing crowd control: Domination's
+    // rank-3 clause is paid per hit, so on a target that takes the stuns a
+    // swing's bracket moves with them - and where Battle Shout's crit lines
+    // up with a stun the two halves weigh the stunned and the free swings
+    // differently (1.52087 against 1.5206 here), which is the mix of two
+    // states and not the decomposition.
+    // ...and of a kit whose swings stand at one state but the crit: this
+    // one's Brutal Frenzy is counted from cold, and its low counts line up
+    // with Battle Shout's opening crit (1.5101 against 1.5206 on GA_Craft).
+    // Mace_Benediction's fight counts no stack.
+    const lm = emptyLoadout(cat, 'Warrior', 25);
+    lm.gear.Slot_Weapon1 = { item: 'Mace_Benediction', rarity: 'Epic', stars: 3, level: 25 };
+    engine.plan.pruneSelection(lm);
+    const evFree = engine.evaluate(lm, { rank: 3, target: { ...engine.combat.foe('none', 25), ccImmune: true, ccImmuneWhy: 'stated by this test' } });
+    ok('(that kit counts no stack in its fight)', !(evFree.throughput.stackBuffs ?? []).some((s) => s.cap - s.mean > 1e-9),
+      JSON.stringify(evFree.throughput.stackBuffs));
+    const swing = evFree.throughput.lines.find((x) => x.id === 'Mace_Base_Attack' && x.split);
+    const cd = (evFree.sheet.get('CritDamage') ?? 0) / 100;
     near('a plain swing\'s critical hit is its ordinary one times CritDamage, and nothing else',
       (swing.split.cDamage / swing.split.cHits) / (swing.split.ncDamage / swing.split.ncHits), cd, 1e-9);
     // A rolled fight is one outcome of the die, not its two halves.
@@ -20396,6 +24100,16 @@ if (on) try {
 // the dummy with the stack count and Battle Shout tracked row by row off
 // status_on / status_stacks / status_off: 62 critical of 385 at ten stacks
 // with Battle Shout down (base attacks 46 of 267, finisher rows 16 of 118).
+// That level tests her whole sheet; her stacks VARY (a pull starts from none),
+// and by them her rows test the pan alone and point at it: 26 of 122 crit at
+// one to nine stacks, and the regression below reads -1.94 +-1.31 on her base
+// rows. The 30 other players who fought in the same capture wearing the pan
+// are read against themselves (within player and skill, the crit flag against
+// what every flat-crit status of theirs applies at the row): the pan reads
+// 0.88 +-0.19 of its row over every row and 0.54 +-0.35 over base attacks and
+// finishers, where Battle Shout reads 0.86 +-0.05 and 0.99 +-0.07 by the same
+// method on the same cuts - so nothing contradicts the read beyond doubt, and
+// the entry says so with both.
 group('a stacking crit trinket is priced at its row, and the audit holds the rows against it');
 if (on) try {
   const engine = createEngine({ quiet: true });
@@ -20414,7 +24128,10 @@ if (on) try {
   // shared between evaluations, so each is read before the next one runs.)
   const added = (l, more = {}) => {
     const ev = engine.evaluate(l, { rank: 3, target, policy: swing, ...more });
-    return { crit: ev.averaged.get('CritChance') - ev.sheet.get('CritChance'), buffs: (ev.buffs ?? []).map((b) => ({ ...b })) };
+    return {
+      crit: ev.averaged.get('CritChance') - ev.sheet.get('CritChance'), buffs: (ev.buffs ?? []).map((b) => ({ ...b })),
+      counted: ev.throughput.stackBuffs ?? [], hits: ev.throughput.lines.filter((x) => x.chainLink).reduce((n, x) => n + (x.hits ?? 0), 0),
+    };
   };
   const bare = added(build(null));
   // The trinket is found by what it is: worn, it gives the wearer a buff of
@@ -20437,8 +24154,17 @@ if (on) try {
     const per = (row.affixes ?? []).find((a) => a.ref === 'TAttribute_Flat' && a.target?.attribute === 'CritChance')?.val;
     const cap = row.props?.status?.maxStacks;
     ok('its status row says how much a stack and how many', per > 0 && cap > 1, per + ' x ' + cap);
-    ok('swung, the status stands at its cap', pan.buff.uptime === 1 && pan.buff.stacks === cap, pan.buff.uptime + ' / ' + pan.buff.stacks);
-    near('...and the fight\'s sheet gains exactly stacks x value over the same build without it', pan.got.crit - bare.crit, per * cap, 1e-9);
+    ok('swung, the sheet the fight starts from holds the status at its cap', pan.buff.uptime === 1 && pan.buff.stacks === cap, pan.buff.uptime + ' / ' + pan.buff.stacks);
+    // ...and the fight COUNTS it: one stack on each damage instance a swing
+    // or a finisher lands (onInflictDamage behind isBaseAttack), from cold.
+    // Swung without a pause, the first `cap` hits are priced at 0, 1, ...,
+    // cap - 1 stacks and every one after at the cap; the time mean is that,
+    // weighed by the swings' clock.
+    const c = pan.got.counted.find((s) => s.status === pan.buff.status);
+    ok('...which the fight counts, one application a damage instance of the chain', !!c && c.cap === cap && Math.abs(c.applications - pan.got.hits) < 1e-9,
+      JSON.stringify(c ?? null) + ` / ${pan.got.hits} hits`);
+    ok('...and holds below the cap only while it climbs: within a stack of it over the fight', c?.mean < cap && c.mean > cap - 1, String(c?.mean));
+    near('...and the fight\'s sheet gains that mean x value over the same build without it', pan.got.crit - bare.crit, per * (c?.mean ?? NaN), 1e-9);
     // With the chain held nothing applies it: a base attack does, and none is swung.
     const active = (engine.plan.resolve(build(pan.c), 3).active ?? []).find((a) => a.prof.cooldown > 0);
     const press = ({ ready, actives }) => { for (const i of ready) if (actives[i].prof.id === active.prof.id) return i; return -1; };
@@ -20450,7 +24176,25 @@ if (on) try {
     ok('...with the count the rows give: 62 of 385 at ten stacks, the finisher rows in it', /62 critical strikes in 385/.test(entry?.why ?? '')
       && /base attacks 46 of 267, finisher rows 16 of 118/.test(entry.why) && !/41 critical|243 base/.test(entry.why));
     ok('...how far that is from the priced figure and from none at all', /2\.7 standard deviations under the priced/.test(entry?.why ?? '') && /0\.3 under the sheet without it/.test(entry.why));
-    ok('...what it costs, and the one screenshot that settles it', /WHAT IT COSTS IF THE ROWS ARE RIGHT/.test(entry?.why ?? '') && /WHAT SETTLES IT: the character sheet/.test(entry.why));
+    ok('...what it costs, and the one screenshot that settles it', /WHAT IT COSTS IF THE WARRIOR'S ROWS ARE RIGHT/.test(entry?.why ?? '') && /WHAT SETTLES IT: the character sheet/.test(entry.why));
+    // The other wearers' measurement, and the method's own check beside it:
+    // without Battle Shout's 0.99 nobody could tell a diluted lift from none.
+    ok('...the other wearers\' rows, both cuts, and Battle Shout by the same method on each cut', /0\.88 \(\+-0\.19, \+-0\.21 with the errors clustered by player\) over every row/.test(entry?.why ?? '')
+      && /0\.54 \(\+-0\.35\)\s+over base-attack and finisher rows/.test(entry.why) && /0\.86 \(\+-0\.05\) over every row, 0\.99 \(\+-0\.07\) over base-attack/.test(entry.why)
+      && !/did not see them$/.test(entry.what));
+    // Her stacks vary - every pull starts from none - so her own rows test the
+    // pan apart from her sheet: 26 of 122 crit at one to nine stacks, against 62
+    // of 385 at ten, and the regression on her base rows -1.94 +-1.31. The entry
+    // may not say her rows cannot tell the pan from her sheet.
+    ok('...and the Warrior\'s own rows by her stacks, which point at the pan', /26 of 122 \(21\.3% \+-3\.7/.test(entry?.why ?? '')
+      && /reads -1\.94 \(\+-1\.31\)/.test(entry.why) && /point at the pan/.test(entry.why) && !/nothing else in them varies/.test(entry.why));
+    // The read the entry stands on, from the data where the data can say it:
+    // a flat on CritChance is half a POINT because the attribute is a percent
+    // (GameObject.atbVal@4571 scales by 0.01 under flag bit 4, `Percent` by
+    // name in the sheet's own enum), not half of the whole chance.
+    const flagNames = cdb.enumValues('attribute', 'flags');
+    ok('CritChance is a percent attribute, and Percent is the flag bit atbVal tests (4)', engine.ctx.attrTable.byId.get('CritChance')?.isPercent === true
+      && flagNames.indexOf('Percent') === 2, flagNames.join(','));
     // "About 2.5% on every line that can crit": the entry's arithmetic, on
     // the entry's own numbers - five points from 16.7% at a multiplier of 1.54.
     const cd = 1.54;
@@ -20494,7 +24238,11 @@ if (on) try {
   // the build presses; and a Warrior one whose build holds no such thing.
   const mage = firstOf('Mage', (ev) => (ev.throughput.useRiders ?? []).find((u) => (u.spenders ?? []).length >= 2 && u.fires > 0));
   const plain = firstOf('Warrior', (ev, l) => !(ev.throughput.useRiders ?? []).length && !(ev.conduitRamps ?? []).length
+    && !(ev.throughput.stackBuffs ?? []).some((s) => s.cap - s.mean > 0.005)
     && (engine.plan.resolve(l, 3).active ?? []).some((a) => a.prof.cooldown > 0) && true);
+  // ...and one whose fight counts a stack it holds below the cap for part of it.
+  const counted = firstOf('Warrior', (ev, l) => (ev.throughput.stackBuffs ?? []).find((s) => s.cap - s.mean > 0.005)
+    && (engine.plan.resolve(l, 3).active ?? []).some((a) => a.prof.cooldown > 0));
   ok('a Mage main hand holds a use rider two of its skills can spend', !!mage, 'none');
   ok('a Warrior main hand holds none, and no ramped buff', !!plain, 'none');
   if (mage && plain) {
@@ -20559,6 +24307,17 @@ if (on) try {
       ok('a build that holds no such state lists none', !!b.j && Array.isArray(b.j.stateMixes) && b.j.stateMixes.length === 0, b.tail);
       ok('...and its closing paragraph is the same sentence without the list', /A disagreement there is a formula error or a STATE/.test(b.text)
         && !b.text.includes('What this build holds of that kind') && !/formula error and nothing else/.test(b.text));
+      // A stack the fight counts is a state too: named with the mean the
+      // model's fight held it at, from cold, and its cap.
+      ok('a Warrior main hand whose fight counts a stack below its cap', !!counted, 'none');
+      if (counted) {
+        const cpress = (engine.plan.resolve(counted.l, 3).active ?? []).find((x) => x.prof.cooldown > 0).prof.id;
+        const c = ledger('Warrior', counted, cpress, 'counted');
+        const cm = (c.j?.stateMixes ?? []).find((m) => m.kind === 'counted');
+        ok('...is named in the ledger with its mean and cap, by the row\'s own name', !!cm && cm.cap >= 1 && cm.mean >= 0 && cm.mean < cm.cap
+          && !!cm.name && c.text.includes(`${cm.name} is counted: each hit is priced at the count the model's fight holds when it lands`),
+          JSON.stringify(cm ?? null) + ' | ' + c.tail);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -20985,6 +24744,167 @@ if (on) try {
   const pressing = json(bench('--since', String(t0 + 119 * S), '--until', String(t0 + 190 * S), '--json'));
   ok('two stretches that both press, the buff in one of the two, are counted and not called mixed',
     pressing?.span?.stretches === 2 && pressing.span.silent === 0 && pressing.span.partial.length === 0 && pressing.span.mixed === false, JSON.stringify(pressing?.span));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// The model's one fight presses a self-buff whenever it is ready; a window
+// recorded block by block may hold it at a fraction of its hits. The
+// 2026-10-13 Warrior's default window held Battle Shout at 6-7% of her base
+// attacks' hits where the fight holds it about 15% of the time, and nothing in
+// the ledger said so (RGE review, issue 4).
+group('verify: each pressed self-buff, and each control a rider is paid on, is named with the window\'s share beside the model\'s');
+if (on) try {
+  const { statusHits, bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-selfbuff-'));
+  const HEADER = 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra';
+
+  // --- the reader -------------------------------------------------------------------
+  {
+    const file = join(dir, 'status.csv');
+    const hit = (ts, who = 'Hero', target = 'Dummy#1') => ts + ',inflict,' + who + ',' + target + ',Swing,10,0,,,affinity=Physical;hits=1;tlvl=1';
+    const on_ = (ts, s, dur, ok_ = 1, who = 'Hero') => ts + ',status_on,' + who + ',' + who + ',' + s + ',,,1,,ok=' + ok_ + ';dur=' + dur + ';refresh_dur=' + dur;
+    const refresh = (ts, s, again) => ts + ',status_refresh,,Hero,' + s + ',,,1,,dur=' + again + ';refresh_dur=' + again;
+    const off = (ts, s) => ts + ',status_off,,Hero,' + s + ',,,1,,reason=End';
+    writeFileSync(file, [
+      HEADER,
+      // B up [1000, 6000): hits at 2000 and 5000 inside, 7000 outside; put
+      // up again at 8000 for 2 s and refreshed at 9000 for 5 s more (until
+      // 14000): 13000 inside, 15000 outside.
+      on_(1000, 'B', 5), hit(2000), hit(5000), hit(7000),
+      on_(8000, 'B', 2), refresh(9000, 'B', 5), hit(13000), hit(15000),
+      // C put up and taken off early: 16000-17000; the hit at 18000 outside.
+      on_(16000, 'C', 10), hit(16500), off(17000, 'C'), hit(18000),
+      // An application that did not take, another player's and another target's rows.
+      on_(19000, 'C', 10, 0), hit(19500), on_(19000, 'B', 10, 1, 'Other'), hit(19600, 'Other'), hit(19700, 'Hero', 'Crate#2'),
+      // A new boot of the game: nothing stands across it.
+      on_(20000, 'B', 30), '20500,session,,,bench-probe,10,,,,probe=v10', hit(21000),
+      '',
+    ].join('\n'));
+    const r = await statusHits(file, { source: 'Hero', target: 'Dummy', statuses: ['B', 'C'] });
+    ok('every hit of the actor on the target is counted', r.hits === 9, JSON.stringify(r));
+    ok('...a status by its own clock, renewed by a refresh: three of them under B', r.statuses.B.hits === 3, JSON.stringify(r.statuses.B));
+    ok('...and ended early by its off row: one under C, none after it, none for an application that did not take', r.statuses.C.hits === 1, JSON.stringify(r.statuses.C));
+    ok('...nothing across a new session', r.statuses.B.applications === 3, JSON.stringify(r.statuses.B));
+    const cut = await statusHits(file, { source: 'Hero', target: 'Dummy', statuses: ['B'], windows: [{ from: 1500, to: 6000 }] });
+    ok('a status put up before the window opened still counts at its hits inside it', cut.hits === 2 && cut.statuses.B.hits === 2 && cut.statuses.B.applications === 0, JSON.stringify(cut));
+  }
+
+  // --- the fight's side, by hand ------------------------------------------------------
+  {
+    const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'ClassSkill', costs: [] });
+    const buff = { status: 'Shout', name: 'Shout', from: 'S', duration: 5, affixes: [] };
+    const r = simulate({
+      rotation: { active: [{ prof: P('S', 20), source: 't', applies: { self: [buff], target: [] } }], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 40,
+      timedBuffs: [buff],
+    });
+    const s = (r.selfBuffs ?? []).find((x) => x.status === 'Shout');
+    near('a press on a 20 s cooldown putting up 5 s stands a quarter of a 40 s fight', s?.uptime ?? NaN, 10 / 40, 1e-9);
+    near('...over its two presses', s?.casts ?? NaN, 2, 1e-9);
+  }
+
+  // --- the command ----------------------------------------------------------------------
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const apt = engine.cat.classes.find((c) => c.unit === 'Warrior').aptitude;
+  const gear = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet']
+    .map((slot) => engine.cat.candidates(slot, { aptitude: apt, charLevel: 25 })[0]).filter(Boolean);
+  const l = emptyLoadout(cat, 'Warrior', 25);
+  l.gear.Slot_Weapon1 = { item: gear[0].item.id, rarity: gear[0].rarity, stars: 0, level: 25 };
+  engine.plan.pruneSelection(l);
+  const rot = engine.plan.resolve(l, 3);
+  const chainId = rot.filler?.[0]?.prof.id ?? null;
+  const ev = engine.evaluate(l, { rank: 3, target: engine.combat.foe('Dummy', 25, 1) });
+  const buffOf = (id) => (ev.buffs ?? []).find((b) => b.from === id && b.duration > 0 && b.trigger?.on === 'cast');
+  const buffId = (rot.active ?? []).find((a) => buffOf(a.prof.id))?.prof.id ?? null;
+  const status = buffId ? buffOf(buffId).status : null;
+  ok('the synthetic build has a chain and a press that buffs, and the fight holds the buff part of the time',
+    !!chainId && !!status && (ev.throughput.selfBuffs ?? []).some((b) => b.status === status && b.uptime > 0 && b.uptime < 1),
+    JSON.stringify([chainId, buffId, status, ev.throughput.selfBuffs]));
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const S = 1000;
+  const hit = (ts) => ts + ',inflict,Tester,Dummy#3,' + chainId + ',30,0,,,affinity=Physical;hits=1;tlvl=1';
+  const log = join(dir, 'buff.csv');
+  writeFileSync(log, [
+    HEADER,
+    t0 + ',session,,,bench-probe,10,,,,probe=v10;boot_bytes=' + boot.bytes + ';boot_mtime_ms=' + Math.floor(boot.mtimeMs / 1000) * 1000,
+    t0 + 500 + ',snap,Tester,,,,,,,level=25;key=k1',
+    ...gear.map((g) => (t0 + 500) + ',snap_gear,Tester,,' + g.item.id + ',,,,,upgrade=0;rarity=' + g.rarity + ';level=25'),
+    // Twenty swings a second apart; the buff pressed once, standing at two of
+    // them (the log is in time order, as the probe writes it).
+    hit(t0 + S),
+    (t0 + 2 * S - 100) + ',press,Tester,T:Dummy#3,' + buffId + ',,,,,kind=' + buffId,
+    (t0 + 2 * S - 50) + ',status_on,Tester,Tester,' + status + ',,,1,,ok=1;dur=1.5;refresh_dur=1.5',
+    ...Array.from({ length: 19 }, (_, i) => hit(t0 + (i + 2) * S)),
+    '',
+  ].join('\n'));
+  const bench = (...args) => spawnSync(process.execPath,
+    [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
+  const run = bench('--json');
+  let j = null; try { j = JSON.parse(run.stdout); } catch { j = null; }
+  const b = j?.selfBuffs?.find((x) => x.status === status);
+  ok('the ledger names the buff with the hits it stood at in the window', run.status === 0 && b?.hits === 2 && b.of === 20 && Math.abs(b.capture - 0.1) < 1e-12,
+    JSON.stringify(j?.selfBuffs ?? run.stderr.slice(-300)));
+  ok('...beside the share of the model\'s fight it stood', b?.model > 0 && b.model < 1, JSON.stringify(b));
+  const text = bench().stdout;
+  const name = engine.cdb.byId('skill').get(status)?.texts?.name ?? status;
+  ok('...printed above the table, by the game\'s name', new RegExp(`PRESSED SELF-BUFFS[^\\n]*${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} stood at 10\\.0% of the window's hits \\(2 of 20, 1 application\\)`).test(text)
+    && text.indexOf('PRESSED SELF-BUFFS') < text.indexOf('SKILL  '), text.split('\n').filter((x) => /PRESSED/.test(x)).join(' | '));
+
+  // --- a control on the target, the same way ------------------------------------------
+  // A rider paid only on a controlled target (Domination, on every hit) makes
+  // each line it rides a mix of hits inside a control and outside; the ledger
+  // names it with the model's count and the window's - the window's off the
+  // target's own status rows, whoever applied them.
+  {
+    const l2 = emptyLoadout(cat, 'Warrior', 25);
+    l2.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Epic', stars: 4, level: 25 };
+    engine.plan.pruneSelection(l2);
+    const rot2 = engine.plan.resolve(l2, 3);
+    const dom = (rot2.ownerRiders ?? []).find((rd) => rd.gate === 'cc');
+    const swing = rot2.filler?.[0]?.prof.id;
+    ok('(Judgement at rank 3 holds an owner-wide rider on a controlled target)', !!dom && !!swing, JSON.stringify(rot2.ownerRiders));
+    const r = await statusHits((() => {
+      const f = join(dir, 'stun-target.csv');
+      writeFileSync(f, [HEADER,
+        '1000,status_on,Other,Dummy#3,Stun,,,1,,ok=1;dur=1;refresh_dur=1',
+        '1300,inflict,Hero,Dummy#3,Swing,10,0,,,affinity=Physical;hits=1;tlvl=1',
+        '1400,inflict,Hero,Dummy#4,Swing,10,0,,,affinity=Physical;hits=1;tlvl=1',
+        '2500,inflict,Hero,Dummy#3,Swing,10,0,,,affinity=Physical;hits=1;tlvl=1',
+        ''].join('\n'));
+      return f;
+    })(), { source: 'Hero', target: 'Dummy', statuses: ['Stun'], on: 'target' });
+    ok('the reader counts a hit on the instance wearing the control, whoever put it there, and not one beside it',
+      r.hits === 3 && r.any === 1 && r.bySkill.Swing?.any === 1 && r.bySkill.Swing.hits === 3, JSON.stringify(r));
+    const log2 = join(dir, 'control.csv');
+    const gear2 = ['Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet']
+      .map((slot) => engine.cat.candidates(slot, { aptitude: apt, charLevel: 25 })[0]).filter(Boolean);
+    writeFileSync(log2, [
+      HEADER,
+      t0 + ',session,,,bench-probe,10,,,,probe=v10;boot_bytes=' + boot.bytes + ';boot_mtime_ms=' + Math.floor(boot.mtimeMs / 1000) * 1000,
+      t0 + 500 + ',snap,Tester,,,,,,,level=25;key=k1',
+      (t0 + 500) + ',snap_gear,Tester,,GA_Craft,,,,,upgrade=0;rarity=Epic;level=25',
+      ...gear2.map((g) => (t0 + 500) + ',snap_gear,Tester,,' + g.item.id + ',,,,,upgrade=0;rarity=' + g.rarity + ';level=25'),
+      // Four swings; a stun on the dummy stands at the second only.
+      (t0 + 1 * S) + ',inflict,Tester,Dummy#3,' + swing + ',30,0,,,affinity=Physical;hits=1;tlvl=1',
+      (t0 + 2 * S - 100) + ',status_on,Tester,Dummy#3,Stun,,,1,,ok=1;dur=0.5;refresh_dur=0.5',
+      (t0 + 2 * S) + ',inflict,Tester,Dummy#3,' + swing + ',30,0,,,affinity=Physical;hits=1;tlvl=1',
+      (t0 + 3 * S) + ',inflict,Tester,Dummy#3,' + swing + ',30,0,,,affinity=Physical;hits=1;tlvl=1',
+      (t0 + 4 * S) + ',inflict,Tester,Dummy#3,' + swing + ',30,0,,,affinity=Physical;hits=1;tlvl=1',
+      '',
+    ].join('\n'));
+    const run2 = spawnSync(process.execPath,
+      [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log2, '--target', 'Dummy', '--json'],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
+    let j2 = null; try { j2 = JSON.parse(run2.stdout); } catch { j2 = null; }
+    const mix = (j2?.stateMixes ?? []).find((m) => m.kind === 'control');
+    const ln = mix?.lines?.find((x) => x.id === swing);
+    ok('the ledger names the rider and the lines it rides, the window\'s count off the dummy\'s own rows',
+      mix?.name === dom.name && ln?.window?.hits === 4 && ln.window.under === 1 && ln.hits > 0 && ln.under >= 0 && ln.under <= ln.hits,
+      JSON.stringify(mix ?? run2.stderr.slice(-300)));
+  }
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
@@ -22048,8 +25968,11 @@ if (on) try {
   const target = eng.combat.foe('none', 25);
   const all = Array.from({ length: pool.slots }, () => buffing);
   const one = [buffing, ...Array.from({ length: pool.slots - 1 }, () => hitting)];
-  const evAll = eng.evaluate(mage(all), { rank: 3, target, fight: 30 });
-  const evOne = eng.evaluate(mage(one), { rank: 3, target, fight: 30 });
+  // (24 s: thirty took one copy to 7 of 20 once Chaos Bolts rolled its reset
+  // on every bolt - one more press of the Imps, one more trigger - and three
+  // copies past the cap.)
+  const evAll = eng.evaluate(mage(all), { rank: 3, target, fight: 24 });
+  const evOne = eng.evaluate(mage(one), { rank: 3, target, fight: 24 });
   ok('with no damage conduit slotted there is no conduit line', !evAll.throughput.lines.some((x) => x.id === hitting));
   ok('...and the trigger events are still counted', evAll.throughput.conduitEvents > 0, String(evAll.throughput.conduitEvents));
   near('...the same events a damage conduit rides', evAll.throughput.conduitEvents, evOne.throughput.conduitEvents, 1e-9);
@@ -22216,7 +26139,14 @@ if (on) try {
 // the arm hold in sim.mjs.
 group('the arsenal inversion stays fixed');
 if (on) try {
-  const eng = createEngine();
+  // On the authored clock (--fps 0), where the case was reproduced and fixed.
+  // The frame each cast carries moves every phase of this timeline: Legendary
+  // over Epic reads +7.5% at 0 frames a second, +4.2 at 30, +0.1 at 55, -3.2 at
+  // 60, -0.5 at 75, +3.0 at 102, +6.0 at 120 - the quantisation above, the
+  // presses landing elsewhere. At 60 it IS this case's arms rerouted (10 of the
+  // Legendary's 19 on Riptide against the Epic's 7), past a hold whose horizon
+  // no single widening fixes; the audit carries it (below).
+  const eng = createEngine({ assume: { fps: 0 } });
   const target = eng.combat.foe('boss', 25);
   const kit = () => {
     const l = emptyLoadout(eng.cat, 'Mage', 25);
@@ -22254,6 +26184,24 @@ if (on) try {
   const legFlat = dps('Legendary', 2), epiFlat = dps('Epic', 2);
   ok('...and already did at matched cooldown, on the sheet alone',
     legFlat >= epiFlat - 1e-9, `${legFlat.toFixed(4)} vs ${epiFlat.toFixed(4)}`);
+  // At the DEFAULT frame rate the same kit reads the other way (the arms
+  // rerouted again, past the hold's horizon - the audit's entry on the one
+  // timeline has the sweep). Held both ways: while it reads inverted the
+  // audit must say so, and once it does not the entry must go.
+  const def = createEngine({ quiet: true });
+  const dpsAt = (e, rarity, stars) => {
+    const l = kit();
+    l.gear.Slot_Weapon2 = { item: 'Staff_Censer', rarity, stars };
+    e.plan.pruneSelection(l);
+    return e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps;
+  };
+  const leg60 = dpsAt(def, 'Legendary', 5), epi60 = dpsAt(def, 'Epic', 4);
+  const phase = def.audit.find((a) => /the fight is ONE deterministic timeline/.test(a.what));
+  ok('at the default frame rate the Legendary reads under the Epic only while the audit says so',
+    leg60 >= epi60 - 1e-9 || (phase?.severity === 'assumption' && phase.why.includes('Censer of Wool Hollow')),
+    `${leg60.toFixed(4)} vs ${epi60.toFixed(4)}`);
+  ok('...and the audit stops saying so once it does not', !(leg60 >= epi60 - 1e-9) || !/arsenal reads [\d.]+% under/.test(phase?.what ?? ''),
+    `${leg60.toFixed(4)} vs ${epi60.toFixed(4)}`);
 } catch (e) { crashed(e); }
 
 // --- a summoner is worth its pets ------------------------------------------
@@ -22383,6 +26331,151 @@ if (on) try {
   ok('...and is not a skill anybody presses',
     !(r.rotation.active ?? []).some((a) => a.prof.id === 'Trinket_Bee'),
     (r.rotation.active ?? []).map((a) => a.prof.id).join(', '));
+} catch (e) { crashed(e); }
+
+// --- two onUseSkill readers, held to the compiled twins ------------------------
+// GameObject.doUseSkill@4651 raises onUseSkill on every owner script on every
+// use, and the bench reads two of its shapes off the hscript TEXT: Eternal
+// Flower Heart's roll (skills.mjs summonTriggerOf, `onUseSkill ... isWeaponSkill
+// ... checkProba(vars.x)`) and Royal Severance's Bladeleaf (riderShape for its
+// onSkillProc, otherSpendOf for its onUseSkill). The text is what a patch
+// edits; the bytecode is what runs. Re-read on build 25959898:
+// Trinket_Bee.onUseSkill@45902 op 3 BaseSkill.isWeaponSkill@6161, op 13
+// ScriptBase.checkProba@6619, op 18 SkillScript.playStep@6836;
+// DS_Bladeleaf_Combo_Status.onSkillProc@44594 op 3 isWeaponSkill, op 15 the
+// dmgMult write, op 17 SkillScript.stop@6827; DS_Bladeleaf_Combo_Status.onUseSkill@44598
+// op 3 BaseSkill.isSignature@6159, op 11 BaseSkill.fireProjectiles@6246, op 20
+// Status.consume@15836. A patch that moves a twin away from its text fails here
+// before a reader prices the text's version of it.
+group('two onUseSkill readers are held to the compiled twins: Eternal Flower Heart and Bladeleaf');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const code = readHlb(requireBoot([]));
+  const fnOf = (name) => code.functions.find((f) => code.nameOf(f.findex) === name);
+  // The callees of a function, in op order, by name.
+  const calls = (name) => (fnOf(name)?.ops ?? []).filter((o) => /^Call[0-4N]$/.test(o.op))
+    .map((o) => code.nameOf(o.args[1]) ?? '');
+  const inOrder = (seq, want) => { let i = 0; for (const n of seq) if (i < want.length && n.endsWith(want[i])) i++; return i === want.length; };
+  const bee = calls('script.skills.Trinket_Bee.onUseSkill');
+  ok('Eternal Flower Heart\'s twin: a weapon-skill test, then a roll, then the summon step', inOrder(bee, ['.isWeaponSkill', '.checkProba', '.playStep']), bee.join(' > '));
+  const proc = calls('script.skills.DS_Bladeleaf_Combo_Status.onSkillProc');
+  const procOps = fnOf('script.skills.DS_Bladeleaf_Combo_Status.onSkillProc')?.ops ?? [];
+  ok('Bladeleaf\'s onSkillProc twin: a weapon-skill test, a context write, a stop', inOrder(proc, ['.isWeaponSkill', '.stop'])
+    && procOps.some((o) => o.op === 'SetField'), proc.join(' > '));
+  const use = calls('script.skills.DS_Bladeleaf_Combo_Status.onUseSkill');
+  ok('Bladeleaf\'s onUseSkill twin: a signature test, the volley, the consume', inOrder(use, ['.isSignature', '.fireProjectiles', '.consume']), use.join(' > '));
+
+  // What the readers make of it on a Bladeleaf main hand.
+  const blade = eng.cat.items.find((i) => (i.skills ?? []).includes('DS_Bladeleaf_Combo'));
+  const l = emptyLoadout(eng.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: blade.id, rarity: 'Legendary', stars: 5 };
+  eng.plan.pruneSelection(l);
+  const r = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 });
+  const reg = (r.rotation.wsRiders ?? []).find((w) => w.status === 'DS_Bladeleaf_Combo_Status');
+  const row = eng.cdb.byId('skill').get('DS_Bladeleaf_Combo_Status');
+  ok('the register is priced at the row\'s +var1 for the next weapon skill, armed by the finisher', reg && Math.abs(reg.amount - row.vars.var1) < 1e-9 && reg.armedBy === 'combo',
+    JSON.stringify(reg ?? null));
+  const capAt3 = (row.props.rankOverride ?? []).filter((o) => (o.minRank ?? 0) <= 3 && o.props?.maxStacks != null).map((o) => o.props.maxStacks).pop() ?? row.props.status.maxStacks;
+  ok('...its second spender is read: on a signature, the stacks it holds, to the rank\'s cap', reg?.otherSpend?.by === 'signature' && reg.otherSpend.cap === capAt3,
+    JSON.stringify(reg?.otherSpend ?? null));
+  // The volley was named as not priced; the fight plays it now (the group
+  // after this one), so it is a line, and no longer in what is not scored.
+  const gap = (r.throughput.unmodelled ?? []).find((g) => g.id === 'DS_Bladeleaf_Combo_Status');
+  const vol = r.throughput.lines.find((x) => x.id === 'DS_Bladeleaf_Combo_Status');
+  ok('...and played: a line of the fight, off the projectile\'s own row, no longer named as not priced', !gap && vol?.total.damage > 0
+    && reg.otherSpend.hits.some((h) => h.affinity === 'Magic' && h.scaling.map((x) => `${x.ratio} x ${x.atb}`).join(' + ') === '0.35 x Strength + 0.35 x Intellect')
+    && vol.why.includes(`up to ${capAt3}`), JSON.stringify({ gap: gap?.why ?? null, line: vol?.why ?? null }));
+} catch (e) { crashed(e); }
+
+// --- a register's second spender is played: Bladeleaf's volley ------------------
+// Royal Severance's finisher puts a stack of Bladeleaf on you (onFirstHit), up
+// to the rank's cap, each one projectile hovering; the next weapon skill takes
+// +50% and ends it (onSkillProc ... stop), a Signature press fires every
+// projectile at the target and consumes it (onUseSkill: isSignature,
+// fireProjectiles, consume), and the status's life is its row's 6 s, put back
+// by each stack. The fight held the register as a flag spent by weapon skills
+// only; it keeps the count now and plays both spenders. MEASURED 2026-10-13 on
+// one other player's Bladeleaf: one projectile row a stack on every consume
+// but one, 43-49 each.
+group('a register\'s second spender is played: Bladeleaf\'s stacks, fired by a Signature press');
+if (on) try {
+  const P = (id, type, occ, extra = {}) => ({ id, name: id, cooldown: 0, occupancy: occ, charges: 1, isCombo: false, type, ...extra });
+  const act = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const vprof = P('Volley', null, 0, { isStatusTick: true });
+  const reg = { amount: 0.5, level: 'ctx', forcedCrit: false, status: 'Volley', from: 'Fin', armedBy: 'combo',
+    otherSpend: { by: 'signature', cap: 4, hits: [], prof: vprof, perArm: 1, perHit: 0, duration: 6, armerName: 'Fin' } };
+  const play = (actives, extra = {}) => simulate({
+    rotation: {
+      active: actives.map(act),
+      filler: [{ prof: { ...P('Swing', 'Attack', 1), isFiller: true }, applies: { self: [], target: [] } },
+        { prof: { ...P('Fin', 'AttackCombo', 1), isFiller: true, isCombo: true }, applies: { self: [], target: [] } }],
+      triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, wsRiders: [reg],
+    },
+    cast: (prof, st, xr) => ({ damage: prof.id === 'Volley' ? 7 : prof.id === 'WS' ? 10 * (1 + (xr?.add ?? 0)) : 1, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30, ...extra,
+  });
+  const line = (r, id) => r.lines.find((x) => x.id === id);
+  // By hand: the Signature (5 s) at 0, 5, 10, 15, 20, 25; the chain between
+  // lays two stacks each time (finishers at 2 and 4, 7 and 9, ...), so the
+  // five presses after the first fire 2 each: 10 projectiles of 7.
+  const r = play([{ ...P('Sig', 'SignatureSkill', 1), cooldown: 5 }]);
+  ok('each Signature press fires the stacks the finishers laid since the last: 5 volleys, 10 projectiles, by hand',
+    line(r, 'Volley')?.hits === 10 && Math.abs(line(r, 'Volley').total.damage - 70) < 1e-9 && /5 volleys of 2/.test(line(r, 'Volley').why),
+    JSON.stringify(line(r, 'Volley') ?? null));
+  // The stacks are capped at the rank's count: a 9 s Signature finds four.
+  const capped = play([{ ...P('Sig', 'SignatureSkill', 1), cooldown: 9 }]);
+  ok('...never more than the cap: a press 9 s apart finds 4, not 4.5', line(capped, 'Volley')?.hits === 12, JSON.stringify(line(capped, 'Volley')?.why ?? null));
+  // The next weapon skill takes its +50% and ends them first: no volley at all.
+  const ws = play([{ ...P('WS', 'WeaponSkill', 1), cooldown: 5 }, { ...P('Sig', 'SignatureSkill', 1), cooldown: 5 }]);
+  ok('a weapon skill pressed first takes the +50% and the stacks go with it', !line(ws, 'Volley') && line(ws, 'WS').total.damage > 10 * line(ws, 'WS').casts,
+    `${line(ws, 'WS')?.total.damage} over ${line(ws, 'WS')?.casts} casts`);
+  // The status's life: finishers at 1 and 3 (stacks to 9 s), then a 3 s or a
+  // 10 s press of something else, then the Signature: at 7 the two stacks are
+  // there, at 14 they ran out at 9.
+  const pol = (s) => {
+    const idx = (id) => s.ready.find((k) => s.actives[k].prof.id === id) ?? -1;
+    if (s.t >= 3.5 && idx('Long') >= 0) return idx('Long');
+    return s.t >= 4.5 ? idx('Sig') : -1;
+  };
+  const life = (occ) => play([{ ...P('Long', 'ClassSkill', occ), cooldown: 100 }, { ...P('Sig', 'SignatureSkill', 1), cooldown: 100 }], { policy: pol });
+  ok('the stacks live the status\'s 6 s from the last one laid: fired at 7, gone by 14', line(life(3), 'Volley')?.hits === 2 && !line(life(10), 'Volley'),
+    `${line(life(3), 'Volley')?.hits} / ${line(life(10), 'Volley')?.hits}`);
+  // ...and so does a register with no second spender whose status has a life
+  // (Demonic Bite's, Killer Instinct's): the same schedule with a weapon skill
+  // where the Signature was - armed at 1 and 3, so at 7 it takes the +50% and
+  // at 14 it does not.
+  {
+    const plainReg = { amount: 0.5, level: 'ctx', forcedCrit: false, status: 'R', from: 'Fin', armedBy: 'combo', life: 6 };
+    const polWs = (s) => {
+      const idx = (id) => s.ready.find((k) => s.actives[k].prof.id === id) ?? -1;
+      if (s.t >= 3.5 && idx('Long') >= 0) return idx('Long');
+      return s.t >= 4.5 ? idx('WS') : -1;
+    };
+    const runWs = (occ) => simulate({
+      rotation: {
+        active: [act({ ...P('Long', 'ClassSkill', occ), cooldown: 100 }), act({ ...P('WS', 'WeaponSkill', 1), cooldown: 100 })],
+        filler: [{ prof: { ...P('Swing', 'Attack', 1), isFiller: true }, applies: { self: [], target: [] } },
+          { prof: { ...P('Fin', 'AttackCombo', 1), isFiller: true, isCombo: true }, applies: { self: [], target: [] } }],
+        triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, wsRiders: [plainReg],
+      },
+      cast: (prof, st, xr) => ({ damage: prof.id === 'WS' ? 10 * (1 + (xr?.add ?? 0)) : 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30, policy: polWs,
+    }).lines.find((x) => x.id === 'WS')?.total.damage;
+    ok('a register with no second spender runs out with its status\'s life too: +50% at 7, nothing at 14', runWs(3) === 15 && runWs(10) === 10,
+      `${runWs(3)} / ${runWs(10)}`);
+  }
+  // The real row: the reader hands the fight the count, the life and the projectile.
+  const eng = createEngine({ quiet: true });
+  const blade = eng.cat.items.find((i) => (i.skills ?? []).includes('DS_Bladeleaf_Combo'));
+  const l = emptyLoadout(eng.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: blade.id, rarity: 'Legendary', stars: 5 };
+  eng.plan.pruneSelection(l);
+  const ev = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 });
+  const os = (ev.rotation.wsRiders ?? []).find((w) => w.status === 'DS_Bladeleaf_Combo_Status')?.otherSpend;
+  const row = eng.cdb.byId('skill').get('DS_Bladeleaf_Combo_Status');
+  ok('off the rows: one stack a finisher, the rank-3 roll per hit, the status\'s life', os?.perArm === 1
+    && os.perHit === eng.combat.profile('DS_Bladeleaf_Combo', 3).vars.chance && os.duration === row.duration && os.prof?.id === row.id,
+    JSON.stringify(os ? { perArm: os.perArm, perHit: os.perHit, duration: os.duration } : null));
 } catch (e) { crashed(e); }
 
 // --- a summon's hit reaches its owner through the proxy hooks ----------------
@@ -22850,8 +26943,9 @@ if (on) try {
 // `status.stacks >= status.getMaxStacks()` - and was refused for a question
 // about live state while the same evaluation listed Cascade among the buffs at
 // its cap. The hasStatusMaxStacked spelling of that question was already an
-// answered assumption; this is the same answer.
-group('a counter the build fills itself is taken as full');
+// answered assumption; this is the same answer. Since the fight counts
+// Cascade, the answer is its count, not "full from the first second".
+group('a counter the build fills itself is asked of the fight\'s own count');
 if (on) try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
@@ -22876,7 +26970,15 @@ if (on) try {
   ok('...and is no longer refused', !(ev.throughput.unmodelled ?? []).some((u) => u.id === axe.id));
   const line = ev.throughput.lines.find((x) => x.id === axe.id);
   const chainHits = ev.throughput.lines.filter((x) => x.kind === 'filler').reduce((a, x) => a + (x.hits ?? 0), 0);
-  near('one axe per roll that lands: chance x the chain\'s hits', line.hits, chainHits * axe.vars.chance, chainHits * 0.02);
+  // ...on the hits at which the fight's own count of Cascade stands at five:
+  // short of every hit by the ramp to the fifth finisher, about cap / n of
+  // the fight for n finishers (a hit before the first finisher rolls nothing
+  // either, a finisher's own hits roll at the stack it lays).
+  const cascade = (ev.throughput.stackBuffs ?? []).find((s) => /getStatus\(Skill\.(\w+)\)/.exec(axe.script)?.[1] === s.status);
+  const nFin = cascade?.applications ?? 0;
+  const ratio = line.hits / (chainHits * axe.vars.chance);
+  ok('one axe per roll that lands at the cap: chance x the chain\'s hits, less the ramp to the fifth finisher',
+    !!cascade && nFin > 10 && ratio < 1 - (cascade.cap - 2) / nFin && ratio > 1 - (cascade.cap + 1) / nFin, `${ratio} over ${nFin} finishers`);
   ok('below that rank the passive is not held at all',
     !fins(granted.minRank - 1).rotation.triggered.some((t) => t.prof.id === axe.id));
   // A counter NOTHING in the build fills stays the live-state question it is.
@@ -22887,6 +26989,43 @@ if (on) try {
   })(), 3);
   ok('a max-stack guard on a status nothing here applies is still a refusal',
     !naked.triggered.some((t) => t.prof.id === axe.id));
+} catch (e) { crashed(e); }
+
+// A rider that rolls only while its owner's status stands at its cap
+// (`capOf`), asked of the fight's own count. By hand: links of half a second,
+// A B C, the finisher C laying one stack of a cap-3, ten-second status, and a
+// rider of chance 1 on every link. The third finisher (the ninth link) lays
+// the third stack before its own hits roll, so the rider plays from there.
+group('a rider gated on its owner\'s stack cap plays where the fight\'s count is at the cap');
+if (on) try {
+  const link = (id, isCombo) => ({ prof: { id, name: id, cooldown: 0, occupancy: 0.5, charges: 1, isCombo, isFiller: true, type: isCombo ? 'AttackCombo' : 'Attack', costs: [] }, source: 't', applies: { self: [], target: [] } });
+  const SB = (o) => ({ status: 'S', from: 'C', name: 'S', cap: 3, duration: 10, on: 'cast', per: 'cast', chance: 1, affixes: [], ...o });
+  const run = ({ capOf, sb = SB({}), fight = 30, fights = 1 }) => {
+    const r = simulate({
+      rotation: { active: [], filler: [link('A', false), link('B', false), link('C', true)], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+        triggered: [{ prof: { id: 'Axe', name: 'Axe', cooldown: 0, occupancy: 0, charges: 1, isCombo: false, type: 'Passive', costs: [] }, source: 't',
+          rule: { kind: 'per-attack-or-combo', chance: 1, ...(capOf ? { capOf } : {}) } }] },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight, fights, stackBuffs: [sb],
+      policy: ({ ready }) => ready[0] ?? -1,
+    });
+    const swings = ['A', 'B', 'C'].reduce((n, id) => n + (r.lines.find((x) => x.id === id)?.hits ?? 0), 0);
+    return { axes: r.lines.find((x) => x.id === 'Axe')?.total?.damage ?? 0, swings };
+  };
+  const free = run({});
+  ok('ungated, it plays on every link', free.swings > 30 && Math.abs(free.axes - free.swings) < 1e-9, JSON.stringify(free));
+  const gated = run({ capOf: 'S' });
+  near('gated on the cap, it plays from the third finisher on: every link but the first eight', gated.axes, gated.swings - 8, 1e-9);
+  near('...and a status the fight does not count is taken as full', run({ capOf: 'T' }).axes, free.swings, 1e-9);
+  // A stack that LAPSES: two seconds of life and a finisher every 1.5 s keeps
+  // it - a 1 s life does not, and the cap of 3 is never reached.
+  near('a stack that lapses before the next finisher never reaches the cap, and the rider never plays', run({ capOf: 'S', sb: SB({ duration: 1 }) }).axes, 0, 1e-9);
+  // ...and a rolled stack: the deterministic count's mass at the cap is the
+  // rolled fights' mean.
+  const sb = SB({ chance: 0.5, duration: 4 });
+  const det = run({ capOf: 'S', sb, fight: 200 }).axes;
+  const mc = run({ capOf: 'S', sb, fight: 200, fights: 300 }).axes;
+  ok('a rolled stack: the rider plays on part of the links, as often as the rolled fights say', det > 0 && det < free.swings * 200 / 30 && Math.abs(det / mc - 1) < 0.03, `${det} / ${mc}`);
 } catch (e) { crashed(e); }
 
 // --- one hook, one count ------------------------------------------------------------
@@ -22983,8 +27122,15 @@ if (on) try {
   ok('the finisher lands more than one hit a press, so the two counts differ', fin.hits > presses * 1.5, `${fin.hits} hits, ${presses} presses`);
   const a = rule(own.id), b = rule(`${played.id}#Attack`);
   ok('both rules are per hit', a?.perHit === true && b?.perHit === true, JSON.stringify([a, b]));
-  near('the row that rolls for itself is counted on every hit of every swing it names',
-    line(own.id).hits, a.chance * fillers.reduce((s, x) => s + x.hits, 0), 1);
+  // (It rolls only while Cascade stands at its cap, which the fight counts:
+  // every hit short of the ramp to the fifth finisher, about cap / n of the
+  // fight for n finishers. Counted per swing instead of per hit, it would sit
+  // a finisher's second hit in every chain round lower than that band.)
+  const cascade = (ev.throughput.stackBuffs ?? []).find((s) => /getStatus\(Skill\.(\w+)\)/.exec(own.script)?.[1] === s.status);
+  const nFin = cascade?.applications ?? 0;
+  const ratio = line(own.id).hits / (a.chance * fillers.reduce((s, x) => s + x.hits, 0));
+  ok('the row that rolls for itself is counted on every hit of every swing it names, at its counter\'s cap',
+    !!cascade && nFin > 10 && ratio < 1 - (cascade.cap - 2) / nFin && ratio > 1 - (cascade.cap + 1) / nFin, `${ratio} over ${nFin} finishers`);
   near('the step the script plays is counted on every hit of the finisher',
     line(`${played.id}#Attack`).hits, b.chance * fin.hits, 1);
   ok('...and says so', /every hit the swing lands/.test(a.why) && /every hit the swing lands/.test(b.why), `${a.why} | ${b.why}`);
@@ -23311,8 +27457,22 @@ if (on) try {
         && (x.says === 'shield-wearer' ? r.refused.kind === 'no rate' && /shield/.test(r.refused.why) : /area/.test(r.refused.why)),
       JSON.stringify(r.refused));
   }
-  ok('...and at least one of each is refused under its own sentence',
-    of('shield-wearer').some((x) => readAs(x)?.refused) && of('area-unit').some((x) => readAs(x)?.refused));
+  ok('...and a unit entering an area is refused under its own sentence', of('area-unit').some((x) => readAs(x)?.refused));
+  // A shield's wearer is YOU: onShield is raised on the scripts of the unit
+  // that wears the shield (Status.setShield@15840 hands it to `this.owner`'s
+  // GameObject.onSkillScripts@4624), so the status is yours, applied each
+  // time a shield is set on you - by the function, and by the capture's 70
+  // Water Veils on the hero who held the Book.
+  const setShield = disasm(code, fn('st.skill.Status.setShield')?.findex ?? -1);
+  const ownerCall = /r(\d+) = this\.owner[\s\S]*?r\d+ = r\1\.proto(\d+)\(r\d+, r\d+\)/.exec(setShield);
+  const goProto = code.types.find((t) => t.name === 'ent.GameObject')?.protos?.find((p) => p.pindex === Number(ownerCall?.[2]));
+  ok('Status.setShield hands onShield to the scripts of the status\'s owner',
+    !!ownerCall && goProto?.name === 'onSkillScripts', `${ownerCall?.[0] ?? setShield.slice(0, 400)} -> ${goProto?.name}`);
+  for (const x of of('shield-wearer')) {
+    const r = readAs(x);
+    ok(`${label(x)}: the wearer of the shield is you, and it is yours each time a shield is set on you`,
+      r?.applied.to === 'Self' && r.applied.trigger?.on === 'shield' && !r.refused, JSON.stringify(r?.refused ?? r?.applied ?? null));
+  }
   // Everything the kind still holds is one of the two the sentence names, or a
   // row no hero can hold (a creature's script naming its own kind).
   const heroRows = new Set([...cat.items.flatMap((i) => i.skills ?? []), ...cat.infusions.keys(),
@@ -23386,8 +27546,12 @@ if (on) try {
     ok(`${nameOf(partyHost)} slotted: the build is told nothing about where it lands - it is pressed, and its status is the caster's`,
       !told(partyHost).some((u) => /lands on/.test(u.kind ?? '')) && (ev.throughput.lines.find((x) => x.id === partyHost)?.casts ?? 0) > 0,
       told(partyHost).map((u) => u.kind).join(','));
-    ok(`${nameOf(shieldHost)}: told there is no rate for a shield going on`, told(shieldHost).some((u) => u.kind === 'no rate' && /shield/.test(u.why)),
-      told(shieldHost).map((u) => `[${u.kind}] ${u.why}`).join(' | '));
+    // Its heal is a line of the fight, put up by the shields the build sets
+    // on the hero, and nothing says it has no rate.
+    const veil = ev.throughput.lines.find((x) => x.kind === 'over time' && x.source === shieldHost);
+    ok(`${nameOf(shieldHost)}: its heal is a line of the fight, put up each time a shield is set on you`,
+      veil?.total.heal > 0 && /each time a shield is set on you/.test(veil.why ?? '') && !told(shieldHost).some((u) => u.kind === 'no rate'),
+      JSON.stringify(veil ?? null) + ' ' + told(shieldHost).map((u) => `[${u.kind}] ${u.why}`).join(' | '));
     ok('nothing in that build is told it lands on an ally', !(ev.throughput.unmodelled ?? []).some((u) => u.kind === 'lands on an ally'));
     const printed = skillsBlock(eng, l, ev, { verbose: true }).replace(/\x1b\[[0-9;]*m/g, '');
     ok('the printed list has no kind for a party any more: the status is in the number',
@@ -23411,13 +27575,90 @@ if (on) try {
     }
   }
   // The audit: the party status is the caster's, by the read and the rows;
-  // the shield-wearer's heal is still open, with what would price it.
+  // the shield-wearer's heal is priced on the fight's shields, by the read
+  // and the rows.
   ok('the audit says the party status is the caster\'s, by the function and the capture\'s rows',
     eng.audit.some((a) => a.severity === 'assumption' && /hands to the caster's whole party is the caster's/.test(a.what)
       && /getPartyHeroesWithinRange@\d+/.test(a.why) && /33 on the hero who cast it/.test(a.why) && /NOT PRICED: what it does for the other heroes/.test(a.why)));
-  ok('...and holds the heal a shield\'s wearer is handed as open, with what would price it',
-    eng.audit.some((a) => a.severity === 'unmodelled' && /whoever wears a shield has no rate/.test(a.what)
-      && /onShield/.test(a.why) && /What would price it/.test(a.why)));
+  ok('...and that the heal a shield\'s wearer is handed is yours, for every shield set on you, by the function and the rows',
+    eng.audit.some((a) => a.severity === 'assumption' && /heals you for every shield set on you/.test(a.what)
+      && /Status\.setShield@\d+/.test(a.why) && /70 on the hero who/.test(a.why) && /LEFT OUT/.test(a.why)));
+} catch (e) { crashed(e); }
+
+// --- a shield set on you is an event --------------------------------------------
+// onShield is raised on the scripts of the unit that wears the shield, so what a
+// script of yours hands out from it rides every shield the fight sets on you:
+// Water Veil's heal over time, on a roll of vars.chance (1 from rank 2). The
+// fight raised no such event and the heal had no rate. Held on a fight built by
+// hand (a press that shields, at two chances, and one that does not), and on
+// the Book itself.
+group('a shield set on you is an event: what onShield hands you is put up once for each');
+if (on) try {
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const run = (shield, chance) => simulate({
+    rotation: {
+      active: [{ prof: P('Sh', 10), source: 't', applies: { self: [], target: [] } }],
+      filler: [{ prof: { ...P('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+      dots: [{ status: 'V', name: 'V', from: 'Veil', fromName: 'Veil', to: 'Self', on: 'shield', chance, duration: 4, tick: 2, stacks: 1,
+        scaleByStacks: false, types: ['Buff'], prof: { id: 'V', effects: [] }, trigger: { on: 'shield', chance } }],
+    },
+    cast: (p) => ({ damage: 1, heal: 0, shield: p.id === 'Sh' ? shield : 0, hits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 5 }), fight: 100,
+  });
+  const veil = (r) => r.lines.find((x) => x.id === 'V');
+  const all = run(10, 1), half = run(10, 0.5), none = run(0, 1);
+  const presses = all.lines.find((x) => x.id === 'Sh').casts;
+  // Four seconds of life at a two-second tick, ten seconds apart: two ticks
+  // a shield, none lost to a refresh.
+  ok('each shield set puts the heal up for its own life', presses >= 9 && veil(all)?.hits === 2 * presses
+    && Math.abs(veil(all).total.heal - 5 * veil(all).hits) < 1e-9, JSON.stringify([presses, veil(all)?.hits, veil(all)?.total]));
+  ok('...on its roll: half the shields at a chance of one half', Math.abs((veil(half)?.hits ?? 0) - presses) <= 2,
+    `${veil(half)?.hits} ticks over ${presses} shields`);
+  ok('...and a fight that sets no shield heals nothing from it', !veil(none), JSON.stringify(veil(none) ?? null));
+  ok('...and the line says what puts it up', /each time a shield is set on you/.test(veil(all)?.why ?? '') && /healing/.test(veil(all)?.why ?? ''),
+    veil(all)?.why ?? '(no line)');
+  ok('...and it heals: nothing of it is damage', !(veil(all).total.damage > 0) && all.dps === none.dps, `${all.dps} / ${none.dps}`);
+
+  // The Book: Abyssal Rise's shield is set once a press, and Water Veil -
+  // which does not roll from rank 2 - puts its heal up for each.
+  const eng = createEngine({ quiet: true });
+  const l = emptyLoadout(eng.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+  eng.plan.pruneSelection(l);
+  const ev = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 });
+  const st = eng.combat.profile('Book_WaterOrbs_Passive_Status', 3);
+  const lifeTicks = Math.round(st.periodic.duration / st.periodic.tick);
+  const shields = ev.throughput.lines.filter((x) => x.kind === 'active' && x.total.shield > 0).reduce((n, x) => n + x.casts, 0);
+  const wv = ev.throughput.lines.find((x) => x.id === 'Book_WaterOrbs_Passive_Status');
+  ok('the Book\'s holder is healed by Water Veil for each shield the fight sets on her', eng.combat.profile('Book_WaterOrbs_Passive', 3).vars.chance === 1
+    && shields > 0 && wv?.hits === lifeTicks * shields && wv.total.heal > 0, JSON.stringify([shields, lifeTicks, wv?.hits]));
+} catch (e) { crashed(e); }
+
+// --- what a party status gives the party is in no number, and its press says so -
+// Mystic Empowerment's script hands its status to every hero of the caster's
+// party in range; this fight has one hero, so the status is hers and priced
+// as hers. What it would give the rest of a party is priced nowhere, and the
+// press's own line says so - its headline in the audit too.
+group('a status handed to the caster\'s whole party says on its press what is not priced');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const st = eng.plan.statusesOf('Mage_MysticEmpowerment', { rank: 3 });
+  const b = st.self.find((x) => x.status === 'Mage_MysticEmpowerment_Status');
+  ok('the status the party loop hands out is the caster\'s, and marked as the party\'s', b?.to === 'Self' && b.party === true,
+    JSON.stringify(st.self.map((x) => ({ s: x.status, to: x.to, party: x.party }))));
+  ok('...and a status a script hands its owner alone is not so marked',
+    eng.cdb.lines('skill').filter((s) => /addStatus\s*\(\s*owner\s*,/.test(s.script ?? '') && !/getPartyHeroes/.test(s.script ?? ''))
+      .slice(0, 40).every((s) => eng.plan.statusesOf(s.id, { rank: 3 }).self.every((x) => !x.party)));
+  const l = emptyLoadout(eng.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
+  eng.plan.pruneSelection(l);
+  const ev = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 });
+  const line = ev.throughput.lines.find((x) => x.id === 'Mage_MysticEmpowerment');
+  ok('the press\'s line says the party\'s share is not priced', !!line && /what it gives the others of a party is not priced/.test(line.why ?? ''),
+    line?.why ?? 'no line');
+  ok('...and the audit\'s headline says it is priced on the caster alone',
+    eng.audit.some((a) => /hands to the caster's whole party/.test(a.what) && /priced on her alone \(what it gives the rest of a party is not\)/.test(a.what)));
 } catch (e) { crashed(e); }
 
 // --- Cooldown Reduction is read when a cooldown starts ----------------------------
@@ -23556,7 +27797,18 @@ if (on) try {
     const cooled = onIt.lines.filter((x) => x.casts > 0 && x.id !== host.id && (eng.combat.profile(String(x.id).split('#')[0], 3)?.cooldown ?? 0) > 0);
     const more = cooled.filter((x) => x.casts > castsOf(off, x.id)).length, fewer = cooled.filter((x) => x.casts < castsOf(off, x.id)).length;
     ok(`${name}: the skills on a cooldown are pressed more often with it than without`, more > fewer && more >= 1, `${more} more, ${fewer} fewer of ${cooled.length}`);
-    ok(`${name}: ...and the fight reads higher for it`, onIt.dps > off.dps, `${onIt.dps.toFixed(2)} against ${off.dps.toFixed(2)}`);
+    // ...unless the audit names this very reading: on a main hand whose chain
+    // arms a register with a SECOND spender (Bladeleaf's - the next weapon
+    // skill takes +50% and ends the stacks a Signature press would fire) the
+    // fight plays whichever comes first, so a weapon skill back sooner can
+    // cost the volley more than its press is worth. Held both ways, like the
+    // rune's below and the arsenal's.
+    const blade = eng.audit.find((a) => /Bladeleaf's stacks are fired by a Signature press/.test(a.what));
+    const main = cat.itemById.get(build(false).gear.Slot_Weapon1.item);
+    const inverted = !!blade && blade.why.includes(`${name} reads under an empty slot on ${main.name}`);
+    ok(`${name}: ...and the fight reads higher for it`, onIt.dps > off.dps || inverted, `${onIt.dps.toFixed(2)} against ${off.dps.toFixed(2)}`);
+    ok(`${name}: ...and the audit names it only while it reads under an empty slot`, !inverted || onIt.dps <= off.dps,
+      `${onIt.dps.toFixed(2)} against ${off.dps.toFixed(2)}`);
 
     // Its runes, each found by what it declares.
     for (const m of host.mastery ?? []) {
@@ -23571,7 +27823,21 @@ if (on) try {
         ok(`${m.text?.name}: the status is extended by the rune's own time each time a weapon skill gets a charge back`,
           rs?.extendOn?.on === 'weapon-skill-charge' && rs.extendOn.amount === m.vars?.time && !b.extendOn, JSON.stringify(rs?.extendOn ?? null));
         const t = run(true, { [host.id]: m.id });
-        ok(`${m.text?.name}: ...which is worth presses the bare status does not buy`, t.dps >= onIt.dps - 1e-6, `${t.dps.toFixed(2)} against ${onIt.dps.toFixed(2)}`);
+        // Presses, never fewer; and the fight no lower for it - unless the
+        // audit names this very reading as the one timeline's (each cast
+        // carries its frames, damage.mjs `frameCost`, and at 60 a second a
+        // press moved by the longer status restarts the chain at another
+        // link: 190.44 against 191.02, the presses alike, before Bladeleaf's
+        // volley was priced on this main hand; since, it reads no lower, and
+        // the audit no longer names it). The exception is held both ways,
+        // like the arsenal's.
+        const phase = eng.audit.find((a) => /the fight is ONE deterministic timeline/.test(a.what));
+        const named = !!phase && phase.why.includes(`${m.text?.name} (the rune that only lengthens`);
+        ok(`${m.text?.name}: ...which is worth presses the bare status does not buy`,
+          cooled.every((x) => castsOf(t, x.id) >= castsOf(onIt, x.id)) && (t.dps >= onIt.dps - 1e-6 || named),
+          `${t.dps.toFixed(2)} against ${onIt.dps.toFixed(2)}`);
+        ok(`${m.text?.name}: ...and the audit names it only while it reads under the bare status`,
+          !named || t.dps < onIt.dps - 1e-6, `${t.dps.toFixed(2)} against ${onIt.dps.toFixed(2)}`);
         // ...the press's line says how often a charge came back under it, and what life that made.
         const said = /was extended ([\d.]+) times over ([\d.]+) presses, ([\d.]+)s each time[^]*?- ([\d.]+)s a press\s+where its row says ([\d.]+)s/.exec(t.lines.find((x) => x.id === host.id)?.why ?? '');
         ok(`${m.text?.name}: the press's line counts the extensions, and the life they made of the row's`, !!said && Number(said[1]) > 0
@@ -23668,11 +27934,56 @@ if (on) try {
 // `var last = null; onInflictDamage(dmg) { var s = dmg.skill; if (... &&
 // dmg.isFirstHit && last != s.kind && isSkillCompatible(s)) { playStep(Steps.X);
 // last = s.kind; } }` states its own rate, and the build was told "no trigger
-// rate can be derived from the data". It is not priced - the fight keeps no
-// such memory for a rider - and the test holds that the sentence says what the
-// script says and what the fight lacks, on every row with the shape.
-group('a step played for a skill different from the last one that played it is said, not called rateless');
+// rate can be derived from the data". The fight now keeps that memory for the
+// rider: the step plays on a weapon skill or finisher that lands, unless its
+// row is the one that played it last. The test holds the memory on a schedule
+// it controls, and on every row with the shape that the step is a line of the
+// fight and the refusal is gone. MEASURED 2026-10-13 on other players'
+// Clawdius: the rule predicts 57 of Bee's 61 logged eruptions.
+group('a step played for a skill different from the last one that played it is priced, and the fight remembers which');
 if (on) try {
+  // The memory, on a schedule: presses at the seconds `plan` names, a swing
+  // otherwise (each takes one second, so the chain Swing, Fin plays its
+  // finisher on the second swing of a pair).
+  {
+    const P = (id, type, extra = {}) => ({ id, name: id, cooldown: 0.5, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+    const none = { self: [], target: [] };
+    const plan = { 0: 'A', 3: 'A', 4: 'A', 5: 'B', 8: 'Z' };
+    const flowFight = (weaponSkill, combo) => simulate({
+      rotation: {
+        active: ['A', 'B', 'Z'].map((id) => ({ prof: P(id, 'WeaponSkill'), source: 't', applies: none })),
+        filler: [{ prof: { ...P('Swing', 'Attack'), cooldown: 0, isFiller: true }, applies: none },
+          { prof: { ...P('Fin', 'AttackCombo'), cooldown: 0, isFiller: true, isCombo: true }, applies: none }],
+        triggered: [{ prof: P('Flow#Eruption', 'WeaponPassive'), source: 't',
+          rule: { kind: 'per-weapon-skill-or-combo', chance: 1, distinct: true, weaponSkill, combo } }],
+        passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      },
+      cast: (p) => ({ damage: 1, heal: 0, shield: 0, hits: p.id === 'Z' ? 0 : 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 9.5,
+      policy: ({ ready, actives, t }) => {
+        const id = plan[Math.round(t)];
+        return id ? (ready.find((j) => actives[j].prof.id === id) ?? -1) : -1;
+      },
+    });
+    // A guard that names one kind plays for that kind alone: weapon skills
+    // only - A@0 and B@5 (A@3 and A@4 follow A); finishers only - Fin@2
+    // (Fin@7 follows Fin).
+    const plays = (r) => r.lines.find((x) => x.id === 'Flow#Eruption')?.hits ?? 0;
+    ok('a guard that names weapon skills alone plays for them alone, and one that names finishers alone for those',
+      plays(flowFight(true, false)) === 2 && plays(flowFight(false, true)) === 1,
+      `${plays(flowFight(true, false))} and ${plays(flowFight(false, true))}`);
+    // Z is a weapon skill that lands nothing.
+    const r = flowFight(true, true);
+    // A@0, Swing@1, Fin@2, A@3, A@4, B@5, Swing@6, Fin@7, Z@8, Swing@9. The
+    // step plays on A@0 (the first always does), Fin@2, A@3, B@5 and Fin@7 -
+    // not on A@4 (A played it last), not on Z@8 (no hit lands), not on a
+    // swing: five.
+    const fl = r.lines.find((x) => x.id === 'Flow#Eruption');
+    const seen = r.lines.map((x) => `${x.id}:${x.casts || x.hits}`).join(' ');
+    ok('the schedule played as planned', r.lines.find((x) => x.id === 'A')?.casts === 3 && r.lines.find((x) => x.id === 'Fin')?.hits === 2, seen);
+    ok('the step plays for a skill other than the last that played it, never for the same one twice running',
+      fl?.hits === 5, `${fl?.hits} plays: ${seen}`);
+  }
   const eng = createEngine({ quiet: true });
   const { cat, plan } = eng;
   const strip = (src) => String(src ?? '').replace(/\/\/[^\n]*/g, '');
@@ -23706,17 +28017,82 @@ if (on) try {
     l.gear.Slot_Weapon1 = { item: item.id, rarity: 'Legendary', stars: 5 };
     plan.pruneSelection(l);
     const t = eng.evaluate(l, { target: eng.combat.foe('dummy', 25), rank: 3 }).throughput;
-    const told = (t.unmodelled ?? []).filter((u) => u.id === s.id);
-    ok(`${name}: the build is told what the script says and what the fight lacks`, told.length === 1 && told[0].kind === 'conditional'
-      && told[0].why.includes(`its ${step} step`) && /whose row differs from the last one that played it/.test(told[0].why)
-      && /no rider here remembers which skill fired it last/.test(told[0].why) && /Read, and not priced/.test(told[0].why), told.map((u) => `[${u.kind}] ${u.why}`).join(' | '));
-    ok(`${name}: ...and not that no rate can be derived from the data`, !told.some((u) => /no trigger rate can be derived/.test(u.why) || u.kind === 'no rate'));
-    ok(`${name}: no line of the fight claims the step`, !t.lines.some((x) => String(x.id) === `${s.id}#${step}` || String(x.id) === s.id), t.lines.map((x) => x.id).join(', '));
+    const told = (t.unmodelled ?? []).filter((u) => u.id === s.id || u.id === `${s.id}#${step}`);
+    const line = t.lines.find((x) => String(x.id) === `${s.id}#${step}`);
+    ok(`${name}: the step is a line of the fight, and says what plays it`, line?.total.damage > 0
+      && /whose row is not the one that played it last/.test(line.why ?? '') && /the fight remembers that row/.test(line.why ?? ''),
+      JSON.stringify(line ? [line.hits, line.why] : t.lines.map((x) => x.id)));
+    ok(`${name}: ...and nothing says it is not priced, or rateless`, told.length === 0, told.map((u) => `[${u.kind}] ${u.why}`).join(' | '));
+    // It plays at most once for each weapon skill or finisher that lands, and
+    // less often than that when the same row comes twice running.
+    const events = t.lines.filter((x) => ['WeaponSkill', 'WeaponSubSkill'].includes(eng.plan.typeOf(String(x.id).split('#')[0])) && x.casts > 0)
+      .reduce((n, x) => n + x.casts, 0) + t.lines.filter((x) => eng.plan.typeOf(x.id) === 'AttackCombo').reduce((n, x) => n + x.hits, 0);
+    ok(`${name}: ...at most once for each weapon skill or finisher that lands`, line.hits <= events + 1e-9 && line.hits > 0.25 * events,
+      `${line?.hits} plays, ${events} events`);
     const entry = eng.audit.find((a) => /a step played for a skill different from the last one that played it/.test(a.what));
-    ok(`${name}: the audit holds it as open, with what pricing it has to carry`, entry?.severity === 'unmodelled' && entry.what.includes(name)
-      && /NOT PRICED/.test(entry.why) && /WHAT\s+PRICING IT MUST CARRY/.test(entry.why) && /last FIRED the step/.test(entry.why) && entry.why.includes(`its ${step} step`),
+    // ...and says what the capture does not show: the plays no eruption
+    // followed are counted, not explained, and the hand it was measured in.
+    ok(`${name}: the audit holds it as priced, with what it leaves out and the capture's count`, entry && entry.severity !== 'unmodelled' && entry.what.includes(name)
+      && /MEASURED/.test(entry.why) && /LEFT OUT/.test(entry.why) && entry.why.includes(`its ${step} step`)
+      && /not explained by the rows/.test(entry.why) && /MAIN hand/.test(entry.why) && /not measured/.test(entry.why),
       (entry?.why ?? '').slice(0, 200));
   }
+} catch (e) { crashed(e); }
+
+// --- a control a press lands only on a target already controlled -----------------
+// Going With the Flow's eruption slows what it hits from weapon rank 2, and Tide
+// Rising Uppercut's rank-3 onDamage stuns a target that carries a Slow. The slow
+// was never raised (a trigger applied no status) and the stun, behind a live
+// test of the target, was read as nothing. The slow is raised now as any
+// rider's control, and the stun lands where the fight holds a Slow at the hit.
+// MEASURED 2026-10-13 on other players' Clawdius: a Stun followed 6 of the 7
+// Uppercut hits Bee and Kotori landed on a target under the eruption's slow, and
+// none of the 36 on one that was not.
+group('a control a press lands only on a controlled target: Tide Rising Uppercut stuns what Going With the Flow slowed');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const up = 'Fists_WaterUppercut_S1';
+  const at = (r) => eng.plan.crowdControlIfOf(up, { rank: r, runes: new Set() });
+  ok('the reader: nothing below rank 3, at rank 3 a Stun of the row\'s dur1 on a target carrying a Slow',
+    !at(1).length && !at(2).length && at(3).length === 1 && at(3)[0].status === 'Stun' && at(3)[0].ifType === 'Slow'
+      && at(3)[0].duration === eng.combat.profile(up, 3).vars.dur1, JSON.stringify(at(3)));
+  ok('...and it is the one row of the sheet with the shape', eng.cdb.lines('skill').filter((s) => eng.plan.crowdControlIfOf(s.id, { rank: 3, runes: new Set() }).length).length === 1);
+  const slow = eng.plan.crowdControlOf('Fists_WaterUppercut_P', { rank: 2, runes: new Set() });
+  ok('the eruption\'s slow is a control of the passive from rank 2, typed Slow, the row\'s life',
+    slow.some((c) => c.status === 'Fists_WaterUppercut_P_Status_Slow' && c.types.includes('Slow')
+      && c.duration === eng.cdb.byId('skill').get('Fists_WaterUppercut_P_Status_Slow').duration), JSON.stringify(slow));
+  // A fight by hand: a press that slows for 5 s (cooldown 10) and the
+  // Uppercut (cooldown 5) right behind it. Slowed at 1, 11 and 21 - three
+  // stuns of 3 s; at 6, 16 and 26 the slow has run out.
+  const P = (id, type, cd) => ({ id, name: id, cooldown: cd, occupancy: 1, charges: 1, isCombo: false, type });
+  const act = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const play = (slows) => simulate({
+    rotation: {
+      active: [act(P('Slower', 'ClassSkill', 10)), act(P('Up', 'WeaponSkill', 5))],
+      filler: [{ prof: { ...P('Swing', 'Attack', 0), isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    },
+    cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30,
+    ccOnFoe: new Map(slows ? [['Slower', [{ status: 'S', types: ['Slow'], duration: 5, at: null, atInstant: null }]]] : []),
+    ccIfOnFoe: new Map([['Up', [{ status: 'Stun', name: 'Stun', types: ['Stun'], duration: 3, ifType: 'Slow', lands: true }]]]),
+  });
+  const w = play(true), wo = play(false);
+  ok('three of the six Uppercuts find the slow and stun, by hand: 9 s of Stun in 30 (the share is of the fight)', Math.abs((w.crowdControl?.byType?.Stun ?? 0) * 30 - 9) < 1e-6
+    && /3 of its 6 presses found one/.test(w.lines.find((x) => x.id === 'Up')?.why ?? ''), JSON.stringify(w.crowdControl?.byType ?? null));
+  ok('...and with nothing slowing it never does', !(wo.crowdControl?.byType?.Stun > 0)
+    && /0 of its 6 presses found one/.test(wo.lines.find((x) => x.id === 'Up')?.why ?? ''), wo.lines.find((x) => x.id === 'Up')?.why);
+  // The real kit: Clawdius in a bare Rogue's main hand, on the dummy (which
+  // takes a stun) and on the named boss (which takes no control at all).
+  const l = emptyLoadout(eng.cat, 'Rogue', 25);
+  l.gear.Slot_Weapon1 = { item: 'Fists_WaterUppecut', rarity: 'Legendary', stars: 5 };
+  eng.plan.pruneSelection(l);
+  const dummy = eng.evaluate(l, { target: eng.combat.foe('dummy', 25), rank: 3 }).throughput;
+  const uLine = dummy.lines.find((x) => x.id === up);
+  ok('on the dummy the eruption keeps it slowed and the Uppercut stuns it', (dummy.crowdControl?.byType?.Slow ?? 0) > 0
+    && (dummy.crowdControl?.byType?.Stun ?? 0) > 0 && /lands only on a target already under a Slow/.test(uLine?.why ?? ''), uLine?.why);
+  const boss = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 }).throughput;
+  ok('...and a target immune to control holds neither', !(boss.crowdControl?.byType?.Stun > 0) && !(boss.crowdControl?.byType?.Slow > 0));
 } catch (e) { crashed(e); }
 
 // --- a heal that is a share of one named row's hits -------------------------------
@@ -23766,12 +28142,19 @@ if (on) try {
     const run = (talents, goal = 'dps') => eng.evaluate(build(talents), { target: eng.combat.foe('dummy', 25), rank: 3, goal }).throughput;
     const base = granter ? { [granter]: 1 } : {};
     const without = run(base), withIt = run({ ...base, [f.id]: 1 });
+    // ...at the build's own HealGivenMultiplier, as every heal of the model.
+    const healGiven = eng.evaluate(build({ ...base, [f.id]: 1 }), { target: eng.combat.foe('dummy', 25), rank: 3 }).sheet.get('HealGivenMultiplier') / 100;
     const lineOf = (t) => t.lines.filter((x) => String(x.id).split('#')[0] === f.of);
     const dmg = (t) => lineOf(t).reduce((n, x) => n + (x.total?.damage ?? 0), 0);
     const heal = (t) => lineOf(t).reduce((n, x) => n + (x.total?.heal ?? 0), 0);
     ok(`${name}: the build deals ${ofName}'s damage, so the share has something to be a share of`, dmg(without) > 0 && heal(without) === 0,
       `${dmg(without)} / ${heal(without)} (granted by ${granter})`);
-    near(`${name}: its heal is the row's share of that line's damage, hit for hit`, heal(withIt), f.share * dmg(withIt), 1e-6);
+    // (Each hit is healed at the multiplier of the state it landed in, and
+    // what is up moves it, so the fight's sum is at least the resting sheet's
+    // and the exact rule is held on one cast below.)
+    ok(`${name}: its heal is the row's share of that line's damage, hit for hit, times HealGivenMultiplier`,
+      healGiven > 1 && heal(withIt) >= f.share * dmg(withIt) * healGiven - 1e-6 && heal(withIt) <= f.share * dmg(withIt) * 2,
+      `${heal(withIt)} healed of ${dmg(withIt)} at ${f.share}, HealGivenMultiplier ${healGiven} at rest`);
     near(`${name}: ...and the point moves no damage`, withIt.dps, without.dps, 1e-9);
     near(`${name}: ...and no other healing than that`, withIt.hps - without.hps, heal(withIt) / withIt.elapsed, 1e-9);
     const told = (withIt.unmodelled ?? []).filter((u) => String(u.id).split('#')[0] === f.id);
@@ -23786,10 +28169,66 @@ if (on) try {
     ok(`${name}: the tree names the row whose damage it heals from`,
       String(eng.talents.readableValue(f.id, 1).kind).includes(`${Math.round(f.share * 100)}% of ${ofName}'s damage healed back`), String(eng.talents.readableValue(f.id, 1).kind));
   }
+  // The share is a heal like an authored one: a dynVal effect's value comes
+  // out of the same function as an authored effect's, with no multiplier of
+  // its kind, so HealGivenMultiplier is on it as it is on every heal here.
+  // Held on a sheet where the multiplier is not 1 (a bare character's is).
+  {
+    const { disasm } = await import('../src/lib/hl.mjs');
+    const code = readHlb(requireBoot([]));
+    const fnOf = (name) => code.functions.find((x) => code.nameOf(x.findex) === name);
+    const val = disasm(code, fnOf('$HSkill.getStepEffectVal')?.findex ?? -1);
+    ok('a dynVal effect\'s value and an authored one\'s come out of one function, which multiplies by no attribute',
+      /getStepEffectBaseVal@\d+/.test(val) && /\.dynVal\b/.test(val) && !/proto14\d\(\)|getHealGivenMultiplier/.test(val), val.slice(0, 300));
+    const tip = disasm(code, fnOf('$HText.skillEffectValText')?.findex ?? -1);
+    ok('...and the client\'s tooltip multiplies a Heal by HealGivenMultiplier, by the effect\'s kind', /switch r\d+ \[0:\d+ 1:\d+ 2:\d+\]/.test(tip)
+      && code.types.find((t) => t.name === 'ent.GameObject')?.protos?.find((p) => p.name === 'getHealGivenMultiplier') != null, '(listing)');
+    // Any row that deals damage will do: the share is keyed by the row.
+    const hgm = 'Book_WaterOrbs_Combo';
+    const p = eng.combat.profile(hgm, 3);
+    {
+      const dummy = { name: 'dummy', level: 25, armor: 0, magicArmor: 0 };
+      const l = emptyLoadout(cat, 'Priest', 25);
+      plan.pruneSelection(l);
+      const ev0 = eng.evaluate(l, { target: eng.combat.foe('dummy', 25), rank: 3 });
+      const at = (mult) => { const sh = new Map(ev0.sheet); sh.set('HealGivenMultiplier', mult); return sh; };
+      const opts = { assume: { ...eng.opts.assume }, targets: 1 };
+      const o100 = eng.combat.castOutput(p, at(100), dummy, opts, undefined, { healBySkill: { [hgm]: 0.3 } });
+      const o150 = eng.combat.castOutput(p, at(150), dummy, opts, undefined, { healBySkill: { [hgm]: 0.3 } });
+      ok('a share of a hit is healed at the share times HealGivenMultiplier', o100.damage > 0 && Math.abs(o100.heal - 0.3 * o100.damage) < 1e-9
+        && Math.abs(o150.heal - 0.3 * 1.5 * o150.damage) < 1e-9, JSON.stringify([o100.damage, o100.heal, o150.damage, o150.heal]));
+    }
+  }
+  // ...and the share a bleed hands back (Bloodfeast) is paid the same way, on
+  // both of the pool's paths - a share scoped to a status type and an
+  // unscoped one - exactly, at a multiplier of 100 and of 150.
+  {
+    const bf = plan.talentModifiers('Warrior_Talent_Bloodfeast', 1).filter((m) => m.field === 'healShare');
+    const share = bf[0]?.amount;
+    ok('Bloodfeast is read as a share of what a Hemorage status deals', bf.length === 1 && bf[0].statusType === 'Hemorage' && share > 0 && share < 1,
+      JSON.stringify(bf));
+    const l = emptyLoadout(cat, 'Warrior', 25);
+    l.gear.Slot_Weapon1 = { item: 'GS_Nova', rarity: 'Legendary', stars: 5 };
+    l.talents = { Warrior_Hemorrhage: 1 };
+    plan.pruneSelection(l);
+    const ev = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 });
+    const A = { assume: { ...eng.opts.assume }, targets: 1, fight: 200 };
+    const ratio = (mult, mods) => {
+      const sh = new Map(ev.sheet);
+      sh.set('HealGivenMultiplier', mult);
+      const ln = eng.combat.throughput(ev.rotation, sh, ev.target, A, { mods, averagedSheet: sh }).lines
+        .find((x) => x.id === 'Warrior_Hemorrhage_Status');
+      return ln?.total.damage > 0 ? ln.total.heal / ln.total.damage : NaN;
+    };
+    for (const [label, mods] of [['scoped', { bleed: {}, bleedScoped: bf }], ['unscoped', { bleed: { healShare: share } }]]) {
+      near(`...the bleed's share is healed at the share (${label}, HealGivenMultiplier 100)`, ratio(100, mods), share, 1e-12);
+      near(`...and at the share times HealGivenMultiplier (${label}, 150)`, ratio(150, mods), share * 1.5, 1e-12);
+    }
+  }
   const entry = eng.audit.find((a) => /a heal a script sizes as a share of a hit/.test(a.what));
-  ok('the audit lists the share as read and unmeasured, with what the server may still do to it', entry?.severity === 'assumption'
-    && found.every((f) => entry.what.includes(skills.get(f.id).texts?.name ?? f.id))
-    && /NOT READ: what the server then does/.test(entry.why) && /HealGivenMultiplier/.test(entry.why) && /NOT MEASURED/.test(entry.why) && /WHAT SETTLES IT/.test(entry.why));
+  ok('the audit lists the share as priced like an authored heal, with what is still not read', entry?.severity === 'assumption'
+    && found.every((f) => entry.what.includes(skills.get(f.id).texts?.name ?? f.id)) && /times HealGivenMultiplier/.test(entry.what)
+    && /getStepEffectVal@\d+/.test(entry.why) && /NOT READ: the server's own dispatch/.test(entry.why) && /NOT MEASURED/.test(entry.why) && /WHAT SETTLES IT/.test(entry.why));
   const shaped = eng.cdb.lines('skill').filter((s) => s.script && /setDynVal\s*\(\s*\d+\s*,\s*\w+\.amount\s*\*\s*vars\.\w+/.test(s.script)
     && (s.steps ?? []).some((st) => (st.effects ?? []).some((e) => kinds[e.effect] === 'Heal' && e.dynVal != null)));
   ok('...and counts the rows of the shape off the sheet, naming those this reader leaves', new RegExp(`${shaped.length} rows of the sheet write a heal that way`).test(entry?.why ?? '')
@@ -24713,7 +29152,7 @@ process.once('beforeExit', () => {
   const ranAs = String(process.argv[1] ?? '').split('\\').join('/').toLowerCase();
   if (!ONLY && ranAs && fileURLToPath(import.meta.url).split('\\').join('/').toLowerCase() === ranAs) {
     const repoRoot = fileURLToPath(new URL('..', import.meta.url));
-    if (drift.writeSuiteStamp(repoRoot, { cdbSha: cdb.meta.cdbSha, bootSha: cdb.meta.bootSha ?? null, passed: pass })) {
+    if (drift.writeSuiteStamp(repoRoot, { cdbSha: cdb.meta.cdbSha, bootSha: cdb.meta.bootSha ?? null, levelsSha: drift.installLevelsSha(cdb), passed: pass })) {
       console.log(`\nmodel/suite-pass.json now says this tree passed on cdb ${cdb.meta.cdbSha.slice(0, 12)} - commit it with the tree.`);
     }
   }

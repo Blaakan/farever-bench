@@ -46,9 +46,13 @@ export function signedPct(v, digits = 2) {
 
 export function header(engine, version) {
   const m = engine.meta;
+  // ...and the frame rate every cast was priced at, which is the player's
+  // machine and not the install (damage.mjs `frameCost`, --fps).
+  const clock = engine.combat?.clock;
   const lines = [
     `${bold('farever-bench')} ${version}`,
-    dim(`cdb ${m.cdbSha.slice(0, 8)}  boot ${m.bootSha ? m.bootSha.slice(0, 8) : '(absent)'}  game ${m.game}`),
+    dim(`cdb ${m.cdbSha.slice(0, 8)}  boot ${m.bootSha ? m.bootSha.slice(0, 8) : '(absent)'}  game ${m.game}`
+      + (clock ? (clock.fps > 0 ? `  priced at ${+clock.fps.toFixed(1)} frames a second` : '  priced on the authored clock (--fps 0)') : '')),
   ];
   // A number computed on a build the model was not accepted on says so, on
   // every command, before the number.

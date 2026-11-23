@@ -3,7 +3,7 @@
 // hook-coverage.mjs - how much of the damage the game actually dealt flows
 // through skill scripts the bench does not execute.
 //
-//   node tools/hook-coverage.mjs [--source <name>] [--since <ms>] [--top <n>]
+//   node tools/hook-coverage.mjs [--source <name>] [--since <ms>] [--top <n>] [--capture <file>]
 //
 // Close to half of the game's skill rows carry a `script` column of live Haxe
 // (427 of 962 in August 2026, 508 of 1098 after the October patch), and
@@ -31,14 +31,23 @@
 //     go and read next", ranked, and nothing more. shouldHighlightSkill scoring
 //     8% is the tell.
 //
-// A skill counts as read if its hook name appears literally anywhere in the
-// bench's own source - deliberately generous, so this cannot flatter itself.
+// A skill counts as read if its hook name appears literally anywhere in a
+// module of the bench that reads the scripts - every file under src/ whose
+// code asks a row for its `script` column (drift.mjs `scriptReaders`, the
+// citation gate's walk), printed with the result - deliberately generous, so
+// this cannot flatter itself. It was a list of six files, which a reader
+// added since (infusion.mjs) was never on.
+//
+// And it says which BUILD the rows it weighed were recorded on, off the
+// capture's own session rows, the way `bench verify` does: the scripts are
+// this install's, so rows of another build are weighed against scripts that
+// may not be the ones that dealt them.
 // ---------------------------------------------------------------------------
 
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadCdb } from '../src/cdb.mjs';
-import { aggregate } from '../src/capture.mjs';
+import { scriptReaders } from '../src/drift.mjs';
+import { aggregate, resolveCapture, describeMissingCapture, captureEra, bootFacts } from '../src/capture.mjs';
 import { requireGame } from '../src/lib/game.mjs';
 
 const argv = process.argv.slice(2);
@@ -48,7 +57,14 @@ const opt = (n, d = null) => {
 };
 
 const game = requireGame(argv);
-const capture = opt('capture') ?? join(game, 'hlx', 'logs', 'bench-probe.csv');
+// The file `bench verify` would read: the live log, or the one named - a bare
+// name is looked up in the install's log folder. Never another one on its own.
+const resolved = resolveCapture(game, opt('capture'));
+if (!resolved.exists) {
+  console.error(describeMissingCapture(resolved));
+  process.exit(2);
+}
+const capture = resolved.path;
 const source = opt('source');
 const since = opt('since') ? Number(opt('since')) : null;
 const top = Number(opt('top', '15'));
@@ -66,9 +82,8 @@ function hooksOf(row) {
   return out;
 }
 
-const SRC = ['skills', 'damage', 'talents', 'engine', 'sim', 'rotation']
-  .map((f) => readFileSync(new URL(`../src/${f}.mjs`, import.meta.url), 'utf8'))
-  .join('\n');
+const readers = scriptReaders(fileURLToPath(new URL('../src', import.meta.url)));
+const SRC = readers.map((r) => r.text).join('\n');
 
 const skills = cdb.lines('skill');
 const declared = new Set();
@@ -105,14 +120,24 @@ for (const g of agg.groups) {
 
 const pc = (x) => (total ? `${((100 * x) / total).toFixed(1)}%` : '-');
 
+// Which build the rows that matched were recorded on, dated by those rows.
+const era = captureEra({ sessionRows: agg.sessionRows, from: agg.firstTs, to: agg.lastTs, boot: bootFacts(game) });
+
 console.log(`${capture}`);
+if (era.onThisBuild === true) console.log(`capture: ${era.reason}`);
+else {
+  console.log(`${era.onThisBuild === false ? 'this capture is not this build\'s' : 'this capture cannot be placed on a build'} - ${era.reason}.`);
+  console.log('The hooks below are read from THIS install\'s scripts: a skill the patch rescripted is weighed by');
+  console.log('today\'s text, not by the one that dealt these rows.');
+}
 console.log(`scope: ${source ?? 'everyone'}${since ? ` since ${since}` : ''}`);
 console.log(`${agg.matched.toLocaleString()} damage events over ${agg.groups.length} skills, `
   + `${Math.round(total).toLocaleString()} damage`);
 console.log('');
 console.log(`script hooks declared in data.cdb: ${declared.size}`);
-console.log(`  named anywhere in bench source:  ${read.size}`);
+console.log(`  named in a script reader:        ${read.size}`);
 console.log(`  never named:                     ${unread.length}`);
+console.log(`  (the readers: ${readers.map((r) => r.label).join(', ')})`);
 console.log('');
 console.log('WHERE THE DAMAGE CAME FROM');
 console.log(`  skills with no script at all:            ${pc(noScript).padStart(7)}`);

@@ -62,6 +62,12 @@ export const DEFAULT_ASSUME = {
   // nothing subtracted, and the audit and the build both say it is an input.
   // --pickups states another.
   pickupShare: 1,
+  // Spark Surge, pressed whenever its gauge is full (--spark-surge), and one
+  // Spark Cube used at the pull (--spark-cube). Neither is in a number unless
+  // asked: the gauge's skill is listed on no class's own unit row, and a
+  // cube is a consumable with one charge - see the audit (`bench audit`).
+  sparkSurge: false,
+  sparkCube: false,
   // Reported from play: casting a skill interrupts the base-attack chain, so
   // the next swing starts the chain over. Everything gated on the combo
   // finisher - Rage income, prayer charging, per-combo procs - rides on this.
@@ -77,6 +83,16 @@ export const DEFAULT_ASSUME = {
   dropsScale: true,
   // The measured floor on a chain link's swing period - see buildCombat.
   swingFloor: 0,
+  // The frame rate the hero is played at. Every cast that takes control ends
+  // on a frame and the next one starts on the frame after (buildCombat's
+  // `frameCost`: 1.5 frames a cast, `stepLate` more), so this is the player's machine, not the
+  // install. The install's options.ini holds a cap the game was told
+  // (Framerate 144, VSync on) and not the rate reached under it: the
+  // 2026-10-13 sittings ran 60 and 102 (a Free state of 16.6 and 9.8ms). 60 is
+  // the first of them and a vsynced 60 Hz display. --fps states another, 0
+  // prices the authored clock alone, and `bench verify` prices a window at the
+  // frame the capture itself ran at.
+  fps: 60,
 };
 
 export function createEngine({ game, assume = {}, fight = {}, quiet = false, classSkillSlots } = {}) {
@@ -223,14 +239,21 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       .flatMap((it) => it.skills ?? []));
     // Marks the rotation's own casts apply: consumed on the second stack, one
     // scripted lump per pairing. Weapon-hosted appliers put the mark's step
-    // on the weapon mix like every other weapon cast.
+    // on the weapon mix like every other weapon cast. (An ultimate the fight
+    // presses is one of those casts: Hidden Power's Damage effect lays the
+    // Censer's Luon Mark like the Censer's other hits.)
     const markProcs = plan.markProcsOf(
-      [...rot.active, ...rot.filler].map((x) => x.prof.id),
+      [...rot.active, ...rot.filler].map((x) => x.prof.id)
+        .concat(stackProcs.filter((sp) => sp.proc).map((sp) => sp.skill)),
       { rank, runes: new Set(rot.runes ?? []) });
     // Marks the rotation's casts stack on the target for a later hit to
     // detonate (Void Bomblet) - see plan.detonationsOf.
     const detonations = plan.detonationsOf(
       [...rot.active, ...rot.filler].map((x) => x.prof.id),
+      { rank, runes: new Set(rot.runes ?? []) });
+    // A counter every Magic hit of the build climbs on the target, popping at
+    // its cap (Flame Bomb) - see plan.magicCountersOf.
+    const magicCounters = plan.magicCountersOf(talents.runableSkillIds(loadout),
       { rank, runes: new Set(rot.runes ?? []) });
     // Every cast in the build that puts crowd control on what it hits, with
     // each control's own duration. A grafted entry is asked as its host, and
@@ -267,11 +290,34 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     const stunRefused = tgt.stunImmune === true;
     const ccLands = (c) => !(stunRefused && isStun(c.types));
     const ccPriced = (c) => !c.unpriced && c.duration > 0 && ccLands(c);
+    // A RIDER lands its controls where its own step plays: a step a script
+    // plays (`host#Step`, skills.mjs `ccStepOf`) takes the host's controls
+    // that ride that step or any hit of the row, its own delay after the
+    // fire; any other `host#...` rider at the fire, as it always was; a
+    // whole row fired as a rider at its row's own step times from the fire.
+    const riders = new Set(rot.triggered ?? []);
     const ccAll = [...rot.active, ...rot.filler, ...(rot.triggered ?? [])]
-      .map((e) => ({
-        prof: e.prof,
-        cc: plan.crowdControlOf(e.via ?? String(e.prof.id).split('#')[0], { rank, runes: ccRunes }),
-      }))
+      .filter((e) => !e.ccUncounted)
+      .map((e) => {
+        const cc = plan.crowdControlOf(e.via ?? String(e.prof.id).split('#')[0], { rank, runes: ccRunes });
+        if (!riders.has(e) || !String(e.prof.id).includes('#')) return { prof: e.prof, cc };
+        const own = plan.ccStepOf(e.prof.id, { rank, runes: ccRunes });
+        return {
+          prof: e.prof,
+          cc: (own ? cc.filter((c) => c.step == null || c.step === own.step) : cc)
+            .map((c) => ({ ...c, at: own ? own.lag : null, atInstant: own ? own.lag : null })),
+        };
+      })
+      // ...and an ultimate the fight presses (sim.mjs `ults`), with what its
+      // counter's host lays on its hits (`onHit`: Hysteria's rank-3 slow on
+      // Anger Release's) - the host's own reading of each control. Not an
+      // infusion's count of controls attempted: `castEvents` below walks the
+      // rotation alone, so an ultimate's slow and its knock stay out of it
+      // and Overwhelming Tides counts what it counted.
+      .concat(stackProcs.filter((sp) => sp.proc && sp.onHit?.length).map((sp) => ({
+        prof: { id: sp.skill, name: cdb.byId('skill').get(sp.skill)?.texts?.name ?? sp.skill, cooldown: 0 },
+        cc: plan.crowdControlOf(sp.from, { rank, runes: ccRunes }).filter((c) => sp.onHit.includes(c.status)),
+      })))
       .filter((e) => e.cc.length);
     const ccAppliers = ccAll.map((e) => ({ prof: e.prof, cc: e.cc.filter(ccPriced) }))
       .filter((e) => e.cc.length);
@@ -279,6 +325,13 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // ...and the ones this target refuses outright, named apart: nothing about
     // them is unread.
     const ccRefused = ccAll.flatMap((e) => e.cc.filter((c) => !ccLands(c)).map((c) => ({ prof: e.prof, cc: c })));
+    // A control a press lands only on a target already under a control of a
+    // named type (skills.mjs `crowdControlIfOf`: Tide Rising Uppercut's stun on
+    // a slowed target), by press id: the fight asks what stands at the hit.
+    const ccIf = new Map(rot.active
+      .map((e) => [e.prof.id, plan.crowdControlIfOf(e.via ?? String(e.prof.id).split('#')[0], { rank, runes: ccRunes })
+        .map((c) => ({ ...c, lands: ccLands(c) }))])
+      .filter(([, list]) => list.length));
     const evalOpts = {
       ...opts,
       // A REPLAY prices the fight at the capture window's own length, so the
@@ -347,6 +400,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
               .map((mp) => mp.status),
             ...detonations.filter((dt) => dt.appliers.some((a) => weaponItemSkills.has(a)))
               .map((dt) => dt.status),
+            ...magicCounters.filter((mc) => weaponItemSkills.has(mc.host)).map((mc) => mc.status),
           ].filter((id) => !shieldStatus.has(id))),
         };
       })(),
@@ -388,7 +442,13 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       //
       //   cc - Domination's `+25% vs a crowd-controlled target` (rank 3 only on
       //     build 25782799), and Chaotic Distorsion's own +40% behind the same
-      //     question. The union of every crowd control this kit applies AND the
+      //     question. THE FIGHT DOES NOT PRICE ITS HITS AT THIS: it carries the
+      //     controls as state of the foe and pays each hit by what stands at
+      //     it (`ccOnFoe` below; sim.mjs "CROWD CONTROL ON THE FOE"). This is
+      //     the SHARE, for what is priced outside the fight's states - a
+      //     closed-form proc, the priority order, an attached infusion's
+      //     lines (`ccShareOnly`) - and for the plan's sentences.
+      //     The union of every crowd control this kit applies AND the
       //     fight can count (`ccAppliers` above; the rest are named, not priced),
       //     each at duration/interval: independent windows, so 1 - PROD(1 - u).
       //     Nothing here is invented - the durations come off the appliers
@@ -421,6 +481,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       stackProcs,
       markProcs,
       detonations,
+      magicCounters,
       rank,
       gates: (() => {
         const bleeding = rot.dots?.some((d) => (d.types ?? []).some((t) => /Bleed|Hemorage/i.test(t)))
@@ -468,6 +529,34 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           ? { rank: setRank, runes: new Set(), lands: ccLands }
           : { rank, runes: ccRunes, lands: ccLands });
       },
+      // THE CONTROLS THE FIGHT CARRIES ON THE FOE: what each entry lands on
+      // this target, with its seconds and its types - `ccAppliers`, the same
+      // list the share above is built from, so a control the target turns
+      // away or that has no seconds of its own lands nothing here either -
+      // and when it lands, from the press, where the row says (`at`; see
+      // `crowdControlOf`: Blazing Beam's slow at the end of its channel).
+      // Handed over only where something reads the gate (the riders that do,
+      // as in `readsCc` below) and the target can be controlled at all: a
+      // fight that carries it prices more states, and against an immune one
+      // the answer is nothing either way.
+      // ...and where a rider COUNTS the owner's statuses on the target (Gash,
+      // `perOtherStatus`: a control standing there is one of them - sim.mjs
+      // `ownStatusesOnFoe`).
+      ccOnFoe: tgt.ccImmune !== true
+        && ((rot.ownerRiders ?? []).some((rd) => rd.gate === 'cc')
+          || [...rot.active, ...rot.filler, ...(rot.triggered ?? [])]
+            .some((e) => (e.prof.runeDamage ?? []).some((rd) => rd.gate === 'cc'))
+          // ...or a press whose own control waits on one (`ccIf`).
+          || ccIf.size > 0
+          || (rot.dots ?? []).some((d) => d.perOtherStatus > 0))
+        ? new Map(ccAppliers.map((e) => [e.prof.id,
+          e.cc.map((c) => ({ status: c.status, types: c.types ?? [], duration: c.duration, at: c.at ?? null, atInstant: c.atInstant ?? null }))]))
+        : null,
+      // ...except on the lines of an attached infusion, which keep the share:
+      // nothing about how an infusion is priced moves with this.
+      ccShareOnly: (id) => infusion.fight.rankOf.has(String(id)) || infusion.fight.rankOf.has(String(id).split('#')[0]),
+      // ...and the controls a press lands only on a target under another (`ccIf`).
+      ccIfOnFoe: ccIf.size ? ccIf : null,
     };
     // A STEP A WEAPON SKILL'S SCRIPT PLAYS IS STILL THAT SKILL'S STEP. A script
     // rider enters the fight as `host#step` in `triggered`, which the mix set
@@ -501,6 +590,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         if (!u.critStep || !['Slot_Weapon1', 'Slot_Weapon2', 'Slot_OffhandWeapon'].includes(u.source)) continue;
         if (cat.itemById.get(loadout.gear[u.source]?.item)?.type === 'Shield') continue;
         evalOpts.weaponMix.ids.add(u.critStep.prof.id);
+      }
+      // ...and the projectiles a counted register's status fires (Bladeleaf's
+      // volley, skills.mjs otherSpendOf): a status is asked through its
+      // instigator skill, and the finisher that lays it is weapon-based.
+      for (const w of rot.wsRiders ?? []) {
+        if (w.otherSpend?.prof && (w.armedBy === 'combo' || (w.armedBy instanceof Set && [...w.armedBy].some((id) => evalOpts.weaponMix.ids.has(id))))) {
+          evalOpts.weaponMix.ids.add(w.status);
+        }
       }
       for (const x of rot.triggered ?? []) {
         const id = x.prof?.id ?? '';
@@ -1100,13 +1197,70 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     const timed = [];
     const conduitBuffGaps = [];
     const conduitRamps = [];
-    // The two rows that must keep folding in permanent at the cap. Named by id
-    // rather than by shape, because every shape-based gate catches something
-    // else: "chance < 1" also catches Staff_SummonDemon's rank-3 buff and "is a
-    // Passive" catches the trinket Stones. The cost of leaving these two frozen
-    // is measured - under 1% of the cap in a filler-heavy fight, up to ~40% at a
-    // quarter swing clock - and it is in the audit.
-    const FROZEN_ENCHANTS = new Set(['Enchant_Zealot_Status', 'Enchant_Devote_Status']);
+    // A STACK THE FIGHT CAN COUNT. A self buff with a duration and nothing on
+    // a cooldown behind it, applied on an event the fight raises - a swing, a
+    // finisher, a cast of a skill the fight presses or swings - one stack an
+    // application up to its cap, or at a chance. Its rule is read (sim.mjs
+    // `selfStacks`) and the fight has the events, so it is no longer credited
+    // at its cap from the first second, and no rolled one is priced in closed
+    // form on an estimated rate: the sheet holds it at the cap and the fight
+    // takes off what is missing while the count is below. Raclette Pan,
+    // Devote and Zealot, Brutal Frenzy, Cascade, Fervent Strike, Mania, Swift
+    // Strike, Floral Euphoria and Chaos Bolts' rank-3 buff are the rows
+    // (Raclette Pan, Devote, Brutal Frenzy and the rank-3 buff held against
+    // the 2026-10-13 rows; Cascade, Mania, Floral Euphoria and Zealot against
+    // other players' rows of it; Fervent Strike and Swift Strike read only). Devote and Zealot used to be frozen at the cap by id
+    // (a shape-based gate caught the rank-3 buff and the Stones as well);
+    // the Stones stay in closed form - a buff that blocks its own renewal is
+    // a different process, and its entry says why.
+    //
+    // NOT COUNTED, and still at the cap (or the closed form): a buff whose
+    // affixes are not all flat or additive ratios (a multiplier does not take
+    // a count - `restat` composes it whole), a scripted dmgMult row, one
+    // behind a use count, a prayer count, a toggle, a guard the reader cannot
+    // answer, a guard wider than the event it was filed on (Heart of the
+    // Furnace), one rolled on every damage instance (the swing clock is only
+    // its floor), a conduit's ramp (its own pass), and an INFUSION's status,
+    // whose behaviour this pass keeps exactly as it was.
+    const infusionStatuses = new Set(infusion.buffs.map((x) => x.status));
+    const fightSkills = new Set([...(rot.active ?? []), ...(rot.filler ?? [])].map((e) => e.prof.id));
+    const tracked = [];
+    const trackStack = (b, cd) => {
+      const tr = b.trigger ?? {};
+      const on = tr.on ?? 'cast';
+      if (!(b.duration > 0) || cd > 0) return null;
+      if (!((b.stacks ?? 1) > 1 || (tr.chance ?? 1) < 1)) return null;
+      if (infusionStatuses.has(b.status) || b.reapply === 'blocked') return null;
+      if (tr.unread || tr.uses || tr.readyPrayers || tr.toggle || tr.perPoint || tr.everyInstance) return null;
+      // A guard wider than the one event the reader filed it on (skills.mjs
+      // `wider`): counted on that event alone the stack would read short of
+      // what the game lays - Heart of the Furnace on finishers only, where
+      // every swing, finisher and weapon skill lays it - so it stays at its cap.
+      if (tr.wider) return null;
+      if (tr.hook === 'onStartConduit') return null;
+      if (!['attack', 'combo', 'attack-or-combo', 'cast'].includes(on)) return null;
+      if (on === 'cast' && !fightSkills.has(b.from)) return null;
+      if (!b.affixes.length || !b.affixes.every((a) => !isScriptDmgMult(a)
+        && ['flat', 'addRatio'].includes(ctx.affix.kindOf(a.ref)))) return null;
+      const row = cdb.byId('skill');
+      // A status with no name of its own is named by what grants it AND what it
+      // gives: Chaos Bolts' rank-3 buff has no texts.name, and "Chaos Bolts is
+      // counted ... of its 1 stack" read as the finisher holding a stack.
+      const attrs = cdb.byId('attribute');
+      const gives = () => b.affixes.map((a) => {
+        const atb = a.target?.attribute;
+        const label = attrs.get(atb)?.name ?? atb;
+        return ctx.affix.kindOf(a.ref) === 'addRatio' ? `+${+((a.val ?? 0) * 100).toFixed(2)}% ${label}` : `+${+(a.val ?? 0).toFixed(2)} ${label}`;
+      }).join(', ');
+      const fromName = row.get(b.from)?.texts?.name;
+      return {
+        status: b.status, from: b.from,
+        name: row.get(b.status)?.texts?.name
+          || (fromName ? `${fromName}${/s$/.test(fromName) ? '\'' : '\'s'} status (${gives()})` : b.status),
+        cap: Math.max(1, b.stacks ?? 1), duration: b.duration, on,
+        per: tr.per ?? 'cast', chance: tr.chance ?? 1, affixes: b.affixes,
+      };
+    };
     // A rough swing cadence, for the DISPLAY sheet only. The fight derives the
     // real rate by raising the event; this is what the averaged column shows,
     // and it is an estimate rather than a claim.
@@ -1155,13 +1309,23 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         b.timed = false;
         continue;
       }
+      // A stack the fight counts (`trackStack`): on the sheet at its cap, and
+      // the fight prices what is missing below it.
+      const track = trackStack(b, cd);
+      if (track) {
+        b.uptime = 1;
+        b.timed = false;
+        for (const a of b.affixes) applyAffix(a, b.stacks, 1);
+        tracked.push(track);
+        continue;
+      }
       // A PROC-APPLIED self-buff: no cooldown behind it, applied from a damage
       // hook, and either rolled or blocked while it is already up. Those are the
       // ones the blanket "no cooldown, so it is permanent at the cap" reading
       // gets wrong in the flattering direction - and the four trinket Stones
       // were not even getting that, they were refused outright.
       const procHook = /^on(InflictDamage|InflictHit|Damage|Hit)$/.test(b.trigger?.hook ?? '');
-      const isProc = dur > 0 && !(cd > 0) && procHook && !FROZEN_ENCHANTS.has(b.status)
+      const isProc = dur > 0 && !(cd > 0) && procHook
         && ((b.trigger?.chance ?? 1) < 1 || b.reapply === 'blocked');
       if (isProc) {
         // The swing clock is a FLOOR on an onInflictDamage proc's rate: the
@@ -1446,6 +1610,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       const castEvents = new Map();
       const foeRefuses = new Set();
       const judge = (statusId) => { if (statusId != null && plan.refusalOf(statusId, tgt)) foeRefuses.add(statusId); };
+      // (A control a press lands only on a controlled target is asked too.)
+      for (const list of ccIf.values()) for (const c of list) judge(c.status);
       if (!f.any) {
         for (const e of [...rot.active, ...rot.filler, ...(rot.triggered ?? [])]) {
           for (const d of e.applies?.target ?? []) judge(d.status);
@@ -1472,11 +1638,33 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       };
     })();
     const tp = combat.throughput(fightRot, combatBase.sheet, tgt, evalOpts,
-      { restat, timedBuffs: timed, averagedSheet: averaged.sheet, mods, policy, goal });
+      { restat, timedBuffs: timed, stackBuffs: tracked, averagedSheet: averaged.sheet, mods, policy, goal });
+    // ...and the averaged sheet takes a counted stack at the mean the fight
+    // held it at, not at the cap it was folded in at: it is what the fight
+    // saw, on average. The fight priced every cast, tick and feed against the
+    // count standing then, so this moves the printed column and survivability,
+    // nothing it priced.
+    const shortOf = (tp.stackBuffs ?? []).filter((s) => s.cap - s.mean > 1e-9);
+    if (shortOf.length) {
+      const f2 = new Map(inject), a2 = new Map(addRatio);
+      for (const s of shortOf) {
+        const tb = tracked.find((x) => x.status === s.status);
+        for (const a of tb?.affixes ?? []) {
+          const atb = a.target?.attribute;
+          const kind = ctx.affix.kindOf(a.ref);
+          const less = (a.val ?? 0) * (s.cap - s.mean);
+          if (atb && kind === 'flat') f2.set(atb, (f2.get(atb) ?? 0) - less);
+          else if (atb && kind === 'addRatio') a2.set(atb, (a2.get(atb) ?? 0) - less);
+        }
+      }
+      r.averaged = evaluateLoadout(cat, loadout, {
+        baseStatsFor, injectFlat: f2, injectAddRatio: a2, injectMulRatio: mulRatio, force,
+      }).sheet;
+    }
     // Survivability is what you average over a fight, so it reads the averaged
     // sheet - a defensive cooldown you press is real mitigation, just not
     // mitigation you are standing in right now.
-    const sv = combat.survivability(averaged.sheet, tgt, mix);
+    const sv = combat.survivability(r.averaged, tgt, mix);
     // A talent buff whose uptime is not derivable is a real gap, and the list
     // the user reads has to carry it.
     const extraGaps = [
@@ -1541,12 +1729,15 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // own size, so the reader can see what rides on the input.
     for (const sp of stackProcs) {
       if (sp.on !== 'timer' || !sp.drop) continue;
-      const line = tp.lines.find((l) => l.postHoc && l.source === sp.from);
+      // (The ultimate is played in the fight where the status that arms it
+      // reads - an active line, its presses counted - and priced after it
+      // otherwise.)
+      const line = tp.lines.find((l) => l.source === sp.from && (l.postHoc || (l.kind === 'active' && l.id === sp.skill)));
       const row = cdb.byId('skill').get(sp.from);
       const share = Math.max(0, Math.min(1, assumeAll.pickupShare ?? 1));
       const spot = sp.drop.from != null && sp.drop.to != null ? `, ${sp.drop.from} to ${sp.drop.to} units from you` : '';
       const stays = sp.drop.lasts != null ? `, and lies there ${sp.drop.lasts}s` : '';
-      const casts = line && line.interval > 0 ? Math.round(tp.elapsed / line.interval) : 0;
+      const casts = line?.kind === 'active' ? Math.round(line.casts ?? 0) : line && line.interval > 0 ? Math.round(tp.elapsed / line.interval) : 0;
       extraGaps.push({
         id: sp.from, name: row?.texts?.name ?? sp.from, source: 'script', kind: 'assumption',
         // What the build's short form prints: the input, its flag, its size.
@@ -1560,7 +1751,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         why: `${row?.texts?.name ?? sp.from} is armed by ${sp.cap} pickups, and the passive drops one every ${sp.drop.every}s of combat at a `
           + `random spot${spot}${stays}. Whether you reach it is not in the data: this fight takes `
           + `${share === 1 ? 'every one as collected the moment it lands' : `${Math.round(share * 100)}% of them as collected`} `
-          + `(--pickups ${share}), bills no step toward it and no press for the cast - `
+          + `(--pickups ${share}) and bills no step toward it`
+          + (line?.kind === 'active' ? ' (the cast itself is pressed, its time billed) - ' : ' and no press for the cast - ')
           + (line ? `${(line.total.damage / tp.elapsed).toFixed(1)} dps of this build` : 'which comes to no cast in this fight')
           + '. --pickups <0..1> prices the share you collect',
       });
@@ -1982,9 +2174,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         });
       }
     }
-    // A CONTROL THE BUILD HOLDS AND THE SHARE LEAVES OUT. Said only where
+    // A CONTROL THE BUILD HOLDS AND THE FIGHT DOES NOT. Said only where
     // something reads the gate, and against a target the control could land
-    // on: the readers named are what it would have lifted.
+    // on: the readers named are what it would have lifted. (It is neither in
+    // the windows the fight holds on the foe nor in the share.)
     const readsCc = ccRiders.length > 0 || [...rot.active, ...rot.filler, ...(rot.triggered ?? [])]
       .some((e) => (e.prof.runeDamage ?? []).some((rd) => rd.gate === 'cc'));
     if (readsCc && !(evalOpts.gates.ccImmune > 0)) {
@@ -1999,14 +2192,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         extraGaps.push({
           id: p.id, name: p.name, source: 'script', kind: 'assumption',
           why: `${p.name} applies ${cc.name}${cc.name !== cc.status ? ` (${cc.status})` : ''}, which is crowd `
-            + `control, but ${reason} - so the time the target spends under it is not in the `
-            + `crowd-controlled share, and ${readers.join(' and ') || 'what reads that share'} `
+            + `control, but ${reason} - so the fight does not hold it on the target and no hit is paid `
+            + `for landing while it stands, and ${readers.join(' and ') || 'what reads it'} `
             + `${readers.length > 1 ? 'are' : 'is'} priced as a floor by that much`,
         });
       }
     }
     // A STUN THIS TARGET REFUSES. The build applies it and it does not stand,
-    // so it is in no share - said once per reader of the gate, with the
+    // so it is in no window and no share - said once per reader of the gate, with the
     // unit's own reason, and with what is left when the build also holds a
     // control the target does take.
     if (readsCc && !(evalOpts.gates.ccImmune > 0) && ccRefused.length) {
@@ -2051,6 +2244,30 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         });
       }
     }
+    // ...and a register's SECOND spender, where the fight cannot play it
+    // (skills.mjs otherSpendOf: Royal Severance's Bladeleaf, whose signature
+    // volley landed 16 times for one other player's Bladeleaf in the capture
+    // of 2026-10-13, 43-49 a projectile). Whoever arms it - a finisher here.
+    // The fight plays the volley where its count reads (`otherSpend.prof`:
+    // the stacks, their life, the projectile's row - sim.mjs); this is the
+    // sentence for a shape it does not.
+    for (const w of rot.wsRiders ?? []) {
+      const name = cdb.byId('skill').get(w.from)?.texts?.name ?? w.from;
+      if (w.otherSpend && !w.otherSpend.prof) {
+        const st = cdb.byId('skill').get(w.status);
+        const stName = st?.texts?.name ? `${st.texts.name} (${w.status})` : w.status;
+        const formula = w.otherSpend.hits.map((h) => h.scaling.map((x) => `${x.ratio} x ${x.atb}`).join(' + ')
+          + (h.affinity ? ` ${h.affinity}` : '')).join('; ');
+        extraGaps.push({
+          id: w.status, name: st?.texts?.name ?? w.status, source: 'script', kind: 'rider not read',
+          why: `${stName}, which ${name} puts on you, is scored for the +${Math.round(w.amount * 100)}% the next `
+            + 'weapon skill takes and not for its other spender: using your signature skill while it stands fires '
+            + `the stacks it holds (one a ${name}, up to ${w.otherSpend.cap}) as projectiles of ${formula} each, and `
+            + 'consumes it. Its count does not read here (how the stacks are laid, or the status\'s life), so the fight spends it on weapon skills only and that volley '
+            + 'is in no number and the build is a floor by it',
+        });
+      }
+    }
     // ...and a use rider nothing in the build can SPEND (skills.mjs
     // useRiderOf): its cooldown never starts, so the step it plays while
     // that cooldown runs never plays either.
@@ -2070,9 +2287,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       });
     }
     if (extraGaps.length) tp.unmodelled = [...tp.unmodelled, ...extraGaps];
-    // The crowd-control gate was priced off an interval, and on a first pass
-    // that interval is a guess - see `evaluate`. Named only when something
-    // in the build actually reads the gate.
+    // The crowd-control share (what a price outside the fight's states takes)
+    // was priced off an interval, and on a first pass that interval is a
+    // guess - see `evaluate`. Named only when something in the build actually
+    // reads the gate.
     const ccPending = readsCc && !evalOpts.gates.ccImmune && ccAppliers.length && !ccIntervals
       ? ccAppliers.map((e) => e.prof.id) : [];
     return {
@@ -2171,6 +2389,12 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
    * interval each applier was actually played at. The rider moves damage and
    * not the schedule (a rotation whose ORDER the extra damage changes would
    * shift it a little; one pass further is not taken).
+   *
+   * The fight's own hits do not take the share: it holds the controls as
+   * state of the foe and pays each hit by what stands at it (`ccOnFoe`). The
+   * share is what the prices asked OUTSIDE its states take - the priority
+   * order the fight ranks its presses by, a proc settled in closed form, an
+   * attached infusion's lines - and the second pass is what closes those.
    */
   function evaluate(loadout, args = {}) {
     const ev = evaluateRamped(loadout, args);
@@ -2245,9 +2469,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'used to be filed as a PASSIVE unless its status carried a one-shot amount, so the fight ' +
            'never pressed it and the window never opened - Battle Shout, Berserk, Blessing of Fervor ' +
            'and Smoke Bomb all read as dead bar slots, worth NEGATIVE because they occupied one. ' +
-           'A buff with no cooldown behind it still keeps 100%: a 15-second enchant refreshed by a ' +
-           '30%-per-attack proc does sit at its cap in sustained combat. Stacks are still counted at ' +
-           'the cap, which a short or movement-heavy fight would not reach.',
+           'A buff with no cooldown behind it that the fight can count - a stack a swing, a finisher ' +
+           'or a press hands you - is counted: from cold, at the count the fight holds at each cast ' +
+           '(see "a stack on the hero is counted"). One it cannot count still keeps 100%.',
     },
     {
       severity: 'assumption',
@@ -2255,8 +2479,11 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       why: 'Two halves, and only one is still an assumption. THE APPLIER\'S SIDE: a DoT ticks at the ' +
            'sheet and the buffs it was applied under and does not follow those that come and go while ' +
            'it runs. Nothing in the CDB states this either way; it is the convention SimulationCraft ' +
-           'uses, and a re-application re-snapshots. The 2026-10-13 capture cannot say - nothing on ' +
-           'the Rogue\'s sheet moved inside a tick\'s life. THE TARGET\'S SIDE is read when the tick ' +
+           'uses, and a re-application re-snapshots. That state is the fight\'s own: the timed buffs ' +
+           'up and every counted stack at the count it stood at; for a POOL dot, the tick\'s own context ' +
+           'at each feed, and the DamageModifier the ledger divided out of the banked hit at each TICK - ' +
+           'measured in play, nothing of it is banked (it used to be the averaged sheet). The 2026-10-13 capture cannot ' +
+           'say - nothing on the Rogue\'s sheet moved inside a tick\'s life. THE TARGET\'S SIDE is read when the tick ' +
            'lands, armour and the hooks of its statuses alike. MEASURED 2026-10-13 (Rogue, dummy): ' +
            'one application of Lethal Poison ticked 71, 71, 71, 69, 71, 71, 71, 69, 69 as Chaos ' +
            'Scorch\'s armour break came and went; Gaping Wound\'s bleed, applied 0.8 s BEFORE Death ' +
@@ -2477,8 +2704,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'measured bracket [597, 854)ms contains the authored 600.',
     },
     {
-      severity: 'assumption',
-      what: 'the base-attack chain is the weapon\'s own swing rows and its finisher - no padding',
+      severity: 'verified',
+      what: 'the base-attack chain is the weapon\'s own swing rows and its finisher - no padding - read, and measured on build 25782799',
       why: 'READ on build 25782799: ent.Hero.getNextAttackSkill@7811 ops 64-89 return the finisher once ' +
            'the last used basic is the last entry of attackSkills, else the next entry; ' +
            'ent.Hero.updateSkillCache@7812 ops 49-62 fill attackSkills with the hero\'s skills of type ' +
@@ -2491,24 +2718,28 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'the opposite: 190 Flame of Argol wielders swung the same swing three times before the finisher ' +
            '(1,886 + 826 chains) and 54 Twin Pillars wielders A1 A2 A3 A3 (94 + 84) - the old client ' +
            'repeated the LAST declared swing up to comboLength - 1. The bench used to fill those chains ' +
-           'with the weapon type\'s other rows (right length, wrong rows); it now fills nothing. NOT ' +
-           'MEASURED on this build - the event capture ends 2026-08-28 - and it is the flattering ' +
-           'direction: on the scepter the finisher, and every prayer charge and isFinalCombo roll off ' +
-           'it, lands twice as often as before. ALSO READ: the list a weapon hands over is built by ' +
+           'with the weapon type\'s other rows (right length, wrong rows); it now fills nothing - the ' +
+           'flattering direction: on the scepter the finisher, and every prayer charge and isFinalCombo ' +
+           'roll off it, lands twice as often as before. MEASURED AFTER THE PATCH, by the capture of ' +
+           '2026-10-13 (build 25782799, other players\' rows, one swing counted once however many targets ' +
+           'it hit, a chain broken by 1.5s without one): Flame of Argol swung ONE swing and then Searing ' +
+           'Furnace in 86 of 87 chains of its four wielders (the 87th two), and Twin Pillars of Justice ' +
+           'A1 A2 A3 and then Sentence in 113 of the 167 chains of its two wielders - the other 54 shorter or ' +
+           'longer runs (A3 alone 12, A2 A3 10, the three twice 9: a swing or a finisher that left no row on ' +
+           'what was logged, or a chain started over), none of them A1 A2 A3 A3; and not one finisher ' +
+           'of the 100 and the 174 followed another with no swing between. ALSO READ: the list a weapon hands over is built by ' +
            'st.Item.getMainSkillList@8735 - ops 7-39 push every row of the item\'s own `skills` except a ' +
            'WeaponSubSkill (type 8), ops 40-65 append the `skills` of the item\'s TYPE - and what a weapon ' +
            'itemType lists there is one Block row (PhysicalBlock, MagicBlock or ShieldBlock) on every ' +
            'type but the capture net\'s, which lists nothing: no ' +
-           'swing and no finisher comes from the type, so the chain is the item\'s own rows. INFERRED, ' +
-           'the one bridge left: that st.Item.applySkills@8736, a server stub on this client, gives the ' +
-           'hero that list (what calls the builder on this client is st.Item.getSkills@8734 op 73 and the ' +
-           'weapon-skill upgrade window; the capture shows the own-rows chain before the patch). Also open: the reset clock is the last BASIC\'s stopTime, which a finisher ' +
-           'does not refresh, so a finisher no longer than the 0.6s window (Sentence and Cascade at ' +
-           '0.58s, the finisher of Nibsham\'s Liberators at 0.6s) could, as read, be followed by itself ' +
-           'once; the fight does not play that. ONE SESSION settles all three: hold attack with Flame of ' +
-           'Argol and count the swings between two Searing Furnaces (1 = this reading, 3 = something ' +
-           'still pads); the same with Twin Pillars of Justice (3 against 4), watching for two Sentences ' +
-           'with no swing between them.',
+           'swing and no finisher comes from the type, so the chain is the item\'s own rows. The one ' +
+           'bridge the read left - that st.Item.applySkills@8736, a server stub on this client, gives ' +
+           'the hero that list (what calls the builder on this client is st.Item.getSkills@8734 op 73 and ' +
+           'the weapon-skill upgrade window) - is what those chains measure. And the reset clock is the ' +
+           'last BASIC\'s stopTime, which a finisher does not refresh, so a finisher no longer than the ' +
+           '0.6s window (Sentence and Cascade at 0.58s, the finisher of Nibsham\'s Liberators at 0.6s) ' +
+           'could, as read, be followed by itself once; the fight does not play that, and none was. ' +
+           'Not measured on the two hotfix builds since; the functions cited resolve on build 25959898.',
     },
     {
       severity: 'assumption',
@@ -2615,20 +2846,32 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'never none), where four rolls at 50% give 2 and Amon Ram\'s one-hit finisher shows 0.48. The ' +
            'bolt\'s own hit and the step its ProjectileHit plays are each a hit, and an area of the ' +
            'finisher with no effect on it is one too; none of that is counted - an onInflictHit rider on ' +
-           'a projectile swing is a floor by about that much. STILL ' +
-           'TO MEASURE on this build: Iron Fins of the Leviathan with Magic Formula: ' +
-           'Lifestealing, Lifestealing hits per Cascade over a few hundred finishers - one per ' +
-           'finisher is this reading (two rolls at 50%), one per two finishers is one roll per swing.',
+           'a projectile swing is a floor by about that much. MEASURED ON THE PATCHED BUILD TOO, the ' +
+           'two-hit finisher this asked for (2026-10-13, build 25782799, one other player\'s Iron Fins of ' +
+           'the Leviathan with Magic Formula: Lifestealing, whose rider is `hit.isFinalCombo` at 50%): 35 ' +
+           'Cascades, 31 of them two hits on one target, carried 32 Lifestealing rows - 0.91 a finisher, 7 ' +
+           'finishers with two and 10 with none, where a roll per hit gives 1.0, a quarter with two and a ' +
+           'quarter with none, and a roll per swing could give no finisher two; none of the 199 swings ' +
+           'beside them carried one. A sample of one wearer, and it says one roll per hit.',
     },
     {
       severity: 'assumption',
-      what: 'a counter the build fills itself is taken as full for the whole fight',
+      what: 'a counter the build fills itself is asked of the fight\'s own count, and taken as full where the fight keeps none',
       why: 'Cascade\'s Axe rolls only while Cascade is at its cap - `status.stacks >= status.getMaxStacks()`, ' +
            'the same question as hasStatusMaxStacked written out by hand - and the build stacks Cascade ' +
-           'itself, one per finisher, five deep, on a fifteen-second timer the next finisher renews. It is ' +
-           'priced as held from the first second, so the swings before the fifth finisher are credited a ' +
-           'roll they do not have: about 15s of a 200s fight, the flattering direction, and stated in the ' +
-           'rule\'s own sentence. The roll is per HIT of a swing or a finisher (onInflictHit).',
+           'itself, one per finisher, five deep, on a fifteen-second timer the next finisher renews. The fight ' +
+           'counts Cascade (a stack it counts: the finisher\'s Status step), so the roll plays only on the ' +
+           'share of each hit\'s count that stands at five: the swings before the fifth finisher roll nothing ' +
+           '(on a bare rank-3 Iron Fins of the Leviathan, 120.1 axes in 200s where held-from-the-first-second ' +
+           'gave 129.9). The stack a finisher lays is in before its own hits roll. MEASURED 2026-10-13 on ' +
+           'another player\'s rows (Vilot, the axes at rank 3 - fifteen Cascade\'s Axe rows, all at five stacks ' +
+           'of the Cascade status rows): 15 axes on 33 hits at five stacks (0.45 where 0.35 is read, +1.3 sd), ' +
+           'none on the 23 hits at two to four stacks in the same half-minute (8.1 if the roll ignored the ' +
+           'count, 0.65^23 = 5e-5) nor on the 209 other hits below five; the finisher that wrote the fifth ' +
+           'stack rolled its first hit at it (the status row and the hit in the same millisecond, the axe 1 ms ' +
+           'later). A status the fight does NOT count (one this build holds at its cap for another reason) ' +
+           'is still taken as full from the first second, the flattering direction, and stated in the rule\'s ' +
+           'own sentence. The roll is per HIT of a swing or a finisher (onInflictHit).',
     },
     {
       severity: 'assumption',
@@ -2730,19 +2973,46 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'floor that is left) or only the first (what is priced).',
     },
     {
-      severity: 'unmodelled',
-      what: 'Spark Surge, and the Spark Cube that grants it, are not in any number',
-      why: 'SparkSurge is a skill of every hero (unit.BaseHero.skills, level 20), not a Mage one: its ' +
-           'script gives 10 Spark particles on the first hit of each cast or swing toward a gauge of 100 ' +
-           '(ent.Hero.gainSparkParticle@7958; the HUD is ui.hud.SparkSurgeGauge), and its status banks ' +
-           '20% of the damage dealt over 20s and repays it as unmodifiable Raw damage at the end. A Spark ' +
-           'Cube - bought from the quartermaster of the Pilgrims of Merilam once their reputation reward ' +
-           'is earned, one refillable charge (constant HeroRefillCharges) - grants the same status. If ' +
-           'the gauge fills solo at the read rate it would cycle about every thirty seconds and be worth ' +
-           'on the order of a tenth of all damage for every class alike, so it moves no gear ranking; it ' +
-           'is left out until it is seen: whether player.group is populated when solo (getSparkInfo@31984 ' +
-           'loops group.players) and how many first hits fill the gauge are the two things only the game ' +
-           'says.',
+      severity: 'assumption',
+      what: 'Spark Surge, and the Spark Cube that grants it, are priced when asked (--spark-surge, --spark-cube) and are in no default number',
+      why: 'THE BANK, read and measured: its status (SparkSurge_Status, 20 s) banks vars.var1 - 20% - of every ' +
+           'damage instance of yours and your summons\' (onInflictDamage, onProxyDamage) as stacks of a mark on ' +
+           'the target, and its onStop consumes them; the mark\'s Consume step is one Raw Damage effect, ' +
+           'ScaleWithStacks | Unmodifiable, a point a stack. MEASURED on other players\' rows of 2026-10-13: the ' +
+           'stacks came to 0.966, 0.973 and 1.02 of 0.2 x the logged damage of three windows (15, 77 and 6 hits); ' +
+           'a fourth gives no ratio: its mark came into the log whole, 2,526 stacks, in the window\'s last millisecond, ' +
+           'with six other statuses of the same player on that dummy (INFERRED: the log saw the target only then), and it holds 2 ' +
+           'of the hits that fed it (70 damage); ' +
+           'both payouts (2,540 there, 37) were the stack count to the point, Raw, never critical; two targets that died with stacks ' +
+           'on them paid nothing. THE GAUGE, read: 10 particles on the first hit of each context ' +
+           '(SparkSurge.onInflictHit@44473), toward MaxSparkParticle 100, none while the status stands or for a ' +
+           'hero who does not own the skill (Hero.gainSparkParticle@7958); the press waits for the GROUP\'s ' +
+           'particles to reach the group\'s cap (SparkSurge.checkEnabled@31985, getSparkInfo@31984) and hands ' +
+           'every member the status (SparkSurge.start@31987); a hero alone is a group of one (Group.get_isSolo@8456: one ' +
+           'player). The out-of-combat fill is SparkSurge_Fill 0. Its key is GroupSkill1. WHY NO DEFAULT NUMBER ' +
+           'HOLDS IT: BaseHero lists the skill at level 20, and a unit takes its parent\'s skills only when its own ' +
+           'list is empty ($DataCache.initUnits closure fn@19874 ops 72-79) - all four classes list their own, so ' +
+           'by this client\'s reading no class hero owns it (the server\'s skill refresh is not in the client: ' +
+           'GameObject.refreshSkills@4676 here only resets the state); the HUD hides its gauge from a hero who ' +
+           'does not own it (fn@31983 ops 0-35), and the gauge carries the key its input is bound to ' +
+           '(SparkSurgeGauge.init@31981), which neither of the capture session\'s two close screenshots of the ' +
+           'level-25 Mage\'s bar shows; and in about three hours of the four characters at the ' +
+           'dummies the status never went on one of them, where six other players wore it once each - as a cube ' +
+           'would give it. A Spark Cube is certain - an item whose use effect is the status, one charge ' +
+           '(HeroRefillCharges), bought from the Pilgrims of Merilam\'s quartermaster once that reputation reward is earned - and ' +
+           'it is a consumable, which no default fight uses (a fight starts cold). ASKED FOR: --spark-cube ' +
+           'opens one window at the pull; --spark-surge presses off the gauge the moment it is full, counting a ' +
+           'first hit for each press, swing, conduit, sub-skill use and thrown recast (not a status\'s first ' +
+           'tick: the fill is a ceiling on its time) - and one for each orb Expulse\'s recast throws: that each orb ' +
+           'is a context of its own is not read (its step goes through BaseSkill.playStep@6214, a server-only stub) ' +
+           'and is MEASURED - 180 of the 186 orb rows of four players on 2026-10-13 carry the context\'s hit count 1 ' +
+           '(the probe\'s hits= is ctx.hitCount: $DamageResult.__constructor__@15281 ops 42-45), the other six count ' +
+           'on from an orb row 0.06-0.2 s before them - and pays share x what the fight dealt in each window when ' +
+           'it ends; a window the bell cuts pays nothing. On the four default search builds of build 25959898 ' +
+           'the gauge as read holds the status 70-93% of the fight (Warrior 7 windows, Rogue 9, Mage 10, ' +
+           'Priest 8) - +13.8%, +16.0%, +17.9% and +12.6% damage: 12-18% by class, the Mage highest. WHAT SETTLES IT: a level-25 ' +
+           'character, alone at a dummy - whether its bar shows the Spark Surge gauge at all and fills it, and ' +
+           'if so how many first hits it takes and whether GroupSkill1 then puts SparkSurge_Status on it.',
     },
     {
       severity: 'verified',
@@ -2763,11 +3033,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       const armour = cdb.lines('item').filter((i) => cat.isArmorType(i.type));
       const unlevelled = armour.filter((i) => i.level === 1 && i.iLevel === 1);
       const factions = [...new Set(unlevelled.map((i) => i.faction ?? 'no faction'))];
+      const worldLootArmour = armour.filter((i) => !cat.isCrafted(i.id)
+        && (cat.release(i).sources ?? []).some((x) => x.kind === 'world-loot')).length;
       return {
         severity: 'verified',
         what: 'a WEAPON and a piece of WORN ARMOUR are generated - each stands at the drop\'s level, its row\'s level being a floor - and only a weapon rolls its rarity',
         why: 'The rule is catalog.mjs effectiveLevel. An unpinned weapon (everything under MainhandWeapon or ' +
-             'OffhandWeapon in the itemType tree) and an unpinned piece of the eight worn-armour types stand at ' +
+             'OffhandWeapon in the itemType tree) and an unpinned piece of the eight worn-armour types that is ' +
+             'not world loot stand at ' +
              'the higher of their row\'s level and yours: a loot line that carries the item writes the row\'s ' +
              'level into its MINIMUM, not into the item (the line filter fn@21756 ops 3-15). `--drops authored` ' +
              'prices both at their row instead, or at the lowest level a source makes them where every source ' +
@@ -2781,34 +3054,80 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
              'A piece that is not a weapon is never promoted past its row\'s rarity. A weapon\'s DAMAGE line ' +
              'still follows its trained level rather than its drop, verified on a real Cheese Moon: trained to ' +
              'weapon level 25 it shows the effective-level-11 stat budget while its damage line reads 18-21, ' +
-             'the full primary budget at the trained level. A ^N pin still names an instance exactly. What a ' +
-             'necklace, a ring or a crafted piece stands at is the next entry: it is not verified.',
+             'the full primary budget at the trained level. A ^N pin still names an instance exactly. NOT ' +
+             `COVERED HERE: the ${worldLootArmour} armour rows a world-loot roll makes - they are held to world ` +
+             'loot\'s band, an assumption and the next entry (no world-loot armour was worn in the capture), ' +
+             'with what a necklace or a ring stands at.',
       };
     })(),
     (() => {
       const jewels = cdb.lines('item').filter((i) => i.type === 'GearNeck' || i.type === 'GearFinger');
       const levelled = jewels.filter((i) => i.level != null).length;
+      const wl = cat.sources().worldLoot ?? {};
+      const band = wl.band ?? [];
+      const made = jewels.filter((i) => !cat.isCrafted(i.id));
+      const looted = made.filter((i) => (cat.release(i).sources ?? []).some((x) => x.kind === 'world-loot'));
+      const necklace = cdb.byId('item').get('Necklace_Z2_Mp');
+      const priced = necklace ? Math.round(cat.effectiveLevel(cat.itemById.get(necklace.id), { charLevel: ctx.consts.maxLevel }) * 10) : null;
+      const byRow = [...new Set(looted.map((i) => i.level).filter((x) => x != null))].sort((a, b) => a - b)
+        .map((row) => ({ row, at: cat.instanceLevel(cat.itemById.get(looted.find((i) => i.level === row).id), { charLevel: ctx.consts.maxLevel }) }));
+      // The band and the cap as this install states them - every number the
+      // sentences print about them is built from these two reads.
+      const read = band.length >= 2 && wl.cap != null;
+      const off = (n) => (n === 0 ? 'R' : n > 0 ? `R+${n}` : `R-${-n}`);
+      const at25 = (i) => cat.instanceLevel(cat.itemById.get(i.id), { charLevel: ctx.consts.maxLevel });
+      // The rows whose band reaches the cap - every roll above the cap picks
+      // them - jewels by name, armour by the levels it authors.
+      const reaching = read ? looted.filter((i) => i.level != null && i.level - band[0] >= wl.cap) : [];
+      const armourReaching = read ? [...new Set(cdb.lines('item').filter((i) => cat.isArmorType(i.type) && i.level != null
+        && !cat.isCrafted(i.id) && i.level - band[0] >= wl.cap
+        && (cat.release(i).sources ?? []).some((x) => x.kind === 'world-loot')).map((i) => i.level))].sort((a, b) => a - b) : [];
       return {
         severity: 'assumption',
-        what: 'jewellery is priced at the level its row authors - and the capture logged two necklaces ABOVE theirs',
-        why: 'Necks and rings are not in the set `--drops scaled` raises, so one is priced at its row\'s level ' +
-             `whatever yours is (${levelled} of the ${jewels.length} jewellery rows author one). NOT HELD by the ` +
-             'capture of 2026-10-13: Necklace of Fracture (Necklace_Z2_Ap) and Necklace of Clarity ' +
-             '(Necklace_Z2_Mp) both author level 15, both carry the WorldLoot flag, and they logged ' +
-             'level=17;ilevel=170 - in all 18 of the Rogue\'s snapshots and in the Priest\'s - where the model ' +
-             'prices iLevel 150. So a world-loot necklace\'s row level is a floor at least, as worn armour\'s is. ' +
-             'Whether it stands at its source\'s level all the way (the same row at 250 from a level-25 drop) ' +
-             'these rows cannot say: both characters are level 25 and wear a 17. What the rule was built on is ' +
-             'a player\'s report ("amulets and rings are capped") and earlier logs of CRAFTED pieces - Pendant ' +
-             'of Adaptability (Necklace_Z2RCraft) at iLevel 210 for its authored 20 on a level-25 character - ' +
-             'and a crafted piece stands at its recipe\'s level by a rule of its own (catalog.mjs: nothing ' +
-             'drops it). This capture logs level=0 and no item level for every crafted piece worn - the Z3 ' +
-             'craft rings, Pendant of Adaptability, the crafted Demon helms - so it neither confirms nor ' +
-             'refutes the crafted half; that one rests on the logs of the previous build. WHAT IT COSTS: the two ' +
-             'necklaces are priced 20 item levels under what was worn, and Necklace of Clarity is the Neck ' +
-             'piece the default Mage build prints. WHAT SETTLES IT: the item level on the tooltip of a ' +
-             'necklace or a ring that is not crafted, picked up at level 25; or the level a world-loot roll ' +
-             'hands the item it makes (fn@21756 is a loot TABLE line\'s filter; the world-loot path is not read).',
+        what: read
+          ? `a necklace, a ring or a world-loot piece of armour stands where world loot can make it - a row authored R at most ${off(-band[0])} below level ${wl.cap}, at your level where its band reaches ${wl.cap} - read; the two necklaces the capture logged stand at the top of theirs`
+          : 'a necklace, a ring or a world-loot piece of armour stands where world loot can make it - its band or its cap is not read on this build, so a jewel keeps its row and armour rides your level',
+        why: 'READ on build 25959898. Every necklace, ring and trinket is built like armour: st.$Item.create@8806 ' +
+             'hands the loot\'s `lootLevel` to the Gear constructor (st.item.$Gear.__constructor__@9828 ops 2-4), and ' +
+             'st.item.Gear.updateInf@9757 ops 2-12 write that level over the row\'s level and item level - only ' +
+             'when it is above 0, which is why a crafted piece (logged level=0) keeps its recipe\'s. And ' +
+             `${looted.length === made.length ? 'every necklace and ring' : `${looted.length} of the ${made.length} necklaces and rings`} ` +
+             `that ${looted.length === made.length ? 'is' : 'are'} not crafted ${looted.length === made.length ? 'is' : 'are'} world loot ` +
+             `(${looted.length} of the ${jewels.length} rows; ${levelled} author a level), which ` +
+             'ent.Hero.generateWorldLootItem@7947 makes: it keeps a WorldLoot row ' +
+             `only when the row's level lies in [L${band[0] ?? '?'}, L+${band[1] ?? '?'}] (Const.Items.WorldLootLevel), ` +
+             `L being the roll's level capped at ${wl.cap ?? 'a number not read on this build'} (ops 46-50, an ` +
+             'Int literal of the function). ' +
+             (read
+               ? `So a row authored R is made at ${off(-band[1])} to ${off(-band[0])} while that is under the ` +
+                 'cap, and `--drops scaled` (the default) prices it as a drop at your level up to that top - at level ' +
+                 `${ctx.consts.maxLevel} the world-loot jewels authored ${byRow.map((x) => x.row).join(', ')} are priced at ` +
+                 `${byRow.map((x) => x.at).join(', ')}, Necklace of Clarity at iLevel ${priced}; a world-loot armour row ` +
+                 'is held to the same top. '
+               : 'Unread here, so a world-loot jewel is priced at its row and world-loot armour at your level, ' +
+                 'where the bench priced both before the band was read. ') +
+             'MEASURED 2026-10-13: Necklace of Fracture (Necklace_Z2_Ap) and Necklace of Clarity ' +
+             '(Necklace_Z2_Mp), both authored 15 and WorldLoot, logged level=17;ilevel=170 - in all 18 of the ' +
+             'Rogue\'s snapshots and in the Priest\'s - on level-25 characters: the band\'s top, where the bench ' +
+             'priced 150 before the band was read. Every crafted piece worn logged level=0, as the constructor ' +
+             'says; no world-loot armour was worn. INFERRED, not read: that the item is made at the loot level ' +
+             'the pick was rolled at. No client function calls generateWorldLootItem, and it returns only the ' +
+             'row\'s id, so the level it capped stays inside it; ent.Hero.resolveLootItem@7952, a three-op ' +
+             'server-only stub, is taken for its caller from the signatures alone - it takes the loot record ' +
+             'st.$Item.create@8806 builds an item from (lootLevel among its fields) and returns an id, as ' +
+             'generateWorldLootItem does. That bridge is what makes the band bound the item made at all - the ' +
+             'two necklaces at their band\'s top are what hold that half - and what lets a row whose band ' +
+             'reaches the cap stand at YOUR level above it' +
+             (read && (reaching.length || armourReaching.length)
+               ? ': ' + [
+                 ...reaching.map((i) => `${i.texts?.name ?? i.id} (${i.id}), authored ${i.level}, is priced at ${at25(i)}`),
+                 ...(armourReaching.length ? [`the world-loot armour rows authored ${armourReaching.join(' and ')} at ${ctx.consts.maxLevel}`] : []),
+               ].join(', and ') + ` on a level-${ctx.consts.maxLevel} character`
+               : '') +
+             '. WHAT SETTLES IT: the item level on the tooltip of ' +
+             (reaching.length ? `${reaching.length === 1 ? (reaching[0].texts?.name ?? reaching[0].id) : 'one of those'}, or of ` : '') +
+             (read ? `any world-loot piece authored ${wl.cap + band[0]} to ${wl.cap + band[1]}` : 'a world-loot piece') +
+             `, picked up at level ${ctx.consts.maxLevel}.`,
       };
     })(),
     {
@@ -2893,13 +3212,12 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
               + (d.heldWhileArmed ? ' - and does neither while the armed status waits to be spent' : '')
               + `; at ${sp.cap} stacks that counter's own script hands over the status whose skillOverride puts `
               + `${nameOf(sp.skill)} on the signature slot. So the DROPS are one per ${d.every}s, and a cast is ${sp.cap} of them `
-              + 'COLLECTED. ASSUMED: every drop is collected the moment it lands - one cast per '
-              + `${sp.period}s of combat from a cold start, with no step toward a drop and no press for the cast billed. `
-              + 'That is --pickups 1, the default; it is the read with nothing subtracted, and it is NOT MEASURED on '
-              + 'this build. IT READS HIGH by every drop that is missed, every swing lost walking to one, the '
-              + 'seconds of the cast itself'
-              + (d.heldWhileArmed ? ', and every drop that lands while the cast waits to be pressed' : '')
-              + '. '
+              + 'COLLECTED. ASSUMED: every drop is collected the moment it lands - one cast armed per '
+              + `${sp.period}s of combat from a cold start, with no step toward a drop billed; the cast itself is pressed `
+              + 'in the fight once armed (its seconds billed, its hits priced at the state they land in, a use of a weapon skill)'
+              + (d.heldWhileArmed ? ', and a drop that lands while it waits to be pressed is not taken' : '')
+              + '. That is --pickups 1, the default; it is the read with nothing subtracted, and it is NOT MEASURED on '
+              + 'this build. IT READS HIGH by every drop that is missed and every swing lost walking to one. '
               + (extra.length
                 ? `IT READS LOW by the drops the timer does not make: the same step is played from ${extra.join('; ')} - `
                   + 'not counted. '
@@ -2919,17 +3237,18 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       };
     })(),
     // A STEP PLAYED FOR A SKILL DIFFERENT FROM THE LAST ONE THAT PLAYED IT:
-    // read, and open. The rows are found by the script's shape.
+    // read, priced with a memory the fight keeps, and measured on other
+    // players. The rows are found by the script's shape.
     (() => {
       let memo = null;
       const rows = () => (memo ??= cdb.lines('skill').map((s) => ({ s, m: plan.lastFiredOf(s.id) })).filter((x) => x.m));
       const nameOf = (id) => cdb.byId('skill').get(id)?.texts?.name ?? id;
       return {
-        severity: 'unmodelled',
+        severity: 'assumption',
         get what() {
           const r = rows();
           return r.length
-            ? `${r.map((x) => x.s.texts?.name ?? x.s.id).join(', ')}: a step played for a skill different from the last one that played it is read and not priced`
+            ? `${r.map((x) => x.s.texts?.name ?? x.s.id).join(', ')}: a step played for a skill different from the last one that played it is priced, and the fight remembers which - measured on other players`
             : 'no row of this install plays a step for a skill different from the last one that played it';
         },
         get why() {
@@ -2944,20 +3263,33 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
               + `${m.firstHit ? 'the first hit of ' : ''}${m.events.join(' or ') || 'a skill'} whose kind is not that one - so the `
               + 'first such cast of a fight always plays it, and the same skill twice running plays it once. '
               + (step?.range != null ? `The step is an area of range ${step.range} played with no target, around the hero. ` : '')
-              + 'The fight raises both events and has no such memory for a RIDER; it has one for income (Combo '
-              + 'Points pay "a skill different from the last one that paid"). So the row is NOT PRICED, and a '
-              + 'build that holds it is told so and reads LOW by one play for every cast the guard lets through '
-              + '- in a rotation that alternates its weapon skills and the finisher, nearly every one. WHAT '
-              + 'PRICING IT MUST CARRY: the memory is of the skill that last FIRED the step, not of the last '
-              + 'skill used; only a cast\'s first hit counts; the foe has to be taken to stand in an area that '
-              + 'is centred on the hero'
+              + 'PRICED: the fight keeps that memory for the rider (sim.mjs `distinct`) - a weapon skill, a '
+              + 'weapon sub-skill\'s use or a finisher that lands a hit plays the step unless its row is the one '
+              + 'that played it last, and the row is remembered when it plays; a press that lands nothing plays '
+              + 'nothing. MEASURED 2026-10-13 on other players\' Clawdius (no character of ours holds it): of the '
+              + 'first hits the rule plays on, an eruption follows 57 of 68 for Bee, 15 of 18 for Kotori and 67 of '
+              + '109 for Nyeth, 60 to 75 ms after the hit (the step\'s own 0.1s delay); of the first hits it holds '
+              + 'back - the same row twice running - one follows 2 of 24, 2 of 12 and 4 of 30. Of the 56 plays no '
+              + 'eruption followed (Bee 11, Kotori 3, Nyeth 42), 37 were on a target that took no later hit (7, 3, 27); '
+              + 'of the 19 on live targets, 6 were another weapon\'s skills never followed at all (Bee\'s Scatterbloom, '
+              + 'Ipheion\'s finisher, 0 of 2; Nyeth\'s Furnace Roar 0 of 4, where her Riptide was followed 20 of 23) and '
+              + '13 are not explained by the rows, which carry no position. Every player measured swung Clawdius\'s '
+              + 'own chain, so held it in the MAIN hand; Bee also swung Ipheion\'s for a while, and none of the 3 '
+              + 'plays on its skills was followed (whether Clawdius was then in her arsenal the rows do not say). The '
+              + 'passive slotted with Clawdius in the arsenal is priced the same, as every arsenal passive is - a '
+              + 'convention, not measured. LEFT OUT: '
+              + 'the area is taken to reach the target, as every area of the build is'
               + (lands
-                ? `; and${landsRank ? ` from weapon rank ${landsRank}` : ''} each hit of the step puts ${nameOf(lands)} on what it `
-                  + 'hits, which is one more status landing - and, where its type is flagged crowd control, one '
-                  + 'more attempt - for everything that counts those, to be counted once'
+                ? `. RAISED: ${landsRank ? `from weapon rank ${landsRank} ` : ''}each hit of the step puts ${nameOf(lands)} on what it `
+                  + 'hits, as any rider\'s control is raised - a window on the foe where something reads one, a control '
+                  + 'attempted and a status landed for the sets that count them (an infusion set that counts controls '
+                  + 'attempted counts each one) - and what is gated on a slowed target sees it: Tide Rising Uppercut\'s '
+                  + 'rank-3 stun (skills.mjs crowdControlIfOf). MEASURED on the same players: a Stun followed 6 of the 7 '
+                  + 'Uppercut hits Bee and Kotori landed on a target under this slow and none of the 36 on a target that '
+                  + 'was not; Nyeth\'s 4 on a slowed target drew none (her weapon rank is not in the rows)'
                 : '')
-              + '. WHAT SETTLES THE READ: on a dummy, one weapon skill twice running and then the other - the '
-              + 'log shows the step after the first and the third press and not after the second.';
+              + '. WHAT SETTLES IT ON A CHARACTER OF OURS: on a dummy, one weapon skill twice running and then the '
+              + 'other - the log shows the step after the first and the third press and not after the second.';
           }).join(' ') || 'Nothing to say: the shape is absent from this sheet.';
         },
       };
@@ -2980,7 +3312,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         severity: 'assumption',
         get what() {
           const { priced } = rows();
-          return `a heal a script sizes as a share of a hit is priced at the bare share (${priced.map((x) => x.s.texts?.name ?? x.s.id).join(', ') || 'no row today'}) - read, not measured`;
+          return `a heal a script sizes as a share of a hit is priced like an authored heal, times HealGivenMultiplier (${priced.map((x) => x.s.texts?.name ?? x.s.id).join(', ') || 'no row today'}) - read, not measured`;
         },
         get why() {
           const { shaped, priced } = rows();
@@ -2993,17 +3325,23 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
             + `target's resistance in - times the var. ${shaped.length} rows of the sheet write a heal that way, and the talent `
             + `reader prices the ${priced.length} whose only guard is a status type or one skill's id. ${said}. `
             + 'The recipient is `owner`, or the wearer of the status that dealt the hit where that status is one a '
-            + 'hero wears - in this fight of one hero, the hero either way. NOT READ: what the server then does '
-            + 'to a heal whose amount is a dynVal. The step\'s dispatch is server-side on this client, so whether '
-            + 'HealGivenMultiplier multiplies it, or a critical heal, is not known, and it is priced at the '
-            + 'bare share - a floor if they do. NOT MEASURED: the probe logs damage, statuses and presses, and '
-            + 'no heal. '
+            + 'hero wears - in this fight of one hero, the hero either way. READ: a dynVal effect and an authored one '
+            + 'take their value from the one function, $HSkill.getStepEffectVal@21774 (ops 10-39: the skill\'s dynVal, '
+            + 'divided by a looping step\'s ticks; ops 40-140: baseVal plus scaling), and it puts no multiplier of '
+            + 'the effect\'s kind on either; the client\'s own tooltip ($HText.skillEffectValText@21951 ops 71-85) '
+            + 'then multiplies a Heal by getHealGivenMultiplier, a Shield by ShieldPowerMultiplier, by the kind '
+            + 'alone. So the share is priced as every authored heal of this model is: times your HealGivenMultiplier '
+            + '(it was the bare share). NOT READ: the server\'s own dispatch of a Heal step (Unit.applyEffect@4912 is '
+            + 'a server-only stub), which is the same unread step for every heal here; and a heal\'s own critical '
+            + 'roll - Unit.computeHeal@4955 crits a heal\'s hit (ops 7-12, after evalHeal@6125 op 114 rolls it) - '
+            + 'which this model prices on no heal, a floor. NOT MEASURED: the probe logs damage, statuses and '
+            + 'presses, and no heal. '
             + (rest.length
               ? `NOT READ BY THIS READER: ${rest.join(', ')} - the share stands behind a rune, a rank or a count there, `
                 + 'and each is whatever the step reader makes of it, said beside the build. '
               : '')
             + 'WHAT SETTLES IT: the heal number the game floats beside one such hit, against the hit: the var '
-            + 'times the hit is this reading, that times your HealGivenMultiplier the other.';
+            + 'times the hit times your HealGivenMultiplier is this reading, the var times the hit alone the other.';
         },
       };
     })(),

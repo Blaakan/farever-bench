@@ -38,7 +38,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import { findGame } from '../src/lib/game.mjs';
-import { treeHash, loadSuiteStamp, suiteGate, loadAcceptedStamp, loadFingerprint } from '../src/drift.mjs';
+import { treeHash, loadSuiteStamp, suiteGate, loadAcceptedStamp, loadFingerprint, levelsShaOf } from '../src/drift.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const say = (...a) => console.error(...a);
@@ -84,6 +84,10 @@ function parseArgs(argv) {
       say('  --unverified  release with nothing vouching for it. Said in the changelog');
       say('                entry and in the release notes.');
       say('  --check       evaluate that gate and exit 0 or 1. Runs nothing, writes nothing.');
+      say('');
+      say('  patch|minor|major  the new version\'s entry is the text under CHANGELOG.md\'s');
+      say('        "## [Unreleased]" heading, which stays, empty, above it; --notes goes on');
+      say('        top. With no such text the entry is the commit list since the last tag.');
       say('');
       say('  none  cut the version already in package.json instead of raising it.');
       say('        The first release needs it: 0.1.0 is written in the manifests');
@@ -238,9 +242,53 @@ function sectionOf(file, version) {
 function prependSection(file, heading, body) {
   const src = existsSync(file) ? readFileSync(file, 'utf8') : CHANGELOG_HEAD;
   const entry = `${heading}\n\n${body}`;
+  // A file that keeps an `## [Unreleased]` heading gets the new version
+  // UNDER it (see unreleasedOf): inserted above the first `## ` heading, the
+  // version landed above the Unreleased section and stranded it below.
+  const draft = unreleasedOf(src);
+  if (draft) {
+    const after = draft.lines.slice(draft.end).join('\n');
+    return `${draft.lines.slice(0, draft.start + 1).join('\n')}\n\n${entry}${after ? `\n${after}` : ''}`;
+  }
   const ix = src.search(/^## /m);
   if (ix < 0) return `${src.replace(/\s*$/, '\n')}\n${entry}`;
   return `${src.slice(0, ix)}${entry}\n${src.slice(ix)}`;
+}
+
+// The section Keep a Changelog 1.1.0 keeps at the top for what the next
+// version will say: `## [Unreleased]`, written by hand as the work lands,
+// and at release time moved under the new version's heading. So a bump takes
+// that text as its entry and leaves the heading in place, empty, for the next
+// one. The generated commit list is dropped when the section has text: the
+// format's own rule is that a changelog is the noteworthy difference written
+// for the people who use the tool, and that a dump of commit subjects is the
+// thing it is not - the subjects of this repository are titles, not a
+// record of what changed for a user. The list stays the entry only when
+// nobody wrote one (no such section, or nothing in it), which is what a bump
+// always did. `none` releases what is already written under its own version
+// heading and reads none of this.
+//
+// Returns {start, end, body, lines}: the heading's line, the line the section
+// stops at - the next `## ` heading or the end, less the block of
+// link-reference definitions (`[unreleased]: https://...`) that the format
+// keeps at the foot of the file, which belongs to no one section - and the
+// text between them trimmed; or null when the file has no such heading.
+function unreleasedOf(src) {
+  const lines = src.split('\n');
+  const start = lines.findIndex((l) => /^## \[Unreleased\]/i.test(l));
+  if (start < 0) return null;
+  const rest = lines.slice(start + 1);
+  const next = rest.findIndex((l) => /^## /.test(l));
+  let end = next < 0 ? lines.length : start + 1 + next;
+  const linkRef = (l) => /^\[[^\]]+\]:\s/.test(l);
+  let foot = end;
+  while (foot > start + 1 && (linkRef(lines[foot - 1]) || !lines[foot - 1].trim())) foot--;
+  // Stop above the trailing definitions only when there are some.
+  if (lines.slice(foot, end).some(linkRef)) {
+    while (foot < end && !lines[foot].trim()) foot++;
+    end = foot;
+  }
+  return { start, end, body: lines.slice(start + 1, end).join('\n').trim(), lines };
 }
 
 // --- the suite --------------------------------------------------------------
@@ -266,7 +314,8 @@ function prependSection(file, heading, body) {
 // test/run.mjs writes model/suite-pass.json: the tree it passed on (a hash
 // over src/, bin/, tools/, test/ and the UI server) and the game build it
 // passed against. It is committed with that tree. The gate below needs no
-// game: the stamp must describe THIS tree, and the build it passed on must be
+// game: the stamp must describe THIS tree, and the build it passed on - its
+// data, its code and, where both recorded them, its level files - must be
 // the build the model is accepted on (model/accepted-build.json) - a suite
 // that is green on a patch nobody has accepted is patch work in flight, not a
 // release. Where the suite can run it runs first, and refreshes the stamp.
@@ -275,7 +324,7 @@ function prependSection(file, heading, body) {
 // release says so in its own changelog entry and notes.
 function releaseGate() {
   const fp = loadAcceptedStamp(ROOT) ?? loadFingerprint(ROOT);
-  const accepted = fp ? { at: fp.at, cdbSha: fp.cdbSha, bootSha: fp.bootSha ?? null } : null;
+  const accepted = fp ? { at: fp.at, cdbSha: fp.cdbSha, bootSha: fp.bootSha ?? null, levelsSha: fp.levelsSha ?? levelsShaOf(fp.prefabs) } : null;
   return suiteGate({ stamp: loadSuiteStamp(ROOT), tree: treeHash(ROOT), accepted });
 }
 
@@ -337,15 +386,17 @@ function runSuite() {
 // nothing else. ui/electron and ui/package.json are deliberately absent: they
 // describe the Electron build, which is the OTHER download.
 //
-// model/accepted-build.json is the one file of model/ that ships: the date
-// and the two hashes of the game build the model was accepted on. Without it
-// a downloaded copy cannot know the game was patched after it was released,
-// and the header line that says so never prints. The fingerprint itself
-// (half a megabyte of row hashes) stays in the repository; the suite checks
-// that this list and the exe's (ui/package.json extraResources) both carry
-// the stamp.
+// model/accepted-build.json is one of the two files of model/ that ship: the
+// date and the two hashes of the game build the model was accepted on.
+// Without it a downloaded copy cannot know the game was patched after it was
+// released, and the header line that says so never prints. The other is
+// model/rate-ledger.json, the record of the count the audit's RATE entry
+// quotes (src/rate-record.mjs): without it a downloaded copy's audit cannot
+// say whose figures those are. The fingerprint itself (half a megabyte of row
+// hashes) stays in the repository; the suite checks that this list and the
+// exe's (ui/package.json extraResources) both carry both.
 const SHIPPED = [
-  'bin', 'src', 'docs', 'model/accepted-build.json',
+  'bin', 'src', 'docs', 'model/accepted-build.json', 'model/rate-ledger.json',
   'ui/server.mjs', 'ui/api.mjs', 'ui/view.mjs', 'ui/icons.mjs',
   'ui/optimize-worker.mjs', 'ui/lib', 'ui/web', 'ui/API.md', 'ui/README.md',
   'bench.cmd', 'bench-ui.cmd', 'bench-ui.sh',
@@ -641,7 +692,13 @@ const prevTag = inRepo
   ? git(['describe', '--tags', '--abbrev=0', '--match', 'v*'], { soft: true })
   : null;
 const subjects = inRepo ? subjectsSince(prevTag) : [];
-const body = sectionBody(group(subjects), args.unverified ? [UNVERIFIED_NOTE, args.notes.trim()].filter(Boolean).join('\n\n') : args.notes);
+const extra = args.unverified ? [UNVERIFIED_NOTE, args.notes.trim()].filter(Boolean).join('\n\n') : args.notes;
+// A bump's entry is the hand-written Unreleased section when there is one
+// with text in it (unreleasedOf says why), the commit list when there is not;
+// --notes and the unverified warning go on top of either.
+const draft = existsSync(changelog) ? unreleasedOf(readFileSync(changelog, 'utf8')) : null;
+const fromDraft = args.bump !== 'none' && !!draft?.body;
+const body = fromDraft ? `${[extra.trim(), draft.body].filter(Boolean).join('\n\n')}\n` : sectionBody(group(subjects), extra);
 const date = new Date().toISOString().slice(0, 10);
 
 // `none` moves no version and adds no section - the manifests and the
@@ -654,7 +711,8 @@ if (args.bump !== 'none') {
   writeFileSync(changelog, prependSection(changelog, `## [${next}] - ${date}`, body));
 }
 // The notes are what the release page shows, so they come from the section
-// being released - the one already written when nothing was bumped.
+// being released - the one already written when nothing was bumped, and the
+// one just written (the Unreleased text, or the commit list) when it was.
 // (An unverified `none` release has no new section to carry the warning, so
 // the notes carry it in front of the section already written.)
 if (args.notesOut) {
@@ -669,7 +727,8 @@ buildZip(next);
 say(args.bump === 'none'
   ? `release: cutting ${next} as it stands - no version moved, no changelog section added`
   : `release: ${current} -> ${next}`
-    + `  (${subjects.length} commit${subjects.length === 1 ? '' : 's'} since ${prevTag ?? 'the first commit'})`);
+    + `  (${subjects.length} commit${subjects.length === 1 ? '' : 's'} since ${prevTag ?? 'the first commit'}; `
+    + `the entry is ${fromDraft ? 'the changelog\'s Unreleased section, and the commit list is left out' : 'the commit list - the changelog has no Unreleased text to release'})`);
 // Say what was actually written. Claiming three files were rewritten when the
 // run deliberately left them alone is the kind of line somebody trusts.
 const wrote = [

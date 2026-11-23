@@ -16,15 +16,18 @@
 //
 //   node tools/timing-audit.mjs <character> [--capture <path>] [--game <path>]
 //
-// Reads the same bench-probe.csv `bench verify` does. Zero dependencies,
-// streaming, never loads the log into memory.
+// Reads the same bench-probe.csv `bench verify` does, and says - as verify
+// does, off the capture's own session rows - which build the character's rows
+// were recorded on: the occupancy each skill is billed is today's row, and
+// rows of another build are held to timings the patch may have moved. Zero
+// dependencies, streaming, never loads the log into memory.
 // ---------------------------------------------------------------------------
 import { createInterface } from 'node:readline';
-import { createReadStream, existsSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { createReadStream } from 'node:fs';
 import { createEngine } from '../src/engine.mjs';
+import { freeFrame } from '../src/capture.mjs';
 import { requireGame } from '../src/lib/game.mjs';
+import { resolveCapture, describeMissingCapture, parseSession, captureEra, bootFacts } from '../src/capture.mjs';
 
 const args = process.argv.slice(2);
 const character = args.find((a) => !a.startsWith('--'));
@@ -38,16 +41,28 @@ if (!character) {
 }
 
 const game = requireGame(flagOf('game') ? ['--game', flagOf('game')] : []);
-const capture = flagOf('capture') ?? join(game, 'hlx', 'logs', 'bench-probe.csv');
-if (!existsSync(capture)) {
-  console.error(`no capture at ${capture}`);
+// The file `bench verify` would read: the live log, or the one named - a bare
+// name is looked up in the install's log folder. Never another one on its own.
+const resolved = resolveCapture(game, flagOf('capture'));
+if (!resolved.exists) {
+  console.error(describeMissingCapture(resolved));
   process.exit(2);
 }
+const capture = resolved.path;
 
-const engine = createEngine({ quiet: true, game });
+// A cast holds the hero 1.5 frames past its span (damage.mjs `frameCost`;
+// `stepLate` where a step's clock ends it), so
+// the occupancy billed here is the one at the frame this capture ran at - the
+// character's mean Free state before an action (capture.mjs `freeFrame`) -
+// not the engine's default 60.
+const frame = await freeFrame(capture, { source: character });
+const engine = createEngine({ quiet: true, game, assume: frame.n >= 20 ? { fps: 1000 / frame.meanMs } : {} });
 
-// One pass: every inflict row this character produced, in order.
+// One pass: every inflict row this character produced, in order - and every
+// session row, which is what says which build a stretch of the log is of.
 const events = [];
+const sessionRows = [];
+let firstTs = null, lastTs = null;
 const isAction = new Map();
 const actionOf = (skill) => {
   if (isAction.has(skill)) return isAction.get(skill);
@@ -60,7 +75,11 @@ await new Promise((resolve, reject) => {
   const rl = createInterface({ input: createReadStream(capture) });
   rl.on('line', (line) => {
     const c = line.split(',');
+    if (c[1] === 'session') { sessionRows.push(parseSession({ ts: +c[0], extra: c.slice(9).join(',') })); return; }
     if (c[1] !== 'inflict' || c[2] !== character) return;
+    // The span the era is dated by: every row of the character, ticks too.
+    if (firstTs === null) firstTs = +c[0];
+    lastTs = +c[0];
     // Only ACTIONS enter the timeline: a dot tick landing mid-cast is the
     // game's clock, not the player's, and holding casts against tick
     // neighbours flagged everything.
@@ -73,6 +92,16 @@ await new Promise((resolve, reject) => {
 if (!events.length) {
   console.error(`no inflict rows for "${character}" - check the name (sources are player handles)`);
   process.exit(1);
+}
+
+// Which build those rows were recorded on, before anything is judged by them.
+const era = captureEra({ sessionRows, from: firstTs, to: lastTs, boot: bootFacts(game) });
+console.log(capture);
+if (era.onThisBuild === true) console.log(`capture: ${era.reason}`);
+else {
+  console.log(`${era.onThisBuild === false ? 'this capture is not this build\'s' : 'this capture cannot be placed on a build'} - ${era.reason}.`);
+  console.log('The occupancy each skill is billed below is THIS install\'s row: a skill the patch re-timed is held');
+  console.log('to its new timing over rows the old one dealt.');
 }
 
 // Per skill: the distribution of gaps from this skill's events to the NEAREST
@@ -111,7 +140,7 @@ for (const [skill, s] of bySkill) {
   let prof = null;
   try { prof = engine.combat.profile(skill, 3); } catch { /* not a skill row */ }
   if (!prof) continue;
-  const billed = prof.takesControl === false ? 0 : Math.max(prof.occupancy ?? 0, 0.05);
+  const billed = prof.takesControl === false ? 0 : Math.max(prof.occupancy ?? 0, engine.combat.clock.holdFloor);
   if (!s.gaps.length) continue;
   const sorted = s.gaps.slice().sort((a, b) => a - b);
   const p25 = sorted[Math.floor(sorted.length * 0.25)] / 1000;
@@ -124,7 +153,9 @@ for (const [skill, s] of bySkill) {
 }
 rows.sort((a, b) => (b.violates - a.violates) || b.frac - a.frac);
 
-console.log(`${character}: ${events.length} action events, ${rows.length} skills with n >= 20\n`);
+console.log(`${character}: ${events.length} action events, ${rows.length} skills with n >= 20`
+  + (frame.n >= 20 ? `, billed at ${(1000 / frame.meanMs).toFixed(1)} frames a second (the capture's Free state, ${frame.meanMs.toFixed(1)}ms)`
+    : `, billed at ${engine.combat.clock.fps} frames a second (too few Free states in the capture to read its own)`) + '\n');
 console.log('SKILL                                   CASTS  BILLED  GAP-P25  GAP-MED  INSIDE%  VERDICT');
 for (const r of rows) {
   console.log(
