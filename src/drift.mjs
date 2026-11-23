@@ -1314,15 +1314,27 @@ export function staleCitations(report) {
 //   moved       what changed in the install while the report was made
 //               (installMoved): a report made while Steam rewrites the folder
 //               describes no build, and nothing passes that.
+//   bodies      the cited functions whose body CHANGED (changedBodies), and
+//   rereads     the re-reads the ledger records: a changed body with no
+//               re-read recorded for the shape it has now blocks, with no
+//               flag to defer it - the acceptance writes the new shape over
+//               the old, and that write is the end of the only record that
+//               the formula changed. Left out, bodies are not judged.
 // Every reason that holds is given, joined, so one run says all of what is
 // left to do.
-export function acceptGate({ report = [], codeError = null, against = false, withStale = false, install = undefined, preview = false, moved = [] } = {}) {
+export function acceptGate({ report = [], codeError = null, against = false, withStale = false, install = undefined, preview = false, moved = [], bodies = undefined, rereads = [] } = {}) {
   if (against) return { ok: false, stale: [], reason: '--accept cannot be combined with --against: the diff shown is against another copy of the data, not against the fingerprint being replaced' };
   if (codeError) return { ok: false, stale: [], reason: `the bytecode is unreadable (${codeError}), so the citation table cannot be recorded - fix the reader first` };
   const reasons = [];
   if (moved?.length) reasons.push(`the install moved while this report was made (${moved.join(', ')}) - Steam is at work on it; run again once it is done`);
   const branch = install === undefined ? null : branchVerdict(install, { preview });
   if (branch && !branch.ok) reasons.push(branch.reason);
+  const unread = (bodies ?? []).filter((b) => !rereadOf(rereads, b));
+  if (unread.length) {
+    reasons.push(`${unread.length} changed formula${unread.length > 1 ? 's have' : ' has'} no re-read on the record for the body ${unread.length > 1 ? 'they have' : 'it has'} now `
+      + `(${unread.slice(0, 6).map((b) => b.qualified).join(', ')}${unread.length > 6 ? ', ...' : ''}) - read each and record it: `
+      + 'bench update --reread <function> --note "<what was read, and the verdict>"');
+  }
   const stale = staleCitations(report);
   if (stale.length && !withStale) {
     const by = (st) => stale.filter((x) => x.state === st).length;
@@ -1333,8 +1345,9 @@ export function acceptGate({ report = [], codeError = null, against = false, wit
       + 'or pass --with-stale-citations to accept anyway and have the list recorded in the fingerprint');
   }
   const verdict = branch ? { recorded: branch.ok ? branch.recorded : null, note: branch.note ?? null } : {};
-  if (reasons.length) return { ok: false, stale, reason: reasons.join('; and '), ...verdict };
-  return { ok: true, stale, ...verdict };
+  const bodyFacts = bodies === undefined ? {} : { unread: unread.map((b) => b.qualified) };
+  if (reasons.length) return { ok: false, stale, reason: reasons.join('; and '), ...verdict, ...bodyFacts };
+  return { ok: true, stale, ...verdict, ...bodyFacts };
 }
 
 // What became of the citations a previous --accept --with-stale-citations let
@@ -3408,6 +3421,136 @@ export function loadAcceptedRows(repoRoot, cdbSha) {
     const raw = JSON.parse(gunzipSync(readFileSync(p)).toString('utf8'));
     return raw.cdbSha && raw.cdbSha === cdbSha ? raw : null;
   } catch { return null; }
+}
+
+// --- the work ledger: what was re-read, what an acceptance left owed ---------
+//
+// model/worklog.json, committed beside the fingerprint. The fingerprint says
+// what the accepted build WAS; the ledger says what is still owed on it and
+// what was done about it, because neither survived an acceptance before:
+//
+//   rereads   A citation whose body CHANGED is a formula to re-read - and an
+//             --accept recorded the new body's shape over the old one, so the
+//             one sign that it changed was erased by the act of accepting
+//             (on the November 2026 preview, 144 changed bodies across 115
+//             functions, BaseSkill.evalDamage and GameObject.getDamageRatio
+//             among them, would have read SAME the morning after). Now
+//             --accept refuses while a changed body has no re-read recorded
+//             for its current shape: `bench update --reread <function>
+//             --note "<what was read, and the verdict>"`, by whoever read it,
+//             with the date and the build. Every report lists the re-reads
+//             recorded since the last acceptance, for the owner to review.
+//
+// The ledger holds ids, hashes, dates and the notes people wrote - never a
+// row of the game's data: the repository ships none.
+
+export function worklogPath(repoRoot) {
+  return join(repoRoot, 'model', 'worklog.json');
+}
+
+// The ledger as committed, or an empty one. A file that is there and cannot be
+// read is `error`, and nothing may write over it.
+export function loadWorklog(repoRoot) {
+  const p = worklogPath(repoRoot);
+  const empty = { items: {}, rereads: [] };
+  if (!existsSync(p)) return empty;
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...empty, error: 'it is not a ledger object' };
+    return {
+      ...raw,
+      items: raw.items && typeof raw.items === 'object' && !Array.isArray(raw.items) ? raw.items : {},
+      rereads: Array.isArray(raw.rereads) ? raw.rereads : [],
+    };
+  } catch (e) {
+    return { ...empty, error: `it cannot be read (${e.message})` };
+  }
+}
+
+// Written with its items in key order, so that a settled item or one more
+// re-read is a small diff in a pull request.
+export function saveWorklog(repoRoot, log) {
+  if (log?.error) throw new Error(`model/worklog.json was not read (${log.error}) - nothing is written over it`);
+  const { error, ...rest } = log;
+  const items = Object.fromEntries(Object.keys(rest.items ?? {}).sort().map((k) => [k, rest.items[k]]));
+  const out = {
+    about: 'bench update\'s ledger (src/drift.mjs): the work an acceptance left owed, what settled each item, and the re-reads of changed formulas. Ids, hashes, dates and notes - no game data.',
+    ...rest, items, rereads: rest.rereads ?? [],
+  };
+  const p = worklogPath(repoRoot);
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, JSON.stringify(out, null, 1) + '\n');
+  return p;
+}
+
+// The cited functions whose body is not the one the fingerprint recorded, one
+// entry per function (a function cited at several places is one formula to
+// re-read): its shape then and now, its op counts, every citation of it as
+// written, where they sit, and whether a user is told one of them. A stub is
+// not here - its body is gone, and that is the stub's own record.
+export function changedBodies(report, code, known = null) {
+  const byQualified = new Map();
+  for (const rec of Object.values(known ?? {})) {
+    if (rec && typeof rec === 'object' && rec.qualified && rec.shape && !byQualified.has(rec.qualified)) byQualified.set(rec.qualified, rec);
+  }
+  const out = new Map();
+  for (const c of report ?? []) {
+    if (c.body !== 'CHANGED' || c.state === 'STUB' || !c.qualified) continue;
+    const findex = c.now ?? c.cached;
+    const now = code ? bodyShape(code, findex) : null;
+    const was = byQualified.get(c.qualified) ?? null;
+    let e = out.get(c.qualified);
+    if (!e) {
+      e = { qualified: c.qualified, findex, shapeWas: was?.shape ?? null, shapeNow: now?.shape ?? null, opsWas: c.opsWas ?? was?.ops ?? null, opsNow: c.ops ?? now?.ops ?? null, keys: [], at: [], printed: false };
+      out.set(c.qualified, e);
+    }
+    e.keys.push(`${c.name}@${c.cached}`);
+    for (const a of c.at ?? []) if (!e.at.includes(a)) e.at.push(a);
+    e.printed ||= !!c.printed;
+  }
+  return [...out.values()].sort((a, b) => (b.printed - a.printed) || a.qualified.localeCompare(b.qualified));
+}
+
+// The re-read on the record for a changed body, if any: same function, and
+// recorded for the shape it has NOW - one recorded for a shape it has since
+// moved on from is about another body.
+export function rereadOf(rereads, body) {
+  return (rereads ?? []).find((r) => r.qualified === body.qualified && r.shapeNow === body.shapeNow && body.shapeNow != null) ?? null;
+}
+
+// The functions a request names: a qualified name, a citation as written
+// (name@findex), or a bare name that only one changed function ends with.
+export function findChangedBodies(bodies, names) {
+  const found = [], missing = [];
+  for (const n of names) {
+    const want = String(n).trim();
+    const hit = bodies.find((b) => b.qualified === want || b.keys.includes(want))
+      ?? (() => { const m = bodies.filter((b) => b.qualified.replace(/\$/g, '').endsWith(`.${want.replace(/\$/g, '')}`)); return m.length === 1 ? m[0] : null; })();
+    if (hit) { if (!found.includes(hit)) found.push(hit); } else missing.push(want);
+  }
+  return { found, missing };
+}
+
+// Record a re-read in the ledger (in memory; the caller saves). One per
+// function and shape: a second for the same shape replaces the first.
+export function recordReread(log, body, { note, at = new Date().toISOString(), build = null } = {}) {
+  if (!note || !String(note).trim()) throw new Error('a re-read is recorded with a note: what was read, and the verdict');
+  if (!body?.shapeNow) throw new Error(`${body?.qualified ?? 'the function'}: its body could not be hashed, so a re-read cannot be tied to it`);
+  const entry = {
+    qualified: body.qualified, shapeWas: body.shapeWas, shapeNow: body.shapeNow, opsWas: body.opsWas, opsNow: body.opsNow,
+    at, note: String(note).trim(), build, cited: body.at.slice(0, 6),
+  };
+  log.rereads = (log.rereads ?? []).filter((r) => !(r.qualified === entry.qualified && r.shapeNow === entry.shapeNow));
+  log.rereads.push(entry);
+  return entry;
+}
+
+// The build a ledger entry was made on, as every entry states it.
+export function buildOf(meta, identity = null) {
+  return {
+    cdbSha: meta?.cdbSha ?? null, bootSha: meta?.bootSha ?? null,
+    steamBuild: identity?.build ?? null, branch: identity?.branch ?? null,
+  };
 }
 
 // --- the release gate that needs no game -------------------------------------

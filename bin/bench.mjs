@@ -77,6 +77,7 @@ import {
 import {
   installIdentity, installMarks, installMoved, installLines, acceptedLines, steamRecordOf, levelsShaOf,
   describeSteamRecord,
+  loadWorklog, saveWorklog, worklogPath, changedBodies, rereadOf, findChangedBodies, recordReread, buildOf,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3678,13 +3679,50 @@ const commands = {
     // those citations was estimated to be when it was let through.
     const deferredList = committed?.staleCitations ?? null;
     const cites = code ? resolveCitations(code, roots, { known, deferred: deferredList }) : { resolved: {}, report: [], sites: [] };
-    const gate = acceptGate({ report: cites.report, codeError, withStale, install: identity, preview });
+    // The ledger (model/worklog.json): the re-reads of changed formulas, and
+    // what the last acceptance left owed. A changed body blocks --accept
+    // until a re-read of the body it has now is on the record.
+    const worklog = loadWorklog(repoRoot);
+    const bodies = code ? changedBodies(cites.report, code, known) : [];
+    const gate = acceptGate({ report: cites.report, codeError, withStale, install: identity, preview, bodies, rereads: worklog.rereads });
     // The gate once more just before anything is written, with what moved in
     // the install since the report began: Steam's state and the two files.
     const finalGate = () => acceptGate({
-      report: cites.report, codeError, withStale, install: identity, preview,
+      report: cites.report, codeError, withStale, install: identity, preview, bodies, rereads: worklog.rereads,
       moved: installMoved(marks, installMarks(game, installIdentity(game, { meta: cdb.meta }))),
     });
+    if (worklog.error && (args.flags.accept || args.repeated.reread)) {
+      die(`model/worklog.json is there and ${worklog.error} - an acceptance and a re-read both write it, so neither runs until it reads as a ledger again (git shows what changed in it).`);
+    }
+
+    if (args.flags.note != null && !args.repeated.reread) die('--note is the note a --reread is recorded with; on its own it records nothing.');
+    // --reread <function> --note "<what was read, and the verdict>": a changed
+    // formula re-read, put on the record for the body it has now. Repeatable;
+    // one note covers every function named. Nothing else runs.
+    if (args.repeated.reread) {
+      const note = typeof args.flags.note === 'string' ? args.flags.note.trim() : '';
+      if (!code) die(`--reread needs the bytecode, and it is unreadable (${codeError}).`);
+      if (!note) die('--reread needs --note "<what was read, and the verdict>": the record is for the owner to review, and a re-read without one says nothing.');
+      const names = args.repeated.reread.filter((x) => typeof x === 'string');
+      if (names.length !== args.repeated.reread.length) die('--reread needs a function: its qualified name, or a citation of it as written (name@findex).');
+      const { found, missing } = findChangedBodies(bodies, names);
+      if (missing.length) {
+        const bare = (s) => String(s ?? '').replace(/\$/g, '');
+        const cited = (n) => cites.report.some((c) => c.qualified === n || `${c.name}@${c.cached}` === n
+          || (c.qualified && (bare(c.qualified) === bare(n) || bare(c.qualified).endsWith(`.${bare(n)}`))));
+        die(`Nothing recorded. ${missing.map((n) => (cited(n) ? `${n}: its body is the one the fingerprint recorded - nothing changed to re-read` : `${n}: no changed function is cited under that name`)).join('; ')}.`
+          + `\n${bodies.length} changed function${bodies.length === 1 ? ' is' : 's are'} cited: ${bodies.slice(0, 12).map((b) => b.qualified).join(', ')}${bodies.length > 12 ? ', ...' : ''}`);
+      }
+      const build = buildOf(cdb.meta, identity);
+      for (const b of found) {
+        const r = recordReread(worklog, b, { note, build });
+        console.log(`RE-READ    ${b.qualified}  ${b.opsWas ?? '?'} -> ${b.opsNow ?? '?'} ops  ${f.dim(`recorded ${r.at.slice(0, 10)}: ${r.note}`)}`);
+      }
+      saveWorklog(repoRoot, worklog);
+      const left = bodies.filter((b) => !rereadOf(worklog.rereads, b));
+      console.log(f.dim(`\nRecorded in ${worklogPath(repoRoot)}. ${left.length ? `${left.length} changed function${left.length === 1 ? '' : 's'} still without a re-read: ${left.slice(0, 12).map((b) => b.qualified).join(', ')}${left.length > 12 ? ', ...' : ''}` : 'Every changed function has its re-read on the record.'}`));
+      return;
+    }
     // The report's opening: this build, and the one the model was accepted on.
     const accStamp = loadAcceptedStamp(repoRoot) ?? (committed ? { at: committed.at, cdbSha: committed.cdbSha, bootSha: committed.bootSha, steam: committed.steam ?? null } : null);
     const levelsHere = levelsShaOf(current.prefabs);
@@ -3830,7 +3868,25 @@ const commands = {
       }
       if (moved.length > 20) console.log(f.dim(`  ...and ${moved.length - 20} more moved (all in --json)`));
       for (const c of changed) {
-        console.log(f.warn(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: the body is not the one the fingerprint recorded (${c.opsWas ?? '?'} -> ${c.ops} ops) - re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}`));
+        const read = rereadOf(worklog.rereads, bodies.find((b) => b.qualified === c.qualified) ?? {});
+        if (read) console.log(f.dim(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.opsWas ?? '?'} -> ${c.ops} ops - re-read ${String(read.at).slice(0, 10)} (model/worklog.json)`));
+        else console.log(f.warn(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: the body is not the one the fingerprint recorded (${c.opsWas ?? '?'} -> ${c.ops} ops) - re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}`));
+      }
+      // The re-reads: how many changed functions have one, and every one
+      // recorded since the last acceptance, in full, for the owner to review.
+      if (bodies.length || worklog.rereads.length) {
+        const covered = bodies.filter((b) => rereadOf(worklog.rereads, b)).length;
+        const since = worklog.rereads.filter((r) => !r.accepted);
+        if (bodies.length) {
+          console.log((covered < bodies.length ? f.warn : f.dim)(`  RE-READ  ${covered} of ${bodies.length} changed function${bodies.length === 1 ? ' has' : 's have'} a re-read on the record (model/worklog.json)`
+            + (covered < bodies.length ? `; --accept is refused until the rest do: bench update --reread <function> --note "<what was read, and the verdict>"` : '')));
+        }
+        for (const r of since) {
+          const live = bodies.find((b) => b.qualified === r.qualified);
+          console.log(f.dim(`  RE-READ  ${r.qualified} ${String(r.at).slice(0, 10)}${live && live.shapeNow !== r.shapeNow ? ' (for a body it no longer has - the function changed again)' : ''}: ${r.note}`));
+        }
+        const accepted = worklog.rereads.length - since.length;
+        if (accepted) console.log(f.dim(`  RE-READ  ${accepted} more ${accepted === 1 ? 'was' : 'were'} recorded with earlier acceptances (all in model/worklog.json)`));
       }
       for (const c of stubs) {
         const at = (c.at ?? c.in ?? []).slice(0, 4).join(', ');
@@ -3910,9 +3966,16 @@ const commands = {
       writeFileSync(fingerprintPath(repoRoot), JSON.stringify(current, null, 1));
       syncAcceptedStamp(repoRoot, current);
       const kept = saveAcceptedRows(repoRoot, cdb);
+      // The re-reads this acceptance stands on are dated with it; any other
+      // recorded since (a function that changed again before it) is closed
+      // with it, unused. The ledger keeps them all for the record.
+      const usedReads = new Set(bodies.map((b) => rereadOf(worklog.rereads, b)).filter(Boolean));
+      for (const r of worklog.rereads) if (!r.accepted) { r.accepted = current.at; r.used = usedReads.has(r); }
+      saveWorklog(repoRoot, worklog);
       const stubbed = Object.values(current.citations ?? {}).filter((r) => r.stub).length;
       console.log(f.bold(`\nAccepted: ${what}`)
-        + f.dim(` Commit model/fingerprint.json and model/accepted-build.json with the work that justified accepting.`));
+        + f.dim(` Commit model/fingerprint.json, model/accepted-build.json and model/worklog.json with the work that justified accepting.`));
+      if (usedReads.size) console.log(f.dim(`  ${usedReads.size} changed function${usedReads.size === 1 ? ' was' : 's were'} accepted on the re-read${usedReads.size === 1 ? '' : 's'} recorded in model/worklog.json, now dated with this acceptance`));
       console.log((current.steam.verdict === 'live' ? f.dim : f.warn)(`  recorded as ${describeSteamRecord(current.steam).replace(/ when accepted/, '')}`
         + (last.note ? ` - ${last.note}` : '')));
       console.log(f.dim(`  recorded ${Object.keys(current.citations ?? {}).length} citations with their body shapes, ${stubbed} of them annotated as server-only stubs`
@@ -6434,10 +6497,14 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    records the new build once addressed, and is refused while
                    a citation is stale (--with-stale-citations defers them,
                    on the record: every later run lists the ones still
-                   owed), and on a build Steam does not list as the live one
+                   owed), on a build Steam does not list as the live one
                    (--preview accepts a test-branch preview, recorded as one;
-                   tools/release.mjs never releases it); --json <file> dumps
-                   the report; --against
+                   tools/release.mjs never releases it), and while a cited
+                   function's body CHANGED with no re-read on the record:
+                   --reread <function> --note "<what was read, and the
+                   verdict>" records one in model/worklog.json (repeatable;
+                   each report lists those made since the last acceptance,
+                   for review); --json <file> dumps the report; --against
                    <data.cdb or install dir> diffs the game data against an
                    older copy instead of the fingerprint (the code still
                    against the fingerprint), and then says what changed
@@ -7071,7 +7138,10 @@ const NO_BUILD = new Set(['classes', 'slots', 'targets', 'talents', 'profiles', 
 // The flags `bench submit` reads and no other command does. Anywhere else
 // they would be stored and never looked at - `bench verify --log <fight>`
 // pricing the live capture instead of the fight named - so they are refused.
+// (--note is `bench update`'s too: the note a re-read or a settlement is
+// recorded with, which update refuses without one of those.)
 const SUBMIT_ONLY = ['log', 'summary', 'note', 'keep-name', 'zip', 'send', 'incomplete', 'receipt', 'delete'];
+const ALSO_READ = { note: ['update'] };
 
 async function main(argv) {
   const args = parseArgs(argv);
@@ -7098,7 +7168,7 @@ async function main(argv) {
       + (cmd === 'ui' ? ' - the Import button in the UI reads the same files.'
         : ['talents', 'profiles', 'targets', 'rarity'].includes(cmd) ? ' - --class and --level say what it is asked about.' : '.'));
   }
-  const submitFlags = cmd === 'submit' ? [] : SUBMIT_ONLY.filter((flag) => args.flags[flag] != null);
+  const submitFlags = cmd === 'submit' ? [] : SUBMIT_ONLY.filter((flag) => args.flags[flag] != null && !ALSO_READ[flag]?.includes(cmd));
   if (submitFlags.length) {
     die(`--${submitFlags[0]} is read by \`bench submit\` only, and \`bench ${cmd}\` would ignore it`
       + (cmd === 'verify' && submitFlags[0] === 'log' ? ' - bench verify reads a combat log with --capture <file>.'

@@ -22095,17 +22095,113 @@ if (on) try {
       ok(`this install is ${here.verdict}: --accept is refused, names --preview, and writes nothing`, plain.status === 1 && /Not accepted:/.test(plain.stdout)
         && /--preview/.test(plain.stdout) && files() === before, `exit ${plain.status}: ${plain.stdout.split('\n').slice(-3).join(' | ')}`);
     }
+    // Every changed formula needs its re-read on the record first: the copy's
+    // own report names them, and one --reread run records them all.
+    const report = join(box, 'drift.json');
+    bench('--json', report);
+    const changedFns = [...new Set(JSON.parse(readFileSync(report, 'utf8')).citations.filter((c) => c.body === 'CHANGED' && c.state !== 'STUB').map((c) => c.qualified))];
+    if (changedFns.length) {
+      const unread = bench('--accept', '--preview', '--with-stale-citations');
+      ok(`${changedFns.length} cited functions changed: --accept is refused until each has a re-read on the record, and says how to record one`,
+        unread.status === 1 && /no re-read on the record/.test(unread.stdout) && /--reread <function> --note/.test(unread.stdout) && files() === before,
+        `exit ${unread.status}: ${unread.stdout.split('\n').slice(-2).join(' | ')}`);
+      const read = bench(...changedFns.flatMap((q) => ['--reread', q]), '--note', 'the suite: a sandbox acceptance, nothing was read');
+      ok('--reread records one re-read per function named, with the note', read.status === 0 && (read.stdout.match(/^RE-READ {4}/gm) ?? []).length === changedFns.length,
+        `exit ${read.status}: ${read.stdout.slice(0, 300)}${read.stderr}`);
+    }
     const pv = bench('--accept', '--preview', '--with-stale-citations');
     const stamp = existsSync(join(box, 'model', 'accepted-build.json')) ? JSON.parse(readFileSync(join(box, 'model', 'accepted-build.json'), 'utf8')) : null;
     ok('with --preview it is accepted, and the stamp records the Steam build, its branch and its verdict', pv.status === 0 && /Accepted:/.test(pv.stdout)
       && stamp?.steam?.build === here.build && stamp.steam.branch === here.branch && stamp.steam.verdict === here.verdict && stamp.cdbSha === cdb.meta.cdbSha,
       `exit ${pv.status}: ${pv.stdout.split('\n').slice(-6).join(' | ')} / ${JSON.stringify(stamp)}`);
+    const ledger = drift.loadWorklog(box);
+    ok('...and the re-reads it stood on are dated with the acceptance in the ledger', ledger.rereads.length === changedFns.length
+      && ledger.rereads.every((r) => r.accepted === stamp?.at && r.used === true), JSON.stringify(ledger.rereads.slice(0, 2)));
     const check = spawnSync(process.execPath, [join(box, 'tools', 'release.mjs'), '--check'], { encoding: 'utf8', env, timeout: 120_000 });
     ok(here.verdict === 'live' ? 'tools/release.mjs --check does not refuse a live acceptance for its branch'
       : 'tools/release.mjs --check refuses the tree, because its acceptance is not of the live build',
     check.status === 1 && (here.verdict === 'live' ? !/not the live one/.test(check.stderr) : /not the live one/.test(check.stderr)), check.stderr.trim());
   } finally {
     rmSync(box, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a changed formula is re-read before it is accepted ------------------
+// staleCitations looked at where a citation's function was, never at whether
+// its body was still the one read: a body CHANGED at its own findex never
+// blocked, --accept then recorded the new shape over the old, and the one
+// sign that a formula had changed was gone (on the November 2026 preview, 144
+// changed bodies across 115 functions would have read SAME the next morning).
+// Now --accept refuses while a changed body has no re-read recorded for the
+// shape it has now, and the re-reads are kept in model/worklog.json.
+group('drift: a changed formula is accepted only on a re-read recorded for the body it has now, and the ledger keeps the re-reads');
+if (on) try {
+  const known = {
+    'getDamageRatio@4577': { findex: 4577, qualified: 'ent.GameObject.getDamageRatio', ops: 13, shape: 'old-shape-a' },
+    'GameObject.getDamageRatio@4577': { findex: 4577, qualified: 'ent.GameObject.getDamageRatio', ops: 13, shape: 'old-shape-a' },
+    'evalDamage@100': { findex: 100, qualified: 'st.skill.BaseSkill.evalDamage', ops: 40, shape: 'old-shape-b' },
+  };
+  // A bytecode of two functions, as bodyShape reads one: the shape is whatever
+  // their ops hash to, which is all the gate compares.
+  const fn = (findex, ops) => ({ findex, type: 0, regs: [0], ops: ops.map((op) => ({ op, args: [0, 0] })) });
+  const code = { types: [{ kind: 0, kindName: 'void' }], fnNames: new Map([[4721, 'ent.GameObject.getDamageRatio'], [101, 'st.skill.BaseSkill.evalDamage']]),
+    byFindex: new Map([[4721, fn(4721, ['Mov', 'Ret'])], [101, fn(101, ['Mov', 'Mov', 'Ret'])]]), ints: [], floats: [], strings: [], globals: [] };
+  const report = [
+    { name: 'getDamageRatio', cached: 4577, state: 'MOVED', now: 4721, qualified: 'ent.GameObject.getDamageRatio', body: 'CHANGED', ops: 2, opsWas: 13, at: ['src/damage.mjs:17'], printed: false },
+    { name: 'GameObject.getDamageRatio', cached: 4577, state: 'MOVED', now: 4721, qualified: 'ent.GameObject.getDamageRatio', body: 'CHANGED', ops: 2, opsWas: 13, at: ['src/damage.mjs:3414'], printed: true },
+    { name: 'evalDamage', cached: 100, state: 'MOVED', now: 101, qualified: 'st.skill.BaseSkill.evalDamage', body: 'CHANGED', ops: 3, opsWas: 40, at: ['docs/MODEL.md:9'], printed: false },
+    { name: 'same', cached: 5, state: 'OK', qualified: 'a.B.same', body: 'SAME', ops: 3 },
+    { name: 'gone', cached: 7, state: 'STUB', qualified: 'ent.Unit.applyDamage', body: 'STRIPPED', ops: 3, stub: { thrown: '!isServer' } },
+  ];
+  const bodies = drift.changedBodies(report, code, known);
+  ok('one entry per changed function, with its shape then and now, every citation of it and where they sit - a stub is not one',
+    bodies.length === 2 && bodies[0].qualified === 'ent.GameObject.getDamageRatio' && bodies[0].keys.join() === 'getDamageRatio@4577,GameObject.getDamageRatio@4577'
+      && bodies[0].at.join() === 'src/damage.mjs:17,src/damage.mjs:3414' && bodies[0].printed === true && bodies[0].shapeWas === 'old-shape-a'
+      && /^[0-9a-f]{12}$/.test(bodies[0].shapeNow ?? '') && bodies[0].opsWas === 13 && bodies[0].opsNow === 2, JSON.stringify(bodies));
+  ok('a function named by its qualified name, by a citation as written, or by a bare name only one changed function ends with is found; any other is not',
+    drift.findChangedBodies(bodies, ['ent.GameObject.getDamageRatio', 'evalDamage@100']).found.length === 2
+      && drift.findChangedBodies(bodies, ['BaseSkill.evalDamage']).found[0]?.qualified === 'st.skill.BaseSkill.evalDamage'
+      && drift.findChangedBodies(bodies, ['a.B.same', 'nothing']).missing.join() === 'a.B.same,nothing');
+
+  const g = (rereads) => drift.acceptGate({ report: [], bodies, rereads });
+  ok('with no re-read on the record --accept is refused, naming the functions and the command that records one',
+    g([]).ok === false && g([]).unread.join() === 'ent.GameObject.getDamageRatio,st.skill.BaseSkill.evalDamage'
+      && /2 changed formulas have no re-read/.test(g([]).reason) && /bench update --reread <function> --note/.test(g([]).reason), g([]).reason);
+  const log = { items: {}, rereads: [] };
+  let threw = null;
+  try { drift.recordReread(log, bodies[0], { note: '  ' }); } catch (e) { threw = e.message; }
+  ok('a re-read is recorded with a note, or not at all', /with a note/.test(threw ?? '') && log.rereads.length === 0, threw);
+  const build = { cdbSha: 'c', bootSha: 'b', steamBuild: '26790459', branch: 'public-test-branch' };
+  drift.recordReread(log, bodies[0], { note: 'read: the ratio now clamps at 0 - the model already clamps', at: '2026-11-24T00:00:00.000Z', build });
+  ok('...and holds the function, the two shapes and op counts, the date, the note, the build and where it is cited', JSON.stringify(log.rereads[0])
+    === JSON.stringify({ qualified: 'ent.GameObject.getDamageRatio', shapeWas: 'old-shape-a', shapeNow: bodies[0].shapeNow, opsWas: 13, opsNow: 2,
+      at: '2026-11-24T00:00:00.000Z', note: 'read: the ratio now clamps at 0 - the model already clamps', build, cited: ['src/damage.mjs:17', 'src/damage.mjs:3414'] }), JSON.stringify(log.rereads[0]));
+  ok('one re-read lets its function through and not the other', g(log.rereads).ok === false && g(log.rereads).unread.join() === 'st.skill.BaseSkill.evalDamage');
+  drift.recordReread(log, bodies[1], { note: 'read', build });
+  ok('every changed function re-read: accepted', g(log.rereads).ok === true && g(log.rereads).unread.length === 0);
+  drift.recordReread(log, bodies[1], { note: 'read again, and the verdict holds', build });
+  ok('a second re-read of the same body replaces the first', log.rereads.length === 2 && log.rereads[1].note === 'read again, and the verdict holds');
+  const movedOn = [{ ...bodies[0], shapeNow: 'a-later-shape' }, bodies[1]];
+  ok('a re-read recorded for a body the function no longer has does not count: it changed again', drift.acceptGate({ report: [], bodies: movedOn, rereads: log.rereads }).ok === false
+    && drift.rereadOf(log.rereads, movedOn[0]) === null);
+
+  // The ledger on disk: written in key order, read back, and never written
+  // over when it cannot be read.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-worklog-'));
+  try {
+    ok('no ledger reads as an empty one', JSON.stringify(drift.loadWorklog(dir)) === JSON.stringify({ items: {}, rereads: [] }));
+    drift.saveWorklog(dir, { ...log, items: { 'z-kind:b': { needs: 'model' }, 'a-kind:a': { needs: 'sheet' } } });
+    const back = drift.loadWorklog(dir);
+    ok('a ledger written is read back as written, its items in key order', back.rereads.length === 2 && Object.keys(back.items).join() === 'a-kind:a,z-kind:b'
+      && back.error === undefined && /no game data/.test(back.about), Object.keys(back).join());
+    writeFileSync(drift.worklogPath(dir), '{ not json');
+    const bad = drift.loadWorklog(dir);
+    let refused = null;
+    try { drift.saveWorklog(dir, bad); } catch (e) { refused = e.message; }
+    ok('a ledger that cannot be read says so, and nothing is written over it', /cannot be read/.test(bad.error ?? '') && /nothing is written over it/.test(refused ?? '')
+      && readFileSync(drift.worklogPath(dir), 'utf8') === '{ not json', refused);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 } catch (e) { crashed(e); }
 
