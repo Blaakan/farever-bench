@@ -22117,6 +22117,28 @@ if (on) try {
     const ledger = drift.loadWorklog(box);
     ok('...and the re-reads it stood on are dated with the acceptance in the ledger', ledger.rereads.length === changedFns.length
       && ledger.rereads.every((r) => r.accepted === stamp?.at && r.used === true), JSON.stringify(ledger.rereads.slice(0, 2)));
+    const owedNow = drift.owedCounts(ledger);
+    const items = Object.values(ledger.items);
+    ok('what the acceptance left open is in the ledger - the work list and the server-only rules - and its counts are in the stamp',
+      items.length > 0 && items.every((x) => x.raised === stamp?.at && Array.isArray(x.premise)) && JSON.stringify(stamp?.owed) === JSON.stringify(owedNow)
+        && ledger.acceptances.at(-1)?.at === stamp?.at && ledger.acceptances.at(-1).steamBuild === here.build, JSON.stringify(owedNow));
+    const again = bench();
+    ok('the next bench update reads it back and prints it, on the build it was accepted on', again.status === 0 && /^No drift/m.test(again.stdout)
+      && new RegExp(`^OWED {7}${items.filter((x) => !x.settled).length} items? left open by the acceptance of ${String(stamp?.at).slice(0, 10)}`, 'm').test(again.stdout),
+    again.stdout.split('\n').filter((l) => /^OWED|^No drift/.test(l)).join(' | '));
+    const model = Object.keys(ledger.items).find((k) => ledger.items[k].needs === 'model');
+    const inGame = Object.keys(ledger.items).find((k) => ledger.items[k].needs === 'in-game' && ledger.items[k].kind !== 'server-only');
+    if (model) {
+      const s = bench('--settle', model, '--note', 'the suite: settled in a sandbox');
+      const after = JSON.parse(readFileSync(join(box, 'model', 'accepted-build.json'), 'utf8'));
+      ok('--settle settles a model item on its note, and the stamp\'s count follows', s.status === 0 && /^SETTLED {4}/m.test(s.stdout)
+        && drift.loadWorklog(box).items[model].settled?.note === 'the suite: settled in a sandbox' && after.owed.model === owedNow.model - 1, `${s.stdout}${s.stderr}`);
+    }
+    if (inGame) {
+      const n = bench('--settle', inGame, '--note', 'a note is not evidence');
+      ok('...and refuses an in-game item without evidence from this build, settling nothing', n.status === 1 && /Nothing settled/.test(n.stderr) && /--evidence/.test(n.stderr)
+        && !drift.loadWorklog(box).items[inGame].settled, n.stderr.trim());
+    }
     const check = spawnSync(process.execPath, [join(box, 'tools', 'release.mjs'), '--check'], { encoding: 'utf8', env, timeout: 120_000 });
     ok(here.verdict === 'live' ? 'tools/release.mjs --check does not refuse a live acceptance for its branch'
       : 'tools/release.mjs --check refuses the tree, because its acceptance is not of the live build',
@@ -22189,17 +22211,144 @@ if (on) try {
   // over when it cannot be read.
   const dir = mkdtempSync(join(tmpdir(), 'bench-worklog-'));
   try {
-    ok('no ledger reads as an empty one', JSON.stringify(drift.loadWorklog(dir)) === JSON.stringify({ items: {}, rereads: [] }));
+    ok('no ledger reads as an empty one', JSON.stringify(drift.loadWorklog(dir)) === JSON.stringify({ acceptances: [], items: {}, rereads: [] }));
     drift.saveWorklog(dir, { ...log, items: { 'z-kind:b': { needs: 'model' }, 'a-kind:a': { needs: 'sheet' } } });
     const back = drift.loadWorklog(dir);
-    ok('a ledger written is read back as written, its items in key order', back.rereads.length === 2 && Object.keys(back.items).join() === 'a-kind:a,z-kind:b'
-      && back.error === undefined && /no game data/.test(back.about), Object.keys(back).join());
+    const text = readFileSync(drift.worklogPath(dir), 'utf8');
+    ok('a ledger written is read back as written, its items in key order, one entry to a line', back.rereads.length === 2 && Object.keys(back.items).join() === 'a-kind:a,z-kind:b'
+      && back.error === undefined && /no game data/.test(back.about) && text.split('\n').filter((l) => /^ {2}"(a-kind:a|z-kind:b)": \{/.test(l)).length === 2
+      && JSON.stringify(back.rereads) === JSON.stringify(log.rereads), Object.keys(back).join());
     writeFileSync(drift.worklogPath(dir), '{ not json');
     const bad = drift.loadWorklog(dir);
     let refused = null;
     try { drift.saveWorklog(dir, bad); } catch (e) { refused = e.message; }
     ok('a ledger that cannot be read says so, and nothing is written over it', /cannot be read/.test(bad.error ?? '') && /nothing is written over it/.test(refused ?? '')
       && readFileSync(drift.worklogPath(dir), 'utf8') === '{ not json', refused);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: what an acceptance leaves owed ---------------------------------------
+// --accept recorded none of the work list: the next report diffed against the
+// new fingerprint, and the patch's in-game and SHEET items never came back
+// (the 160 and 170 left open on 2026-10-17 survived as prose only). Now the
+// ledger keeps every item that needs something, and every server-only rule
+// the build cites, each keyed by the fingerprint entries it was raised on -
+// not by the build's cdbSha, which every hotfix moves - and every later run
+// reads them back. An item settles on the record: a model item on a note, an
+// in-game, SHEET or server-only one only on evidence from this build.
+group('drift: what an acceptance leaves owed is kept in model/worklog.json, keyed by what each item was raised on, read back, and settled only on the record');
+if (on) try {
+  const fpA = {
+    at: '2026-11-24T00:00:00.000Z', cdbSha: 'cdbA', bootSha: 'bootA', steam: { verdict: 'live' },
+    sheets: { skill: { S: 'r1', S2: 'r5' }, unit: { U: 'r2' }, item: { I: 'r3' } },
+    core: { skill: { S: 'c1', S2: 'c5' }, unit: { U: 'c2', Gone: 'c6' }, item: { I: 'c3' } },
+    scripts: { S: 's1' }, talents: { Warrior: { T: '1:Left:1' } },
+    schema: { sheets: { 'skill@steps': { col: '4' }, fresh: { a: '1' } }, customTypes: { Shape: 'A|B' } },
+    prefabs: { read: true, gates: { 'activity:A heroicReleaseStatus': 'Beta' }, shops: { 'npc:S': '3:abc' }, levels: { 'L.dat': 'h1' }, statusEnum: { 'activity@props.heroicReleaseStatus': '5:A,B' } },
+    code: { classes: { 'ent.Foo': '3:abc' } }, others: { other: 'o1' },
+    citations: { 'applyDamage@4914': { findex: 4914, qualified: 'ent.Unit.applyDamage', ops: 3, shape: 'x', stub: { thrown: '!isServer' } } },
+  };
+  const paths = (kind, id, extra = {}) => drift.premiseOf({ kind, id, ...extra }, fpA).map((p) => `${p.at.join('/')}=${p.hash}`).join(' ');
+  ok('a work item\'s premise is read off its kind and id: the rows, scripts, talents, columns, level-file entries and classes it was raised on, each with its hash',
+    paths('script-changed', 'S') === 'scripts/S=s1 core/skill/S=c1' && paths('skill-changed', 'S') === 'core/skill/S=c1 scripts/S=s1'
+      && paths('unit-changed', 'U') === 'core/unit/U=c2' && paths('talent-added', 'Warrior:T') === 'talents/Warrior/T=1:Left:1'
+      && paths('schema-column-added', 'skill@steps.col') === 'schema/sheets/skill@steps/col=4' && /^schema\/sheets\/fresh=[0-9a-f]{12}$/.test(paths('schema-sheet-added', 'fresh'))
+      && paths('schema-customtype-changed', 'Shape') === 'schema/customTypes/Shape=A|B'
+      && paths('prefab-gate-moved', 'activity:A heroicReleaseStatus') === 'prefabs/gates/activity:A heroicReleaseStatus=Beta'
+      && paths('prefab-shop-added', 'npc:S') === 'prefabs/shops/npc:S=3:abc' && paths('prefab-level-changed', 'L.dat') === 'prefabs/levels/L.dat=h1'
+      && paths('prefab-status-enum-changed', 'activity@props.heroicReleaseStatus') === 'prefabs/statusEnum/activity@props.heroicReleaseStatus=5:A,B'
+      && paths('code-class-changed', 'ent.Foo') === 'code/classes/ent.Foo=3:abc' && paths('untracked-sheet-changed', 'other') === 'others/other=o1',
+    ['script-changed:S', 'schema-sheet-added:fresh'].map((k) => paths(...k.split(':'))).join(' | '));
+  ok('a server-only rule stands on its function\'s shape and on the boot it is owed on; a removed row on its absence',
+    /^citation\/ent\.Unit\.applyDamage=[0-9a-f]{12} build\/bootSha=bootA$/.test(paths('server-only', 'ent.Unit.applyDamage')) && paths('unit-removed', 'Nobody') === 'core/unit/Nobody=null');
+  ok('a kind the ledger does not know is found by its id among the rows, an item may name its own premise, and one found nowhere has none',
+    paths('frobnicated', 'I') === 'core/item/I=c3' && paths('frobnicated', 'I', { premise: [['core', 'unit', 'U']] }) === 'core/unit/U=c2' && paths('frobnicated', 'Nowhere') === '');
+
+  const report = [
+    { name: 'applyDamage', cached: 4914, state: 'STUB', qualified: 'ent.Unit.applyDamage', stub: { thrown: '!isServer' }, at: ['src/damage.mjs:18'] },
+    { name: 'setRunning', cached: 6000, state: 'OK', qualified: 'st.skill.BaseSkill.setRunning', leans: ['st.skill.BaseSkill.applyAffixes@6372'], at: ['src/skills.mjs:1'] },
+    { name: 'plain', cached: 1, state: 'OK', qualified: 'a.B.plain' },
+  ];
+  const so = drift.serverOnlyItems(report);
+  ok('the rules nothing offline can check are named: a server-only stub, and a function that calls one', so.map((x) => `${x.id}:${x.via}:${x.needs}`).join()
+    === 'ent.Unit.applyDamage:stub:in-game,st.skill.BaseSkill.setRunning:calls:in-game', JSON.stringify(so));
+
+  const withPaths = { kind: 'unit-changed', id: 'U', needs: 'in-game', host: 'class Warrior',
+    paths: [{ path: 'stats.armor', from: '120', to: '150' }], why: 'stats.armor 120 -> 150 - target mitigation or base stats moved - re-measure it and re-run SHEET' };
+  const e = drift.ledgerEntry(withPaths, fpA, { at: fpA.at });
+  ok('a ledger entry keeps the routing\'s sentence and where in the row it moved - never the values the row moved between', e.why === 'target mitigation or base stats moved - re-measure it and re-run SHEET'
+    && JSON.stringify(e.paths) === '["stats.armor"]' && !/120|150/.test(JSON.stringify(e)) && e.host === 'class Warrior' && e.raised === fpA.at, JSON.stringify(e));
+
+  const work = [
+    withPaths,
+    { kind: 'skill-added', id: 'S', needs: 'model', why: 'new row - read it' },
+    { kind: 'skill-added', id: 'S2', needs: 'sheet', why: 'new row' },
+    { kind: 'unit-changed', id: 'Gone', needs: 'in-game', why: 'moved' },
+    { kind: 'item-changed', id: 'I', needs: 'none', why: 'only its texts changed' },
+  ];
+  const log = { acceptances: [], items: {}, rereads: [] };
+  const buildA = { cdbSha: 'cdbA', bootSha: 'bootA', steamBuild: '26297974', branch: 'public' };
+  const s1 = drift.recordAcceptance(log, { work, report, fp: fpA, at: fpA.at, build: buildA });
+  ok('an acceptance records every item that needs something and every server-only rule - a note is not one - and itself, once, with its build',
+    s1.raised === 6 && Object.keys(log.items).sort().join() === 'server-only:ent.Unit.applyDamage,server-only:st.skill.BaseSkill.setRunning,skill-added:S,skill-added:S2,unit-changed:Gone,unit-changed:U'
+      && log.acceptances.length === 1 && log.acceptances[0].steamBuild === '26297974' && log.acceptances[0].verdict === 'live', JSON.stringify(s1));
+  const owedA = drift.owedItems(log, fpA);
+  ok('read back on the same build, every item is open, counted by what it needs', owedA.items.every((x) => x.state === 'open')
+    && JSON.stringify(owedA.counts) === JSON.stringify({ open: 6, 'in-game': 2, sheet: 1, model: 1, server: 2, settled: 0, moved: 0 }), JSON.stringify(owedA.counts));
+  ok('...and the stamp carries the same counts', JSON.stringify(drift.owedCounts(log)) === JSON.stringify({ 'in-game': 2, sheet: 1, model: 1, server: 2 }));
+
+  // Settling.
+  const refusal = (fn) => { try { fn(); return null; } catch (x) { return x.message; } };
+  const bootA = { bytes: 1234, mtimeMs: 1795000000000 };
+  const verifyJson = (o = {}) => JSON.stringify({ character: 'Someone', captureEra: { onThisBuild: true, reason: 'recorded on this build (v10 session row of 2026-11-25 names the installed hlboot.dat)', from: 1, to: 2, boot: bootA, ...o.era }, ledger: [{ id: o.id ?? 'U' }] });
+  const settle = (key, o = {}) => refusal(() => drift.settleItem(log, key, { note: 'checked', fp: fpA, boot: bootA, build: buildA, at: '2026-11-25T00:00:00.000Z', ...o }));
+  ok('a model item settles on its note', settle('skill-added:S', { note: 'read in src/skills.mjs - priced like its sibling (test group "skills: ...")' }) === null
+    && log.items['skill-added:S'].settled.note.startsWith('read in src/skills.mjs') && drift.owedCounts(log).model === 0);
+  ok('an item settled already, or not in the ledger, is refused', /settled already/.test(settle('skill-added:S') ?? '') && /no such item/.test(settle('script-changed:Nope') ?? ''));
+  ok('an in-game item does not settle on a note', /settled on evidence from this build, not on a note/.test(settle('unit-changed:U') ?? ''), settle('unit-changed:U'));
+  ok('...nor on a capture of another build', /does not say its capture was recorded on this build/.test(settle('unit-changed:U', { evidence: { file: 'v.json', text: verifyJson({ era: { onThisBuild: false, reason: 'recorded on another build' } }) } }) ?? ''));
+  ok('...nor on one judged against another hlboot.dat', /another hlboot\.dat/.test(settle('unit-changed:U', { evidence: { file: 'v.json', text: verifyJson({ era: { boot: { bytes: 999, mtimeMs: 1 } } }) } }) ?? ''));
+  ok('...nor on evidence that does not name it', /does not name U/.test(settle('unit-changed:U', { evidence: { file: 'v.json', text: verifyJson({ id: 'SomethingElse' }) } }) ?? ''));
+  const text = verifyJson();
+  ok('...and does on a capture of this build that names it: the file is kept by name, size and sha256, never its content', settle('unit-changed:U', { evidence: { file: 'C:/somewhere/verify-U.json', text } }) === null
+    && log.items['unit-changed:U'].settled.evidence.file === 'verify-U.json' && log.items['unit-changed:U'].settled.evidence.sha256.length === 64
+    && !JSON.stringify(log.items['unit-changed:U']).includes('Someone'), JSON.stringify(log.items['unit-changed:U'].settled));
+  ok('a server-only rule settles on a capture of this build, whatever the capture names - the whole fight exercises it',
+    settle('server-only:ent.Unit.applyDamage', { evidence: { file: 'v.json', text } }) === null);
+  ok('the open counts follow', JSON.stringify(drift.owedCounts(log)) === JSON.stringify({ 'in-game': 1, sheet: 1, model: 0, server: 1 }), JSON.stringify(drift.owedCounts(log)));
+
+  // The next build: U changed again, S2 changed, a unit row is gone, the boot moved.
+  const fpB = JSON.parse(JSON.stringify(fpA));
+  Object.assign(fpB, { at: '2026-12-01T00:00:00.000Z', cdbSha: 'cdbB', bootSha: 'bootB' });
+  fpB.core.unit.U = 'c2b'; fpB.core.skill.S2 = 'c5b'; delete fpB.core.unit.Gone; fpB.sheets.unit.U = 'r2b';
+  ok('read back on the next build, each item whose rows moved says so - a settled one too - and the rest hold',
+    drift.owedItems(log, fpB).items.filter((x) => x.state === 'moved').map((x) => x.key).sort().join()
+      === 'server-only:ent.Unit.applyDamage,server-only:st.skill.BaseSkill.setRunning,skill-added:S2,unit-changed:Gone,unit-changed:U'
+      && drift.owedItems(log, fpB).items.find((x) => x.key === 'skill-added:S').state === 'settled');
+  const s2 = drift.recordAcceptance(log, {
+    work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'moved again' }, { kind: 'skill-changed', id: 'S2', needs: 'model', why: 'changed' }],
+    report, fp: fpB, at: fpB.at, build: { ...buildA, cdbSha: 'cdbB', bootSha: 'bootB', steamBuild: '26999999' },
+  });
+  const B = log.items;
+  ok('the next acceptance raises again what its drift raised, keeping when it was first raised; a settled item whose rows held stays settled',
+    B['unit-changed:U'] && !B['unit-changed:U'].settled && B['unit-changed:U'].raised === fpB.at && B['unit-changed:U'].first === fpA.at
+      && B['skill-added:S']?.settled && B['server-only:ent.Unit.applyDamage'].raised === fpB.at && !B['server-only:ent.Unit.applyDamage'].settled, JSON.stringify(s2));
+  ok('...an item superseded by one raised on the same rows, and one whose rows are gone, are dropped and said',
+    !B['skill-added:S2'] && B['skill-changed:S2'] && !B['unit-changed:Gone']
+      && s2.dropped.some((d) => d.key === 'skill-added:S2' && /superseded by skill-changed:S2/.test(d.why)) && s2.dropped.some((d) => d.key === 'unit-changed:Gone' && /gone/.test(d.why)),
+    JSON.stringify(s2.dropped));
+  ok('...and both acceptances are on the record with their builds', log.acceptances.map((a) => a.steamBuild).join() === '26297974,26999999');
+
+  // The stamp, and what a report opens with.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-owed-'));
+  try {
+    drift.syncAcceptedStamp(dir, fpB, log);
+    const st = drift.loadAcceptedStamp(dir);
+    ok('the stamp carries the open counts, acceptedBuild hands them back, and the ACCEPTED line says them', JSON.stringify(st.owed) === JSON.stringify(drift.owedCounts(log))
+      && acceptedBuild(dir, { cdbSha: 'cdbB', bootSha: 'bootB' })?.owed?.['in-game'] === 1
+      && /with 4 checks owed \(in-game 1, SHEET 0, model 1, server-only 2\)/.test(drift.acceptedLines(st, null)[0][1]), drift.acceptedLines(st, null)[0][1]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -23127,8 +23276,8 @@ if (on) try {
     JSON.stringify(uiPkg.build?.extraResources?.[0]));
   ok('the path the code reads is the path the lists name', drift.acceptedStampPath(repoRoot).replace(/\\/g, '/').endsWith(`/${stampRel}`));
   const committed = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
-  ok('the committed stamp restates the committed fingerprint',
-    committed === null || JSON.stringify(drift.loadAcceptedStamp(repoRoot)) === JSON.stringify(drift.acceptedStampOf(committed)),
+  ok('the committed stamp restates the committed fingerprint, and the ledger\'s open counts beside it',
+    committed === null || JSON.stringify(drift.loadAcceptedStamp(repoRoot)) === JSON.stringify(drift.acceptedStampOf(committed, drift.loadWorklog(repoRoot))),
     JSON.stringify(drift.loadAcceptedStamp(repoRoot)));
 
   // The tree hash: content, not line endings; the shipped code and the suite.

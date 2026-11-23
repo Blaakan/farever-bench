@@ -3279,7 +3279,10 @@ export function installLines(identity, { meta = null, levelsSha = null, gameDir 
 // ...and which build the model was accepted on, and whether this is it.
 export function acceptedLines(stamp, acc) {
   if (!stamp) return [['warn', 'ACCEPTED   nothing - no model/accepted-build.json and no fingerprint']];
-  const lines = [['dim', `ACCEPTED   ${dayOf(stamp.at)} on cdb ${short12(stamp.cdbSha)}  boot ${short12(stamp.bootSha)}  levels ${stamp.levelsSha ? short12(stamp.levelsSha) : 'not recorded'} - ${describeSteamRecord(stamp.steam)}`]];
+  const o = stamp.owed;
+  const owed = o ? Object.values(o).reduce((n, x) => n + (Number(x) || 0), 0) : 0;
+  const lines = [['dim', `ACCEPTED   ${dayOf(stamp.at)} on cdb ${short12(stamp.cdbSha)}  boot ${short12(stamp.bootSha)}  levels ${stamp.levelsSha ? short12(stamp.levelsSha) : 'not recorded'} - ${describeSteamRecord(stamp.steam)}`
+    + (owed ? `, with ${owed} check${owed === 1 ? '' : 's'} owed (in-game ${o['in-game'] ?? 0}, SHEET ${o.sheet ?? 0}, model ${o.model ?? 0}, server-only ${o.server ?? 0})` : '')]];
   if (stamp.steam && stamp.steam.verdict !== 'live') lines[0][0] = 'warn';
   if (acc) {
     const differ = [!acc.cdbSame ? 'data.cdb' : null, !acc.bootSame ? 'hlboot.dat' : null, !acc.levelsSame ? 'the level files' : null].filter(Boolean);
@@ -3339,20 +3342,24 @@ export function installLevelsSha(cdb) {
 // the acceptance recorded it, which Steam build and branch that was and
 // whether Steam called it live (`steam`, steamRecordOf): a downloaded copy
 // and the release gate both need that, and neither has the fingerprint.
-const stampOf = (fp) => ({
+// And, where the ledger holds open items, how many by need (`owed`,
+// owedCounts): a copy that ships without the ledger can still say the build
+// was accepted with checks owed.
+const stampOf = (fp, log = null) => ({
   at: fp.at, cdbSha: fp.cdbSha ?? null, bootSha: fp.bootSha ?? null,
   ...(levelsShaOf(fp.prefabs) ? { levelsSha: levelsShaOf(fp.prefabs) } : {}),
   ...(fp.steam ? { steam: fp.steam } : {}),
+  ...(owedCounts(log) ? { owed: owedCounts(log) } : {}),
 });
 export const acceptedStampOf = stampOf;
 
-// Bring the stamp in line with a fingerprint. Derived data: it accepts
-// nothing, it restates what the fingerprint already records. Returns whether
-// anything was written.
-export function syncAcceptedStamp(repoRoot, fp) {
+// Bring the stamp in line with a fingerprint (and the ledger beside it).
+// Derived data: it accepts nothing, it restates what the fingerprint and the
+// ledger already record. Returns whether anything was written.
+export function syncAcceptedStamp(repoRoot, fp, log = null) {
   if (!fp?.cdbSha) return false;
   const p = acceptedStampPath(repoRoot);
-  const want = JSON.stringify(stampOf(fp), null, 1) + '\n';
+  const want = JSON.stringify(stampOf(fp, log), null, 1) + '\n';
   if (existsSync(p) && readFileSync(p, 'utf8') === want) return false;
   mkdirSync(dirname(p), { recursive: true });
   writeFileSync(p, want);
@@ -3383,8 +3390,9 @@ export function acceptedBuild(repoRoot, meta, levelsSha = null) {
   const stored = fp.levelsSha ?? levelsShaOf(fp.prefabs);
   const levelsSame = stored == null || levelsSha == null || stored === levelsSha;
   // `steam`: which Steam build and branch the acceptance was, where recorded
-  // (null before the bench read Steam's files).
-  return { at: fp.at, cdbSame, bootSame, levelsSame, same: cdbSame && bootSame && levelsSame, steam: fp.steam ?? null };
+  // (null before the bench read Steam's files). `owed`: the checks the
+  // acceptance left open, by need, where any are (null: none, or no ledger).
+  return { at: fp.at, cdbSame, bootSame, levelsSame, same: cdbSame && bootSame && levelsSame, steam: fp.steam ?? null, owed: fp.owed ?? null };
 }
 
 // The rows the model was accepted on, kept on THIS machine. The fingerprint
@@ -3452,13 +3460,14 @@ export function worklogPath(repoRoot) {
 // read is `error`, and nothing may write over it.
 export function loadWorklog(repoRoot) {
   const p = worklogPath(repoRoot);
-  const empty = { items: {}, rereads: [] };
+  const empty = { acceptances: [], items: {}, rereads: [] };
   if (!existsSync(p)) return empty;
   try {
     const raw = JSON.parse(readFileSync(p, 'utf8'));
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...empty, error: 'it is not a ledger object' };
     return {
       ...raw,
+      acceptances: Array.isArray(raw.acceptances) ? raw.acceptances : [],
       items: raw.items && typeof raw.items === 'object' && !Array.isArray(raw.items) ? raw.items : {},
       rereads: Array.isArray(raw.rereads) ? raw.rereads : [],
     };
@@ -3467,19 +3476,27 @@ export function loadWorklog(repoRoot) {
   }
 }
 
-// Written with its items in key order, so that a settled item or one more
-// re-read is a small diff in a pull request.
+// Written one entry to a line, the items in key order: a settled item or one
+// more re-read is a one-line diff in a pull request, and a thousand items
+// cost no indentation.
 export function saveWorklog(repoRoot, log) {
   if (log?.error) throw new Error(`model/worklog.json was not read (${log.error}) - nothing is written over it`);
-  const { error, ...rest } = log;
-  const items = Object.fromEntries(Object.keys(rest.items ?? {}).sort().map((k) => [k, rest.items[k]]));
-  const out = {
-    about: 'bench update\'s ledger (src/drift.mjs): the work an acceptance left owed, what settled each item, and the re-reads of changed formulas. Ids, hashes, dates and notes - no game data.',
-    ...rest, items, rereads: rest.rereads ?? [],
+  const { error, about, acceptances = [], items = {}, rereads = [], ...rest } = log;
+  const list = (name, entries, last) => {
+    if (!entries.length) return [` ${JSON.stringify(name)}: ${Array.isArray(entries) ? '[]' : '{}'}${last ? '' : ','}`];
+    return [` ${JSON.stringify(name)}: [`, ...entries.map((e, i) => `  ${JSON.stringify(e)}${i < entries.length - 1 ? ',' : ''}`), ` ]${last ? '' : ','}`];
   };
+  const keys = Object.keys(items).sort();
+  const lines = ['{',
+    ` "about": ${JSON.stringify('bench update\'s ledger (src/drift.mjs): which builds were accepted, the work each acceptance left owed and what settled it, and the re-reads of changed formulas. Ids, hashes, dates and notes - no game data.')},`,
+    ...Object.entries(rest).map(([k, v]) => ` ${JSON.stringify(k)}: ${JSON.stringify(v)},`),
+    ...list('acceptances', acceptances, false),
+    ...(keys.length ? [' "items": {', ...keys.map((k, i) => `  ${JSON.stringify(k)}: ${JSON.stringify(items[k])}${i < keys.length - 1 ? ',' : ''}`), ' },'] : [' "items": {},']),
+    ...list('rereads', rereads, true),
+    '}', ''];
   const p = worklogPath(repoRoot);
   mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify(out, null, 1) + '\n');
+  writeFileSync(p, lines.join('\n'));
   return p;
 }
 
@@ -3551,6 +3568,259 @@ export function buildOf(meta, identity = null) {
     cdbSha: meta?.cdbSha ?? null, bootSha: meta?.bootSha ?? null,
     steamBuild: identity?.build ?? null, branch: identity?.branch ?? null,
   };
+}
+
+// --- the work ledger, continued: what an acceptance leaves owed ---------------
+//
+//   items     The work list vanished at the first --accept: the next report
+//             diffed against the new fingerprint, and the in-game and SHEET
+//             items of the patch never came back (the 160 and 170 left open
+//             on 2026-10-17 survived as prose only). Now --accept writes every
+//             item that needs something - an in-game log, a SHEET check, a
+//             model re-read - into the ledger, and every cited rule the client
+//             carries no body for (a server-only stub, or a function that
+//             calls one: `server-only`), which nothing offline can check and
+//             each build owes an in-game measurement of. Every later `bench
+//             update` reads them back and prints them, "No drift" or not.
+//
+//             An item is keyed `kind:id` and carries its PREMISE: the
+//             fingerprint entries it was raised on - a row's core hash, a
+//             script's, a schema column, a level-file gate, a cited
+//             function's shape, and for a server-only rule the boot it is
+//             owed on - each with the hash it had. Never the build's cdbSha:
+//             every hotfix moves that, and would reopen everything at once. A
+//             premise that moved means the row changed again since: the item
+//             describes a state the game is no longer in, and the next
+//             --accept replaces it with what that drift raised.
+//
+//             SETTLED by `bench update --settle <kind:id> --note "..."`: a
+//             model item on the note (what was read, the verdict, where - a
+//             commit or a test group); an in-game, SHEET or server-only item
+//             only with --evidence <file>, a `bench verify --json` output
+//             whose capture says it was recorded on this build and - but for
+//             a server-only rule, which the whole fight exercises - names the
+//             item. The file is not kept: its name, size, sha256 and what it
+//             said of the build are.
+
+const ITEM_KEY = (w) => `${w.kind}:${w.id}`;
+const PREFAB_SECTION = { gate: 'gates', shop: 'shops', level: 'levels' };
+
+// What a premise path holds on a fingerprint, as one hash: a string as it
+// is, anything else hashed, nothing as null. Two paths are not plain keys:
+// ['citation', qualified] is the cited function by its qualified name (its
+// shape and whether it is a stub - not its findex, which every patch moves),
+// and ['build', 'bootSha'] is the boot itself.
+export function premiseAt(path, fp) {
+  if (!fp || !Array.isArray(path) || !path.length) return null;
+  if (path[0] === 'citation') {
+    const rec = Object.values(fp.citations ?? {}).find((r) => r && typeof r === 'object' && r.qualified === path[1]);
+    return rec ? h(JSON.stringify({ shape: rec.shape ?? null, stub: rec.stub?.thrown ?? null })) : null;
+  }
+  if (path[0] === 'build') return fp[path[1]] ?? null;
+  let v = fp;
+  for (const k of path) {
+    if (v == null || typeof v !== 'object' || !Object.hasOwn(v, k)) return null;
+    v = v[k];
+  }
+  return v == null ? null : typeof v === 'string' ? v : h(JSON.stringify(v));
+}
+
+// The fingerprint entries a work item stands on, read off its kind and id the
+// way the work list builds them. An item may carry its own (`premise`, a list
+// of paths) - a router that knows better says so; a kind this does not know
+// is looked for as a row id in every sheet the fingerprint holds, and an item
+// none of that finds has an empty premise, which nothing can move: it stays
+// owed until settled, and says why.
+export function premiseOf(item, fp) {
+  const at = [];
+  const add = (...path) => { if (!at.some((p) => JSON.stringify(p) === JSON.stringify(path))) at.push(path); };
+  const row = (sheet, id) => add(fp?.core?.[sheet] ? 'core' : 'sheets', sheet, id);
+  const { kind = '', id = '' } = item ?? {};
+  let m;
+  if (Array.isArray(item?.premise)) for (const p of item.premise) if (Array.isArray(p)) add(...p);
+  if (at.length) { /* the router's own */ }
+  else if (kind.startsWith('script-')) { add('scripts', id); row('skill', id); }
+  else if (kind.startsWith('talent-')) { const i = id.indexOf(':'); add('talents', id.slice(0, i), id.slice(i + 1)); }
+  else if (kind === 'schema-sheet-added' || kind === 'schema-sheet-removed') add('schema', 'sheets', id);
+  else if (kind.startsWith('schema-customtype-')) add('schema', 'customTypes', id);
+  else if (kind.startsWith('schema-')) { const i = id.lastIndexOf('.'); add('schema', 'sheets', id.slice(0, i), id.slice(i + 1)); }
+  else if ((m = /^prefab-(gate|shop|level)-/.exec(kind))) add('prefabs', PREFAB_SECTION[m[1]], id);
+  else if (kind === 'prefab-status-enum-changed') add('prefabs', 'statusEnum', id);
+  else if (kind === 'prefabs-unread') add('prefabs', 'read');
+  else if (kind.startsWith('code-class-')) add('code', 'classes', id);
+  else if (kind === 'untracked-sheet-changed') add('others', id);
+  else if (kind === 'server-only') { add('citation', id); add('build', 'bootSha'); }
+  else if ((m = /^(.+)-(changed|added|removed)$/.exec(kind)) && (fp?.sheets?.[m[1]] || fp?.core?.[m[1]])) {
+    row(m[1], id);
+    if (m[1] === 'skill') add('scripts', id);
+  } else {
+    for (const [sheet, rows] of Object.entries(fp?.core ?? fp?.sheets ?? {})) if (rows && Object.hasOwn(rows, id)) row(sheet, id);
+  }
+  return at.map((path) => ({ at: path, hash: premiseAt(path, fp) }));
+}
+
+// The premise paths whose hash is not the one recorded, on a fingerprint.
+export function premiseMoved(entry, fp) {
+  return (entry?.premise ?? []).filter((p) => premiseAt(p.at, fp) !== p.hash).map((p) => p.at);
+}
+
+// The cited rules nothing offline can check: a function the client ships as
+// a server-only stub, and one that has its body and calls such a stub. One
+// item per function.
+export function serverOnlyItems(report) {
+  const out = new Map();
+  for (const c of report ?? []) {
+    if (!c.qualified || out.has(c.qualified)) continue;
+    if (c.state === 'STUB') {
+      out.set(c.qualified, { kind: 'server-only', id: c.qualified, needs: 'in-game', via: 'stub',
+        why: `the client ships ${c.qualified} as a server-only stub (it throws "${c.stub?.thrown ?? '?'}"), so the rule cited at ${(c.at ?? c.in ?? []).slice(0, 3).join(', ')} cannot be read on it - only a measurement in game on this build checks it` });
+    } else if (c.leans?.length) {
+      out.set(c.qualified, { kind: 'server-only', id: c.qualified, needs: 'in-game', via: 'calls',
+        why: `${c.qualified} has its body and calls server-only stubs (${c.leans.slice(0, 3).join(', ')}${c.leans.length > 3 ? ', ...' : ''}), so what happens in them cannot be read on the client - only a measurement in game on this build checks it` });
+    }
+  }
+  return [...out.values()];
+}
+
+// One ledger entry for a work item: what it is, what it needs, why (the
+// routing's own sentence, without the values a row changed between - those
+// are the game's data), where in the row it moved (the paths, no values), its
+// premise on the fingerprint being accepted, and when and on what it was
+// raised.
+export function ledgerEntry(item, fp, { at, first = null } = {}) {
+  let why = String(item.why ?? '');
+  if (Array.isArray(item.paths) && item.paths.length) {
+    const lead = `${describePaths(item.paths)} - `;
+    if (why.startsWith(lead)) why = why.slice(lead.length);
+  }
+  return {
+    kind: item.kind, id: item.id, needs: item.needs, why,
+    ...(item.host ? { host: item.host } : {}),
+    ...(item.via ? { via: item.via } : {}),
+    ...(Array.isArray(item.paths) ? { paths: item.paths.filter((p) => p.path != null).map((p) => p.path) } : {}),
+    premise: premiseOf(item, fp),
+    // The acceptance that raised it - `acceptances` says on which build.
+    raised: at, ...(first && first !== at ? { first } : {}),
+  };
+}
+
+// What an acceptance does to the ledger, given the work list it is accepted
+// with, the citation report and the fingerprint being written. Every item that
+// needs something is recorded fresh (one raised before under the same key is
+// replaced, keeping when it was first raised). An earlier item is carried
+// while its premise holds; one whose premise moved is replaced by what this
+// drift raised on the same rows (`superseded`), dropped when the drift calls
+// its row a note or the row is gone, and otherwise carried, marked `stale`. A
+// settled item is kept while its premise holds and dropped when it moves (the
+// settlement was of another state of the row). A server-only rule this
+// build's report no longer raises is dropped: no longer a stub, or no longer
+// cited. Returns what happened, for the command to say.
+export function recordAcceptance(log, { work = [], report = [], fp, at, build = null } = {}) {
+  const old = log.items ?? {};
+  const next = {};
+  // Each acceptance once, with its build: the items name it by its date.
+  log.acceptances = [...(log.acceptances ?? []).filter((a) => a.at !== at), { at, ...(build ?? {}), verdict: fp?.steam?.verdict ?? null }];
+  const fresh = [...work.filter((w) => w.needs && w.needs !== 'none'), ...serverOnlyItems(report)];
+  const notes = new Set(work.filter((w) => w.needs === 'none').map(ITEM_KEY));
+  const sum = { raised: 0, replaced: 0, carried: 0, settledKept: 0, stale: 0, dropped: [] };
+  const freshPaths = new Map();
+  for (const w of fresh) {
+    const k = ITEM_KEY(w);
+    const was = old[k];
+    next[k] = ledgerEntry(w, fp, { at, first: was ? (was.first ?? was.raised) : null });
+    for (const p of next[k].premise) freshPaths.set(JSON.stringify(p.at), k);
+    if (was) sum.replaced++; else sum.raised++;
+  }
+  for (const [k, e] of Object.entries(old)) {
+    if (next[k]) continue;
+    const moved = premiseMoved(e, fp);
+    if (!moved.length) {
+      next[k] = e;
+      if (e.settled) sum.settledKept++; else sum.carried++;
+      continue;
+    }
+    const by = moved.map((p) => freshPaths.get(JSON.stringify(p))).find(Boolean);
+    const gone = moved.every((p) => premiseAt(p, fp) === null);
+    if (e.settled) sum.dropped.push({ key: k, why: 'settled on a state of its rows they have since left' });
+    else if (e.kind === 'server-only') sum.dropped.push({ key: k, why: 'no longer raised: its function is no longer a stub, or no longer cited' });
+    else if (by) sum.dropped.push({ key: k, why: `superseded by ${by}, raised on the same rows` });
+    else if (notes.has(k)) sum.dropped.push({ key: k, why: 'its rows moved, and the drift now routes it as needing nothing' });
+    else if (gone) sum.dropped.push({ key: k, why: 'what it was raised on is gone from the data' });
+    else {
+      next[k] = { ...e, stale: { since: at, moved } };
+      sum.carried++; sum.stale++;
+    }
+  }
+  log.items = next;
+  return sum;
+}
+
+// The ledger's items against a fingerprint: each with its state - open,
+// settled, or `moved` (its premise moved since it was recorded) - and the
+// counts by need. What `bench update` prints and writes, and what a planner
+// reads.
+export function owedItems(log, fp) {
+  const items = Object.entries(log?.items ?? {}).map(([key, e]) => {
+    const moved = fp ? premiseMoved(e, fp) : [];
+    return { key, ...e, state: moved.length ? 'moved' : e.settled ? 'settled' : 'open', moved };
+  });
+  const open = items.filter((x) => x.state !== 'settled');
+  const by = (needs) => open.filter((x) => x.needs === needs && x.kind !== 'server-only').length;
+  return {
+    items,
+    counts: {
+      open: open.length, 'in-game': by('in-game'), sheet: by('sheet'), model: by('model'),
+      server: open.filter((x) => x.kind === 'server-only').length,
+      settled: items.filter((x) => x.state === 'settled').length, moved: items.filter((x) => x.state === 'moved').length,
+    },
+  };
+}
+
+// The counts the stamp carries (model/accepted-build.json), so that a copy with
+// no ledger can still say the build was accepted with checks owed: open items
+// by need, read on the ledger alone (a premise needs the install to judge).
+export function owedCounts(log) {
+  const open = Object.values(log?.items ?? {}).filter((e) => !e.settled);
+  if (!open.length) return null;
+  const n = (f) => open.filter(f).length;
+  return { 'in-game': n((e) => e.needs === 'in-game' && e.kind !== 'server-only'), sheet: n((e) => e.needs === 'sheet'), model: n((e) => e.needs === 'model'), server: n((e) => e.kind === 'server-only') };
+}
+
+// Settle one item. `evidence` is { file, text } (the caller reads the file);
+// `boot` the install's bootFacts. Returns the settlement, or throws the
+// refusal - in which case nothing is changed.
+export function settleItem(log, key, { note, evidence = null, fp, build = null, boot = null, at = new Date().toISOString(), client = null } = {}) {
+  const e = log?.items?.[key];
+  if (!e) throw new Error(`${key}: no such item in model/worklog.json - an --accept records the work it leaves owed, under the key kind:id the report prints`);
+  if (e.settled) throw new Error(`${key}: settled already, ${String(e.settled.at).slice(0, 10)} (${e.settled.note})`);
+  const moved = premiseMoved(e, fp);
+  if (moved.length) throw new Error(`${key}: what it was raised on has moved since (${moved.map((p) => p.join('.')).join(', ')}) - it describes a state the game is no longer in; the drift lists the change, and the next --accept replaces it`);
+  if (!note || !String(note).trim()) throw new Error(`${key}: a settlement is recorded with a note - what was checked, and the verdict`);
+  const settled = { at, note: String(note).trim(), build };
+  if (client?.branch) settled.client = { branch: client.branch, realm: client.realm ?? null };
+  if (e.needs !== 'model' || e.kind === 'server-only') {
+    if (!evidence) throw new Error(`${key}: ${e.kind === 'server-only' ? 'a server-only rule' : `an item that needs ${e.needs === 'sheet' ? 'a SHEET check' : 'an in-game log'}`} is settled on evidence from this build, not on a note: --evidence <a bench verify --json output of a capture made on it>`);
+    let doc;
+    try { doc = JSON.parse(evidence.text); } catch { throw new Error(`${key}: ${evidence.file} is not JSON - give the file bench verify --json wrote`); }
+    const era = doc?.captureEra;
+    if (era?.onThisBuild !== true) {
+      throw new Error(`${key}: ${evidence.file} does not say its capture was recorded on this build (${era ? `captureEra: ${era.reason ?? era.onThisBuild}` : 'it has no captureEra'}) - evidence about another build settles nothing on this one`);
+    }
+    if (era.boot && boot && (era.boot.bytes !== boot.bytes || Math.abs(Number(era.boot.mtimeMs) - Number(boot.mtimeMs)) >= 2000)) {
+      throw new Error(`${key}: ${evidence.file} was judged against another hlboot.dat (${era.boot.bytes} bytes) than this install's (${boot.bytes} bytes)`);
+    }
+    if (e.kind !== 'server-only' && !evidence.text.includes(JSON.stringify(String(e.id)))) {
+      throw new Error(`${key}: ${evidence.file} does not name ${e.id} - it is evidence about something else`);
+    }
+    settled.evidence = {
+      file: basename(String(evidence.file)), bytes: Buffer.byteLength(evidence.text), sha256: createHash('sha256').update(evidence.text).digest('hex'),
+      onThisBuild: true, reason: era.reason ?? null, from: era.from ?? null, to: era.to ?? null,
+    };
+  } else if (evidence) {
+    settled.evidence = { file: basename(String(evidence.file)), bytes: Buffer.byteLength(evidence.text), sha256: createHash('sha256').update(evidence.text).digest('hex') };
+  }
+  e.settled = settled;
+  return settled;
 }
 
 // --- the release gate that needs no game -------------------------------------

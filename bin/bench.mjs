@@ -78,6 +78,7 @@ import {
   installIdentity, installMarks, installMoved, installLines, acceptedLines, steamRecordOf, levelsShaOf,
   describeSteamRecord,
   loadWorklog, saveWorklog, worklogPath, changedBodies, rereadOf, findChangedBodies, recordReread, buildOf,
+  recordAcceptance, owedItems, settleItem,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3691,11 +3692,48 @@ const commands = {
       report: cites.report, codeError, withStale, install: identity, preview, bodies, rereads: worklog.rereads,
       moved: installMoved(marks, installMarks(game, installIdentity(game, { meta: cdb.meta }))),
     });
-    if (worklog.error && (args.flags.accept || args.repeated.reread)) {
-      die(`model/worklog.json is there and ${worklog.error} - an acceptance and a re-read both write it, so neither runs until it reads as a ledger again (git shows what changed in it).`);
+    if (worklog.error && (args.flags.accept || args.repeated.reread || args.repeated.settle)) {
+      die(`model/worklog.json is there and ${worklog.error} - an acceptance, a re-read and a settlement all write it, so none runs until it reads as a ledger again (git shows what changed in it).`);
     }
 
-    if (args.flags.note != null && !args.repeated.reread) die('--note is the note a --reread is recorded with; on its own it records nothing.');
+    if (args.flags.note != null && !args.repeated.reread && !args.repeated.settle) die('--note is the note a --reread or a --settle is recorded with; on its own it records nothing.');
+    if (args.flags.evidence != null && !args.repeated.settle) die('--evidence is the file a --settle is recorded on; on its own it settles nothing.');
+    if (args.repeated.reread && args.repeated.settle) die('--reread and --settle are two records: run them one at a time.');
+
+    // --settle <kind:id> --note "<what was checked, and the verdict>"
+    // [--evidence <bench verify --json output>]: one item the ledger holds,
+    // settled on the record. A model item settles on its note; an in-game,
+    // SHEET or server-only one only on evidence from this build. Repeatable,
+    // one note (and one file) for every item named. Nothing else runs.
+    if (args.repeated.settle) {
+      const note = typeof args.flags.note === 'string' ? args.flags.note.trim() : '';
+      const keys = args.repeated.settle;
+      if (keys.some((k) => typeof k !== 'string')) die('--settle needs an item: its key as the report prints it, kind:id.');
+      if (!note) die('--settle needs --note "<what was checked, and the verdict>".');
+      let evidence = null;
+      if (args.flags.evidence != null) {
+        if (typeof args.flags.evidence !== 'string' || !existsSync(args.flags.evidence)) die(`--evidence: ${args.flags.evidence === true ? 'it needs a file' : `${args.flags.evidence} does not exist`}.`);
+        evidence = { file: args.flags.evidence, text: readFileSync(args.flags.evidence, 'utf8') };
+      }
+      const build = buildOf(cdb.meta, identity);
+      const boot = bootFacts(game);
+      const done = [];
+      try {
+        for (const key of keys) done.push([key, settleItem(worklog, key, { note, evidence, fp: current, build, boot, client: identity.client })]);
+      } catch (e) {
+        die(`Nothing settled. ${e.message}.`);
+      }
+      saveWorklog(repoRoot, worklog);
+      // The stamp's counts follow the ledger (the fingerprint is not touched).
+      if (committed) syncAcceptedStamp(repoRoot, committed, worklog);
+      for (const [key, s] of done) console.log(`SETTLED    ${key}  ${f.dim(`${String(s.at).slice(0, 10)}${s.evidence ? ` on ${s.evidence.file} (sha256 ${s.evidence.sha256.slice(0, 12)})` : ''}: ${s.note}`)}`);
+      const left = owedItems(worklog, current).counts;
+      console.log(f.dim(`\nRecorded in ${worklogPath(repoRoot)}. ${left.open} item${left.open === 1 ? '' : 's'} still owed (in-game ${left['in-game']}, SHEET ${left.sheet}, model ${left.model}, server-only ${left.server}).`));
+      if (identity.client?.branch && identity.branch && identity.client.branch !== identity.branch) {
+        console.log(f.warn(`The client last ran on ${identity.client.branch}${identity.client.realm ? ` (realm ${identity.client.realm})` : ''}, not on the ${identity.branch} branch installed now: a capture made on that launch is that branch's game.`));
+      }
+      return;
+    }
     // --reread <function> --note "<what was read, and the verdict>": a changed
     // formula re-read, put on the record for the body it has now. Repeatable;
     // one note covers every function named. Nothing else runs.
@@ -3828,12 +3866,16 @@ const commands = {
       current.steam = { ...current.steam, verdict: last.recorded ?? current.steam?.verdict ?? 'unknown' };
       mkdirSync(join(repoRoot, 'model'), { recursive: true });
       writeFileSync(fingerprintPath(repoRoot), JSON.stringify(current, null, 1));
-      syncAcceptedStamp(repoRoot, current);
+      // A baseline has no drift to owe work on - but the server-only rules it
+      // cites are owed on it like on any other build.
+      const sum = recordAcceptance(worklog, { work: [], report: cites.report, fp: current, at: current.at, build: buildOf(cdb.meta, identity) });
+      saveWorklog(repoRoot, worklog);
+      syncAcceptedStamp(repoRoot, current, worklog);
       saveAcceptedRows(repoRoot, cdb);
       console.log(`No fingerprint existed. Recorded the current build as the baseline:`);
       console.log(`  cdb ${current.cdbSha.slice(0, 12)}  boot ${current.bootSha?.slice(0, 12)}  - ${describeSteamRecord(current.steam)}${last.note ? f.dim(`; ${last.note}`) : ''}`);
-      console.log(`  ${Object.keys(current.sheets).length} sheets, ${Object.keys(current.scripts).length} scripts, ${Object.keys(current.citations ?? {}).length} citations`);
-      console.log(f.dim('Commit model/fingerprint.json and model/accepted-build.json. Future runs diff against them.'));
+      console.log(`  ${Object.keys(current.sheets).length} sheets, ${Object.keys(current.scripts).length} scripts, ${Object.keys(current.citations ?? {}).length} citations; ${sum.raised + sum.replaced} server-only rules owed an in-game check (model/worklog.json)`);
+      console.log(f.dim('Commit model/fingerprint.json, model/accepted-build.json and model/worklog.json. Future runs diff against them.'));
       return;
     }
 
@@ -3939,6 +3981,36 @@ const commands = {
     }
 
     const diff = diffFingerprints(stored, current);
+    // What the last acceptance left owed (model/worklog.json), read back on
+    // every run - each item judged against this install: still open, settled,
+    // or raised on rows that have moved since.
+    const owed = owedItems(worklog, current);
+    const printOwed = () => {
+      const c = owed.counts;
+      if (!owed.items.length) {
+        console.log(f.dim(`\nOWED       nothing: ${worklog.rereads.length || existsSync(worklogPath(repoRoot)) ? 'the ledger holds no work item' : 'there is no model/worklog.json yet - the next --accept writes the work it leaves owed there'}`));
+        return;
+      }
+      // Which acceptances raised them, and on which build each was made.
+      const when = [...new Set(owed.items.map((x) => x.raised).filter(Boolean))].sort().map((at) => {
+        const a = (worklog.acceptances ?? []).find((y) => y.at === at);
+        return `${String(at).slice(0, 10)}${a?.steamBuild ? ` (build ${a.steamBuild}${a.branch && a.branch !== 'public' ? `, ${a.branch}` : ''})` : ''}`;
+      });
+      console.log('');
+      console.log((c.open ? f.warn : f.dim)(f.bold(`OWED       ${c.open} item${c.open === 1 ? '' : 's'} left open by the acceptance${when.length > 1 ? 's' : ''} of ${when.join(', ')} (model/worklog.json)`))
+        + f.dim(`: ${c['in-game']} need an in-game log, ${c.sheet} a SHEET check, ${c.model} a model re-read, ${c.server} server-only rules only an in-game measurement on the build checks; ${c.settled} settled`));
+      const open = owed.items.filter((x) => x.state === 'open');
+      const kinds = new Map();
+      for (const x of open) kinds.set(x.kind, (kinds.get(x.kind) ?? 0) + 1);
+      if (kinds.size) console.log(f.dim(`           by kind: ${[...kinds].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ')}`));
+      const moved = owed.items.filter((x) => x.state === 'moved');
+      if (moved.length) {
+        console.log(f.warn(`  ${moved.length} of them ${moved.length === 1 ? 'was' : 'were'} raised on rows that have moved since - ${moved.length === 1 ? 'it describes' : 'they describe'} a state the game is no longer in; the drift lists the change, and the next --accept replaces ${moved.length === 1 ? 'it' : 'them'}:`));
+        for (const x of moved.slice(0, 12)) console.log(f.dim(`    [${x.needs}] ${x.key}  (raised ${String(x.raised).slice(0, 10)}; moved: ${x.moved.map((p) => p.join('.')).join(', ')})`));
+        if (moved.length > 12) console.log(f.dim(`    ...and ${moved.length - 12} more (all in --json)`));
+      }
+      console.log(f.dim('  each is settled on the record: bench update --settle <kind:id> --note "<what was checked, and the verdict>" (an in-game, SHEET or server-only item with --evidence <a bench verify --json output of a capture made on this build>)'));
+    };
     const writeJson = (extra) => {
       if (!args.flags.json) return;
       const out = typeof args.flags.json === 'string' ? args.flags.json : 'bench-drift.json';
@@ -3947,14 +4019,18 @@ const commands = {
         // build the model was accepted on, as the report opens with them.
         install: identity, accepted: accStamp,
         stored: stored.at, bytecode: code ? { version: code.version, functions: code.functions.length } : { error: codeError },
-        capture: chain, diff, citations: cites.report, accept: gate, deferred, ...extra,
+        capture: chain, diff, citations: cites.report, accept: gate, deferred,
+        // The changed functions and the re-reads on the record, and what the
+        // ledger holds owed, each item with its state on this install.
+        bodies, rereads: worklog.rereads, owed: owed.items, owedCounts: owed.counts,
+        ...extra,
       }, null, 1));
       console.log(f.dim(`\nfull report -> ${out}`));
     };
     // The one place a fingerprint is written. Gated: see acceptGate - and
     // gated again just before the write (finalGate), so that a folder Steam
     // moved while the report was made is never recorded.
-    const accept = (what) => {
+    const accept = (what, work = []) => {
       const last = finalGate();
       if (!last.ok) {
         console.log(f.warn(`\nNot accepted: ${last.reason}.`));
@@ -3964,18 +4040,27 @@ const commands = {
       if (last.stale.length) current.staleCitations = last.stale;
       current.steam = { ...current.steam, verdict: last.recorded ?? current.steam?.verdict ?? 'unknown' };
       writeFileSync(fingerprintPath(repoRoot), JSON.stringify(current, null, 1));
-      syncAcceptedStamp(repoRoot, current);
       const kept = saveAcceptedRows(repoRoot, cdb);
       // The re-reads this acceptance stands on are dated with it; any other
       // recorded since (a function that changed again before it) is closed
       // with it, unused. The ledger keeps them all for the record.
       const usedReads = new Set(bodies.map((b) => rereadOf(worklog.rereads, b)).filter(Boolean));
       for (const r of worklog.rereads) if (!r.accepted) { r.accepted = current.at; r.used = usedReads.has(r); }
+      // The work it leaves owed, with what earlier acceptances left and still holds.
+      const sum = recordAcceptance(worklog, { work, report: cites.report, fp: current, at: current.at, build: buildOf(cdb.meta, identity) });
       saveWorklog(repoRoot, worklog);
+      syncAcceptedStamp(repoRoot, current, worklog);
+      const left = owedItems(worklog, current).counts;
       const stubbed = Object.values(current.citations ?? {}).filter((r) => r.stub).length;
       console.log(f.bold(`\nAccepted: ${what}`)
         + f.dim(` Commit model/fingerprint.json, model/accepted-build.json and model/worklog.json with the work that justified accepting.`));
       if (usedReads.size) console.log(f.dim(`  ${usedReads.size} changed function${usedReads.size === 1 ? ' was' : 's were'} accepted on the re-read${usedReads.size === 1 ? '' : 's'} recorded in model/worklog.json, now dated with this acceptance`));
+      console.log((left.open ? f.warn : f.dim)(`  OWED ${left.open} item${left.open === 1 ? '' : 's'}, recorded in model/worklog.json and printed by every later bench update until settled: `
+        + `${left['in-game']} in-game, ${left.sheet} SHEET, ${left.model} model, ${left.server} server-only`
+        + ` (${sum.raised} raised now, ${sum.replaced} raised again, ${sum.carried} carried from earlier acceptances${sum.stale ? `, ${sum.stale} of them on rows that moved since` : ''}; ${sum.settledKept} settled and kept)`));
+      if (sum.dropped.length) {
+        console.log(f.dim(`  dropped ${sum.dropped.length} earlier item${sum.dropped.length === 1 ? '' : 's'}: ${sum.dropped.slice(0, 6).map((d) => `${d.key} (${d.why})`).join(', ')}${sum.dropped.length > 6 ? ', ...' : ''}`));
+      }
       console.log((current.steam.verdict === 'live' ? f.dim : f.warn)(`  recorded as ${describeSteamRecord(current.steam).replace(/ when accepted/, '')}`
         + (last.note ? ` - ${last.note}` : '')));
       console.log(f.dim(`  recorded ${Object.keys(current.citations ?? {}).length} citations with their body shapes, ${stubbed} of them annotated as server-only stubs`
@@ -3992,6 +4077,7 @@ const commands = {
       // citations added to the source since.
       const gaps = fingerprintGaps(stored, current, { report: code ? cites.report : null });
       if (gaps.length) console.log(f.dim(`The stored fingerprint is not what this version would write for this build (${gaps.join(', ')}) - --accept rewrites it on this same build.`));
+      printOwed();
       writeJson({ clusters: [], itemsAdded: [], work: [], gaps });
       if (args.flags.accept) {
         if (gaps.length) accept(`the fingerprint is rewritten for this build (${gaps.join(', ')}).`);
@@ -4169,10 +4255,12 @@ const commands = {
     const todo = work.filter((w) => /named TODO_/.test(w.why));
     if (todo.length) console.log(f.dim(`  ${todo.length} rows are named TODO_: ${todo.map((w) => w.id).join(', ')}`));
 
+    printOwed();
     writeJson({ clusters: groups, itemsAdded: kinds, work });
-    if (args.flags.accept) accept('the fingerprint now records this build.');
+    if (args.flags.accept) accept('the fingerprint now records this build.', work);
     else {
-      console.log(f.dim('\nThe fingerprint is unchanged; re-run with --accept once the work list is addressed.'
+      const needing = work.filter((w) => w.needs !== 'none').length;
+      console.log(f.dim(`\nThe fingerprint is unchanged; re-run with --accept once the work list is addressed - what is still open then (${needing} item${needing === 1 ? '' : 's'} now, and the server-only rules the build cites) is recorded in model/worklog.json and printed by every later run until it is settled.`
         + (gate.ok ? '' : ` It would be refused now: ${gate.reason}.`)));
     }
   },
@@ -6504,7 +6592,14 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    --reread <function> --note "<what was read, and the
                    verdict>" records one in model/worklog.json (repeatable;
                    each report lists those made since the last acceptance,
-                   for review); --json <file> dumps the report; --against
+                   for review). What an acceptance leaves open - every item
+                   that needs something, and every server-only rule the
+                   build cites - goes into that ledger, and every later run
+                   prints it until it is settled: --settle <kind:id> --note
+                   "..." (repeatable) settles a model item on its note, and an
+                   in-game, SHEET or server-only one only with --evidence
+                   <a bench verify --json output of a capture made on this
+                   build>; --json <file> dumps the report; --against
                    <data.cdb or install dir> diffs the game data against an
                    older copy instead of the fingerprint (the code still
                    against the fingerprint), and then says what changed
