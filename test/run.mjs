@@ -15811,6 +15811,96 @@ if (on) try {
     && bench('-V').stdout.trim() === bench('--version').stdout.trim() && /^\d+\.\d+\.\d+/.test(bench('-V').stdout.trim()));
 } catch (e) { crashed(e); }
 
+// --- the patch-day smoke gate ------------------------------------------------------
+// tools/smoke.mjs runs every command a patch-day agent leans on, each in a
+// folder of its own behind a network guard, and fails what a new build breaks
+// without a test noticing. Held here on two real commands of this install,
+// and on a stand-in bench of which each command does one thing wrong.
+group('tools/smoke.mjs: each run in a folder of its own behind the network guard, and a crash, a raw template, a NaN, a hang, a fetch or a missing refusal fails it');
+if (on) try {
+  const smoke = fileURLToPath(new URL('../tools/smoke.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-smoke-'));
+  const run = (args, extra = {}) => spawnSync(process.execPath, [smoke, ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', ...extra }, timeout: 300_000 });
+  const summary = (out) => (existsSync(join(out, 'smoke.json')) ? JSON.parse(readFileSync(join(out, 'smoke.json'), 'utf8')) : null);
+  try {
+    const real = run(['--game', cdb.meta.game, '--out', join(dir, 'real'), '--quick', '--only', 'classes,slots']);
+    const rs = summary(join(dir, 'real'));
+    ok('--quick --only classes,slots on this install: two runs, both pass, exit 0', real.status === 0 && rs?.passed === 2 && rs.failed === 0
+      && rs.runs.map((x) => x.name).join() === 'classes,slots', `${real.status}: ${real.stdout.slice(-800)} ${real.stderr}`);
+    ok('...each run\'s stdout, stderr and meta saved under --out, the meta with its exit and its time', ['classes', 'slots'].every((n) => {
+      const meta = existsSync(join(dir, 'real', 'runs', `${n}.meta.json`)) ? JSON.parse(readFileSync(join(dir, 'real', 'runs', `${n}.meta.json`), 'utf8')) : null;
+      return meta?.exit === 0 && meta.seconds > 0 && readFileSync(join(dir, 'real', 'runs', `${n}.out`), 'utf8').length > 0 && existsSync(join(dir, 'real', 'runs', `${n}.err`));
+    }), existsSync(join(dir, 'real', 'runs')) ? readdirSync(join(dir, 'real', 'runs')).join(', ') : 'no runs folder');
+
+    // The stand-in: one wrong thing per command.
+    const stub = join(dir, 'stub');
+    mkdirSync(join(stub, 'bin'), { recursive: true });
+    writeFileSync(join(stub, 'bin', 'bench.mjs'), [
+      'const argv = process.argv.slice(2);',
+      'const cmd = argv[0];',
+      "if (argv.includes('--bogus-flag')) { console.error('unknown flag --bogus-flag'); process.exit(1); }",
+      "if (cmd === 'classes') console.log('Warrior scales off ::ref_name::, and \"::ref_quoted::\" is a row\\'s own text');",
+      "else if (cmd === 'slots') throw new TypeError('stub: no slot');",
+      "else if (cmd === 'rarity') setInterval(() => {}, 1000);",
+      "else if (cmd === 'targets') console.log('resists NaN, quotes \"NaN\" from a row, and takes Infinity');",
+      "else if (cmd === 'profiles') {",
+      "  const fs = await import('node:fs');",
+      '  console.log(JSON.stringify({ cwd: process.cwd(), empty: fs.readdirSync(process.cwd()).length === 0, link: process.env.FAREVER_BENCH_UPLOAD_LINK,',
+      '    color: process.env.NO_COLOR, game: process.env.FAREVER_DIR, debug: process.env.BENCH_DEBUG ?? null }));',
+      "  try { await fetch('https://example.invalid/smoke'); } catch (e) { console.log('caught: ' + e.message); }",
+      "} else console.log('a sheet, with --restart taken as if it were a flag');",
+      '',
+    ].join('\n'));
+    const game = join(dir, 'game');
+    mkdirSync(game);
+    writeFileSync(join(game, 'hlboot.dat'), 'HLB');
+    writeFileSync(join(game, 'Farever.exe'), 'MZ');
+    const out = join(dir, 'stubbed');
+    const t0 = Date.now();
+    const s = run(['--repo', stub, '--game', game, '--out', out, '--quick', '--timeout', '4',
+      '--only', 'classes,slots,rarity,targets,profiles,unknown-flag,unknown-flag-opt'], { BENCH_DEBUG: '1' });
+    const took = (Date.now() - t0) / 1000;
+    const sum = summary(out);
+    const meta = (n) => sum?.runs.find((x) => x.name === n) ?? { problems: [] };
+    const says = (n, re) => meta(n).problems.some((p) => re.test(p));
+    ok('a stand-in doing one thing wrong per command: exit 1, six of the seven runs failed, a FAIL line for each failure', s.status === 1 && sum?.failed === 6 && sum.passed === 1
+      && sum.runs.every((x) => x.ok || x.problems.every((p) => s.stdout.includes(`FAIL ${x.name}: ${p}`))), `${s.status}: ${s.stdout.slice(-2000)} ${s.stderr}`);
+    ok('a template marker fails the run, once: the one in "quotes" is a row\'s own text', says('classes', /^a template marker \(::ref_name::\) - stdout line 1/)
+      && meta('classes').problems.length === 1, JSON.stringify(meta('classes')));
+    ok('a crash fails on its exit and on its stack trace, which is named by its error', says('slots', /^exit 1, not a refusal this run expects/)
+      && says('slots', /^a stack trace: TypeError: stub: no slot$/), JSON.stringify(meta('slots')));
+    ok('a hang is stopped at --timeout and fails', says('rarity', /^timed out after 4 s$/) && took < 90, `${took} s: ${JSON.stringify(meta('rarity'))}`);
+    ok('NaN and Infinity outside quotes fail the run, the quoted NaN does not', says('targets', /^NaN \(NaN\)/) && says('targets', /^Infinity \(Infinity\)/)
+      && meta('targets').problems.length === 2, JSON.stringify(meta('targets')));
+    ok('a fetch is refused by the network guard, and the run fails for having tried',
+      says('profiles', /^reached for the network: \[smoke: network guard\] refused https:\/\/example\.invalid\/smoke$/), JSON.stringify(meta('profiles')));
+    ok('the refusal a run is there to see passes it; exit 0 where a refusal was due fails it', meta('unknown-flag').ok === true && meta('unknown-flag').refusal === true
+      && says('unknown-flag-opt', /^exit 0 where the bench is to refuse/), JSON.stringify([meta('unknown-flag'), meta('unknown-flag-opt')]));
+    let seen = null;
+    try {
+      seen = JSON.parse(readFileSync(join(out, 'runs', 'profiles.out'), 'utf8').split('\n')[0]);
+    } catch {
+      seen = null;
+    }
+    ok('each run starts in an empty folder of its own under --out, with the upload link off, no colour, FAREVER_DIR on the install and BENCH_DEBUG unset',
+      String(seen?.cwd).toLowerCase() === join(out, 'runs', 'profiles').toLowerCase() && seen.empty === true && seen.link === 'none' && seen.color === '1'
+        && String(seen.game).toLowerCase() === game.toLowerCase() && seen.debug === null, JSON.stringify(seen));
+
+    const unknown = run(['--repo', stub, '--game', game, '--out', join(dir, 'never'), '--only', 'no-such-run']);
+    const listed = run(['--repo', stub, '--game', game, '--out', join(dir, 'never'), '--list']);
+    const again = run(['--repo', stub, '--game', game, '--out', out, '--only', 'classes']);
+    const inGame = run(['--repo', stub, '--game', game, '--out', join(game, 'smoke'), '--only', 'classes']);
+    ok('a name no run has is refused, --list prints the runs and runs none, and an --out that holds a smoke run, or lies in the install, is not written',
+      unknown.status === 2 && /no run is named no-such-run/.test(unknown.stderr) && listed.status === 0 && /^classes$/m.test(listed.stdout) && /^update-json$/m.test(listed.stdout)
+        && !existsSync(join(dir, 'never')) && again.status === 2 && /already holds a smoke run/.test(again.stderr)
+        && inGame.status === 2 && /inside the install/.test(inGame.stderr) && !existsSync(join(game, 'smoke')),
+      `${unknown.status} ${unknown.stderr} | ${listed.status} | ${again.status} ${again.stderr} | ${inGame.status} ${inGame.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- --skills is asked of the tree the same command gives ---------------------
 // --skills and --rune are resolved against what the build offers, and a
 // talent is part of that: two Mage talents put a conduit in the conduit pool.
