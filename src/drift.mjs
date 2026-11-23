@@ -1863,6 +1863,52 @@ function codeOnly(src) {
     .replace(/(^|[^:'"\`])\/\/.*$/gm, '$1')).join('\n');
 }
 
+// The string, template and regular-expression literals of JavaScript source:
+// where the readers name what they look for in a script's TEXT. A regex is
+// told from a division by what stands before the slash.
+export function literalsOf(text) {
+  const out = [];
+  const s = String(text ?? '');
+  let last = '';
+  for (let i = 0; i < s.length;) {
+    const c = s[i];
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < s.length && s[j] !== c) j += s[j] === '\\' ? 2 : 1;
+      out.push(s.slice(i + 1, j)); i = j + 1; last = c; continue;
+    }
+    // A template's text, without what its ${...} computes: that part is code.
+    if (c === '`') {
+      let j = i + 1, text = '';
+      while (j < s.length && s[j] !== '`') {
+        if (s[j] === '\\') { text += s.slice(j, j + 2); j += 2; continue; }
+        if (s[j] === '$' && s[j + 1] === '{') {
+          let depth = 1;
+          j += 2;
+          while (j < s.length && depth) { if (s[j] === '{') depth++; else if (s[j] === '}') depth--; j++; }
+          text += ' ';
+          continue;
+        }
+        text += s[j++];
+      }
+      out.push(text); i = j + 1; last = c; continue;
+    }
+    if (c === '/' && (last === '' || /[(,=:[!&|?{};+\-*%<>~^]/.test(last) || /\b(return|typeof|case)$/.test(s.slice(Math.max(0, i - 8), i).trimEnd()))) {
+      let j = i + 1, inClass = false;
+      while (j < s.length && s[j] !== '\n' && (s[j] !== '/' || inClass)) {
+        if (s[j] === '\\') j++;
+        else if (s[j] === '[') inClass = true;
+        else if (s[j] === ']') inClass = false;
+        j++;
+      }
+      out.push(s.slice(i + 1, j)); i = j + 1; last = '/'; continue;
+    }
+    if (!/\s/.test(c)) last = c;
+    i++;
+  }
+  return out;
+}
+
 // Rows whose id reads like a developer's scratch entry. They ship in data.cdb
 // like everything else and, unflagged, become candidates the optimiser offers.
 export const DEV_ROW = /^test$|(^|_)test(r|_delete)?$|_Test$|^TODO_|^infusion_test/i;
@@ -1966,6 +2012,28 @@ export function scriptDiff(oldScript, newScript) {
     // The hash is of the text as it stands, so it moves on an indent too.
     layoutOnly: !removed.length && !added.length,
   };
+}
+
+// A script as the game's script engine reads it: its tokens, with comments
+// and the space between tokens left out (a string keeps its spaces). Two
+// texts with the same tokens are one program - their hashes differ, and the
+// preview build had nine such scripts: an indent, a comment, a blank line.
+export function scriptTokens(text) {
+  const s = String(text ?? ''), out = [];
+  for (let i = 0; i < s.length;) {
+    const c = s[i];
+    if (c === '/' && s[i + 1] === '/') { while (i < s.length && s[i] !== '\n') i++; continue; }
+    if (c === '/' && s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); i = e < 0 ? s.length : e + 2; continue; }
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < s.length && s[j] !== c) j += s[j] === '\\' ? 2 : 1;
+      out.push(s.slice(i, j + 1)); i = j + 1; continue;
+    }
+    if (/\s/.test(c)) { i++; continue; }
+    if (/[A-Za-z0-9_$]/.test(c)) { let j = i; while (j < s.length && /[A-Za-z0-9_$]/.test(s[j])) j++; out.push(s.slice(i, j)); i = j; continue; }
+    out.push(c); i++;
+  }
+  return out;
 }
 
 // One row, old against new, every path - what `bench update --row` prints.
@@ -2332,11 +2400,35 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // "Named" means QUOTED in executed code - 'Area' in a comment, or inside
   // summonOwner, is not a reader knowing the case. "Read" means the column's
   // name occurs in executed code as a property or a quoted key; it errs
-  // towards read, which errs towards model work. A hook is known when its
-  // name occurs in executed code at all.
+  // towards read, which errs towards model work. A hook is known when a
+  // reader names it where readers look for things in a script's text: in a
+  // string or a regular expression of executed code (`/function\s+(onHit|
+  // ...)/`, 'onInflictDamage'). A property of the bench's own objects that
+  // happens to share the name is not that (`b.trigger` is a buff's), and a
+  // name that is a plain word counts only as a pattern names a function - the
+  // whole string, or between `\s+`, `(`, `|`, `)` and the like - never as a
+  // word of a sentence the bench prints or of a tag: the preview build's new
+  // script function `trigger` passed as known on "no trigger rate can be
+  // derived" and on 'per-conduit-trigger'.
   const named = (word) => !!src && new RegExp(`['"\`]${escapeRe(word)}['"\`]`).test(code);
   const columnRead = (col) => !!src && new RegExp(`[.'"\`]${escapeRe(col)}(?![A-Za-z0-9_])`).test(code);
-  const hookKnown = (name) => !!src && new RegExp(`(^|[^A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`).test(code);
+  let literals = null;
+  const hookKnown = (name) => {
+    if (!src) return false;
+    literals ??= literalsOf(code);
+    const re = new RegExp(`(^|[^A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`, 'g');
+    const plain = /^[a-z]+$/.test(name);
+    for (const lit of literals) {
+      if (lit === name) return true;
+      re.lastIndex = 0;
+      for (let m; (m = re.exec(lit));) {
+        if (!plain) return true;
+        const after = lit[m.index + m[0].length] ?? '';
+        if (/^[(|+*?\\]$/.test(m[1]) && /^[(|)\\*?+[]$/.test(after)) return true;
+      }
+    }
+    return false;
+  };
   const reach = skillReach(cdb);
   const kindOfItem = itemKinds(cdb);
   const place = (id) => reach?.place(id) ?? { side: 'kit', host: null };
@@ -2407,6 +2499,15 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   };
 
   for (const id of diff.scripts.changed) {
+    // With the old text in hand: one that differs in its layout or its
+    // comments alone is the same program, and a note.
+    const was = oldRows('skill')?.get(id)?.script, now = newRows('skill')?.get(id)?.script;
+    if (typeof was === 'string' && typeof now === 'string' && scriptTokens(was).join(' ') === scriptTokens(now).join(' ')) {
+      // The row's own item, when it moved besides, is still the row's.
+      if (!skillRowChanged.has(id)) folded.add(id);
+      items.push({ kind: 'script-changed', id, needs: 'none', why: 'the text changed in its layout or its comments only - the same program, token for token' });
+      continue;
+    }
     skillItem('script-changed', id, 'in-game',
       (host) => `the script the readers execute changed - re-run the readers, then a dummy session on ${host ?? 'whatever grants it'} to confirm the new reading`,
       { script: true });
@@ -2540,6 +2641,18 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       }
       return ['none', `unit ${id}${unitName(id)}: a foe - no target the model prices is it or inherits from it, and nothing a player owns summons it (\`--target ${id}\` reads its row as it stands)`, 'foe'];
     }
+    // A move set is a player's when a weapon type names it (itemType.moveSet,
+    // which the catalog reads) or a class does (unit.moveSetBase on the class
+    // chain); the preview build's Heavy and Ursid are named by foes alone.
+    if (sheet === 'moveSet' && reach) {
+      const player = [], foes = [];
+      for (const t of newRows('itemType')?.values() ?? []) if (t.moveSet === id) player.push(`itemType ${t.id}`);
+      for (const u of newRows('unit')?.values() ?? []) if (u.moveSetBase === id) (reach.onClassChain(u.id) ? player : foes).push(`unit ${u.id}`);
+      if (!player.length) {
+        return ['none', `no weapon type a player wields and no class names this move set${foes.length ? ` - only foes do (${foes.slice(0, 3).join(', ')}${foes.length > 3 ? `, and ${foes.length - 3} more` : ''})` : ''}; the model prices a player's swings`];
+      }
+      return [needs, `${why} (${player.slice(0, 3).join(', ')}${player.length > 3 ? ', ...' : ''})`];
+    }
     if (sheet === 'item' && kindOfItem) {
       const k = kindOfItem(newRows('item')?.get(id));
       if (k.kind === 'pointer') return ['none', `not worn - it names skill ${k.skill} (props.ref.skill), and that row is what a number depends on; it has its own item when it changed`];
@@ -2627,8 +2740,21 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         : { kind: `${sheet}-removed`, id, needs: 'none', why: stated ? 'gone, and nothing in the source or the living docs names it' : 'a row the model may cite no longer exists' });
     }
   }
+  // A talent whose skill row is new too is one thing to read: it is said on
+  // the skill's own item (the preview build listed each of its 88 new
+  // talents twice). One placed in a tree from a row that already existed
+  // keeps an item of its own.
+  const newSkillItem = new Map(items.filter((w) => (w.kind === 'script-added' || w.kind === 'skill-added') && w.needs !== 'none').map((w) => [w.id, w]));
   for (const [unit, d] of Object.entries(diff.talents ?? {})) {
-    for (const s of d.added) items.push({ kind: 'talent-added', id: `${unit}:${s}`, needs: 'model', why: `a new talent in the ${unit} tree - read it, price it, and a dummy session if it is damage-bearing` });
+    for (const s of d.added) {
+      const own = newSkillItem.get(s);
+      if (own) {
+        own.why += ` - and a new talent in the ${unit} tree: read it, price it, and a dummy session if it is damage-bearing`;
+        own.talentOf = [...(own.talentOf ?? []), unit];
+        continue;
+      }
+      items.push({ kind: 'talent-added', id: `${unit}:${s}`, needs: 'model', why: `a new talent in the ${unit} tree - read it, price it, and a dummy session if it is damage-bearing` });
+    }
     for (const s of d.removed) items.push({ kind: 'talent-removed', id: `${unit}:${s}`, needs: 'model', why: `a talent the ${unit} tree no longer offers - any build pinning it is illegal now` });
     for (const c of d.changed) items.push({ kind: 'talent-moved', id: `${unit}:${c.skill}`, needs: 'model', why: `tier:branch:max ${c.from} -> ${c.to} - the tier thresholds and the point budget the optimiser searches moved with it` });
   }

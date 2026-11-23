@@ -21995,9 +21995,10 @@ if (on) try {
       ]),
       sheet('item@skills', [col('skill', '6:skill')]),
       sheet('item@props', [col('ref', '17')]), sheet('item@props@ref', [col('skill', '6:skill')]),
-      sheet('itemType', [col('id', '0'), col('inherit', '6:itemType'), col('slot', '17'), col('flags', flags)], [
+      sheet('itemType', [col('id', '0'), col('inherit', '6:itemType'), col('slot', '17'), col('flags', flags), col('moveSet', '6:moveSet')], [
         { id: 'Slot_Weapon', slot: { isSlot: true, displayCategory: 2 } },
-        { id: 'Sword', slot: { equippableOn: [{ ref: 'Slot_Weapon' }] }, flags: swordFlags },
+        // (A weapon type names the move set it swings: that is what makes one a player's.)
+        { id: 'Sword', slot: { equippableOn: [{ ref: 'Slot_Weapon' }] }, flags: swordFlags, moveSet: 'TODO_Axe' },
         { id: 'Pattern' }, { id: 'Currency' }, { id: 'Usable' },
       ]),
       sheet('itemType@slot', [col('isSlot', '2'), col('displayCategory', '5:Left,Right,Weapons,Other'), col('equippableOn', '8')]),
@@ -22430,6 +22431,69 @@ if (on) try {
     ok('without the old rows a target and its bases are re-measured, and the class chain is a model read, saying why',
       b('BaseMob')?.needs === 'in-game' && b('Queen')?.needs === 'in-game' && b('BaseHero')?.needs === 'model' && /cannot be told without the old rows/.test(b('BaseHero').why) && b('Grunt')?.needs === 'none',
       JSON.stringify([b('BaseMob'), b('BaseHero')]));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: what a patch moves without changing anything -----------------------
+// The preview build's work list held nine scripts that differ only in an
+// indent, a comment or a blank line (in-game, each), every new talent twice,
+// a hook taken as known because its name is an English word in a sentence the
+// bench prints, and move sets only foes swing sent to "every swing cadence on
+// that weapon type".
+group('drift: a script re-indented or re-commented, a talent counted twice, a hook known by a word in a sentence, a move set only foes swing - none of them is work');
+if (on) try {
+  ok('a script\'s tokens leave out comments and the space between tokens, and keep a string\'s',
+    drift.scriptTokens('function onHit(h) {\n  // twice\n  h.damage *= 2; /* note */\n}').join(' ') === drift.scriptTokens('function onHit( h ){ h.damage*=2; }').join(' ')
+      && drift.scriptTokens("say('a b')").join(' ') !== drift.scriptTokens("say('a  b')").join(' ')
+      && drift.scriptTokens('h.damage *= 2;').join(' ') !== drift.scriptTokens('h.damage *= 3;').join(' '));
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (late) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('script', '1')], lines: [
+        { id: 'Class_Strike' }, { id: 'Talent_Old' },
+        { id: 'Gust', script: late ? 'function onHit(h) {\n\t// the wind\n\th.damage *= 2;\n}\n' : 'function onHit(h) { h.damage *= 2; }' },
+        { id: 'Bolt', script: late ? 'function onHit(h) { trigger(h); }\nfunction trigger(h) { h.damage *= 3; }' : 'function onHit(h) { h.damage *= 2; }' },
+        ...(late ? [{ id: 'Talent_New', script: 'function onSkillProc(ctx) {}' }] : []),
+      ] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('talentTrees', '8'), col('moveSetBase', '6:moveSet')], lines: [
+        { id: 'Hero', skills: [{ skill: 'Class_Strike' }, { skill: 'Gust' }, { skill: 'Bolt' }],
+          talentTrees: [{ root: 'Class_Strike', talents: late ? [{ skill: 'Talent_New', tier: 0 }, { skill: 'Talent_Old', tier: 1 }] : [{ skill: 'Class_Strike', tier: 0 }] }] },
+        { id: 'Beast', skills: [{ skill: 'Class_Strike' }], moveSetBase: 'Ursid' },
+      ] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@talentTrees', columns: [col('root', '6:skill'), col('talents', '8')] },
+      { name: 'unit@talentTrees@talents', columns: [col('skill', '6:skill'), col('tier', '3')] },
+      { name: 'itemType', columns: [col('id', '0'), col('moveSet', '6:moveSet')], lines: [{ id: 'Sword', moveSet: 'Blade' }] },
+      { name: 'moveSet', columns: [col('id', '0'), col('comboLength', '3')], lines: late ? [{ id: 'Blade', comboLength: 3 }, { id: 'Ursid', comboLength: 0 }] : [] },
+    ], customTypes: [],
+  }, { cdbSha: `noise-${late}`, bootSha: null });
+  const older = world(false), newer = world(true);
+  const d = diffFingerprints(buildFingerprint(older), buildFingerprint(newer));
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-noise-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const why = 'no trigger rate can be derived, and onHit is read';\nconst re = /function\\s+onHit/;\n");
+    const w = workList(d, newer, { oldCdb: older, srcDir: sdir });
+    const of = (id) => w.filter((x) => x.id === id);
+    ok('a script that changed in its layout and comments alone is one note: the same program',
+      of('Gust').length === 1 && of('Gust')[0].needs === 'none' && /the same program, token for token/.test(of('Gust')[0].why), JSON.stringify(of('Gust')));
+    ok('...one whose code changed is still a dummy session',
+      of('Bolt').length === 1 && of('Bolt')[0].needs === 'in-game' && of('Bolt')[0].kind === 'script-changed', JSON.stringify(of('Bolt')));
+    ok('a new talent whose skill row is new is ONE item, that says it is a talent',
+      of('Talent_New').length === 1 && !w.some((x) => x.id === 'Hero:Talent_New') && /a new talent in the Hero tree/.test(of('Talent_New')[0].why) && of('Talent_New')[0].talentOf?.join() === 'Hero',
+      JSON.stringify([...of('Talent_New'), ...of('Hero:Talent_New')]));
+    ok('...a row that already existed and is placed in a tree keeps an item of its own',
+      w.find((x) => x.id === 'Hero:Talent_Old')?.kind === 'talent-added' && w.find((x) => x.id === 'Hero:Talent_Old').needs === 'model');
+    ok('a new hook named by a plain word is not known for standing in a sentence the bench prints; one a pattern names is',
+      /never named in src\/: trigger/.test(of('Bolt')[0].why), of('Bolt')[0].why);
+    writeFileSync(join(sdir, 'x.mjs'), "const re = new RegExp('function\\\\s+(onHit|trigger)\\\\s*\\\\(');\n");
+    ok('...and named in a pattern the readers match scripts with, it is known',
+      /declares new hook trigger/.test(workList(d, newer, { oldCdb: older, srcDir: sdir }).find((x) => x.id === 'Bolt').why)
+        && !/never named/.test(workList(d, newer, { oldCdb: older, srcDir: sdir }).find((x) => x.id === 'Bolt').why));
+    const blade = w.find((x) => x.id === 'Blade'), ursid = w.find((x) => x.id === 'Ursid');
+    ok('a move set a weapon type names is the player\'s swings; one only foes swing is a note naming them',
+      blade?.needs === 'in-game' && /\(itemType Sword\)$/.test(blade.why) && ursid?.needs === 'none' && /only foes do \(unit Beast\)/.test(ursid.why), JSON.stringify([blade, ursid]));
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }
