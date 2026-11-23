@@ -3893,8 +3893,16 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           + 'heroicLootTable needs its boss\'s dungeon to have Heroic released). Scripts and hlboot.dat are searched '
           + 'too: a table or item that a script or a compiled function names by literal (other than the generated '
           + 'id table, which names every row) is called UNKNOWN and never withheld, because what that code does '
-          + 'with it is not read. The release status is the client\'s copy; a server may differ. --include-all '
-          + 're-admits the rows, and a pin always can.';
+          + 'with it is not read. The release status is the client\'s copy; a server may differ. '
+          // The owner's rule holds back two more kinds the same way (catalog.mjs withheld).
+          + (() => {
+            const held = cat.withheldItems().filter((x) => !x.item.isAugment && x.kind !== 'unreleased');
+            const n = (k) => held.filter((x) => x.kind === k).map((x) => x.item.id);
+            return `Held back too, by the same rule: ${n('dev').length} row${n('dev').length === 1 ? '' : 's'} whose id reads like a developer's `
+              + `dev/test row${n('dev').length ? ` (${n('dev').join(', ')})` : ''}, and ${n('nameless').length} with no name that nothing in the install `
+              + `names${n('nameless').length ? ` (${n('nameless').join(', ')})` : ''}. `;
+          })()
+          + '--include-all re-admits the rows, and a pin always can.';
       },
     },
     {
