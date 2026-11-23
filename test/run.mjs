@@ -21367,6 +21367,97 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: the schema of every sheet ---------------------------------------------
+// The schema record held the sheets the bench reads, typeStr alone: the
+// preview build's new shop column element@props@shop.lootTable, a new top-level
+// sheet, a new column type in the data loader (TFormula) and unit.talentTrees
+// turning optional - the cause of 487 changed rows - were all invisible.
+group('drift: the schema of every sheet is recorded - a new sheet, a new column anywhere, an attribute, a borrowed type and a new column type are routed work');
+if (on) try {
+  const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
+  const NAMES = ['TId', 'TString', 'TBool', 'TInt', 'TFloat', 'TEnum', 'TRef', 'TImage', 'TList', 'TCustom', 'TFlags', 'TColor', 'TLayer', 'TFile', 'TTilePos', 'TTileLayer', 'TDynamic', 'TProperties', 'TGradient', 'TCurve', 'TGuid', 'TPolymorph'];
+  const data = ({ late = false } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('steps', '8'), col('vars', '17')], lines: [
+        { id: 'Zap', vars: { dur1: 2 }, steps: [{ duration: 'dur1', props: { loop: { tick: late ? 'speed * 2' : 0.5 } } }, { duration: 'nope' }] },
+        { id: 'Zap_Status', steps: [{ duration: 'dur1' }, { duration: ' ' }] },
+        { id: 'Caster', vars: { dur1: 3 }, steps: [{ status: 'Zap_Status' }] },
+      ] },
+      { name: 'skill@steps', columns: [col('duration', '', { structRef: 'types@props@skillVal' }), col('status', '6:skill'), col('props', '17')] },
+      { name: 'skill@steps@props', columns: [col('loop', '17')] },
+      { name: 'skill@steps@props@loop', columns: [col('tick', '', { structRef: 'types@props@skillVal' })] },
+      { name: 'unit', columns: [col('id', '0'), col('talentTrees', '8', late ? { opt: true } : {}), col('cosmetics', '8', late ? { opt: true } : {})], lines: [{ id: 'Hero' }] },
+      { name: 'types', columns: [col('id', '0'), col('props', '17')], lines: [] },
+      { name: 'types@props', columns: [col('skillVal', late ? '22' : '16')] },
+      { name: 'element', columns: [col('id', '0'), col('props', '17')], lines: [], props: late ? { dataFiles: 'x' } : {} },
+      { name: 'element@props', columns: [col('shop', '8'), col('mood', '3')] },
+      { name: 'element@props@shop', columns: [col('item', '6:item'), ...(late ? [col('lootTable', '6:lootTable'), col('jingle', '1')] : [])] },
+      ...(late ? [{ name: 'offer', columns: [col('id', '0'), col('item', '6:item')], lines: [{ id: 'O1', item: 'Sword' }] }] : [{ name: 'oldSystem', columns: [col('id', '0')], lines: [] }]),
+    ],
+    customTypes: [],
+    ...(late ? { compress: false, formulas: {} } : { compress: false }),
+  }, { cdbSha: `schema-${late}`, bootSha: null });
+  const older = data(), newer = data({ late: true });
+  const s2 = drift.schemaOf(newer);
+  ok('the record holds every sheet, the attributes of each column, the type a column borrows, where a sheet\'s rows live and data.cdb\'s other keys',
+    s2.version === 2 && s2.sheets['element@props@shop']?.lootTable === '6:lootTable' && s2.attrs.unit?.talentTrees?.opt === true
+      && s2.attrs['skill@steps']?.duration?.structRef === 'types@props@skillVal' && s2.attrs['skill@steps'].duration.type === '22'
+      && s2.props.element?.dataFiles === 'x' && Object.keys(s2.root).join() === 'compress,formulas', JSON.stringify({ attrs: s2.attrs, props: s2.props, root: s2.root }));
+  const fpOld = { ...buildFingerprint(older), columnTypes: NAMES };
+  const fpNew = { ...buildFingerprint(newer), columnTypes: [...NAMES, 'TFormula'] };
+  const d = diffFingerprints(fpOld, fpNew);
+  ok('a top-level sheet that arrived or left is named, whatever the schema record holds; a new loader column type too',
+    d.othersAdded.join() === 'offer' && d.othersRemoved.join() === 'oldSystem' && d.columnTypes.added.join() === 'TFormula', JSON.stringify([d.othersAdded, d.othersRemoved, d.columnTypes]));
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-schema-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const t = u.talentTrees ?? [];\n");
+    const w = workList(d, newer, { srcDir: sdir });
+    const it = (id) => w.find((x) => x.id === id);
+    ok('a new top-level sheet is a new system to read, and says it names items',
+      it('offer')?.kind === 'sheet-added' && it('offer').needs === 'model' && /a new top-level sheet in data\.cdb \(1 rows\)/.test(it('offer').why) && /names items or loot tables \(item\)/.test(it('offer').why),
+      JSON.stringify(it('offer')));
+    ok('a new column naming a loot table on a sheet nothing reads is model work: a new place an item can come from; another new column there is a note',
+      it('element@props@shop.lootTable')?.needs === 'model' && /a new place an item or a loot table is named \(TRef \(6:lootTable\)\)/.test(it('element@props@shop.lootTable').why)
+        && it('element@props@shop.jingle')?.needs === 'none' && /on a sheet nothing in the bench reads/.test(it('element@props@shop.jingle').why),
+      JSON.stringify([it('element@props@shop.lootTable'), it('element@props@shop.jingle')]));
+    ok('a column the readers read turning optional is said once, as model work; one nothing reads is a note',
+      it('unit.talentTrees')?.needs === 'model' && /rows may leave it out now \(opt none -> true\)/.test(it('unit.talentTrees').why)
+        && it('unit.cosmetics')?.needs === 'none' && /nothing in src\/ reads it/.test(it('unit.cosmetics').why), JSON.stringify([it('unit.talentTrees'), it('unit.cosmetics')]));
+    ok('a type borrowed by the columns the readers read is reported where it is defined, naming them - a formula column by its loader name',
+      it('types@props.skillVal')?.needs === 'model' && /now a formula column/.test(it('types@props.skillVal').why) && /TDynamic \(16\) -> TFormula \(22\)/.test(it('types@props.skillVal').why)
+        && /borrowed by skill@steps\.duration, skill@steps@props@loop\.tick/.test(it('types@props.skillVal').why)
+        && !w.some((x) => x.id === 'skill@steps.duration' && /^schema-/.test(x.kind)), JSON.stringify(it('types@props.skillVal')));
+    ok('the loader\'s new column type, where the rows sit, and a new top-level key of data.cdb are each work',
+      it('TFormula')?.kind === 'loader-type-added' && it('TFormula').needs === 'model' && /types@props\.skillVal/.test(it('TFormula').why)
+        && it('element dataFiles')?.needs === 'model' && it('formulas')?.kind === 'schema-root-added' && it('formulas').needs === 'model',
+      JSON.stringify([it('TFormula'), it('element dataFiles'), it('formulas')]));
+    // Values the readers resolve as a skill value, on the data as it stands.
+    const bad = drift.unreadableValues(older, NAMES);
+    ok('a step value the readers cannot read is listed - a name no skill holds; a var of the skill, of one that applies it, and a blank are not',
+      bad.length === 1 && bad[0].column === 'skill@steps.duration' && bad[0].rows.map((r) => `${r.id} ${r.path} ${r.value}`).join() === 'Zap steps[1].duration nope',
+      JSON.stringify(bad));
+    ok('...and a formula column is listed whole, as one the readers take for numbers',
+      drift.unreadableValues(newer, [...NAMES, 'TFormula']).every((v) => v.formula) && drift.unreadableValues(newer, [...NAMES, 'TFormula']).length === 2
+        && w.filter((x) => x.kind === 'data-shape').length === 2, JSON.stringify(drift.unreadableValues(newer, [...NAMES, 'TFormula']).map((v) => v.column)));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+  // A stored record of version 1 - the sheets the bench reads, typeStr alone
+  // - is read again from the rows kept, columns and all; the sheets it never
+  // held are counted, not reported new.
+  {
+    const v1 = { ...buildFingerprint(older), schema: { sheets: { unit: { id: '0', talentTrees: '8', cosmetics: '8' } }, customTypes: {} } };
+    const plain = diffSchema(v1.schema, buildFingerprint(newer).schema);
+    ok('a version-1 schema record covers the sheets the bench reads: the others are counted as never recorded, and its attributes as unknown',
+      !plain.sheets.element && !plain.sheets['element@props@shop'] && plain.unrecorded > 3 && plain.attrsUnknown === true && !plain.sheets.unit, JSON.stringify(plain));
+    const a = drift.alignHashes(v1, buildFingerprint(newer), { oldCdb: older, cdb: newer });
+    const up = diffSchema(a.stored.schema, buildFingerprint(newer).schema);
+    ok('...read again from the old rows, the column that turned optional is seen',
+      a.schemaFromRows === true && a.stored.schema.complete === false && a.stored.schema.root === undefined && up.sheets.unit?.changed?.some((c) => c.col === 'talentTrees' && c.attr === 'opt' && c.to === true),
+      JSON.stringify(up.sheets.unit));
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: what a cited function IS ------------------------------------------
 // A findex says where a function sits. It cannot say whether the function under
 // the name is still the one the citing sentence read - and the October 2026

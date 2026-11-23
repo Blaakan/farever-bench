@@ -220,24 +220,71 @@ const coreOf = (cdb, sheetName, row) => {
   return core;
 };
 
-// The schema of every consumed sheet, nested sheets included ("skill@steps" is
-// a sheet of its own in CastleDB's naming), as the raw typeStr per column - an
-// enum's cases live in that string ("5:Damage,Heal,..."), so keeping the text
-// rather than a hash is what lets the diff say WHICH case arrived.
+// The schema of EVERY sheet, nested sheets included ("skill@steps" is a sheet
+// of its own in CastleDB's naming), as the raw typeStr per column - an enum's
+// cases live in that string ("5:Damage,Heal,..."), so keeping the text rather
+// than a hash is what lets the diff say WHICH case arrived. Version 1 of this
+// record held the sheets the bench reads and typeStr alone, and was blind to
+// the rest: the preview build's new shop column element@props@shop.lootTable,
+// a new top-level sheet, unit.talentTrees turning optional (the cause of 487
+// changed rows). So version 2 keeps every sheet, and beside each typeStr
+// (`attrs`) what else a column says about its rows:
+//
+//   opt           rows may leave it out (CastleDB then writes nothing)
+//   kind          localizable, hidden, script
+//   scope         where an id must be unique
+//   shared        (the editor's flag, kept: it is the column's own)
+//   structRef     the column whose definition it borrows - fifteen columns
+//                 of the sheets the bench reads hold no typeStr of their own
+//                 and take one from `types@props` (skillVal, gains,
+//                 releaseStatus...); `type` is that borrowed typeStr, so a
+//                 change there is a change of every column borrowing it
+//   defaultValue  what the editor writes into a new row
+//
+// documentation, display and editor are the editor's and left out. Per sheet,
+// the props that say where its rows live (`dataFiles`) and what it is
+// (`isProps`, `hasIndex`, `hasGroup`); and of data.cdb itself, a hash per
+// top-level key besides sheets and customTypes (`root`).
+const COLUMN_ATTRS = ['opt', 'kind', 'scope', 'shared', 'structRef', 'defaultValue'];
+const SHEET_PROPS = ['dataFiles', 'isProps', 'hasIndex', 'hasGroup'];
+const attrValue = (v) => (v && typeof v === 'object' ? JSON.stringify(v) : v);
+function borrowedDef(cdb, structRef) {
+  const at = String(structRef).lastIndexOf('@');
+  if (at < 0) return null;
+  return cdb.sheets?.get?.(structRef.slice(0, at))?.columns?.find((c) => c.name === structRef.slice(at + 1)) ?? null;
+}
 export function schemaOf(cdb) {
-  const sheets = {};
+  const sheets = {}, attrs = {}, props = {};
   for (const [name, s] of cdb.sheets ?? []) {
-    if (!SHEETS.includes(name.split('@')[0])) continue;
-    const cols = {};
-    for (const c of s.columns ?? []) cols[c.name] = String(c.typeStr ?? '');
+    const cols = {}, at = {};
+    for (const c of s.columns ?? []) {
+      cols[c.name] = String(c.typeStr ?? '');
+      const a = {};
+      for (const k of COLUMN_ATTRS) {
+        const v = c[k];
+        if (v == null || ((k === 'opt' || k === 'shared') && v === false)) continue;
+        a[k] = attrValue(v);
+      }
+      if (c.structRef) {
+        const def = borrowedDef(cdb, c.structRef);
+        a.type = def ? String(def.typeStr ?? '') : null;
+      }
+      if (Object.keys(a).length) at[c.name] = a;
+    }
     sheets[name] = cols;
+    if (Object.keys(at).length) attrs[name] = at;
+    const p = {};
+    for (const k of SHEET_PROPS) if (s.props?.[k] != null && s.props[k] !== false) p[k] = attrValue(s.props[k]);
+    if (Object.keys(p).length) props[name] = p;
   }
   const customTypes = {};
   for (const [name, t] of cdb.customTypes ?? []) {
     customTypes[name] = (t.cases ?? [])
       .map((c) => `${c.name}(${(c.args ?? []).map((a) => a.name).join(',')})`).join('|');
   }
-  return { sheets, customTypes };
+  const root = {};
+  for (const k of Object.keys(cdb.raw ?? {}).sort()) if (k !== 'sheets' && k !== 'customTypes') root[k] = h(JSON.stringify(cdb.raw[k]));
+  return { version: 2, sheets, attrs, props, customTypes, root };
 }
 
 // The hook names a script declares: `function onInflictDamage(hit)` and the
@@ -275,6 +322,14 @@ export function talentsOf(cdb) {
     out[u.id] = m;
   }
   return out;
+}
+
+// The cases of the bytecode's own enum of column types (cdb.ColumnType), in
+// order: a typeStr's leading number is an index into it. Null when the
+// bytecode holds no such enum.
+export function columnTypesOf(code) {
+  const t = (code?.types ?? []).find((x) => x?.kind === 18 && /(^|\.)ColumnType$/.test(String(x.name ?? '')) && /^cdb\./.test(String(x.name)));
+  return t?.constructs?.length ? t.constructs.map((c) => c.name) : null;
 }
 
 // A qualified function name is package.Class.method; a dollar marks the
@@ -392,6 +447,11 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
   // when only they do. Left out when the data names no install to read.
   const prefabs = prefabRecord(cdb);
   if (prefabs) out.prefabs = prefabs;
+  // The column types the game's data loader knows, by name: the numbers a
+  // typeStr starts with are indexes into it, and a new one is a new kind of
+  // value in the data (the preview build's loader gained TFormula).
+  const columnTypes = code ? columnTypesOf(code) : null;
+  if (columnTypes) out.columnTypes = columnTypes;
   if (code && srcDir) {
     out.citations = resolveCitations(code, srcDir, { known, deferred: prev?.staleCitations ?? null }).resolved;
     // A STUB carries its annotation forward: when this tool first saw the
@@ -436,6 +496,8 @@ export function fingerprintAgainst(oldCdb, committed, label) {
     fp.prefabs = committed.prefabs;
     fp.prefabsSince = committed.at ?? 'the accepted build';
   }
+  // The loader's column types are the bytecode's too.
+  if (committed?.columnTypes) fp.columnTypes = committed.columnTypes;
   return fp;
 }
 
@@ -454,9 +516,21 @@ export function fingerprintAgainst(oldCdb, committed, label) {
 // the install's, by this recipe.
 export function alignHashes(stored, current, { oldCdb = null, cdb = null } = {}) {
   const was = stored?.hashVersion ?? 1, now = current?.hashVersion ?? 1;
-  if (!stored || !current || was === now) return { stored, current, rehashed: [], downgraded: [], unaligned: [] };
+  // The schema record the same way (schemaOf): a version-1 record held the
+  // sheets the bench reads and their typeStr alone. The kept copy holds
+  // those sheets whole, columns included, so the stored record is read again
+  // from it - and a column that turned optional is said once, as a column -
+  // marked `complete: false`, since it covers no other sheet. (The copy's
+  // own top level is not data.cdb's: no `root` is taken from it.)
+  const schemaFromRows = !!oldCdb && !!stored?.schema && (stored.schema.version ?? 1) < 2 && (current?.schema?.version ?? 1) >= 2;
+  if (!stored || !current || (was === now && !schemaFromRows)) return { stored, current, rehashed: [], downgraded: [], unaligned: [], schemaFromRows: false };
   const s = { ...stored, sheets: { ...stored.sheets }, core: { ...(stored.core ?? {}) }, numeric: { ...(stored.numeric ?? {}) } };
   const c = { ...current, sheets: { ...current.sheets }, core: { ...(current.core ?? {}) }, numeric: { ...(current.numeric ?? {}) } };
+  if (schemaFromRows) {
+    const { root, ...sc } = schemaOf(oldCdb);
+    s.schema = { ...sc, complete: false };
+  }
+  if (was === now) return { stored: s, current: c, rehashed: [], downgraded: [], unaligned: [], schemaFromRows };
   const rehashed = [], downgraded = [], unaligned = [];
   const has = (db, name) => { try { db?.lines(name); return !!db; } catch { return false; } };
   for (const name of new Set([...Object.keys(stored.sheets ?? {}), ...Object.keys(current.sheets ?? {})])) {
@@ -480,7 +554,7 @@ export function alignHashes(stored, current, { oldCdb = null, cdb = null } = {})
   if (stored.others && current.others) {
     if (cdb) { c.others = othersOf(cdb, was); downgraded.push('(the unread sheets)'); } else unaligned.push('(the unread sheets)');
   }
-  return { stored: s, current: c, rehashed, downgraded, unaligned };
+  return { stored: s, current: c, rehashed, downgraded, unaligned, schemaFromRows };
 }
 
 // Where citations live: the model, the commands, the tools, the UI server,
@@ -1611,13 +1685,47 @@ export function applyReanchor(plan) {
   return { written, skipped };
 }
 
+// Two typeStrs of one column, as a change: an enum or flags column case by
+// case, anything else as a type change. Null when they are the same.
+function typeChange(col, from, to) {
+  if (from === to) return null;
+  const eo = enumCases(from), en = enumCases(to);
+  if (eo && en && eo.kind === en.kind) {
+    const o = eo.cases, n = en.cases;
+    const keptOld = o.filter((x) => n.includes(x));
+    const keptNew = n.filter((x) => o.includes(x));
+    return {
+      col, from, to,
+      casesAdded: n.filter((x) => !o.includes(x)),
+      casesRemoved: o.filter((x) => !n.includes(x)),
+      reordered: keptOld.some((x, i) => keptNew[i] !== x),
+      // A case removed from the MIDDLE reorders nothing and still moves
+      // every later case one index down: the kept cases whose number
+      // changed. Rows store the number.
+      shifted: keptOld.filter((x) => o.indexOf(x) !== n.indexOf(x)),
+    };
+  }
+  return { col, from, to };
+}
+
 export function diffSchema(oldSchema, newSchema) {
   // A fingerprint recorded before schemas were tracked has nothing to diff
   // against; say so rather than reporting every column as new.
   if (!oldSchema) return { unknown: true, sheets: {}, customTypes: {} };
+  // What the stored record covers: every sheet from version 2 on (unless it
+  // was read again from a copy that holds only some, `complete: false`);
+  // before that, the sheets the bench reads. A sheet outside it is not new,
+  // it was never recorded - counted, and recorded by the next --accept.
+  const whole = (oldSchema.version ?? 1) >= 2 && oldSchema.complete !== false;
+  const covered = (name) => whole || SHEETS.includes(name.split('@')[0]) || name in (oldSchema.sheets ?? {});
   const sheets = {};
   const a = oldSchema.sheets ?? {}, b = newSchema.sheets ?? {};
+  // Attributes are compared where both sides recorded them (version 2).
+  const attrsBoth = !!oldSchema.attrs && !!newSchema.attrs;
+  const aa = oldSchema.attrs ?? {}, ba = newSchema.attrs ?? {};
+  let unrecorded = 0;
   for (const name of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (!covered(name)) { unrecorded++; continue; }
     const ac = a[name], bc = b[name];
     if (!ac) { sheets[name] = { newSheet: true, added: Object.keys(bc), removed: [], changed: [] }; continue; }
     if (!bc) { sheets[name] = { goneSheet: true, added: [], removed: Object.keys(ac), changed: [] }; continue; }
@@ -1625,27 +1733,31 @@ export function diffSchema(oldSchema, newSchema) {
     const removed = Object.keys(ac).filter((c) => !(c in bc));
     const changed = [];
     for (const col of Object.keys(bc)) {
-      if (!(col in ac) || ac[col] === bc[col]) continue;
-      const eo = enumCases(ac[col]), en = enumCases(bc[col]);
-      if (eo && en && eo.kind === en.kind) {
-        const o = eo.cases, n = en.cases;
-        const keptOld = o.filter((x) => n.includes(x));
-        const keptNew = n.filter((x) => o.includes(x));
-        changed.push({
-          col, from: ac[col], to: bc[col],
-          casesAdded: n.filter((x) => !o.includes(x)),
-          casesRemoved: o.filter((x) => !n.includes(x)),
-          reordered: keptOld.some((x, i) => keptNew[i] !== x),
-          // A case removed from the MIDDLE reorders nothing and still moves
-          // every later case one index down: the kept cases whose number
-          // changed. Rows store the number.
-          shifted: keptOld.filter((x) => o.indexOf(x) !== n.indexOf(x)),
-        });
-      } else {
-        changed.push({ col, from: ac[col], to: bc[col] });
+      if (!(col in ac)) continue;
+      const t = typeChange(col, ac[col], bc[col]);
+      if (t) changed.push(t);
+      if (!attrsBoth) continue;
+      const x = aa[name]?.[col] ?? {}, y = ba[name]?.[col] ?? {};
+      for (const k of [...COLUMN_ATTRS, 'type']) {
+        if ((x[k] ?? null) === (y[k] ?? null)) continue;
+        // A borrowed type, compared like the column's own - where both sides
+        // could read it: a copy that keeps only the sheets the bench reads
+        // does not hold the sheet it is borrowed from (types@props).
+        if (k === 'type') {
+          if (x.type == null || y.type == null) continue;
+          changed.push({ ...typeChange(col, x.type, y.type), attr: 'type', via: y.structRef ?? x.structRef ?? null });
+          continue;
+        }
+        changed.push({ col, attr: k, from: x[k] ?? null, to: y[k] ?? null });
       }
     }
-    if (added.length || removed.length || changed.length) sheets[name] = { added, removed, changed };
+    // Where the sheet's rows live, and what kind of sheet it is.
+    const props = [];
+    if (attrsBoth) {
+      const px = oldSchema.props?.[name] ?? {}, py = newSchema.props?.[name] ?? {};
+      for (const k of SHEET_PROPS) if ((px[k] ?? null) !== (py[k] ?? null)) props.push({ key: k, from: px[k] ?? null, to: py[k] ?? null });
+    }
+    if (added.length || removed.length || changed.length || props.length) sheets[name] = { added, removed, changed, ...(props.length ? { props } : {}) };
   }
   const customTypes = {};
   const ta = oldSchema.customTypes ?? {}, tb = newSchema.customTypes ?? {};
@@ -1657,7 +1769,22 @@ export function diffSchema(oldSchema, newSchema) {
       newType: !(name in ta), goneType: !(name in tb),
     };
   }
-  return { unknown: false, sheets, customTypes };
+  // data.cdb's own top level besides its sheets and custom types.
+  let root = null;
+  if (oldSchema.root && newSchema.root) {
+    const ra = oldSchema.root, rb = newSchema.root;
+    root = {
+      added: Object.keys(rb).filter((k) => !(k in ra)),
+      removed: Object.keys(ra).filter((k) => !(k in rb)),
+      changed: Object.keys(rb).filter((k) => k in ra && ra[k] !== rb[k]),
+    };
+  }
+  return {
+    unknown: false, sheets, customTypes, root,
+    // What the stored record could not speak for: sheets it never held, and
+    // column attributes when it held none.
+    unrecorded, attrsUnknown: !attrsBoth,
+  };
 }
 
 // Classes that arrived, left, or changed their method set, in the packages
@@ -1790,10 +1917,20 @@ export function diffFingerprints(oldFp, newFp) {
       if (d.added.length || d.removed.length || d.changed.length) talents[unit] = d;
     }
   }
-  // Sheets nobody reads, changed anyway.
+  // Sheets nobody reads, changed anyway - and, from the same two lists, the
+  // top-level sheets that arrived or left (a sheet the bench reads is in
+  // `sheets` above; every other one is in `others` on both sides, so a sheet
+  // on one side only is new or gone, whatever the schema record holds).
   const others = oldFp.others && newFp.others
     ? Object.keys(newFp.others).filter((s) => s in oldFp.others && oldFp.others[s] !== newFp.others[s])
     : null;
+  const known = (fp) => new Set([...Object.keys(fp.others ?? {}), ...Object.keys(fp.sheets ?? {})]);
+  const othersAdded = oldFp.others && newFp.others ? Object.keys(newFp.others).filter((s) => !known(oldFp).has(s)) : [];
+  const othersRemoved = oldFp.others && newFp.others ? Object.keys(oldFp.others).filter((s) => !known(newFp).has(s)) : [];
+  // The data loader's column types (columnTypesOf), when both sides read them.
+  const ct = oldFp.columnTypes && newFp.columnTypes
+    ? { unknown: false, now: newFp.columnTypes, added: newFp.columnTypes.filter((x) => !oldFp.columnTypes.includes(x)), removed: oldFp.columnTypes.filter((x) => !newFp.columnTypes.includes(x)) }
+    : { unknown: true, now: newFp.columnTypes ?? null, added: [], removed: [] };
   // The level files can move with data.cdb and hlboot.dat both untouched, so
   // "the same build" needs them too when both sides recorded them.
   const prefabs = diffPrefabs(oldFp.prefabs ?? null, newFp.prefabs ?? null);
@@ -1812,6 +1949,9 @@ export function diffFingerprints(oldFp, newFp) {
     talentsUnknown: !(oldFp.talents && newFp.talents),
     othersChanged: others ?? [],
     othersUnknown: others === null,
+    othersAdded,
+    othersRemoved,
+    columnTypes: ct,
     schema: diffSchema(oldFp.schema ?? null, newFp.schema ?? { sheets: {}, customTypes: {} }),
     code: diffCode(oldFp.code ?? null, newFp.code ?? null),
   };
@@ -2762,10 +2902,72 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     items.push({ kind: 'untracked-sheet-changed', id: s, needs: 'none', why: 'a sheet nothing in the bench reads changed - if a new system lives there, add it to SHEETS and read it' });
   }
 
+  // THE SHAPE OF THE DATA. Names for the numbers a typeStr starts with, from
+  // the game's own loader (columnTypesOf); a number alone where the bytecode
+  // was not read.
+  const typeNames = diff.columnTypes?.now ?? null;
+  const typeLabel = (t) => {
+    const m = /^(\d+)(?::(.*))?$/.exec(String(t ?? ''));
+    if (!m) return t ? String(t) : 'none';
+    const nm = typeNames?.[Number(m[1])];
+    const rest = m[2] ? `:${m[2].length > 40 ? `${m[2].slice(0, 37)}...` : m[2]}` : '';
+    return nm ? `${nm} (${m[1]}${rest})` : `${m[1]}${rest}`;
+  };
+  // A column's type as the rows use it: its own typeStr, or the one it
+  // borrows (structRef).
+  const effectiveType = (sheet, col) => {
+    const c = cdb.sheets?.get?.(sheet)?.columns?.find((x) => x.name === col);
+    if (!c) return null;
+    return c.structRef ? String(borrowedDef(cdb, c.structRef)?.typeStr ?? '') : String(c.typeStr ?? '');
+  };
+  const isFormula = (t) => !!typeNames && /^TFormula$/.test(typeNames[Number(/^(\d+)/.exec(String(t ?? ''))?.[1] ?? -1)] ?? '');
+  // WHO READS A SHEET'S COLUMNS: the bench, when the sheet is one it reads
+  // (SHEETS) - or when a column of such a sheet borrows the definition
+  // (structRef): a change under types@props@skillVal is a change to
+  // skill@steps.duration and range, a loop's tick, a projectile's radius.
+  const readSheet = (name) => SHEETS.includes(String(name).split('@')[0]);
+  const structRefs = [];
+  for (const [name, s] of cdb.sheets ?? []) for (const c of s.columns ?? []) if (c.structRef) structRefs.push({ at: `${name}.${c.name}`, sheet: name, ref: c.structRef });
+  const borrowersOf = (sheet, col) => structRefs
+    .filter((b) => b.ref === `${sheet}@${col}` || b.ref === sheet || sheet.startsWith(`${b.ref}@`))
+    .filter((b) => readSheet(b.sheet)).map((b) => b.at);
+  const readerOf = (sheet, col = '') => (readSheet(sheet) ? { read: true, via: [] } : (() => { const via = borrowersOf(sheet, col); return { read: via.length > 0, via }; })());
+  const viaText = (r) => (r.via.length ? ` (borrowed by ${r.via.slice(0, 3).join(', ')}${r.via.length > 3 ? `, and ${r.via.length - 3} more` : ''})` : '');
+  // A column on a sheet nothing reads names an item or a loot table: the
+  // search (sources.mjs) follows every such reference column on its own.
+  const namesItems = (sheet, col) => /^6:(item|lootTable)$/.test(effectiveType(sheet, col) ?? '');
+  // ...anywhere in a sheet, its nested sheets included.
+  const namesItemsAny = (sheet) => [...(cdb.sheets ?? [])].some(([name, s]) => (name === sheet || name.startsWith(`${sheet}@`))
+    && (s.columns ?? []).some((c) => namesItems(name, c.name)));
+  const UNREAD = 'on a sheet nothing in the bench reads';
+  const topNew = new Set(diff.othersAdded ?? []);
+
+  // Top-level sheets that arrived or left. Read from the lists of sheets both
+  // fingerprints keep, so this holds against any stored fingerprint.
+  for (const s of diff.othersAdded ?? []) {
+    const refs = (cdb.sheets?.get?.(s)?.columns ?? []).filter((c) => namesItems(s, c.name)).map((c) => c.name);
+    items.push({ kind: 'sheet-added', id: s, needs: 'model',
+      why: `a new top-level sheet in data.cdb (${(cdb.sheets?.get?.(s)?.lines ?? []).length} rows) - a new system: read what it holds and what reads it`
+        + (refs.length ? `; it names items or loot tables (${refs.join(', ')}), and the search follows those on its own - look at what it offers now` : '') });
+  }
+  for (const s of diff.othersRemoved ?? []) {
+    const at = citedAt(stated, s);
+    items.push({ kind: 'sheet-removed', id: s, needs: at ? 'model' : 'none', why: at ? `a top-level sheet is gone from data.cdb, and the source names it - ${at.join(', ')}` : 'a top-level sheet is gone from data.cdb, and nothing in the source names it' });
+  }
+  // The column types the loader knows.
+  for (const t of diff.columnTypes?.added ?? []) {
+    const users = [];
+    for (const [name, s] of cdb.sheets ?? []) for (const c of s.columns ?? []) if (typeNames?.[Number(/^(\d+)/.exec(effectiveType(name, c.name) ?? '')?.[1] ?? -1)] === t) users.push(`${name}.${c.name}`);
+    items.push({ kind: 'loader-type-added', id: t, needs: 'model',
+      why: `the game's data loader knows a new column type (${t}) - a column of it holds values no reader here was written for; ${users.length ? `${users.length} column${users.length === 1 ? '' : 's'} use${users.length === 1 ? 's' : ''} it: ${users.slice(0, 4).join(', ')}` : 'no column uses it yet'}` });
+  }
+  for (const t of diff.columnTypes?.removed ?? []) items.push({ kind: 'loader-type-removed', id: t, needs: 'model', why: 'the game\'s data loader no longer knows this column type - every typeStr after it is renumbered' });
+
   // Schema: the readers decode enum and flags columns by NAME, so a case none
   // of src/ names is invisible to them until someone reads what it does. A
   // column on a cosmetic path - visuals, sounds, models, icons - is a note:
-  // nothing in it can move a number.
+  // nothing in it can move a number. A column on a sheet nothing reads is a
+  // note too, unless it names items or loot tables.
   const COSMETIC = /(^|[@.])(visuals?|gfx|fxs?|sounds?|anims?|models?|prefabs?|icons?|colou?rs?|texts?|camRumble|bellFx|linkFx)([@.]|$)/i;
   const cosmetic = (path) => COSMETIC.test(path) || /^(gameTerm|color|icon|gameBeat|text|faction)([@.]|$)/.test(path);
   const schemaItem = (kind, id, needs, why) => items.push(cosmetic(id)
@@ -2773,23 +2975,80 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     : { kind, id, needs, why });
   const sch = diff.schema ?? { sheets: {}, customTypes: {} };
   for (const [sheet, d] of Object.entries(sch.sheets ?? {})) {
+    const top = sheet.split('@')[0];
+    // The new top-level sheet has its item above; its nested sheets are part of it.
+    if (topNew.has(top)) continue;
+    const r = readerOf(sheet);
     if (d.newSheet) {
-      schemaItem('schema-sheet-added', sheet, 'model', `a new nested sheet with columns ${d.added.join(', ')} - read what drives it before trusting rows that set it`);
+      if (r.read) schemaItem('schema-sheet-added', sheet, 'model', `a new nested sheet with columns ${d.added.join(', ')}${viaText(r)} - read what drives it before trusting rows that set it`);
+      else {
+        const refs = d.added.filter((c) => namesItems(sheet, c));
+        schemaItem('schema-sheet-added', sheet, refs.length ? 'model' : 'none', refs.length
+          ? `a new nested sheet ${UNREAD}, naming items or loot tables (${refs.join(', ')}): the search follows those on its own - look at what it offers now`
+          : `a new nested sheet ${UNREAD}, with columns ${d.added.join(', ')}`);
+      }
       continue;
     }
     if (d.goneSheet) {
-      schemaItem('schema-sheet-removed', sheet, 'model', 'a nested sheet the readers may walk no longer exists');
+      schemaItem('schema-sheet-removed', sheet, r.read ? 'model' : 'none', r.read ? `a nested sheet the readers may walk no longer exists${viaText(r)}` : `a nested sheet ${UNREAD} no longer exists`);
       continue;
     }
     for (const col of d.added) {
-      schemaItem('schema-column-added', `${sheet}.${col}`, 'model', 'a column the readers never consume - read what it drives before trusting rows that set it');
+      const t = effectiveType(sheet, col);
+      const rc = readerOf(sheet, col);
+      if (rc.read) {
+        schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `${isFormula(t) ? `a formula column (${typeLabel(t)}): its values are expressions, not numbers; ` : ''}a column the readers never consume (${typeLabel(t)})${viaText(rc)} - read what it drives before trusting rows that set it`);
+      } else if (namesItems(sheet, col)) {
+        schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `a new place an item or a loot table is named (${typeLabel(t)}), ${UNREAD} - the search (sources.mjs) follows every such column on its own: look at what it offers now, and read what the column means (a price, a condition, a gift)`);
+      } else {
+        schemaItem('schema-column-added', `${sheet}.${col}`, 'none', `a new column (${typeLabel(t)}) ${UNREAD}`);
+      }
     }
     for (const col of d.removed) {
-      const used = columnRead(col);
-      schemaItem('schema-column-removed', `${sheet}.${col}`, used ? 'model' : 'none', used ? 'a column the readers may consume no longer exists' : 'a column no longer exists, and nothing in src/ reads it');
+      const used = readerOf(sheet, col).read && columnRead(col);
+      schemaItem('schema-column-removed', `${sheet}.${col}`, used ? 'model' : 'none', used ? 'a column the readers may consume no longer exists' : readerOf(sheet, col).read ? 'a column no longer exists, and nothing in src/ reads it' : `a column ${UNREAD} no longer exists`);
+    }
+    for (const p of d.props ?? []) {
+      const where = p.key === 'dataFiles';
+      schemaItem('schema-sheet-changed', `${sheet} ${p.key}`, where && (r.read || namesItemsAny(sheet)) ? 'model' : 'none',
+        `${p.key} ${p.from ?? 'none'} -> ${p.to ?? 'none'}${where ? ' - where the sheet\'s rows live moved (the level files hold rows of sheets that say so)' : ''}${r.read ? '' : ` (${UNREAD})`}`);
     }
     for (const c of d.changed) {
-      if (c.casesAdded) {
+      // A borrowed type that moved is reported once, where it is defined,
+      // with every column that borrows it named - not again on each of them.
+      if (c.attr === 'type' && c.via) {
+        const at = c.via.lastIndexOf('@');
+        if ((sch.sheets?.[c.via.slice(0, at)]?.changed ?? []).some((x) => x.col === c.via.slice(at + 1) && !x.attr)) continue;
+      }
+      const rc = readerOf(sheet, c.col);
+      if (!rc.read) {
+        schemaItem(c.attr ? 'schema-column-changed' : c.casesAdded ? 'schema-enum-changed' : 'schema-type-changed', `${sheet}.${c.col}`, 'none',
+          `${c.attr && c.attr !== 'type' ? `${c.attr} ${c.from ?? 'none'} -> ${c.to ?? 'none'}` : c.casesAdded ? [c.casesAdded.length ? `gained ${c.casesAdded.join(', ')}` : '', c.casesRemoved.length ? `lost ${c.casesRemoved.join(', ')}` : ''].filter(Boolean).join('; ') || 'cases moved' : `column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}`} ${UNREAD}`);
+        continue;
+      }
+      const borrowed = c.attr === 'type' ? ` (borrowed from ${c.via ?? 'another column'})` : '';
+      if (c.attr && c.attr !== 'type') {
+        // What else a column says about its rows.
+        const read = columnRead(c.col);
+        let needs = 'none', why;
+        if (c.attr === 'opt') {
+          const optional = c.to === true;
+          needs = optional && read ? 'model' : 'none';
+          why = optional ? `rows may leave it out now (opt ${c.from ?? 'none'} -> true)${read ? ': a reader that takes it for present reads nothing there - the rows that dropped it are notes, not changes' : ', and nothing in src/ reads it'}`
+            : `rows must hold it now (opt ${c.from} -> ${c.to ?? 'none'})`;
+        } else if (c.attr === 'structRef') {
+          needs = read ? 'model' : 'none';
+          why = `it borrows another definition now (${c.from ?? 'its own'} -> ${c.to ?? 'its own'})${read ? '' : ', and nothing in src/ reads it'}`;
+        } else if (c.attr === 'kind') {
+          needs = read && (c.from === 'script' || c.to === 'script') ? 'model' : 'none';
+          why = `kind ${c.from ?? 'none'} -> ${c.to ?? 'none'}`;
+        } else if (c.attr === 'defaultValue') {
+          why = `defaultValue ${c.from ?? 'none'} -> ${c.to ?? 'none'} - what the editor writes into a new row; the readers read what each row holds`;
+        } else {
+          why = `${c.attr} ${c.from ?? 'none'} -> ${c.to ?? 'none'}`;
+        }
+        schemaItem('schema-column-changed', `${sheet}.${c.col}`, needs, why + viaText(rc));
+      } else if (c.casesAdded) {
         const read = columnRead(c.col);
         const unread = c.casesAdded.filter((x) => !named(x));
         const shifted = c.shifted ?? [];
@@ -2804,11 +3063,44 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         if (c.reordered) parts.push('cases REORDERED - only a by-name decode survives that');
         else if (shifted.length) parts.push(`INDEX SHIFT: ${shifted.join(', ')} kept their names and changed their numbers - every row storing one changed with it, and only a by-name decode survives that`);
         const needs = (read && unread.length) || c.casesRemoved.length || c.reordered || shifted.length ? 'model' : 'none';
-        schemaItem('schema-enum-changed', `${sheet}.${c.col}`, needs, parts.join('; '));
+        schemaItem('schema-enum-changed', `${sheet}.${c.col}`, needs, parts.join('; ') + borrowed + viaText(rc));
       } else {
-        schemaItem('schema-type-changed', `${sheet}.${c.col}`, 'model', `column type ${c.from} -> ${c.to}`);
+        // A formula column's values are source text the game evaluates.
+        const formula = isFormula(c.to) ? 'now a formula column: its values are expressions, not numbers - a reader that takes them for numbers reads them wrong; ' : '';
+        schemaItem('schema-type-changed', `${sheet}.${c.col}`, 'model', `${formula}column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}${borrowed}${viaText(rc)}`);
       }
     }
+  }
+  // data.cdb's own top level: a key beside sheets and customTypes.
+  for (const k of sch.root?.added ?? []) items.push({ kind: 'schema-root-added', id: k, needs: 'model', why: 'data.cdb gained a top-level key beside its sheets and custom types - nothing here reads it: read what the game does with it' });
+  for (const k of sch.root?.removed ?? []) items.push({ kind: 'schema-root-removed', id: k, needs: 'none', why: 'a top-level key of data.cdb is gone - nothing here read it' });
+  for (const k of sch.root?.changed ?? []) items.push({ kind: 'schema-root-changed', id: k, needs: 'none', why: 'a top-level key of data.cdb beside its sheets changed - nothing here reads it' });
+
+  // VALUES THE READERS CANNOT READ. A step's duration, range, tick, radius or
+  // count is a TDynamic column (its own type, or one borrowed from
+  // types@props@skillVal): a number, or the name of one of the skill's vars,
+  // which the readers look up (damage.mjs skillVal). Anything else - a
+  // formula's text, a name the skill has no var for - is read as the
+  // column's fallback without a word, so it is said here. A step column that
+  // turned into a formula column is said the same way. Only what this data
+  // brought: nothing when data.cdb is the stored side's, and with the old rows
+  // in hand not a value the old row held at the same place.
+  const valueAt = (row, path) => path.split(/\.|(?=\[)/).reduce((v, k) => {
+    if (v == null) return undefined;
+    const m = /^\[(\d+)\]$/.exec(k);
+    return m ? v[Number(m[1])] : v[k];
+  }, row);
+  const standing = (x) => {
+    const o = oldRows('skill')?.get(x.id);
+    return !!o && JSON.stringify(valueAt(o, x.path)) === JSON.stringify(x.value);
+  };
+  const shapes = diff.cdbChanged === false ? [] : unreadableValues(cdb, typeNames)
+    .map((v) => ({ ...v, rows: v.rows.filter((x) => !standing(x)) })).filter((v) => v.rows.length);
+  for (const v of shapes) {
+    const shown = v.rows.slice(0, 4).map((x) => `${x.id} ${x.path} ${JSON.stringify(x.value)}`).join('; ');
+    items.push({ kind: 'data-shape', id: v.column, needs: 'model',
+      why: v.formula ? `a formula column the readers take for numbers (${typeLabel(v.type)}): ${v.rows.length} values - ${shown}`
+        : `${v.rows.length} value${v.rows.length === 1 ? '' : 's'} the readers cannot read (a number, or the name of a var holding one on the skill or on a skill that names it - damage.mjs skillVal - and anything else is read as the column's fallback): ${shown}${v.rows.length > 4 ? ', ...' : ''}` });
   }
   for (const [type, d] of Object.entries(sch.customTypes ?? {})) {
     const unread = (d.added ?? []).map((x) => x.replace(/\(.*$/, '')).filter((x) => !named(x));
@@ -3039,6 +3331,68 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     }
   }
   return items;
+}
+
+// The step values the readers would read as their fallback without a word.
+// Every column of a sheet under skill@steps whose type - its own, or the one
+// it borrows - is the loader's TDynamic holds a number or the name of one of
+// the skill's vars (damage.mjs skillVal looks it up there); a blank string
+// is nothing. Anything else is listed: a name the skill has no number for, an
+// object, a formula's text. A column of the loader's TFormula type is listed
+// whole. `typeNames` is the loader's list (columnTypesOf); without it the
+// columns are found by CastleDB's own number for Dynamic, 16.
+export function unreadableValues(cdb, typeNames = null) {
+  let skills;
+  try { skills = cdb.lines('skill'); } catch { return []; }
+  // A status reads the vars of what applies it (skills.mjs varsOf, by host):
+  // a name counts when the row, or a skill row that names it, holds it.
+  const ids = new Set(skills.map((s) => s.id));
+  const varsFrom = new Map();
+  const mentions = (v, out) => {
+    if (typeof v === 'string') { if (ids.has(v)) out.add(v); return; }
+    if (Array.isArray(v)) { for (const x of v) mentions(x, out); return; }
+    if (v && typeof v === 'object') for (const k of Object.keys(v)) if (k !== 'texts') mentions(v[k], out);
+  };
+  for (const s of skills) {
+    const names = Object.keys(s.vars ?? {}).filter((k) => typeof s.vars[k] === 'number');
+    if (!names.length) continue;
+    const named = new Set();
+    mentions(s, named);
+    for (const m of String(s.script ?? '').matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) if (ids.has(m[0])) named.add(m[0]);
+    for (const id of named) if (id !== s.id) { const set = varsFrom.get(id) ?? varsFrom.set(id, new Set()).get(id); for (const n of names) set.add(n); }
+  }
+  const typeOf = (c) => (c.structRef ? String(borrowedDef(cdb, c.structRef)?.typeStr ?? '') : String(c.typeStr ?? ''));
+  const nameOf = (t) => {
+    const n = Number(/^(\d+)/.exec(t)?.[1] ?? -1);
+    return typeNames ? typeNames[n] ?? null : n === 16 ? 'TDynamic' : null;
+  };
+  const found = new Map();
+  const bad = (sheet, c, row, path, value, formula) => {
+    const k = `${sheet}.${c.name}`;
+    const e = found.get(k) ?? found.set(k, { column: k, type: typeOf(c), formula, rows: [] }).get(k);
+    e.rows.push({ id: row.id, path, value });
+  };
+  const walk = (row, v, sheet, path) => {
+    const s = cdb.sheets?.get?.(sheet);
+    if (!s || !v || typeof v !== 'object') return;
+    for (const c of s.columns ?? []) {
+      const x = v[c.name];
+      if (x == null) continue;
+      const t = typeOf(c), name = nameOf(t);
+      const sub = c.structRef ?? `${sheet}@${c.name}`;
+      const p = path ? `${path}.${c.name}` : c.name;
+      if (/^8(:|$)/.test(t) && Array.isArray(x)) { x.forEach((e, i) => walk(row, e, sub, `${p}[${i}]`)); continue; }
+      if (/^17(:|$)/.test(t)) { walk(row, x, sub, p); continue; }
+      if (!sheet.startsWith('skill@steps')) continue;
+      if (name === 'TFormula') { bad(sheet, c, row, p, x, true); continue; }
+      if (name !== 'TDynamic') continue;
+      if (typeof x === 'number') continue;
+      if (typeof x === 'string' && (!x.trim() || typeof row.vars?.[x] === 'number' || varsFrom.get(row.id)?.has(x))) continue;
+      bad(sheet, c, row, p, x, false);
+    }
+  };
+  for (const r of skills) walk(r, r, 'skill', '');
+  return [...found.values()];
 }
 
 // A heuristic, and labelled as one: ids ADDED in the same patch that share a

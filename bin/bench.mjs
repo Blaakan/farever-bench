@@ -3958,6 +3958,16 @@ const commands = {
     } else if (diff.othersChanged.length) {
       console.log(`  ${'unread'.padEnd(12)} sheets nothing in the bench reads changed: ${diff.othersChanged.join(', ')}`);
     }
+    // Top-level sheets that arrived or left, and the column types the
+    // game's data loader knows.
+    if (diff.othersAdded?.length || diff.othersRemoved?.length) {
+      console.log(`  ${'sheets'.padEnd(12)} ${diff.othersAdded.length ? `+${diff.othersAdded.join(' +')}` : ''}${diff.othersAdded.length && diff.othersRemoved.length ? '  ' : ''}${diff.othersRemoved.length ? `-${diff.othersRemoved.join(' -')}` : ''}  (top-level sheets of data.cdb)`);
+    }
+    if (diff.columnTypes?.added?.length || diff.columnTypes?.removed?.length) {
+      console.log(`  ${'loader'.padEnd(12)} column types the game's data loader knows: ${[...diff.columnTypes.added.map((x) => `+${x}`), ...diff.columnTypes.removed.map((x) => `-${x}`)].join(' ')}`);
+    } else if (diff.columnTypes?.unknown && code) {
+      console.log(f.dim(`  ${'loader'.padEnd(12)} the column types the data loader knows are not in the stored fingerprint - recorded on --accept (a new kind of value in the data is invisible in this report)`));
+    }
     // The level files: what the search reads there and data.cdb does not
     // hold - a Heroic's release, a merchant's list. Every gate that moved is
     // named here, whatever the work list's length cuts off.
@@ -4003,17 +4013,23 @@ const commands = {
           for (const c of d.added) console.log(`    + ${sheet}.${c}`);
           for (const c of d.removed) console.log(`    - ${sheet}.${c}`);
           for (const c of d.changed) {
+            const what = c.attr && c.attr !== 'type' ? `${c.attr} ` : c.attr === 'type' ? `(borrowed from ${c.via}) ` : '';
             console.log(c.casesAdded
-              ? `    ~ ${sheet}.${c.col}  ${c.casesAdded.length ? 'gained ' + c.casesAdded.join(', ') : ''}${c.casesRemoved.length ? ' lost ' + c.casesRemoved.join(', ') : ''}${c.reordered ? ' REORDERED' : ''}`
+              ? `    ~ ${sheet}.${c.col}  ${what}${c.casesAdded.length ? 'gained ' + c.casesAdded.join(', ') : ''}${c.casesRemoved.length ? ' lost ' + c.casesRemoved.join(', ') : ''}${c.reordered ? ' REORDERED' : ''}`
                 + (!c.reordered && c.shifted?.length ? f.warn(`  INDEX SHIFT ${c.shifted.join(', ')} - only a by-name decode survives`) : '')
-              : `    ~ ${sheet}.${c.col}  ${c.from} -> ${c.to}`);
+              : `    ~ ${sheet}.${c.col}  ${what}${c.from ?? 'none'} -> ${c.to ?? 'none'}`);
           }
+          for (const p of d.props ?? []) console.log(`    ~ ${sheet}  ${p.key} ${p.from ?? 'none'} -> ${p.to ?? 'none'}`);
         }
         if (sheetChanges.length > 40) console.log(f.dim(`    ...and ${sheetChanges.length - 40} more sheets (all in --json)`));
         for (const [t, d] of typeChanges) {
           console.log(d.newType ? `    + customType ${t}  (${d.added.join(', ')})` : d.goneType ? `    - customType ${t}`
             : `    ~ customType ${t}  ${d.added.length ? 'gained ' + d.added.join(', ') : ''}${d.removed.length ? ' lost ' + d.removed.join(', ') : ''}`);
         }
+      }
+      // What the stored record could not speak for.
+      if (sch.unrecorded || sch.attrsUnknown) {
+        console.log(f.dim(`  ${''.padEnd(12)} the stored record of the schema ${sch.unrecorded ? `holds the sheets the bench reads only (${sch.unrecorded} other sheets are recorded on --accept and diffed from then on)` : ''}${sch.unrecorded && sch.attrsUnknown ? ', and ' : ''}${sch.attrsUnknown ? 'holds no column attributes (opt, kind, a borrowed type...)' : ''}${aligned.schemaFromRows ? ' - read again from the accepted rows kept in .cache/' : ''}`));
       }
     }
 
