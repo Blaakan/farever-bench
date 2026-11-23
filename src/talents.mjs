@@ -274,12 +274,13 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     const unpaidGains = allGains.filter((g) => !paid(g));
     // In the gain's own words. One the gauge carries is "back on a conduit
     // trigger"; one nothing pays says which hook it sits in, because "an
-    // event the fight does not raise" is not the reason for a clock: Infinite
-    // Resources counts combat time in onUpdate, and time is something this
-    // fight has - what is missing is a reader for that clock.
+    // event the fight does not raise" is not the reason for a clock: a
+    // script that counts combat time in onUpdate is paid on that clock where
+    // its shape is read (Infinite Resources, `on: 'time'`), and one that is
+    // not says so.
     const rollOf = (g) => ((g.chance ?? 1) < 1 ? `, ${Math.round(g.chance * 100)}% of the time` : '');
     const gainLabel = (g) => (onGauge(g) ? `+${g.amount} ${g.atb} back on a conduit trigger${rollOf(g)}`
-      : `+${g.amount} ${g.atb}${g.critGated ? ' per crit' : ''}`);
+      : `+${g.amount} ${g.atb}${g.critGated ? ' per crit' : ''}${g.on === 'time' && g.every > 0 ? ` every ${g.every}s` : ''}`);
     const unpaidLabel = (g) => `+${g.amount} ${g.atb} `
       + (g.hook === 'onUpdate' ? 'on a clock its own script keeps (onUpdate), which this reader does not follow'
         : g.needsSkill
@@ -369,9 +370,16 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
               : h.kind === 'cooldown' ? `${pct(h.chance)} per ${h.statusName} hit: ${h.seconds}s off weapon skills`
                 : h.kind === 'per-typed' ? `+${pct(h.amount)} periodic damage per ${h.statusType} on the target`
                   : `+${pct(h.per)} combo finisher damage per ${h.feedName ?? h.feedType} applied (${h.cap})`)),
+      // A share of a paid weapon skill's own Spark price, on a roll - the
+      // reader the gauge itself uses (`plan.sparkRefundOf`, Prodigious Mind).
+      ...((sb) => (sb ? [`${pct(sb.share)} of a weapon skill's ${sb.atb} price back, ${pct(sb.chance)} of the time`] : []))(plan.sparkRefundOf(skillId, rank)),
+      // A status your crits of one root put on you (`plan.selfCritProcsOf`,
+      // Power Circuit), held by the fight on its own clock.
+      ...((sp) => (sp ? [`+${pct(sp.amount)} crit chance on ${sp.affinity} hits for ${sp.duration}s after each ${sp.on} critical strike`] : []))(plan.selfCritProcsOf(skillId, rank)),
       ...gifts.map((g) => (g.call === 'resetCooldown' ? `resets ${g.targetName}` : `${g.seconds}s off ${g.targetName}`)
         + (g.events.includes('combo') && g.events.includes('attack') ? ' per attack or combo finisher'
           : g.events.includes('combo') ? ' per combo finisher' : g.events.includes('attack') ? ' per attack' : '')
+        + (g.perPoint ? ` per spend, ${pct(g.perPoint)} for each ${g.atb} point spent` : '')
         + (g.critGated ? ' that crits' : '') + (g.chance < 1 ? `, ${pct(g.chance)} of the time` : '')),
     ];
     // A step whose every play site is a hook the fight never raises (a kill,
@@ -821,6 +829,53 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
         if (!b.extendOn || bare.find((x) => x.status === b.status)?.extendOn) continue;
         const said = `extends ${b.name} by ${b.extendOn.amount}s each time a weapon skill gets a charge back`;
         if (!what.includes(said)) what.push(said);
+      }
+    }
+    // ...and what the rune changes about a WINDOW the press opens on another
+    // skill's cooldown (`cooldownWindowOf`, skills.mjs: Urge to Kill). The
+    // fight prices Ramp-up's stacks and slots the rune for them, and says
+    // Urge to Slaughter's kill buys nothing - and this column said "nothing
+    // this model can read" beside both.
+    {
+      const bare = plan.cooldownWindowOf(skillId, { rank: 3, runes: new Set() });
+      const w = plan.cooldownWindowOf(skillId, { rank: 3, runes: new Set([runeId]) });
+      const named = (id) => w?.overrides?.find((o) => o.target === id)?.targetName ?? skills.get(id)?.texts?.name ?? id;
+      if (w?.rampUp && !bare?.rampUp) {
+        what.push(`inside ${w.statusName}, each ${named(w.rampUp.target)} adds a stack before its hit, `
+          + `+${Math.round(w.rampUp.per * 100)}% ${named(w.rampUp.target)} damage a stack`);
+      }
+      if (w?.onKill && !bare?.onKill) what.push(`extends ${w.statusName} by ${w.onKill.seconds}s on a kill - nothing dies in this fight`);
+    }
+    // ...and what a rune adds to the cooldowns the PRESS hands back as it
+    // starts (`pressCooldownsOf`: Chrono Reset's Alignment, time off every
+    // other class skill), or to its own cooldown on each conduit trigger
+    // (`conduitCooldownOf`: Rekindle). The fight plays both.
+    {
+      const none = new Set(), with1 = new Set([runeId]);
+      const p0 = plan.pressCooldownsOf(skillId, 3, none), p1 = plan.pressCooldownsOf(skillId, 3, with1);
+      for (const s of p1.slice(p0.length)) {
+        what.push(`${s.kind === 'reset' ? 'resets' : `${s.seconds}s off`} every ${s.of === 'weapon' ? 'weapon' : 'other class'} skill's cooldown on the press`);
+      }
+      const c0 = plan.conduitCooldownOf(skillId, 3, none), c1 = plan.conduitCooldownOf(skillId, 3, with1);
+      if (c1 && !c0) what.push(`${c1.seconds}s off its own cooldown on each conduit trigger`);
+    }
+    // ...and what a rune changes about the Rogue's Combo Points, which are
+    // read where the plan collects income and where it caps the pool: Combo
+    // Ruler's sixth point (`comboPointCap`, the State its mastery keeps up),
+    // Finality's critical lane and Killing Spree's point back after the spend
+    // (`comboPointGainsOf`). The fight prices all three, and the column said
+    // "nothing this model can read" beside them.
+    {
+      const none = new Set(), with1 = new Set([runeId]);
+      const pool = cdb.byId('attribute').get('ComboPoint')?.name ?? 'ComboPoint';
+      const cap0 = plan.comboPointCapOf(none), cap1 = plan.comboPointCapOf(with1);
+      if (cap1 > cap0) what.push(`the ${pool} bar holds ${cap1} instead of ${cap0}`);
+      const g0 = plan.comboPointGainsOf(none), g1 = plan.comboPointGainsOf(with1);
+      for (const g of g1.slice(g0.length)) {
+        const named = cdb.byId('attribute').get(g.atb)?.name ?? g.atb;
+        what.push((g.on ?? []).includes('cast')
+          ? `+${g.amount} ${named} back after each press, once it has consumed the pool`
+          : `+${g.amount} ${named}${g.critGated ? ' on a critical first hit' : ''} of a weapon skill or final combo`);
       }
     }
     return what;

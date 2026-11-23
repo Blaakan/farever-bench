@@ -1,0 +1,29 @@
+{
+ "at": "2026-10-17T14:55:11.667Z",
+ "tree": "2fdad4f7d0bc1944",
+ "cdbSha": "bc7ee48e6b3fcaf4769e943356063e341fae752a8546dcdb4d218124bb5d131d",
+ "bootSha": "c7173926f28c2419dc71662012e8c8c30acf32b9e7b4dfa351482d9041d57cd4",
+ "character": "Emsey",
+ "windows": 48,
+ "rows": {
+  "onThisBuild": false,
+  "reason": "recorded on another build: its session row (v10, 2026-10-13) names an hlboot.dat of 14789204 bytes written 2026-10-08, and the installed one is 14797138 bytes written 2026-10-15"
+ },
+ "figures": {
+  "model": 530.11,
+  "capture": 505.688,
+  "delta": 0.04829,
+  "perHit": -0.03784,
+  "count": 0.08952,
+  "steps": {
+   "max": 0.12243,
+   "min": -0.05497
+  },
+  "modelSeconds": 1472,
+  "liveSeconds": 1423.911,
+  "leftOut": {
+   "hits": 505,
+   "perSecond": 36.471
+  }
+ }
+}

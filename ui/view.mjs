@@ -607,6 +607,9 @@ export function buildEnvelope({ engine, loadout, options = {}, metrics, ev, pinn
     // engine's default - recorded because the numbers below were computed
     // under it and the envelope is field for field the CLI's.
     tickSource: engine.opts.assume.tickSource,
+    // The frame rate every cast was priced at (damage.mjs `frameCost`), read
+    // back by --build the same way (`ENVELOPE_KEYS`).
+    fps: engine.opts.assume.fps,
     stars: options.stars ?? 'max',
     rank: options.rank ?? 3,
     level: loadout.level,

@@ -26,7 +26,12 @@
 //                 resolver itself calls SUSPECT is not recorded, and the
 //                 citations an acceptance let through stale are listed
 //                 beside the table with where each was estimated to be.
-//                 Small enough to diff in a PR.
+//                 And what the search reads in the LEVEL FILES, which are not
+//                 in data.cdb at all (sources.mjs prefabRecord): every
+//                 release gate by name - a Heroic's status, a merchant's -
+//                 the enum those are decoded by, every shop list, and a hash
+//                 per level of the loot tables, items and units its rows
+//                 name. Small enough to diff in a PR.
 //
 //   DRIFT REPORT  the difference between the stored fingerprint and the
 //                 install as it stands: rows added, removed and changed per
@@ -70,6 +75,7 @@ import {
 import { join, basename, dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { COMBAT_CATEGORIES } from './catalog.mjs';
+import { prefabRecord, releaseStatusOpens, buildSources } from './sources.mjs';
 
 // Every top-level sheet the bench reads anywhere - the model in src/, the
 // commands in bin/ and tools/, and the UI server in ui/. A sheet not listed
@@ -101,7 +107,8 @@ export const SHEETS = [
   // enum it also needs is NOT here: it is reached through the column that
   // borrows it (`structRef: types@props@releaseStatus`), not by a sheet name,
   // and a status that enum stops naming is refused at the point of use -
-  // nothing is withheld and the output says why.
+  // nothing is withheld and the output says why. The fingerprint records
+  // that enum with the level files' gates it decodes (`prefabs`, below).
   'lootTable',
 ];
 
@@ -333,6 +340,11 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
     others,
     schema: schemaOf(cdb),
   };
+  // The level files: a Heroic's release status, a merchant's list. Data the
+  // search reads and data.cdb does not hold, so neither hash above moves
+  // when only they do. Left out when the data names no install to read.
+  const prefabs = prefabRecord(cdb);
+  if (prefabs) out.prefabs = prefabs;
   if (code && srcDir) {
     out.citations = resolveCitations(code, srcDir, { known, deferred: prev?.staleCitations ?? null }).resolved;
     // A STUB carries its annotation forward: when this tool first saw the
@@ -364,10 +376,19 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
 // build. Built from the copy alone, the report said "classes are not in the
 // stored fingerprint" of a fingerprint that held them, and NEW CODE and the
 // code-class work items went missing with it.
+//
+// The level files are the same case when the copy is a bare data.cdb: none
+// sit beside it. An install folder has its own and they are read; a file
+// leaves the committed fingerprint's record to diff against, and says whose
+// it is (`prefabsSince`), as the code half does.
 export function fingerprintAgainst(oldCdb, committed, label) {
   const fp = buildFingerprint(oldCdb);
   fp.at = label;
   if (committed?.code) fp.code = committed.code;
+  if (!fp.prefabs?.read && committed?.prefabs) {
+    fp.prefabs = committed.prefabs;
+    fp.prefabsSince = committed.at ?? 'the accepted build';
+  }
   return fp;
 }
 
@@ -380,30 +401,64 @@ export function citationRoots(repoRoot) {
     .map((p) => join(repoRoot, p)).filter((p) => existsSync(p));
 }
 
-// The files behind a list of roots: a directory gives its top-level .mjs
-// files and those of its lib/ folder, a file gives itself. A file under test/
-// is read on its COMMENT LINES only - the suite's fixtures are citation-shaped
-// strings against synthetic bytecode and must never be taken for citations,
-// let alone rewritten.
+// The files behind a list of roots: a directory gives every .mjs file under
+// it, at any depth, and a file gives itself. The walk used to stop at a
+// root's top level and its lib/ folder, so a reader moved into a new folder
+// of src/ left the citation gate and the work list without a word - its
+// citations unchecked, the cases it quotes counted as quoted by nobody. What
+// is not source is left out as the tree hash leaves it out: installed
+// packages, build output (`dist`, `out` - ui/dist holds a packaged copy of
+// the whole tree) and dotted names (.cache, .git). Files before folders, each
+// sorted, so the order of what is reported does not move with the walk.
+// `lib: false` leaves out the root's own lib/ folder and nothing else: the
+// work list asks whether a READER of the data quotes a case or a hook, and
+// src/lib holds the archive and bytecode readers, whose strings are opcodes
+// and file formats. A file under test/ is read on its COMMENT LINES only -
+// the suite's fixtures are citation-shaped strings against synthetic
+// bytecode and must never be taken for citations, let alone rewritten.
+const NOT_SOURCE = /^(node_modules|dist|out)$/;
 function citationFiles(roots, { lib = true } = {}) {
   const files = [];
   const push = (label, path) => files.push({
     label, path, prose: !path.endsWith('.mjs'), commentsOnly: basename(dirname(path)) === 'test',
   });
+  const walk = (dir, label, top) => {
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const e of entries) if (e.isFile() && e.name.endsWith('.mjs')) push(`${label}/${e.name}`, join(dir, e.name));
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name.startsWith('.') || NOT_SOURCE.test(e.name)) continue;
+      if (top && !lib && e.name === 'lib') continue;
+      walk(join(dir, e.name), `${label}/${e.name}`, false);
+    }
+  };
   for (const root of Array.isArray(roots) ? roots : [roots]) {
     if (!root || !existsSync(root)) continue;
     if (statSync(root).isDirectory()) {
-      const base = basename(root);
-      for (const f of readdirSync(root).sort()) if (f.endsWith('.mjs')) push(`${base}/${f}`, join(root, f));
-      const sub = join(root, 'lib');
-      if (lib && existsSync(sub) && statSync(sub).isDirectory()) {
-        for (const f of readdirSync(sub).sort()) if (f.endsWith('.mjs')) push(`${base}/lib/${f}`, join(sub, f));
-      }
+      walk(root, basename(root), true);
     } else {
       push(`${basename(dirname(root))}/${basename(root)}`, root);
     }
   }
   return files;
+}
+
+// The same walk for anything else that has to see every source file a root
+// holds - the suite's lint of the sheet list is one - as absolute paths.
+export function sourceFiles(roots) {
+  return citationFiles(roots).map((f) => f.path);
+}
+
+// The modules that READ the skill scripts: every file under `srcDir` (its
+// lib/ aside - archive and bytecode readers) whose code asks a row for its
+// `script` column, found by the same walk. tools/hook-coverage.mjs judges a
+// hook read when one of them names it; it used to judge against a list of
+// six files that a reader added since (infusion.mjs, the set passives'
+// hooks) was never on, while sim.mjs and rotation.mjs, which
+// read no script, were.
+export function scriptReaders(srcDir) {
+  return citationFiles([srcDir], { lib: false })
+    .map((f) => ({ label: f.label, path: f.path, text: readFileSync(f.path, 'utf8') }))
+    .filter((f) => /\.script\b/.test(f.text));
 }
 
 // Every citation in the given roots, one record per place it is written. Three
@@ -1290,7 +1345,8 @@ export function deferredCitations(stored, report) {
 // Is the stored fingerprint missing something this version records, on the
 // very build it was accepted on? Then --accept has work to do even though the
 // install did not change: a table written before hooks, talents, schemas, body
-// shapes or stub annotations existed cannot diff them at the next patch. With
+// shapes, stub annotations or the level files' record existed cannot diff them
+// at the next patch. With
 // today's report in hand, a deferral list that still names a citation which is
 // no longer stale is one more thing to rewrite: it says work is owed that was
 // done.
@@ -1299,6 +1355,8 @@ export function fingerprintGaps(stored, current, { report = null } = {}) {
   for (const k of ['core', 'numeric', 'hooks', 'talents', 'others', 'schema', 'code']) {
     if (!stored?.[k] && current?.[k]) gaps.push(k);
   }
+  // The level files: never recorded, or recorded unreadable and read now.
+  if (current?.prefabs?.read && !stored?.prefabs?.read) gaps.push('prefabs');
   const strip = (t) => JSON.stringify(Object.fromEntries(Object.entries(t ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
   if (current?.citations && strip(stored?.citations) !== strip(current.citations)) gaps.push('citations');
   if (report && deferredCitations(stored, report).some((d) => !d.open)) gaps.push('staleCitations');
@@ -1536,6 +1594,45 @@ function diffCode(oldCode, newCode) {
   };
 }
 
+// The level files' record (sources.mjs prefabRecord), old against new: the
+// gates by name, the shop lists and the per-level hashes as added / removed /
+// changed {key, from, to}, and the release-status enum the way the schema is
+// diffed (cases added, removed, reordered, shifted). `unknown` when either
+// side holds no record to diff - a fingerprint written before the level
+// files were recorded, or data that names no install - and `unread` when one
+// side could not read them, which on THIS install is a change of its own:
+// with the level files unread nothing in them is judged.
+export function diffPrefabs(oldRec, newRec) {
+  const none = () => ({ added: [], removed: [], changed: [] });
+  const out = { unknown: false, unread: null, changed: false, gates: none(), shops: none(), levels: none(),
+    statusEnum: { added: [], removed: [], changed: [] }, names: { ...(oldRec?.names ?? {}), ...(newRec?.names ?? {}) } };
+  if (!oldRec || !newRec) return { ...out, unknown: true };
+  if (!oldRec.read || !newRec.read) {
+    // Stored unread, read now: nothing to diff against, and --accept records
+    // it. Each side keeps its own reason: either may be the one printed.
+    return { ...out, unknown: true,
+      unread: { was: !!oldRec.read, now: !!newRec.read, wasWhy: oldRec.read ? null : oldRec.why ?? null, nowWhy: newRec.read ? null : newRec.why ?? null },
+      changed: !!oldRec.read && !newRec.read };
+  }
+  const map = (a = {}, b = {}) => ({
+    added: Object.keys(b).filter((k) => !(k in a)).map((k) => ({ key: k, to: b[k] })),
+    removed: Object.keys(a).filter((k) => !(k in b)).map((k) => ({ key: k, from: a[k] })),
+    changed: Object.keys(b).filter((k) => k in a && a[k] !== b[k]).map((k) => ({ key: k, from: a[k], to: b[k] })),
+  });
+  out.gates = map(oldRec.gates, newRec.gates);
+  // Both sides' gates whole: a Heroic is judged on two gates of its row and
+  // on every dungeon its boss stands in, so the work list needs the rest too.
+  out.gatesWas = oldRec.gates ?? {};
+  out.gatesNow = newRec.gates ?? {};
+  out.shops = map(oldRec.shops, newRec.shops);
+  out.levels = map(oldRec.levels, newRec.levels);
+  out.statusEnum = diffSchema({ sheets: { e: oldRec.statusEnum ?? {} }, customTypes: {} }, { sheets: { e: newRec.statusEnum ?? {} }, customTypes: {} })
+    .sheets.e ?? { added: [], removed: [], changed: [] };
+  const moved = (d) => d.added.length + d.removed.length + d.changed.length > 0;
+  out.changed = moved(out.gates) || moved(out.shops) || moved(out.levels) || moved(out.statusEnum);
+  return out;
+}
+
 export function diffFingerprints(oldFp, newFp) {
   const sheets = {};
   for (const name of new Set([...Object.keys(oldFp.sheets ?? {}), ...Object.keys(newFp.sheets ?? {})])) {
@@ -1603,10 +1700,16 @@ export function diffFingerprints(oldFp, newFp) {
   const others = oldFp.others && newFp.others
     ? Object.keys(newFp.others).filter((s) => s in oldFp.others && oldFp.others[s] !== newFp.others[s])
     : null;
+  // The level files can move with data.cdb and hlboot.dat both untouched, so
+  // "the same build" needs them too when both sides recorded them.
+  const prefabs = diffPrefabs(oldFp.prefabs ?? null, newFp.prefabs ?? null);
+  if (oldFp.prefabsSince) prefabs.since = oldFp.prefabsSince;
   return {
-    same: oldFp.cdbSha === newFp.cdbSha && oldFp.bootSha === newFp.bootSha,
+    same: oldFp.cdbSha === newFp.cdbSha && oldFp.bootSha === newFp.bootSha && !prefabs.changed,
     cdbChanged: oldFp.cdbSha !== newFp.cdbSha,
     bootChanged: oldFp.bootSha !== newFp.bootSha,
+    prefabsChanged: prefabs.changed,
+    prefabs,
     sheets,
     scripts,
     talents,
@@ -2315,6 +2418,198 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     });
   }
 
+  // The level files (sources.mjs prefabRecord): what decides whether the
+  // search offers an item - a release gate, a merchant's list, a chest's
+  // table - and what data.cdb does not hold. Nothing in the model is written
+  // for any one of them: the readers follow the rows, so the work is to look
+  // at what the search offers now, knowing which way each gate went. Each is
+  // a model item, so it is SHOWN - a note is not printed, and saying nothing
+  // of these is what the record exists to stop. (The one note: the status
+  // enum renumbered with no new case, which the by-name decode absorbs.)
+  const pf = diff.prefabs;
+  if (pf?.unread && pf.unread.was && !pf.unread.now) {
+    items.push({ kind: 'prefabs-unread', id: 'the level files', needs: 'model',
+      why: `the accepted build's were read and this install's cannot be (${pf.unread.nowWhy ?? 'no reason given'}) - so no gate, merchant or chest in them is judged: nothing is withheld and every Heroic-only source is "not judged"; fix the read before trusting what the search offers` });
+  }
+  if (pf && !pf.unknown) {
+    const since = pf.since ? ` (diffed against the accepted build's level files of ${String(pf.since).slice(0, 10)}: the copy it is diffed against holds none)` : '';
+    const label = (rowKey) => (pf.names?.[rowKey] ? `${pf.names[rowKey]} (${rowKey})` : rowKey);
+    const followed = '. Nothing in the model is written for it (the readers follow the row): look at what the search offers now - the withheld line of `bench optimize` - before accepting';
+    // A dungeon's bosses, as the loot side places them: the units with a
+    // heroic loot table whose spawner sits in the level of that activity row
+    // - and, the other way, every dungeon a boss stands in.
+    let dungeons = null;
+    const dungeonMap = () => {
+      if (!dungeons) {
+        dungeons = { byRow: new Map(), byUnit: new Map() };
+        try {
+          const src = buildSources(cdb);
+          for (const u of cdb.lines('unit')) {
+            if (!u.props?.heroicLootTable) continue;
+            for (const l of src.heroicOf(u.id).levels ?? []) {
+              const k = `activity:${l.activity}`;
+              const row = dungeons.byRow.get(k) ?? dungeons.byRow.set(k, []).get(k);
+              if (!row.some((b) => b.unit === u.id)) row.push({ unit: u.id, name: u.texts?.name ?? u.id });
+              (dungeons.byUnit.get(u.id) ?? dungeons.byUnit.set(u.id, new Set()).get(u.id)).add(k);
+            }
+          }
+        } catch { /* data with no units or no level files: no bosses to name */ }
+      }
+      return dungeons;
+    };
+    const baseOf = (rowKey) => rowKey.split(' @ ')[0];
+    const bossesOf = (rowKey) => {
+      const list = (dungeonMap().byRow.get(baseOf(rowKey)) ?? []).map((b) => b.name);
+      return list.length ? `its boss${list.length === 1 ? '' : 'es'} ${list.join(', ')}` : '';
+    };
+    // A row's gate in one side's record: the case name, or undefined when the
+    // row states no such column (a key that carries its file is matched too).
+    const gateIn = (gates, rowBase, col) => {
+      if (!gates) return undefined;
+      const exact = gates[`${rowBase} ${col}`];
+      if (exact !== undefined) return exact;
+      const k = Object.keys(gates).find((x) => x.startsWith(`${rowBase} @ `) && x.endsWith(` ${col}`));
+      return k ? gates[k] : undefined;
+    };
+    // checkStatus's table, by name: an empty status is open; an index the enum
+    // does not name ("#3") or a name the table has no rule for is not judged.
+    const judge = (v) => (v === '(none)' ? true : releaseStatusOpens(v));
+    const UNJUDGED = 'a status the reader has no rule for: a single one stops the whole level-file read from being judged, and nothing is withheld until the game\'s status check is read for it';
+    // Is Heroic open for a boss on one side of the diff, as sources.mjs
+    // heroicOf decides it: open when ANY dungeon it stands in declares a
+    // Heroic the status check opens AND is open by its own releaseStatus (a
+    // row that states none is). 'none' when no dungeon of it declares a
+    // Heroic: the reader then does not judge its Heroic drops at all.
+    const heroicState = (gates, rowBases) => {
+      let declared = false, unjudged = false;
+      for (const rb of rowBases) {
+        const he = gateIn(gates, rb, 'heroicReleaseStatus');
+        if (he === undefined) continue;
+        declared = true;
+        const st = gateIn(gates, rb, 'releaseStatus');
+        const h = judge(he), s = st === undefined ? true : judge(st);
+        if (h === true && s === true) return true;
+        if (h == null || s == null) unjudged = true;
+      }
+      return !declared ? 'none' : unjudged ? null : false;
+    };
+    // Why a dungeon's Heroic is shut on the new side: the gate that refuses it.
+    const refusedBy = (rowBase) => {
+      const he = gateIn(pf.gatesNow, rowBase, 'heroicReleaseStatus'), st = gateIn(pf.gatesNow, rowBase, 'releaseStatus');
+      if (he !== undefined && judge(he) === false) return `its heroicReleaseStatus is ${he}`;
+      if (st !== undefined && judge(st) === false) return `its own releaseStatus is ${st}, which the status check refuses as well`;
+      return 'it declares no Heroic';
+    };
+    const dungeonName = (rowBase) => pf.names?.[rowBase] ?? rowBase;
+    // What a gate that moved on a dungeon's activity row does to its Heroic,
+    // judged as the reader judges it: both gates of the row, and every other
+    // dungeon its bosses stand in.
+    const heroicEffect = (rowKey) => {
+      const rb = baseOf(rowKey);
+      const bosses = dungeonMap().byRow.get(rb) ?? [];
+      const subjects = bosses.length
+        ? bosses.map((b) => {
+          const rows = [...(dungeonMap().byUnit.get(b.unit) ?? [rb])];
+          return { name: b.name, rows, was: heroicState(pf.gatesWas, rows), now: heroicState(pf.gatesNow, rows) };
+        })
+        : [{ name: null, rows: [rb], was: heroicState(pf.gatesWas, [rb]), now: heroicState(pf.gatesNow, [rb]) }];
+      if (subjects.some((s) => s.now === null)) return UNJUDGED;
+      const opened = (s) => s.now === true && s.was !== true;
+      const shut = (s) => s.now !== true && s.was === true;
+      if (subjects.every(opened)) return 'the game\'s status check opens it: what its bosses drop on Heroic is offered at the level cap, and they count among the heroic targets';
+      if (subjects.every((s) => shut(s) && s.now === false)) return 'the game\'s status check refuses it: what its bosses drop on Heroic alone is withheld, and they are no heroic target';
+      const said = subjects.map((s) => {
+        const who = s.name ?? 'its Heroic';
+        if (opened(s)) return `${who}: opened - what it drops on Heroic is offered at the level cap`;
+        if (shut(s)) {
+          return s.now === 'none' ? `${who}: no dungeon of it declares a Heroic any more, so what it drops on Heroic is no longer judged`
+            : `${who}: shut - what it drops on Heroic alone is withheld`;
+        }
+        if (s.now === true) {
+          const others = s.rows.filter((r) => r !== rb && heroicState(pf.gatesNow, [r]) === true).map(dungeonName);
+          return `${who}: open before and after${others.length ? ` - the Heroic of ${others.join(', ')} keeps it open` : ''}`;
+        }
+        return `${who}: shut before and after - ${refusedBy(rb)}`;
+      });
+      const moved = subjects.filter((s) => opened(s) || shut(s)).length;
+      return `${!moved ? 'nothing the search offers changes' : moved === subjects.length ? 'what the search offers changes' : 'what the search offers changes for some of its bosses only'}: ${said.join('; ')}`;
+    };
+    // Which way a gate went, by the table the reader judges it by.
+    const verdict = (row, col, v) => {
+      if (col === 'heroicReleaseStatus') return heroicEffect(row);
+      const open = v === undefined ? true : judge(v);
+      if (open == null) return UNJUDGED;
+      const own = open ? 'open: what this row sells, holds or hands out counts as a source'
+        : 'shut on the build Steam ships: what only this row hands out is withheld';
+      // On a dungeon's activity row this column is the Heroic's gate too.
+      const heroicRow = gateIn(pf.gatesNow, baseOf(row), 'heroicReleaseStatus') !== undefined
+        || gateIn(pf.gatesWas, baseOf(row), 'heroicReleaseStatus') !== undefined;
+      return heroicRow ? `${own}; and it gates the Heroic of ${dungeonName(baseOf(row))} as well - ${heroicEffect(row)}` : own;
+    };
+    const gate = (key) => {
+      const at = key.lastIndexOf(' ');
+      const row = key.slice(0, at), col = key.slice(at + 1);
+      if (col !== 'heroicReleaseStatus') return { row, col, what: `${label(row)}, ${col}` };
+      const b = bossesOf(row);
+      const inside = [pf.names?.[row] ? row : '', b].filter(Boolean).join(', ');
+      return { row, col, what: `the Heroic of ${pf.names?.[row] ?? row}${inside ? ` (${inside})` : ''}` };
+    };
+    for (const c of pf.gates.changed) {
+      const g = gate(c.key);
+      items.push({ kind: 'prefab-gate-moved', id: c.key, needs: 'model', why: `${g.what}: ${c.from} -> ${c.to}, ${verdict(g.row, g.col, c.to)}${followed}${since}` });
+    }
+    for (const c of pf.gates.added) {
+      const g = gate(c.key);
+      items.push({ kind: 'prefab-gate-added', id: c.key, needs: 'model', why: `${g.what}: a new gate in the level files, ${c.to} - ${verdict(g.row, g.col, c.to)}${followed}${since}` });
+    }
+    for (const c of pf.gates.removed) {
+      const g = gate(c.key);
+      items.push({ kind: 'prefab-gate-removed', id: c.key, needs: 'model', why: `${g.what}: the level files state no such gate any more (it read ${c.from}) - the row or its status is gone, and it is judged as a row that states none: ${verdict(g.row, g.col, undefined)}${followed}${since}` });
+    }
+    const lines = (v) => Number(String(v).split(':')[0]);
+    for (const c of pf.shops.changed) {
+      items.push({ kind: 'prefab-shop-changed', id: c.key, needs: 'model',
+        why: `${label(c.key)} sells ${lines(c.from) === lines(c.to) ? `the same number of lines (${lines(c.to)}) with other items, prices or levels` : `${lines(c.to)} lines where it sold ${lines(c.from)}`} - a shop line is a source the search counts${followed}${since}` });
+    }
+    for (const c of pf.shops.added) items.push({ kind: 'prefab-shop-added', id: c.key, needs: 'model', why: `${label(c.key)}: a new merchant in the level files, ${lines(c.to)} lines - each a source the search counts${followed}${since}` });
+    for (const c of pf.shops.removed) items.push({ kind: 'prefab-shop-removed', id: c.key, needs: 'model', why: `${label(c.key)} is gone from the level files (it sold ${lines(c.from)} lines) - what only it sold has no source left${followed}${since}` });
+    for (const k of ['changed', 'added', 'removed']) {
+      for (const c of pf.levels[k]) {
+        items.push({ kind: `prefab-level-${k}`, id: c.key, needs: 'model',
+          why: (k === 'removed' ? 'a level the search read is gone from the level files'
+            : k === 'added' ? 'a level the search had not read: new rows that name loot tables, items or units'
+              : `the loot tables, items or units its rows name, the templates it places or its activities changed (${lines(c.from)} -> ${lines(c.to)} entries)`)
+            + ` - a chest, a reward or a boss's dungeon may have moved${followed}${since}` });
+      }
+    }
+    const en = pf.statusEnum;
+    // A key is a sheet and a column (`activity@props.releaseStatus`), recorded
+    // for every sheet that has rows in the level files: it comes and goes with
+    // the column AND with the sheet's rows there. The reader judges either
+    // column on every sheet's rows (sources.mjs, the scan and each referrer's
+    // gate), so a new one is judged at once - by case name.
+    const sheetOf = (key) => key.split('@')[0];
+    for (const col of en.added) {
+      items.push({ kind: 'prefab-status-enum-changed', id: col, needs: 'model',
+        why: `a release-status column appeared on ${sheetOf(col)}'s rows in the level files (the sheet gained the column, or its first rows there) - the reader judges it as it judges the others, by case name: check that its cases are the ones the game's status check is read for${since}` });
+    }
+    for (const col of en.removed) {
+      items.push({ kind: 'prefab-status-enum-changed', id: col, needs: 'model',
+        why: `no row of ${sheetOf(col)} in the level files carries this release-status column any more (the column left the sheet, or its rows left the level files) - a row that states no status is open, and the gates it carried are listed as removed${since}` });
+    }
+    for (const c of en.changed) {
+      const unjudged = (c.casesAdded ?? []).filter((x) => releaseStatusOpens(x) == null);
+      const parts = [];
+      if (c.casesAdded?.length) parts.push(`gained ${c.casesAdded.join(', ')}${unjudged.length ? ` - the reader has no rule for ${unjudged.join(', ')}: a gate stating it stops the whole level-file read from being judged until the game's status check is read for it` : ''}`);
+      if (c.casesRemoved?.length) parts.push(`lost ${c.casesRemoved.join(', ')}`);
+      if (c.reordered) parts.push('cases REORDERED - the gates are decoded by name, so only the names count');
+      else if (c.shifted?.length) parts.push(`INDEX SHIFT: ${c.shifted.join(', ')} kept their names and changed their numbers - decoded by name, the gates read as before`);
+      if (!c.casesAdded) parts.push(`column type ${c.from} -> ${c.to}`);
+      const needs = unjudged.length || c.casesRemoved?.length || !c.casesAdded ? 'model' : 'none';
+      items.push({ kind: 'prefab-status-enum-changed', id: c.col, needs, why: parts.join('; ') + since });
+    }
+  }
+
   // New code. A class the model cites that grew or lost a method is a place
   // where a formula may have gained a branch; a class that arrived in a
   // package the model cites is a system to look at. Neither is priced by
@@ -2756,7 +3051,35 @@ export function acceptedStampPath(repoRoot) {
   return join(repoRoot, 'model', 'accepted-build.json');
 }
 
-const stampOf = (fp) => ({ at: fp.at, cdbSha: fp.cdbSha ?? null, bootSha: fp.bootSha ?? null });
+// THE LEVEL FILES AS ONE HASH, the way cdbSha and bootSha stand for data.cdb
+// and hlboot.dat: what the search reads there (sources.mjs prefabRecord) -
+// each release gate by case name, each merchant's list, each level's hash,
+// and the enum the gates are stated in - and not the names, which are for
+// the report. A patch that ships only the level archives moves this and
+// nothing else (build 25959898 opened two Heroics that way). Null when the
+// record was not read: a bare data.cdb, an install the archives of which
+// cannot be read. Hashing the archives themselves is no answer - they are
+// gigabytes, and most of what they hold is not what the bench reads.
+export function levelsShaOf(record) {
+  if (!record?.read) return null;
+  const canon = (o) => Object.fromEntries(Object.keys(o ?? {}).sort().map((k) => [k, o[k]]));
+  return createHash('sha256').update(JSON.stringify({
+    statusEnum: canon(record.statusEnum), gates: canon(record.gates), shops: canon(record.shops), levels: canon(record.levels),
+  })).digest('hex');
+}
+
+// ...of an install's own level files, read now (null where they cannot be).
+export function installLevelsSha(cdb) {
+  try { return levelsShaOf(prefabRecord(cdb)); } catch { return null; }
+}
+
+// What the stamp says of a fingerprint: the date, the two hashes and, where
+// the fingerprint recorded the level files, theirs (`levelsSha`).
+const stampOf = (fp) => ({
+  at: fp.at, cdbSha: fp.cdbSha ?? null, bootSha: fp.bootSha ?? null,
+  ...(levelsShaOf(fp.prefabs) ? { levelsSha: levelsShaOf(fp.prefabs) } : {}),
+});
+export const acceptedStampOf = stampOf;
 
 // Bring the stamp in line with a fingerprint. Derived data: it accepts
 // nothing, it restates what the fingerprint already records. Returns whether
@@ -2782,12 +3105,19 @@ export function loadAcceptedStamp(repoRoot) {
 // the one that calibrated it is exactly the number this tool exists to not
 // print silently. Read from the stamp, which every layout ships, and from the
 // fingerprint where only that exists.
-export function acceptedBuild(repoRoot, meta) {
+//
+// The level files are asked where the caller has read them (`levelsSha`, the
+// install's `levelsShaOf(prefabRecord(cdb))`: about 0.6 s, so `bench update`
+// and the suite pay it and the header of every command does not); unread on
+// either side, they are not taken for a difference.
+export function acceptedBuild(repoRoot, meta, levelsSha = null) {
   const fp = loadAcceptedStamp(repoRoot) ?? loadFingerprint(repoRoot);
   if (!fp) return null;
   const cdbSame = fp.cdbSha === meta?.cdbSha;
   const bootSame = fp.bootSha == null || meta?.bootSha == null || fp.bootSha === meta.bootSha;
-  return { at: fp.at, cdbSame, bootSame, same: cdbSame && bootSame };
+  const stored = fp.levelsSha ?? levelsShaOf(fp.prefabs);
+  const levelsSame = stored == null || levelsSha == null || stored === levelsSha;
+  return { at: fp.at, cdbSame, bootSame, levelsSame, same: cdbSame && bootSame && levelsSame };
 }
 
 // The rows the model was accepted on, kept on THIS machine. The fingerprint
@@ -2877,13 +3207,15 @@ export function loadSuiteStamp(repoRoot) {
 
 // Written by the suite itself at the end of a full green run. Unchanged facts
 // leave the file untouched, so a second green run does not dirty the tree.
-export function writeSuiteStamp(repoRoot, { cdbSha, bootSha, passed }) {
+// `levelsSha`: the level files the run read, where it could read them.
+export function writeSuiteStamp(repoRoot, { cdbSha, bootSha, levelsSha = null, passed }) {
   const tree = treeHash(repoRoot);
   const was = loadSuiteStamp(repoRoot);
-  if (was && was.tree === tree && was.cdbSha === cdbSha && was.bootSha === bootSha && was.passed === passed) return false;
+  if (was && was.tree === tree && was.cdbSha === cdbSha && was.bootSha === bootSha
+    && (was.levelsSha ?? null) === levelsSha && was.passed === passed) return false;
   const p = suiteStampPath(repoRoot);
   mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify({ at: new Date().toISOString(), cdbSha, bootSha, tree, passed }, null, 1) + '\n');
+  writeFileSync(p, JSON.stringify({ at: new Date().toISOString(), cdbSha, bootSha, ...(levelsSha ? { levelsSha } : {}), tree, passed }, null, 1) + '\n');
   return true;
 }
 
@@ -2896,6 +3228,11 @@ export function suiteGate({ stamp, tree, accepted }) {
   if (!accepted) return { ok: false, reason: 'no accepted build is recorded (model/accepted-build.json) - run `bench update` and accept a build before releasing numbers computed on it' };
   if (stamp.cdbSha !== accepted.cdbSha || (stamp.bootSha && accepted.bootSha && stamp.bootSha !== accepted.bootSha)) {
     return { ok: false, reason: `the suite passed on game build cdb ${String(stamp.cdbSha).slice(0, 12)} and the model is accepted on ${String(accepted.cdbSha).slice(0, 12)} (${String(accepted.at).slice(0, 10)}) - the patch work is not finished: \`bench update\`, then --accept, then the suite again` };
+  }
+  // ...and the level files, where both sides recorded theirs: a patch that
+  // ships only the level archives is a patch.
+  if (stamp.levelsSha && accepted.levelsSha && stamp.levelsSha !== accepted.levelsSha) {
+    return { ok: false, reason: `the suite passed on level files ${String(stamp.levelsSha).slice(0, 12)} and the model is accepted on level files ${String(accepted.levelsSha).slice(0, 12)} (${String(accepted.at).slice(0, 10)}) - the patch work is not finished: \`bench update\`, then --accept, then the suite again` };
   }
   return { ok: true, reason: `test/run.mjs passed (${stamp.passed ?? '?'} checks, ${String(stamp.at).slice(0, 10)}) on this tree and on the accepted game build` };
 }

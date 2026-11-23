@@ -75,9 +75,13 @@ export function buildCatalog(cdb, ctx) {
    * entry's `minLvl` (the line filter fn@21756 ops 3-15, HItem.hx:650-651, on
    * build 25782799: no minLvl, an item, flags & 4), a minimum, and the player's
    * level-25 wardrobe includes faction sets whose rows author level 1; pinning
-   * them crushed three live slots to iLevel 11. What stays fixed is the jewel
+   * them crushed three live slots to iLevel 11. What stayed fixed was the jewel
    * box - the bakes above are all GearNeck/GearFinger rows, and the player's
-   * report ("amulets and rings are capped") named exactly those types.
+   * report ("amulets and rings are capped") named exactly those types. READ
+   * since: the bakes were CRAFTED pieces, which keep their recipe's level by a
+   * rule of their own, and "capped" is world loot's band - every other
+   * necklace and ring is made by a world-loot roll, within a band of its own
+   * level (see effectiveLevel and sources.mjs worldLootCeiling).
    */
   const weaponRoots = new Set(['MainhandWeapon', 'OffhandWeapon']);
   const weaponTypeCache = new Map();
@@ -92,11 +96,18 @@ export function buildCatalog(cdb, ctx) {
   }
 
   // The eight worn-armour types. Slot-shaped on purpose: the itemType tree
-  // groups these under Gear alongside the jewellery, but level behaviour
-  // splits them - armour rides the source's level, jewellery keeps its row.
+  // groups these under Gear alongside the jewellery, and the level rule used to
+  // split them - armour rode the source's level, jewellery kept its row. Both
+  // ride it now, the jewellery only as far as world loot makes it (see
+  // effectiveLevel).
   const armorTypes = new Set(['Head', 'Shoulders', 'Chest', 'Back', 'Hands', 'Waist', 'Legs', 'Feet']);
   function isArmorType(typeId) {
     return armorTypes.has(typeId);
+  }
+  // The jewel box: the three Gear types the slots Neck, Finger and Trinket take.
+  const jewelleryTypes = new Set(['GearNeck', 'GearFinger', 'GearTrinket']);
+  function isJewelleryType(typeId) {
+    return [...chain(typeId ?? '')].some((id) => jewelleryTypes.has(id));
   }
 
   // What a recipe makes. The `craft` sheet names its output in `item`, one row
@@ -298,6 +309,21 @@ export function buildCatalog(cdb, ctx) {
     }
     return v;
   }
+  // ...and the HIGHEST, where every source bounds it: a world-loot row is only
+  // ever made within a band of its own level (sources.mjs worldLootCeiling -
+  // ent.Hero.generateWorldLootItem@7947 and Const.Items.WorldLootLevel), so a
+  // level-15 necklace exists at 14 to 17 and at nothing above. Infinity where a
+  // source makes it at any level; null where it could not be judged, or where
+  // world loot's band or cap is unread on the build (sources.mjs worldLootTop).
+  const levelCeilingCache = new Map();
+  function maxInstanceLevel(item) {
+    let v = levelCeilingCache.get(item.id);
+    if (v === undefined) {
+      v = sources().maxInstanceLevel?.(item.id) ?? null;
+      levelCeilingCache.set(item.id, v);
+    }
+    return v;
+  }
 
   // --- effective level ------------------------------------------------------
   // iLevel is ten times the level. Items with neither (every `*_R<Faction>_*`
@@ -332,11 +358,23 @@ export function buildCatalog(cdb, ctx) {
     // Epic one priced at 1 + 50 = iLevel 51, a number no instance can have.
     const authored = item.level != null ? item.level * 10 : (item.iLevel ?? null);
     // SCALING IS FOR THE GENERATED: weapons and worn armour take the source's
-    // level (authored acts as a floor); jewellery keeps the level on its own
-    // row. Scaling everything offered a level-6 Uncommon necklace at iLevel
-    // 260 - four times its legal stats, on an item the world cannot drop that
-    // way - and pinning everything crushed three live armour slots to iLevel
-    // 11. See `isWeaponType`/`isArmorType` for the bakes that settle both.
+    // level (authored acts as a floor), and so does a necklace, a ring or a
+    // trinket - st.$Item.create@8806 builds every one of them through the same
+    // Gear constructor with the loot's level (st.item.$Gear.__constructor__@9828
+    // ops 2-4) - but only AS FAR AS ITS SOURCES MAKE IT (`maxInstanceLevel`).
+    // Every necklace and ring that is not crafted is world loot, and a
+    // world-loot roll makes a row only within a band of its own level, so the
+    // level-6 Uncommon necklace this bench once offered at iLevel 260 - four
+    // times its legal stats - stands at 8 at most, and the level-15 ones at 17:
+    // what the capture of 2026-10-13 logged on both that were worn. Pinning
+    // everything crushed three live armour slots to iLevel 11. See
+    // `isWeaponType`/`isArmorType` for the bakes that settle both. A jewel
+    // whose sources are all judged and one of them makes it at any level
+    // (ceiling Infinity - today only a world-loot row whose band reaches the
+    // cap) is a drop like armour: your level, its row a floor. One the search
+    // cannot judge, or whose world-loot top this build does not let the bench
+    // read (ceiling null), keeps its row, as every jewel did before the band
+    // was read - and armour then rides your level, as it did.
     // ...EXCEPT what you made yourself. A crafted piece is not generated by a
     // kill, so there is no source level to take: it is the level its recipe
     // authors, forever. The game's own bakes say so - Chest_RCrimson_Fig_Craft
@@ -346,15 +384,18 @@ export function buildCatalog(cdb, ctx) {
     // outputs outright (81 armour, 20 jewellery, no weapons), so this is read
     // rather than guessed from the `_Craft` in an id - GA_Craft carries that
     // suffix and is not a recipe at all.
+    const ceiling = level != null ? null : maxInstanceLevel(item);
     const scales = dropsScale && !isCrafted(item.id)
-      && (isWeaponType(item.type) || isArmorType(item.type));
+      && (isWeaponType(item.type) || isArmorType(item.type) || (isJewelleryType(item.type) && ceiling != null));
     // ...and never below the level its SOURCE makes it at, where every source
-    // in this install states one - see `minInstanceLevel`. An explicit
-    // instance level (`^N`) still names the instance exactly.
+    // in this install states one - see `minInstanceLevel` - nor, scaled, above
+    // the highest (`maxInstanceLevel`). An explicit instance level (`^N`)
+    // still names the instance exactly.
     const floor = level != null ? null : minInstanceLevel(item);
+    const raised = scales ? Math.max(authored ?? 0, charLevel * 10) : (authored ?? charLevel * 10);
     const baseILevel = level != null ? level * 10
       : Math.max(floor != null ? floor * 10 : 0,
-        scales ? Math.max(authored ?? 0, charLevel * 10) : (authored ?? charLevel * 10));
+        scales && ceiling != null ? Math.min(raised, Math.max(ceiling * 10, authored ?? 0)) : raised);
     // The instance's LEVEL alone, for the one reader that wants it without
     // what rarity, stars and sockets add on top (`instanceLevel` below).
     if (levelOnly) return baseILevel / 10;
@@ -998,7 +1039,7 @@ export function buildCatalog(cdb, ctx) {
     chain, inherited, socketsFor, socketGrantsSkills, augmentTypes,
     effectiveLevel, instanceLevel, setDropsScale, maxStars, canUpgrade, upgradeSkillFor, isCombatGear,
     upgradableTypes: upgradeSkillByType,
-    usableBy, payingAptitudes, genericChoices, isWeaponType, isArmorType, isCrafted,
+    usableBy, payingAptitudes, genericChoices, isWeaponType, isArmorType, isJewelleryType, isCrafted,
     contribute, applyAffixes, armorReductionFor,
     rarityOrder, isGeneric, attainableRarities, instanceRarity, rarityCeiling, isWeaponSlot,
     allowsOffhand, handednessOf,
@@ -1007,7 +1048,7 @@ export function buildCatalog(cdb, ctx) {
     canInfuse, whyNotInfusable, factionOrigin, infusionRank,
     infusionBonusPool, infusionBonus, infusionBonusActive, infusionSource,
     // Where things come from - see sources.mjs.
-    release, minInstanceLevel, sources, setIncludeUnreleased,
+    release, minInstanceLevel, maxInstanceLevel, sources, setIncludeUnreleased,
     /** Every stat-bearing row nothing in this install hands out, with why. */
     unreleasedItems: () => items.filter((it) => it.aptitudes.length || it.isAugment)
       .map((it) => ({ item: it, ...release(it) })).filter((x) => x.state === 'unreleased'),

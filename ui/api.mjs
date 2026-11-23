@@ -1277,11 +1277,18 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
 
     // Does this item's effective level follow the character, or does it keep
     // the level its row authors? That is `cat.effectiveLevel`'s own branch
-    // (`dropsScale && (weapon || armour)`), and neither half is exported - so
-    // it is MEASURED instead of restated: price a stand-in of the same itemType
-    // at two character levels and see whether the answer moves. Reading the
-    // branch through the function means a change to it cannot leave the picker
-    // claiming one thing while the sheet computes another.
+    // (`dropsScale && (weapon || armour || a jewel its sources bound)`), and
+    // neither half is exported - so it is MEASURED instead of restated: price a
+    // stand-in of the same itemType at two character levels and see whether the
+    // answer moves. Reading the branch through the function means a change to
+    // it cannot leave the picker claiming one thing while the sheet computes
+    // another. A jewel's answer is its ROW's, not its type's - whether it
+    // follows you depends on what makes it (a world-loot necklace does, up to
+    // its band's top; a crafted one does not) - so a jewel is probed as itself.
+    // Not one whose row authors no level (every trinket): priced at your level
+    // by either branch, it would read "follows" off that alone, so it keeps
+    // its type's answer, as before the band was read - its range is one level
+    // either way.
     const scalesByType = new Map();
     const typeScales = (typeId) => {
       let hit = scalesByType.get(typeId);
@@ -1293,6 +1300,9 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       }
       return hit;
     };
+    const rowScales = (item) => (cat.isJewelleryType(item.type) && (item.level != null || item.iLevel != null)
+      ? cat.effectiveLevel(item, { charLevel: 1000 }) > cat.effectiveLevel(item, { charLevel: 1 })
+      : typeScales(item.type));
 
     const weaponSkills = (item) => (item.skills ?? [])
       .filter((id) => {
@@ -1306,7 +1316,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
     // be shown, priced and edited - plus the reason it is not offered.
     const rowOf = (item, slot) => {
         const atlas = icons.atlasFor(item.id);
-        const levelScales = typeScales(item.type);
+        const levelScales = rowScales(item);
         // A row that authors no level at all is priced AT your level in
         // either branch (`authored ?? charLevel` in cat.effectiveLevel), so
         // its range collapses rather than being unknown. Most of them are the
@@ -1343,12 +1353,15 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
           // (+39 Magic Penetration rather than +36, confirmed in game), so its
           // own level is the FLOOR of a band and the player says where in that
           // band their copy sits. The game caps the band by where the item can
-          // drop - the greens cap at 17 - but that cap is nowhere in the data:
-          // these rows appear in no lootTable at all, they are generated at
-          // runtime. So the range is offered up to the character's level and
-          // NOT narrowed to a number this side cannot see.
+          // drop - the greens cap at 17 - and the cap is READ now: these rows
+          // are in no lootTable, a world-loot roll makes them, and it makes a
+          // row only within Const.Items.WorldLootLevel of its own level
+          // (`cat.maxInstanceLevel`, sources.mjs worldLootCeiling). So the range
+          // runs up to the character's level or that band's top, whichever is
+          // lower.
           levelRange: Number.isFinite(from)
-            ? [from, cat.isCrafted(item.id) ? from : Math.max(from, level)]
+            ? [from, cat.isCrafted(item.id) ? from
+              : Math.max(from, Math.min(level, cat.maxInstanceLevel(item) ?? Infinity))]
             : null,
           faction: item.faction,
           // The name the faction is shown under - "Apix" for `Bee`.
@@ -1422,9 +1435,10 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       // the TOP (your level), one that does not at the BOTTOM (its own) - the
       // picker's slider says "defaults to <lo>" for exactly those. Sorting
       // every row on the top filed a level-6 Uncommon necklace, whose band
-      // runs up to the character's level but which is priced at 6 unless the
-      // player says otherwise, above the crafted level-20 Rare one. A crafted
-      // row's range is one level, so either end reads the same.
+      // then ran up to the character's level but which was priced at 6 unless
+      // the player said otherwise, above the crafted level-20 Rare one (its
+      // band stops at world loot's top now, 8, and it is priced there). A
+      // crafted row's range is one level, so either end reads the same.
       const pricedAt = (r) => r.levelRange?.[r.levelScales ? 1 : 0] ?? 0;
       const rank = (r) => cat.rarityOrder.get(cat.itemById.get(r.id)?.rarity) ?? -1;
       out.sort((a, b) => (pricedAt(b) - pricedAt(a))

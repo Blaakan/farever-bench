@@ -39,6 +39,7 @@
 // at all is `unknown`, never `unreleased`.
 // ---------------------------------------------------------------------------
 
+import { createHash } from 'node:crypto';
 import { existsSync, statSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { openPak } from './lib/pak.mjs';
@@ -237,7 +238,30 @@ export function readCodeLiterals(game, groups) {
         if (name) paks.add(name);
       }
     }
-    out = { read: true, why: null, by, paks: paks.size ? [...paks].sort() : null };
+    // THE LEVEL WORLD LOOT STOPS AT, which no sheet holds. A world-loot roll
+    // (ent.Hero.generateWorldLootItem) picks a WorldLoot row whose own level
+    // lies within Const.Items.WorldLootLevel of the roll's level, and that
+    // level is capped first - ops 46-50: `wlLevel = round(clamp(lootLevel, 0,
+    // MaxLevel)); if (wlLevel > 20) wlLevel = 20`, the 20 an Int literal of the
+    // compiled function. Found by the function's NAME and by that shape right
+    // after the round (Int a,k; JSGte a,r; Int b,k; Mov r,b), so a build that
+    // moves either yields null - and the reader of it says the cap is unread -
+    // rather than a wrong number.
+    let worldLootCap = null;
+    const wl = code.functions.find((fn) => code.nameOf(fn.findex) === 'ent.Hero.generateWorldLootItem');
+    if (wl) {
+      const ops = wl.ops;
+      for (let i = 0; i + 4 < ops.length; i++) {
+        const [r, a, j, b, m] = ops.slice(i, i + 5);
+        if (r.op !== 'Call1' || !/^std\.math_round\b/.test(code.nameOf(r.args[1]) ?? '')) continue;
+        if (a.op === 'Int' && j.op === 'JSGte' && j.args[0] === a.args[0] && j.args[1] === r.args[0]
+          && b.op === 'Int' && b.args[1] === a.args[1] && m.op === 'Mov' && m.args[0] === r.args[0] && m.args[1] === b.args[0]) {
+          worldLootCap = { level: code.ints[a.args[1]], at: `ent.Hero.generateWorldLootItem@${wl.findex}` };
+        }
+        break;
+      }
+    }
+    out = { read: true, why: null, by, paks: paks.size ? [...paks].sort() : null, worldLootCap };
   } catch (e) {
     out = none(`hlboot.dat could not be parsed (${e.message})`);
   }
@@ -283,6 +307,34 @@ function walkRefs(cdb, sheetName, row, visit, path = '') {
 
 const graphCache = new Map();
 
+// What $HData.checkStatus decides for each release status, by NAME - see "the
+// two enums a gate is stated in" in buildSources for the read. A name not in
+// here is one the function was not read for, and is not judged.
+const STATUS_OPEN = new Map([['Disabled', false], ['Development', false], ['Beta', false], ['Release', true]]);
+
+/** true (open), false (shut), or null for a status name nothing here judges. */
+export function releaseStatusOpens(name) {
+  return STATUS_OPEN.has(name) ? STATUS_OPEN.get(name) : null;
+}
+
+/**
+ * The highest level a world-loot roll makes a row authored `level` at, given
+ * the band (Const.Items.WorldLootLevel) and the roll's level cap (read off
+ * ent.Hero.generateWorldLootItem - see readCodeLiterals): level - band[0],
+ * or Infinity once that reaches the cap (every roll above it picks the row),
+ * Infinity for a row that authors no level. NULL - unjudged - when the band
+ * or the cap is not read on this build: then the reader holds a jewel to its
+ * row and lets armour ride your level, where the bench priced both before the
+ * band was read, rather than price a top it cannot see (a row authored 20
+ * would read 22 with the cap unread).
+ */
+export function worldLootTop(level, band, cap) {
+  if (level == null) return Infinity;
+  if (!band || band.length < 2 || cap == null) return null;
+  const top = level - band[0];
+  return top >= cap ? Infinity : top;
+}
+
 export function buildSources(cdb) {
   const key = (cdb.meta?.cdbSha ?? '') + '|' + (cdb.meta?.game ?? '');
   if (cdb.meta?.cdbSha && graphCache.has(key)) return graphCache.get(key);
@@ -313,8 +365,8 @@ export function buildSources(cdb) {
   // An index this cdb gives no name, or a name the function was not read for,
   // is therefore NOT JUDGED here: reading it as shut withheld gear with the
   // sentence "heroicReleaseStatus #3, which checkStatus refuses" the moment
-  // the enum moved - and 3 is Release.
-  const STATUS_OPEN = new Map([['Disabled', false], ['Development', false], ['Beta', false], ['Release', true]]);
+  // the enum moved - and 3 is Release. (STATUS_OPEN sits at the top of the
+  // module: the drift report judges a gate that moved by the same table.)
   const statusNamesOf = new Map();
   const statusNames = (sheetName, colName) => {
     const key = `${sheetName}.${colName}`;
@@ -417,6 +469,30 @@ export function buildSources(cdb) {
   const itemFlags = cdb.sheets.has('item') ? cdb.enumValues('item', 'flags') : [];
   const worldLootBit = itemFlags.indexOf('WorldLoot');
   const maxLevel = cdb.has('constant', 'MaxLevel') ? cdb.constant('MaxLevel') : null;
+  // WHERE A WORLD-LOOT ROLL CAN MAKE A ROW. ent.Hero.generateWorldLootItem@7947
+  // keeps a WorldLoot row (Recipes aside) only when its own level R lies in
+  // [L + band[0], L + band[1]] - ops 78-136, the band Const.Items.WorldLootLevel,
+  // [-2, +1] on build 25959898 - where L is the roll's level capped at
+  // `worldLootCap` (above). A row that authors no level passes at every L. And
+  // an item made from a loot record stands at the record's level:
+  // st.$Item.create@8806 hands its `lootLevel` to the Gear, Armor or Weapon constructor
+  // (st.item.$Gear.__constructor__@9828 ops 2-4 set_level), and
+  // st.item.Gear.updateInf@9757 ops 2-12 write it over the row's level and
+  // item level. So a row R stands at R - band[1] .. R - band[0] while that is
+  // under the cap; one whose band reaches the cap is picked by every roll
+  // above it too. INFERRED, not read: that the item is made at the loot level
+  // the pick was rolled at. No client function calls generateWorldLootItem,
+  // and it returns only the row's id, so its capped level stays inside it;
+  // ent.Hero.resolveLootItem@7952 - a three-op server-only stub - is taken
+  // for its caller from the signatures alone: it takes the loot record
+  // st.$Item.create@8806 builds an item from (lootLevel among its fields) and
+  // returns an id, as generateWorldLootItem does. That bridge is what puts a
+  // row R at R - band[1] .. R - band[0] at all (the capture's two necklaces at
+  // the band's top are what hold it), and what lets a row whose band reaches
+  // the cap stand at any level from the cap up.
+  const wlBand = cdb.has('constant', 'WorldLootLevel') ? cdb.constantFloats('WorldLootLevel') : null;
+  const wlCap = code.worldLootCap?.level ?? null;
+  const worldLootCeiling = (it) => worldLootTop(it?.level, wlBand, wlCap);
 
   const nameOf = (sheet, id) => {
     const r = cdb.sheets.has(sheet) ? cdb.byId(sheet).get(id) : null;
@@ -689,7 +765,10 @@ export function buildSources(cdb) {
     if (!prefabs.read) unjudged.push(`${noPrefabs}, and a merchant, a chest or a reward in them may hand it out`);
 
     if (craftOut.has(itemId)) live('craft', 'a recipe makes it');
-    if (it && worldLootBit >= 0 && (((it.flags ?? 0) >> worldLootBit) & 1)) live('world-loot', 'it carries the WorldLoot flag');
+    if (it && worldLootBit >= 0 && (((it.flags ?? 0) >> worldLootBit) & 1)) {
+      live('world-loot', 'it carries the WorldLoot flag');
+      sources[sources.length - 1].ceiling = worldLootCeiling(it);
+    }
     // $HItem.getFactionLootTable@21743 ops 30-42 builds a faction's drop table
     // at runtime from every item with `rarity == "Rare"` and that faction.
     if (it?.rarity === 'Rare' && it.faction && unitFactions.has(it.faction)) {
@@ -779,6 +858,17 @@ export function buildSources(cdb) {
     // on half a search.
     res.floor = res.state === 'live' && !unjudged.length && code.read && !inCode && sources.every((s) => s.floor != null)
       ? Math.min(...sources.map((s) => s.floor)) : null;
+    // The HIGHEST, by the same discipline from the other side: a number only
+    // when every source is judged and every one of them bounds it - today
+    // that is a row whose one source is a world-loot roll (worldLootCeiling
+    // above); Infinity when they are all judged and one makes it at any
+    // level; null when the search cannot say, or when a world-loot source's
+    // top is unread (worldLootTop) and no other source makes it at any level.
+    {
+      const tops = sources.map((s) => ('ceiling' in s ? s.ceiling : Infinity));
+      res.ceiling = res.state === 'live' && !unjudged.length && code.read && !inCode
+        ? (tops.includes(Infinity) ? Infinity : tops.includes(null) ? null : Math.max(...tops)) : null;
+    }
     if (!stack.size) releaseCache.set(itemId, res);
     return res;
   }
@@ -790,6 +880,9 @@ export function buildSources(cdb) {
     code: { read: code.read, why: code.why, namedBy: (id) => code.by.get(id) ?? [], paks: code.paks },
     release,
     minInstanceLevel: (itemId) => release(itemId).floor,
+    maxInstanceLevel: (itemId) => release(itemId).ceiling,
+    // The world-loot rule as this install states it, for whoever prints it.
+    worldLoot: { band: wlBand, cap: wlCap, capAt: code.worldLootCap?.at ?? null },
     heroicOf,
     tableState: (id) => judgeTable(id),
     tableRefs: (id) => tableRefs.get(id) ?? [],
@@ -798,4 +891,123 @@ export function buildSources(cdb) {
   };
   if (cdb.meta?.cdbSha) graphCache.set(key, api);
   return api;
+}
+
+// --- what the fingerprint keeps of the level files ---------------------------
+// The level files are data as much as data.cdb is, and a patch can move them
+// alone: build 25959898 put the Heroic of Cheese Station and of Crimson
+// Barracks to Release in them, the search offered what those bosses drop on
+// Heroic, and neither `bench update` nor `--against` said a word - the
+// fingerprint recorded nothing of the level files, nor of the enum their gates
+// are stated in. So this is the part of them the reader above depends on, as
+// it reads it, for drift.mjs to record and diff:
+//
+//   statusEnum  the cases of every release-status column a gate is judged
+//               on, resolved through the column it borrows (each is
+//               `types@props@releaseStatus` on build 25959898): the rows store
+//               an index, and the reader decodes it by name
+//   gates       every releaseStatus / heroicReleaseStatus a row in the level
+//               files states, by case NAME - "(none)" for an empty one (open),
+//               "#<n>" for an index the enum does not name - keyed
+//               "<sheet>:<id> <column>"
+//   shops       every merchant's shop list, "<lines>:<hash of the lines>"
+//   levels      one hash per level (and one for the templates no level is):
+//               the loot tables, items and units its rows name, the templates
+//               it places that hold a row, the loot tables a script in it
+//               mentions, and its activity rows - what else the search
+//               follows there
+//   names       a row's own name for the report ("Cheese Station"); never
+//               compared
+//
+// A row is keyed by sheet and id; an id two such rows share takes the file
+// it sits in as well. Null when the data names no install to read (a
+// synthetic data set); {read: false, why} when the level files cannot be read.
+const STATUS_COLS = ['releaseStatus', 'heroicReleaseStatus'];
+const short = (s) => createHash('sha256').update(s).digest('hex').slice(0, 12);
+
+export function prefabRecord(cdb) {
+  const game = cdb?.meta?.game ?? null;
+  if (!game || typeof cdb.sheets?.get !== 'function') return null;
+  // A copy read from a bare data.cdb (`bench update --against <file>`) names
+  // that file: the level files are archives of an install folder, and none
+  // sit beside it. Said so, not as the error of listing a file.
+  if (existsSync(game) && statSync(game).isFile()) {
+    return { read: false, why: `a bare ${game.split(/[\\/]/).pop()} carries no level files - they are archives of an install folder` };
+  }
+  let tables, items, units;
+  try {
+    tables = cdb.sheets.has('lootTable') ? cdb.byId('lootTable') : new Map();
+    items = cdb.byId('item');
+    units = cdb.sheets.has('unit') ? cdb.byId('unit') : new Map();
+  } catch { return null; }
+  // The same two reads buildSources makes, cached the same way.
+  const code = readCodeLiterals(game, { lootTable: new Set(tables.keys()), item: new Set(items.keys()) });
+  const p = readPrefabRows(game, { named: code.paks });
+  if (!p.read) return { read: false, why: p.why };
+  const rows = p.rows.filter((r) => cdb.sheets.has(r.sheet));
+
+  const statusEnum = {};
+  for (const sheet of [...new Set(rows.map((r) => r.sheet))].sort()) {
+    for (const colName of STATUS_COLS) {
+      const col = cdb.sheets.get(`${sheet}@props`)?.columns.find((c) => c.name === colName);
+      if (!col) continue;
+      const def = columnDef(cdb, `${sheet}@props`, col)?.def;
+      statusEnum[`${sheet}@props.${colName}`] = def ? String(def.typeStr ?? '') : `borrows ${col.structRef}, which this data.cdb does not define`;
+    }
+  }
+  const casesOf = (sheet, colName) => /^5:(.*)$/.exec(statusEnum[`${sheet}@props.${colName}`] ?? '')?.[1].split(',') ?? null;
+
+  // Keys: sheet and id, and the file where two rows of the record share both.
+  const kept = rows.filter((r) => Array.isArray(r.row.props?.shop) || STATUS_COLS.some((c) => r.row.props && c in r.row.props));
+  const base = (r) => `${r.sheet}:${r.row.id ?? '(unnamed)'}`;
+  const seen = new Map();
+  for (const r of kept) seen.set(base(r), (seen.get(base(r)) ?? 0) + 1);
+  const keyOf = new Map(kept.map((r) => [r, seen.get(base(r)) > 1 ? `${base(r)} @ ${r.file}` : base(r)]));
+
+  const gates = {}, shops = {}, names = {};
+  for (const r of kept) {
+    const k = keyOf.get(r);
+    for (const colName of STATUS_COLS) {
+      if (!(colName in r.row.props)) continue;
+      const v = r.row.props[colName];
+      gates[`${k} ${colName}`] = v == null ? '(none)' : (casesOf(r.sheet, colName)?.[v] ?? `#${v}`);
+    }
+    const shop = r.row.props.shop;
+    if (Array.isArray(shop)) shops[k] = `${shop.length}:${short(JSON.stringify(shop))}`;
+    const npc = r.row.props.npc?.unit;
+    const name = r.row.texts?.name ?? (npc ? units.get(npc)?.texts?.name : null);
+    if (typeof name === 'string' && name) names[k] = name;
+  }
+
+  // Per level: everything else the search follows, as one sorted set.
+  const bucket = new Map();
+  const into = (level, s) => { const key = level ?? '(templates)'; let b = bucket.get(key); if (!b) bucket.set(key, b = new Set()); b.add(s); };
+  const holders = new Set(rows.map((r) => r.file));
+  for (const r of rows) {
+    const who = base(r);
+    walkRefs(cdb, r.sheet, r.row, (target, value, path) => {
+      if (/(^|\.)shop\[/.test(path)) return;   // a shop line is in `shops`
+      if (target === 'lootTable' || target === 'item' || target === 'unit') into(r.level, `${who} ${path}=${value}`);
+    });
+    if (r.sheet === 'activity') into(r.level, `activity ${who}`);
+    const mention = (v) => {
+      if (typeof v === 'string') {
+        if (v.length < 12 || !v.includes('(')) return;
+        for (const m of v.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) if (tables.has(m[0])) into(r.level, `${who} mentions ${m[0]}`);
+      } else if (Array.isArray(v)) { for (const x of v) mention(x); }
+      else if (v && typeof v === 'object') { for (const x of Object.values(v)) mention(x); }
+    };
+    mention(r.row);
+  }
+  for (const [template, placers] of p.placedBy) {
+    if (!holders.has(template)) continue;
+    for (const f of placers) into(/^(.*?\.dat)\//.exec(f)?.[1] ?? null, `places ${template}`);
+  }
+  const levels = {};
+  for (const key of [...bucket.keys()].sort()) {
+    const list = [...bucket.get(key)].sort();
+    levels[key] = `${list.length}:${short(list.join('\n'))}`;
+  }
+  const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  return { read: true, statusEnum, gates: sorted(gates), shops: sorted(shops), levels, names: sorted(names) };
 }
