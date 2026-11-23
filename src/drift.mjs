@@ -75,7 +75,9 @@ import {
 import { join, basename, dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { COMBAT_CATEGORIES } from './catalog.mjs';
-import { prefabRecord, releaseStatusOpens, buildSources } from './sources.mjs';
+import {
+  prefabRecord, releaseStatusOpens, buildSources, DEV_ROW, acquisitionPrintOf, referenceSheets,
+} from './sources.mjs';
 
 // Every top-level sheet the bench reads anywhere - the model in src/, the
 // commands in bin/ and tools/, and the UI server in ui/. A sheet not listed
@@ -345,6 +347,9 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
   // when only they do. Left out when the data names no install to read.
   const prefabs = prefabRecord(cdb);
   if (prefabs) out.prefabs = prefabs;
+  // How every item is obtained, as the search reads it (diffAcquisition).
+  const acquisition = acquisitionPrintOf(cdb);
+  if (acquisition) out.acquisition = acquisition;
   if (code && srcDir) {
     out.citations = resolveCitations(code, srcDir, { known, deferred: prev?.staleCitations ?? null }).resolved;
     // A STUB carries its annotation forward: when this tool first saw the
@@ -1357,6 +1362,11 @@ export function fingerprintGaps(stored, current, { report = null } = {}) {
   }
   // The level files: never recorded, or recorded unreadable and read now.
   if (current?.prefabs?.read && !stored?.prefabs?.read) gaps.push('prefabs');
+  // How items are obtained: never recorded, recorded by another version of
+  // its reader (diffAcquisition does not diff across versions), or recorded
+  // without the level files that are read now.
+  if (current?.acquisition && (stored?.acquisition?.v !== current.acquisition.v
+    || (current.acquisition.read?.levels && !stored.acquisition.read?.levels))) gaps.push('acquisition');
   const strip = (t) => JSON.stringify(Object.fromEntries(Object.entries(t ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
   if (current?.citations && strip(stored?.citations) !== strip(current.citations)) gaps.push('citations');
   if (report && deferredCitations(stored, report).some((d) => !d.open)) gaps.push('staleCitations');
@@ -1633,6 +1643,180 @@ export function diffPrefabs(oldRec, newRec) {
   return out;
 }
 
+// HOW ITEMS ARE OBTAINED, old against new (sources.mjs acquisitionPrint):
+// what the search CONCLUDES, whatever input moved it - a sheet the fingerprint
+// does not track row by row, a level file, a literal in the compiled code. The
+// diff and its routing, in one place:
+//   a shape of reference nobody reviewed       model: "a new way to obtain
+//                                              items" - read the code that uses
+//                                              it, then list it in sources.mjs
+//   a way that handed items out, gone           model
+//   a column on a merchant's line              model when the shop reader does
+//                                              not read it (a price, a limit, a
+//                                              condition a purchase may now be
+//                                              held to)
+//   a currency offers ask for, new             model - and said premium when
+//                                              the cash shop's code names it
+//   a merchant whose offers moved while its    model: a table it sells from, a
+//   lines did not                              sell price, a row level or a
+//                                              gate moved under it
+//   a merchant that now sells combat gear     in-game: buy one, log its
+//                                              snap_gear (the level a bought
+//                                              piece arrives at is read, not
+//                                              yet seen)
+//   stat-bearing rows whose state, floor or    model when the state, floor or
+//   source kinds moved, grouped by the move     ceiling moved; a note when only
+//                                              the kinds did
+// `prefabs` is the level files' own diff (diffPrefabs): a merchant added,
+// removed or with another list is already its work item, and is a note here.
+// Unknown when either side has no record or another version of the reader
+// wrote it; a side that could not read the level files diffs its data half.
+export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
+  const none = () => ({ added: [], removed: [], changed: [] });
+  const out = {
+    unknown: false, why: null, levels: true,
+    shapes: none(), offerColumns: none(), currencies: none(), merchants: none(), items: [], work: [],
+  };
+  if (!oldA || !newA) {
+    return { ...out, unknown: true, why: !oldA ? 'the stored fingerprint records none' : 'this data gives none' };
+  }
+  if (oldA.v !== newA.v) return { ...out, unknown: true, why: `the stored record was written by another version of the reader (v${oldA.v ?? '?'}, now v${newA.v})` };
+  // With the level files unread on either side only the data's own shapes
+  // compare: merchants, gear and states all lean on the level files.
+  out.levels = !!(oldA.read?.levels && newA.read?.levels);
+  const inScope = (key) => out.levels || /^(cdb|code) /.test(key);
+  const same = (x, y) => (x && typeof x === 'object' ? JSON.stringify(x) === JSON.stringify(y) : x === y);
+  const map = (a = {}, b = {}, keep = () => true) => ({
+    added: Object.keys(b).filter((k) => keep(k) && !(k in a)),
+    removed: Object.keys(a).filter((k) => keep(k) && !(k in b)),
+    changed: Object.keys(b).filter((k) => keep(k) && k in a && !same(a[k], b[k])),
+  });
+  const asOf = (v) => String(v ?? '').split(':')[0];
+  const countOf = (v) => Number(String(v ?? '').split(':')[1] ?? 0);
+  const sh = map(oldA.shapes, newA.shapes, inScope);
+  out.shapes = { added: sh.added, removed: sh.removed, changed: sh.changed.filter((k) => asOf(oldA.shapes[k]) !== asOf(newA.shapes[k])) };
+  out.offerColumns = out.levels ? map(oldA.offerColumns, newA.offerColumns) : none();
+  out.currencies = out.levels ? map(oldA.currencies, newA.currencies) : none();
+  const name = (k) => (newA.names?.[k] ?? oldA.names?.[k] ? `${newA.names?.[k] ?? oldA.names[k]} (${k})` : k);
+  const list = (ids) => `${ids.slice(0, 6).map((x) => x.replace(/#\d+$/, '')).join(', ')}${ids.length > 6 ? ` and ${ids.length - 6} more` : ''}`;
+  const GIVING = new Set(['offer', 'loot', 'gives', 'craft']);
+  // The stat-bearing rows are kept by how they are obtained (way -> ids).
+  const byRow = (m = {}) => {
+    const out = {};
+    for (const [way, ids] of Object.entries(m)) for (const id of String(ids).split(' ')) if (id) out[id] = way;
+    return out;
+  };
+  const rowsWas = byRow(oldA.items), rowsNow = byRow(newA.items);
+  const target = (k) => (/-> lootTable$/.test(k) ? 'loot table' : 'item');
+  const work = (kind, id, needs, why) => out.work.push({ kind, id, needs, why });
+
+  for (const k of out.shapes.added) {
+    const as = asOf(newA.shapes[k]);
+    const n = countOf(newA.shapes[k]);
+    if (/\(unreviewed\)$/.test(as)) {
+      work('acquisition-shape-added', k, 'model', `a new way to obtain items: rows now name ${n} ${target(k)}${n === 1 ? '' : 's'} at this path, `
+        + `and the search reads it as "${as.replace(/ \(unreviewed\)$/, '')}" by a rule nobody has checked against the game's code for it - read the code that uses the column, then list the shape in sources.mjs REVIEWED`);
+    } else {
+      work('acquisition-shape-added', k, 'none', `a reviewed way of naming ${target(k)}s is in use now (${as}, ${n}) - the search follows it`);
+    }
+  }
+  for (const k of out.shapes.removed) {
+    const as = asOf(oldA.shapes[k]).replace(/ \(unreviewed\)$/, '');
+    work('acquisition-shape-removed', k, GIVING.has(as) ? 'model' : 'none', GIVING.has(as)
+      ? `a way the install handed items out is gone (it was read as "${as}", ${countOf(oldA.shapes[k])} ${target(k)}s) - check where they come from now, and whether a new shape replaced it`
+      : `no row names ${target(k)}s at this path any more (it was read as "${as}") - nothing was handed out through it`);
+  }
+  for (const k of out.shapes.changed) {
+    work('acquisition-shape-read-otherwise', k, 'none', `read as "${asOf(oldA.shapes[k])}" before and as "${asOf(newA.shapes[k])}" now - the reader's rules changed, not the game`);
+  }
+  for (const k of out.offerColumns.added) {
+    work('acquisition-offer-column', k, 'model', `a merchant's line has a new nested sheet: ${newA.offerColumns[k]} - read what the client's shop code does with it`);
+  }
+  for (const k of out.offerColumns.changed) {
+    const a = new Set(String(oldA.offerColumns[k]).split(' ')), b = String(newA.offerColumns[k]).split(' ');
+    const gained = b.filter((c) => !a.has(c)), lost = [...a].filter((c) => !b.includes(c));
+    work('acquisition-offer-column', k, 'model', `a merchant's line changed shape: ${[gained.length ? `gained ${gained.join(', ')}` : '', lost.length ? `lost ${lost.join(', ')}` : ''].filter(Boolean).join('; ')}`
+      + ' - a price, a limit or a condition a purchase may now be held to: read what the client\'s shop code (ent.Element.getShopItems and what it calls) does with it');
+  }
+  for (const k of out.offerColumns.removed) {
+    work('acquisition-offer-column', k, 'model', 'a nested sheet of a merchant\'s line is gone - check the shop reader (sources.mjs shopLines) still reads what the client reads');
+  }
+  for (const k of out.currencies.added) {
+    const premium = newA.currencies[k] === 'premium';
+    work('acquisition-currency-added', k, 'model', premium
+      ? 'a currency the cash shop\'s code names is asked for by an offer now: a PREMIUM currency, bought with money - never a budget; nothing that plans a purchase may count it'
+      : `offers ask for a new currency (${newA.currencies[k]}) - read what earns it before a session plans to spend it`);
+  }
+  for (const k of out.currencies.changed) {
+    work('acquisition-currency-changed', k, 'model', `${oldA.currencies[k]} -> ${newA.currencies[k]}`
+      + (newA.currencies[k] === 'premium' ? ' - it is the cash shop\'s now: bought with money, never a budget' : ''));
+  }
+  // Merchants: what each sells, item by item.
+  if (out.levels) {
+    const listed = new Set([...(prefabs?.shops?.added ?? []), ...(prefabs?.shops?.removed ?? []), ...(prefabs?.shops?.changed ?? [])].map((x) => x.key));
+    const gateMoved = (k) => (oldA.gates?.[k] ?? null) !== (newA.gates?.[k] ?? null);
+    const gear = new Set(Object.keys(rowsNow));
+    const mm = map(oldA.merchants, newA.merchants);
+    out.merchants = { added: mm.added, removed: mm.removed, changed: [] };
+    for (const k of mm.changed) {
+      const d = map(oldA.merchants[k], newA.merchants[k]);
+      out.merchants.changed.push({ key: k, added: d.added, removed: d.removed, changed: d.changed });
+    }
+    for (const c of out.merchants.changed) {
+      const parts = [c.added.length ? `+${c.added.length} (${list(c.added)})` : '', c.removed.length ? `-${c.removed.length} (${list(c.removed)})` : '',
+        c.changed.length ? `~${c.changed.length} in price, amount, condition, level or gate (${list(c.changed)})` : ''].filter(Boolean).join(', ');
+      const why = gateMoved(c.key) ? `its gate went ${oldA.gates?.[c.key]} -> ${newA.gates?.[c.key]}` : 'a table it sells from, an item\'s sell price or row level, or a currency moved under its lines';
+      work('acquisition-offers-moved', c.key, listed.has(c.key) || gateMoved(c.key) ? 'none' : 'model',
+        `${name(c.key)}: ${parts}${listed.has(c.key) ? ' - its list of lines moved too (the level files\' own item)' : ` - ${why}`}. \`bench shops\` prints what it sells now`);
+    }
+    // Combat gear an open merchant offers now and did not before - one item
+    // per merchant by name, however many rows place it: the purchase is the
+    // one way to see a bought piece's level in a log. (Not an offer priced in
+    // a premium currency: that is bought with money.)
+    const buyable = new Map();
+    for (const k of [...mm.added, ...mm.changed]) {
+      if (!/^(Release|\(none\))$/.test(newA.gates?.[k] ?? '')) continue;
+      const fresh = Object.keys(newA.merchants[k]).filter((id) => !(id in (oldA.merchants?.[k] ?? {})) && !String(newA.merchants[k][id]).endsWith('!'))
+        .map((id) => id.replace(/#\d+$/, '')).filter((id) => gear.has(id));
+      if (!fresh.length) continue;
+      const who = newA.names?.[k] ?? k;
+      const g = buyable.get(who) ?? buyable.set(who, { keys: [], ids: new Set() }).get(who);
+      g.keys.push(k);
+      for (const id of fresh) g.ids.add(id);
+    }
+    for (const [who, g] of buyable) {
+      work('acquisition-gear-buyable', who, 'in-game', `${who} (${g.keys.join(', ')}) now sells ${g.ids.size} piece${g.ids.size === 1 ? '' : 's'} of combat gear (${list([...g.ids].sort())}): `
+        + 'buy one and log its snap_gear - the level and rarity a bought piece arrives at are read off the client\'s copy of the purchase (ent.Element.getBuyTransaction), and no log has shown one yet. `bench shops` prints the price');
+    }
+  }
+  // Stat-bearing rows, grouped by how their acquisition moved.
+  if (out.levels) {
+    const a = rowsWas, b = rowsNow;
+    const groups = new Map();
+    for (const id of Object.keys(b)) {
+      if (!(id in a) || a[id] === b[id]) continue;
+      const [s0, f0, c0, k0] = String(a[id]).split('|');
+      const [s1, f1, c1, k1] = String(b[id]).split('|');
+      const kinds0 = new Set(k0 ? k0.split(',') : []), kinds1 = new Set(k1 ? k1.split(',') : []);
+      const gained = [...kinds1].filter((k) => !kinds0.has(k)), lost = [...kinds0].filter((k) => !kinds1.has(k));
+      // A floor of "-" is none; a top of "-" is one the search cannot judge.
+      const fl = (v) => (v === '-' ? 'none' : v), top = (v) => (v === '-' ? 'unjudged' : v);
+      const move = [s0 !== s1 ? `${s0} -> ${s1}` : '', f0 !== f1 ? `lowest level ${fl(f0)} -> ${fl(f1)}` : '', c0 !== c1 ? `highest level ${top(c0)} -> ${top(c1)}` : '',
+        gained.length ? `now via ${gained.join(', ')}` : '', lost.length ? `no longer via ${lost.join(', ')}` : ''].filter(Boolean).join(', ');
+      const needs = s0 !== s1 || f0 !== f1 || c0 !== c1 ? 'model' : 'none';
+      const g = groups.get(move) ?? groups.set(move, { move, needs, ids: [] }).get(move);
+      g.ids.push(id);
+      out.items.push({ id, from: a[id], to: b[id] });
+    }
+    for (const g of [...groups.values()].sort((x, y) => y.ids.length - x.ids.length)) {
+      work('acquisition-rows-moved', g.move, g.needs, `${g.ids.length} stat-bearing row${g.ids.length === 1 ? '' : 's'} (${list(g.ids)})`
+        + (g.needs === 'model' ? ' - what the search offers, and at what level, moved with them: re-run the withheld list and the baselines that wear them' : ' - another way to obtain them, nothing the search prices'));
+      out.work[out.work.length - 1].rows = g.ids.length;
+    }
+  }
+  return out;
+}
+
 export function diffFingerprints(oldFp, newFp) {
   const sheets = {};
   for (const name of new Set([...Object.keys(oldFp.sheets ?? {}), ...Object.keys(newFp.sheets ?? {})])) {
@@ -1704,7 +1888,9 @@ export function diffFingerprints(oldFp, newFp) {
   // "the same build" needs them too when both sides recorded them.
   const prefabs = diffPrefabs(oldFp.prefabs ?? null, newFp.prefabs ?? null);
   if (oldFp.prefabsSince) prefabs.since = oldFp.prefabsSince;
+  const acquisition = diffAcquisition(oldFp.acquisition ?? null, newFp.acquisition ?? null, { prefabs });
   return {
+    acquisition,
     same: oldFp.cdbSha === newFp.cdbSha && oldFp.bootSha === newFp.bootSha && !prefabs.changed,
     cdbChanged: oldFp.cdbSha !== newFp.cdbSha,
     bootChanged: oldFp.bootSha !== newFp.bootSha,
@@ -1769,9 +1955,10 @@ function codeOnly(src) {
     .replace(/(^|[^:'"\`])\/\/.*$/gm, '$1')).join('\n');
 }
 
-// Rows whose id reads like a developer's scratch entry. They ship in data.cdb
-// like everything else and, unflagged, become candidates the optimiser offers.
-export const DEV_ROW = /^test$|(^|_)test(r|_delete)?$|_Test$|^TODO_|^infusion_test/i;
+// Rows whose id reads like a developer's scratch entry: defined in sources.mjs
+// beside the candidate lists' rule that holds them back, and the same pattern
+// here.
+export { DEV_ROW };
 
 // What changed INSIDE a row, as JSON paths with the old and the new value -
 // the difference between "rarity Epic changed" and "props.iLevelBonus 30 ->
@@ -2352,9 +2539,18 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     for (const s of d.removed) items.push({ kind: 'talent-removed', id: `${unit}:${s}`, needs: 'model', why: `a talent the ${unit} tree no longer offers - any build pinning it is illegal now` });
     for (const c of d.changed) items.push({ kind: 'talent-moved', id: `${unit}:${c.skill}`, needs: 'model', why: `tier:branch:max ${c.from} -> ${c.to} - the tier thresholds and the point budget the optimiser searches moved with it` });
   }
+  // A sheet outside SHEETS that can name an item or a loot table is walked by
+  // sources.mjs for its sources (referenceSheets): what its change moved in
+  // how items are obtained is the acquisition items' to say.
+  let walked = new Set();
+  try { walked = referenceSheets(cdb); } catch { /* data with no schema to read */ }
   for (const s of diff.othersChanged ?? []) {
-    items.push({ kind: 'untracked-sheet-changed', id: s, needs: 'none', why: 'a sheet nothing in the bench reads changed - if a new system lives there, add it to SHEETS and read it' });
+    items.push(walked.has(s)
+      ? { kind: 'untracked-sheet-changed', id: s, needs: 'none', why: 'sources.mjs walks it for item and loot-table references, and nothing else in the bench reads it - what its change moved in how items are obtained is in the acquisition items (bench update\'s acquisition line)' }
+      : { kind: 'untracked-sheet-changed', id: s, needs: 'none', why: 'a sheet nothing in the bench reads changed - if a new system lives there, add it to SHEETS and read it' });
   }
+  // How items are obtained (diffAcquisition), routed there.
+  items.push(...(diff.acquisition?.work ?? []));
 
   // Schema: the readers decode enum and flags columns by NAME, so a case none
   // of src/ names is invisible to them until someone reads what it does. A

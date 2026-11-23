@@ -37,6 +37,18 @@
 // decides (the release status read here is the CLIENT's copy), and anything
 // handed out by code with no data row behind it - an item with no source row
 // at all is `unknown`, never `unreleased`.
+//
+// WHAT CAN BE BOUGHT, AND FOR WHAT. A merchant's line is an OFFER, not a drop,
+// and the client's own copy of the shop says what it sells, at what price, on
+// what condition and at what level (ent.Element.getShopItems@7660 and what it
+// calls - see `shopLines` in buildSources). `acquisitionRecord` lays every way
+// the install hands an item out side by side for whoever plans to obtain one:
+// each SHAPE of reference (the path a data or level-file row names an item or
+// a loot table at, indices stripped) with what this reader makes of it, every
+// merchant and offer, every currency an offer asks for - the premium one
+// marked, never to be budgeted. A shape the reader was not written for is
+// listed as such, so a new way of obtaining items (a sheet, a column, a level
+// file structure the next patch adds) is named the day it arrives.
 // ---------------------------------------------------------------------------
 
 import { createHash } from 'node:crypto';
@@ -261,12 +273,121 @@ export function readCodeLiterals(game, groups) {
         break;
       }
     }
-    out = { read: true, why: null, by, paks: paks.size ? [...paks].sort() : null, worldLootCap };
+    // WHAT A SHOP IS PAID IN, as the code names it - two reads, each the item
+    // ids a function loads by literal, found by the function's NAME (a build
+    // that renames it yields nothing, and the reader of it says so):
+    //   * a shop line that states no price is priced by ent.Element.getCost
+    //     (Element.hx:1446-1449) in the one currency it names (a constant
+    //     string, "Gold" on build 26790459);
+    //   * the cash shop - the classes of st/Shop.hx, whose bundles come from
+    //     the microtransaction offers (st.$ShopBundle.createFromOffer@10681
+    //     ops 1-13 price an offer quoted "cur_premium" in item ShopCurrency,
+    //     st.Shop.getCurrencyName@10604 names its currency after it, and the
+    //     window buys more of it with money, ui.win.ShopUI.buyHardCurrency@30119)
+    //     - names the PREMIUM currency: one bought with money, which nothing
+    //     here may ever count as a budget.
+    const itemString = new Map();      // string index -> item id
+    if (groups.item) code.strings.forEach((s, i) => { if (groups.item.has(s)) itemString.set(i, s); });
+    const itemGlobal = new Map();      // constant global -> item id
+    for (const c of code.constants ?? []) {
+      for (const f of c.fields ?? []) if (itemString.has(f)) itemGlobal.set(c.global, itemString.get(f));
+    }
+    const itemsNamedBy = (fn) => [...new Set(fn.ops.map((o) => (o.op === 'String' ? itemString.get(o.args[1])
+      : o.op === 'GetGlobal' ? itemGlobal.get(o.args[1]) : null)).filter(Boolean))];
+    const costFn = code.functions.find((fn) => code.nameOf(fn.findex) === 'ent.Element.getCost');
+    const shopCurrency = costFn ? { items: itemsNamedBy(costFn), at: `ent.Element.getCost@${costFn.findex}` } : null;
+    const premium = new Map();         // item id -> [function names]
+    for (const fn of code.functions) {
+      if (!/^st\.\$?Shop(Bundle)?\./.test(code.nameOf(fn.findex) ?? '')) continue;
+      for (const id of itemsNamedBy(fn)) (premium.get(id) ?? premium.set(id, []).get(id)).push(`${code.nameOf(fn.findex)}@${fn.findex}`);
+    }
+    out = {
+      read: true, why: null, by, paks: paks.size ? [...paks].sort() : null, worldLootCap,
+      serverBranch: readServerBranch(code), shopCurrency, premium,
+    };
   } catch (e) {
     out = none(`hlboot.dat could not be parsed (${e.message})`);
   }
   codeCache.set(key, out);
   return out;
+}
+
+// THE SERVER A STEAM BRANCH PLAYS ON. $Main.getServerBranch@18074
+// (Main.hx:774-788) turns the Steam beta name ($Main.get_branchName) into the
+// name of a server branch, and $HData.checkStatus@23008 ops 10-16 open a
+// Beta-gated row wherever that name is not "live". Not a table kept here: the
+// function is RUN, on every name it compares the beta name against and on one
+// it does not, with the client's debugging switch off (the shipped game's) -
+// on build 26790459 "public-test-branch" plays on "beta", "shiro" on "test",
+// "localisation" and "quality-assurance" on "quality-assurance", and every
+// other branch on "live". An op this small interpreter does not follow (a
+// call, arithmetic, anything but the compare-and-return the function is made
+// of) leaves the rule unread - null - and then only "live" is judged.
+function readServerBranch(code) {
+  const fn = code.functions.find((f) => code.nameOf(f.findex) === '$Main.getServerBranch');
+  if (!fn) return null;
+  const strOf = new Map();
+  for (const c of code.constants ?? []) {
+    const s = code.strings[c.fields?.[0]];
+    if (typeof s === 'string') strOf.set(c.global, s);
+  }
+  const run = (branchName) => {
+    const reg = new Map();
+    let i = 0;
+    for (let steps = 0; steps < 1000 && i < fn.ops.length; steps++) {
+      const o = fn.ops[i];
+      const A = o.args;
+      switch (o.op) {
+        case 'GetGlobal': reg.set(A[0], strOf.has(A[1]) ? { s: strOf.get(A[1]) } : { obj: true }); break;
+        case 'Field': reg.set(A[0], { flag: true }); break;
+        case 'Call0':
+          if (code.nameOf(A[1]) !== '$Main.get_branchName') return undefined;
+          reg.set(A[0], { s: branchName });
+          break;
+        case 'Mov': reg.set(A[0], reg.get(A[1])); break;
+        case 'JFalse': case 'JTrue':
+          // A switch of the client's own (Config.debugging), taken as off.
+          if (!reg.get(A[0])?.flag) return undefined;
+          if (o.op === 'JFalse') { i += 1 + A[1]; continue; }
+          break;
+        case 'JEq': case 'JNotEq': {
+          const a = reg.get(A[0])?.s, b = reg.get(A[1])?.s;
+          if (a == null || b == null) return undefined;
+          if ((a === b) === (o.op === 'JEq')) { i += 1 + A[2]; continue; }
+          break;
+        }
+        case 'JAlways': i += 1 + A[0]; continue;
+        case 'Ret': return reg.get(A[0])?.s;
+        case 'NullCheck': case 'Label': break;
+        default: return undefined;
+      }
+      i++;
+    }
+    return undefined;
+  };
+  const names = [...new Set(fn.ops.filter((o) => o.op === 'GetGlobal' && strOf.has(o.args[1])).map((o) => strOf.get(o.args[1])))];
+  const otherwise = run('\u0000(another branch)');
+  if (typeof otherwise !== 'string') return null;
+  const map = {};
+  for (const n of names) {
+    const v = run(n);
+    if (typeof v !== 'string') return null;
+    if (v !== otherwise) map[n] = v;
+  }
+  return { map, otherwise, at: `$Main.getServerBranch@${fn.findex}` };
+}
+
+/**
+ * The server branch an install on Steam branch `branch` plays on, by the rule
+ * read off the bytecode (readServerBranch). A server branch's own name is
+ * taken as it is. Null when the rule is unread and the name is not "live".
+ */
+export function serverBranchOf(rule, branch) {
+  if (branch == null || branch === 'live') return 'live';
+  if (!rule) return null;
+  const servers = new Set([rule.otherwise, ...Object.values(rule.map)]);
+  if (servers.has(branch)) return branch;
+  return rule.map[branch] ?? rule.otherwise;
 }
 
 // --- the schema walk ---------------------------------------------------------
@@ -284,7 +405,11 @@ function columnDef(cdb, sheetName, col) {
   return { def: col, sub: `${sheetName}@${col.name}` };
 }
 
-/** visit(targetSheet, value, path, holder) for every reference column in a row. */
+/**
+ * visit(targetSheet, value, path, holder, holderSheet) for every reference
+ * column in a row - `holderSheet` is the (nested) sheet the column belongs to,
+ * `element@props@shop` for a shop line's item.
+ */
 function walkRefs(cdb, sheetName, row, visit, path = '') {
   const sheet = cdb.sheets.get(sheetName);
   if (!sheet || !row || typeof row !== 'object') return;
@@ -296,7 +421,7 @@ function walkRefs(cdb, sheetName, row, visit, path = '') {
     const t = r.def.typeStr ?? '';
     const p = path ? `${path}.${col.name}` : col.name;
     if (t.startsWith('6:')) {
-      if (typeof v === 'string') visit(t.slice(2), v, p, row);
+      if (typeof v === 'string') visit(t.slice(2), v, p, row, sheetName);
     } else if (t === '8') {
       if (Array.isArray(v)) v.forEach((x, i) => walkRefs(cdb, r.sub, x, visit, `${p}[${i}]`));
     } else if (t === '17') {
@@ -307,13 +432,23 @@ function walkRefs(cdb, sheetName, row, visit, path = '') {
 
 const graphCache = new Map();
 
+// The item references that HAND an item over (see "A reference to an item is
+// not automatically a way to GET it" in buildSources).
+const GIVES = /(?:^|\.)(?:shop|lootItems|items|receiveItems|reward|itemList)\[\d+\]\.(?:item|kind)$|^parts\./;
+
 // What $HData.checkStatus decides for each release status, by NAME - see "the
 // two enums a gate is stated in" in buildSources for the read. A name not in
-// here is one the function was not read for, and is not judged.
+// here is one the function was not read for, and is not judged. The table is
+// the LIVE server's answer: Beta is the one status that depends on where the
+// game plays ($HData.checkStatus@23008 ops 10-16 open it wherever
+// $Main.getServerBranch answers anything but "live"), and the bench models
+// the live server whatever branch the install was downloaded from - a caller
+// that asks for another server (`{server}`, see serverBranchOf) gets its.
 const STATUS_OPEN = new Map([['Disabled', false], ['Development', false], ['Beta', false], ['Release', true]]);
 
 /** true (open), false (shut), or null for a status name nothing here judges. */
-export function releaseStatusOpens(name) {
+export function releaseStatusOpens(name, { server = 'live' } = {}) {
+  if (name === 'Beta' && server != null && server !== 'live') return true;
   return STATUS_OPEN.has(name) ? STATUS_OPEN.get(name) : null;
 }
 
@@ -335,8 +470,12 @@ export function worldLootTop(level, band, cap) {
   return top >= cap ? Infinity : top;
 }
 
-export function buildSources(cdb) {
-  const key = (cdb.meta?.cdbSha ?? '') + '|' + (cdb.meta?.game ?? '');
+/**
+ * @param server the server branch a Beta gate is judged for ("live" unless
+ *               asked - see STATUS_OPEN and serverBranchOf)
+ */
+export function buildSources(cdb, { server = 'live' } = {}) {
+  const key = (cdb.meta?.cdbSha ?? '') + '|' + (cdb.meta?.game ?? '') + '|' + server;
   if (cdb.meta?.cdbSha && graphCache.has(key)) return graphCache.get(key);
 
   const tables = cdb.sheets.has('lootTable') ? cdb.byId('lootTable') : new Map();
@@ -359,8 +498,10 @@ export function buildSources(cdb) {
   // the column that CARRIES the value - not from a sheet named here.
   //
   // $HData.checkStatus@21563, by NAME: null -> open; Disabled, Development ->
-  // closed; Beta -> `getServerBranch() != "live"`, so closed for the build
-  // Steam ships; Release -> open. The function's switch ends in a default
+  // closed; Beta -> `getServerBranch() != "live"`, so closed on the live
+  // server and open on every other (an install on Steam's public test branch
+  // plays on "beta" - judged here only when `server` asks for it); Release ->
+  // open. The function's switch ends in a default
   // `false`, but that is this build's answer to an index it has no case for.
   // An index this cdb gives no name, or a name the function was not read for,
   // is therefore NOT JUDGED here: reading it as shut withheld gear with the
@@ -392,7 +533,8 @@ export function buildSources(cdb) {
     if (v == null) return { judged: true, open: true, name: null };
     const { names, why } = statusNames(sheetName, colName);
     const name = names?.[v] ?? null;
-    if (STATUS_OPEN.has(name)) return { judged: true, open: STATUS_OPEN.get(name), name };
+    const opens = releaseStatusOpens(name, { server });
+    if (opens != null) return { judged: true, open: opens, name };
     return {
       judged: false, open: null, name,
       why: !names ? `and ${why}, so nothing names it`
@@ -502,10 +644,24 @@ export function buildSources(cdb) {
   // --- every reference, from both stores -----------------------------------
   const tableRefs = new Map();   // lootTable id -> [{...}]
   const itemRefs = new Map();    // item id -> [{...}] (anything but loot/craft)
-  const shops = [];              // {item, cost[], conds, level, npc, row, file, pak, level, gate}
+  const shops = [];              // one offer per item a merchant sells - see shopLines
+  const soldFrom = new Map();    // lootTable id -> [merchant keys] whose lines sell from it
   const unitLevels = new Map();  // unit id -> Set(level dir)
   const activities = new Map();  // level dir -> [{id, status, heroicStatus, file}]
   const push = (m, k, v) => { let a = m.get(k); if (!a) m.set(k, a = []); a.push(v); };
+  // Every SHAPE a row names an item or a loot table at - the store, the sheet
+  // and the path with its indices stripped - with how often and how many ids:
+  // what `acquisitionRecord` lays out, and how a new way of handing items out
+  // is seen at all (see SHAPES).
+  const shapes = new Map();
+  const tally = (store, sheet, target, value, path, holderSheet = null) => {
+    if (!((target === 'item' && items.has(value)) || (target === 'lootTable' && tables.has(value)))) return;
+    const k = shapeKey(store, sheet, path, target);
+    let s = shapes.get(k);
+    if (!s) shapes.set(k, s = { key: k, store, sheet, path: path.replace(/\[\d+\]/g, '[]'), target, holderSheet, refs: 0, ids: new Set() });
+    s.refs++;
+    s.ids.add(value);
+  };
   // A reference to an item is not automatically a way to GET it. Of the
   // columns typed as an item reference, these hand one over - a shop line, a
   // chest's lootItems, a dialog's gains / receiveItems, a completable's reward,
@@ -514,8 +670,11 @@ export function buildSources(cdb) {
   // (`carryItems`), an NPC's costume (`npcGear`), a text template (`inherit`)
   // or a recipe input. A reference of the second kind is kept as a `mention`:
   // it never makes an item "live", and it does stop this reader from calling
-  // the item unreleased, because it shows the row is wired to something.
-  const GIVES = /(?:^|\.)(?:shop|lootItems|items|receiveItems|reward|itemList)\[\d+\]\.(?:item|kind)$|^parts\./;
+  // the item unreleased, because it shows the row is wired to something
+  // (GIVES, at the top of the module: the acquisition record says by the same
+  // rule what each shape of reference is read as).
+  // ...and a merchant's own columns, which `shopLines` reads instead.
+  const SHOP_PATH = /^props\.(?:shop|shopList)\[\d+\]\./;
 
   // SCRIPTS name things too, and no schema types what a script says: a dialog
   // that calls a loot helper with a table id is a referrer the typed walk
@@ -524,22 +683,27 @@ export function buildSources(cdb) {
   // "mentioned" - never proof it drops, always enough to stop this reader
   // calling it dead.
   const scriptMentions = new Set();
-  const noteScript = (v) => {
+  const noteScript = (v, store, sheet) => {
     if (typeof v === 'string') {
       if (v.length < 12 || !v.includes('(')) return;
-      for (const m of v.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) if (tables.has(m[0])) scriptMentions.add(m[0]);
-    } else if (Array.isArray(v)) { for (const x of v) noteScript(x); }
-    else if (v && typeof v === 'object') { for (const k of Object.keys(v)) noteScript(v[k]); }
+      for (const m of v.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
+        if (!tables.has(m[0])) continue;
+        scriptMentions.add(m[0]);
+        tally(store, sheet, 'lootTable', m[0], '(script)');
+      }
+    } else if (Array.isArray(v)) { for (const x of v) noteScript(x, store, sheet); }
+    else if (v && typeof v === 'object') { for (const k of Object.keys(v)) noteScript(v[k], store, sheet); }
   };
 
   for (const sheet of cdb.raw.sheets) {
     if (sheet.name.includes('@')) continue;
-    if (sheet.name !== 'lootTable') for (const row of sheet.lines ?? []) noteScript(row);
-    // lootTable -> lootTable nesting and lootTable -> item lines are the graph
-    // itself, read below; craft outputs are their own source kind.
-    if (sheet.name === 'lootTable') continue;
+    if (sheet.name !== 'lootTable') for (const row of sheet.lines ?? []) noteScript(row, 'cdb', sheet.name);
     for (const row of sheet.lines ?? []) {
-      walkRefs(cdb, sheet.name, row, (target, value, path) => {
+      walkRefs(cdb, sheet.name, row, (target, value, path, holder, holderSheet) => {
+        tally('cdb', sheet.name, target, value, path, holderSheet);
+        // lootTable -> lootTable nesting and lootTable -> item lines are the
+        // graph itself, read below; craft outputs are their own source kind.
+        if (sheet.name === 'lootTable') return;
         if (target === 'lootTable' && tables.has(value)) {
           push(tableRefs, value, { where: 'cdb', sheet: sheet.name, id: row.id ?? null, path });
         } else if (target === 'item' && items.has(value) && value !== row.id && sheet.name !== 'craft') {
@@ -547,6 +711,102 @@ export function buildSources(cdb) {
         }
       });
     }
+  }
+  // The compiled code is a store too: a function that loads a loot table's id
+  // by literal (readCodeLiterals) is one more way it may be handed out. One
+  // shape for all of it - over a thousand functions load an id that is also a
+  // faction's or a unit's, so which function it is says nothing on its own.
+  for (const [id] of code.by) if (tables.has(id)) tally('code', 'functions', 'lootTable', id, '(literal)');
+
+  // --- what a merchant sells -------------------------------------------------
+  // The client's own copy of the shop, ported. ent.Element.getShopItems@7660
+  // (Element.hx:1403-1442) builds a merchant's list from its element row - the
+  // list the merchant window shows (ui.win.MerchantUI.init@27001 and
+  // ui.win.ShopComp.init@33232 call it), and the one a purchase is looked up in:
+  //   * every `props.shop` line, through the closure fn@35690 (Element.hx:1411):
+  //     the line's amount (1 when it states none), a copy of its `cost`, its
+  //     `conds` - and the level of the ITEM ROW (ops 14-15; the build of
+  //     2026-09-30 copied the line's own `level` there, and this one reads no
+  //     line level at all). A line that names a loot table (ops 35-90) sells
+  //     EVERY item that table names, its nested tables' included, with no
+  //     chance, condition or difficulty filter (the closure fn@35691); one
+  //     that names none sells its `item` (ops 91-95);
+  //   * every `props.shopList` entry (ops 97-158): the direct item lines of
+  //     its table only, at amount 1, with no price, condition or level;
+  //   * then lines that resolve to no item are dropped (ops 159-179), and each
+  //     is priced by ent.Element.getCost@7661 (Element.hx:1446-1449): the
+  //     stated `cost` when there is one, else round(item.sellPrice x amount x
+  //     multiplier) in the currency getCost names, the multiplier being the
+  //     row's `shopPriceMultiplier` or, when it states none,
+  //     Const.Items.BaseMerchantSellPriceMultiplier
+  //     (ent.Element.getSellPriceMultiplier@7662).
+  // The purchase itself, ent.Element.getBuyTransaction@7643 (Element.hx:
+  // 1066-1092), takes the offer's price as the export and, when the offer's
+  // level is above 0, makes the item through ent.Hero.makeLootItem at that
+  // level (ops 88-126: a loot record naming the rarity "Rare") - and
+  // imports it with no level of its own otherwise. So a bought piece stands at
+  // its row's level. INFERRED, not read: the server makes the item, and its
+  // copy of this code is not in the client.
+  // The conditions ent.Element.implInlineBuyItem@7681 holds a purchase to
+  // (Element.hx:1098-1120): an item flagged Unique is refused while the hero
+  // holds one (ops 20-36), and a line's `conds.reputation` is refused below
+  // that faction's reputation level (ops 68-91).
+  const shopCurrency = code.shopCurrency?.items?.length === 1 ? code.shopCurrency.items[0] : null;
+  const baseMultiplier = cdb.has('constant', 'BaseMerchantSellPriceMultiplier') ? cdb.constant('BaseMerchantSellPriceMultiplier') : null;
+  const uniqueBit = itemFlags.indexOf('Unique');
+  const expand = (tableId, seen = new Set()) => {
+    const out = [];
+    if (seen.has(tableId)) return out;
+    seen.add(tableId);
+    for (const l of tables.get(tableId)?.loot ?? []) {
+      if (l.item && items.has(l.item)) out.push({ item: l.item, table: tableId });
+      if (l.lootTable && tables.has(l.lootTable)) out.push(...expand(l.lootTable, seen));
+    }
+    return out;
+  };
+  /** The offers one merchant row makes, in the client's order. */
+  function shopLines(row) {
+    const p = row.props ?? {};
+    const lines = [];
+    for (const line of Array.isArray(p.shop) ? p.shop : []) {
+      if (!line || typeof line !== 'object') continue;
+      const each = line.lootTable != null
+        ? (tables.has(line.lootTable) ? expand(line.lootTable) : [])
+        : (items.has(line.item) ? [{ item: line.item, table: null }] : []);
+      for (const e of each) {
+        lines.push({
+          item: e.item, amount: line.amount ?? 1, authored: Array.isArray(line.cost) ? line.cost : null,
+          conds: line.conds ?? null, via: line.lootTable ?? null, from: e.table,
+          line: line.lootTable != null ? 'table' : 'item', rowLevel: true,
+        });
+      }
+    }
+    for (const entry of Array.isArray(p.shopList) ? p.shopList : []) {
+      for (const l of tables.get(entry?.lootTable)?.loot ?? []) {
+        if (!l.item || !items.has(l.item)) continue;
+        lines.push({ item: l.item, amount: 1, authored: null, conds: null, via: entry.lootTable, from: entry.lootTable, line: 'list', rowLevel: false });
+      }
+    }
+    const mult = p.shopPriceMultiplier ?? baseMultiplier;
+    return lines.map((l) => {
+      const it = items.get(l.item);
+      const stated = l.authored?.length ? l.authored : null;
+      // getCost: the stated cost, else the default price - which needs the
+      // currency getCost names and a multiplier, or it is not said.
+      const price = stated ? stated.map((c) => ({ kind: c?.kind ?? null, amount: c?.amount ?? 0 }))
+        : shopCurrency != null && mult != null ? [{ kind: shopCurrency, amount: Math.round((it?.sellPrice ?? 0) * l.amount * mult) }]
+          : null;
+      const level = l.rowLevel ? (it?.level ?? null) : null;
+      return {
+        ...l, price, defaultPrice: !stated,
+        priceWhy: price ? null : `priced by the game's default rule, and ${shopCurrency == null
+          ? `the currency it pays in is not read on this build (${code.shopCurrency ? `ent.Element.getCost names ${code.shopCurrency.items.length} items` : code.read ? 'no function ent.Element.getCost' : code.why})`
+          : 'no price multiplier is read (the merchant states none and the constant BaseMerchantSellPriceMultiplier is not in this data.cdb)'}`,
+        // The level a bought piece arrives at: its row's, when above 0.
+        arrives: level != null && level > 0 ? level : null,
+        unique: uniqueBit >= 0 && !!(((it?.flags ?? 0) >> uniqueBit) & 1),
+      };
+    });
   }
 
   // Which files are IN THE WORLD: a level's own tiles, and any template one of
@@ -569,8 +829,34 @@ export function buildSources(cdb) {
     };
     for (const r of prefabs.rows) reach(r.file);
 
+    // A merchant is keyed as prefabRecord keys a row: sheet and id, and the
+    // file as well where two shop rows share an id.
+    const shopRows = prefabs.rows.filter((r) => cdb.sheets.has(r.sheet)
+      && (Array.isArray(r.row.props?.shop) || Array.isArray(r.row.props?.shopList)));
+    const shopRowSet = new Set(shopRows);
+    const idCount = new Map();
+    for (const r of shopRows) idCount.set(`${r.sheet}:${r.row.id ?? '(unnamed)'}`, (idCount.get(`${r.sheet}:${r.row.id ?? '(unnamed)'}`) ?? 0) + 1);
+    const merchantKey = (r) => {
+      const base = `${r.sheet}:${r.row.id ?? '(unnamed)'}`;
+      return idCount.get(base) > 1 ? `${base} @ ${r.file}` : base;
+    };
+    // Who a merchant is, for the sentences: its own name or its NPC's - and,
+    // for a row placed from a template (`source`) that states neither, the
+    // template's (eight Guild Merchant and stable rows on build 26790459 set
+    // their own shop and leave the name and the NPC to WanderingMerchant.prefab
+    // and MountTamer.prefab).
+    const firstOfSheet = new Map();
+    for (const r of prefabs.rows) if (!firstOfSheet.has(`${r.file}|${r.sheet}`)) firstOfSheet.set(`${r.file}|${r.sheet}`, r);
+    const npcOf = (r) => r.row.props?.npc?.unit ?? (r.instanceOf ? firstOfSheet.get(`${r.instanceOf}|${r.sheet}`)?.row.props?.npc?.unit : null) ?? null;
+    const merchantName = (r) => {
+      const t = r.instanceOf ? firstOfSheet.get(`${r.instanceOf}|${r.sheet}`) : null;
+      const npc = npcOf(r);
+      return r.row.texts?.name ?? (r.row.props?.npc?.unit ? nameOf('unit', r.row.props.npc.unit) : null)
+        ?? t?.row.texts?.name ?? (npc ? nameOf('unit', npc) : null);
+    };
+
     for (const r of prefabs.rows) {
-      noteScript(r.row);
+      noteScript(r.row, 'prefab', r.sheet);
       if (!cdb.sheets.has(r.sheet)) continue;
       const levels = placedFiles.get(r.file) ?? new Set();
       // Every status below is one the scan above could judge - `prefabs.read`
@@ -585,24 +871,57 @@ export function buildSources(cdb) {
           heroicDeclared: r.row.props != null && 'heroicReleaseStatus' in r.row.props,
         });
       }
-      walkRefs(cdb, r.sheet, r.row, (target, value, path, holder) => {
+      // A merchant's lines are read the way the client reads them (shopLines),
+      // so none of what they name is walked as a reference below: a table a
+      // line sells from is a sale, not a drop, and a price is not a source.
+      const merchant = r.sheet === 'element' && shopRowSet.has(r) ? merchantKey(r) : null;
+      if (merchant) {
+        const npc = npcOf(r);
+        const name = merchantName(r);
+        for (const l of shopLines(r.row)) {
+          shops.push({ ...l, merchant, npc, name, ...at });
+          if (l.from) {
+            const by = soldFrom.get(l.from) ?? soldFrom.set(l.from, []).get(l.from);
+            if (!by.includes(merchant)) by.push(merchant);
+          }
+        }
+      }
+      walkRefs(cdb, r.sheet, r.row, (target, value, path, holder, holderSheet) => {
+        tally('prefab', r.sheet, target, value, path, holderSheet);
+        if (merchant && SHOP_PATH.test(path)) return;
         if (target === 'lootTable' && tables.has(value)) push(tableRefs, value, { ...at, path });
         else if (target === 'unit' && units.has(value)) {
           for (const l of levels) { let s = unitLevels.get(value); if (!s) unitLevels.set(value, s = new Set()); s.add(l); }
         } else if (target === 'item' && items.has(value)) {
-          // A shop line is `{item, cost[], level, conds}`; its `cost[].kind` is
-          // an item reference too, and a price is not a source.
-          if (/\.cost\[\d+\]\.kind$/.test(path)) return;
-          if (/(^|\.)shop\[\d+\]\.item$/.test(path)) {
-            shops.push({
-              item: value, cost: holder.cost ?? [], conds: holder.conds ?? null, level: holder.level ?? null,
-              npc: r.row.props?.npc?.unit ?? null, ...at,
-            });
-          } else push(itemRefs, value, { ...at, path, gives: GIVES.test(path) });
+          push(itemRefs, value, { ...at, path, gives: GIVES.test(path) });
         }
       });
     }
   }
+  const shopsByItem = new Map();
+  for (const s of shops) push(shopsByItem, s.item, s);
+  const shopsOf = (itemId) => shopsByItem.get(itemId) ?? [];
+  // The currencies an offer can ask for, and which of them the cash shop's
+  // code names: a premium one is bought with money, and is marked wherever it
+  // is printed so that nothing downstream counts it as something to spend.
+  const premiumOf = (id) => code.premium?.has(id) ?? false;
+  const priceWords = (price) => price.map((c) => `${c.amount} ${nameOf('item', c.kind)}${premiumOf(c.kind) ? ' (premium: bought with money)' : ''}`).join(' + ');
+  // What shuts a gate, by the rule that shuts it - Beta is shut on the live
+  // server only, and the branch Steam installs that plays elsewhere is named
+  // from the bytecode's own rule.
+  const betaBranch = Object.entries(code.serverBranch?.map ?? {}).find(([, s]) => s === 'beta')?.[0] ?? null;
+  const gateWords = (g) => (g.name === 'Beta'
+    ? `Beta-gated: shut on the live server and open on every other${betaBranch ? ` (Steam's ${betaBranch} plays on "beta")` : ''}`
+      + (server !== 'live' ? `, and this is judged for "${server}"` : '')
+    : `${g.name}-gated`);
+  /** One offer, as a sentence: who, for what, from which line, on what condition. */
+  const offerWords = (s) => {
+    const who = s.name ?? s.id ?? 'a merchant';
+    const rep = s.conds?.reputation;
+    return `${who} sells it${s.price?.length ? ` for ${priceWords(s.price)}` : ' (at a price this build does not let the bench read)'}`
+      + (s.line === 'table' ? ` (a line selling all of loot table ${s.via})` : s.line === 'list' ? ` (its shop list, from loot table ${s.via})` : '')
+      + (rep ? ` at ${nameOf('faction', rep.faction)} reputation ${rep.level}` : '');
+  };
 
   // --- is Heroic open where this boss stands -------------------------------
   // The dungeon's activity row carries `heroicReleaseStatus`, and both gates on
@@ -698,7 +1017,13 @@ export function buildSources(cdb) {
       else if (!p.known) {
         res.known = false;
         res.why.push(`table ${parent} holds it and could not be judged${p.why.length ? ` (${p.why[0]})` : ''}`);
-      }
+      } else res.why.push(`table ${parent} holds it, and ${p.why[0] ?? 'nothing hands that table out'}`);
+    }
+    // A table a merchant's line sells from is named - by a sale, which is no
+    // drop (shopLines): what the merchant sells is its own source, and the
+    // table hands nothing out through it.
+    if (!res.live && soldFrom.has(id)) {
+      res.why.push(`only a merchant sells from it (${soldFrom.get(id).map((m) => shops.find((s) => s.merchant === m)?.name ?? m).join(', ')}) - a sale, which is no drop`);
     }
     // No prefab read means a chest or a crate that names this table is
     // invisible - so "nothing names it" cannot be said. The same goes for the
@@ -711,7 +1036,7 @@ export function buildSources(cdb) {
       res.known = false;
       res.why.push(`compiled code names it (${code.by.get(id).slice(0, 2).join(', ')}), and what that code does with it is not read`);
     }
-    if (!res.live && res.known && !refs.length && !(nestedIn.get(id) ?? []).length) {
+    if (!res.live && res.known && !refs.length && !(nestedIn.get(id) ?? []).length && !soldFrom.has(id)) {
       if (scriptMentions.has(id)) {
         res.known = false;
         res.why.push('a script mentions it, and what a script does with a loot table is not read');
@@ -787,12 +1112,20 @@ export function buildSources(cdb) {
       live('row', ref.sheet === 'unit' ? `${nameOf('unit', ref.id)} carries it`
         : `${ref.sheet} ${ref.id ?? ''} gives it`.replace(/\s+/g, ' '));
     }
-    for (const s of shops.filter((x) => x.item === itemId)) {
-      const who = s.npc ? nameOf('unit', s.npc) : (s.id ?? 'a merchant');
-      const price = (s.cost ?? []).map((c) => `${c.amount ?? 1} ${nameOf('item', c.kind)}`).join(' + ');
+    for (const s of shopsOf(itemId)) {
+      const who = s.name ?? s.id ?? 'a merchant';
       if (!s.placed) unjudged.push(`${who} sells it in ${s.file}, and no level places that prefab`);   // see judgeTable
-      else if (!s.gate.open) dead.push(`${who} sells it, and that merchant is ${s.gate.name}-gated (not on the live branch)`);
-      else sources.push({ kind: 'shop', how: `${who} sells it${price ? ` for ${price}` : ''}`, npc: s.npc, cost: s.cost, floor: s.level ?? null, live: true });
+      else if (!s.gate.open) dead.push(`${who} sells it, and that merchant is ${gateWords(s.gate)}`);
+      else {
+        // The level the bought piece arrives at is its row's (shopLines), so
+        // that is the floor this source states - and its ceiling, since the
+        // purchase makes it there and nowhere else. A row with no level is
+        // imported with none of its own, and states neither.
+        sources.push({
+          kind: 'shop', how: offerWords(s), npc: s.npc, merchant: s.merchant, cost: s.price ?? [], conds: s.conds,
+          floor: s.arrives, ...(s.arrives != null ? { ceiling: s.arrives } : {}), live: true,
+        });
+      }
     }
     for (const line of lootLines.get(itemId) ?? []) {
       const t = judgeTable(line.table, stack);
@@ -846,6 +1179,11 @@ export function buildSources(cdb) {
           : m ? `${m.sheet} ${m.id ?? ''} names it (${m.path}), which is not a source this reader understands`.replace(/\s+/g, ' ')
             : 'no source row names it - handed out by code, or not at all',
       };
+      // NOTHING names it, on a whole search: no source, no shut source, no
+      // mention, no function. What a candidate list may withhold a row with
+      // no name of its own for (catalog.mjs withheld).
+      res.noSource = !sources.length && !dead.length && !unjudged.length && !mentions.length && !inCode
+        && code.read && prefabs.read;
     }
     res.unjudged = [...new Set(unjudged)];
     // The lowest level an instance can exist at: defined only when EVERY
@@ -886,7 +1224,16 @@ export function buildSources(cdb) {
     heroicOf,
     tableState: (id) => judgeTable(id),
     tableRefs: (id) => tableRefs.get(id) ?? [],
-    shopsFor: (itemId) => shops.filter((s) => s.item === itemId),
+    // What the merchants sell, one offer per item a line hands over (shopLines):
+    // {item, merchant, name, npc, file, placed, gate, price [{kind, amount}] |
+    // null, defaultPrice, priceWhy, amount, conds, unique, via, line, arrives}.
+    offers: (itemId = null) => (itemId == null ? shops : shopsOf(itemId)),
+    shopsFor: (itemId) => shopsOf(itemId),
+    offerWords, gateWords,
+    premium: (id) => premiumOf(id),
+    server,
+    // Every shape a row names an item or a loot table at (see SHAPES).
+    shapes: () => [...shapes.values()],
     checkStatus,
   };
   if (cdb.meta?.cdbSha) graphCache.set(key, api);
@@ -1010,4 +1357,308 @@ export function prefabRecord(cdb) {
   }
   const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
   return { read: true, statusEnum, gates: sorted(gates), shops: sorted(shops), levels, names: sorted(names) };
+}
+
+// --- every way to obtain an item, side by side --------------------------------
+// A SHAPE is where a row names an item or a loot table: the store (data.cdb,
+// the level files, a script, the compiled code), the sheet and the path, with
+// its indices stripped - `prefab element.props.shop[].lootTable -> lootTable`.
+// What the reader does with a shape follows from rules (`readAs`), and a rule
+// that fits a shape is not proof the game uses it that way: the build of
+// 2026-11-20 added that very shape - a merchant's line selling every item of a
+// loot table - and the generic rule filed the 24 items behind it as a drop,
+// merchant and price gone. So the shapes somebody has read the game's code for
+// are listed here, and any other is reported as a way of obtaining items
+// nobody has checked, the day it appears - a new sheet, a new column, a new
+// structure in the level files. A shape is added here once the code that uses
+// it is read, with what was read.
+const REVIEWED = new Set([
+  // A merchant's lines: shopLines, read off ent.Element.getShopItems@7660 -
+  // the shop list too, which no row of build 26790459 uses.
+  'prefab element.props.shop[].item -> item',
+  'prefab element.props.shop[].lootTable -> lootTable',
+  'prefab element.props.shopList[].lootTable -> lootTable',
+  // Prices: what an offer, a dialog's choice, an interaction or a completable
+  // asks for - never a source.
+  'prefab element.props.shop[].cost[].kind -> item',
+  'prefab element.dialog[].choices[].props.cost[].kind -> item',
+  'prefab element.props.interactible.cost[].item -> item',
+  'cdb item.props.completable.require[].kind -> item',
+  // The loot graph, and what names a table as something that drops (each
+  // judged by its referrer: a unit's kill, a container, a chest, a reward).
+  'cdb lootTable.loot[].item -> item',
+  'cdb lootTable.loot[].lootTable -> lootTable',
+  'cdb unit.props.lootTable -> lootTable',
+  'cdb unit.props.bossLootTable -> lootTable',
+  'cdb unit.props.heroicLootTable -> lootTable',
+  'cdb unitType.lootTable -> lootTable',
+  'cdb item.props.gainItem.lootTable -> lootTable',
+  'cdb craft.loot -> lootTable',
+  'cdb gatherable.hitLoot -> lootTable',
+  'cdb gatherable.props.affixes[].gains.lootTable -> lootTable',
+  'cdb types.props.gains.lootTable -> lootTable',
+  'cdb types.props.gains.lootTables[].ref -> lootTable',
+  'prefab element.props.lootTable -> lootTable',
+  'prefab element.dialog[].choices[].props.gains.lootTable -> lootTable',
+  'prefab activity.props.lootTable -> lootTable',
+  'prefab activity.props.dungeon.heroicLootTable -> lootTable',
+  'prefab activity.props.gains.lootTables[].ref -> lootTable',
+  // What hands an item over outright, and what a recipe makes.
+  'prefab element.props.lootItems[].item -> item',
+  'prefab element.dialog[].choices[].props.gains.items[].item -> item',
+  'prefab element.dialog[].choices[].props.receiveItems[].kind -> item',
+  'cdb ach.reward.items[].item -> item',
+  'cdb item.props.completable.reward[].kind -> item',
+  'cdb types.props.gains.items[].item -> item',
+  'cdb types.props.itemList[].item -> item',
+  'cdb unit.parts.gear[].ref -> item',
+  'cdb unit.parts.offhand -> item',
+  'cdb unit.parts.weapons[].ref -> item',
+  'cdb craft.item -> item',
+  // Wired to an item without handing it over: a recipe's input and the item
+  // that unlocks it, a text template, a costume, a dialog's condition.
+  'cdb craft.input[].item -> item',
+  'cdb craft.unlockSource -> item',
+  'cdb item.texts.inherit -> item',
+  'cdb skill.props.status.skinOverride.gear[].item -> item',
+  'prefab element.dialog[].choices[].visibleConds.carryItems[].kind -> item',
+  ...['back', 'bodyArmor', 'boots', 'gloves', 'helmet', 'offhandWeapon', 'pants', 'shoulders', 'weapon', 'weapon2']
+    .map((slot) => `prefab element.props.npc.npcGear.${slot} -> item`),
+]);
+
+/** The key of a shape: store, sheet and the path with its indices stripped. */
+export function shapeKey(store, sheet, path, target) {
+  const p = String(path).replace(/\[\d+\]/g, '[]');
+  return `${store} ${p.startsWith('(') ? `${sheet} ${p}` : `${sheet}.${p}`} -> ${target}`;
+}
+
+/**
+ * What buildSources makes of a shape, by its own rules: an `offer` (a
+ * merchant's line), a `price`, a `loot` referrer (the table drops when the
+ * referrer is alive), the `loot-graph` itself, `gives` (hands the item over),
+ * `craft` (a recipe's output), a `mention` (wired to it, handing nothing
+ * over), or a table a `script` or the compiled `code` names (never proof, and
+ * enough to stop a table being called dead).
+ */
+export function readAs({ store, sheet, path, target }) {
+  if (store === 'code') return 'code';
+  if (path === '(script)') return 'script';
+  if (store === 'prefab' && sheet === 'element' && /^props\.(?:shop|shopList)\[\]\./.test(path)) {
+    return /\.cost\[\]\.kind$/.test(path) ? 'price' : 'offer';
+  }
+  if (store === 'cdb' && sheet === 'lootTable') return 'loot-graph';
+  if (target === 'lootTable') return 'loot';
+  if (store === 'cdb' && sheet === 'craft') return path === 'item' ? 'craft' : 'mention';
+  return GIVES.test(path.replace(/\[\]/g, '[0]')) ? 'gives' : 'mention';
+}
+
+// The columns of a merchant's line the shop reader reads (shopLines), by the
+// nested sheet they sit in. Any other column there is one the client's shop
+// code does not read on the build it was ported from - `level`, on build
+// 26790459, whose getShopItems takes the item row's level instead - and a NEW
+// one is a price, a limit or a condition a purchase may now be held to.
+const OFFER_COLUMNS_READ = {
+  'element@props@shop': ['item', 'lootTable', 'amount', 'cost', 'conds'],
+  'element@props@shop@cost': ['kind', 'amount'],
+  'element@props@shop@conds': ['reputation'],
+  'element@props@shop@conds@reputation': ['faction', 'level'],
+  'element@props@shopList': ['lootTable'],
+};
+
+// Rows whose id reads like a developer's scratch entry. They ship in data.cdb
+// like everything else and, unflagged, become candidates the optimiser offers.
+export const DEV_ROW = /^test$|(^|_)test(r|_delete)?$|_Test$|^TODO_|^infusion_test/i;
+
+/** A row the candidate lists hold back for its id (DEV_ROW) - a TODO_ row is a live one waiting for its final id. */
+export const isDevRow = (id) => !/^TODO_/.test(String(id)) && DEV_ROW.test(String(id));
+
+/**
+ * Every way this install hands an item out, laid side by side - for whoever
+ * plans to obtain one (a session that buys gear), for `bench shops`, and, in
+ * the compact form of acquisitionPrint, for the drift fingerprint.
+ *
+ * @param branch the branch the offers are judged for: a server branch
+ *               ("live", "beta") or a Steam branch ("public-test-branch"),
+ *               placed on a server by the bytecode's own rule. Unstated, the
+ *               live server - whatever branch the install came from.
+ * @returns {read, branch, shapes[], offerColumns, merchants[], offers[],
+ *           currencies[], items}
+ *   shapes      {key, store, sheet, path, target, readAs, reviewed, refs, ids}
+ *   merchants   {key, id, name, npc, file, placed, gate, multiplier, offers}
+ *   offers      {item, itemName, merchant, merchantName, price[{currency,
+ *               name, amount, premium}] | null, defaultPrice, amount, line,
+ *               via, conditions {reputation, unique, release}, arrives,
+ *               open, why}
+ *   currencies  {id, name, premium, premiumBy[], offers, earned}
+ *   items       per stat-bearing row: {state, floor, ceiling, kinds[]}
+ */
+export function acquisitionRecord(cdb, { branch = null } = {}) {
+  const items = cdb.byId('item');
+  const tables = cdb.sheets.has('lootTable') ? cdb.byId('lootTable') : new Map();
+  const code = readCodeLiterals(cdb.meta?.game ?? null, { lootTable: new Set(tables.keys()), item: new Set(items.keys()) });
+  const placed = serverBranchOf(code.serverBranch ?? null, branch);
+  const server = placed ?? 'live';
+  const src = buildSources(cdb, { server });
+  const nameOf = (sheet, id) => {
+    const r = cdb.sheets.has(sheet) ? cdb.byId(sheet).get(id) : null;
+    return r?.texts?.name ?? r?.name ?? id;
+  };
+  const shapes = src.shapes().map((s) => ({
+    key: s.key, store: s.store, sheet: s.sheet, path: s.path, target: s.target,
+    readAs: readAs(s), reviewed: REVIEWED.has(s.key) || s.store === 'code' || s.path === '(script)',
+    refs: s.refs, ids: s.ids.size, holderSheet: s.holderSheet,
+  })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  // The schema of every sheet an offer's columns sit in, nested ones too, and
+  // which of their columns the shop reader leaves unread.
+  const offerSheets = new Set(Object.keys(OFFER_COLUMNS_READ));
+  for (const s of shapes) if (s.readAs === 'offer' || (s.readAs === 'price' && s.store === 'prefab' && s.sheet === 'element')) if (s.holderSheet) offerSheets.add(s.holderSheet);
+  const offerColumns = {};
+  for (const [name, sheet] of cdb.sheets) {
+    if (![...offerSheets].some((o) => name === o || name.startsWith(`${o}@`))) continue;
+    const read = new Set(OFFER_COLUMNS_READ[name] ?? []);
+    offerColumns[name] = {
+      cols: (sheet.columns ?? []).map((c) => `${c.name}:${c.typeStr ?? ''}${c.structRef ? `<${c.structRef}` : ''}`).join(' '),
+      unread: (sheet.columns ?? []).map((c) => c.name).filter((c) => !read.has(c)),
+    };
+  }
+  const offers = src.offers().map((s) => ({
+    item: s.item, itemName: nameOf('item', s.item),
+    merchant: s.merchant, merchantName: s.name ?? s.id ?? null, npc: s.npc, file: s.file,
+    price: s.price ? s.price.map((c) => ({ currency: c.kind, name: c.kind == null ? null : nameOf('item', c.kind), amount: c.amount, premium: src.premium(c.kind) })) : null,
+    priceWhy: s.priceWhy, defaultPrice: s.defaultPrice, amount: s.amount, line: s.line, via: s.via,
+    conditions: {
+      reputation: s.conds?.reputation ? { faction: s.conds.reputation.faction, name: nameOf('faction', s.conds.reputation.faction), level: s.conds.reputation.level ?? null } : null,
+      // Any other condition a line states is kept as written - the reader has
+      // no rule for it (implInlineBuyItem reads `reputation` alone).
+      other: s.conds ? Object.keys(s.conds).filter((k) => k !== 'reputation' && s.conds[k] != null) : [],
+      unique: s.unique,
+      release: { status: s.gate?.name ?? null, open: s.gate?.open ?? null },
+    },
+    arrives: { level: s.arrives, inferred: true },
+    placed: s.placed, open: !!(s.placed && s.gate?.open),
+    why: s.placed && s.gate?.open ? src.offerWords(s) : !s.placed ? `${s.name ?? s.id} sells it in ${s.file}, and no level places that prefab` : `${s.name ?? s.id} sells it, and that merchant is ${src.gateWords(s.gate)}`,
+  }));
+  const merchants = new Map();
+  for (const s of src.offers()) {
+    const m = merchants.get(s.merchant) ?? merchants.set(s.merchant, {
+      key: s.merchant, id: s.id, name: s.name ?? null, npc: s.npc, file: s.file, placed: s.placed,
+      gate: { status: s.gate?.name ?? null, open: s.gate?.open ?? null }, offers: 0, open: 0,
+    }).get(s.merchant);
+    m.offers++;
+    if (s.placed && s.gate?.open) m.open++;
+  }
+  // The currencies offers ask for, and every one the cash shop's code names -
+  // listed even when no offer asks for it, so that the record always says
+  // which one is premium.
+  const currencies = new Map();
+  const currency = (id) => currencies.get(id) ?? currencies.set(id, {
+    id, name: nameOf('item', id), premium: src.premium(id), premiumBy: code.premium?.get(id) ?? [],
+    offers: 0, earned: !!items.get(id)?.props?.currency,
+  }).get(id);
+  for (const o of offers) for (const c of o.price ?? []) if (c.currency != null) currency(c.currency).offers++;
+  for (const id of code.premium?.keys() ?? []) currency(id);
+  // The stat-bearing rows (they carry aptitudes, or are augments: a type
+  // under an Augment* type with targets, as the catalog reads it), and how
+  // each is obtained - what the drift record diffs, whatever input moved it.
+  const types = cdb.sheets.has('itemType') ? cdb.byId('itemType') : new Map();
+  const augmentType = (typeId) => {
+    for (let t = types.get(typeId), n = 0; t && n < 64; t = types.get(t.inherit), n++) {
+      if (String(t.id).startsWith('Augment') && (t.props?.augmentTargets ?? []).length) return true;
+    }
+    return false;
+  };
+  const itemStates = {};
+  for (const it of cdb.lines('item')) {
+    if (typeof it.id !== 'string' || !it.id) continue;
+    if (!(it.aptitudes ?? []).length && !augmentType(it.type)) continue;
+    const r = src.release(it.id);
+    itemStates[it.id] = {
+      state: r.state, floor: r.floor ?? null, ceiling: r.ceiling === Infinity ? 'any' : (r.ceiling ?? null),
+      kinds: [...new Set(r.sources.map((x) => x.kind))].sort(),
+    };
+  }
+  return {
+    read: { levels: src.prefabs.read, levelsWhy: src.prefabs.read ? null : src.prefabs.why, code: src.code.read, codeWhy: src.code.read ? null : src.code.why },
+    branch: {
+      asked: branch, server, rule: code.serverBranch ?? null,
+      why: placed == null ? `"${branch}" could not be placed on a server - the bytecode's branch rule is unread (${code.read ? `no $Main.getServerBranch this reader can follow` : code.why}) - so the live server is judged` : null,
+    },
+    shapes, offerColumns,
+    merchants: [...merchants.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
+    offers,
+    currencies: [...currencies.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+    items: itemStates,
+  };
+}
+
+// The record as the drift fingerprint keeps it: small, and with no game
+// number in it - each shape by what it is read as, each offer by a hash,
+// each stat-bearing row by its state, floor and source kinds. `v` is the
+// version of this reader: a record another version wrote is not diffed
+// (what moved would be the reader, not the game).
+const ACQUISITION_VERSION = 1;
+export function acquisitionPrint(rec) {
+  if (!rec) return null;
+  const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  const shapes = {};
+  for (const s of rec.shapes) shapes[s.key] = `${s.readAs}${s.reviewed ? '' : ' (unreviewed)'}:${s.ids}`;
+  const offerColumns = {};
+  for (const [name, c] of Object.entries(rec.offerColumns)) offerColumns[name] = c.cols;
+  const merchants = {}, names = {};
+  for (const o of rec.offers) {
+    const m = merchants[o.merchant] ??= {};
+    let k = o.item;
+    for (let n = 2; k in m; n++) k = `${o.item}#${n}`;
+    // A trailing "!" marks an offer priced in a premium currency.
+    m[k] = short(JSON.stringify([o.price, o.amount, o.line, o.via, o.conditions, o.arrives.level, o.placed]))
+      + ((o.price ?? []).some((c) => c.premium) ? '!' : '');
+  }
+  for (const m of rec.merchants) if (m.name) names[m.key] = m.name;
+  const currencies = {};
+  for (const c of rec.currencies) currencies[c.id] = c.premium ? 'premium' : c.earned ? 'earned' : 'other';
+  // The rows by how they are obtained - "state|floor|ceiling|kinds" -> ids -
+  // since a few dozen such ways cover all of them.
+  const items = {};
+  for (const [id, s] of Object.entries(rec.items)) {
+    const way = `${s.state}|${s.floor ?? '-'}|${s.ceiling ?? '-'}|${s.kinds.join(',')}`;
+    items[way] = items[way] ? `${items[way]} ${id}` : id;
+  }
+  for (const way of Object.keys(items)) items[way] = items[way].split(' ').sort().join(' ');
+  return {
+    v: ACQUISITION_VERSION,
+    read: { levels: rec.read.levels, code: rec.read.code },
+    server: rec.branch.server,
+    shapes: sorted(shapes), offerColumns: sorted(offerColumns),
+    merchants: sorted(Object.fromEntries(Object.entries(merchants).map(([k, v]) => [k, sorted(v)]))),
+    gates: sorted(Object.fromEntries(rec.merchants.map((m) => [m.key, `${m.gate.status ?? '(none)'}${m.placed ? '' : ' (not placed)'}`]))),
+    names: sorted(names), currencies: sorted(currencies), items: sorted(items),
+  };
+}
+
+/** acquisitionPrint(acquisitionRecord(cdb)), or null when the data has no item sheet to read. */
+export function acquisitionPrintOf(cdb) {
+  if (!cdb?.sheets?.has?.('item')) return null;
+  return acquisitionPrint(acquisitionRecord(cdb));
+}
+
+/**
+ * The top-level sheets whose columns - nested and borrowed ones included - can
+ * name an item or a loot table: every sheet buildSources walks for a source,
+ * read off the schema the way walkRefs reads it. Outside the sheets the drift
+ * fingerprint tracks row by row, these are not "sheets nothing reads".
+ */
+export function referenceSheets(cdb) {
+  const reaches = (sheetName, seen) => {
+    if (seen.has(sheetName)) return false;
+    seen.add(sheetName);
+    for (const col of cdb.sheets.get(sheetName)?.columns ?? []) {
+      const r = columnDef(cdb, sheetName, col);
+      if (!r) continue;
+      const t = r.def.typeStr ?? '';
+      if (t === '6:item' || t === '6:lootTable') return true;
+      if ((t === '8' || t === '17') && reaches(r.sub, seen)) return true;
+    }
+    return false;
+  };
+  return new Set([...(cdb.sheets?.keys() ?? [])].filter((name) => !name.includes('@') && reaches(name, new Set())));
 }

@@ -41,6 +41,8 @@ export const FLAGS = {
   pin: many, 'no-augment': many, skills: many, rune: many, talent: many, 'talent-points': one,
   stars: one, rarity: one, 'rarity-cap': one, 'no-rarity-roll': one, drops: one,
   exclude: one, 'include-all': one, infusions: one, 'infusion-stat': one,
+  // `bench shops`: the server the offers are judged for
+  branch: one,
   'class-skills': one, rank: one,
   // the question
   goal: one, weight: many, mix: one, slot: one, all: one,

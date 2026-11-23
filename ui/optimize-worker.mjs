@@ -199,9 +199,10 @@ async function main() {
     const leftOut = new Map();
     for (const [slotId, rows] of withheldItems(engine, { aptitude: cls.aptitude, level: result.loadout.level })) {
       for (const r of rows) {
-        // Re-admitted rows were searched; a row that only exists above the
-        // character never is.
-        if (r.kind === 'unreleased' && options.includeUnreleased === true) continue;
+        // Re-admitted rows were searched (includeUnreleased takes back every
+        // row the catalog holds back - catalog.mjs withheld); a row that only
+        // exists above the character never is.
+        if (r.kind !== 'level' && options.includeUnreleased === true) continue;
         const e = leftOut.get(r.item.id)
           ?? { id: r.item.id, name: r.item.name, rarity: r.item.rarity, slots: [], kind: r.kind, why: r.why };
         e.slots.push(slotId);

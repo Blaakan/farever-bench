@@ -223,14 +223,18 @@ export function factionName(cdb, id) {
  * WHAT THE CANDIDATE LISTS LEAVE OUT, AND ON WHAT EVIDENCE.
  *
  * `cat.candidates` - which the picker's catalog and the search both list from
- * - withholds two kinds of row a character of this class and level could
+ * - withholds four kinds of row a character of this class and level could
  * otherwise be handed, and a filter nobody can see is a filter nobody can
- * check. So the same two tests are asked here, by the catalog's own readers,
+ * check. So the same tests are asked here, by the catalog's own readers,
  * and each row comes back with the reader's own sentence:
  *
  *   unreleased  `cat.release(item).state` - nothing in this install hands the
  *               row out (sources.mjs searched the cdb, every level file and
  *               the compiled code for a source and found none that is open);
+ *   dev         its id reads like a developer's dev/test row (catalog.mjs
+ *               withheld, by sources.mjs DEV_ROW);
+ *   nameless    it has no name of its own and nothing in the install names
+ *               it (catalog.mjs withheld);
  *   level       `cat.minInstanceLevel(item)` is above the character - every
  *               open source of the row makes it at that level, so no copy the
  *               character could wear exists (catalog.mjs has the reads: a
@@ -241,9 +245,9 @@ export function factionName(cdb, id) {
  * the equip gate every list has always applied) - that is not withholding, it
  * is the level requirement printed on the item.
  *
- * The two are asked in `cat.candidates`' own order, so a row has one reason.
+ * They are asked in `cat.candidates`' own order, so a row has one reason.
  *
- * @returns Map(slotId -> [{ item, kind: 'unreleased'|'level', floor, why }])
+ * @returns Map(slotId -> [{ item, kind: 'unreleased'|'dev'|'nameless'|'level', floor, why }])
  */
 export function withheldItems(engine, { aptitude, level }) {
   const { cat } = engine;
@@ -272,10 +276,10 @@ export function withheldReason(cat, item, level) {
       why: `a copy of it only exists at level ${floor} - every source of it makes it there (${rel.why})`,
     };
   }
-  if (rel.state === 'unreleased') {
-    return { kind: 'unreleased', floor: null, why: `nothing in this install hands it out - ${rel.why}` };
-  }
-  return null;
+  // Nothing hands it out, a dev/test row, a nameless row nothing names: the
+  // catalog's own rule (catalog.mjs withheld), with its sentence.
+  const held = cat.withheld(item);
+  return held ? { kind: held.kind, floor: null, why: held.why } : null;
 }
 
 // A damage row's icon: the row id is a skill row for casts and a STATUS row
