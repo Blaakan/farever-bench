@@ -34,24 +34,31 @@
 // would be copied and left out, with sizes, and writes nothing.
 //
 // Refused, with nothing written: a target that exists, or the same build and
-// manifest already held under another date; a source Steam is not done with
-// (an update queued, running or paused, a branch switch); a source whose
-// build or manifest cannot be told - unless --buildid and --manifest say it,
-// for a download_depot folder (no app manifest stands above one; a value
-// that contradicts Steam's is refused); a --to inside the install, inside
-// any steamapps folder above it, inside Steam's own folder or inside a git
-// work tree - where the path really is, a junction or a link followed; too
-// little free space.
+// manifest already held under another date; a copy of that build and
+// manifest that never finished (a <name>.partial folder, under any date); a
+// source Steam is not done with (an update queued, running or paused, a
+// branch switch); a source whose build or manifest cannot be told - unless
+// --buildid and --manifest say it, for a download_depot folder (no app
+// manifest stands above one; a value that contradicts Steam's is refused); a
+// --to inside the install, inside any steamapps folder above it, inside
+// Steam's own folder or inside a git work tree - where the path really is, a
+// junction or a link followed; too little free space.
 //
-// The copy is checked: every file is read back against the hash taken while
-// it was copied, every source file against the size and time it had before,
-// the folder is held to isGameDir (what FAREVER_DIR needs) and loaded by
-// src/cdb.mjs, and Steam's state is read again after. Nothing is ever
-// deleted, moved or changed - a copy that fails a check stays where it is,
-// says why, and exits 1.
+// The copy is made in <name>.partial/ and checked there: every file is read
+// back against the hash taken while it was copied, every source file against
+// the size and time it had before, the folder is held to isGameDir (what
+// FAREVER_DIR needs) and loaded by src/cdb.mjs, and Steam's state is read
+// again after. Only when every check has passed and custody.json is written
+// is the folder renamed to <name>/: a copy that was stopped half way passes
+// isGameDir and loadCdb as soon as its first files are in, and FAREVER_DIR
+// and `bench update --against` must never be handed one as a build kept
+// whole. That rename is the one move made, of the folder custody made
+// itself; nothing is ever deleted or changed. A copy that fails keeps its
+// .partial name, says why, and exits 1, and the next run will not start
+// beside it.
 // ---------------------------------------------------------------------------
 
-import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { findGame, isGameDir } from '../src/lib/game.mjs';
 import { steamState } from '../src/lib/steam.mjs';
@@ -71,6 +78,25 @@ function usage(msg) {
   console.error(`custody: ${msg}`);
   console.error(USAGE);
   process.exit(2);
+}
+
+// Gives the finished copy its name: true, or why it could not. Windows will
+// not rename a folder while a file in it is open - a virus scanner reading
+// what was just written, an indexer - so a refusal of that kind is tried
+// again for half a minute. A folder that already has the name is never
+// renamed over.
+function renameFolder(from, to) {
+  const until = Date.now() + 30_000;
+  for (let wait = 100; ; wait = Math.min(wait * 2, 2000)) {
+    if (existsSync(to)) return `${to} appeared while the copy was made`;
+    try {
+      renameSync(from, to);
+      return true;
+    } catch (e) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(e.code) || Date.now() + wait > until) return e.message;
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+  }
 }
 
 // --- what is not the game's ------------------------------------------------------
@@ -182,10 +208,21 @@ if (!dated) refuse(`no record says when build ${buildid} came - name the day wit
 
 const name = `${buildid}_${dated.date}_manifest-${manifest}`;
 const target = join(root, name);
+// Where the copy is made. It takes the build's name only when it is whole.
+const PARTIAL = '.partial';
+const partial = `${target}${PARTIAL}`;
 if (existsSync(target)) refuse(`${target} exists - custody never writes into or over a folder`);
 if (existsSync(root)) {
-  const held = readdirSync(root).filter((n) => n !== name && n.startsWith(`${buildid}_`) && n.endsWith(`_manifest-${manifest}`));
+  const names = readdirSync(root);
+  const thisBuild = (n) => n.startsWith(`${buildid}_`) && n.endsWith(`_manifest-${manifest}`);
+  const held = names.filter((n) => n !== name && thisBuild(n));
   if (held.length) refuse(`build ${buildid} (manifest ${manifest}) is already held in ${held.map((n) => join(root, n)).join(', ')}`);
+  const unfinished = names.filter((n) => n.endsWith(PARTIAL) && thisBuild(n.slice(0, -PARTIAL.length)));
+  if (unfinished.length) {
+    refuse(`${unfinished.map((n) => join(root, n)).join(', ')} ${unfinished.length > 1 ? 'are copies' : 'is a copy'} of build ${buildid} `
+      + `(manifest ${manifest}) that never finished - stopped half way, or failed a check (its custody.json, when there is one, says which). `
+      + 'custody never writes into or over a folder: look at it, then move it aside or remove it before trying again');
+  }
 }
 
 // --- what is copied --------------------------------------------------------------
@@ -212,20 +249,24 @@ const free = freeBytes(root);
 if (free != null && free < total + 64 * 1024 * 1024) refuse(`the copy needs ${human(total)} and the volume holding ${root} has ${human(free)} free`);
 
 // --- the copy ----------------------------------------------------------------------
+// A copy that stops here - killed, or failed - is left as <name>.partial, a
+// name nothing takes for a build kept whole; the next run names it and stops.
+const unfinishedWhy = `it keeps the ${PARTIAL} name, so nothing takes it for build ${buildid} kept whole, and nothing was removed`;
 mkdirSync(root, { recursive: true });
-mkdirSync(target);
+mkdirSync(partial);
+console.log(`  copying into ${name}${PARTIAL} - it takes the build's name when every check has passed`);
 const problems = [];
 const list = [];
 const started = Date.now();
 for (const f of files) {
-  const dst = join(target, ...f.rel.split('/'));
+  const dst = join(partial, ...f.rel.split('/'));
   const t0 = Date.now();
   let r;
   try {
     mkdirSync(dirname(dst), { recursive: true });
     r = copyHashed(f.abs, dst);
   } catch (e) {
-    refuse(`the copy stopped at ${f.rel}: ${e.message}. ${target} holds a partial copy and no custody.json - nothing was removed; `
+    refuse(`the copy stopped at ${f.rel}: ${e.message}. ${partial} holds what was copied before it, and no custody.json - ${unfinishedWhy}; `
       + 'move it aside before trying again');
   }
   list.push({ path: f.rel, size: r.size, sha256: r.sha256 });
@@ -243,7 +284,13 @@ for (const [i, f] of files.entries()) {
     problems.push(`${f.rel}: gone from the source during the copy (${e.code ?? e.message})`);
   }
   if (st && (st.size !== f.size || st.mtimeMs !== f.mtimeMs)) problems.push(`${f.rel}: changed in the source during the copy`);
-  const again = hashFile(join(target, ...f.rel.split('/')));
+  let again = null;
+  try {
+    again = hashFile(join(partial, ...f.rel.split('/')));
+  } catch (e) {
+    problems.push(`${f.rel}: the copy cannot be read back (${e.code ?? e.message})`);
+    continue;
+  }
   if (again !== list[i].sha256) problems.push(`${f.rel}: the copy reads back as ${again.slice(0, 12)}, not the ${list[i].sha256.slice(0, 12)} written`);
 }
 console.log(`  read back ${list.length} files${problems.length ? '' : ': every hash matches'}`);
@@ -256,11 +303,11 @@ for (const need of ['hlboot.dat', 'Farever.exe', 'libhl.dll']) {
   if (!Object.keys(sha256).some((k) => k.toLowerCase() === need.toLowerCase())) problems.push(`${need} is not in the copy`);
 }
 if (!Object.keys(sha256).some((k) => /\.pak$/i.test(k))) problems.push('no .pak is in the copy');
-if (!isGameDir(target)) problems.push(`${target} is not a game folder FAREVER_DIR can point at (isGameDir: no hlboot.dat and Farever.exe)`);
+if (!isGameDir(partial)) problems.push(`${partial} is not a game folder FAREVER_DIR can point at (isGameDir: no hlboot.dat and Farever.exe)`);
 let cdbSha = null;
 let bootSha = null;
 try {
-  const meta = loadCdb({ game: target, quiet: true }).meta;
+  const meta = loadCdb({ game: partial, quiet: true }).meta;
   cdbSha = meta.cdbSha;
   bootSha = meta.bootSha;
 } catch (e) {
@@ -286,12 +333,23 @@ const record = {
   problems,
   list,
 };
-writeFileSync(join(target, 'custody.json'), `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
+try {
+  writeFileSync(join(partial, 'custody.json'), `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
+} catch (e) {
+  refuse(`custody.json could not be written in ${partial}: ${e.message} - ${unfinishedWhy}`);
+}
 
 if (problems.length) {
-  console.error(`\ncustody: ${target} was written, and ${problems.length} check(s) failed - nothing was removed:`);
+  console.error(`\ncustody: ${partial} was written, and ${problems.length} check(s) failed - ${unfinishedWhy}:`);
   for (const p of problems) console.error(`  - ${p}`);
   process.exit(1);
+}
+
+// Whole, checked and recorded: the copy takes the build's name.
+const renamed = renameFolder(partial, target);
+if (renamed !== true) {
+  refuse(`${partial} is whole and passed every check, but could not take the name ${name}: ${renamed} - ${unfinishedWhy}. `
+    + 'Its custody.json says what it is; give it that name by hand once nothing stands in the way');
 }
 console.log(`\ncustody: ${target} holds build ${buildid} - cdb ${cdbSha.slice(0, 12)}, boot ${bootSha?.slice(0, 12) ?? 'none'}.`);
 console.log(`  FAREVER_DIR=${target} runs the bench on it; custody.json says what it is.`);

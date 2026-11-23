@@ -22,10 +22,14 @@
 // --require exits 1 unless the verdict is one of those named (so a script
 // can stop on anything but `live`). --json prints the whole state. --steam
 // names Steam's folder where the registry and the install's library do not.
-// Exit 2 on a wrong argument or when no install is found.
+// Exit 2 on a wrong argument - a --game, or a FAREVER_DIR, that names no
+// install among them - or when no install is found: never 1, which says a
+// verdict was read and was not the one required.
 // ---------------------------------------------------------------------------
 
-import { findGame } from '../src/lib/game.mjs';
+import { statSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { findGame, isGameDir } from '../src/lib/game.mjs';
 import { steamState, VERDICTS } from '../src/lib/steam.mjs';
 
 const USAGE = 'usage: node tools/steam-state.mjs [--game <dir>] [--steam <steam folder>] [--json] [--require live|live-behind|preview|unknown[,...]]';
@@ -57,6 +61,20 @@ for (let i = 0; i < argv.length; i++) {
     const wrong = opts.require.filter((v) => !VERDICTS.includes(v));
     if (wrong.length || !opts.require.length) fail(`--require takes ${VERDICTS.join(', ')}, got ${wrong.join(', ') || 'nothing'}`);
   } else fail(`unknown argument ${a}`);
+}
+
+// The folder named is held to isGameDir here, before findGame, which stops on
+// one that is no install with exit 1 - the code --require gives a verdict.
+// A file in the folder names the folder, as findGame takes it.
+const named = opts.game ? ['--game', opts.game] : process.env.FAREVER_DIR ? ['FAREVER_DIR', process.env.FAREVER_DIR] : null;
+if (named) {
+  let dir = resolve(named[1]);
+  try {
+    if (statSync(dir).isFile()) dir = dirname(dir);
+  } catch {
+    // Not there: isGameDir says so.
+  }
+  if (!isGameDir(dir)) fail(`${named[0]} names ${dir}, which is not a Farever install - no hlboot.dat and Farever.exe in it`);
 }
 
 const game = findGame(opts.game ? ['--game', opts.game] : []);

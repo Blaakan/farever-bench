@@ -19790,6 +19790,19 @@ if (on) try {
       asJson.status === 0 && parsed?.verdict === 'preview' && asText.status === 0 && /^ {2}verdict {4}preview - /m.test(asText.stdout) && /^ {2}live {7}build 26297974/m.test(asText.stdout)
         && mustBeLive.status === 1 && /the verdict is preview, not live/.test(mustBeLive.stderr) && either.status === 0 && nonsense.status === 2,
       `${asText.stdout} | ${mustBeLive.status} ${mustBeLive.stderr} | ${either.status} | ${nonsense.status}`);
+    // A folder that is no install is a wrong argument. Exit 1 is the verdict
+    // --require did not get, and a script reads it so.
+    const noInstall = join(dir, 'preview', 'steamapps');
+    const nowhere = join(dir, 'nowhere');
+    const wrongGame = toolRun('steam-state.mjs', ['--game', noInstall, '--require', 'live']);
+    const goneGame = toolRun('steam-state.mjs', ['--game', nowhere, '--require', 'live']);
+    const wrongEnv = toolRun('steam-state.mjs', ['--require', 'live'], { FAREVER_DIR: noInstall });
+    const byExe = toolRun('steam-state.mjs', ['--game', join(pg, 'Farever.exe'), '--require', 'preview']);
+    ok('tools/steam-state.mjs: a --game or a FAREVER_DIR that names no install, or nothing, exits 2 naming the folder - never the 1 of a verdict not required - and a file in the install still names it',
+      [wrongGame, goneGame, wrongEnv].every((r) => r.status === 2 && /which is not a Farever install/.test(r.stderr) && r.stdout === '')
+        && wrongGame.stderr.includes(`--game names ${noInstall},`) && goneGame.stderr.includes(`--game names ${nowhere},`)
+        && wrongEnv.stderr.includes(`FAREVER_DIR names ${noInstall},`) && byExe.status === 0 && /^ {2}verdict {4}preview - /m.test(byExe.stdout),
+      [wrongGame, goneGame, wrongEnv, byExe].map((r) => `${r.status}: ${r.stderr}`).join(' | '));
 
     // This machine's own files, read only. Their branches move with every
     // update, so only the shape of what they say is held.
@@ -19973,6 +19986,8 @@ if (on) try {
       JSON.stringify(record));
     ok('...the copy is a folder FAREVER_DIR can point at, no account is named in it, and the install is exactly as it was', isGameDir(target) && treeState(game) === before
       && !readFileSync(join(target, 'custody.json'), 'utf8').includes('76561190000000001'));
+    ok('...made as <name>.partial, which took the build\'s name once whole and checked: nothing but the copy is left in --to', made.stdout.includes(`copying into ${name}.partial`)
+      && readdirSync(to).join() === name && !existsSync(`${target}.partial`), made.stdout);
 
     const held = treeState(to);
     const again = custody('--to', to);
@@ -19981,6 +19996,38 @@ if (on) try {
     mkdirSync(join(dir, 'other', '26790459_2026-11-21_manifest-6270502200469543451'), { recursive: true });
     const elsewhere = custody('--to', join(dir, 'other'));
     ok('...and so is the same build and manifest held under another date', elsewhere.status === 1 && /is already held in/.test(elsewhere.stderr), elsewhere.stderr);
+    // A copy stopped half way passes isGameDir and loadCdb as soon as its
+    // first files are in, so it never stands under the build's name: one that
+    // fails a check (here, a data.cdb src/cdb.mjs cannot read) keeps its
+    // .partial name, and the next run will not start beside it.
+    const bad = steamFixture(join(dir, 'Bad'));
+    writeFileSync(join(bad.game, 'libhl.dll'), 'MZ libhl');
+    writeFileSync(join(bad.game, 'res.light.pak'), tinyPak([['data.cdb', 'not the CastleDB']]));
+    const badTo = join(dir, 'bad-custody');
+    const part = join(badTo, `${name}.partial`);
+    const failed = toolRun('custody.mjs', ['--game', bad.game, '--to', badTo]);
+    const partRecord = existsSync(join(part, 'custody.json')) ? JSON.parse(readFileSync(join(part, 'custody.json'), 'utf8')) : null;
+    ok('a copy that fails a check keeps its .partial name and says so - never the build\'s, though isGameDir takes the folder', failed.status === 1
+      && failed.stderr.includes(`${part} was written, and 1 check(s) failed - it keeps the .partial name`) && /cannot load the copy/.test(failed.stderr)
+      && isGameDir(part) && partRecord?.problems.length === 1 && readdirSync(badTo).join() === `${name}.partial`, `${failed.status}: ${failed.stdout} ${failed.stderr}`);
+    const partBefore = treeState(badTo);
+    const retry = toolRun('custody.mjs', ['--game', bad.game, '--to', badTo]);
+    const retryDry = toolRun('custody.mjs', ['--game', bad.game, '--to', badTo, '--dry-run']);
+    ok('...and a run that finds <name>.partial does not start, nor does a dry run: each names it, and nothing is written', [retry, retryDry].every((r) => r.status === 1
+      && r.stderr.includes(`${part} is a copy of build 26790459 (manifest 6270502200469543451) that never finished`)) && treeState(badTo) === partBefore,
+      `${retry.status}: ${retry.stderr} | ${retryDry.status}: ${retryDry.stderr}`);
+    // A run killed half way leaves a .partial with no custody.json in it.
+    const killedTo = join(dir, 'killed');
+    const otherDate = join(dir, 'killed-other-date');
+    mkdirSync(join(killedTo, `${name}.partial`), { recursive: true });
+    mkdirSync(join(otherDate, '26790459_2026-11-21_manifest-6270502200469543451.partial'), { recursive: true });
+    const killed = custody('--to', killedTo);
+    const killedOther = custody('--to', otherDate);
+    ok('...a .partial left by a run that was killed, with nothing recorded, stops the next run too, and so does one of the same build under another date',
+      killed.status === 1 && killed.stderr.includes(`${join(killedTo, `${name}.partial`)} is a copy of build 26790459`) && killedOther.status === 1
+        && killedOther.stderr.includes(`${join(otherDate, '26790459_2026-11-21_manifest-6270502200469543451.partial')} is a copy of build 26790459`)
+        && readdirSync(killedTo).join() === `${name}.partial` && readdirSync(join(killedTo, `${name}.partial`)).length === 0 && readdirSync(otherDate).length === 1,
+      `${killed.stderr} | ${killedOther.stderr}`);
     mkdirSync(join(dir, 'repo', '.git'), { recursive: true });
     const inGame = custody('--to', join(game, 'custody'));
     const inLibrary = custody('--to', join(root, 'steamapps', 'custody'));
@@ -20070,15 +20117,45 @@ if (on) try {
 } catch (e) { crashed(e); }
 
 // tools/lanes.mjs makes the working copies patch work is done in, and checks
-// a merged copy for conflict markers.
+// a merged copy for conflict markers. The lanes groups make their own
+// repositories, and run git on them with a config of their own: a machine
+// that signs every commit, or runs a hook on one, must not decide whether
+// they pass.
+function laneGit(cwd, ...args) {
+  return spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', '-c', 'core.autocrlf=false',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', ...args], { cwd, encoding: 'utf8' });
+}
+
 group('tools/lanes.mjs: clone copies the objects and the two machine-local files a copy needs, and markers finds every conflict line in what git tracks');
 if (on) try {
   const fsx = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-'));
-  const git = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', '-c', 'core.autocrlf=false', ...args],
-    { cwd, encoding: 'utf8' });
+  const git = laneGit;
   try {
     ok('premise: git runs on this machine', git(dir, '--version').status === 0);
+    // The machine's config, stood in for by a repository's own: it signs
+    // every commit with a gpg that is not there, and its pre-commit hook says
+    // no. git on its own cannot commit in it; the groups' git can.
+    const hostile = join(dir, 'hostile');
+    mkdirSync(join(hostile, 'hooks'), { recursive: true });
+    writeFileSync(join(hostile, 'hooks', 'pre-commit'), '#!/bin/sh\necho the hook said no >&2\nexit 1\n', { mode: 0o755 });
+    git(hostile, 'init', '-q');
+    const slashed = (p) => p.split('\\').join('/');
+    for (const [k, v] of [['commit.gpgsign', 'true'], ['gpg.format', 'openpgp'], ['gpg.program', slashed(join(dir, 'no-such-gpg'))],
+      ['core.hooksPath', slashed(join(hostile, 'hooks'))]]) {
+      git(hostile, 'config', k, v);
+    }
+    writeFileSync(join(hostile, 'f.txt'), 'f\n');
+    git(hostile, 'add', 'f.txt');
+    const alone = (...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', ...args], { cwd: hostile, encoding: 'utf8' });
+    const signs = alone('-c', 'core.hooksPath=', 'commit', '-q', '-m', 'signed');
+    const hooked = alone('-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'hooked');
+    ok('premise: git on its own cannot commit there - the signature cannot be made, and the hook says no', signs.status !== 0 && /gpg/i.test(signs.stderr)
+      && hooked.status !== 0 && /the hook said no/.test(hooked.stderr), `${signs.status} ${signs.stderr} | ${hooked.status} ${hooked.stderr}`);
+    const ours = git(hostile, 'commit', '-q', '-m', 'ours');
+    const who = git(hostile, 'log', '-1', '--format=%an <%ae> %G?').stdout.trim();
+    ok('the lanes groups\' git commits there all the same, unsigned and by the fixed name - the machine\'s signing and hooks do not decide whether a group passes',
+      ours.status === 0 && who === 'lanes <lanes@example.invalid> N', `${ours.status} ${ours.stderr} | ${who}`);
     const src = join(dir, 'source');
     mkdirSync(join(src, '.cache'), { recursive: true });
     const { game } = steamFixture(join(dir, 'Steam'));
@@ -20143,8 +20220,7 @@ group('tools/lanes.mjs: markers reads each path of an unresolved merge once, and
 if (on) try {
   const fsx = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-review-'));
-  const git = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', '-c', 'core.autocrlf=false', ...args],
-    { cwd, encoding: 'utf8' });
+  const git = laneGit;
   try {
     ok('premise: git runs on this machine', git(dir, '--version').status === 0);
     // An unresolved diff3 merge: the file stands three times in the index.
@@ -20490,6 +20566,7 @@ if (on) try {
 group('tools/capture-archive.mjs: a session\'s captures copied into <date>_build-<buildid>/ with their sha256s and the Steam state, the install untouched, an unchanged file linked rather than copied again, never inside a repository');
 if (on) try {
   const fsx = await import('node:fs');
+  const { basename } = await import('node:path');
   const dir = mkdtempSync(join(tmpdir(), 'bench-archive-'));
   const sha = (p) => submitHash('sha256').update(readFileSync(p)).digest('hex');
   try {
@@ -20506,17 +20583,37 @@ if (on) try {
     const before = treeState(game);
     const to = join(dir, 'archive');
     const archive = (...args) => toolRun('capture-archive.mjs', ['--game', game, '--to', to, ...args]);
-    const now = new Date();
     const p2 = (n) => String(n).padStart(2, '0');
-    const day = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}`;
+    const today = () => {
+      const now = new Date();
+      return `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}`;
+    };
+    // A run, and the folder it wrote, as the tool's own "->" line names it:
+    // the tool dates the folder when it runs, and a run across midnight is a
+    // day on from a date taken before it. What the folder may be named is
+    // the first of <day>_build-26790459, _2, _3 ... not yet in --to, for the
+    // day the test saw before the run or the day after.
+    const archived = () => {
+      const made = existsSync(to) ? readdirSync(to) : [];
+      const firstFree = (day) => {
+        let name = `${day}_build-26790459`;
+        for (let k = 2; made.includes(name); k++) name = `${day}_build-26790459_${k}`;
+        return join(to, name);
+      };
+      const dayBefore = today();
+      const r = archive();
+      const line = /^ +-> (.+)$/m.exec(r.stdout);
+      return { r, target: line ? line[1].trim() : join(to, 'no "->" line in the output'), may: [firstFree(dayBefore), firstFree(today())] };
+    };
     const filesOf = (d) => treeState(d).split('\n').map((l) => l.split(' ')[0]).filter((f) => f !== 'capture-archive.json');
     const recordOf = (d) => (existsSync(join(d, 'capture-archive.json')) ? JSON.parse(readFileSync(join(d, 'capture-archive.json'), 'utf8')) : null);
 
     const dry = archive('--dry-run');
     ok('--dry-run lists every capture with its size, nothing else, and writes nothing', dry.status === 0 && captured.every((f) => dry.stdout.includes(`  ${f}`))
       && !dry.stdout.includes('hlx-loader.hl') && !dry.stdout.includes('farever-modkit.ini') && !existsSync(to), dry.stdout + dry.stderr);
-    const first = archive();
-    const target = join(to, `${day}_build-26790459`);
+    const a1 = archived();
+    const first = a1.r;
+    const target = a1.target;
     const record = recordOf(target);
     ok('the archive is <today>_build-<the installed build>, holding every capture at its path in the install, byte for byte, and nothing else', first.status === 0
       && existsSync(target) && JSON.stringify(filesOf(target)) === JSON.stringify([...captured].sort()) && captured.every((f) => sha(join(target, f)) === sha(join(game, f))),
@@ -20527,17 +20624,22 @@ if (on) try {
       && !JSON.stringify(record).includes('76561190000000001') && record.problems.length === 0, JSON.stringify(record));
     ok('...and the install is exactly as it was', treeState(game) === before);
 
-    const second = archive();
-    const target2 = join(to, `${day}_build-26790459_2`);
+    const a2 = archived();
+    const second = a2.r;
+    const target2 = a2.target;
     const record2 = recordOf(target2);
     ok('a second archive the same day goes beside the first, never into it, and what the first holds byte for byte is linked to it, not written again',
-      second.status === 0 && record2?.files.length === captured.length && record2.files.every((e) => e.linkedTo === `${day}_build-26790459/${e.path}`
+      second.status === 0 && record2?.files.length === captured.length && record2.files.every((e) => e.linkedTo === `${basename(target)}/${e.path}`
         && sha(join(target2, e.path)) === e.sha256) && filesOf(target).length === captured.length, `${second.stdout} ${second.stderr}`);
     put('hlx/logs/bench-probe.csv', 'rows of a longer session\n');
-    const third = archive();
-    const record3 = recordOf(join(to, `${day}_build-26790459_3`));
+    const a3 = archived();
+    const third = a3.r;
+    const record3 = recordOf(a3.target);
     ok('...while a file that changed since is copied anew', third.status === 0 && record3?.files.find((e) => e.path === 'hlx/logs/bench-probe.csv')?.linkedTo === undefined
       && record3.files.filter((e) => e.linkedTo).length === captured.length - 1, JSON.stringify(record3?.files));
+    ok('each run\'s "->" line names the folder it wrote: <the day it ran>_build-<the installed build> in --to, then _2 and _3 beside it that day - the day before the run or the day after, as the tool dates it',
+      [a1, a2, a3].every((a) => a.may.includes(a.target) && existsSync(join(a.target, 'capture-archive.json'))),
+      [a1, a2, a3].map((a) => `${a.target} - may be ${[...new Set(a.may)].join(' or ')}`).join(' | '));
 
     mkdirSync(join(dir, 'repo', '.git'), { recursive: true });
     const inRepo = toolRun('capture-archive.mjs', ['--game', game, '--to', join(dir, 'repo', 'captures')]);
