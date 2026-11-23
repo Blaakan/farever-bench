@@ -3726,7 +3726,7 @@ const commands = {
       saveWorklog(repoRoot, worklog);
       // The stamp's counts follow the ledger (the fingerprint is not touched).
       if (committed) syncAcceptedStamp(repoRoot, committed, worklog);
-      for (const [key, s] of done) console.log(`SETTLED    ${key}  ${f.dim(`${String(s.at).slice(0, 10)}${s.evidence ? ` on ${s.evidence.file} (sha256 ${s.evidence.sha256.slice(0, 12)})` : ''}: ${s.note}`)}`);
+      for (const [key, s] of done) console.log(`SETTLED    ${key}  ${f.dim(`${String(s.at).slice(0, 10)}${s.evidence ? ` on ${evidence.file} (recorded by its sha256 ${s.evidence.sha256.slice(0, 12)})` : ''}: ${s.note}`)}`);
       const left = owedItems(worklog, current).counts;
       console.log(f.dim(`\nRecorded in ${worklogPath(repoRoot)}. ${left.open} item${left.open === 1 ? '' : 's'} still owed (in-game ${left['in-game']}, SHEET ${left.sheet}, model ${left.model}, server-only ${left.server}).`));
       if (identity.client?.branch && identity.branch && identity.client.branch !== identity.branch) {

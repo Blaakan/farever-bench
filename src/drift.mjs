@@ -3787,8 +3787,9 @@ export function buildOf(meta, identity = null) {
 //             only with --evidence <file>, a `bench verify --json` output
 //             whose capture says it was recorded on this build and - but for
 //             a server-only rule, which the whole fight exercises - names the
-//             item. The file is not kept: its name, size, sha256 and what it
-//             said of the build are.
+//             item. The file is not kept: its size, sha256 and what it said of
+//             the build are (its name is the settler's to keep - a name can
+//             carry a character's).
 
 const ITEM_KEY = (w) => `${w.kind}:${w.id}`;
 const PREFAB_SECTION = { gate: 'gates', shop: 'shops', level: 'levels' };
@@ -4000,12 +4001,14 @@ export function settleItem(log, key, { note, evidence = null, fp, build = null, 
     if (e.kind !== 'server-only' && !evidence.text.includes(JSON.stringify(String(e.id)))) {
       throw new Error(`${key}: ${evidence.file} does not name ${e.id} - it is evidence about something else`);
     }
+    // By size and sha256 only: the file's name is the settler's to keep (a
+    // name can carry a character's), and its content is a capture's.
     settled.evidence = {
-      file: basename(String(evidence.file)), bytes: Buffer.byteLength(evidence.text), sha256: createHash('sha256').update(evidence.text).digest('hex'),
+      bytes: Buffer.byteLength(evidence.text), sha256: createHash('sha256').update(evidence.text).digest('hex'),
       onThisBuild: true, reason: era.reason ?? null, from: era.from ?? null, to: era.to ?? null,
     };
   } else if (evidence) {
-    settled.evidence = { file: basename(String(evidence.file)), bytes: Buffer.byteLength(evidence.text), sha256: createHash('sha256').update(evidence.text).digest('hex') };
+    settled.evidence = { bytes: Buffer.byteLength(evidence.text), sha256: createHash('sha256').update(evidence.text).digest('hex') };
   }
   e.settled = settled;
   return settled;

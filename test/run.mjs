@@ -22316,8 +22316,9 @@ if (on) try {
   ok('...nor on one judged against another hlboot.dat', /another hlboot\.dat/.test(settle('unit-changed:U', { evidence: { file: 'v.json', text: verifyJson({ era: { boot: { bytes: 999, mtimeMs: 1 } } }) } }) ?? ''));
   ok('...nor on evidence that does not name it', /does not name U/.test(settle('unit-changed:U', { evidence: { file: 'v.json', text: verifyJson({ id: 'SomethingElse' }) } }) ?? ''));
   const text = verifyJson();
-  ok('...and does on a capture of this build that names it: the file is kept by name, size and sha256, never its content', settle('unit-changed:U', { evidence: { file: 'C:/somewhere/verify-U.json', text } }) === null
-    && log.items['unit-changed:U'].settled.evidence.file === 'verify-U.json' && log.items['unit-changed:U'].settled.evidence.sha256.length === 64
+  ok('...and does on a capture of this build that names it: the file is kept by its size and sha256, never by its name or its content', settle('unit-changed:U', { evidence: { file: 'C:/somewhere/verify-Someone.json', text } }) === null
+    && log.items['unit-changed:U'].settled.evidence.sha256.length === 64 && log.items['unit-changed:U'].settled.evidence.bytes === Buffer.byteLength(text)
+    && !JSON.stringify(log.items['unit-changed:U']).includes('somewhere')
     && !JSON.stringify(log.items['unit-changed:U']).includes('Someone'), JSON.stringify(log.items['unit-changed:U'].settled));
   ok('a server-only rule settles on a capture of this build, whatever the capture names - the whole fight exercises it',
     settle('server-only:ent.Unit.applyDamage', { evidence: { file: 'v.json', text } }) === null);
