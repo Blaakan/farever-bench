@@ -21044,7 +21044,8 @@ if (on) try {
     const byRoot = new Map();
     for (const c of cites.report) {
       for (const at of c.at ?? []) {
-        const root = at.split('/')[0];
+        // (A file at the top of the repository, README.md, is a root of its own.)
+        const root = at.includes('/') ? at.split('/')[0] : at.replace(/:\d+$/, '');
         const r = byRoot.get(root) ?? byRoot.set(root, { n: 0, bad: [] }).get(root);
         r.n++;
         if (why(c)) r.bad.push(`${why(c)} ${c.closure === false ? '' : c.name}@${c.cached}${c.now ? ' now @' + c.now : ''} (${at})`);
@@ -21052,7 +21053,7 @@ if (on) try {
     }
     ok('the gate reads what bench update reads: the source, the living docs and the comments of this file', ['src', 'docs', 'test'].every((r) => byRoot.has(r)), [...byRoot.keys()].join(', '));
     for (const [root, r] of byRoot) {
-      ok(`every bytecode citation in ${root}/ resolves - name, number and body (${r.n} sites)`, r.bad.length === 0, r.bad.join('; '));
+      ok(`every bytecode citation in ${root}${/\./.test(root) ? '' : '/'} resolves - name, number and body (${r.n} sites)`, r.bad.length === 0, r.bad.join('; '));
     }
   }
 
@@ -21913,6 +21914,38 @@ if (on) try {
   const gone = w.find((x) => x.id === 'Synthetic_Walk_Row');
   ok('a removed row named in a deep folder is model work naming that line',
     gone?.needs === 'model' && gone.why.includes(`${label}/model/deep/reader.mjs:3`), JSON.stringify(gone));
+} catch (e) { crashed(e); }
+
+// --- drift: the READMEs are citation roots ---------------------------------------
+// The front page quotes $HData.checkStatus, Gear.getSkills, canGiveSlotSkills,
+// GainItem.onStartStep and makeLootItem by findex in its sample outputs, and
+// nothing scanned it: on the preview build all five moved, and --reanchor
+// --write would have rewritten every copy but those.
+group('drift: the READMEs are scanned for citations like the living docs, and re-anchored with them');
+if (on) try {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const roots = citationRoots(repoRoot);
+  ok('the citation roots hold README.md and ui/README.md where they exist',
+    ['README.md', join('ui', 'README.md')].every((f) => !existsSync(join(repoRoot, f)) || roots.includes(join(repoRoot, f))), roots.join(', '));
+  const readme = drift.scanCitationSites(roots).filter((s) => /^README\.md$/.test(s.file));
+  ok(`the front page's citations are scanned under its own name, as prose nobody is printed (${readme.length})`,
+    !existsSync(join(repoRoot, 'README.md')) || (readme.length > 0 && readme.every((s) => s.printed === false)), readme.map((s) => `${s.file}:${s.line}`).join(' '));
+  // A synthetic repository: one function moved, cited in the source and on
+  // the front page; the plan rewrites both, and labels ui/README.md apart.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-readme-'));
+  try {
+    mkdirSync(join(dir, 'src')); mkdirSync(join(dir, 'ui'));
+    writeFileSync(join(dir, 'src', 'x.mjs'), '// a.B.frob@100\n');
+    writeFileSync(join(dir, 'README.md'), 'The sample reads `a.B.frob@100`.\n');
+    writeFileSync(join(dir, 'ui', 'README.md'), 'And so does a.B.frob@100 here.\n');
+    const fake = { fnNames: new Map([[140, 'a.B.frob']]) };
+    const plan = drift.planReanchor(fake, citationRoots(dir));
+    const files = plan.edits.map((e) => `${e.file} ${e.from} -> ${e.to}`).sort();
+    ok('a citation that moved is re-anchored on the front page and in the UI\'s README as in the source, each under its own label',
+      files.join(' | ') === 'README.md a.B.frob@100 -> a.B.frob@140 | src/x.mjs a.B.frob@100 -> a.B.frob@140 | ui/README.md a.B.frob@100 -> a.B.frob@140', files.join(' | '));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 } catch (e) { crashed(e); }
 
 // --- drift: re-anchoring -----------------------------------------------------

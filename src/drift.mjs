@@ -558,11 +558,14 @@ export function alignHashes(stored, current, { oldCdb = null, cdb = null } = {})
 }
 
 // Where citations live: the model, the commands, the tools, the UI server,
-// the living documents that state formulas as current fact, and the comment
-// lines of the suite. Not the engineering log, the roadmap or the changelog,
-// whose findexes are history and should stay as written.
+// the living documents that state formulas as current fact - the two READMEs
+// among them: the front page quotes $HData.checkStatus, Gear.getSkills and
+// makeLootItem by findex in its sample outputs, and a re-anchor that rewrote
+// every other copy left those stale - and the comment lines of the suite.
+// Not the engineering log, the roadmap or the changelog, whose findexes are
+// history and should stay as written.
 export function citationRoots(repoRoot) {
-  return ['src', 'bin', 'tools', 'ui', 'docs/MODEL.md', 'docs/GROUND-TRUTH.md', 'docs/TODO.md', 'ui/API.md', 'test/run.mjs']
+  return ['src', 'bin', 'tools', 'ui', 'docs/MODEL.md', 'docs/GROUND-TRUTH.md', 'docs/TODO.md', 'ui/API.md', 'README.md', 'ui/README.md', 'test/run.mjs']
     .map((p) => join(repoRoot, p)).filter((p) => existsSync(p));
 }
 
@@ -596,12 +599,21 @@ function citationFiles(roots, { lib = true } = {}) {
       walk(join(dir, e.name), `${label}/${e.name}`, false);
     }
   };
-  for (const root of Array.isArray(roots) ? roots : [roots]) {
-    if (!root || !existsSync(root)) continue;
+  // A file given as a root is labelled by its path from the folder all the
+  // roots share - `docs/MODEL.md`, `ui/README.md`, and `README.md` for the
+  // one at the top - so two files of one name in two folders stay two.
+  const list = (Array.isArray(roots) ? roots : [roots]).filter((r) => r && existsSync(r));
+  const dirsOf = list.map((r) => (statSync(r).isDirectory() ? r : dirname(r)).replace(/\\/g, '/').split('/'));
+  const common = dirsOf.length ? dirsOf.reduce((acc, d) => {
+    let i = 0;
+    while (i < acc.length && i < d.length && acc[i] === d[i]) i++;
+    return acc.slice(0, i);
+  }) : [];
+  for (const root of list) {
     if (statSync(root).isDirectory()) {
       walk(root, basename(root), true);
     } else {
-      push(`${basename(dirname(root))}/${basename(root)}`, root);
+      push(root.replace(/\\/g, '/').split('/').slice(common.length).join('/') || basename(root), root);
     }
   }
   return files;
