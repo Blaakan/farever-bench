@@ -22361,6 +22361,63 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: a list's entries by name, and a row the other side lacks ------------
+// The preview build split Demon_Sigils into four tables per class: paired by
+// position, its first line read as an item "removed" and a table "added" at
+// [0], [1], [2]... for every line. And --row refused every added row - 395
+// skill rows, the scripts behind 169 in-game items - with "nothing to diff".
+group('drift: a list is paired by what its entries name, and --row prints an added or a removed row whole');
+if (on) try {
+  const p = drift.rowPaths(
+    { loot: [{ item: 'Sigil_A', weight: 1 }, { item: 'Sigil_B', weight: 1 }, { item: 'Sigil_C', weight: 2 }] },
+    { loot: [{ item: 'Sigil_B', weight: 1 }, { item: 'Sigil_C', weight: 3 }, { lootTable: 'Sigils_Warrior', weight: 1 }] }, { cap: Infinity });
+  ok('a loot line is paired by its item or its table: one removed, one changed, one added - not every line moved one slot',
+    drift.describePaths(p) === 'loot[item=Sigil_A] REMOVED (was {"item":"Sigil_A","weight":1}); loot[item=Sigil_C].weight 2 -> 3; loot[lootTable=Sigils_Warrior] ADDED {"lootTable":"Sigils_Warrior","weight":1}',
+    drift.describePaths(p));
+  ok('a stat line is paired by its attribute',
+    drift.describePaths(drift.rowPaths({ stats: [{ attribute: 'Vitality', value: 1 }, { attribute: 'Armor', specScaling: { armorReduction: 0.3 } }] },
+      { stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.4 } }, { attribute: 'Vitality', value: 1 }] }))
+      === 'stats[attribute=Armor].specScaling.armorReduction 0.3 -> 0.4; stats (order) attribute=Vitality attribute=Armor -> attribute=Armor attribute=Vitality');
+  ok('the same entries in another order are said to be reordered, never "nothing changed"',
+    drift.rowPaths({ skills: [{ skill: 'A' }, { skill: 'B' }] }, { skills: [{ skill: 'B' }, { skill: 'A' }] }).map((x) => x.path).join() === 'skills (order)');
+  ok('two entries under one name, or an entry with none, fall back to position',
+    drift.describePaths(drift.rowPaths({ s: [{ attribute: 'Armor', heroic: true, v: 1 }, { attribute: 'Armor', v: 2 }] }, { s: [{ attribute: 'Armor', heroic: true, v: 1 }, { attribute: 'Armor', v: 3 }] })) === 's[1].v 2 -> 3'
+      && drift.describePaths(drift.rowPaths({ s: [{ v: 1 }] }, { s: [{ v: 2 }] })) === 's[0].v 1 -> 2');
+  // An added or a removed row, printed whole by the decode the paths use.
+  const col = (name, typeStr) => ({ name, typeStr });
+  const data = new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('type', '5:Active,Passive'), col('script', '1'), col('steps', '8'), col('texts', '17')], lines: [
+        { id: 'Talent_New', type: 1, texts: { name: 'New' }, steps: [{ status: 'S1', duration: 4 }, { status: 'S2' }], script: 'function onHit(h) {\n  h.damage *= 2;\n}\n' },
+      ] },
+      { name: 'skill@steps', columns: [col('status', '6:skill'), col('duration', '4')] },
+    ], customTypes: [],
+  }, { cdbSha: 'listing', bootSha: null });
+  const lines = drift.rowListing(data, 'skill', 'Talent_New');
+  ok('a row printed whole: every path with its value, enums by name, texts left out, and the script in full with its hooks',
+    lines?.join('\n') === 'id Talent_New\ntype Passive\nsteps[0].status S1\nsteps[0].duration 4\nsteps[1].status S2\nscript, 3 lines, hooks onHit:\n  function onHit(h) {\n    h.damage *= 2;\n  }'
+      && drift.rowListing(data, 'skill', 'Nope') === null && drift.rowListing(data, 'nosheet', 'x') === null, JSON.stringify(lines));
+  // The command, on the install: a copy of its data.cdb without one skill
+  // row is the old side, so that row is ADDED and is printed, script and all.
+  {
+    const withScript = cdb.lines('skill').find((s) => typeof s.script === 'string' && s.script.trim() && s.steps?.length);
+    const dir = mkdtempSync(join(tmpdir(), 'bench-row-'));
+    try {
+      writeFileSync(join(dir, 'data.cdb'), JSON.stringify({ ...cdb.raw, sheets: cdb.raw.sheets.map((s) => (s.name === 'skill' ? { ...s, lines: s.lines.filter((l) => l !== withScript) } : s)) }));
+      const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+      const run = spawnSync(process.execPath, [join(repoRoot, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game, '--against', join(dir, 'data.cdb'), '--row', `skill:${withScript.id}`],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+      const out = String(run.stdout);
+      ok(`bench update --row prints a row the old side lacks as ADDED, whole (${withScript.id})`,
+        run.status === 0 && new RegExp(`^skill ${withScript.id}  ADDED  not on .*--against.* - the row as this install holds it`, 'm').test(out)
+          && /^ {2}steps\[/m.test(out) && /^ {2}script, \d+ lines?/m.test(out) && !/nothing to diff/.test(out),
+        `exit ${run.status}: ${out.split('\n').filter((l) => /ADDED|REMOVED|script,|nothing/.test(l)).join(' | ')} ${String(run.stderr).slice(0, 300)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: what --accept will record ------------------------------------------
 group('drift: the fingerprint records what the next patch needs');
 if (on) try {
@@ -22506,7 +22563,7 @@ if (on) try {
   const imp = w.find((x) => x.id === 'Imp'), sword = w.find((x) => x.id === 'Sword_Start'), dummy = w.find((x) => x.id === 'Dummy');
   ok('a row whose hash moved and whose old and new rows differ in no path is a note, and says how it was written',
     imp?.needs === 'none' && /differ in no path/.test(imp.why) && sword?.needs === 'none' && /keys in another order/.test(sword.why)
-      && dummy?.needs !== 'none' && /stats\[0\]\.specScaling\.armorReduction 0\.3 -> 0\.4/.test(dummy.why), JSON.stringify([imp, sword, dummy]));
+      && dummy?.needs !== 'none' && /stats\[attribute=Armor\]\.specScaling\.armorReduction 0\.3 -> 0\.4/.test(dummy.why), JSON.stringify([imp, sword, dummy]));
   ok('rowPaths reads an absent list and an empty one as the same, and key order as nothing',
     drift.rowPaths({ a: [], b: 1, c: { x: 1, y: 2 } }, { c: { y: 2, x: 1 }, b: 1 }).length === 0
       && drift.rowPaths({ a: [] }, { a: [1] }).length === 1);

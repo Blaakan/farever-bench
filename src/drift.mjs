@@ -1867,6 +1867,23 @@ function codeOnly(src) {
 // like everything else and, unflagged, become candidates the optimiser offers.
 export const DEV_ROW = /^test$|(^|_)test(r|_delete)?$|_Test$|^TODO_|^infusion_test/i;
 
+// The names a list's entries go by, when every entry on both sides has one
+// and no two on one side share it: the first of these columns an entry holds,
+// as `column=value`. Null otherwise - the list is then walked by position.
+const IDENTITY_COLS = ['id', 'ref', 'skill', 'item', 'lootTable', 'attribute'];
+function identities(xs, ys) {
+  if (!xs.length && !ys.length) return null;
+  const idOf = (e) => {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) return null;
+    const k = IDENTITY_COLS.find((c) => typeof e[c] === 'string' || typeof e[c] === 'number');
+    return k ? `${k}=${e[k]}` : null;
+  };
+  const ix = xs.map(idOf), iy = ys.map(idOf);
+  if ([...ix, ...iy].some((k) => k == null)) return null;
+  if (new Set(ix).size !== ix.length || new Set(iy).size !== iy.length) return null;
+  return { ix, iy };
+}
+
 // What changed INSIDE a row, as JSON paths with the old and the new value -
 // the difference between "rarity Epic changed" and "props.iLevelBonus 30 ->
 // 50". Both rows go through the same decode the second hash uses, so a flags
@@ -1890,6 +1907,24 @@ export function rowPaths(oldRow, newRow, { cap = 6 } = {}) {
     if (names(x) && names(y)) {
       const gained = y.filter((n) => !x.includes(n)), lost = x.filter((n) => !y.includes(n));
       if (gained.length || lost.length) { push({ path, gained, lost }); return; }
+    }
+    // A list whose entries each name what they are - a loot line its item or
+    // table, a stat line its attribute - is paired by that name, not by
+    // position: a table that dropped its first line read as every line after
+    // it changing into the next one.
+    const keyed = Array.isArray(x) && Array.isArray(y) ? identities(x, y) : null;
+    if (keyed) {
+      const { ix, iy } = keyed;
+      for (let i = 0; i < x.length; i++) {
+        const j = iy.indexOf(ix[i]);
+        walk(x[i], j < 0 ? undefined : y[j], `${path}[${ix[i]}]`);
+      }
+      for (let j = 0; j < y.length; j++) if (!ix.includes(iy[j])) walk(undefined, y[j], `${path}[${iy[j]}]`);
+      // The same entries in another order are a change too: a list's order
+      // can be what the game reads.
+      const kept = ix.filter((k) => iy.includes(k)), keptNew = iy.filter((k) => ix.includes(k));
+      if (kept.some((k, i) => keptNew[i] !== k)) push({ path: `${path} (order)`, from: brief(kept.join(' ')), to: brief(keptNew.join(' ')) });
+      return;
     }
     if (isObj(x) && isObj(y) && Array.isArray(x) === Array.isArray(y)) {
       const keys = Array.isArray(x)
@@ -1946,6 +1981,40 @@ export function rowDiff(oldCdb, cdb, sheet, id) {
   const script = sheet === 'skill' ? scriptDiff(o.script, n.script) : null;
   if (script) paths.push({ path: 'script', script });
   return paths;
+}
+
+// One row as it stands on one side, for a row the other side does not have
+// (`bench update --row` of an added or a removed row): every path with its
+// value, by the decode the second hash uses - texts and visuals out, enums by
+// name, a list of named entries by those names - and a skill's script in full
+// after it. Null when the side has no such row.
+export function rowListing(cdb, sheet, id) {
+  let r;
+  try { r = cdb.byId(sheet).get(id); } catch { return null; }
+  if (!r) return null;
+  const lines = [];
+  const value = (v) => { const s = typeof v === 'string' ? v : JSON.stringify(v); return s.length > 160 ? `${s.slice(0, 157)}...` : s; };
+  const flat = (v, path) => {
+    if (Array.isArray(v)) {
+      if (!v.length) return;
+      if (v.every((x) => typeof x === 'string')) { lines.push(`${path} ${v.join(' ')}`); return; }
+      const keyed = identities(v, v);
+      v.forEach((x, i) => flat(x, `${path}[${keyed ? keyed.ix[i] : i}]`));
+      return;
+    }
+    if (v && typeof v === 'object') {
+      for (const k of Object.keys(v)) flat(v[k], path ? `${path}.${k}` : k);
+      return;
+    }
+    lines.push(`${path} ${value(v)}`);
+  };
+  flat(coreOf(cdb, sheet, r), '');
+  if (sheet === 'skill' && typeof r.script === 'string' && r.script.trim()) {
+    const text = r.script.split(/\r?\n/).filter((l) => l.trim());
+    lines.push(`script, ${text.length} line${text.length === 1 ? '' : 's'}${hooksOf(r.script).length ? `, hooks ${hooksOf(r.script).join(' ')}` : ''}:`);
+    for (const l of text) lines.push(`  ${l}`);
+  }
+  return lines;
 }
 
 const describeScript = (s) => `script ${s.state}`

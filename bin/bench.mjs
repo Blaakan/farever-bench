@@ -70,7 +70,7 @@ import {
   acceptedBuild, acceptedStampPath, loadAcceptedStamp, syncAcceptedStamp,
   acceptedRowsPath, saveAcceptedRows, loadAcceptedRows,
   deferredCitations, rowLines, fingerprintAgainst,
-  installLevelsSha, alignHashes,
+  installLevelsSha, alignHashes, rowListing,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3713,13 +3713,32 @@ const commands = {
       const [sheet, ...rest] = String(args.flags.row).split(':');
       const id = rest.join(':');
       if (!sheet || !id) die('--row needs <sheet>:<id>, e.g. --row rarity:Epic');
+      const oldSide = stored?.at ?? 'the stored side';
+      const here = rowListing(cdb, sheet, id);
+      // An added or a removed row has nothing to diff, and is printed whole:
+      // the row as the side that has it holds it. One the stored table never
+      // held is new whether or not the old rows are in hand.
+      const listed = (label, lines, side) => {
+        console.log(f.bold(`${sheet} ${id}  ${label}`) + f.dim(`  ${side}; texts and visuals left out, enums by name${sheet === 'skill' ? ', the script in full' : ''}`));
+        for (const l of lines) console.log(`  ${l}`);
+      };
+      const storedHas = stored?.sheets?.[sheet] ? Object.hasOwn(stored.sheets[sheet], id) : null;
+      if (!oldCdb && here && storedHas === false) {
+        listed('ADDED', here, `not in the table of ${oldSide} - the row as this install holds it`);
+        return;
+      }
       if (!oldCdb) {
         die('--row needs the old rows, and the fingerprint keeps hashes only. Either pass --against <an older data.cdb or install folder>,\n'
           + `or run it on the machine that ran the last --accept (it keeps the accepted rows in ${acceptedRowsPath(repoRoot)}; there is no such file for the accepted build here).`);
       }
       const paths = rowDiff(oldCdb, cdb, sheet, id);
-      if (paths == null) die(`--row: ${sheet}:${id} is not a row on both sides (old side: ${stored.at}) - an added or a removed row has nothing to diff`);
-      console.log(f.bold(`${sheet} ${id}`) + f.dim(`  ${stored.at} -> this install; texts and visuals left out, enums by name${sheet === 'skill' ? ', the script on a line of its own' : ''}`));
+      if (paths == null) {
+        const there = rowListing(oldCdb, sheet, id);
+        if (here && !there) { listed('ADDED', here, `not on ${oldSide} - the row as this install holds it`); return; }
+        if (there && !here) { listed('REMOVED', there, `gone from this install - the row as ${oldSide} held it`); return; }
+        die(`--row: no ${sheet} row "${id}" on either side (old side: ${oldSide})`);
+      }
+      console.log(f.bold(`${sheet} ${id}`) + f.dim(`  ${oldSide} -> this install; texts and visuals left out, enums by name${sheet === 'skill' ? ', the script on a line of its own' : ''}`));
       const out = rowLines(sheet, paths);
       for (const l of out) console.log(paths.length ? `  ${l}` : f.dim(`  ${l}`));
       return;
@@ -6404,7 +6423,8 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    older copy instead of the fingerprint (the code still
                    against the fingerprint), and then says what changed
                    inside each row; --row <sheet>:<id> prints one row's
-                   changes in full, a skill's script among them
+                   changes in full, a skill's script among them (an added
+                   or a removed row is printed whole)
   bench audit      every assumption and gap in the model
   bench import     what a character sheet or a combat log says, as the bench
                    reads it: kept, dropped and why (--check for an
