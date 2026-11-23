@@ -1681,6 +1681,7 @@ export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
     return { ...out, unknown: true, why: !oldA ? 'the stored fingerprint records none' : 'this data gives none' };
   }
   if (oldA.v !== newA.v) return { ...out, unknown: true, why: `the stored record was written by another version of the reader (v${oldA.v ?? '?'}, now v${newA.v})` };
+  if (oldA.error || newA.error) return { ...out, unknown: true, why: `the reader could not read ${oldA.error ? 'the stored side' : 'this data'} (${oldA.error ?? newA.error})` };
   // With the level files unread on either side only the data's own shapes
   // compare: merchants, gear and states all lean on the level files.
   out.levels = !!(oldA.read?.levels && newA.read?.levels);

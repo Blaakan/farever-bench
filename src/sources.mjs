@@ -471,12 +471,15 @@ export function worldLootTop(level, band, cap) {
 }
 
 /**
- * @param server the server branch a Beta gate is judged for ("live" unless
- *               asked - see STATUS_OPEN and serverBranchOf)
+ * @param server     the server branch a Beta gate is judged for ("live"
+ *                   unless asked - see STATUS_OPEN and serverBranchOf)
+ * @param levelFiles the level files as readPrefabRows returns them, to judge
+ *                   in place of the install's own - a set of rows that is not
+ *                   on disk (what a patch might ship); never cached
  */
-export function buildSources(cdb, { server = 'live' } = {}) {
+export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
   const key = (cdb.meta?.cdbSha ?? '') + '|' + (cdb.meta?.game ?? '') + '|' + server;
-  if (cdb.meta?.cdbSha && graphCache.has(key)) return graphCache.get(key);
+  if (!levelFiles && cdb.meta?.cdbSha && graphCache.has(key)) return graphCache.get(key);
 
   const tables = cdb.sheets.has('lootTable') ? cdb.byId('lootTable') : new Map();
   const items = cdb.byId('item');
@@ -489,7 +492,7 @@ export function buildSources(cdb, { server = 'live' } = {}) {
   // errs towards "unknown", the safe side.
   const code = readCodeLiterals(cdb.meta?.game ?? null,
     { lootTable: new Set(tables.keys()), item: new Set(items.keys()) });
-  const prefabsAsRead = readPrefabRows(cdb.meta?.game ?? null, { named: code.paks });
+  const prefabsAsRead = levelFiles ?? readPrefabRows(cdb.meta?.game ?? null, { named: code.paks });
 
   // --- the two enums a gate is stated in ------------------------------------
   // A release status is stored as an INDEX into its column's list, and the
@@ -754,14 +757,17 @@ export function buildSources(cdb, { server = 'live' } = {}) {
   const shopCurrency = code.shopCurrency?.items?.length === 1 ? code.shopCurrency.items[0] : null;
   const baseMultiplier = cdb.has('constant', 'BaseMerchantSellPriceMultiplier') ? cdb.constant('BaseMerchantSellPriceMultiplier') : null;
   const uniqueBit = itemFlags.indexOf('Unique');
-  const expand = (tableId, seen = new Set()) => {
+  // fn@35691 recurses with no guard: a table nested twice is sold twice. Only
+  // a table nesting itself - which would never return in the client - is cut.
+  const expand = (tableId, path = new Set()) => {
     const out = [];
-    if (seen.has(tableId)) return out;
-    seen.add(tableId);
+    if (path.has(tableId)) return out;
+    path.add(tableId);
     for (const l of tables.get(tableId)?.loot ?? []) {
       if (l.item && items.has(l.item)) out.push({ item: l.item, table: tableId });
-      if (l.lootTable && tables.has(l.lootTable)) out.push(...expand(l.lootTable, seen));
+      if (l.lootTable && tables.has(l.lootTable)) out.push(...expand(l.lootTable, path));
     }
+    path.delete(tableId);
     return out;
   };
   /** The offers one merchant row makes, in the client's order. */
@@ -878,12 +884,22 @@ export function buildSources(cdb, { server = 'live' } = {}) {
       if (merchant) {
         const npc = npcOf(r);
         const name = merchantName(r);
-        for (const l of shopLines(r.row)) {
-          shops.push({ ...l, merchant, npc, name, ...at });
-          if (l.from) {
-            const by = soldFrom.get(l.from) ?? soldFrom.set(l.from, []).get(l.from);
-            if (!by.includes(merchant)) by.push(merchant);
-          }
+        const lines = shopLines(r.row);
+        for (const l of lines) shops.push({ ...l, merchant, npc, name, ...at });
+        // Every table a line sells from: the one it names and, for a table
+        // line, all it nests (a shop list sells its table's own lines only).
+        const mark = (t, nested, path = new Set()) => {
+          if (!tables.has(t) || path.has(t)) return;
+          const by = soldFrom.get(t) ?? soldFrom.set(t, []).get(t);
+          if (!by.includes(merchant)) by.push(merchant);
+          if (!nested) return;
+          path.add(t);
+          for (const l of tables.get(t).loot ?? []) if (l.lootTable) mark(l.lootTable, true, path);
+          path.delete(t);
+        };
+        for (const k of new Set(lines.filter((l) => l.via).map((l) => `${l.line}|${l.via}`))) {
+          const [line, via] = k.split('|');
+          mark(via, line === 'table');
         }
       }
       walkRefs(cdb, r.sheet, r.row, (target, value, path, holder, holderSheet) => {
@@ -1236,7 +1252,7 @@ export function buildSources(cdb, { server = 'live' } = {}) {
     shapes: () => [...shapes.values()],
     checkStatus,
   };
-  if (cdb.meta?.cdbSha) graphCache.set(key, api);
+  if (!levelFiles && cdb.meta?.cdbSha) graphCache.set(key, api);
   return api;
 }
 
@@ -1477,28 +1493,30 @@ export const isDevRow = (id) => !/^TODO_/.test(String(id)) && DEV_ROW.test(Strin
  * plans to obtain one (a session that buys gear), for `bench shops`, and, in
  * the compact form of acquisitionPrint, for the drift fingerprint.
  *
- * @param branch the branch the offers are judged for: a server branch
- *               ("live", "beta") or a Steam branch ("public-test-branch"),
- *               placed on a server by the bytecode's own rule. Unstated, the
- *               live server - whatever branch the install came from.
+ * @param branch     the branch the offers are judged for: a server branch
+ *                   ("live", "beta") or a Steam branch ("public-test-branch"),
+ *                   placed on a server by the bytecode's own rule. Unstated,
+ *                   the live server - whatever branch the install came from.
+ * @param levelFiles level files to read in place of the install's
+ *                   (buildSources)
  * @returns {read, branch, shapes[], offerColumns, merchants[], offers[],
  *           currencies[], items}
  *   shapes      {key, store, sheet, path, target, readAs, reviewed, refs, ids}
- *   merchants   {key, id, name, npc, file, placed, gate, multiplier, offers}
+ *   merchants   {key, id, name, npc, file, placed, gate, offers, open}
  *   offers      {item, itemName, merchant, merchantName, price[{currency,
  *               name, amount, premium}] | null, defaultPrice, amount, line,
- *               via, conditions {reputation, unique, release}, arrives,
- *               open, why}
+ *               via, conditions {reputation, other, unique, release},
+ *               arrives, placed, open, why}
  *   currencies  {id, name, premium, premiumBy[], offers, earned}
  *   items       per stat-bearing row: {state, floor, ceiling, kinds[]}
  */
-export function acquisitionRecord(cdb, { branch = null } = {}) {
+export function acquisitionRecord(cdb, { branch = null, levelFiles = null } = {}) {
   const items = cdb.byId('item');
   const tables = cdb.sheets.has('lootTable') ? cdb.byId('lootTable') : new Map();
   const code = readCodeLiterals(cdb.meta?.game ?? null, { lootTable: new Set(tables.keys()), item: new Set(items.keys()) });
   const placed = serverBranchOf(code.serverBranch ?? null, branch);
   const server = placed ?? 'live';
-  const src = buildSources(cdb, { server });
+  const src = buildSources(cdb, { server, levelFiles });
   const nameOf = (sheet, id) => {
     const r = cdb.sheets.has(sheet) ? cdb.byId(sheet).get(id) : null;
     return r?.texts?.name ?? r?.name ?? id;
@@ -1635,10 +1653,18 @@ export function acquisitionPrint(rec) {
   };
 }
 
-/** acquisitionPrint(acquisitionRecord(cdb)), or null when the data has no item sheet to read. */
+/**
+ * acquisitionPrint(acquisitionRecord(cdb)); null when the data has no item
+ * sheet to read, and {v, error} when the reader cannot read this data at all
+ * (a data set missing a column it decodes) - said, never a silent "none".
+ */
 export function acquisitionPrintOf(cdb) {
   if (!cdb?.sheets?.has?.('item')) return null;
-  return acquisitionPrint(acquisitionRecord(cdb));
+  try {
+    return acquisitionPrint(acquisitionRecord(cdb));
+  } catch (e) {
+    return { v: ACQUISITION_VERSION, error: e.message };
+  }
 }
 
 /**
