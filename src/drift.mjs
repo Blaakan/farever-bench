@@ -3547,10 +3547,23 @@ export function acceptedBuild(repoRoot, meta, levelsSha = null) {
 // download - and the next patch's report reads them back to say "iLevelBonus
 // 30 -> 50". A fresh clone has no such file and says so; --against <old
 // data.cdb> does the same job from any old copy.
+//
+// Each acceptance used to overwrite the file, and with it the only copy of the
+// previous build's rows - there is no custody copy of build 25959898, so once
+// its rows went nothing could say what changed inside one of them again. The
+// file it replaces is kept now, by its cdbSha, in .cache/accepted-rows/ beside
+// it (acceptedRowsArchive), and is read back by that hash. Still this machine
+// only: an --accept run in another working tree leaves the rows THERE, so the
+// command says where they are (tools/lanes.mjs clone copies them into a copy).
 export function acceptedRowsPath(repoRoot) {
   return join(repoRoot, '.cache', 'accepted-rows.json.gz');
 }
+export function acceptedRowsArchive(repoRoot, cdbSha) {
+  return join(repoRoot, '.cache', 'accepted-rows', `${String(cdbSha).slice(0, 16)}.json.gz`);
+}
 
+// Returns where the rows went; the rows they replaced are at
+// acceptedRowsArchive(repoRoot, <their cdbSha>).
 export function saveAcceptedRows(repoRoot, cdb) {
   const keep = (name) => SHEETS.includes(name.split('@')[0]);
   const raw = {
@@ -3560,19 +3573,31 @@ export function saveAcceptedRows(repoRoot, cdb) {
   };
   const p = acceptedRowsPath(repoRoot);
   mkdirSync(dirname(p), { recursive: true });
+  if (existsSync(p)) {
+    let was = null;
+    try { was = JSON.parse(gunzipSync(readFileSync(p)).toString('utf8')).cdbSha ?? null; } catch { was = null; }
+    if (was && was !== raw.cdbSha) {
+      const kept = acceptedRowsArchive(repoRoot, was);
+      mkdirSync(dirname(kept), { recursive: true });
+      if (!existsSync(kept)) writeFileSync(kept, readFileSync(p));
+    }
+  }
   writeFileSync(p, gzipSync(Buffer.from(JSON.stringify(raw))));
   return p;
 }
 
-// The raw sheets as saved, or null when there are none for that cdb. The
-// caller wraps them in its own Cdb.
+// The raw sheets as saved, or null when there are none for that cdb - the
+// current file, or one an acceptance after it kept by its cdbSha. The caller
+// wraps them in its own Cdb.
 export function loadAcceptedRows(repoRoot, cdbSha) {
-  const p = acceptedRowsPath(repoRoot);
-  if (!existsSync(p)) return null;
-  try {
-    const raw = JSON.parse(gunzipSync(readFileSync(p)).toString('utf8'));
-    return raw.cdbSha && raw.cdbSha === cdbSha ? raw : null;
-  } catch { return null; }
+  for (const p of [acceptedRowsPath(repoRoot), ...(cdbSha ? [acceptedRowsArchive(repoRoot, cdbSha)] : [])]) {
+    if (!existsSync(p)) continue;
+    try {
+      const raw = JSON.parse(gunzipSync(readFileSync(p)).toString('utf8'));
+      if (raw.cdbSha && raw.cdbSha === cdbSha) return raw;
+    } catch { /* another file of the two may still hold it */ }
+  }
+  return null;
 }
 
 // --- the work ledger: what was re-read, what an acceptance left owed ---------

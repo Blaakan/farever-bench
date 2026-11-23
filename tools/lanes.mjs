@@ -10,7 +10,8 @@
 //         objects, because hard links fail across drives - plus the two
 //         machine-local files a copy needs to run the bench, which git does
 //         not carry: .cache/accepted-rows.json.gz (the accepted build's rows,
-//         which `bench update` diffs against; copied when the source has it)
+//         which `bench update` diffs against; copied when the source has it,
+//         with .cache/accepted-rows/, the rows of the builds accepted before)
 //         and .cache/game-path.txt (the install, written from the source's
 //         own answer: --game, else FAREVER_DIR, else the source's
 //         .cache/game-path.txt, else the same search every tool makes). The
@@ -110,6 +111,15 @@ if (cmd === 'clone') {
     console.log('  copied .cache/accepted-rows.json.gz (the accepted build\'s rows bench update diffs against)');
   } else {
     console.log('  the source has no .cache/accepted-rows.json.gz - bench update --accept has not run there, and the clone has none either');
+  }
+  // ...and the rows of the builds accepted before it, which an --accept keeps
+  // by their cdbSha instead of overwriting them (drift.mjs acceptedRowsArchive).
+  const older = join(repo, '.cache', 'accepted-rows');
+  if (existsSync(older)) {
+    const files = readdirSync(older).filter((f) => f.endsWith('.json.gz'));
+    mkdirSync(join(dir, '.cache', 'accepted-rows'), { recursive: true });
+    for (const f of files) copyFileSync(join(older, f), join(dir, '.cache', 'accepted-rows', f), constants.COPYFILE_EXCL);
+    if (files.length) console.log(`  copied .cache/accepted-rows/ (the rows of ${files.length} build${files.length === 1 ? '' : 's'} accepted before)`);
   }
 
   // The source's own answer to "where is the game".

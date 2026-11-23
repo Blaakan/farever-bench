@@ -22847,6 +22847,52 @@ if (on) try {
   rmSync(tmp, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
+// --- drift: an acceptance keeps the rows it replaces --------------------------------
+// Each --accept overwrote .cache/accepted-rows.json.gz, and with it the only copy
+// of the previous build's rows: build 25959898 has no custody copy, so once its
+// rows were gone nothing could say again what changed inside one of them. The
+// file an acceptance replaces is kept now, by its cdbSha, and read back by it;
+// and tools/lanes.mjs carries those into a copy as it carries the current one.
+group('drift: an acceptance keeps the rows of the build it replaces, by that build\'s cdbSha, and a lane clone carries them');
+if (on) try {
+  const tmp = mkdtempSync(join(tmpdir(), 'bench-rows-kept-'));
+  try {
+    const stand = (sha) => ({ meta: { cdbSha: sha }, raw: { sheets: [{ name: 'rarity', lines: [{ id: `R_${sha}` }] }], customTypes: [] } });
+    drift.saveAcceptedRows(tmp, stand('aaaa1111'));
+    drift.saveAcceptedRows(tmp, stand('bbbb2222'));
+    const kept = drift.acceptedRowsArchive(tmp, 'aaaa1111');
+    ok('the second acceptance keeps the first one\'s rows beside its own, named by their cdbSha', existsSync(kept)
+      && drift.loadAcceptedRows(tmp, 'aaaa1111')?.sheets?.[0]?.lines?.[0]?.id === 'R_aaaa1111'
+      && drift.loadAcceptedRows(tmp, 'bbbb2222')?.sheets?.[0]?.lines?.[0]?.id === 'R_bbbb2222' && drift.loadAcceptedRows(tmp, 'cccc3333') === null, kept);
+    drift.saveAcceptedRows(tmp, stand('bbbb2222'));
+    ok('...and an acceptance of the same build again keeps nothing twice', readdirSync(join(tmp, '.cache', 'accepted-rows')).length === 1);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  // A lane cloned from a tree that kept them has them too.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-rows-lane-'));
+  const git = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8' });
+  try {
+    const src = join(dir, 'source');
+    mkdirSync(join(src, '.cache', 'accepted-rows'), { recursive: true });
+    const { game } = steamFixture(join(dir, 'Steam'));
+    writeFileSync(join(src, '.gitignore'), '.cache/\n');
+    writeFileSync(join(src, 'a.mjs'), 'export const a = 1;\n');
+    writeFileSync(join(src, '.cache', 'accepted-rows.json.gz'), gzipSync('{"cdbSha":"bbbb2222"}'));
+    writeFileSync(join(src, '.cache', 'accepted-rows', 'aaaa1111.json.gz'), gzipSync('{"cdbSha":"aaaa1111"}'));
+    git(src, 'init', '-q');
+    git(src, 'add', '-A');
+    git(src, 'commit', '-q', '-m', 'base');
+    const lane = join(dir, 'lane');
+    const c = toolRun('lanes.mjs', ['clone', src, lane, '--game', game], { FAREVER_DIR: '' });
+    ok('tools/lanes.mjs clone copies the kept rows with the current ones', c.status === 0
+      && readFileSync(join(lane, '.cache', 'accepted-rows', 'aaaa1111.json.gz')).equals(readFileSync(join(src, '.cache', 'accepted-rows', 'aaaa1111.json.gz')))
+      && /copied \.cache\/accepted-rows\/ \(the rows of 1 build accepted before\)/.test(c.stdout), `${c.status}: ${c.stdout} ${c.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: the level files are in the fingerprint ----------------------------
 // Build 25959898 put the Heroic of two dungeons to Release in the level files,
 // the search offered their bosses' Heroic drops at once, and neither `bench

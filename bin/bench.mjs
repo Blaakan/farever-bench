@@ -78,7 +78,7 @@ import {
   installIdentity, installMarks, installMoved, installLines, acceptedLines, steamRecordOf, levelsShaOf,
   describeSteamRecord,
   loadWorklog, saveWorklog, worklogPath, changedBodies, rereadOf, findChangedBodies, recordReread, buildOf,
-  recordAcceptance, owedItems, settleItem, requiredStd, captureBlocked,
+  recordAcceptance, owedItems, settleItem, requiredStd, captureBlocked, acceptedRowsArchive,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -4065,7 +4065,10 @@ const commands = {
         + (last.note ? ` - ${last.note}` : '')));
       console.log(f.dim(`  recorded ${Object.keys(current.citations ?? {}).length} citations with their body shapes, ${stubbed} of them annotated as server-only stubs`
         + (last.stale.length ? `, and ${last.stale.length} accepted STALE (--with-stale-citations): ${last.stale.map((x) => x.key).join(', ')}` : '')));
-      console.log(f.dim(`  the accepted rows are kept in ${kept} (this machine only, never committed) so the next report can say what changed inside a row`));
+      const prevRows = committed?.cdbSha && committed.cdbSha !== cdb.meta.cdbSha ? acceptedRowsArchive(repoRoot, committed.cdbSha) : null;
+      console.log(f.dim(`  the accepted rows are kept in ${kept} (this working tree on this machine only, never committed) so the next report can say what changed inside a row`
+        + (prevRows && existsSync(prevRows) ? `; the rows of the build accepted before are kept beside it, in ${prevRows}` : '')
+        + ' - an acceptance made in another working tree leaves them there: copy the .cache/accepted-rows* files into the tree you keep (tools/lanes.mjs clone does), or run --accept there'));
       // The suite stamp a release needs can only be written by a run on this
       // build, and Steam moves the install on at its next update: keep a copy.
       console.log(f.dim('  keep a copy of this build before Steam moves the install (node tools/custody.mjs --to <folder>): the suite stamp a release needs is written only by a run on it'));
