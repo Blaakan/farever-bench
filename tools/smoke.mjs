@@ -148,6 +148,11 @@ function plan() {
     R('items-weapon1-warrior', BENCH, ['items', '--slot', 'Weapon1', '--class', 'Warrior']),
     R('rank-chest-warrior', BENCH, ['rank', '--slot', 'Chest', '--class', 'Warrior']),
     R('rank-json', BENCH, (d) => ['rank', '--slot', 'Neck', '--class', 'Warrior', '--json', join(d, 'rank.json')], { writes: ['rank.json'] }),
+    // What can be obtained, and where: the record a session that buys gear
+    // plans from, judged for live and for the public test branch's server.
+    R('shops', BENCH, ['shops']),
+    R('shops-beta', BENCH, ['shops', '--branch', 'public-test-branch', '--all']),
+    R('shops-json', BENCH, (d) => ['shops', '--json', join(d, 'shops.json')], { writes: ['shops.json'] }),
     ...CLASSES.map((c) => R(`sheet-${c}`, BENCH, ['sheet', '--class', c])),
     ...['sheet-warrior.json', 'sheet-full.json', 'sheet-minimal.json', 'combat-log.jsonl'].map((n) => R(`import-${n}`, BENCH, ['import', ex(n)])),
     R('import-check-sheet-warrior.json', BENCH, ['import', ex('sheet-warrior.json'), '--check']),
