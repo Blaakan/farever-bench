@@ -2725,13 +2725,16 @@ export function scriptTokens(text) {
 // and a work item of its own) - so for a skill the script is compared here as
 // well, as one more entry: a row printed in full that left it out said
 // "nothing changed" of the 47 skill rows the October 2026 patch changed in
-// their script alone (counted against a July copy of the data).
+// their script alone (counted against a July copy of the data). Any other
+// row's script (a unit's) is in the decode as a value, and is compared the
+// same way instead: line by line, not as one line cut short.
 export function rowDiff(oldCdb, cdb, sheet, id) {
   let o, n;
   try { o = oldCdb.byId(sheet).get(id); n = cdb.byId(sheet).get(id); } catch { return null; }
   if (!o || !n) return null;
-  const paths = rowPaths(coreOf(oldCdb, sheet, o), coreOf(cdb, sheet, n), { cap: Infinity });
-  const script = sheet === 'skill' ? scriptDiff(o.script, n.script) : null;
+  const scripted = sheet === 'skill' || typeof o.script === 'string' || typeof n.script === 'string';
+  const paths = rowPaths(coreOf(oldCdb, sheet, o), coreOf(cdb, sheet, n), { cap: Infinity }).filter((p) => sheet === 'skill' || !scripted || p.path !== 'script');
+  const script = scripted ? scriptDiff(o.script, n.script) : null;
   if (script) paths.push({ path: 'script', script });
   return paths;
 }
@@ -2739,15 +2742,19 @@ export function rowDiff(oldCdb, cdb, sheet, id) {
 // One row as it stands on one side, for a row the other side does not have
 // (`bench update --row` of an added or a removed row): every path with its
 // value, by the decode the second hash uses - texts and visuals out, enums by
-// name, a list of named entries by those names - and a skill's script in full
-// after it. Null when the side has no such row.
+// name, a list of named entries by those names - and the row's script in full
+// after it, a unit's as a skill's: as a value it broke the one-path-per-line
+// listing at its first newline and was cut mid-statement. A value is one
+// line. Null when the side has no such row.
 export function rowListing(cdb, sheet, id) {
   let r;
   try { r = cdb.byId(sheet).get(id); } catch { return null; }
   if (!r) return null;
   const lines = [];
-  const value = (v) => { const s = typeof v === 'string' ? v : JSON.stringify(v); return s.length > 160 ? `${s.slice(0, 157)}...` : s; };
+  const value = (v) => { const s = (typeof v === 'string' ? v : JSON.stringify(v)).replace(/\s+/g, ' '); return s.length > 160 ? `${s.slice(0, 157)}...` : s; };
   const flat = (v, path) => {
+    // The script is listed whole, below.
+    if (path === 'script' && typeof v === 'string') return;
     if (Array.isArray(v)) {
       if (!v.length) return;
       if (v.every((x) => typeof x === 'string')) { lines.push(`${path} ${v.join(' ')}`); return; }
@@ -2762,7 +2769,7 @@ export function rowListing(cdb, sheet, id) {
     lines.push(`${path} ${value(v)}`);
   };
   flat(coreOf(cdb, sheet, r), '');
-  if (sheet === 'skill' && typeof r.script === 'string' && r.script.trim()) {
+  if (typeof r.script === 'string' && r.script.trim()) {
     const text = r.script.split(/\r?\n/).filter((l) => l.trim());
     lines.push(`script, ${text.length} line${text.length === 1 ? '' : 's'}${hooksOf(r.script).length ? `, hooks ${hooksOf(r.script).join(' ')}` : ''}:`);
     for (const l of text) lines.push(`  ${l}`);

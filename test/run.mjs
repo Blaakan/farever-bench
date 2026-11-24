@@ -23217,6 +23217,29 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: --row prints a unit's script as it prints a skill's ---------------
+// A unit's script is a value in its row, and --row printed it as one: its
+// newlines broke the one-path-per-line listing, and it was cut at 157
+// characters, mid-statement - a skill's was printed in full, indented.
+group('drift: --row prints any row\'s script as a skill\'s - in full after an added row\'s paths, line by line in a changed one - and every other value on one line');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const long = Array.from({ length: 12 }, (_, k) => `\taddStatus(Skill.Boss_Phase_${k}, 1, null, owner);`).join('\n');
+  const data = (script, note) => new Cdb({ sheets: [
+    { name: 'unit', columns: [col('id', '0'), col('lvl', '3'), col('script', '1'), col('note', '1')], lines: [{ id: 'Boss', lvl: 28, note, script }] },
+  ], customTypes: [] }, { cdbSha: `row-script-${script.length}`, bootSha: null });
+  const was = data(`var lanes = [\n\t"LaneA",\n\t"LaneB"\n];\n\nfunction onEnterCombat() {\n${long}\n}`, 'one\ntwo');
+  const lines = drift.rowListing(was, 'unit', 'Boss');
+  ok('an added unit\'s script is listed whole after its paths, a line each, with its hooks - and no path is the script',
+    lines.every((l) => !/\n/.test(l)) && lines.some((l) => /^script, 18 lines, hooks onEnterCombat:$/.test(l)) && lines.includes('  \taddStatus(Skill.Boss_Phase_11, 1, null, owner);')
+      && !lines.some((l) => /^script /.test(l)) && lines.includes('lvl 28') && lines.includes('note one two'), JSON.stringify(lines));
+  const now = data(was.raw.sheets[0].lines[0].script.replace('Boss_Phase_3,', 'Boss_Phase_3b,'), 'one\ntwo');
+  const p = drift.rowDiff(was, now, 'unit', 'Boss');
+  ok('...and a changed one is compared line by line, as a skill\'s is: one line out, one in, not a value cut short',
+    p.length === 1 && p[0].path === 'script' && p[0].script.removed.join() === 'addStatus(Skill.Boss_Phase_3, 1, null, owner);' && p[0].script.added.join() === 'addStatus(Skill.Boss_Phase_3b, 1, null, owner);',
+    JSON.stringify(p));
+} catch (e) { crashed(e); }
+
 // --- drift: what --accept will record ------------------------------------------
 group('drift: the fingerprint records what the next patch needs');
 if (on) try {

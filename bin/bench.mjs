@@ -3769,7 +3769,7 @@ const commands = {
       // the row as the side that has it holds it. One the stored table never
       // held is new whether or not the old rows are in hand.
       const listed = (label, lines, side) => {
-        console.log(f.bold(`${sheet} ${id}  ${label}`) + f.dim(`  ${side}; texts and visuals left out, enums by name${sheet === 'skill' ? ', the script in full' : ''}`));
+        console.log(f.bold(`${sheet} ${id}  ${label}`) + f.dim(`  ${side}; texts and visuals left out, enums by name${lines.some((l) => /^script, \d+ lines?/.test(l)) ? ', the script in full' : ''}`));
         for (const l of lines) console.log(`  ${l}`);
       };
       const storedHas = stored?.sheets?.[sheet] ? Object.hasOwn(stored.sheets[sheet], id) : null;
@@ -3788,7 +3788,7 @@ const commands = {
         if (there && !here) { listed('REMOVED', there, `gone from this install - the row as ${oldSide} held it`); return; }
         die(`--row: no ${sheet} row "${id}" on either side (old side: ${oldSide})`);
       }
-      console.log(f.bold(`${sheet} ${id}`) + f.dim(`  ${oldSide} -> this install; texts and visuals left out, enums by name${sheet === 'skill' ? ', the script on a line of its own' : ''}`));
+      console.log(f.bold(`${sheet} ${id}`) + f.dim(`  ${oldSide} -> this install; texts and visuals left out, enums by name${sheet === 'skill' || paths.some((p) => p.script) ? ', the script on a line of its own' : ''}`));
       const out = rowLines(sheet, paths);
       for (const l of out) console.log(paths.length ? `  ${l}` : f.dim(`  ${l}`));
       return;
