@@ -22119,16 +22119,22 @@ if (on) try {
       && stamp?.steam?.build === here.build && stamp.steam.branch === here.branch && stamp.steam.verdict === here.verdict && stamp.cdbSha === cdb.meta.cdbSha,
       `exit ${pv.status}: ${pv.stdout.split('\n').slice(-6).join(' | ')} / ${JSON.stringify(stamp)}`);
     const ledger = drift.loadWorklog(box);
-    ok('...and the re-reads it stood on are dated with the acceptance in the ledger', ledger.rereads.length === changedFns.length
-      && ledger.rereads.every((r) => r.accepted === stamp?.at && r.used === true), JSON.stringify(ledger.rereads.slice(0, 2)));
+    // The copy holds the repository's own ledger, and whatever earlier
+    // acceptances left in it: only what THIS acceptance added is checked here.
+    const acceptedAt = new Set(ledger.acceptances.map((a) => a.at));
+    const ours = ledger.rereads.filter((r) => r.accepted === stamp?.at && r.used === true);
+    ok('...and the re-reads it stood on are dated with the acceptance in the ledger', ours.length === changedFns.length
+      && changedFns.every((q) => ours.some((r) => r.qualified === q)) && ledger.rereads.every((r) => acceptedAt.has(r.accepted)), JSON.stringify(ledger.rereads.slice(-2)));
     const owedNow = drift.owedCounts(ledger);
     const items = Object.values(ledger.items);
     ok('what the acceptance left open is in the ledger - the work list and the server-only rules - and its counts are in the stamp',
-      items.length > 0 && items.every((x) => x.raised === stamp?.at && Array.isArray(x.premise)) && JSON.stringify(stamp?.owed) === JSON.stringify(owedNow)
+      items.some((x) => x.raised === stamp?.at) && items.every((x) => acceptedAt.has(x.raised) && Array.isArray(x.premise)) && JSON.stringify(stamp?.owed) === JSON.stringify(owedNow)
         && ledger.acceptances.at(-1)?.at === stamp?.at && ledger.acceptances.at(-1).steamBuild === here.build, JSON.stringify(owedNow));
     const again = bench();
+    // The stamp's date may stand anywhere in the list of acceptances the
+    // open items were raised by: an earlier one, on another day, comes first.
     ok('the next bench update reads it back and prints it, on the build it was accepted on', again.status === 0 && /^No drift/m.test(again.stdout)
-      && new RegExp(`^OWED {7}${items.filter((x) => !x.settled).length} items? left open by the acceptance of ${String(stamp?.at).slice(0, 10)}`, 'm').test(again.stdout),
+      && new RegExp(`^OWED {7}${drift.owedItems(ledger, null).counts.open} items? left open by the acceptances? of .*${String(stamp?.at).slice(0, 10)}`, 'm').test(again.stdout),
     again.stdout.split('\n').filter((l) => /^OWED|^No drift/.test(l)).join(' | '));
     const model = Object.keys(ledger.items).find((k) => ledger.items[k].needs === 'model');
     const inGame = Object.keys(ledger.items).find((k) => ledger.items[k].needs === 'in-game' && ledger.items[k].kind !== 'server-only');
