@@ -3294,7 +3294,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
                   + 'application followed within 5 ms each of the 18 slows the weapon passive Power of the Tides put on '
                   + 'from the area it starts at its totems, as one followed each of the 10 roots of Static Drag) - and what is gated on '
                   + 'a slowed target sees it: Tide Rising Uppercut\'s '
-                  + 'rank-3 stun (skills.mjs crowdControlIfOf). MEASURED on the same players: a Stun followed 6 of the 7 '
+                  + 'rank-3 stun (skills.mjs crowdControlIfOf). MEASURED on the same Clawdius players: a Stun followed 6 of the 7 '
                   + 'Uppercut hits Bee and Kotori landed on a target under this slow and none of the 36 on a target that '
                   + 'was not; Nyeth\'s 4 on a slowed target drew none (her weapon rank is not in the rows)'
                 : '')
