@@ -12864,6 +12864,14 @@ if (on) try {
     const said = e.plan.resolve(rogueOf(e, ruler), 3).unmodelled.filter((u) => u.id === FIN && /bar/.test(u.why ?? ''));
     ok('...and a build with the rune is told the bar is priced without it', said.length === 1 && /getStatusCount/.test(said[0].why), JSON.stringify(said.map((u) => u.why)));
   }
+  // ...and a State put on with a call this reader does not take is told as
+  // that, not as a gate it cannot read.
+  {
+    const e = respelled((s) => s.replace(CHECK, `function checkComboPoints() {\n\tif (hasMastery(Mastery.${ruler})) {\n\t\tif (!hasStatus(owner, comboPoint)) owner.addStatus(comboPoint);\n\t}\n}\n`));
+    const said = e.plan.resolve(rogueOf(e, ruler), 3).unmodelled.filter((u) => u.id === FIN && /bar/.test(u.why ?? ''));
+    ok('a State put on with a call this reader does not take is named by that cause, not as a gate', said.length === 1
+      && /no call this reader takes/.test(said[0].why) && !/behind a gate/.test(said[0].why), JSON.stringify(said.map((u) => u.why)));
+  }
   {
     const e = respelled((s) => s.replace(KS, 'if (hasMastery(Mastery.$1) && hasStatus(owner, Skill.Rogue_UrgeToKill_Status)) { $2 }'));
     ok('a point back behind live state is not paid', !e.plan.comboPointGainsOf(new Set([ks])).some((g) => g.from === FIN));

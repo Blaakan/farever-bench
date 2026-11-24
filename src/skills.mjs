@@ -1640,7 +1640,9 @@ function comboPointCap(cdb, runes = null, sources = null, misses = null) {
       }
       if (fires) { counted.add(x); cap += flatOf(x); sources?.add(x); continue; }
       if (unread || !sites.length) {
-        misses?.push({ status: x, from: id, why: unread ? `the call that puts it on you stands behind \`${unread}\`, which this reader does not answer`
+        // (`cause`: a gate this does not read, or no call in a spelling it
+        // takes - two different things to tell a build.)
+        misses?.push({ status: x, from: id, cause: unread ? 'gate' : 'call', why: unread ? `the call that puts it on you stands behind \`${unread}\`, which this reader does not answer`
           : 'no call this reader takes puts it on you' });
       }
     }
@@ -5677,7 +5679,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           id: x.from, name: host?.texts?.name ?? x.from, source: 'class', kind: 'rider not read',
           why: `${st?.texts?.name ?? x.status} would raise the ${cdb.byId('attribute').get('ComboPoint')?.name ?? 'ComboPoint'} bar by `
             + `${(st?.affixes ?? []).filter((a) => a.target?.attribute === 'MaxComboPoint').reduce((n, a) => n + (a.val ?? 0), 0)}, `
-            + `and ${host?.texts?.name ?? x.from}'s script puts it on you behind a gate this reader does not read (${x.why}) - `
+            + `and ${host?.texts?.name ?? x.from}'s script `
+            + (x.cause === 'call' ? 'names it but puts it on you with no call this reader takes - '
+              : `puts it on you behind a gate this reader does not read (${x.why}) - `)
             + `so the bar is priced at ${cap}, without it`,
         });
       }
@@ -8549,19 +8553,20 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *       forAllClassSkills(owner, function(s) {
    *         if (s.kind != skill.kind) reduceCooldown(s.kind, vars.dur1); }); } }
    *
-   * onStart is the press: BaseSkill.start@6145 ops 32-36 call the script's
-   * proto 5 (SkillScript.onStart) when the skill simulates the server, the
-   * run the game's own rules are (ops 38-40 call onClientStart otherwise), as
-   * the skill starts and before any of its steps. The closure
-   * (Mage_ChronoReset.onStart@45431 op 10, fn@45433) is
-   * SkillScript.resetCooldown@6849 on each skill
-   * SkillScript.forAllWeaponSkills@6870 passes (BaseSkill.isWeaponSkill@6161),
-   * and Skill.resetCooldown@9615 sets the charges to min(maxCharges,
+   * onStart is the press (read on build 26790459): BaseSkill.start@6324 ops
+   * 34-38 call the script's proto 5 (SkillScript.onStart) when the skill
+   * simulates the server, the run the game's own rules are (ops 40-42 call
+   * proto 6, onClientStart, otherwise), as the skill starts and before any of
+   * its steps. The closure (Mage_ChronoReset.onStart@47676 op 10, fn@47678)
+   * is SkillScript.resetCooldown@7074 on each skill
+   * SkillScript.forAllWeaponSkills@7095 passes (BaseSkill.isWeaponSkill@6342),
+   * and Skill.resetCooldown@9976 sets the charges to min(maxCharges,
    * floor(charges + 1)): one charge back, what had recharged of the next one
-   * dropped, nothing for a skill that is ready. The rune's clause
-   * (fn@45434 ops 0-16) is SkillScript.reduceCooldown@6844 on every class
-   * skill but this one (SkillScript.forAllClassSkills@6871), `vars.dur1` at
-   * the rune's vars (15 s with Alignment; the row's own 1 without).
+   * dropped, nothing for a skill that is ready. The rune's clause (fn@47679
+   * ops 0-16, handed on at onStart op 24 behind hasMastery, ops 11-13) is
+   * SkillScript.reduceCooldown@7069 on every class skill but this one
+   * (SkillScript.forAllClassSkills@7096), `vars.dur1` at the rune's vars (15 s
+   * with Alignment; the row's own 1 without).
    *
    * THE CLOSURE IS READ BY ITS PARAMETER, in every spelling the sheet writes
    * a one-parameter closure in: `s -> e`, `(s) -> e`, `(s) -> { e; }` and
