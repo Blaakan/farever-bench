@@ -23184,9 +23184,11 @@ if (on) try {
 
   // Combat gear worn in a slot ("^") that an open merchant sells now and no
   // open merchant sold before: in-game, one item per merchant by name -
-  // never for an offer priced in a premium currency ("!").
+  // never for an offer priced in a premium currency ("!"). Sold before is
+  // any price but a premium one: "^", or "^?" (a currency nobody could
+  // budget still sold the piece).
   const openKey = (A, k) => /^(Release|\(none\))$/.test(A.gates[k] ?? '');
-  const worn = (v) => /^[0-9a-f]{12}\^(\||$)/.test(v);
+  const worn = (v) => /^[0-9a-f]{12}\^\??(\||$)/.test(v);
   const buyableNow = new Set(Object.entries(real.merchants).filter(([k]) => openKey(real, k))
     .flatMap(([, m]) => Object.entries(m).filter(([, v]) => worn(v)).map(([id]) => id.replace(/#\d+$/, ''))));
   const gearIds = Object.values(real.items).join(' ').split(' ').filter((id) => id && !buyableNow.has(id)).slice(0, 3);
@@ -23458,9 +23460,10 @@ if (on) try {
     const copy = (p = real) => JSON.parse(JSON.stringify(p));
     const diffOf = (a, b) => diffFingerprints({ ...fp, acquisition: a }, { ...fp, acquisition: b }).acquisition;
     const kinds = (d) => d.work.map((w) => `${w.needs} ${w.kind} ${w.id}`);
-    // A piece worn in a slot ("^") no open merchant sells now, sold by a new
-    // open merchant at a price `value` (marks and currencies, as the print has them).
-    const worn = (v) => /^[0-9a-f]{12}\^(\||$)/.test(v);
+    // A piece worn in a slot ("^") no open merchant sells now - at any price
+    // but a premium one ("^" or "^?") - sold by a new open merchant at a
+    // price `value` (marks and currencies, as the print has them).
+    const worn = (v) => /^[0-9a-f]{12}\^\??(\||$)/.test(v);
     const sold = new Set(Object.entries(real.merchants).filter(([k]) => /^(Release|\(none\))$/.test(real.gates[k] ?? ''))
       .flatMap(([, m]) => Object.entries(m).filter(([, v]) => worn(v)).map(([id]) => id.replace(/#\d+$/, ''))));
     const piece = Object.values(real.items).join(' ').split(' ').find((id) => id && !sold.has(id));
@@ -23512,6 +23515,30 @@ if (on) try {
     const d4 = diffOf(real, selling(real, `aaaaaaaaaaaa^|${E}`));
     ok('the control: gear for a currency earned on both sides is one in-game buy item', buys(d4).length === 1 && buys(d4)[0].kind === 'acquisition-gear-buyable',
       JSON.stringify(kinds(d4)));
+    // The read REGAINED: the stored record's read named nothing, so it marked
+    // every offer "?" - and what its open merchants sold, they sold all the
+    // same. With the read back, none of that gear is new (no buy item), and
+    // the currency the cash shop names again is model work (other -> premium).
+    const unread = copy();
+    unread.premiumRead = false;
+    for (const c of premiumIds) unread.currencies[c] = 'other';
+    for (const m of Object.values(unread.merchants)) for (const id of Object.keys(m)) m[id] = String(m[id]).replace(/^([0-9a-f]{12}\^?)[!?]?\|/, '$1?|');
+    const regained = diffOf(unread, real);
+    ok('a premium read regained makes nothing new: what open merchants sold then at a price nobody could budget is no buy item now',
+      buys(regained).length === 0 && regained.work.some((w) => w.kind === 'acquisition-currency-changed' && w.id === P && w.needs === 'model'),
+      JSON.stringify(kinds(regained).slice(0, 6)));
+    // The bytecode NOT READ on the new side (a version this reader cannot
+    // parse): the premium currency is lost because nothing was read, not
+    // because the cash shop moved - and both items say so.
+    const noCode = copy();
+    noCode.read = { ...noCode.read, code: false };
+    noCode.premiumRead = false;
+    for (const c of premiumIds) delete noCode.currencies[c];
+    const nc = diffOf(real, noCode);
+    ok('with this build\'s bytecode unread, the premium currency lost and the read that names none both say the bytecode was not read',
+      buys(nc).length === 0 && nc.work.some((w) => w.kind === 'acquisition-premium-lost' && w.id === P && /bytecode was not read/.test(w.why) && !/renamed or restructured/.test(w.why))
+        && nc.work.some((w) => w.kind === 'acquisition-premium-unread' && /bytecode was not read/.test(w.why)),
+      JSON.stringify(nc.work.filter((w) => /premium/.test(w.kind)).map((w) => w.why.slice(0, 120))));
 
     // The RECORD with the read lost: the install's own bytecode read, with no
     // function of the cash shop naming anything.

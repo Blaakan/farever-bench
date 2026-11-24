@@ -1760,14 +1760,21 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
   const premiumLost = Object.keys(oldA.currencies ?? {}).filter((c) => oldA.currencies[c] === 'premium' && newA.currencies?.[c] !== 'premium');
   // What `bench update` prints of the read, whatever else moved.
   out.premium = { read: newA.premiumRead ?? null, now: Object.keys(newA.currencies ?? {}).filter((c) => newA.currencies[c] === 'premium'), lost: premiumLost };
+  // A bytecode this reader could not read at all (a new HLB version, say)
+  // names nothing either - and then that is the cause to say, not the cash
+  // shop moving.
+  const codeUnread = newA.read?.code === false;
   for (const c of premiumLost) {
     work('acquisition-premium-lost', c, 'model', `${c} was the premium currency in the stored record and the cash shop's code no longer names it `
-      + '(st.Shop / st.$ShopBundle renamed or restructured): it stays premium; read the cash shop before any session plans a purchase');
+      + `(${codeUnread ? 'this build\'s bytecode was not read' : 'st.Shop / st.$ShopBundle renamed or restructured'}): it stays premium; read the cash shop before any session plans a purchase`);
   }
   // ...and a read that names no currency at all leaves none spendable: no
   // in-game buy item is made below while it does not.
   if (newA.premiumRead === false) {
-    work('acquisition-premium-unread', 'the premium currency', 'model', 'the cash shop\'s code names no currency on this build (st.Shop / st.$Shop / '
+    work('acquisition-premium-unread', 'the premium currency', 'model', codeUnread
+      ? 'this build\'s bytecode was not read, so no function of the cash shop can name a currency: none can be told from the premium one and none is '
+        + 'spendable - make the bytecode readable (bench update says why it is not), then read the cash shop, before any session plans a purchase'
+      : 'the cash shop\'s code names no currency on this build (st.Shop / st.$Shop / '
       + 'st.$ShopBundle, read by name, load no item id), so no currency can be told from the premium one and none is spendable: read the cash shop, '
       + 'and teach sources.mjs readCodeLiterals where it names its currency now, before any session plans a purchase');
   }
@@ -1860,9 +1867,15 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
     };
     const worn = (v) => offerOf(v).marks === '^';
     const earnedBoth = (v) => offerOf(v).paid.every((c) => oldA.currencies?.[c] === 'earned' && newA.currencies?.[c] === 'earned');
+    // What was sold before: every offer of a worn piece an open merchant made
+    // that was not premium-priced - "^", and "^?" too. A price nobody could
+    // budget then (a currency with no wallet, or every one while the stored
+    // premium read named nothing) still sold the piece, so a read regained,
+    // or a wallet gained, makes none of it new.
+    const soldBefore = (v) => /^\^\??$/.test(offerOf(v).marks);
     const before = new Set();
     for (const [k, offers] of Object.entries(oldA.merchants ?? {})) {
-      if (isOpen(oldA, k)) for (const [id, v] of Object.entries(offers)) if (worn(v)) before.add(id.replace(/#\d+$/, ''));
+      if (isOpen(oldA, k)) for (const [id, v] of Object.entries(offers)) if (soldBefore(v)) before.add(id.replace(/#\d+$/, ''));
     }
     const buyable = new Map();
     for (const k of newA.premiumRead === false ? [] : Object.keys(newA.merchants ?? {})) {
