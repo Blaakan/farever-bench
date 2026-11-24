@@ -21169,6 +21169,9 @@ if (on) try {
     const rep3 = drift.resolveCitations(B3, dir, { known: fp.citations }).report;
     ok('on the next build its body CHANGED, and it is still owed', drift.acceptedUnread(fp, rep3)[0]?.open === true && drift.acceptedUnread(fp, rep3)[0].body === 'CHANGED',
       JSON.stringify(drift.acceptedUnread(fp, rep3)));
+    const withCode = drift.acceptedUnread(fp, rep3, B3)[0];
+    ok('...and given the bytecode, says where its function is and the body it has now, as a changed body is described',
+      withCode?.findex === 951 && withCode.shapeNow === drift.bodyShape(B3, 951).shape && withCode.shapeNow !== withCode.shape, JSON.stringify(withCode));
     drift.applyReanchor(drift.planReanchor(B3, dir, { known: fp.citations }));
     const rep4 = drift.resolveCitations(B3, dir, { known: fp.citations }).report;
     const kept = drift.unreadRecord([], drift.acceptedUnread(fp, rep4), { at: '2026-12-01T00:00:00.000Z' });

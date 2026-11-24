@@ -3674,7 +3674,7 @@ const commands = {
     const sameBoot = !!committed?.bootSha && committed.bootSha === cdb.meta.bootSha;
     const unreadCites = code ? unreadCitations(cites.report, { sameBoot }) : [];
     const neverRecorded = neverRecordedBodies(unreadCites, code);
-    const takenUnread = code ? acceptedUnread(committed, cites.report) : [];
+    const takenUnread = code ? acceptedUnread(committed, cites.report, code) : [];
     const takenOpen = new Map(takenUnread.filter((d) => d.open).map((d) => [d.qualified, d]));
     for (const c of cites.report) if (takenOpen.has(c.qualified)) c.acceptedUnread = { since: takenOpen.get(c.qualified).since };
     const gate = acceptGate({ report: cites.report, codeError, withStale, levels: { was: committed?.prefabs ?? null, now: current.prefabs ?? null }, neverRecorded, withUnread });

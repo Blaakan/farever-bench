@@ -1425,19 +1425,23 @@ export function unreadRecord(taken = [], carried = [], { at = null } = {}) {
 // written, where they sit, whether one is printed, and its body as the last
 // acceptance recorded it, SAME, or CHANGED since), or cited nowhere any more
 // (GONE: the next --accept drops it from the list). An open one stays owed a
-// re-read on every build: nothing on the record says it was read.
-export function acceptedUnread(stored, report) {
+// re-read on every build: nothing on the record says it was read. Given the
+// bytecode, each open one also says where its function is and the body it has
+// now (`findex`, `shapeNow`), as a changed body is described.
+export function acceptedUnread(stored, report, code = null) {
   const list = Array.isArray(stored?.unreadCitations) ? stored.unreadCitations : [];
   if (!list.length) return [];
   return list.map((d) => {
     const cites = (report ?? []).filter((c) => c.qualified === d.qualified && c.state !== 'MISSING');
     const at = [];
     for (const c of cites) for (const a of c.at ?? c.in ?? []) if (!at.includes(a)) at.push(a);
+    const findex = cites.length ? cites[0].now ?? cites[0].cached : null;
     return {
       qualified: d.qualified, since: d.since ?? stored.at ?? null, shape: d.shape ?? null,
       keys: cites.map((c) => `${c.name}@${c.cached}`), at, printed: cites.some((c) => c.printed),
       body: cites.some((c) => c.body === 'CHANGED') ? 'CHANGED' : cites[0]?.body ?? null, ops: cites[0]?.ops ?? null,
       open: cites.length > 0,
+      ...(code && findex != null ? { findex, shapeNow: bodyShape(code, findex)?.shape ?? null } : {}),
     };
   });
 }
