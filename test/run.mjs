@@ -21579,6 +21579,60 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: a column of a merchant's line is said as what it is to the search -
+// Every column of a merchant's line was "a column sources.mjs reads by name"
+// when it left, retyped or turned optional - the preview's shop lootTable
+// among them, a loot-table reference sources.mjs follows by its type - while
+// the same column arriving was said to be read by name by nothing; and the
+// lines that hand an item over were a hand copy of sources.mjs GIVES that had
+// lost its `parts.` branch.
+group('drift: a merchant\'s line keeps its model routing, each column said as what the search makes of it - read by name, followed as a source, handed over, or the line\'s own - by the lists sources.mjs exports');
+if (on) try {
+  const { SHOP_LINE_READS, GIVES } = await import('../src/sources.mjs');
+  const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
+  const data = ({ late = false } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0')], lines: [] },
+      { name: 'unit', columns: [col('id', '0')], lines: [] },
+      { name: 'item', columns: [col('id', '0')], lines: [{ id: 'Sword' }] },
+      { name: 'element', columns: [col('id', '0'), col('props', '17')], lines: [], props: { dataFiles: 'Level/*.prefab' } },
+      { name: 'element@props', columns: [col('shop', '8')] },
+      { name: 'element@props@shop', columns: [col('item', '6:item'), col('cost', '8'), col('level', late ? '4' : '3'), col('conds', '8'),
+        col('jingle', '1', late ? { opt: true } : {}), ...(late ? [] : [col('lootTable', '6:lootTable'), col('limit', '3')])] },
+      { name: 'element@props@shop@cost', columns: [col('kind', '6:item'), col('amount', '3')] },
+      { name: 'element@props@shop@conds', columns: [col('rep', '3')] },
+      { name: 'quest', columns: [col('id', '0'), col('reward', '8'), col('props', '17')], lines: [] },
+      { name: 'quest@reward', columns: late ? [col('amount', '3')] : [col('item', '6:item'), col('amount', '3')] },
+      { name: 'quest@props', columns: [col('costume', '6:item'), ...(late ? [] : [col('badge', '6:item')])] },
+      { name: 'bundle', columns: [col('id', '0'), col('parts', '17')], lines: [] },
+      { name: 'bundle@parts', columns: late ? [col('count', '3')] : [col('item', '6:item'), col('count', '3')] },
+    ], customTypes: [],
+  }, { cdbSha: `merchant-line-${late}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-merchant-line-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), '// nothing here reads these sheets\n');
+    const w = workList(diffFingerprints(buildFingerprint(data()), buildFingerprint(data({ late: true }))), data({ late: true }), { srcDir: sdir });
+    const it = (id) => w.find((x) => x.id === id);
+    const reads = `sources.mjs reads ${SHOP_LINE_READS.slice(0, -1).join(', ')} and ${SHOP_LINE_READS.at(-1)} by name`;
+    ok('premise: the line sources.mjs reads by name, and the lines it says hand an item over, are its own exports',
+      SHOP_LINE_READS.join() === 'item,cost,level,conds' && GIVES.test('reward[0].item') && GIVES.test('parts.item') && !GIVES.test('props.costume'));
+    ok('a column of the line read by name, retyped: model work, a column sources.mjs reads by name on a merchant\'s line',
+      it('element@props@shop.level')?.needs === 'model' && /column type 3 -> 4 - a column sources\.mjs reads by name on a merchant's line/.test(it('element@props@shop.level').why), JSON.stringify(it('element@props@shop.level')));
+    ok('the line\'s loot table gone: model work, a loot-table reference sources.mjs followed as a source - not a column read by name',
+      it('element@props@shop.lootTable')?.needs === 'model' && /^a loot-table reference sources\.mjs followed as a source on a merchant's line no longer exists/.test(it('element@props@shop.lootTable').why)
+        && !/reads by name/.test(it('element@props@shop.lootTable').why), JSON.stringify(it('element@props@shop.lootTable')));
+    ok('any other column of the line, gone or turned optional: still model work, said as the line\'s, naming what is read by name',
+      it('element@props@shop.limit')?.needs === 'model' && it('element@props@shop.limit').why.startsWith(`a column of a merchant's line no longer exists (${reads}, and it is none of them)`)
+        && it('element@props@shop.jingle')?.needs === 'model' && it('element@props@shop.jingle').why.includes(`a column of a merchant's line (${reads}, not this)`) && !/sources\.mjs reads it by name/.test(it('element@props@shop.jingle').why),
+      JSON.stringify([it('element@props@shop.limit'), it('element@props@shop.jingle')]));
+    ok('an item a line hands over, gone - a reward, and the parts. branch GIVES has - is model work said as that; an item a line only mentions is a note',
+      ['quest@reward.item', 'bundle@parts.item'].every((k) => it(k)?.needs === 'model' && /^an item reference on a line that handed the item over \(sources\.mjs GIVES\) no longer exists/.test(it(k).why))
+        && it('quest@props.badge')?.needs === 'none', JSON.stringify(['quest@reward.item', 'bundle@parts.item', 'quest@props.badge'].map(it)));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: what a cited function IS ------------------------------------------
 // A findex says where a function sits. It cannot say whether the function under
 // the name is still the one the citing sentence read - and the October 2026

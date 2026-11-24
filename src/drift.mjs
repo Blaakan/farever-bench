@@ -75,7 +75,7 @@ import {
 import { join, basename, dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { COMBAT_CATEGORIES } from './catalog.mjs';
-import { prefabRecord, releaseStatusOpens, buildSources } from './sources.mjs';
+import { prefabRecord, releaseStatusOpens, buildSources, GIVES, SHOP_LINE_READS } from './sources.mjs';
 // The bench's own target reader, for what a priced target's row change moves
 // (workList, targetReadings). Neither module imports this one.
 import { Cdb } from './cdb.mjs';
@@ -3962,27 +3962,55 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   const namesItemsAny = (sheet) => [...(cdb.sheets ?? [])].some(([name, s]) => (name === sheet || name.startsWith(`${sheet}@`))
     && (s.columns ?? []).some((c) => namesItems(name, c.name)));
   // WHERE ITEMS COME FROM: the sheets sources.mjs reads (sourcesSheets) are
-  // not "read by nothing" - the search takes its sources from them. On such
-  // a sheet a column is read BY NAME when it is a merchant's line (`shop[i]`:
-  // item, cost, level and conds), the NPC who sells (`npc.unit`), a release
-  // gate (releaseStatus and heroicReleaseStatus, judged on every sheet's
-  // rows), a loot-table reference, or an item reference on a line that hands
-  // the item over (sources.mjs GIVES: shop, lootItems, items, receiveItems,
-  // reward, itemList - an NPC's costume or a price is a mention, not a
-  // source); any other column of it nobody reads.
+  // not "read by nothing" - the search takes its sources from them. What it
+  // reads of such a sheet, and why (sourcesReads): a column BY NAME - one of
+  // a merchant's line it takes by name (sources.mjs SHOP_LINE_READS: item,
+  // cost, level and conds), the NPC who sells (`npc.unit`), a release gate
+  // (releaseStatus and heroicReleaseStatus, judged on every sheet's rows);
+  // a loot-table reference, followed as a source wherever it stands; an item
+  // reference on a line that hands the item over (sources.mjs GIVES, by the
+  // path walkRefs writes - an NPC's costume or a price is a mention, not a
+  // source); and the line itself - any other column of a merchant's line is
+  // the line's, a price, a limit or a condition the search does not read.
+  // Any other column of it nobody reads.
   const fromSources = sourcesSheets(cdb);
   const topOf = (sheet) => String(sheet).split('@')[0];
   const onSheet = (sheet) => { const w = fromSources.get(topOf(sheet)); return w ? `on a sheet sources.mjs reads (where items come from: ${w})` : 'on a sheet nothing in the bench reads'; };
   const unreadCol = (sheet) => `${onSheet(sheet)}${fromSources.has(topOf(sheet)) ? ' - not a column it reads by name' : ''}`;
   // (A line's price list, `shop[i].cost[]`, is the line's too.)
   const shopLine = (sheet) => fromSources.has(topOf(sheet)) && /@shop(@|$)/.test(sheet);
-  const GIVER = /@(shop|lootItems|items|receiveItems|reward|itemList)$/;
-  const sourcesReads = (sheet, col, type = null) => {
-    if (!fromSources.has(topOf(sheet))) return false;
-    if (shopLine(sheet) || col === 'releaseStatus' || col === 'heroicReleaseStatus' || (/@npc$/.test(sheet) && col === 'unit')) return true;
-    const t = String(type ?? effectiveType(sheet, col) ?? '');
-    return t === '6:lootTable' || (t === '6:item' && GIVER.test(sheet) && (col === 'item' || col === 'kind'));
+  const andList = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : xs.join(''));
+  const lineReads = `sources.mjs reads ${andList(SHOP_LINE_READS)} by name`;
+  // A column's path in a row of its top-level sheet, as walkRefs writes one
+  // (`props.shop[0].item`), for GIVES: a list column takes an index.
+  const pathShape = (sheet, col) => {
+    const segs = String(sheet).split('@');
+    const path = [];
+    for (let k = 1; k < segs.length; k++) {
+      const c = cdb.sheets?.get?.(segs.slice(0, k).join('@'))?.columns?.find((x) => x.name === segs[k]);
+      const t = String((c?.structRef ? borrowedDef(cdb, c.structRef)?.typeStr : c?.typeStr) ?? '');
+      path.push(`${segs[k]}${t === '8' ? '[0]' : ''}`);
+    }
+    return [...path, col].join('.');
   };
+  // 'name', 'loot', 'gives', 'line' (a merchant's line, not by name), or null.
+  // (`type` is the column's type on the side that has it: a sheet whose last
+  // item or loot-table reference left is one the search read until now.)
+  const sourcesReads = (sheet, col, type = null) => {
+    const t = String(type ?? effectiveType(sheet, col) ?? '');
+    if (!fromSources.has(topOf(sheet)) && !/^6:(item|lootTable)$/.test(t)) return null;
+    if ((/@shop$/.test(sheet) && SHOP_LINE_READS.includes(col)) || col === 'releaseStatus' || col === 'heroicReleaseStatus' || (/@npc$/.test(sheet) && col === 'unit')) return 'name';
+    if (t === '6:lootTable') return 'loot';
+    if (t === '6:item' && GIVES.test(pathShape(sheet, col))) return 'gives';
+    return shopLine(sheet) ? 'line' : null;
+  };
+  const onLine = (sheet) => (shopLine(sheet) ? ' on a merchant\'s line' : '');
+  const readsWhat = (how, sheet) => ({
+    name: `a column sources.mjs reads by name${onLine(sheet)}`,
+    loot: `a loot-table reference${onLine(sheet)}, which sources.mjs follows as a source`,
+    gives: 'an item reference on a line that hands the item over (sources.mjs GIVES)',
+    line: `a column of a merchant's line (${lineReads}, not this)`,
+  })[how];
   const topNew = new Set(diff.othersAdded ?? []);
 
   // Top-level sheets that arrived or left. Read from the lists of sheets both
@@ -4011,8 +4039,9 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // column on a cosmetic path - visuals, sounds, models, icons - is a note:
   // nothing in it can move a number. A column on a sheet the readers do not
   // read is a note too, unless it names items or loot tables, is a new
-  // column on a merchant's line, or is one sources.mjs reads by name that
-  // left, changed its type or turned optional.
+  // column on a merchant's line, or is a column of a merchant's line or one
+  // sources.mjs reads (sourcesReads) that left, changed its type or turned
+  // optional - each said as what it is to the search.
   const COSMETIC = /(^|[@.])(visuals?|gfx|fxs?|sounds?|anims?|models?|prefabs?|icons?|colou?rs?|texts?|camRumble|bellFx|linkFx)([@.]|$)/i;
   const cosmetic = (path) => COSMETIC.test(path) || /^(gameTerm|color|icon|gameBeat|text|faction)([@.]|$)/.test(path);
   const schemaItem = (kind, id, needs, why) => items.push(cosmetic(id)
@@ -4050,7 +4079,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `${isFormula(t) ? `a formula column (${typeLabel(t)}): its values are expressions, not numbers; ` : ''}a column the readers never consume (${typeLabel(t)})${viaText(rc)} - read what it drives before trusting rows that set it`);
       } else if (shopLine(sheet)) {
         // Where a new way to buy is most likely to land: the merchants' lines.
-        schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `a new column on a merchant's line (${typeLabel(t)}) - a price, a limit or a condition a purchase may be held to; sources.mjs reads item, cost, level and conds by name, not this${namesItems(sheet, col) ? ' (it does follow the reference on its own, as a source)' : ''}: read what it holds before trusting what the search says a merchant sells`);
+        schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `a new column on a merchant's line (${typeLabel(t)}) - a price, a limit or a condition a purchase may be held to; ${lineReads}, not this${namesItems(sheet, col) ? ' (it does follow the reference on its own, as a source)' : ''}: read what it holds before trusting what the search says a merchant sells`);
       } else if (namesItems(sheet, col)) {
         schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `a new place an item or a loot table is named (${typeLabel(t)}) - the search (sources.mjs) follows every such column on its own: look at what it offers now, and read what the column means (a price, a condition, a gift)`);
       } else {
@@ -4060,10 +4089,14 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     for (const col of d.removed) {
       const rc = readerOf(sheet, col);
       const used = rc.read && columnRead(col);
-      const bySources = !rc.read && sourcesReads(sheet, col, d.removedTypes?.[col]);
+      const bySources = rc.read ? null : sourcesReads(sheet, col, d.removedTypes?.[col]);
+      const offered = 'what it offered through it has no source there now: look at what the search offers, and read what took its place';
       schemaItem('schema-column-removed', `${sheet}.${col}`, used || bySources ? 'model' : 'none', used ? 'a column the readers may consume no longer exists'
-        : bySources ? `a column sources.mjs reads by name no longer exists (${shopLine(sheet) ? 'on a merchant\'s line' : 'where items come from'}) - what it read there reads nothing now: look at what the search offers, and read what took its place`
-          : rc.read ? 'a column no longer exists, and nothing in src/ reads it' : `a column no longer exists ${unreadCol(sheet)}`);
+        : bySources === 'name' ? `a column sources.mjs reads by name${onLine(sheet)} no longer exists - what it read there reads nothing now: look at what the search offers, and read what took its place`
+          : bySources === 'loot' ? `a loot-table reference sources.mjs followed as a source${onLine(sheet)} no longer exists - ${offered}`
+            : bySources === 'gives' ? `an item reference on a line that handed the item over (sources.mjs GIVES) no longer exists - ${offered}`
+              : bySources === 'line' ? `a column of a merchant's line no longer exists (${lineReads}, and it is none of them) - a price, a limit or a condition a purchase was held to may have left with it: read what took its place`
+                : rc.read ? 'a column no longer exists, and nothing in src/ reads it' : `a column no longer exists ${unreadCol(sheet)}`);
     }
     for (const p of d.props ?? []) {
       const where = p.key === 'dataFiles';
@@ -4080,14 +4113,18 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       const rc = readerOf(sheet, c.col);
       if (!rc.read) {
         const kind = c.attr ? 'schema-column-changed' : c.casesAdded ? 'schema-enum-changed' : 'schema-type-changed';
-        // A column sources.mjs reads by name that turned optional, or whose
-        // type moved: the readers' own rule for a column they read.
+        // A column sources.mjs reads that turned optional, or whose type
+        // moved - the readers' own rule for a column they read - and any
+        // column of a merchant's line, worded as what it is to the search.
         const optional = c.attr === 'opt' && c.to === true;
         const retyped = c.attr === 'type' || c.attr === 'structRef' || (!c.attr && !c.casesAdded);
-        if ((optional || retyped) && sourcesReads(sheet, c.col)) {
+        const how = optional || retyped ? sourcesReads(sheet, c.col) ?? (retyped && c.attr !== 'structRef' ? sourcesReads(sheet, c.col, c.from) : null) : null;
+        if (how) {
           schemaItem(kind, `${sheet}.${c.col}`, 'model', optional
-            ? `rows may leave it out now (opt ${c.from ?? 'none'} -> true): sources.mjs reads it by name${shopLine(sheet) ? ' on a merchant\'s line' : ''}, and a reader that takes it for present reads nothing there - the rows that dropped it are what to look at`
-            : `${c.attr === 'structRef' ? `it borrows another definition now (${c.from ?? 'its own'} -> ${c.to ?? 'its own'})` : `column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}`} - a column sources.mjs reads by name${shopLine(sheet) ? ' on a merchant\'s line' : ''}: read what its values are now`);
+            ? `rows may leave it out now (opt ${c.from ?? 'none'} -> true): ${how === 'name' ? `sources.mjs reads it by name${onLine(sheet)}, and a reader that takes it for present reads nothing there - the rows that dropped it are what to look at`
+              : how === 'line' ? `${readsWhat(how, sheet)} - a price, a limit or a condition the rows that dropped it no longer state`
+                : `${readsWhat(how, sheet)} - the rows that dropped it hand nothing out through it`}`
+            : `${c.attr === 'structRef' ? `it borrows another definition now (${c.from ?? 'its own'} -> ${c.to ?? 'its own'})` : `column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}`} - ${readsWhat(how, sheet)}: read what its values are now`);
           continue;
         }
         schemaItem(kind, `${sheet}.${c.col}`, 'none',

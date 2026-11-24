@@ -335,6 +335,15 @@ export function worldLootTop(level, band, cap) {
   return top >= cap ? Infinity : top;
 }
 
+// Of the columns typed as an item reference, the ones that hand the item over
+// (see buildSources, where the rest are mentions), by the path walkRefs
+// writes - and the columns of a merchant's line buildSources reads by name:
+// `shop[i].item` is the source, and its cost, level and conds are read off the
+// same line. Exported for drift.mjs, which says which of a sheet's columns
+// this reader takes by name.
+export const GIVES = /(?:^|\.)(?:shop|lootItems|items|receiveItems|reward|itemList)\[\d+\]\.(?:item|kind)$|^parts\./;
+export const SHOP_LINE_READS = ['item', 'cost', 'level', 'conds'];
+
 export function buildSources(cdb) {
   const key = (cdb.meta?.cdbSha ?? '') + '|' + (cdb.meta?.game ?? '');
   if (cdb.meta?.cdbSha && graphCache.has(key)) return graphCache.get(key);
@@ -515,7 +524,7 @@ export function buildSources(cdb) {
   // or a recipe input. A reference of the second kind is kept as a `mention`:
   // it never makes an item "live", and it does stop this reader from calling
   // the item unreleased, because it shows the row is wired to something.
-  const GIVES = /(?:^|\.)(?:shop|lootItems|items|receiveItems|reward|itemList)\[\d+\]\.(?:item|kind)$|^parts\./;
+  // (GIVES, at the top of the module.)
 
   // SCRIPTS name things too, and no schema types what a script says: a dialog
   // that calls a loot helper with a table id is a referrer the typed walk
