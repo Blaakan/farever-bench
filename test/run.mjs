@@ -15906,6 +15906,34 @@ if (on) try {
       ok('...and neither is a source of what it names', crow?.state === rec.items[anyItem]?.state && JSON.stringify(crow?.kinds) === JSON.stringify(rec.items[anyItem]?.kinds),
         JSON.stringify([crow, rec.items[anyItem]]));
     }
+    // A LEVEL-FILE ROW OF A TYPE data.cdb DOES NOT DECLARE: no schema to walk
+    // it by. Every string in it equal to an id is ONE shape for the type, not
+    // reviewed until listed, and a mention - so a row nothing else names is no
+    // longer "nothing names it", and nothing is a source through it.
+    {
+      const { buildSources } = await import('../src/sources.mjs');
+      const lonely = [...cdb.byId('item').values()].find((i) => eng.cat.sources().release(i.id).noSource) ?? null;
+      const anyTable = cdb.lines('lootTable').find((t) => t.id)?.id;
+      const vendorFiles = {
+        ...asRead,
+        rows: [...asRead.rows, {
+          sheet: 'gearVendor', row: { id: 'SynthVendor', texts: { name: 'Synthetic vendor' }, props: { stock: [{ item: lonely?.id ?? anyItem, price: 10 }], bundle: anyTable } },
+          pak: 'synthetic', file: 'Level/World/Synthetic.dat/gameplayData/synthetic.prefab', level: 'Level/World/Synthetic.dat', instanceOf: null,
+        }],
+      };
+      ok('premise: data.cdb declares no gearVendor', !cdb.sheets.has('gearVendor'));
+      const urec = acquisitionRecord(cdb, { levelFiles: vendorFiles });
+      const ushape = urec.shapes.find((s) => s.key === 'prefab gearVendor (undeclared) -> item');
+      ok('a level-file row of a type data.cdb does not declare is one shape for the type, read as "undeclared" and not reviewed - its loot table one more',
+        ushape?.reviewed === false && ushape.readAs === 'undeclared' && ushape.ids === 1 && ushape.refs === 1
+          && urec.shapes.some((s) => s.key === 'prefab gearVendor (undeclared) -> lootTable' && !s.reviewed && s.readAs === 'undeclared'), JSON.stringify(ushape));
+      if (lonely) {
+        const usrc = buildSources(cdb, { levelFiles: vendorFiles });
+        const r = usrc.release(lonely.id);
+        ok('...and what it names is a mention: no source through it, and no longer "nothing in this install names it"',
+          r.noSource === false && r.state !== 'live' && /a level-file row of a type data\.cdb does not declare/.test(r.why), `${lonely.id}: ${JSON.stringify(r).slice(0, 300)}`);
+      }
+    }
     // Which sheets the source reader walks, read off the same schema: one whose
     // custom-typed column can name an item counts (the `objective` sheet's
     // ObjectiveTarget, on build 26790459).
@@ -23507,6 +23535,17 @@ if (on) try {
     const tw = workOf(acquisitionPrint(acquisitionRecord(typed, { levelFiles }))).find((w) => w.id === 'prefab element.props.gearOffers[].what.Item.i -> item');
     ok('a merchant column typed by a custom type, naming an item, is "a new way to obtain items" - model work', tw?.kind === 'acquisition-shape-added' && tw.needs === 'model'
       && /a new way to obtain items/.test(tw.why), JSON.stringify(tw));
+    // ...and a level-file row of a TYPE data.cdb DOES NOT DECLARE (a vendor
+    // structure the data has no sheet for): nothing can walk it, and the ids
+    // in it are one shape - model work, said as a new structure.
+    const vendorRow = {
+      sheet: 'gearVendor', row: { id: 'SynthVendor', props: { stock: [{ item: anyItem, price: 10 }] } },
+      pak: 'synthetic', file: 'Level/World/Synthetic.dat/gameplayData/synthetic.prefab', level: 'Level/World/Synthetic.dat', instanceOf: null,
+    };
+    const uw = workOf(acquisitionPrint(acquisitionRecord(cdb, { levelFiles: { ...asRead, rows: [...asRead.rows, vendorRow] } }))).filter((w) => /gearVendor/.test(w.id));
+    ok('a level-file row of a type data.cdb does not declare, naming an item, is model work: "a new structure in the level files"', uw.length === 1
+      && uw[0].id === 'prefab gearVendor (undeclared) -> item' && uw[0].kind === 'acquisition-shape-added' && uw[0].needs === 'model'
+      && /^a new structure in the level files: rows of a type data\.cdb does not declare \(gearVendor\) now name 1 item - /.test(uw[0].why), JSON.stringify(uw));
   }
 
   // UNREAD SHEETS. A sheet outside SHEETS that the source reader walks for an

@@ -1691,6 +1691,8 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
   const countOf = (v) => Number(String(v ?? '').split(':')[1] ?? 0);
   const target = (k) => (/-> lootTable$/.test(k) ? 'loot table' : 'item');
   const plural = (n, k) => `${n} ${target(k)}${n === 1 ? '' : 's'}`;
+  // "prefab <type> (undeclared) -> item": the type data.cdb does not declare.
+  const undeclaredType = (k) => /^prefab (.+) \(undeclared\) -> /.exec(k)?.[1] ?? k;
   // A SHAPE NOBODY HAS REVIEWED is model work whatever the stored side holds:
   // REVIEWED is in the code (sources.mjs), so the new record alone says it -
   // on the first update after the record existed, after the reader's version
@@ -1702,12 +1704,13 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
   const routeUnreviewed = (k, why) => {
     const as = asOf(newA.shapes[k]).replace(/ \(unreviewed\)$/, ''), n = countOf(newA.shapes[k]);
     const holds = as === 'dynamic' ? `a dynamic column (typed by nothing) holds ${n} ${target(k)} id${n === 1 ? '' : 's'} at this path, each kept as a mention and none followed`
-      : `rows name ${plural(n, k)} at this path, read as "${as}" by a rule nobody has checked against the game's code for it`;
+      : as === 'undeclared' ? `level-file rows of a type data.cdb does not declare (${undeclaredType(k)}) name ${plural(n, k)}, each kept as a mention and none followed`
+        : `rows name ${plural(n, k)} at this path, read as "${as}" by a rule nobody has checked against the game's code for it`;
     out.shapes.unreviewed.push({ key: k, readAs: as, ids: n, why });
     out.work.push({
       kind: 'acquisition-shape-unreviewed', id: k, needs: 'model',
-      why: `a way of naming items nobody has reviewed: ${holds} (${why}) - read the code that uses the column, `
-        + `then ${as === 'dynamic' ? 'give it a reader if it hands items out, and ' : ''}list the shape in sources.mjs REVIEWED`,
+      why: `a way of naming items nobody has reviewed: ${holds} (${why}) - read the code that ${as === 'undeclared' ? 'reads rows of that type' : 'uses the column'}, `
+        + `then ${as === 'dynamic' || as === 'undeclared' ? 'give it a reader if it hands items out, and ' : ''}list the shape in sources.mjs REVIEWED`,
     });
   };
   out.shapes.unreviewed = [];
@@ -1756,6 +1759,12 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
       // mentions and follows none of them.
       work('acquisition-shape-added', k, 'model', `a dynamic column (typed by nothing) now holds ${n} ${target(k)} id${n === 1 ? '' : 's'} at this path - `
         + 'the search keeps each as a mention and follows none: read the code that uses the column, and give it a reader if it hands items out (then list the shape in sources.mjs REVIEWED)');
+    } else if (/^undeclared\b/.test(as)) {
+      // A level-file row of a type data.cdb does not declare: no schema at
+      // all, so nothing in it is walked - the ids found in it are mentions.
+      work('acquisition-shape-added', k, 'model', `a new structure in the level files: rows of a type data.cdb does not declare (${undeclaredType(k)}) now name ${plural(n, k)} - `
+        + 'no schema says what the rows are, so the search keeps each id as a mention and follows none: read the code that reads rows of that type, '
+        + 'give it a reader if it hands items out, then list the shape in sources.mjs REVIEWED');
     } else {
       work('acquisition-shape-added', k, 'model', `a new way to obtain items: rows now name ${plural(n, k)} at this path, `
         + `and the search reads it as "${as.replace(/ \(unreviewed\)$/, '')}" by a rule nobody has checked against the game's code for it - read the code that uses the column, then list the shape in sources.mjs REVIEWED`);

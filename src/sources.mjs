@@ -766,6 +766,24 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
       if (!tableMentions.has(value)) tableMentions.set(value, `a dynamic column names it (${sheet} ${ref.id ?? '(unnamed)'} ${path}), and what reads that column is not read`);
     }
   };
+  // A level-file row of a TYPE data.cdb DOES NOT DECLARE: no schema says what
+  // any of its columns hold, so none of it can be walked - and a new structure
+  // a patch puts in the level files may be exactly that. Every string in it
+  // equal to an item's or a loot table's id (walkDynamic) is tallied as ONE
+  // shape for the type, "prefab <type> (undeclared)", reviewed only once it is
+  // listed, and kept as a MENTION: never a source, enough to stop this reader
+  // calling the row or the table dead. None on build 26790459.
+  const UNDECLARED = '(undeclared)';
+  const noteUndeclared = (sheet, value, ref) => {
+    if (items.has(value)) {
+      tally('prefab', sheet, 'item', value, UNDECLARED);
+      push(itemRefs, value, { ...ref, path: 'a level-file row of a type data.cdb does not declare', gives: false });
+    }
+    if (tables.has(value)) {
+      tally('prefab', sheet, 'lootTable', value, UNDECLARED);
+      if (!tableMentions.has(value)) tableMentions.set(value, `a level-file row of a type data.cdb does not declare names it (${sheet} ${ref.id ?? '(unnamed)'} in ${ref.file}), and what reads that type is not read`);
+    }
+  };
 
   for (const sheet of cdb.raw.sheets) {
     if (sheet.name.includes('@')) continue;
@@ -946,7 +964,10 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
 
     for (const r of prefabs.rows) {
       noteScript(r.row, 'prefab', r.sheet);
-      if (!cdb.sheets.has(r.sheet)) continue;
+      if (!cdb.sheets.has(r.sheet)) {
+        walkDynamic(r.row, (v) => noteUndeclared(r.sheet, v, { where: 'prefab', sheet: r.sheet, id: r.row?.id ?? null, pak: r.pak, file: r.file }));
+        continue;
+      }
       const levels = placedFiles.get(r.file) ?? new Set();
       // Every status below is one the scan above could judge - `prefabs.read`
       // is false otherwise and this loop does not run.
@@ -1566,9 +1587,10 @@ const DYNAMIC_PATH = / \(dynamic\)$/;
  * Whether somebody has read the game's code for a shape: it is listed
  * (`listed`, REVIEWED unless given), or its store's own rule covers it - the
  * compiled code's one shape, a script's mention - which never covers a
- * dynamic column's: nothing types what that holds. Listing a shape is what
- * closes its work item (drift.mjs diffAcquisition routes one nobody has
- * reviewed on every update until then), so it clears a dynamic one too.
+ * dynamic column's (nothing types what it holds) nor a level-file row's of a
+ * type data.cdb does not declare. Listing a shape is what closes its work
+ * item (drift.mjs diffAcquisition routes one nobody has reviewed on every
+ * update until then), so it clears those too.
  */
 export function shapeReviewed({ key, store, path }, listed = REVIEWED) {
   return listed.has(key) || (!DYNAMIC_PATH.test(path) && (store === 'code' || path === '(script)'));
@@ -1587,11 +1609,14 @@ export function shapeKey(store, sheet, path, target) {
  * `craft` (a recipe's output), a `mention` (wired to it, handing nothing
  * over), or a table a `script` or the compiled `code` names (never proof, and
  * enough to stop a table being called dead), or a `dynamic` column's value
- * that equals an id (typed by nothing: a mention, and never reviewed).
+ * that equals an id (typed by nothing: a mention, and never reviewed), or a
+ * string equal to an id in a level-file row of a type data.cdb does not
+ * declare - `undeclared` (no schema at all: a mention, reviewed once listed).
  */
 export function readAs({ store, sheet, path, target }) {
   if (store === 'code') return 'code';
   if (path === '(script)') return 'script';
+  if (path === '(undeclared)') return 'undeclared';
   if (DYNAMIC_PATH.test(path)) return 'dynamic';
   // A merchant's line: an offer or a price where shopLines reads the column,
   // a mention anywhere else on the line (buildSources' SHOP_READ).
@@ -1827,7 +1852,8 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null, code:
 // new), an offer's hash holds ids and numbers only, each offer is marked
 // (below) with the currencies it asks for, and the premium read is kept. 3:
 // the merchant row's own shop columns are in `offerColumns` (a v2 record
-// would read them as a new sheet). A
+// would read them as a new sheet), and a level-file row of a type data.cdb
+// does not declare is tallied as a shape of its own. A
 // record (acquisitionRecord, `bench shops --json`) carries the version of the
 // reader that wrote it; one with none was written by the first.
 const ACQUISITION_VERSION = 3;
