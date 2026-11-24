@@ -3729,7 +3729,11 @@ const commands = {
       saveWorklog(repoRoot, worklog);
       // The stamp's counts follow the ledger (the fingerprint is not touched).
       if (committed) syncAcceptedStamp(repoRoot, committed, worklog);
-      for (const [key, s] of done) console.log(`SETTLED    ${key}  ${f.dim(`${String(s.at).slice(0, 10)}${s.evidence ? ` on ${evidence.file} (recorded by its sha256 ${s.evidence.sha256.slice(0, 12)})` : ''}: ${s.note}`)}`);
+      for (const [key, s] of done) {
+        const on = `${String(s.at).slice(0, 10)}${s.evidence ? ` on ${evidence.file} (recorded by its sha256 ${s.evidence.sha256.slice(0, 12)})` : ''}: ${s.note}`;
+        if (s.provisional) console.log(f.warn(`PROVISIONAL ${key}  ${on} - ${s.why}: on the record, and still owed`));
+        else console.log(`SETTLED    ${key}  ${f.dim(on)}`);
+      }
       const left = owedItems(worklog, current).counts;
       console.log(f.dim(`\nRecorded in ${worklogPath(repoRoot)}. ${left.open} item${left.open === 1 ? '' : 's'} still owed (in-game ${left['in-game']}, SHEET ${left.sheet}, model ${left.model}, server-only ${left.server}).`));
       return;
@@ -4028,7 +4032,9 @@ const commands = {
         for (const x of moved.slice(0, 12)) console.log(f.dim(`    [${x.needs}] ${x.key}  (raised ${String(x.raised).slice(0, 10)}; moved: ${x.moved.map((p) => p.join('.')).join(', ')})`));
         if (moved.length > 12) console.log(f.dim(`    ...and ${moved.length - 12} more (all in --json)`));
       }
-      console.log(f.dim('  each is settled on the record: bench update --settle <kind:id> --note "<what was checked, and the verdict>" (an in-game, SHEET or server-only item with --evidence <a bench verify --json output of a capture made on this build>)'));
+      const prov = open.filter((x) => x.provisional);
+      if (prov.length) console.log(f.dim(`           ${prov.length} of them provisional: evidence on the record judges ${prov.length === 1 ? 'it' : 'them'} within no bar, so ${prov.length === 1 ? 'it is' : 'they are'} still owed (${prov.slice(0, 6).map((x) => x.key).join(', ')}${prov.length > 6 ? ', ...' : ''})`));
+      console.log(f.dim('  each is settled on the record: bench update --settle <kind:id> --note "<what was checked, and the verdict>" - a model item on its note; an in-game, SHEET or server-only item with --evidence <a bench verify --json output of this build that judges it: its own line met against the bar, a SHEET inside its tolerance, a server-only rule named among those a reference session exercised>'));
     };
     const writeJson = (extra) => {
       if (!args.flags.json) return;
@@ -6643,8 +6649,12 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    prints it until it is settled: --settle <kind:id> --note
                    "..." (repeatable) settles a model item on its note, and an
                    in-game, SHEET or server-only one only with --evidence
-                   <a bench verify --json output of a capture made on this
-                   build>; --json <file> dumps the report; --against
+                   <a bench verify --json output of this build that judges
+                   it: its own line met against the bar, a SHEET inside its
+                   tolerance, a server-only rule named among those a
+                   reference session exercised> - one that judges it within
+                   no bar is recorded provisional, and stays owed; --json
+                   <file> dumps the report; --against
                    <data.cdb or install dir> diffs the game data against an
                    older copy instead of the fingerprint (the code still
                    against the fingerprint), and then says what changed

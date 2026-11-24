@@ -3441,9 +3441,10 @@ export function installLines(identity, { meta = null, levelsSha = null, gameDir 
 export function acceptedLines(stamp, acc) {
   if (!stamp) return [['warn', 'ACCEPTED   nothing - no model/accepted-build.json and no fingerprint']];
   const o = stamp.owed;
-  const owed = o ? Object.values(o).reduce((n, x) => n + (Number(x) || 0), 0) : 0;
+  const owed = o ? ['in-game', 'sheet', 'model', 'server'].reduce((n, k) => n + (Number(o[k]) || 0), 0) : 0;
   const lines = [['dim', `ACCEPTED   ${dayOf(stamp.at)} on cdb ${short12(stamp.cdbSha)}  boot ${short12(stamp.bootSha)}  levels ${stamp.levelsSha ? short12(stamp.levelsSha) : 'not recorded'} - ${describeSteamRecord(stamp.steam)}`
-    + (owed ? `, with ${owed} check${owed === 1 ? '' : 's'} owed (in-game ${o['in-game'] ?? 0}, SHEET ${o.sheet ?? 0}, model ${o.model ?? 0}, server-only ${o.server ?? 0})` : '')]];
+    + (owed ? `, with ${owed} check${owed === 1 ? '' : 's'} owed (in-game ${o['in-game'] ?? 0}, SHEET ${o.sheet ?? 0}, model ${o.model ?? 0}, server-only ${o.server ?? 0}`
+      + `${o.provisional ? `; ${o.provisional} of them provisional, judged within no bar` : ''})` : '')]];
   if (stamp.steam && stamp.steam.verdict !== 'live') lines[0][0] = 'warn';
   if (acc) {
     const differ = [!acc.cdbSame ? 'data.cdb' : null, !acc.bootSame ? 'hlboot.dat' : null, !acc.levelsSame ? 'the level files' : null].filter(Boolean);
@@ -3792,10 +3793,15 @@ export function buildOf(meta, identity = null) {
 //             model item on the note (what was read, the verdict, where - a
 //             commit or a test group); an in-game, SHEET or server-only item
 //             only with --evidence <file>, a `bench verify --json` output
-//             whose capture says it was recorded on this build and - but for
-//             a server-only rule, which the whole fight exercises - names the
-//             item. The file is not kept: its size, sha256 and what it said of
-//             the build are (its name is the settler's to keep - a name can
+//             whose capture says it was recorded on this build and that
+//             JUDGES the item (judgeEvidence): its own line held to the bar,
+//             a SHEET inside its tolerance (and an item's own worn piece), a
+//             server-only rule named among those a reference session
+//             exercised, its window held to the bar. Evidence that names the
+//             item but judges it within no bar is recorded as PROVISIONAL -
+//             on the record, and still owed. The file is not kept: its size,
+//             sha256, what it said of the build and the figures it judged
+//             the item on are (its name is the settler's to keep - a name can
 //             carry a character's).
 
 const ITEM_KEY = (w) => `${w.kind}:${w.id}`;
@@ -4017,10 +4023,13 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
   for (const w of fresh) {
     const k = ITEM_KEY(w);
     const was = old[k];
-    const keep = !!was?.settled && w.kind === 'server-only' && !premiseMoved(was, fp).length && sameBuild(was.settled.build, build);
+    const holds = !!was && w.kind === 'server-only' && !premiseMoved(was, fp).length;
+    const keep = holds && !!was.settled && sameBuild(was.settled.build, build);
     next[k] = keep
       ? { ...ledgerEntry(w, fp, { at: was.raised, first: was.first ?? null }), settled: was.settled }
       : ledgerEntry(w, fp, { at, first: was ? (was.first ?? was.raised) : null });
+    // A provisional record on this very build stays on the record with it.
+    if (!keep && holds && was.provisional && sameBuild(was.provisional.build, build)) next[k].provisional = was.provisional;
     freshKeys.add(k);
     for (const p of next[k].premise) freshPaths.set(JSON.stringify(p.at), k);
     if (keep) sum.settledKept++;
@@ -4047,8 +4056,8 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
       continue;
     }
     // Carried onto its own rows as they are now: kept on the old hashes, it
-    // could never be settled.
-    const { stale, ...kept } = e;
+    // could never be settled. (A provisional record was of the old rows.)
+    const { stale, provisional, ...kept } = e;
     next[k] = {
       ...kept, premise: (e.premise ?? []).map((p) => ({ at: p.at, hash: premiseAt(p.at, fp) })),
       carried: { since: at, moved, note: note ? ITEM_KEY(note) : null, ...(note ? { why: ledgerWhy(note) } : {}) },
@@ -4068,6 +4077,13 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
   // raised still stands.
   if (fp?.steam?.verdict === 'live') {
     for (const [k, e] of Object.entries(next)) {
+      // (A provisional record off the branch goes the same way, quietly: it
+      // settled nothing.)
+      if (e.provisional && settledBranch(e.provisional) !== 'public') {
+        const { provisional, ...rest } = e;
+        next[k] = { ...rest, reopened: [...(e.reopened ?? []), { ...provisional, provisional: true, why: offBranchWhy(provisional), at }] };
+        continue;
+      }
       if (!e.settled || !onEvidence(e) || settledBranch(e.settled) === 'public') continue;
       const { settled, ...rest } = e;
       next[k] = { ...rest, reopened: [...(e.reopened ?? []), { ...settled, why: offBranchWhy(settled), at }] };
@@ -4105,23 +4121,109 @@ export function owedItems(log, fp) {
       server: open.filter((x) => x.kind === 'server-only').length,
       settled: items.filter((x) => x.state === 'settled').length, moved: items.filter((x) => x.state === 'moved').length,
       offBranch: items.filter((x) => x.offBranch).length,
+      // Open, with evidence on the record that judges nothing within a bar.
+      provisional: open.filter((x) => x.provisional).length,
     },
   };
 }
 
 // The counts the stamp carries (model/accepted-build.json), so that a copy with
 // no ledger can still say the build was accepted with checks owed: open items
-// by need, read on the ledger alone (a premise needs the install to judge).
+// by need, read on the ledger alone (a premise needs the install to judge) -
+// and how many of them are provisional, where any are.
 export function owedCounts(log) {
   const open = Object.values(log?.items ?? {}).filter((e) => !e.settled);
   if (!open.length) return null;
   const n = (f) => open.filter(f).length;
-  return { 'in-game': n((e) => e.needs === 'in-game' && e.kind !== 'server-only'), sheet: n((e) => e.needs === 'sheet'), model: n((e) => e.needs === 'model'), server: n((e) => e.kind === 'server-only') };
+  const provisional = n((e) => e.provisional);
+  return {
+    'in-game': n((e) => e.needs === 'in-game' && e.kind !== 'server-only'), sheet: n((e) => e.needs === 'sheet'), model: n((e) => e.needs === 'model'), server: n((e) => e.kind === 'server-only'),
+    ...(provisional ? { provisional } : {}),
+  };
+}
+
+// WHAT EVIDENCE SAYS OF AN ITEM. A `bench verify --json` output settles an
+// item only where it JUDGES that item - never because its id is somewhere in
+// the file (another player's handle, a slot's rarity and a gap all carry
+// ids). { verdict: 'settles' | 'provisional' | 'refused', why, judged }:
+//
+//   in-game   the item's own line in `rows` (its id, or the skill an
+//             affinity's line is of), on both sides (BOTH), not a MISS, and
+//             `met` against the bar (P5's rows[].bar). A MISSING or PHANTOM
+//             line, a MISS, one off or unsettled against the bar refuses; a
+//             mention in pools, state mixes, foreign hits, the target or the
+//             gaps is not a line. A line with no `bar` (a verify that does not
+//             hold lines to one) is PROVISIONAL.
+//   SHEET     P5's `sheet`, non-null, with every attribute it compared inside
+//             its tolerance; an item's re-bake also its own worn piece in
+//             `pieces`, with bakeAgrees and iLevelAgrees true. No `sheet` key
+//             refuses: a SHEET item settles on nothing else.
+//   server-   only on evidence that names the rule among those it exercised
+//   only      (`exercises`: a reference session's record of the qualified
+//             names it covers - P7's) with its window `met` against the bar
+//             (`accuracy`); without `accuracy`, PROVISIONAL. A fight's capture
+//             names no rule: a Dummy window never reaches loot, luck or
+//             Heroic scaling, and nothing says which rules it went through.
+//
+// `judged`: the figures it stands on - each line's hits, live and model
+// means, verdict, delta and interval, the band; the SHEET's within / of; the
+// piece's item levels.
+export const PROVISIONAL = 'the evidence does not judge this item within a bar';
+export function judgeEvidence(e, doc) {
+  const id = String(e?.id ?? '');
+  if (e?.kind === 'server-only') {
+    if (!Array.isArray(doc?.exercises) || !doc.exercises.includes(id)) {
+      return { verdict: 'refused', why: `it does not name ${id} among the rules it exercised - a fight's capture is no judgement of a server-only rule (a Dummy window never reaches loot, luck or Heroic scaling): the evidence has to list it (\`exercises\`, a reference session's record) and be judged within the bar` };
+    }
+    const acc = doc.accuracy;
+    if (!acc?.verdict) return { verdict: 'provisional', why: PROVISIONAL, judged: { exercised: true } };
+    if (acc.verdict !== 'met') return { verdict: 'refused', why: `the window that exercised it is ${acc.verdict} against the bar${acc.why?.length ? ` (${acc.why.join('; ')})` : ''}` };
+    return { verdict: 'settles', judged: { exercised: true, window: { verdict: acc.verdict, delta: acc.perHit?.delta ?? null, ci: acc.perHit?.ci ?? null, hits: acc.perHit?.hits ?? null }, band: acc.bar ?? null } };
+  }
+  if (e?.needs === 'sheet') {
+    if (!doc || !Object.hasOwn(doc, 'sheet')) {
+      return { verdict: 'refused', why: 'it carries no SHEET comparison (no `sheet` in it: a verify that does not write one), and a SHEET item settles on nothing else' };
+    }
+    const sh = doc.sheet;
+    if (!sh) return { verdict: 'refused', why: `its SHEET comparison is empty (${doc.sheetReason ?? 'it says no more'})` };
+    if (!(sh.of > 0)) return { verdict: 'refused', why: 'its SHEET compared no attribute' };
+    if (sh.within !== sh.of) return { verdict: 'refused', why: `its SHEET holds ${sh.of - sh.within} of ${sh.of} attributes outside the tolerance (±${(100 * (sh.tolerance ?? 0)).toFixed(1)}%)` };
+    const judged = { sheet: { within: sh.within, of: sh.of, tolerance: sh.tolerance ?? null } };
+    if (/^item-/.test(String(e.kind))) {
+      if (!Array.isArray(doc.pieces)) return { verdict: 'refused', why: `it checks no worn piece (${doc.piecesError ? `the piece check failed: ${doc.piecesError}` : 'no `pieces`: the build was not read off a snapshot'}), and an item's bake settles only on its own piece` };
+      const mine = doc.pieces.filter((p) => p?.item === id);
+      if (!mine.length) return { verdict: 'refused', why: `the build it judged does not wear ${id}` };
+      const bad = mine.find((p) => p.bakeAgrees !== true || p.iLevelAgrees !== true);
+      if (bad) {
+        const said = (v) => (v === true ? 'agrees' : v === false ? 'disagrees' : 'is not logged');
+        return { verdict: 'refused', why: `${id} as worn in ${bad.slot ?? 'its slot'}: its bake ${said(bad.bakeAgrees)}, its item level ${said(bad.iLevelAgrees)}${bad.iLevelAgrees === false ? ` (logged ${bad.logged?.ilevel ?? '?'}, the bench ${bad.model?.iLevel ?? '?'})` : ''}` };
+      }
+      judged.pieces = mine.map((p) => ({ slot: p.slot ?? null, iLevel: p.model?.iLevel ?? null, logged: p.logged?.ilevel ?? null, bakeAgrees: true, iLevelAgrees: true }));
+    }
+    return { verdict: 'settles', judged };
+  }
+  const rows = Array.isArray(doc?.rows) ? doc.rows.filter((r) => r && (r.id === id || r.skill === id)) : [];
+  if (!rows.length) {
+    return { verdict: 'refused', why: `it holds no line of ${id} in its rows - a mention elsewhere (a pool, a state mix, another player's hits, the target, a gap) is no judgement of it` };
+  }
+  const off = rows.find((r) => r.status !== 'BOTH' || r.verdict === 'MISS' || (r.bar && r.bar.verdict !== 'met'));
+  if (off) {
+    const what = off.status !== 'BOTH' ? `${off.status} (no line on ${off.status === 'MISSING' ? 'the model\'s' : 'the capture\'s'} side)`
+      : off.verdict === 'MISS' ? 'a MISS' : off.bar.verdict ? `${off.bar.verdict} against the bar` : `not held to the bar (${off.bar.why ?? off.bar.kind ?? 'no verdict'})`;
+    return { verdict: 'refused', why: `its line ${off.id} is ${what}` };
+  }
+  const judged = {
+    lines: rows.map((r) => ({ id: r.id, hits: r.liveHits ?? null, liveMean: r.liveMean ?? null, modelMean: r.modelMean ?? null, verdict: r.bar?.verdict ?? r.verdict ?? null, delta: r.bar?.delta ?? r.perHitDelta ?? null, ci: r.bar?.ci ?? null })),
+    band: doc.accuracy?.bar ?? null,
+  };
+  if (rows.some((r) => !r.bar)) return { verdict: 'provisional', why: PROVISIONAL, judged };
+  return { verdict: 'settles', judged };
 }
 
 // Settle one item. `evidence` is { file, text } (the caller reads the file);
-// `boot` the install's bootFacts. Returns the settlement, or throws the
-// refusal - in which case nothing is changed.
+// `boot` the install's bootFacts. Returns the settlement - `provisional: true`
+// on one recorded as provisional (judgeEvidence: on the record, still owed)
+// - or throws the refusal, in which case nothing is changed.
 //
 // `accepted`: the steam record of the acceptance in force (the stamp's). Off
 // the public branch (settledBranch), evidence settles nothing while that
@@ -4159,18 +4261,24 @@ export function settleItem(log, key, { note, evidence = null, fp, build = null, 
     if (era.boot && boot && (era.boot.bytes !== boot.bytes || Math.abs(Number(era.boot.mtimeMs) - Number(boot.mtimeMs)) >= 2000)) {
       throw new Error(`${key}: ${evidence.file} was judged against another hlboot.dat (${era.boot.bytes} bytes) than this install's (${boot.bytes} bytes)`);
     }
-    if (e.kind !== 'server-only' && !evidence.text.includes(JSON.stringify(String(e.id)))) {
-      throw new Error(`${key}: ${evidence.file} does not name ${e.id} - it is evidence about something else`);
-    }
+    const verdict = judgeEvidence(e, doc);
+    if (verdict.verdict === 'refused') throw new Error(`${key}: ${evidence.file} does not settle it: ${verdict.why}`);
     // By size and sha256 only: the file's name is the settler's to keep (a
-    // name can carry a character's), and its content is a capture's.
+    // name can carry a character's), and its content is a capture's - but
+    // for the figures it judged the item on.
     settled.evidence = {
       bytes: Buffer.byteLength(evidence.text), sha256: createHash('sha256').update(evidence.text).digest('hex'),
-      onThisBuild: true, reason: era.reason ?? null, from: era.from ?? null, to: era.to ?? null,
+      onThisBuild: true, reason: era.reason ?? null, from: era.from ?? null, to: era.to ?? null, judged: verdict.judged ?? null,
     };
+    // On the record, and still owed: a later judgement settles it.
+    if (verdict.verdict === 'provisional') {
+      e.provisional = { ...settled, why: verdict.why };
+      return { ...e.provisional, provisional: true };
+    }
   } else if (evidence) {
     settled.evidence = { bytes: Buffer.byteLength(evidence.text), sha256: createHash('sha256').update(evidence.text).digest('hex') };
   }
+  delete e.provisional;
   e.settled = settled;
   return settled;
 }

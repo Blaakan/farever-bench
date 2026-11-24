@@ -22306,28 +22306,79 @@ if (on) try {
       && log.acceptances.length === 1 && log.acceptances[0].steamBuild === '26297974' && log.acceptances[0].verdict === 'live', JSON.stringify(s1));
   const owedA = drift.owedItems(log, fpA);
   ok('read back on the same build, every item is open, counted by what it needs', owedA.items.every((x) => x.state === 'open')
-    && JSON.stringify(owedA.counts) === JSON.stringify({ open: 6, 'in-game': 2, sheet: 1, model: 1, server: 2, settled: 0, moved: 0, offBranch: 0 }), JSON.stringify(owedA.counts));
+    && JSON.stringify(owedA.counts) === JSON.stringify({ open: 6, 'in-game': 2, sheet: 1, model: 1, server: 2, settled: 0, moved: 0, offBranch: 0, provisional: 0 }), JSON.stringify(owedA.counts));
   ok('...and the stamp carries the same counts', JSON.stringify(drift.owedCounts(log)) === JSON.stringify({ 'in-game': 2, sheet: 1, model: 1, server: 2 }));
 
   // Settling.
   const refusal = (fn) => { try { fn(); return null; } catch (x) { return x.message; } };
   const bootA = { bytes: 1234, mtimeMs: 1795000000000 };
-  const verifyJson = (o = {}) => JSON.stringify({ character: 'Someone', captureEra: { onThisBuild: true, reason: 'recorded on this build (v10 session row of 2026-11-25 names the installed hlboot.dat)', from: 1, to: 2, boot: bootA, ...o.era }, ledger: [{ id: o.id ?? 'U' }] });
+  // A `bench verify --json` as P5 writes it: the window's era, its lines
+  // (`rows`, each held to the bar), the window's verdict (`accuracy`), the
+  // SHEET and the pieces - and, for a reference session, the server-only
+  // rules it exercised. U here stands for any item a line carries the id of.
+  const line = (id, o = {}) => ({ id, name: id, status: 'BOTH', verdict: 'MATCH', liveHits: 40, liveMean: 100, modelMean: 100.4, perHitDelta: 0.004,
+    bar: { id, kind: 'mean', verdict: 'met', hits: 40, delta: 0.004, ci: [-0.003, 0.009] }, ...o });
+  const BAR = { perHit: 0.01, confidence: 0.95, provisional: true };
+  const verifyJson = (o = {}) => JSON.stringify({
+    character: 'Someone', captureEra: { onThisBuild: true, reason: 'recorded on this build (v10 session row of 2026-11-25 names the installed hlboot.dat)', from: 1, to: 2, boot: bootA, ...o.era },
+    target: { filter: 'Dummy', pricedAs: 'Dummy' }, rows: o.rows ?? [line('U')], pools: o.pools ?? [], foreign: o.foreign ?? [],
+    accuracy: o.accuracy === undefined ? { bar: BAR, verdict: 'met', perHit: { delta: 0.004, ci: [-0.003, 0.009], hits: 40 } } : o.accuracy,
+    ...(o.sheet !== undefined ? { sheet: o.sheet, sheetReason: o.sheetReason ?? null } : {}), ...(o.pieces !== undefined ? { pieces: o.pieces } : {}), ...(o.exercises ? { exercises: o.exercises } : {}),
+  });
   const settle = (key, o = {}) => refusal(() => drift.settleItem(log, key, { note: 'checked', fp: fpA, boot: bootA, build: buildA, at: '2026-11-25T00:00:00.000Z', ...o }));
+  const ev = (o) => ({ evidence: { file: 'v.json', text: verifyJson(o) } });
   ok('a model item settles on its note', settle('skill-added:S', { note: 'read in src/skills.mjs - priced like its sibling (test group "skills: ...")' }) === null
     && log.items['skill-added:S'].settled.note.startsWith('read in src/skills.mjs') && drift.owedCounts(log).model === 0);
   ok('an item settled already, or not in the ledger, is refused', /settled already/.test(settle('skill-added:S') ?? '') && /no such item/.test(settle('script-changed:Nope') ?? ''));
   ok('an in-game item does not settle on a note', /settled on evidence from this build, not on a note/.test(settle('unit-changed:U') ?? ''), settle('unit-changed:U'));
-  ok('...nor on a capture of another build', /does not say its capture was recorded on this build/.test(settle('unit-changed:U', { evidence: { file: 'v.json', text: verifyJson({ era: { onThisBuild: false, reason: 'recorded on another build' } }) } }) ?? ''));
-  ok('...nor on one judged against another hlboot.dat', /another hlboot\.dat/.test(settle('unit-changed:U', { evidence: { file: 'v.json', text: verifyJson({ era: { boot: { bytes: 999, mtimeMs: 1 } } }) } }) ?? ''));
-  ok('...nor on evidence that does not name it', /does not name U/.test(settle('unit-changed:U', { evidence: { file: 'v.json', text: verifyJson({ id: 'SomethingElse' }) } }) ?? ''));
+  ok('...nor on a capture of another build', /does not say its capture was recorded on this build/.test(settle('unit-changed:U', ev({ era: { onThisBuild: false, reason: 'recorded on another build' } })) ?? ''));
+  ok('...nor on one judged against another hlboot.dat', /another hlboot\.dat/.test(settle('unit-changed:U', ev({ era: { boot: { bytes: 999, mtimeMs: 1 } } })) ?? ''));
+  // Evidence settles only what it JUDGES: the item's own line, held to the bar.
+  const notOn = {
+    missing: settle('unit-changed:U', ev({ rows: [line('U', { status: 'MISSING', verdict: 'MISSING', bar: undefined })] })),
+    miss: settle('unit-changed:U', ev({ rows: [line('U', { verdict: 'MISS' })] })),
+    off: settle('unit-changed:U', ev({ rows: [line('U', { bar: { id: 'U', kind: 'mean', verdict: 'off', hits: 40, delta: 0.04, ci: [0.03, 0.05] } })] })),
+    pools: settle('unit-changed:U', ev({ rows: [line('Other')], pools: [{ fill: 'U', from: 'default' }] })),
+    foreign: settle('unit-changed:U', ev({ rows: [line('Other')], foreign: [{ source: 'U', hits: 3 }] })),
+  };
+  ok('an in-game item does not settle on a MISSING line, a MISS, a line off the bar, nor on its id met only in pools or another player\'s hits',
+    /its line U is MISSING/.test(notOn.missing ?? '') && /its line U is a MISS/.test(notOn.miss ?? '') && /its line U is off against the bar/.test(notOn.off ?? '')
+      && /holds no line of U in its rows/.test(notOn.pools ?? '') && /holds no line of U in its rows/.test(notOn.foreign ?? '') && !log.items['unit-changed:U'].settled, JSON.stringify(notOn));
+  ok('a SHEET item does not settle on a verify with no SHEET comparison, an empty one, or one with an attribute outside its tolerance',
+    /carries no SHEET comparison/.test(settle('skill-added:S2', ev({})) ?? '') && /SHEET comparison is empty \(an imported sheet\)/.test(settle('skill-added:S2', ev({ sheet: null, sheetReason: 'an imported sheet' })) ?? '')
+      && /1 of 12 attributes outside the tolerance/.test(settle('skill-added:S2', ev({ sheet: { tolerance: 0.01, within: 11, of: 12, rows: [] } })) ?? '') && !log.items['skill-added:S2'].settled);
+  ok('a server-only rule does not settle on a Dummy verify - a fight names no rule it went through', /does not name ent\.Unit\.applyDamage among the rules it exercised/.test(settle('server-only:ent.Unit.applyDamage', ev({})) ?? ''),
+    settle('server-only:ent.Unit.applyDamage', ev({})));
+  // A line with no bar (a verify that holds no line to one): on the record, and owed.
+  const pre = JSON.parse(JSON.stringify(log));
+  const p1 = drift.settleItem(pre, 'unit-changed:U', { note: 'a dummy session', fp: fpA, boot: bootA, build: buildA, evidence: { file: 'v.json', text: verifyJson({ rows: [line('U', { bar: undefined })], accuracy: null }) } });
+  ok('evidence that names an item\'s line but holds it to no bar records it as provisional - and it stays owed, counted as provisional',
+    p1.provisional === true && /within a bar/.test(p1.why) && !pre.items['unit-changed:U'].settled && pre.items['unit-changed:U'].provisional?.evidence?.judged?.lines?.[0]?.id === 'U'
+      && drift.owedCounts(pre)['in-game'] === drift.owedCounts(log)['in-game'] && drift.owedCounts(pre).provisional === 1
+      && drift.owedItems(pre, fpA).items.find((x) => x.key === 'unit-changed:U').state === 'open' && drift.owedItems(pre, fpA).counts.provisional === 1
+      && /1 of them provisional/.test(drift.acceptedLines(drift.acceptedStampOf(fpA, pre), null)[0][1]), JSON.stringify(pre.items['unit-changed:U']));
   const text = verifyJson();
-  ok('...and does on a capture of this build that names it: the file is kept by its size and sha256, never by its name or its content', settle('unit-changed:U', { evidence: { file: 'C:/somewhere/verify-Someone.json', text } }) === null
-    && log.items['unit-changed:U'].settled.evidence.sha256.length === 64 && log.items['unit-changed:U'].settled.evidence.bytes === Buffer.byteLength(text)
-    && !JSON.stringify(log.items['unit-changed:U']).includes('somewhere')
-    && !JSON.stringify(log.items['unit-changed:U']).includes('Someone'), JSON.stringify(log.items['unit-changed:U'].settled));
-  ok('a server-only rule settles on a capture of this build, whatever the capture names - the whole fight exercises it',
-    settle('server-only:ent.Unit.applyDamage', { evidence: { file: 'v.json', text } }) === null);
+  ok('...and an in-game item settles on its own line met against the bar: the figures it was judged on are kept, and the file by its size and sha256 - never its name or its content',
+    settle('unit-changed:U', { evidence: { file: 'C:/somewhere/verify-Someone.json', text } }) === null
+      && log.items['unit-changed:U'].settled.evidence.sha256.length === 64 && log.items['unit-changed:U'].settled.evidence.bytes === Buffer.byteLength(text)
+      && JSON.stringify(log.items['unit-changed:U'].settled.evidence.judged) === JSON.stringify({ lines: [{ id: 'U', hits: 40, liveMean: 100, modelMean: 100.4, verdict: 'met', delta: 0.004, ci: [-0.003, 0.009] }], band: BAR })
+      && !JSON.stringify(log.items['unit-changed:U']).includes('somewhere') && !JSON.stringify(log.items['unit-changed:U']).includes('Someone'), JSON.stringify(log.items['unit-changed:U'].settled));
+  ok('a server-only rule settles on a record that names it among the rules it exercised, its window met against the bar',
+    /window that exercised it is off/.test(settle('server-only:ent.Unit.applyDamage', ev({ exercises: ['ent.Unit.applyDamage'], accuracy: { bar: BAR, verdict: 'off', why: ['per hit +3.0%'] } })) ?? '')
+      && settle('server-only:ent.Unit.applyDamage', ev({ exercises: ['ent.Unit.applyDamage', 'ent.Unit.addStatus'] })) === null
+      && log.items['server-only:ent.Unit.applyDamage'].settled.evidence.judged.exercised === true);
+  const sh = JSON.parse(JSON.stringify(log));
+  ok('a SHEET item settles on a SHEET with every attribute inside its tolerance, and keeps how many', refusal(() => drift.settleItem(sh, 'skill-added:S2', { note: 'sheet', fp: fpA, boot: bootA, build: buildA,
+    evidence: { file: 'v.json', text: verifyJson({ sheet: { tolerance: 0.01, within: 12, of: 12, rows: [] } }) } })) === null && JSON.stringify(sh.items['skill-added:S2'].settled.evidence.judged.sheet) === JSON.stringify({ within: 12, of: 12, tolerance: 0.01 }));
+  // An item's re-bake: its own worn piece too.
+  const bake = { acceptances: [], items: {}, rereads: [] };
+  drift.recordAcceptance(bake, { work: [{ kind: 'item-changed', id: 'I', needs: 'sheet', why: 'affixes moved - re-run SHEET' }], fp: fpA, at: fpA.at, build: buildA });
+  const piece = (o = {}) => ({ slot: 'Slot_Neck', item: 'I', logged: { level: 15, ilevel: 150 }, model: { level: 15, iLevel: 150 }, levelAgrees: true, iLevelAgrees: true, bakeAgrees: true, ...o });
+  const bk = (pieces) => refusal(() => drift.settleItem(bake, 'item-changed:I', { note: 'snapshot', fp: fpA, boot: bootA, build: buildA,
+    evidence: { file: 'v.json', text: verifyJson({ sheet: { tolerance: 0.01, within: 12, of: 12, rows: [] }, pieces }) } }));
+  ok('...and an item\'s re-bake only on its own worn piece, its bake and item level agreeing', /checks no worn piece/.test(bk(null) ?? '') && /does not wear I/.test(bk([piece({ item: 'J' })]) ?? '')
+    && /its item level disagrees \(logged 170, the bench 150\)/.test(bk([piece({ iLevelAgrees: false, logged: { level: 17, ilevel: 170 } })]) ?? '')
+    && bk([piece()]) === null && bake.items['item-changed:I'].settled.evidence.judged.pieces[0].iLevel === 150);
   ok('the open counts follow', JSON.stringify(drift.owedCounts(log)) === JSON.stringify({ 'in-game': 1, sheet: 1, model: 0, server: 1 }), JSON.stringify(drift.owedCounts(log)));
 
   // Accepted again on this very build - one citation added to the source, the
