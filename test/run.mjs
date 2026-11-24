@@ -15637,6 +15637,105 @@ if (on) try {
   ok('...so it is not offered a level below it, and is at it', !offered(dml - 1) && offered(dml));
 } catch (e) { crashed(e); }
 
+// --- what the candidate lists hold back by default -----------------------------
+// The owner's rule (catalog.mjs withheld): a row whose id reads like a dev/test
+// row, and a row with no name that nothing in the install names, are held back
+// from every gear candidate list by default, each with its reason, as a row
+// nothing hands out always was; --include-all (the UI's includeUnreleased)
+// takes them back, and a pin takes one, saying so. Held here to what the lists
+// and the commands DO - a synthetic dev/test row and a nameless one beside the
+// install's own, so it holds on a build that ships neither.
+group('the candidate lists hold back a dev/test row and a nameless one by default, --include-all takes them back, bench optimize counts each kind, and a pin takes one, saying so');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat, cdb } = eng;
+  const maxLevel = eng.ctx.consts.maxLevel;
+  const src = cat.sources();
+  if (src.prefabs.read && src.code.read) {
+    // Every class at the cap, every slot, on the install as it stands.
+    const badDefault = [], notTaken = [], strays = [];
+    for (const c of cat.classes) {
+      for (const s of cat.combatSlots()) {
+        const base = { aptitude: c.aptitude, charLevel: maxLevel };
+        const def = new Set(cat.candidates(s.id, base).map((x) => x.item.id));
+        const all = new Set(cat.candidates(s.id, { ...base, includeUnreleased: true }).map((x) => x.item.id));
+        for (const id of def) if (cat.withheld(cat.itemById.get(id))) badDefault.push(`${c.unit} ${s.id} ${id}`);
+        for (const id of all) {
+          const held = cat.withheld(cat.itemById.get(id));
+          if (held && def.has(id)) notTaken.push(`${c.unit} ${s.id} ${id}`);
+          if (!held && !def.has(id)) strays.push(`${c.unit} ${s.id} ${id}`);
+        }
+      }
+    }
+    ok('for every class at the cap and every slot, no default candidate is a row the catalog holds back', badDefault.length === 0, badDefault.slice(0, 6).join(', '));
+    ok('...and includeUnreleased offers exactly the rows it holds back besides', notTaken.length === 0 && strays.length === 0,
+      `${notTaken.slice(0, 4).join(', ')} | ${strays.slice(0, 4).join(', ')}`);
+
+    // A dev/test row and a nameless one, cloned from a weapon the Warrior is
+    // offered that only loot tables or merchants hand out - so a clone no table
+    // or merchant names has no source at all: each held back by default, each
+    // taken back by includeUnreleased and by the run-wide --include-all.
+    const { isDevRow } = await import('../src/sources.mjs');
+    const warrior = cat.classes.find((c) => c.unit === 'Warrior') ?? cat.classes[0];
+    const proto = cat.candidates('Slot_Weapon1', { aptitude: warrior.aptitude, charLevel: maxLevel }).map((x) => x.item)
+      .find((i) => !cat.withheld(i) && i.raw?.texts?.name && !isDevRow(i.id) && !isDevRow(`${i.id}Unnamed`)
+        && cat.release(i).sources.length > 0 && cat.release(i).sources.every((s) => s.kind === 'loot' || s.kind === 'shop'));
+    const devId = `${proto?.id}_Test`, namelessId = `${proto?.id}Unnamed`;
+    ok('premise: a weapon the Warrior is offered at the cap, with a name, handed out by loot tables or merchants alone, and neither synthetic id in the data',
+      !!proto && !cdb.byId('item').has(devId) && !cdb.byId('item').has(namelessId));
+    if (proto) {
+      const itemSheet = cdb.sheets.get('item');
+      const grown = { ...itemSheet, lines: [...itemSheet.lines, { ...proto.raw, id: devId }, { ...proto.raw, id: namelessId, texts: {} }] };
+      const synth = Object.create(cdb, {
+        sheets: { value: new Map([...cdb.sheets].map(([k, v]) => [k, k === 'item' ? grown : v])) },
+        raw: { value: { ...cdb.raw, sheets: cdb.raw.sheets.map((s) => (s.name === 'item' ? grown : s)) } },
+        _byId: { value: new Map() },
+        meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-held-back` } },
+      });
+      const scat = buildCatalog(synth, eng.ctx);
+      const offered = (opts = {}) => new Set(scat.candidates('Slot_Weapon1', { aptitude: warrior.aptitude, charLevel: maxLevel, ...opts }).map((x) => x.item.id));
+      ok('the catalog holds the synthetic rows back as a dev/test row and a nameless one, each with its reason',
+        scat.withheld(scat.itemById.get(devId))?.kind === 'dev' && scat.withheld(scat.itemById.get(namelessId))?.kind === 'nameless'
+          && scat.withheld(scat.itemById.get(devId)).why.length > 0 && scat.withheld(scat.itemById.get(namelessId)).why.length > 0,
+        JSON.stringify([scat.withheld(scat.itemById.get(devId)), scat.withheld(scat.itemById.get(namelessId))]));
+      ok('...neither is a candidate by default, while the row they were cloned from is', !offered().has(devId) && !offered().has(namelessId) && offered().has(proto.id));
+      ok('...both are with includeUnreleased', offered({ includeUnreleased: true }).has(devId) && offered({ includeUnreleased: true }).has(namelessId));
+      scat.setIncludeUnreleased(true);
+      const runWide = offered();
+      scat.setIncludeUnreleased(false);
+      ok('...and with the run-wide setting --include-all turns on', runWide.has(devId) && runWide.has(namelessId));
+    }
+
+    // The commands: bench optimize's `withheld:` line counts each kind the
+    // catalog holds back, and a pin of a held-back row says the search holds
+    // it back by default and takes it anyway. The documented sheet pins every
+    // slot, so the search has nothing to run.
+    const full = fileURLToPath(new URL('../docs/examples/sheet-full.json', import.meta.url));
+    const sheetClass = cat.classes.find((c) => c.unit === JSON.parse(readFileSync(full, 'utf8')).character?.class);
+    const sheetLevel = JSON.parse(readFileSync(full, 'utf8')).character?.level ?? maxLevel;
+    const gone = cat.withheldItems().filter((x) => !x.item.isAugment);
+    const pin = gone.find((x) => x.item.slots.includes('Slot_Weapon1') && sheetClass && cat.usableBy(x.item, sheetClass.aptitude)
+      && (x.item.minLevel ?? 0) <= sheetLevel && x.kind !== 'unreleased');
+    if (pin) {
+      const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'optimize', '--import', full,
+        '--pin', `weapon1=${pin.item.id}`, '--restarts', '1', '--lookahead', '0'],
+      { encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const line = String(r.stdout).split('\n').find((l) => /^withheld: /.test(l)) ?? '';
+      const words = { unreleased: 'nothing in this install hands out', dev: 'whose id reads like a dev/test row', nameless: 'with no name (or a placeholder for one) that nothing names' };
+      const count = (k) => gone.filter((x) => x.kind === k).length;
+      ok('bench optimize\'s withheld: line counts every row the catalog holds back, each kind in its words',
+        r.status === 0 && line.startsWith(`withheld: ${gone.length} stat-bearing row${gone.length === 1 ? '' : 's'} - `)
+          && Object.keys(words).every((k) => (count(k) ? line.includes(`${count(k)} ${words[k]}`) : !line.includes(words[k]))),
+        `exit ${r.status}: ${line} | ${JSON.stringify(Object.fromEntries(Object.keys(words).map((k) => [k, count(k)])))} ${String(r.stderr).slice(-300)}`);
+      ok('...and a pin of a row it holds back says so, with the reason, and takes it',
+        String(r.stderr).includes(`note: the search holds ${pin.item.name} (${pin.item.id}) back by default - ${pin.why}; the pin takes it anyway`)
+          && new RegExp(`^Weapon1\\s+${pin.item.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s`, 'm').test(r.stdout), String(r.stderr).slice(0, 400));
+    }
+  } else {
+    ok('with the level files or the bytecode unread, nothing is held back', cat.withheldItems().every((x) => x.kind === 'dev'), src.prefabs.why ?? src.code.why);
+  }
+} catch (e) { crashed(e); }
+
 // --- what a merchant sells, as the client reads it ----------------------------
 // ent.Element.getShopItems@7660 builds a merchant's list: a line that names a
 // loot table sells every item of it and of every table it nests (the closure
