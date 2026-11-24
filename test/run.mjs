@@ -19571,11 +19571,27 @@ if (on) try {
     big.stunImmune === true && big.ccImmune === false, `${big.stunImmune} / ${big.ccImmune}`);
   // The same target, stunnable - nothing else about it moved.
   const twin = { ...big, stunImmune: false, stunImmuneWhy: 'stated by this test' };
-  const judgement = (target, runes = null) => {
+  const judgement = (target, runes = null, extra = {}) => {
     const l = emptyLoadout(eng.cat, 'Warrior', 25);
     l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Rare', stars: 3, level: 25 };
     if (runes) l.runes = runes;
-    return eng.evaluate(l, { target, rank: 3 });
+    return eng.evaluate(l, { target, rank: 3, ...extra });
+  };
+  // An authored schedule: each id pressed at the first decision at or after
+  // its time, in order.
+  const sched = (plan) => {
+    const steps = plan.map((s) => ({ ...s, done: false }));
+    const pick = ({ ready, actives, t }) => {
+      const s = steps.find((x) => !x.done);
+      if (!s || t < s.at - 1e-9) return -1;
+      const i = actives.findIndex((a) => a.prof.id === s.id);
+      if (!ready.includes(i)) return -1;
+      s.done = true;
+      return i;
+    };
+    pick.nextAt = (t) => Math.min(Infinity, ...steps.filter((x) => !x.done && x.at > t).map((x) => x.at));
+    pick.reset = () => { for (const x of steps) x.done = false; };
+    return pick;
   };
   const per = (e, id) => e.throughput.lines.find((x) => x.id === id)?.perCast.damage;
   const said = (e) => (e.throughput.unmodelled ?? []).filter((u) => u.id === 'GA_Craft_Passive');
@@ -19589,8 +19605,19 @@ if (on) try {
   const onBig = judgement(big), onTwin = judgement(twin);
   // Charge stuns with the cast itself, so on a target that takes the stun its
   // own hit lands inside it and takes the whole clause; refused, none of it.
+  // Asked of ONE press, at the same instant of the same fight on each target:
+  // the order the fight derives ranks presses by what they are worth against
+  // the target, so each target's own fight plays an order of its own (on the
+  // stunnable twin Shockwave comes before Rampage, and Charge may be pressed
+  // once more), and the per-cast means of two schedules average Charge over
+  // different states of the fight - Battle Shout, Brutal Frenzy's count.
+  const once = (target) => judgement(target, null, { fight: 10, policy: sched([{ id: 'Warrior_Charge', at: 0 }]) });
+  const onceBig = once(big), onceTwin = once(twin);
+  ok('(Charge pressed once on each target)', onceBig.throughput.lines.find((x) => x.id === 'Warrior_Charge')?.casts === 1
+    && onceTwin.throughput.lines.find((x) => x.id === 'Warrior_Charge')?.casts === 1,
+    `${onceBig.throughput.lines.find((x) => x.id === 'Warrior_Charge')?.casts} / ${onceTwin.throughput.lines.find((x) => x.id === 'Warrior_Charge')?.casts}`);
   near('Charge, on the target that takes its stun, is worth the clause more than on the one that refuses it',
-    per(onTwin, 'Warrior_Charge') / per(onBig, 'Warrior_Charge'), 1 + dom.amount, 1e-6);
+    per(onceTwin, 'Warrior_Charge') / per(onceBig, 'Warrior_Charge'), 1 + dom.amount, 1e-6);
   ok('...and the build is worth more against the stunnable twin', onTwin.throughput.dps > onBig.throughput.dps * 1.01,
     `${onBig.throughput.dps} / ${onTwin.throughput.dps}`);
   const why = said(onBig).find((u) => u.kind === 'off against this target');
