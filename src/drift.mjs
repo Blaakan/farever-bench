@@ -2249,11 +2249,15 @@ export function diffSchema(oldSchema, newSchema) {
   const attrsBoth = !!oldSchema.attrs && !!newSchema.attrs;
   const aa = oldSchema.attrs ?? {}, ba = newSchema.attrs ?? {};
   let unrecorded = 0;
+  // A removed column's type is on the old side only: kept with the removal
+  // (the one it borrowed, where the record holds that), so a reader of the
+  // diff can tell what kind of column left.
+  const typesOf = (name, cols) => Object.fromEntries(cols.map((c) => [c, aa[name]?.[c]?.type ?? a[name]?.[c] ?? null]));
   for (const name of new Set([...Object.keys(a), ...Object.keys(b)])) {
     if (!covered(name)) { unrecorded++; continue; }
     const ac = a[name], bc = b[name];
     if (!ac) { sheets[name] = { newSheet: true, added: Object.keys(bc), removed: [], changed: [] }; continue; }
-    if (!bc) { sheets[name] = { goneSheet: true, added: [], removed: Object.keys(ac), changed: [] }; continue; }
+    if (!bc) { sheets[name] = { goneSheet: true, added: [], removed: Object.keys(ac), changed: [], removedTypes: typesOf(name, Object.keys(ac)) }; continue; }
     const added = Object.keys(bc).filter((c) => !(c in ac));
     const removed = Object.keys(ac).filter((c) => !(c in bc));
     const changed = [];
@@ -2282,7 +2286,9 @@ export function diffSchema(oldSchema, newSchema) {
       const px = oldSchema.props?.[name] ?? {}, py = newSchema.props?.[name] ?? {};
       for (const k of SHEET_PROPS) if ((px[k] ?? null) !== (py[k] ?? null)) props.push({ key: k, from: px[k] ?? null, to: py[k] ?? null });
     }
-    if (added.length || removed.length || changed.length || props.length) sheets[name] = { added, removed, changed, ...(props.length ? { props } : {}) };
+    if (added.length || removed.length || changed.length || props.length) {
+      sheets[name] = { added, removed, changed, ...(props.length ? { props } : {}), ...(removed.length ? { removedTypes: typesOf(name, removed) } : {}) };
+    }
   }
   const customTypes = {};
   const ta = oldSchema.customTypes ?? {}, tb = newSchema.customTypes ?? {};
@@ -3178,6 +3184,35 @@ function rowCensus(c, id) {
   return { heirs: list, ccImmune: flagged * 2 > list.length, stunImmune: refusing * 2 > list.length };
 }
 
+// THE SHEETS sources.mjs READS, from the schema - never a list: a top-level
+// sheet whose rows live in the level files (`props.dataFiles`: the search
+// reads every such row as a typed row of its sheet - merchants, chests,
+// spawners, dungeons), or one any of whose columns - its own, a nested
+// sheet's (`sheet@col`), or a definition one borrows (structRef), followed
+// the way sources.mjs walkRefs follows them - is a reference to an item or
+// a loot table. Map: sheet -> where items come from in it.
+export function sourcesSheets(cdb) {
+  const out = new Map();
+  const refs = (name, seen) => {
+    if (seen.has(name)) return false;
+    seen.add(name);
+    for (const col of cdb.sheets?.get?.(name)?.columns ?? []) {
+      const def = col.structRef ? borrowedDef(cdb, col.structRef) : col;
+      if (!def) continue;
+      const t = String(def.typeStr ?? '');
+      if (/^6:(item|lootTable)$/.test(t)) return true;
+      if ((t === '8' || t === '17') && refs(col.structRef ?? `${name}@${col.name}`, seen)) return true;
+    }
+    return false;
+  };
+  for (const [name, s] of cdb.sheets ?? []) {
+    if (name.includes('@')) continue;
+    const why = [s.props?.dataFiles ? 'its rows in the level files' : '', refs(name, new Set()) ? 'its item and loot-table references' : ''].filter(Boolean);
+    if (why.length) out.set(name, why.join(', and '));
+  }
+  return out;
+}
+
 // The work list: every change, mapped to what it invalidates and how it gets
 // re-validated. This is the honest half of the pipeline - the part that says
 // which numbers cannot be trusted until a human logs in.
@@ -3728,13 +3763,35 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     .filter((b) => readSheet(b.sheet)).map((b) => b.at);
   const readerOf = (sheet, col = '') => (readSheet(sheet) ? { read: true, via: [] } : (() => { const via = borrowersOf(sheet, col); return { read: via.length > 0, via }; })());
   const viaText = (r) => (r.via.length ? ` (borrowed by ${r.via.slice(0, 3).join(', ')}${r.via.length > 3 ? `, and ${r.via.length - 3} more` : ''})` : '');
-  // A column on a sheet nothing reads names an item or a loot table: the
-  // search (sources.mjs) follows every such reference column on its own.
+  // A column on a sheet the readers do not read names an item or a loot
+  // table: the search (sources.mjs) follows every such reference column on
+  // its own.
   const namesItems = (sheet, col) => /^6:(item|lootTable)$/.test(effectiveType(sheet, col) ?? '');
   // ...anywhere in a sheet, its nested sheets included.
   const namesItemsAny = (sheet) => [...(cdb.sheets ?? [])].some(([name, s]) => (name === sheet || name.startsWith(`${sheet}@`))
     && (s.columns ?? []).some((c) => namesItems(name, c.name)));
-  const UNREAD = 'on a sheet nothing in the bench reads';
+  // WHERE ITEMS COME FROM: the sheets sources.mjs reads (sourcesSheets) are
+  // not "read by nothing" - the search takes its sources from them. On such
+  // a sheet a column is read BY NAME when it is a merchant's line (`shop[i]`:
+  // item, cost, level and conds), the NPC who sells (`npc.unit`), a release
+  // gate (releaseStatus and heroicReleaseStatus, judged on every sheet's
+  // rows), a loot-table reference, or an item reference on a line that hands
+  // the item over (sources.mjs GIVES: shop, lootItems, items, receiveItems,
+  // reward, itemList - an NPC's costume or a price is a mention, not a
+  // source); any other column of it nobody reads.
+  const fromSources = sourcesSheets(cdb);
+  const topOf = (sheet) => String(sheet).split('@')[0];
+  const onSheet = (sheet) => { const w = fromSources.get(topOf(sheet)); return w ? `on a sheet sources.mjs reads (where items come from: ${w})` : 'on a sheet nothing in the bench reads'; };
+  const unreadCol = (sheet) => `${onSheet(sheet)}${fromSources.has(topOf(sheet)) ? ' - not a column it reads by name' : ''}`;
+  // (A line's price list, `shop[i].cost[]`, is the line's too.)
+  const shopLine = (sheet) => fromSources.has(topOf(sheet)) && /@shop(@|$)/.test(sheet);
+  const GIVER = /@(shop|lootItems|items|receiveItems|reward|itemList)$/;
+  const sourcesReads = (sheet, col, type = null) => {
+    if (!fromSources.has(topOf(sheet))) return false;
+    if (shopLine(sheet) || col === 'releaseStatus' || col === 'heroicReleaseStatus' || (/@npc$/.test(sheet) && col === 'unit')) return true;
+    const t = String(type ?? effectiveType(sheet, col) ?? '');
+    return t === '6:lootTable' || (t === '6:item' && GIVER.test(sheet) && (col === 'item' || col === 'kind'));
+  };
   const topNew = new Set(diff.othersAdded ?? []);
 
   // Top-level sheets that arrived or left. Read from the lists of sheets both
@@ -3761,8 +3818,10 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // Schema: the readers decode enum and flags columns by NAME, so a case none
   // of src/ names is invisible to them until someone reads what it does. A
   // column on a cosmetic path - visuals, sounds, models, icons - is a note:
-  // nothing in it can move a number. A column on a sheet nothing reads is a
-  // note too, unless it names items or loot tables.
+  // nothing in it can move a number. A column on a sheet the readers do not
+  // read is a note too, unless it names items or loot tables, is a new
+  // column on a merchant's line, or is one sources.mjs reads by name that
+  // left, changed its type or turned optional.
   const COSMETIC = /(^|[@.])(visuals?|gfx|fxs?|sounds?|anims?|models?|prefabs?|icons?|colou?rs?|texts?|camRumble|bellFx|linkFx)([@.]|$)/i;
   const cosmetic = (path) => COSMETIC.test(path) || /^(gameTerm|color|icon|gameBeat|text|faction)([@.]|$)/.test(path);
   const schemaItem = (kind, id, needs, why) => items.push(cosmetic(id)
@@ -3779,13 +3838,18 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       else {
         const refs = d.added.filter((c) => namesItems(sheet, c));
         schemaItem('schema-sheet-added', sheet, refs.length ? 'model' : 'none', refs.length
-          ? `a new nested sheet ${UNREAD}, naming items or loot tables (${refs.join(', ')}): the search follows those on its own - look at what it offers now`
-          : `a new nested sheet ${UNREAD}, with columns ${d.added.join(', ')}`);
+          ? `a new nested sheet naming items or loot tables (${refs.join(', ')}) - the search (sources.mjs) follows those on its own: look at what it offers now`
+          : `a new nested sheet ${onSheet(sheet)}, with columns ${d.added.join(', ')}`);
       }
       continue;
     }
     if (d.goneSheet) {
-      schemaItem('schema-sheet-removed', sheet, r.read ? 'model' : 'none', r.read ? `a nested sheet the readers may walk no longer exists${viaText(r)}` : `a nested sheet ${UNREAD} no longer exists`);
+      // A merchant's lines, or what handed items out, gone: the search had
+      // its sources there.
+      const gave = shopLine(sheet) || d.removed.some((c) => sourcesReads(sheet, c, d.removedTypes?.[c]));
+      schemaItem('schema-sheet-removed', sheet, r.read || gave ? 'model' : 'none', r.read ? `a nested sheet the readers may walk no longer exists${viaText(r)}`
+        : gave ? `a nested sheet sources.mjs took sources from no longer exists (${shopLine(sheet) ? 'a merchant\'s lines' : 'it named what hands an item out'}) - what only it handed out has no source left: look at what the search offers now`
+          : `a nested sheet ${onSheet(sheet)} no longer exists`);
       continue;
     }
     for (const col of d.added) {
@@ -3793,20 +3857,27 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       const rc = readerOf(sheet, col);
       if (rc.read) {
         schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `${isFormula(t) ? `a formula column (${typeLabel(t)}): its values are expressions, not numbers; ` : ''}a column the readers never consume (${typeLabel(t)})${viaText(rc)} - read what it drives before trusting rows that set it`);
+      } else if (shopLine(sheet)) {
+        // Where a new way to buy is most likely to land: the merchants' lines.
+        schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `a new column on a merchant's line (${typeLabel(t)}) - a price, a limit or a condition a purchase may be held to; sources.mjs reads item, cost, level and conds by name, not this${namesItems(sheet, col) ? ' (it does follow the reference on its own, as a source)' : ''}: read what it holds before trusting what the search says a merchant sells`);
       } else if (namesItems(sheet, col)) {
-        schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `a new place an item or a loot table is named (${typeLabel(t)}), ${UNREAD} - the search (sources.mjs) follows every such column on its own: look at what it offers now, and read what the column means (a price, a condition, a gift)`);
+        schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `a new place an item or a loot table is named (${typeLabel(t)}) - the search (sources.mjs) follows every such column on its own: look at what it offers now, and read what the column means (a price, a condition, a gift)`);
       } else {
-        schemaItem('schema-column-added', `${sheet}.${col}`, 'none', `a new column (${typeLabel(t)}) ${UNREAD}`);
+        schemaItem('schema-column-added', `${sheet}.${col}`, 'none', `a new column (${typeLabel(t)}) ${unreadCol(sheet)}`);
       }
     }
     for (const col of d.removed) {
-      const used = readerOf(sheet, col).read && columnRead(col);
-      schemaItem('schema-column-removed', `${sheet}.${col}`, used ? 'model' : 'none', used ? 'a column the readers may consume no longer exists' : readerOf(sheet, col).read ? 'a column no longer exists, and nothing in src/ reads it' : `a column ${UNREAD} no longer exists`);
+      const rc = readerOf(sheet, col);
+      const used = rc.read && columnRead(col);
+      const bySources = !rc.read && sourcesReads(sheet, col, d.removedTypes?.[col]);
+      schemaItem('schema-column-removed', `${sheet}.${col}`, used || bySources ? 'model' : 'none', used ? 'a column the readers may consume no longer exists'
+        : bySources ? `a column sources.mjs reads by name no longer exists (${shopLine(sheet) ? 'on a merchant\'s line' : 'where items come from'}) - what it read there reads nothing now: look at what the search offers, and read what took its place`
+          : rc.read ? 'a column no longer exists, and nothing in src/ reads it' : `a column no longer exists ${unreadCol(sheet)}`);
     }
     for (const p of d.props ?? []) {
       const where = p.key === 'dataFiles';
-      schemaItem('schema-sheet-changed', `${sheet} ${p.key}`, where && (r.read || namesItemsAny(sheet)) ? 'model' : 'none',
-        `${p.key} ${p.from ?? 'none'} -> ${p.to ?? 'none'}${where ? ' - where the sheet\'s rows live moved (the level files hold rows of sheets that say so)' : ''}${r.read ? '' : ` (${UNREAD})`}`);
+      schemaItem('schema-sheet-changed', `${sheet} ${p.key}`, where && (r.read || namesItemsAny(sheet) || fromSources.has(top)) ? 'model' : 'none',
+        `${p.key} ${p.from ?? 'none'} -> ${p.to ?? 'none'}${where ? ' - where the sheet\'s rows live moved (the level files hold rows of sheets that say so)' : ''}${r.read ? '' : ` (${onSheet(sheet)})`}`);
     }
     for (const c of d.changed) {
       // A borrowed type that moved is reported once, where it is defined,
@@ -3817,8 +3888,19 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       }
       const rc = readerOf(sheet, c.col);
       if (!rc.read) {
-        schemaItem(c.attr ? 'schema-column-changed' : c.casesAdded ? 'schema-enum-changed' : 'schema-type-changed', `${sheet}.${c.col}`, 'none',
-          `${c.attr && c.attr !== 'type' ? `${c.attr} ${c.from ?? 'none'} -> ${c.to ?? 'none'}` : c.casesAdded ? [c.casesAdded.length ? `gained ${c.casesAdded.join(', ')}` : '', c.casesRemoved.length ? `lost ${c.casesRemoved.join(', ')}` : ''].filter(Boolean).join('; ') || 'cases moved' : `column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}`} ${UNREAD}`);
+        const kind = c.attr ? 'schema-column-changed' : c.casesAdded ? 'schema-enum-changed' : 'schema-type-changed';
+        // A column sources.mjs reads by name that turned optional, or whose
+        // type moved: the readers' own rule for a column they read.
+        const optional = c.attr === 'opt' && c.to === true;
+        const retyped = c.attr === 'type' || c.attr === 'structRef' || (!c.attr && !c.casesAdded);
+        if ((optional || retyped) && sourcesReads(sheet, c.col)) {
+          schemaItem(kind, `${sheet}.${c.col}`, 'model', optional
+            ? `rows may leave it out now (opt ${c.from ?? 'none'} -> true): sources.mjs reads it by name${shopLine(sheet) ? ' on a merchant\'s line' : ''}, and a reader that takes it for present reads nothing there - the rows that dropped it are what to look at`
+            : `${c.attr === 'structRef' ? `it borrows another definition now (${c.from ?? 'its own'} -> ${c.to ?? 'its own'})` : `column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}`} - a column sources.mjs reads by name${shopLine(sheet) ? ' on a merchant\'s line' : ''}: read what its values are now`);
+          continue;
+        }
+        schemaItem(kind, `${sheet}.${c.col}`, 'none',
+          `${c.attr && c.attr !== 'type' ? `${c.attr} ${c.from ?? 'none'} -> ${c.to ?? 'none'}` : c.casesAdded ? [c.casesAdded.length ? `gained ${c.casesAdded.join(', ')}` : '', c.casesRemoved.length ? `lost ${c.casesRemoved.join(', ')}` : ''].filter(Boolean).join('; ') || 'cases moved' : `column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}`} ${unreadCol(sheet)}`);
         continue;
       }
       const borrowed = c.attr === 'type' ? ` (borrowed from ${c.via ?? 'another column'})` : '';

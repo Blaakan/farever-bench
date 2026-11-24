@@ -21417,9 +21417,9 @@ if (on) try {
     ok('a new top-level sheet is a new system to read, and says it names items',
       it('offer')?.kind === 'sheet-added' && it('offer').needs === 'model' && /a new top-level sheet in data\.cdb \(1 rows\)/.test(it('offer').why) && /names items or loot tables \(item\)/.test(it('offer').why),
       JSON.stringify(it('offer')));
-    ok('a new column naming a loot table on a sheet nothing reads is model work: a new place an item can come from; another new column there is a note',
-      it('element@props@shop.lootTable')?.needs === 'model' && /a new place an item or a loot table is named \(TRef \(6:lootTable\)\)/.test(it('element@props@shop.lootTable').why)
-        && it('element@props@shop.jingle')?.needs === 'none' && /on a sheet nothing in the bench reads/.test(it('element@props@shop.jingle').why),
+    ok('a new column on a merchant\'s line is model work, whatever it holds - one naming a loot table says the search follows it as a source',
+      it('element@props@shop.lootTable')?.needs === 'model' && /a new column on a merchant's line \(TRef \(6:lootTable\)\)/.test(it('element@props@shop.lootTable').why) && /follow the reference on its own, as a source/.test(it('element@props@shop.lootTable').why)
+        && it('element@props@shop.jingle')?.needs === 'model' && /a new column on a merchant's line \(TString \(1\)\) - a price, a limit or a condition a purchase may be held to; sources\.mjs reads item, cost, level and conds by name, not this/.test(it('element@props@shop.jingle').why),
       JSON.stringify([it('element@props@shop.lootTable'), it('element@props@shop.jingle')]));
     ok('a column the readers read turning optional is said once, as model work; one nothing reads is a note',
       it('unit.talentTrees')?.needs === 'model' && /rows may leave it out now \(opt none -> true\)/.test(it('unit.talentTrees').why)
@@ -21456,6 +21456,63 @@ if (on) try {
     ok('...read again from the old rows, the column that turned optional is seen',
       a.schemaFromRows === true && a.stored.schema.complete === false && a.stored.schema.root === undefined && up.sheets.unit?.changed?.some((c) => c.col === 'talentTrees' && c.attr === 'opt' && c.to === true),
       JSON.stringify(up.sheets.unit));
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: where items come from is a sheet something reads -----------------
+// element, activity and spawner are declared empty in data.cdb because their
+// rows live in the level files, where sources.mjs reads every merchant, chest
+// and dungeon gate; ach, gatherable, unitType and types name items or loot
+// tables. The schema items of those sheets said "a sheet nothing in the bench
+// reads", and a shop line that may now hold no item was a note.
+group('drift: the sheets the search takes its sources from are computed from the schema - a merchant\'s line is read, and their other columns are said to be read by nothing by name');
+if (on) try {
+  const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
+  const data = ({ late = false } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0')], lines: [] },
+      { name: 'unit', columns: [col('id', '0')], lines: [] },
+      { name: 'item', columns: [col('id', '0')], lines: [{ id: 'Sword' }] },
+      { name: 'element', columns: [col('id', '0'), col('props', '17')], lines: [], props: { dataFiles: 'Level/*.prefab' } },
+      { name: 'element@props', columns: [col('shop', '8'), col('npc', '17'), col('track', '17'), col('releaseStatus', '', { structRef: 'types@props@releaseStatus' })] },
+      { name: 'element@props@shop', columns: [col('item', '6:item', late ? { opt: true } : {}), col('cost', '8', late ? { opt: true } : {}), col('level', '3'), ...(late ? [col('limit', '3')] : [])] },
+      { name: 'element@props@shop@cost', columns: [col('kind', '6:item'), col('amount', '3')] },
+      { name: 'element@props@npc', columns: [...(late ? [] : [col('unit', '6:unit')]), col('npcGear', '17')] },
+      { name: 'element@props@npc@npcGear', columns: [col('helmet', '6:item', late ? { opt: true } : {})] },
+      { name: 'element@props@track', columns: [col('speed', '4'), ...(late ? [col('startOffset', '4')] : [])] },
+      { name: 'spawner', columns: [col('id', '0'), col('props', '17')], lines: [], props: { dataFiles: 'Level/*.prefab' } },
+      { name: 'spawner@props', columns: [col('unit', '6:unit'), ...(late ? [col('includePlatforms', '2')] : [])] },
+      { name: 'types', columns: [col('id', '0'), col('props', '17')], lines: [] },
+      { name: 'types@props', columns: [col('releaseStatus', '5:Disabled,Development,Release'), col('gains', '8')] },
+      { name: 'types@props@gains', columns: [col('item', '6:item')] },
+      { name: 'ach', columns: [col('id', '0'), col('reward', '', { structRef: 'types@props@gains' })], lines: [] },
+      { name: 'biome', columns: [col('id', '0'), col('ground', '1'), ...(late ? [col('floor', '13')] : [])], lines: [] },
+    ], customTypes: [],
+  }, { cdbSha: `sources-${late}`, bootSha: null });
+  const older = data(), newer = data({ late: true });
+  ok('which sheets the search reads is computed: rows in the level files, or an item or loot-table reference - own, nested or borrowed',
+    [...drift.sourcesSheets(newer).keys()].sort().join() === 'ach,element,spawner,types' && drift.sourcesSheets(newer).get('spawner') === 'its rows in the level files'
+      && drift.sourcesSheets(newer).get('element') === 'its rows in the level files, and its item and loot-table references', JSON.stringify([...drift.sourcesSheets(newer)]));
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-sources-schema-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), '// nothing here reads these sheets\n');
+    const w = workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { srcDir: sdir });
+    const it = (id) => w.find((x) => x.id === id);
+    ok('a new number on a merchant\'s line is model work: a price, a limit or a condition a purchase may be held to',
+      it('element@props@shop.limit')?.needs === 'model' && /a new column on a merchant's line \(3\)/.test(it('element@props@shop.limit').why), JSON.stringify(it('element@props@shop.limit')));
+    ok('a merchant\'s line that may now leave out its item or its cost is model work - sources.mjs reads both by name',
+      ['element@props@shop.item', 'element@props@shop.cost'].every((k) => it(k)?.needs === 'model' && /rows may leave it out now \(opt none -> true\): sources\.mjs reads it by name on a merchant's line/.test(it(k).why)),
+      JSON.stringify([it('element@props@shop.item'), it('element@props@shop.cost')]));
+    ok('the column naming the NPC who sells, gone, is model work; an NPC\'s costume turning optional is not - it is no source',
+      it('element@props@npc.unit')?.needs === 'model' && /a column sources\.mjs reads by name no longer exists/.test(it('element@props@npc.unit').why)
+        && it('element@props@npc@npcGear.helmet')?.needs === 'none', JSON.stringify([it('element@props@npc.unit'), it('element@props@npc@npcGear.helmet')]));
+    ok('another new column on such a sheet is a note that says the search reads the sheet, and not that column',
+      [['element@props@track.startOffset', 'its rows in the level files, and its item and loot-table references'], ['spawner@props.includePlatforms', 'its rows in the level files']]
+        .every(([k, where]) => it(k)?.needs === 'none' && !/nothing in the bench reads/.test(it(k).why) && it(k).why.includes(`on a sheet sources.mjs reads (where items come from: ${where}) - not a column it reads by name`)),
+      JSON.stringify([it('element@props@track.startOffset'), it('spawner@props.includePlatforms')]));
+    ok('a sheet the search does not read keeps its wording', it('biome.floor')?.needs === 'none' && /on a sheet nothing in the bench reads$/.test(it('biome.floor').why), JSON.stringify(it('biome.floor')));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
   }
 } catch (e) { crashed(e); }
 
