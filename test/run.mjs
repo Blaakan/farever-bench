@@ -22369,6 +22369,61 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// The record wrote a template that holds a row into the bucket of the level
+// placing it, one hop up - and a hop through a template that holds no row
+// went into the templates' bucket, which did not move when a level stopped
+// placing that wrapper. The reader follows the chain (sources.mjs: a row's
+// `placed`), so its rows left the world with no level's hash moving. Shown on
+// this install's own read: one of its templates, whose rows name a loot table
+// and which levels place directly, nested in a wrapper that holds no row.
+group('drift: the level record follows a template through any chain of templates, as the reader places it');
+if (on) try {
+  const { readPrefabRows, readCodeLiterals, prefabRecord, buildSources } = await import('../src/sources.mjs');
+  const game = cdb.meta.game;
+  const named = readCodeLiterals(game, { lootTable: new Set(cdb.byId('lootTable').keys()), item: new Set(cdb.byId('item').keys()) }).paks;
+  const p = readPrefabRows(game, { named });
+  const isLevel = (f) => /^(.*?\.dat)\//.test(f);
+  const reader = buildSources(cdb);
+  const named2 = new Map();   // template -> a loot table its rows name, where a level places it
+  for (const id of cdb.byId('lootTable').keys()) {
+    for (const r of reader.tableRefs(id)) if (r.where === 'prefab' && r.placed && !isLevel(r.file) && !named2.has(r.file)) named2.set(r.file, id);
+  }
+  const t = [...named2.keys()].sort().find((f) => [...(p.placedBy.get(f) ?? [])].length > 0 && [...p.placedBy.get(f)].every(isLevel));
+  const table = named2.get(t);
+  const placers = [...(p.placedBy.get(t) ?? [])];
+  const W = 'Synthetic/Wrapper_Without_Rows.prefab';
+  const kept = new Map([[t, p.placedBy.get(t)], [W, p.placedBy.get(W)]]);
+  const fresh = () => new Cdb(cdb.raw, { game, cdbSha: null, bootSha: null });
+  const placedNow = () => buildSources(fresh()).tableRefs(table).find((r) => r.file === t)?.placed;
+  let r1, r2, placed1, placed2;
+  try {
+    p.placedBy.set(t, new Set([W]));
+    p.placedBy.set(W, new Set(placers));
+    r1 = prefabRecord(fresh()); placed1 = placedNow();
+    p.placedBy.delete(W);
+    r2 = prefabRecord(fresh()); placed2 = placedNow();
+  } finally {
+    for (const [k, v] of kept) { if (v === undefined) p.placedBy.delete(k); else p.placedBy.set(k, v); }
+  }
+  ok(`the reader: ${t} nested in a wrapper that holds no row is in the world while a level places the wrapper, and not once none does`,
+    !!t && placed1 === true && placed2 === false, JSON.stringify({ t, table, placers: placers.length, placed1, placed2 }));
+  const d = drift.diffPrefabs(r1, r2);
+  const levels = [...new Set(placers.map((f) => /^(.*?\.dat)\//.exec(f)[1]))];
+  const moved = new Set([...d.levels.changed, ...d.levels.removed, ...d.levels.added].map((c) => c.key));
+  ok('...and the record moves with it: every level that placed the wrapper, and the templates\' bucket',
+    drift.levelsShaOf(r1) !== drift.levelsShaOf(r2) && levels.every((l) => moved.has(l)) && moved.has('(templates)') && d.gates.changed.length === 0 && d.shops.changed.length === 0,
+    JSON.stringify({ levels, moved: [...moved] }));
+  ok('...as it does when the levels stop placing the template itself', (() => {
+    const direct = new Map([[t, p.placedBy.get(t)]]);
+    try {
+      const a = prefabRecord(fresh());
+      p.placedBy.delete(t);
+      const b = prefabRecord(fresh());
+      return drift.levelsShaOf(a) !== drift.levelsShaOf(b);
+    } finally { p.placedBy.set(t, direct.get(t)); }
+  })());
+} catch (e) { crashed(e); }
+
 // --- drift: the capture line reads evidence -------------------------------------
 // It used to read the fourth byte of the loader's .hl and conclude: on the
 // first October 2026 launch a v4 loader and probe loaded on the v6 boot, and
@@ -22808,7 +22863,7 @@ if (on) try {
   const code = ['levelsReached', 'prefabRecord'].map(fnText).join('\n').split('\n').map((l) => l.replace(/(^|\s)\/\/.*$/, '').trim()).filter(Boolean).join('\n');
   const { createHash } = await import('node:crypto');
   const hash = createHash('sha256').update(code).digest('hex').slice(0, 12);
-  const RECIPE_CODE = { recipe: 1, code: '3b5c6c0a1be4' };
+  const RECIPE_CODE = { recipe: 2, code: '4a3db767f644' };
   ok(`PREFAB_RECIPE ${PREFAB_RECIPE} is the recipe of the code that writes the record as it stands (its text hashes ${hash})`,
     PREFAB_RECIPE === RECIPE_CODE.recipe && hash === RECIPE_CODE.code,
     'the code that writes the level-file record changed: if what it puts in statusEnum, gates, shops or levels changed, raise PREFAB_RECIPE in src/sources.mjs; either way set RECIPE_CODE here to the new number and hash');

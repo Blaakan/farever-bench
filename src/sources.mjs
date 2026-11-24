@@ -335,6 +335,29 @@ export function worldLootTop(level, band, cap) {
   return top >= cap ? Infinity : top;
 }
 
+/**
+ * Which levels a file of the level archives is IN THE WORLD of: its own (a
+ * file inside a level's `.dat`), and every level that instantiates it through
+ * `source` - followed through templates that place templates, whether or not
+ * those hold a row. One rule for the reader (buildSources, a row's `placed`)
+ * and for the fingerprint's record of it (prefabRecord), so the two cannot
+ * part. Returns reach(file) -> Set(level dir), memoised in `into`.
+ */
+export function levelsReached(placedBy, into = new Map()) {
+  const reach = (file, seen = new Set()) => {
+    if (into.has(file)) return into.get(file);
+    const out = new Set();
+    if (seen.has(file)) return out;
+    seen.add(file);
+    const dat = /^(.*?\.dat)\//.exec(file);
+    if (dat) out.add(dat[1]);
+    for (const by of placedBy.get(file) ?? []) for (const l of reach(by, seen)) out.add(l);
+    into.set(file, out);
+    return out;
+  };
+  return reach;
+}
+
 export function buildSources(cdb) {
   const key = (cdb.meta?.cdbSha ?? '') + '|' + (cdb.meta?.game ?? '');
   if (cdb.meta?.cdbSha && graphCache.has(key)) return graphCache.get(key);
@@ -554,19 +577,7 @@ export function buildSources(cdb) {
   // templates). A row in a template nothing places is not a source of anything.
   const placedFiles = new Map();   // file -> Set(level dir)
   if (prefabs.read) {
-    const levelOf = new Map();
-    for (const r of prefabs.rows) if (r.level) levelOf.set(r.file, r.level);
-    const reach = (file, seen = new Set()) => {
-      if (placedFiles.has(file)) return placedFiles.get(file);
-      const out = new Set();
-      if (seen.has(file)) return out;
-      seen.add(file);
-      const dat = /^(.*?\.dat)\//.exec(file);
-      if (dat) out.add(dat[1]);
-      for (const by of prefabs.placedBy.get(file) ?? []) for (const l of reach(by, seen)) out.add(l);
-      placedFiles.set(file, out);
-      return out;
-    };
+    const reach = levelsReached(prefabs.placedBy, placedFiles);
     for (const r of prefabs.rows) reach(r.file);
 
     for (const r of prefabs.rows) {
@@ -925,10 +936,10 @@ export function buildSources(cdb) {
 //               "<sheet>:<id> <column>"
 //   shops       every merchant's shop list, "<lines>:<hash of the lines>"
 //   levels      one hash per level (and one for the templates no level is):
-//               the loot tables, items and units its rows name, the templates
-//               it places that hold a row, the loot tables a script in it
-//               mentions, and its activity rows - what else the search
-//               follows there
+//               the loot tables, items and units its rows name, every
+//               template holding a row that it places, through any chain of
+//               templates, the loot tables a script in it mentions, and its
+//               activity rows - what else the search follows there
 //   names       a row's own name for the report ("Cheese Station"); never
 //               compared
 //   heroic      every unit whose drops the reader gates by a Heroic, with the
@@ -949,7 +960,10 @@ export function buildSources(cdb) {
 // change to what goes into statusEnum, gates, shops or levels bumps this, and
 // the suite holds the number to the text of the code that writes them.
 //   1  October 2026: no field
-export const PREFAB_RECIPE = 1;
+//   2  a template that holds a row is recorded in every level it reaches
+//      through any chain of templates; 1 recorded the one hop up, and a hop
+//      through a template holding no row in the templates' bucket
+export const PREFAB_RECIPE = 2;
 const STATUS_COLS = ['releaseStatus', 'heroicReleaseStatus'];
 const short = (s) => createHash('sha256').update(s).digest('hex').slice(0, 12);
 
@@ -1027,9 +1041,17 @@ export function prefabRecord(cdb) {
     };
     mention(r.row);
   }
-  for (const [template, placers] of p.placedBy) {
-    if (!holders.has(template)) continue;
-    for (const f of placers) into(/^(.*?\.dat)\//.exec(f)?.[1] ?? null, `places ${template}`);
+  // Every template that holds a row, in every level it reaches - through any
+  // chain of templates, as the reader follows it (levelsReached): a template
+  // nested in one that holds no row, and that wrapper dropped from a level,
+  // takes the rows out of the world with the level's hash unmoved otherwise.
+  // One that reaches none is said once, with the templates.
+  const reach = levelsReached(p.placedBy);
+  for (const t of holders) {
+    if (/^(.*?\.dat)\//.test(t)) continue;   // a level's own file: its rows are that level's
+    const ls = reach(t);
+    if (!ls.size) into(null, `unplaced ${t}`);
+    for (const l of ls) into(l, `places ${t}`);
   }
   const levels = {};
   for (const key of [...bucket.keys()].sort()) {
