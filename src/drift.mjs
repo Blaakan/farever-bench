@@ -1386,13 +1386,68 @@ function listingOf(code, f) {
   return { lines, trailing, shape: h(lines.join('\n')) };
 }
 
+// The names a listing numbers in the order it makes them (listingOf): a value
+// `v12:Type`, a join `p3`, a label `L4` - never one inside a string, after a
+// dot (a method, a package) or after a colon (a type).
+const LISTED_NAME = /(?<![\w.$:])[vpL]\d+(?![\w$])/g;
+const LISTED_STRING = /"(?:[^"\\]|\\.)*"/g;
+const renameListed = (line, fn) => {
+  let out = '', at = 0;
+  for (const m of line.matchAll(LISTED_STRING)) {
+    out += line.slice(at, m.index).replace(LISTED_NAME, fn) + m[0];
+    at = m.index + m[0].length;
+  }
+  return out + line.slice(at).replace(LISTED_NAME, fn);
+};
+// What a line defines, in order: the labels it carries, then the value or the
+// join it makes.
+const listedDefs = (line) => {
+  const out = [];
+  let rest = line;
+  for (let m; (m = /^(L\d+):(?: |$)/.exec(rest));) { out.push(m[1]); rest = rest.slice(m[0].length); }
+  const d = /^([vp]\d+)(?::\S*)? = /.exec(rest);
+  if (d) out.push(d[1]);
+  return out;
+};
+// The longest common subsequence of two lists of lines, walked: `=` an
+// aligned pair, `-` a line of the first only, `+` one of the second only.
+function lcsWalk(x, y) {
+  const n = x.length, m = y.length;
+  // Lengths of the common subsequence of the suffixes, row by row.
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const steps = [];
+  let i = 0, j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && x[i] === y[j]) { steps.push(['=', i++, j++]); continue; }
+    if (j < m && (i >= n || L[i][j + 1] >= L[i + 1][j])) steps.push(['+', null, j++]);
+    else steps.push(['-', i++, null]);
+  }
+  return steps;
+}
+
 // What changed between two listings: the lines in one and not the other, in
-// the order they stand, by a longest common subsequence - an aligned diff, not
-// a set difference. `{ same, removed, added, hunks }`; each hunk is the lines
-// out and the lines in at one place.
+// the order they stand - an aligned diff, not a set difference - and in two
+// passes, since a listing numbers its values in the order they are made and
+// one op inserted at the top renames every value after it: an exact diff read
+// the whole tail as changed (BaseSkill.start on the preview build: 32 lines
+// out and 33 in, of which two changed). Pass 1 aligns the two by a longest
+// common subsequence with the numbers masked, and pairs the definitions of
+// each aligned pair of lines - its labels, the value or join it makes - into
+// one rename, old name -> new; a name that would pair two ways is left out.
+// Pass 2 writes the old listing through that rename - a name with no partner
+// keeps its own, unless a paired name took it on the new side, and then gets
+// one no line of the new listing can carry - and diffs it EXACTLY against the
+// new one: what is left is what differs by more than numbering, which value
+// a read takes included (`Add v2 v1` -> `Add v2 v2` stays a change). The
+// lines out are given as they were written. `{ same, removed, added, hunks,
+// renamed }`: `same` is the exact verdict on the two listings as they stand,
+// each hunk the lines out and in at one place, `renamed` the number of values
+// and joins renumbered.
 export function listingDiff(a, b) {
   const x = a ?? [], y = b ?? [];
   const n = x.length, m = y.length;
+  const same = n === m && x.every((l, i) => l === y[i]);
   // A body past a few thousand ops (the generated id tables run to a hundred
   // thousand) is compared as two lists of lines, in one hunk.
   if (n * m > 2e7) {
@@ -1400,22 +1455,40 @@ export function listingDiff(a, b) {
     for (const l of y) left.set(l, (left.get(l) ?? 0) + 1);
     const out = x.filter((l) => { const k = left.get(l) ?? 0; if (k) left.set(l, k - 1); return !k; });
     const inn = [...left].flatMap(([l, k]) => Array(k).fill(l));
-    return { same: !out.length && !inn.length, removed: out.length, added: inn.length, hunks: out.length || inn.length ? [{ at: 0, out, in: inn }] : [], unaligned: true };
+    return { same, removed: out.length, added: inn.length, hunks: out.length || inn.length ? [{ at: 0, out, in: inn }] : [], unaligned: true, renamed: null };
   }
-  // Lengths of the common subsequence of the suffixes, row by row.
-  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  // Pass 1: the names each side defines, masked, and the lines aligned.
+  const defsX = new Set(x.flatMap(listedDefs)), defsY = new Set(y.flatMap(listedDefs));
+  const masked = (defs) => (l) => renameListed(l, (t) => (defs.has(t) ? `${t[0]}#` : t));
+  const toNew = new Map(), toOld = new Map();
+  const pair = (mp, k, v) => (mp.get(k) ?? mp.set(k, new Set()).get(k)).add(v);
+  for (const [op, i, j] of lcsWalk(x.map(masked(defsX)), y.map(masked(defsY)))) {
+    if (op !== '=') continue;
+    const p = listedDefs(x[i]), q = listedDefs(y[j]);
+    for (let k = 0; k < Math.min(p.length, q.length); k++) { pair(toNew, p[k], q[k]); pair(toOld, q[k], p[k]); }
+  }
+  const rename = new Map();
+  for (const [p, qs] of toNew) {
+    const [q] = qs;
+    if (qs.size === 1 && toOld.get(q).size === 1) rename.set(p, q);
+  }
+  const taken = new Set(rename.values());
+  const name = (t) => (rename.has(t) ? rename.get(t) : taken.has(t) ? `${t}'` : t);
+  // Pass 2: the old listing renamed, diffed line for line.
+  const rx = x.map((l) => renameListed(l, (t) => (defsX.has(t) ? name(t) : t)));
   const hunks = [];
   let cur = null, removed = 0, added = 0;
   const flush = () => { if (cur) { hunks.push(cur); cur = null; } };
-  let i = 0, j = 0;
-  while (i < n || j < m) {
-    if (i < n && j < m && x[i] === y[j]) { flush(); i++; j++; continue; }
-    cur ??= { at: i, out: [], in: [] };
-    if (j < m && (i >= n || L[i][j + 1] >= L[i + 1][j])) { cur.in.push(y[j]); j++; added++; } else { cur.out.push(x[i]); i++; removed++; }
+  // (`at`: the old line a hunk stands at.)
+  let at = 0;
+  for (const [op, i, j] of lcsWalk(rx, y)) {
+    if (op === '=') { flush(); at++; continue; }
+    cur ??= { at, out: [], in: [] };
+    if (op === '+') { cur.in.push(y[j]); added++; } else { cur.out.push(x[i]); removed++; at++; }
   }
   flush();
-  return { same: !removed && !added, removed, added, hunks };
+  const renamed = [...rename].filter(([p, q]) => p !== q && p[0] !== 'L').length;
+  return { same, removed, added, hunks, renamed };
 }
 
 // Resolution is by suffix - `getStackFactor` matches `$HSkill.getStackFactor`,
@@ -4934,8 +5007,11 @@ export function loadAcceptedBodies(repoRoot, bootSha) {
 // machine. Each CHANGED entry of the report gets `bodyDiff`: where the
 // accepted body came from, whether the two are one program (`same`: they
 // differ in register allocation, constant loads, copies, the cast idiom or
-// trailing nulls alone - see bodyListing), the lines out and in, the first
-// hunks, and the calls that end in nulls (a callee that gained an optional
+// trailing nulls alone - see bodyListing), the lines out and in once the
+// values a change renumbered are paired again (listingDiff: an op inserted
+// at the top is one line in, not the whole tail), how many values were
+// renumbered, the first hunks - each of them a change, not a renumbering -
+// and the calls that end in nulls (a callee that gained an optional
 // parameter) - or `{ none }` saying why there is nothing to diff against.
 export function explainChanged(report, code, { oldCode = null, oldLabel = null, accepted = null, known = null } = {}) {
   for (const c of report ?? []) {
@@ -4948,7 +5024,7 @@ export function explainChanged(report, code, { oldCode = null, oldLabel = null, 
       continue;
     }
     const d = listingDiff(got.lines, now.lines);
-    c.bodyDiff = { from: got.from, same: d.same, removed: d.removed, added: d.added, hunks: d.hunks.slice(0, 8), trailing: [...new Set(now.trailing)] };
+    c.bodyDiff = { from: got.from, same: d.same, removed: d.removed, added: d.added, renamed: d.renamed, hunks: d.hunks.slice(0, 8), trailing: [...new Set(now.trailing)] };
   }
   return report;
 }
@@ -5002,7 +5078,13 @@ export function describeBodyDiff(d) {
   if (!d) return '';
   if (d.none) return d.none;
   if (d.same) return `the same program as the accepted body (${d.from}), compiled otherwise - register allocation, where constants are loaded, copies, the cast idiom${d.trailing.length ? `, and calls that now end in nulls: ${d.trailing.slice(0, 3).join('; ')}` : ''}`;
-  return `${d.removed} line${d.removed === 1 ? '' : 's'} out and ${d.added} in against the accepted body (${d.from})${d.trailing.length ? `; calls that now end in nulls: ${d.trailing.slice(0, 3).join('; ')}` : ''}`;
+  const renamed = d.renamed ? `; ${d.renamed} value${d.renamed === 1 ? '' : 's'} renumbered` : '';
+  const trailing = d.trailing.length ? `; calls that now end in nulls: ${d.trailing.slice(0, 3).join('; ')}` : '';
+  // (Not the same and nothing out or in: the lines are the accepted body's,
+  // numbered otherwise - listingDiff pairs values in order, so it does not
+  // happen; said as what it would be.)
+  if (!d.removed && !d.added) return `the accepted body's lines (${d.from}), numbered otherwise${renamed}${trailing}`;
+  return `${d.removed} line${d.removed === 1 ? '' : 's'} out and ${d.added} in against the accepted body (${d.from})${renamed}${trailing}`;
 }
 
 // --- the release gate that needs no game -------------------------------------

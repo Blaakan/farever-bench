@@ -3706,7 +3706,9 @@ const commands = {
       const d = listingDiff(was, now.lines);
       const against = got.lines ? `the accepted body (${got.from})`
         : `${got.other.from}'s body, NOT the accepted one (${got.none}) - what it shows includes whatever changed between that build and the accepted one`;
-      console.log((got.lines ? f.dim : f.warn)(`  against ${against}: ${d.same ? 'the same program' : `${d.removed} lines out, ${d.added} in`}${now.trailing.length ? `; calls that now end in nulls: ${[...new Set(now.trailing)].join('; ')}` : ''}`));
+      // The lines out and in are what differs by more than numbering: the
+      // values a change renumbered are paired again first (listingDiff).
+      console.log((got.lines ? f.dim : f.warn)(`  against ${against}: ${d.same ? 'the same program' : `${d.removed} line${d.removed === 1 ? '' : 's'} out, ${d.added} in`}${!d.same && d.renamed ? `, ${d.renamed} value${d.renamed === 1 ? '' : 's'} renumbered` : ''}${now.trailing.length ? `; calls that now end in nulls: ${[...new Set(now.trailing)].join('; ')}` : ''}`));
       for (const hk of d.hunks) {
         console.log(f.dim(`  @${hk.at}`));
         for (const l of hk.out) console.log(`  - ${l}`);

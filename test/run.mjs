@@ -21854,6 +21854,52 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: a changed body's diff is what changed, not what was renumbered ---
+// A listing numbers its values in the order they are made, so one call
+// inserted at the top renamed every value after it, and the aligned diff read
+// the whole tail as changed: BaseSkill.start on the preview build said "32
+// lines out, 33 in" of a body where a constructor call gained an argument and
+// one call arrived.
+group('drift: a changed body\'s diff pairs the values a change renumbered - one call inserted is one line in, and a read that takes another value is still a change');
+if (on) try {
+  const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [1], ret: 1 }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+  const mk = (ops, regs) => {
+    const functions = [{ findex: 100, type: 2, regs, ops }, { findex: 900, type: 2, regs: [1], ops: [{ op: 'Ret', args: [0] }] },
+      { findex: 901, type: 3, regs: [1], ops: [{ op: 'Int', args: [0, 0] }, { op: 'Ret', args: [0] }] }];
+    return { version: 6, strings: [], ints: [7], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[100, 'x.F.a'], [900, 'x.G.log'], [901, 'x.G.tick']]), byFindex: new Map(functions.map((fn) => [fn.findex, fn])), debugFiles: [] };
+  };
+  // x + 7, a branch past one call to log, and log again at the label.
+  const body = [{ op: 'Int', args: [1, 0] }, { op: 'Add', args: [2, 0, 1] }, { op: 'JSLt', args: [2, 0, 1] }, { op: 'Call1', args: [3, 900, 2] }, { op: 'Call1', args: [4, 900, 2] }, { op: 'Ret', args: [4] }];
+  const accepted = mk(body, [1, 1, 1, 1, 1]);
+  const inserted = mk([{ op: 'Call0', args: [5, 901] }, ...body], [1, 1, 1, 1, 1, 1]);
+  const la = drift.bodyListing(accepted, 100), li = drift.bodyListing(inserted, 100);
+  const d = drift.listingDiff(la.lines, li.lines);
+  ok('premise: the inserted call renumbers every value after it, so no line but the first stands as it was', li.lines.filter((l) => la.lines.includes(l)).length === 1, JSON.stringify([la.lines, li.lines]));
+  ok('one call inserted at the top is 0 lines out and 1 in, the values after it renumbered - and not the same program',
+    d.removed === 0 && d.added === 1 && d.hunks.length === 1 && d.hunks[0].in[0] === 'v1:i32 = call x.G.tick()' && d.renamed === 3 && d.same === false, JSON.stringify(d));
+  // The same through a citation and the report's sentence.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-renumbered-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// x.F.a@100\n');
+    const known = drift.resolveCitations(accepted, dir).resolved;
+    const rep = drift.resolveCitations(inserted, dir, { known }).report.find((c) => c.name === 'x.F.a');
+    drift.explainChanged([rep], inserted, { oldCode: accepted, oldLabel: 'an older install', known });
+    ok('...and the CHANGED line says so: "0 lines out and 1 in", with the renumbered values counted apart',
+      rep?.body === 'CHANGED' && /^0 lines out and 1 in against the accepted body \(an older install\); 3 values renumbered$/.test(drift.describeBodyDiff(rep.bodyDiff)),
+      JSON.stringify([rep?.body, drift.describeBodyDiff(rep?.bodyDiff)]));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // `Add v2 v1` becoming `Add v2 v2`: masked, the two lines are one.
+  const sum = (b) => mk([{ op: 'Call0', args: [1, 901] }, { op: 'Call0', args: [2, 901] }, { op: 'Add', args: [3, 2, b] }, { op: 'Ret', args: [3] }], [1, 1, 1, 1]);
+  const ds = drift.listingDiff(drift.bodyListing(sum(1), 100).lines, drift.bodyListing(sum(2), 100).lines);
+  ok('a read that takes another value is 1 line out and 1 in, never nothing: the numbers are paired, not ignored',
+    ds.removed === 1 && ds.added === 1 && ds.hunks[0].out[0] === 'v3:i32 = Add v2:i32 v1:i32' && ds.hunks[0].in[0] === 'v3:i32 = Add v2:i32 v2:i32' && ds.renamed === 0 && ds.same === false, JSON.stringify(ds));
+  ok('a name inside a string is text, never renumbered',
+    drift.listingDiff(['v1:String = call x.G.say("v1 p1 L1")'], ['v1:i32 = call x.G.tick()', 'v2:String = call x.G.say("v1 p1 L1")']).removed === 0);
+} catch (e) { crashed(e); }
+
 // --- drift: a read is named by what reaches it -------------------------------
 // A register set on two paths - a ternary, an if-assign, a clamp - was named
 // by the store last in op order: the other constant and the choice itself
