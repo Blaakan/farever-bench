@@ -11976,10 +11976,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * What a participant of an empowerment IS, in the words a talent table
    * prints beside it. A chain counter is not a next-cast register and must
    * not be called one: its payoff is a free weapon skill, not a crit. An
-   * amount is the node's at `points` (the count the table prints it at).
+   * amount is the node's at `points` (the count the table prints it at) -
+   * the bracket read here, and the chain's count read by `empowermentsOf` at
+   * those points too.
    */
   function empowermentLabel(id, rank = 1, runes = null, points = 1) {
-    for (const e of empowermentsOf([...skills.keys()], { rank, runes })) {
+    for (const e of empowermentsOf([...skills.keys()], { rank, runes, points: { [id]: points } })) {
       if (e.chainFrom === id) {
         return `the chain: every ${e.armEveryActiveCasts} skills, the next weapon skill costs no Spark, `
           + `fires your conduits${e.chainSpend?.resetsCooldown ? ' and has no cooldown' : ''}`;

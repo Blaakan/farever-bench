@@ -13676,9 +13676,9 @@ if (on) try {
 // memory before the engine reads it.
 group('a chain-cast bracket is the node\'s var at its points');
 if (on) try {
-  const KS = 'Mage_Talent_KineticSurge';
+  const KS = 'Mage_Talent_KineticSurge', CC = 'Mage_Talent_Chaincast';
   const orig = Cdb.prototype.sheet;
-  let applied = false;
+  let applied = false, ccApplied = false;
   Cdb.prototype.sheet = function (name) {
     const s = orig.call(this, name);
     if (name === 'skill' && !this.__ks2) {
@@ -13688,6 +13688,12 @@ if (on) try {
         // the tree-mates' shape: two points, the second an override
         r.props = { ...r.props, talent: { ...(r.props?.talent ?? {}), maxPoints: 2 }, rankOverride: [{ minRank: 2, vars: { damage: 2 * r.vars.damage } }] };
         applied = true;
+      }
+      // ...and Chaincast the same: its second point one skill fewer a chain.
+      const c = s.lines.find((l) => l.id === CC);
+      if (c && c.vars?.var1 > 2) {
+        c.props = { ...c.props, talent: { ...(c.props?.talent ?? {}), maxPoints: 2 }, rankOverride: [{ minRank: 2, vars: { var1: c.vars.var1 - 1 } }] };
+        ccApplied = true;
       }
     }
     return s;
@@ -13718,6 +13724,18 @@ if (on) try {
   ok('...and the fight pays the second point', two.dps > one.dps + 1e-6, `${one.dps} -> ${two.dps}`);
   const want = `+${Math.round(eng.combat.profile(KS, 2).vars.damage * 100)}% Physical`;
   ok('...and the table prints the second point\'s amount', eng.talents.readableValue(KS, 2).kind.startsWith(want), eng.talents.readableValue(KS, 2).kind);
+  // Chaincast's count: the fight's, and the table's, at the node's points.
+  const every = (pts) => eng.combat.profile(CC, pts).vars.var1;
+  ok('premise: Chaincast took the two-point shape, its second point one skill fewer a chain', ccApplied && every(2) === every(1) - 1,
+    JSON.stringify({ ccApplied, one: every(1), two: every(2) }));
+  const chainAt = (pts) => eng.plan.empowermentsOf([CC], { rank: 3, points: { [CC]: pts } }).map((x) => x.armEveryActiveCasts).find((x) => x != null) ?? null;
+  ok('the chain\'s count is the node\'s var at its points', chainAt(1) === every(1) && chainAt(2) === every(2), JSON.stringify({ one: chainAt(1), two: chainAt(2) }));
+  for (const pts of [1, 2]) {
+    const label = eng.plan.empowermentLabel(CC, 3, null, pts) ?? '';
+    const table = eng.talents.readableValue(CC, pts).kind ?? '';
+    ok(`...and at ${pts} point${pts > 1 ? 's' : ''} the table prints every ${every(pts)} skills`,
+      label.includes(`every ${every(pts)} skills`) && table.includes(`every ${every(pts)} skills`), JSON.stringify({ label, table }));
+  }
 } catch (e) { crashed(e); }
 
 // --- Chrono Reset, a press whose payload is the other cooldowns ------------------
