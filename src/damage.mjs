@@ -6360,7 +6360,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '(Rogue, rank 3): 25 presses each laid 3 stacks; 14 recasts each took 3 -> 2 and a fang hit ' +
            'followed inside 0.15 s; no fang hit came without one, and the stacks never thrown ran out at 8 s ' +
            'and dealt nothing. The press was priced at one fang; it is priced at every fang it lays (its ' +
-           'shots, all taken as thrown), where the recast\'s use is read - one stack spent and one fang thrown, ' +
+           'shots, all taken as thrown), each with one roll of its rank-3 splash (Daggers_Demondash_Skill2.onHit@46599 ' +
+           'rolls vars.chance once on each hit of the Projectiles step; it had been rolled once for every fang of the ' +
+           'press on each fang), where the recast\'s use is read - one stack spent and one fang thrown, ' +
            'side by side in either order (build 26790459 writes the throw first) - and a press whose recast ' +
            'is written in another shape is priced at one fang, its line saying how many it lays and the rest ' +
            'listed as not modelled; it banks a Tide Rising stack per shot, and the fight plays that many ' +

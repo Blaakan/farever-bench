@@ -6543,6 +6543,58 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     })();
     const kindMemory = (scope) => memories.find((v) => new RegExp(`\\b${v}\\s*!=\\s*\\w+\\.kind\\b|\\b\\w+\\.kind\\s*!=\\s*${v}\\b`).test(scope)) ?? null;
 
+    // HOW MANY TIMES A CAST PLAYS A STEP ITS SCRIPT PLAYS AT `at`, read by what
+    // the script says and not where it says it: the loops around the site
+    // (`loopsAround`, the bound in any spelling the row states it), and -
+    // where the guard names a step of the row (`<hit>.stepId == Steps.<own>`,
+    // a hook raised on each hit of it: `hookCount`) - the loops around that
+    // step's one play site. MChuck_MadBombing plays its Area 15 times a cast
+    // (`for (i in 0...round(vars.var1))` in onStep), and each Area that hits
+    // plays an Explosion. The bound used to be looked for in the 260
+    // characters above the site, in one spelling: a local bound, `Math.round`,
+    // a spaced range or the hooks in the other order dropped the count, in
+    // silence.
+    // NOT the plays of a step a recast's use throws (`recastUsesOf`'s
+    // throwStep), nor any where the recast's uses are not read: Void Fangs'
+    // press plays its Projectiles round(vars.var1) times (live, 13 presses
+    // threw 30), each a fang that hovers with a stack laid beside it, and
+    // each use of its Shoot throws one
+    // (Daggers_Demondash_Skill2_Shoot: `s.fireProjectiles(.., 1, ..)`), and
+    // the press is priced per use - its shots, or the one throw it plays
+    // where they are not read (said, 'recast not priced') - so what rides a
+    // fang's hit is folded once, for the one fang the profile prices, and
+    // multiplied with it. Its rank-3 splash is one roll of vars.chance on
+    // each hit of Projectiles (Daggers_Demondash_Skill2.onHit@46599 ops
+    // 0-30); counted with the loop as well, every fang of a press rolled it
+    // once for each fang - nine rolls a press of three.
+    // Returns `{ count, said }` (`said`: the clauses the rule's sentence
+    // carries) or `{ unread }`, the loop or the sites as written - a count
+    // this reader does not read is never taken as one.
+    const castPlays = (at, ownStep, inFan) => {
+      const vars = prof.vars ?? s?.vars;
+      let count = 1;
+      const said = [];
+      // (A fan's loop - `for (x in getInflictedStatuses(..))` - is the fan
+      // reader's, priced at its floor.)
+      if (!inFan) {
+        const own = loopsAround(body, at, vars);
+        if (own.unread) return { unread: own.unread };
+        if (own.count > 1) { count *= own.count; said.push(`${own.count} times over (${own.by.join(' x ')}, the loop it is played in)`); }
+      }
+      if (!ownStep) return { count, said };
+      const sites = [...body.matchAll(new RegExp(`\\bplayStep\\s*\\(\\s*Steps\\.${ownStep}\\b`, 'g'))];
+      if (!sites.length) return { count, said };
+      if (recastUsesOf(skillId, opts.rank ?? 1, opts.runes ?? null).some((ru) => ru.throwStep === ownStep || ru.uses == null)) {
+        said.push(`once on each ${ownStep} it plays - one a use of its recast, the press priced per use`);
+        return { count, said };
+      }
+      if (sites.length > 1) return { unread: `the ${sites.length} places its script plays ${ownStep}` };
+      const lp = loopsAround(body, sites[0].index, vars);
+      if (lp.unread) return { unread: lp.unread };
+      if (lp.count > 1) { count *= lp.count; said.push(`once on each ${ownStep} it plays (${lp.count} a cast: ${lp.by.join(' x ')})`); }
+      return { count, said };
+    };
+
     // A CAST THAT SPENDS A BANK. Flower Spiral's onStart is the shape:
     //
     //   var stackCount = getStatusCount(owner, Skill.<Charge>);
@@ -6633,6 +6685,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // (A site refused for a memory of the script's own: the row's own entry
       // then says that, not "no trigger rate" - `memory` on the refusal.)
       let memoryHeld = false;
+      // (A site whose count of plays is not read - `castPlays` - refuses the
+      // step whole: this is the sentence.)
+      let countUnread = null;
       for (let m; (m = re.exec(body)) && !rule;) {
         sites++;
         if (memo?.step === step.stepId && memo.at === m.index) {
@@ -7045,18 +7100,24 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // onHit), so its +18% MaxSpark arrives four times a cast, and
           // folding it once starved the sim's pool by ~75% of that income.
           let perCast = 1;
-          if (ownStep) {
-            const chan = (prof.effects ?? []).find((e2) => e2.stepId === ownStep);
-            if (chan?.spread && (chan.ticks ?? 1) > 1) perCast = chan.ticks;
-          }
-          // ...and TIMES a script loop around the playStep site: Demondash's
-          // Skill2 plays its Projectiles step round(vars.var1) times per
-          // cast (3 at rank 2) - live, 13 presses threw 30.
-          {
-            const lead = body.slice(Math.max(0, m.index - 260), m.index);
-            const lm = /for\s*\(\s*\w+\s+in\s+0\.\.\.round\(\s*vars\.(\w+)\s*\)\s*\)/.exec(lead);
-            const lv = lm ? (prof.vars ?? s?.vars)?.[lm[1]] : null;
-            if (typeof lv === 'number' && lv > 1) perCast *= Math.round(lv);
+          const per = [];
+          if (!prof.isCombo && !prof.isFiller) {
+            if (ownStep) {
+              const chan = (prof.effects ?? []).find((e2) => e2.stepId === ownStep);
+              if (chan?.spread && (chan.ticks ?? 1) > 1) { perCast = chan.ticks; per.push(`once per channel tick (${chan.ticks} a cast)`); }
+            }
+            // ...and TIMES how often the cast plays it, or what raises it
+            // (`castPlays`). A count not read refuses the step whole, the
+            // loop named: a later site priced at one would be the same
+            // silence.
+            const plays = castPlays(m.index, ownStep, !!fanNote);
+            if (plays.unread) {
+              countUnread = `${label} is played by the cast itself as often as \`${plays.unread}\` runs - a count this reader `
+                + 'does not read, so the step is not priced';
+              break;
+            }
+            perCast *= plays.count;
+            per.push(...plays.said);
           }
           rule = prof.isCombo
             ? { kind: 'per-combo', chance, divisor: 1, critGated, why: `${label} is played by the finisher itself${crit}${roll}` }
@@ -7064,7 +7125,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               ? { kind: 'per-attack', chance, critGated, why: `${label} is played by the swing itself${crit}${roll}` }
               : {
                 kind: 'per-parent-cast', parent: skillId, chance, divisor: 1, perCast, critGated,
-                why: `${label} is played by the cast itself${perCast > 1 ? `, once per channel tick (${perCast} a cast)` : ''}${crit}${roll}`,
+                why: `${label} is played by the cast itself${per.length ? `, ${per.join(', ')}` : ''}${crit}${roll}`,
               };
         } else {
           why ??= `${label} is played from ${hook} with no event this fight raises`;
@@ -7137,14 +7198,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         }
         if (holdHealthSite) { healthSites.push(rule); rule = null; holdHealthSite = false; }
       }
+      if (countUnread) { rule = null; healthSites.length = 0; alsoSites.length = 0; }
       if (rule) riders.push({ step, rule });
       else if (!healthSites.length) {
         refused.push({
           step: step.stepId,
-          kind: offBuild ? 'off in this build' : gated ? 'gated off' : 'no rate',
-          cause: sites > 0 && unraisedSites === sites ? 'unraised-hook' : null,
-          why: why ?? `${label} is played only from script, and nothing in the row says when`,
-          ...(memoryHeld ? { memory: true } : {}),
+          kind: countUnread ? 'no rate' : offBuild ? 'off in this build' : gated ? 'gated off' : 'no rate',
+          cause: !countUnread && sites > 0 && unraisedSites === sites ? 'unraised-hook' : null,
+          why: countUnread ?? why ?? `${label} is played only from script, and nothing in the row says when`,
+          ...(memoryHeld && !countUnread ? { memory: true } : {}),
         });
       }
       // Each health-conditioned site is a rider of its own: the same step,

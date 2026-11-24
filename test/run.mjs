@@ -3235,17 +3235,22 @@ if (on) try {
   const l = emptyLoadout(eng.cat, 'Mage', 25);
   l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
   eng.plan.pruneSelection(l);
-  const rot = eng.plan.resolve(l, { rank: 3 });
+  // (The rank is a number: an object in its place reads as no rank at all,
+  // and the rank-3 rules - two fangs more, the splash - were never asked.)
+  const rot = eng.plan.resolve(l, 3);
   const ru = (rot.recastUses ?? []).find((x) => x.parent === PARENT);
   const own = eng.combat.profile(PARENT, 3).effects.filter((e) => e.kind === 'Damage');
   const priced = rot.active.find((a) => a.prof.id === PARENT).prof.effects.filter((e) => e.kind === 'Damage');
   // (Every fang is priced as one of the press's SHOTS - `shots`, lane KITW's
   // multiplier in the fight - so the profile keeps the one fang it makes, and
-  // the uses played are those shots: three fangs, never nine.)
+  // the uses played are those shots: three fangs, never nine. After the
+  // fang's own effects it carries what its script plays with it - the rank-3
+  // splash - folded in.)
   const shot = (rot.shots ?? []).find((s) => s.parent === PARENT);
+  const scriptSteps = new Set((eng.combat.profile(PARENT, 3).scripted ?? []).map((st) => st.stepId));
   ok('the press is priced for every fang it lays', !!ru && ru.plays === ru.uses && ru.uses > 1 && shot?.perPress === ru.uses
-    && priced.length === own.length && priced.every((e, i) => e.hits === own[i].hits),
-  JSON.stringify({ ru: ru && { uses: ru.uses, plays: ru.plays }, shot: shot?.perPress, own: own.map((e) => e.hits), priced: priced.map((e) => e.hits) }));
+    && priced.length > own.length && own.every((e, i) => priced[i].hits === e.hits) && priced.slice(own.length).every((e) => scriptSteps.has(e.stepId)),
+  JSON.stringify({ ru: ru && { uses: ru.uses, plays: ru.plays }, shot: shot?.perPress, own: own.map((e) => e.hits), priced: priced.map((e) => [e.stepId, e.hits]) }));
   const num = (id) => eng.cdb.byId('constant').get(id)?.v?.float ?? eng.cdb.byId('constant').get(id)?.v?.int;
   const want = Math.round(Math.max(num('Mage_Spark_SpellMinCost'), ru.prof.cooldown * num('Mage_Spark_SpellCDCostRatio')));
   ok('...and each use pays the sub-skill\'s own Spark price', (ru.prof.costs ?? []).some((c) => c.atb === 'Spark' && c.amount === want),
@@ -3341,22 +3346,30 @@ if (on) try {
       shot: (rot.shots ?? []).find((s) => s.parent === PARENT) ?? null,
       ru: (rot.recastUses ?? []).find((x) => x.parent === PARENT) ?? null,
       said: (rot.unmodelled ?? []).filter((u) => u.id === subId && u.kind === 'recast not priced'),
-      perCast: vf ? vf.hits / vf.casts : NaN, why: vf?.why ?? '',
+      perCast: vf ? vf.hits / vf.casts : NaN, dmg: vf ? vf.total.damage : NaN, why: vf?.why ?? '',
     };
   };
   const shipped = respell({});
+  // (The hooks moved, or a note written between them: the same script to the
+  // game. A reader that looks for the loop near the splash's site, rather
+  // than around what it rides, read a third of the splash or three times it.)
+  const HIT = /function\s+onHit\s*\(\s*\w+\s*\)\s*\{[\s\S]*?\r?\n\}\r?\n/;
+  const PROC = /function\s+onProc\s*\(/;
   const same = {
     'the bound set to a local first': { [PARENT]: (s) => s.replace(LOOP, (m0, i, v) => `var n = round(vars.${v});\n\tfor (${i} in 0...n) {`) },
     'Math.round for round': { [PARENT]: (s) => s.replace(LOOP, (m0, i, v) => `for (${i} in 0...Math.round(vars.${v})) {`) },
+    'the range written with spaces': { [PARENT]: (s) => s.replace(LOOP, (m0, i, v) => `for (${i} in 0 ... round(vars.${v})) {`) },
+    'onHit written above onProc': { [PARENT]: (s) => { const h = HIT.exec(s)?.[0]; return h && PROC.test(s) ? s.replace(h, '').replace(PROC, (p) => `${h}\n${p}`) : s; } },
+    'a note between the hooks': { [PARENT]: (s) => s.replace(/function\s+onHit\s*\(/, (h) => `// one roll on each fang that lands, from rank 3, where it lands\n// (a note, as the game's own scripts carry them)\n${h}`) },
     'the spend\'s count of one written out': { [subId]: (s) => s.replace(SPEND, 'consumeStatus(owner, $1, 1)') },
     'the hand-over as a `? :`': { [PARENT]: (s) => s.replace(HAND, 'return recast() ? $1 : null;') },
   };
   for (const [name, edits] of Object.entries(same)) {
     const r = respell(edits);
-    ok(`${name}: the same uses, the same shots, and nothing said`,
+    ok(`${name}: the same uses, the same shots, the same damage, and nothing said`,
       r.of.length === 1 && r.of[0].uses === lays && !r.of[0].unread && r.shot?.perPress === lays && r.ru?.plays === lays && r.said.length === 0
-        && Math.abs(r.perCast - shipped.perCast) < 1e-9,
-      JSON.stringify({ of: r.of, shot: r.shot?.perPress ?? null, plays: r.ru?.plays, said: r.said.map((u) => u.why), perCast: [r.perCast, shipped.perCast] }));
+        && Math.abs(r.perCast - shipped.perCast) < 1e-9 && Math.abs(r.dmg - shipped.dmg) <= 1e-9 * shipped.dmg,
+      JSON.stringify({ of: r.of, shot: r.shot?.perPress ?? null, plays: r.ru?.plays, said: r.said.map((u) => u.why), perCast: [r.perCast, shipped.perCast], dmg: [r.dmg, shipped.dmg] }));
   }
   const notRead = {
     'a bound a helper works out': { [PARENT]: (s) => s.replace(LOOP, (m0, i) => `for (${i} in 0...stacksToLay()) {`)
@@ -3386,6 +3399,110 @@ if (on) try {
       && base.plan.recastUsesOf('Book_WaterOrbs_Skill2', 3).length === 0, JSON.stringify({ exSub, spent }));
 } catch (e) { crashed(e); }
 
+// A FANG'S SPLASH ROLLS ONCE A FANG. Void Fangs' rank-3 splash is played from
+// onHit behind `<hit>.stepId == Steps.<the step a use throws>`: one roll of
+// vars.chance on each fang that lands. A press is worth its shots of the one
+// fang its profile prices, so the profile carries one roll; folded once for
+// every fang the press lays as well, each fang rolled it once per fang of the
+// press - nine rolls a press of three. Where the shots are not read the press
+// is priced at the one throw it plays, and carries that throw's roll.
+group('a fang\'s splash rolls once for each fang a press is priced at');
+if (on) try {
+  const PARENT = 'Daggers_Demondash_Skill2';
+  const base = createEngine({ quiet: true });
+  const row = base.cdb.byId('skill').get(PARENT);
+  const subId = row.props.subskills[0].skill;
+  const throwStep = base.plan.recastUsesOf(PARENT, 3)[0]?.throwStep;
+  const hit = /function\s+onHit\s*\(\s*(\w+)\s*\)\s*\{[\s\S]*?\1\.stepId\s*==\s*Steps\.(\w+)[\s\S]*?checkProba\s*\(\s*vars\.(\w+)\s*\)[\s\S]*?playStep\s*\(\s*Steps\.(\w+)/.exec(row.script);
+  ok('premise: the splash is rolled in onHit on each hit of the step a use throws',
+    !!hit && !!throwStep && hit[2] === throwStep, JSON.stringify({ throwStep, hit: hit?.slice(2) }));
+  const chance = Number(base.combat.profile(PARENT, 3).vars[hit?.[3]]);
+  ok('premise: the roll is a chance below one', chance > 0 && chance < 1, String(chance));
+  const run = (edit) => {
+    const e = createEngine({ quiet: true });
+    edit?.(e);
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const ratio = (fx) => (fx?.scaling ?? []).reduce((s, sc) => s + (sc.ratio ?? 0), 0) + (fx?.baseVal ?? 0);
+    const raw = (e.combat.profile(PARENT, 3).scripted ?? []).find((st) => st.stepId === hit[4])?.effects.find((x) => x.kind === 'Damage');
+    const folded = rot.active.find((a) => a.prof.id === PARENT)?.prof.effects.find((x) => x.kind === 'Damage' && x.stepId === hit[4]);
+    const shot = (rot.shots ?? []).find((s) => s.parent === PARENT) ?? null;
+    const ru = (rot.recastUses ?? []).find((x) => x.parent === PARENT) ?? null;
+    const fangs = shot?.perPress ?? ru?.plays ?? NaN;
+    // (The splashes a press rolls: its fangs, each carrying the fold's share
+    // of one splash.)
+    return { fangs, shot: shot?.perPress ?? null, uses: ru?.uses ?? null, rolls: fangs * ratio(folded) / ratio(raw) };
+  };
+  const read = run();
+  ok('as written: the press is priced at its shots', read.shot > 1, JSON.stringify(read));
+  near('...and rolls the splash once for each of them', read.rolls, read.fangs * chance, 1e-9);
+  const sub = (f) => (e) => { const sr = e.cdb.byId('skill').get(subId); const s = f(sr.script); if (s === sr.script) throw new Error('the rewrite did not take'); sr.script = s; };
+  const unthrown = run(sub((s) => s.replace(/\w+\s*\.\s*fireProjectiles\s*\([^;]*\)\s*;/, 'fireSomehow();')));
+  ok('a press whose throw is not read is priced at the one throw it plays', unthrown.shot === null && unthrown.fangs === 1, JSON.stringify(unthrown));
+  near('...and rolls that throw\'s splash once', unthrown.rolls, chance, 1e-9);
+  const uncounted = run(sub((s) => s.replace(/consumeStatus\s*\(\s*owner\s*,\s*([^,()]+?)\s*\)/, 'consumeStatus(owner, $1, 2)')));
+  ok('a press whose uses are not read is priced at the one throw it plays', uncounted.shot === null && uncounted.uses === null && uncounted.fangs === 1,
+    JSON.stringify(uncounted));
+  near('...and rolls that throw\'s splash once', uncounted.rolls, chance, 1e-9);
+} catch (e) { crashed(e); }
+
+// A STEP PLAYED ON EACH PLAY OF ANOTHER IS COUNTED BY THE LOOPS AROUND BOTH,
+// IN ANY SPELLING. Mad bombing (MChuck_MadBombing) plays its Area in a loop of
+// round(vars.var1) and its onHit an Explosion on each Area that hits; the
+// mortars Frigid Frostball starts (Book_Frozenground_Combo_Mortars) play a
+// Mortar in a loop of Math.round(vars.var1) from their own onStart. The count
+// was looked for in the 260 characters above the site, in one spelling: the
+// second was priced at one, and the first at one under a bound written
+// another way. A count the reader does not read refuses the step whole, the
+// loop named - never one, and never priced at another site of it instead.
+group('a step played on each play of another is counted by the loops around both, in any spelling, or refused by name');
+if (on) try {
+  const MB = 'MChuck_MadBombing', MO = 'Book_Frozenground_Combo_Mortars';
+  const ridersOf = (id, rank, edit) => {
+    const e = createEngine({ quiet: true });
+    if (edit) {
+      const r = e.cdb.byId('skill').get(id);
+      const s = edit(r.script);
+      if (s === r.script) throw new Error(`the rewrite of ${id} did not take`);
+      r.script = s;
+    }
+    return e.plan.scriptedRiders(id, e.combat.profile(id, rank), { rank, runes: new Set() });
+  };
+  const perCastOf = (r, step) => r.riders.find((x) => x.step.stepId === step)?.rule.perCast ?? null;
+  const base = createEngine({ quiet: true });
+  const AREA = /for\s*\(\s*(\w+)\s+in\s+0\s*\.\.\.\s*round\s*\(\s*vars\.(\w+)\s*\)\s*\)/;
+  const mb = base.cdb.byId('skill').get(MB)?.script ?? '';
+  ok('premise: Mad bombing plays its Area in a loop of round(vars.X), and an Explosion on each Area that hits',
+    AREA.test(mb) && /stepId\s*==\s*Steps\.Area\b[\s\S]*?playStep\s*\(\s*Steps\.Explosion\b/.test(mb), mb);
+  const areas = Math.round(base.combat.profile(MB, 1).vars[AREA.exec(mb)?.[2]]);
+  const spellings = {
+    'as shipped': null,
+    'the bound set to a local first': (s) => s.replace(AREA, (m0, i, v) => `var n = round(vars.${v});\n\t\tfor (${i} in 0...n)`),
+    'Math.round for round': (s) => s.replace(AREA, (m0, i, v) => `for (${i} in 0...Math.round(vars.${v}))`),
+    'the range written with spaces': (s) => s.replace(AREA, (m0, i, v) => `for (${i} in 0 ... round(vars.${v}))`),
+  };
+  for (const [how, edit] of Object.entries(spellings)) {
+    const r = ridersOf(MB, 1, edit);
+    ok(`${how}: an Explosion on each of the ${areas} Areas a cast plays`, areas > 1 && perCastOf(r, 'Explosion') === areas,
+      JSON.stringify(r.riders.map((x) => [x.step.stepId, x.rule.perCast])));
+  }
+  const helper = ridersOf(MB, 1, (s) => s.replace(AREA, (m0, i) => `for (${i} in 0...bombs())`) + '\nfunction bombs() {\n\treturn round(vars.var1);\n}\n');
+  ok('a bound a helper works out: the Explosion is not priced - not at one, not at its other site - and the loop is named',
+    perCastOf(helper, 'Explosion') === null && helper.refused.some((x) => x.step === 'Explosion' && /`for \(\w+ in 0\.\.\.bombs\(\)\)`/.test(x.why)),
+    JSON.stringify(helper));
+  // The loop around the site itself.
+  const mo = base.cdb.byId('skill').get(MO)?.script ?? '';
+  const own = /for\s*\(\s*\w+\s+in\s+0\s*\.\.\.\s*Math\.round\s*\(\s*vars\.(\w+)\s*\)\s*\)\s*\{\s*playStep\s*\(\s*Steps\.(\w+)/.exec(mo);
+  ok('premise: the mortars play their step in a loop of Math.round(vars.X) from their own start', !!own, mo);
+  for (const rank of [1, 3]) {
+    const want = Math.round(base.combat.profile(MO, rank).vars[own?.[1]]);
+    const r = ridersOf(MO, rank);
+    ok(`the mortars at rank ${rank}: ${want} a cast`, want > 1 && perCastOf(r, own?.[2]) === want, JSON.stringify(r.riders.map((x) => [x.step.stepId, x.rule.perCast])));
+  }
+} catch (e) { crashed(e); }
+
 // Each of those uses is a skill of its own, and it holds the hero: on the
 // 2026-10-13 rows a throw of Void Fangs' Shoot holds 0.32 s, thrown back to
 // back the next one starts 0.50 s after the last (the row's cooldown), and a
@@ -3401,7 +3518,7 @@ if (on) try {
   const l = emptyLoadout(eng.cat, 'Mage', 25);
   l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
   eng.plan.pruneSelection(l);
-  const ru = (eng.plan.resolve(l, { rank: 3 }).recastUses ?? []).find((x) => x.parent === PARENT);
+  const ru = (eng.plan.resolve(l, 3).recastUses ?? []).find((x) => x.parent === PARENT);
   ok('Void Fangs\' hits are all its throws\'', !!ru && ru.throwHits === true && ru.plays > 1, JSON.stringify(ru && { plays: ru.plays, throwHits: ru.throwHits }));
   ok('premise: the throw\'s own span is under its cooldown', ru.prof.occupancy > 0 && ru.prof.cooldown > ru.prof.occupancy,
     JSON.stringify({ occupancy: ru.prof.occupancy, cooldown: ru.prof.cooldown }));
