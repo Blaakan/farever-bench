@@ -2463,7 +2463,7 @@ const commands = {
       if (gone.length) {
         const n = (k) => gone.filter((x) => x.kind === k).length;
         const parts = [n('unreleased') ? `${n('unreleased')} nothing in this install hands out` : '',
-          n('dev') ? `${n('dev')} whose id reads like a dev/test row` : '', n('nameless') ? `${n('nameless')} with no name that nothing names` : ''].filter(Boolean);
+          n('dev') ? `${n('dev')} whose id reads like a dev/test row` : '', n('nameless') ? `${n('nameless')} with no name (or a placeholder for one) that nothing names` : ''].filter(Boolean);
         console.log(f.dim(`withheld: ${gone.length} stat-bearing row${gone.length === 1 ? '' : 's'} - ${parts.join(', ')} `
           + '(--include-all offers them; `bench audit` says how that was read)'));
       } else if (!src.prefabs.read || !src.code.read) {

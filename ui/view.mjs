@@ -233,8 +233,8 @@ export function factionName(cdb, id) {
  *               the compiled code for a source and found none that is open);
  *   dev         its id reads like a developer's dev/test row (catalog.mjs
  *               withheld, by sources.mjs DEV_ROW);
- *   nameless    it has no name of its own and nothing in the install names
- *               it (catalog.mjs withheld);
+ *   nameless    it has no name of its own (or a placeholder for one, "TODO")
+ *               and nothing in the install names it (catalog.mjs withheld);
  *   level       `cat.minInstanceLevel(item)` is above the character - every
  *               open source of the row makes it at that level, so no copy the
  *               character could wear exists (catalog.mjs has the reads: a

@@ -31,6 +31,10 @@
 import { budget, resistForReduction, STAT_GROUPS } from './model.mjs';
 import { buildSources, isDevRow } from './sources.mjs';
 
+// A display name that stands where a name will go: "TODO" or "TODO_<x>" (and
+// "TBD"), as the build of 2026-11-20 ships on two weapons and seventeen gliders.
+const PLACEHOLDER_NAME = /^\s*(?:TODO|TBD)(?:$|[^A-Za-z0-9])/i;
+
 // The slots a build is actually optimising. Tools, bags, mount, glider and
 // the four consumable slots are read but never scored - see docs/MODEL.md.
 export const COMBAT_CATEGORIES = new Set(['Left', 'Right', 'Weapons']);
@@ -297,14 +301,21 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
   //               names it - no source row, no shut source, no mention, no
   //               function (sources.mjs `noSource`): Mace_Ice on that build,
   //               with an empty texts block, ranked third among a Warrior's
-  //               level-28 mainhands.
+  //               level-28 mainhands. A placeholder where the name goes is no
+  //               name either: Crescent_Dance on that build is a weapon named
+  //               "TODO" that nothing names, offered to two classes. (GM_Winter,
+  //               also "TODO", is named by something, and is not held back.)
   // A row with a source that could not be judged is NOT held back: that is a
   // claim the search could not make.
   function withheld(item) {
     const r = release(item);
     if (r.state === 'unreleased') return { kind: 'unreleased', why: `nothing in this install hands it out - ${r.why}` };
     if (isDevRow(item.id)) return { kind: 'dev', why: 'its id reads like a developer\'s dev/test row' };
-    if (!item.raw?.texts?.name && r.noSource) return { kind: 'nameless', why: 'it has no name of its own, and nothing in this install names it - no source row, no merchant, no function' };
+    const name = item.raw?.texts?.name;
+    if (r.noSource && !name) return { kind: 'nameless', why: 'it has no name of its own, and nothing in this install names it - no source row, no merchant, no function' };
+    if (r.noSource && PLACEHOLDER_NAME.test(name)) {
+      return { kind: 'nameless', label: 'placeholder name, no source', why: `its name is the placeholder "${name}", and nothing in this install names it - no source row, no merchant, no function` };
+    }
     return null;
   }
   // Where a piece comes from, in a few words for a table's SOURCE column: why
@@ -326,7 +337,7 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
   const HELD_WORDS = { unreleased: 'not obtainable', dev: 'dev/test row', nameless: 'no name, no source' };
   function sourceLabel(item, { charLevel = null, rarity = null } = {}) {
     const held = withheld(item);
-    if (held) return { kind: held.kind, text: HELD_WORDS[held.kind], held };
+    if (held) return { kind: held.kind, text: held.label ?? HELD_WORDS[held.kind], held };
     const r = release(item);
     const offers = r.sources.some((s) => s.kind === 'shop')
       ? sources().offers(item.id).filter((o) => o.placed && o.gate.open && !o.shadowed) : [];

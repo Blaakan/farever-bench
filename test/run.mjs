@@ -15996,6 +15996,30 @@ if (on) try {
   const lines = items.stdout.split('\n');
   ok('...and lists each row the search holds back, with its reason', held.every((i) => lines.some((l) => l.includes(i.id) && l.endsWith(`: ${eng.cat.withheld(i).why}`))),
     held.map((i) => i.id).join(', ') || '(none held back for this class at the cap)');
+  // A placeholder where the name goes ("TODO") is no name: a row named so
+  // that nothing in the install names is held back like a nameless one,
+  // saying so - and one something names is not held back for its name.
+  {
+    const src = eng.cat.sources();
+    const statRows = eng.cat.items.filter((it) => it.aptitudes.length && !eng.cat.withheld(it));
+    const lonely = statRows.find((it) => src.release(it.id).noSource);
+    const named = statRows.find((it) => src.release(it.id).state === 'live');
+    if (lonely && named) {
+      const itemSheet = eng.cdb.sheets.get('item');
+      const renamed = itemSheet.lines.map((l) => ([lonely.id, named.id].includes(l.id) ? { ...l, texts: { ...l.texts, name: 'TODO' } } : l));
+      const todo = Object.create(eng.cdb, {
+        sheets: { value: new Map([...eng.cdb.sheets].map(([k, v]) => [k, k === 'item' ? { ...itemSheet, lines: renamed } : v])) },
+        raw: { value: { ...eng.cdb.raw, sheets: eng.cdb.raw.sheets.map((s) => (s.name === 'item' ? { ...s, lines: renamed } : s)) } },
+        _byId: { value: new Map() },
+        meta: { value: { ...eng.cdb.meta, cdbSha: `${eng.cdb.meta.cdbSha}-todo` } },
+      });
+      const tcat = buildCatalog(todo, eng.ctx);
+      const w = tcat.withheld(tcat.itemById.get(lonely.id));
+      ok('a row named "TODO" that nothing names is held back as nameless, saying its name is a placeholder', w?.kind === 'nameless' && /the placeholder "TODO"/.test(w.why)
+        && tcat.sourceLabel(tcat.itemById.get(lonely.id)).text === 'placeholder name, no source', JSON.stringify(w));
+      ok('...and one named "TODO" that something hands out is not held back for it', tcat.withheld(tcat.itemById.get(named.id)) === null, named.id);
+    } else ok('premise: a stat-bearing row nothing names, and one something hands out', false);
+  }
 } catch (e) { crashed(e); }
 
 // --- a SOURCE cell and the copy it prices ------------------------------------------

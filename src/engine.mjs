@@ -3899,7 +3899,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
             const held = cat.withheldItems().filter((x) => !x.item.isAugment && x.kind !== 'unreleased');
             const n = (k) => held.filter((x) => x.kind === k).map((x) => x.item.id);
             return `Held back too, by the same rule: ${n('dev').length} row${n('dev').length === 1 ? '' : 's'} whose id reads like a developer's `
-              + `dev/test row${n('dev').length ? ` (${n('dev').join(', ')})` : ''}, and ${n('nameless').length} with no name that nothing in the install `
+              + `dev/test row${n('dev').length ? ` (${n('dev').join(', ')})` : ''}, and ${n('nameless').length} with no name, or a placeholder for one ("TODO"), that nothing in the install `
               + `names${n('nameless').length ? ` (${n('nameless').join(', ')})` : ''}. `;
           })()
           + '--include-all re-admits the rows, and a pin always can.';
