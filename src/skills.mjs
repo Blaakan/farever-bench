@@ -11476,8 +11476,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
 
   // Every empowerment of the whole sheet at a rank and a set of runes, read
   // once per such pair: a talent's value asks for its label on every
-  // evaluation, and reading every row's script for it each time was the
-  // dearest thing a search did outside its fights. Read-only to its readers.
+  // evaluation, and each asking read every row's script again. Read-only to
+  // its readers.
   const allEmpCache = new Map();
   function allEmpowerments(rank, runes) {
     const key = rank + '@' + (runes?.size ? [...runes].sort().join('+') : '-');
