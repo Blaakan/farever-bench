@@ -1053,7 +1053,16 @@ export function refKeyOf(digits) {
  * $HText.makeSkillText@23252; else the RAW texts.name of the row its
  * texts.refs.ref names (ops 37-53); else that of the row's automatic
  * reference ($HSkill.getSkillRef@21258, ops 54-62); else "#" and the id
- * (ops 63-71). The token a name is written with is `::ref<N>_name::`
+ * (ops 63-71). The automatic reference is a table the client's data cache
+ * builds ($DataCache.initSkills@21115, with its closure fn@21319): a row's
+ * own first reference - texts.refs.ref, ref2 or ref3 where ref names a row
+ * (ops 125-151), else the status a step of it applies (ops 152-180) - or,
+ * with none, the first row that references it so (ops 213-243). So a row
+ * whose texts.refs.ref names a row has that row as its automatic reference
+ * too, and ops 54-62 read the same name again: the rule never goes past one
+ * ref, and neither does this - a row with no name reads the name the row its
+ * texts.refs.ref names WRITES, not that row's own ref. The token a name is
+ * written with is `::ref<N>_name::`
  * (string 26076, `::(-?)(ref([\d]*)_)?([a-zA-Z]+)([\d]*)(%?)(#?)::`): the row
  * refKeyOf picks, whose `name` is a link to it (displayVar fn@23375 ops
  * 141-151, "[" id "]") that the link pass prints as that row's own name.
@@ -1064,10 +1073,15 @@ export function refKeyOf(digits) {
  *
  * Where the game itself would print something no reader can use, this says
  * null instead, and the caller says what it says of an unnamed row (most, the
- * id): a token it cannot fill (no such row, the automatic reference the
- * client's data cache builds and the bench does not, a cycle,
- * `::sourceItemName::` with no item in hand), and no name anywhere. Three
- * departures more, each said here so none is silent:
+ * id): a token it cannot fill (no such row, a cycle, `::sourceItemName::`
+ * with no item in hand), and no name anywhere. The automatic reference is
+ * not built here, so a row with no name and no texts.refs.ref is null - and
+ * so is a name that links a row with neither: 19 statuses on 26790459 are
+ * named `::ref_name::` linking a row with no name (Priest_PenanceStatus to
+ * Priest_Penance), and for 18 of them that row's automatic reference is the
+ * status itself, whose name is the template again; the 19th,
+ * Staff_Magefrost_Skill2_Debuff, would read "Frozen Orb". Three departures
+ * more, each said here so none is silent:
  *  - a referenced row's name that is itself a template is filled against
  *    that row, where the client would print it raw;
  *  - a token that is not a name - a value, `::val1::`, `::ref_damage%::` - is
@@ -1088,20 +1102,28 @@ export function skillNameOf(skills, id, seen = new Set()) {
   const row = skills?.get(id);
   if (!row) return null;
   const next = new Set(seen).add(id);
-  const own = row.texts?.name;
-  if (typeof own === 'string' && own.trim()) {
-    if (!own.includes('::')) return own;
-    let unfilled = false;
-    const out = own.replace(/::(-?)(ref(\d*)_)?([a-zA-Z]+)(\d*)(%?)(#?)::/g, (whole, neg, isRef, digits, key, idx) => {
-      const to = isRef && key === 'name' && !idx ? row.texts?.refs?.[refKeyOf(digits)] : null;
-      const name = to ? skillNameOf(skills, to, next) : null;
-      if (name == null) unfilled = true;
-      return name ?? whole;
-    });
-    return unfilled || out.includes('::') ? null : out;
-  }
+  const own = writtenNameOf(skills, row, next);
+  if (own !== undefined) return own;
   const ref = row.texts?.refs?.ref;
-  return ref ? skillNameOf(skills, ref, next) : null;
+  const to = typeof ref === 'string' && !next.has(ref) ? skills.get(ref) : null;
+  return to ? writtenNameOf(skills, to, new Set(next).add(ref)) ?? null : null;
+}
+
+// The name a row writes, filled against it: undefined where it writes none
+// (or ''), null where what it writes cannot be filled. A `::ref<N>_name::`
+// is the linked row's whole name (skillNameOf), as the link pass prints it.
+function writtenNameOf(skills, row, seen) {
+  const own = row.texts?.name;
+  if (typeof own !== 'string' || !own.trim()) return undefined;
+  if (!own.includes('::')) return own;
+  let unfilled = false;
+  const out = own.replace(/::(-?)(ref(\d*)_)?([a-zA-Z]+)(\d*)(%?)(#?)::/g, (whole, neg, isRef, digits, key, idx) => {
+    const to = isRef && key === 'name' && !idx ? row.texts?.refs?.[refKeyOf(digits)] : null;
+    const name = to ? skillNameOf(skills, to, seen) : null;
+    if (name == null) unfilled = true;
+    return name ?? whole;
+  });
+  return unfilled || out.includes('::') ? null : out;
 }
 
 /**
@@ -1149,9 +1171,12 @@ export function overrideTargetOf(cdb, ov) {
  * A `%` suffix means "as a percentage", which is how every ratio in the sheet
  * is written. A `ref<N>_` token reads the row texts.refs names by the client's
  * own index (refKeyOf: `::ref1_damage%::` is texts.refs.ref's), and a name is
- * the name that row is shown by (skillNameOf). Anything that resolves to
- * nothing is left exactly as it was rather than blanked - as the client
- * leaves it - so a placeholder this cannot fill stays visible as one.
+ * the name that row is shown by (skillNameOf). A name token is never left
+ * raw: where skillNameOf gives no name, `::name::` is the row's own id and
+ * `::ref<N>_name::` the id of the row it links (a token whose N links no row
+ * stays as it was). Any other token that resolves to nothing is left exactly
+ * as it was rather than blanked - as the client leaves it - so a placeholder
+ * this cannot fill stays visible as one.
  */
 function fillTemplate(desc, vars, skill, skills = null) {
   const fmt = (v, pct) => (pct ? `${+(v * 100).toFixed(2)}%` : String(+v.toFixed(3)));

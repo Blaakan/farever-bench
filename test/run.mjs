@@ -9791,6 +9791,31 @@ if (on) try {
     stackRaw.length === 0, stackRaw.join(' | '));
 } catch (e) { crashed(e); }
 
+// ONE REF, AS THE CLIENT. A row with no name is shown by the name the row its
+// texts.refs.ref names WRITES ($HText.skill ops 37-53), and else by its
+// automatic reference (ops 54-62) - which, for a row whose texts.refs.ref
+// names a row, is that same row: $DataCache.initSkills@21115 gives a row its
+// own first reference (ops 125-151). So the client never reads the ref of
+// the ref, and skillNameOf, which went on down the chain, now stops there.
+group('a row with no name is named by what its refs.ref row writes, and the reader goes no further, as the client');
+if (on) try {
+  const { skillNameOf } = await import('../src/skills.mjs');
+  const rows = new Map(Object.entries({
+    A: { id: 'A', texts: { name: 'Plain' } },
+    B: { id: 'B', texts: { name: '::ref_name::', refs: { ref: 'A' } } },
+    M: { id: 'M', texts: { name: '', refs: { ref: 'A' } } },
+    O: { id: 'O', texts: { refs: { ref: 'P' } } },
+    P: { id: 'P', texts: { refs: { ref: 'A' } } },
+    Q: { id: 'Q', texts: { refs: { ref: 'M' } } },
+    R: { id: 'R', texts: { refs: { ref: 'B' } } },
+    S: { id: 'S', texts: { refs: { ref: 'S' } } },
+  }));
+  const said = Object.fromEntries([...rows.keys()].map((k) => [k, skillNameOf(rows, k)]));
+  ok('one ref down: the name that row writes, a template in it filled', said.P === 'Plain' && said.R === 'Plain' && said.M === 'Plain', JSON.stringify(said));
+  ok('two refs down - a ref row with no name, or one written \'\' - is no name, not the name further down', said.O === null && said.Q === null, JSON.stringify(said));
+  ok('...and a row whose refs.ref is itself is no name', said.S === null, JSON.stringify(said));
+} catch (e) { crashed(e); }
+
 // THE UI'S OWN READERS name a skill the same way. ui/api.mjs resolves a
 // `[Skill]` link (resolveTerm, fillLinks), fills a description's `::name::`
 // and `::ref_name::` (fillDesc) and names what its pages show through
