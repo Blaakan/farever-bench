@@ -21799,6 +21799,12 @@ if (on) try {
     { op: 'Type', args: [3, 5] }, { op: 'Call2', args: [4, 901, 3, 0] }, { op: 'JNull', args: [4, 1] }, { op: 'Ret', args: [1] },
     { op: 'Null', args: [5] }, { op: 'Call2', args: [6, 902, 1, 5] }, { op: 'Ret', args: [6] },
   ], [3, 3, 3, 4, 2, 2, 3]);
+  // The same, its call passing what the accepted one passed (no null last).
+  const sameArity = build([
+    { op: 'Int', args: [2, 0] }, { op: 'Add', args: [1, 0, 2] },
+    { op: 'Type', args: [3, 5] }, { op: 'Call2', args: [4, 901, 3, 0] }, { op: 'JNull', args: [4, 1] }, { op: 'Ret', args: [1] },
+    { op: 'Call1', args: [6, 902, 1] }, { op: 'Ret', args: [6] },
+  ], [3, 3, 3, 4, 2, 2, 3]);
   // A rewrite: + 8.
   const rewritten = build([
     { op: 'Int', args: [1, 1] }, { op: 'Add', args: [2, 0, 1] }, { op: 'Mov', args: [3, 2] },
@@ -21818,7 +21824,9 @@ if (on) try {
     writeFileSync(join(dir, 'x.mjs'), '// x.F.a@100\n');
     const known = drift.resolveCitations(accepted, dir).resolved;
     ok('a citation is recorded with both shapes', typeof known['x.F.a@100']?.shape === 'string' && known['x.F.a@100'].shape2 === la.shape, JSON.stringify(known));
-    const r1 = drift.resolveCitations(recompiled, dir, { known }).report.find((c) => c.name === 'x.F.a');
+    // (Compiled otherwise with every call passing what it passed: a call that
+    // now ends in a null is a callee's new parameter - the next group.)
+    const r1 = drift.resolveCitations(sameArity, dir, { known }).report.find((c) => c.name === 'x.F.a');
     const r2 = drift.resolveCitations(rewritten, dir, { known }).report.find((c) => c.name === 'x.F.a');
     ok('the same program compiled otherwise is RECOMPILED, which blocks nothing; a rewrite is CHANGED',
       r1?.body === 'RECOMPILED' && r2?.body === 'CHANGED' && drift.staleCitations([r1, r2]).length === 0, JSON.stringify([r1?.body, r2?.body]));
@@ -21898,6 +21906,48 @@ if (on) try {
     ds.removed === 1 && ds.added === 1 && ds.hunks[0].out[0] === 'v3:i32 = Add v2:i32 v1:i32' && ds.hunks[0].in[0] === 'v3:i32 = Add v2:i32 v2:i32' && ds.renamed === 0 && ds.same === false, JSON.stringify(ds));
   ok('a name inside a string is text, never renumbered',
     drift.listingDiff(['v1:String = call x.G.say("v1 p1 L1")'], ['v1:i32 = call x.G.tick()', 'v2:String = call x.G.say("v1 p1 L1")']).removed === 0);
+} catch (e) { crashed(e); }
+
+// --- drift: a callee's optional parameter is not hidden by the same listing ---
+// The listing leaves out the nulls a call ends in - how code that does not
+// use a callee's new optional parameter calls it - so a body whose callee
+// gained one read RECOMPILED, "so the program is the same": 15 of the 54
+// RECOMPILED citations of the September build against the preview called a
+// callee with another count of nulls (BaseSkill.initData's applyMasteries).
+group('drift: a body whose listing is the recorded one but whose calls end in other nulls is CHANGED, naming the callee that gained or lost an optional parameter');
+if (on) try {
+  const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [1], ret: 1 }, { kind: 9, kindName: 'dyn' }];
+  const mk = (ops, regs) => {
+    const functions = [{ findex: 100, type: 2, regs, ops }, { findex: 902, type: 2, regs: [1], ops: [{ op: 'Ret', args: [0] }] }];
+    return { version: 6, strings: [], ints: [], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[100, 'x.F.a'], [902, 'x.G.log']]), byFindex: new Map(functions.map((fn) => [fn.findex, fn])), debugFiles: [] };
+  };
+  const accepted = mk([{ op: 'Call1', args: [1, 902, 0] }, { op: 'Ret', args: [1] }], [1, 1]);
+  // The same, its result in another register: compiled otherwise.
+  const moved = mk([{ op: 'Call1', args: [2, 902, 0] }, { op: 'Ret', args: [2] }], [1, 1, 1]);
+  // The same call, a null passed last: x.G.log gained an optional parameter.
+  const gained = mk([{ op: 'Null', args: [2] }, { op: 'Call2', args: [1, 902, 0, 2] }, { op: 'Ret', args: [1] }], [1, 1, 3]);
+  ok('premise: the three listings are one, and only the last calls x.G.log with a null last',
+    [moved, gained].every((c) => drift.bodyListing(c, 100).shape === drift.bodyListing(accepted, 100).shape) && drift.bodyListing(gained, 100).trailing.join() === 'x.G.log: 1 null last' && !drift.bodyListing(moved, 100).trailing.length);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-callees-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// x.F.a@100\n');
+    const known = drift.resolveCitations(accepted, dir).resolved;
+    const at = (code, k) => drift.resolveCitations(code, dir, { known: k }).report.find((c) => c.name === 'x.F.a');
+    ok('the record keeps the nulls its calls end in beside the listing shape', Array.isArray(known['x.F.a@100']?.trailing) && known['x.F.a@100'].trailing.length === 0, JSON.stringify(known));
+    ok('compiled otherwise with every call as it was: RECOMPILED', at(moved, known)?.body === 'RECOMPILED');
+    const g = at(gained, known);
+    ok('the same listing calling a callee with a null last more: CHANGED, the callee named as having gained an optional parameter',
+      g?.body === 'CHANGED' && g.callees?.length === 1 && g.callees[0].callee === 'x.G.log'
+        && drift.describeCallees(g.callees) === 'callee x.G.log gained an optional parameter (called with 1 null last now, every argument passed on the accepted build)', JSON.stringify(g));
+    const l = at(accepted, drift.resolveCitations(gained, dir).resolved);
+    ok('...and one null fewer is a parameter lost', l?.body === 'CHANGED' && /^callee x\.G\.log lost an optional parameter/.test(drift.describeCallees(l.callees)), JSON.stringify(l));
+    const bare = JSON.parse(JSON.stringify(known));
+    delete bare['x.F.a@100'].trailing;
+    ok('a record that holds no such list says nothing either way: CHANGED, never RECOMPILED, and no callee claimed', at(moved, bare)?.body === 'CHANGED' && !at(moved, bare).callees);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 } catch (e) { crashed(e); }
 
 // --- drift: a read is named by what reaches it -------------------------------

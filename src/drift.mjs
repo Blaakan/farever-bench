@@ -1491,6 +1491,38 @@ export function listingDiff(a, b) {
   return { same, removed, added, hunks, renamed };
 }
 
+// The calls a listing ends in nulls (bodyListing's `trailing`, "callee: N
+// null(s) last") on the record against now, callee by callee: [{ callee, was,
+// now }] for each whose counts moved - the distinct counts its calls end in,
+// none when every call passed every argument. Null when the record holds no
+// such list.
+function trailingMoves(was, now) {
+  if (!Array.isArray(was)) return null;
+  const counts = (xs) => {
+    const m = new Map();
+    for (const s of xs ?? []) {
+      const r = /^(.*): (\d+) nulls? last$/.exec(String(s));
+      if (r) (m.get(r[1]) ?? m.set(r[1], []).get(r[1])).push(Number(r[2]));
+    }
+    for (const v of m.values()) v.sort((p, q) => p - q);
+    return m;
+  };
+  const a = counts(was), b = counts(now);
+  const out = [];
+  for (const callee of [...new Set([...a.keys(), ...b.keys()])].sort()) {
+    const x = a.get(callee) ?? [], y = b.get(callee) ?? [];
+    if (x.join() !== y.join()) out.push({ callee, was: x, now: y });
+  }
+  return out;
+}
+
+// One clause per callee whose optional parameters moved under a listing that
+// did not: more nulls last is a parameter gained, fewer one lost.
+export function describeCallees(callees) {
+  const n = (xs) => (xs.length ? `${xs.join(' or ')} null${xs.length === 1 && xs[0] === 1 ? '' : 's'} last` : 'every argument passed');
+  return (callees ?? []).map((c) => `callee ${c.callee} ${Math.max(0, ...c.now) > Math.max(0, ...c.was) ? 'gained' : 'lost'} an optional parameter (called with ${n(c.now)} now, ${n(c.was)} on the accepted build)`).join('; ');
+}
+
 // Resolution is by suffix - `getStackFactor` matches `$HSkill.getStackFactor`,
 // a dollar in either being namespace punctuation, not identity - and a bare
 // method name routinely matches several classes (`reset` matches forty). What
@@ -1632,14 +1664,23 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
     // moved and whose listing did not is the same program, compiled
     // otherwise - RECOMPILED, not CHANGED - where the stored record holds a
     // listing shape OF THIS LISTING VERSION to say so. One of another version
-    // was made by other rules and proves nothing either way.
-    const b = b1 ? { ...b1, shape2: bodyListing(code, findex)?.shape ?? null } : null;
+    // was made by other rules and proves nothing either way. And the nulls its
+    // calls end in, which the listing leaves out of its lines (`trailing`):
+    // the same listing calling a callee with another count of them is a
+    // callee that gained or lost an optional parameter - what it does with
+    // that parameter left null is part of the formula now. Such a body reads
+    // CHANGED, `callees` saying which, until someone has read them; one whose
+    // record holds no trailing list to compare reads CHANGED too.
+    const listing = b1 ? bodyListing(code, findex) : null;
+    const b = b1 ? { ...b1, shape2: listing?.shape ?? null, trailing: listing ? [...new Set(listing.trailing)].sort() : null } : null;
     const thrown = throwOnly(code, findex);
     if (b) {
       entry.ops = b.ops;
       if (rec?.shape) {
         const listed = rec.shape2 && rec.listing === LISTING_VERSION;
-        entry.body = rec.shape === b.shape ? 'SAME' : listed && rec.shape2 === b.shape2 ? 'RECOMPILED' : 'CHANGED';
+        const callees = listed && rec.shape2 === b.shape2 ? trailingMoves(rec.trailing, b.trailing) : null;
+        entry.body = rec.shape === b.shape ? 'SAME' : callees && !callees.length ? 'RECOMPILED' : 'CHANGED';
+        if (entry.body === 'CHANGED' && callees?.length) entry.callees = callees;
         if (entry.body !== 'SAME') entry.opsWas = rec.ops ?? null;
       } else entry.body = 'UNHASHED';
     }
@@ -1674,7 +1715,7 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
   };
   const record = (entry, pick, b) => {
     const out = { findex: pick.findex, qualified: pick.name };
-    if (b) { out.ops = b.ops; out.shape = b.shape; if (b.shape2) { out.shape2 = b.shape2; out.listing = LISTING_VERSION; } }
+    if (b) { out.ops = b.ops; out.shape = b.shape; if (b.shape2) { out.shape2 = b.shape2; out.listing = LISTING_VERSION; out.trailing = b.trailing ?? []; } }
     // A stub keeps the annotation it was first accepted with; a new one says
     // what the stored record knew of the body, for buildFingerprint to date.
     const rec = entry.rec;
@@ -2239,7 +2280,7 @@ export function planReanchor(code, roots, { known = null, only = null, deferred 
       edits.push({
         path: s.path, file: s.file, line: s.line, start: s.start, end: s.end, from: s.text, to,
         why: c.ambiguous ? `${c.qualified}, placed via ${c.via}` : c.qualified ?? c.via ?? 'the recorded body shape',
-        body: c.body ?? null, printed: s.printed,
+        body: c.body ?? null, ...(c.callees ? { callees: c.callees } : {}), printed: s.printed,
       });
     }
   }
