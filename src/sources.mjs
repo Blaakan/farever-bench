@@ -960,7 +960,10 @@ export function buildSources(cdb) {
 // change to what goes into statusEnum, gates, shops or levels bumps this, and
 // the suite holds the number to the text of the code that writes them: this
 // function, levelsReached, the readers it goes through (readPrefabRows,
-// readCodeLiterals, columnDef, walkRefs) and the two constants below it.
+// readCodeLiterals, columnDef, walkRefs) and the two constants below it - and
+// of the code that hashes the record (drift.mjs levelsShaOf, recipeOf): a
+// change to what levelsSha is taken over moves it on an install that did not
+// move as surely, and bumps this too.
 //   1  October 2026: no field
 //   2  a template that holds a row is recorded in every level it reaches
 //      through any chain of templates; 1 recorded the one hop up, and a hop

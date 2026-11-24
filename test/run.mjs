@@ -23525,22 +23525,30 @@ if (on) try {
   // (readCodeLiterals), the schema walk (columnDef, walkRefs) - and the
   // constants they key by: a change to any of them moves every level's hash
   // as surely. (The archive decoders under src/lib are not in it: one that
-  // read a row otherwise would move far more than this record.)
+  // read a row otherwise would move far more than this record.) And the code
+  // that turns the record into levelsSha (drift.mjs levelsShaOf, and recipeOf
+  // it reads the recipe by): a change to what it hashes, or how, moves every
+  // levelsSha the same way - the stamp of the accepted build keeps the old
+  // one, and the release gate would read the change as a patch.
   const sources = readFileSync(join(repoRoot, 'src', 'sources.mjs'), 'utf8').replace(/\r\n/g, '\n');
+  const driftText = readFileSync(join(repoRoot, 'src', 'drift.mjs'), 'utf8').replace(/\r\n/g, '\n');
   const PINNED = ['readPrefabRows', 'readCodeLiterals', 'columnDef', 'walkRefs', 'levelsReached', 'prefabRecord'];
-  const fnText = (name) => { const at = sources.search(new RegExp(`^(export )?function ${name}\\(`, 'm')); return at < 0 ? '' : sources.slice(at, sources.indexOf('\n}\n', at) + 2); };
+  const HASHED = ['levelsShaOf', 'recipeOf'];
+  const fnIn = (text, name) => { const at = text.search(new RegExp(`^(export )?function ${name}\\(`, 'm')); return at < 0 ? '' : text.slice(at, text.indexOf('\n}\n', at) + 2); };
+  const fnText = (name) => fnIn(sources, name);
   const consts = (sources.match(/^const (STATUS_COLS|short) = .*$/gm) ?? []).join('\n');
   const strip = (t) => t.split('\n').map((l) => l.replace(/(^|\s)\/\/.*$/, '').trim()).filter(Boolean).join('\n');
-  const code = strip([...PINNED.map(fnText), consts].join('\n'));
+  const code = strip([...PINNED.map(fnText), consts, ...HASHED.map((n) => fnIn(driftText, n))].join('\n'));
   const { createHash } = await import('node:crypto');
   const hash = createHash('sha256').update(code).digest('hex').slice(0, 12);
-  ok('premise: every function the pin holds is found, and the two constants', PINNED.every((n) => fnText(n).length > 40) && consts.split('\n').length === 2,
-    PINNED.filter((n) => fnText(n).length <= 40).join(', ') + ` / ${consts}`);
-  const RECIPE_CODE = { recipe: 2, code: 'f22e295b2790' };
-  ok(`PREFAB_RECIPE ${PREFAB_RECIPE} is the recipe of the code that writes the record as it stands (its text hashes ${hash})`,
+  ok('premise: every function the pin holds is found, and the two constants', PINNED.every((n) => fnText(n).length > 40) && consts.split('\n').length === 2
+    && HASHED.every((n) => fnIn(driftText, n).length > 40),
+    [...PINNED.filter((n) => fnText(n).length <= 40), ...HASHED.filter((n) => fnIn(driftText, n).length <= 40)].join(', ') + ` / ${consts}`);
+  const RECIPE_CODE = { recipe: 2, code: '83fbc4f8b74c' };
+  ok(`PREFAB_RECIPE ${PREFAB_RECIPE} is the recipe of the code that writes the record and hashes it, as it stands (its text hashes ${hash})`,
     PREFAB_RECIPE === RECIPE_CODE.recipe && hash === RECIPE_CODE.code,
-    `the code that writes the level-file record changed - ${PINNED.join(', ')} or the constants STATUS_COLS and short in src/sources.mjs: `
-      + 'if what it puts in statusEnum, gates, shops or levels changed, raise PREFAB_RECIPE there; either way set RECIPE_CODE here to the new number and hash');
+    `the code that writes the level-file record or hashes it changed - ${PINNED.join(', ')} or the constants STATUS_COLS and short in src/sources.mjs, or ${HASHED.join(', ')} in src/drift.mjs: `
+      + 'if what it puts in statusEnum, gates, shops or levels changed, or what levelsSha is taken over, raise PREFAB_RECIPE there; either way set RECIPE_CODE here to the new number and hash');
   // And on the accepted build itself, the committed record is this install's
   // when it is of this recipe: what the shared readers return, the pin above
   // does not see.

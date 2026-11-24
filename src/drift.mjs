@@ -3371,7 +3371,10 @@ export function acceptedStampPath(repoRoot) {
 // gigabytes, and most of what they hold is not what the bench reads. Being a
 // hash of a record, it is also a hash of the code that wrote it: the record's
 // recipe (sources.mjs PREFAB_RECIPE) goes in with it from recipe 2 on, so a
-// hash taken before stays what it was.
+// hash taken before stays what it was. And it is a hash of THIS function: a
+// change to what it hashes, or how, moves every levelsSha as a change to the
+// record would, so the suite holds its text with the recipe's - such a change
+// raises PREFAB_RECIPE.
 export function levelsShaOf(record) {
   if (!record?.read) return null;
   const canon = (o) => Object.fromEntries(Object.keys(o ?? {}).sort().map((k) => [k, o[k]]));
