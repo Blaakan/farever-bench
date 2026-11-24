@@ -15697,6 +15697,7 @@ if (on) try {
           row('SynthUnique', { shop: [{ item: unique.id, cost: price(2) }] }),
           row('SynthBeta', { releaseStatus: statuses.indexOf('Beta'), shop: [{ item: priced.id, cost: price(1) }] }),
           row('SynthUnplaced', { shop: [{ item: priced.id, cost: price(1) }] }, 'Gameplay/Synthetic/unplaced.prefab'),
+          row('SynthTwoLines', { shop: [{ item: priced.id, cost: price(500), conds: { reputation: { faction: faction.id, level: 7 } } }, { item: priced.id, cost: price(100) }] }),
         ],
       };
       const live = buildSources(cdb, { levelFiles });
@@ -15749,6 +15750,17 @@ if (on) try {
         live.release(priced.id).dead.join(' | '));
       ok('...and open on "beta"', of(beta, 'SynthBeta').every((o) => o.gate.open === true) && !!shopOf(beta, priced.id, 'SynthBeta'));
       ok('a merchant no level places is not judged', live.release(priced.id).unjudged.some((u) => /Synthetic SynthUnplaced sells it in Gameplay\/Synthetic\/unplaced\.prefab, and no level places that prefab/.test(u)));
+
+      // Two lines for one item: the purchase looks the line up by the item and
+      // takes the first (getBuyTransaction@7643 ops 16-39), so the second's
+      // cheaper terms are never what a purchase uses.
+      const two = of(live, 'SynthTwoLines');
+      ok('a later line for an item the merchant already sells is shadowed, and only the first is a source',
+        two.length === 2 && !two[0].shadowed && two[1].shadowed === true
+          && live.release(priced.id).sources.filter((s) => s.merchant === 'element:SynthTwoLines').map((s) => s.cost[0]?.amount).join() === '500', JSON.stringify(two.map((o) => [o.price, o.shadowed])));
+      const twoRec = rec.offers.filter((o) => o.merchant === 'element:SynthTwoLines');
+      ok('...and the record says it is not open, and why', twoRec.length === 2 && twoRec[0].open === true && twoRec[1].open === false && twoRec[1].shadowed === true
+        && /the purchase uses its first line/.test(twoRec[1].why), JSON.stringify(twoRec.map((o) => [o.open, o.why])));
 
       // What a merchant's line names in a column the shop code was not read
       // for - a nested `bundle` list here, or the `item` of a line whose table

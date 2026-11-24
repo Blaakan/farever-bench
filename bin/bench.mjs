@@ -2257,7 +2257,9 @@ const commands = {
     }
 
     // The combat gear on offer: what a session that buys gear plans from.
-    const gear = rec.offers.filter((o) => o.item in rec.items && (args.flags.all || o.open));
+    // ...and an open merchant's later line for the same item, said to be one
+    // the purchase never uses (a planner would otherwise take its terms).
+    const gear = rec.offers.filter((o) => o.item in rec.items && (args.flags.all || o.open || (o.shadowed && o.placed && o.conditions.release.open)));
     console.log('');
     console.log(f.bold(`GEAR ON OFFER  ${gear.length}`) + f.dim(`  ${args.flags.all ? 'every offer of a stat-bearing row, shut ones included' : 'stat-bearing rows an open merchant sells (--all lists the shut ones too)'}`));
     if (gear.length) {
@@ -2266,7 +2268,8 @@ const commands = {
           const it = cat.itemById.get(o.item);
           const conds = [o.conditions.reputation ? `${o.conditions.reputation.name} reputation ${o.conditions.reputation.level}` : '',
             o.conditions.unique ? 'one at a time (Unique)' : '', ...o.conditions.other.map((c) => f.warn(`${c} (not read)`)),
-            o.open ? '' : f.warn(o.why.replace(/^.*? sells it(, and that merchant is| in )/, ''))].filter(Boolean).join('; ');
+            o.open ? '' : o.shadowed ? f.warn('a later line: the purchase uses its first line for this item')
+              : f.warn(o.why.replace(/^.*? sells it(, and that merchant is| in )/, ''))].filter(Boolean).join('; ');
           return [o.item, o.itemName === o.item ? '' : o.itemName, it?.rarity ?? cdb.byId('item').get(o.item)?.rarity ?? '',
             o.arrives.level ?? f.dim('none'), o.merchantName ?? o.merchant, priceWords(o), conds];
         })));

@@ -863,6 +863,15 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
         lines.push({ item: l.item, amount: 1, authored: null, conds: null, via: entry.lootTable, from: entry.lootTable, line: 'list', rowLevel: false });
       }
     }
+    // A purchase looks its line up by the item alone and takes the FIRST that
+    // matches (ent.Element.getBuyTransaction@7643 ops 16-39,
+    // ent.Element.implInlineBuyItem@7681 ops 45-67): a later line for an item
+    // this merchant already sells is shown, and never bought on its own terms.
+    const first = new Set();
+    for (const l of lines) {
+      if (first.has(l.item)) l.shadowed = true;
+      else first.add(l.item);
+    }
     const mult = p.shopPriceMultiplier ?? baseMultiplier;
     return lines.map((l) => {
       const it = items.get(l.item);
@@ -1216,6 +1225,9 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
     }
     for (const s of shopsOf(itemId)) {
       const who = s.name ?? s.id ?? 'a merchant';
+      // A later line the purchase never uses: the merchant's first line for
+      // the item is the source (shopLines).
+      if (s.shadowed) continue;
       if (!s.placed) unjudged.push(`${who} sells it in ${s.file}, and no level places that prefab`);   // see judgeTable
       else if (!s.gate.open) dead.push(`${who} sells it, and that merchant is ${gateWords(s.gate)}`);
       else {
@@ -1328,7 +1340,8 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
     tableRefs: (id) => tableRefs.get(id) ?? [],
     // What the merchants sell, one offer per item a line hands over (shopLines):
     // {item, merchant, name, npc, file, placed, gate, price [{kind, amount}] |
-    // null, defaultPrice, priceWhy, amount, conds, unique, via, line, arrives}.
+    // null, defaultPrice, priceWhy, amount, conds, unique, via, line, arrives,
+    // shadowed - a later line for an item the merchant already sells}.
     offers: (itemId = null) => (itemId == null ? shops : shopsOf(itemId)),
     shopsFor: (itemId) => shopsOf(itemId),
     offerWords, gateWords,
@@ -1662,8 +1675,11 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null } = {}
       release: { status: s.gate?.name ?? null, open: s.gate?.open ?? null },
     },
     arrives: { level: s.arrives, inferred: true },
-    placed: s.placed, open: !!(s.placed && s.gate?.open),
-    why: s.placed && s.gate?.open ? src.offerWords(s) : !s.placed ? `${s.name ?? s.id} sells it in ${s.file}, and no level places that prefab` : `${s.name ?? s.id} sells it, and that merchant is ${src.gateWords(s.gate)}`,
+    // A later line for an item the merchant already sells is never bought on
+    // its own terms (shopLines): shown, and not open.
+    placed: s.placed, shadowed: !!s.shadowed, open: !!(s.placed && s.gate?.open && !s.shadowed),
+    why: s.shadowed ? `${s.name ?? s.id} sells it on an earlier line, and the purchase uses its first line (ent.Element.getBuyTransaction@7643 ops 16-39)`
+      : s.placed && s.gate?.open ? src.offerWords(s) : !s.placed ? `${s.name ?? s.id} sells it in ${s.file}, and no level places that prefab` : `${s.name ?? s.id} sells it, and that merchant is ${src.gateWords(s.gate)}`,
   }));
   const merchants = new Map();
   for (const s of src.offers()) {
@@ -1672,7 +1688,7 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null } = {}
       gate: { status: s.gate?.name ?? null, open: s.gate?.open ?? null }, offers: 0, open: 0,
     }).get(s.merchant);
     m.offers++;
-    if (s.placed && s.gate?.open) m.open++;
+    if (s.placed && s.gate?.open && !s.shadowed) m.open++;
   }
   // The currencies offers ask for, and every one the cash shop's code names -
   // listed even when no offer asks for it, so that the record always says
@@ -1738,7 +1754,7 @@ export function acquisitionPrint(rec) {
     let k = o.item;
     for (let n = 2; k in m; n++) k = `${o.item}#${n}`;
     // A trailing "!" marks an offer priced in a premium currency.
-    m[k] = short(JSON.stringify([o.price, o.amount, o.line, o.via, o.conditions, o.arrives.level, o.placed]))
+    m[k] = short(JSON.stringify([o.price, o.amount, o.line, o.via, o.conditions, o.arrives.level, o.placed, ...(o.shadowed ? ['shadowed'] : [])]))
       + ((o.price ?? []).some((c) => c.premium) ? '!' : '');
   }
   for (const m of rec.merchants) if (m.name) names[m.key] = m.name;
