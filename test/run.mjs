@@ -23128,7 +23128,7 @@ if (on) try {
   try {
     drift.syncAcceptedStamp(tmp, other);
     const acc = acceptedBuild(tmp, cdb.meta, drift.installLevelsSha(cdb));
-    ok('...and a stamp of another recipe does not make this install another build', acc?.levelsSame === true && acc.same === true, JSON.stringify(acc));
+    ok('...and a stamp of another recipe does not make this install another build, nor its level files the same: not known', acc?.levelsSame === null && acc.same === true, JSON.stringify(acc));
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -23150,6 +23150,55 @@ if (on) try {
   const committed = drift.loadFingerprint(repoRoot);
   if (committed?.prefabs?.read && committed.cdbSha === cdb.meta.cdbSha && committed.bootSha === cdb.meta.bootSha && drift.recipeOf(committed.prefabs) === PREFAB_RECIPE) {
     ok('on the accepted build the committed record of the level files is the one this code reads', drift.levelsShaOf(committed.prefabs) === drift.installLevelsSha(cdb));
+  }
+} catch (e) { crashed(e); }
+
+// A record of another recipe is not diffed, and on the same data.cdb and
+// hlboot.dat that made the whole diff "the same": `bench update` said "No
+// drift: the install matches the fingerprint" and "--accept rewrites it on
+// this same build" - and a patch that shipped only the level archives (build
+// 25959898 opened two Heroics in them) would have been accepted unseen. The
+// command, on a copy of the tree whose stored fingerprint is this install's
+// own with its level record written by recipe 1 and one level's hash moved;
+// on the same fingerprint as written now; and on a download's stamp alone.
+group('drift: a level-file record of another recipe on the same data.cdb and hlboot.dat is said to leave the level files uncompared, never "No drift" alone');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-recipe-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const here = buildFingerprint(cdb);
+    const old = JSON.parse(JSON.stringify(here));
+    delete old.prefabs.recipe;
+    const lv = Object.keys(old.prefabs.levels).find((k) => k !== '(templates)');
+    old.prefabs.levels[lv] = '1:000000000000';
+    const update = () => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const said = (r) => String(r.stdout).split('\n').filter((l) => /^No drift|^\s+levels |^The stored fingerprint|^DRIFT|same build|data\.cdb and hlboot\.dat/.test(l)).join('\n');
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(old, null, 1) + '\n');
+    const a = update();
+    ok(`bench update says the level files were not compared and a patch to them alone cannot be told here (${lv} moved in the record), not "No drift" alone`,
+      here.prefabs.recipe >= 2 && a.status === 0 && /^No drift in data\.cdb or hlboot\.dat: /m.test(a.stdout) && !/^No drift: the install matches/m.test(a.stdout)
+        && /^\s+levels\s+the level files were recorded by another recipe \(1 -> \d+\), so they are not compared on this run - a patch that ships only the level archives cannot be told here/m.test(a.stdout),
+      `exit ${a.status}\n${said(a)}${String(a.stderr).slice(0, 300)}`);
+    ok('...and the gaps line says --accept rewrites it on this data.cdb and hlboot.dat, never "on this same build"',
+      /^The stored fingerprint is not what this version would write for this data\.cdb and hlboot\.dat \([^)]*prefabs[^)]*\) - --accept rewrites it on them\./m.test(a.stdout) && !/this same build/.test(a.stdout), said(a));
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(here, null, 1) + '\n');
+    const b = update();
+    ok('...where a record of this recipe on the same files is compared, and that is "No drift" on this same build',
+      b.status === 0 && /^No drift: the install matches the fingerprint/m.test(b.stdout) && !/^\s+levels /m.test(b.stdout) && /--accept rewrites it on this same build/.test(b.stdout), said(b));
+    // A download: the stamp alone, of a recipe-1 record.
+    rmSync(join(dir, 'model', 'fingerprint.json'));
+    drift.syncAcceptedStamp(dir, old);
+    const c = update();
+    ok('a copy that carries only the stamp says the same of its level files, not "The same build"',
+      c.status === 0 && /The same data\.cdb and hlboot\.dat - and level files this copy reads by another recipe than the stamp recorded them by, so a patch that ships only the level archives cannot be told from here/.test(c.stdout)
+        && !/The same build/.test(c.stdout), said(c));
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
   }
 } catch (e) { crashed(e); }
 

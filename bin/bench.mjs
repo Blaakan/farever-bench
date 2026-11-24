@@ -3752,9 +3752,11 @@ const commands = {
           + `  levels ${String(stamp.levelsSha ?? '').slice(0, 12) || 'n/a'}`);
         console.log(`  this install:                       cdb ${cdb.meta.cdbSha.slice(0, 12)}  boot ${cdb.meta.bootSha?.slice(0, 12) ?? 'n/a'}`
           + `  levels ${levelsHere?.slice(0, 12) ?? 'n/a'}`);
-        console.log(acc?.same
-          ? '  The same build: every number is computed on the data the model was accepted on.'
-          : f.warn('  NOT the same build: the game was patched after this copy was released. What changed can only be listed from a clone of the repository (it holds the fingerprint) - or wait for a release accepted on the new build.'));
+        console.log(acc?.same && acc.levelsSame === null
+          ? f.warn('  The same data.cdb and hlboot.dat - and level files this copy reads by another recipe than the stamp recorded them by, so a patch that ships only the level archives cannot be told from here.')
+          : acc?.same
+            ? '  The same build: every number is computed on the data the model was accepted on.'
+            : f.warn('  NOT the same build: the game was patched after this copy was released. What changed can only be listed from a clone of the repository (it holds the fingerprint) - or wait for a release accepted on the new build.'));
         console.log(f.dim('Nothing was recorded.'));
         return;
       }
@@ -3930,12 +3932,27 @@ const commands = {
       console.log(f.dim(`  the accepted rows are kept in ${kept} (this machine only, never committed) so the next report can say what changed inside a row`));
     };
     if (diff.same) {
-      console.log(`\nNo drift: the install matches the fingerprint from ${stored.at}.`);
+      // The level files can be the one part not compared: a record of another
+      // recipe, none at all, or one made when they could not be read - with
+      // data.cdb and hlboot.dat the same, a patch that ships only the level
+      // archives is then invisible (build 25959898 opened two Heroics in
+      // them), and "no drift" alone would say it did not happen.
+      const lp = diff.prefabs;
+      const levelsUnseen = !lp.unknown || !current.prefabs?.read ? null
+        : lp.recipe ? `the level files were recorded by another recipe (${lp.recipe.was} -> ${lp.recipe.now}), so they are not compared on this run`
+          : lp.missing?.was ? 'the stored fingerprint holds no record of the level files, so they are not compared on this run'
+            : lp.unread && !lp.unread.was ? `the level files could not be read when the fingerprint was recorded (${lp.unread.wasWhy ?? 'no reason given'}), so they are not compared on this run` : null;
+      console.log(levelsUnseen ? `\nNo drift in data.cdb or hlboot.dat: the install matches the fingerprint from ${stored.at} there.`
+        : `\nNo drift: the install matches the fingerprint from ${stored.at}.`);
+      if (levelsUnseen) {
+        console.log(f.warn(`  ${'levels'.padEnd(12)} ${levelsUnseen} - a patch that ships only the level archives cannot be told here; --accept on this data.cdb and hlboot.dat records them by this recipe, and the next report compares them`));
+      }
       // The same build can still leave --accept something to record: a table
       // written before hooks, talents, schemas or body shapes existed, or
       // citations added to the source since.
       const gaps = fingerprintGaps(stored, current, { report: code ? cites.report : null });
-      if (gaps.length) console.log(f.dim(`The stored fingerprint is not what this version would write for this build (${gaps.join(', ')}) - --accept rewrites it on this same build.`));
+      const where = levelsUnseen ? 'this data.cdb and hlboot.dat' : 'this build';
+      if (gaps.length) console.log(f.dim(`The stored fingerprint is not what this version would write for ${where} (${gaps.join(', ')}) - --accept rewrites it on ${levelsUnseen ? 'them' : 'this same build'}.`));
       writeJson({ clusters: [], itemsAdded: [], work: [], gaps });
       if (args.flags.accept) {
         if (gaps.length) accept(`the fingerprint is rewritten for this build (${gaps.join(', ')}).`);
@@ -3984,10 +4001,10 @@ const commands = {
     if (pd.unread?.was && !pd.unread.now) {
       console.log(f.warn(`  ${'levels'.padEnd(12)} the accepted build's level files were read and this install's cannot be: ${pd.unread.nowWhy} - nothing in them is judged`));
     } else if (pd.recipe) {
-      // The record changed shape, not (as far as this run can say) the game.
-      console.log((diff.cdbChanged || diff.bootChanged ? f.warn : f.dim)(`  ${'levels'.padEnd(12)} the bench writes its record of the level files another way since they were recorded (recipe ${pd.recipe.was} -> ${pd.recipe.now}), so they are not diffed on this run`
-        + (diff.cdbChanged || diff.bootChanged ? ' - and this is another build: a Heroic\'s release, a merchant\'s list or a chest\'s table that moved in them cannot be told here; --accept records this build\'s by this recipe'
-          : ' - --accept on this build records them again by this recipe')));
+      // The record changed shape - and, this being drift, data.cdb or
+      // hlboot.dat moved too (with both the same, "No drift" above says it).
+      console.log(f.warn(`  ${'levels'.padEnd(12)} the bench writes its record of the level files another way since they were recorded (recipe ${pd.recipe.was} -> ${pd.recipe.now}), so they are not diffed on this run`
+        + ' - and this is another build: a Heroic\'s release, a merchant\'s list or a chest\'s table that moved in them cannot be told here; --accept records this build\'s by this recipe'));
     } else if (pd.unknown) {
       // Each side says its own reason. Under --against nothing is accepted
       // (the gate above), so the record comes from the next --accept on an

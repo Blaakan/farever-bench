@@ -3355,8 +3355,10 @@ export function loadAcceptedStamp(repoRoot) {
 // The level files are asked where the caller has read them (`levelsSha`, the
 // install's `levelsShaOf(prefabRecord(cdb))`: about 0.6 s, so `bench update`
 // and the suite pay it and the header of every command does not); unread on
-// either side, or recorded by another recipe than this code reads them by,
-// they are not taken for a difference.
+// either side, they are not taken for a difference. Recorded by another
+// recipe than this code reads them by, the two hashes say nothing either way:
+// `levelsSame` is null - not known - and that is no difference either, while
+// the caller that asked can say a patch to them alone cannot be told.
 export function acceptedBuild(repoRoot, meta, levelsSha = null) {
   const fp = loadAcceptedStamp(repoRoot) ?? loadFingerprint(repoRoot);
   if (!fp) return null;
@@ -3364,8 +3366,8 @@ export function acceptedBuild(repoRoot, meta, levelsSha = null) {
   const bootSame = fp.bootSha == null || meta?.bootSha == null || fp.bootSha === meta.bootSha;
   const stored = fp.levelsSha ?? levelsShaOf(fp.prefabs);
   const recipe = fp.levelsRecipe ?? (fp.prefabs ? recipeOf(fp.prefabs) : 1);
-  const levelsSame = stored == null || levelsSha == null || recipe !== PREFAB_RECIPE || stored === levelsSha;
-  return { at: fp.at, cdbSame, bootSame, levelsSame, same: cdbSame && bootSame && levelsSame };
+  const levelsSame = stored == null || levelsSha == null ? true : recipe !== PREFAB_RECIPE ? null : stored === levelsSha;
+  return { at: fp.at, cdbSame, bootSame, levelsSame, same: cdbSame && bootSame && levelsSame !== false };
 }
 
 // The rows the model was accepted on, kept on THIS machine. The fingerprint
