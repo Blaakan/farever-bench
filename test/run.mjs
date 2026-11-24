@@ -3301,10 +3301,11 @@ if (on) try {
   // checkTalentsValidity (HeroSpecialization.hx:371-410, read on build
   // 26790459), on a map of points by node with no 0 in it - a sigil's node is
   // not in the client's map. checkStatus by name: no gate or Release passes,
-  // Disabled and Development do not, and Beta not on the live branch.
+  // Disabled and Development do not, and Beta not on the live branch. A
+  // branch is its index, as the listing compares it (ops 257-266: the
+  // literal 0, and the other node's branch).
   const clientAccepts = (data, unit, map, level) => {
     const units = data.byId('unit'), skills = data.byId('skill');
-    const branches = data.enumValues('unit@talentTrees@talents', 'branch');
     const types = data.enumValues('skill', 'type');
     const thr = data.constantFloats('Talents_TierThresholds');
     const statusNames = /^5:(.*)$/.exec(data.sheets.get('types@props')?.columns.find((c) => c.name === 'releaseStatus')?.typeStr ?? '')?.[1].split(',') ?? [];
@@ -3324,8 +3325,8 @@ if (on) try {
       const tree = open.find((t) => (t.talents ?? []).some((x) => x.skill === tid));
       if (!tree) return false;
       const def = tree.talents.find((x) => x.skill === tid);
-      const br = (x) => branches[x.branch ?? 0];
-      const below = tree.talents.filter((x) => (br(def) === 'Root' || br(x) === 'Root' || br(x) === br(def)) && x.tier < def.tier)
+      const br = (x) => x.branch ?? 0;
+      const below = tree.talents.filter((x) => (br(def) === 0 || br(x) === 0 || br(x) === br(def)) && x.tier < def.tier)
         .reduce((s, x) => s + (map[x.skill] ?? 0), 0);
       if (below < (def.tier < thr.length ? thr[def.tier] : 0)) return false;
     }
@@ -3465,6 +3466,42 @@ if (on) try {
   ok('...as is one in a tree whose root a release gate shuts, with the gate\'s reason', behind.unmet.length === 1
     && /its tree's root .+ cannot be taken: its release gate props\.talent\.feature is Development/.test(behind.unmet[0].why)
     && !Object.keys(behind.ranks).some((id) => inC.has(id)), JSON.stringify(behind.unmet));
+
+  // 4b. The branch enum's first value renamed. The client compares a branch
+  //     with the literal 0 (checkTalentsValidity ops 257-266), so the Root
+  //     branch is index 0 whatever the enum calls it: the walk, the verdicts
+  //     and the client's agree as on the real data.
+  {
+    const raw2 = JSON.parse(JSON.stringify(cdb.raw));
+    const col = raw2.sheets.find((s) => s.name === 'unit@talentTrees@talents').columns.find((c) => c.name === 'branch');
+    const was = col.typeStr;
+    col.typeStr = String(col.typeStr).replace('Root', 'Trunk');
+    const renamed = new Cdb(raw2, { ...cdb.meta });
+    const R2 = talentRules(renamed);
+    const TP2 = buildTalentPlan(renamed, engine.ctx, engine.cat, engine.combat, engine.plan);
+    ok('premise: the renamed enum names no Root branch', was !== col.typeStr && !(R2.branchNames ?? []).includes('Root'), `${was} -> ${col.typeStr}`);
+    for (const c of engine.cat.classes) {
+      const real = T.suggest(c.unit, { level: cap });
+      const again = TP2.suggest(c.unit, { level: cap });
+      ok(`${c.unit}: with the Root branch renamed, the walk spends the same ${real.spent} of ${real.budget} points on the same nodes, and both rules take the real walk`,
+        again.spent === real.spent && JSON.stringify(again.ranks) === JSON.stringify(real.ranks)
+          && R2.illegalAllocation(c.unit, real.ranks, { level: cap }) === null && clientAccepts(renamed, c.unit, real.ranks, cap),
+        `${again.spent}/${again.budget}: ${R2.illegalAllocation(c.unit, real.ranks, { level: cap })}`);
+    }
+    const off2 = [];
+    seed = 0x5eed;
+    for (const c of engine.cat.classes) {
+      const nodes = T.treeFor(c.unit).nodes;
+      for (let i = 0; i < 100; i++) {
+        const map = {};
+        for (const t of T.treeFor(c.unit).trees) if (rnd(3)) map[t.root] = 1;
+        for (let k = rnd(12); k > 0; k--) map[nodes[rnd(nodes.length)].skill] = 1 + rnd(3);
+        const lv = unlock + rnd(cap - unlock + 3);
+        if (clientAccepts(renamed, c.unit, map, lv) !== (R2.illegalAllocation(c.unit, map, { level: lv }) === null)) off2.push(`${c.unit} L${lv} ${JSON.stringify(map)}`);
+      }
+    }
+    ok('...and on 400 drawn allocations of the renamed data the bench and the client agree', off2.length === 0, off2.slice(0, 3).join(' | '));
+  }
 
   // 5. What the search finally keeps - the walk, the point-moving ascent,
   //    the objective's re-allocation and the hand-back - is an allocation

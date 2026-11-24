@@ -214,7 +214,11 @@ export function talentTreeReader(cdb) {
       const own = (tr.talents ?? []).filter((x) => x?.skill).map((x) => ({
         skill: x.skill,
         tier: x.tier ?? 0,
-        branch: branchNames?.[x.branch ?? 0] ?? (branchNames ? 'Root' : String(x.branch ?? 0)),
+        // The branch's NAME is for printing. The rule asks its INDEX, as the
+        // client does: checkTalentsValidity@9673 (ops 257-266) compares each
+        // node's branch with the literal 0 and with the other's, so index 0 is
+        // the Root branch whatever the enum calls it.
+        branch: branchNames?.[x.branch ?? 0] ?? ((x.branch ?? 0) === 0 ? 'Root' : `#${x.branch}`),
         branchIndex: x.branch ?? 0,
         name: skills.get(x.skill)?.texts?.name ?? x.skill,
         root: tr.root,
@@ -242,8 +246,7 @@ export function talentTreeReader(cdb) {
  */
 export function talentRules(cdb) {
   const skills = cdb.byId('skill');
-  const { maxPointsOf, gateOf, treeFor } = talentTreeReader(cdb);
-  const branchNames = cdb.enumValues('unit@talentTrees@talents', 'branch');
+  const { maxPointsOf, gateOf, treeFor, branchNames } = talentTreeReader(cdb);
   const thresholds = cdb.constantFloats('Talents_TierThresholds');
   const unlockLevel = cdb.constant('UnlockLevel_Talents');
   const maxLevel = cdb.constant('MaxLevel');
@@ -289,7 +292,10 @@ export function talentRules(cdb) {
   //
   // Past the end of the array a tier needs nothing, as the client reads it.
   const tierThreshold = (tier) => (tier >= 0 && tier < thresholds.length ? thresholds[tier] : 0);
-  const rootBranch = (n) => n.branch === 'Root';
+  // By index, never by name: the client's test is `branch == 0` (the treeFor
+  // note above), so a build that renames the enum's first value keeps its
+  // rule, and two branches the enum does not name stay two.
+  const rootBranch = (n) => n.branchIndex === 0;
   // The points checkTalentsValidity counts toward a node's tier: those at
   // LOWER tiers of the node's own tree, in its branch or the Root branch (all
   // of the tree's lower tiers, for a node of the Root branch).
@@ -297,7 +303,7 @@ export function talentRules(cdb) {
     let have = 0;
     for (const x of tree.trees[n.tree].nodes) {
       if (x.tier >= n.tier) continue;
-      if (!rootBranch(n) && !rootBranch(x) && x.branch !== n.branch) continue;
+      if (!rootBranch(n) && !rootBranch(x) && x.branchIndex !== n.branchIndex) continue;
       have += pointsOf(x.skill);
     }
     return have;
@@ -827,7 +833,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     // objective hook and throw the answer away - about six full evaluations
     // per point, for nothing.
     const promise = (p) => tree.trees[p.tree].nodes
-      .filter((n) => gateOf(n.skill).open === true && (rootBranch(p) || n.branch === p.branch))
+      .filter((n) => gateOf(n.skill).open === true && (rootBranch(p) || n.branchIndex === p.branchIndex))
       .reduce((sum, n) => {
         const at = ranks.get(n.skill) ?? 0;
         let rest = 0;
@@ -867,7 +873,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       const before = { ranks: new Map(ranks), spent, blind: blind.length };
       while ((ranks.get(id) ?? 0) < 1 && spent < budget) {
         const step = canBuy(n) ? n
-          : t.nodes.filter((x) => x.tier < n.tier && (rootBranch(n) || rootBranch(x) || x.branch === n.branch) && canBuy(x))
+          : t.nodes.filter((x) => x.tier < n.tier && (rootBranch(n) || rootBranch(x) || x.branchIndex === n.branchIndex) && canBuy(x))
             .sort((a, b) => a.tier - b.tier
               || heuristicWeight(b.skill, (ranks.get(b.skill) ?? 0) + 1) - heuristicWeight(a.skill, (ranks.get(a.skill) ?? 0) + 1)
               || (a.skill < b.skill ? -1 : 1))[0];
