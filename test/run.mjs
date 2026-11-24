@@ -28429,13 +28429,15 @@ if (on) try {
   const { cat, plan } = eng;
   const strip = (src) => String(src ?? '').replace(/\/\/[^\n]*/g, '');
   // The test's own reading: a variable declared outside every function,
-  // compared with a skill's kind in a guard and set to it after the play.
+  // compared with a skill's kind in a guard (either way round) and set to it
+  // beside the play (before it or after it - the play does not read it).
   const shaped = eng.cdb.lines('skill').map((s) => {
     const body = strip(s.script);
     const top = body.replace(/function\s+\w+\s*\([^)]*\)\s*\{[\s\S]*?\n\}/g, '');
     for (const v of [...top.matchAll(/\bvar\s+(\w+)\s*=/g)].map((m) => m[1])) {
-      const m = new RegExp(`\\b${v}\\s*!=\\s*(\\w+)\\.kind\\b[^{}]*\\)\\s*\\{\\s*playStep\\s*\\(\\s*Steps\\.(\\w+)[^;]*;\\s*${v}\\s*=\\s*\\1\\.kind`).exec(body);
-      if (m) return { s, step: m[2], firstHit: /isFirstHit/.test(body.slice(0, m.index + m[0].length)) };
+      const m = new RegExp(`(?:\\b${v}\\s*!=\\s*(\\w+)\\.kind\\b|\\b(\\w+)\\.kind\\s*!=\\s*${v}\\b)[^{}]*\\)\\s*\\{\\s*`
+        + `(?:playStep\\s*\\(\\s*Steps\\.(\\w+)[^;]*;\\s*${v}\\s*=\\s*(\\w+)\\.kind|${v}\\s*=\\s*(\\w+)\\.kind\\s*;\\s*playStep\\s*\\(\\s*Steps\\.(\\w+))`).exec(body);
+      if (m && (m[4] ?? m[5]) === (m[1] ?? m[2])) return { s, step: m[3] ?? m[6], firstHit: /isFirstHit/.test(body.slice(0, m.index + m[0].length)) };
     }
     return null;
   }).filter(Boolean);
@@ -28477,6 +28479,84 @@ if (on) try {
       && /MEASURED/.test(entry.why) && /LEFT OUT/.test(entry.why) && entry.why.includes(`its ${step} step`)
       && /not explained by the rows/.test(entry.why) && /MAIN hand/.test(entry.why) && /not measured/.test(entry.why),
       (entry?.why ?? '').slice(0, 200));
+  }
+} catch (e) { crashed(e); }
+
+// THE SAME RULE SPELLED ANOTHER WAY IS ONE LINE, PRICED ONCE. Going With the
+// Flow's guard hands the hitting skill to a helper (`isSkillCompatible(s)`):
+// written out in the guard, the step reader saw an event at the same site and
+// priced the step a second time beside the memory's line, blind to the memory
+// (a Clawdius build +9%); the play and the memory written the other way
+// round, or the comparison turned round, read as no memory at all ("no
+// trigger rate can be derived from the data", -11%). Each spelling, built
+// from the row's own script, on an engine of its own: one line, the as-shipped
+// line's plays and damage, nothing refused. And a memory the reader does not
+// follow is refused by the step reader, not priced as if it were not there.
+group('a step played for a skill different from the last one is one line in any spelling of its rule, priced once');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat, plan } = eng;
+  const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id));
+  ok('premise: a row of the sheet has the shape', read.length >= 1, read.map((s) => s.id).join(', '));
+  for (const s of read) {
+    const name = s.texts?.name ?? s.id;
+    const m = plan.lastFiredOf(s.id);
+    const step = m.step;
+    const item = cat.items.find((x) => x.moveSet && (x.skills ?? []).includes(s.id) && (x.slots ?? []).includes('Slot_Weapon1'));
+    const cls = item && cat.classes.find((c) => cat.usableBy(item, c.aptitude));
+    ok(`${name}: a main hand carries it`, !!item && !!cls, `${item?.id} ${cls?.unit}`);
+    if (!item || !cls) continue;
+    const fightOf = (script) => {
+      const e2 = createEngine({ quiet: true });
+      if (script != null) e2.cdb.byId('skill').get(s.id).script = script;
+      const l2 = emptyLoadout(e2.cat, cls.unit, 25);
+      l2.gear.Slot_Weapon1 = { item: item.id, rarity: 'Legendary', stars: 5 };
+      e2.plan.pruneSelection(l2);
+      const t2 = e2.evaluate(l2, { target: e2.combat.foe('dummy', 25), rank: 3 }).throughput;
+      return {
+        read: e2.plan.lastFiredOf(s.id),
+        lines: t2.lines.filter((x) => String(x.id) === `${s.id}#${step}`).map((x) => ({ hits: x.hits, damage: x.total.damage })),
+        told: (t2.unmodelled ?? []).filter((u) => u.id === s.id || u.id === `${s.id}#${step}`).map((u) => `[${u.kind}] ${u.why}`),
+      };
+    };
+    const shipped = fightOf(null);
+    ok(`${name}: as shipped, ONE line - no other reader prices the same step beside it`, shipped.lines.length === 1 && shipped.told.length === 0,
+      JSON.stringify(shipped));
+    // The spellings, from the row's own text.
+    const src = String(s.script);
+    const fwd = new RegExp(`\\b${m.memory}\\s*!=\\s*(\\w+)\\.kind\\b`).exec(src);
+    const rev = new RegExp(`\\b(\\w+)\\.kind\\s*!=\\s*${m.memory}\\b`).exec(src);
+    const who = (fwd ?? rev)?.[1] ?? null;
+    const P = `playStep\\s*\\(\\s*Steps\\.${step}\\b[^;]*;`, A = `${m.memory}\\s*=\\s*${who}\\.kind\\s*;`;
+    const site = who && (new RegExp(`(${P})(\\s*)(${A})`).exec(src) ?? new RegExp(`(${A})(\\s*)(${P})`).exec(src));
+    const call = who && site && new RegExp(`\\b([a-z]\\w*)\\s*\\(\\s*${who}\\s*\\)`).exec(src.slice((fwd ?? rev).index, site.index));
+    const said = [m.events.includes('a weapon skill') ? `${who}.isWeaponSkill()` : null,
+      m.events.includes('a finisher') ? `${who}.isFinalAttack()` : null].filter(Boolean).join(' || ');
+    const inline = (t) => (call ? t.replace(call[0], `!${who}.isPassive() && (${said})`) : null);
+    const swap = (t) => (site ? t.replace(site[0], `${site[3]}${site[2]}${site[1]}`) : null);
+    const turn = (t) => (fwd ? t.replace(fwd[0], `${who}.kind != ${m.memory}`) : rev ? t.replace(rev[0], `${m.memory} != ${who}.kind`) : null);
+    const spellings = {
+      'the helper the guard calls written out in the guard': inline(src),
+      'the play and the memory the other way round': swap(src),
+      'the comparison turned round': turn(src),
+      'all three at once': call && site && (fwd ?? rev) ? turn(inline(swap(src))) : null,
+    };
+    for (const [how, script] of Object.entries(spellings)) {
+      const got = script && script !== src ? fightOf(script) : null;
+      ok(`${name}: ${how} is the same rule - one line, the same plays and damage, nothing refused`,
+        !!got && got.read?.step === step && got.lines.length === 1 && got.told.length === 0 && shipped.lines.length === 1
+          && Math.abs(got.lines[0].hits - shipped.lines[0].hits) < 1e-9 && Math.abs(got.lines[0].damage - shipped.lines[0].damage) < 1e-6,
+        JSON.stringify(got ?? 'the spelling could not be written from this script'));
+    }
+    // A memory set where the reader does not read it (here: the hitting
+    // skill's kind kept through a helper): the step reader refuses it - no
+    // line priced blind to the memory - and says why.
+    if (site && call) {
+      const hidden = fightOf(inline(src.replace(site[0], `${site[1]}${site[2]}remember(${who});`)) + `\nfunction remember(x) {\n\t${m.memory} = x.kind;\n}\n`);
+      ok(`${name}: a memory the reader does not follow is refused by the step reader, not priced as if it were not there`,
+        !hidden.read && hidden.lines.length === 0 && hidden.told.some((w) => /a memory the script sets as it goes/.test(w)),
+        JSON.stringify(hidden));
+    }
   }
 } catch (e) { crashed(e); }
 

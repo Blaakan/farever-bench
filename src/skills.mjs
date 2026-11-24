@@ -918,13 +918,27 @@ const INSTANT_RIDER_ROWS = {
  * kind and the block sets to it beside the play. Returns the step, whether
  * only a cast's first hit counts, and which skills the guard admits - read
  * off the guard and off the body of any helper the guard hands the skill to
- * (`isSkillCompatible(s)`) - or null when the script has no such memory.
+ * (`isSkillCompatible(s)`) - and where in the comment-blanked script the
+ * play sits (`at`: the site the step reader leaves to this one) - or null
+ * when the script has no such memory.
  */
 function lastFiredRider(script) {
   const body = liveScript(script ?? '');
-  const m = /if\s*\(([^{}]*?\b(\w+)\s*!=\s*(\w+)\.kind\b[^{}]*?)\)\s*\{\s*playStep\s*\(\s*Steps\.(\w+)[^;]*;\s*\2\s*=\s*\3\.kind\s*;/.exec(body);
+  // The block plays the step and sets the memory to the hitting skill's kind
+  // in either order - the play does not read the memory - and the guard
+  // compares the two either way round. One spelling read and its swap
+  // refused was "no trigger rate can be derived from the data" for a rule the
+  // script still states whole.
+  const BLOCK = /(if\s*\(([^{}]*?)\)\s*\{\s*)(?:playStep\s*\(\s*Steps\.(\w+)[^;]*;\s*(\w+)\s*=\s*(\w+)\.kind\s*;|((\w+)\s*=\s*(\w+)\.kind\s*;\s*)playStep\s*\(\s*Steps\.(\w+)[^;]*;)/g;
+  let m = null;
+  for (let b; !m && (b = BLOCK.exec(body));) {
+    const [mem, who] = b[4] ? [b[4], b[5]] : [b[7], b[8]];
+    if (new RegExp(`\\b${mem}\\s*!=\\s*${who}\\.kind\\b|\\b${who}\\.kind\\s*!=\\s*${mem}\\b`).test(b[2])) {
+      m = { guard: b[2], memory: mem, step: b[3] ?? b[9], at: b.index + b[1].length + (b[6]?.length ?? 0) };
+    }
+  }
   if (!m) return null;
-  const [, guard, memory, , step] = m;
+  const { guard, memory, step, at } = m;
   // The memory has to be the script's own, declared outside every function:
   // a local would be new at each hit and remember nothing.
   if (!new RegExp(`(?:^|\\n)\\s*var\\s+${memory}\\b`).test(body.replace(/function\s+\w+\s*\([^)]*\)\s*\{[\s\S]*?\n\}/g, ''))) return null;
@@ -936,7 +950,7 @@ function lastFiredRider(script) {
     /\bisBas(?:e|ic)Attack\b/.test(said) ? 'a base attack' : null,
     /\bisClassSkill\b/.test(said) ? 'a class skill' : null,
   ].filter(Boolean);
-  return { step, memory, firstHit: /\bisFirstHit\b/.test(guard), events };
+  return { step, memory, firstHit: /\bisFirstHit\b/.test(guard), events, at };
 }
 
 // The text INSIDE one hook's braces, or '' when the script does not declare
@@ -3057,15 +3071,21 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           });
           return;
         }
+        // (A step the script plays behind a memory of its own that the reader
+        // above does not follow is said as that - its rate IS in the script -
+        // not as a rate missing from the data.)
+        const memoryRefusal = pendingRiders.find((r) => r.host === id && r.refusal?.memory)?.refusal ?? null;
         unmodelled.push({
           id, name: prof.name, source, kind: 'no rate',
-          why: (extra.parent
+          why: (memoryRefusal
+            ? `${memoryRefusal.why} - a rate the script states, written in a shape this reader does not follow: read, and not priced`
+            : extra.parent
             // The parent link IS in the data (props.subskills); what is not is
             // the counter that arms it - for the ultimates that bank a stack
             // per damage event, see `stackProcsOf`, which reads exactly that.
-            ? `${skills.get(extra.parent)?.texts?.name ?? extra.parent} unlocks it, and that is a passive - `
-              + 'nothing in the data says how many hits arm it'
-            : 'declares damage but no trigger rate can be derived from the data')
+              ? `${skills.get(extra.parent)?.texts?.name ?? extra.parent} unlocks it, and that is a passive - `
+                + 'nothing in the data says how many hits arm it'
+              : 'declares damage but no trigger rate can be derived from the data')
             + keepAlwaysOn(),
         });
         return;
@@ -6461,6 +6481,24 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const s = skills.get(skillId);
     const body = liveScript(s?.script ?? '');
     const name = prof.name;
+    // The site a step is played from for a skill different from the last one
+    // that played it (`lastFiredRider`) is not this reader's: the rate is in
+    // the script's own memory, which this reader does not keep. Read here as
+    // well - the guard's helper written out, so that an event shows - it
+    // priced the step a second time beside the memory's line, blind to the
+    // memory. ...and a guard that compares the hitting skill's kind with a
+    // script-level variable some function SETS is such a memory too, read by
+    // that reader or not: refused here rather than priced as if it were not
+    // there (a constant alias, `var LINK = Skill.X`, is not one - nothing sets
+    // it again).
+    const memo = lastFiredRider(s?.script);
+    const memories = (() => {
+      const top = body.replace(/function\s+\w+\s*\([^)]*\)\s*\{[\s\S]*?\n\}/g, '');
+      const fns = [...body.matchAll(/function\s+\w+\s*\([^)]*\)\s*\{[\s\S]*?\n\}/g)].map((f) => f[0]).join('\n');
+      return [...top.matchAll(/(?:^|\n)\s*var\s+(\w+)\b/g)].map((v) => v[1])
+        .filter((v) => new RegExp(`(?<![\\w.])${v}\\s*=(?!=)`).test(fns));
+    })();
+    const kindMemory = (scope) => memories.find((v) => new RegExp(`\\b${v}\\s*!=\\s*\\w+\\.kind\\b|\\b\\w+\\.kind\\s*!=\\s*${v}\\b`).test(scope)) ?? null;
 
     // A CAST THAT SPENDS A BANK. Flower Spiral's onStart is the shape:
     //
@@ -6549,12 +6587,29 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const healthSites = [];
       const alsoSites = [];
       let holdHealthSite = false;
+      // (A site refused for a memory of the script's own: the row's own entry
+      // then says that, not "no trigger rate" - `memory` on the refusal.)
+      let memoryHeld = false;
       for (let m; (m = re.exec(body)) && !rule;) {
         sites++;
+        if (memo?.step === step.stepId && memo.at === m.index) {
+          why ??= `${label} is played only for a skill other than the last one that played it - a memory of the `
+            + 'script\'s own, which this reader does not keep';
+          continue;
+        }
         const before = body.slice(0, m.index);
         const hookAt = before.lastIndexOf('function ');
         let hook = hookAt >= 0 ? /function\s+([A-Za-z0-9_]+)/.exec(before.slice(hookAt))?.[1] ?? null : null;
         let scope = enclosingBlock(before);
+        {
+          const mem = kindMemory(scope);
+          if (mem) {
+            why ??= `${label} is played only while the hitting skill's kind differs from ${mem}, a memory the script `
+              + 'sets as it goes, which this reader does not keep';
+            memoryHeld = true;
+            continue;
+          }
+        }
         // ONE indirection through onStep. Sunlight's shape: onInflictDamage
         // plays Steps.Trigger, and onStep - gated `s.kind == Steps.Trigger` -
         // plays Steps.Damage. The Damage step's real event is wherever Trigger
@@ -7046,6 +7101,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           kind: offBuild ? 'off in this build' : gated ? 'gated off' : 'no rate',
           cause: sites > 0 && unraisedSites === sites ? 'unraised-hook' : null,
           why: why ?? `${label} is played only from script, and nothing in the row says when`,
+          ...(memoryHeld ? { memory: true } : {}),
         });
       }
       // Each health-conditioned site is a rider of its own: the same step,
