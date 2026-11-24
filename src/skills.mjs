@@ -8229,8 +8229,57 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
       return trig;
     };
+    // ...AND A STEP ONLY A SCRIPT PLAYS, PLAYED ONLY BEHIND A STATUS THIS
+    // BUILD CANNOT PUT UP, applies nothing. Each `playStep(Steps.<it>)` is
+    // asked what Path 2 asks of an addStatus call (`deadDep`, below): does
+    // its guard wait on a status every applier of which is a talent the
+    // allocation does not hold. Divine Aura is the case: its Aura step (on
+    // Code) carries its +5 to both masteries, and its script plays it only on
+    // `s.status.kind == Skill.Priest_Talent_Ascendancy_Status`, a status the
+    // Ascendancy root alone applies - a build without the root held a buff it
+    // cannot have. Returns that status, or null where any site can play the
+    // step, where another row or a step chain could, or where the caller said
+    // nothing of the build.
+    const deadPlay = (st) => {
+      if (!st.id || !s?.script || (!talents && !runes)) return null;
+      const on = stepOnNames[st.on ?? -1] ?? null;
+      if (typeOf(s.id) !== 'Talent' && on !== 'Code' && on !== 'Trigger') return null;
+      if ((s.steps ?? []).some((o) => (o.props?.startSteps ?? []).some((e) => (e?.step ?? e) === st.id))) return null;
+      const body = liveScript(s.script);
+      if (/\bplay\w*Step\w*\s*\(\s*(?!Steps\.)[\w.]+\s*[,)]/.test(body)) return null;
+      const sites = [...body.matchAll(new RegExp('\\bplayStep\\s*\\(\\s*Steps\\.' + st.id + '\\b', 'g'))];
+      if (!sites.length) return null;
+      const alias = new Map();
+      SKILL_ALIAS.lastIndex = 0;
+      for (let m; (m = SKILL_ALIAS.exec(body));) alias.set(m[1], m[2]);
+      let dead = null;
+      for (const m of sites) {
+        const dep = statusDepsOf(enclosingBlock(body.slice(0, m.index)), alias)
+          .find((d) => canApply(d, { talents, runes, own: skillId }) === false);
+        if (!dep) return null;
+        dead ??= dep;
+      }
+      const named = new RegExp('\\bSteps\\.' + st.id + '\\b');
+      for (const o of cdb.lines('skill')) {
+        if (o.id !== s.id && o.script?.includes(s.id) && named.test(liveScript(o.script))) return null;
+      }
+      return dead;
+    };
     for (const st of s?.steps ?? []) {
       if (!stepLives(st)) continue;
+      {
+        const dead = deadPlay(st);
+        if (dead) {
+          for (const id of [st.props?.status?.ref, ...(st.effects ?? []).map((e) => e.status)].filter(Boolean)) {
+            unmetDeps.push({
+              from: skillId, status: id, needs: dead, stepId: st.id,
+              name: skills.get(id)?.texts?.name ?? id,
+              needsName: skills.get(dead)?.texts?.name ?? dead,
+            });
+          }
+          continue;
+        }
+      }
       const ref = st.props?.status?.ref;
       if (ref) {
         const on = stepOnNames[st.on ?? -1] ?? null;

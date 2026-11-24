@@ -2307,6 +2307,10 @@ const commands = {
     }
     console.log(f.bold('AUGMENTS'));
     console.log(f.augmentBlock(s.engine, res.loadout, { pinnedAug: pins.pinnedAug }) + '\n');
+    // A sigil the search would not offer, one line each, and why (optimize.mjs
+    // `sigilWithheld`): a filter you cannot see is a filter you cannot check.
+    for (const w of res.sigils?.withheld ?? []) console.log(f.dim(`  ${w.why}`));
+    if (res.sigils?.withheld?.length) console.log('');
     if (res.talentAlloc) {
       console.log(f.bold('TALENTS'));
       console.log(f.talentBlock(s.engine, res.loadout, res.talentAlloc, res.talentCoverage,
@@ -2357,6 +2361,8 @@ const commands = {
         },
         // What the infusion search was allowed to do, so --build reproduces it.
         infusionSearch: { offered: res.infusion.offered, stat: res.infusion.statPolicy },
+        // ...and the sigils it withheld from a socket it searched, with why.
+        withheldSigils: res.sigils?.withheld ?? [],
         build: res.loadout,
         // The sets the build wears and each piece's bonus line, as the engine
         // attached them: {sets: [{id, name, pieces, slots, rank, title,
@@ -3076,6 +3082,8 @@ const commands = {
       }) + '\n');
       console.log(f.bold('AUGMENTS'));
       console.log(f.augmentBlock(s.engine, k.res.loadout, { pinnedAug: new Set() }) + '\n');
+      for (const w of k.res.sigils?.withheld ?? []) console.log(f.dim(`  ${w.why}`));
+      if (k.res.sigils?.withheld?.length) console.log('');
       if (k.res.talentAlloc) {
         console.log(f.bold('TALENTS'));
         console.log(f.talentBlock(s.engine, k.res.loadout, k.res.talentAlloc, k.res.talentCoverage) + '\n');

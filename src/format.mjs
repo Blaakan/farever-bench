@@ -318,9 +318,13 @@ export function augmentBlock(engine, loadout, { pinnedAug = new Set() } = {}) {
         const nonTree = (aug.skills ?? []).filter((sk) => !tree.byId.has(sk));
         if (granted.length) {
           effect = granted.map((sk) => {
-            const rv = engine.talents.readableValue(sk, 1);
+            // Read with the rest of the tree, as the fight reads it: a node
+            // whose effect waits on another's status is worth nothing without
+            // it (Divine Aura without the Ascendancy root).
+            const rv = engine.talents.readableValue(sk, 1, { have: new Set([...Object.keys(loadout.talents ?? {}), ...granted]) });
             const name = tree.byId.get(sk).name;
             if (rv.readable) return dim(`grants ${name} - ${rv.kind}`);
+            if (rv.needs?.length) return warn(`grants ${name} - ${rv.kind}`);
             // `readableValue` looks for an affix, an effect or a status. A node
             // whose whole payload is a MECHANIC has none of those and is still
             // scored - Surge of Violence arms a next-cast register - so asking
@@ -539,10 +543,13 @@ export function talentBlock(engine, loadout, alloc, cov, { verbose = true } = {}
   const tree = T.treeFor(loadout.class);
   const granted = new Set(alloc.granted ?? []);
   const blind = new Set(alloc.blind ?? []);
+  // Each node read with the rest of the allocation, as the fight prices it:
+  // one whose effect waits on another node's status gives nothing without it.
+  const have = new Set(Object.keys(loadout.talents ?? {}));
 
   const rows = Object.entries(loadout.talents ?? {}).map(([id, rank]) => {
     const n = tree.byId.get(id);
-    const v = T.readableValue(id, rank);
+    const v = T.readableValue(id, rank, { have });
     const cap = v.maxPoints;
     return [
       "  " + (n?.tier ?? "-"),
@@ -561,7 +568,8 @@ export function talentBlock(engine, loadout, alloc, cov, { verbose = true } = {}
       // was already playing.
       v.readable ? (affixSummary(v.affixes) || v.kind)
         : engine.plan.empowermentIds(1).has(id) ? dim(engine.plan.empowermentLabel(id) ?? "a next-cast register")
-          : dim("nothing readable"),
+          : v.needs?.length ? warn(v.kind)
+            : dim("nothing readable"),
     ];
   });
 

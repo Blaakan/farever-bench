@@ -3543,6 +3543,123 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- a sigil into a tree the client shuts ------------------------------------
+// A DemonSigil hands its tier-4 node over with no point, and on build 26790459
+// three of each class's six grant a node of a tree whose root the client shuts
+// (props.talent.feature Development). Whether the server honours such a grant
+// is not on the client (an item's skills reach the hero in
+// st.Equipment.refreshAllItemSkills, empty there), and one of them, Divine
+// Aura, plays its buff only on a status that only its tree puts up: the
+// default Priest plan wore it, priced at +5 to both masteries. So the search
+// offers such a sigil only with --include-all or a pin, says why for each one
+// it holds back, and a node whose effect waits on a status the allocation
+// cannot put up reads, and is priced, as nothing.
+group('a sigil whose node sits in a tree the client shuts is withheld from the search with why, offered again by --include-all or a pin, and its node is worth what the allocation gives it');
+if (on) try {
+  const engine = createEngine({ quiet: true });
+  const T = engine.talents;
+  const { cat } = engine;
+  const cap = Math.floor(cdb.constant('MaxLevel'));
+  const cls = cat.classes.find((c) => c.unit === 'Priest');
+  const tree = T.treeFor('Priest');
+  // The Priest's sigils, by the tree of the node each grants, off the data.
+  const sigils = cdb.lines('item').filter((it) => it.type === 'AugmentDemonSigil')
+    .map((it) => ({ id: it.id, node: (it.skills ?? []).map((s) => s?.skill ?? s).find((s) => tree.byId.has(s)) }))
+    .filter((x) => x.node);
+  const behindGate = (node) => tree.trees[tree.byId.get(node).tree].gate.open !== true || T.gateOf(node).open !== true;
+  const shut = sigils.filter((x) => behindGate(x.node)), open = sigils.filter((x) => !behindGate(x.node));
+  ok(`premise: the Priest's sigils grant nodes of an open tree (${open.length}) and of a shut one (${shut.length})`,
+    open.length > 0 && shut.length > 0, sigils.map((x) => `${x.id}:${x.node}`).join(', '));
+
+  // 1. Divine Aura's script plays the step that carries its buff only on a
+  //    status that only its own tree applies. Inside the walk - which cannot
+  //    open that tree - it gives nothing and says what it waits on; with the
+  //    tree's root held it gives the buff's +5 to both masteries. The fight
+  //    prices it the same way.
+  const aura = 'Priest_Talent_DivineAura';
+  const auraSigil = shut.find((x) => x.node === aura)?.id ?? null;
+  ok('premise: a sigil grants Divine Aura, a node of a shut tree', !!auraSigil, JSON.stringify(shut));
+  if (auraSigil) {
+    const walk = T.suggest('Priest', { level: cap }).ranks;
+    const root = tree.trees[tree.byId.get(aura).tree].root;
+    const without = T.readableValue(aura, 1, { have: new Set([...Object.keys(walk), aura]) });
+    const withRoot = T.readableValue(aura, 1, { have: new Set([...Object.keys(walk), aura, root]) });
+    const waits = without.needs?.[0]?.needs ?? null;
+    ok('Divine Aura in the walk gives nothing, and names the status it waits on - one only its tree applies',
+      !without.readable && !without.affixes.length && !without.granted.length && !!waits
+        && without.kind === `nothing without ${without.needs[0].needsName}` && T.treeNamed('Priest', aura).includes(waits),
+      JSON.stringify({ kind: without.kind, needs: without.needs, named: T.treeNamed('Priest', aura) }));
+    ok('...and with its tree\'s root held, the buff\'s +5 to both masteries', withRoot.readable
+      && ['PhysicalMastery', 'MagicMastery'].every((a) => withRoot.affixes.some((x) => x.target?.attribute === a && x.val === 5)),
+      JSON.stringify(withRoot.affixes.map((x) => [x.target?.attribute, x.val])));
+    const l = emptyLoadout(cat, 'Priest', cap);
+    const w = cat.candidates('Slot_Weapon1', { aptitude: cls.aptitude, charLevel: cap })[0];
+    l.gear.Slot_Weapon1 = { item: w.item.id, rarity: w.rarity, stars: 3, level: cap };
+    engine.plan.pruneSelection(l);
+    const sheetWith = (talents) => engine.evaluate({ ...l, talents }, { target: engine.combat.foe('boss', cap), rank: 3 }).sheet;
+    const base = sheetWith(walk), plus = sheetWith({ ...walk, [aura]: 1 }), rooted = sheetWith({ ...walk, [aura]: 1, [root]: 1 });
+    ok('the fight prices Divine Aura in the walk at nothing, and at +5 to both masteries once its root is held',
+      ['PhysicalMastery', 'MagicMastery'].every((a) => (plus.get(a) ?? 0) === (base.get(a) ?? 0) && (rooted.get(a) ?? 0) - (base.get(a) ?? 0) === 5),
+      ['PhysicalMastery', 'MagicMastery'].map((a) => `${a} ${base.get(a)} / ${plus.get(a)} / ${rooted.get(a)}`).join(', '));
+  }
+
+  // 2. The search, at the cap, every combat slot pinned: a main hand and a
+  //    head piece with a DemonSigil socket, the socket left to it.
+  const head = cat.candidates('Slot_Head', { aptitude: cls.aptitude, charLevel: cap }).find((c) => cat.socketsFor(c.item).includes('AugmentDemonSigil'));
+  ok('premise: a head piece the Priest can wear hosts a DemonSigil socket', !!head);
+  const key = 'Slot_Head/AugmentDemonSigil';
+  const search = (extra = {}, seedSigil = null) => {
+    const l = emptyLoadout(cat, 'Priest', cap);
+    const w = cat.candidates('Slot_Weapon1', { aptitude: cls.aptitude, charLevel: cap })[0];
+    l.gear.Slot_Weapon1 = { item: w.item.id, rarity: w.rarity, stars: 3, level: cap };
+    l.gear.Slot_Head = { item: head.item.id, rarity: head.rarity, stars: cat.maxStars(head.item, head.rarity), level: cap };
+    if (seedSigil) l.augments[key] = seedSigil;
+    engine.plan.pruneSelection(l);
+    return optimize(engine, { loadout: l, goal: 'dps', target: engine.combat.foe('boss', cap), rank: 3, restarts: 1,
+      pinnedGear: new Set(cat.combatSlots().map((s) => s.id)), ...extra });
+  };
+  if (head) {
+    const plain = search();
+    const took = plain.loadout.augments[key] ?? null;
+    ok('the search fills the socket with a sigil whose node sits in an open tree, and the node is granted',
+      open.some((x) => x.id === took && plain.talentAlloc?.granted?.includes(x.node)), `${took}: ${JSON.stringify(plain.talentAlloc?.granted)}`);
+    const said = (x) => plain.sigils?.withheld?.find((w) => w.id === x.id)?.why ?? '';
+    ok(`...withholds the ${shut.length} whose node sits in a shut tree, one sentence each: the node, its tree, the gate, that the grant is the server's, and what offers it`,
+      shut.every((x) => new RegExp(`withheld: it grants ${tree.byId.get(x.node).name}, a node of the ${tree.trees[tree.byId.get(x.node).tree].name} tree, whose root this build shuts \\(props\\.talent\\.feature Development\\)`).test(said(x))
+        && /Whether the server honours that grant is not in the client/.test(said(x)) && /--include-all, or a pin of the socket, offers it$/.test(said(x)))
+        && plain.sigils.withheld.length === shut.length,
+      shut.map(said).join(' | '));
+    ok('...and offers every other', open.every((x) => plain.sigils.offered.includes(x.id)) && !shut.some((x) => plain.sigils.offered.includes(x.id)),
+      JSON.stringify(plain.sigils?.offered));
+    // --include-all, the way the command line sets it (on the catalog), and
+    // a spec's includeUnreleased (the UI's): every one offered, none withheld.
+    cat.setIncludeUnreleased(true);
+    let all;
+    try { all = search(); } finally { cat.setIncludeUnreleased(false); }
+    const all2 = search({ includeUnreleased: true });
+    ok('with --include-all the withheld sigils are offered again, and nothing is withheld',
+      [all, all2].every((r) => sigils.every((x) => r.sigils.offered.includes(x.id)) && r.sigils.withheld.length === 0),
+      JSON.stringify([all.sigils, all2.sigils].map((s) => ({ offered: s.offered.length, withheld: s.withheld.length }))));
+    if (auraSigil) {
+      // A pin of the socket holds a withheld sigil, and its node is granted
+      // and priced as what the allocation gives it; a seed that only wears one
+      // in a socket the search fills does not keep it.
+      const pinned = search({ pinnedAug: new Set([key]) }, auraSigil);
+      const minus = { ...(pinned.loadout.talents ?? {}) };
+      delete minus[aura];
+      const bare = engine.evaluate({ ...pinned.loadout, talents: minus }, { target: engine.combat.foe('boss', cap), rank: 3 }).sheet;
+      ok('a pin of the socket holds the sigil, and its node is granted - priced as nothing without what its tree puts up',
+        pinned.loadout.augments[key] === auraSigil && pinned.talentAlloc?.granted?.includes(aura) && minus !== pinned.loadout.talents
+          && ['PhysicalMastery', 'MagicMastery'].every((a) => (pinned.evaluation.sheet.get(a) ?? 0) === (bare.get(a) ?? 0)),
+        `${pinned.loadout.augments[key]}: ${JSON.stringify(pinned.talentAlloc?.granted)}; `
+          + ['PhysicalMastery', 'MagicMastery'].map((a) => `${a} ${pinned.evaluation.sheet.get(a)} vs ${bare.get(a)} without it`).join(', '));
+      const seeded = search({}, auraSigil);
+      ok('a seed that wears a withheld sigil in a socket the search fills does not keep it',
+        seeded.loadout.augments[key] !== auraSigil && !seeded.talentAlloc?.granted?.includes(aura), `${seeded.loadout.augments[key]}`);
+    }
+  }
+} catch (e) { crashed(e); }
+
 // --- the talent rule is the body it was read from ----------------------------
 // src/talents.mjs transcribes five functions of the client ("THE RULE"). The
 // citations put them in the drift scan, but a body is compared there only

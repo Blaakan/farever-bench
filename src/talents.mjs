@@ -81,6 +81,7 @@
 // ---------------------------------------------------------------------------
 
 import { releaseStatusOpens } from './sources.mjs';
+import { ADD_STATUS, SKILL_ALIAS, liveScript } from './skills.mjs';
 
 // ---------------------------------------------------------------------------
 // THE RULE is the client's, transcribed from its bytecode and cited by name,
@@ -235,7 +236,74 @@ export function talentTreeReader(cdb) {
     return t;
   }
 
-  return { branchNames, maxPointsOf, gateOf, treeFor };
+  // The items that hand a node over with no point, by the node: every item
+  // row whose skills list it - on every build read, a DemonSigil and its one
+  // tier-4 node. So a node of a tree whose root the client shuts is not out
+  // of every character's reach: a sigil can hand it over. Whether the server
+  // honours a grant into a shut tree is not on the client - an item's skills
+  // reach the hero in st.Equipment.refreshAllItemSkills@10520, which is
+  // empty here (one op, `ret`) - so it is settled in game.
+  let grantIdx = null;
+  function grantedBy(skillId) {
+    if (!grantIdx) {
+      grantIdx = new Map();
+      for (const it of cdb.lines('item')) {
+        for (const s of it.skills ?? []) {
+          const id = typeof s === 'string' ? s : s?.skill;
+          if (!id) continue;
+          if (!grantIdx.has(id)) grantIdx.set(id, []);
+          if (!grantIdx.get(id).includes(it.id)) grantIdx.get(id).push(it.id);
+        }
+      }
+    }
+    return grantIdx.get(skillId) ?? [];
+  }
+
+  // What a node names that only its own tree brings: the tree's root, and
+  // each status that nodes of the tree put up (addStatus, setStatus,
+  // enforceStatus, through a `var X = Skill.Y` alias too, or a step) and no
+  // other row does, the node itself included - read in the node's script and
+  // in the refs its text names. A node handed over while its tree is shut may
+  // do nothing without them: Divine Aura plays its aura on
+  // Priest_Talent_Ascendancy_Status, which the Ascendancy root and Ascendant
+  // Crusader apply and nothing else does.
+  let applierIdx = null;
+  const appliedBy = (row) => {
+    const out = new Set();
+    const body = liveScript(row?.script ?? '');
+    const alias = new Map([...body.matchAll(new RegExp(SKILL_ALIAS.source, 'g'))].map((m) => [m[1], m[2]]));
+    for (const m of body.matchAll(new RegExp(ADD_STATUS.source, 'g'))) {
+      const id = skills.has(m[2]) ? m[2] : alias.get(m[2]);
+      if (id) out.add(id);
+    }
+    for (const st of row?.steps ?? []) {
+      if (st.props?.status?.ref) out.add(st.props.status.ref);
+      for (const e of st.effects ?? []) if (e.status) out.add(e.status);
+    }
+    return out;
+  };
+  function treeNamed(unitId, skillId) {
+    const tree = treeFor(unitId);
+    const n = tree.byId.get(skillId);
+    if (!n || n.skill === n.root) return [];
+    if (!applierIdx) {
+      applierIdx = new Map();
+      for (const row of cdb.lines('skill')) {
+        for (const id of appliedBy(row)) {
+          if (!applierIdx.has(id)) applierIdx.set(id, new Set());
+          applierIdx.get(id).add(row.id);
+        }
+      }
+    }
+    const own = new Set(tree.trees[n.tree].nodes.map((x) => x.skill));
+    const put = new Set([...own].flatMap((id) => [...appliedBy(skills.get(id))]));
+    const only = [n.root, ...[...put].filter((id) => [...(applierIdx.get(id) ?? [])].every((by) => own.has(by) && by !== skillId))];
+    const row = skills.get(skillId);
+    const text = `${liveScript(row?.script ?? '')} ${Object.values(row?.texts?.refs ?? {}).join(' ')}`;
+    return only.filter((id) => new RegExp(`(?<![A-Za-z0-9_])${id}(?![A-Za-z0-9_])`).test(text));
+  }
+
+  return { branchNames, maxPointsOf, gateOf, treeFor, grantedBy, treeNamed };
 }
 
 /**
@@ -246,7 +314,7 @@ export function talentTreeReader(cdb) {
  */
 export function talentRules(cdb) {
   const skills = cdb.byId('skill');
-  const { maxPointsOf, gateOf, treeFor, branchNames } = talentTreeReader(cdb);
+  const { maxPointsOf, gateOf, treeFor, branchNames, grantedBy, treeNamed } = talentTreeReader(cdb);
   const thresholds = cdb.constantFloats('Talents_TierThresholds');
   const unlockLevel = cdb.constant('UnlockLevel_Talents');
   const maxLevel = cdb.constant('MaxLevel');
@@ -384,7 +452,7 @@ export function talentRules(cdb) {
     thresholds, unlockLevel, maxLevel, branchNames,
     pointsAt, pointsAtCap: pointsAt(maxLevel),
     maxPointsOf, gateOf, tierThreshold, pointsBelow, rootBranch,
-    treeFor, illegalAllocation,
+    treeFor, illegalAllocation, grantedBy, treeNamed,
   };
 }
 
@@ -467,10 +535,15 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       const types = (skills.get(id)?.props?.status?.types ?? []).map((x) => x.type);
       return !types.length || types.includes('Buff');
     };
+    // ...and a Status step the node's script plays only behind a status the
+    // allocation cannot put up grants nothing: `statusesOf` names those steps
+    // in its unmet dependencies, which `needs` below reports. Divine Aura,
+    // without the Ascendancy root, was +5 to both masteries.
+    const deadSteps = new Set((statuses.unmetDeps ?? []).filter((d) => d.stepId).map((d) => d.stepId));
     const granted = [
       ...(s?.props?.subskills ?? []).map((x) => x.skill),
       ...(s?.steps ?? [])
-        .filter((st) => st.props?.status?.ref && isBuff(st.props.status.ref))
+        .filter((st) => st.props?.status?.ref && isBuff(st.props.status.ref) && !deadSteps.has(st.id))
         .map((st) => st.props.status.ref),
     ].filter((x, i, arr) => x && arr.indexOf(x) === i);
     // A talent has no cast, so a damage step it declares is very often an
@@ -637,7 +710,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     const unraised = new Set((prof?.scripted?.length
       ? plan.scriptedRiders(skillId, prof, { rank, talents: have }).refused : [])
       .filter((r) => r.cause === 'unraised-hook').map((r) => r.step));
-    const inert = (st) => unraised.has(st.stepId) || plan.stepIsDead(skillId, st.stepId);
+    const inert = (st) => unraised.has(st.stepId) || plan.stepIsDead(skillId, st.stepId) || deadSteps.has(st.stepId);
     // What this node WOULD have given if another one were taken. Kept out of
     // `readable` - it is worth nothing in this build - but carried so the
     // output can say why rather than printing a blank beside a node whose text
@@ -1299,5 +1372,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     // The points at the cap, for display - every budget is `pointsAt` the
     // level asked about - and each node's release gate.
     pointsAtCap: rules.pointsAtCap, maxLevel: rules.maxLevel, gateOf, maxPointsOf,
+    // Which items hand a node over, and what a node names that only its
+    // own tree brings (talentTreeReader).
+    grantedBy: rules.grantedBy, treeNamed: rules.treeNamed,
   };
 }
