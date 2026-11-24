@@ -3279,11 +3279,25 @@ const dayOf = (d) => (d ? String(new Date(d).toISOString()).slice(0, 10) : '?');
 const short12 = (sha) => (sha ? String(sha).slice(0, 12) : 'n/a');
 
 // What the game wrote at its last launch. game.log is rewritten every launch:
-// it opens with the Steam branch the client says it runs on - which the client
-// maps to the server branch it plays ($Main.getServerBranch), so what was
-// captured then is evidence about that branch's game - and later says which
-// realm it connected to. Only those two lines are read: the same file names
-// the account and the character, and nothing else of it is kept.
+// it opens with the Steam branch the client runs on - which the client maps
+// to the server branch it plays, so what was captured then is evidence about
+// that branch's game - and later says which realm it connected to. Only those
+// two lines are read: the same file names the account and the character, and
+// nothing else of it is kept.
+//
+// THE BRANCH LINE AS THE CLIENT WRITES IT (read on this install's bytecode,
+// PTR build 26790459): $Main.get_steamBetaName@23531 traces "On Steam branch "
+// plus what steam.$Api.getCurrentBetaName@24124 returns - null when the native
+// gives no name, as Steam's GetCurrentBetaName does off a beta - and
+// $String.__add__@22 prints a null operand as the string "null". The client
+// takes that null for its default branch: $Main.get_branchName@23532 names it
+// "MAIN", which $Main.getServerBranch@18074 plays as the server's "live"
+// (public-test-branch is its "beta"). So a logged "null" is the PUBLIC branch:
+// it is read as `public`, with `logged: 'null'` kept beside it; any other name
+// stands as written, and a log with no such line says nothing (null). The
+// realm is the last "Change realmId to:" that names one:
+// lib.$Network.setRealmId@17752 builds its line the same way, and a connect
+// that fails sets the realm to null (MenuApp.hx:77), which is no realm.
 export function readClientLog(gameDir) {
   const p = join(gameDir, 'game.log');
   let st;
@@ -3291,9 +3305,10 @@ export function readClientLog(gameDir) {
   if (!st.isFile()) return null;
   let text;
   try { text = readFileSync(p).subarray(0, 4 * 1024 * 1024).toString('utf8'); } catch { return null; }
-  const branch = /\[Main\] On Steam branch ([A-Za-z0-9_.-]+)/.exec(text)?.[1] ?? null;
-  const realm = [...text.matchAll(/\[Network\] Change realmId to: ([A-Za-z0-9_.-]+)/g)].pop()?.[1] ?? null;
-  return { at: st.mtime.toISOString(), branch, realm };
+  const logged = /\[Main\] On Steam branch ([A-Za-z0-9_.-]+)/.exec(text)?.[1] ?? null;
+  const branch = logged === 'null' ? 'public' : logged;
+  const realm = [...text.matchAll(/\[Network\] Change realmId to: ([A-Za-z0-9_.-]+)/g)].map((m) => m[1]).filter((r) => r !== 'null').pop() ?? null;
+  return { at: st.mtime.toISOString(), branch, ...(logged === 'null' ? { logged } : {}), realm };
 }
 
 // The record tools/custody.mjs leaves in a copy: which build, branch and
@@ -3486,7 +3501,9 @@ export function installLines(identity, { meta = null, levelsSha = null, gameDir 
   if (!c) lines.push(['dim', `           no game.log here${id.source === 'custody' || id.source === 'folder' ? ' (a copy leaves the logs out)' : ''}, so nothing here says which branch the client last ran on`]);
   else {
     const other = c.branch && id.branch && c.branch !== id.branch;
-    lines.push([other ? 'warn' : 'dim', `           the client last ran ${dayOf(c.at)} on Steam branch ${c.branch ?? '(not said)'}${c.realm ? `, realm ${c.realm}` : ''} (game.log)`
+    // The public branch is logged as "null" (readClientLog): said as both.
+    const branch = c.branch == null ? '(not said)' : c.logged === 'null' ? `${c.branch} (no beta: game.log logs 'null')` : c.branch;
+    lines.push([other ? 'warn' : 'dim', `           the client last ran ${dayOf(c.at)} on Steam branch ${branch}${c.realm ? `, realm ${c.realm}` : ''}${c.logged ? '' : ' (game.log)'}`
       + (other ? ` - another branch than the one installed now: whatever was captured on that launch is the ${c.branch} branch's game` : '')]);
   }
   return lines;
@@ -4071,8 +4088,9 @@ const sameBuild = (a, b) => !!a && !!b && ['cdbSha', 'bootSha', 'steamBuild', 'b
 // ($Main.getServerBranch: public-test-branch plays the server's `beta`, which
 // opens Beta-status content and changes loot), and its server-only rules are
 // that server's. So evidence settles an item for a LIVE acceptance only when
-// it was made on the public branch: game.log's last launch where it said, the
-// installed branch otherwise; null when neither was read.
+// it was made on the public branch: game.log's last launch where it said (on
+// the public branch the client logs "null", which readClientLog reads as
+// `public`), the installed branch otherwise; null when neither was read.
 export const settledBranch = (s) => s?.client?.branch ?? s?.build?.branch ?? null;
 // Settled on evidence (a model item settles on its note, and has none).
 const onEvidence = (e) => e?.kind === 'server-only' || (e?.needs ?? 'model') !== 'model';
@@ -4380,11 +4398,13 @@ export function settleItem(log, key, { note, evidence = null, fp, build = null, 
   if (moved.length) throw new Error(`${key}: what it was raised on has moved since (${moved.map((p) => p.join('.')).join(', ')}) - a check made now is of rows it was not raised on; the drift lists the change, and the next --accept carries it onto the rows as they are then, with its need kept`);
   if (!note || !String(note).trim()) throw new Error(`${key}: a settlement is recorded with a note - what was checked, and the verdict`);
   const settled = { at, note: String(note).trim(), build };
-  if (client?.branch) settled.client = { branch: client.branch, realm: client.realm ?? null };
+  // The client's branch as readClientLog read it - and, where the log wrote
+  // "null" for the public branch, what it wrote.
+  if (client?.branch) settled.client = { branch: client.branch, ...(client.logged ? { logged: client.logged } : {}), realm: client.realm ?? null };
   if (onEvidence(e)) {
     if (!evidence) throw new Error(`${key}: ${e.kind === 'server-only' ? 'a server-only rule' : `an item that needs ${e.needs === 'sheet' ? 'a SHEET check' : 'an in-game log'}`} is settled on evidence from this build, not on a note: --evidence <a bench verify --json output of a capture made on it>`);
     if (client?.branch && build?.branch && client.branch !== build.branch) {
-      throw new Error(`${key}: the client last ran on the ${client.branch} branch${client.realm ? ` (realm ${client.realm})` : ''}, not on the ${build.branch} branch installed now (game.log) - what it captured on that launch is that branch's game, not evidence about this install`);
+      throw new Error(`${key}: the client last ran on the ${client.branch} branch${client.logged ? ` (game.log logs '${client.logged}')` : ''}${client.realm ? ` (realm ${client.realm})` : ''}, not on the ${build.branch} branch installed now (game.log) - what it captured on that launch is that branch's game, not evidence about this install`);
     }
     if (accepted?.verdict === 'live' && settledBranch(settled) !== 'public') {
       throw new Error(`${key}: the acceptance in force is of the live build, and this is ${offBranchWhy(settled)}`);

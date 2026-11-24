@@ -22202,6 +22202,105 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: the branch line the client writes on the public branch -------------
+// Off a beta the client logs "On Steam branch null": it traces Steam's current
+// beta name, which is none on the default branch, and the string concatenation
+// prints a missing operand as "null" - and it plays that default as the
+// server's live branch (the citations are at src/drift.mjs readClientLog, read
+// on this install's bytecode). Read as a branch named "null", every live
+// install warned that its client had run another branch, and every in-game,
+// SHEET and server-only settlement made on it was refused.
+group('drift: on the public branch the client logs its Steam branch as \'null\', read as public - a live install\'s own capture settles, and nothing calls it another branch\'s');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-nullbranch-'));
+  try {
+    const clientLog = (game, lines) => writeFileSync(join(game, 'game.log'), [...lines, ''].join('\r\n'));
+    const BRANCH = (b) => `[GAME] 1.406    [Main] On Steam branch ${b}`;
+    const REALM = (r) => `[GAME] 19.72    [Network] Change realmId to: ${r}`;
+    const USER = '[GAME] 1.488    [Main] user: User#S0000000(Somebody)';
+    const LIVE = { branch: 'public', buildid: '26297974', previewBuild: null };
+    const live = steamFixture(join(dir, 'live'), LIVE);
+    clientLog(live.game, [BRANCH('null'), USER, REALM('live-eu')]);
+    const id = drift.installIdentity(live.game);
+    ok('a live install whose game.log says "On Steam branch null": the client ran the public branch, and what it logged is kept beside it',
+      id.verdict === 'live' && id.client?.branch === 'public' && id.client.logged === 'null' && id.client.realm === 'live-eu' && !JSON.stringify(id.client).includes('Somebody'),
+      JSON.stringify(id.client));
+    const lines = drift.installLines(id);
+    ok('...and the report says so on a dim line - no warning that the client ran another branch',
+      lines.every(([lv]) => lv !== 'warn') && lines.some(([lv, t]) => lv === 'dim' && /on Steam branch public \(no beta: game\.log logs 'null'\), realm live-eu$/.test(t))
+        && !lines.some(([, t]) => /another branch|null branch/.test(t)), lines.map(([lv, t]) => `[${lv}] ${t}`).join('\n'));
+
+    // The ledger on that install, accepted live: an in-game item and a
+    // server-only rule, and a verify --json of a capture made on this build
+    // that judges both within the bar.
+    const report = [{ name: 'applyDamage', cached: 4914, state: 'STUB', qualified: 'ent.Unit.applyDamage', stub: { thrown: '!isServer' }, at: ['src/damage.mjs:18'] }];
+    const fpOf = (identity, at) => ({
+      at, cdbSha: 'cdbL', bootSha: 'bootL', steam: drift.steamRecordOf(identity),
+      sheets: { skill: { S1: 'r1' } }, core: { skill: { S1: 'c1' } }, scripts: { S1: 's1' },
+      citations: { 'applyDamage@4914': { findex: 4914, qualified: 'ent.Unit.applyDamage', ops: 3, shape: 'x', stub: { thrown: '!isServer' } } },
+    });
+    const work = [{ kind: 'script-changed', id: 'S1', needs: 'in-game', why: 'its script changed - a dummy session' }];
+    const meta = { cdbSha: 'cdbL', bootSha: 'bootL' };
+    const boot = { bytes: 1234, mtimeMs: 1795000000000 };
+    const line = (lid) => ({ id: lid, status: 'BOTH', verdict: 'MATCH', liveHits: 40, liveMean: 100, modelMean: 100.4, bar: { id: lid, kind: 'mean', verdict: 'met', hits: 40, delta: 0.004, ci: [-0.003, 0.009] } });
+    const evidence = { file: 'v.json', text: JSON.stringify({ captureEra: { onThisBuild: true, reason: 'recorded on this build', boot }, rows: [line('S1')],
+      accuracy: { bar: { perHit: 0.01, confidence: 0.95, provisional: true }, verdict: 'met', perHit: { delta: 0.004, ci: [-0.003, 0.009], hits: 40 } }, exercises: ['ent.Unit.applyDamage'] }) };
+    const ledgerOn = (identity) => {
+      const fp = fpOf(identity, '2026-12-05T00:00:00.000Z');
+      const build = drift.buildOf(meta, identity);
+      const log = { acceptances: [], items: {}, rereads: [] };
+      drift.recordAcceptance(log, { work, report, fp, at: fp.at, build });
+      const settle = (key) => { try { drift.settleItem(log, key, { note: 'a dummy session', evidence, fp, build, boot, client: identity.client, accepted: fp.steam, at: '2026-12-06T00:00:00.000Z' }); return null; } catch (x) { return x.message; } };
+      return { fp, build, log, settle };
+    };
+    const L = ledgerOn(id);
+    const r = [L.settle('script-changed:S1'), L.settle('server-only:ent.Unit.applyDamage')];
+    ok('settleItem takes the live install\'s own capture judged within the bar - an in-game line and a server-only rule - with its client as game.log said it, and records what was logged',
+      r.every((x) => x === null) && L.log.items['script-changed:S1'].settled?.client?.branch === 'public' && L.log.items['script-changed:S1'].settled.client.logged === 'null'
+        && L.log.items['server-only:ent.Unit.applyDamage'].settled?.client?.realm === 'live-eu', JSON.stringify(r));
+    const read = drift.owedItems(L.log, L.fp);
+    ok('...read back on the live install, neither is called another branch\'s, and both are settled', read.counts.offBranch === 0 && read.items.every((x) => !x.offBranch)
+      && read.counts.settled === 2 && read.counts.open === 0, JSON.stringify(read.counts));
+    const fp2 = { ...L.fp, at: '2026-12-07T00:00:00.000Z' };
+    const sum = drift.recordAcceptance(L.log, { work: [], report, fp: fp2, at: fp2.at, build: L.build });
+    ok('...and a live acceptance after it reopens nothing', sum.reopened.length === 0 && Object.values(L.log.items).every((e) => !e.reopened && e.settled), JSON.stringify(sum));
+
+    // The controls: another branch is still another branch.
+    const tested = steamFixture(join(dir, 'live-ran-ptr'), LIVE);
+    clientLog(tested.game, [BRANCH('public-test-branch'), REALM('beta-eu')]);
+    const idT = drift.installIdentity(tested.game);
+    const linesT = drift.installLines(idT);
+    ok('a live install whose client last ran public-test-branch still warns, and a capture made on that launch is refused',
+      idT.client.branch === 'public-test-branch' && !('logged' in idT.client)
+        && linesT.some(([lv, t]) => lv === 'warn' && /Steam branch public-test-branch, realm beta-eu \(game\.log\) - another branch than the one installed now/.test(t))
+        && /last ran on the public-test-branch branch \(realm beta-eu\), not on the public branch installed now/.test(ledgerOn(idT).settle('script-changed:S1') ?? ''),
+      linesT.map(([, t]) => t).join('\n'));
+    const ptr = steamFixture(join(dir, 'ptr'));
+    clientLog(ptr.game, [BRANCH('null'), REALM('live-eu')]);
+    const idP = drift.installIdentity(ptr.game);
+    const linesP = drift.installLines(idP);
+    ok('a PTR install whose game.log says null warns that the client ran the public branch, and a capture made on that launch is refused',
+      idP.verdict === 'preview' && idP.client.branch === 'public'
+        && linesP.some(([lv, t]) => lv === 'warn' && /Steam branch public \(no beta: game\.log logs 'null'\), realm live-eu - another branch than the one installed now: whatever was captured on that launch is the public branch's game/.test(t))
+        && /last ran on the public branch \(game\.log logs 'null'\) \(realm live-eu\), not on the public-test-branch branch installed now/.test(ledgerOn(idP).settle('script-changed:S1') ?? ''),
+      linesP.map(([, t]) => t).join('\n'));
+    const none = steamFixture(join(dir, 'unsaid'), LIVE);
+    clientLog(none.game, ['[GAME] 1.406    [DataTools] Using language en', REALM('live-eu')]);
+    const idN = drift.installIdentity(none.game);
+    ok('a game.log with no branch line says nothing of the branch: null, never public', idN.client?.branch === null && !('logged' in idN.client)
+      && drift.installLines(idN).some(([lv, t]) => lv === 'dim' && /on Steam branch \(not said\), realm live-eu \(game\.log\)/.test(t)), JSON.stringify(idN.client));
+    // A failed connect logs the realm the same way: "null" is no realm.
+    const failed = steamFixture(join(dir, 'realm'), LIVE);
+    clientLog(failed.game, [BRANCH('null'), REALM('live-eu'), REALM('null')]);
+    const onlyNull = steamFixture(join(dir, 'realm-null'), LIVE);
+    clientLog(onlyNull.game, [BRANCH('null'), REALM('null')]);
+    ok('the realm is the last one the client connected to: a "null" realm line, which a failed connect writes, is not one',
+      drift.installIdentity(failed.game).client.realm === 'live-eu' && drift.installIdentity(onlyNull.game).client.realm === null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: a changed formula is re-read before it is accepted ------------------
 // staleCitations looked at where a citation's function was, never at whether
 // its body was still the one read: a body CHANGED at its own findex never
@@ -22603,7 +22702,9 @@ if (on) try {
   const buildP = { cdbSha: 'cdbP', bootSha: 'bootP', steamBuild: '26790459', branch: 'public-test-branch' };
   const buildPub = { ...buildP, branch: 'public' };
   const onPtr = { branch: 'public-test-branch', realm: 'beta-eu' };
-  const onPublic = { branch: 'public', realm: 'eu' };
+  // What readClientLog makes of the client's line on the public branch, which
+  // logs no beta name: "On Steam branch null".
+  const onPublic = { branch: 'public', logged: 'null', realm: 'eu' };
   const settle = (log, key, o) => { try { drift.settleItem(log, key, { note: 'checked', evidence, fp: ptr, boot, at: '2026-12-02T00:00:00.000Z', ...o }); return null; } catch (x) { return x.message; } };
   const preview = () => {
     const log = { acceptances: [], items: {}, rereads: [] };
