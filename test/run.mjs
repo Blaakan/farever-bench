@@ -22914,8 +22914,8 @@ if (on) try {
       JSON.stringify(u('BaseMob')));
     ok('a heroic boss is a target, and one whose script alone moved is a note',
       u('Queen')?.needs === 'none' && /a heroic boss/.test(u('Queen').why) && /\(script only\)$/.test(u('Queen').why), JSON.stringify(u('Queen')));
-    ok('a foe nothing prices and nothing a player owns summons is a note',
-      u('Grunt')?.needs === 'none' && u('Grunt').role === 'foe' && /a foe - no target the model prices is it or inherits from it, and nothing a player owns summons it/.test(u('Grunt').why), JSON.stringify(u('Grunt')));
+    ok('a foe nothing prices and nothing a player owns summons is a note: not a target the model prices',
+      u('Grunt')?.needs === 'none' && u('Grunt').role === 'unpriced' && /not a target the model prices - none is it or inherits from it, and nothing a player owns summons it/.test(u('Grunt').why), JSON.stringify(u('Grunt')));
     // The same armour change on the base every target inherits: in-game.
     const armour = workList(diffFingerprints(buildFingerprint(older), buildFingerprint(world({ golem: false, mobArmour: 0.35 }))), world({ golem: false, mobArmour: 0.35 }), { oldCdb: older, srcDir: sdir });
     ok('...but an Armor line that moves on that base moves every target built on it: in-game',
@@ -22930,6 +22930,35 @@ if (on) try {
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }
+} catch (e) { crashed(e); }
+
+// --- drift: a unit nothing prices is not called a foe -------------------------
+// The preview build's two new punching bags and the ally dummy were routed as
+// "a foe": what they share with a foe is only that no target the model prices
+// is them or is built on them.
+group('drift: a unit no priced target is or is built on is said to be that - not a target the model prices - and never called a foe, training and ally dummies included');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (vit) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Bag_Slam' }, { id: 'Heal' }] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8')], lines: [
+        { id: 'BaseMob', stats: [{ attribute: 'Vitality', value: 1 }] },
+        { id: 'BaseHero', stats: [{ attribute: 'Vitality', value: 1 }] },
+        { id: 'PunchingBag', inherit: [{ ref: 'BaseMob' }], stats: [{ attribute: 'Vitality', multiplier: vit }] },
+        { id: 'PunchingBag_AOE', inherit: [{ ref: 'BaseMob' }], skills: [{ skill: 'Bag_Slam' }], stats: [{ attribute: 'Vitality', multiplier: vit }] },
+        { id: 'Dummy_Ally', inherit: [{ ref: 'BaseHero' }], skills: [{ skill: 'Heal' }], stats: [{ attribute: 'Vitality', multiplier: vit }] },
+      ] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+    ], customTypes: [],
+  }, { cdbSha: `unpriced-${vit}`, bootSha: null });
+  const older = world(1), newer = world(2);
+  const w = workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older });
+  const bags = ['PunchingBag', 'PunchingBag_AOE', 'Dummy_Ally'].map((id) => w.find((x) => x.id === id));
+  ok('a training dummy, one that casts and an ally dummy are each a note: not a target the model prices, role unpriced - and no unit item calls anything a foe',
+    bags.every((x) => x?.needs === 'none' && x.role === 'unpriced' && /: not a target the model prices - none is it or inherits from it/.test(x.why))
+      && !w.some((x) => /^unit-/.test(x.kind) && /\ba foe\b/.test(x.why)), JSON.stringify(bags));
 } catch (e) { crashed(e); }
 
 // --- drift: a priced target is routed by what the target reader reads ---------

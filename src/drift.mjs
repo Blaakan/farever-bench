@@ -3434,8 +3434,9 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // a unit with a heroic loot table (unit.props.heroicLootTable) whose Heroic
   // the level files do not hold shut (sources.mjs heroicOf, the gate the
   // `heroic` target is chosen behind) - and every unit one of those inherits
-  // from. Everything else is a foe the bench prices only when someone names it
-  // with --target, and then off the row as it stands.
+  // from. Every other unit - foes, and the training and ally dummies too - is
+  // one the bench prices only when someone names it with --target, and then
+  // off the row as it stands (role `unpriced`).
   let targetsMemo = null;
   const targets = () => {
     if (targetsMemo) return targetsMemo;
@@ -3613,7 +3614,8 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         }
         return ['in-game', `unit ${id}${unitName(id)}: ${t} - its mitigation is read from this row${added ? '' : ' and it moved'}: re-measure it on this build`, 'target'];
       }
-      return ['none', `unit ${id}${unitName(id)}: a foe - no target the model prices is it or inherits from it, and nothing a player owns summons it (\`--target ${id}\` reads its row as it stands)${said ? `; ${said}` : ''}`, 'foe'];
+      // Not "a foe": the training dummies and the ally dummy land here too.
+      return ['none', `unit ${id}${unitName(id)}: not a target the model prices - none is it or inherits from it, and nothing a player owns summons it (\`--target ${id}\` reads its row as it stands)${said ? `; ${said}` : ''}`, 'unpriced'];
     }
     // A move set is a player's when a weapon type names it (itemType.moveSet,
     // which the catalog reads) or a class does (unit.moveSetBase on the class
