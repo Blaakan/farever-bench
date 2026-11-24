@@ -22079,14 +22079,18 @@ if (on) try {
     for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
     mkdirSync(join(dir, 'model'), { recursive: true });
     const { prefabs: _committed, ...committed } = JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8'));
-    const now = buildFingerprint(cdb).prefabs;
+    // The stored side is this install's own fingerprint, so that the level
+    // files are all that differs: the committed one is the accepted build's,
+    // and on any other install its header reads "cdb CHANGED, boot CHANGED"
+    // and its schema items push the work item past the lines the list prints.
+    const { prefabs: now, ...here } = buildFingerprint(cdb);
     const heroic = Object.keys(now.gates).find((k) => k.endsWith(' heroicReleaseStatus') && releaseStatusOpens(now.gates[k]) === true);
     const row = heroic.slice(0, heroic.lastIndexOf(' '));
     const shut = /^5:(.*)$/.exec(now.statusEnum[`${row.split(':')[0]}@props.heroicReleaseStatus`])[1].split(',').find((x) => releaseStatusOpens(x) === false);
     const store = (fpObj) => writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(fpObj, null, 1) + '\n');
     const update = (argv) => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game, ...argv],
       { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
-    store({ ...committed, prefabs: { ...now, gates: { ...now.gates, [heroic]: shut } } });
+    store({ ...here, prefabs: { ...now, gates: { ...now.gates, [heroic]: shut } } });
     const a = update([]);
     ok('bench update prints a Heroic that moved in the level files alone: the header, the levels line, the dungeon by its game name, the work item among the model re-reads',
       a.status === 0 && /DRIFT since .*cdb same, boot same, level files CHANGED/.test(a.stdout)
@@ -22221,6 +22225,48 @@ if (on) try {
     [loneAdded, loneGone].every((x) => /nothing the search offers changes: no unit whose drops the reader gates by a Heroic stands in it, before or after/.test(x?.why ?? ''))
       && /what the search offers may change: .*its bosses cannot be named .*keeps no links of a boss to its dungeons/.test(blind?.why ?? ''),
     `${loneAdded?.why}\n${loneGone?.why}\n${blind?.why}`);
+} catch (e) { crashed(e); }
+
+// The levels line named each gate that moved and only counted the merchants'
+// lists and the levels, whose items sort after the schema's in the work list
+// - and on a real patch the schema items alone fill its twenty model lines:
+// against the September custody copy no moved merchant or level was printed
+// anywhere. Run as a command, on a sandbox whose stored fingerprint is this
+// install's with 25 schema columns, one merchant's list and one level set back.
+group('drift: bench update names every merchant\'s list and level that moved in the level files, whatever the work list cuts off');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-names-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const { prefabs: now, ...here } = buildFingerprint(cdb);
+    // Columns the work list makes model items of: none on a cosmetic path.
+    const COSMETIC = /(^|[@.])(visuals?|gfx|fxs?|sounds?|anims?|models?|prefabs?|icons?|colou?rs?|texts?|camRumble|bellFx|linkFx)([@.]|$)|^(gameTerm|color|icon|gameBeat|text|faction)([@.]|$)/i;
+    const plainCols = (s) => Object.keys(here.schema.sheets[s]).filter((c) => !COSMETIC.test(`${s}.${c}`));
+    const sheet = Object.keys(here.schema.sheets).find((s) => plainCols(s).length >= 25);
+    const dropped = plainCols(sheet).slice(0, 25);
+    const schema = { ...here.schema, sheets: { ...here.schema.sheets, [sheet]: Object.fromEntries(Object.entries(here.schema.sheets[sheet]).filter(([c]) => !dropped.includes(c))) } };
+    const shopKey = Object.keys(now.shops)[0];
+    const lv = Object.keys(now.levels)[0];
+    const lines = Number(now.shops[shopKey].split(':')[0]);
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...here, schema,
+      prefabs: { ...now, shops: { ...now.shops, [shopKey]: `${lines + 1}:000000000000` }, levels: { ...now.levels, [lv]: '1:000000000000' } } }, null, 1) + '\n');
+    const a = spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const shop = now.names[shopKey] ? `${now.names[shopKey]} (${shopKey})` : shopKey;
+    const printed = String(a.stdout).split('\n');
+    ok('the premise: the work list prints the 25 schema items first, and cuts the level files\' two',
+      a.status === 0 && printed.filter((l) => /^\s+\[model\] schema-column-added/.test(l)).length === 20 && !printed.some((l) => /^\s+\[model\] prefab-/.test(l)),
+      `exit ${a.status}: ${printed.filter((l) => /WORK LIST|\[model\]|more \(all/.test(l)).slice(0, 4).join(' | ')}${String(a.stderr).slice(0, 300)}`);
+    ok('...and the levels line names the merchant by its game name and the level, each with what moved',
+      printed.includes(`    ~ ${shop}  shop list ${lines + 1} -> ${lines} lines`) && printed.some((l) => l.startsWith(`    ~ ${lv}  1 -> `) && l.endsWith(' entries')),
+      printed.filter((l) => /levels|^\s{4}[~+-] /.test(l)).join('\n'));
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
 } catch (e) { crashed(e); }
 
 // A merchant's list that moved was said to be "each a source the search

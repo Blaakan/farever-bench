@@ -3951,6 +3951,25 @@ const commands = {
       for (const c of pd.gates.changed) console.log(`    ~ ${said(c.key)}  ${c.from} -> ${c.to}`);
       for (const c of pd.gates.added) console.log(`    + ${said(c.key)}  ${c.to}`);
       for (const c of pd.gates.removed) console.log(`    - ${said(c.key)}  (was ${c.from})`);
+      // ...and every merchant's list and every level that moved, by name: on a
+      // real patch the schema items alone fill the work list's twenty model
+      // lines, and none of these would be printed anywhere else.
+      const count = (v) => String(v ?? '').split(':')[0];
+      const shop = (key) => (pd.names?.[key] ? `${pd.names[key]} (${key})` : key);
+      for (const c of pd.shops.changed) {
+        console.log(`    ~ ${shop(c.key)}  shop list ${count(c.from) === count(c.to) ? `of ${count(c.to)} lines, other items, prices or levels` : `${count(c.from)} -> ${count(c.to)} lines`}`);
+      }
+      for (const c of pd.shops.added) console.log(`    + ${shop(c.key)}  shop list of ${count(c.to)} lines`);
+      for (const c of pd.shops.removed) console.log(`    - ${shop(c.key)}  shop list (was ${count(c.from)} lines)`);
+      for (const c of pd.levels.changed) console.log(`    ~ ${c.key}  ${count(c.from)} -> ${count(c.to)} entries`);
+      for (const c of pd.levels.added) console.log(`    + ${c.key}  ${count(c.to)} entries`);
+      for (const c of pd.levels.removed) console.log(`    - ${c.key}  (was ${count(c.from)} entries)`);
+      for (const k of pd.statusEnum.added) console.log(`    + ${k}  a release-status column`);
+      for (const k of pd.statusEnum.removed) console.log(`    - ${k}  a release-status column`);
+      for (const c of pd.statusEnum.changed) {
+        console.log(`    ~ ${c.col}  ${[c.casesAdded?.length ? `gained ${c.casesAdded.join(', ')}` : '', c.casesRemoved?.length ? `lost ${c.casesRemoved.join(', ')}` : '',
+          c.reordered ? 'REORDERED' : c.shifted?.length ? `INDEX SHIFT ${c.shifted.join(', ')}` : '', c.casesAdded ? '' : `${c.from} -> ${c.to}`].filter(Boolean).join(' ')}`);
+      }
     }
     // Schema: what the row hashes cannot see - a column or an enum case that
     // appeared. The readers decode those by name, so a new case is silent.
@@ -4049,9 +4068,12 @@ const commands = {
     const SHEET_ORDER = ['rarity', 'attribute', 'aptitude', 'affix', 'constant', 'item'];
     const rank = (w) => { const i = SHEET_ORDER.indexOf(w.kind.split('-')[0]); return i < 0 ? SHEET_ORDER.length : i; };
     const sheetOrdered = [...needsSheet].sort((a, b) => rank(a) - rank(b));
-    // Schema items first among the model re-reads: they are few, and each one
-    // is a whole kind of thing the readers cannot see yet. The level files'
-    // items next: as few, and each one moves what the search offers.
+    // Schema items first among the model re-reads: each one is a whole kind of
+    // thing the readers cannot see yet. The level files' items next, each one
+    // moving what the search offers - though on a real patch the schema items
+    // alone fill the twenty lines (they did on every pair of builds there are
+    // copies of), which is why the levels line above names every gate,
+    // merchant's list and level that moved.
     const lead = (w) => (w.kind.startsWith('schema-') ? 0 : /^prefabs?-/.test(w.kind) ? 1 : 2);
     const modelOrdered = [...needsModel].sort((a, b) => lead(a) - lead(b));
     show(needsGame); show(sheetOrdered, 10); show(modelOrdered, 20);
