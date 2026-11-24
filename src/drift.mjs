@@ -3454,6 +3454,18 @@ export function acceptedBuild(repoRoot, meta, levelsSha = null) {
   return { at: fp.at, cdbSame, bootSame, levelsSame, same: cdbSame && bootSame && levelsSame !== false, owed };
 }
 
+// ...and part by part, for a sentence that names them: the files known to
+// differ (`differ`), and those not compared (`uncompared`: the level files
+// recorded by another recipe, levelsSame null) - which are never said to
+// differ, nor to be the same.
+export function acceptedDiffers(acc) {
+  if (!acc) return { differ: [], uncompared: [] };
+  return {
+    differ: [acc.cdbSame === false ? 'data.cdb' : null, acc.bootSame === false ? 'hlboot.dat' : null, acc.levelsSame === false ? 'the level files' : null].filter(Boolean),
+    uncompared: acc.levelsSame === null ? ['the level files'] : [],
+  };
+}
+
 // The rows the model was accepted on, kept on THIS machine. The fingerprint
 // holds hashes, which can say a row changed and never what changed in it; the
 // rows themselves are the game's and are never committed (the repository

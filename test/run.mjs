@@ -23607,6 +23607,44 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// Not knowing whether the level files match (levelsSame null: a record of
+// another recipe) is not their differing. A sentence that names what differs
+// from the accepted build took `!levelsSame` for "the level files differ", so
+// an install whose data.cdb moved and whose stamp is of another recipe was
+// told its level files differ too, which nobody knows.
+group('drift: what differs from the accepted build is named part by part, and level files of another recipe are said to be uncompared, never to differ');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const here = buildFingerprint(cdb);
+  const levelsHere = drift.installLevelsSha(cdb);
+  const lv = Object.keys(here.prefabs.levels).find((k) => k !== '(templates)');
+  const moved = (fp) => { const o = JSON.parse(JSON.stringify(fp)); o.cdbSha = 'another-build'; o.prefabs.levels[lv] = '1:000000000000'; return o; };
+  const ofRecipe1 = moved(here);
+  delete ofRecipe1.prefabs.recipe;
+  const parent = mkdtempSync(join(tmpdir(), 'bench-accepted-parts-'));
+  try {
+    const box = (name, fp) => { const d = join(parent, name); drift.syncAcceptedStamp(d, fp); return acceptedBuild(d, cdb.meta, levelsHere); };
+    const other = drift.acceptedDiffers(box('recipe1', ofRecipe1));
+    ok('data.cdb moved and the level files recorded by another recipe: data.cdb differs, the level files are uncompared - never said to differ',
+      JSON.stringify(other) === JSON.stringify({ differ: ['data.cdb'], uncompared: ['the level files'] }), JSON.stringify(other));
+    const same = drift.acceptedDiffers(box('recipe-now', moved(here)));
+    ok('...and recorded by this recipe, a level that moved makes them differ', JSON.stringify(same) === JSON.stringify({ differ: ['data.cdb', 'the level files'], uncompared: [] }), JSON.stringify(same));
+    ok('...and the accepted build itself differs in nothing', JSON.stringify(drift.acceptedDiffers(box('here', here))) === JSON.stringify({ differ: [], uncompared: [] }));
+    // As a download says it: the stamp alone.
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    drift.syncAcceptedStamp(dir, ofRecipe1);
+    const r = spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    ok('a copy that carries only such a stamp names data.cdb as what differs, and its level files as not compared',
+      r.status === 0 && /NOT the same build \(data\.cdb differs; the level files recorded by another recipe, not compared\): the game was patched after this copy was released/.test(r.stdout)
+        && !/the level files differ/.test(r.stdout), `exit ${r.status}: ${String(r.stdout).slice(0, 700)}${String(r.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- release: what a bump writes into the changelog ----------------------------
 // A patch|minor|major bump inserted its section above the first `## `
 // heading - the hand-written `## [Unreleased]` one - and stranded that

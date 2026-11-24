@@ -63,7 +63,7 @@ import { readDump, toLoadout, listCharacters, fromSnapshot } from '../src/invent
 import { requireGame, requireBoot } from '../src/lib/game.mjs';
 import { readHlb } from '../src/lib/hl.mjs';
 import { loadCdb, Cdb } from '../src/cdb.mjs';
-import { unreadCitations, neverRecordedBodies, unreadRecord, acceptedUnread } from '../src/drift.mjs';
+import { unreadCitations, neverRecordedBodies, unreadRecord, acceptedUnread, acceptedDiffers } from '../src/drift.mjs';
 import {
   buildFingerprint, diffFingerprints, resolveCitations, workList, loadFingerprint, fingerprintPath,
   clusters, addedItemsByKind, citationRoots, captureChain,
@@ -3748,6 +3748,7 @@ const commands = {
         // (The level files too, which this command can afford to read.)
         const levelsHere = installLevelsSha(cdb);
         const acc = acceptedBuild(repoRoot, cdb.meta, levelsHere);
+        const parts = acceptedDiffers(acc);
         console.log(`This copy carries no model/fingerprint.json - a download ships the accepted build's hashes only (${acceptedStampPath(repoRoot)}).`);
         console.log(`  the model was accepted on ${String(stamp.at).slice(0, 10)}: cdb ${String(stamp.cdbSha).slice(0, 12)}  boot ${String(stamp.bootSha ?? '').slice(0, 12) || 'n/a'}`
           + `  levels ${String(stamp.levelsSha ?? '').slice(0, 12) || 'n/a'}`);
@@ -3757,7 +3758,8 @@ const commands = {
           ? f.warn('  The same data.cdb and hlboot.dat - and level files this copy reads by another recipe than the stamp recorded them by, so a patch that ships only the level archives cannot be told from here.')
           : acc?.same
             ? '  The same build: every number is computed on the data the model was accepted on.'
-            : f.warn('  NOT the same build: the game was patched after this copy was released. What changed can only be listed from a clone of the repository (it holds the fingerprint) - or wait for a release accepted on the new build.'));
+            : f.warn(`  NOT the same build (${parts.differ.join(', ')} differ${parts.differ.length === 1 && parts.differ[0] !== 'the level files' ? 's' : ''}`
+              + `${parts.uncompared.length ? `; ${parts.uncompared.join(', ')} recorded by another recipe, not compared` : ''}): the game was patched after this copy was released. What changed can only be listed from a clone of the repository (it holds the fingerprint) - or wait for a release accepted on the new build.`));
         // What that acceptance left owed travels with the stamp, the list
         // itself with the fingerprint.
         const reread = Number(stamp.owed?.reread) || 0;
