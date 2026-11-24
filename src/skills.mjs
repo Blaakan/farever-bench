@@ -696,6 +696,151 @@ function guardOf(scope, { rank = 1, runes = null, talents = null } = {}) {
   return { fires: true, unread: un ? un[1] : null };
 }
 
+// THE STATEMENTS AROUND A ROLL, for `rollOf`, read off the text with its
+// brackets balanced. The index of the bracket that closes the one at `open`,
+// or -1.
+function closingAt(t, open) {
+  let d = 0;
+  for (let i = open; i < t.length; i++) {
+    const ch = t[i];
+    if (ch === '(' || ch === '{' || ch === '[') d++;
+    else if ((ch === ')' || ch === '}' || ch === ']') && --d === 0) return i;
+  }
+  return -1;
+}
+// Just past the statement at or after `s` - a block; an `if`, `for` or
+// `while` with its statement (and an `if`'s `else`); or one up to its `;` -
+// or -1 where the text ends first.
+function stmtEnd(t, s) {
+  while (s < t.length && /\s/.test(t[s])) s++;
+  if (s >= t.length) return -1;
+  if (t[s] === '{') { const c = closingAt(t, s); return c < 0 ? -1 : c + 1; }
+  const head = /^(if|for|while)\s*\(/.exec(t.slice(s, s + 12));
+  if (head) {
+    const c = closingAt(t, s + head[0].length - 1);
+    let e = c < 0 ? -1 : stmtEnd(t, c + 1);
+    const el = e < 0 || head[1] !== 'if' ? null : /^\s*else\b/.exec(t.slice(e));
+    if (el) e = stmtEnd(t, e + el[0].length);
+    return e;
+  }
+  for (let i = s, d = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (ch === '(' || ch === '{' || ch === '[') d++;
+    else if (ch === ')' || ch === '}' || ch === ']') { if (d-- === 0) return -1; }
+    else if (ch === ';' && d === 0) return i + 1;
+  }
+  return -1;
+}
+// The text with the closures it hands on that closed blanked (`function(s)
+// { ... }`, `s -> ...`): a closure is its own function, and its `return`
+// leaves it, not the hook.
+function handedOnBlanked(text) {
+  const t = String(text);
+  let out = t;
+  const cut = (a, b) => { out = out.slice(0, a) + out.slice(a, b).replace(/[^\n]/g, ' ') + out.slice(b); };
+  for (const m of t.matchAll(/\bfunction\s*\([^)]*\)\s*\{|->\s*/g)) {
+    const s = m.index + m[0].length - (m[0].endsWith('{') ? 1 : 0);
+    if (t[s] === '{') { const c = closingAt(t, s); if (c > 0) cut(s, c + 1); continue; }
+    for (let i = s, d = 0; i < t.length; i++) {
+      const ch = t[i];
+      if (ch === '(' || ch === '{' || ch === '[') d++;
+      else if ((ch === ')' || ch === '}' || ch === ']') && d-- === 0) { cut(s, i); break; }
+      else if ((ch === ',' || ch === ';') && d === 0) { cut(s, i); break; }
+    }
+  }
+  return out;
+}
+// Whether a statement leaves on every path: the exit itself, or one block
+// whose last statement is one, whatever stands in front of it there.
+function endsLeaving(stmt) {
+  const t = String(stmt).trim();
+  if (/^(?:return|continue|break|throw)\b[^;{}]*;$/.test(t)) return true;
+  if (!t.startsWith('{') || closingAt(t, 0) !== t.length - 1) return false;
+  const inner = t.slice(1, -1).trim().replace(/;$/, '');
+  let from = 0;
+  for (let i = 0, d = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch === '(' || ch === '{' || ch === '[') d++;
+    else if (ch === ')' || ch === '}' || ch === ']') { if (--d === 0 && ch === '}') from = i + 1; }
+    else if (ch === ';' && d === 0) from = i + 1;
+  }
+  return /^\s*(?:return|continue|break|throw)\b[^;{}]*$/.test(inner.slice(from));
+}
+// EVERY `else` IN A TEXT, with whether the end of the text stands in it (its
+// block not closed, or its one statement not ended) and the tests it is the
+// other side of: the test of the `if` it belongs to and, back along an
+// `else if` chain, every earlier one. A braceless `else` belongs to the
+// nearest `if` whose statement ends just before it.
+function elsesOf(text) {
+  const src = String(text);
+  const stillOpen = (i) => {
+    let d = 0;
+    if (src[i] === '{') return closingAt(src, i) < 0;
+    for (let k = i; k < src.length; k++) {
+      const ch = src[k];
+      if (ch === '(' || ch === '[' || ch === '{') d++;
+      else if (ch === ')' || ch === ']' || ch === '}') { if (d === 0) return false; d--; }
+      else if (ch === ';' && d === 0) return false;
+    }
+    return true;
+  };
+  // The `if` whose then-part ends just before `at`: its test, and where it starts.
+  const ifBefore = (at) => {
+    let j = at - 1;
+    while (j >= 0 && /\s/.test(src[j])) j--;
+    if (src[j] === '}') {
+      let d = 0, k = j;
+      for (; k >= 0; k--) {
+        if (src[k] === '}') d++;
+        else if (src[k] === '{' && --d === 0) break;
+      }
+      for (j = k - 1; j >= 0 && /\s/.test(src[j]);) j--;
+      if (k < 0 || src[j] !== ')') return null;
+      let o = j;
+      for (d = 0; o >= 0; o--) {
+        if (src[o] === ')') d++;
+        else if (src[o] === '(' && --d === 0) break;
+      }
+      const kw = o > 0 ? /\bif\s*$/.exec(src.slice(0, o)) : null;
+      return kw ? { test: src.slice(o + 1, j), at: kw.index } : null;
+    }
+    if (src[j] !== ';') return null;
+    for (const m of [...src.slice(0, j).matchAll(/\bif\s*\(/g)].reverse()) {
+      const c = closingAt(src, m.index + m[0].length - 1);
+      if (c < 0 || c > j) continue;
+      let k = c + 1;
+      for (let d = 0; k < j; k++) {
+        const ch = src[k];
+        if (ch === '(' || ch === '[' || ch === '{') d++;
+        else if (ch === ')' || ch === ']' || ch === '}') d--;
+        else if (ch === ';' && d === 0) break;
+      }
+      if (k === j) return { test: src.slice(m.index + m[0].length, c), at: m.index };
+    }
+    return null;
+  };
+  const out = [];
+  for (const m of src.matchAll(/\belse\b/g)) {
+    let i = m.index + m[0].length;
+    while (i < src.length && /\s/.test(src[i])) i++;
+    const elif = /^if\s*\(/.exec(src.slice(i, i + 64));
+    if (elif) {
+      const c = closingAt(src, i + elif[0].length - 1);
+      if (c < 0) continue;
+      for (i = c + 1; i < src.length && /\s/.test(src[i]);) i++;
+    }
+    const tests = [];
+    for (let at = m.index, h; (h = ifBefore(at));) {
+      tests.push(h.test);
+      const chained = /\belse\s*$/.exec(src.slice(0, h.at));
+      if (!chained) break;
+      at = chained.index;
+    }
+    out.push({ open: stillOpen(i), tests });
+  }
+  return out;
+}
+
 // THE ROLL A CALL SITS BEHIND - read, or refused; never taken as certain.
 // ScriptBase.checkProba@6819 (build 26790459) is `Math.random() < p`: one
 // draw a call, so a call behind two rolls needs both and its chance is their
@@ -713,8 +858,13 @@ function guardOf(scope, { rank = 1, runes = null, talents = null } = {}) {
 // the scope no longer holds - hence `upTo`, the hook's own text up to the
 // call), a helper's answer (Floral Euphoria's `getProcChance()`), a roll in
 // an `||` that is not a whole alternative of it, a roll stored or handed on,
-// a roll whose `else` the call sits in, and a braced way out that gates only
-// some of the ways to the call. A roll that IS a whole alternative is read as a floor,
+// a roll whose `else` the call sits in (the test of the `if` that `else`
+// belongs to, or of an earlier link of its chain - `elsesOf`), a braceless
+// if / else that rolls and ends before the call, and a way out that leaves
+// on some paths only or gates only some of the ways to the call. A way out
+// is read by what it does, however it is braced: `{ var missed = true;
+// return; }` leaves on every path as `return;` does. A roll that IS a whole
+// alternative is read as a floor,
 // the rest of the `||` said beside it (`floor`). With no roll in front of the
 // call it is certain: `{ chance: 1 }`. Returned: `{ chance, unread, floor? }`,
 // `chance` null when `unread` is set.
@@ -725,36 +875,80 @@ function rollOf(scope, vars, upTo = scope) {
   const count = (t) => (t.match(ROLL) ?? []).length;
   const total = count(text);
   const refuse = (what) => ({ chance: null, unread: String(what).replace(/\s+/g, ' ').trim() });
-  // A way out whose braces took it out of the scope (`enclosingBlock` drops a
-  // closed block with its header) still gates the call: read like the
-  // braceless one below where it stands in a block that is still open at the
-  // call, refused where a block closed since (it gates only some ways in).
-  const braced = [];
-  for (let m, IF = /\bif\s*\(/g; (m = IF.exec(hook));) {
-    const open = m.index + m[0].length - 1;
-    let d = 0, close = -1;
-    for (let i = open; i < hook.length; i++) {
-      if (hook[i] === '(') d++;
-      else if (hook[i] === ')' && --d === 0) { close = i; break; }
+  // A roll the scope no longer holds (`enclosingBlock` drops a statement that
+  // closed before the call, with its header) still gates the call where that
+  // statement can leave - return, continue, break or throw, outside the
+  // closures it hands on (`handedOnBlanked`). Its `if` is a way out, read
+  // like the braceless one below, where its statement leaves on every path
+  // past it (the exit, or one block that ends in one) and an `else` beside it
+  // leaves on none, the `if` is not itself an `else`, and it stands in a
+  // block still open at the call - or the call is in its `else`, the way on
+  // past it. Otherwise it leaves on some paths only (an exit behind another
+  // test, or in its `else`) or gates only some ways in (a block closed
+  // since): refused, and named by its text. A roll kept or handed on in a
+  // closed block that can leave is refused too.
+  const own = handedOnBlanked(hook);
+  const LEAVES = /\b(?:return|continue|break|throw)\b/;
+  // Whether the scope keeps the roll at `at`: marked, and looked for in it.
+  const held = (at) => enclosingBlock(`${own.slice(0, at)}checkProbX${own.slice(at + 10)}`).includes('checkProbX');
+  const ifs = [...own.matchAll(/\bif\s*\(/g)].map((m) => ({ at: m.index, open: m.index + m[0].length - 1 }))
+    .map((x) => ({ ...x, close: closingAt(own, x.open) })).filter((x) => x.close > 0);
+  const said = (cond, stmt) => `if (${bare(cond)}) ${stmt.length > 48 ? `${stmt.slice(0, 48)} ...` : stmt}`;
+  const braced = [], asked = new Set();
+  for (const r of own.matchAll(ROLL)) {
+    if (held(r.index)) continue;                          // the scope's own: read below
+    const f = ifs.find((x) => x.open < r.index && r.index < x.close);
+    if (!f) {
+      let o = -1;
+      for (let i = r.index - 1, d = 0; i >= 0; i--) {
+        if (own[i] === '}') d++;
+        else if (own[i] === '{' && d-- === 0) { o = i; break; }
+      }
+      const c = o < 0 ? -1 : closingAt(own, o);
+      if (c >= 0 && LEAVES.test(own.slice(o, c + 1))) {
+        return refuse(`a roll kept in a block that can leave (${own.slice(o, c + 1).replace(/\s+/g, ' ').slice(0, 48)} ...)`);
+      }
+      continue;
     }
-    if (close < 0) break;
-    const cond = hook.slice(open + 1, close);
-    const exit = /^\s*\{\s*(?:return|continue|break|throw)\b[^{}]*\}/.exec(hook.slice(close + 1));
-    if (!/\bcheckProba\s*\(/.test(cond) || !exit) continue;
-    let depth = 0, still = true;
-    for (const ch of hook.slice(close + 1 + exit[0].length)) {
-      if (ch === '{') depth++;
-      else if (ch === '}' && --depth < 0) { still = false; break; }
+    if (asked.has(f.at)) continue;
+    asked.add(f.at);
+    const cond = own.slice(f.open + 1, f.close);
+    const thenEnd = stmtEnd(own, f.close + 1);
+    const thenPart = thenEnd < 0 ? own.slice(f.close + 1).trim() : own.slice(f.close + 1, thenEnd).trim();
+    const el = thenEnd < 0 ? null : /^\s*else\b/.exec(own.slice(thenEnd));
+    const isElse = /\belse\s*$/.test(own.slice(0, f.at));
+    const end = stmtEnd(own, f.at);                       // the `if`, with any `else`
+    if (end < 0) {
+      // The call is in its `else`: past a way out, the way on; any other
+      // `else` is the rule below's.
+      if (!el) return refuse(said(cond, thenPart));
+      if (!isElse && endsLeaving(thenPart)) braced.push(cond);
+      continue;
     }
-    if (!still) return refuse(`if (${bare(cond)}) { ${/^\s*\{\s*(\w+)/.exec(exit[0])[1]} ... }`);
+    const whole = own.slice(f.close + 1, end).trim();
+    if (!LEAVES.test(whole)) continue;                    // it gates only its own statement
+    let open = true;
+    for (let i = end, depth = 0; i < own.length && open; i++) {
+      if (own[i] === '{') depth++;
+      else if (own[i] === '}' && --depth < 0) open = false;
+    }
+    const elsePart = el ? own.slice(thenEnd + el[0].length, end) : '';
+    if (!open || isElse || !endsLeaving(thenPart) || LEAVES.test(elsePart)) return refuse(said(cond, whole));
     braced.push(cond);
   }
-  // The call in an `else`: the roll it is the other side of is not a term the
-  // scope reads as one.
-  const lastElse = [...text.matchAll(/\belse\b/g)].pop()?.index ?? -1;
-  if (lastElse >= 0 && (count(text.slice(0, lastElse)) > 0 || count(hook) > total + braced.length)) {
-    return refuse('the other side of a roll (its `else`)');
-  }
+  // The call on the `else` side of a test that rolls - the `if` that `else`
+  // belongs to, or an earlier link of its `else if` chain (`elsesOf`): the
+  // roll it is the other side of is not a term the scope reads as one. An
+  // `else` of a test that rolls nothing adds no roll, whatever a block closed
+  // before it rolls: `if (A) { if (checkProba(.5)) .. } else if (B) { if
+  // (checkProba(p)) call }` is the roll p. (The `else` of a way out is the
+  // way on past it, read above.)
+  const rolls = (t) => /\bcheckProba\s*\(/.test(t) && !braced.includes(t);
+  if (elsesOf(own).some((e) => e.open && e.tests.some(rolls))) return refuse('the other side of a roll (its `else`)');
+  // ...and a braceless if / else that rolls and ended before the call is
+  // still in the scope (`enclosingBlock` keeps an `if` an `else` follows),
+  // though its test gates nothing the call does.
+  if (elsesOf(text).some((e) => !e.open && e.tests.some(rolls))) return refuse('a roll in an if / else that ends before the call');
   if (!total && !braced.length) return { chance: 1, unread: null };
   const num = (t) => {
     if (/^\d*\.?\d+$/.test(t)) return Number(t);

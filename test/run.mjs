@@ -13712,6 +13712,128 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- A roll's way out reads whole however it is written, or is named --------------
+// A roll that takes the way out of its hook gates every call after it the same
+// whether the exit is braced, braceless, or has statements in front of it in
+// its block, and the call in its `else` is the way on past it. One that leaves
+// on some paths only - behind another test, in its `else`, on an `else if`,
+// in a block that closed before the call, or a roll kept in a closed block
+// that leaves on it - is a chance these readers do not have: refused and
+// named, never 100%. A closure's own `return` leaves the closure, not the hook.
+group('a roll\'s way out reads the same however it is braced, and one that leaves on some paths only is named, never certain');
+if (on) try {
+  const NF = 'Mage_Talent_NimbleFingers';
+  const ROLL = /if\s*\(\s*checkProba\s*\(\s*vars\.chance\s*\)\s*\)/;
+  const SWING = '\n\t\tif (ctx.skill.isBaseAttack())';
+  const respelled = (to) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(NF);
+    const before = row.script;
+    row.script = row.script.replace(ROLL, to);
+    ok('(the fixture respelled Nimble Fingers\' roll)', row.script !== before);
+    return e;
+  };
+  const ref = createEngine({ quiet: true });
+  const vars = (r) => ref.combat.profile(NF, r).vars;
+  const mage = (e) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    l.talents = { Mage_Talent_Chaincast: 1, [NF]: 2 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const sites = (e) => [1, 2].map((r) => e.plan.allWeaponSkillCdOf(NF, r));
+  // THE RULE KEPT: a way out that leaves on every path past it.
+  for (const [what, to] of [
+    ['a braced way out with a statement before its exit', 'if (!checkProba(vars.chance)) {\n\t\t\tvar missed = true;\n\t\t\treturn;\n\t\t}' + SWING],
+    ['a braced way out that plays a step first', 'if (!checkProba(vars.chance)) {\n\t\t\tplayStep(Steps.VFX);\n\t\t\treturn;\n\t\t}' + SWING],
+    ['the call behind its roll, after a closure that rolls and returns on its own', 'forAllClassSkills(owner, function(s) { if (!checkProba(0.5)) return; reduceCooldown(s.kind, 1); });\n\t\tif (checkProba(vars.chance))'],
+  ]) {
+    const e = respelled(to);
+    ok(`${what}: Nimble Fingers reads at its own roll at 1 and 2 points`,
+      sites(e).every((x, i) => x.length === 1 && x[0].chance === vars(i + 1).chance && !x[0].unread), JSON.stringify(sites(e)));
+  }
+  {
+    const e = respelled('if (checkProba(vars.chance)) {\n\t\t\tvar spent = true;\n\t\t\treturn;\n\t\t} else');
+    ok('the call in the else of a braced way out is the way on past it: the roll failed, 1 - p',
+      sites(e).every((x, i) => x.length === 1 && !x[0].unread && Math.abs(x[0].chance - (1 - vars(i + 1).chance)) < 1e-12), JSON.stringify(sites(e)));
+  }
+  {
+    const e = respelled('if (!checkProba(vars.chance)) {\n\t\t\tvar missed = true;\n\t\t\treturn;\n\t\t}' + SWING);
+    const at = (x) => x.evaluate(mage(x), { target: x.combat.foe('boss', 25), rank: 3 }).throughput.dps;
+    const a = at(ref), b = at(e);
+    ok('...and a Mage holding it prices the same fight either way', Math.abs(a - b) < 1e-9, `${a} / ${b}`);
+  }
+  {
+    const e = respelled('if (!checkProba(vars.chance)) { return; }\n\t\tif (!checkProba(0.5)) {\n\t\t\tplayStep(Steps.VFX);\n\t\t\treturn;\n\t\t}' + SWING);
+    ok('two ways out, the second braced around a statement, are two draws: their product',
+      sites(e).every((x, i) => Math.abs((x[0]?.chance ?? -1) - vars(i + 1).chance * 0.5) < 1e-12), JSON.stringify(sites(e)));
+  }
+  // THE RULE NOT READ: refused and named, never 100%.
+  for (const [what, to] of [
+    ['a braceless way out in a block closed before the call', 'if (ctx.skill.isFinalCombo()) {\n\t\t\tif (!checkProba(vars.chance)) return;\n\t\t}' + SWING],
+    ['a way out in the roll\'s else', 'if (checkProba(vars.chance)) {\n\t\t\tvar hit = true;\n\t\t} else {\n\t\t\treturn;\n\t\t}' + SWING],
+    ['a way out behind another test inside the roll', 'if (!checkProba(vars.chance)) {\n\t\t\tif (ctx.skill.isFinalCombo()) return;\n\t\t}' + SWING],
+    ['a way out on a roll that is an else branch', 'if (ctx.skill.isFinalCombo()) {\n\t\t\tvar fin = true;\n\t\t} else if (!checkProba(vars.chance)) {\n\t\t\treturn;\n\t\t}' + SWING],
+    ['a roll kept in a closed block that leaves on it', 'if (ctx.skill.isBaseAttack()) {\n\t\t\tvar hit = checkProba(vars.chance);\n\t\t\tif (!hit) return;\n\t\t}' + SWING],
+  ]) {
+    const e = respelled(to);
+    const s = e.plan.allWeaponSkillCdOf(NF, 2);
+    ok(`Nimble Fingers behind ${what} is not read as certain`, s.length === 1 && !!s[0].unread && s[0].chance == null, JSON.stringify(s));
+    const rot = e.plan.resolve(mage(e), 3);
+    ok(`...the fight prices no time for it and names the roll (${what})`,
+      !(rot.cdMutations ?? []).some((mu) => mu.host === NF)
+        && (rot.unmodelled ?? []).some((u) => u.id === NF && u.kind === 'conditional' && /checkProba|roll/.test(u.why)),
+      JSON.stringify((rot.unmodelled ?? []).filter((u) => u.id === NF)));
+    ok(`...and the tree does not label the time (${what})`, !/every weapon skill/.test(e.talents.readableValue(NF, 2).kind), e.talents.readableValue(NF, 2).kind);
+  }
+} catch (e) { crashed(e); }
+
+// --- An `else` is the other side of its own if's roll ------------------------------
+// The `else` a call sits in is the other side of the test of the if it belongs
+// to (and of each earlier test of its `else if` chain), and of nothing else: a
+// roll in a block closed before it, or a roll the call stands behind as well,
+// is read as any other.
+group('an else is the other side of its own if\'s roll and no other');
+if (on) try {
+  const NF = 'Mage_Talent_NimbleFingers';
+  const CALL = 'forAllWeaponSkills(owner, (s) -> reduceCooldown(s.kind, vars.time));';
+  const ref = createEngine({ quiet: true });
+  const vars = (r) => ref.combat.profile(NF, r).vars;
+  const as = (script) => {
+    const e = createEngine({ quiet: true });
+    e.cdb.byId('skill').get(NF).script = script;
+    return e;
+  };
+  const mage = (e) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    l.talents = { Mage_Talent_Chaincast: 1, [NF]: 2 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  for (const [what, script] of [
+    ['in an else if whose first branch rolls for a Spark',
+      `function onSkillProc(ctx) {\n\tif (ctx.skill.isFinalCombo()) {\n\t\tif (checkProba(0.5)) addAtb(owner, Attribute.Spark, 1);\n\t} else if (ctx.skill.isBaseAttack()) {\n\t\tif (checkProba(vars.chance)) {\n\t\t\t${CALL}\n\t\t}\n\t}\n}\n`],
+    ['in the else of a test inside its own roll',
+      `function onSkillProc(ctx) {\n\tif (ctx.skill.isBaseAttack()) {\n\t\tif (checkProba(vars.chance)) {\n\t\t\tif (ctx.skill.isFinalCombo()) {\n\t\t\t\tvar spare = 1;\n\t\t\t} else {\n\t\t\t\t${CALL}\n\t\t\t}\n\t\t}\n\t}\n}\n`],
+  ]) {
+    const e = as(script);
+    const s = [1, 2].map((r) => e.plan.allWeaponSkillCdOf(NF, r));
+    ok(`Nimble Fingers ${what} reads as its own roll`,
+      s.every((x, i) => x.length === 1 && x[0].chance === vars(i + 1).chance && !x[0].unread), JSON.stringify(s));
+    const rot = e.plan.resolve(mage(e), 3);
+    ok(`...and the fight prices it (${what})`, (rot.cdMutations ?? []).some((mu) => mu.host === NF && mu.chance === vars(2).chance),
+      JSON.stringify((rot.unmodelled ?? []).filter((u) => u.id === NF)));
+  }
+  // ...and the else of the roll's own if is still its other side.
+  {
+    const e = as(`function onSkillProc(ctx) {\n\tif (ctx.skill.isBaseAttack()) {\n\t\tif (checkProba(vars.chance)) {\n\t\t\tvar spare = 1;\n\t\t} else {\n\t\t\t${CALL}\n\t\t}\n\t}\n}\n`);
+    const [s] = e.plan.allWeaponSkillCdOf(NF, 2);
+    ok('the call in the else of its own if\'s roll is not read as certain', !!s?.unread && s.chance == null, JSON.stringify(s));
+  }
+} catch (e) { crashed(e); }
+
 // --- Chrono Reset, a press whose payload is the other cooldowns ------------------
 // "Fully regenerates your Spark and resets the cooldowns of all your Weapon
 // Skills": its onStart hands every weapon skill a charge back, its rune
