@@ -2581,8 +2581,9 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // wrote it - while this install's are read, and the data or the code moved
   // between the two. What moved in the level files then cannot be listed from
   // here at all, and saying nothing would read as "nothing moved": an item,
-  // so that an acceptance on this build keeps it owed instead of taking its
-  // record for a baseline nobody looked across.
+  // listed by every report until an --accept records this build's level
+  // files, so that whoever accepts does so knowing nobody looked across -
+  // once accepted, nothing here keeps it.
   const noRecordThen = pf?.missing?.was ? 'holds no record of its level files (it predates the record)'
     : pf?.unread && !pf.unread.was && pf.unread.now ? `could not read its level files (${pf.unread.wasWhy ?? 'no reason given'})`
       : pf?.recipe ? `recorded its level files by another recipe (${pf.recipe.was} -> ${pf.recipe.now}), which this one cannot diff against`
@@ -3444,7 +3445,9 @@ export function loadAcceptedRows(repoRoot, cdbSha) {
 // downloads), and the exe's packaging list (ui/package.json, which the suite
 // holds to carrying the stamp; its version is left out, since every release
 // moves it), by path and by content with line endings normalised (a Windows
-// checkout and a Linux one are the same tree).
+// checkout and a Linux one are the same tree). Not the launchers (bench.cmd,
+// bench-ui.cmd, bench-ui.sh) nor the exe's own main process (ui/electron):
+// they ship, and the suite runs none of them.
 export function treeHash(repoRoot) {
   const files = [];
   const SKIP = /^(node_modules|dist|out)$/;

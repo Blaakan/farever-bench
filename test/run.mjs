@@ -22677,8 +22677,8 @@ if (on) try {
 // it. On an install of another build the report said "level files n/a" in a
 // dim line, the work list said nothing, and an --accept would have taken this
 // build's level files for a baseline nobody looked across. Said now as what
-// it is - a warning on the levels line, an item an acceptance keeps owed -
-// with the one way to see across it.
+// it is - a warning on the levels line, and an item every report lists until
+// an acceptance records this build's - with the one way to see across it.
 group('drift: level files the stored fingerprint never recorded are said, on another build, to be what this report cannot list');
 if (on) try {
   const fp = buildFingerprint(cdb);
@@ -23048,8 +23048,11 @@ if (on) try {
 // change to it after a green run kept model/suite-pass.json valid, and the
 // release gate passed a tree the suite fails on. What ships is read off the
 // zip's own list (tools/release.mjs SHIPPED), so a folder of code added to it
-// later cannot escape the stamp either.
-group('drift: the suite stamp\'s tree holds every shipped file of code, the page the suite drives and the exe\'s packaging list among them');
+// later cannot escape the stamp either. The launchers (bench.cmd,
+// bench-ui.cmd, bench-ui.sh) and the exe's own main process (ui/electron,
+// which only the exe's packaging list ships) are not in it: the suite runs
+// none of them.
+group('drift: the suite stamp\'s tree holds every .mjs, .cjs, .js and .html file the zip ships, the page the suite drives among them, and the exe\'s packaging list');
 if (on) try {
   const { statSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -23081,7 +23084,7 @@ if (on) try {
   const code = shipped.filter(holdsCode);
   const probe = (p) => (statSync(join(repoRoot, p)).isFile() ? p : `${p}/probe.mjs`);
   const missed = code.filter((p) => tree({ ...base, [probe(p)]: 'a\n' }) === tree({ ...base, [probe(p)]: 'b\n' }));
-  ok(`every shipped entry that holds code is in the tree (${code.length}: ${code.join(', ')})`,
+  ok(`every shipped entry that holds a .mjs, .cjs, .js or .html file is in the tree (${code.length}: ${code.join(', ')})`,
     code.length >= 5 && code.includes('ui/web') && missed.length === 0, `not in it: ${missed.join(', ')}`);
 } catch (e) { crashed(e); }
 
