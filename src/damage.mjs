@@ -7194,7 +7194,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'rounds), the Mage -6.1% -> -0.2% (6, 61), the Priest -5.9% -> -1.1% (4, 76), the Rogue -6.0% -> ' +
            '-0.4% (22, 259); the Mage\'s includes its finisher\'s Start Visuals, which hold the hero 1.5 s ' +
            'where the row authors 1.4 (1,512 ms measured). After is the round priced with the step clock (PRICED, above), ' +
-           'counted on build 26790459\'s rows (the chains\' are 25632706\'s): every link 1.5 frames past its span, but ' +
+           'counted on build 26790459\'s rows (the chain rows are the same as 25632706\'s): every link 1.5 frames past its span, but ' +
            'Staff_Base_Attack 2.5, Daggers_Demondash_Combo 2.5, Staff_Base_Attack3 2, Staff_SummonDemon_Combo 2, ' +
            'Sword_Base_Attack3 2 - at 1.5 a link, before the step clock was priced, it read -0.8 / -0.9 / -1.5 / -1.1%, ' +
            'and 1.2% to 2.8% at 60. That round, off the state rows, is the measure: ' +

@@ -13246,6 +13246,11 @@ if (on) try {
   const entry = c60.audit.find((a) => /^a Free state of one frame sits before every link and press/.test(a.what));
   const said = /every link ([\d.]+) frames past its span, but ((?:\w+ [\d.]+(?:, )?)+) - at 1\.5 a link/.exec(entry?.why ?? '');
   ok('premise: the frame entry says the frames a link its table was counted with', !!said, (entry?.why ?? '').slice(0, 120));
+  // ...on which build's rows, and that the chain rows are those of the build
+  // the capture was played on - not that the rows were taken from it.
+  ok('the entry says the build its table was counted on, and that the chain rows are the same as the capture\'s build\'s',
+    /counted on build \d+'s rows \(the chain rows are the same as \d+'s\)/.test(entry?.why ?? '') && !/the chains' are \d+'s/.test(entry?.why ?? ''),
+    /counted on build[^:]*/.exec(entry?.why ?? '')?.[0] ?? '(absent)');
   const base = Number(said?.[1]);
   const named = new Map([...(said?.[2] ?? '').matchAll(/(\w+) ([\d.]+)/g)].map((m) => [m[1], Number(m[2])]));
   // The four chains the table counts: the weapons the 2026-10-13 heroes swung.
