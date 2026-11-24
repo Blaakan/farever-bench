@@ -23168,7 +23168,11 @@ if (on) try {
   }
   // A lane cloned from a tree that kept them has them too.
   const dir = mkdtempSync(join(tmpdir(), 'bench-rows-lane-'));
-  const git = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8' });
+  // A machine that signs every commit, or runs a hook that says no, must not
+  // turn this red: neither is what the assertion is about (the lanes tests'
+  // laneGit does the same).
+  const git = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', '-c', 'core.autocrlf=false',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', ...args], { cwd, encoding: 'utf8' });
   try {
     const src = join(dir, 'source');
     mkdirSync(join(src, '.cache', 'accepted-rows'), { recursive: true });
