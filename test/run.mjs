@@ -22376,6 +22376,48 @@ if (on) try {
     (run.status === 0) === here.ok && run.stderr.includes(here.reason.slice(0, 40)), `exit ${run.status}, gate ${here.ok}: ${String(run.stderr).slice(0, 300)}`);
 } catch (e) { crashed(e); }
 
+// The tree hash left ui/web out, and the suite drives the Send dialog's code
+// there (ui/lib/check-exchange.mjs reads ui/web/components/exchange.js): a
+// change to it after a green run kept model/suite-pass.json valid, and the
+// release gate passed a tree the suite fails on. What ships is read off the
+// zip's own list (tools/release.mjs SHIPPED), so a folder of code added to it
+// later cannot escape the stamp either.
+group('drift: the suite stamp\'s tree holds every shipped file of code, the page the suite drives and the exe\'s packaging list among them');
+if (on) try {
+  const { statSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const tree = (files) => {
+    const d = mkdtempSync(join(tmpdir(), 'bench-tree-'));
+    for (const [rel2, text] of Object.entries(files)) { mkdirSync(join(d, rel2, '..'), { recursive: true }); writeFileSync(join(d, rel2), text); }
+    const hsh = drift.treeHash(d);
+    rmSync(d, { recursive: true, force: true });
+    return hsh;
+  };
+  const base = { 'src/a.mjs': 'const a = 1;\n', 'test/run.mjs': '// t\n' };
+  ok('one changed character in the page the suite drives (ui/web) is another tree',
+    tree({ ...base, 'ui/web/components/exchange.js': 'a\n' }) !== tree({ ...base, 'ui/web/components/exchange.js': 'b\n' }));
+  const pkg = (o) => JSON.stringify({ name: 'farever-bench-ui', version: '0.6.0', build: { extraResources: [{ from: '..', filter: ['model/accepted-build.json'] }] }, ...o }, null, 2);
+  ok('...and so is a changed packaging list (ui/package.json), while the version a release bumps in it is not',
+    tree({ ...base, 'ui/package.json': pkg({}) }) !== tree({ ...base, 'ui/package.json': pkg({ build: { extraResources: [{ from: '..', filter: [] }] } }) })
+      && tree({ ...base, 'ui/package.json': pkg({}) }) === tree({ ...base, 'ui/package.json': pkg({ version: '0.6.1' }) }));
+  // Every entry of the zip's list that holds code - a file of it, or a folder
+  // with one in it - moves the tree when one byte under it does.
+  const rel = readFileSync(join(repoRoot, 'tools', 'release.mjs'), 'utf8');
+  const shipped = [...(/const SHIPPED = \[([\s\S]*?)\];/.exec(rel)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  const isCode = (p) => /\.(mjs|cjs|js|html)$/.test(p);
+  const holdsCode = (p) => {
+    const abs = join(repoRoot, p);
+    if (!existsSync(abs)) return false;
+    if (statSync(abs).isFile()) return isCode(p);
+    return readdirSync(abs).some((f) => !f.startsWith('.') && f !== 'node_modules' && holdsCode(`${p}/${f}`));
+  };
+  const code = shipped.filter(holdsCode);
+  const probe = (p) => (statSync(join(repoRoot, p)).isFile() ? p : `${p}/probe.mjs`);
+  const missed = code.filter((p) => tree({ ...base, [probe(p)]: 'a\n' }) === tree({ ...base, [probe(p)]: 'b\n' }));
+  ok(`every shipped entry that holds code is in the tree (${code.length}: ${code.join(', ')})`,
+    code.length >= 5 && code.includes('ui/web') && missed.length === 0, `not in it: ${missed.join(', ')}`);
+} catch (e) { crashed(e); }
+
 // The fingerprint records the level files (a release gate, a merchant's list,
 // each level's hash - sources.mjs prefabRecord), and the stamp, the release
 // gate and the build banner compared data.cdb and hlboot.dat only: a patch

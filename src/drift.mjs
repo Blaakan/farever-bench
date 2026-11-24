@@ -3169,9 +3169,13 @@ export function loadAcceptedRows(repoRoot, cdbSha) {
 // tree in front of it and against the accepted build.
 
 // One hash over the code a release ships and the suite that checked it: every
-// file under src/, bin/, tools/, test/ and the UI server's own modules, by
-// path and by content with line endings normalised (a Windows checkout and a
-// Linux one are the same tree).
+// file under src/, bin/, tools/, test/, the UI server's own modules, its
+// library (ui/lib) and the page it serves (ui/web - the suite drives the Send
+// dialog's code there through ui/lib/check-exchange.mjs, and it ships in both
+// downloads), and the exe's packaging list (ui/package.json, which the suite
+// holds to carrying the stamp; its version is left out, since every release
+// moves it), by path and by content with line endings normalised (a Windows
+// checkout and a Linux one are the same tree).
 export function treeHash(repoRoot) {
   const files = [];
   const SKIP = /^(node_modules|dist|out)$/;
@@ -3184,12 +3188,17 @@ export function treeHash(repoRoot) {
       walk(`${rel}/${name}`);
     }
   };
-  for (const d of ['src', 'bin', 'tools', 'test', 'ui/lib']) walk(d);
+  for (const d of ['src', 'bin', 'tools', 'test', 'ui/lib', 'ui/web', 'ui/package.json']) walk(d);
   const ui = join(repoRoot, 'ui');
   if (existsSync(ui)) for (const f of readdirSync(ui).sort()) if (f.endsWith('.mjs')) files.push(`ui/${f}`);
   const sum = createHash('sha256');
   for (const rel of files.sort()) {
-    const body = readFileSync(join(repoRoot, rel)).toString('latin1').replace(/\r\n/g, '\n');
+    let body = readFileSync(join(repoRoot, rel)).toString('latin1').replace(/\r\n/g, '\n');
+    // tools/release.mjs bumps both package.json files: a version is no change
+    // to what the suite checked.
+    if (rel === 'ui/package.json') {
+      try { const pkg = JSON.parse(body); delete pkg.version; body = JSON.stringify(pkg); } catch { /* hashed as written */ }
+    }
     sum.update(`${rel}\u0000${createHash('sha256').update(body, 'latin1').digest('hex')}\n`);
   }
   return sum.digest('hex').slice(0, 16);
@@ -3224,7 +3233,7 @@ export function writeSuiteStamp(repoRoot, { cdbSha, bootSha, levelsSha = null, p
 // build it passed on is the build the model is accepted on.
 export function suiteGate({ stamp, tree, accepted }) {
   if (!stamp) return { ok: false, reason: 'no model/suite-pass.json - nothing says test/run.mjs ever passed on this tree; run it to the end on a machine that owns the game and commit the stamp it writes' };
-  if (stamp.tree !== tree) return { ok: false, reason: `the suite passed on another tree (stamp ${stamp.tree}, this tree ${tree}) - something under src/, bin/, tools/, test/ or the UI server changed since; run test/run.mjs again and commit the stamp` };
+  if (stamp.tree !== tree) return { ok: false, reason: `the suite passed on another tree (stamp ${stamp.tree}, this tree ${tree}) - something under src/, bin/, tools/, test/, the UI server, its page (ui/web) or ui/package.json changed since; run test/run.mjs again and commit the stamp` };
   if (!accepted) return { ok: false, reason: 'no accepted build is recorded (model/accepted-build.json) - run `bench update` and accept a build before releasing numbers computed on it' };
   if (stamp.cdbSha !== accepted.cdbSha || (stamp.bootSha && accepted.bootSha && stamp.bootSha !== accepted.bootSha)) {
     return { ok: false, reason: `the suite passed on game build cdb ${String(stamp.cdbSha).slice(0, 12)} and the model is accepted on ${String(accepted.cdbSha).slice(0, 12)} (${String(accepted.at).slice(0, 10)}) - the patch work is not finished: \`bench update\`, then --accept, then the suite again` };

@@ -312,7 +312,8 @@ function unreleasedOf(src) {
 //
 // What can travel to a runner is a statement. A full green run of
 // test/run.mjs writes model/suite-pass.json: the tree it passed on (a hash
-// over src/, bin/, tools/, test/ and the UI server) and the game build it
+// over src/, bin/, tools/, test/, the UI server, its page and the exe's
+// packaging list - drift.mjs treeHash) and the game build it
 // passed against. It is committed with that tree. The gate below needs no
 // game: the stamp must describe THIS tree, and the build it passed on - its
 // data, its code and, where both recorded them, its level files - must be
