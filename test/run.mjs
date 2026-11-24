@@ -21459,6 +21459,45 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: a step value is held to the reader that reads it -----------------
+// The data-shape guard took a var name for readable in every TDynamic step
+// column, citing damage.mjs skillVal - and damage.mjs reads a projectile
+// generation's count as `g.count > 0`, no skillVal: two rows of the preview
+// build count "var1" there (3 and 12), and the bench prices one projectile.
+group('drift: a step value is held to the reader that reads its column - a var name is readable where the reader looks it up, and listed where a number is read');
+if (on) try {
+  const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
+  const data = new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('steps', '8'), col('vars', '17')], lines: [
+        { id: 'Bolt', vars: { n: 3 }, steps: [
+          { props: { projectile: { generation: { count: 'n' } } } },
+          { props: { projectile: { generation: { count: 2 } } } },
+          { effects: [{ status: 'Stun', duration: 'n' }] },
+          { duration: 'n', props: { projectile: { generation: { count: ' ' } } } },
+        ] },
+      ] },
+      { name: 'skill@steps', columns: [col('duration', '', { structRef: 'types@props@skillVal' }), col('effects', '8'), col('props', '17')] },
+      { name: 'skill@steps@effects', columns: [col('status', '6:skill'), col('duration', '16')] },
+      { name: 'skill@steps@props', columns: [col('projectile', '17')] },
+      { name: 'skill@steps@props@projectile', columns: [col('generation', '17')] },
+      { name: 'skill@steps@props@projectile@generation', columns: [col('count', '16')] },
+      { name: 'types', columns: [col('id', '0'), col('props', '17')], lines: [] },
+      { name: 'types@props', columns: [col('skillVal', '16')] },
+    ], customTypes: [],
+  }, { cdbSha: 'step-readers', bootSha: null });
+  const bad = drift.unreadableValues(data);
+  const gen = bad.find((v) => v.column === 'skill@steps@props@projectile@generation.count');
+  ok('a var name in a projectile generation\'s count is listed - damage.mjs reads a number there; the number and the blank are not',
+    gen?.rule === 'number' && /damage\.mjs/.test(gen.reader) && gen.rows.map((r) => `${r.path} ${r.value}`).join() === 'steps[0].props.projectile.generation.count n', JSON.stringify(gen));
+  ok('...and the same var name as a step\'s duration (typed skillVal) or an effect\'s duration (looked up in the vars) is read, not listed',
+    bad.length === 1, JSON.stringify(bad.map((v) => v.column)));
+  const w = workList({ sheets: {}, scripts: { added: [], removed: [], changed: [] }, schema: { sheets: {}, customTypes: {} } }, data);
+  const item = w.find((x) => x.kind === 'data-shape');
+  ok('the work item says which reader takes a number there, and that a var name is read as nothing',
+    item?.needs === 'model' && /the reader takes for a number only \(damage\.mjs, projectiles per hit/.test(item.why) && /read as nothing, not as the var's value/.test(item.why), JSON.stringify(item));
+} catch (e) { crashed(e); }
+
 // --- drift: where items come from is a sheet something reads -----------------
 // element, activity and spawner are declared empty in data.cdb because their
 // rows live in the level files, where sources.mjs reads every merchant, chest

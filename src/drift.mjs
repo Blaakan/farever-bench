@@ -4026,9 +4026,12 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     .map((v) => ({ ...v, rows: v.rows.filter((x) => !standing(x)) })).filter((v) => v.rows.length);
   for (const v of shapes) {
     const shown = v.rows.slice(0, 4).map((x) => `${x.id} ${x.path} ${JSON.stringify(x.value)}`).join('; ');
+    const n = `${v.rows.length} value${v.rows.length === 1 ? '' : 's'}`;
     items.push({ kind: 'data-shape', id: v.column, needs: 'model',
       why: v.formula ? `a formula column the readers take for numbers (${typeLabel(v.type)}): ${v.rows.length} values - ${shown}`
-        : `${v.rows.length} value${v.rows.length === 1 ? '' : 's'} the readers cannot read (a number, or the name of a var holding one on the skill or on a skill that names it - damage.mjs skillVal - and anything else is read as the column's fallback): ${shown}${v.rows.length > 4 ? ', ...' : ''}` });
+        : v.rule === 'number'
+          ? `${n} the reader takes for a number only (${v.reader ?? 'no reader here resolves a var name in this column'}) - a var name or anything else there is read as nothing, not as the var's value: ${shown}${v.rows.length > 4 ? ', ...' : ''}`
+          : `${n} the readers cannot read (a number, or the name of a var holding one on the skill or on a skill that names it - ${v.rule === 'skillVal' ? 'damage.mjs skillVal' : v.reader} - and anything else is read as the column's fallback): ${shown}${v.rows.length > 4 ? ', ...' : ''}` });
   }
   for (const [type, d] of Object.entries(sch.customTypes ?? {})) {
     const unread = (d.added ?? []).map((x) => x.replace(/\(.*$/, '')).filter((x) => !named(x));
@@ -4261,11 +4264,27 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   return items;
 }
 
+// How the readers take the step columns that are TDynamic of their own, not
+// typed skillVal: an effect's `duration` is the lifetime of the status it
+// applies, a number or a vars key (skills.mjs, the effect route, resolved
+// through varsOf); a projectile generation's `count` is a number and nothing
+// else (damage.mjs, projectiles per hit, `g.count > 0`), so a var name there
+// counts as no projectile at all. A TDynamic step column in neither list is
+// held to the stricter rule, a number.
+const STEP_DYNAMIC_READERS = {
+  'skill@steps@effects.duration': { vars: true, reader: 'skills.mjs, the effect route (varsOf)' },
+  'skill@steps@props@projectile@generation.count': { vars: false, reader: 'damage.mjs, projectiles per hit (`g.count > 0`)' },
+};
+
 // The step values the readers would read as their fallback without a word.
 // Every column of a sheet under skill@steps whose type - its own, or the one
-// it borrows - is the loader's TDynamic holds a number or the name of one of
-// the skill's vars (damage.mjs skillVal looks it up there); a blank string
-// is nothing. Anything else is listed: a name the skill has no number for, an
+// it borrows - is the loader's TDynamic is held to the reader that reads it:
+// a column typed skillVal (borrowed from types@props@skillVal) holds a number
+// or the name of one of the skill's vars (damage.mjs skillVal looks it up
+// there), and so does one whose reader resolves vars the same way
+// (STEP_DYNAMIC_READERS); any other holds a number. A blank string is
+// nothing. Anything else is listed, with `rule` saying which it was held to:
+// a name the skill has no number for, a var name where a number is read, an
 // object, a formula's text. A column of the loader's TFormula type is listed
 // whole. `typeNames` is the loader's list (columnTypesOf); without it the
 // columns are found by CastleDB's own number for Dynamic, 16.
@@ -4295,9 +4314,11 @@ export function unreadableValues(cdb, typeNames = null) {
     return typeNames ? typeNames[n] ?? null : n === 16 ? 'TDynamic' : null;
   };
   const found = new Map();
+  // skillVal | vars | number - what the column is held to (above).
+  const ruleOf = (sheet, c) => (/@skillVal$/.test(c.structRef ?? '') ? 'skillVal' : STEP_DYNAMIC_READERS[`${sheet}.${c.name}`]?.vars ? 'vars' : 'number');
   const bad = (sheet, c, row, path, value, formula) => {
     const k = `${sheet}.${c.name}`;
-    const e = found.get(k) ?? found.set(k, { column: k, type: typeOf(c), formula, rows: [] }).get(k);
+    const e = found.get(k) ?? found.set(k, { column: k, type: typeOf(c), formula, rule: formula ? null : ruleOf(sheet, c), reader: STEP_DYNAMIC_READERS[k]?.reader ?? null, rows: [] }).get(k);
     e.rows.push({ id: row.id, path, value });
   };
   const walk = (row, v, sheet, path) => {
@@ -4315,7 +4336,8 @@ export function unreadableValues(cdb, typeNames = null) {
       if (name === 'TFormula') { bad(sheet, c, row, p, x, true); continue; }
       if (name !== 'TDynamic') continue;
       if (typeof x === 'number') continue;
-      if (typeof x === 'string' && (!x.trim() || typeof row.vars?.[x] === 'number' || varsFrom.get(row.id)?.has(x))) continue;
+      if (typeof x === 'string' && !x.trim()) continue;
+      if (typeof x === 'string' && ruleOf(sheet, c) !== 'number' && (typeof row.vars?.[x] === 'number' || varsFrom.get(row.id)?.has(x))) continue;
       bad(sheet, c, row, p, x, false);
     }
   };
