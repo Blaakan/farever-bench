@@ -1245,11 +1245,12 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       const row = cdb.byId('skill');
       // A status with no name of its own is named by what grants it AND what it
       // gives: Chaos Bolts' rank-3 buff has no texts.name, and "Chaos Bolts is
-      // counted ... of its 1 stack" read as the finisher holding a stack. Its
-      // name is the one the game shows (skills.mjs skillNameOf) - since build
-      // 26790459 the same buff is named `::ref_name::`, a link to Chaos Bolts,
-      // which printed raw - and a status the game names by its granter is
-      // named the same way as one with no name: by granter and gift.
+      // counted ... of its 1 stack" read as the finisher holding a stack. A
+      // name of its own written out stands; one the row only LINKS to (since
+      // build 26790459 the same buff is named `::ref_name::`, a link to Chaos
+      // Bolts, which printed raw) is the name the game shows (skills.mjs
+      // skillNameOf) - and where that is its granter's, it is named the same
+      // way as a status with no name: by granter and gift.
       const attrs = cdb.byId('attribute');
       const gives = () => b.affixes.map((a) => {
         const atb = a.target?.attribute;
@@ -1257,11 +1258,13 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         return ctx.affix.kindOf(a.ref) === 'addRatio' ? `+${+((a.val ?? 0) * 100).toFixed(2)}% ${label}` : `+${+(a.val ?? 0).toFixed(2)} ${label}`;
       }).join(', ');
       const fromName = skillNameOf(row, b.from);
-      const ownName = skillNameOf(row, b.status);
+      const written = row.get(b.status)?.texts?.name;
+      const ownName = typeof written === 'string' && written.trim() && !written.includes('::') ? written : null;
+      const linked = ownName ? null : skillNameOf(row, b.status);
       return {
         status: b.status, from: b.from,
-        name: ownName && ownName !== fromName ? ownName
-          : (fromName ? `${fromName}${/s$/.test(fromName) ? '\'' : '\'s'} status (${gives()})` : b.status),
+        name: ownName ?? (linked && linked !== fromName ? linked
+          : (fromName ? `${fromName}${/s$/.test(fromName) ? '\'' : '\'s'} status (${gives()})` : b.status)),
         cap: Math.max(1, b.stacks ?? 1), duration: b.duration, on,
         per: tr.per ?? 'cast', chance: tr.chance ?? 1, affixes: b.affixes,
       };
@@ -3253,7 +3256,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         get what() {
           const r = rows();
           return r.length
-            ? `${r.map((x) => nameOf(x.s.id)).join(', ')}: a step played for a skill different from thelast one that played it is priced, and the fight remembers which - measured on other players`
+            ? `${r.map((x) => nameOf(x.s.id)).join(', ')}: a step played for a skill different from the last one that played it is priced, and the fight remembers which - measured on other players`
             : 'no row of this install plays a step for a skill different from the last one that played it';
         },
         get why() {

@@ -9751,9 +9751,40 @@ if (on) try {
     l.gear.Slot_Weapon1 = { item: weapon, rarity: 'Legendary', stars: 5 };
     eng.plan.pruneSelection(l);
     const ev = eng.evaluate(l, { rank: 3, target: eng.combat.foe('none', 25) });
-    for (const s of ev.throughput.stackBuffs ?? []) if (TOKEN.test(s.name) || s.name === skillNameOf(skills, s.from)) stackRaw.push(`${s.status}: ${s.name}`);
+    for (const s of ev.throughput.stackBuffs ?? []) {
+      // A name the row writes out stands; one it only links to (or none) is
+      // not to be the granter's name alone.
+      const written = skills.get(s.status)?.texts?.name;
+      const linked = !(typeof written === 'string' && written.trim() && !written.includes('::'));
+      if (TOKEN.test(s.name) || (linked && s.name === skillNameOf(skills, s.from))) stackRaw.push(`${s.status}: ${s.name}`);
+      if (!linked && s.name !== written) stackRaw.push(`${s.status}: ${s.name} for its own ${written}`);
+    }
   }
-  ok('a counted stack is named, and not by its granter\'s name alone', stackRaw.length === 0, stackRaw.join(' | '));
+  ok('a counted stack is named, and not by its granter\'s name alone; a name its row writes out stands', stackRaw.length === 0, stackRaw.join(' | '));
+} catch (e) { crashed(e); }
+
+// THE SLOT A STATUS PUTS A SKILL ON, said in the data's own shape. Build
+// 26790459 replaced skillOverride's `slot` with a `target` - a type of skill
+// (`ref` into skill@type) or the skill a slot holds - and the infusion reader's
+// sentence printed "arms it on the undefined slot" in the audit and on the
+// line of every build wearing the set.
+group('a slot a status puts a skill on is said in the data\'s own shape, never as undefined');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const types = eng.cdb.enumValues('skill', 'type');
+  const armed = eng.audit.filter((a) => / arms it on /.test(a.why ?? ''));
+  ok('premise: the audit says where a counter arms a cast', armed.length > 0, String(armed.length));
+  ok('the audit prints no undefined', !eng.audit.some((a) => /\bundefined\b/.test(`${a.what} ${a.why}`)),
+    eng.audit.filter((a) => /\bundefined\b/.test(`${a.what} ${a.why}`)).map((a) => a.what.slice(0, 80)).join(' | '));
+  // Each such sentence names the slot its status's own override gives.
+  const overrides = eng.cdb.lines('skill').flatMap((s) => (s.props?.status?.skillOverride ?? []).map((o) => ({ from: s.id, o })));
+  const said = (o) => (typeof o.slot === 'string' ? `the ${o.slot} slot`
+    : Number.isInteger(o.target?.type?.ref) ? (o.target.type.index > 0 ? `slot ${o.target.type.index + 1} of the ${types[o.target.type.ref]} slots` : `the ${types[o.target.type.ref]} slot`)
+      : null);
+  const named = armed.filter((a) => overrides.some(({ o }) => o?.skill && skills.has(o.skill) && said(o) && a.why.includes(` arms it on ${said(o)} `)));
+  ok('...and each says the slot its override names, by the skill type the data gives it', named.length === armed.length,
+    armed.filter((a) => !named.includes(a)).map((a) => a.why.slice(a.why.indexOf(' arms it on '), a.why.indexOf(' arms it on ') + 60)).join(' | '));
 } catch (e) { crashed(e); }
 
 // --- a roll on every damage instance -----------------------------------------------
@@ -28258,7 +28289,10 @@ if (on) try {
       }
     }
   }
-  // Every timed status that carries Cooldown Reduction is in the audit's count, by its name.
+  // Every timed status that carries Cooldown Reduction is in the audit's count,
+  // by the name the game shows (skills.mjs skillNameOf: a name written as a
+  // template is filled).
+  const { skillNameOf } = await import('../src/skills.mjs');
   const entry = eng.audit.find((a) => /Cooldown Reduction is read when a cooldown STARTS/.test(a.what));
   const carriers = eng.cdb.lines('skill').filter((s) => s.props?.status != null && s.duration > 0
     && (s.affixes ?? []).some((a) => a.target?.attribute === 'CooldownReduction' && a.val > 0));
@@ -28266,7 +28300,7 @@ if (on) try {
     entry?.severity === 'verified' && /onTriggerCD@\d+/.test(entry.why) && /update@\d+/.test(entry.why) && /getCooldown@\d+/.test(entry.why)
     && /13\.03 s/.test(entry.why) && /18\.99, 19\.68 and 19\.26 s/.test(entry.why)
     && entry.why.includes(`${carriers.length} timed status rows of the sheet carry Cooldown Reduction`)
-    && carriers.every((s) => entry.why.includes(s.texts?.name ?? s.id)), (entry?.why ?? '').slice(-400));
+    && carriers.every((s) => entry.why.includes(skillNameOf(eng.cdb.byId('skill'), s.id) ?? s.id)), (entry?.why ?? '').slice(-400));
   ok('...and says what is assumed of a press\'s own status', /ASSUMED: a press's OWN status is not up when its own cooldown starts/.test(entry?.why ?? ''));
 } catch (e) { crashed(e); }
 
@@ -28399,8 +28433,11 @@ if (on) try {
   ok('a row of the sheet plays a step for a skill different from the last one that played it', shaped.length >= 1, shaped.map((x) => x.s.id).join(', '));
   const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id));
   ok('the reader finds those rows and no other', read.length === shaped.length && shaped.every((x) => read.includes(x.s)), read.map((s) => s.id).join(', '));
+  // The name the game shows (skills.mjs skillNameOf: a name written as a
+  // template is filled), the one the audit prints.
+  const { skillNameOf } = await import('../src/skills.mjs');
   for (const { s, step, firstHit } of shaped) {
-    const name = s.texts?.name ?? s.id;
+    const name = skillNameOf(eng.cdb.byId('skill'), s.id) ?? s.id;
     const m = plan.lastFiredOf(s.id);
     // Which skills the guard admits is in the helper the guard calls.
     const helper = /function\s+(\w+)\s*\(\s*\w+\s*\)\s*\{[^}]*return[^;]*\bis(?:WeaponSkill|FinalAttack)\b[^;]*;/.exec(strip(s.script));

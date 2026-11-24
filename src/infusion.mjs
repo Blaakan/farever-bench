@@ -1041,6 +1041,22 @@ export function buildInfusionPlan(cdb, cat, combat, plan) {
     //
     //    Priced only where the counted event is one the fight holds: the
     //    applications of a status this same passive puts on the foe.
+    //
+    //    WHICH SLOT, said: the `slot` column this reader was written against;
+    //    on build 26790459 a `target` instead (skill@props@status@skillOverride
+    //    @target) - its `type` (a `ref` into skill@type, the column's
+    //    structRef, and an `index` among the slots of that type) or its
+    //    `skill` (the slot that holds that skill). A shape neither names is
+    //    said so, never printed as undefined.
+    const skillTypeNames = cdb.enumValues('skill', 'type');
+    const slotOf = (over) => {
+      if (typeof over?.slot === 'string' && over.slot) return `the ${over.slot} slot`;
+      const t = over?.target;
+      const typeName = Number.isInteger(t?.type?.ref) ? skillTypeNames[t.type.ref] : null;
+      if (typeName) return t.type.index > 0 ? `slot ${t.type.index + 1} of the ${typeName} slots` : `the ${typeName} slot`;
+      if (typeof t?.skill === 'string' && t.skill) return `the slot that holds ${nameOf(t.skill) ?? t.skill}`;
+      return 'a slot its row does not name in a shape this reader reads';
+    };
     for (const s of sites) {
       if (s.call !== 'addStatus' || s.inCond || !isSelf(s.args[0]) || s.args.length > 2) continue;
       const c = ref(s.args[1]);
@@ -1081,7 +1097,7 @@ export function buildInfusionPlan(cdb, cat, combat, plan) {
         + (fd.on.includes('cc-apply') ? plan.crowdControlOf(u, { rank, runes: NO_RUNES }).filter((cc) => !cc.unpriced).length : 0);
       out.eventProcs.push({
         prof: { ...uprof, cooldown: 0, costs: [] }, from: id, source: 'infusion', countsStatus: counted, cap, selfFeeds,
-        why: `one per ${cap} applications of ${fd.name} (the counter ${label(c)} arms it on the ${over.slot} slot for `
+        why: `one per ${cap} applications of ${fd.name} (the counter ${label(c)} arms it on ${slotOf(over)} for `
           + `${lifeAt(arm, rank) || '?'}s; pressing that slot uses this skill, not the one it holds, and does not `
           + 'stop the skill you are in, so it is priced with no clock of its own - at rest, without what is up when it lands)',
       });
