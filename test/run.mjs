@@ -21293,6 +21293,80 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// The list was read back by the function's name alone, and a MISSING citation
+// carries none: when a patch renamed or removed a function taken in unread,
+// the sentence still cited it, and the report said the function was "cited
+// nowhere any more", the gap asked for a rewrite, and the next acceptance
+// dropped the one record that nobody had read it.
+group('drift: a function taken in unread whose name a patch removes or gives to another stays owed while its sentence stands, and is said to be where its name went');
+if (on) try {
+  const mk = ({ base = 100, k = 7, names = ['x.Unit.guarded', 'x.Unit.computeDamage'] } = {}) => {
+    const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+    const fn = (findex, ops) => ({ findex, type: 2, regs: [1], ops });
+    const functions = [fn(base, [{ op: 'Int', args: [0, 0] }, { op: 'Ret', args: [0] }]), fn(base + 1, [{ op: 'Int', args: [0, 1] }, { op: 'Ret', args: [0] }])];
+    return { version: 6, strings: [], ints: [3, k], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[base, names[0]], [base + 1, names[1]]]), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  const A = mk(), B2 = mk({ base: 900, k: 8 });
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-lost-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100\n');
+    const table = drift.resolveCitations(A, dir).resolved;                                 // the --accept on A
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100 computeDamage@101\n');
+    const nr = drift.neverRecordedBodies(drift.unreadCitations(drift.resolveCitations(B2, dir, { known: table }).report), B2);
+    const fp = { at: '2026-11-24T00:00:00.000Z', citations: drift.resolveCitations(B2, dir, { known: table }).resolved, unreadCitations: drift.unreadRecord(nr, [], { at: '2026-11-24T00:00:00.000Z' }) };
+    // The next patch renames it: the citation resolves nowhere.
+    const renamed = mk({ base: 950, k: 9, names: ['x.Unit.guarded', 'x.Unit.computeDamageV2'] });
+    const r3 = drift.resolveCitations(renamed, dir, { known: fp.citations }).report;
+    const lost = drift.acceptedUnread(fp, r3, renamed);
+    ok('premise: on the build that renamed it, the citation is MISSING and names no function', r3.find((c) => c.name === 'computeDamage')?.state === 'MISSING' && !r3.find((c) => c.name === 'computeDamage').qualified);
+    ok('renamed, it is MISSING and still owed, with the citation the list holds and where it sits - no gap, and the next acceptance keeps it',
+      lost.length === 1 && lost[0].state === 'MISSING' && lost[0].open === true && lost[0].keys.join() === 'computeDamage@101' && lost[0].at.length === 1
+        && !drift.fingerprintGaps(fp, fp, { report: r3 }).includes('unreadCitations')
+        && JSON.stringify(drift.unreadRecord([], lost)) === JSON.stringify(fp.unreadCitations), JSON.stringify(lost));
+    // ...or another class takes its name: the citation resolves, to another function.
+    const other = mk({ base: 950, k: 9, names: ['x.Unit.guarded', 'x.Other.computeDamage'] });
+    const r4 = drift.resolveCitations(other, dir, { known: fp.citations }).report;
+    const away = drift.acceptedUnread(fp, r4, other);
+    ok('its name now another function\'s, it is ELSEWHERE - naming that function - and still owed',
+      away[0]?.state === 'ELSEWHERE' && away[0].open === true && away[0].now?.join() === 'x.Other.computeDamage' && away[0].keys.join() === 'computeDamage@101'
+        && !drift.fingerprintGaps(fp, fp, { report: r4 }).includes('unreadCitations') && drift.unreadRecord([], away).length === 1, JSON.stringify(away));
+    // Only a sentence rewritten is GONE.
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@950\n');
+    const gone = drift.acceptedUnread(fp, drift.resolveCitations(renamed, dir, { known: fp.citations }).report, renamed);
+    ok('...and once the sentence is rewritten it is GONE, and only then dropped', gone[0]?.state === 'GONE' && gone[0].open === false && drift.unreadRecord([], gone).length === 0, JSON.stringify(gone));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+// ...and as the command prints it: a copy of the tree whose stored fingerprint
+// is this install's own and lists one function taken in unread, cited in a
+// file of the copy by a name no function of this build has.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-lost-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const key = 'NoSuchClassOnAnyBuild.noSuchMethod@4242';
+    writeFileSync(join(dir, 'src', 'zz-lost-citation.mjs'), `// The formula was read from ${key} (a sandbox citation).\n`);
+    const here = buildFingerprint(cdb, { code: readHlb(requireBoot([])), srcDir: citationRoots(dir) });
+    const at = String(here.at);
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...here, unreadCitations: [{ qualified: 'x.NoSuchClassOnAnyBuild.noSuchMethod', keys: [key], shape: '000000000000', since: at }] }, null, 1) + '\n');
+    const r = spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const lines = String(r.stdout).split('\n').filter((l) => /UNREAD/.test(l));
+    ok('bench update names it as owed, says its name resolves nowhere now and which citation still stands, and never that it is cited nowhere',
+      r.status === 0 && lines.some((l) => /^\s+UNREAD\s+x\.NoSuchClassOnAnyBuild\.noSuchMethod: taken into the acceptance of .* unread \(--with-unread-citations\), and its name resolves nowhere now while the sentence still cites it as NoSuchClassOnAnyBuild\.noSuchMethod@4242 - re-read where it went, at src\/zz-lost-citation\.mjs:1/.test(l))
+        && !lines.some((l) => /cited nowhere any more/.test(l)),
+      `exit ${r.status}: ${lines.join('\n').slice(0, 600)}${String(r.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: citations as they are written ------------------------------------
 // The scanner only knew `name@N`. Twenty-odd living citations were spelled
 // some other way and were never checked; three of the four "the cited

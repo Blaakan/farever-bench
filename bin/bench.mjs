@@ -3840,8 +3840,16 @@ const commands = {
       // ...and what an acceptance took in so (--with-unread-citations): its
       // body is on the record now, and that is all - listed on every build
       // for as long as it is cited.
+      // A patch that renamed or removed the function leaves the sentence
+      // standing: still owed, and said where its name went.
       for (const d of takenUnread.filter((x) => x.open)) {
-        console.log(f.warn(`  UNREAD   ${d.qualified}: taken into the acceptance of ${String(d.since).slice(0, 10)} unread (--with-unread-citations)${d.body === 'CHANGED' ? ', and its body CHANGED since the last acceptance' : ''}`
+        const taken = `  UNREAD   ${d.qualified}: taken into the acceptance of ${String(d.since).slice(0, 10)} unread (--with-unread-citations)`;
+        if (d.state === 'MISSING' || d.state === 'ELSEWHERE') {
+          console.log(f.warn(`${taken}, and ${d.state === 'MISSING' ? 'its name resolves nowhere now' : `its citation resolves to another function now (${d.now.join(', ') || 'an unnamed one'})`}`
+            + ` while the sentence still cites it as ${d.keys.join(', ')} - re-read where it went, at ${d.at.slice(0, 4).join(', ')}`));
+          continue;
+        }
+        console.log(f.warn(`${taken}${d.body === 'CHANGED' ? ', and its body CHANGED since the last acceptance' : ''}`
           + ` - nothing on the record says which body the sentence was read against; re-read the formula at ${d.at.slice(0, 4).join(', ')}`));
       }
       const goneUnread = takenUnread.filter((x) => !x.open);

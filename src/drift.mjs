@@ -1404,8 +1404,9 @@ export function neverRecordedBodies(citations, code) {
 // The list an acceptance writes into the fingerprint (`unreadCitations`), as
 // --with-stale-citations writes its own: every function it takes in never
 // recorded (--with-unread-citations), with the body it was taken in at and
-// the date, and every one an earlier acceptance took in that is still cited
-// (acceptedUnread `open`), with its first date. The acceptance hashes their
+// the date, and every one an earlier acceptance took in that is still cited,
+// by its name or as the list holds it (acceptedUnread `open`), with its first
+// date and its citations as written now. The acceptance hashes their
 // bodies like any other; this list is what says nothing on the record
 // compared them with what their sentences read. Empty: nothing to write.
 export function unreadRecord(taken = [], carried = [], { at = null } = {}) {
@@ -1420,27 +1421,39 @@ export function unreadRecord(taken = [], carried = [], { at = null } = {}) {
 }
 
 // What became of the functions an earlier --accept --with-unread-citations
-// took in: each against today's report, by the function (a re-anchor rewrites
-// the number, never the name) - still cited (`open`: every citation of it as
-// written, where they sit, whether one is printed, and its body as the last
-// acceptance recorded it, SAME, or CHANGED since), or cited nowhere any more
-// (GONE: the next --accept drops it from the list). An open one stays owed a
-// re-read on every build: nothing on the record says it was read. Given the
-// bytecode, each open one also says where its function is and the body it has
-// now (`findex`, `shapeNow`), as a changed body is described.
+// took in: each against today's report (`state`), by the function (a
+// re-anchor rewrites the number, never the name) -
+//   CITED      still cited by its name: every citation of it as written,
+//              where they sit, whether one is printed, and its body as the
+//              last acceptance recorded it, SAME, or CHANGED since;
+//   MISSING    its name resolves nowhere now, and a citation the list holds
+//              (`keys`, as written) still stands: a patch renamed or removed
+//              the function, and the sentence went with it unread;
+//   ELSEWHERE  ...or that citation resolves to another function now (`now`);
+//   GONE       cited nowhere, by its name or as the list holds it: the next
+//              --accept drops it from the list.
+// Any but GONE stays owed a re-read (`open`) on every build: nothing on the
+// record says it was read. Given the bytecode, a CITED one also says where its
+// function is and the body it has now (`findex`, `shapeNow`), as a changed
+// body is described.
 export function acceptedUnread(stored, report, code = null) {
   const list = Array.isArray(stored?.unreadCitations) ? stored.unreadCitations : [];
   if (!list.length) return [];
   return list.map((d) => {
     const cites = (report ?? []).filter((c) => c.qualified === d.qualified && c.state !== 'MISSING');
+    // Its name found nowhere: what the citations the list holds resolve to now.
+    const lost = cites.length ? [] : (report ?? []).filter((c) => (d.keys ?? []).includes(`${c.name}@${c.cached}`));
+    const live = cites.length ? cites : lost;
     const at = [];
-    for (const c of cites) for (const a of c.at ?? c.in ?? []) if (!at.includes(a)) at.push(a);
+    for (const c of live) for (const a of c.at ?? c.in ?? []) if (!at.includes(a)) at.push(a);
     const findex = cites.length ? cites[0].now ?? cites[0].cached : null;
+    const state = cites.length ? 'CITED' : !lost.length ? 'GONE' : lost.every((c) => c.state === 'MISSING') ? 'MISSING' : 'ELSEWHERE';
     return {
-      qualified: d.qualified, since: d.since ?? stored.at ?? null, shape: d.shape ?? null,
-      keys: cites.map((c) => `${c.name}@${c.cached}`), at, printed: cites.some((c) => c.printed),
+      qualified: d.qualified, since: d.since ?? stored.at ?? null, shape: d.shape ?? null, state,
+      keys: live.map((c) => `${c.name}@${c.cached}`), at, printed: live.some((c) => c.printed),
       body: cites.some((c) => c.body === 'CHANGED') ? 'CHANGED' : cites[0]?.body ?? null, ops: cites[0]?.ops ?? null,
-      open: cites.length > 0,
+      ...(state === 'ELSEWHERE' ? { now: [...new Set(lost.filter((c) => c.qualified).map((c) => c.qualified))] } : {}),
+      open: live.length > 0,
       ...(code && findex != null ? { findex, shapeNow: bodyShape(code, findex)?.shape ?? null } : {}),
     };
   });
