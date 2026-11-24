@@ -2710,10 +2710,23 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       // that side and not judged on the other is a change the record cannot
       // size; one not judged on its own side either changes nothing.
       const maybe = (s) => (s.only === 'now' ? typeof s.now === 'boolean' : s.only === 'was' ? typeof s.was === 'boolean' : false);
-      if (subjects.every((s) => !s.only && s.now === true && s.was === false)) return `the game's status check opens it: what its bosses drop on Heroic is offered at the level cap, and they count among the heroic targets${asOf}`;
-      if (subjects.every((s) => !s.only && s.was === true && s.now === false)) return `the game's status check refuses it: what its bosses drop on Heroic alone is withheld, and they are no heroic target${asOf}`;
+      // With the old side's links assumed, every boss's state before is read
+      // through this install's: a dungeon renamed with its boss looks like a
+      // Heroic declared where none was. What it is now is known; what it was is
+      // said as what this install's links make of it, and the search only MAY
+      // change - never "changes", "withheld now" or "offered again".
+      if (!assumed && subjects.every((s) => !s.only && s.now === true && s.was === false)) return 'the game\'s status check opens it: what its bosses drop on Heroic is offered at the level cap, and they count among the heroic targets';
+      if (!assumed && subjects.every((s) => !s.only && s.was === true && s.now === false)) return 'the game\'s status check refuses it: what its bosses drop on Heroic alone is withheld, and they are no heroic target';
       const said = subjects.map((s) => {
         const who = s.name;
+        if (assumed && moved(s)) {
+          const then = s.was === true ? 'open' : s.was === false ? 'shut'
+            : s.was === null ? 'not judged (a status the reader had no rule for kept the level files from being judged)' : 'not judged (no dungeon it stands in declared a Heroic)';
+          const now = s.now === true ? 'open now - what it drops on Heroic is offered at the level cap'
+            : s.now === false ? 'shut now - what it drops on Heroic alone is withheld, and it is no heroic target'
+              : 'not judged now - no dungeon it stands in declares a Heroic';
+          return `${who}: ${now}; by this install's links it was ${then} before`;
+        }
         if (s.only === 'now') {
           return typeof s.now !== 'boolean' ? `${who}: gated by a Heroic on this side only, and no dungeon it stands in declares one - not judged, as before`
             : `${who}: gated by a Heroic on this side only (a heroic loot table or a Heroic-only line it did not have before) - ${s.now ? 'open: what it drops on Heroic is offered at the level cap' : 'shut: what it drops on Heroic alone is withheld, and it is no heroic target'}; whether the search offered those items before, the record does not say`;
@@ -2741,8 +2754,9 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         return `${who}: not judged before or after - ${notJudgedNow(s)}`;
       });
       const n = subjects.filter(moved).length;
+      if (assumed) return `${n ? 'what the search offers may change' : 'nothing the search offers changes by this install\'s links'}: ${said.join('; ')}${asOf}`;
       return `${n === subjects.length ? 'what the search offers changes' : n ? 'what the search offers changes for some of its bosses only'
-        : subjects.some(maybe) ? 'what the search offers may change' : 'nothing the search offers changes'}: ${said.join('; ')}${asOf}`;
+        : subjects.some(maybe) ? 'what the search offers may change' : 'nothing the search offers changes'}: ${said.join('; ')}`;
     };
     // Which way a gate went, by the table the reader judges it by.
     const verdict = (row, col, v) => {

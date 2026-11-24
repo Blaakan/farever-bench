@@ -22504,6 +22504,50 @@ if (on) try {
     `${loneAdded?.why}\n${loneGone?.why}\n${blind?.why}`);
 } catch (e) { crashed(e); }
 
+// ...and where the record of the build before keeps no links at all, the old
+// side was still judged on this install's: a shut Heroic renamed with its
+// boss read "what the search offers changes: shut - what it drops on Heroic
+// alone is withheld now", while the reader withholds the same items on both
+// sides. What a boss is now is known; what it was is only what this install's
+// links make of it, and the search MAY change.
+group('drift: a Heroic judged on a record that keeps no links says what its bosses are now, and that the search may change - never that it changes');
+if (on) try {
+  const { releaseStatusOpens } = await import('../src/sources.mjs');
+  const fp = buildFingerprint(cdb);
+  const rec = fp.prefabs;
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const casesOf = (sheet, c) => /^5:(.*)$/.exec(rec.statusEnum[`${sheet}@props.${c}`] ?? '')?.[1].split(',') ?? null;
+  const alone = (rb) => Object.keys(rec.heroic ?? {}).filter((u) => rec.heroic[u].length === 1 && rec.heroic[u][0] === rb);
+  const heroic = Object.keys(rec.gates).find((k) => k.endsWith(' heroicReleaseStatus') && releaseStatusOpens(rec.gates[k]) === true
+    && alone(k.slice(0, k.lastIndexOf(' ')).split(' @ ')[0]).length > 0);
+  const rowBase = heroic.slice(0, heroic.lastIndexOf(' ')).split(' @ ')[0];
+  const shutCase = casesOf(rowBase.split(':')[0], 'heroicReleaseStatus').find((x) => releaseStatusOpens(x) === false);
+  const boss = alone(rowBase)[0];
+  const bossName = cdb.byId('unit').get(boss)?.texts?.name ?? boss;
+  const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const shut = clone(fp);
+  shut.prefabs.gates[heroic] = shutCase;
+  const unlinked = clone(shut);
+  delete unlinked.prefabs.heroic;
+  // The dungeon renamed, its shut Heroic and its boss going with it.
+  const v2 = `${rowBase}_v2`;
+  const renamed = clone(shut);
+  delete renamed.prefabs.gates[heroic];
+  renamed.prefabs.gates[`${v2} heroicReleaseStatus`] = shutCase;
+  for (const u of Object.keys(renamed.prefabs.heroic)) renamed.prefabs.heroic[u] = renamed.prefabs.heroic[u].map((r) => (r === rowBase ? v2 : r));
+  const came = workList(diffFingerprints(unlinked, renamed), cdb, {}).find((x) => x.kind === 'prefab-gate-added' && x.id === `${v2} heroicReleaseStatus`);
+  const never = /what the search offers changes|withheld now|offered again|the game's status check (opens|refuses) it/;
+  ok(`a shut Heroic renamed with its boss (${bossName}), against a record without links: what it is now, what this install's links make of before, and that the search may change`,
+    !!boss && new RegExp(`what the search offers may change: .*${esc(bossName)}: shut now - what it drops on Heroic alone is withheld, and it is no heroic target; by this install's links it was not judged \\(no dungeon it stands in declared a Heroic\\) before`).test(came?.why ?? '')
+      && /keeps no links of a boss to its dungeons: they are taken to be this install's/.test(came.why) && !never.test(came.why), came?.why);
+  // The same row opened: by this install's links its boss was shut, and the
+  // record cannot say it stood nowhere else open.
+  const opened = workList(diffFingerprints(unlinked, fp), cdb, {}).find((x) => x.kind === 'prefab-gate-moved' && x.id === heroic);
+  ok('...and a Heroic opened against such a record says the same, never that the status check opens it for its bosses',
+    new RegExp(`what the search offers may change: .*${esc(bossName)}: open now - what it drops on Heroic is offered at the level cap; by this install's links it was shut before`).test(opened?.why ?? '')
+      && !never.test(opened.why), opened?.why);
+} catch (e) { crashed(e); }
+
 // The levels line named each gate that moved and only counted the merchants'
 // lists and the levels, whose items sort after the schema's in the work list
 // - and on a real patch the schema items alone fill its twenty model lines:
