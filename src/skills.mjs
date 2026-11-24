@@ -11505,7 +11505,35 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     if (!row || !ov?.skill) return {};
     const d = Number(row.duration);
     const stopsOnUse = new RegExp(`skillId\\s*==\\s*Skill\\.${ov.skill}\\b[\\s\\S]{0,40}?stop\\s*\\(`).test(hookBody(liveScript(row.script ?? ''), 'onSkillProc'));
-    return { proc: procId, procName: row.texts?.name ?? procId, window: d > 0 ? d : Infinity, slot: ov.slot ?? null, stopsOnUse };
+    return { proc: procId, procName: row.texts?.name ?? procId, window: d > 0 ? d : Infinity, ...overrideSlot(ov), stopsOnUse };
+  }
+  // THE SLOT AN OVERRIDE TAKES, in the shape each build writes it. Through
+  // 25959898 `slot` names an `input` row whose id is the skill type pressed
+  // there (SignatureSkill). From 26790459 it is `target.type`, {ref, index}:
+  // `ref` a structRef into skill@type (read off the column, not assumed), and
+  // st.skill.Status.getSkillTypeOverride@16749 matches it and `index` (ops
+  // 35-58) while ent.GameObject.getActiveSkillByType@4805 presses the
+  // override in that slot's stead (ops 6-18). The fight names a slot by its
+  // type (`prof.type`), so it reads the first skill of a type; a
+  // `target.skill` (one skill swapped wherever it sits,
+  // Status.getSkillOverride@16750), a later index, or a name that is no skill
+  // type is said (`slotUnread`), never guessed - and so is a swap flag the
+  // fight does not play (CopyCDIn / CopyCDOut: Status.applySkillOverride@16729
+  // ops 41-51 test them, ops 89-95 hand the charges across).
+  function overrideSlot(ov) {
+    const tt = ov.target?.type;
+    const refIsType = (() => {
+      try { return cdb.column('skill@props@status@skillOverride@target@type', 'ref').structRef === 'skill@type'; } catch { return false; }
+    })();
+    const named = typeof ov.slot === 'string' ? ov.slot
+      : ov.target?.skill == null && refIsType && Number.isInteger(tt?.ref) && (tt.index ?? 0) === 0 ? (T[tt.ref] ?? null) : null;
+    const slot = named && T.includes(named) ? named : null;
+    const flagNames = (bits) => { try { return cdb.flagNames('skill@props@status@skillOverride', 'flags', bits); } catch { return [`flags ${bits}`]; } };
+    return {
+      slot,
+      ...(slot ? {} : { slotUnread: JSON.stringify(ov.target ?? { slot: ov.slot ?? null }) }),
+      ...(ov.flags ? { flagsUnread: flagNames(ov.flags) } : {}),
+    };
   }
 
   /**

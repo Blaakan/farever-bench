@@ -1757,6 +1757,31 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           + '. --pickups <0..1> prices the share you collect',
       });
     }
+    // ...and an armed ultimate whose slot, or whose swap, is not read here
+    // (skills.mjs `overrideSlot`): the fight presses that slot's own skill
+    // while it is armed as well. A slot is named by its type, and the bar has
+    // to hold exactly one skill of it for the fight's block to be the game's
+    // (ent.GameObject.getSkillByType@4804 ops 28-44 file a ClassSkill row
+    // under Skill and a Block under Secondary, and take the index-th of a
+    // type) - so any other count is said too.
+    for (const sp of stackProcs) {
+      if (!sp.proc) continue;
+      const ult = cdb.byId('skill').get(sp.skill)?.texts?.name ?? sp.skill;
+      const held = sp.slot ? rot.active.filter((x) => x.prof?.type === sp.slot).length : 0;
+      const slotWhy = sp.slotUnread
+        ? `which slot is not read on this build (${sp.slotUnread}) - so the fight presses that slot's own skill meanwhile as well, and the build reads high by those presses`
+        : sp.slot && held !== 1
+          ? `the slot it names, ${sp.slot}, is ${held ? `${held} skills of your bar and the fight blocks all of them - it reads low by the ones the game leaves free` : 'no skill your bar presses, so nothing is blocked while it is armed'}`
+          : null;
+      if (!slotWhy && !sp.flagsUnread?.length) continue;
+      extraGaps.push({
+        id: sp.proc, name: sp.procName ?? sp.proc, source: 'script', kind: 'rider not read',
+        why: [
+          slotWhy ? `${sp.procName ?? sp.proc} hands ${ult} to a slot of your bar while it stands (props.status.skillOverride), and ${slotWhy}` : null,
+          sp.flagsUnread?.length ? `its swap is flagged ${sp.flagsUnread.join(', ')} (charges handed across it), which the fight does not play` : null,
+        ].filter(Boolean).join('; '),
+      });
+    }
     // A talent rider that waits for a status TYPE on the target (`whileTyped`:
     // Finish the Job against a poisoned one) and finds no status of that type
     // anywhere in the fight - the rotation's dots or an attached set's - is
@@ -3237,7 +3262,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
               + `; the row's onHit, when the hero stands in it, removes it and adds one stack of ${sp.counter}`
               + (d.heldWhileArmed ? ' - and does neither while the armed status waits to be spent' : '')
               + `; at ${sp.cap} stacks that counter's own script hands over the status whose skillOverride puts `
-              + `${nameOf(sp.skill)} on the signature slot. So the DROPS are one per ${d.every}s, and a cast is ${sp.cap} of them `
+              + `${nameOf(sp.skill)} on ${sp.slot === 'SignatureSkill' ? 'the signature slot' : sp.slot ? `the ${sp.slot} slot`
+                : 'a slot this build\'s data does not name to the fight'}. So the DROPS are one per ${d.every}s, and a cast is ${sp.cap} of them `
               + 'COLLECTED. ASSUMED: every drop is collected the moment it lands - one cast armed per '
               + `${sp.period}s of combat from a cold start, with no step toward a drop billed; the cast itself is pressed `
               + 'in the fight once armed (its seconds billed, its hits priced at the state they land in, a use of a weapon skill)'

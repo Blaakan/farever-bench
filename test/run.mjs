@@ -10582,10 +10582,12 @@ if (on) try {
   const procs = eng.plan.stackProcsOf(eng.cdb.lines('skill').map((s) => s.id), { rank: 3 });
   for (const p of procs) {
     const pr = rows.get(p.proc);
+    // (Both ultimates take the Signature slot on every build kept: written
+    // `slot` to 25959898, `target.type` on 26790459.)
     ok(`${rows.get(p.from).texts.name}: the status a full counter puts up is read - its life, its slot, its stop on the use`,
       !!pr && p.window === (Number(pr.duration) > 0 ? Number(pr.duration) : Infinity)
-        && p.slot === pr.props.status.skillOverride[0].slot && pr.props.status.skillOverride[0].skill === p.skill && p.stopsOnUse === true,
-      JSON.stringify({ proc: p.proc, window: p.window, slot: p.slot, stopsOnUse: p.stopsOnUse }));
+        && p.slot === 'SignatureSkill' && !p.slotUnread && pr.props.status.skillOverride[0].skill === p.skill && p.stopsOnUse === true,
+      JSON.stringify({ proc: p.proc, window: p.window, slot: p.slot, slotUnread: p.slotUnread, stopsOnUse: p.stopsOnUse }));
   }
   // A fight by hand: one swing a second, one physical hit each; a counter of
   // 10 arms a 2 s cast for 10 s; the cast's own hit counts toward the next.
@@ -10736,6 +10738,64 @@ if (on) try {
   ok('Hidden Power\'s presses lay the Luon Mark: the mark counts them among its applications',
     String(mark?.source ?? '').split('+').includes('Staff_Censer_Ultimate') && ct.lines.find((x) => x.id === 'Staff_Censer_Ultimate')?.casts > 0
       && Math.abs(laid - Math.round(byAppliers)) <= 1, `${mark?.source}: ${laid} laid, ${byAppliers} presses of its appliers`);
+} catch (e) { crashed(e); }
+
+// THE SLOT AN ARMED ULTIMATE TAKES IS READ IN EITHER SHAPE THE DATA WRITES IT,
+// AND SAID WHEN IT IS NEITHER. To 25959898 the override names `slot`, an input
+// row named for the skill type; 26790459 writes `target.type` - a structRef
+// into skill@type and an index, which st.skill.Status.getSkillTypeOverride@16749
+// matches. The reader took `slot` alone, read null on 26790459, and the fight
+// blocked nothing while Hidden Power stood: Judgment pressed inside the window
+// on the default Priest, the line dropped its slot clause, and nothing said
+// why. Each override rewritten in memory on an engine of its own.
+group('the slot an armed ultimate takes is read in either shape the data writes it, and said when it is neither');
+if (on) try {
+  const T = createEngine({ quiet: true }).cdb.enumValues('skill', 'type');
+  const sig = T.indexOf('SignatureSkill');
+  ok('premise: SignatureSkill is a skill type', sig >= 0, JSON.stringify(T));
+  const NOVA = 'GS_Nova_Ultimate_Proc';
+  const withOverride = (ov) => {
+    const e = createEngine({ quiet: true });
+    const r = e.cdb.byId('skill').get(NOVA);
+    r.props.status.skillOverride = [{ ...ov, skill: r.props.status.skillOverride[0].skill }];
+    return e;
+  };
+  const read = (ov) => {
+    const e = withOverride(ov);
+    return e.plan.stackProcsOf(['GS_Nova_Passive'], { rank: 3 }).find((p) => p.proc === NOVA) ?? null;
+  };
+  const sh = {
+    slot: read({ slot: 'SignatureSkill' }),
+    type: read({ flags: 0, target: { type: { ref: sig, index: 0 } } }),
+    skill: read({ flags: 0, target: { skill: 'GS_Nova_Ultimate' } }),
+    later: read({ flags: 0, target: { type: { ref: sig, index: 1 } } }),
+    input: read({ slot: 'WeaponSkill1' }),
+    flag: read({ flags: 1, target: { type: { ref: sig, index: 0 } } }),
+  };
+  const brief = JSON.stringify(Object.fromEntries(Object.entries(sh).map(([k, v]) => [k, v && { slot: v.slot, slotUnread: v.slotUnread, flagsUnread: v.flagsUnread }])));
+  ok('the slot is read from `slot` (to 25959898) and from `target.type` {ref, index 0} (26790459) alike',
+    sh.slot?.slot === 'SignatureSkill' && sh.type?.slot === 'SignatureSkill' && !sh.slot.slotUnread && !sh.type.slotUnread, brief);
+  ok('...and a slot the fight cannot name - a target.skill, a later index, an input that is no skill type - is said, never guessed',
+    ['skill', 'later', 'input'].every((k) => sh[k] && sh[k].slot === null && !!sh[k].slotUnread), brief);
+  ok('...and a swap flag the fight does not play is said beside the slot', sh.flag?.slot === 'SignatureSkill' && sh.flag.flagsUnread?.length === 1, brief);
+  // In a fight: a Warrior holding Hysteria's weapon. Its slot unread files a
+  // gap and the line says it is priced as taking none; read, the line names
+  // the Signature and nothing is filed; a type the bar holds none of is said.
+  const fightWith = (ov) => {
+    const e = ov ? withOverride(ov) : createEngine({ quiet: true });
+    const lw = emptyLoadout(e.cat, 'Warrior', 25);
+    lw.gear.Slot_Weapon1 = { item: 'GS_Nova', rarity: 'Legendary', stars: 5, level: 25 };
+    e.plan.pruneSelection(lw);
+    const tp = e.evaluate(lw, { target: e.combat.foe('boss', 25), rank: 3 }).throughput;
+    return { gap: (tp.unmodelled ?? []).find((u) => u.id === NOVA && u.kind === 'rider not read'), why: tp.lines.find((x) => x.id === 'GS_Nova_Ultimate')?.why ?? '' };
+  };
+  const unread = fightWith({ flags: 0, target: { skill: 'GS_Nova_Ultimate' } }), asShipped = fightWith(null);
+  ok('a slot not read files a gap, and the line says it is priced as taking none',
+    !!unread.gap && /does not name to the fight - priced as taking none/.test(unread.why), JSON.stringify({ gap: unread.gap?.why?.slice(0, 240), why: unread.why.slice(0, 400) }));
+  ok('...as the data writes it, the line names the Signature slot and nothing is filed',
+    !asShipped.gap && /in the Signature slot, which presses nothing else meanwhile/.test(asShipped.why), JSON.stringify({ gap: asShipped.gap?.why, why: asShipped.why.slice(0, 400) }));
+  const none = fightWith({ flags: 0, target: { type: { ref: T.indexOf('Skill'), index: 0 } } });
+  ok('...and a slot of a type the bar holds none of is said too', /is no skill your bar presses/.test(none.gap?.why ?? ''), none.gap?.why ?? 'no gap');
 } catch (e) { crashed(e); }
 
 // --- a cast armed by ground pickups is priced on a stated share ----------------

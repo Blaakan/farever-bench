@@ -5919,7 +5919,8 @@ function runFight(spec) {
                 + (u.drop?.heldWhileArmed ? ' - none while it is armed' : '')
               : `armed by ${u.cap} physical hits of your presses and swings (${Math.round(tl.events / rolls)} counted in this fight, none while it is armed)`)
               + `, from a cold start: armed ${n(tl.arms)} times, each for ${Number.isFinite(u.window) ? `${u.window}s` : 'as long as it waits'} `
-              + `(${u.procName ?? u.proc})${u.slot ? ` in the ${u.slot === 'SignatureSkill' ? 'Signature' : u.slot} slot, which presses nothing else meanwhile` : ''}; `
+              + `(${u.procName ?? u.proc})${u.slot ? ` in the ${u.slot === 'SignatureSkill' ? 'Signature' : u.slot} slot, which presses nothing else meanwhile`
+                : u.slotUnread ? ' in a slot this build\'s data does not name to the fight - priced as taking none (see what is not modelled)' : ''}; `
               + `pressed like any weapon skill - its hits, its time, what its hits lay on the target and what rides a weapon skill's use`
               + (tl.lost > 0 ? `; ${n(tl.lost)} window${tl.lost / rolls === 1 ? '' : 's'} ran out unpressed` : '')
               + (tl.open > 0 ? `; ${tl.open / rolls === 1 ? 'one' : n(tl.open)} still open when the fight ended` : ''),

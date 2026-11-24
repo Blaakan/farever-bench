@@ -5850,7 +5850,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'press that fills it past the cap: GS_Nova_Passive.onInflictDamage stacks only while `!hasStatus(owner, ' +
            'UltProc)` and converts in the call that fills it, so the rest of that press lands under the proc - the ' +
            'fight keeps no more than a fraction of one expected hit), arms the press for the status\'s life, blocks ' +
-           'the Signature slot meanwhile (its lookahead too), and prices each use like any weapon skill\'s press: ' +
+           'the Signature slot meanwhile (its lookahead too) - the slot read off the override as each build writes ' +
+           'it (to 25959898 `slot`, an input row named for the skill type; from 26790459 `target.type`, a structRef ' +
+           'into skill@type and an index, which st.skill.Status.getSkillTypeOverride@16749 matches and ' +
+           'ent.GameObject.getActiveSkillByType@4805 presses in the slot\'s stead), and one it cannot name is listed ' +
+           'as not modelled and blocks nothing - and prices each use like any weapon skill\'s press: ' +
            'its hits at the state they land in, its time (Anger Release held 2.025 s, its hit at 1.36 s; Hidden ' +
            'Power held 1.392 s, its hit at 1.40 s), its Spark, the chain, what rides a weapon skill\'s use, and what ' +
            'its hits lay on the target as any press\'s - Hysteria\'s rank-3 Slow on what Anger Release hits ' +
