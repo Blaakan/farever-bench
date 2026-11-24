@@ -63,7 +63,7 @@ import { readDump, toLoadout, listCharacters, fromSnapshot } from '../src/invent
 import { requireGame, requireBoot } from '../src/lib/game.mjs';
 import { readHlb } from '../src/lib/hl.mjs';
 import { steamState } from '../src/lib/steam.mjs';
-import { acquisitionRecord, referenceSheets } from '../src/sources.mjs';
+import { acquisitionRecord, acquisitionPrint, referenceSheets } from '../src/sources.mjs';
 import { loadCdb, Cdb } from '../src/cdb.mjs';
 import {
   buildFingerprint, diffFingerprints, resolveCitations, workList, loadFingerprint, fingerprintPath,
@@ -646,7 +646,11 @@ function acquisitionLines(ad, cdb) {
     const unreviewed = rec.shapes.filter((s) => !s.reviewed);
     const paid = rec.currencies.filter((c) => c.offers);
     const premium = rec.currencies.filter((c) => c.premium).map((c) => c.name ?? c.id);
-    console.log(f.dim(`  ${label} ${ad?.why ?? 'not diffed'} - recorded on --accept, diffed from then on. This install: `
+    // What would diff it now, on the run that most needs it: the first
+    // update after the record existed has nothing stored to diff against.
+    const remedy = /records none/.test(ad?.why ?? '') ? ' (`--against <a kept copy of the previous build>` diffs it, or `--acquisition-from <the bench shops --json saved on it>`)'
+      : /another version/.test(ad?.why ?? '') ? ' (a record saved by this version - `bench shops --json` on that build - diffs it)' : '';
+    console.log(f.dim(`  ${label} ${ad?.why ?? 'not diffed'}${remedy} - recorded on --accept, diffed from then on. This install: `
       + `${rec.shapes.length} ways rows name an item or a loot table${unreviewed.length ? '' : ' (every one reviewed)'}, `
       + `${rec.merchants.length} merchants, ${rec.offers.length} offers (${rec.offers.filter((o) => o.open).length} open on "${rec.branch.server}"), `
       + `paid in ${paid.map((c) => c.name ?? c.id).join(', ') || 'nothing'}`
@@ -3848,6 +3852,26 @@ const commands = {
       const raw = loadAcceptedRows(repoRoot, committed.cdbSha);
       if (raw) oldCdb = new Cdb(raw, { game: acceptedRowsPath(repoRoot), cdbSha: raw.cdbSha, bootSha: null });
     }
+    // --acquisition-from <file>: the record `bench shops --json <file>` saved
+    // on the build before this one stands in for a stored fingerprint that
+    // holds no record of how items are obtained - the first update after the
+    // record existed, which would otherwise diff nothing of it. A record
+    // another version of the reader wrote is not diffed (diffAcquisition).
+    if (args.flags['acquisition-from'] != null) {
+      const file = args.flags['acquisition-from'];
+      if (typeof file !== 'string') throw new Error('--acquisition-from needs a file: a record `bench shops --json <file>` saved on the build before this one');
+      if (!existsSync(file)) throw new Error(`--acquisition-from: ${file} does not exist`);
+      if (!stored) throw new Error('--acquisition-from stands in for one part of a stored fingerprint, and there is no stored fingerprint');
+      if (stored.acquisition) {
+        throw new Error(`--acquisition-from stands in for a record of how items are obtained that the stored side lacks, and ${args.flags.against ? `the --against copy (${args.flags.against})` : 'the committed fingerprint'} has one - it is what is diffed`);
+      }
+      let saved;
+      try { saved = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new Error(`--acquisition-from: ${file} is not JSON (${e.message})`); }
+      if (!Array.isArray(saved?.offers) || !Array.isArray(saved?.shapes) || !Array.isArray(saved?.currencies)) {
+        throw new Error(`--acquisition-from: ${file} is not a record \`bench shops --json\` writes (no offers, shapes and currencies in it)`);
+      }
+      stored = { ...stored, acquisition: acquisitionPrint(saved) };
+    }
     // The qualified names, body shapes and stub annotations a previous
     // --accept recorded. They describe the bytecode, not the data, so they
     // are consulted whatever the data is being diffed against.
@@ -4130,7 +4154,10 @@ const commands = {
       // (sources.mjs referenceSheets) - not "nothing reads".
       const walked = referenceSheets(cdb);
       const w = diff.othersChanged.filter((s) => walked.has(s)), u = diff.othersChanged.filter((s) => !walked.has(s));
-      if (w.length) console.log(`  ${'walked'.padEnd(12)} sheets the source reader walks for items and loot tables, and nothing else reads, changed: ${w.join(', ')} (what that moved is on the acquisition line)`);
+      if (w.length) {
+        console.log(`  ${'walked'.padEnd(12)} sheets the source reader walks for items and loot tables, and nothing else reads, changed: ${w.join(', ')} `
+          + (diff.acquisition?.unknown ? `(what that moved in how items are obtained is NOT diffed: ${diff.acquisition.why})` : '(what that moved is on the acquisition line)'));
+      }
       if (u.length) console.log(`  ${'unread'.padEnd(12)} sheets nothing in the bench reads changed: ${u.join(', ')}`);
     }
     // The level files: what the search reads there and data.cdb does not
@@ -6608,7 +6635,10 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    older copy instead of the fingerprint (the code still
                    against the fingerprint), and then says what changed
                    inside each row; --row <sheet>:<id> prints one row's
-                   changes in full, a skill's script among them
+                   changes in full, a skill's script among them;
+                   --acquisition-from <file> diffs how items are obtained
+                   against a record \`bench shops --json\` saved on the
+                   previous build, where the stored side holds none
   bench audit      every assumption and gap in the model
   bench import     what a character sheet or a combat log says, as the bench
                    reads it: kept, dropped and why (--check for an

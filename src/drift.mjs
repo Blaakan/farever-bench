@@ -2656,7 +2656,12 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   try { walked = referenceSheets(cdb); } catch { /* data with no schema to read */ }
   for (const s of diff.othersChanged ?? []) {
     items.push(walked.has(s)
-      ? { kind: 'untracked-sheet-changed', id: s, needs: 'none', why: 'sources.mjs walks it for item and loot-table references, and nothing else in the bench reads it - what its change moved in how items are obtained is in the acquisition items (bench update\'s acquisition line)' }
+      ? {
+        kind: 'untracked-sheet-changed', id: s, needs: 'none',
+        why: 'sources.mjs walks it for item and loot-table references, and nothing else in the bench reads it - '
+          + (diff.acquisition?.unknown ? `what its change moved in how items are obtained is NOT diffed (${diff.acquisition.why})`
+            : 'what its change moved in how items are obtained is in the acquisition items (bench update\'s acquisition line)'),
+      }
       : { kind: 'untracked-sheet-changed', id: s, needs: 'none', why: 'a sheet nothing in the bench reads changed - if a new system lives there, add it to SHEETS and read it' });
   }
   // How items are obtained (diffAcquisition), routed there.

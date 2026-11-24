@@ -23214,6 +23214,56 @@ if (on) try {
   const nc = diffFingerprints({ ...fp, acquisition: noCode }, fp).acquisition;
   ok('...and with the bytecode unread on one side, the code\'s shape is not compared and no row is said to move',
     !nc.shapes.added.some((k) => /^code /.test(k)) && nc.items.length === 0, JSON.stringify(nc.shapes.added));
+  // THE FIRST UPDATE after the record existed has nothing stored to diff:
+  // a record `bench shops --json` saved on the build before stands in
+  // (`bench update --acquisition-from <file>`). Saved and read back it is the
+  // same print, so a new way to obtain items is model work against it too;
+  // one another version of the reader wrote is not diffed.
+  {
+    const saved = JSON.parse(JSON.stringify(acquisitionRecord(cdb)));
+    const { acquisitionPrint } = await import('../src/sources.mjs');
+    ok('a record saved as JSON gives the print the install gives', JSON.stringify(acquisitionPrint(saved)) === JSON.stringify(real));
+    const next = copy();
+    next.shapes['prefab element.props.gearShop[].item -> item'] = 'mention (unreviewed):3';
+    const fromSaved = diffFingerprints({ ...fp, acquisition: acquisitionPrint(saved) }, { ...fp, acquisition: next }).acquisition;
+    ok('...so against it a new way to obtain items is model work', fromSaved.work.some((w) => w.kind === 'acquisition-shape-added' && w.needs === 'model'),
+      JSON.stringify(fromSaved.work.map((w) => `${w.needs} ${w.kind}`)));
+    const older = diffFingerprints({ ...fp, acquisition: acquisitionPrint({ ...saved, v: undefined }) }, fp).acquisition;
+    ok('...and one the first version of the reader wrote (it carried no version) is not diffed', older.unknown === true && /another version of the reader \(v1, now v/.test(older.why), older.why);
+    // End to end, on this install against the committed fingerprint (which
+    // records none): the saved record lacks one merchant, and the update says so.
+    const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+    const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
+    const gone = saved.merchants.find((m) => m.open > 0)?.key;
+    if (committedFp && !committedFp.acquisition && gone) {
+      const dir = mkdtempSync(join(tmpdir(), 'bench-acq-from-'));
+      try {
+        const file = join(dir, 'shops-before.json');
+        writeFileSync(file, JSON.stringify({ ...saved, merchants: saved.merchants.filter((m) => m.key !== gone), offers: saved.offers.filter((o) => o.merchant !== gone) }));
+        const update = (...a) => spawnSync(process.execPath, [join(repoRoot, 'bin', 'bench.mjs'), 'update', ...a],
+          { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+        const u = update('--acquisition-from', file);
+        const line = String(u.stdout).split('\n').filter((l) => /^ {2}acquisition |^ {4}merchants /.test(l));
+        ok('bench update --acquisition-from <saved record>: how items are obtained is diffed against it - the merchant it lacks is new',
+          u.status === 0 && !/records none/.test(u.stdout) && line.some((l) => /^ {4}merchants \+1 /.test(l) && l.includes(gone)), `exit ${u.status}: ${line.join(' | ')} ${String(u.stderr).slice(0, 300)}`);
+        // Without it, the update says what would diff it - and a sheet the
+        // source reader walks is not said to be on an acquisition line that
+        // diffed nothing.
+        const plain = update();
+        const acqLine = String(plain.stdout).split('\n').find((l) => /^ {2}acquisition /.test(l)) ?? '';
+        const walkedLine = String(plain.stdout).split('\n').find((l) => /^ {2}walked /.test(l));
+        ok('plain bench update, with nothing stored: the acquisition line names what would diff it, and the walked line says nothing was diffed',
+          plain.status === 0 && /records none/.test(acqLine) && /--against <a kept copy of the previous build>/.test(acqLine) && /--acquisition-from/.test(acqLine)
+            && (!walkedLine || (/NOT diffed/.test(walkedLine) && !/is on the acquisition line/.test(walkedLine))), `${acqLine.slice(0, 300)} | ${walkedLine ?? '(no walked line)'}`);
+        writeFileSync(file, '{"install": {}}');
+        const bad = update('--acquisition-from', file);
+        ok('...and a file that is no such record is refused, saying so', bad.status !== 0 && /is not a record `bench shops --json` writes/.test(bad.stderr), String(bad.stderr).trim().slice(0, 300));
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }
+
   // A merchant the stored record lacks, where the level files' own record
   // cannot say so either, is model work here.
   const lacking = copy();
