@@ -12721,6 +12721,108 @@ if (on) try {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 } catch (e) { crashed(e); }
 
+// WHAT THE SHEET SAID OF THE BAR, SAID AGAIN. The fill above left the
+// import's own report as the sheet reader wrote it: "the bench's default
+// picks stand, open to the search" for a bar not recorded, recorded empty or
+// given as no class skills at all, printed above a ledger that says the
+// window's press was slotted (or that --skills named the bar). And the note
+// closing the list of what the file does not record said every gap "arrives
+// as MISSING", under a class-bar line - a bar moves PER-HIT and RATE of the
+// lines it feeds.
+group('verify says what it did with a class bar the imported sheet left to the default, and what a gap moves');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '').replace(/\s+/g, ' ');
+  // A signature that answers its cooldown while a status stands, and the
+  // class skill that puts it up (the rows the group above finds).
+  let target = null, status = null;
+  for (const s of eng.cdb.lines('skill')) {
+    if (s.type == null || !s.script) continue;
+    const m = /function onCooldownEval\(ctx,\s*val\) \{ if \(hasStatus\(owner, Skill\.(\w+)\)\) \{ return ([\d.]+); \} return val; \}/.exec(live(s.id));
+    if (m && eng.plan.typeOf(s.id) === 'SignatureSkill') { target = s.id; status = m[1]; break; }
+  }
+  const host = eng.cdb.lines('skill').find((s) => (s.steps ?? []).some((st) => st.props?.status?.ref === status) && eng.plan.typeOf(s.id) === 'ClassSkill')?.id ?? null;
+  const rogue = emptyLoadout(eng.cat, 'Rogue', 25);
+  const pool = eng.plan.pools(rogue).find((p) => p.kind === 'class');
+  const dflt = pool ? eng.plan.defaultSelection(rogue)[pool.key] : [];
+  ok('premise: a Rogue class skill opens the window, and the default bar leaves it off', !!target && !!host && !!pool
+    && dflt.length === pool.slots && !dflt.includes(host) && pool.options.includes(host), JSON.stringify({ target, host, dflt }));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-classbar-said-'));
+  try {
+    const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+    const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 180_000 });
+    const apt = eng.cat.classes.find((c) => c.unit === 'Rogue').aptitude;
+    const gear = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet']
+      .map((slot) => [slot, eng.cat.candidates(slot, { aptitude: apt, charLevel: 25 })[0]]).filter(([, c]) => c);
+    let n = 0;
+    const sheetOf = (extra) => {
+      const p = join(dir, `sheet-${n++}.json`);
+      writeFileSync(p, JSON.stringify({ format: 'farever-character-sheet', version: 1, character: { name: 'Tester', class: 'Rogue', level: 25 },
+        gear: Object.fromEntries(gear.map(([slot, c]) => [slot, { item: c.item.id, rarity: c.rarity }])), ...extra }));
+      return p;
+    };
+    const t0 = 1_700_000_000_000;
+    const probeOf = (name, presses) => {
+      const p = join(dir, name);
+      writeFileSync(p, ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+        `${t0},snap,Tester,,,,,,,level=25;key=k1`,
+        ...gear.map(([, g]) => `${t0},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+        ...(presses ? [`${t0 + 1000},press,Tester,T:Dummy#3,${host},,,,,kind=${host}`] : []),
+        `${t0 + 2000},press,Tester,T:Dummy#3,${target},,,,,kind=${target}`,
+        `${t0 + 2200},inflict,Tester,Dummy#3,${target},300,0,,,affinity=Physical;hits=1;tlvl=1`,
+        `${t0 + 3000},press,Tester,T:Dummy#3,${target},,,,,kind=${target}`,
+        `${t0 + 3200},inflict,Tester,Dummy#3,${target},330,0,,,affinity=Physical;hits=1;tlvl=1`, ''].join('\n'));
+      return ['--character', 'Tester', '--class', 'Rogue', '--capture', p, '--target', 'Dummy', '--since', String(t0), '--until', String(t0 + 5000)];
+    };
+    const pressed = probeOf('pressed.csv', true);
+    const quiet = probeOf('quiet.csv', false);
+    // The import's report is what stands before the ledger's header; the
+    // closing list, what follows "does not record:".
+    const top = (r) => r.stdout.slice(0, Math.max(0, r.stdout.indexOf('farever-bench ')));
+    const closing = (r) => r.stdout.split('does not record:').pop();
+    const bar = (s) => s.split('\n').filter((x) => /classSkills/.test(x)).join(' | ');
+    const slotted = 'the 1 the window pressed are slotted (the class skills line below), the model\'s default the rest';
+
+    const nobar = run(...pressed, '--import', sheetOf({}));
+    ok('a sheet that does not record the bar: the report, printed before the ledger, says the window\'s press was slotted, not that the default picks stand',
+      nobar.status === 0 && top(nobar).startsWith('--import ')
+        && top(nobar).includes(`Gap: the class skills (classSkills.ClassSkill) are not recorded - ${slotted}.`)
+        && !/default picks stand/.test(bar(top(nobar))), bar(top(nobar)) || nobar.stderr.slice(-300));
+    ok('...and the list of what it does not record says the same, pointing up at the line',
+      /- the class skills \(classSkills\.ClassSkill\) are not recorded - the 1 the window pressed are slotted \(the class skills line above the table\), the model's default the rest/.test(closing(nobar))
+        && !/default picks stand/.test(closing(nobar)), bar(closing(nobar)));
+    const empty = run(...pressed, '--import', sheetOf({ classSkills: { ClassSkill: [] } }));
+    ok('a sheet that records the bar empty: its note says the press was slotted',
+      top(empty).includes(`Note: classSkills.ClassSkill is recorded empty, and a pool cannot be held empty - ${slotted}.`) && !/default picks stand/.test(bar(top(empty))),
+      bar(top(empty)) || empty.stderr.slice(-300));
+    const none = run(...pressed, '--import', sheetOf({ classSkills: {} }));
+    ok('...one that gives classSkills with no bar in it, the same',
+      top(none).includes(`Note: classSkills records no class skills, and a pool cannot be held empty - ${slotted}.`) && !/default picks stand/.test(bar(top(none))),
+      bar(top(none)) || none.stderr.slice(-300));
+    const named = run(...pressed, '--import', sheetOf({}), '--skills', `classskills=${[host, ...dflt].slice(0, pool.slots).join(',')}`);
+    ok('a bar --skills names: the report and the list say --skills names it, not that the default picks stand',
+      top(named).includes('Gap: the class skills (classSkills.ClassSkill) are not recorded - --skills names them (the class skills line below).')
+        && /the class skills \(classSkills\.ClassSkill\) are not recorded - --skills names them \(the class skills line above the table\)/.test(closing(named))
+        && !/default picks stand/.test(named.stdout), `${bar(top(named))} || ${bar(closing(named))}`);
+    const json = run(...pressed, '--import', sheetOf({}), '--json');
+    let j = null; try { j = JSON.parse(json.stdout); } catch { j = null; }
+    ok('with --json the report is on stderr, said the same way, and the ledger parses',
+      !!j && json.stderr.includes(`Gap: the class skills (classSkills.ClassSkill) are not recorded - ${slotted}.`)
+        && j.gaps.some((g) => g.includes('the 1 the window pressed are slotted (the class skills line above the table)')), bar(json.stderr) || json.stdout.slice(0, 200));
+    const unpressed = run(...quiet, '--import', sheetOf({}));
+    ok('...while a window that pressed no class skill leaves the default picks standing, and the report says so',
+      top(unpressed).includes('Gap: the class skills (classSkills.ClassSkill) are not recorded - the bench\'s default picks stand, open to the search.')
+        && !/class skills: /.test(unpressed.stdout), bar(top(unpressed)) || unpressed.stderr.slice(-300));
+
+    // The note under the list: a gap moves what stands in its place, and
+    // that is not only MISSING.
+    ok('the note under the list says a gap can show as MISSING, PHANTOM or in the PER-HIT and RATE of the lines it feeds',
+      /MISSING \(damage from something this build lacks\), as PHANTOM \(from something it holds\s+that the character did not\) or in the PER-HIT and RATE of the lines it feeds/.test(closing(nobar))
+        && !/Damage from any of these arrives as MISSING/.test(nobar.stdout), closing(nobar).split('\n').slice(-5).join(' | '));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); }
+
 // --- the Finisher's runes, where the fight prices them -------------------------------
 // The Finisher's script names three masteries: Combo Ruler's keeps a State
 // of one more point of bar up, Killing Spree's pays a point back at the step

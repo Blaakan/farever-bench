@@ -835,22 +835,30 @@ function readImport(args) {
   // command's JSON: a bare --json, and verify's --json with or without a
   // value (verify prints its ledger to stdout either way, so the report on
   // stdout made the ledger unparseable).
+  // `bench verify` prints it once it has read its window (`printReport`, with
+  // a rewrite of the lines it has changed the truth of): where the file does
+  // not say what the class bar holds, the window's class presses are slotted
+  // (verify.mjs fillFromPresses) or --skills names it, and a line saying the
+  // bench's default picks stand would be false above the ledger that says so.
   const jsonOnStdout = args.flags.json === true || (args._[0] === 'verify' && !!args.flags.json);
   const say = jsonOnStdout ? (s) => console.error(s) : (s) => console.log(s);
-  say(f.bold(`--import ${path}`));
-  if (report) say(f.dim('  The report `bench import --json` wrote: the sheet under its "sheet" key is read.'));
-  for (const item of sheetReportItems(r)) say((warnedLine(item) ? f.warn : f.dim)(`  ${item.text}`));
-  if (fromLog) say(f.dim(`  The class: ${fromLog.said}.`));
-  if (typedLevel != null && own != null && Number(typedLevel) !== r.level) {
-    say(f.warn(`  --level ${typedLevel} re-levels the imported build, which the file records at level ${r.level} - `
-      + 'as it re-levels a --build file. What that level cannot hold is not checked here.'));
-  }
-  if (r.envelope?.rotation != null || r.envelope?.profile != null) {
-    say(f.dim(`  The ${r.envelope.rotation != null ? 'rotation' : 'stat profile'} saved in ${path} is not used: --import reads the build, `
-      + `and --build ${path} replays the run it was saved with.`));
-  }
-  say('');
-  args.importedBuild = { envelope, loadout: r.loadout, path, imported: r };
+  const printReport = (rewrite = (text) => text) => {
+    say(f.bold(`--import ${path}`));
+    if (report) say(f.dim('  The report `bench import --json` wrote: the sheet under its "sheet" key is read.'));
+    for (const item of sheetReportItems(r)) say((warnedLine(item) ? f.warn : f.dim)(`  ${rewrite(item.text)}`));
+    if (fromLog) say(f.dim(`  The class: ${fromLog.said}.`));
+    if (typedLevel != null && own != null && Number(typedLevel) !== r.level) {
+      say(f.warn(`  --level ${typedLevel} re-levels the imported build, which the file records at level ${r.level} - `
+        + 'as it re-levels a --build file. What that level cannot hold is not checked here.'));
+    }
+    if (r.envelope?.rotation != null || r.envelope?.profile != null) {
+      say(f.dim(`  The ${r.envelope.rotation != null ? 'rotation' : 'stat profile'} saved in ${path} is not used: --import reads the build, `
+        + `and --build ${path} replays the run it was saved with.`));
+    }
+    say('');
+  };
+  if (args._[0] !== 'verify') printReport();
+  args.importedBuild = { envelope, loadout: r.loadout, path, imported: r, printReport };
   return args.importedBuild;
 }
 
@@ -4835,6 +4843,9 @@ const commands = {
     // this is the list a window and a --snapshot number are read off.
     if (args.flags.snapshots) {
       const all = snaps.snapshots;
+      // (An imported build plays no part in the list; what was read of it is
+      // said first all the same, as on every command.)
+      imported?.printReport();
       if (args.flags.json) {
         console.log(JSON.stringify(all.map((x, i) => ({
           index: x.index, ts: x.ts, until: x.until, events: x.events, onTarget: evidence(x),
@@ -5364,11 +5375,6 @@ const commands = {
             + (rest.length ? `, the rest as the model fills it (${rest.map(nameOf).join(', ')})` : '')
             + `. --skills ${pool.label.replace(/\s+/g, '')}=<a,b,...> names them outright.`,
         });
-        // The import's closing sentence for that gap said its default picks
-        // stand; they no longer all do.
-        const stale = `the ${pool.label} (classSkills.${pool.key.slice('class/'.length)}) are not recorded`;
-        built.gaps = built.gaps.map((g) => (g.startsWith(stale)
-          ? `${stale} - the ${got.slotted.length} the window pressed are slotted (the ${pool.label} line above the table), the model's default the rest` : g));
       }
       // The dump says nothing of the bar, and its closing list says so, with
       // what stood in its place.
@@ -5378,6 +5384,28 @@ const commands = {
             : `the model's default stands (${(built.loadout.skills?.[pool.key]?.length ? built.loadout.skills[pool.key] : engine.plan.defaultSelection(built.loadout)[pool.key] ?? []).map((id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id).join(', ')}); `
               + `--skills ${pool.label.replace(/\s+/g, '')}=<a,b,...> names it`));
       }
+      // WHAT AN IMPORTED SHEET SAID OF THE BAR, said again by what verify did
+      // with it. The sheet reader leaves a bar it was not given - not
+      // recorded, recorded empty, or no class skills at all - to "the bench's
+      // default picks ..., open to the search" (charsheet.mjs readPicks), and
+      // verify runs no search: the window's presses took the open slots, or
+      // --skills named the bar. The import's report (held by readImport for
+      // verify until now) and the closing list of what the file does not
+      // record say that instead, each pointing at the ledger's line for it.
+      const fate = pool ? poolFacts.find((pf) => pf.key === pool.key && (pf.how === 'pressed' || pf.how === 'named')) : null;
+      const STANDS = ' - the bench\'s default picks stand, open to the search';
+      const barSaid = (where) => (text) => {
+        const at = text.indexOf(STANDS);
+        if (!fate || at < 0) return text;
+        const type = pool.key.slice('class/'.length);
+        if (!new RegExp(`classSkills\\.${type}\\b`).test(text) && !text.includes(`classSkills records no ${pool.label},`)) return text;
+        return text.slice(0, at) + ' - ' + (fate.how === 'named'
+          ? `--skills names them (the ${pool.label} line ${where})`
+          : `the ${got.slotted.length} the window pressed are slotted (the ${pool.label} line ${where}), the model's default the rest`)
+          + text.slice(at + STANDS.length);
+      };
+      built.gaps = built.gaps.map(barSaid('above the table'));
+      imported?.printReport(barSaid('below'));
     }
     // NO PRESS ROW IS AN ANSWER TOO, where the log writes them. A window
     // opened by a session row was written by probe v10 or later, which logs
@@ -6413,8 +6441,15 @@ f.dim('SKILL'.padEnd(38) + 'STATUS'.padEnd(9) + 'MODEL'.padStart(8) + 'LIVE'.pad
     if (built.gaps.length) {
       console.log('\n' + f.warn(imported ? `${imported.path} does not record:` : 'the dump cannot see:'));
       for (const g of built.gaps) console.log(f.warn(`  - ${g}`));
-      console.log(f.dim('  Damage from any of these arrives as MISSING and is not evidence\n'
-        + '  that a formula is wrong.'));
+      // What a gap does to the table is what stands in for it, and that is
+      // not only damage the model has no line for: a stat, a level or a skill
+      // on the bar moves the lines it feeds (a Rogue's log read its Finisher
+      // -40.5% per hit on the default class bar and -19.1% on the one the
+      // window pressed).
+      console.log(f.dim('  Where what stands in for one of these is not what the character had, it shows as\n'
+        + '  MISSING (damage from something this build lacks), as PHANTOM (from something it holds\n'
+        + '  that the character did not) or in the PER-HIT and RATE of the lines it feeds (a stat,\n'
+        + '  a level, a skill on the bar) - and is not evidence that a formula is wrong.'));
     }
   },
 };
