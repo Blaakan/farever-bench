@@ -2333,7 +2333,8 @@ const commands = {
     }
     if (!args.flags.all) console.log(f.dim('  (--all lists every shape with what the search reads it as)'));
     if (unreviewed.length) {
-      console.log(f.warn('  A shape not reviewed is read by a rule nobody has checked against the game\'s code for it: read what uses the column, then list it in sources.mjs REVIEWED.'));
+      console.log(f.warn('  A shape not reviewed is read by a rule nobody has checked against the game\'s code for it: read what uses the column (or, for an undeclared type, what reads its rows), '
+        + 'then list it in sources.mjs REVIEWED - until then every bench update routes it as model work.'));
     }
     const unreadCols = Object.entries(rec.offerColumns).filter(([, c]) => c.unread.length);
     for (const [sheet, c] of unreadCols) {

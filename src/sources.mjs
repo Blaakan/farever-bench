@@ -1521,8 +1521,9 @@ export function prefabRecord(cdb) {
 // merchant and price gone. So the shapes somebody has read the game's code for
 // are listed here, and any other is reported as a way of obtaining items
 // nobody has checked, the day it appears - a new sheet, a new column, a new
-// structure in the level files. A shape is added here once the code that uses
-// it is read, with what was read.
+// structure in the level files - and on every `bench update` after, until it
+// is listed (drift.mjs diffAcquisition). A shape is added here once the code
+// that uses it is read, with what was read.
 const REVIEWED = new Set([
   // A merchant's lines: shopLines, read off ent.Element.getShopItems@7660 -
   // the shop list too, which no row of build 26790459 uses.
