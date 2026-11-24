@@ -57,7 +57,7 @@ import {
   statusHits,
 } from '../src/capture.mjs';
 import {
-  compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, replaySchedule,
+  compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
 } from '../src/verify.mjs';
 import { readDump, toLoadout, listCharacters, fromSnapshot } from '../src/inventory.mjs';
 import { skillNameOf } from '../src/skills.mjs';
@@ -5326,26 +5326,57 @@ const commands = {
     // pressed was on the bar: the window's class presses are slotted first,
     // and what is left of the default fills the rest (`--skills
     // classskills=<a,b,...>` names the bar outright, and is then left alone).
-    // Only for a build read off a snapshot (`buildSnap`), as the mechanic
-    // slots above: an imported sheet's bar is what the sheet recorded, like
-    // the rest of its build.
-    if (buildSnap && pressed.size) {
-      const pool = engine.plan.pools(built.loadout).find((p) => p.kind === 'class');
-      const pressedClass = pool ? [...pressed].filter((id) => pool.options.includes(id)) : [];
-      if (pool && !(built.loadout.skills?.[pool.key]?.length) && pressedClass.length) {
-        const rest = (engine.plan.defaultSelection(built.loadout)[pool.key] ?? []).filter((id) => !pressedClass.includes(id));
-        const fill = [...pressedClass, ...rest].slice(0, pool.slots);
-        built.loadout.skills = { ...(built.loadout.skills ?? {}), [pool.key]: fill };
+    // The same wherever the build's source does not say what the bar holds,
+    // whatever that source is: the modkit dump carries no bar either, and a
+    // sheet may leave it unrecorded, list it as unreadable or record it
+    // empty - charsheet.mjs then puts the default picks in, "open to the
+    // search", and verify runs no search. What a sheet (or a saved build) DID
+    // record of the bar stands (`recordedPicks`: a whole bar is left whole,
+    // part of one is kept first), and the window's presses take the slots it
+    // leaves open (verify.mjs fillFromPresses). Gated on the bar not being
+    // known, never on where the build came from: gated on a snapshot, no
+    // combat log - read with the dump or with a sheet - was ever filled.
+    {
+      let pool = null;
+      try { pool = engine.plan.pools(built.loadout).find((p) => p.kind === 'class') ?? null; } catch { pool = null; }
+      const named = !!pool && poolFacts.some((pf) => pf.key === pool.key);
+      const got = pool && !named && pressed.size ? fillFromPresses({
+        slots: pool.slots, options: pool.options, pressed: [...pressed],
+        // An import's reader fills an unrecorded pool with the default picks,
+        // so what it RECORDED is asked of it; a snapshot's or the dump's bar
+        // is what the source gave the loadout (today, nothing).
+        recorded: imported ? (imported.imported.recordedPicks?.[pool.key] ?? []) : (built.loadout.skills?.[pool.key] ?? []),
+        defaults: engine.plan.defaultSelection(built.loadout)[pool.key] ?? [],
+      }) : null;
+      if (got) {
+        built.loadout.skills = { ...(built.loadout.skills ?? {}), [pool.key]: got.fill };
         const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
-        const dropped = pressedClass.slice(pool.slots);
+        const from = imported ? imported.path : buildSnap ? 'the snapshot' : 'the modkit dump';
+        const rest = got.fill.slice(got.kept.length + got.slotted.length);
         poolFacts.push({
-          key: pool.key, label: pool.label, how: 'pressed', fill,
-          note: `${pool.label}: the snapshot does not say what the ${pool.slots} slots hold; the ${Math.min(pressedClass.length, pool.slots)} this window pressed are slotted `
-            + `(${pressedClass.slice(0, pool.slots).map(nameOf).join(', ')})`
-            + (dropped.length ? ` and ${dropped.length} more it pressed do not fit` : '')
-            + (fill.length > pressedClass.length ? `, the rest as the model fills it (${fill.slice(pressedClass.length).map(nameOf).join(', ')})` : '')
+          key: pool.key, label: pool.label, how: 'pressed', fill: got.fill,
+          note: `${pool.label}: ${from} `
+            + (got.kept.length
+              ? `records ${got.kept.length} of the ${pool.slots} slots (${got.kept.map(nameOf).join(', ')}); the ${got.slotted.length} more this window pressed are slotted `
+              : `does not say what the ${pool.slots} slots hold; the ${got.slotted.length} this window pressed are slotted `)
+            + `(${got.slotted.map(nameOf).join(', ')})`
+            + (got.dropped.length ? ` and ${got.dropped.length} more it pressed do not fit` : '')
+            + (rest.length ? `, the rest as the model fills it (${rest.map(nameOf).join(', ')})` : '')
             + `. --skills ${pool.label.replace(/\s+/g, '')}=<a,b,...> names them outright.`,
         });
+        // The import's closing sentence for that gap said its default picks
+        // stand; they no longer all do.
+        const stale = `the ${pool.label} (classSkills.${pool.key.slice('class/'.length)}) are not recorded`;
+        built.gaps = built.gaps.map((g) => (g.startsWith(stale)
+          ? `${stale} - the ${got.slotted.length} the window pressed are slotted (the ${pool.label} line above the table), the model's default the rest` : g));
+      }
+      // The dump says nothing of the bar, and its closing list says so, with
+      // what stood in its place.
+      if (pool && !named && !imported && !buildSnap) {
+        built.gaps.push(`the ${pool.label} slotted are not in the dump - `
+          + (got ? `the ${got.slotted.length} the window pressed are slotted (the ${pool.label} line above the table), the model's default the rest`
+            : `the model's default stands (${(built.loadout.skills?.[pool.key]?.length ? built.loadout.skills[pool.key] : engine.plan.defaultSelection(built.loadout)[pool.key] ?? []).map((id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id).join(', ')}); `
+              + `--skills ${pool.label.replace(/\s+/g, '')}=<a,b,...> names it`));
       }
     }
     // NO PRESS ROW IS AN ANSWER TOO, where the log writes them. A window

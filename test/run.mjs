@@ -12539,6 +12539,157 @@ if (on) try {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 } catch (e) { crashed(e); }
 
+// THE BAR IS UNKNOWN OFF A SHEET AND OFF THE DUMP TOO. The fill above was
+// gated on a snapshot build, and a combat log never has one: read with the
+// modkit dump (which carries no bar) or with a sheet that does not record it
+// (whose reader puts the default picks in, "open to the search"), the window's
+// own Urge to Kill press was dropped and every Finisher priced without its
+// window - a Rogue's log read -40.5% per hit where the bar named with
+// --skills read -19.1%. Gated on the bar not being KNOWN instead: named with
+// --skills, or recorded whole by the file.
+group('verify slots the class skill the window pressed wherever the bar is not known: a sheet that does not record it, the modkit dump, a combat log');
+if (on) try {
+  const { fillFromPresses } = await import('../src/verify.mjs');
+  const { listCharacters, readDump, toLoadout } = await import('../src/inventory.mjs');
+  const { requireGame } = await import('../src/lib/game.mjs');
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '').replace(/\s+/g, ' ');
+  // The rows, found as the group above finds them: a signature that answers
+  // its cooldown while a status stands, and the class skill that puts it up.
+  let target = null, status = null;
+  for (const s of eng.cdb.lines('skill')) {
+    if (s.type == null || !s.script) continue;
+    const m = /function onCooldownEval\(ctx,\s*val\) \{ if \(hasStatus\(owner, Skill\.(\w+)\)\) \{ return ([\d.]+); \} return val; \}/.exec(live(s.id));
+    if (m && eng.plan.typeOf(s.id) === 'SignatureSkill') { target = s.id; status = m[1]; break; }
+  }
+  const host = eng.cdb.lines('skill').find((s) => (s.steps ?? []).some((st) => st.props?.status?.ref === status) && eng.plan.typeOf(s.id) === 'ClassSkill')?.id ?? null;
+  const rogue = emptyLoadout(eng.cat, 'Rogue', 25);
+  const pool = eng.plan.pools(rogue).find((p) => p.kind === 'class');
+  const dflt = pool ? eng.plan.defaultSelection(rogue)[pool.key] : [];
+  ok('premise: a Rogue class skill opens the window, the default bar leaves it off and has room', !!target && !!host && !!pool && pool.slots === 4
+    && dflt.length === 4 && !dflt.includes(host) && pool.options.includes(host), JSON.stringify({ target, host, dflt }));
+  const want = [host, ...dflt].slice(0, 4);
+
+  // The rule, by hand.
+  const unit = (rec, pr = [host, target]) => fillFromPresses({ slots: 4, options: pool.options, pressed: pr, recorded: rec, defaults: dflt });
+  ok('fillFromPresses: nothing recorded - the press first, the default after, the signature (no class skill) skipped',
+    JSON.stringify(unit([])?.fill) === JSON.stringify(want) && JSON.stringify(unit([])?.slotted) === JSON.stringify([host]) && unit([]).kept.length === 0, JSON.stringify(unit([])));
+  ok('...part recorded - kept first, the press in the next slot', JSON.stringify(unit([dflt[2]])?.fill) === JSON.stringify([dflt[2], host, dflt[0], dflt[1]]), JSON.stringify(unit([dflt[2]])));
+  ok('...the whole bar recorded, or every press already on what was recorded - nothing to change', unit(dflt) === null && unit([host]) === null);
+  const tight = unit(dflt.slice(0, 3), [host, dflt[3]]);
+  ok('...more presses than open slots - the first takes the slot, the rest do not fit and are said',
+    JSON.stringify(tight?.slotted) === JSON.stringify([host]) && JSON.stringify(tight?.dropped) === JSON.stringify([dflt[3]])
+      && JSON.stringify(tight?.fill) === JSON.stringify([...dflt.slice(0, 3), host]), JSON.stringify(tight));
+
+  const dir = mkdtempSync(join(tmpdir(), 'bench-classbar-known-'));
+  try {
+    const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+    const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 180_000 });
+    const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+    const of = (r) => { const j = asJson(r); return { r, j, bar: (j?.pools ?? []).find((p) => p.key === pool.key), fin: (j?.rows ?? []).find((x) => x.id === target) }; };
+    const apt = eng.cat.classes.find((c) => c.unit === 'Rogue').aptitude;
+    const gear = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet']
+      .map((slot) => [slot, eng.cat.candidates(slot, { aptitude: apt, charLevel: 25 })[0]]).filter(([, c]) => c);
+    let n = 0;
+    const sheetOf = (extra) => {
+      const p = join(dir, `sheet-${n++}.json`);
+      writeFileSync(p, JSON.stringify({ format: 'farever-character-sheet', version: 1, character: { name: 'Tester', class: 'Rogue', level: 25 },
+        gear: Object.fromEntries(gear.map(([slot, c]) => [slot, { item: c.item.id, rarity: c.rarity }])), ...extra }));
+      return p;
+    };
+    const nobar = sheetOf({});
+
+    // A PROBE WINDOW, a snapshot of the character standing in it: off the
+    // snapshot the fill is as it was; with --import the sheet is the build.
+    const probe = join(dir, 'probe.csv');
+    const t0 = 1_700_000_000_000;
+    writeFileSync(probe, ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      `${t0},snap,Tester,,,,,,,level=25;key=k1`,
+      ...gear.map(([, g]) => `${t0},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+      `${t0 + 1000},press,Tester,T:Dummy#3,${host},,,,,kind=${host}`,
+      `${t0 + 2000},press,Tester,T:Dummy#3,${target},,,,,kind=${target}`,
+      `${t0 + 2200},inflict,Tester,Dummy#3,${target},300,0,,,affinity=Physical;hits=1;tlvl=1`,
+      `${t0 + 3000},press,Tester,T:Dummy#3,${target},,,,,kind=${target}`,
+      `${t0 + 3200},inflict,Tester,Dummy#3,${target},330,0,,,affinity=Physical;hits=1;tlvl=1`, ''].join('\n'));
+    const win = ['--character', 'Tester', '--class', 'Rogue', '--capture', probe, '--target', 'Dummy', '--since', String(t0), '--until', String(t0 + 5000)];
+    const snapText = run(...win);
+    ok('off the snapshot, as before: the snapshot does not say what the bar holds, the press is slotted',
+      /class skills: the snapshot does not say what the 4 slots hold; the 1 this window pressed are slotted/.test(snapText.stdout), snapText.stdout.split('\n').filter((x) => /class skills/.test(x)).join(' | '));
+    const named = of(run(...win, '--import', nobar, '--json', '--skills', `classskills=${want.join(',')}`));
+    ok('premise: the bar named outright with the press on it prices the Finisher', named.bar?.how === 'named' && named.fin?.modelHits > 0, named.r.stderr.slice(-300));
+    for (const [what, extra] of [['does not record the bar', {}], ['lists it unreadable', { unreadable: ['classSkills'] }], ['records it empty', { classSkills: { ClassSkill: [] } }]]) {
+      const got = of(run(...win, '--import', sheetOf(extra), '--json'));
+      ok(`--import of a sheet that ${what}: the window's class press is slotted first, priced as the bar named outright`,
+        got.bar?.how === 'pressed' && JSON.stringify(got.bar.fill) === JSON.stringify(want) && got.fin?.modelMean === named.fin?.modelMean && got.j?.modelDps === named.j?.modelDps,
+        JSON.stringify({ pools: got.j?.pools, fin: got.fin?.modelMean, named: named.fin?.modelMean, err: got.r.stderr.slice(-200) }));
+    }
+    const part = of(run(...win, '--import', sheetOf({ classSkills: { ClassSkill: [dflt[2]] } }), '--json'));
+    const partNamed = of(run(...win, '--import', nobar, '--json', '--skills', `classskills=${[dflt[2], host, dflt[0], dflt[1]].join(',')}`));
+    ok('...one that records part of it keeps that part first, the press after it', part.bar?.how === 'pressed'
+      && JSON.stringify(part.bar.fill) === JSON.stringify([dflt[2], host, dflt[0], dflt[1]]) && part.fin?.modelMean === partNamed.fin?.modelMean, JSON.stringify(part.j?.pools));
+    const whole = of(run(...win, '--import', sheetOf({ classSkills: { ClassSkill: dflt } }), '--json'));
+    const wholeNamed = of(run(...win, '--import', nobar, '--json', '--skills', `classskills=${dflt.join(',')}`));
+    ok('...one that records the whole bar keeps it, the press off it or not', !whole.bar && whole.fin?.modelMean === wholeNamed.fin?.modelMean && whole.fin.modelMean !== named.fin.modelMean,
+      JSON.stringify({ pools: whole.j?.pools, fin: whole.fin?.modelMean }));
+    const said = run(...win, '--import', nobar);
+    const closing = said.stdout.split('does not record:').pop();
+    ok('...and the ledger names the file as what does not say, and no longer says the default picks stand',
+      said.stdout.includes(`class skills: ${nobar} does not say what the 4 slots hold; the 1 this window pressed are slotted`)
+        && /the class skills \(classSkills\.ClassSkill\) are not recorded - the 1 the window pressed are slotted/.test(closing)
+        && !/the class skills \(classSkills\.ClassSkill\) are not recorded - the bench's default picks stand/.test(closing),
+      said.stdout.split('\n').filter((x) => /class skills/.test(x)).join(' | '));
+
+    // A COMBAT LOG: no snapshot, ever. Read with a sheet that leaves the bar
+    // out, and with a modkit dump given as the build.
+    const me = '812';
+    const ev = (o) => JSON.stringify({ source: me, target: '900', targetKind: 'Dummy', ...o });
+    const log = join(dir, 'fight.jsonl');
+    writeFileSync(log, [JSON.stringify({ format: 'farever-combat-log', version: 1, source: { exporter: 'test', exporterVersion: '1.0.0' }, startedAt: t0, clock: 'client-observed',
+      me, character: { name: 'Tester', class: 'Rogue', level: 25 }, encounter: { bossKind: 'Dummy', difficulty: 0, targetDummy: true, partySize: 1 }, initial: [], duration: 3.5, count: 5, leadIn: 0 }),
+    ev({ seq: 1, time: 0, kind: 'skill_use', skill: host, origin: host, instance: '1', outcome: 'Used' }),
+    ev({ seq: 2, time: 1, kind: 'skill_use', skill: target, origin: target, instance: '2', outcome: 'Used' }),
+    ev({ seq: 3, time: 1.2, kind: 'damage', skill: target, origin: target, amount: 300, critical: false, hits: 1, damageType: 'physical', outcome: 'Hit', affinity: 'Physical', targetLevel: 1 }),
+    ev({ seq: 4, time: 2, kind: 'skill_use', skill: target, origin: target, instance: '3', outcome: 'Used' }),
+    ev({ seq: 5, time: 2.2, kind: 'damage', skill: target, origin: target, amount: 330, critical: false, hits: 1, damageType: 'physical', outcome: 'Hit', affinity: 'Physical', targetLevel: 1 }), ''].join('\n'));
+    const logNamed = of(run('--capture', log, '--import', nobar, '--target', 'Dummy', '--json', '--skills', `classskills=${want.join(',')}`));
+    const logSheet = of(run('--capture', log, '--import', nobar, '--target', 'Dummy', '--json'));
+    ok('a combat log read with a sheet that leaves the bar out: the press is slotted, priced as the bar named outright',
+      logSheet.bar?.how === 'pressed' && JSON.stringify(logSheet.bar.fill) === JSON.stringify(want) && logSheet.fin?.modelMean === logNamed.fin?.modelMean && logNamed.fin?.modelHits > 0,
+      JSON.stringify({ pools: logSheet.j?.pools, fin: logSheet.fin?.modelMean, named: logNamed.fin?.modelMean, err: logSheet.r.stderr.slice(-200) }));
+    const W = (kind) => ({ kind, level: 25, upgrade: 0, rarity: -1, count: 1, class: 'st.item.Weapon', infusion: null, infusionStat: null, prismatic: false, flawless: false });
+    const dump = join(dir, 'farever-inventory-Tester.json');
+    writeFileSync(dump, JSON.stringify({ character: 'Tester', bankSlots: 0, bank: [], bags: [], equipped: [W(gear[0][1].item.id)] }));
+    const logDump = of(run('--capture', log, '--import', dump, '--target', 'Dummy', '--json'));
+    ok('...and with a modkit dump given as the build: the dump records no bar, and the press is slotted',
+      logDump.bar?.how === 'pressed' && JSON.stringify(logDump.bar.fill) === JSON.stringify(want) && logDump.j?.unit === 'Rogue', JSON.stringify({ pools: logDump.j?.pools, unit: logDump.j?.unit, err: logDump.r.stderr.slice(-200) }));
+
+    // THE DUMP IN THE INSTALL (the route a combat log falls back to with no
+    // --import): only where this install holds a Rogue's.
+    const game = requireGame([]);
+    const dumped = listCharacters(game).find((c) => { try { return toLoadout(eng.cat, readDump(game, c)).unit === 'Rogue'; } catch { return false; } });
+    if (dumped) {
+      const theirs = join(dir, 'theirs.jsonl');
+      writeFileSync(theirs, readFileSync(log, 'utf8').replace('"name":"Tester"', `"name":${JSON.stringify(dumped)}`));
+      const viaDump = run('--capture', theirs, '--target', 'Dummy');
+      const viaDumpJ = of(run('--capture', theirs, '--target', 'Dummy', '--json'));
+      ok('a combat log of a character whose modkit dump is in the install: the press is slotted, and the dump\'s list says the bar is not in it',
+        viaDumpJ.j?.build?.from === 'dump' && viaDumpJ.bar?.how === 'pressed' && viaDumpJ.bar.fill[0] === host
+          && /class skills: the modkit dump does not say what the 4 slots hold; the 1 this window pressed are slotted/.test(viaDump.stdout)
+          && /the class skills slotted are not in the dump - the 1 the window pressed are slotted/.test(viaDump.stdout.split('the dump cannot see:').pop()),
+        viaDump.stdout.split('\n').filter((x) => /class skills/.test(x)).join(' | ') || viaDump.stderr.slice(-300));
+      const quiet = join(dir, 'quiet.jsonl');
+      const [head, ...events] = readFileSync(theirs, 'utf8').trim().split('\n');
+      const kept = events.filter((x) => !x.includes(`"skill":"${host}"`));
+      writeFileSync(quiet, [JSON.stringify({ ...JSON.parse(head), count: kept.length }), ...kept, ''].join('\n'));
+      const noPress = run('--capture', quiet, '--target', 'Dummy');
+      ok('...and where the window pressed none, the dump\'s list says the model\'s default bar stood in its place',
+        /the class skills slotted are not in the dump - the model's default stands \(.+\); --skills classskills=<a,b,\.\.\.> names it/.test(noPress.stdout.split('the dump cannot see:').pop()),
+        noPress.stdout.split('\n').filter((x) => /class skills/.test(x)).join(' | ') || noPress.stderr.slice(-300));
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); }
+
 // --- the Finisher's runes, where the fight prices them -------------------------------
 // The Finisher's script names three masteries: Combo Ruler's keeps a State
 // of one more point of bar up, Killing Spree's pays a point back at the step

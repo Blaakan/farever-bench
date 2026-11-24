@@ -1152,7 +1152,8 @@ function manifestOf(engine, S, P, { keep, createdAt, subId, key, problems }) {
 //
 // THE SHEET is complete when it records every part that can move the bench's
 // numbers - `bench verify` prices a part not recorded at the reader's
-// fallback, silently. What is open is charsheet.mjs's R.missing, and the
+// fallback, silently (but for the class bar, where a class skill the fight's
+// window pressed is slotted first, and said). What is open is charsheet.mjs's R.missing, and the
 // paths the exporter listed as unreadable (read as absent, and kept apart):
 // never the gap sentences. A part that cannot move the numbers is not asked
 // for: a slot nothing fits for the character (a Rogue's offhand, an offhand
