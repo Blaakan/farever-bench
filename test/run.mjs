@@ -33375,6 +33375,38 @@ if (on) try {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 } catch (e) { crashed(e); }
 
+// A DUMP IS READ WITH ITS CLASS NAMED. The refusal above named `bench sheet
+// --import <file> --fps <n>` for every sheet, and for a modkit inventory dump
+// - which says nothing of the class - that command dies asking for --class.
+// The command's own suggestion already carried the --class and --level the
+// read needed; the refusal did not.
+group('bench import --fps on a modkit dump names a command that reads it: --class, the one typed or a place for it, and a typed --level');
+if (on) try {
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
+  const eng = createEngine({ quiet: true });
+  const apt = eng.cat.classes.find((c) => c.unit === 'Rogue')?.aptitude;
+  const weapon = apt ? eng.cat.candidates('Slot_Weapon1', { aptitude: apt, charLevel: 25 })[0] : null;
+  ok('premise: a Rogue\'s weapon to put in the dump', !!weapon);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-import-fps-dump-'));
+  try {
+    const dump = join(dir, 'farever-inventory-Tester.json');
+    writeFileSync(dump, JSON.stringify({ character: 'Tester', bankSlots: 0, bank: [], bags: [], equipped: [{ kind: weapon.item.id, level: 25, upgrade: 0, rarity: -1,
+      count: 1, class: 'st.item.Weapon', infusion: null, infusionStat: null, prismatic: false, flawless: false }] }));
+    const asIs = bench('sheet', '--import', dump, '--fps', '144');
+    ok('premise: bench sheet --import of a dump with no --class is refused for the class', asIs.status === 1 && /does not say which class "Tester" is/.test(asIs.stderr), asIs.stderr.trim());
+    const bare = bench('import', dump, '--fps', '144');
+    ok('no --class typed: the command named holds a place for one', bare.status === 1 && bare.stdout === ''
+      && bare.stderr.includes(`prices nothing - bench sheet --import ${dump} --class <class> --fps <n> prices the build at that frame rate.`), bare.stderr.trim());
+    const typed = bench('import', dump, '--class', 'Rogue', '--level', '20', '--fps', '144');
+    ok('--class and --level typed: the command named carries both', typed.status === 1
+      && typed.stderr.includes(`prices nothing - bench sheet --import ${dump} --class Rogue --level 20 --fps <n> prices the build at that frame rate.`), typed.stderr.trim());
+    const named = bench('sheet', '--import', dump, '--class', 'Rogue', '--level', '20', '--fps', '144');
+    ok('...and that command reads the dump and prices it at the rate', named.status === 0 && /priced at 144 frames a second/.test(named.stdout),
+      (named.stderr || named.stdout).trim().split('\n').slice(-2).join(' | '));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); }
+
 // A LISTING NAMES NO FRAME RATE EITHER. bench classes, slots, items, rarity,
 // targets, talents, profiles and audit build an engine and play no fight -
 // they list the data, what a level holds and what the model assumes - and

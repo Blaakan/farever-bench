@@ -4183,7 +4183,13 @@ const commands = {
     }
 
     if (kind === 'sheet') {
-      refuseFps(`bench sheet --import ${path} --fps <n> prices the build at that frame rate.`);
+      // The --class and --level this read needs travel with the commands it
+      // names: a modkit dump names no class (read with none, it dies on that
+      // very sentence), and a level typed for a file that records none.
+      const dump = detectSheetDialect(whole) === 'modkit-inventory';
+      const needed = (dump ? ` --class ${typeof args.flags.class === 'string' ? args.flags.class : '<class>'}` : '')
+        + (args.flags.level != null && ownLevel(whole) == null ? ` --level ${args.flags.level}` : '');
+      refuseFps(`bench sheet --import ${path}${needed} --fps <n> prices the build at that frame rate.`);
       const engine = engineFor();
       let r;
       try {
@@ -4233,11 +4239,7 @@ const commands = {
           ? f.warn(`${r.dropped.length} dropped, ${r.unknownKeys.length} unknown key${r.unknownKeys.length === 1 ? '' : 's'}, `
             + `${r.unreadable.length} listed unreadable${args.flags.check ? ' - --check fails' : ''}.`)
           : f.dim(`Nothing dropped, unknown or unreadable${r.gaps.length ? `; ${r.gaps.length} gap${r.gaps.length === 1 ? '' : 's'} left open to the search` : ''}.`));
-        // The --class and --level this read needed travel with the commands
-        // it suggests: a modkit dump names no class, and the suggestion
-        // without it died on that very sentence.
-        const needed = (r.format === 'modkit-inventory' && typeof args.flags.class === 'string' ? ` --class ${args.flags.class}` : '')
-          + (args.flags.level != null && ownLevel(whole) == null ? ` --level ${args.flags.level}` : '');
+        // A dump read here had its class typed (`needed`, above).
         console.log(f.dim(`Every command that builds takes it as its build: bench sheet --import ${path}${needed}, `
           + `bench optimize --import ${path}${needed}.`));
         if (typeof jsonOut === 'string') {
