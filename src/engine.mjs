@@ -228,10 +228,13 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     const mainItem = loadout.gear.Slot_Weapon1?.item
       ? cat.itemById.get(loadout.gear.Slot_Weapon1.item) : null;
     const hasArsenal = !!loadout.gear.Slot_Weapon2?.item;
+    // Every skill the build can run, read once for the three readers below
+    // that walk it (nothing here writes the loadout).
+    const runable = talents.runableSkillIds(loadout);
     // Hoisted so the weapon-mix can see them: a stack-proc's follow-up hosted
     // by a WEAPON's own passive (the Censer ultimate) is weapon-based and
     // takes the 0.6/0.4 mix like every other weapon cast.
-    const stackProcs = plan.stackProcsOf(talents.runableSkillIds(loadout),
+    const stackProcs = plan.stackProcsOf(runable,
       { rank, runes: new Set(rot.runes ?? []) });
     const weaponItemSkills = new Set(['Slot_Weapon1', 'Slot_Weapon2', 'Slot_OffhandWeapon']
       .map((slot) => loadout.gear[slot]?.item && cat.itemById.get(loadout.gear[slot].item))
@@ -253,7 +256,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       { rank, runes: new Set(rot.runes ?? []) });
     // A counter every Magic hit of the build climbs on the target, popping at
     // its cap (Flame Bomb) - see plan.magicCountersOf.
-    const magicCounters = plan.magicCountersOf(talents.runableSkillIds(loadout),
+    const magicCounters = plan.magicCountersOf(runable,
       { rank, runes: new Set(rot.runes ?? []) });
     // Every cast in the build that puts crowd control on what it hits, with
     // each control's own duration. A grafted entry is asked as its host, and
@@ -473,7 +476,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // because Surge of Violence needs no talent point: DemonSigil_War_
       // SurgeOfViolence hands the node over from a Head socket, and bench's own
       // Warrior optimum slots exactly that sigil.
-      empowerments: plan.empowermentsOf(talents.runableSkillIds(loadout),
+      empowerments: plan.empowermentsOf(runable,
         { rank, runes: new Set(rot.runes ?? []) }),
       // A stack counter that arms a follow-up. Its rate is `events / maxStacks`
       // and the fight counts its own events, so the old refusal - "nothing in

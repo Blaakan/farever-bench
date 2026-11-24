@@ -671,10 +671,22 @@ function guardOf(scope, { rank = 1, runes = null, talents = null } = {}) {
 // Comments out of a script body, so nothing switched off is ever credited.
 // Whitespace is preserved so an index into the result still points at the same
 // place in the original.
+// Remembered by the text: the readers ask it of the same few thousand rows'
+// scripts on every evaluation, and the answer is a function of the text alone.
+// (Bounded: past LIVE_SCRIPTS texts it starts over.)
 const blank = (s) => s.replace(/[^\n]/g, ' ');
-export const liveScript = (src) => String(src)
-  .replace(/\/\*[\s\S]*?\*\//g, blank)
-  .replace(/\/\/[^\n]*/g, blank);
+const liveScripts = new Map();
+const LIVE_SCRIPTS = 20000;
+export const liveScript = (src) => {
+  const text = String(src);
+  let live = liveScripts.get(text);
+  if (live === undefined) {
+    live = text.replace(/\/\*[\s\S]*?\*\//g, blank).replace(/\/\/[^\n]*/g, blank);
+    if (liveScripts.size >= LIVE_SCRIPTS) liveScripts.clear();
+    liveScripts.set(text, live);
+  }
+  return live;
+};
 
 // A script can give an expression a name of its own. Expulse's recast read
 // `var orbCount = getStatusCount(owner, Skill.Book_WaterOrbs_Orb_Charge);` up
@@ -11462,13 +11474,29 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return hit;
   }
 
+  // Every empowerment of the whole sheet at a rank and a set of runes, read
+  // once per such pair: a talent's value asks for its label on every
+  // evaluation, and reading every row's script for it each time was the
+  // dearest thing a search did outside its fights. Read-only to its readers.
+  const allEmpCache = new Map();
+  function allEmpowerments(rank, runes) {
+    const key = rank + '@' + (runes?.size ? [...runes].sort().join('+') : '-');
+    let hit = allEmpCache.get(key);
+    if (!hit) {
+      hit = empowermentsOf([...skills.keys()], { rank, runes });
+      if (allEmpCache.size >= 256) allEmpCache.clear();
+      allEmpCache.set(key, hit);
+    }
+    return hit;
+  }
+
   /**
    * What a participant of an empowerment IS, in the words a talent table
    * prints beside it. A chain counter is not a next-cast register and must
    * not be called one: its payoff is a free weapon skill, not a crit.
    */
   function empowermentLabel(id, rank = 1, runes = null) {
-    for (const e of empowermentsOf([...skills.keys()], { rank, runes })) {
+    for (const e of allEmpowerments(rank, runes)) {
       if (e.chainFrom === id) {
         return `the chain: every ${e.armEveryActiveCasts} skills, the next weapon skill costs no Spark, `
           + `fires your conduits${e.chainSpend?.resetsCooldown ? ' and has no cooldown' : ''}`;
