@@ -56,6 +56,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { rateRecordPath, modelTreeHash, unquoted, quotedOf, RATE_ENTRY, PROVENANCE } from '../src/rate-record.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
+// A date as captureEra writes one (ms -> YYYY-MM-DD).
+const dayOf = (ms) => (ms == null ? null : new Date(ms).toISOString().slice(0, 10));
 
 // Every window, as the journal names its block: [label, from, to] in the
 // log's ts_ms. Three to a step, in the order the steps were played.
@@ -234,7 +236,14 @@ async function main(all) {
     bootSha: eng.cdb.meta?.bootSha ?? null,
     character: CHARACTER,
     windows: STEPS.reduce((n, [, w]) => n + w.length, 0),
-    rows: c.rows ? { onThisBuild: c.rows.onThisBuild ?? null, reason: c.rows.reason ?? null } : null,
+    // Verify's sentence, and the facts it was made of: it speaks of "the
+    // installed" hlboot.dat, which is this machine's today, so the audit tells
+    // it from these in the past tense (rate-record.mjs rowsSentence).
+    rows: c.rows ? {
+      onThisBuild: c.rows.onThisBuild ?? null, reason: c.rows.reason ?? null,
+      boot: c.rows.boot ? { bytes: c.rows.boot.bytes ?? null, day: dayOf(c.rows.boot.mtimeMs) } : null,
+      sessions: (c.rows.sessions ?? []).map((s) => ({ probe: s.probe ?? null, day: dayOf(s.ts), bootBytes: s.bootBytes ?? null, bootDay: dayOf(s.bootMtimeMs) })),
+    } : null,
     figures: {
       model: +f.model.toFixed(3), capture: +f.capture.toFixed(3), delta: +f.delta.toFixed(5), perHit: +f.perHit.toFixed(5),
       count: +f.count.toFixed(5), steps: { max: +f.steps.max.toFixed(5), min: +f.steps.min.toFixed(5) },

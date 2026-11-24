@@ -23453,8 +23453,8 @@ if (on) try {
   const entry = { what: 'RATE against the capture, like for like: it reads +4.8% a second', why: 'the model\'s 530.1 against 505.7, step by step from +12.2% to -5.5%, -3.8% in size and +9.0% in number.' };
   const record = { at: '2026-10-17T14:00:00.000Z', tree: 'T1', cdbSha: 'C1', bootSha: 'B1', rows: { reason: 'recorded on another build: its session row names another hlboot.dat' }, figures };
   const say = (o) => rr.rateProvenance({ record, tree: 'T1', cdbSha: 'C1', bootSha: 'B1', entry, ...o });
-  ok('a record of this tree and this install: they are this model\'s, and the rows\' build is said',
-    /counted 2026-10-17 by tools\/rate-ledger\.mjs on this source tree \(T1\) and this install's data\.cdb and hlboot\.dat .* they are this model's\. The rows: recorded on another build/.test(say({})), say({}));
+  ok('a record of this tree and this install: they are this model\'s, and the rows\' build is said - as the count judged it',
+    /counted 2026-10-17 by tools\/rate-ledger\.mjs on this source tree \(T1\) and this install's data\.cdb and hlboot\.dat .* they are this model's\. The rows, as the count judged them on the install it was made on \(2026-10-17\): recorded on another build/.test(say({})), say({}));
   ok('a record of another tree: a change to the model since is not in them, and how to count again',
     /on source tree T1 \(this one is T2\) - a change to the model since is NOT in them; `node tools\/rate-ledger\.mjs --write`/.test(say({ tree: 'T2' })), say({ tree: 'T2' }));
   ok('...of another install\'s data: a change to the data since is not in them', /data\.cdb C1 \(this install's is C2\) - a change to the data since is NOT in them/.test(say({ cdbSha: 'C2' })), say({ cdbSha: 'C2' }));
@@ -23518,6 +23518,42 @@ if (on) try {
   let bad = null;
   try { tool.parseRow('skill-A=3'); } catch (e) { bad = e.message; }
   ok('...and a --row that is not <sheet>:<id>.<column>=<value> is refused', /expected <sheet>:<id>\.<column>=<value>/.test(bad ?? ''), bad);
+} catch (e) { crashed(e); }
+
+// The record quoted verify's sentence for the rows' build word for word -
+// "and the installed one is 14797138 bytes written 2026-10-15" - and the
+// audit printed it on every install as a fact about the user's own
+// hlboot.dat: on this preview (15829870 bytes, written 2026-11-20), on the
+// September custody copy, on every install after a patch. It is the counting
+// machine's, on the day of the count, and is said as that.
+group('capture: the RATE entry tells the rows\' build as the count judged it, never as a fact about the install in hand');
+if (on) try {
+  const rr = await import('../src/rate-record.mjs');
+  const figures = { model: 530.11, capture: 505.688, delta: 0.04829, perHit: -0.03784, count: 0.08952, steps: { max: 0.12243, min: -0.05497 } };
+  const entry = { what: 'RATE against the capture, like for like: it reads +4.8% a second', why: 'the model\'s 530.1 against 505.7, step by step from +12.2% to -5.5%, -3.8% in size and +9.0% in number.' };
+  // The record as it ships: the sentence alone.
+  const reason = 'recorded on another build: its session row (v10, 2026-10-13) names an hlboot.dat of 14789204 bytes written 2026-10-08, and the installed one is 14797138 bytes written 2026-10-15';
+  const shipped = { at: '2026-10-17T14:55:11.667Z', tree: 'T1', cdbSha: 'C1', bootSha: 'B1', rows: { onThisBuild: false, reason }, figures };
+  const say = (o) => rr.rateProvenance({ record: shipped, tree: 'T1', cdbSha: 'C1', bootSha: 'B1', entry, ...o });
+  const cases = { 'this tree and install': say({}), 'another install\'s data': say({ cdbSha: 'C2' }), 'another tree and data': say({ tree: 'T2', cdbSha: 'C2' }),
+    'figures not the count': say({ entry: { ...entry, why: entry.why.replace('530.1', '515.6') } }) };
+  ok('a record that keeps only the count\'s sentence: in every case it is the count\'s, and never says what is installed now',
+    Object.values(cases).every((s) => !/the installed one is/.test(s)
+      && s.includes('The rows, as the count judged them on the install it was made on (2026-10-17): recorded on another build: its session row (v10, 2026-10-13) names an hlboot.dat of 14789204 bytes written 2026-10-08, and the one installed for the count was 14797138 bytes written 2026-10-15')
+      && /so its model side was priced on the data of the install it was counted on, not on the build the rows were dealt on\./.test(s)),
+    JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, s]) => [k, s.slice(s.indexOf(' The rows'))]))));
+  // A record --write makes now keeps the facts, and is told from them.
+  const facts = { ...shipped, rows: { onThisBuild: false, reason, boot: { bytes: 14797138, day: '2026-10-15' },
+    sessions: [{ probe: 'v10', day: '2026-10-13', bootBytes: 14789204, bootDay: '2026-10-08' }] } };
+  const told = rr.rateProvenance({ record: facts, tree: 'T1', cdbSha: 'C2', bootSha: 'B2', entry });
+  ok('...and one that keeps the facts it was made of is told from them, in the past tense',
+    told.includes('The rows were dealt on another build than the count was made on: their session row (v10, 2026-10-13) names an hlboot.dat of 14789204 bytes written 2026-10-08, and the count was made on one of 14797138 bytes written 2026-10-15')
+      && !/installed one is/.test(told), told);
+  const onIt = rr.rowsSentence({ ...facts, rows: { onThisBuild: true, reason: 'recorded on this build (v10 session row of 2026-10-13 names the installed hlboot.dat)', boot: { bytes: 14797138, day: '2026-10-15' }, sessions: [{ probe: 'v10', day: '2026-10-13', bootBytes: 14797138, bootDay: '2026-10-15' }] } });
+  ok('...a count whose rows were of its own build says that, of the install it was made on', /The rows were recorded on the build the count was made on \(2026-10-17\)/.test(onIt) && !/installed hlboot/.test(onIt), onIt);
+  // And the audit as it prints, from the record the repository ships.
+  const rate = createEngine({ quiet: true }).audit.find((a) => rr.RATE_ENTRY.test(a.what));
+  ok('the audit\'s RATE entry, from the committed record, says nothing of what is installed now', !!rate && !/the installed one is/.test(rate.why), rate?.why.slice(rate.why.indexOf(rr.PROVENANCE)));
 } catch (e) { crashed(e); }
 
 // --- what the importers carry ------------------------------------------------
