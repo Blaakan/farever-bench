@@ -1676,7 +1676,7 @@ export function diffPrefabs(oldRec, newRec) {
 // - model work here only when that record cannot say. Unknown when either
 // side has no record or another version of the reader wrote it; a store one
 // side could not read (the level files, the bytecode) is not compared.
-export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
+export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null } = {}) {
   const none = () => ({ added: [], removed: [], changed: [] });
   const out = {
     unknown: false, why: null, levels: true,
@@ -1819,12 +1819,23 @@ export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
       const d = map(termsWas[k], termsNow[k]);
       out.merchants.changed.push({ key: k, added: d.added, removed: d.removed, changed: d.changed });
     }
+    // Offers that moved under a merchant's unchanged lines are model work
+    // only where nothing else carries them: a note when the level files'
+    // own item names its list, when its gate moved, when it is shut on the
+    // live server (nothing the search offers comes from it), or when every
+    // item it moved on has its own row change in the item sheet's items.
+    const shutLive = (k) => !/^(Release|\(none\))$/.test(newA.gates?.[k] ?? '');
     for (const c of out.merchants.changed) {
       const parts = [c.added.length ? `+${c.added.length} (${list(c.added)})` : '', c.removed.length ? `-${c.removed.length} (${list(c.removed)})` : '',
         c.changed.length ? `~${c.changed.length} in price, amount, condition, level or gate (${list(c.changed)})` : ''].filter(Boolean).join(', ');
-      const why = gateMoved(c.key) ? `its gate went ${oldA.gates?.[c.key]} -> ${newA.gates?.[c.key]}` : 'a table it sells from, an item\'s sell price or row level, or a currency moved under its lines';
-      work('acquisition-offers-moved', c.key, listed.has(c.key) || gateMoved(c.key) ? 'none' : 'model',
-        `${name(c.key)}: ${parts}${listed.has(c.key) ? ' - its list of lines moved too (the level files\' own item)' : ` - ${why}`}. \`bench shops\` prints what it sells now`);
+      const covered = rowsChanged != null && [...c.added, ...c.removed, ...c.changed].every((id) => rowsChanged.has(id.replace(/#\d+$/, '')));
+      const because = listed.has(c.key) ? 'its list of lines moved too (the level files\' own item)'
+        : gateMoved(c.key) ? `its gate went ${oldA.gates?.[c.key]} -> ${newA.gates?.[c.key]}`
+          : shutLive(c.key) ? `it is shut on the live server (${newA.gates?.[c.key]}), so nothing the search offers comes from it`
+            : covered ? 'every item it moved on changed in its own row (the item sheet\'s items carry it)'
+              : 'a table it sells from, an item\'s sell price or row level, or a currency moved under its lines';
+      work('acquisition-offers-moved', c.key, listed.has(c.key) || gateMoved(c.key) || shutLive(c.key) || covered ? 'none' : 'model',
+        `${name(c.key)}: ${parts} - ${because}. \`bench shops\` prints what it sells now`);
     }
     // Combat gear an open merchant offers now that NO open merchant offered
     // before - one item per merchant by name, however many rows place it:
@@ -1869,27 +1880,40 @@ export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
         + 'buy one and log its snap_gear - the level and rarity a bought piece arrives at are read off the client\'s copy of the purchase (ent.Element.getBuyTransaction: the row\'s level when it has one, and for a row with none whatever level the server gives it), and no log has shown one yet. `bench shops` prints the price and the level');
     }
   }
-  // Stat-bearing rows, grouped by how their acquisition moved.
+  // Stat-bearing rows, grouped by WHERE they moved TO: one cause moves many
+  // rows from many places (a world-loot top the build leaves unread makes
+  // every band's top "unjudged" at once), so a group is the new state and
+  // levels, and it lists what they were.
   if (out.levels && codeBoth) {
     const a = rowsWas, b = rowsNow;
     const groups = new Map();
+    // A floor of "-" is none; a top of "-" is one the search cannot judge.
+    const fl = (v) => (v === '-' ? 'none' : v), top = (v) => (v === '-' ? 'unjudged' : v);
     for (const id of Object.keys(b)) {
       if (!(id in a) || a[id] === b[id]) continue;
       const [s0, f0, c0, k0] = String(a[id]).split('|');
       const [s1, f1, c1, k1] = String(b[id]).split('|');
       const kinds0 = new Set(k0 ? k0.split(',') : []), kinds1 = new Set(k1 ? k1.split(',') : []);
       const gained = [...kinds1].filter((k) => !kinds0.has(k)), lost = [...kinds0].filter((k) => !kinds1.has(k));
-      // A floor of "-" is none; a top of "-" is one the search cannot judge.
-      const fl = (v) => (v === '-' ? 'none' : v), top = (v) => (v === '-' ? 'unjudged' : v);
-      const move = [s0 !== s1 ? `${s0} -> ${s1}` : '', f0 !== f1 ? `lowest level ${fl(f0)} -> ${fl(f1)}` : '', c0 !== c1 ? `highest level ${top(c0)} -> ${top(c1)}` : '',
+      const to = [s0 !== s1 ? `state -> ${s1}` : '', f0 !== f1 ? `lowest level -> ${fl(f1)}` : '', c0 !== c1 ? `highest level -> ${top(c1)}` : '',
         gained.length ? `now via ${gained.join(', ')}` : '', lost.length ? `no longer via ${lost.join(', ')}` : ''].filter(Boolean).join(', ');
       const needs = s0 !== s1 || f0 !== f1 || c0 !== c1 ? 'model' : 'none';
-      const g = groups.get(move) ?? groups.set(move, { move, needs, ids: [] }).get(move);
+      const g = groups.get(to) ?? groups.set(to, {
+        needs, ids: [], was: { state: new Set(), floor: new Set(), top: new Set() }, now: { s1, f1, c1 }, moved: { s: s0 !== s1, f: f0 !== f1, c: c0 !== c1 }, gained, lost,
+      }).get(to);
+      g.was.state.add(s0);
+      g.was.floor.add(fl(f0));
+      g.was.top.add(top(c0));
       g.ids.push(id);
       out.items.push({ id, from: a[id], to: b[id] });
     }
+    // "4/6/8 -> unjudged": the old values, numbers in order, then the words.
+    const olds = (set) => [...set].sort((x, y) => (Number.isNaN(+x) - Number.isNaN(+y)) || (+x - +y) || String(x).localeCompare(String(y))).join('/');
     for (const g of [...groups.values()].sort((x, y) => y.ids.length - x.ids.length)) {
-      work('acquisition-rows-moved', g.move, g.needs, `${g.ids.length} stat-bearing row${g.ids.length === 1 ? '' : 's'} (${list(g.ids)})`
+      const move = [g.moved.s ? `${olds(g.was.state)} -> ${g.now.s1}` : '', g.moved.f ? `lowest level ${olds(g.was.floor)} -> ${fl(g.now.f1)}` : '',
+        g.moved.c ? `highest level ${olds(g.was.top)} -> ${top(g.now.c1)}` : '', g.gained.length ? `now via ${g.gained.join(', ')}` : '',
+        g.lost.length ? `no longer via ${g.lost.join(', ')}` : ''].filter(Boolean).join(', ');
+      work('acquisition-rows-moved', move, g.needs, `${g.ids.length} stat-bearing row${g.ids.length === 1 ? '' : 's'} (${list(g.ids)})`
         + (g.needs === 'model' ? ' - what the search offers, and at what level, moved with them: re-run the withheld list and the baselines that wear them' : ' - another way to obtain them, nothing the search prices'));
       out.work[out.work.length - 1].rows = g.ids.length;
     }
@@ -1968,7 +1992,13 @@ export function diffFingerprints(oldFp, newFp) {
   // "the same build" needs them too when both sides recorded them.
   const prefabs = diffPrefabs(oldFp.prefabs ?? null, newFp.prefabs ?? null);
   if (oldFp.prefabsSince) prefabs.since = oldFp.prefabsSince;
-  const acquisition = diffAcquisition(oldFp.acquisition ?? null, newFp.acquisition ?? null, { prefabs });
+  // The item rows that changed in more than their texts: each is a work item
+  // of its own, and an offer that moved with it is no second one.
+  const itemRows = sheets.item;
+  const acquisition = diffAcquisition(oldFp.acquisition ?? null, newFp.acquisition ?? null, {
+    prefabs,
+    rowsChanged: itemRows ? new Set([...itemRows.added, ...itemRows.removed, ...itemRows.changed.filter((id) => !(itemRows.cosmeticOnly ?? []).includes(id))]) : new Set(),
+  });
   return {
     acquisition,
     same: oldFp.cdbSha === newFp.cdbSha && oldFp.bootSha === newFp.bootSha && !prefabs.changed,

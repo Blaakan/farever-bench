@@ -23157,6 +23157,45 @@ if (on) try {
   const rw = workOf(rows).filter((w) => w.kind === 'acquisition-rows-moved');
   ok('rows obtained otherwise are one item per move, the state that moved model work', rw.length === 1 && rw[0].needs === 'model' && rw[0].id.startsWith('live -> unreleased')
     && rw[0].rows === 2 && rw[0].why.includes(first), JSON.stringify(rw));
+  // One cause moves rows from many places to one: grouped by where they went,
+  // with where they were listed - one item, not one per old value.
+  const placeRows = (ways) => {
+    const p = copy();
+    const ids = Object.values(p.items).join(' ').split(' ').filter(Boolean).slice(0, 3);
+    for (const w of Object.keys(p.items)) {
+      p.items[w] = p.items[w].split(' ').filter((id) => !ids.includes(id)).join(' ');
+      if (!p.items[w]) delete p.items[w];
+    }
+    ids.forEach((id, i) => { p.items[ways[i]] = p.items[ways[i]] ? `${p.items[ways[i]]} ${id}` : id; });
+    return p;
+  };
+  const tw3 = workList(diffFingerprints({ ...fp, acquisition: placeRows(['live|-|4|world-loot', 'live|-|6|world-loot', 'live|-|any|world-loot']) },
+    { ...fp, acquisition: placeRows(['live|-|-|world-loot', 'live|-|-|world-loot', 'live|-|-|world-loot']) }), cdb).filter((w) => w.kind === 'acquisition-rows-moved');
+  ok('rows whose highest level went from three values to "unjudged" are ONE item listing the three', tw3.length === 1
+    && tw3[0].id === 'highest level 4/6/any -> unjudged' && tw3[0].rows === 3 && tw3[0].needs === 'model', JSON.stringify(tw3.map((w) => [w.id, w.rows])));
+
+  // Offers that moved under unchanged lines: a note where something else
+  // carries them - a merchant shut on the live server, or every item it
+  // moved on changed in its own row (the item sheet's own work item).
+  const someOpen = Object.keys(real.merchants).find((k) => openKey(real, k) && Object.keys(real.merchants[k]).length);
+  const someShut = Object.keys(real.merchants).find((k) => !openKey(real, k) && Object.keys(real.merchants[k]).length);
+  const nudge = (p, k) => { const id = Object.keys(p.merchants[k])[0]; p.merchants[k][id] = `000000000000${String(p.merchants[k][id]).slice(12)}`; return id.replace(/#\d+$/, ''); };
+  if (someShut) {
+    const sh = copy();
+    nudge(sh, someShut);
+    const sw2 = workOf(sh).find((w) => w.kind === 'acquisition-offers-moved' && w.id === someShut);
+    ok('offers that moved at a merchant shut on the live server are a note', sw2?.needs === 'none' && /shut on the live server/.test(sw2.why), JSON.stringify(sw2));
+  }
+  if (someOpen) {
+    const op = copy();
+    const moved = nudge(op, someOpen);
+    const plain = workOf(op).find((w) => w.kind === 'acquisition-offers-moved' && w.id === someOpen);
+    ok('...at an open merchant, model work', plain?.needs === 'model', JSON.stringify(plain));
+    // The same, with the item's own row changed in more than its texts.
+    const fpRow = (p) => ({ ...p, sheets: { ...p.sheets, item: { ...p.sheets.item, [moved]: 'f00dfeedbeef' } }, core: { ...p.core, item: { ...(p.core?.item ?? {}), [moved]: 'f00dfeedbeef' } } });
+    const covered = workList(diffFingerprints(fp, fpRow({ ...fp, acquisition: op })), cdb).find((w) => w.kind === 'acquisition-offers-moved' && w.id === someOpen);
+    ok('...and a note when every item it moved on changed in its own row', covered?.needs === 'none' && /changed in its own row/.test(covered.why), JSON.stringify(covered));
+  }
 
   // What cannot be diffed says so.
   ok('another version of the reader is not diffed', diffOf({ ...copy(), v: real.v + 1 }).unknown === true && /another version of the reader/.test(diffOf({ ...copy(), v: real.v + 1 }).why));
