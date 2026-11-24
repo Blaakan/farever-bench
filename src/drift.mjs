@@ -2648,12 +2648,15 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     // dungeon renamed read as a Heroic declared where none was, and a row
     // that stopped declaring one named no boss at all. A record written before
     // the links were kept is read through the other side's, and the item says
-    // so (`assumed`).
+    // so (`assumed`) - unless that side judged nothing in the level files (a
+    // status the reader has no rule for, which is also why such a record
+    // keeps no links): then every boss was not judged there, whatever its
+    // links, and what changes is certain (heroicEffect).
     let installLinks = null;
     const linksNow = () => pf.heroicNow ?? (installLinks ??= (() => {
       try { return heroicLinks(buildSources(cdb)); } catch { return {}; }   // no units or no level files: no bosses to name
     })());
-    const assumed = !pf.heroicWas;
+    const noLinksWas = !pf.heroicWas;
     const linksWas = () => pf.heroicWas ?? linksNow();
     const baseOf = (rowKey) => rowKey.split(' @ ')[0];
     const unitName = (u) => { try { return cdb.byId('unit').get(u)?.texts?.name ?? u; } catch { return u; } };
@@ -2722,14 +2725,22 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     const heroicEffect = (rowKey) => {
       if (offIn(pf.gatesNow)) return UNJUDGED;
       const rb = baseOf(rowKey);
+      // The side before judged nothing: no boss's Heroic drops were judged
+      // there, whoever stood where, so its links decide nothing and none is
+      // assumed.
       const offWas = offIn(pf.gatesWas);
+      const assumed = noLinksWas && !offWas;
+      if (offWas && !bossesAt(rb).length) {
+        return 'nothing the search offers changes: no unit whose drops the reader gates by a Heroic stands in it now, and before, a status the reader had no rule for kept the level files from being judged';
+      }
       const subjects = bossesAt(rb).map((u) => {
         const rowsWas = linksWas()[u] ?? [], rowsNow = linksNow()[u] ?? [];
         // A unit the reader gates by a Heroic on one side only - it authors a
         // heroic loot table, or owns a Heroic-only line, on that side and not
         // the other: on the other its drops were not Heroic-gated at all, and
-        // the record cannot say what the search made of them there.
-        const only = assumed ? null : !(u in linksWas()) ? 'now' : !(u in linksNow()) ? 'was' : null;
+        // the record cannot say what the search made of them there. Where the
+        // side before judged nothing, it can: not judged.
+        const only = assumed || offWas ? null : !(u in linksWas()) ? 'now' : !(u in linksNow()) ? 'was' : null;
         return { name: unitName(u), unit: u, only, rowsWas, rowsNow, was: offWas ? null : heroicState(pf.gatesWas, rowsWas), now: heroicState(pf.gatesNow, rowsNow) };
       });
       // Why the old side did not judge a boss's Heroic drops, and why the new

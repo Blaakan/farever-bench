@@ -22810,6 +22810,54 @@ if (on) try {
       && !never.test(opened.why), opened?.why);
 } catch (e) { crashed(e); }
 
+// ...but a record keeps no links for another reason too: a status the reader
+// has no rule for, anywhere in the level files, keeps them from being judged
+// (prefabRecord writes `heroic` null then). On such a side every boss's
+// Heroic drops were not judged, whoever stood where, so a Heroic that moves
+// against it changes the search for certain - and the record lacks links
+// because nothing was judged, not because it is older.
+group('drift: a Heroic gate moving against a side whose level files were not judged says what changes for certain, and blames no older record');
+if (on) try {
+  const { releaseStatusOpens } = await import('../src/sources.mjs');
+  const fp = buildFingerprint(cdb);
+  const rec = fp.prefabs;
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const casesOf = (sheet, c) => /^5:(.*)$/.exec(rec.statusEnum[`${sheet}@props.${c}`] ?? '')?.[1].split(',') ?? null;
+  const alone = (rb) => Object.keys(rec.heroic ?? {}).filter((u) => rec.heroic[u].length === 1 && rec.heroic[u][0] === rb);
+  const heroic = Object.keys(rec.gates).find((k) => k.endsWith(' heroicReleaseStatus') && releaseStatusOpens(rec.gates[k]) === true
+    && alone(k.slice(0, k.lastIndexOf(' ')).split(' @ ')[0]).length > 0);
+  const rowBase = heroic.slice(0, heroic.lastIndexOf(' ')).split(' @ ')[0];
+  const shutCase = casesOf(rowBase.split(':')[0], 'heroicReleaseStatus').find((x) => releaseStatusOpens(x) === false);
+  const boss = alone(rowBase)[0];
+  const bossName = cdb.byId('unit').get(boss)?.texts?.name ?? boss;
+  const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // The side before: another row's status one the reader has no rule for, and
+  // so no links - as prefabRecord writes it.
+  const other = Object.keys(rec.gates).find((k) => k !== heroic && k.endsWith(' releaseStatus'));
+  const off = (f) => { const o = clone(f); o.prefabs.gates[other] = '#99'; delete o.prefabs.heroic; return o; };
+  ok('premise: a status the reader has no rule for is not judged', releaseStatusOpens('#99') == null && !!other && !!boss);
+  const shut = clone(fp);
+  shut.prefabs.gates[heroic] = shutCase;
+  const certain = new RegExp(`what the search offers changes: .*${esc(bossName)}: shut - what it drops on Heroic alone is withheld now, and it is no heroic target; before, a status the reader had no rule for kept the level files from being judged, so that was not judged and the search offered it`);
+  const blames = /may change|keeps no links of a boss to its dungeons|by this install's links/;
+  const moved = workList(diffFingerprints(off(fp), shut), cdb, {}).find((x) => x.kind === 'prefab-gate-moved' && x.id === heroic);
+  ok(`a Heroic shut against a side that judged nothing says its boss (${bossName}) is withheld now where nothing was judged - what changes, for certain`,
+    certain.test(moved?.why ?? '') && !blames.test(moved.why), moved?.why);
+  // Declared where the side before stated none.
+  const undeclared = clone(fp);
+  delete undeclared.prefabs.gates[heroic];
+  const added = workList(diffFingerprints(off(undeclared), shut), cdb, {}).find((x) => x.kind === 'prefab-gate-added' && x.id === heroic);
+  ok('...and so does one declared where that side stated none', certain.test(added?.why ?? '') && !blames.test(added.why), added?.why);
+  // A dungeon no such unit stands in now.
+  const lone = 'activity:Synthetic_Dungeon heroicReleaseStatus';
+  const loneShut = clone(shut);
+  loneShut.prefabs.gates[lone] = shutCase;
+  const loneAdded = workList(diffFingerprints(off(shut), loneShut), cdb, {}).find((x) => x.id === lone);
+  ok('...and one on a dungeon no such unit stands in changes nothing, said without links it does not have',
+    /nothing the search offers changes: no unit whose drops the reader gates by a Heroic stands in it now, and before, a status the reader had no rule for kept the level files from being judged/.test(loneAdded?.why ?? '')
+      && !blames.test(loneAdded.why) && !/before or after/.test(loneAdded.why), loneAdded?.why);
+} catch (e) { crashed(e); }
+
 // The levels line named each gate that moved and only counted the merchants'
 // lists and the levels, whose items sort after the schema's in the work list
 // - and on a real patch the schema items alone fill its twenty model lines:
