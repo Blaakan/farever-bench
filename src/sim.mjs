@@ -2597,7 +2597,7 @@ function runFight(spec) {
       // the mass whose last success was the application at `t`, by count.
       none: 1, runs: [],
       count: 0, expires: -Infinity,
-      mean: 0, deficit: 0, obj: null, objs: new Map(),
+      deficit: 0, obj: null, objs: new Map(),
       step: 1 / Math.ceil(20 / sb.cap),
       since: 0, area: 0, applications: 0,
     }));
@@ -2609,7 +2609,31 @@ function runFight(spec) {
         for (let k = 1; k < r.dist.length; k++) ss.none += r.dist[k];
       }
     };
+    // The count the fight held since it was last banked, up to `at`: the
+    // time-weighted mean the fight reports (`area`), banked BEFORE anything
+    // changes the runs - an application, or a lapse let go. Each run of the
+    // mass stands at its own count until its own end (its last success plus
+    // the duration), and that end falls between two decisions of the fight as
+    // often as not: a press every 30 s laying a 2 s stack held it 2 s in 30,
+    // where the count read at one decision and carried to the next said all 30.
+    // (Rolled: the one count, to its own end.)
+    const stackAccrue = (ss, at) => {
+      const end = Math.min(at, fight);
+      if (!(end > ss.since)) return;
+      if (rand) {
+        if (ss.count > 0) ss.area += ss.count * Math.max(0, Math.min(end, ss.expires) - ss.since);
+      } else {
+        const D = ss.sb.duration;
+        for (const r of ss.runs) {
+          let e = 0;
+          for (let k = 1; k < r.dist.length; k++) e += k * r.dist[k];
+          ss.area += e * Math.max(0, Math.min(end, r.t + D) - ss.since);
+        }
+      }
+      ss.since = end;
+    };
     const stackMean = (ss, at) => {
+      stackAccrue(ss, at);
       if (rand) {
         if (ss.count > 0 && ss.expires <= at) ss.count = 0;
         return ss.count;
@@ -2624,18 +2648,16 @@ function runFight(spec) {
     const stackFull = (ss, at) => {
       const cap = ss.sb.cap;
       if (rand) return ss.count >= cap && ss.expires > at ? 1 : 0;
+      stackAccrue(ss, at);
       stackPrune(ss, at);
       let p = 0;
       for (const r of ss.runs) p += r.dist[cap] ?? 0;
       return p;
     };
-    // Price the count as it stands at `at`: the deficit object, and the
-    // time-weighted mean for the report.
+    // Price the count as it stands at `at`: the deficit object (and, through
+    // `stackMean`, the time-weighted mean for the report, banked to `at`).
     const stackSync = (ss, at) => {
       const e = stackMean(ss, at);
-      const end = Math.min(at, fight);
-      if (end > ss.since) { ss.area += ss.mean * (end - ss.since); ss.since = end; }
-      ss.mean = e;
       let d = Math.round((ss.sb.cap - e) / ss.step) * ss.step;
       if (d < ss.step / 2) d = 0;
       if (d === ss.deficit && (d === 0 || ss.obj)) return;
@@ -2656,6 +2678,7 @@ function runFight(spec) {
     // `n` applications at chance `p` each, at `at`.
     const stackApply = (ss, at, n, p) => {
       if (!(n > 0) || !(p > 0)) return;
+      stackAccrue(ss, at);
       const cap = ss.sb.cap;
       if (rand) {
         for (let i = 0; i < Math.round(n); i++) {

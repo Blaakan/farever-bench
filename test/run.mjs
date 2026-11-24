@@ -9668,6 +9668,56 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- a counted stack's mean, between two decisions ---------------------------------
+// The mean count the fight held a counted stack at (`stackBuffs`) is what it
+// prices AFTER the fight from a count - a pet's swings, a use rider's step, a
+// proxy window's step, the averaged sheet and survivability - and what verify
+// prints. It was banked at the count read at one decision of the fight across
+// the whole gap to the next, where the whole status goes when its life runs
+// out (the rule above): a press every 30 s laying a two-second stack held it
+// two seconds in thirty, and was reported held all thirty. A lapse is no
+// decision of the fight's, so each run of the count is banked to its own end.
+group('a counted stack\'s mean is the count the fight held between its decisions, a lapse inside a gap included');
+if (on) try {
+  const press = (id, cooldown, occupancy) => ({ prof: { id, name: id, cooldown, occupancy, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] }, source: 't', applies: { self: [], target: [] } });
+  const link = (id, isCombo) => ({ prof: { id, name: id, cooldown: 0, occupancy: 0.5, charges: 1, isCombo, isFiller: true, type: isCombo ? 'AttackCombo' : 'Attack', costs: [] }, source: 't', applies: { self: [], target: [] } });
+  // A stack the press P lays, two seconds long.
+  const SB = (o) => ({ status: 'S', from: 'P', name: 'S', cap: 3, duration: 2, on: 'cast', per: 'cast', chance: 1, affixes: [], ...o });
+  const run = ({ sb, active, filler = [], fight = 60, fights = 1 }) => simulate({
+    rotation: { active, filler, triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+    cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight, fights, stackBuffs: [sb],
+    policy: ({ ready }) => ready[0] ?? -1,
+  });
+  const casts = (r) => r.lines.find((x) => x.id === 'P')?.casts ?? 0;
+  // Nothing played between two presses 30 s apart: two presses, two seconds each.
+  const idle = run({ sb: SB({}), active: [press('P', 30, 0.5)] });
+  ok('(two presses in the minute, and nothing between them)', casts(idle) === 2 && idle.lines.length === 1,
+    idle.lines.map((x) => `${x.id}:${x.casts}`).join(' '));
+  near('a stack a press lays for two seconds, pressed every 30 s with nothing between, is held two seconds in thirty',
+    idle.stackBuffs[0].mean, casts(idle) * 2 / 60, 1e-9);
+  near('...one application a press', idle.stackBuffs[0].applications, casts(idle), 1e-9);
+  // Every ten seconds: six presses.
+  const ten = run({ sb: SB({}), active: [press('P', 10, 0.5)] });
+  near('pressed every ten seconds, two in ten', ten.stackBuffs[0].mean, casts(ten) * 2 / 60, 1e-9);
+  ok('(six presses)', casts(ten) === 6, String(casts(ten)));
+  // At an even chance, one stack: half of each press's two seconds - the
+  // deterministic fight's expectation, and the rolled fights' mean.
+  const half = SB({ cap: 1, chance: 0.5 });
+  near('a stack laid at an even chance is held half of what it would be, deterministically',
+    run({ sb: half, active: [press('P', 10, 0.5)] }).stackBuffs[0].mean, 6 * 0.5 * 2 / 60, 1e-9);
+  near('...and over rolled fights', run({ sb: half, active: [press('P', 10, 0.5)], fights: 300 }).stackBuffs[0].mean,
+    6 * 0.5 * 2 / 60, 0.01);
+  // A chain swinging, and a six-second channel every twelve seconds that lays
+  // the stack: it ends inside the channel, where the fight decides nothing,
+  // and the chain's next swing finds it gone.
+  const chan = run({ sb: SB({}), active: [press('P', 12, 6)], filler: [link('A', false), link('B', false), link('C', true)] });
+  ok('(the channel is pressed, and the chain swings between)', casts(chan) >= 4
+    && chan.lines.some((x) => x.id === 'A' && x.hits > 0), chan.lines.map((x) => `${x.id}:${x.casts || x.hits}`).join(' '));
+  near('a stack that runs out inside a channel is held for its own two seconds of each',
+    chan.stackBuffs[0].mean, casts(chan) * 2 / 60, 1e-9);
+} catch (e) { crashed(e); }
+
 // --- a roll on every damage instance -----------------------------------------------
 // The Finger of Sukuna'Maatata rolls its curse in onInflictDamage with no test
 // of what dealt the damage, and not while the curse stands. The fight put the
