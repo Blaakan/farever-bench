@@ -13820,8 +13820,9 @@ if (on) try {
   // the rider on for its own hits either.
   const charge = prof('Warrior_Charge', 3);
   // Whether a cast controls its own target is the plan's answer, handed to
-  // the pricing the way the engine hands it - there is one reader of it.
-  const ccOwn = (id) => eng.plan.ownCrowdControlOf(String(id).split('#')[0], { rank: 3 });
+  // the pricing the way the engine hands it - there is one reader of it, and
+  // a rider that asks for one type asks it of that type.
+  const ccOwn = (id, type) => eng.plan.ownCrowdControlOf(String(id).split('#')[0], { rank: 3, type });
   const owner = { ownerRiders: s3.rotation.ownerRiders, ccOwn };
   near('a stunning cast pays the rider on a stunnable target with no other stun up',
     nc(price(charge, { cc: 0 }, owner)) / nc(price(charge, { cc: 0 })), 1 + dom.vars.var1, 1e-9);
@@ -14151,7 +14152,7 @@ if (on) try {
   const rider = eng.combat.profile('GA_Craft_Passive', 3).runeDamage
     .map((rd) => ({ ...rd, from: 'GA_Craft_Passive', name: dom.texts.name }));
   const C = rider[0].amount;
-  const reader = (rank) => (id) => eng.plan.ownCrowdControlOf(String(id).split('#')[0], { rank });
+  const reader = (rank) => (id, type) => eng.plan.ownCrowdControlOf(String(id).split('#')[0], { rank, type });
   const cyc3 = eng.combat.profile('DM_Multispin_Skill2', 3);
   near('Iron Cyclone takes the owner\'s rider whole with no other control up - all four hits',
     nc(price(cyc3, { cc: 0 }, { ownerRiders: rider, ccOwn: reader(3) })) / nc(price(cyc3, { cc: 0 })), 1 + C, 1e-9);
