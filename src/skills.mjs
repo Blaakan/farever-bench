@@ -2658,6 +2658,18 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               applies: { self: st.self, target: st.onTarget },
             });
             cooldownWindows.push(win);
+            // A half of the window that is there and not read is said, and
+            // not priced: the window plays on the half that is.
+            for (const u of win.unread ?? []) {
+              unmodelled.push({
+                id, name: prof.name, source: extra.source ?? null, kind: 'rider not read',
+                why: `${prof.name} is scored, but one half of the window it opens (${win.statusName}) is not read: `
+                  + (u.hook === 'onRegUpdate'
+                    ? `the points its own clock pays (${u.rowName}'s onRegUpdate) are not in a shape this reader takes`
+                    : `${u.rowName}'s answer to its own cooldown inside it (its onCooldownEval) is not in a shape this reader takes`)
+                  + ' - that is not in the number',
+              });
+            }
             // What the window does on a kill is read and is not an event of
             // this fight: said when the rune that asks for it is slotted.
             if (win.onKill) {
@@ -8373,19 +8385,52 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // itself (op 6 calls the script's (ctx, f64) -> f64 cooldown hook with it,
   // op 8 stores the answer in cooldownDuration): so the answer is the whole
   // cooldown, and Cooldown Reduction does not shorten it. Read once per plan.
-  let cooldownAnswerMap = null;
-  function cooldownAnswers() {
-    if (cooldownAnswerMap) return cooldownAnswerMap;
+  //
+  // Read by what it says, not by one spelling: the status is the id itself,
+  // `Skill.X`, or the script's own name for it (`var urge =
+  // Skill.Rogue_UrgeToKill_Status;` - the Finisher already names its Combo
+  // Point State that way); the way back to the handed value may be an `else`,
+  // and the whole may be one `return hasStatus(...) ? N : val;`. A hook that
+  // asks a status and is in no shape read here is kept apart
+  // (`cooldownAnswersUnread`, status -> rows), so the window it belongs to
+  // says that half is not read rather than leave it out in silence.
+  let cooldownAnswerMap = null, cooldownAnswerMiss = null;
+  function readCooldownAnswers() {
     cooldownAnswerMap = new Map();
+    cooldownAnswerMiss = new Map();
     for (const row of skills.values()) {
-      const ev = hookBody(liveScript(row.script ?? ''), 'onCooldownEval');
+      const body = liveScript(row.script ?? '');
+      const ev = hookBody(body, 'onCooldownEval');
       if (!ev) continue;
-      const m = /^\s*if\s*\(\s*hasStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*\)\s*\)\s*\{?\s*return\s+([\d.]+)\s*;\s*\}?\s*return\s+\w+\s*;\s*$/.exec(ev);
-      if (!m) continue;
-      if (!cooldownAnswerMap.has(m[1])) cooldownAnswerMap.set(m[1], []);
-      cooldownAnswerMap.get(m[1]).push({ target: row.id, targetName: row.texts?.name ?? row.id, seconds: Number(m[2]) });
+      const alias = new Map();
+      SKILL_ALIAS.lastIndex = 0;
+      for (let am; (am = SKILL_ALIAS.exec(body));) alias.set(am[1], am[2]);
+      const statusOf = (w) => alias.get(w) ?? w;
+      const val = (fnParams(body, 'onCooldownEval') ?? [])[1] ?? 'val';
+      const t = ev.replace(/\s+/g, ' ').trim();
+      const HAS = String.raw`hasStatus ?\( ?owner ?, ?(?:Skill\.)?(\w+) ?\)`;
+      const m = new RegExp(`^if ?\\( ?${HAS} ?\\) ?\\{? ?return ([\\d.]+) ?; ?\\}? ?(?:else ?\\{? ?)?return ${val} ?; ?\\}?$`).exec(t)
+        ?? new RegExp(`^return ?\\(? ?${HAS} ?\\)? ?\\? ?([\\d.]+) ?: ?${val} ?;$`).exec(t);
+      if (m) {
+        const id = statusOf(m[1]);
+        if (!cooldownAnswerMap.has(id)) cooldownAnswerMap.set(id, []);
+        cooldownAnswerMap.get(id).push({ target: row.id, targetName: row.texts?.name ?? row.id, seconds: Number(m[2]) });
+        continue;
+      }
+      for (const h of t.matchAll(new RegExp(HAS, 'g'))) {
+        const id = statusOf(h[1]);
+        if (!cooldownAnswerMiss.has(id)) cooldownAnswerMiss.set(id, []);
+        if (!cooldownAnswerMiss.get(id).includes(row.id)) cooldownAnswerMiss.get(id).push(row.id);
+      }
     }
+  }
+  function cooldownAnswers() {
+    if (!cooldownAnswerMap) readCooldownAnswers();
     return cooldownAnswerMap;
+  }
+  function cooldownAnswersUnread() {
+    if (!cooldownAnswerMiss) readCooldownAnswers();
+    return cooldownAnswerMiss;
   }
 
   // A PRESS WHOSE PAYLOAD IS A WINDOW: a status the cast puts on its caster
@@ -8426,7 +8471,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // first Finisher of a window already carries one. Its damage is not
   // separable from that player's points, so the +10% a stack is read only.
   //
-  // Returns null when the cast puts up no such status.
+  // Returns null when the cast puts up no such status. The clock is read by
+  // `windowClockOf`, the answer by `cooldownAnswers`; a half that is there
+  // and not read comes back in `unread` (`{ hook, row, rowName }`).
   function cooldownWindowOf(hostId, { runes = null, rank = 1, talents = null, talentRanks = null } = {}) {
     const row = skills.get(hostId);
     if (!row) return null;
@@ -8438,13 +8485,21 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!(duration > 0)) continue;
       const sBody = liveScript(sRow.script ?? '');
       const sVars = combat.profile(ap.status, rank, runes)?.vars ?? sRow.vars ?? {};
-      const im = /(\w+)\s*\+=\s*dt\s*;\s*if\s*\(\s*\1\s*>=\s*vars\.(\w+)\s*\)\s*\{\s*addAtb\s*\(\s*owner\s*,\s*Attribute\.(\w+)\s*,\s*(?:vars\.(\w+)|([\d.]+))\s*\)\s*;\s*\1\s*-=\s*vars\.\2\s*;\s*\}/
-        .exec(hookBody(sBody, 'onRegUpdate'));
-      const amount = im ? (im[4] ? sVars[im[4]] : Number(im[5])) : null;
-      const every = im ? sVars[im[2]] : null;
-      const income = im && amount > 0 && every > 0
-        ? { atb: im[3], amount, every, name: cdb.byId('attribute').get(im[3])?.name ?? im[3] } : null;
+      const income = windowClockOf(sBody, sVars);
       const overrides = (cooldownAnswers().get(ap.status) ?? []).filter((o) => o.target !== hostId);
+      // A half of the window that is THERE and not read - a clock that pays
+      // in a shape `windowClockOf` does not take, an answer in a shape
+      // `cooldownAnswers` does not - is carried as such (`unread`), and
+      // `resolve` and the press's line say so: it used to drop out of the
+      // number without a word, the window taken whole on the other half.
+      const unread = [];
+      if (!income && /\baddAtb\s*\(/.test(hookBody(sBody, 'onRegUpdate'))) {
+        unread.push({ hook: 'onRegUpdate', row: ap.status, rowName: sRow.texts?.name ?? ap.status });
+      }
+      for (const t of cooldownAnswersUnread().get(ap.status) ?? []) {
+        if (t === hostId || overrides.some((o) => o.target === t)) continue;
+        unread.push({ hook: 'onCooldownEval', row: t, rowName: skills.get(t)?.texts?.name ?? t });
+      }
       if (!income && !overrides.length) continue;
       const step = (row.steps ?? []).find((s) => s.props?.status?.ref === ap.status);
       const delay = Math.max(0, Number(step?.delay ?? 0) || 0);
@@ -8469,7 +8524,44 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         status: ap.status, statusName: sRow.texts?.name ?? ap.status,
         duration, delay, income, overrides, rampUp,
         onKill: km && runes?.has(km[1]) ? { rune: km[1], name: runeName(km[1]), seconds: sVars[km[3]] ?? null } : null,
+        ...(unread.length ? { unread } : {}),
       };
+    }
+    return null;
+  }
+  // THE WINDOW'S CLOCK, read by its statements rather than one order of
+  // them: in the status's onRegUpdate(dt), `T += dt` (dt the hook's own
+  // parameter), and an `if (T >= vars.X)` whose block holds exactly
+  // `addAtb(owner, Attribute.Y, N | vars.Z)` and `T -= vars.X`, in either
+  // order - addAtb does not read the timer, so the two statements commute.
+  // `{ atb, amount, every, name }`, or null where the hook is not that.
+  function windowClockOf(sBody, sVars) {
+    const reg = hookBody(sBody, 'onRegUpdate');
+    const dt = (fnParams(sBody, 'onRegUpdate') ?? [])[0];
+    if (!reg || !dt) return null;
+    for (const inc of reg.matchAll(new RegExp(`(?<![\\w.])(\\w+)\\s*\\+=\\s*${dt}\\s*;`, 'g'))) {
+      const T = inc[1];
+      for (let m, IF = /\bif\s*\(/g; (m = IF.exec(reg));) {
+        const open = m.index + m[0].length - 1, shut = closeAt(reg, open);
+        if (shut < 0) break;
+        const c = bare(reg.slice(open + 1, shut)).replace(/\s+/g, ' ');
+        const x = new RegExp(`^(?:${T} ?>= ?vars\\.(\\w+)|vars\\.(\\w+) ?<= ?${T})$`).exec(c);
+        const brace = /^\s*\{/.exec(reg.slice(shut + 1));
+        if (!x || !brace) continue;
+        const X = x[1] ?? x[2];
+        const at = shut + brace[0].length;
+        const close = closeAt(reg, at);
+        if (close < 0) continue;
+        const stmts = reg.slice(at + 1, close).split(';').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+        if (stmts.length !== 2) continue;
+        const add = stmts.map((s) => /^addAtb ?\( ?owner ?, ?Attribute\.(\w+) ?, ?(?:vars\.(\w+)|([\d.]+)) ?\)$/.exec(s)).find(Boolean);
+        const back = stmts.some((s) => new RegExp(`^${T} ?-= ?vars\\.${X}$`).test(s));
+        if (!add || !back) continue;
+        const amount = add[2] ? sVars[add[2]] : Number(add[3]);
+        const every = sVars[X];
+        if (!(amount > 0 && every > 0)) continue;
+        return { atb: add[1], amount, every, name: cdb.byId('attribute').get(add[1])?.name ?? add[1] };
+      }
     }
     return null;
   }

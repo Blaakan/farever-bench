@@ -12415,6 +12415,69 @@ if (on) try {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 } catch (e) { crashed(e); }
 
+// --- the window respelled: the rule, not the spelling ------------------------------
+// Urge to Kill's window is two halves on two rows: the status's clock, and
+// the Finisher's answer to its own cooldown. A patch that rewrites either
+// with the same rule - the clock's two statements the other way round, an
+// `else`, the status through the script's own name for it, a ternary - keeps
+// the reading. One the reader does not take is named, under the press and on
+// its line; it used to drop out of the number without a word.
+group('a window respelled with the same rule reads whole, and a half not read is named: Urge to Kill');
+if (on) try {
+  const rogueOf = (eng) => {
+    const l = emptyLoadout(eng.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    l.skills = { ...l.skills, 'class/ClassSkill': ['Rogue_Shadowstep', 'Rogue_DeathMark', 'Rogue_KnivesTempest', 'Rogue_UrgeToKill'] };
+    return l;
+  };
+  const respelled = (id, edit) => {
+    const eng = createEngine({ quiet: true });
+    const row = eng.cdb.byId('skill').get(id);
+    const before = row.script;
+    row.script = edit(before);
+    ok(`(the fixture respelled ${id})`, row.script !== before);
+    return eng;
+  };
+  const read = (eng) => {
+    const rot = eng.plan.resolve(rogueOf(eng), 3);
+    return { rot, w: (rot.cooldownWindows ?? []).find((x) => x.host === 'Rogue_UrgeToKill'), said: rot.unmodelled.filter((u) => u.id === 'Rogue_UrgeToKill') };
+  };
+  const ref = read(createEngine({ quiet: true }));
+  ok('premise: as installed the window is whole - a clock and an answer - and nothing is said of it',
+    !!ref.w?.income && ref.w.overrides.length === 1 && !ref.w.unread && !ref.said.length, JSON.stringify({ income: ref.w?.income, overrides: ref.w?.overrides }));
+  const whole = (x) => JSON.stringify({ income: x.w?.income, overrides: x.w?.overrides }) === JSON.stringify({ income: ref.w.income, overrides: ref.w.overrides });
+  const SAME_RULE = [
+    ['the clock\'s two statements the other way round', 'Rogue_UrgeToKill_Status',
+      (s) => s.replace(/addAtb\(owner, Attribute\.ComboPoint, 1\);\s*timer -= vars\.time;/, 'timer -= vars.time;\n\t\taddAtb(owner, Attribute.ComboPoint, 1);')],
+    ['the clock counted after its test', 'Rogue_UrgeToKill_Status',
+      (s) => s.replace(/timer \+= dt;\s*(if \(timer >= vars\.time\) \{[\s\S]*?\n\t\})/, '$1\n\ttimer += dt;')],
+    ['the answer\'s way back as an else', 'Rogue_Sig_Finisher', (s) => s.replace(/return 1;\s*\}\s*return val;/, 'return 1; } else { return val; }')],
+    ['the status through the script\'s own name for it', 'Rogue_Sig_Finisher',
+      (s) => s.replace('var comboPoint', 'var urge = Skill.Rogue_UrgeToKill_Status;\nvar comboPoint').replace('hasStatus(owner, Skill.Rogue_UrgeToKill_Status)', 'hasStatus(owner, urge)')],
+    ['the answer as one ternary', 'Rogue_Sig_Finisher',
+      (s) => s.replace(/if \(hasStatus\(owner, Skill\.Rogue_UrgeToKill_Status\)\) \{\s*return 1;\s*\}\s*return val;/, 'return hasStatus(owner, Skill.Rogue_UrgeToKill_Status) ? 1 : val;')],
+  ];
+  for (const [what, id, edit] of SAME_RULE) {
+    const x = read(respelled(id, edit));
+    ok(`${what}: the window reads whole, and nothing is said of it`, whole(x) && !x.w?.unread && !x.said.length,
+      JSON.stringify({ income: x.w?.income, overrides: x.w?.overrides, said: x.said.map((u) => u.why) }));
+  }
+  // NOT the same rule: the half is named, under the press and on its line.
+  for (const [what, id, edit, hook] of [
+    ['a clock that drops what it overshot', 'Rogue_UrgeToKill_Status', (s) => s.replace(/timer -= vars\.time;/, 'timer = 0;'), 'onRegUpdate'],
+    ['an answer that is not a number', 'Rogue_Sig_Finisher', (s) => s.replace(/return 1;\s*\}\s*return val;/, 'return val * 0.1; }\n\treturn val;'), 'onCooldownEval'],
+  ]) {
+    const eng = respelled(id, edit);
+    const x = read(eng);
+    ok(`${what}: the window plays on the half that reads, and the other is named under the press`,
+      !!x.w && x.said.some((u) => new RegExp(hook).test(u.why) && /not in the number/.test(u.why)),
+      JSON.stringify({ income: x.w?.income, overrides: x.w?.overrides, said: x.said.map((u) => u.why) }));
+    const line = eng.evaluate(rogueOf(eng), { target: eng.combat.foe('boss', 25), rank: 3 }).throughput.lines.find((l) => l.id === 'Rogue_UrgeToKill');
+    ok(`...and the press's line says that half is not in it (${what})`, new RegExp(`not read \\([^)]*${hook}\\)`).test(line?.why ?? ''), line?.why);
+  }
+} catch (e) { crashed(e); }
+
 // --- the Finisher's runes, where the fight prices them -------------------------------
 // The Finisher's script names three masteries: Combo Ruler's keeps a State
 // of one more point of bar up, Killing Spree's pays a point back at the step
