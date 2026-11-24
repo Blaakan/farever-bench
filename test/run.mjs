@@ -19668,6 +19668,24 @@ if (on) try {
     `${onceBig.throughput.lines.find((x) => x.id === 'Warrior_Charge')?.casts} / ${onceTwin.throughput.lines.find((x) => x.id === 'Warrior_Charge')?.casts}`);
   near('Charge, on the target that takes its stun, is worth the clause more than on the one that refuses it',
     per(onceTwin, 'Warrior_Charge') / per(onceBig, 'Warrior_Charge'), 1 + dom.amount, 1e-6);
+  // ...and every Charge of a whole fight, played in ONE order on both targets
+  // (whatever is ready first, in the order the twin's own fight derived), so
+  // each press of it meets the same state on both.
+  const order = onTwin.rotation.active.map((a) => a.prof.id);
+  const firstReady = ({ ready, actives }) => {
+    for (const id of order) {
+      const i = actives.findIndex((a) => a.prof.id === id);
+      if (i >= 0 && ready.includes(i)) return i;
+    }
+    return -1;
+  };
+  const playedBig = judgement(big, null, { policy: firstReady }), playedTwin = judgement(twin, null, { policy: firstReady });
+  ok('(one order on both targets: every line pressed as often, Charge more than once)',
+    playedTwin.throughput.lines.every((x) => (x.casts ?? 0) === (playedBig.throughput.lines.find((y) => y.id === x.id)?.casts ?? 0))
+      && playedTwin.throughput.lines.find((x) => x.id === 'Warrior_Charge')?.casts > 1,
+    playedTwin.throughput.lines.map((x) => `${x.id} ${x.casts}/${playedBig.throughput.lines.find((y) => y.id === x.id)?.casts}`).join(', '));
+  near('...and so is every Charge of a whole fight played in that one order on both',
+    per(playedTwin, 'Warrior_Charge') / per(playedBig, 'Warrior_Charge'), 1 + dom.amount, 1e-6);
   ok('...and the build is worth more against the stunnable twin', onTwin.throughput.dps > onBig.throughput.dps * 1.01,
     `${onBig.throughput.dps} / ${onTwin.throughput.dps}`);
   const why = said(onBig).find((u) => u.kind === 'off against this target');
