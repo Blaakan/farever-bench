@@ -3689,13 +3689,14 @@ const commands = {
         return;
       }
       const only = typeof args.flags.only === 'string' ? args.flags.only : null;
-      const plan = planReanchor(code, roots, { known, only, deferred: deferredList });
+      const plan = planReanchor(code, roots, { known, only, deferred: deferredList, unread: new Map([...takenOpen].map(([q, d]) => [q, d.since])) });
       console.log(f.bold(`RE-ANCHOR  ${plan.edits.length} citation${plan.edits.length === 1 ? '' : 's'} can be rewritten mechanically, ${plan.manual.length} need a person`)
         + f.dim(only ? `  (only files matching ${only})` : ''));
       for (const e of plan.edits) {
         console.log(`  ${`${e.file}:${e.line}`.padEnd(24)} ${e.from} -> ${e.to}  ${f.dim(e.why)}`
           + (e.body === 'CHANGED' ? f.warn('  BODY CHANGED since the accepted build - the number moves, the sentence still needs a re-read') : '')
           + (e.unrecorded ? f.warn('  BODY NEVER RECORDED - cited after the last --accept, and the table holds no body for it: nothing on the record says which body the sentence was read against; the number moves, the sentence still needs a re-read') : '')
+          + (e.takenUnread ? f.warn(`  BODY TAKEN IN UNREAD - the acceptance of ${String(e.takenUnread.since).slice(0, 10)} took it in unread (--with-unread-citations), and no re-read is on the record since: the number moves, the sentence still needs a re-read`) : '')
           + (e.printed ? f.warn('  [printed to the user]') : ''));
       }
       if (plan.manual.length) {
@@ -3757,6 +3758,12 @@ const commands = {
           : acc?.same
             ? '  The same build: every number is computed on the data the model was accepted on.'
             : f.warn('  NOT the same build: the game was patched after this copy was released. What changed can only be listed from a clone of the repository (it holds the fingerprint) - or wait for a release accepted on the new build.'));
+        // What that acceptance left owed travels with the stamp, the list
+        // itself with the fingerprint.
+        const reread = Number(stamp.owed?.reread) || 0;
+        if (reread) {
+          console.log(f.warn(`  That acceptance took ${reread} cited function${reread === 1 ? '' : 's'} in unread (--with-unread-citations): nothing on the record says which body ${reread === 1 ? 'its sentence was' : 'each sentence was'} read against, and the model's account of ${reread === 1 ? 'it is' : 'them is'} owed a re-read - a clone of the repository lists ${reread === 1 ? 'it' : 'them'} (bench update).`));
+        }
         console.log(f.dim('Nothing was recorded.'));
         return;
       }

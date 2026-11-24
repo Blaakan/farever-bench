@@ -21417,6 +21417,91 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// Only `bench update` knew of the list. A re-anchor of one of its citations
+// on a body that reads SAME was an edit like any other, and the stamp - all a
+// download carries of the acceptance - said nothing of it, so a released copy
+// could not say its model was accepted with formulas owed a re-read.
+group('drift: a re-anchor of a function taken in unread says so, and the stamp counts the list so a copy without the fingerprint can say it');
+if (on) try {
+  const mk = ({ base = 100, k = 7 } = {}) => {
+    const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+    const fn = (findex, ops) => ({ findex, type: 2, regs: [1], ops });
+    const functions = [fn(base, [{ op: 'Int', args: [0, 0] }, { op: 'Ret', args: [0] }]), fn(base + 1, [{ op: 'Int', args: [0, 1] }, { op: 'Ret', args: [0] }])];
+    return { version: 6, strings: [], ints: [3, k], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[base, 'x.Unit.guarded'], [base + 1, 'x.Unit.computeDamage']]), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  // The next patch moves both functions and leaves their bodies as they were.
+  const A = mk(), B2 = mk({ base: 900, k: 8 }), B3 = mk({ base: 950, k: 8 });
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-reanchor-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100\n');
+    const table = drift.resolveCitations(A, dir).resolved;                                 // the --accept on A
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100 computeDamage@101\n');
+    const nr = drift.neverRecordedBodies(drift.unreadCitations(drift.resolveCitations(B2, dir, { known: table }).report), B2);
+    const fp = { at: '2026-11-24T00:00:00.000Z', cdbSha: 'c', bootSha: 'b', citations: drift.resolveCitations(B2, dir, { known: table }).resolved, unreadCitations: drift.unreadRecord(nr, [], { at: '2026-11-24T00:00:00.000Z' }) };
+    const rep3 = drift.resolveCitations(B3, dir, { known: fp.citations }).report;
+    const open = new Map(drift.acceptedUnread(fp, rep3, B3).filter((d) => d.open).map((d) => [d.qualified, d.since]));
+    const plain = drift.planReanchor(B3, dir, { known: fp.citations });
+    ok('premise: both move with the same body, and nothing else flags either edit', plain.edits.length === 2 && plain.edits.every((e) => e.body === 'SAME' && !e.unrecorded && !e.takenUnread), JSON.stringify(plain.edits));
+    const plan = drift.planReanchor(B3, dir, { known: fp.citations, unread: open });
+    const ed = (from) => plan.edits.find((e) => e.from === from);
+    ok('the edit of the function taken in unread says so, with the date it was taken in; the other does not',
+      ed('computeDamage@101')?.takenUnread?.since === fp.at && ed('computeDamage@101').to === 'computeDamage@951' && ed('guarded@100') && !ed('guarded@100').takenUnread, JSON.stringify(plan.edits));
+    ok('the stamp counts the functions on the list, and says nothing where the list is empty',
+      drift.acceptedStampOf(fp).owed?.reread === 1 && !('owed' in drift.acceptedStampOf({ ...fp, unreadCitations: undefined })) && !('owed' in drift.acceptedStampOf({ ...fp, unreadCitations: [] })));
+    const tmp = mkdtempSync(join(tmpdir(), 'bench-unread-stamp-'));
+    try {
+      drift.syncAcceptedStamp(tmp, fp);
+      ok('...and the accepted build, read from the stamp alone, carries the count', acceptedBuild(tmp, { cdbSha: 'c', bootSha: 'b' })?.owed?.reread === 1);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+// ...and as the command prints them: on a copy of the tree whose stored
+// fingerprint is this install's own and lists one function taken in unread,
+// which a file of the copy cites at a number it does not have; and the same
+// copy with the stamp alone, as a download carries it.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-reanchor-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const code = readHlb(requireBoot([]));
+    const first = buildFingerprint(cdb, { code, srcDir: citationRoots(dir) });
+    // A function the table holds a plain body of, cited by its full name.
+    const rec = Object.entries(first.citations ?? {}).find(([k, r]) => r?.qualified && r.shape && !r.stub && !r.anon && k.startsWith(`${r.qualified}@`))?.[1];
+    const q = rec?.qualified;
+    const k0 = `${q}@${rec?.findex}`, wrong = `${q}@${rec?.findex + 1}`;
+    writeFileSync(join(dir, 'src', 'zz-moved-citation.mjs'), `// Read from ${wrong} (a sandbox citation at a number it does not have).\n`);
+    const here = buildFingerprint(cdb, { code, srcDir: citationRoots(dir) });
+    const stored = { ...here, unreadCitations: [{ qualified: q, keys: Object.keys(here.citations).filter((k) => here.citations[k]?.qualified === q), shape: rec?.shape ?? null, since: String(here.at) }] };
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(stored, null, 1) + '\n');
+    drift.syncAcceptedStamp(dir, stored);
+    const run = (...flags) => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', ...flags, '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const a = run('--reanchor');
+    const edit = String(a.stdout).split('\n').find((l) => l.includes(`${wrong} -> ${k0}`)) ?? '';
+    ok(`bench update --reanchor flags the edit of the function taken in unread (${wrong} -> @${rec?.findex}), on a body that reads SAME`,
+      !!q && a.status === 0 && /BODY TAKEN IN UNREAD - the acceptance of \d{4}-\d\d-\d\d took it in unread \(--with-unread-citations\), and no re-read is on the record since/.test(edit)
+        && !/BODY CHANGED|BODY NEVER RECORDED/.test(edit),
+      `exit ${a.status}: ${edit || String(a.stdout).split('\n').filter((l) => /RE-ANCHOR|->/.test(l)).slice(0, 6).join('\n')}${String(a.stderr).slice(0, 300)}`);
+    rmSync(join(dir, 'model', 'fingerprint.json'));
+    const b = run();
+    ok('...and a copy that carries the stamp alone says its acceptance took that function in unread and that it is owed a re-read',
+      b.status === 0 && /This copy carries no model\/fingerprint\.json/.test(b.stdout)
+        && /That acceptance took 1 cited function in unread \(--with-unread-citations\): nothing on the record says which body its sentence was read against, and the model's account of it is owed a re-read/.test(b.stdout),
+      `exit ${b.status}: ${String(b.stdout).slice(0, 600)}${String(b.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: citations as they are written ------------------------------------
 // The scanner only knew `name@N`. Twenty-odd living citations were spelled
 // some other way and were never checked; three of the four "the cited

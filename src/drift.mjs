@@ -1542,6 +1542,12 @@ export function fingerprintGaps(stored, current, { report = null, code = null, r
 //                             unless --with-unread-citations takes it in on
 //                             the record (acceptGate) - the rewrite only says
 //                             where the function went
+//   ...on a function an acceptance took in unread and nobody has re-read
+//   (`unread`: qualified name -> the date it was taken in, acceptedUnread's
+//   open ones)                the same, and the edit says that too
+//                             (`takenUnread`): its body may read SAME, and
+//                             still nothing on the record compared it with
+//                             the sentence
 //   STUB an --accept recorded at a number that was true
 //                             the number - the sentence was dealt with when
 //                             the annotation was accepted, and the function
@@ -1556,7 +1562,7 @@ export function fingerprintGaps(stored, current, { report = null, code = null, r
 //
 // Spellings that share one cached findex must land on one new findex; when
 // they do not, none of them is rewritten.
-export function planReanchor(code, roots, { known = null, only = null, deferred = null } = {}) {
+export function planReanchor(code, roots, { known = null, only = null, deferred = null, unread = null } = {}) {
   const res = resolveCitations(code, roots, { known, deferred });
   const edits = [], manual = [];
   const shortest = (qualified) => {
@@ -1636,7 +1642,8 @@ export function planReanchor(code, roots, { known = null, only = null, deferred 
         // identity - and the edit says the table holds none of it: the number
         // is rewritten, the sentence is owed a re-read (unreadCitations), as
         // one on a CHANGED body is.
-        body: c.body ?? null, ...(c.unrecorded ? { unrecorded: true } : {}), printed: s.printed,
+        body: c.body ?? null, ...(c.unrecorded ? { unrecorded: true } : {}),
+        ...(c.qualified && unread?.has(c.qualified) ? { takenUnread: { since: unread.get(c.qualified) ?? null } } : {}), printed: s.printed,
       });
     }
   }
@@ -3375,11 +3382,15 @@ export function installLevelsSha(cdb) {
 
 // What the stamp says of a fingerprint: the date, the two hashes and, where
 // the fingerprint recorded the level files, theirs (`levelsSha`) - with the
-// recipe that record was written by, from recipe 2 on (`levelsRecipe`).
+// recipe that record was written by, from recipe 2 on (`levelsRecipe`). And
+// what the acceptance left owed that a copy without the fingerprint should
+// still be able to say (`owed`): the cited functions it took in unread
+// (`reread`, the length of the fingerprint's unreadCitations list).
 const stampOf = (fp) => ({
   at: fp.at, cdbSha: fp.cdbSha ?? null, bootSha: fp.bootSha ?? null,
   ...(levelsShaOf(fp.prefabs) ? { levelsSha: levelsShaOf(fp.prefabs) } : {}),
   ...(levelsShaOf(fp.prefabs) && recipeOf(fp.prefabs) >= 2 ? { levelsRecipe: recipeOf(fp.prefabs) } : {}),
+  ...(Array.isArray(fp.unreadCitations) && fp.unreadCitations.length ? { owed: { reread: fp.unreadCitations.length } } : {}),
 });
 export const acceptedStampOf = stampOf;
 
@@ -3414,16 +3425,19 @@ export function loadAcceptedStamp(repoRoot) {
 // either side, they are not taken for a difference. Recorded by another
 // recipe than this code reads them by, the two hashes say nothing either way:
 // `levelsSame` is null - not known - and that is no difference either, while
-// the caller that asked can say a patch to them alone cannot be told.
+// the caller that asked can say a patch to them alone cannot be told. And
+// what the acceptance left owed, as the stamp counts it (`owed`, null for
+// nothing: stampOf).
 export function acceptedBuild(repoRoot, meta, levelsSha = null) {
   const fp = loadAcceptedStamp(repoRoot) ?? loadFingerprint(repoRoot);
   if (!fp) return null;
+  const owed = fp.owed ?? (Array.isArray(fp.unreadCitations) && fp.unreadCitations.length ? { reread: fp.unreadCitations.length } : null);
   const cdbSame = fp.cdbSha === meta?.cdbSha;
   const bootSame = fp.bootSha == null || meta?.bootSha == null || fp.bootSha === meta.bootSha;
   const stored = fp.levelsSha ?? levelsShaOf(fp.prefabs);
   const recipe = fp.levelsRecipe ?? (fp.prefabs ? recipeOf(fp.prefabs) : 1);
   const levelsSame = stored == null || levelsSha == null ? true : recipe !== PREFAB_RECIPE ? null : stored === levelsSha;
-  return { at: fp.at, cdbSame, bootSame, levelsSame, same: cdbSame && bootSame && levelsSame !== false };
+  return { at: fp.at, cdbSame, bootSame, levelsSame, same: cdbSame && bootSame && levelsSame !== false, owed };
 }
 
 // The rows the model was accepted on, kept on THIS machine. The fingerprint
