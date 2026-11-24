@@ -19,7 +19,7 @@ import { LANDER_WAYS } from './sim.mjs';
 import { buildSkillPlan } from './skills.mjs';
 import { buildTalentPlan } from './talents.mjs';
 import { buildProfiles } from './profiles.mjs';
-import { evaluate as evaluateLoadout, classOf, socketsOf } from './loadout.mjs';
+import { evaluate as evaluateLoadout, gearLayer, classOf, socketsOf } from './loadout.mjs';
 import { infusionSets } from './loadout.mjs';
 import { buildInfusionPlan } from './infusion.mjs';
 
@@ -1456,8 +1456,13 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     }
 
     // The sheet the FIGHT starts from: everything permanent, nothing timed.
+    // Every sheet of this evaluation is built over the same pieces, so what
+    // they contribute is read once (`gear`, loadout.mjs `gearLayer`) and each
+    // sheet below - the restat of every set of statuses the fight stands in
+    // included - adds only its own layer on top.
+    const gear = gearLayer(cat, loadout);
     const combatBase = evaluateLoadout(cat, loadout, {
-      baseStatsFor, injectFlat: inject, injectAddRatio: addRatio, injectMulRatio: mulRatio, force,
+      baseStatsFor, injectFlat: inject, injectAddRatio: addRatio, injectMulRatio: mulRatio, force, gear,
     });
     // A status its own build EXTENDS while it runs lasts longer than the row
     // says. Battle Fury (`Warrior_BattleShout_M1`) adds 0.25s to Battle Shout
@@ -1532,7 +1537,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       injectFlat: standFlat,
       injectAddRatio: standAddRatio,
       injectMulRatio: standMulRatio,
-      force,
+      force, gear,
     });
     const resting = { ...combatBase, sheet: standing.sheet };
     for (const b of timed) {
@@ -1540,7 +1545,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       for (const a of b.affixes) if (!isScriptDmgMult(a)) applyAffix(a, b.stacks, b.uptime);
     }
     const averaged = evaluateLoadout(cat, loadout, {
-      baseStatsFor, injectFlat: inject, injectAddRatio: addRatio, injectMulRatio: mulRatio, force,
+      baseStatsFor, injectFlat: inject, injectAddRatio: addRatio, injectMulRatio: mulRatio, force, gear,
     });
     const r = { ...resting, averaged: averaged.sheet };
 
@@ -1566,7 +1571,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       };
       for (const b of active) for (const a of b.affixes) put(a, b.stacks ?? 1);
       hit = evaluateLoadout(cat, loadout, {
-        baseStatsFor, injectFlat: f2, injectAddRatio: a2, injectMulRatio: m2, force,
+        baseStatsFor, injectFlat: f2, injectAddRatio: a2, injectMulRatio: m2, force, gear,
       }).sheet;
       restatCache.set(key, hit);
       return hit;
@@ -1658,7 +1663,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         }
       }
       r.averaged = evaluateLoadout(cat, loadout, {
-        baseStatsFor, injectFlat: f2, injectAddRatio: a2, injectMulRatio: mulRatio, force,
+        baseStatsFor, injectFlat: f2, injectAddRatio: a2, injectMulRatio: mulRatio, force, gear,
       }).sheet;
     }
     // Survivability is what you average over a fight, so it reads the averaged
