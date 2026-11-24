@@ -1683,8 +1683,11 @@ export function diffPrefabs(oldRec, newRec) {
 // read (the level files, the bytecode) is not compared.
 export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null } = {}) {
   const none = () => ({ added: [], removed: [], changed: [] });
+  // `rows`: whether how each stat-bearing row is obtained was compared at
+  // all, and why not - a note that points at the acquisition items must not
+  // claim a comparison that was never made.
   const out = {
-    unknown: false, why: null, levels: true,
+    unknown: false, why: null, levels: true, rows: { compared: false, why: null },
     shapes: none(), offerColumns: none(), currencies: none(), merchants: none(), items: [], work: [],
   };
   const asOf = (v) => String(v ?? '').split(':')[0];
@@ -1716,7 +1719,7 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
   out.shapes.unreviewed = [];
   const unknown = (why) => {
     for (const k of unreviewedNow()) routeUnreviewed(k, `not diffed: ${why}${!oldA ? ' - it may be new on this build' : ''}`);
-    return { ...out, unknown: true, why };
+    return { ...out, unknown: true, why, rows: { compared: false, why } };
   };
   if (!oldA || !newA) return unknown(!oldA ? 'the stored fingerprint records none' : 'this data gives none');
   if (oldA.v !== newA.v) return unknown(`the stored record was written by another version of the reader (v${oldA.v ?? '?'}, now v${newA.v})`);
@@ -1726,6 +1729,9 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
   // bytecode on both, and how a row is obtained needs both stores.
   out.levels = !!(oldA.read?.levels && newA.read?.levels);
   const codeBoth = !!(oldA.read?.code && newA.read?.code);
+  const unreadBy = [!oldA.read?.levels ? 'the stored side read no level files' : '', !newA.read?.levels ? 'this side read no level files' : '',
+    !oldA.read?.code ? 'the stored side read no bytecode' : '', !newA.read?.code ? 'this side read no bytecode' : ''].filter(Boolean);
+  out.rows = { compared: out.levels && codeBoth, why: unreadBy.length ? unreadBy.join(', ') : null };
   const inScope = (key) => (/^code /.test(key) ? codeBoth : /^prefab /.test(key) ? out.levels : true);
   const same = (x, y) => (x && typeof x === 'object' ? JSON.stringify(x) === JSON.stringify(y) : x === y);
   const map = (a = {}, b = {}, keep = () => true) => ({
@@ -1948,7 +1954,7 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
   // rows from many places (a world-loot top the build leaves unread makes
   // every band's top "unjudged" at once), so a group is the new state and
   // levels, and it lists what they were.
-  if (out.levels && codeBoth) {
+  if (out.rows.compared) {
     const a = rowsWas, b = rowsNow;
     const groups = new Map();
     // A floor of "-" is none; a top of "-" is one the search cannot judge.
@@ -2715,16 +2721,20 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   }
   // A sheet outside SHEETS that can name an item or a loot table is walked by
   // sources.mjs for its sources (referenceSheets): what its change moved in
-  // how items are obtained is the acquisition items' to say.
+  // how items are obtained is the acquisition items' to say - as far as the
+  // acquisition diff compared it (diffAcquisition `rows`), and no further.
   let walked = new Set();
   try { walked = referenceSheets(cdb); } catch { /* data with no schema to read */ }
+  const acq = diff.acquisition ?? null;
   for (const s of diff.othersChanged ?? []) {
     items.push(walked.has(s)
       ? {
         kind: 'untracked-sheet-changed', id: s, needs: 'none',
         why: 'sources.mjs walks it for item and loot-table references, and nothing else in the bench reads it - '
-          + (diff.acquisition?.unknown ? `what its change moved in how items are obtained is NOT diffed (${diff.acquisition.why})`
-            : 'what its change moved in how items are obtained is in the acquisition items (bench update\'s acquisition line)'),
+          + (!acq || acq.unknown ? `what its change moved in how items are obtained is NOT diffed (${acq?.why ?? 'no record of it on either side'})`
+            : !acq.rows?.compared ? `the ways it names items are compared (bench update's acquisition line), and how a stat-bearing row is obtained is NOT `
+              + `(${acq.rows?.why ?? 'the record does not say why'}): a row its change moved is in no item`
+              : 'what its change moved in how items are obtained is in the acquisition items (bench update\'s acquisition line)'),
       }
       : { kind: 'untracked-sheet-changed', id: s, needs: 'none', why: 'a sheet nothing in the bench reads changed - if a new system lives there, add it to SHEETS and read it' });
   }

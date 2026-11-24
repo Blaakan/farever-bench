@@ -23561,6 +23561,48 @@ if (on) try {
   ok('...so its change is a note that says the source reader walks it, and a sheet nothing reads keeps "nothing in the bench reads"',
     notes.length === others.length && notes.every((w) => w.needs === 'none' && (walkedHere.includes(w.id) ? /sources\.mjs walks it/.test(w.why) && !/nothing in the bench reads changed/.test(w.why)
       : /nothing in the bench reads/.test(w.why))), JSON.stringify(notes.map((w) => [w.id, w.why.slice(0, 50)])));
+  ok('...and with both sides read, the note says what its change moved is in the acquisition items',
+    notes.filter((w) => walkedHere.includes(w.id)).every((w) => /is in the acquisition items/.test(w.why)));
+  // ...as far as the acquisition diff COMPARED it: with how a stat-bearing
+  // row is obtained not compared - one side read no level files (a bare
+  // data.cdb under --against), or no bytecode - the note says so, and points
+  // at no item a moved row could be in.
+  const walkedNotes = (oldRead, newRead) => {
+    const o = copy(), n = copy();
+    o.read = { ...o.read, ...oldRead };
+    n.read = { ...n.read, ...newRead };
+    const d = diffFingerprints({ ...fp, acquisition: o }, { ...fp, acquisition: n });
+    return { rows: d.acquisition.rows, notes: workList({ ...d, othersChanged: walkedHere }, cdb).filter((w) => w.kind === 'untracked-sheet-changed') };
+  };
+  const levelsBlind = walkedNotes({ levels: false }, {}), codeBlind = walkedNotes({}, { code: false });
+  ok('...and with how a stat-bearing row is obtained NOT compared - the stored side read no level files, or this side no bytecode - the note says so and points at no item',
+    levelsBlind.rows?.compared === false && codeBlind.rows?.compared === false
+      && levelsBlind.notes.length === walkedHere.length && codeBlind.notes.length === walkedHere.length
+      && levelsBlind.notes.every((w) => w.needs === 'none' && /how a stat-bearing row is obtained is NOT \(the stored side read no level files\): a row its change moved is in no item/.test(w.why) && !/is in the acquisition items/.test(w.why))
+      && codeBlind.notes.every((w) => /is NOT \(this side read no bytecode\)/.test(w.why) && !/is in the acquisition items/.test(w.why)),
+    JSON.stringify([levelsBlind.rows, codeBlind.rows, levelsBlind.notes[0]?.why, codeBlind.notes[0]?.why]));
+  // End to end: `bench update --against <a bare data.cdb>` - no level files
+  // and no bytecode beside it - whose walked sheet moved.
+  {
+    const sheetName = walkedHere.find((s) => (cdb.sheets.get(s)?.lines ?? []).length);
+    const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+    const dir = mkdtempSync(join(tmpdir(), 'bench-walked-'));
+    try {
+      const raw = { ...cdb.raw, sheets: cdb.raw.sheets.map((s) => (s.name === sheetName ? { ...s, lines: [{ ...s.lines[0], synthetic: 1 }, ...s.lines.slice(1)] } : s)) };
+      writeFileSync(join(dir, 'data.cdb'), JSON.stringify(raw));
+      const u = spawnSync(process.execPath, [join(repoRoot, 'bin', 'bench.mjs'), 'update', '--against', join(dir, 'data.cdb')],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const lines = String(u.stdout).split('\n');
+      const walkedLine = lines.find((l) => /^ {2}walked /.test(l)) ?? '';
+      const acqLine = lines.find((l) => /^ {2}acquisition /.test(l)) ?? '';
+      ok('bench update --against a bare data.cdb whose walked sheet moved: the walked line and the acquisition line say how a stat-bearing row is obtained was NOT compared, and why',
+        u.status === 0 && !!sheetName && walkedLine.includes(sheetName) && /how a stat-bearing row is obtained was NOT compared: the stored side read no level files/.test(walkedLine)
+          && !/what that moved is on the acquisition line/.test(walkedLine) && /not compared - the stored side read no level files/.test(acqLine),
+        `exit ${u.status}: ${walkedLine} | ${acqLine} ${String(u.stderr).slice(0, 300)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 } catch (e) { crashed(e); }
 
 // --- the premium currency, whatever happens to the read that marks it ----------

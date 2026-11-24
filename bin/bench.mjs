@@ -673,8 +673,15 @@ function acquisitionLines(ad, cdb) {
   const moved = ad.merchants.added.length + ad.merchants.removed.length + ad.merchants.changed.length;
   const n = ad.shapes.added.length + ad.shapes.removed.length + ad.offerColumns.added.length + ad.offerColumns.removed.length
     + ad.offerColumns.changed.length + ad.currencies.added.length + ad.currencies.changed.length + ad.currencies.removed.length + moved + ad.items.length;
+  // What was NOT compared, said on every run: a store one side did not read
+  // (diffAcquisition `rows`) - "nothing moved" is only about what was.
+  const notCompared = ad.rows?.compared === false
+    ? f.dim(`  (not compared - ${ad.rows.why ?? 'the record does not say why'}: ${ad.levels ? 'how a stat-bearing row is obtained'
+      : 'the level files\' shapes, merchants and gear, and how a stat-bearing row is obtained'})`) : '';
   if (!n) {
-    if (ad.premium?.now?.length) console.log(f.dim(`  ${label} nothing moved; ${ad.premium.now.join(', ')} is the premium currency, never a budget`));
+    if (ad.premium?.now?.length || notCompared) {
+      console.log(f.dim(`  ${label} nothing moved${notCompared ? ' in what was compared' : ''}${ad.premium?.now?.length ? `; ${ad.premium.now.join(', ')} is the premium currency, never a budget` : ''}`) + notCompared);
+    }
     return;
   }
   console.log(`  ${label} ${ad.shapes.added.length} way${ad.shapes.added.length === 1 ? '' : 's'} of naming items new, ${ad.shapes.removed.length} gone, `
@@ -682,7 +689,7 @@ function acquisitionLines(ad, cdb) {
     + (ad.currencies.added.length ? `, new currenc${ad.currencies.added.length === 1 ? 'y' : 'ies'} ${ad.currencies.added.join(', ')}` : '')
     + (ad.currencies.removed.length ? `, no offer asks for ${ad.currencies.removed.join(', ')} any more` : '')
     + (ad.premium?.now?.length ? f.dim(`; ${ad.premium.now.join(', ')} is the premium currency, never a budget`) : '')
-    + (ad.levels ? '' : f.dim('  (one side read no level files: only the data\'s own shapes are compared)')));
+    + notCompared);
   for (const k of ad.shapes.added) console.log(`    + ${k}`);
   for (const k of ad.shapes.removed) console.log(`    - ${k}`);
   for (const k of [...ad.offerColumns.added, ...ad.offerColumns.changed, ...ad.offerColumns.removed]) {
@@ -4170,8 +4177,12 @@ const commands = {
       const walked = referenceSheets(cdb);
       const w = diff.othersChanged.filter((s) => walked.has(s)), u = diff.othersChanged.filter((s) => !walked.has(s));
       if (w.length) {
+        // Said as far as the acquisition diff compared it (diffAcquisition `rows`).
+        const acq = diff.acquisition;
         console.log(`  ${'walked'.padEnd(12)} sheets the source reader walks for items and loot tables, and nothing else reads, changed: ${w.join(', ')} `
-          + (diff.acquisition?.unknown ? `(what that moved in how items are obtained is NOT diffed: ${diff.acquisition.why})` : '(what that moved is on the acquisition line)'));
+          + (!acq || acq.unknown ? `(what that moved in how items are obtained is NOT diffed: ${acq?.why ?? 'no record of it on either side'})`
+            : !acq.rows?.compared ? `(the ways they name items are on the acquisition line; how a stat-bearing row is obtained was NOT compared: ${acq.rows?.why ?? 'the record does not say why'})`
+              : '(what that moved is on the acquisition line)'));
       }
       if (u.length) console.log(`  ${'unread'.padEnd(12)} sheets nothing in the bench reads changed: ${u.join(', ')}`);
     }
