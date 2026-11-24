@@ -19583,12 +19583,14 @@ if (on) try {
       l.talents = { [n.skill]: 1 };
       const pool = eng.plan.pools(l).find((p) => before.has(p.key) && p.options.some((o) => !before.get(p.key).has(o)));
       if (!pool) continue;
-      // The root, then the node's own branch from the bottom up, until the
-      // allocation is one a character can have.
+      // The root of the node's own tree, then the node's own branch of that
+      // tree from the bottom up, until the allocation is one a character can
+      // have - a tier counts the points of its own tree alone.
       const points = T.pointsAt(25, null);
       const legal = (ranks) => !T.illegalAllocation(cls.unit, ranks, { level: 25, points, granted: new Set() });
-      const ranks = { [tree.nodes.find((x) => x.tier === 0).skill]: 1 };
-      for (const x of tree.nodes.filter((y) => y.branchIndex === n.branchIndex && y.tier > 0 && y.tier < n.tier).sort((a, b) => a.tier - b.tier)) {
+      const own = tree.trees[n.tree];
+      const ranks = { [own.root]: 1 };
+      for (const x of own.nodes.filter((y) => y.branchIndex === n.branchIndex && y.tier > 0 && y.tier < n.tier).sort((a, b) => a.tier - b.tier)) {
         if (legal({ ...ranks, [n.skill]: 1 })) break;
         ranks[x.skill] = T.readableValue(x.skill, 1).maxPoints;
       }
