@@ -4135,11 +4135,13 @@ const commands = {
     if (args.flags.level === true) die('--level needs a number');
     if (args.flags.class === true) die('--class needs a class');
     // It reads a file and prices nothing, so a frame rate has nothing to set
-    // (bench submit refuses it the same way).
-    if (args.flags.fps != null) {
-      die('--fps is not read by `bench import`, which reads a file and prices nothing - '
-        + `bench sheet --import ${path} --fps <n> prices the build at that frame rate.`);
-    }
+    // (bench submit refuses it the same way) - said once the file's kind is
+    // known, with the command that does price it at a rate: a sheet's build
+    // is priced by bench sheet, a log's fight by bench verify, and a summary
+    // alone holds no fight at all.
+    const refuseFps = (pricedBy) => {
+      if (args.flags.fps != null) die(`--fps is not read by \`bench import\`, which reads a file and prices nothing - ${pricedBy}`);
+    };
     const jsonOut = args.flags.json;
     const toStdout = jsonOut === true;
     const tooBig = oversizedImport(path);
@@ -4181,6 +4183,7 @@ const commands = {
     }
 
     if (kind === 'sheet') {
+      refuseFps(`bench sheet --import ${path} --fps <n> prices the build at that frame rate.`);
       const engine = engineFor();
       let r;
       try {
@@ -4254,6 +4257,11 @@ const commands = {
       const name = basename(path);
       die(e.message.startsWith(name) ? `${path}${e.message.slice(name.length)}` : `${path}: ${e.message}`);
     }
+    refuseFps(log.perEvent
+      ? `bench verify --capture ${path} --import <character sheet> --fps <n> prices the fight it holds at that frame rate.`
+      : 'and a fight summary (per-skill totals, no event) holds no fight for any command to price'
+        + (existsSync(`${path}.timeline`)
+          ? `; its timeline does: bench verify --capture ${path}.timeline --import <character sheet> --fps <n>.` : '.'));
     const report = { kind: 'log', dialect: log.dialect, stats: log.stats, problems: log.problems, notes: log.notes };
     if (toStdout) {
       console.log(JSON.stringify(report, null, 2));

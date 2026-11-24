@@ -33127,6 +33127,47 @@ if (on) try {
   ok('...while a command that prices still names the rate it priced at', sheet.status === 0 && /priced at 144 frames a second/.test(sheet.stdout), head(sheet));
 } catch (e) { crashed(e); }
 
+// THE COMMAND THAT PRICES WHAT THE FILE HOLDS. bench import refused --fps
+// before it knew what it had been given, and always sent the player to bench
+// sheet --import - which refuses a combat log ("goes in as the fight, not the
+// build"). A log's fight is priced at a rate by bench verify, and a Wink
+// summary given alone holds no fight at all.
+group('bench import --fps names the command that prices what the file holds: a sheet\'s build, a log\'s fight, and a summary holds none');
+if (on) try {
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
+  const ex = (name) => fileURLToPath(new URL(`../docs/examples/${name}`, import.meta.url));
+  const log = bench('import', ex('combat-log.jsonl'), '--fps', '144');
+  ok('a combat log: refused, with bench verify --capture as the command that prices its fight at a rate', log.status === 1 && log.stdout === ''
+    && /--fps is not read by `bench import`, which reads a file and prices nothing - bench verify --capture .*combat-log\.jsonl --import <character sheet> --fps <n> prices the fight it holds at that frame rate\./.test(log.stderr)
+    && !/bench sheet --import/.test(log.stderr), log.stderr.trim());
+  const named = bench('verify', '--capture', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json'), '--fps', '144');
+  ok('...a command that takes that file and that rate', named.status === 0 && /priced at 144 frames a second/.test(named.stdout),
+    (named.stderr || named.stdout).trim().split('\n').slice(-2).join(' | '));
+  const sheet = bench('import', ex('sheet-warrior.json'), '--fps', '144');
+  ok('a character sheet: still bench sheet --import', sheet.status === 1 && /prices nothing - bench sheet --import .*sheet-warrior\.json --fps <n> prices the build at that frame rate\./.test(sheet.stderr),
+    sheet.stderr.trim());
+  const dir = mkdtempSync(join(tmpdir(), 'bench-import-fps-'));
+  try {
+    const wfx = combatLogFixture({ wink: true });
+    const lone = join(dir, 'lone.json');
+    writeFileSync(lone, JSON.stringify(wfx.summary));
+    const alone = bench('import', lone, '--fps', '144');
+    ok('a Wink summary alone: refused, and said to hold no fight for any command to price', alone.status === 1
+      && /prices nothing - and a fight summary \(per-skill totals, no event\) holds no fight for any command to price\.$/.test(alone.stderr.trim()), alone.stderr.trim());
+    const fight = join(dir, 'fight.json');
+    writeFileSync(fight, JSON.stringify(wfx.summary));
+    writeFileSync(`${fight}.timeline`, wfx.text);
+    const beside = bench('import', fight, '--fps', '144');
+    ok('...one with its timeline beside it names the timeline to verify', beside.status === 1
+      && beside.stderr.includes(`holds no fight for any command to price; its timeline does: bench verify --capture ${fight}.timeline --import <character sheet> --fps <n>.`),
+      beside.stderr.trim());
+    const plain = bench('import', fight);
+    ok('premise: without --fps both read, the summary as a summary', plain.status === 0 && bench('import', lone).status === 0
+      && /Its timeline is beside it/.test(plain.stdout), (plain.stderr || plain.stdout).trim().split('\n').slice(-2).join(' | '));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); }
+
 // --- verify reads a combat log ---------------------------------------------------
 // A combat log another program wrote (src/combatlog.mjs, through capture.mjs
 // combatLogOf) is one fight: with no window asked for, its span is the window
