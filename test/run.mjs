@@ -22330,6 +22330,29 @@ if (on) try {
     settle('server-only:ent.Unit.applyDamage', { evidence: { file: 'v.json', text } }) === null);
   ok('the open counts follow', JSON.stringify(drift.owedCounts(log)) === JSON.stringify({ 'in-game': 1, sheet: 1, model: 0, server: 1 }), JSON.stringify(drift.owedCounts(log)));
 
+  // Accepted again on this very build - one citation added to the source, the
+  // gap a model fix leaves - a server-only rule settled on it stays settled;
+  // on another build, or on this build from another branch, it is owed again.
+  const reaccept = (build, edit = () => {}) => {
+    const l = JSON.parse(JSON.stringify(log));
+    const fp = JSON.parse(JSON.stringify(fpA));
+    Object.assign(fp, { at: '2026-11-26T00:00:00.000Z' });
+    fp.citations['hasMastery@6378'] = { findex: 6378, qualified: 'st.skill.BaseSkill.hasMastery', ops: 9, shape: 'y' };
+    edit(fp);
+    return { l, fp, sum: drift.recordAcceptance(l, { work: [], report, fp, at: fp.at, build }) };
+  };
+  const same = reaccept(buildA);
+  ok('accepted again on the very build a server-only rule was settled on, for a citation added since, the settlement stands, and every other',
+    drift.fingerprintGaps(fpA, same.fp).join() === 'citations' && same.l.items['server-only:ent.Unit.applyDamage'].settled?.note === 'checked'
+      && same.l.items['server-only:ent.Unit.applyDamage'].raised === fpA.at && same.l.items['unit-changed:U'].settled
+      && same.sum.settledKept === 3 && same.sum.replaced === 1 && same.sum.raised === 0 && same.sum.merged === 0
+      && JSON.stringify(drift.owedCounts(same.l)) === JSON.stringify(drift.owedCounts(log)), JSON.stringify(same.sum));
+  const hotfix = reaccept({ ...buildA, cdbSha: 'cdbA2', steamBuild: '26300000' }, (fp) => { fp.cdbSha = 'cdbA2'; });
+  const otherBranch = reaccept({ ...buildA, branch: 'public-test-branch' });
+  ok('...a data-only hotfix on the same boot, or this build from another branch, owes it again - and an item whose rows held stays settled',
+    [hotfix, otherBranch].every((x) => !x.l.items['server-only:ent.Unit.applyDamage'].settled && x.l.items['server-only:ent.Unit.applyDamage'].raised === x.fp.at
+      && x.l.items['unit-changed:U'].settled && x.sum.settledKept === 2), JSON.stringify([hotfix.sum, otherBranch.sum]));
+
   // The next build: U changed again, S2 changed, a unit row is gone, the boot moved.
   const fpB = JSON.parse(JSON.stringify(fpA));
   Object.assign(fpB, { at: '2026-12-01T00:00:00.000Z', cdbSha: 'cdbB', bootSha: 'bootB' });

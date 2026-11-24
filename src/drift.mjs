@@ -3782,6 +3782,11 @@ export function buildOf(meta, identity = null) {
 //             merged into whatever that drift raised there with the stronger
 //             need kept (recordAcceptance) - an obligation nobody has met is
 //             never dropped for a later, lesser change to the same rows.
+//             Every acceptance raises each server-only rule again; one settled
+//             on this same build (the same cdb, boot, Steam build and branch)
+//             whose premise holds stays settled. A new build opens it again,
+//             even on the same boot, as does the same build from another
+//             branch (a preview gone live) or a moved shape or boot.
 //
 //             SETTLED by `bench update --settle <kind:id> --note "..."`: a
 //             model item on the note (what was read, the verdict, where - a
@@ -3913,6 +3918,13 @@ export function ledgerEntry(item, fp, { at, first = null } = {}) {
 //
 //   fresh     every item this drift raised that needs something, and every
 //             server-only rule the build cites, is recorded on this build.
+//             Every acceptance raises a server-only rule again; one settled
+//             on this very build (the same cdb, boot, Steam build and branch:
+//             sameBuild) whose premise holds stays settled - a re-accept for
+//             a citations or prefabs gap after model fixes undoes no
+//             measurement. A new build opens it again even on the same boot,
+//             and so does the same build from another branch (a preview gone
+//             live), a moved shape or a moved boot.
 //   merged    an OPEN earlier item under the same key, or whose moved rows a
 //             fresh item stands on, is merged into that fresh item: the
 //             strongest need of them all (in-game, then SHEET, then model),
@@ -3937,6 +3949,9 @@ export function ledgerEntry(item, fp, { at, first = null } = {}) {
 // Returns what happened, for the command to say.
 const NEEDS_RANK = { 'in-game': 3, sheet: 2, model: 1 };
 const strongerNeed = (a, b) => ((NEEDS_RANK[b] ?? 0) > (NEEDS_RANK[a] ?? 0) ? b : a);
+// Two ledger builds (buildOf) that are the very same build: data, boot, Steam
+// build and branch.
+const sameBuild = (a, b) => !!a && !!b && ['cdbSha', 'bootSha', 'steamBuild', 'branch'].every((k) => (a[k] ?? null) === (b[k] ?? null));
 
 // Merge earlier open items into a fresh entry (in place). Returns, per item,
 // whether it brought anything beyond its date - a stronger need, a reason the
@@ -3985,10 +4000,14 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
   for (const w of fresh) {
     const k = ITEM_KEY(w);
     const was = old[k];
-    next[k] = ledgerEntry(w, fp, { at, first: was ? (was.first ?? was.raised) : null });
+    const keep = !!was?.settled && w.kind === 'server-only' && !premiseMoved(was, fp).length && sameBuild(was.settled.build, build);
+    next[k] = keep
+      ? { ...ledgerEntry(w, fp, { at: was.raised, first: was.first ?? null }), settled: was.settled }
+      : ledgerEntry(w, fp, { at, first: was ? (was.first ?? was.raised) : null });
     freshKeys.add(k);
     for (const p of next[k].premise) freshPaths.set(JSON.stringify(p.at), k);
-    if (!was) sum.raised++;
+    if (keep) sum.settledKept++;
+    else if (!was) sum.raised++;
     else if (isOpen(was)) into.set(k, [[k, was]]);
     else sum.replaced++;
   }
