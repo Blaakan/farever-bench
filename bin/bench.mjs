@@ -75,7 +75,7 @@ import {
 // The front and the back of `bench update`: which build this is and on whose
 // word, and what an acceptance records of it.
 import {
-  installIdentity, installMarks, installMoved, installLines, acceptedLines, steamRecordOf, levelsShaOf,
+  installIdentity, readUnderMarks, installLines, acceptedLines, steamRecordOf, levelsShaOf,
   describeSteamRecord, acceptedSteamRecord,
   loadWorklog, saveWorklog, worklogPath, changedBodies, rereadOf, findChangedBodies, recordReread, buildOf,
   recordAcceptance, owedItems, owedCounts, settleItem, voidItem, requiredStd, captureBlocked, acceptedRowsArchive,
@@ -3624,9 +3624,8 @@ const commands = {
     const game = requireGame(gameArgv);
     // The install marked before the first file a hash is read from (data.cdb
     // here, the level archives and hlboot.dat below), so that an --accept can
-    // tell the folder did not move under the report.
-    const marks = installMarks(game, installIdentity(game));
-    const cdb = loadCdb({ game, quiet: true });
+    // tell the folder did not move under the report (readUnderMarks).
+    const { value: cdb, moved: movedSince } = readUnderMarks(game, () => loadCdb({ game, quiet: true }));
     const srcDir = fileURLToPath(new URL('../src', import.meta.url));
     const repoRoot = fileURLToPath(new URL('..', import.meta.url));
     const withStale = !!args.flags['with-stale-citations'];
@@ -3703,7 +3702,7 @@ const commands = {
     // the install since the report began: Steam's state and the two files.
     const finalGate = () => acceptGate({
       report: cites.report, codeError, withStale, install: identity, preview, bodies, rereads: worklog.rereads,
-      moved: installMoved(marks, installMarks(game, installIdentity(game, { meta: cdb.meta }))),
+      moved: movedSince(cdb.meta),
     });
     if (worklog.error && (args.flags.accept || args.repeated.reread || args.repeated.settle || args.repeated.reviewed)) {
       die(`model/worklog.json is there and ${worklog.error} - an acceptance, a re-read, a settlement and a review all write it, so none runs until it reads as a ledger again (git shows what changed in it).`);

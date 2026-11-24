@@ -3504,6 +3504,19 @@ export function installMoved(before, after) {
   return Object.keys(before ?? {}).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after?.[k]));
 }
 
+// THE INSTALL READ UNDER ITS MARKS: `read()` is called only once the install
+// is marked, and `moved(meta)` marks it again and names what moved since - the
+// caller asks just before a write (acceptGate `moved`), so a report made while
+// Steam rewrote the folder is never recorded. `bench update` reads data.cdb
+// through it, before any other file of the install; hlboot.dat and the level
+// archives are read after it, inside the same window. `identity` reads Steam's
+// state of the install (installIdentity, given `{ meta }` once it is known).
+export function readUnderMarks(gameDir, read, { identity = (o) => installIdentity(gameDir, o) } = {}) {
+  const marks = installMarks(gameDir, identity({}));
+  const value = read();
+  return { value, marks, moved: (meta = null) => installMoved(marks, installMarks(gameDir, identity(meta ? { meta } : {}))) };
+}
+
 // May this build be recorded as the model's, as far as its branch goes?
 //
 // STEAM'S APP MANIFEST DECIDES. Its record of THIS install - MountedConfig's

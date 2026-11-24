@@ -22046,10 +22046,21 @@ if (on) try {
     writeFileSync(join(preview.game, 'res.levels.pak'), 'levels, patched');
     ok('...and a rewritten level archive - every file a hash of the fingerprint is read from is marked', drift.installMoved(marks2, drift.installMarks(preview.game, p)).join() === 'res.levels.pak'
       && ['hlboot.dat', 'res.light.pak', 'res.pak', 'res.map.pak', 'res.levels.pak'].every((f) => f in marks2));
-    // The command marks the install before it reads the first of them.
-    const update = /async update\(args\) \{([\s\S]*?)\n  \},\n/.exec(readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8'))?.[1] ?? '';
-    ok('bench update marks the install before it reads data.cdb, so the window an --accept is refused for covers every read', update.indexOf('installMarks(') > 0
-      && update.indexOf('installMarks(') < update.indexOf('loadCdb(') && update.indexOf('installMarks(') < update.indexOf('readHlb('), `${update.indexOf('installMarks(')} / ${update.indexOf('loadCdb(')}`);
+    // The window an --accept is refused for opens before the first read
+    // (readUnderMarks, which bench update reads data.cdb through): a file Steam
+    // rewrites WHILE the report reads it is seen, and so is one rewritten after
+    // the read and before the write.
+    const during = drift.readUnderMarks(preview.game, () => { writeFileSync(join(preview.game, 'res.light.pak'), 'rewritten while it was read'); return 'read'; }, { identity: () => p });
+    const movedDuring = during.moved();
+    ok('the install is marked before it is read: a file rewritten while the report reads it is named as moved, and the acceptance is refused',
+      during.value === 'read' && movedDuring.join() === 'res.light.pak' && /moved while this report was made \(res\.light\.pak\)/.test(g(live, { moved: movedDuring }).reason ?? ''),
+      movedDuring.join());
+    const marked = drift.readUnderMarks(preview.game, () => 'read', { identity: () => p });
+    const still = marked.moved();
+    utimesSync(join(preview.game, 'hlboot.dat'), new Date('2026-11-25T00:00:00Z'), new Date('2026-11-25T00:00:00Z'));
+    const later = marked.moved();
+    ok('...as is one rewritten after the read and before the write - and nothing moved is nothing refused',
+      still.length === 0 && g(live, { moved: still }).ok === true && later.join() === 'hlboot.dat' && g(live, { moved: later }).ok === false, `${still.join()} / ${later.join()}`);
 
     // What is recorded, and read back.
     const rec2 = drift.steamRecordOf(p);
@@ -23918,12 +23929,36 @@ if (on) try {
     for (const dir of made) rmSync(dir, { recursive: true, force: true });
   }
 
-  // This install, read only: whatever lies there is judged against this boot.
+  // This install, read only, held to what it can state. The game's own
+  // libhl.dll is the std library this boot runs on, so it exports every std
+  // native the boot requires; and a libhl64.dll copy beside the boot - the
+  // installed one, or else the newest renamed aside - lacks exactly the std
+  // natives its own export table does not name.
+  const { statSync } = await import('node:fs');
   const code = readHlb(requireBoot([]));
-  const here = captureChain(cdb.meta.game, code.version, { functions: code.functions.length, std: drift.requiredStd(code) });
-  ok('on this install the chain names its hlx-boot (or says there is none), and judges it by this boot\'s natives',
-    here.present === false || here.bootDll === null || Array.isArray(here.bootDll.missingStd) || typeof here.bootDll.unreadable === 'string',
-    JSON.stringify({ dll: here.bootDll, parked: here.parked }));
+  const bootStd = drift.requiredStd(code);
+  const gameDir = cdb.meta.game;
+  if (existsSync(join(gameDir, 'libhl.dll'))) {
+    const own = new Set(drift.peExports(readFileSync(join(gameDir, 'libhl.dll'))).names);
+    ok(`the game's own libhl.dll exports every one of the ${bootStd.length} std natives this boot requires`, bootStd.length > 0 && bootStd.every((n) => own.has(`hlp_${n}`)),
+      bootStd.filter((n) => !own.has(`hlp_${n}`)).join(', '));
+  }
+  const here = captureChain(gameDir, code.version, { functions: code.functions.length, std: bootStd });
+  const copies = readdirSync(gameDir).filter((f) => /^libhl64\.dll/i.test(f) && statSync(join(gameDir, f)).isFile())
+    .sort((a, b) => (a.toLowerCase() === 'libhl64.dll' ? -1 : b.toLowerCase() === 'libhl64.dll' ? 1 : statSync(join(gameDir, b)).mtimeMs - statSync(join(gameDir, a)).mtimeMs));
+  if (!existsSync(join(gameDir, 'hlx'))) {
+    ok('this install has no hlx/, and the chain says so', here.present === false);
+  } else if (!copies.length) {
+    ok('no libhl64.dll copy lies beside this boot, and none is judged', here.bootDll === null, JSON.stringify(here.bootDll));
+  } else {
+    const d = here.bootDll;
+    let names = null, unreadable = null;
+    try { names = drift.peExports(readFileSync(join(gameDir, copies[0]))).names; } catch (e) { unreadable = e.message; }
+    const want = names ? bootStd.filter((n) => !names.includes(`hlp_${n}`)) : null;
+    ok(`on this install ${copies[0]} is the copy judged, and it lacks exactly the std natives its export table does not name (${want ? want.length : 'unreadable'})`,
+      d?.file === copies[0] && (names ? JSON.stringify(d.missingStd) === JSON.stringify(want) && d.exports === names.length : d.unreadable === unreadable),
+      JSON.stringify({ file: d?.file, missing: d?.missingStd, want }));
+  }
 } catch (e) { crashed(e); }
 
 // --- drift: what ships, and the release gate -------------------------------------
