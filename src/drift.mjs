@@ -25,13 +25,19 @@
 //                 no name) the named function that creates it. A pick the
 //                 resolver itself calls SUSPECT is not recorded, and the
 //                 citations an acceptance let through stale are listed
-//                 beside the table with where each was estimated to be.
+//                 beside the table with where each was estimated to be -
+//                 as are the cited functions it took in never recorded
+//                 (--with-unread-citations), each with the body it was taken
+//                 in at, until nothing cites it or a re-read recorded for
+//                 the body it has settles it.
 //                 And what the search reads in the LEVEL FILES, which are not
 //                 in data.cdb at all (sources.mjs prefabRecord): every
 //                 release gate by name - a Heroic's status, a merchant's -
 //                 the enum those are decoded by, every shop list, and a hash
 //                 per level of the loot tables, items and units its rows
-//                 name. Small enough to diff in a PR.
+//                 name; with the recipe that wrote the record, and, for the
+//                 report alone, the dungeons each Heroic boss stands in.
+//                 Small enough to diff in a PR.
 //
 //   DRIFT REPORT  the difference between the stored fingerprint and the
 //                 install as it stands: rows added, removed and changed per
@@ -58,7 +64,11 @@
 //                 anchored cannot be re-read on this build at all, and the
 //                 citing sentence has to say so. A VANISHED one means a
 //                 formula's source no longer exists and the formula is
-//                 unverified until someone re-reads the new code. A removed
+//                 unverified until someone re-reads the new code. And one
+//                 whose body the table never recorded - written after the
+//                 last --accept, and read on another build - is owed a
+//                 re-read as a changed body is: nothing on the record says
+//                 which body its sentence was read against. A removed
 //                 row is cross-referenced against the source and the living
 //                 docs: cited somewhere is model work, cited nowhere is a
 //                 note.
