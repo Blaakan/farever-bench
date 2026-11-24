@@ -13609,6 +13609,93 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// ASKED FOR, SPARK SURGE IS PRICED OR REFUSED - NEVER THE PLAIN NUMBER UNDER A
+// SENTENCE SAYING IT WAS PRICED. The bank's status was respelled on each of
+// the last two builds (25632706 wrote its share off `dmg.amount`, 26790459
+// consumes the marks through forAllInstigatedStatuses), and where the reader
+// missed, both flags printed the plain sheet byte for byte while the audit
+// said they were priced. Each spelling on an engine of its own (the read is
+// cached per engine): the bank's row put in the spelling the reader reads,
+// then respelled away from it, one part at a time.
+group('Spark Surge asked for is priced or refused, never the plain number');
+if (on) try {
+  const lo = { class: 'Mage', level: 25 };
+  const STATUS = 'SparkSurge_Status';
+  const installed = createEngine({ quiet: true });
+  const read0 = installed.plan.sparkSurgeOf(lo);
+  // The command: priced where this install reads it, refused where it does not.
+  {
+    const cli = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'sheet', '--class', 'Mage', ...a],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' } });
+    const plain = cli();
+    ok('premise: the plain sheet runs', plain.status === 0, plain.stderr.slice(0, 240));
+    for (const flag of ['--spark-surge', '--spark-cube']) {
+      const asked = cli(flag);
+      ok(`${flag} is priced, or refused with what is not read - never the plain sheet`, read0
+        ? asked.status === 0 && asked.stdout !== plain.stdout
+        : asked.status !== 0 && /not read on this build/.test(asked.stderr) && asked.stdout !== plain.stdout,
+      `${asked.status}: ${asked.stderr.slice(0, 300)}`);
+    }
+    const entry = installed.audit.find((a) => /^Spark Surge, and the Spark Cube/.test(a.what));
+    ok('...and the audit says which, by this install\'s read',
+      !!entry && (read0 ? /priced when asked/.test(entry.what) : /NOT READ on this build/.test(entry.what) && /^NOT READ ON THIS BUILD/.test(entry.why)),
+      entry?.what);
+  }
+  // The row's own mark: the status its script adds with an amount and names
+  // again in its onStop.
+  const ONSTOP = /function\s+onStop\s*\([^)]*\)\s*\{[\s\S]*?\n\}/;
+  const markOf = (script) => [...script.matchAll(/addStatus\s*\(\s*[\w.]+\s*,\s*Skill\.(\w+)\s*,/g)].map((x) => x[1])
+    .find((id) => new RegExp(`Skill\\.${id}\\b`).test(ONSTOP.exec(script)?.[0] ?? ''));
+  const engineWith = (stop, { assume = {}, more = () => {} } = {}) => {
+    const e = createEngine({ quiet: true, assume });
+    const r = e.cdb.byId('skill').get(STATUS);
+    const mark = markOf(r.script);
+    r.script = r.script.replace(ONSTOP, `function onStop(ctx) {\n\t${stop(mark)}\n}`);
+    if (!r.script.includes(stop(mark))) throw new Error('the onStop rewrite did not take');
+    more(e);
+    return e;
+  };
+  const READ = (m) => `for (s in getInflictedStatuses(Skill.${m})) {\n\t\ts.consume();\n\t}`;
+  const base = engineWith(READ).plan.sparkSurgeOf(lo);
+  ok('premise: with its onStop the loop over getInflictedStatuses, the bank reads, with its gauge and its cube',
+    !!base && base.status === STATUS && !!base.gauge && !!base.cube, JSON.stringify(base && { status: base.status, gauge: !!base.gauge, cube: !!base.cube }));
+  ok('...and nothing asked of it is refused', engineWith(READ).plan.sparkSurgeRefusal(lo, { sparkSurge: true, sparkCube: true }) === null);
+  const l = emptyLoadout(installed.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
+  installed.plan.pruneSelection(l);
+  const target = installed.combat.foe('boss', 25);
+  const plainDps = installed.evaluate(l, { target, rank: 3 }).throughput.dps;
+  for (const stop of [(m) => `owner.consumeEverySoon(Skill.${m});`, (m) => `target.forAllInstigatedStatuses(Skill.${m}, s -> s.consume());`]) {
+    const e = engineWith(stop);
+    ok(`an onStop spelled \`${stop('<mark>')}\` is not read as the bank`, e.plan.sparkSurgeOf(lo) === null);
+    for (const ask of [{ sparkSurge: true }, { sparkCube: true }]) {
+      const no = e.plan.sparkSurgeRefusal(lo, ask) ?? '';
+      ok(`...and ${Object.keys(ask)[0]} is refused, naming the row and the hook that did not read`,
+        /bank is not read on this build/.test(no) && no.includes(STATUS) && /onStop/.test(no), no);
+    }
+    const asked = engineWith(stop, { assume: { sparkCube: true } }).evaluate(l, { target, rank: 3 }).throughput;
+    const said = (asked.unmodelled ?? []).filter((u) => u.kind === 'asked, not read');
+    ok('...and an evaluation asked for it prices the plain number only beside that refusal',
+      said.length === 1 && /bank is not read on this build/.test(said[0].why) && Math.abs(asked.dps - plainDps) < 1e-9,
+      JSON.stringify({ said: said.map((u) => u.why), dps: [asked.dps, plainDps] }));
+  }
+  // The gauge not read: --spark-surge is refused, the cube alone still priced.
+  const noGauge = engineWith(READ, { more: (e) => {
+    const g = e.cdb.byId('skill').get(base.gauge.skill);
+    g.script = g.script.replace(/gainSparkParticle\s*\(\s*\d+(?:\.\d+)?\s*\)/g, 'gainSparkParticle(vars.var1)');
+  } });
+  ok('the gauge not read: --spark-surge is refused, beside the cube or alone',
+    /gauge .*not read on this build/.test(noGauge.plan.sparkSurgeRefusal(lo, { sparkSurge: true, sparkCube: true }) ?? '')
+      && /gauge .*not read on this build/.test(noGauge.plan.sparkSurgeRefusal(lo, { sparkSurge: true }) ?? ''));
+  ok('...and --spark-cube alone is still priced', noGauge.plan.sparkSurgeRefusal(lo, { sparkCube: true }) === null);
+  // No item whose use is the status: there is no cube to use.
+  const noCube = engineWith(READ, { more: (e) => {
+    for (const it of e.cdb.lines('item')) for (const fx of it.props?.effects ?? []) if (fx.status) fx.status = fx.status.filter((x) => x.ref !== STATUS);
+  } });
+  ok('no item uses the status: --spark-cube is refused, --spark-surge still priced',
+    /no Spark Cube/.test(noCube.plan.sparkSurgeRefusal(lo, { sparkCube: true }) ?? '') && noCube.plan.sparkSurgeRefusal(lo, { sparkSurge: true }) === null);
+} catch (e) { crashed(e); }
+
 // --- each orb a recast throws is a first hit of its own ---------------------------
 // Spark Surge's gauge fills on a context's FIRST hit, and the fight counts a
 // first hit for every orb Expulse's recast throws (`surgeGain(at, share)` at the

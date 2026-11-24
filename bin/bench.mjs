@@ -1238,6 +1238,9 @@ function commonSetup(args) {
 
   const level = Number(from('level', 'level', engine.ctx.consts.maxLevel));
   if (!Number.isFinite(level) || level < 1) die('--level needs a positive number');
+  // Spark Surge asked for and not read on this install is refused: the asked
+  // number would be the plain one, under a sentence saying it was priced.
+  { const no = engine.plan.sparkSurgeRefusal({ class: null, level }, assume); if (no) die(no); }
   if (level > engine.ctx.consts.maxLevel) {
     console.error(f.warn(`note: --level ${level} is above this build's MaxLevel of ${engine.ctx.consts.maxLevel}; curves extrapolate`));
   }

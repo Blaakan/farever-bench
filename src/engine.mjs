@@ -2286,6 +2286,17 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
             + clauses.map((c, i) => `(${i + 1}) ${c}`).join('; '),
       });
     }
+    // Spark Surge ASKED FOR (--spark-surge, --spark-cube) where this install
+    // does not read what the ask needs: the number is the plain one, and the
+    // evaluation says so (`plan.sparkSurgeRefusal`; bench refuses the flag).
+    {
+      const no = plan.sparkSurgeRefusal(loadout, evalOpts.assume ?? {});
+      if (no) {
+        extraGaps.push({
+          id: rot.sparkSurge?.status ?? 'SparkSurge', name: 'Spark Surge', source: 'assumption', kind: 'asked, not read', why: no,
+        });
+      }
+    }
     if (extraGaps.length) tp.unmodelled = [...tp.unmodelled, ...extraGaps];
     // The crowd-control share (what a price outside the fight's states takes)
     // was priced off an interval, and on a first pass that interval is a
@@ -2972,7 +2983,22 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'whether every finisher of its 10s procs Sunlight (the looping read, which would lift the ' +
            'floor that is left) or only the first (what is priced).',
     },
-    {
+    // (Built from this install's read, as the world-loot entry is: where what
+    // the flags need is not read they are refused, and the entry says so
+    // first - the reading below is then the accepted build's.)
+    ((entry) => {
+      let memo;
+      const miss = () => (memo ??= { no: plan.sparkSurgeRefusal({ class: null, level: ctx.consts.maxLevel }, { sparkSurge: true, sparkCube: true }) }).no;
+      return {
+        severity: entry.severity,
+        get what() {
+          return miss()
+            ? 'Spark Surge, and the Spark Cube that grants it, are NOT READ on this build - --spark-surge and --spark-cube are refused, and they are in no default number'
+            : entry.what;
+        },
+        get why() { return miss() ? `NOT READ ON THIS BUILD: ${miss()}. What follows is build 25959898's reading. ${entry.why}` : entry.why; },
+      };
+    })({
       severity: 'assumption',
       what: 'Spark Surge, and the Spark Cube that grants it, are priced when asked (--spark-surge, --spark-cube) and are in no default number',
       why: 'THE BANK, read and measured: its status (SparkSurge_Status, 20 s) banks vars.var1 - 20% - of every ' +
@@ -3013,7 +3039,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'Priest 8) - +13.8%, +16.0%, +17.9% and +12.6% damage: 12-18% by class, the Mage highest. WHAT SETTLES IT: a level-25 ' +
            'character, alone at a dummy - whether its bar shows the Spark Surge gauge at all and fills it, and ' +
            'if so how many first hits it takes and whether GroupSkill1 then puts SparkSurge_Status on it.',
-    },
+    }),
     {
       severity: 'verified',
       what: 'a cast costs only its own authored duration - no global recovery window',

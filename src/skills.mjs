@@ -11135,25 +11135,52 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *               20 s), its charges in HeroRefillCharges (1).
    */
   const surgeCache = new Map();
+  // ...and, where it is not read, why not (`sparkSurgeRefusal`).
+  const surgeMiss = new Map();
   function sparkSurgeOf(loadout) {
     const key = `${loadout.class}@${loadout.level}`;
-    if (!surgeCache.has(key)) surgeCache.set(key, readSparkSurge(loadout));
+    if (!surgeCache.has(key)) surgeCache.set(key, readSparkSurge(loadout, (why) => surgeMiss.set(key, why)));
     return surgeCache.get(key);
   }
-  function readSparkSurge(loadout) {
+  function readSparkSurge(loadout, missed = () => {}) {
     let bank = null;
+    // The row that came nearest, and what of it did not read: a patch that
+    // respells one hook of the bank is named by the part that moved.
+    let near = null;
+    const quote = (t) => `\`${t.replace(/\s+/g, ' ').trim().slice(0, 160)}\``;
     for (const s of cdb.lines('skill')) {
       const body = liveScript(s.script ?? '');
       if (!/function\s+onStop\b/.test(body) || !/function\s+onInflictDamage\b/.test(body)) continue;
+      const stop = hookBody(body, 'onStop');
       const m = /var\s+(\w+)\s*=\s*\w+\s*\*\s*vars\.(\w+)\s*;\s*addStatus\s*\(\s*\w+\s*,\s*Skill\.(\w+)\s*,\s*\1\s*\)/.exec(body);
-      if (!m || !new RegExp(`getInflictedStatuses\\s*\\(\\s*Skill\\.${m[3]}\\s*\\)`).test(hookBody(body, 'onStop'))) continue;
+      if (!m) {
+        // (the bank's shape - a status it adds with an amount and names again
+        // in its onStop - with the amount spelled another way)
+        const added = [...body.matchAll(/addStatus\s*\(\s*[\w.]+\s*,\s*Skill\.(\w+)\s*,/g)].map((x) => x[1])
+          .find((id) => new RegExp(`Skill\\.${id}\\b`).test(stop));
+        if (added) {
+          near ??= `${s.id} adds ${added} with an amount and names it again in its onStop, but the amount does not read as `
+            + `\`var <x> = <damage> * vars.<share>; addStatus(<target>, Skill.${added}, <x>)\` - its onInflictDamage reads `
+            + quote(hookBody(body, 'onInflictDamage'));
+        }
+        continue;
+      }
+      if (!new RegExp(`getInflictedStatuses\\s*\\(\\s*Skill\\.${m[3]}\\s*\\)`).test(stop)) {
+        near ??= `${s.id} banks vars.${m[2]} of the damage dealt as stacks of ${m[3]}, but its onStop does not consume them `
+          + `through getInflictedStatuses(Skill.${m[3]}) - it reads ${quote(stop)}`;
+        continue;
+      }
       const share = s.vars?.[m[2]];
       const mark = skills.get(m[3]);
       const consume = (mark?.steps ?? []).find((st) => (stepOnNames[st.on ?? -1] ?? '') === 'Consume');
       const fx = (consume?.effects ?? []).filter((e) => e.effect === 0);
       const flagNames = (e) => cdb.flagNames('skill@steps@effects', 'flags', e.flags ?? 0);
       if (!(share > 0) || !(Number(s.duration) > 0) || fx.length !== 1 || fx[0].affinity !== 'Raw'
-        || !flagNames(fx[0]).includes('ScaleWithStacks')) continue;
+        || !flagNames(fx[0]).includes('ScaleWithStacks')) {
+        near ??= `${s.id}'s share (vars.${m[2]}) or its duration is not above 0, or ${m[3]}'s Consume step is not one `
+          + 'Raw damage effect that scales with its stacks';
+        continue;
+      }
       bank = {
         status: s.id, name: s.texts?.name ?? s.id, share, duration: Number(s.duration), mark: m[3],
         perStack: Number(fx[0].baseVal ?? 0), unmodifiable: flagNames(fx[0]).includes('Unmodifiable'),
@@ -11161,7 +11188,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       };
       break;
     }
-    if (!bank) return null;
+    if (!bank) {
+      missed(near ?? 'no status\'s script banks a share of the damage you deal as stacks of a mark on the target '
+        + '(`var <x> = <damage> * vars.<share>; addStatus(<target>, Skill.<mark>, <x>)`) and consumes them in its onStop');
+      return null;
+    }
     // The gauge, and whether this hero's own unit row hands it over.
     let gauge = null;
     for (const s of cdb.lines('skill')) {
@@ -11197,6 +11228,28 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       duration: Number((cubeItem.props.effects.flatMap((e) => e.status ?? []).find((x) => x.ref === bank.status))?.duration) || bank.duration,
     } : null;
     return { ...bank, gauge, cube };
+  }
+  // SPARK SURGE ASKED FOR AND NOT READ IS REFUSED, NEVER PRICED AT NOTHING IN
+  // SILENCE. The two flags are the player's ask; where this install does not
+  // read what one of them needs - the bank for either, the gauge for
+  // --spark-surge, a cube item for --spark-cube - the asked number would be
+  // the plain one under a sentence that says it was priced. Returns that
+  // refusal, naming the part not read, or null (nothing asked, or all of it
+  // read). `bench` dies on it (commonSetup); an evaluation lists it.
+  function sparkSurgeRefusal(loadout, { sparkSurge = false, sparkCube = false } = {}) {
+    if (!sparkSurge && !sparkCube) return null;
+    const asked = [sparkSurge && '--spark-surge', sparkCube && '--spark-cube'].filter(Boolean).join(' and ');
+    const ss = sparkSurgeOf(loadout);
+    if (!ss) {
+      return `${asked}: Spark Surge's bank is not read on this build - ${surgeMiss.get(`${loadout.class}@${loadout.level}`) ?? 'its status is not found'}; `
+        + 'nothing would be priced, so nothing is (bench update lists the script that moved)';
+    }
+    if (sparkSurge && !ss.gauge) {
+      return `--spark-surge: the gauge that presses ${ss.name} is not read on this build - no skill's script gains Spark particles `
+        + '(gainSparkParticle) on a first hit toward a capped attribute; --spark-cube alone prices the cube';
+    }
+    if (sparkCube && !ss.cube) return `--spark-cube: no item's use effect is ${ss.status} on this build, so there is no Spark Cube to use`;
+    return null;
   }
 
   /**
@@ -11840,6 +11893,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   return {
     pools, defaultSelection, pruneSelection, resolve, selfBuffs, selfBuffsOf, statusesOf, crowdControlOf,
     ownCrowdControlOf, crowdControlIfOf, refusalOf, wieldOf, recastOf, recastUsesOf, runeStatusesOf, conduitRefundOf, sparkRefundOf, allWeaponSkillCdOf, selfCritProcsOf, sparkSurgeOf,
+    sparkSurgeRefusal,
     weaponSlotsAt, arsenalSlotsAt, typeOf, isBaseAttack, baseChain, resourceGainsOf, talentModifiers, maxStacksOf,
     doseGateOf, hitHooksOf, scriptedRiders, stepIsDead, cooldownGiftsOf, pressCooldownsOf, conduitCooldownOf,
     empowermentsOf, empowermentIds, empowermentLabel, scriptGapsOf, stackProcsOf, markProcsOf, detonationsOf, magicCountersOf,
