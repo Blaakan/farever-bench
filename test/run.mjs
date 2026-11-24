@@ -1119,18 +1119,24 @@ if (on) try {
   // it; with the band unread world-loot armour authored 2 priced 2 at level
   // 25, under the 25 it stood at before the band was read. Either way the top
   // is null, and the reader falls back: a jewel to its row, armour to yours.
+  // These hold the function and the fallback on the band and cap build
+  // 25959898 reads ([-2, +1] and 20), not on this install's reads: built from
+  // the install's cap, they failed on a build whose cap is the read that is
+  // missing - which is the build they are there for.
   const { worldLootTop, buildSources } = await import('../src/sources.mjs');
+  const B = [-2, 1], C = 20;
   ok('the top a world-loot roll makes a row at: R - band[0], Infinity once it reaches the cap or for a row with no level',
-    worldLootTop(15, band, wl.cap) === 15 - band[0] && worldLootTop(wl.cap + band[0], band, wl.cap) === Infinity && worldLootTop(null, band, wl.cap) === Infinity);
-  ok('...and null, unjudged, when the cap or the band is unread', worldLootTop(20, band, null) === null && worldLootTop(15, null, wl.cap) === null
-    && worldLootTop(15, [band[0]], wl.cap) === null);
+    worldLootTop(15, B, C) === 17 && worldLootTop(C + B[0] - 1, B, C) === C - 1 && worldLootTop(C + B[0], B, C) === Infinity
+      && worldLootTop(null, B, C) === Infinity);
+  ok('...and null, unjudged, when the cap or the band is unread', worldLootTop(20, B, null) === null && worldLootTop(15, null, C) === null
+    && worldLootTop(15, [B[0]], C) === null);
   {
     const cdb = eng.cdb;
     const sheets = new Map([...cdb.sheets].map(([k, v]) => (k === 'constant' ? [k, { ...v, lines: v.lines.filter((l) => l.id !== 'WorldLootLevel') }] : [k, v])));
     const moved = Object.create(cdb, { sheets: { value: sheets }, _byId: { value: new Map() },
       meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-no-world-loot-band` } } });
     const src = buildSources(moved);
-    const chest = looted.find((i) => cat.isArmorType(i.type) && i.level - band[0] < wl.cap && i.level < 25);
+    const chest = looted.find((i) => cat.isArmorType(i.type) && i.level - B[0] < C && i.level < 25);
     ok('the band moved out from under the reader: a world-loot row\'s top is unjudged', src.worldLoot.band === null
       && src.release('Necklace_Z2_Mp').ceiling === null && !!chest && src.release(chest.id).ceiling === null, chest?.id);
     const movedCat = buildCatalog(moved, eng.ctx);
@@ -1149,6 +1155,43 @@ if (on) try {
   // inference from signatures, and the entry says so.
   ok('...and the caller is said to be inferred from the signatures, not read', /taken for its caller from the signatures alone/.test(entry?.why ?? '')
     && !/resolveLootItem@\d+, the caller, is/.test(entry.why));
+} catch (e) { crashed(e); }
+
+// ...and where the CAP is the read that is missing. A build may keep
+// generateWorldLootItem only as a server stub (26790459: three ops, a throw),
+// and then every world-loot row's top is unjudged and the reader falls back as
+// it does with the band removed: a jewel at its row, armour at your level.
+// Held on a copy of this install's data with no bytecode to read the cap
+// from, on every build - and on the install itself where its cap is unread.
+group('a world-loot row whose top cannot be read keeps its row as a jewel and rides your level as armour');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const cat = eng.cat;
+  const worldLoot = (c) => eng.cdb.lines('item').filter((i) => i.level != null && !c.isCrafted(i.id)
+    && (c.isArmorType(i.type) || c.isJewelleryType(i.type))
+    && (c.release(i).sources ?? []).length && c.release(i).sources.every((x) => x.kind === 'world-loot'));
+  const at25 = (c, i) => c.instanceLevel(c.itemById.get(i.id), { charLevel: 25 });
+  const fallsBack = (c) => (i) => c.maxInstanceLevel(c.itemById.get(i.id)) === null
+    && at25(c, i) === (c.isJewelleryType(i.type) ? i.level : Math.max(25, i.level));
+  const off = (c, rows) => rows.filter((i) => !fallsBack(c)(i)).slice(0, 6).map((i) => `${i.id}:${at25(c, i)}/row ${i.level}`).join(' ');
+  const empty = mkdtempSync(join(tmpdir(), 'bench-no-bytecode-'));
+  const cdb = eng.cdb;
+  const moved = Object.create(cdb, { _byId: { value: new Map() },
+    meta: { value: { ...cdb.meta, game: empty, cdbSha: `${cdb.meta.cdbSha}-no-bytecode` } } });
+  const movedCat = buildCatalog(moved, eng.ctx);
+  movedCat.setDropsScale(true);   // the engine's default, `--drops scaled`
+  const rows = worldLoot(movedCat);
+  ok('premise: with no hlboot.dat beside the data the cap is unread and the band still read, over jewels and armour',
+    movedCat.sources().code.read === false && movedCat.sources().worldLoot.cap === null
+      && JSON.stringify(movedCat.sources().worldLoot.band) === JSON.stringify(cat.sources().worldLoot.band) && cat.sources().worldLoot.band != null
+      && rows.some((i) => movedCat.isJewelleryType(i.type)) && rows.some((i) => movedCat.isArmorType(i.type)), JSON.stringify(movedCat.sources().worldLoot));
+  ok('...and every world-loot jewel keeps its row, world-loot armour rides your level, and no top is priced',
+    rows.length > 0 && rows.every(fallsBack(movedCat)), off(movedCat, rows));
+  if (cat.sources().worldLoot.cap == null) {
+    const here = worldLoot(cat);
+    ok('with the cap unread on this install, the same holds here', here.length > 0 && here.every(fallsBack(cat)), off(cat, here));
+  }
+  rmSync(empty, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
 // --- hit counts, areas and the fight ---------------------------------------
