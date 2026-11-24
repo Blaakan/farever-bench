@@ -7458,7 +7458,8 @@ if (on) try {
 // crit of the cast's own, which the reader refused then. The debuff itself
 // stands at its chance (the group above). Nothing about an infusion has been
 // measured on a wearer, so the roll does not move one. Fed the share that at
-// least one roll lands, Hive Venom on an Ipheion Mage read 25% low. The
+// least one roll lands, Hive Venom on an Ipheion Mage read 21.2 a second
+// where it reads 27.1 (200 rolled fights, build 26790459). The
 // schedule is the one "the fight raises what a build lands on the foe"
 // derives by hand: a press at 0, 4 ... 36, and V (6 s, a tick every 2 s, cap
 // 5, one damage a stack) at 80 when every press lands a status.

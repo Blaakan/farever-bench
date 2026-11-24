@@ -6144,8 +6144,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'land (Hive Venom) hears such a debuff once a cast, as it did before the chance was read, and ' +
            'not at all behind a crit of the cast\'s own (refused then) - every reader of that count is an ' +
            'infusion\'s, and the roll moves none. Fed the share that at least one petal lands instead, ' +
-           'Hive Venom on an Ipheion Mage read 88 ticks, 20.9 dps where it reads 94 and 28.0 (build ' +
-           '26790459). The game\'s own count is the chance on each instance that raises the hook, as a ' +
+           'Hive Venom on an Ipheion Mage read 21.2 a second where it reads 27.1 (the mean of 200 rolled ' +
+           'fights, build 26790459). The game\'s own count is the chance on each instance that raises the hook, as a ' +
            'rolled dot is counted: Ravenous Sprout 3 x 0.45 = 1.35 applications a Scatterbloom, not 1 - ' +
            'a move of an infusion line, and not made here.' },
     { severity: 'verified', what: 'a step whose `on` is Code is played by the script, not by the cast',
