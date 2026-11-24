@@ -2358,6 +2358,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const passive = [];
     const dots = [];
     const unmodelled = [];
+    // A CLAUSE refused where it would be priced - a roll, a test or a call
+    // spelling a reader cannot read - is not its row going unscored: it is
+    // said on a row the fight otherwise uses, which the `accounted` filter at
+    // the end would drop with the row (a row that pays the resource it
+    // spends is accounted). A refusal inside an accounted skill is still a
+    // refusal.
+    const clauseRefusals = new Set();
+    const sayClause = (u) => { unmodelled.push(u); clauseRefusals.add(u); };
     const seen = new Set();
     guardOpts.owned = seen;
     const dotSeen = new Set();
@@ -2698,7 +2706,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // single rune stands in front of it.
     for (const x of loadout.class === 'Rogue' ? consumeRefundMiss : []) {
       if (x.rune && !runes?.has(x.rune)) continue;
-      unmodelled.push({
+      sayClause({
         id: x.rune ?? x.row.id, name: x.name ?? x.row.texts?.name ?? x.row.id, source: 'class', kind: 'rider not read',
         why: `${x.row.texts?.name ?? x.row.id}'s script pays ${x.atb} back at the step that consumes the pool, and ${x.why} - so that point is not in the number`,
       });
@@ -2962,7 +2970,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             // A half of the window that is there and not read is said, and
             // not priced: the window plays on the half that is.
             for (const u of win.unread ?? []) {
-              unmodelled.push({
+              sayClause({
                 id, name: prof.name, source: extra.source ?? null, kind: 'rider not read',
                 why: `${prof.name} is scored, but one half of the window it opens (${win.statusName}) is not read: `
                   + (u.hook === 'onRegUpdate'
@@ -3006,7 +3014,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (bucket === active && prof.cooldown > 0) {
           const missed = pressCooldownMissesOf(id, rank, runes, talents);
           if (missed.length) {
-            unmodelled.push({
+            sayClause({
               id, name: prof.name, source: extra.source ?? null, kind: 'rider not read',
               why: `${prof.name}'s onStart hands ${missed.map((x) => `${x.call} a clause this reader does not take (${x.why})`).join(', and ')}`
                 + ' - what it hands back when pressed is its payload, so it is not pressed here and that is not in the number',
@@ -5576,7 +5584,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // that is priced without it.
       for (const x of capMisses) {
         const st = skills.get(x.status), host = skills.get(x.from);
-        unmodelled.push({
+        sayClause({
           id: x.from, name: host?.texts?.name ?? x.from, source: 'class', kind: 'rider not read',
           why: `${st?.texts?.name ?? x.status} would raise the ${cdb.byId('attribute').get('ComboPoint')?.name ?? 'ComboPoint'} bar by `
             + `${(st?.affixes ?? []).filter((a) => a.target?.attribute === 'MaxComboPoint').reduce((n, a) => n + (a.val ?? 0), 0)}, `
@@ -6006,7 +6014,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // back - `helped.left`.)
         const rollRefused = () => {
           if (!roll.unread && !helped.left.length) return false;
-          unmodelled.push({
+          sayClause({
             id: hostId, name: hs.texts?.name ?? hostId, kind: 'conditional',
             why: `its script ${call === 'resetCooldown' ? 'resets' : 'shortens'} ${targetName}'s `
               + (roll.unread ? `cooldown behind a roll written ${roll.unread}, which this reader cannot evaluate`
@@ -6382,7 +6390,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // A roll the reader cannot evaluate is named, and no time priced.
           if (site.unread) {
             if (weaponTargets.length && !unmodelled.some((u) => u.id === hostId && u.roll === site.unread)) {
-              unmodelled.push({
+              sayClause({
                 id: hostId, name: hostName, kind: 'conditional', roll: site.unread,
                 why: `${hostName} gives back ${site.seconds}s of every weapon skill's cooldown at once `
                   + `${site.on === 'spend' ? `on a ${site.atb} spend` : site.on === 'attack-or-combo' ? 'on a swing or combo finisher' : site.on === 'combo' ? 'on a combo finisher' : 'on a swing'}, `
@@ -6413,7 +6421,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     for (const c of magicCountersOf([...new Set([...seen, ...Object.keys(loadout.talents ?? {})])], { rank, runes })) {
       for (const x of c.misses ?? []) {
         if (unmodelled.some((u) => u.id === x.id && u.counter === c.status)) continue;
-        unmodelled.push({
+        sayClause({
           id: x.id, name: x.name, kind: 'rider not read', counter: c.status,
           why: `${x.name} feeds ${c.name} on what it hits, but ${x.why} - those stacks are not in the number`,
         });
@@ -6435,7 +6443,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!pressMissSaid.has(hostId)) {
         pressMissSaid.add(hostId);
         for (const x of pressCooldownMissesOf(hostId, rank, runes, talents)) {
-          unmodelled.push({
+          sayClause({
             id: hostId, name: hostName, source: a.source ?? null, kind: 'rider not read',
             why: `${hostName} is scored, but one clause of its onStart is not: it hands ${x.call} a clause this reader `
               + `does not take (${x.why}) - what that does to your ${x.of === 'weapon' ? 'weapon' : 'other class'} skills' cooldowns is not in the number`,
@@ -6591,7 +6599,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             const roll = rollOf(scope, varsOf(fin.prof.id, rank, runes), hookUpTo(finBody, site.index));
             if (g.fires && own && !g.unread && !roll.unread) comboSphere = roll.chance;
             else if (g.fires) {
-              unmodelled.push({
+              sayClause({
                 id: fin.prof.id, name: fin.prof.name, kind: 'rider not read',
                 why: `${skills.get(fin.prof.id)?.texts?.name ?? fin.prof.id} plays one of ${srcName}'s spheres on its own uses (onSkillProc), `
                   + (!own ? 'behind a test of which use it is that this reader does not take'
@@ -6771,8 +6779,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       useRiders,
       filler, active, triggered, passive, dots: liveDots,
       // `accountedLate` is filled by passes that run after `accounted` is
-      // built, so it is applied here rather than folded in above.
-      unmodelled: unmodelled.filter((u) => !accounted.has(u.id) && !accountedLate.has(u.id) && !pendingBankSteps.has(u.id)),
+      // built, so it is applied here rather than folded in above. Neither
+      // drops a clause refused where it would be priced (`clauseRefusals`).
+      unmodelled: unmodelled.filter((u) => clauseRefusals.has(u)
+        || (!accounted.has(u.id) && !accountedLate.has(u.id) && !pendingBankSteps.has(u.id))),
       selection: sel, runes: [...runes], rank, chain, cdMutations, sparkGauge,
       recastUses, selfProcs, sparkSurge: sparkSurgeOf(loadout),
       cooldownWindows,

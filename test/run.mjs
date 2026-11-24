@@ -13834,6 +13834,33 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- A clause refused on a row the fight uses is said, not dropped with the row ------
+// A row that pays the resource the fight spends is accounted: its own line is
+// not "not scored", and the list drops entries under its id. A clause of it a
+// reader refuses - a roll it cannot read, here - is not the row going
+// unscored, and stays named.
+group('a clause refused on a row that pays the resource it spends is still named');
+if (on) try {
+  const NF = 'Mage_Talent_NimbleFingers';
+  const CALL = 'forAllWeaponSkills(owner, (s) -> reduceCooldown(s.kind, vars.time));';
+  const e = createEngine({ quiet: true });
+  e.cdb.byId('skill').get(NF).script = `function onSkillProc(ctx) {\n\tif (ctx.skill.isFinalCombo()) {\n\t\taddAtb(owner, Attribute.Spark, 1);\n\t}\n\tif (ctx.skill.isBaseAttack()) {\n\t\tif (checkProba(vars.chance * 2)) {\n\t\t\t${CALL}\n\t\t}\n\t}\n}\n`;
+  const l = emptyLoadout(e.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+  l.talents = { Mage_Talent_Chaincast: 1, [NF]: 2 };
+  e.plan.pruneSelection(l);
+  const rot = e.plan.resolve(l, 3);
+  ok('(the fixture pays a Spark the fight spends)', (rot.resources?.gains ?? []).some((g) => g.from === NF && g.atb === 'Spark')
+    && (rot.resources?.tracked ?? []).includes('Spark'), JSON.stringify((rot.resources?.gains ?? []).filter((g) => g.from === NF)));
+  ok('a roll refused on a row that pays the Spark it spends is named, not dropped with the row',
+    !(rot.cdMutations ?? []).some((mu) => mu.host === NF)
+      && (rot.unmodelled ?? []).some((u) => u.id === NF && u.kind === 'conditional' && /checkProba\(vars\.chance \* 2\)/.test(u.why)),
+    JSON.stringify((rot.unmodelled ?? []).filter((u) => u.id === NF)));
+  const r = e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 });
+  ok('...and the build is told so', r.throughput.unmodelled.some((u) => u.id === NF && /checkProba\(vars\.chance \* 2\)/.test(u.why)),
+    JSON.stringify(r.throughput.unmodelled.filter((u) => u.id === NF)));
+} catch (e) { crashed(e); }
+
 // --- Chrono Reset, a press whose payload is the other cooldowns ------------------
 // "Fully regenerates your Spark and resets the cooldowns of all your Weapon
 // Skills": its onStart hands every weapon skill a charge back, its rune
