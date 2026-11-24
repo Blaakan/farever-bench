@@ -3638,8 +3638,9 @@ const commands = {
     // A record (--reread, --settle, --reviewed) runs alone and returns: a flag
     // of the report or of an acceptance beside it would be dropped without a
     // word, and a script would take the exit 0 for an acceptance.
-    const record = ['reread', 'settle', 'reviewed'].find((k) => args.repeated[k]);
-    const beside = record ? ['accept', 'preview', 'with-stale-citations', 'reanchor', 'write', 'only', 'against', 'row', 'json'].filter((k) => args.flags[k] != null && args.flags[k] !== false) : [];
+    // (Each of these names is read under its own name elsewhere in update().)
+    const record = ['reread', 'settle', 'reviewed'].find((name) => args.repeated[name]);
+    const beside = record ? ['accept', 'preview', 'with-stale-citations', 'reanchor', 'write', 'only', 'against', 'row', 'json'].filter((name) => args.flags[name] != null && args.flags[name] !== false) : [];
     if (beside.length) {
       die(`--${record} records, and runs nothing else: ${beside.map((k) => `--${k}`).join(', ')} would not run - nothing was recorded; give ${beside.length === 1 ? 'it' : 'them'} a run of ${beside.length === 1 ? 'its' : 'their'} own.`);
     }
