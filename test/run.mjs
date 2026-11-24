@@ -23039,6 +23039,64 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: the update that raises the level cap lists the gear it reaches ---
+// Gear worn from above the cap is a note on the build it arrives on ("until
+// the cap reaches it"), and nothing ever raised it again: the update that
+// lifted MaxLevel and left the rows alone named the constant only, and the
+// pieces it made wearable never got their SHEET check.
+group('drift: the update that raises MaxLevel lists every piece of gear it makes wearable, once, with both caps - and one that keeps or lowers the cap raises nothing');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (cap, items, tag) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0')], lines: [] },
+      { name: 'unit', columns: [col('id', '0')], lines: [] },
+      { name: 'constant', columns: [col('id', '0'), col('v', '17')], lines: [{ id: 'MaxLevel', v: { float: cap } }] },
+      { name: 'constant@v', columns: [col('float', '4')] },
+      { name: 'itemType', columns: [col('id', '0'), col('slot', '17'), col('inherit', '6:itemType'), col('props', '17')], lines: [
+        { id: 'Slot_Weapon', slot: { isSlot: true, displayCategory: 2 } }, { id: 'Slot_Head', slot: { isSlot: true, displayCategory: 0 } },
+        { id: 'Gear' }, { id: 'Sword', inherit: 'Gear', slot: { equippableOn: [{ ref: 'Slot_Weapon' }] } },
+        // A head piece authors no level: the game gives it its type's.
+        { id: 'Head', inherit: 'Gear', slot: { equippableOn: [{ ref: 'Slot_Head' }] }, props: { defaultMinLevel: 35 } }] },
+      { name: 'itemType@slot', columns: [col('isSlot', '2'), col('displayCategory', '5:Left,Right,Weapons,Other'), col('equippableOn', '8')] },
+      { name: 'item', columns: [col('id', '0'), col('type', '6:itemType'), col('level', '3'), col('affixes', '8')], lines: items },
+    ], customTypes: [],
+  }, { cdbSha: `cap-${tag}`, bootSha: null });
+  const base = [{ id: 'Sword_28', type: 'Sword', level: 28 }];
+  const high = [{ id: 'Sword_40', type: 'Sword', level: 40 }, { id: 'Helm', type: 'Head' }, { id: 'Sword_50', type: 'Sword', level: 50 }];
+  const n0 = world(28, base, 'n0'), n1 = world(28, [...base, ...high], 'n1');
+  const route = (a, b, opts = {}) => workList(diffFingerprints(buildFingerprint(a), buildFingerprint(b)), b, { oldCdb: a, ...opts });
+  const pN = route(n0, n1);
+  const of = (w, id) => w.filter((x) => x.id === id);
+  ok('patch N: a piece worn from above the cap is a note that says which update lists it',
+    of(pN, 'Sword_40')[0]?.needs === 'none' && /the update that raises MaxLevel to 40 or above lists it as a SHEET check/.test(of(pN, 'Sword_40')[0].why)
+      && of(pN, 'Helm')[0]?.needs === 'none' && /worn from level 35/.test(of(pN, 'Helm')[0].why), JSON.stringify([of(pN, 'Sword_40'), of(pN, 'Helm')]));
+  const n2 = world(40, [...base, ...high], 'n2');
+  const pN1 = route(n1, n2);
+  const cap = of(pN1, 'MaxLevel')[0];
+  ok('patch N+1 raises the cap 28 -> 40 and leaves the rows alone: each piece it reaches is one SHEET check naming both caps',
+    of(pN1, 'Sword_40').length === 1 && of(pN1, 'Sword_40')[0].kind === 'item-within-cap' && of(pN1, 'Sword_40')[0].needs === 'sheet'
+      && /worn from level 40, which MaxLevel 28 -> 40 now reaches/.test(of(pN1, 'Sword_40')[0].why)
+      && of(pN1, 'Helm')[0]?.kind === 'item-within-cap' && /worn from level 35/.test(of(pN1, 'Helm')[0].why)
+      && !of(pN1, 'Sword_50').length && !of(pN1, 'Sword_28').length
+      && /it makes 2 gear rows wearable \(worn from level 29 to 40\)/.test(cap?.why ?? ''), JSON.stringify(pN1));
+  // The same, with the old cap known only from the stored fingerprint.
+  const byRecord = workList(diffFingerprints(buildFingerprint(n1), buildFingerprint(n2)), n2);
+  ok('...the old cap is taken from the stored fingerprint when the old rows are not kept', of(byRecord, 'Sword_40')[0]?.kind === 'item-within-cap', JSON.stringify(of(byRecord, 'Sword_40')));
+  const changed = world(40, [...base, { ...high[0], affixes: [{ target: { attribute: 'Power' } }] }, ...high.slice(1)], 'n2b');
+  const pN1b = route(n1, changed);
+  ok('a row that changed too and falls inside the new window is listed once, by its own item',
+    of(pN1b, 'Sword_40').length === 1 && of(pN1b, 'Sword_40')[0].kind === 'item-changed' && of(pN1b, 'Sword_40')[0].needs === 'sheet' && of(pN1b, 'Helm')[0]?.kind === 'item-within-cap',
+    JSON.stringify(of(pN1b, 'Sword_40')));
+  const lower = route(n2, world(30, [...base, ...high], 'n3'));
+  ok('a cap that falls raises nothing', !lower.some((x) => x.kind === 'item-within-cap'), JSON.stringify(lower.filter((x) => /^item-/.test(x.kind))));
+  const fpOld = buildFingerprint(n1);
+  delete fpOld.levelCap;
+  const blind = workList(diffFingerprints(fpOld, buildFingerprint(n2)), n2);
+  ok('with neither old rows nor an old cap on record, the MaxLevel item says it cannot tell which gear became wearable',
+    !blind.some((x) => x.kind === 'item-within-cap') && /which gear it makes wearable cannot be told/.test(of(blind, 'MaxLevel')[0]?.why ?? ''), JSON.stringify(of(blind, 'MaxLevel')));
+} catch (e) { crashed(e); }
+
 // --- drift: a list's entries by name, and a row the other side lacks ------------
 // The preview build split Demon_Sigils into four tables per class: paired by
 // position, its first line read as an item "removed" and a table "added" at

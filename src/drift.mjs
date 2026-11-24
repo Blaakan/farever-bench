@@ -447,6 +447,10 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
     others,
     schema: schemaOf(cdb),
   };
+  // The level cap (constant MaxLevel): the update that raises it names the
+  // gear it makes wearable, and needs the old cap for that even where the old
+  // rows are not kept.
+  try { const cap = cdb.constant('MaxLevel'); if (typeof cap === 'number') out.levelCap = cap; } catch { /* no such constant */ }
   // The level files: a Heroic's release status, a merchant's list. Data the
   // search reads and data.cdb does not hold, so neither hash above moves
   // when only they do. Left out when the data names no install to read.
@@ -2485,6 +2489,8 @@ export function diffFingerprints(oldFp, newFp) {
     columnTypes: ct,
     schema: diffSchema(oldFp.schema ?? null, newFp.schema ?? { sheets: {}, customTypes: {} }),
     code: diffCode(oldFp.code ?? null, newFp.code ?? null),
+    // The level cap on each side, where the fingerprint recorded one.
+    levelCap: { was: oldFp.levelCap ?? null, now: newFp.levelCap ?? null },
   };
 }
 
@@ -3263,6 +3269,17 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   };
   const reach = skillReach(cdb);
   const kindOfItem = itemKinds(cdb);
+  // The level a piece is worn from, by the catalog's rule (catalog.mjs
+  // minLevel): the row's own level, else - for anything under Gear - its
+  // type's props.defaultMinLevel, which the game writes in at load.
+  const wearLevel = (row) => {
+    if (row?.level != null) return row.level;
+    let types = null;
+    try { types = cdb.byId('itemType'); } catch { return null; }
+    const chain = [];
+    for (let cur = types.get(row?.type), n = 0; cur && n < 32; cur = cur.inherit ? types.get(cur.inherit) : null, n++) chain.push(cur.id);
+    return chain.includes('Gear') ? (types.get(row.type)?.props?.defaultMinLevel ?? null) : null;
+  };
   const place = (id) => reach?.place(id) ?? { side: 'kit', host: null };
   // A row no class, item, unit or other sheet reaches. "Named by no data row"
   // is said only when that is what was found; a row some other skill row
@@ -3605,15 +3622,16 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       }
       if (k.kind === 'other') return ['none', `not wearable combat gear (${k.type ?? 'no type'}): no slot the model fills, no affixes, no status - nothing a number depends on`];
       // Worn from a level no character reaches on this build: the catalog
-      // offers a piece only from its row's level (catalog.mjs minLevel), and
+      // offers a piece only from the level it is worn from (wearLevel), and
       // the cap is the data's own MaxLevel. 84 of the preview build's SHEET
-      // items sat at 30 to 50 under a cap of 28.
+      // items sat at 30 to 50 under a cap of 28. The update that raises the
+      // cap over it lists it (below, "the level cap rose").
       if (k.kind === 'gear') {
-        const lvl = newRows('item')?.get(id)?.level;
+        const lvl = wearLevel(newRows('item')?.get(id));
         let cap = null;
         try { cap = cdb.constant('MaxLevel'); } catch { /* no such constant: no cap to hold it to */ }
         if (typeof lvl === 'number' && typeof cap === 'number' && lvl > cap) {
-          return ['none', `worn from level ${lvl}, above the level cap (MaxLevel ${cap}) - no character can wear it on this build, so there is nothing to SHEET-check until the cap reaches it`];
+          return ['none', `worn from level ${lvl}, above the level cap (MaxLevel ${cap}) - no character can wear it on this build; the update that raises MaxLevel to ${lvl} or above lists it as a SHEET check`];
         }
       }
     }
@@ -3696,6 +3714,39 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         : { kind: `${sheet}-removed`, id, needs: 'none', why: stated ? 'gone, and nothing in the source or the living docs names it' : 'a row the model may cite no longer exists' });
     }
   }
+  // THE LEVEL CAP ROSE. Gear worn from above the old cap was a note on the
+  // build it arrived on, and nothing else ever raises it: an update that
+  // lifts MaxLevel and leaves those rows alone names the constant and no
+  // piece. So every gear row worn from a level the new cap reaches and the
+  // old one did not is listed here - once: a row with an item of its own in
+  // this list already is routed by it. The old cap from the old rows, else
+  // from the stored fingerprint (`levelCap`).
+  const capItem = items.find((x) => x.kind === 'constant-changed' && x.id === 'MaxLevel');
+  if (capItem) {
+    let capNow = null, capWas = null;
+    try { capNow = cdb.constant('MaxLevel'); } catch { /* no such constant */ }
+    try { capWas = oldCdb?.constant?.('MaxLevel') ?? null; } catch { /* no such constant in the old rows */ }
+    if (typeof capWas !== 'number') capWas = typeof diff.levelCap?.was === 'number' ? diff.levelCap.was : null;
+    if (typeof capNow === 'number' && typeof capWas === 'number') {
+      if (capNow > capWas && kindOfItem) {
+        const own = new Set(items.filter((x) => /^item-/.test(x.kind)).map((x) => x.id));
+        const reached = [];
+        for (const row of newRows('item')?.values() ?? []) {
+          if (kindOfItem(row).kind !== 'gear') continue;
+          const at = wearLevel(row);
+          if (typeof at !== 'number' || at <= capWas || at > capNow) continue;
+          reached.push(row.id);
+          if (own.has(row.id)) continue;
+          items.push({ kind: 'item-within-cap', id: row.id, needs: isDev(row.id) ? 'none' : 'sheet',
+            why: `worn from level ${at}, which MaxLevel ${capWas} -> ${capNow} now reaches: no character could wear it on the build it arrived on, so no SHEET check has covered it - SHEET check on a wearer ${ON_THIS_BUILD}, or the bake log after one login${devNote(row.id)}` });
+        }
+        capItem.why += `; it makes ${reached.length} gear row${reached.length === 1 ? '' : 's'} wearable (worn from level ${capWas + 1} to ${capNow})${reached.length ? ', each listed on its own' : ''}`;
+      }
+    } else if (typeof capNow === 'number') {
+      capItem.why += '; which gear it makes wearable cannot be told - the old cap is on record nowhere here (--against <an older data.cdb> names it)';
+    }
+  }
+
   // A priced target whose reading moved with no changed row of its own or of
   // what it inherits to say so: an archetype whose census of heirs flipped -
   // one item, here, never one per heir - or a reading something else moved.
