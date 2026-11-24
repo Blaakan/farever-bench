@@ -28353,14 +28353,19 @@ if (on) try {
 // ... }`), and Going With the Flow's eruption puts its rank-2 slow on what it
 // hits from the passive's own onHit, with the call every control of the sheet
 // is put on with (SkillScript.addStatus, whose dispatcher is the server's).
-// So each eruption is a control attempted, on a target that refuses the slow
-// as on one that takes it - the set's own rule, the one a press's control and
-// any other rider's are counted by (the attempts are raised on a Boss: see
-// "infusion: a set passive fights at its own rank"). The slow was kept out of
-// that count only while it was not raised at all. MEASURED 2026-10-13 on the
-// three players who wore the set (none with Clawdius): a Wet application
-// followed within 5 ms each of the 18 slows the weapon passive Power of the
-// Tides put on from the area it starts at its totems.
+// So each eruption is a control attempted, as a press's control and any other
+// rider's are, and the slow was kept out of that count only while it was not
+// raised at all. That a REFUSED one is counted too (the attempts are raised on
+// a Boss: see "infusion: a set passive fights at its own rank") is not the
+// script's to say - the dispatcher is the server's - and the rows settle it
+// only for a stun a unit flagged NoStun refused (Wet after 4 of 4). A target
+// immune to crowd control as a whole, which the named boss below stands for,
+// is not in them: there the count is assumed (the set's audit entry says how
+// to measure it). MEASURED 2026-10-13 on the three players who wore the set
+// (none with Clawdius): a Wet application followed within 5 ms each of the 18
+// slows the weapon passive Power of the Tides put on from the area it starts
+// at its totems, and within 50 ms each of the 33 controls they put on - the
+// set adds it in a wait(0), and 3 of them drew it 38 to 39 ms after.
 group('a set that counts the controls its wearer tries counts each slow Going With the Flow\'s eruption tries');
 if (on) try {
   const eng = createEngine({ quiet: true });
