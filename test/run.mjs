@@ -25160,6 +25160,82 @@ if (on) try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
+// --- 'own' in the control mix, for a rider that asks for one type -------------------
+// The control mix says a line is 'own' where its hits land inside a control of
+// its own (`ownCrowdControlOf`), and prints no count for it. For a rider that
+// asks for ONE type - Pyroclasm's +30% on a target under a Slow - only a
+// control of that type is one: Static Nova's own control is a root, and its
+// line was printed 'own' under Pyroclasm ("its hits land inside its own")
+// beside Blazing Beam, whose rank-3 Blast lands the slow, where the fight
+// prices each of its presses at the slow standing then. The Warrior's mix
+// above holds Domination alone, which asks for no type, so nothing held this.
+group('verify: a rider that asks for one crowd-control type says \'own\' only of a line that lands that type itself');
+if (on) try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const apt = engine.cat.classes.find((c) => c.unit === 'Mage').aptitude;
+  const l = emptyLoadout(engine.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: 'Staff_Craft', rarity: 'Legendary', stars: 0, level: 25 };
+  engine.plan.pruneSelection(l);
+  const rot = engine.plan.resolve(l, 3);
+  const slowRd = (rot.ownerRiders ?? []).find((rd) => rd.gate === 'cc' && rd.ccType === 'Slow');
+  // The presses by the controls the reader says they land on their own hits,
+  // at the rank verify prices at (3).
+  const owns = (id) => engine.plan.crowdControlOf(id, { rank: 3, runes: new Set() }).filter((c) => !c.unpriced && c.own != null);
+  const slows = (id) => owns(id).some((c) => (c.types ?? []).includes('Slow'));
+  const presses = (rot.active ?? []).map((a) => a.prof.id);
+  const typed = presses.filter(slows), other = presses.filter((id) => owns(id).length > 0 && !slows(id));
+  ok('(Radiance at rank 3: a rider on every hit that asks for a Slow, a press that lands a Slow of its own, and one whose own control is another type)',
+    !!slowRd && typed.includes('Staff_Craft_S2') && other.length > 0,
+    JSON.stringify({ rider: slowRd ?? null, typed, other: other.map((id) => [id, owns(id).map((c) => c.types)]) }));
+  // A window that presses each of them, and the reader's own press, four
+  // times, every press followed by one hit on the dummy.
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const pressedIds = [slowRd.from, typed[0], other[0]];
+  const rows = [];
+  for (let i = 0; i < 4; i++) {
+    pressedIds.forEach((id, k) => {
+      const ts = t0 + 1000 + (i * pressedIds.length + k) * 1500;
+      rows.push((ts - 100) + ',press,Tester,T:Dummy#3,' + id + ',,,,,kind=' + id,
+        ts + ',inflict,Tester,Dummy#3,' + id + ',100,0,,,affinity=Magic;hits=1;tlvl=1');
+    });
+  }
+  const armour = ['Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet']
+    .map((slot) => engine.cat.candidates(slot, { aptitude: apt, charLevel: 25 })[0]).filter(Boolean);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-typed-own-'));
+  const log = join(dir, 'radiance.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    t0 + ',session,,,bench-probe,10,,,,probe=v10;boot_bytes=' + boot.bytes + ';boot_mtime_ms=' + Math.floor(boot.mtimeMs / 1000) * 1000,
+    (t0 + 500) + ',snap,Tester,,,,,,,level=25;key=k1',
+    (t0 + 500) + ',snap_gear,Tester,,Staff_Craft,,,,,upgrade=0;rarity=Legendary;level=25',
+    ...armour.map((g) => (t0 + 500) + ',snap_gear,Tester,,' + g.item.id + ',,,,,upgrade=0;rarity=' + g.rarity + ';level=25'),
+    ...rows,
+    '',
+  ].join('\n'));
+  const bench = (...args) => spawnSync(process.execPath,
+    [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Mage', '--capture', log, '--target', 'Dummy', ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
+  const run = bench('--json');
+  let j = null; try { j = JSON.parse(run.stdout); } catch { j = null; }
+  const mix = (j?.stateMixes ?? []).find((m) => m.kind === 'control' && m.ccType === 'Slow');
+  const line = (id) => mix?.lines?.find((x) => x.id === id) ?? null;
+  ok('the ledger names the rider that asks for a Slow, read off the slow the build lands',
+    run.status === 0 && mix?.name === slowRd.name && (mix.statuses ?? []).length > 0, JSON.stringify(mix ?? run.stderr.slice(-300)));
+  ok('a line whose hits land inside a Slow of its own is \'own\' under it: Blazing Beam\'s, its Blast at rank 3',
+    line(typed[0])?.own === true, JSON.stringify(line(typed[0])));
+  ok('...and a line whose own control is of another type is not: it carries the fight\'s count of the Slow at its hits',
+    line(other[0])?.own === false && line(other[0]).hits > 0 && Number.isFinite(line(other[0]).under) && line(other[0]).under <= line(other[0]).hits,
+    JSON.stringify(line(other[0])));
+  const printed = bench().stdout.split('\n').find((x) => /^ {2}model \/ window: /.test(x)) ?? '';
+  const a = line(typed[0]), b = line(other[0]);
+  ok('...as the ledger prints them', !!a && !!b && printed.includes(`${a.name} own /`) && !printed.includes(`${b.name} own`)
+    && printed.includes(`${b.name} ${+b.under.toFixed(1)} of ${+b.hits.toFixed(1)}`), printed);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
 // --- a given window with nothing in it ---------------------------------------------
 // --since 1 --until 2 used to print a whole ledger and exit 0: the window
 // dated from the numbers typed ("1970 ... written before this boot was
