@@ -15816,6 +15816,60 @@ if (on) try {
     ok('a new column on a merchant row is a new shape, and not reviewed - read as a mention until somebody reads it', gshape?.reviewed === false && gshape.readAs === 'mention',
       JSON.stringify(gshape));
 
+    // ...and the same column TYPED BY A CUSTOM TYPE (9:), the way the data
+    // already names an item as an objective's target - ObjectiveTarget's
+    // Item(i:6:item): walked through the case it holds, as a shape of its own.
+    // A case the type does not have is skipped, a Dynamic case's own target
+    // followed; a dynamic column (16) is typed by nothing, and an id in it is
+    // a shape never reviewed - an empty string none (a loot table may have
+    // the id "").
+    const objType = cdb.customTypes.get('ObjectiveTarget');
+    const itemCase = objType?.cases.findIndex((c) => c.name === 'Item') ?? -1;
+    const dynCase = objType?.cases.findIndex((c) => c.name === 'Dynamic' && c.args?.[0]?.typeStr === '9:ObjectiveTarget') ?? -1;
+    ok('premise: the data\'s ObjectiveTarget names an item in its Item case, and nests a target in its Dynamic case',
+      itemCase >= 0 && objType.cases[itemCase].args?.[0]?.typeStr === '6:item' && dynCase >= 0, JSON.stringify(objType?.cases.map((c) => c.name)));
+    if (itemCase >= 0 && dynCase >= 0) {
+      const offersShop = withSheets('gear-offers', [
+        { ...elementProps, columns: [...elementProps.columns, { name: 'gearOffers', typeStr: '8', opt: true }, { name: 'gearNote', typeStr: '16', opt: true }] },
+        { name: 'element@props@gearOffers', columns: [{ name: 'what', typeStr: '9:ObjectiveTarget' }, { name: 'price', typeStr: '3' }], lines: [] },
+      ], []);
+      const offerRow = (id, props) => ({
+        sheet: 'element', row: { id, texts: { name: `Synthetic ${id}` }, props }, pak: 'synthetic',
+        file: 'Level/World/Synthetic.dat/gameplayData/synthetic.prefab', level: 'Level/World/Synthetic.dat', instanceOf: null,
+      });
+      const crec = acquisitionRecord(offersShop, {
+        levelFiles: {
+          ...asRead,
+          rows: [...asRead.rows,
+            offerRow('SynthGearOffers', { gearOffers: [{ what: [itemCase, anyItem], price: 100 }, { what: [objType.cases.length + 5, anyItem], price: 1 }] }),
+            offerRow('SynthNestedOffer', { gearOffers: [{ what: [dynCase, [itemCase, anyItem], [0]], price: 100 }] }),
+            offerRow('SynthDynamicNote', { gearNote: { stock: [anyItem, ''] } }),
+            offerRow('SynthEmptyNote', { gearNote: '' }),
+          ],
+        },
+      });
+      const cshape = crec.shapes.find((s) => s.key === 'prefab element.props.gearOffers[].what.Item.i -> item');
+      ok('a column typed by a custom type is walked through the case it holds: a new shape, not reviewed, read as a mention',
+        cshape?.reviewed === false && cshape.readAs === 'mention' && cshape.refs === 1 && cshape.ids === 1, JSON.stringify(cshape));
+      ok('...a case the type does not have is passed over, not thrown on, and a Dynamic case\'s own target is followed',
+        !!crec.shapes.find((s) => s.key === 'prefab element.props.gearOffers[].what.Dynamic.o.Item.i -> item' && !s.reviewed));
+      const dshape = crec.shapes.find((s) => s.key === 'prefab element.props.gearNote (dynamic) -> item');
+      ok('an id in a dynamic column is a shape of its own, read as "dynamic" and never reviewed - and an empty string is no id',
+        dshape?.reviewed === false && dshape.readAs === 'dynamic' && dshape.refs === 1 && !crec.shapes.some((s) => /gearNote.*-> lootTable$/.test(s.key)), JSON.stringify(dshape));
+      // The search does not take either for a source: a mention.
+      const crow = crec.items[anyItem];
+      ok('...and neither is a source of what it names', crow?.state === rec.items[anyItem]?.state && JSON.stringify(crow?.kinds) === JSON.stringify(rec.items[anyItem]?.kinds),
+        JSON.stringify([crow, rec.items[anyItem]]));
+    }
+    // Which sheets the source reader walks, read off the same schema: one whose
+    // custom-typed column can name an item counts (the `objective` sheet's
+    // ObjectiveTarget, on build 26790459).
+    const { referenceSheets } = await import('../src/sources.mjs');
+    const customReach = [...cdb.sheets.keys()].filter((n) => !n.includes('@')
+      && [...cdb.sheets].some(([sub, s]) => (sub === n || sub.startsWith(`${n}@`)) && (s.columns ?? []).some((c) => c.typeStr === '9:ObjectiveTarget')));
+    ok('a sheet whose custom-typed column can name an item is one the source reader walks', customReach.length > 0
+      && customReach.every((n) => referenceSheets(cdb).has(n)), `${customReach.join(', ')} | ${[...referenceSheets(cdb)].join(', ')}`);
+
     // A column a merchant's line carries and the shop code does not read.
     ok('the columns of a merchant\'s line the client\'s shop code reads are its own, and the rest are named', Object.keys(rec.offerColumns).includes('element@props@shop')
       && rec.offerColumns['element@props@shop'].unread.every((c) => !['item', 'lootTable', 'amount', 'cost', 'conds'].includes(c)),
@@ -23030,6 +23084,37 @@ if (on) try {
   });
   const vw = workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(vendor)), vendor).find((w) => w.id === 'cdb gearVendor.stock[].item -> item');
   ok('a sheet the data did not have, naming an item, is "a new way to obtain items" end to end', vw?.needs === 'model' && /a new way to obtain items/.test(vw.why), JSON.stringify(vw));
+
+  // ...and so is a merchant column typed by a CUSTOM TYPE, the way the data
+  // already names an item as an objective's target (ObjectiveTarget's Item
+  // case): a level-file row holding one, walked through its case.
+  const objType = cdb.customTypes.get('ObjectiveTarget');
+  const itemCase = objType?.cases.findIndex((c) => c.name === 'Item') ?? -1;
+  if (itemCase >= 0 && real.read?.levels) {
+    const { readPrefabRows, acquisitionPrint, buildSources } = await import('../src/sources.mjs');
+    const elementProps = cdb.sheets.get('element@props');
+    const cols = [
+      { ...elementProps, columns: [...elementProps.columns, { name: 'gearOffers', typeStr: '8', opt: true }] },
+      { name: 'element@props@gearOffers', columns: [{ name: 'what', typeStr: '9:ObjectiveTarget' }, { name: 'price', typeStr: '3' }], lines: [] },
+    ];
+    const typed = Object.create(cdb, {
+      sheets: { value: new Map([...cdb.sheets, ...cols.map((s) => [s.name, s])]) },
+      raw: { value: cdb.raw },
+      _byId: { value: new Map() },
+      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-gear-offers` } },
+    });
+    const asRead = readPrefabRows(cdb.meta.game, { named: buildSources(cdb).code.paks });
+    const levelFiles = {
+      ...asRead,
+      rows: [...asRead.rows, {
+        sheet: 'element', row: { id: 'SynthGearOffers', texts: { name: 'Synthetic custom-typed shop' }, props: { gearOffers: [{ what: [itemCase, anyItem], price: 100 }] } },
+        pak: 'synthetic', file: 'Level/World/Synthetic.dat/gameplayData/synthetic.prefab', level: 'Level/World/Synthetic.dat', instanceOf: null,
+      }],
+    };
+    const tw = workOf(acquisitionPrint(acquisitionRecord(typed, { levelFiles }))).find((w) => w.id === 'prefab element.props.gearOffers[].what.Item.i -> item');
+    ok('a merchant column typed by a custom type, naming an item, is "a new way to obtain items" - model work', tw?.kind === 'acquisition-shape-added' && tw.needs === 'model'
+      && /a new way to obtain items/.test(tw.why), JSON.stringify(tw));
+  }
 
   // UNREAD SHEETS. A sheet outside SHEETS that the source reader walks for an
   // item or a loot table is not "nothing reads" - held to the walk's own

@@ -1717,7 +1717,12 @@ export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
   for (const k of out.shapes.added) {
     const as = asOf(newA.shapes[k]);
     const n = countOf(newA.shapes[k]);
-    if (/\(unreviewed\)$/.test(as)) {
+    if (/^dynamic\b/.test(as)) {
+      // A dynamic column is typed by nothing: the search keeps its ids as
+      // mentions and follows none of them.
+      work('acquisition-shape-added', k, 'model', `a dynamic column (typed by nothing) now holds ${n} ${target(k)} id${n === 1 ? '' : 's'} at this path - `
+        + 'the search keeps each as a mention and follows none: read the code that uses the column, and give it a reader if it hands items out');
+    } else if (/\(unreviewed\)$/.test(as)) {
       work('acquisition-shape-added', k, 'model', `a new way to obtain items: rows now name ${n} ${target(k)}${n === 1 ? '' : 's'} at this path, `
         + `and the search reads it as "${as.replace(/ \(unreviewed\)$/, '')}" by a rule nobody has checked against the game's code for it - read the code that uses the column, then list the shape in sources.mjs REVIEWED`);
     } else {

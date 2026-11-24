@@ -408,7 +408,10 @@ function columnDef(cdb, sheetName, col) {
 /**
  * visit(targetSheet, value, path, holder, holderSheet) for every reference
  * column in a row - `holderSheet` is the (nested) sheet the column belongs to,
- * `element@props@shop` for a shop line's item.
+ * `element@props@shop` for a shop line's item. Every column kind that can
+ * hold an id is walked: a reference (6:), a list (8) and an object (17) of
+ * columns, a custom type (9:, walkCustom) and a dynamic value (16, offered as
+ * the target "(dynamic)" - see walkDynamic).
  */
 function walkRefs(cdb, sheetName, row, visit, path = '') {
   const sheet = cdb.sheets.get(sheetName);
@@ -426,8 +429,47 @@ function walkRefs(cdb, sheetName, row, visit, path = '') {
       if (Array.isArray(v)) v.forEach((x, i) => walkRefs(cdb, r.sub, x, visit, `${p}[${i}]`));
     } else if (t === '17') {
       walkRefs(cdb, r.sub, v, visit, p);
+    } else if (t.startsWith('9:')) {
+      walkCustom(cdb, t.slice(2), v, (target, value, at) => visit(target, value, at, row, sheetName), p);
+    } else if (t === '16') {
+      walkDynamic(v, (s) => visit('(dynamic)', s, `${p} (dynamic)`, row, sheetName));
     }
   }
+}
+
+// A CUSTOM-TYPE value (`9:<Type>`) is stored `[caseIndex, ...args]`, each
+// argument typed by its case in cdb.customTypes - the data's ObjectiveTarget
+// names an item as `Item(i:6:item)`, the target of an achievement's or a
+// dialog goal's objective. Its item and loot-table arguments are references
+// like any column's, at `<column>.<Case>.<argument>`; an argument of another
+// custom type is followed (ObjectiveTarget.Dynamic holds an ObjectiveTarget),
+// a few levels deep at most. A unit argument is NOT visited: an objective
+// that names a unit does not place it, and the unit's levels (heroicOf) are
+// read off the spawners alone. A case the type does not have is skipped and
+// never thrown on - a throw here takes the whole acquisition record with it.
+function walkCustom(cdb, typeName, value, visit, path, depth = 0) {
+  if (depth > 8 || !Array.isArray(value) || !value.length) return;
+  const c = cdb.customTypes?.get(typeName)?.cases?.[value[0]];
+  if (!c) return;
+  (c.args ?? []).forEach((a, i) => {
+    const v = value[i + 1];
+    if (v == null) return;
+    const t = String(a?.typeStr ?? '');
+    const p = `${path}.${c.name}.${a?.name ?? i}`;
+    if (t === '6:item' || t === '6:lootTable') {
+      if (typeof v === 'string' && v) visit(t.slice(2), v, p);
+    } else if (t.startsWith('9:')) walkCustom(cdb, t.slice(2), v, visit, p, depth + 1);
+  });
+}
+
+// A DYNAMIC value (`16`) is whatever JSON its row writes, typed by nothing.
+// Every non-empty string in it is offered to the visitor, which alone knows
+// whether it equals an id - not an empty one: a loot-table row of build
+// 26790459 has the id "", and 41 dynamic values there are "".
+function walkDynamic(v, visit, depth = 0) {
+  if (typeof v === 'string') { if (v) visit(v); return; }
+  if (depth > 8 || !v || typeof v !== 'object') return;
+  for (const x of Array.isArray(v) ? v : Object.values(v)) walkDynamic(x, visit, depth + 1);
 }
 
 const graphCache = new Map();
@@ -697,12 +739,31 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
     } else if (Array.isArray(v)) { for (const x of v) noteScript(x, store, sheet); }
     else if (v && typeof v === 'object') { for (const k of Object.keys(v)) noteScript(v[k], store, sheet); }
   };
+  // A DYNAMIC column's string that equals an id (walkDynamic): nothing types
+  // the column, so it is its own shape - "<path> (dynamic)", never reviewed -
+  // and a MENTION: enough to stop this reader calling the row or the table
+  // dead, never a way to obtain either.
+  const dynamicMentions = new Map();   // lootTable id -> where a dynamic column names it
+  const noteDynamic = (store, sheet, value, path, holderSheet, ref) => {
+    if (items.has(value) && !(sheet === 'item' && value === ref.id)) {
+      tally(store, sheet, 'item', value, path, holderSheet);
+      push(itemRefs, value, { ...ref, path, gives: false });
+    }
+    if (tables.has(value)) {
+      tally(store, sheet, 'lootTable', value, path, holderSheet);
+      if (!dynamicMentions.has(value)) dynamicMentions.set(value, `${sheet} ${ref.id ?? '(unnamed)'} ${path}`);
+    }
+  };
 
   for (const sheet of cdb.raw.sheets) {
     if (sheet.name.includes('@')) continue;
     if (sheet.name !== 'lootTable') for (const row of sheet.lines ?? []) noteScript(row, 'cdb', sheet.name);
     for (const row of sheet.lines ?? []) {
       walkRefs(cdb, sheet.name, row, (target, value, path, holder, holderSheet) => {
+        if (target === '(dynamic)') {
+          noteDynamic('cdb', sheet.name, value, path, holderSheet, { where: 'cdb', sheet: sheet.name, id: row.id ?? null });
+          return;
+        }
         tally('cdb', sheet.name, target, value, path, holderSheet);
         // lootTable -> lootTable nesting and lootTable -> item lines are the
         // graph itself, read below; craft outputs are their own source kind.
@@ -904,6 +965,7 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
         }
       }
       walkRefs(cdb, r.sheet, r.row, (target, value, path, holder, holderSheet) => {
+        if (target === '(dynamic)') { noteDynamic('prefab', r.sheet, value, path, holderSheet, at); return; }
         tally('prefab', r.sheet, target, value, path, holderSheet);
         if (merchant && SHOP_PATH.test(path)) return;
         if (target === 'lootTable' && tables.has(value)) push(tableRefs, value, { ...at, path });
@@ -1056,6 +1118,9 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
       if (scriptMentions.has(id)) {
         res.known = false;
         res.why.push('a script mentions it, and what a script does with a loot table is not read');
+      } else if (dynamicMentions.has(id)) {
+        res.known = false;
+        res.why.push(`a dynamic column names it (${dynamicMentions.get(id)}), and what reads that column is not read`);
       } else res.why.push('no unit, item, loot table, level file, script or compiled function in this install names it');
     }
     stack.delete(id);
@@ -1440,7 +1505,24 @@ const REVIEWED = new Set([
   'prefab element.dialog[].choices[].visibleConds.carryItems[].kind -> item',
   ...['back', 'bodyArmor', 'boots', 'gloves', 'helmet', 'offhandWeapon', 'pants', 'shoulders', 'weapon', 'weapon2']
     .map((slot) => `prefab element.props.npc.npcGear.${slot} -> item`),
+  // An objective's target, ObjectiveTarget.Item (a custom-type column): what
+  // an achievement counts, or what a dialog's goal takes from the player -
+  // never handed out. Read on build 26790459: st.player.Progress.
+  // getObjectiveProgress@9407 counts it (the collection's copy, ops 410-420;
+  // what the loadout holds, ops 621-635; a currency earned or spent, ops
+  // 491-511); ent.Element.implAuthDialogChoice@7640 takes a goal's "ItemGive"
+  // objectives as the choice's price (its closure fn@35685, ops 36-59, and
+  // ops 143-163, the transaction's exports); $HText.objectiveTargetId@23256
+  // names one in a text as "[<id>]" (ops 37-46); $DataCache.
+  // getDynamicObjectiveTargets@21279 logs a Dynamic one as a target it does not
+  // handle (ops 37-56). The runtime target of src/st/Objective.hx has no Item
+  // case at all (st.Objective.getTargetName@23299).
+  'cdb ach.objectives[].targets[].ref.Item.i -> item',
+  'prefab element.dialog[].choices[].props.goal.objectives[].target.Item.i -> item',
 ]);
+
+// A shape whose path ends so is a dynamic column's (walkDynamic).
+const DYNAMIC_PATH = / \(dynamic\)$/;
 
 /** The key of a shape: store, sheet and the path with its indices stripped. */
 export function shapeKey(store, sheet, path, target) {
@@ -1454,11 +1536,13 @@ export function shapeKey(store, sheet, path, target) {
  * referrer is alive), the `loot-graph` itself, `gives` (hands the item over),
  * `craft` (a recipe's output), a `mention` (wired to it, handing nothing
  * over), or a table a `script` or the compiled `code` names (never proof, and
- * enough to stop a table being called dead).
+ * enough to stop a table being called dead), or a `dynamic` column's value
+ * that equals an id (typed by nothing: a mention, and never reviewed).
  */
 export function readAs({ store, sheet, path, target }) {
   if (store === 'code') return 'code';
   if (path === '(script)') return 'script';
+  if (DYNAMIC_PATH.test(path)) return 'dynamic';
   if (store === 'prefab' && sheet === 'element' && /^props\.(?:shop|shopList)\[\]\./.test(path)) {
     return /\.cost\[\]\.kind$/.test(path) ? 'price' : 'offer';
   }
@@ -1523,7 +1607,8 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null } = {}
   };
   const shapes = src.shapes().map((s) => ({
     key: s.key, store: s.store, sheet: s.sheet, path: s.path, target: s.target,
-    readAs: readAs(s), reviewed: REVIEWED.has(s.key) || s.store === 'code' || s.path === '(script)',
+    // A dynamic column's shape is never reviewed: nothing types what it holds.
+    readAs: readAs(s), reviewed: !DYNAMIC_PATH.test(s.path) && (REVIEWED.has(s.key) || s.store === 'code' || s.path === '(script)'),
     refs: s.refs, ids: s.ids.size, holderSheet: s.holderSheet,
   })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   // The schema of every sheet an offer's columns sit in, nested ones too, and
@@ -1613,8 +1698,9 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null } = {}
 // it - each shape by what it is read as, each offer by a hash, each
 // stat-bearing row by its state, levels and source kinds. `v` is the
 // version of this reader: a record another version wrote is not diffed
-// (what moved would be the reader, not the game).
-const ACQUISITION_VERSION = 1;
+// (what moved would be the reader, not the game). 2: custom-type and
+// dynamic columns are walked too (a v1 record would read their shapes as new).
+const ACQUISITION_VERSION = 2;
 export function acquisitionPrint(rec) {
   if (!rec) return null;
   const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
@@ -1670,10 +1756,24 @@ export function acquisitionPrintOf(cdb) {
 /**
  * The top-level sheets whose columns - nested and borrowed ones included - can
  * name an item or a loot table: every sheet buildSources walks for a source,
- * read off the schema the way walkRefs reads it. Outside the sheets the drift
- * fingerprint tracks row by row, these are not "sheets nothing reads".
+ * read off the schema the way walkRefs reads it (a custom type counts when one
+ * of its cases, nested types included, has an item or a loot-table argument -
+ * walkCustom). Outside the sheets the drift fingerprint tracks row by row,
+ * these are not "sheets nothing reads".
  */
 export function referenceSheets(cdb) {
+  const typeReaches = (typeName, seen) => {
+    if (seen.has(`9:${typeName}`)) return false;
+    seen.add(`9:${typeName}`);
+    for (const c of cdb.customTypes?.get(typeName)?.cases ?? []) {
+      for (const a of c.args ?? []) {
+        const t = String(a?.typeStr ?? '');
+        if (t === '6:item' || t === '6:lootTable') return true;
+        if (t.startsWith('9:') && typeReaches(t.slice(2), seen)) return true;
+      }
+    }
+    return false;
+  };
   const reaches = (sheetName, seen) => {
     if (seen.has(sheetName)) return false;
     seen.add(sheetName);
@@ -1683,6 +1783,7 @@ export function referenceSheets(cdb) {
       const t = r.def.typeStr ?? '';
       if (t === '6:item' || t === '6:lootTable') return true;
       if ((t === '8' || t === '17') && reaches(r.sub, seen)) return true;
+      if (t.startsWith('9:') && typeReaches(t.slice(2), new Set())) return true;
     }
     return false;
   };
