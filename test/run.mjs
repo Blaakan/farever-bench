@@ -7506,6 +7506,40 @@ if (on) try {
   ok('...and the infusion rider hears none of it, as when the reader refused it', !crit.v && crit.r.events['status-apply'] === 0, JSON.stringify(crit.r.events));
 } catch (e) { crashed(e); }
 
+// --- ...at the two edges of its chance --------------------------------------
+// The count is keyed on what the debuff is, not on where its chance lands: a
+// cast certain to crit takes the certain path for the debuff itself, and the
+// rider still hears none of it; a debuff at a chance of nothing never lands,
+// and is not heard. Both read on the schedule of the group above.
+group('an infusion fed by a debuff landed at a chance hears none behind a crit even at a crit chance of 1, and none at a chance of nothing');
+if (on) try {
+  const P = (id, cooldown, type = 'ClassSkill') => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [] });
+  const venom = {
+    status: 'V', name: 'V', from: 'Set', fromName: 'Set', to: 'Target', on: 'status-apply', chance: 1, source: 'infusion',
+    duration: 6, tick: 2, stacks: 5, scaleByStacks: true, types: ['Debuff'], prof: P('V', 0),
+  };
+  const D = (trigger) => ({ from: 'Applier', status: 'D', name: 'D', stacks: 1, duration: 6, types: ['Debuff'], to: 'Target', affixes: [], trigger });
+  const run = (trigger, { hits = 1, critChance = 0 } = {}) => {
+    const seen = [];
+    const r = simulate({
+      rotation: { active: [{ prof: P('Applier', 4, 'WeaponSkill'), source: 't', applies: { self: [], target: [D(trigger)] } }], filler: [], triggered: [], passive: [], dots: [venom], unmodelled: [], runes: [], rank: 3 },
+      cast: (prof, st) => {
+        if (prof.id === 'Applier') seen.push((st?.target ?? []).filter((x) => x.status === 'D').reduce((n, x) => n + (x.stacks ?? 1), 0));
+        return { damage: 10, heal: 0, shield: 0, hits };
+      },
+      dotOutput: () => ({ damage: 1, heal: 0 }), fight: 40, critChance,
+    });
+    return { r, seen, v: r.lines.find((x) => x.id === 'V') };
+  };
+  const sure = run({ on: 'cast', chance: 1, per: 'instance', critGated: true }, { hits: 2, critChance: 1 });
+  ok('(a debuff behind a crit of a cast certain to crit stands whole at every press after the first)',
+    sure.seen.length > 3 && sure.seen.slice(2).every((x) => x === 1), sure.seen.join());
+  ok('...and the infusion rider hears none of it, as at any other crit chance', !sure.v && sure.r.events['status-apply'] === 0, JSON.stringify(sure.r.events));
+  const never = run({ on: 'cast', chance: 0, per: 'cast' });
+  ok('(a debuff at a chance of nothing never stands)', never.seen.length > 3 && never.seen.every((x) => x === 0), never.seen.join());
+  ok('...and the infusion rider hears none of it', !never.v && never.r.events['status-apply'] === 0, JSON.stringify(never.r.events));
+} catch (e) { crashed(e); }
+
 // --- cooldown a talent hands to a skill the fight may not cast ---------------
 // What seconds off a cooldown are worth is the casts they buy. Prosecutor
 // names Judgment, and Judgment is pressed for the prayers it releases - with

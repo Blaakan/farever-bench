@@ -6142,7 +6142,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'on one standing (`hasStatus`) see such a debuff as standing whenever any share of it does. ' +
            'What it counts as a status LANDED is not the roll\'s: an infusion that rides the statuses you ' +
            'land (Hive Venom) hears such a debuff once a cast, as it did before the chance was read, and ' +
-           'not at all behind a crit of the cast\'s own (refused then) - every reader of that count is an ' +
+           'not at all behind a crit of the cast\'s own (refused then), whatever the crit chance, nor at a ' +
+           'chance of nothing, which never lands - every reader of that count is an ' +
            'infusion\'s, and the roll moves none. Fed the share that at least one petal lands instead, ' +
            'Hive Venom on an Ipheion Mage read 21.2 a second where it reads 27.1 (the mean of 200 rolled ' +
            'fights, build 26790459). The game\'s own count is the chance on each instance that raises the hook, as a ' +

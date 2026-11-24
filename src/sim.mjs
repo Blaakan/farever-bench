@@ -2822,26 +2822,29 @@ function runFight(spec) {
         if (foeRefuses?.has(d.status)) continue;
         // ...and one its script lands at a chance is landed at it (`foeRoll`).
         const p = (d.trigger?.chance ?? 1) * (d.trigger?.critGated ? critChance : 1);
+        // What it counts as a status LANDED (`foeApplied`) stays what it was
+        // before the fight read the chance: one application a cast, and none
+        // for a debuff behind a crit of the cast's own, which the reader
+        // refused then - whatever the crit chance, so a cast certain to crit
+        // hears none either. Every reader of that count is an infusion's
+        // (Hive Venom's rider on the statuses you land, a counter of one
+        // named status: infusion.mjs builds them all), and nothing about an
+        // infusion moves for the roll. The share that stands is the roll's.
+        // (The game's count is the chance on each instance that raises the
+        // hook, as `put` counts a rolled dot - Ravenous Sprout 3 x 0.45 =
+        // 1.35 a Scatterbloom; the share at least one lands, 0.83, is
+        // neither. Taking the game's count moves an infusion line, which is
+        // the user's call: the audit's entry on this debuff says so.) A debuff
+        // whose chance is nothing never lands, and is not heard.
+        const heard = !d.trigger?.critGated && p > 0;
         if (p < 1) {
           foeRoll(d, at, p, hits);
-          // What it counts as a status LANDED (`foeApplied`) stays what it
-          // was before the fight read the chance: one application a cast,
-          // and none for a debuff behind a crit of the cast's own, which the
-          // reader refused then. Every reader of that count is an infusion's
-          // (Hive Venom's rider on the statuses you land, a counter of one
-          // named status: infusion.mjs builds them all), and nothing about an
-          // infusion moves for the roll. The share that stands is the roll's.
-          // (The game's count is the chance on each instance that raises the
-          // hook, as `put` counts a rolled dot - Ravenous Sprout 3 x 0.45 =
-          // 1.35 a Scatterbloom; the share at least one lands, 0.83, is
-          // neither. Taking the game's count moves an infusion line, which is
-          // the user's call: the audit's entry on this debuff says so.)
-          if (!d.trigger?.critGated) foeApplied(d.status, 1, at);
+          if (heard) foeApplied(d.status, 1, at);
           continue;
         }
         upFoe.set(d, at + (d.duration > 0 ? d.duration : fight));
         stateDirty = true;
-        foeApplied(d.status, 1, at);
+        if (heard) foeApplied(d.status, 1, at);
       }
     };
     // A DEBUFF A CAST LANDS AT A CHANCE - a roll in its script, or a crit of
