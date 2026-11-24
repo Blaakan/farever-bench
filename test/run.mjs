@@ -22957,6 +22957,38 @@ if (on) try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
+// A combat log names its build by the hash of the hlboot.dat it was written on
+// (its session row's `build`), never by a file on this machine, and `bench
+// verify` holds that hash to the installed one. The two tools did not hand the
+// installed hash over, so a log of this very build "cannot be placed on a
+// build" - "the installed hlboot.dat is not hashed here".
+group('capture: the timing audit and the hook coverage hold a log that names its build by hash to the installed hlboot.dat');
+if (on) try {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const game = cdb.meta.game;
+  const sha = String(cdb.meta.bootSha ?? '');
+  const HEADER = 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra';
+  const swing = cdb.lines('skill').find((s) => /_Base_Attack$/.test(s.id))?.id;
+  const dir = mkdtempSync(join(tmpdir(), 'bench-tool-era-sha-'));
+  const run = (tool, argv) => spawnSync(process.execPath, [join(repoRoot, 'tools', tool), ...argv, '--game', game], { encoding: 'utf8' });
+  const said = new RegExp(`capture: recorded on this build \\(the farever-combat-log header names the installed hlboot\\.dat, sha256 ${sha.slice(0, 12)}\\)`);
+  // The session row a combat log's rows open on (combatlog.mjs captureRows), in a probe-shaped file - what the audit reads.
+  const t0 = Date.now() - 3600e3;
+  const named = join(dir, 'named.csv');
+  writeFileSync(named, [HEADER, `${t0},session,,,farever-combat-log,,,,,probe=farever-combat-log;boot=unreadable;build=${sha};presses=1`,
+    ...Array.from({ length: 5 }, (_, i) => `${t0 + 1000 * (i + 1)},inflict,Tester,Dummy#1,${swing},10,0,,,affinity=Physical;hits=1`), ''].join('\n'));
+  const a = run('timing-audit.mjs', ['Tester', '--capture', named]);
+  ok('timing-audit.mjs: rows whose session row names the installed hlboot.dat by hash are said to be this build\'s',
+    /^[0-9a-f]{64}$/.test(sha) && !!swing && a.status === 0 && said.test(a.stdout), `exit ${a.status}: ${String(a.stdout).slice(0, 400)}${a.stderr}`);
+  // ...and the log itself, which the hook coverage reads through the capture reader.
+  const log = join(dir, 'fight.jsonl');
+  writeFileSync(log, combatLogFixture({ mutate: (h) => { h.source.bootSha256 = sha; } }).text);
+  const b = run('hook-coverage.mjs', ['--source', 'Tester', '--capture', log]);
+  ok('hook-coverage.mjs: a combat log whose header names the installed hlboot.dat is said to be this build\'s',
+    b.status === 0 && said.test(b.stdout) && !/not hashed here/.test(b.stdout), `exit ${b.status}: ${String(b.stdout).slice(0, 400)}${b.stderr}`);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
 // --- whose figures the RATE entry quotes -----------------------------------------
 // The audit's RATE entry quoted the Rogue's rate against the 2026-10-13 rows
 // as the model stood before the hotfixes (528.5 where the tree in hand counts

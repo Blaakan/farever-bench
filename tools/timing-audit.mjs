@@ -94,8 +94,9 @@ if (!events.length) {
   process.exit(1);
 }
 
-// Which build those rows were recorded on, before anything is judged by them.
-const era = captureEra({ sessionRows, from: firstTs, to: lastTs, boot: bootFacts(game) });
+// Which build those rows were recorded on, before anything is judged by them
+// (a session row that names its build by hlboot.dat hash is held to this one's).
+const era = captureEra({ sessionRows, from: firstTs, to: lastTs, boot: bootFacts(game), bootSha: engine.meta.bootSha });
 console.log(capture);
 if (era.onThisBuild === true) console.log(`capture: ${era.reason}`);
 else {
