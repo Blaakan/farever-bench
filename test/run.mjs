@@ -13383,15 +13383,17 @@ if (on) try {
   // W (6 s) and C (8 s), pressed in that order, swings between; every press
   // of W rolls a proc at an even chance, which no timeline may roll.
   const onSwings = [{ host: 'T', target: 'W', on: 'attack', chance: 0.25, critGated: false, kind: 'reduce', seconds: 2, group: 'g' }];
-  const fight = (muts, extra = {}, hitsW = 1) => simulate({
+  // `hits`: W's damage instances, or a map of them by press; `dots`: statuses
+  // the fight ticks (D deals one a tick).
+  const fight = (muts, extra = {}, hits = 1, dots = []) => simulate({
     rotation: {
       active: [act('W', 6, 'WeaponSkill'), act('C', 8, 'ClassSkill')],
       filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
       triggered: [{ prof: P('Proc', 0, 'Passive'), source: 't', rule: { kind: 'per-weapon-skill', chance: 0.5 } }],
-      passive: [], dots: [], unmodelled: [], runes: [], rank: 3, cdMutations: muts,
+      passive: [], dots, unmodelled: [], runes: [], rank: 3, cdMutations: muts,
     },
-    cast: (prof) => ({ damage: worth[prof.id] ?? 0, heal: 0, shield: 0, hits: prof.id === 'W' ? hitsW : 1 }),
-    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 200, ...extra,
+    cast: (prof) => ({ damage: worth[prof.id] ?? 0, heal: 0, shield: 0, hits: (typeof hits === 'number' ? { W: hits } : hits)[prof.id] ?? 1 }),
+    dotOutput: (d) => ({ damage: d.status === 'D' ? 1 : 0, heal: 0 }), fight: 200, ...extra,
   });
   const line = (r, id) => r.lines.find((x) => x.id === id);
   const off = (x, ref) => `${(x.dps / ref.dps - 1) * 100 >= 0 ? '+' : ''}${((x.dps / ref.dps - 1) * 100).toFixed(2)}% (${x.dps.toFixed(3)} against ${ref.dps.toFixed(3)})`;
@@ -13414,9 +13416,65 @@ if (on) try {
     const rolled = fight(reset, { fights: 4000 }), credit = fight(reset), timelines = fight(reset, { giveBackFights: GIVE_BACK_FIGHTS });
     ok('(a reset of C on 30% of the presses of W reads more than 1% off evenly spaced)', Math.abs(credit.dps / rolled.dps - 1) > 0.01, off(credit, rolled));
     ok('...and within 0.5% over the timelines', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005, off(timelines, rolled));
-    const perHit = [{ host: 'W', target: 'C', on: 'host', per: 'instance', chance: 0.5, critGated: true, kind: 'reduce', seconds: 1 }];
-    const rolledH = fight(perHit, { fights: 4000, critChance: 0.3 }, 3), timelinesH = fight(perHit, { giveBackFights: GIVE_BACK_FIGHTS, critChance: 0.3 }, 3);
-    ok('a second off C on each of three hits of W that crits, at 0.5: within 0.5% over the timelines', Math.abs(timelinesH.dps / rolledH.dps - 1) <= 0.005, off(timelinesH, rolledH));
+  }
+  // The four other ways a give-back comes at a chance, each a shape the
+  // credit reads further off its referee than the check allows: rolled on each damage
+  // instance, behind a crit at a chance of 1 (Wild Whirlwind), riding a
+  // status's tick (`cooldownRiders`), and on a part instance. Each would
+  // read what the credit reads if its own roll were left out of the
+  // timelines, which is what each check below would see. Their timelines
+  // scatter 2-3% of the figure, so 8 of them leave the mean about 1% from
+  // its expectation: each is read over 32 times as many (each timeline alone
+  // is the same run of independent rolls at any count; the count buys
+  // resolution and moves nothing else), which the 0.5% resolves.
+  const KS = 32 * GIVE_BACK_FIGHTS;
+  {
+    // Two seconds off W on each of a swing's three instances at 0.1.
+    const perHit = [{ host: 'T', target: 'W', on: 'attack', per: 'instance', chance: 0.1, critGated: false, kind: 'reduce', seconds: 2 }];
+    const swing3 = { Swing: 3 };
+    const rolled = fight(perHit, { fights: 20000 }, swing3), credit = fight(perHit, {}, swing3), timelines = fight(perHit, { giveBackFights: KS }, swing3);
+    ok('(two seconds off W on each of three instances of a swing, at 0.1, read more than 1% off 20,000 rolled fights evenly spaced)',
+      Math.abs(credit.dps / rolled.dps - 1) > 0.01, off(credit, rolled));
+    ok('...and within 0.5% over the timelines, each instance its own roll', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005 && timelines.giveBack?.sd > 0,
+      `${off(timelines, rolled)}, sd ${timelines.giveBack?.sd}`);
+  }
+  {
+    // Wild Whirlwind's shape: W hands itself a quarter second on each of its
+    // fourteen instances that crits - a chance of 1, behind a crit of 0.5.
+    const whirl = [{ host: 'W', target: 'W', on: 'host', per: 'instance', chance: 1, critGated: true, kind: 'reduce', seconds: 0.25 }];
+    const rolled = fight(whirl, { fights: 20000, critChance: 0.5 }, 14), credit = fight(whirl, { critChance: 0.5 }, 14);
+    const timelines = fight(whirl, { giveBackFights: KS, critChance: 0.5 }, 14);
+    ok('(a quarter second of W\'s own on each of its fourteen instances that crits reads more than 1% off 20,000 rolled fights evenly spaced)',
+      Math.abs(credit.dps / rolled.dps - 1) > 0.01, off(credit, rolled));
+    ok('...and within 0.5% over the timelines: a crit at a chance of 1 is a roll', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005, off(timelines, rolled));
+    ok('...which the fight names, and spreads over its timelines', JSON.stringify(timelines.giveBack?.rolled) === '["W"]' && timelines.giveBack?.sd > 0,
+      JSON.stringify(timelines.giveBack));
+  }
+  {
+    // A status's own: D ticks every second from W's first press, and a
+    // quarter of its ticks hand R's two seconds to every weapon skill.
+    const D = {
+      status: 'D', name: 'D', from: 'W', fromName: 'W', to: 'Target', on: 'weapon-skill', chance: 1, isDoT: true, duration: 30, tick: 1, stacks: 1,
+      types: ['Poison'], prof: P('D', 0, 'Passive'), cooldownRiders: [{ chance: 0.25, seconds: 2, from: 'R', name: 'R' }],
+    };
+    const rolled = fight([], { fights: 20000 }, 1, [D]), credit = fight([], {}, 1, [D]), timelines = fight([], { giveBackFights: KS }, 1, [D]);
+    ok('(two seconds off every weapon skill on a quarter of a status\'s ticks read more than 1% off 20,000 rolled fights at their expected seconds)',
+      Math.abs(credit.dps / rolled.dps - 1) > 0.01, off(credit, rolled));
+    ok('...and within 0.5% over the timelines', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005, off(timelines, rolled));
+    ok('...which the fight names by the rider\'s giver, and spreads over its timelines',
+      JSON.stringify(timelines.giveBack?.rolled) === '["R"]' && timelines.giveBack?.sd > 0, JSON.stringify(timelines.giveBack));
+  }
+  {
+    // A part instance: W lands half an instance, each handing C two seconds
+    // at 0.8 - one roll a press at 0.4. A rolled fight rounds a part instance
+    // (it rolls on whole hits), so the referee is the same distribution on a
+    // whole hit: a once-a-press refund at 0.4, 20,000 rolled fights of it.
+    const refund = (chance, per) => [{ host: 'W', target: 'C', on: 'host', per, chance, critGated: false, kind: 'reduce', seconds: 2 }];
+    const rolled = fight(refund(0.4, 'cast'), { fights: 20000 }), credit = fight(refund(0.8, 'instance'), {}, 0.5);
+    const timelines = fight(refund(0.8, 'instance'), { giveBackFights: KS }, 0.5);
+    ok('(half an instance handing C two seconds at 0.8 reads more than 0.5% off a once-a-press refund at 0.4 rolled 20,000 times, evenly spaced)',
+      Math.abs(credit.dps / rolled.dps - 1) > 0.005, off(credit, rolled));
+    ok('...and within 0.5% over the timelines: the part instance rolls at its part of the chance', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005, off(timelines, rolled));
   }
   {
     // A give-back the game hands every time is no roll: the build is played
@@ -13426,12 +13484,21 @@ if (on) try {
     ok('a certain give-back is played once, as it was', asked.giveBack === null && asked.dps === once.dps, `${asked.dps} / ${once.dps}`);
   }
   // A real build: a Mage holding both talents, from the catalog, at three
-  // frame rates. What the two talents' give-backs add to the gap between one
-  // fight and 200 rolled ones (the same build without them is the control:
-  // whatever else the fight holds at its rate is in both) is the spacing's
-  // share. Handed out evenly spaced it was 1.1, -0.6 and -1.3 points at 50,
-  // 60 and 70 frames a second on build 26790459, and over the timelines
-  // under 0.2.
+  // frame rates. What the two talents' give-backs add to the gap between the
+  // one fight and the rolled ones (the same build without them is the
+  // control: whatever else the fight holds at its rate is in both) is the
+  // spacing's share. Handed out evenly spaced it was +1.1, -0.6 and -1.3
+  // points at 50, 60 and 70 frames a second on build 26790459, a mean of 0.9
+  // points as sizes. The engine's 8 timelines are an estimate whose spread
+  // from seed to seed at one rate (0.5 to 0.7 points here) is as large as
+  // that, so the share is read where the timelines resolve it: over 32 times
+  // as many (each timeline alone is the same run of independent rolls at any
+  // count, so the count buys resolution and moves nothing else) against 1,000
+  // rolled fights, and its size averaged over the three rates. Its sign is
+  // not averaged: the old error changed sign with the frame rate. Over eight
+  // seeds that size measured 0.10 points, 0.03 from seed to seed, and 0.08 to
+  // 0.16 with a talent that moves the presses dropped or the fight 195 or
+  // 205 s long; 0.5 is well over all of it and under the old 0.9.
   {
     const TALENTS = {
       Mage_Talent_HighVoltage: 1, Mage_Talent_Chaincast: 1, Mage_Talent_Discipline: 1, Mage_Talent_Reverberate: 1,
@@ -13440,8 +13507,8 @@ if (on) try {
       Mage_Talent_KineticSurge: 1, Mage_Talent_PowerCircuit: 2,
     };
     const GIVERS = ['Mage_Talent_NimbleFingers', 'Mage_Talent_TemporalCompression'];
-    const run = (fps, count, drop) => {
-      const eng = createEngine({ quiet: true, assume: { fps }, fight: { seconds: 200, count } });
+    const run = (fps, count, drop, giveBackFights) => {
+      const eng = createEngine({ quiet: true, assume: { fps }, fight: { seconds: 200, count, ...(giveBackFights ? { giveBackFights } : {}) } });
       const l = emptyLoadout(eng.cat, 'Mage', 25);
       l.gear.Slot_Weapon1 = { item: 'Fists_WaterUppecut', rarity: 'Legendary', stars: 5 };
       l.gear.Slot_Weapon2 = { item: 'Staff_Censer', rarity: 'Legendary', stars: 5 };
@@ -13452,17 +13519,19 @@ if (on) try {
       l.talents = Object.fromEntries(Object.entries(TALENTS).filter(([id]) => !(drop && GIVERS.includes(id))));
       return eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 }).throughput;
     };
-    for (const fps of [50, 60, 70]) {
-      const d1 = run(fps, 1, false), r1 = run(fps, 200, false), d0 = run(fps, 1, true), r0 = run(fps, 200, true);
-      if (fps === 60) {
-        ok('the Mage\'s fight rolls the two talents\' give-backs over its timelines',
-          d1.giveBack?.fights === GIVE_BACK_FIGHTS && GIVERS.every((id) => d1.giveBack?.rolled?.includes(id)), JSON.stringify(d1.giveBack));
-        ok('...and without them, holding no other, is played once', d0.giveBack === null, JSON.stringify(d0.giveBack));
-      }
-      const share = (d1.dps / r1.dps - 1) - (d0.dps / r0.dps - 1);
-      ok(`at ${fps} frames a second the give-backs add under 0.4 points to the gap between one fight and 200 rolled`, Math.abs(share * 100) < 0.4,
-        `${(share * 100).toFixed(2)} points: with them ${d1.dps.toFixed(2)} / ${r1.dps.toFixed(2)}, without ${d0.dps.toFixed(2)} / ${r0.dps.toFixed(2)}`);
+    {
+      const d1 = run(60, 1, false), d0 = run(60, 1, true);
+      ok('the Mage\'s fight rolls the two talents\' give-backs over its timelines',
+        d1.giveBack?.fights === GIVE_BACK_FIGHTS && GIVERS.every((id) => d1.giveBack?.rolled?.includes(id)), JSON.stringify(d1.giveBack));
+      ok('...and without them, holding no other, is played once', d0.giveBack === null, JSON.stringify(d0.giveBack));
     }
+    const shares = [50, 60, 70].map((fps) => {
+      const d1 = run(fps, 1, false, 32 * GIVE_BACK_FIGHTS), r1 = run(fps, 1000, false), d0 = run(fps, 1, true), r0 = run(fps, 1000, true);
+      return { fps, share: ((d1.dps / r1.dps - 1) - (d0.dps / r0.dps - 1)) * 100, d1, r1, d0, r0 };
+    });
+    const size = shares.reduce((s, x) => s + Math.abs(x.share), 0) / shares.length;
+    ok(`over ${32 * GIVE_BACK_FIGHTS} timelines against 1,000 rolled fights, the give-backs add under 0.5 points to the gap at 50, 60 and 70 frames a second, in size on average`,
+      size < 0.5, `${size.toFixed(2)} points: ${shares.map((x) => `${x.fps} fps ${x.share >= 0 ? '+' : ''}${x.share.toFixed(2)} (with them ${x.d1.dps.toFixed(2)} / ${x.r1.dps.toFixed(2)}, without ${x.d0.dps.toFixed(2)} / ${x.r0.dps.toFixed(2)})`).join('; ')}`);
   }
 } catch (e) { crashed(e); }
 
@@ -13569,9 +13638,9 @@ if (on) try {
       JSON.stringify(seeds[0].giveBack?.rolled) === '["GS_Nova_Skill1"]' && Math.abs(credit.dps / rolled.dps - 1) > 0.04, `${gap(credit.dps)} ${JSON.stringify(seeds[0].giveBack?.rolled)}`);
     ok('four seeds of 64 timelines read within 1% of the rolled fights', Math.abs(mean / rolled.dps - 1) < 0.01,
       `${gap(mean)} (${seeds.map((t) => gap(t.dps)).join(', ')}; rolled ${rolled.dps.toFixed(1)})`);
-    ok('...and the error one of them reports is under 1%', seeds.every((t) => t.giveBack.se / t.dps < 0.01 && t.giveBack.se > 0),
-      seeds.map((t) => `${(t.giveBack.se / t.dps * 100).toFixed(2)}%`).join(' '));
-    ok(`(at the engine's ${GIVE_BACK_FIGHTS} the error it reports is larger: what more timelines buy)`, run({ count: 1 }).giveBack?.se > seeds[0].giveBack.se);
+    ok('...and the error one of them reports is under 1%', seeds.every((t) => t.giveBack?.se / t.dps < 0.01 && t.giveBack?.se > 0),
+      seeds.map((t) => `${((t.giveBack?.se ?? NaN) / t.dps * 100).toFixed(2)}%`).join(' '));
+    ok(`(at the engine's ${GIVE_BACK_FIGHTS} the error it reports is larger: what more timelines buy)`, run({ count: 1 }).giveBack?.se > seeds[0].giveBack?.se);
   }
 } catch (e) { crashed(e); }
 

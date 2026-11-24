@@ -6649,9 +6649,9 @@ function runFight(spec) {
     // ...and those timelines, when it played them: how many, their spread
     // and what they rolled (see "THE COOLDOWNS HANDED BACK ON A ROLL").
     // `se` is the error of their mean as K independent fights would leave it
-    // (sd / sqrt K); stratified as `giveBackDie` deals them, the mean's
-    // spread from seed to seed measured under it (the audit's entry on the
-    // give-backs), so it is an upper estimate.
+    // (sd / sqrt K). Dealt stratified, as `giveBackDie` deals them, the
+    // mean's spread from seed to seed measured at or under it on every build
+    // the audit's entry on the give-backs names, so it is an upper estimate.
     giveBack: backs > 1 ? {
       fights: backs, sd: sd((x) => x.damage) / elapsed, se: sd((x) => x.damage) / elapsed / Math.sqrt(backs),
       rolled: [...new Set([
