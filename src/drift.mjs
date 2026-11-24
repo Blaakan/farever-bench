@@ -3369,9 +3369,14 @@ export function describeSteamRecord(s) {
 }
 
 // What says the install did not move under a run: Steam's build, manifest,
-// state flags and pending state, and the size and time of the two files every
-// hash is of. Taken when the report starts and again before anything is
-// written: a report made while Steam rewrites the folder describes no build.
+// state flags and pending state, and the size and time of every file a hash
+// of the fingerprint is read from - hlboot.dat (bootSha), res.light.pak
+// (data.cdb) and the other archives the level files are read from (res.pak,
+// res.map.pak, res.levels.pak: sources.mjs prefabRecord), which a patch to
+// the levels alone moves. Taken before the first of them is read and again
+// before anything is written: a report made while Steam rewrites the folder
+// describes no build.
+export const MARKED_FILES = ['hlboot.dat', 'res.light.pak', 'res.pak', 'res.map.pak', 'res.levels.pak'];
 export function installMarks(gameDir, identity = null) {
   const stat = (f) => {
     try { const s = statSync(join(gameDir, f)); return `${s.size}:${Math.round(s.mtimeMs)}`; } catch { return null; }
@@ -3379,7 +3384,7 @@ export function installMarks(gameDir, identity = null) {
   const inst = identity?.steam?.installed ?? null;
   return {
     build: inst?.buildid ?? null, manifest: inst?.manifest ?? null, flags: inst?.stateFlags ?? null, pending: !!inst?.updatePending,
-    'hlboot.dat': stat('hlboot.dat'), 'res.light.pak': stat('res.light.pak'),
+    ...Object.fromEntries(MARKED_FILES.map((f) => [f, stat(f)])),
   };
 }
 export function installMoved(before, after) {

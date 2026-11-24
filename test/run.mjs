@@ -22028,10 +22028,19 @@ if (on) try {
     ok('a caller that passes no install is judged on its citations alone, as before', drift.acceptGate({ report: [] }).ok === true && drift.acceptGate({ report: [] }).recorded === undefined);
 
     // What moved: Steam's state and the two files every hash is of.
+    writeFileSync(join(preview.game, 'res.levels.pak'), 'levels');
     const marks = drift.installMarks(preview.game, p);
     utimesSync(join(preview.game, 'hlboot.dat'), new Date('2026-11-24T00:00:00Z'), new Date('2026-11-24T00:00:00Z'));
     ok('the install\'s marks see a rewritten hlboot.dat', drift.installMoved(marks, drift.installMarks(preview.game, p)).join() === 'hlboot.dat'
       && drift.installMoved(marks, marks).length === 0);
+    const marks2 = drift.installMarks(preview.game, p);
+    writeFileSync(join(preview.game, 'res.levels.pak'), 'levels, patched');
+    ok('...and a rewritten level archive - every file a hash of the fingerprint is read from is marked', drift.installMoved(marks2, drift.installMarks(preview.game, p)).join() === 'res.levels.pak'
+      && ['hlboot.dat', 'res.light.pak', 'res.pak', 'res.map.pak', 'res.levels.pak'].every((f) => f in marks2));
+    // The command marks the install before it reads the first of them.
+    const update = /async update\(args\) \{([\s\S]*?)\n  \},\n/.exec(readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8'))?.[1] ?? '';
+    ok('bench update marks the install before it reads data.cdb, so the window an --accept is refused for covers every read', update.indexOf('installMarks(') > 0
+      && update.indexOf('installMarks(') < update.indexOf('loadCdb(') && update.indexOf('installMarks(') < update.indexOf('readHlb('), `${update.indexOf('installMarks(')} / ${update.indexOf('loadCdb(')}`);
 
     // What is recorded, and read back.
     const rec2 = drift.steamRecordOf(p);

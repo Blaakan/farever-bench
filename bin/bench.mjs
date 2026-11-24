@@ -3621,15 +3621,17 @@ const commands = {
     // side that is a report about the wrong build.
     const gameArgv = typeof args.flags.game === 'string' ? ['--game', args.flags.game, ...args._] : args._;
     const game = requireGame(gameArgv);
+    // The install marked before the first file a hash is read from (data.cdb
+    // here, the level archives and hlboot.dat below), so that an --accept can
+    // tell the folder did not move under the report.
+    const marks = installMarks(game, installIdentity(game));
     const cdb = loadCdb({ game, quiet: true });
     const srcDir = fileURLToPath(new URL('../src', import.meta.url));
     const repoRoot = fileURLToPath(new URL('..', import.meta.url));
     const withStale = !!args.flags['with-stale-citations'];
     // Which build this is, from which branch, and whether Steam calls it the
-    // live one - read before anything else, and marked so that an --accept
-    // can tell the folder did not move under the report.
+    // live one (a custody copy's record is held to the hashes just read).
     const identity = installIdentity(game, { meta: cdb.meta });
-    const marks = installMarks(game, identity);
     const preview = !!args.flags.preview;
 
     // Refused before anything is computed: nothing below may tempt a write.
