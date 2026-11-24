@@ -25168,9 +25168,11 @@ if (on) try {
     rmSync(dir, { recursive: true, force: true });
   }
   const engine = createEngine({ quiet: true });
-  // Every self-buff the reader blends from a twin, by the scripts: a row that
-  // rolls (checkProba) and assigns a local another status's id, under each of
-  // its runes.
+  // Every self-buff whose script swaps it for a twin, by the scripts: a row
+  // that rolls (checkProba) and assigns a local another status's id, under
+  // each of its runes - found by the swap the reader takes from the script
+  // (`site.swap`), not by what the entry made of it, so an entry that drops
+  // its twin fails the naming below rather than the premise.
   const found = [];
   for (const s of engine.cdb.lines('skill')) {
     const text = String(s.script ?? '');
@@ -25179,14 +25181,34 @@ if (on) try {
       const st = engine.plan.statusesOf(s.id, { rank: 3, runes: new Set([m.id]) });
       for (const e of st.self) {
         const swap = st.applied.find((a) => a.status === e.status)?.site?.swap ?? null;
-        if ((e.affixes ?? []).some((a) => a.swapShare != null) || e.twins) found.push({ from: s.id, rune: m.id, entry: e, swap });
+        if (swap || e.twins || (e.affixes ?? []).some((a) => a.swapShare != null)) found.push({ from: s.id, rune: m.id, entry: e, swap });
       }
     }
   }
   const said = JSON.stringify(found.map((x) => [x.from, x.rune, x.entry.status, x.entry.twins ?? null, x.swap?.to ?? null]));
-  ok('premise: the data holds a self-buff its script swaps for a twin on a roll', found.length > 0, said);
-  ok('every self-buff blended from a twin names it by the id its script swaps in, and none other names one',
+  ok('premise: the data holds a self-buff its script swaps for a twin on a roll', found.some((x) => x.swap), said);
+  ok('every self-buff its script swaps for a twin names it by the id its script swaps in, and none other names one',
     found.every((x) => !!x.swap && JSON.stringify(x.entry.twins) === JSON.stringify([x.swap.to])), said);
+  // ...whatever the twin lasts. Its rows are blended in only when it lasts as
+  // long as the status it replaces; a capture writes its id whatever it lasts.
+  // A copy of this install's data whose twin row lasts 3 s less.
+  const b1 = found.find((x) => x.swap);
+  if (b1) {
+    const { buildSkillPlan } = await import('../src/skills.mjs');
+    const cdb = engine.cdb;
+    const sheets = new Map([...cdb.sheets].map(([k, v]) => (k === 'skill'
+      ? [k, { ...v, lines: v.lines.map((l) => (l.id === b1.swap.to ? { ...l, duration: l.duration - 3 } : l)) }] : [k, v])));
+    const moved = Object.create(cdb, { sheets: { value: sheets }, _byId: { value: new Map() },
+      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-twin-lasts-another-time` } } });
+    const st = buildSkillPlan(moved, engine.ctx, engine.cat, engine.combat).statusesOf(b1.from, { rank: 3, runes: new Set([b1.rune]) });
+    const e = st.self.find((x) => x.status === b1.entry.status);
+    const lasts = [b1.swap.to, b1.entry.status].map((id) => moved.byId('skill').get(id)?.duration);
+    ok('premise: in the copy the twin lasts another time and the script still swaps it in', !!e && lasts[0] !== lasts[1]
+      && st.applied.find((a) => a.status === e.status)?.site?.swap?.to === b1.swap.to, JSON.stringify(lasts));
+    ok('...and its buff, no blend of the two rows, still names the twin by its id',
+      !!e && !(e.affixes ?? []).some((a) => a.swapShare != null) && JSON.stringify(e.twins) === JSON.stringify([b1.swap.to]),
+      JSON.stringify(e && { twins: e.twins ?? null, affixes: (e.affixes ?? []).map((a) => `${a.target?.attribute}:${a.val}`) }));
+  }
 
   // The command, on a capture of four presses whose statuses alternate the
   // two ids, as the script's roll hands them out.
