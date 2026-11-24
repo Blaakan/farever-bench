@@ -12890,20 +12890,12 @@ if (on) try {
     const json = run(...pressed, '--import', sheetOf({}), '--json');
     let j = null; try { j = JSON.parse(json.stdout); } catch { j = null; }
     // A --json ledger prints no class skills line and no table: the pointer
-    // is the pool's entry in the JSON, which holds what that line says.
+    // is the pool's entry in the JSON (the group below holds what it holds).
     const inJson = `the 1 the window pressed are slotted (the ${pool.key} entry in the JSON's pools), the model's default the rest`;
-    const entry = j?.pools?.find((p) => p.key === pool.key);
     ok('with --json the report is on stderr, said the same way, pointing at the pool\'s entry in the JSON, and the ledger parses',
       !!j && json.stderr.includes(`Gap: the class skills (classSkills.ClassSkill) are not recorded - ${inJson}.`)
-        && j.gaps.some((g) => g.includes(inJson)) && !/class skills line/.test(json.stderr + j.gaps.join(' | '))
-        && entry?.how === 'pressed' && JSON.stringify(entry.slotted) === JSON.stringify([host]) && JSON.stringify(entry.dropped) === '[]' && entry.fill?.[0] === host,
-      `${bar(json.stderr) || json.stdout.slice(0, 200)} || ${JSON.stringify(j?.gaps?.filter((g) => /classSkills/.test(g)))} || ${JSON.stringify(entry)}`);
-    const namedJson = run(...pressed, '--import', sheetOf({}), '--json', '--skills', `classskills=${[host, ...dflt].slice(0, pool.slots).join(',')}`);
-    let nj = null; try { nj = JSON.parse(namedJson.stdout); } catch { nj = null; }
-    ok('...and a bar --skills names, the same',
-      !!nj && namedJson.stderr.includes(`are not recorded - --skills names them (the ${pool.key} entry in the JSON's pools).`)
-        && nj.gaps.some((g) => g.includes(`--skills names them (the ${pool.key} entry in the JSON's pools)`)) && !/class skills line/.test(namedJson.stderr),
-      bar(namedJson.stderr) || namedJson.stdout.slice(0, 200));
+        && j.gaps.some((g) => g.includes(inJson)) && !/class skills line/.test(json.stderr + j.gaps.join(' | ')),
+      `${bar(json.stderr) || json.stdout.slice(0, 200)} || ${JSON.stringify(j?.gaps?.filter((g) => /classSkills/.test(g)))}`);
     const unpressed = run(...quiet, '--import', sheetOf({}));
     ok('...while a window that pressed no class skill leaves the default picks standing, and the report says so',
       top(unpressed).includes('Gap: the class skills (classSkills.ClassSkill) are not recorded - the bench\'s default picks stand, open to the search.')
@@ -12996,6 +12988,18 @@ if (on) try {
         && entry?.how === 'pressed' && JSON.stringify(entry.slotted) === JSON.stringify(five.slice(0, 4)) && JSON.stringify(entry.dropped) === JSON.stringify(five.slice(4))
         && JSON.stringify(entry.fill) === JSON.stringify(five.slice(0, 4)),
       `${bar(overJson.stderr) || overJson.stdout.slice(0, 200)} || ${JSON.stringify(entry)}`);
+    const twoJson = run(...probeOf('two.csv', five.slice(0, 2)), '--json');
+    let tj = null; try { tj = JSON.parse(twoJson.stdout); } catch { tj = null; }
+    const two = tj?.pools?.find((p) => p.key === pool.key);
+    ok('...two presses: the entry holds the two slotted, none dropped, and the bar filled after them',
+      two?.how === 'pressed' && JSON.stringify(two.slotted) === JSON.stringify(five.slice(0, 2)) && JSON.stringify(two.dropped) === '[]' && JSON.stringify(two.kept) === '[]'
+        && two.fill.length === 4 && JSON.stringify(two.fill.slice(0, 2)) === JSON.stringify(five.slice(0, 2)), JSON.stringify(two ?? null));
+    const namedJson = run(...probeOf('two.csv', five.slice(0, 2)), '--json', '--skills', `classskills=${five.slice(0, 4).join(',')}`);
+    let nj = null; try { nj = JSON.parse(namedJson.stdout); } catch { nj = null; }
+    ok('...and a bar --skills names: said to be named, pointing at the same entry',
+      !!nj && namedJson.stderr.includes(`are not recorded - --skills names them (the ${pool.key} entry in the JSON's pools).`)
+        && nj.gaps.some((g) => g.includes(`--skills names them (the ${pool.key} entry in the JSON's pools)`)) && !/class skills line/.test(namedJson.stderr)
+        && nj.pools.find((p) => p.key === pool.key)?.how === 'named', bar(namedJson.stderr) || namedJson.stdout.slice(0, 200));
 
     // The modkit dump's own list (a combat log with no --import, where this
     // install holds a Rogue's dump): the same rule.
