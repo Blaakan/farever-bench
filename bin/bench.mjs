@@ -3734,9 +3734,11 @@ const commands = {
 
     // --settle <kind:id> --note "<what was checked, and the verdict>"
     // [--evidence <bench verify --json output>]: one item the ledger holds,
-    // settled on the record. A model item settles on its note; an in-game,
-    // SHEET or server-only one only on evidence from this build that judges
-    // it. With --void, an item the routing raised that needs nothing is
+    // settled on the record. A model item settles on its note; an in-game or
+    // SHEET one only on evidence from this build that judges it; a
+    // server-only rule only on a reference session's record of this build
+    // that names it among the rules it exercised (no command writes one yet:
+    // settleItem). With --void, an item the routing raised that needs nothing is
     // recorded as voided, on its note, for the owner's review. Repeatable,
     // one note (and one file) for every item named. Nothing else runs.
     if (args.repeated.settle) {
@@ -4088,7 +4090,8 @@ const commands = {
       }
       const prov = open.filter((x) => x.provisional);
       if (prov.length) console.log(f.dim(`           ${prov.length} of them provisional: evidence on the record judges ${prov.length === 1 ? 'it' : 'them'} within no bar, so ${prov.length === 1 ? 'it is' : 'they are'} still owed (${prov.slice(0, 6).map((x) => x.key).join(', ')}${prov.length > 6 ? ', ...' : ''})`));
-      console.log(f.dim('  each is settled on the record: bench update --settle <kind:id> --note "<what was checked, and the verdict>" - a model item on its note; an in-game, SHEET or server-only item with --evidence <a bench verify --json output of this build that judges it: its own line met against the bar, a SHEET inside its tolerance, a server-only rule named among those a reference session exercised>'));
+      console.log(f.dim('  each is settled on the record: bench update --settle <kind:id> --note "<what was checked, and the verdict>" - a model item on its note; an in-game or SHEET item with --evidence <a bench verify --json output of this build that judges it: its own line met against the bar, a SHEET inside its tolerance>;'
+        + ' a server-only rule only with --evidence <a reference session\'s record of this build that lists it among the rules it exercised (exercises), its window met against the bar> - no command writes one yet, and a verify --json output alone never settles one'));
     };
     const writeJson = (extra) => {
       if (!args.flags.json) return;
@@ -6707,12 +6710,15 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    build cites - goes into that ledger, and every later run
                    prints it until it is settled: --settle <kind:id> --note
                    "..." (repeatable) settles a model item on its note, and an
-                   in-game, SHEET or server-only one only with --evidence
-                   <a bench verify --json output of this build that judges
-                   it: its own line met against the bar, a SHEET inside its
-                   tolerance, a server-only rule named among those a
-                   reference session exercised> - one that judges it within
-                   no bar is recorded provisional, and stays owed; --settle
+                   in-game or SHEET one only with --evidence <a bench verify
+                   --json output of this build that judges it: its own line
+                   met against the bar, a SHEET inside its tolerance>; a
+                   server-only rule settles only on a reference session's
+                   record of this build that lists it among the rules it
+                   exercised - no command writes one yet, and a verify
+                   output alone never settles one. Evidence that judges an
+                   item within no bar is recorded provisional, and stays
+                   owed; --settle
                    <kind:id> --void --note "<why it needs nothing>" records an
                    item the routing raised in error as voided, not settled:
                    it leaves the open count, and every report lists it for

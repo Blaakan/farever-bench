@@ -3915,15 +3915,21 @@ export function buildOf(meta, identity = null) {
 //
 //             SETTLED by `bench update --settle <kind:id> --note "..."`: a
 //             model item on the note (what was read, the verdict, where - a
-//             commit or a test group); an in-game, SHEET or server-only item
-//             only with --evidence <file>, a `bench verify --json` output
-//             whose capture says it was recorded on this build and that
-//             JUDGES the item (judgeEvidence): its own line held to the bar,
-//             a SHEET inside its tolerance (and an item's own worn piece), a
-//             server-only rule named among those a reference session
-//             exercised, its window held to the bar. Evidence that names the
-//             item but judges it within no bar is recorded as PROVISIONAL -
-//             on the record, and still owed. The file is not kept: its size,
+//             commit or a test group); an in-game or SHEET item only with
+//             --evidence <file>, a `bench verify --json` output whose capture
+//             says it was recorded on this build and that JUDGES the item
+//             (judgeEvidence): its own line held to the bar, a SHEET inside
+//             its tolerance (and an item's own worn piece). A server-only
+//             rule settles only on a reference session's record of this
+//             build: the same capture era, `exercises` (the qualified names
+//             of the rules the session went through) naming it, and its
+//             window held to the bar (`accuracy`). No command writes that
+//             record yet - the command that runs a reference session is to,
+//             never a hand - so a verify --json output alone settles none,
+//             and until it exists every acceptance leaves the build's
+//             server-only rules owed. Evidence that names the item but
+//             judges it within no bar is recorded as PROVISIONAL - on the
+//             record, and still owed. The file is not kept: its size,
 //             sha256, what it said of the build and the figures it judged
 //             the item on are (its name is the settler's to keep - a name can
 //             carry a character's).
@@ -4402,7 +4408,11 @@ export function settleItem(log, key, { note, evidence = null, fp, build = null, 
   // "null" for the public branch, what it wrote.
   if (client?.branch) settled.client = { branch: client.branch, ...(client.logged ? { logged: client.logged } : {}), realm: client.realm ?? null };
   if (onEvidence(e)) {
-    if (!evidence) throw new Error(`${key}: ${e.kind === 'server-only' ? 'a server-only rule' : `an item that needs ${e.needs === 'sheet' ? 'a SHEET check' : 'an in-game log'}`} is settled on evidence from this build, not on a note: --evidence <a bench verify --json output of a capture made on it>`);
+    if (!evidence) {
+      throw new Error(e.kind === 'server-only'
+        ? `${key}: a server-only rule is settled only on --evidence <a reference session's record of this build that lists it among the rules it exercised (\`exercises\`), its window met against the bar> - not on a note, and never on a bench verify --json output alone; no command writes such a record yet`
+        : `${key}: an item that needs ${e.needs === 'sheet' ? 'a SHEET check' : 'an in-game log'} is settled on evidence from this build, not on a note: --evidence <a bench verify --json output of a capture made on it>`);
+    }
     if (client?.branch && build?.branch && client.branch !== build.branch) {
       throw new Error(`${key}: the client last ran on the ${client.branch} branch${client.logged ? ` (game.log logs '${client.logged}')` : ''}${client.realm ? ` (realm ${client.realm})` : ''}, not on the ${build.branch} branch installed now (game.log) - what it captured on that launch is that branch's game, not evidence about this install`);
     }
