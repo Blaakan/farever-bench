@@ -3717,9 +3717,12 @@ const commands = {
       }
       const build = buildOf(cdb.meta, identity);
       const boot = bootFacts(game);
+      // The acceptance in force: evidence from off the public branch settles
+      // nothing for a live one (settleItem).
+      const accepted = (loadAcceptedStamp(repoRoot) ?? committed)?.steam ?? null;
       const done = [];
       try {
-        for (const key of keys) done.push([key, settleItem(worklog, key, { note, evidence, fp: current, build, boot, client: identity.client })]);
+        for (const key of keys) done.push([key, settleItem(worklog, key, { note, evidence, fp: current, build, boot, client: identity.client, accepted })]);
       } catch (e) {
         die(`Nothing settled. ${e.message}.`);
       }
@@ -3729,9 +3732,6 @@ const commands = {
       for (const [key, s] of done) console.log(`SETTLED    ${key}  ${f.dim(`${String(s.at).slice(0, 10)}${s.evidence ? ` on ${evidence.file} (recorded by its sha256 ${s.evidence.sha256.slice(0, 12)})` : ''}: ${s.note}`)}`);
       const left = owedItems(worklog, current).counts;
       console.log(f.dim(`\nRecorded in ${worklogPath(repoRoot)}. ${left.open} item${left.open === 1 ? '' : 's'} still owed (in-game ${left['in-game']}, SHEET ${left.sheet}, model ${left.model}, server-only ${left.server}).`));
-      if (identity.client?.branch && identity.branch && identity.client.branch !== identity.branch) {
-        console.log(f.warn(`The client last ran on ${identity.client.branch}${identity.client.realm ? ` (realm ${identity.client.realm})` : ''}, not on the ${identity.branch} branch installed now: a capture made on that launch is that branch's game.`));
-      }
       return;
     }
     // --reread <function> --note "<what was read, and the verdict>": a changed
@@ -4003,6 +4003,14 @@ const commands = {
       console.log('');
       console.log((c.open ? f.warn : f.dim)(f.bold(`OWED       ${c.open} item${c.open === 1 ? '' : 's'} left open by the acceptance${when.length > 1 ? 's' : ''} of ${when.join(', ')} (model/worklog.json)`))
         + f.dim(`: ${c['in-game']} need an in-game log, ${c.sheet} a SHEET check, ${c.model} a model re-read, ${c.server} server-only rules only an in-game measurement on the build checks; ${c.settled} settled`));
+      // This install is live: a settlement made on another branch's evidence
+      // is open until the live acceptance reopens it.
+      const off = new Map();
+      for (const x of owed.items.filter((y) => y.offBranch)) {
+        const w = `${x.offBranch.branch ?? 'an unrecorded branch\'s'}${x.offBranch.realm ? ` (realm ${x.offBranch.realm})` : ''}`;
+        off.set(w, (off.get(w) ?? 0) + 1);
+      }
+      for (const [w, n] of off) console.log(f.warn(`           ${n} settled on ${w} evidence - reopened: not evidence for the live build (counted open above; the live --accept reopens ${n === 1 ? 'it' : 'them'} on the record)`));
       const open = owed.items.filter((x) => x.state === 'open');
       const kinds = new Map();
       for (const x of open) kinds.set(x.kind, (kinds.get(x.kind) ?? 0) + 1);
@@ -4079,6 +4087,14 @@ const commands = {
       if (sum.notesKept.length) {
         console.log(f.dim(`  KEPT     ${sum.notesKept.length} open item${sum.notesKept.length === 1 ? '' : 's'} the drift now calls a note, carried onto ${sum.notesKept.length === 1 ? 'its rows' : 'their rows'} as they are: `
           + `${sum.notesKept.slice(0, 6).map((n) => `${n.key} [${n.needs}] (${n.note})`).join(', ')}${sum.notesKept.length > 6 ? ', ...' : ''} - a note settles nothing`));
+      }
+      // A live acceptance stands on no evidence made off the public branch.
+      if (sum.reopened.length) {
+        const by = new Map();
+        for (const r of sum.reopened) { const w = `${r.branch ?? 'an unrecorded branch'}${r.realm ? ` (realm ${r.realm})` : ''}`; by.set(w, [...(by.get(w) ?? []), r.key]); }
+        for (const [w, keys] of by) {
+          console.log(f.warn(`  REOPENED ${keys.length} settlement${keys.length === 1 ? '' : 's'} made on ${w} evidence - not evidence for the live build, owed again: ${keys.slice(0, 6).join(', ')}${keys.length > 6 ? ', ...' : ''} (each kept under reopened, with why)`));
+        }
       }
       if (sum.dropped.length) {
         console.log(f.dim(`  dropped ${sum.dropped.length} earlier item${sum.dropped.length === 1 ? '' : 's'}: ${sum.dropped.slice(0, 6).map((d) => `${d.key} (${d.why})`).join(', ')}${sum.dropped.length > 6 ? ', ...' : ''}`));

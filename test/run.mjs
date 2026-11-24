@@ -22306,7 +22306,7 @@ if (on) try {
       && log.acceptances.length === 1 && log.acceptances[0].steamBuild === '26297974' && log.acceptances[0].verdict === 'live', JSON.stringify(s1));
   const owedA = drift.owedItems(log, fpA);
   ok('read back on the same build, every item is open, counted by what it needs', owedA.items.every((x) => x.state === 'open')
-    && JSON.stringify(owedA.counts) === JSON.stringify({ open: 6, 'in-game': 2, sheet: 1, model: 1, server: 2, settled: 0, moved: 0 }), JSON.stringify(owedA.counts));
+    && JSON.stringify(owedA.counts) === JSON.stringify({ open: 6, 'in-game': 2, sheet: 1, model: 1, server: 2, settled: 0, moved: 0, offBranch: 0 }), JSON.stringify(owedA.counts));
   ok('...and the stamp carries the same counts', JSON.stringify(drift.owedCounts(log)) === JSON.stringify({ 'in-game': 2, sheet: 1, model: 1, server: 2 }));
 
   // Settling.
@@ -22432,6 +22432,84 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+} catch (e) { crashed(e); }
+
+// --- drift: evidence from a test branch, and a live acceptance -------------------
+// A capture is the game of the branch the client ran: on public-test-branch
+// the client plays the server's beta branch ($Main.getServerBranch), with its
+// Beta content, its loot and its server-only rules. Evidence made there may
+// settle an item for a preview acceptance; when the build is accepted live it
+// is judged again - by the settlement's own branch - and reopened, with why.
+group('drift: evidence made off the public branch settles nothing for a live acceptance - reopened when the build is accepted live, refused against one, and read as open on a live install');
+if (on) try {
+  const fpOf = (o = {}) => ({
+    at: '2026-12-01T00:00:00.000Z', cdbSha: 'cdbP', bootSha: 'bootP', steam: { build: '26790459', branch: 'public-test-branch', verdict: 'preview', live: '26297974' },
+    sheets: { skill: { S1: 'r1', S2: 'r2', M: 'r3' } }, core: { skill: { S1: 'c1', S2: 'c2', M: 'c3' } }, scripts: { S1: 's1', S2: 's2' },
+    talents: {}, schema: { sheets: {}, customTypes: {} }, prefabs: {}, code: {}, others: {},
+    citations: { 'applyDamage@4914': { findex: 4914, qualified: 'ent.Unit.applyDamage', ops: 3, shape: 'x', stub: { thrown: '!isServer' } } }, ...o,
+  });
+  const report = [{ name: 'applyDamage', cached: 4914, state: 'STUB', qualified: 'ent.Unit.applyDamage', stub: { thrown: '!isServer' }, at: ['src/damage.mjs:18'] }];
+  const work = [
+    { kind: 'script-changed', id: 'S1', needs: 'in-game', why: 'its script changed - a dummy session' },
+    { kind: 'script-changed', id: 'S2', needs: 'in-game', why: 'its script changed - a dummy session' },
+    { kind: 'skill-changed', id: 'M', needs: 'model', why: 'its steps moved - re-price' },
+  ];
+  const boot = { bytes: 1234, mtimeMs: 1795000000000 };
+  // A verify --json of a capture made on this build: S1 and S2 judged within
+  // the bar, and the server-only rule named as exercised.
+  const line = (id) => ({ id, status: 'BOTH', verdict: 'MATCH', liveHits: 40, liveMean: 100, modelMean: 100.4, bar: { id, kind: 'mean', verdict: 'met', hits: 40, delta: 0.004, ci: [-0.003, 0.009] } });
+  const evidence = { file: 'v.json', text: JSON.stringify({ captureEra: { onThisBuild: true, reason: 'recorded on this build', boot }, rows: [line('S1'), line('S2')],
+    accuracy: { bar: { perHit: 0.01, confidence: 0.95, provisional: true }, verdict: 'met', perHit: { delta: 0.004, ci: [-0.003, 0.009], hits: 80 } }, exercises: ['ent.Unit.applyDamage'] }) };
+  const ptr = fpOf();
+  const buildP = { cdbSha: 'cdbP', bootSha: 'bootP', steamBuild: '26790459', branch: 'public-test-branch' };
+  const buildPub = { ...buildP, branch: 'public' };
+  const onPtr = { branch: 'public-test-branch', realm: 'beta-eu' };
+  const onPublic = { branch: 'public', realm: 'eu' };
+  const settle = (log, key, o) => { try { drift.settleItem(log, key, { note: 'checked', evidence, fp: ptr, boot, at: '2026-12-02T00:00:00.000Z', ...o }); return null; } catch (x) { return x.message; } };
+  const preview = () => {
+    const log = { acceptances: [], items: {}, rereads: [] };
+    drift.recordAcceptance(log, { work, report, fp: ptr, at: ptr.at, build: buildP });
+    // S1 and the server-only rule on the preview's own launch, M on its
+    // note, and S2 once the install was on the public branch.
+    const r = [settle(log, 'script-changed:S1', { build: buildP, client: onPtr, accepted: ptr.steam }),
+      settle(log, 'server-only:ent.Unit.applyDamage', { build: buildP, client: onPtr, accepted: ptr.steam }),
+      settle(log, 'skill-changed:M', { evidence: null, build: buildP, client: onPtr, accepted: ptr.steam, note: 'read: priced as before' }),
+      settle(log, 'script-changed:S2', { build: buildPub, client: onPublic, accepted: ptr.steam })];
+    return { log, r };
+  };
+  const a = preview();
+  ok('under a preview acceptance, evidence from either branch settles', a.r.every((x) => x === null) && Object.values(a.log.items).every((e) => e.settled), JSON.stringify(a.r));
+  // The preview went live unchanged: the same build, on the public branch now.
+  const live = fpOf({ at: '2026-12-05T00:00:00.000Z', steam: { build: '26790459', branch: 'public', verdict: 'live', live: '26790459' } });
+  const read = drift.owedItems(a.log, live);
+  const s1 = read.items.find((x) => x.key === 'script-changed:S1');
+  ok('on a live install, a settlement made on the test branch\'s evidence is read as open, with its branch and realm', s1.state === 'open' && s1.offBranch?.branch === 'public-test-branch'
+    && s1.offBranch.realm === 'beta-eu' && read.counts.offBranch === 2 && read.counts['in-game'] === 1 && read.counts.server === 1, JSON.stringify(read.counts));
+  const sum = drift.recordAcceptance(a.log, { work: [], report, fp: live, at: live.at, build: buildPub });
+  const L = a.log.items;
+  ok('accepted live, the test-branch settlement is reopened and kept with why; the public-branch one and the model item settled on its note stand',
+    !L['script-changed:S1'].settled && L['script-changed:S1'].reopened?.[0]?.client?.branch === 'public-test-branch'
+      && /public-test-branch branch \(realm beta-eu\), not on the public one/.test(L['script-changed:S1'].reopened[0].why) && L['script-changed:S1'].reopened[0].at === live.at
+      && L['script-changed:S2'].settled && L['skill-changed:M'].settled && sum.reopened.some((r) => r.key === 'script-changed:S1' && r.branch === 'public-test-branch'),
+    JSON.stringify({ L, sum }));
+  ok('...and the server-only rule is owed again on the live build', !L['server-only:ent.Unit.applyDamage'].settled && L['server-only:ent.Unit.applyDamage'].raised === live.at
+    && JSON.stringify(drift.owedCounts(a.log)) === JSON.stringify({ 'in-game': 1, sheet: 0, model: 0, server: 1 }), JSON.stringify(drift.owedCounts(a.log)));
+  // The live update is another build, and S1's rows did not move in it.
+  const b = preview();
+  const other = fpOf({ at: '2026-12-09T00:00:00.000Z', cdbSha: 'cdbL', steam: { build: '26800000', branch: 'public', verdict: 'live', live: '26800000' } });
+  drift.recordAcceptance(b.log, { work: [], report, fp: other, at: other.at, build: { ...buildPub, cdbSha: 'cdbL', steamBuild: '26800000' } });
+  ok('a live acceptance of another build in which the row did not move reopens it too', !b.log.items['script-changed:S1'].settled && b.log.items['script-changed:S1'].reopened?.length === 1
+    && b.log.items['script-changed:S2'].settled, JSON.stringify(b.log.items['script-changed:S1']));
+  // Against a live acceptance.
+  const c = { acceptances: [], items: {}, rereads: [] };
+  drift.recordAcceptance(c, { work, report, fp: live, at: live.at, build: buildPub });
+  const before = JSON.stringify(c);
+  const r1 = settle(c, 'script-changed:S1', { fp: live, build: buildP, client: onPtr, accepted: live.steam });
+  const r2 = settle(c, 'script-changed:S1', { fp: live, build: buildPub, client: onPtr, accepted: live.steam });
+  ok('--settle against a live acceptance refuses test-branch evidence, and a client that last ran another branch than the one installed, and writes nothing',
+    /acceptance in force is of the live build/.test(r1 ?? '') && /not on the public one/.test(r1 ?? '')
+      && /last ran on the public-test-branch branch \(realm beta-eu\), not on the public branch installed now/.test(r2 ?? '') && JSON.stringify(c) === before, `${r1} | ${r2}`);
+  ok('...and takes public-branch evidence', settle(c, 'script-changed:S1', { fp: live, build: buildPub, client: onPublic, accepted: live.steam }) === null && !!c.items['script-changed:S1'].settled);
 } catch (e) { crashed(e); }
 
 // --- drift: the work list routes by what a row IS -----------------------------

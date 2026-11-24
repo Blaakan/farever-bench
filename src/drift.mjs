@@ -3953,6 +3953,23 @@ const strongerNeed = (a, b) => ((NEEDS_RANK[b] ?? 0) > (NEEDS_RANK[a] ?? 0) ? b 
 // build and branch.
 const sameBuild = (a, b) => !!a && !!b && ['cdbSha', 'bootSha', 'steamBuild', 'branch'].every((k) => (a[k] ?? null) === (b[k] ?? null));
 
+// THE BRANCH EVIDENCE WAS MADE ON. A capture is the game of the branch the
+// client ran: the client hands the server another branch for a test branch
+// ($Main.getServerBranch: public-test-branch plays the server's `beta`, which
+// opens Beta-status content and changes loot), and its server-only rules are
+// that server's. So evidence settles an item for a LIVE acceptance only when
+// it was made on the public branch: game.log's last launch where it said, the
+// installed branch otherwise; null when neither was read.
+export const settledBranch = (s) => s?.client?.branch ?? s?.build?.branch ?? null;
+// Settled on evidence (a model item settles on its note, and has none).
+const onEvidence = (e) => e?.kind === 'server-only' || (e?.needs ?? 'model') !== 'model';
+const offBranchWhy = (s) => {
+  const b = settledBranch(s);
+  if (!b) return 'evidence whose branch was not recorded (no game.log said, and the install\'s branch was not read) - not known to be the public branch\'s, so not evidence for a live acceptance';
+  return `evidence made on the ${b} branch${s.client?.realm ? ` (realm ${s.client.realm})` : ''}, not on the public one - what the client plays there is that branch's server`
+    + ' (public-test-branch is the server\'s beta branch, $Main.getServerBranch), so it is not evidence for a live acceptance';
+};
+
 // Merge earlier open items into a fresh entry (in place). Returns, per item,
 // whether it brought anything beyond its date - a stronger need, a reason the
 // fresh item does not state, another key.
@@ -3994,7 +4011,7 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
     notes.set(ITEM_KEY(w), w);
     for (const p of premiseOf(w, fp)) if (!notePaths.has(JSON.stringify(p.at))) notePaths.set(JSON.stringify(p.at), w);
   }
-  const sum = { raised: 0, replaced: 0, merged: 0, carried: 0, settledKept: 0, repremised: 0, dropped: [], merges: [], notesKept: [] };
+  const sum = { raised: 0, replaced: 0, merged: 0, carried: 0, settledKept: 0, repremised: 0, dropped: [], merges: [], notesKept: [], reopened: [] };
   const isOpen = (e) => !e.settled;
   const freshKeys = new Set(), freshPaths = new Map(), into = new Map();
   for (const w of fresh) {
@@ -4044,6 +4061,20 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
     for (const b of mergeInto(next[k], k, olds)) if (b) sum.merged++; else sum.replaced++;
     if (next[k].needs !== own) sum.merges.push({ key: k, kept: next[k].needs, from: olds.filter(([, e]) => e.needs === next[k].needs).map(([ok]) => ok), first: next[k].first ?? next[k].raised });
   }
+  // A LIVE acceptance stands on no evidence made off the public branch
+  // (settledBranch): such a settlement - whichever acceptance raised the item
+  // - is reopened, and kept in `reopened` with why. Judged by the
+  // settlement's own branch, so public-branch evidence for an item a preview
+  // raised still stands.
+  if (fp?.steam?.verdict === 'live') {
+    for (const [k, e] of Object.entries(next)) {
+      if (!e.settled || !onEvidence(e) || settledBranch(e.settled) === 'public') continue;
+      const { settled, ...rest } = e;
+      next[k] = { ...rest, reopened: [...(e.reopened ?? []), { ...settled, why: offBranchWhy(settled), at }] };
+      sum.reopened.push({ key: k, branch: settledBranch(settled), realm: settled.client?.realm ?? null });
+      sum.settledKept--; sum.carried++;
+    }
+  }
   log.items = next;
   return sum;
 }
@@ -4052,10 +4083,18 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
 // settled, or `moved` (its premise moved since it was recorded) - and the
 // counts by need. What `bench update` prints and writes, and what a planner
 // reads.
+//
+// On a fingerprint Steam calls live, a settlement made on evidence from
+// another branch than the public one is read as OPEN (`offBranch`: its branch
+// and realm) - the next live acceptance reopens it (recordAcceptance), and
+// until then nothing may read it as done.
 export function owedItems(log, fp) {
+  const live = fp?.steam?.verdict === 'live';
   const items = Object.entries(log?.items ?? {}).map(([key, e]) => {
     const moved = fp ? premiseMoved(e, fp) : [];
-    return { key, ...e, state: moved.length ? 'moved' : e.settled ? 'settled' : 'open', moved };
+    const off = live && e.settled && onEvidence(e) && settledBranch(e.settled) !== 'public'
+      ? { branch: settledBranch(e.settled), realm: e.settled.client?.realm ?? null } : null;
+    return { key, ...e, state: moved.length ? 'moved' : e.settled && !off ? 'settled' : 'open', moved, ...(off ? { offBranch: off } : {}) };
   });
   const open = items.filter((x) => x.state !== 'settled');
   const by = (needs) => open.filter((x) => x.needs === needs && x.kind !== 'server-only').length;
@@ -4065,6 +4104,7 @@ export function owedItems(log, fp) {
       open: open.length, 'in-game': by('in-game'), sheet: by('sheet'), model: by('model'),
       server: open.filter((x) => x.kind === 'server-only').length,
       settled: items.filter((x) => x.state === 'settled').length, moved: items.filter((x) => x.state === 'moved').length,
+      offBranch: items.filter((x) => x.offBranch).length,
     },
   };
 }
@@ -4082,7 +4122,13 @@ export function owedCounts(log) {
 // Settle one item. `evidence` is { file, text } (the caller reads the file);
 // `boot` the install's bootFacts. Returns the settlement, or throws the
 // refusal - in which case nothing is changed.
-export function settleItem(log, key, { note, evidence = null, fp, build = null, boot = null, at = new Date().toISOString(), client = null } = {}) {
+//
+// `accepted`: the steam record of the acceptance in force (the stamp's). Off
+// the public branch (settledBranch), evidence settles nothing while that
+// acceptance is live - and for a preview it may, to be judged again when the
+// build is accepted live. A client that last ran another branch than the one
+// installed is refused outright: what it captured is not this install's game.
+export function settleItem(log, key, { note, evidence = null, fp, build = null, boot = null, at = new Date().toISOString(), client = null, accepted = null } = {}) {
   const e = log?.items?.[key];
   if (!e) {
     // Merged into an item a later drift raised on the same rows (recordAcceptance).
@@ -4096,8 +4142,14 @@ export function settleItem(log, key, { note, evidence = null, fp, build = null, 
   if (!note || !String(note).trim()) throw new Error(`${key}: a settlement is recorded with a note - what was checked, and the verdict`);
   const settled = { at, note: String(note).trim(), build };
   if (client?.branch) settled.client = { branch: client.branch, realm: client.realm ?? null };
-  if (e.needs !== 'model' || e.kind === 'server-only') {
+  if (onEvidence(e)) {
     if (!evidence) throw new Error(`${key}: ${e.kind === 'server-only' ? 'a server-only rule' : `an item that needs ${e.needs === 'sheet' ? 'a SHEET check' : 'an in-game log'}`} is settled on evidence from this build, not on a note: --evidence <a bench verify --json output of a capture made on it>`);
+    if (client?.branch && build?.branch && client.branch !== build.branch) {
+      throw new Error(`${key}: the client last ran on the ${client.branch} branch${client.realm ? ` (realm ${client.realm})` : ''}, not on the ${build.branch} branch installed now (game.log) - what it captured on that launch is that branch's game, not evidence about this install`);
+    }
+    if (accepted?.verdict === 'live' && settledBranch(settled) !== 'public') {
+      throw new Error(`${key}: the acceptance in force is of the live build, and this is ${offBranchWhy(settled)}`);
+    }
     let doc;
     try { doc = JSON.parse(evidence.text); } catch { throw new Error(`${key}: ${evidence.file} is not JSON - give the file bench verify --json wrote`); }
     const era = doc?.captureEra;
