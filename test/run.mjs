@@ -9711,13 +9711,19 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
-// A finisher's own status is one stack a PRESS, however many hits the press
-// lands: Cascade is laid from one Status step of its finisher's row, and the
-// 2026-10-13 capture saw 134 two-hit presses lay one stack each and none lay
-// two. The group above holds the rule on a finisher of one hit, where a press
-// and a hit cannot be told apart - and so did the only check of it on the
-// rows (Brutal Frenzy's finisher lands one).
-group('a finisher\'s own status is one stack a press, however many hits the press lands');
+// A stack the fight files once a cast (`per: 'cast'`) is one a PRESS, however
+// many hits the press lands. The game lays a Status step's status once a press
+// only when the step cannot repeat: one on Hit or ProjectileHit with no
+// canRepeat plays again on every hit (SkillStep.canRepeat@6221, and the rule
+// as "a counter the build fills itself" reads it). Cascade's step is on Hit
+// with canRepeat false, and the 2026-10-13 capture saw 134 two-hit presses lay
+// one stack each and none lay two; Scorching Embers' step is on ProjectileHit
+// with none, and the same capture saw its status (cap 8) laid once a hit - +4
+// on 109 four-hit presses, +3 on 8 three-hit, +2 on 8 two-hit, +1 on 6 one-hit.
+// The group above holds the once-a-cast count on a finisher of one hit, where
+// a press and a hit cannot be told apart - and so did the only check of it on
+// the rows (Brutal Frenzy's finisher lands one).
+group('a stack the fight files once a cast is one a press, however many hits the press lands');
 if (on) try {
   const link = (id, isCombo) => ({ prof: { id, name: id, cooldown: 0, occupancy: 0.5, charges: 1, isCombo, isFiller: true, type: isCombo ? 'AttackCombo' : 'Attack', costs: [] }, source: 't', applies: { self: [], target: [] } });
   const sb = { status: 'S', from: 'C', name: 'S', cap: 3, duration: 10, on: 'cast', per: 'cast', chance: 1, affixes: [] };
@@ -9732,7 +9738,7 @@ if (on) try {
     dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30, stackBuffs: [sb],
     policy: ({ ready }) => ready[0] ?? -1,
   });
-  ok('a finisher of two hits a press lays its own status once a press: the links priced at 0, 0, 0, 1, 1, 1, 2, 2, 2, then the cap',
+  ok('a stack filed once a cast, on a finisher of two hits a press, is laid once a press: the links priced at 0, 0, 0, 1, 1, 1, 2, 2, 2, then the cap',
     priced.slice(0, 10).join() === '0,0,0,1,1,1,2,2,2,3', priced.slice(0, 12).join());
   const presses = r.lines.find((x) => x.id === 'C')?.hits / 2;
   near('...one application a press', r.stackBuffs[0].applications, presses, 1e-9);
@@ -27368,15 +27374,30 @@ if (on) try {
   // short of every hit by the ramp to the fifth finisher, about cap / n of
   // the fight for n finishers (a hit before the first finisher rolls nothing
   // either, a finisher's own hits roll at the stack it lays). The n is the
-  // ROW's, not the fight's own count of Cascade: the finisher lays it from
-  // one Status step, once a press however many hits the press lands (the
+  // ROW's, not the fight's own count of Cascade: the stacks the finisher's
+  // Status steps lay a press, by the game's rule for a step whose event comes
+  // again within the press. A press clears every step's start
+  // (BaseSkill.start@6324 op 17 reaches BaseSkill.reset@6327 - through
+  // Skill.reset@9988 on a hero's skill - whose op 26 is SkillStep.reset@6162),
+  // Hit comes on every hit (BaseSkill.onHit@6410 op 100), and a step that has
+  // started plays again only if it may repeat (BaseSkill.canStartEventStep@6393
+  // op 7, SkillStep.canStart@6166 ops 4-11): on Hit or ProjectileHit unless its
+  // canRepeat is false (SkillStep.canRepeat@6221 ops 3 and 11-23). Each play
+  // lays props.status.stacks, or 1 (fn@50895 ops 35-41, the closure
+  // SkillStep.applyStatus@6172 hands addStatus). Cascade's step is on Hit with
+  // canRepeat false: one stack a press however many hits the press lands (the
   // 2026-10-13 capture: of 199 presses, 149 laid one stack, none laid two, and
   // 49 of the rest refreshed it at the cap). A count filed once a hit doubled
   // n and shortened the ramp together, and a band built on it moved with it.
   const cascade = (ev.throughput.stackBuffs ?? []).find((s) => /getStatus\(Skill\.(\w+)\)/.exec(axe.script)?.[1] === s.status);
   const fin = ev.throughput.lines.filter((x) => x.kind === 'filler').find((x) => eng.plan.typeOf(x.id) === 'AttackCombo');
   const presses = ev.throughput.elapsed / fin.interval;
-  const perPress = (skills.get('DA_Water_Combo').steps ?? []).filter((st) => st.props?.status?.ref === cascade?.status).length;
+  const onName = eng.cdb.enumValues('skill@steps', 'on');
+  const laying = (skills.get('DA_Water_Combo').steps ?? []).filter((st) => st.props?.status?.ref === cascade?.status);
+  const repeats = (st) => ['Hit', 'ProjectileHit'].includes(onName[st.on]) && st.props?.canRepeat !== false;
+  const perPress = laying.reduce((n, st) => n + (repeats(st) ? fin.hits / presses : 1) * (st.props?.status?.stacks ?? 1), 0);
+  ok('premise: Cascade is laid by a Status step on Hit that cannot repeat, so once a press',
+    laying.length === 1 && onName[laying[0].on] === 'Hit' && laying[0].props?.canRepeat === false, JSON.stringify(laying));
   const nFin = presses * perPress;
   const ratio = line.hits / (chainHits * axe.vars.chance);
   ok('one axe per roll that lands at the cap: chance x the chain\'s hits, less the ramp to the fifth finisher',
@@ -27530,11 +27551,16 @@ if (on) try {
   // every hit short of the ramp to the fifth finisher, about cap / n of the
   // fight for n finishers. Counted per swing instead of per hit, it would sit
   // a finisher's second hit in every chain round lower than that band. The n
-  // is the presses times the stacks the finisher's row lays a press, as in
-  // "a counter the build fills itself", never the fight's own count.)
+  // is the presses times the stacks the finisher's row lays a press - once a
+  // press for a step that cannot repeat, once a hit for one on Hit or
+  // ProjectileHit that can (SkillStep.canRepeat@6221) - as in "a counter the
+  // build fills itself", never the fight's own count.)
   const cascade = (ev.throughput.stackBuffs ?? []).find((s) => /getStatus\(Skill\.(\w+)\)/.exec(own.script)?.[1] === s.status);
   const granter = [...skills.values()].find((s) => (s.props?.rankPassives ?? []).some((r) => (r.passives ?? []).some((p) => p.ref === own.id)));
-  const perPress = (granter?.steps ?? []).filter((st) => st.props?.status?.ref === cascade?.status).length;
+  const onName = eng.cdb.enumValues('skill@steps', 'on');
+  const repeats = (st) => ['Hit', 'ProjectileHit'].includes(onName[st.on]) && st.props?.canRepeat !== false;
+  const perPress = (granter?.steps ?? []).filter((st) => st.props?.status?.ref === cascade?.status)
+    .reduce((n, st) => n + (repeats(st) ? fin.hits / presses : 1) * (st.props?.status?.stacks ?? 1), 0);
   const nFin = presses * perPress;
   const ratio = line(own.id).hits / (a.chance * fillers.reduce((s, x) => s + x.hits, 0));
   ok('the row that rolls for itself is counted on every hit of every swing it names, at its counter\'s cap',
