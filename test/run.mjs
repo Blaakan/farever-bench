@@ -24981,6 +24981,35 @@ if (on) try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
+// The model's side of the same line: the share of the fight a pressed
+// self-buff stood was its row's life a press, while the fight itself held it
+// longer each time a weapon skill's charge came back under it (`extendOn`,
+// Mystic Continuum): 15.0% of the fight beside the 2026-10-13 Mage's window,
+// where her fight held Mystic Empowerment 18 s a press.
+group('verify: a pressed self-buff the fight lengthens is reported for the life the fight held');
+if (on) try {
+  const P = (id, cooldown, type) => ({ id, name: id, cooldown, occupancy: 0.5, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [] });
+  const fightOf = (extendOn) => {
+    const buff = { status: 'Emp', name: 'Emp', from: 'E', duration: 10, affixes: [], ...(extendOn ? { extendOn } : {}) };
+    return simulate({
+      rotation: { active: [
+        { prof: P('E', 40, 'ClassSkill'), source: 't', applies: { self: [buff], target: [] } },
+        { prof: P('W', 2, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } }],
+      filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 80, timedBuffs: [buff],
+      policy: ({ ready }) => (ready.includes(0) ? 0 : ready[0] ?? -1),
+    });
+  };
+  // A 10 s buff on a 40 s cooldown, a second more each time the 2 s weapon
+  // skill gets its charge back while it stands: up 0-18 s and 40-60 s.
+  const plain = (fightOf(null).selfBuffs ?? []).find((x) => x.status === 'Emp');
+  near('premise: unlengthened, the buff stands its row\'s 10 s a press, 20 of 80 s', plain?.seconds ?? NaN, 20, 1e-9);
+  const s = (fightOf({ on: 'weapon-skill-charge', amount: 1 }).selfBuffs ?? []).find((x) => x.status === 'Emp');
+  near('a self-buff a returning weapon-skill charge lengthens is reported for the life the fight held: 0-18 s and 40-60 s of 80', s?.seconds ?? NaN, 38, 1e-9);
+  near('...as its share of the fight', s?.uptime ?? NaN, 38 / 80, 1e-9);
+} catch (e) { crashed(e); }
+
 // --- a given window with nothing in it ---------------------------------------------
 // --since 1 --until 2 used to print a whole ledger and exit 0: the window
 // dated from the numbers typed ("1970 ... written before this boot was
