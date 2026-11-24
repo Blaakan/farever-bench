@@ -12548,6 +12548,68 @@ if (on) try {
     JSON.stringify(said(utk?.id, ramp?.id)));
 } catch (e) { crashed(e); }
 
+// The bar's gate and the point back, respelled with the same rule: the gate
+// is the guard of the call that puts the State on you, read as any call
+// site's guard is, and the point back is any pay-back in the spend's block.
+// A gate it cannot read counts nothing and is named; failing open, a
+// reworded checkComboPoints priced the sixth point under every rune.
+group('the Combo Point bar\'s gate and the point back survive a rewrite with the same rule, or are named as gaps');
+if (on) try {
+  const FIN = 'Rogue_Sig_Finisher';
+  const CHECK = /function checkComboPoints\(\) \{[\s\S]*?\n\}\n/;
+  const KS = /if\( hasMastery\(Mastery\.(\w+)\) \) \{\s*(addAtb\(owner, Attribute\.ComboPoint, vars\.\w+\);)\s*\}/;
+  const respelled = (edit) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(FIN);
+    const before = row.script;
+    row.script = edit(before);
+    ok('(the fixture rewrote the Finisher)', row.script !== before);
+    return e;
+  };
+  const ref = createEngine({ quiet: true });
+  const runes = (ref.cdb.byId('skill').get(FIN)?.mastery ?? []).map((m) => m.id);
+  const bars = (e) => [null, [], ...runes.map((r) => [r])].map((r) => e.plan.comboPointCapOf(r && new Set(r)));
+  const want = JSON.stringify(bars(ref));
+  const ruler = runes.find((r) => ref.plan.comboPointCapOf(new Set([r])) > ref.plan.comboPointCapOf(new Set()));
+  const ks = KS.exec(ref.cdb.byId('skill').get(FIN).script)?.[1];
+  ok('premise: one rune raises the bar, and another pays a point back', !!ruler && !!ks && ruler !== ks, `${want} ${ruler} ${ks}`);
+  const rogueOf = (e, rune) => {
+    const l = emptyLoadout(e.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    l.runes = { [FIN]: rune };
+    return l;
+  };
+  for (const [what, body] of [
+    ['the gate held in a local', 'function checkComboPoints() {\n\tvar ruled = hasMastery(Mastery.RULER);\n\tif (ruled && !hasStatus(owner, comboPoint)) addStatus(owner, comboPoint);\n\tif (!ruled && hasStatus(owner, comboPoint)) removeStatus(owner, comboPoint);\n}\n'],
+    ['the gate joined with its own test in one &&', 'function checkComboPoints() {\n\tif (hasMastery(Mastery.RULER) && !hasStatus(owner, comboPoint)) {\n\t\taddStatus(owner, comboPoint);\n\t} else if (!hasMastery(Mastery.RULER) && hasStatus(owner, comboPoint)) {\n\t\tremoveStatus(owner, comboPoint);\n\t}\n}\n'],
+    ['the gate without braces', 'function checkComboPoints() {\n\tif (hasMastery(Mastery.RULER))\n\t\taddStatus(owner, comboPoint);\n\telse\n\t\tremoveStatus(owner, comboPoint);\n}\n'],
+  ]) {
+    const e = respelled((s) => s.replace(CHECK, body.replace(/RULER/g, ruler)));
+    ok(`${what}: the bar under every rune is as on the row`, JSON.stringify(bars(e)) === want, `${JSON.stringify(bars(e))} against ${want}`);
+  }
+  {
+    const e = respelled((s) => s.replace(KS, 'if (hasMastery(Mastery.$1)) $2'));
+    ok('the point back without braces is still read', e.plan.comboPointGainsOf(new Set([ks])).some((g) => g.from === FIN && g.rune === ks),
+      JSON.stringify(e.plan.comboPointGainsOf(new Set([ks]))));
+  }
+  // NOT read: counted nowhere, and named.
+  {
+    const e = respelled((s) => s.replace(CHECK, `function checkComboPoints() {\n\tif (hasMastery(Mastery.${ruler}) && getStatusCount(owner, Skill.Rogue_UrgeToKill_Status) > 0)\n\t\taddStatus(owner, comboPoint);\n}\n`));
+    ok('a gate behind live state counts no sixth point under any rune', bars(e).slice(1).every((b) => b === ref.plan.comboPointCapOf(new Set())), JSON.stringify(bars(e)));
+    const said = e.plan.resolve(rogueOf(e, ruler), 3).unmodelled.filter((u) => u.id === FIN && /bar/.test(u.why ?? ''));
+    ok('...and a build with the rune is told the bar is priced without it', said.length === 1 && /getStatusCount/.test(said[0].why), JSON.stringify(said.map((u) => u.why)));
+  }
+  {
+    const e = respelled((s) => s.replace(KS, 'if (hasMastery(Mastery.$1) && hasStatus(owner, Skill.Rogue_UrgeToKill_Status)) { $2 }'));
+    ok('a point back behind live state is not paid', !e.plan.comboPointGainsOf(new Set([ks])).some((g) => g.from === FIN));
+    const said = e.plan.resolve(rogueOf(e, ks), 3).unmodelled.filter((u) => u.id === ks);
+    ok('...and a build with that rune is told so, under the rune', said.length === 1 && /hasStatus/.test(said[0].why) && /not in the number/.test(said[0].why),
+      JSON.stringify(said.map((u) => u.why)));
+    ok('...and one without it is not', !e.plan.resolve(rogueOf(e, ruler), 3).unmodelled.some((u) => u.id === ks));
+  }
+} catch (e) { crashed(e); }
+
 // Finality's critical lane was keyed on the literal rune id and amount
 // ('Rogue_Finisher_M1', 1), not on what Rogue_ComboPoints' tryGetComboPoint
 // asks hasGlobalMastery for.

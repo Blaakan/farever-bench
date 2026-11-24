@@ -1225,8 +1225,10 @@ function fillTemplate(desc, vars, skill, skills = null) {
  * `runes = null` means unknown, and the assumption stands as before.
  */
 // (`sources`, when given, is filled with the statuses whose MaxComboPoint the
-// cap counted - the State, so the plan can say it is priced.)
-function comboPointCap(cdb, runes = null, sources = null) {
+// cap counted - the State, so the plan can say it is priced. `misses`, when
+// given, is filled with each such status the runes are known for and whose
+// gate this does not read: `{ status, from, why }`.)
+function comboPointCap(cdb, runes = null, sources = null, misses = null) {
   const unit = cdb.lines('unit').find((u) => (u.stats ?? []).some((s) => s.attribute === 'MaxComboPoint'));
   if (!unit) return 4;
   let cap = 4;
@@ -1242,27 +1244,53 @@ function comboPointCap(cdb, runes = null, sources = null) {
     if (typeof id !== 'string' || counted.has(id)) continue;
     counted.add(id);
     cap += flatOf(id);
-    // The mastery-applied State: a unit skill whose script guards addStatus
-    // behind hasMastery. Any status it names that carries its own
-    // MaxComboPoint affix counts once - if the gate passes.
-    const src = String(cdb.byId('skill').get(id)?.script ?? '');
-    if (!/hasMastery\s*\(/.test(src) || !/addStatus\s*\(\s*owner\s*,/.test(src)) continue;
-    if (runes) {
-      // The gate is the mastery whose `if` holds the addStatus, not every
-      // mastery the script names: the Finisher's also tests Killing Spree
-      // (Rogue_Finisher_M3, at its ConsumeCP step: a point back after the
-      // spend - `comboPointGainsOf`), and with that rune slotted the bar was
-      // read as Combo Ruler's six.
-      const gates = [];
-      for (const m of src.matchAll(/if\s*\(\s*hasMastery\s*\(\s*Mastery\.(\w+)\s*\)\s*\)\s*\{/g)) {
-        let depth = 1, k = m.index + m[0].length;
-        for (; k < src.length && depth > 0; k++) depth += src[k] === '{' ? 1 : src[k] === '}' ? -1 : 0;
-        if (/addStatus\s*\(\s*owner\s*,/.test(src.slice(m.index + m[0].length, k))) gates.push(m[1]);
-      }
-      if (gates.length && !gates.some((g) => runes.has(g))) continue;
+    // The mastery-applied State: a unit skill whose script puts on its owner
+    // a status that carries its own MaxComboPoint affix. As held (runes
+    // unknown), every such status the script names counts once.
+    const src = liveScript(cdb.byId('skill').get(id)?.script ?? '');
+    const states = [...new Set([...src.matchAll(/Skill\.(\w+)/g)].map((m) => m[1]))].filter((x) => !counted.has(x) && flatOf(x) > 0);
+    if (!states.length) continue;
+    if (!runes) {
+      for (const x of states) { counted.add(x); cap += flatOf(x); sources?.add(x); }
+      continue;
     }
-    for (const m of src.matchAll(/Skill\.(\w+)/g)) {
-      if (!counted.has(m[1])) { counted.add(m[1]); cap += flatOf(m[1]); if (flatOf(m[1]) > 0) sources?.add(m[1]); }
+    // WHEN THE RUNES ARE KNOWN, a State counts where the guard of a call that
+    // puts it on the owner fires for them - read as every other call site's
+    // guard is (`guardOf` over `enclosingBlock`), so it is the mastery in
+    // front of THAT call, in whatever shape the script writes it: Combo
+    // Ruler's `if (hasMastery(Mastery.Rogue_Finisher_M2)) { if
+    // (!hasStatus(owner, comboPoint)) addStatus(owner, comboPoint); }`, and the
+    // same written as one `&&`, braceless, or through a local. Not every
+    // mastery the script names: the Finisher also tests Killing Spree
+    // (Rogue_Finisher_M3, a point back after the spend - `comboPointGainsOf`),
+    // and read so the bar was Combo Ruler's six with that rune. The call's
+    // own `!hasStatus(owner, <it>)` is it not adding the State twice - no
+    // condition on holding it. A gate this does not read counts nothing and
+    // is named (`misses`): failing open, a respelled gate priced the sixth
+    // point under every rune.
+    const alias = new Map();
+    SKILL_ALIAS.lastIndex = 0;
+    for (let am; (am = SKILL_ALIAS.exec(src));) alias.set(am[1], am[2]);
+    for (const x of states) {
+      const names = [x, ...[...alias].filter(([, v]) => v === x).map(([k]) => k)].join('|');
+      const sites = [...src.matchAll(new RegExp(`\\baddStatus\\s*\\(\\s*(?:owner|ownerHero)\\s*,\\s*(?:Skill\\.)?(?:${names})\\s*\\)`, 'g'))];
+      let fires = false, unread = null;
+      for (const site of sites) {
+        // (A function's own header is not a test: the Finisher's is
+        // `function checkComboPoints()`, a name the unread list holds.)
+        const scope = enclosingBlock(src.slice(0, site.index))
+          .replace(/\bfunction\s+\w+\s*\([^)]*\)/g, ' ')
+          .replace(new RegExp(`!\\s*hasStatus\\s*\\(\\s*(?:owner|ownerHero)\\s*,\\s*(?:Skill\\.)?(?:${names})\\s*\\)`, 'g'), ' ');
+        const g = guardOf(scope, { runes });
+        if (!g.fires) continue;
+        if (g.unread) { unread ??= g.unread; continue; }
+        fires = true;
+      }
+      if (fires) { counted.add(x); cap += flatOf(x); sources?.add(x); continue; }
+      if (unread || !sites.length) {
+        misses?.push({ status: x, from: id, why: unread ? `the call that puts it on you stands behind \`${unread}\`, which this reader does not answer`
+          : 'no call this reader takes puts it on you' });
+      }
     }
   }
   return cap;
@@ -2400,6 +2428,16 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       unmodelled.push({
         id: critLaneMiss.rune, name: critLaneMiss.name, source: 'class', kind: 'conditional',
         why: `${critLaneMiss.name}'s critical lane: Combo Points' script (tryGetComboPoint@45222) asks a critical hit and ${critLaneMiss.name} in one guard, and ${critLaneMiss.why}, so the point it pays is not in the number`,
+      });
+    }
+    // ...and a point paid back at the spend that the reader does not take
+    // (`consumeRefundMiss`), where its rune is slotted - or always, where no
+    // single rune stands in front of it.
+    for (const x of loadout.class === 'Rogue' ? consumeRefundMiss : []) {
+      if (x.rune && !runes?.has(x.rune)) continue;
+      unmodelled.push({
+        id: x.rune ?? x.row.id, name: x.name ?? x.row.texts?.name ?? x.row.id, source: 'class', kind: 'rider not read',
+        why: `${x.row.texts?.name ?? x.row.id}'s script pays ${x.atb} back at the step that consumes the pool, and ${x.why} - so that point is not in the number`,
       });
     }
     const tracked = new Set(gains.map((g) => g.atb));
@@ -5269,7 +5307,20 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // Runes count as KNOWN only when the loadout actually carries a rune
       // map (a v5 snapshot or the jobs dump) - an empty map on a bare
       // catalog build means unknown, and the as-held assumption stands.
-      const cap = comboPointCap(cdb, Object.keys(loadout.runes ?? {}).length ? runes : null);
+      const capMisses = [];
+      const cap = comboPointCap(cdb, Object.keys(loadout.runes ?? {}).length ? runes : null, null, capMisses);
+      // A State whose gate is not read is not counted - and said, with the bar
+      // that is priced without it.
+      for (const x of capMisses) {
+        const st = skills.get(x.status), host = skills.get(x.from);
+        unmodelled.push({
+          id: x.from, name: host?.texts?.name ?? x.from, source: 'class', kind: 'rider not read',
+          why: `${st?.texts?.name ?? x.status} would raise the ${cdb.byId('attribute').get('ComboPoint')?.name ?? 'ComboPoint'} bar by `
+            + `${(st?.affixes ?? []).filter((a) => a.target?.attribute === 'MaxComboPoint').reduce((n, a) => n + (a.val ?? 0), 0)}, `
+            + `and ${host?.texts?.name ?? x.from}'s script puts it on you behind a gate this reader does not read (${x.why}) - `
+            + `so the bar is priced at ${cap}, without it`,
+        });
+      }
       const per = cdb.byId('skill').get('Rogue_Sig_Finisher')?.vars?.var1 ?? 0.3;
       for (const a of active) {
         if (a.prof.id !== 'Rogue_Sig_Finisher') continue;
@@ -8283,7 +8334,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // THE ROGUE'S COMBO POINT INCOME under the runes `runes` (the reads are in
   // `resolve`, where the gains are collected; asked here as well by the rune
   // column - talents.mjs `scriptReads` - so the two cannot drift apart).
-  let consumeRefunds = null, critLane, critLaneMiss = null;
+  let consumeRefunds = null, consumeRefundMiss = [], critLane, critLaneMiss = null;
   function comboPointGainsOf(runes) {
     const out = [{
       atb: 'ComboPoint', amount: skills.get('Rogue_ComboPoints')?.vars?.var1 ?? 1, on: ['weapon-skill', 'combo'], distinct: true,
@@ -8346,24 +8397,58 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // BEFORE the cast pays you"), so the next press finds it. It was read as
     // Combo Ruler's sixth point (`comboPointCap`) and priced as nothing else.
     // READ, not measured: nobody in the 2026-10-13 log slotted it.
-    // (The rows are scanned once a plan: `consumeRefunds`.)
+    // (The rows are scanned once a plan: `consumeRefunds`.) Read by meaning:
+    // inside the step's block - the one that spends the pool, `addAtb(owner,
+    // Attribute.X, -getCp())` - every call that pays X back is judged by its
+    // own guard (`guardOf` over `enclosingBlock`), braced or not; the rune is
+    // the one mastery in front of it, the amount a var of the row or of the
+    // rune. One this does not read is named where its rune is slotted
+    // (`consumeRefundMiss`), as the critical lane's is: it used to drop out
+    // of the number without a word.
     if (!consumeRefunds) {
       consumeRefunds = [];
+      consumeRefundMiss = [];
       for (const row of skills.values()) {
-        if (!/Steps\.ConsumeCP/.test(row.script ?? '')) continue;
-        const m = /\.kind\s*==\s*Steps\.ConsumeCP\s*\)\s*\{\s*addAtb\s*\(\s*owner\s*,\s*Attribute\.(\w+)\s*,\s*-\s*getCp\s*\(\s*\)\s*\)\s*;\s*if\s*\(\s*hasMastery\s*\(\s*Mastery\.(\w+)\s*\)\s*\)\s*\{\s*addAtb\s*\(\s*owner\s*,\s*Attribute\.\1\s*,\s*vars\.(\w+)\s*\)\s*;/.exec(liveScript(row.script));
-        if (m) consumeRefunds.push({ row, m });
+        const body = liveScript(row.script ?? '');
+        if (!/Steps\.ConsumeCP/.test(body)) continue;
+        for (const cm of body.matchAll(/\bif\s*\(\s*\w+\.kind\s*==\s*Steps\.ConsumeCP\s*\)\s*\{/g)) {
+          const open = cm.index + cm[0].length - 1, close = closeAt(body, open);
+          if (close < 0) continue;
+          const block = body.slice(open, close);
+          const atb = /\baddAtb\s*\(\s*owner\s*,\s*Attribute\.(\w+)\s*,\s*-\s*getCp\s*\(\s*\)\s*\)/.exec(block)?.[1];
+          if (!atb) continue;
+          for (const am of block.matchAll(new RegExp(`\\baddAtb\\s*\\(\\s*owner\\s*,\\s*Attribute\\.${atb}\\s*,\\s*([^;]*?)\\s*\\)\\s*;`, 'g'))) {
+            const arg = am[1].trim();
+            if (/^-/.test(arg)) continue;                    // the spend itself
+            // (The spend in front of it is a statement, not a test of it.)
+            const scope = enclosingBlock(body.slice(0, open + am.index))
+              .replace(/\baddAtb\s*\(\s*owner\s*,\s*Attribute\.\w+\s*,\s*-\s*getCp\s*\(\s*\)\s*\)\s*;/g, ' ');
+            const gates = [...new Set([...scope.matchAll(new RegExp(HAS_BUILD.source, 'g'))].map((h) => h[1]))];
+            const rune = gates.length === 1 ? gates[0] : null;
+            const v = /^vars\.(\w+)$/.exec(arg)?.[1] ?? null;
+            const g = rune ? guardOf(scope, { runes: new Set([rune]) }) : null;
+            if (rune && v && g.fires && !g.unread) { consumeRefunds.push({ row, atb, rune, v }); continue; }
+            const named = rune ?? gates[0] ?? null;
+            consumeRefundMiss.push({
+              row, atb, rune: named, name: (row.mastery ?? []).find((x) => x.id === named)?.text?.name ?? named,
+              why: !gates.length ? 'nothing in front of it names a rune'
+                : gates.length > 1 ? `it stands behind ${gates.length} masteries at once`
+                  : !v ? `what it pays (\`${arg}\`) is no var of the row`
+                    : `it stands behind \`${g?.unread ?? 'a test'}\`, which this reader does not answer`,
+            });
+          }
+        }
       }
     }
-    for (const { row, m } of consumeRefunds) {
-      if (!runes?.has(m[2])) continue;
-      const rune = (row.mastery ?? []).find((x) => x.id === m[2]);
-      const amount = rune?.vars?.[m[3]] ?? row.vars?.[m[3]];
+    for (const { row, atb, rune: runeId, v } of consumeRefunds) {
+      if (!runes?.has(runeId)) continue;
+      const rune = (row.mastery ?? []).find((x) => x.id === runeId);
+      const amount = rune?.vars?.[v] ?? row.vars?.[v];
       if (!(amount > 0)) continue;
       out.push({
-        atb: m[1], amount, on: ['cast'],
-        from: row.id, fromName: rune?.text?.name ?? m[2], rune: m[2],
-        why: `${row.texts?.name ?? row.id}'s own script, at its ConsumeCP step: with ${rune?.text?.name ?? m[2]} it pays ${amount} ${m[1]} back after it consumes the pool`,
+        atb, amount, on: ['cast'],
+        from: row.id, fromName: rune?.text?.name ?? runeId, rune: runeId,
+        why: `${row.texts?.name ?? row.id}'s own script, at its ConsumeCP step: with ${rune?.text?.name ?? runeId} it pays ${amount} ${atb} back after it consumes the pool`,
       });
     }
     return out;
