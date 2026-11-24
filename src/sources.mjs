@@ -939,6 +939,17 @@ export function buildSources(cdb) {
 // A row is keyed by sheet and id; an id two such rows share takes the file
 // it sits in as well. Null when the data names no install to read (a
 // synthetic data set); {read: false, why} when the level files cannot be read.
+//
+// HOW THE RECORD IS WRITTEN, and the number of that recipe (`recipe`, in a
+// record from 2 on). The level files' hash (drift.mjs levelsShaOf) is taken
+// over this record, not over the archives, so a change to what this function
+// writes reads, on an install that did not move, as a patch to the level
+// files - unless the record says which recipe wrote it: a record of another
+// recipe is not diffed, and a same-build --accept writes it again. So any
+// change to what goes into statusEnum, gates, shops or levels bumps this, and
+// the suite holds the number to the text of the code that writes them.
+//   1  October 2026: no field
+export const PREFAB_RECIPE = 1;
 const STATUS_COLS = ['releaseStatus', 'heroicReleaseStatus'];
 const short = (s) => createHash('sha256').update(s).digest('hex').slice(0, 12);
 
@@ -1042,7 +1053,7 @@ export function prefabRecord(cdb) {
     const src = buildSources(cdb);
     if (src.prefabs.read) heroic = heroicLinks(src);
   } catch { heroic = null; }
-  return { read: true, statusEnum, gates: sorted(gates), shops: sorted(shops), levels, names: sorted(names), heroic };
+  return { read: true, ...(PREFAB_RECIPE >= 2 ? { recipe: PREFAB_RECIPE } : {}), statusEnum, gates: sorted(gates), shops: sorted(shops), levels, names: sorted(names), heroic };
 }
 
 // ...the links themselves, off a reader (buildSources): unit id -> the

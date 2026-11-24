@@ -75,7 +75,7 @@ import {
 import { join, basename, dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { COMBAT_CATEGORIES } from './catalog.mjs';
-import { prefabRecord, releaseStatusOpens, buildSources, heroicLinks } from './sources.mjs';
+import { prefabRecord, releaseStatusOpens, buildSources, heroicLinks, PREFAB_RECIPE } from './sources.mjs';
 
 // Every top-level sheet the bench reads anywhere - the model in src/, the
 // commands in bin/ and tools/, and the UI server in ui/. A sheet not listed
@@ -1355,8 +1355,10 @@ export function fingerprintGaps(stored, current, { report = null } = {}) {
   for (const k of ['core', 'numeric', 'hooks', 'talents', 'others', 'schema', 'code']) {
     if (!stored?.[k] && current?.[k]) gaps.push(k);
   }
-  // The level files: never recorded, or recorded unreadable and read now.
-  if (current?.prefabs?.read && !stored?.prefabs?.read) gaps.push('prefabs');
+  // The level files: never recorded, recorded unreadable and read now, or
+  // recorded by another recipe than this code writes (sources.mjs
+  // PREFAB_RECIPE) - not the same kind of record, so nothing to diff against.
+  if (current?.prefabs?.read && (!stored?.prefabs?.read || recipeOf(stored.prefabs) !== recipeOf(current.prefabs))) gaps.push('prefabs');
   const strip = (t) => JSON.stringify(Object.fromEntries(Object.entries(t ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
   if (current?.citations && strip(stored?.citations) !== strip(current.citations)) gaps.push('citations');
   if (report && deferredCitations(stored, report).some((d) => !d.open)) gaps.push('staleCitations');
@@ -1614,6 +1616,10 @@ export function diffPrefabs(oldRec, newRec) {
       unread: { was: !!oldRec.read, now: !!newRec.read, wasWhy: oldRec.read ? null : oldRec.why ?? null, nowWhy: newRec.read ? null : newRec.why ?? null },
       changed: !!oldRec.read && !newRec.read };
   }
+  // Written by another recipe (sources.mjs PREFAB_RECIPE): what the two hold
+  // is not the same kind of record, and a level that hashes otherwise says
+  // nothing about the game. Not diffed - a gap, which --accept fills.
+  if (recipeOf(oldRec) !== recipeOf(newRec)) return { ...out, unknown: true, recipe: { was: recipeOf(oldRec), now: recipeOf(newRec) } };
   const map = (a = {}, b = {}) => ({
     added: Object.keys(b).filter((k) => !(k in a)).map((k) => ({ key: k, to: b[k] })),
     removed: Object.keys(a).filter((k) => !(k in b)).map((k) => ({ key: k, from: a[k] })),
@@ -3153,13 +3159,22 @@ export function acceptedStampPath(repoRoot) {
 // nothing else (build 25959898 opened two Heroics that way). Null when the
 // record was not read: a bare data.cdb, an install the archives of which
 // cannot be read. Hashing the archives themselves is no answer - they are
-// gigabytes, and most of what they hold is not what the bench reads.
+// gigabytes, and most of what they hold is not what the bench reads. Being a
+// hash of a record, it is also a hash of the code that wrote it: the record's
+// recipe (sources.mjs PREFAB_RECIPE) goes in with it from recipe 2 on, so a
+// hash taken before stays what it was.
 export function levelsShaOf(record) {
   if (!record?.read) return null;
   const canon = (o) => Object.fromEntries(Object.keys(o ?? {}).sort().map((k) => [k, o[k]]));
   return createHash('sha256').update(JSON.stringify({
+    ...(recipeOf(record) >= 2 ? { recipe: recipeOf(record) } : {}),
     statusEnum: canon(record.statusEnum), gates: canon(record.gates), shops: canon(record.shops), levels: canon(record.levels),
   })).digest('hex');
+}
+
+// The recipe a level-file record was written by: 1 for one that names none.
+export function recipeOf(record) {
+  return record?.recipe ?? 1;
 }
 
 // ...of an install's own level files, read now (null where they cannot be).
@@ -3168,10 +3183,12 @@ export function installLevelsSha(cdb) {
 }
 
 // What the stamp says of a fingerprint: the date, the two hashes and, where
-// the fingerprint recorded the level files, theirs (`levelsSha`).
+// the fingerprint recorded the level files, theirs (`levelsSha`) - with the
+// recipe that record was written by, from recipe 2 on (`levelsRecipe`).
 const stampOf = (fp) => ({
   at: fp.at, cdbSha: fp.cdbSha ?? null, bootSha: fp.bootSha ?? null,
   ...(levelsShaOf(fp.prefabs) ? { levelsSha: levelsShaOf(fp.prefabs) } : {}),
+  ...(levelsShaOf(fp.prefabs) && recipeOf(fp.prefabs) >= 2 ? { levelsRecipe: recipeOf(fp.prefabs) } : {}),
 });
 export const acceptedStampOf = stampOf;
 
@@ -3203,14 +3220,16 @@ export function loadAcceptedStamp(repoRoot) {
 // The level files are asked where the caller has read them (`levelsSha`, the
 // install's `levelsShaOf(prefabRecord(cdb))`: about 0.6 s, so `bench update`
 // and the suite pay it and the header of every command does not); unread on
-// either side, they are not taken for a difference.
+// either side, or recorded by another recipe than this code reads them by,
+// they are not taken for a difference.
 export function acceptedBuild(repoRoot, meta, levelsSha = null) {
   const fp = loadAcceptedStamp(repoRoot) ?? loadFingerprint(repoRoot);
   if (!fp) return null;
   const cdbSame = fp.cdbSha === meta?.cdbSha;
   const bootSame = fp.bootSha == null || meta?.bootSha == null || fp.bootSha === meta.bootSha;
   const stored = fp.levelsSha ?? levelsShaOf(fp.prefabs);
-  const levelsSame = stored == null || levelsSha == null || stored === levelsSha;
+  const recipe = fp.levelsRecipe ?? (fp.prefabs ? recipeOf(fp.prefabs) : 1);
+  const levelsSame = stored == null || levelsSha == null || recipe !== PREFAB_RECIPE || stored === levelsSha;
   return { at: fp.at, cdbSame, bootSame, levelsSame, same: cdbSame && bootSame && levelsSame };
 }
 
@@ -3310,15 +3329,17 @@ export function loadSuiteStamp(repoRoot) {
 
 // Written by the suite itself at the end of a full green run. Unchanged facts
 // leave the file untouched, so a second green run does not dirty the tree.
-// `levelsSha`: the level files the run read, where it could read them.
-export function writeSuiteStamp(repoRoot, { cdbSha, bootSha, levelsSha = null, passed }) {
+// `levelsSha`: the level files the run read, where it could read them - by
+// this code's recipe (`levelsRecipe`, said from recipe 2 on).
+export function writeSuiteStamp(repoRoot, { cdbSha, bootSha, levelsSha = null, levelsRecipe = PREFAB_RECIPE, passed }) {
   const tree = treeHash(repoRoot);
   const was = loadSuiteStamp(repoRoot);
+  const recipe = levelsSha && levelsRecipe >= 2 ? { levelsRecipe } : {};
   if (was && was.tree === tree && was.cdbSha === cdbSha && was.bootSha === bootSha
-    && (was.levelsSha ?? null) === levelsSha && was.passed === passed) return false;
+    && (was.levelsSha ?? null) === levelsSha && (was.levelsRecipe ?? null) === (recipe.levelsRecipe ?? null) && was.passed === passed) return false;
   const p = suiteStampPath(repoRoot);
   mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify({ at: new Date().toISOString(), cdbSha, bootSha, ...(levelsSha ? { levelsSha } : {}), tree, passed }, null, 1) + '\n');
+  writeFileSync(p, JSON.stringify({ at: new Date().toISOString(), cdbSha, bootSha, ...(levelsSha ? { levelsSha } : {}), ...recipe, tree, passed }, null, 1) + '\n');
   return true;
 }
 
@@ -3333,8 +3354,15 @@ export function suiteGate({ stamp, tree, accepted }) {
     return { ok: false, reason: `the suite passed on game build cdb ${String(stamp.cdbSha).slice(0, 12)} and the model is accepted on ${String(accepted.cdbSha).slice(0, 12)} (${String(accepted.at).slice(0, 10)}) - the patch work is not finished: \`bench update\`, then --accept, then the suite again` };
   }
   // ...and the level files, where both sides recorded theirs: a patch that
-  // ships only the level archives is a patch.
+  // ships only the level archives is a patch. Recorded by two recipes, the two
+  // hashes differ whatever the game did - the record changed shape, and the
+  // stamp that ships must still be the shipped code's, so it is refused with
+  // that reason.
   if (stamp.levelsSha && accepted.levelsSha && stamp.levelsSha !== accepted.levelsSha) {
+    const was = accepted.levelsRecipe ?? 1, now = stamp.levelsRecipe ?? 1;
+    if (was !== now) {
+      return { ok: false, reason: `the level-file record changed shape since the acceptance (recipe ${was} -> ${now}), not the game: \`bench update --accept\` on the accepted build records its level files again by this recipe, and the suite need not run again` };
+    }
     return { ok: false, reason: `the suite passed on level files ${String(stamp.levelsSha).slice(0, 12)} and the model is accepted on level files ${String(accepted.levelsSha).slice(0, 12)} (${String(accepted.at).slice(0, 10)}) - the patch work is not finished: \`bench update\`, then --accept, then the suite again` };
   }
   return { ok: true, reason: `test/run.mjs passed (${stamp.passed ?? '?'} checks, ${String(stamp.at).slice(0, 10)}) on this tree and on the accepted game build` };

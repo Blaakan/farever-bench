@@ -22691,7 +22691,11 @@ group('drift: the stamp and the release gate follow the level files, and hook co
 if (on) try {
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const tmp = mkdtempSync(join(tmpdir(), 'bench-levels-'));
-  const rec = { read: true, statusEnum: { 'activity@props.heroicReleaseStatus': '5:Disabled,Development,Beta,Release' },
+  // A record of the recipe this code writes (sources.mjs PREFAB_RECIPE): one
+  // of another recipe is a gap, not a hash to compare (the recipe group below).
+  const { PREFAB_RECIPE } = await import('../src/sources.mjs');
+  const recipe = PREFAB_RECIPE >= 2 ? { recipe: PREFAB_RECIPE } : {};
+  const rec = { read: true, ...recipe, statusEnum: { 'activity@props.heroicReleaseStatus': '5:Disabled,Development,Beta,Release' },
     gates: { 'activity:A heroicReleaseStatus': 'Disabled' }, shops: { 'npc:S': '3:abc' }, levels: { 'L.dat': 'h1' }, names: { 'activity:A': 'A' } };
   const sha = drift.levelsShaOf(rec);
   ok('the level files are one hash where they were read, and none where not', /^[0-9a-f]{64}$/.test(sha ?? '')
@@ -22702,7 +22706,8 @@ if (on) try {
   // The stamp says it; a fingerprint that read none says nothing of them.
   const fp = { at: '2026-10-17T00:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', prefabs: rec };
   drift.syncAcceptedStamp(tmp, fp);
-  ok('the stamp carries the level files\' hash beside the two others', JSON.stringify(drift.loadAcceptedStamp(tmp)) === JSON.stringify({ at: fp.at, cdbSha: 'aaa', bootSha: 'bbb', levelsSha: sha }),
+  ok('the stamp carries the level files\' hash beside the two others, and the recipe of the record it hashes', JSON.stringify(drift.loadAcceptedStamp(tmp))
+    === JSON.stringify({ at: fp.at, cdbSha: 'aaa', bootSha: 'bbb', levelsSha: sha, ...(PREFAB_RECIPE >= 2 ? { levelsRecipe: PREFAB_RECIPE } : {}) }),
     JSON.stringify(drift.loadAcceptedStamp(tmp)));
   ok('...and not where the fingerprint read none', !('levelsSha' in drift.acceptedStampOf({ ...fp, prefabs: { read: false, why: 'x' } })));
   const meta = { cdbSha: 'aaa', bootSha: 'bbb' };
@@ -22749,6 +22754,71 @@ if (on) try {
   ok('tools/hook-coverage.mjs judges a hook read against those modules, and names them',
     hc.status === 0 && new RegExp(`named in a script reader:\\s+${named}\\b`).test(hc.stdout) && hc.stdout.includes('src/infusion.mjs'),
     `exit ${hc.status}: ${String(hc.stdout).split('\n').filter((x) => /named|readers/.test(x)).join(' | ')}${hc.stderr}`);
+} catch (e) { crashed(e); }
+
+// The level files' hash is taken over the record prefabRecord writes, not over
+// the archives: a change to what it writes moved the hash on an install that
+// had not moved, `bench update` reported "cdb same, boot same, level files
+// CHANGED" with a work item per bucket, and the release gate refused with "the
+// patch work is not finished" - for a patch that never happened. The record
+// says which recipe wrote it now (sources.mjs PREFAB_RECIPE), and a record of
+// another recipe is a gap to record again, with that reason.
+group('drift: a level-file record another recipe wrote is a gap to record again, never a patch');
+if (on) try {
+  const { PREFAB_RECIPE } = await import('../src/sources.mjs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const fp = buildFingerprint(cdb);
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const other = clone(fp);
+  other.prefabs.recipe = PREFAB_RECIPE + 1;
+  for (const k of Object.keys(other.prefabs.levels)) other.prefabs.levels[k] = '0:000000000000';
+  const d = diffFingerprints(other, fp);
+  ok(`the record says its recipe (${PREFAB_RECIPE}), and one another recipe wrote, on the same data.cdb and hlboot.dat, is a gap and no drift - no level item`,
+    drift.recipeOf(fp.prefabs) === PREFAB_RECIPE && d.same === true && d.prefabs.unknown === true && d.prefabs.recipe?.was === PREFAB_RECIPE + 1 && d.prefabs.recipe.now === PREFAB_RECIPE
+      && drift.fingerprintGaps(other, fp).includes('prefabs') && !workList(d, cdb, {}).some((x) => /^prefab/.test(x.kind)), JSON.stringify(d.prefabs.recipe));
+  const mw = workList(diffFingerprints({ ...other, cdbSha: 'another-build' }, fp), cdb, {});
+  ok('...and on another build, the level files are said to be what cannot be listed - not diffed bucket by bucket',
+    mw.some((x) => x.kind === 'prefabs-unrecorded' && /recorded its level files by another recipe/.test(x.why)) && !mw.some((x) => /^prefab-/.test(x.kind)));
+  // The hash and the stamps: a recipe-1 record hashes as every hash taken
+  // before the recipe was written down.
+  const one = { ...clone(fp.prefabs), recipe: undefined };
+  delete one.recipe;
+  ok('the hash of a record carries its recipe from 2 on; one of recipe 1, said or not, hashes as before',
+    drift.levelsShaOf(fp.prefabs) !== drift.levelsShaOf(other.prefabs) && drift.levelsShaOf({ ...one, recipe: 1 }) === drift.levelsShaOf(one)
+      && drift.levelsShaOf({ ...one, recipe: 2 }) !== drift.levelsShaOf(one));
+  ok('the accepted stamp carries the recipe of the record it restates',
+    drift.acceptedStampOf(other).levelsRecipe === PREFAB_RECIPE + 1 && (PREFAB_RECIPE >= 2 ? drift.acceptedStampOf(fp).levelsRecipe === PREFAB_RECIPE : !('levelsRecipe' in drift.acceptedStampOf(fp))));
+  const stamp = { at: '2026-11-24T00:00:00.000Z', cdbSha: fp.cdbSha, bootSha: fp.bootSha, levelsSha: drift.levelsShaOf(fp.prefabs), levelsRecipe: PREFAB_RECIPE, tree: 'T', passed: 1 };
+  const g = drift.suiteGate({ stamp, tree: 'T', accepted: { at: '2026-11-23', cdbSha: fp.cdbSha, bootSha: fp.bootSha, levelsSha: drift.levelsShaOf(other.prefabs), levelsRecipe: PREFAB_RECIPE + 1 } });
+  ok('the release gate refuses a record of another recipe with that reason - an --accept on the accepted build - and not as a patch',
+    g.ok === false && /record changed shape since the acceptance \(recipe \d+ -> \d+\), not the game/.test(g.reason) && /--accept/.test(g.reason) && !/patch work is not finished/.test(g.reason), g.reason);
+  const tmp = mkdtempSync(join(tmpdir(), 'bench-recipe-'));
+  try {
+    drift.syncAcceptedStamp(tmp, other);
+    const acc = acceptedBuild(tmp, cdb.meta, drift.installLevelsSha(cdb));
+    ok('...and a stamp of another recipe does not make this install another build', acc?.levelsSame === true && acc.same === true, JSON.stringify(acc));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  // The number is held to the text of the code that writes the record: when
+  // that changes, this fails until someone has decided whether what it writes
+  // changed (then PREFAB_RECIPE goes up) and put the new hash here.
+  const sources = readFileSync(join(repoRoot, 'src', 'sources.mjs'), 'utf8').replace(/\r\n/g, '\n');
+  const fnText = (name) => { const at = sources.indexOf(`export function ${name}(`); return at < 0 ? '' : sources.slice(at, sources.indexOf('\n}\n', at) + 2); };
+  const code = ['levelsReached', 'prefabRecord'].map(fnText).join('\n').split('\n').map((l) => l.replace(/(^|\s)\/\/.*$/, '').trim()).filter(Boolean).join('\n');
+  const { createHash } = await import('node:crypto');
+  const hash = createHash('sha256').update(code).digest('hex').slice(0, 12);
+  const RECIPE_CODE = { recipe: 1, code: '3b5c6c0a1be4' };
+  ok(`PREFAB_RECIPE ${PREFAB_RECIPE} is the recipe of the code that writes the record as it stands (its text hashes ${hash})`,
+    PREFAB_RECIPE === RECIPE_CODE.recipe && hash === RECIPE_CODE.code,
+    'the code that writes the level-file record changed: if what it puts in statusEnum, gates, shops or levels changed, raise PREFAB_RECIPE in src/sources.mjs; either way set RECIPE_CODE here to the new number and hash');
+  // And on the accepted build itself, the committed record is this install's
+  // when it is of this recipe: what the shared readers return, the pin above
+  // does not see.
+  const committed = drift.loadFingerprint(repoRoot);
+  if (committed?.prefabs?.read && committed.cdbSha === cdb.meta.cdbSha && committed.bootSha === cdb.meta.bootSha && drift.recipeOf(committed.prefabs) === PREFAB_RECIPE) {
+    ok('on the accepted build the committed record of the level files is the one this code reads', drift.levelsShaOf(committed.prefabs) === drift.installLevelsSha(cdb));
+  }
 } catch (e) { crashed(e); }
 
 // --- release: what a bump writes into the changelog ----------------------------

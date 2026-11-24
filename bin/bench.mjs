@@ -3930,6 +3930,11 @@ const commands = {
     const pd = diff.prefabs;
     if (pd.unread?.was && !pd.unread.now) {
       console.log(f.warn(`  ${'levels'.padEnd(12)} the accepted build's level files were read and this install's cannot be: ${pd.unread.nowWhy} - nothing in them is judged`));
+    } else if (pd.recipe) {
+      // The record changed shape, not (as far as this run can say) the game.
+      console.log((diff.cdbChanged || diff.bootChanged ? f.warn : f.dim)(`  ${'levels'.padEnd(12)} the bench writes its record of the level files another way since they were recorded (recipe ${pd.recipe.was} -> ${pd.recipe.now}), so they are not diffed on this run`
+        + (diff.cdbChanged || diff.bootChanged ? ' - and this is another build: a Heroic\'s release, a merchant\'s list or a chest\'s table that moved in them cannot be told here; --accept records this build\'s by this recipe'
+          : ' - --accept on this build records them again by this recipe')));
     } else if (pd.unknown) {
       // Each side says its own reason. Under --against nothing is accepted
       // (the gate above), so the record comes from the next --accept on an
