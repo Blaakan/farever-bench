@@ -22600,6 +22600,34 @@ if (on) try {
     `${oc?.why}\n${uc?.why}`);
 } catch (e) { crashed(e); }
 
+// A merchant removed while ANOTHER row of the level files then stated a status
+// the reader has no rule for was said to have had "its status" unjudged - of a
+// merchant whose own row stated an open status, or none at all.
+group('drift: a merchant removed is said to have had its own status unjudged only where that status is the one the reader has no rule for');
+if (on) try {
+  const { releaseStatusOpens } = await import('../src/sources.mjs');
+  const fp = buildFingerprint(cdb);
+  const rec = fp.prefabs;
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const gk = (k) => `${k} releaseStatus`;
+  const openShop = Object.keys(rec.shops).find((k) => !(gk(k) in rec.gates) || releaseStatusOpens(rec.gates[gk(k)]) === true);
+  const removedOf = (old) => {
+    const now = clone(fp);
+    delete now.prefabs.shops[openShop];
+    return workList(diffFingerprints(old, now), cdb, {}).find((x) => x.kind === 'prefab-shop-removed' && x.id === openShop)?.why ?? '';
+  };
+  const elsewhere = clone(fp);
+  elsewhere.prefabs.gates['activity:Synthetic_Other releaseStatus'] = 'Synthetic_Status';
+  const own = clone(fp);
+  own.prefabs.gates[gk(openShop)] = 'Synthetic_Status';
+  const a = removedOf(elsewhere), b = removedOf(own);
+  ok(`another row's status the reader has no rule for is said to have kept the level files from being judged, not this merchant's own (${openShop}, its own gate ${JSON.stringify(rec.gates[gk(openShop)] ?? '(none stated)')})`,
+    !!openShop && /a status the reader had no rule for, somewhere in the level files then, kept them from being judged: none of its lines was counted or withheld/.test(a)
+      && !/its status was|its releaseStatus was/.test(a), a);
+  ok('...and its own, when that is the one, is named as its own',
+    /its releaseStatus was Synthetic_Status, a status the reader had no rule for, so nothing in the level files was judged then/.test(b), b);
+} catch (e) { crashed(e); }
+
 // The accepted build's level files were never recorded (the fingerprint
 // predates the record) and that build is gone, so they can never be read on
 // it. On an install of another build the report said "level files n/a" in a

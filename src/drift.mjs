@@ -2783,10 +2783,14 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     // unplaced one's are not judged). So a shop item is judged by that gate,
     // on the side it speaks of, by the table verdict() uses. Whether a level
     // places the merchant is not in the record, and the open wording says so.
+    // Unjudged (open: null) says whose status it was: the merchant's own
+    // (`own`), or another row's that stopped the whole read.
     const merchant = (gates, key) => {
-      if (offIn(gates)) return null;
       const v = gateIn(gates, key, 'releaseStatus');
-      return { v, open: v === undefined ? true : judge(v) };
+      const open = v === undefined ? true : judge(v);
+      if (open == null) return { v, open: null, own: true };
+      if (offIn(gates)) return { v, open: null, own: false };
+      return { v, open };
     };
     const shutNow = (g) => `its releaseStatus is ${g.v}, which the game's status check refuses on the build Steam ships: none of its lines is a source the search counts while that holds`;
     for (const c of pf.shops.changed) {
@@ -2806,7 +2810,8 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         why: `${label(c.key)} is gone from the level files (it sold ${lines(c.from)} lines) - `
           + `${g?.open === true ? 'what only it sold has no source left'
             : g?.open === false ? `its releaseStatus was ${g.v}, so none of those lines was a source the search counted: what only it sold was withheld for it, and is not judged once no row names it`
-              : 'its status was one the reader had no rule for, so nothing in the level files was judged then: none of its lines was counted or withheld'}${followed}${since}` });
+              : g?.own ? `its releaseStatus was ${g.v}, a status the reader had no rule for, so nothing in the level files was judged then: none of its lines was counted or withheld`
+                : 'a status the reader had no rule for, somewhere in the level files then, kept them from being judged: none of its lines was counted or withheld'}${followed}${since}` });
     }
     for (const k of ['changed', 'added', 'removed']) {
       for (const c of pf.levels[k]) {
