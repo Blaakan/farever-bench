@@ -7398,7 +7398,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'rates), the Priest +0.82% and +0.34%, the Warrior +1.06% and +0.17%, and frame rate by frame ' +
            'rate the root mean square of the gap fell from 2.1% to 0.4% (Mage), 1.7% to 0.6% (Priest) and ' +
            '3.9% to 1.3% (Warrior). What two points are worth, over the same ten: Nimble Fingers 44.7 and ' +
-           'now 37.5 a second (rolled 33.9), Temporal Compression 92.9 and 83.7 (84.8). WHAT IT COSTS: an ' +
+           'now 37.5 a second (rolled 33.9), Temporal Compression 92.9 and 83.7 (84.8). AND WHAT THE SEARCH ' +
+           'PICKS: a one-restart search for the Mage on the timelines keeps both talents and takes Conduit ' +
+           'Residues and Fervent Wizard where the evenly spaced fight took Infinite Resources and Power ' +
+           'Circuit - 400 rolled fights land 896.8 for its build and 878.4 for the old one, which the evenly ' +
+           'spaced fight had scored 905.3 against 894.9. WHAT IT COSTS: an ' +
            'evaluation of such a build about 2.4 times one fight (the Mage 22 ms against 53 at --lookahead ' +
            '0, 78 against 199 at 8); and the mean of the timelines is itself an estimate - the Warrior\'s ' +
            'scatter between them is up to 6% of its figure (one standard deviation), so at one frame rate ' +
