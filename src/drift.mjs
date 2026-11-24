@@ -5114,6 +5114,46 @@ export function acceptedBodyOf(qualified, { rec = null, oldCode = null, oldLabel
   };
 }
 
+// WHICH FUNCTION `bench update --fn <want>` MEANS. <want> is a citation as it
+// is written (name@findex, fn@N for a closure), a citation's name, or a
+// qualified function name - or the tail of one, when one function alone ends
+// in it. Returns { findex, qualified, cited } for a body on this build; {
+// missing, rec } for a citation nothing on this build answers to (MISSING,
+// or a closure's number left unresolved), with the record the fingerprint
+// holds of it - its number now lands on some other function, which is never
+// listed under its name; { refuse } when several cited functions, or several
+// functions of this build, answer to <want> (the candidates named, none
+// picked: a bare `fn` is every closure cited), or none does.
+export function fnTarget(want, { report = [], code = null, known = null } = {}) {
+  const list = (xs, n = 12) => `${xs.slice(0, n).join(', ')}${xs.length > n ? `, and ${xs.length - n} more` : ''}`;
+  const written = /^(.+)@(\d+)$/.exec(String(want));
+  const hits = (report ?? []).filter((c) => (written ? c.name === written[1] && c.cached === Number(written[2]) : c.qualified === want || c.name === want));
+  const distinct = [...new Map(hits.map((c) => [c.qualified ?? `${c.name}@${c.cached}`, c])).values()];
+  if (distinct.length > 1) {
+    return { refuse: `${want} names ${distinct.length} cited functions - give one as it is written: ${list(distinct.map((c) => `${c.name}@${c.cached}${c.qualified && c.qualified !== c.name ? ` (${c.qualified})` : ''}`))}` };
+  }
+  const cited = distinct[0] ?? null;
+  if (cited && (cited.state === 'MISSING' || cited.state === 'ANON')) {
+    const rec = known?.[`${cited.name}@${cited.cached}`];
+    return { missing: cited, rec: rec && typeof rec === 'object' ? rec : null };
+  }
+  if (cited) return { findex: cited.now ?? cited.cached, qualified: cited.qualified ?? want, cited };
+  if (written) {
+    // Not cited that way: a function of this build by its number - the one
+    // name a closure has.
+    const n = Number(written[2]);
+    const at = code?.fnNames?.get?.(n) ?? (code?.byFindex?.has?.(n) ? 'fn' : null);
+    if (at == null || (written[1] !== 'fn' && written[1] !== at && !String(at).endsWith(`.${written[1]}`))) return { refuse: `no function ${want} on this build` };
+    return { findex: n, qualified: at, cited: null };
+  }
+  const names = [...(code?.fnNames ?? [])];
+  const exact = names.filter(([, n]) => n === want);
+  const found = exact.length ? exact : names.filter(([, n]) => String(n).endsWith(`.${want}`));
+  if (found.length > 1) return { refuse: `${want} names ${found.length} functions on this build - qualify it: ${list(found.map(([i, n]) => `${n}@${i}`))}` };
+  if (!found.length) return { refuse: `no function named ${want} on this build (a citation as it is written, a citation's name, or a qualified name)` };
+  return { findex: found[0][0], qualified: found[0][1], cited: null };
+}
+
 // One line saying what a CHANGED body changed, from `bodyDiff`.
 export function describeBodyDiff(d) {
   if (!d) return '';

@@ -72,7 +72,7 @@ import {
   deferredCitations, rowLines, fingerprintAgainst,
   installLevelsSha, alignHashes, rowListing,
   explainChanged, describeBodyDiff, saveAcceptedBodies, loadAcceptedBodies, bodyListing, listingDiff,
-  LISTING_VERSION, acceptedBodyOf, recordedBody, describeCallees,
+  LISTING_VERSION, acceptedBodyOf, recordedBody, describeCallees, fnTarget,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3683,19 +3683,43 @@ const commands = {
     if (code) explainChanged(cites.report, code, { oldCode, oldLabel, accepted: acceptedBodies, known });
 
     // --fn <name>: one function's body, the accepted listing against this
-    // build's, line by line.
+    // build's, line by line. <name> is a citation as it is written
+    // (name@findex, fn@N for a closure), a citation's name, or a qualified
+    // function name; a name that several cited functions answer to, or that
+    // several functions end in, is refused with the candidates - never one of
+    // them picked.
     if (args.flags.fn) {
       if (!code) die(`--fn needs the bytecode, and it is unreadable: ${codeError}`);
       const want = String(args.flags.fn);
-      const cited = cites.report.find((c) => c.qualified === want || c.name === want);
-      const qualified = cited?.qualified ?? want;
-      const findex = cited ? (cited.now ?? cited.cached) : [...code.fnNames].find(([, n]) => n === want)?.[0];
-      if (findex == null) die(`--fn: no function named ${want} on this build (a citation's name, or a qualified name)`);
+      const pick = fnTarget(want, { report: cites.report, code, known });
+      if (pick.refuse) die(`--fn: ${pick.refuse}`);
+      // A citation nothing on this build answers to: said, with its hint,
+      // and the accepted body by the name the fingerprint recorded for it,
+      // where one is on hand. Never the function its number lands on now.
+      if (pick.missing) {
+        const c = pick.missing, key = `${c.name}@${c.cached}`;
+        console.log(f.warn(`--fn ${want}: ${key} is ${c.state} on this build - ${c.state === 'MISSING' ? c.hint?.text ?? 'no function of that name on this build' : anonWhy(c)}`));
+        if (c.hint?.successor != null) console.log(f.dim(`  \`bench update --fn fn@${c.hint.successor}\` lists the closure named there`));
+        if (pick.rec?.qualified) {
+          const got = acceptedBodyOf(pick.rec.qualified, { rec: pick.rec, oldCode, oldLabel, accepted: acceptedBodies });
+          const was = got.lines ?? got.other?.lines ?? null;
+          if (was) {
+            console.log((got.lines ? f.dim : f.warn)(`  the fingerprint recorded it as ${pick.rec.qualified}; ${got.lines ? `the accepted body (${got.from})` : `${got.other.from}'s body, NOT the accepted one (${got.none})`}:`));
+            for (const l of was) console.log(`    ${l}`);
+          } else console.log(f.dim(`  the fingerprint recorded it as ${pick.rec.qualified}; ${got.none}`));
+        } else console.log(f.dim('  the fingerprint recorded no function under it'));
+        process.exitCode = 1;
+        return;
+      }
+      const { findex, qualified, cited } = pick;
       const now = bodyListing(code, findex);
+      if (!now) die(`--fn: ${qualified}@${findex} has no body on this build to list (a native)`);
       // The accepted body by the rule explainChanged holds it to: the
       // --against install's function only when it has the shape the
-      // fingerprint recorded, else the listing --accept kept.
-      const got = acceptedBodyOf(qualified, { rec: recordedBody(known, qualified, cited ? `${cited.name}@${cited.cached}` : null), oldCode, oldLabel, accepted: acceptedBodies });
+      // fingerprint recorded, else the listing --accept kept. (A closure
+      // taken by its number has no name to find one by.)
+      const got = qualified === 'fn' ? { none: 'a closure taken by its number has no name to find the accepted body by' }
+        : acceptedBodyOf(qualified, { rec: recordedBody(known, qualified, cited ? `${cited.name}@${cited.cached}` : null), oldCode, oldLabel, accepted: acceptedBodies });
       console.log(f.bold(`${qualified}@${findex}`) + f.dim(`  ${now.lines.length} lines on this build${cited?.body ? `, body ${cited.body}` : ''}; reads named by the values that reach them (a join as pK = phi(...)), constants by value, jumps to labels`));
       const was = got.lines ?? got.other?.lines ?? null;
       if (!was) {
@@ -6519,7 +6543,8 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    against the fingerprint), and then says what changed
                    inside each row; --row <sheet>:<id> prints one row's
                    changes in full, a skill's script among them (an added
-                   or a removed row is printed whole); --fn <name> prints a
+                   or a removed row is printed whole); --fn <name> (a
+                   citation as it is written, or a qualified name) prints a
                    function's body against the accepted one (the --against
                    install's when its shape is the recorded one, or the
                    listings --accept keeps; else against the --against

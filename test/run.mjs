@@ -22074,6 +22074,38 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: --fn lists the function a citation names, or says it cannot ------
+// A MISSING citation was listed by its number - on the preview build the
+// accepted build's number for BaseSkill.onInflictDamageEval printed
+// h3d.prim.Instanced.render under the cited name - and its accepted body was
+// looked for by the short name, so
+// an older install that held st.skill.BaseSkill.onInflictDamageEval was said
+// to hold none; `--fn fn` listed whichever closure was cited first.
+group('drift: --fn takes a citation as it is written - a MISSING one is said with its hint and its recorded name, never listed by its number, and a name several functions answer to is refused with them');
+if (on) try {
+  const fns = [[100, 'x.F.a'], [200, 'y.G.a'], [300, 'x.H.b'], [150, 'h3d.prim.Instanced.render'], [600, 'p.Q.run'], [700, 'r.S.run']];
+  const code = { fnNames: new Map(fns), byFindex: new Map([...fns.map(([i]) => [i, {}]), [401, {}], [500, {}]]) };
+  const report = [
+    { name: 'a', cached: 100, state: 'OK', qualified: 'x.F.a' }, { name: 'a', cached: 200, state: 'OK', qualified: 'y.G.a' },
+    { name: 'Gone.c', cached: 150, state: 'MISSING', hint: { text: 'no function of that name on this build' } },
+    { name: 'fn', cached: 400, state: 'MISSING', hint: { kind: 'anon', successor: 401 } }, { name: 'fn', cached: 500, state: 'OK' },
+  ];
+  const known = { 'Gone.c@150': { findex: 150, qualified: 'z.Gone.c', shape: 's' } };
+  const t = (want) => drift.fnTarget(want, { report, code, known });
+  ok('a MISSING citation is that, with the name the fingerprint recorded for it - never the function its number lands on now',
+    t('Gone.c').missing?.name === 'Gone.c' && t('Gone.c').rec?.qualified === 'z.Gone.c' && t('Gone.c').findex == null && t('Gone.c@150').missing?.state === 'MISSING', JSON.stringify(t('Gone.c')));
+  ok('a name two cited functions answer to is refused, both named as they are written',
+    /^a names 2 cited functions - give one as it is written: a@100 \(x\.F\.a\), a@200 \(y\.G\.a\)$/.test(t('a').refuse ?? ''), JSON.stringify(t('a')));
+  ok('...and so is a bare fn, every closure cited', /^fn names 2 cited functions/.test(t('fn').refuse ?? '') && /fn@400, fn@500/.test(t('fn').refuse), JSON.stringify(t('fn')));
+  ok('a citation as it is written picks it: name@findex, and a closure by fn@N',
+    t('a@200').findex === 200 && t('a@200').qualified === 'y.G.a' && t('fn@500').findex === 500 && t('x.F.a').findex === 100, JSON.stringify([t('a@200'), t('fn@500')]));
+  ok('a closure cited MISSING is said, and the successor its hint names is listed by its own number',
+    t('fn@400').missing?.hint?.successor === 401 && t('fn@401').findex === 401 && t('fn@401').qualified === 'fn', JSON.stringify([t('fn@400'), t('fn@401')]));
+  ok('a name nothing cites: the one function ending in it, or a refusal naming every one',
+    t('b').findex === 300 && t('b').qualified === 'x.H.b' && /^run names 2 functions on this build - qualify it: p\.Q\.run@600, r\.S\.run@700$/.test(t('run').refuse ?? '') && /^no function named nope/.test(t('nope').refuse ?? ''),
+    JSON.stringify([t('b'), t('run'), t('nope')]));
+} catch (e) { crashed(e); }
+
 // --- drift: citations as they are written ------------------------------------
 // The scanner only knew `name@N`. Twenty-odd living citations were spelled
 // some other way and were never checked; three of the four "the cited
