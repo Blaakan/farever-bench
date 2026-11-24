@@ -9791,6 +9791,42 @@ if (on) try {
     stackRaw.length === 0, stackRaw.join(' | '));
 } catch (e) { crashed(e); }
 
+// THE UI'S OWN READERS name a skill the same way. ui/api.mjs resolves a
+// `[Skill]` link (resolveTerm, fillLinks), fills a description's `::name::`
+// and `::ref_name::` (fillDesc) and names what its pages show through
+// readers of its own, and each took texts.name raw: every templated skill
+// row came back as its template ("::ref2_name::" for Benediction's proc),
+// and an infusion's cooldown status read "::ref_name:: is on cooldown".
+group('the UI\'s text readers print a skill name the data writes as a template as the game fills it, never as the template');
+if (on) try {
+  const { resolveTerm, fillLinks, fillDesc } = await import('../ui/api.mjs');
+  const { skillNameOf } = await import('../src/skills.mjs');
+  const TOKEN = /::[A-Za-z0-9_%#-]+::/;
+  const skills = cdb.byId('skill');
+  const templated = cdb.lines('skill').filter((s) => typeof s.texts?.name === 'string' && TOKEN.test(s.texts.name));
+  ok('premise: the install names skill rows as templates', templated.length > 0, String(templated.length));
+  const linkRaw = templated.filter((s) => TOKEN.test(String(resolveTerm(cdb, s.id) ?? '')) || TOKEN.test(fillLinks(cdb, `[${s.id}]`)));
+  ok(`a [Skill] link to each prints a name, never the template (${templated.length})`, linkRaw.length === 0,
+    linkRaw.slice(0, 4).map((s) => `${s.id} -> ${resolveTerm(cdb, s.id)}`).join(' | '));
+  const other = templated.filter((s) => resolveTerm(cdb, s.id) !== (skillNameOf(skills, s.id) ?? s.id));
+  ok('...the name the CLI prints of it, or its id where the rule leaves none', other.length === 0,
+    other.slice(0, 4).map((s) => `${s.id} -> ${resolveTerm(cdb, s.id)} / ${skillNameOf(skills, s.id)}`).join(' | '));
+  // A description that names a templated row: its own (`::name::`), or the
+  // row its refs name (`::ref<N>_name::`).
+  const refKey = (d) => ['ref', 'ref', 'ref2', 'ref3', 'ref4'][Number(d || 1)] ?? null;
+  const naming = cdb.lines('skill').filter((s) => {
+    const desc = s.texts?.desc ?? '';
+    return (/::name::/.test(desc) && TOKEN.test(s.texts?.name ?? ''))
+      || [...desc.matchAll(/::ref(\d*)_name::/g)].some((m) => TOKEN.test(skills.get(s.texts?.refs?.[refKey(m[1])])?.texts?.name ?? ''));
+  });
+  ok('premise: some description names a row whose name is a template', naming.length > 0, String(naming.length));
+  // (A value the filler cannot read prints as its own miss, not as a name.)
+  const NAME_TOKEN = /::ref\d*_name::|::sourceItemName::/;
+  const descRaw = naming.map((s) => ({ s, out: fillDesc(cdb, s.texts.desc, { skillRow: s }) })).filter(({ out }) => NAME_TOKEN.test(out));
+  ok(`...and fills it with that row's name, never the template (${naming.length})`, descRaw.length === 0,
+    descRaw.slice(0, 3).map(({ s, out }) => `${s.id}: ${out.slice(0, 80)}`).join(' | '));
+} catch (e) { crashed(e); }
+
 // --- a roll on every damage instance -----------------------------------------------
 // The Finger of Sukuna'Maatata rolls its curse in onInflictDamage with no test
 // of what dealt the damage, and not while the curse stands. The fight put the
