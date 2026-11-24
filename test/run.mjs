@@ -21657,13 +21657,13 @@ if (on) try {
       { name: 'item', columns: [col('id', '0')], lines: [{ id: 'Sword' }] },
       { name: 'element', columns: [col('id', '0'), col('props', '17')], lines: [], props: { dataFiles: 'Level/*.prefab' } },
       { name: 'element@props', columns: [col('shop', '8')] },
-      { name: 'element@props@shop', columns: [col('item', '6:item'), col('cost', '8'), col('level', late ? '4' : '3'), col('conds', '8'),
+      { name: 'element@props@shop', columns: [col('item', '6:item', late ? {} : { opt: true }), col('cost', '8'), col('level', late ? '4' : '3'), col('conds', '8'),
         col('jingle', '1', late ? { opt: true } : {}), ...(late ? [] : [col('lootTable', '6:lootTable'), col('limit', '3')])] },
       { name: 'element@props@shop@cost', columns: [col('kind', '6:item'), col('amount', '3')] },
       { name: 'element@props@shop@conds', columns: [col('rep', '3')] },
       { name: 'quest', columns: [col('id', '0'), col('reward', '8'), col('props', '17')], lines: [] },
       { name: 'quest@reward', columns: late ? [col('amount', '3')] : [col('item', '6:item'), col('amount', '3')] },
-      { name: 'quest@props', columns: [col('costume', '6:item'), ...(late ? [] : [col('badge', '6:item')])] },
+      { name: 'quest@props', columns: [col('costume', '6:item'), ...(late ? [col('releaseStatus', '5:Disabled,Release')] : [col('badge', '6:item')])] },
       { name: 'bundle', columns: [col('id', '0'), col('parts', '17')], lines: [] },
       { name: 'bundle@parts', columns: late ? [col('count', '3')] : [col('item', '6:item'), col('count', '3')] },
     ], customTypes: [],
@@ -21688,6 +21688,11 @@ if (on) try {
     ok('an item a line hands over, gone - a reward, and the parts. branch GIVES has - is model work said as that; an item a line only mentions is a note',
       ['quest@reward.item', 'bundle@parts.item'].every((k) => it(k)?.needs === 'model' && /^an item reference on a line that handed the item over \(sources\.mjs GIVES\) no longer exists/.test(it(k).why))
         && it('quest@props.badge')?.needs === 'none', JSON.stringify(['quest@reward.item', 'bundle@parts.item', 'quest@props.badge'].map(it)));
+    ok('a note on a column the search reads by name says so - the line\'s item that rows must hold now - never "not a column it reads by name"',
+      it('element@props@shop.item')?.needs === 'none' && /opt true -> none .* - a column sources\.mjs reads by name on a merchant's line$/.test(it('element@props@shop.item').why)
+        && !/not a column it reads by name/.test(it('element@props@shop.item').why), JSON.stringify(it('element@props@shop.item')));
+    ok('...and a release gate arriving on a sheet the search reads is model work: it is judged on every row that holds it',
+      it('quest@props.releaseStatus')?.needs === 'model' && /a column sources\.mjs reads by name - it judges it on every row that holds it/.test(it('quest@props.releaseStatus').why), JSON.stringify(it('quest@props.releaseStatus')));
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }

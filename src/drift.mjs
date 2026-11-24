@@ -4206,6 +4206,13 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     gives: 'an item reference on a line that hands the item over (sources.mjs GIVES)',
     line: `a column of a merchant's line (${lineReads}, not this)`,
   })[how];
+  // Where a column stands, for a note: a sheet nothing reads, or one the
+  // search reads, and then what the search makes of the column - never "not a
+  // column it reads by name" of one it does.
+  const colSaid = (sheet, col, type = null) => {
+    const how = sourcesReads(sheet, col, type);
+    return how ? `${onSheet(sheet)} - ${readsWhat(how, sheet)}` : unreadCol(sheet);
+  };
   const topNew = new Set(diff.othersAdded ?? []);
 
   // Top-level sheets that arrived or left. Read from the lists of sheets both
@@ -4274,11 +4281,15 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `${isFormula(t) ? `a formula column (${typeLabel(t)}): its values are expressions, not numbers; ` : ''}a column the readers never consume (${typeLabel(t)})${viaText(rc)} - read what it drives before trusting rows that set it`);
       } else if (shopLine(sheet)) {
         // Where a new way to buy is most likely to land: the merchants' lines.
-        schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `a new column on a merchant's line (${typeLabel(t)}) - a price, a limit or a condition a purchase may be held to; ${lineReads}, not this${namesItems(sheet, col) ? ' (it does follow the reference on its own, as a source)' : ''}: read what it holds before trusting what the search says a merchant sells`);
+        schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `a new column on a merchant's line (${typeLabel(t)}) - a price, a limit or a condition a purchase may be held to; ${sourcesReads(sheet, col, t) === 'name' ? 'sources.mjs reads it by name' : `${lineReads}, not this`}${namesItems(sheet, col) ? ' (it does follow the reference on its own, as a source)' : ''}: read what it holds before trusting what the search says a merchant sells`);
       } else if (namesItems(sheet, col)) {
         schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `a new place an item or a loot table is named (${typeLabel(t)}) - the search (sources.mjs) follows every such column on its own: look at what it offers now, and read what the column means (a price, a condition, a gift)`);
+      } else if (sourcesReads(sheet, col, t) === 'name') {
+        // A release gate, or the NPC who sells, arriving where the search
+        // reads such a column on every row that holds one.
+        schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `a new column (${typeLabel(t)}) ${colSaid(sheet, col, t)} - it judges it on every row that holds it: look at what the search offers now`);
       } else {
-        schemaItem('schema-column-added', `${sheet}.${col}`, 'none', `a new column (${typeLabel(t)}) ${unreadCol(sheet)}`);
+        schemaItem('schema-column-added', `${sheet}.${col}`, 'none', `a new column (${typeLabel(t)}) ${colSaid(sheet, col, t)}`);
       }
     }
     for (const col of d.removed) {
@@ -4323,7 +4334,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
           continue;
         }
         schemaItem(kind, `${sheet}.${c.col}`, 'none',
-          `${c.attr && c.attr !== 'type' ? `${c.attr} ${c.from ?? 'none'} -> ${c.to ?? 'none'}` : c.casesAdded ? [c.casesAdded.length ? `gained ${c.casesAdded.join(', ')}` : '', c.casesRemoved.length ? `lost ${c.casesRemoved.join(', ')}` : ''].filter(Boolean).join('; ') || 'cases moved' : `column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}`} ${unreadCol(sheet)}`);
+          `${c.attr && c.attr !== 'type' ? `${c.attr} ${c.from ?? 'none'} -> ${c.to ?? 'none'}` : c.casesAdded ? [c.casesAdded.length ? `gained ${c.casesAdded.join(', ')}` : '', c.casesRemoved.length ? `lost ${c.casesRemoved.join(', ')}` : ''].filter(Boolean).join('; ') || 'cases moved' : `column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}`} ${colSaid(sheet, c.col)}`);
         continue;
       }
       const borrowed = c.attr === 'type' ? ` (borrowed from ${c.via ?? 'another column'})` : '';
