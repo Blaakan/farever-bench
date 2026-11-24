@@ -8903,11 +8903,21 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // Read by what it says, not by one spelling: the status is the id itself,
   // `Skill.X`, or the script's own name for it (`var urge =
   // Skill.Rogue_UrgeToKill_Status;` - the Finisher already names its Combo
-  // Point State that way); the way back to the handed value may be an `else`,
-  // and the whole may be one `return hasStatus(...) ? N : val;`. A hook that
-  // asks a status and is in no shape read here is kept apart
-  // (`cooldownAnswersUnread`, status -> rows), so the window it belongs to
-  // says that half is not read rather than leave it out in silence.
+  // Point State that way); it is asked in either spelling, the script's
+  // `hasStatus(owner, X)` or the owner's own `owner.hasStatus(X)`; the way
+  // back to the handed value may be an `else`, and the whole may be one
+  // `return hasStatus(...) ? N : val;`. The two spellings ask one thing of a
+  // status its wearer put on itself: SkillScript.hasStatus@7110 (build
+  // 26790459, ops 1-10) is GameObject.hasStatus@4773(owner, X, <the skill's
+  // owner>), the method is @4773(owner, X, null) (StoneOfPower_Trinket.
+  // onInflictDamage@48326 ops 21-22), and GameObject.getStatus@4775 asks the
+  // instigator only when one is handed (op 29; ops 30-38 compare it) - and
+  // this map is read only for a status the press itself puts on its caster
+  // (`cooldownWindowOf`). A hook that names a status and is in no shape read
+  // here is kept apart (`cooldownAnswersUnread`, status -> rows), whatever
+  // call asks it (another unit's `hasStatus`, `getStatusCount`), so the
+  // window it belongs to says that half is not read rather than leave it out
+  // in silence.
   let cooldownAnswerMap = null, cooldownAnswerMiss = null;
   function readCooldownAnswers() {
     cooldownAnswerMap = new Map();
@@ -8922,7 +8932,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const statusOf = (w) => alias.get(w) ?? w;
       const val = (fnParams(body, 'onCooldownEval') ?? [])[1] ?? 'val';
       const t = ev.replace(/\s+/g, ' ').trim();
-      const HAS = String.raw`hasStatus ?\( ?owner ?, ?(?:Skill\.)?(\w+) ?\)`;
+      const HAS = String.raw`(?:hasStatus ?\( ?owner ?, ?|owner ?\. ?hasStatus ?\( ?)(?:Skill\.)?(\w+) ?\)`;
       const m = new RegExp(`^if ?\\( ?${HAS} ?\\) ?\\{? ?return ([\\d.]+) ?; ?\\}? ?(?:else ?\\{? ?)?return ${val} ?; ?\\}?$`).exec(t)
         ?? new RegExp(`^return ?\\(? ?${HAS} ?\\)? ?\\? ?([\\d.]+) ?: ?${val} ?;$`).exec(t);
       if (m) {
@@ -8931,8 +8941,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         cooldownAnswerMap.get(id).push({ target: row.id, targetName: row.texts?.name ?? row.id, seconds: Number(m[2]) });
         continue;
       }
-      for (const h of t.matchAll(new RegExp(HAS, 'g'))) {
-        const id = statusOf(h[1]);
+      // Every status the hook names, by `Skill.X` or by the script's own name.
+      const named = new Set([...t.matchAll(/(?<![\w.])Skill\.(\w+)/g)].map((h) => h[1]));
+      for (const [w, id] of alias) if (new RegExp(`(?<![\\w.$])${w.replace(/\$/g, '\\$')}(?![\\w$])`).test(t)) named.add(id);
+      for (const h of t.matchAll(new RegExp(HAS, 'g'))) named.add(statusOf(h[1]));
+      for (const id of named) {
         if (!cooldownAnswerMiss.has(id)) cooldownAnswerMiss.set(id, []);
         if (!cooldownAnswerMiss.get(id).includes(row.id)) cooldownAnswerMiss.get(id).push(row.id);
       }
@@ -9048,7 +9061,13 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // parameter), and an `if (T >= vars.X)` whose block holds exactly
   // `addAtb(owner, Attribute.Y, N | vars.Z)` and `T -= vars.X`, in either
   // order - addAtb does not read the timer, so the two statements commute.
-  // `{ atb, amount, every, name }`, or null where the hook is not that.
+  // The test may be `>` as well, either way round (the game writes such
+  // clocks both ways: Rogue_Talent_Urge_To_Slice, GM_Winter_Passive_Buff and
+  // Crescent_FlowerSpiral_Skill_1 with `>`): a clock that takes its period
+  // off at each payment keeps what it overshot, so it pays once a period
+  // either way, and the two part only on a tick that lands on the period
+  // exactly. `{ atb, amount, every, name }`, or null where the hook is not
+  // that.
   function windowClockOf(sBody, sVars) {
     const reg = hookBody(sBody, 'onRegUpdate');
     const dt = (fnParams(sBody, 'onRegUpdate') ?? [])[0];
@@ -9059,7 +9078,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const open = m.index + m[0].length - 1, shut = closeAt(reg, open);
         if (shut < 0) break;
         const c = bare(reg.slice(open + 1, shut)).replace(/\s+/g, ' ');
-        const x = new RegExp(`^(?:${T} ?>= ?vars\\.(\\w+)|vars\\.(\\w+) ?<= ?${T})$`).exec(c);
+        const x = new RegExp(`^(?:${T} ?>=? ?vars\\.(\\w+)|vars\\.(\\w+) ?<=? ?${T})$`).exec(c);
         const brace = /^\s*\{/.exec(reg.slice(shut + 1));
         if (!x || !brace) continue;
         const X = x[1] ?? x[2];

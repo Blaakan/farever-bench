@@ -12684,16 +12684,31 @@ if (on) try {
       (s) => s.replace('var comboPoint', 'var urge = Skill.Rogue_UrgeToKill_Status;\nvar comboPoint').replace('hasStatus(owner, Skill.Rogue_UrgeToKill_Status)', 'hasStatus(owner, urge)')],
     ['the answer as one ternary', 'Rogue_Sig_Finisher',
       (s) => s.replace(/if \(hasStatus\(owner, Skill\.Rogue_UrgeToKill_Status\)\) \{\s*return 1;\s*\}\s*return val;/, 'return hasStatus(owner, Skill.Rogue_UrgeToKill_Status) ? 1 : val;')],
+    // The owner's own method asks the same of a status the press put on its
+    // caster: SkillScript.hasStatus is GameObject.hasStatus with the skill's
+    // owner as instigator, the method the same call with none.
+    ['the status asked by the owner\'s own method', 'Rogue_Sig_Finisher',
+      (s) => s.replace('hasStatus(owner, Skill.Rogue_UrgeToKill_Status)', 'owner.hasStatus(Skill.Rogue_UrgeToKill_Status)')],
+    // A clock that keeps what it overshot pays once a period whether its test
+    // is `>` or `>=` (the game writes both: Urge to Slice's own `bladeTimer >
+    // vars.time`).
+    ['the clock\'s test written with `>`', 'Rogue_UrgeToKill_Status', (s) => s.replace(/if \(timer >= vars\.time\)/, 'if (timer > vars.time)')],
+    ['the clock\'s test the other way round', 'Rogue_UrgeToKill_Status', (s) => s.replace(/if \(timer >= vars\.time\)/, 'if (vars.time < timer)')],
   ];
   for (const [what, id, edit] of SAME_RULE) {
     const x = read(respelled(id, edit));
     ok(`${what}: the window reads whole, and nothing is said of it`, whole(x) && !x.w?.unread && !x.said.length,
       JSON.stringify({ income: x.w?.income, overrides: x.w?.overrides, said: x.said.map((u) => u.why) }));
   }
-  // NOT the same rule: the half is named, under the press and on its line.
+  // NOT the same rule, or not a shape read here: the half is named, under
+  // the press and on its line.
   for (const [what, id, edit, hook] of [
     ['a clock that drops what it overshot', 'Rogue_UrgeToKill_Status', (s) => s.replace(/timer -= vars\.time;/, 'timer = 0;'), 'onRegUpdate'],
     ['an answer that is not a number', 'Rogue_Sig_Finisher', (s) => s.replace(/return 1;\s*\}\s*return val;/, 'return val * 0.1; }\n\treturn val;'), 'onCooldownEval'],
+    ['the status asked by a call this reader does not take', 'Rogue_Sig_Finisher',
+      (s) => s.replace('hasStatus(owner, Skill.Rogue_UrgeToKill_Status)', 'getStatusCount(owner, Skill.Rogue_UrgeToKill_Status) > 0'), 'onCooldownEval'],
+    ['the status asked of ownerHero, a spelling this reader does not take', 'Rogue_Sig_Finisher',
+      (s) => s.replace('hasStatus(owner, Skill.Rogue_UrgeToKill_Status)', 'hasStatus(ownerHero, Skill.Rogue_UrgeToKill_Status)'), 'onCooldownEval'],
   ]) {
     const eng = respelled(id, edit);
     const x = read(eng);
