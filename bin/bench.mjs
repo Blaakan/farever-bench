@@ -5160,7 +5160,10 @@ const commands = {
     // captureRows writes a skill's start as the Skill state, and no format it
     // reads records the state before it), so its frame is never read: the
     // line says so, and that --fps names it, rather than that the window was
-    // too short.
+    // too short - unless --fps was typed, whatever the rate: a saved build's
+    // is the rate its search ran at, which is the default unless one was
+    // typed then (the envelope records `assume.fps` either way), so it is not
+    // known to be the player's.
     const frameSeen = args.frameSeen ?? await freeFrame(capturePath, { source: character, windows });
     const frameRead = frameSeen.n >= 20 ? frameSeen : frameSeen.sitting?.n >= 20 ? frameSeen.sitting : null;
     if (args.flags.fps == null && frameRead) {
@@ -5187,7 +5190,7 @@ const commands = {
       : noFrameInLog
         ? 'a combat log holds no Free state before an action (it records when a skill starts, not the state before it), '
           + 'so the frame it was played at cannot be read from it'
-          + (frameFrom === 'default' ? ' - --fps <the rate you play at> prices yours' : '')
+          + (frameFrom !== 'given' ? ' - --fps <the rate you play at> prices yours' : '')
         : `the window holds ${frameSeen.n} Free state${frameSeen.n === 1 ? '' : 's'} before an action, too few to read its own`
           + (frameSeen.sitting?.n >= 20
             ? `; the sitting it was played in shows ${frameSeen.sitting.meanMs.toFixed(1)}ms before ${frameSeen.sitting.n.toLocaleString()} `

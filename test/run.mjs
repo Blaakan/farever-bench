@@ -33375,7 +33375,7 @@ if (on) try {
     // its rate set apart from the default (60) both ways.
     const saveAt = (fps) => {
       const p = join(dir, `warrior-${fps}.json`);
-      const r = bench('optimize', '--import', ex('sheet-warrior.json'), '--fps', String(fps), '--restarts', '1', '--lookahead', '0', '--json', p);
+      const r = bench('optimize', '--import', ex('sheet-warrior.json'), ...(fps == null ? [] : ['--fps', String(fps)]), '--restarts', '1', '--lookahead', '0', '--json', p);
       let env = null; try { env = JSON.parse(readFileSync(p, 'utf8')); } catch { env = null; }
       return { p, r, env };
     };
@@ -33386,7 +33386,12 @@ if (on) try {
     ok('a saved build\'s rate is priced and named as the rate that file was saved at, not as the default',
       /priced at 120 frames a second/.test(saved.stdout) && frameLine(saved).startsWith(`frame: 120 a second priced (the rate ${at120.p} was saved at), `)
         && !/\(the default\)/.test(frameLine(saved)) && savedJ?.frame?.fps === 120 && savedJ.frame.from === 'saved', frameLine(saved));
-    ok('...and the line does not offer --fps for a rate a file set', !/--fps <the rate you play at>/.test(frameLine(saved)), frameLine(saved));
+    // A saved rate is the one its search ran at - the default, unless --fps
+    // was typed then - so it is not known to be the player's, and the line
+    // offers --fps for it as it does for the default.
+    const unset = saveAt(null);
+    ok('premise: an envelope written with no --fps records the default rate all the same', unset.r.status === 0 && unset.env?.fps === 60, tail(unset.r));
+    ok('...so the line offers --fps for a rate a file set too', / - --fps <the rate you play at> prices yours$/.test(frameLine(saved)), frameLine(saved));
     const over = asJson(bench('verify', '--capture', LOG, '--import', at120.p, '--fps', '60', '--json'));
     ok('...while a typed --fps still wins, and is "given"', over?.frame?.fps === 60 && over.frame.from === 'given', JSON.stringify(over?.frame));
     const at0 = saveAt(0);
