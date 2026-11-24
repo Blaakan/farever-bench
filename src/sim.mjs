@@ -20,12 +20,17 @@
 // priority order the simulator derives from what each cast is actually worth,
 // cooldowns and charges tracked per skill, and statuses that tick and expire.
 //
-// DETERMINISTIC BY DEFAULT. Procs are folded in at their expected rate, which
-// is the mean of the distribution and therefore the number you would converge
-// to by averaging - so the default answer is the average, without paying for
-// repeated rolls. `fights > 1` rolls them for real with a seeded PRNG and
-// reports the mean and the spread, which is the honest way to show how much of
-// a build's damage is luck.
+// DETERMINISTIC BY DEFAULT. Procs are folded in at their expected rate - one
+// timeline, each chance credited until it makes a whole application - so a
+// fight re-derives exactly and costs one play. That is NOT the mean of the
+// rolled fights: evenly spaced successes never clump, so a status that
+// refreshes, a register that is overwritten or a reset that finds its skill
+// ready loses less than it does to real rolls, and where one timeline's
+// presses fall moves its figure either way (damage.mjs, the "ONE
+// deterministic timeline" audit entry). `fights > 1` rolls them for real with
+// a seeded PRNG and reports the mean and the spread, which is the honest way
+// to show how much of a build's damage is luck - and the only mean the fight
+// reports.
 // ---------------------------------------------------------------------------
 
 // What the fight is FOR. The derived player model - which skill is worth
@@ -188,7 +193,7 @@ function splitOf(s, damage, rolls) {
  *                      // state says nothing and the pricing keeps the share
  *                      // it was handed. See "CROWD CONTROL ON THE FOE".
  *   fight,             // seconds
- *   fights,            // how many to roll; 1 = deterministic expected value
+ *   fights,            // how many to roll; 1 = one deterministic timeline, procs at their expected rate
  *   seed,
  * }
  */
@@ -1203,8 +1208,10 @@ function runFight(spec) {
   // bleed it is up ~94% of the fight, at full strength. Multiplying the tick by
   // 0.2 instead gave 100% uptime at a fifth of the damage and read 4.6x low -
   // and because the optimiser scores every candidate that way, it undervalued
-  // every proc-applied DoT in the search. Thinning the APPLICATIONS converges
-  // to the rolled mean; thinning the magnitude cannot.
+  // every proc-applied DoT in the search. Thinning the APPLICATIONS keeps the
+  // saturation; thinning the magnitude cannot. (It is still not the rolled
+  // mean: rolled successes clump, and a refresh loses the overlap of two close
+  // ones that evenly spaced successes never have - --fights rolls it.)
   const rolled = Math.max(1, fights | 0) > 1;
   // A POOL dot is a share of the damage that triggered it, and because it is
   // `DurationBased` with unlimited stacks nothing is ever lost - every

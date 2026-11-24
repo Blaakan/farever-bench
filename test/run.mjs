@@ -9773,6 +9773,42 @@ if (on) try {
   ok('rolled, it lands as often as that renewal process does on average', Math.abs(ticksOf(rolled, 'X') / expect - 1) < 0.08, `${ticksOf(rolled, 'X').toFixed(1)} against ${expect.toFixed(1)}`);
 } catch (e) { crashed(e); }
 
+// --- one timeline is not the rolled mean, and --fights says so -------------
+// `--help` said `--fights 1` "folds them in at their expected rate, which is
+// the same mean without the sampling". Thinned successes are evenly spaced and
+// rolled ones clump, so a status that RENEWS loses an overlap the one timeline
+// never has. A swing every half second rolls a 3 s status at 25%: thinned, one
+// success every four swings (2 s) holds it up from the first for good; rolled,
+// a 3 s window of six swings misses all of them 0.75^6 = 17.8% of the time.
+// Arithmetic, no game data. The help is held to the behaviour, not to a
+// wording: it may call the one timeline the rolled mean only while the two
+// agree inside the noise, and otherwise must not say which way it reads (the
+// way is the build's and the frame's: the merged tree's searched Warrior read
+// +7.7% over its rolled mean at --fps 60 and -4.7% under it at 62, on the PTR).
+group('one timeline is not the rolled mean, and --fights says so');
+if (on) try {
+  const P = { id: 'Swing', name: 'Swing', cooldown: 0, occupancy: 0.5, charges: 1, isCombo: false, type: 'Attack', isFiller: true };
+  const R = { status: 'R', name: 'R', on: 'attack', chance: 0.25, duration: 3, tick: 1, from: 'Swing' };
+  const fightOf = (more = {}) => simulate({
+    rotation: { active: [], filler: [{ prof: P, applies: { self: [], target: [] } }], triggered: [], passive: [], dots: [R], unmodelled: [], runes: [], rank: 3 },
+    cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: () => ({ damage: 5, heal: 0 }),
+    fight: 200, ...more,
+  });
+  const det = fightOf();
+  const rolled = fightOf({ fights: 400, seed: 7 });
+  const apart = Math.abs(det.dps - rolled.dps) / (rolled.dpsSd / Math.sqrt(400));
+  const help = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), '--help'],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 }).stdout;
+  const entry = help.slice(help.indexOf('  --fights <n>'), help.indexOf('  --rotation-file')).replace(/\s+/g, ' ');
+  ok('premise: the --fights entry is in the help', entry.startsWith(' --fights <n>'), entry.slice(0, 80));
+  const claimsMean = /same mean|is the mean|the mean without the sampling/i.test(entry) && !/not the (rolled )?mean/i.test(entry);
+  ok('--fights calls one timeline the rolled mean only while a renewing proc status agrees within 4 se',
+    !claimsMean || apart < 4, `one timeline ${det.dps.toFixed(3)} against 400 rolled ${rolled.dps.toFixed(3)} (${apart.toFixed(1)} se): ${entry}`);
+  ok('...and where it is not, it says the one timeline can read over or under it, and how to get the mean', claimsMean
+    || (/over or under|above or below/i.test(entry) && /--fights \d+/.test(entry)), entry);
+} catch (e) { crashed(e); }
+
 // --- the stack counter ------------------------------------------------------
 // `getStackFactor@21771` runs as the last line of `getStepEffectVal@21774` and
 // multiplies a step effect by `Status.stacks` when the running skill is a

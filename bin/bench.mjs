@@ -3211,8 +3211,8 @@ const commands = {
 
     // --- is that edge real? -------------------------------------------------
     // The search runs deterministic - procs folded in at their expected rate,
-    // which is the mean exactly. A rotation tuned on the mean still has to beat
-    // the other one when the dice are actually rolled, and an edge inside the
+    // on ONE timeline, which is not the rolled mean. A rotation tuned on it
+    // still has to beat the other one when the dice are actually rolled, and an edge inside the
     // spread is not an edge. This is the difference between "the search found
     // 0.4%" and "0.4% is there to find".
     const rolls = s.numFlag('validate', 200, { integer: true });
@@ -6648,8 +6648,12 @@ Common flags
                           whatever the target name implies (see bench targets)
   --fight <s>             how long the simulated fight is    (default 200s)
   --fights <n>            roll the procs for real n times and report the mean
-                          and the spread; 1 folds them in at their expected
-                          rate, which is the same mean without the sampling
+                          and the spread. 1 (the default) plays ONE timeline
+                          with each proc folded in at its expected rate; that
+                          is not the rolled mean - it can read over or under
+                          it, and --fps and --fight move it (bench audit: the
+                          fight is ONE deterministic timeline). --fights 200
+                          says by how much
   --rotation-file <json>  play an AUTHORED rotation instead of the derived
                           order and the lookahead: the file bench rotation
                           --json writes, or a bare ["Skill_A", ...] priority
