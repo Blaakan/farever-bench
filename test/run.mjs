@@ -7447,6 +7447,60 @@ if (on) try {
   near('...and the deterministic fight prices it at what 16,000 rolled fights land', wDet / wRolled, 1, 0.06);
 } catch (e) { crashed(e); }
 
+// --- an infusion fed by a debuff landed at a chance ---------------------------
+// An infusion's rider on the statuses you land (Hive Venom: its hook is
+// onInflictStatusEval) hears a debuff a cast lands at a chance as it did
+// before the fight read that chance: once a press - and not at all behind a
+// crit of the cast's own, which the reader refused then. The debuff itself
+// stands at its chance (the group above). Nothing about an infusion has been
+// measured on a wearer, so the roll does not move one. Fed the share that at
+// least one roll lands, Hive Venom on an Ipheion Mage read 25% low. The
+// schedule is the one "the fight raises what a build lands on the foe"
+// derives by hand: a press at 0, 4 ... 36, and V (6 s, a tick every 2 s, cap
+// 5, one damage a stack) at 80 when every press lands a status.
+group('an infusion fed by a debuff landed at a chance hears it as before the roll: once a press, never behind a crit of the cast\'s own');
+if (on) try {
+  const P = (id, cooldown, type = 'ClassSkill') => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [] });
+  const venom = {
+    status: 'V', name: 'V', from: 'Set', fromName: 'Set', to: 'Target', on: 'status-apply', chance: 1, source: 'infusion',
+    duration: 6, tick: 2, stacks: 5, scaleByStacks: true, types: ['Debuff'], prof: P('V', 0),
+  };
+  // D lives 6 s against 4 s gaps: at each press only the previous press's
+  // roll stands, so the share a press finds is that press's own chance.
+  const D = (trigger) => ({ from: 'Applier', status: 'D', name: 'D', stacks: 1, duration: 6, types: ['Debuff'], to: 'Target', affixes: [], ...(trigger ? { trigger } : {}) });
+  const run = (trigger, { hits = 1, critChance = 0, fights = 1 } = {}) => {
+    const seen = [];
+    const r = simulate({
+      rotation: { active: [{ prof: P('Applier', 4, 'WeaponSkill'), source: 't', applies: { self: [], target: [D(trigger)] } }], filler: [], triggered: [], passive: [], dots: [venom], unmodelled: [], runes: [], rank: 3 },
+      cast: (prof, st) => {
+        if (prof.id === 'Applier') seen.push((st?.target ?? []).filter((x) => x.status === 'D').reduce((n, x) => n + (x.stacks ?? 1), 0));
+        return { damage: 10, heal: 0, shield: 0, hits };
+      },
+      dotOutput: () => ({ damage: 1, heal: 0 }), fight: 40, critChance, fights,
+    });
+    return { r, seen, v: r.lines.find((x) => x.id === 'V') };
+  };
+  const sure = run(null);
+  near('(a certain debuff: ten presses, the rider at 80)', sure.v?.total.damage ?? 0, 80, 1e-9);
+  const roll = run({ on: 'cast', chance: 0.45, per: 'cast' });
+  ok('a 45% debuff stands at 45% at every press after the first (the first seen is the price asked before the fight)',
+    roll.seen.length > 3 && roll.seen.slice(2).every((x) => Math.abs(x - 0.45) < 1e-9), roll.seen.join());
+  near('...and the infusion rider still hears it once a press: 80, as a certain one', roll.v?.total.damage ?? 0, 80, 1e-9);
+  near('...ten applications of it and ten of the rider', roll.r.events['status-apply'], 20, 1e-9);
+  // The rolled fight is told the same: the count is raised whether or not
+  // the roll lands, so every fight plays the certain schedule.
+  const rolled = run({ on: 'cast', chance: 0.45, per: 'cast' }, { fights: 20 });
+  near('...in rolled fights too, every fight of them', rolled.v?.total.damage ?? 0, 80, 1e-9);
+  const petals = run({ on: 'attack-or-combo', chance: 0.45, per: 'instance', everyInstance: true }, { hits: 3 });
+  ok('rolled on each of three instances it stands at 1 - 0.55^3, to the twentieth',
+    petals.seen.length > 3 && petals.seen.slice(2).every((x) => Math.abs(x - 0.85) < 1e-9), petals.seen.join());
+  near('...and the rider still hears it once a press, not the share at least one roll lands', petals.r.events['status-apply'], 20, 1e-9);
+  const crit = run({ on: 'cast', chance: 1, per: 'instance', critGated: true }, { hits: 2, critChance: 0.2 });
+  ok('a debuff behind a crit of the cast\'s own two hits stands at 1 - 0.8^2, to the twentieth',
+    crit.seen.length > 3 && crit.seen.slice(2).every((x) => Math.abs(x - 0.35) < 1e-9), crit.seen.join());
+  ok('...and the infusion rider hears none of it, as when the reader refused it', !crit.v && crit.r.events['status-apply'] === 0, JSON.stringify(crit.r.events));
+} catch (e) { crashed(e); }
+
 // --- cooldown a talent hands to a skill the fight may not cast ---------------
 // What seconds off a cooldown are worth is the casts they buy. Prosecutor
 // names Judgment, and Judgment is pressed for the prayers it releases - with

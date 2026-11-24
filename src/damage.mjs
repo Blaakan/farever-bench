@@ -6135,7 +6135,15 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'only, so a count and nothing a hit is worth). READ, not measured: no capture character swung ' +
            'either weapon, and the mean affix stands in for the mean of the damage it gives (mitigation is ' +
            'not linear in armour). A status counting the statuses on the target (Gash) and a rider gated ' +
-           'on one standing (`hasStatus`) see such a debuff as standing whenever any share of it does.' },
+           'on one standing (`hasStatus`) see such a debuff as standing whenever any share of it does. ' +
+           'What it counts as a status LANDED is not the roll\'s: an infusion that rides the statuses you ' +
+           'land (Hive Venom) hears such a debuff once a cast, as it did before the chance was read, and ' +
+           'not at all behind a crit of the cast\'s own (refused then) - every reader of that count is an ' +
+           'infusion\'s, and the roll moves none. Fed the share that at least one petal lands instead, ' +
+           'Hive Venom on an Ipheion Mage read 88 ticks, 20.9 dps where it reads 94 and 28.0 (build ' +
+           '26790459). The game\'s own count is the chance on each instance that raises the hook, as a ' +
+           'rolled dot is counted: Ravenous Sprout 3 x 0.45 = 1.35 applications a Scatterbloom, not 1 - ' +
+           'a move of an infusion line, and not made here.' },
     { severity: 'verified', what: 'a step whose `on` is Code is played by the script, not by the cast',
       why: '`skill@steps.on` has a Code case and it means exactly that: the step is played by ' +
            '`playStep(Steps.<id>)` from the row\'s own script and by nothing else - `Steps.<name>` being ' +
