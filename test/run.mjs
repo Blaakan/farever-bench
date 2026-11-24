@@ -4959,6 +4959,70 @@ if (on) try {
     `${swingsOf(tp).toFixed(1)} Imp swings against ${swingsOf(once1).toFixed(1)} (${impsOf(tp)} presses against ${impsOf(once1)})`);
 } catch (e) { crashed(e); }
 
+// --- how often a clause rolls, by the guard's structure -----------------------
+// The count is the first-hit test standing as a term of the conjunction in
+// every alternative of the guard, un-negated, or as the way out in front of
+// it - not the word appearing anywhere. And a test the script hands to a
+// function of its own is read as what that function returns: Groundswell
+// Strike's refund with its first-hit test moved into a helper was rolled on
+// every damage instance (+2.7% on the Iron Fins Warrior), and with the swing
+// test moved there too it was dropped without a line.
+group('how often a clause rolls is read off the guard\'s structure, and a test handed to a function of the script\'s own is read as what it returns');
+if (on) try {
+  const { hookCount } = await import('../src/skills.mjs');
+  ok('a first-hit test in only one alternative of an || is not a cast\'s (Zeal: every hit of a base attack stacks)',
+    hookCount('onInflictHit', 'hit.isFirstHit && !hit.isFinalCombo && hit.isWeaponSkill || hit.isBaseAttack') === 'hit');
+  ok('...in every alternative it is', hookCount('onInflictHit', 'if (hit.isFirstHit && hit.isWeaponSkill || hit.isFirstHit && hit.isBaseAttack) {') === 'cast');
+  ok('a negated first-hit test is every hit but the first, not one a cast', hookCount('onInflictDamage', '!dmg.isFirstHit && dmg.isBaseAttack') === 'instance');
+  ok('...and the way out past a failed first-hit test is one a cast',
+    hookCount('onInflictDamage', 'function onInflictDamage(dmg) { if (!dmg.isFirstHit) return; if (dmg.isBaseAttack) {') === 'cast');
+  ok('...as is the projectile spelling of the first hit (Acidic Splatter\'s)',
+    hookCount('onInflictHit', 'hit.isFirstHit || (hit.projectile != null && hit.hitCount == 0)') === 'cast');
+  // Groundswell Strike, the row and two rewrites of it with the same rule.
+  const GS = 'DA_Water_Skill2';
+  const iron = (e) => {
+    const l = emptyLoadout(e.cat, 'Warrior', 25);
+    l.gear.Slot_Weapon1 = { item: 'DA_Water', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const read = (e) => {
+    const l = iron(e);
+    const rot = e.plan.resolve(l, 3);
+    return {
+      mu: (rot.cdMutations ?? []).find((m) => m.host === GS) ?? null,
+      said: rot.unmodelled.filter((u) => u.id === GS).map((u) => u.why),
+      dps: e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps,
+    };
+  };
+  const respelled = (edit) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(GS);
+    const before = row.script;
+    row.script = edit(before);
+    ok('(the fixture rewrote Groundswell Strike)', row.script !== before);
+    return e;
+  };
+  const ref = read(createEngine({ quiet: true }));
+  ok('premise: Groundswell Strike\'s refund is rolled once a swing, on its first hit', ref.mu?.per === 'cast' && ref.mu.kind === 'reduce', JSON.stringify(ref.mu));
+  for (const [what, edit] of [
+    ['the first-hit test in a helper', (s) => s.replace(/if\(\s*dmg\.isFirstHit && dmg\.isBaseAttack\)/, 'if( opens(dmg) && dmg.isBaseAttack)') + '\nfunction opens(d) { return d.isFirstHit; }\n'],
+    ['the whole test in a helper', (s) => s.replace(/if\(\s*dmg\.isFirstHit && dmg\.isBaseAttack\)/, 'if( opensSwing(dmg) )') + '\nfunction opensSwing(d) {\n\treturn d.isFirstHit && d.isBaseAttack;\n}\n'],
+  ]) {
+    const x = read(respelled(edit));
+    ok(`${what}: the refund reads as on the row, and the fight prices the same`,
+      x.mu?.per === 'cast' && x.mu.on === ref.mu.on && x.mu.seconds === ref.mu.seconds && Math.abs(x.dps - ref.dps) < 1e-9 && !x.said.length,
+      JSON.stringify({ mu: x.mu && { on: x.mu.on, per: x.mu.per }, dps: x.dps, ref: ref.dps, said: x.said }));
+  }
+  // A function this reader does not follow (more than a return): named, not priced.
+  {
+    const x = read(respelled((s) => s.replace(/if\(\s*dmg\.isFirstHit && dmg\.isBaseAttack\)/, 'if( opens(dmg) && dmg.isBaseAttack)')
+      + '\nfunction opens(d) {\n\tvar first = d.isFirstHit;\n\treturn first;\n}\n'));
+    ok('a test handed to a function this reader does not follow prices no refund, and is named', !x.mu && x.said.some((s) => /opens\(\)/.test(s)),
+      JSON.stringify({ mu: x.mu, said: x.said }));
+  }
+} catch (e) { crashed(e); }
+
 // --- a reset one hop away, and the instant cast that comes with it ----------
 // Build 25782799 moved Deadeye Focus's reset out of the passive and into the
 // status the passive applies: Bow_Craft_Passive rolls on a base attack and

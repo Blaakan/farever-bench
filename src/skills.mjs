@@ -331,12 +331,40 @@ export function swingHookPerLanding(hook) {
  *               per enemy the cast reaches, ops 17-22 - one, against the one
  *               target this fight has), onSkillProc (once per use), and any
  *               of the above behind `isFirstHit` / `hitCount == 1`.
+ *
+ * "Behind" by the guard's structure, not by the word appearing in it: the
+ * first-hit test has to be a term of the plain conjunction in every
+ * alternative of an `||` (Zeal's `hit.isFirstHit && !hit.isFinalCombo &&
+ * hit.isWeaponSkill || hit.isBaseAttack` stacks on every hit of a base
+ * attack), un-negated (`!dmg.isFirstHit` is every hit but the first), or the
+ * way out in front of the clause (`if (!dmg.isFirstHit) return;`). A test
+ * the script hands to a function of its own is put back first by the readers
+ * (`inlineGuardHelpers`), so `opens(dmg)` with `return d.isFirstHit;` reads
+ * as the test it is.
  */
 export function hookCount(hook, guard) {
-  if (/\bisFirstHit\b|\bhitCount\s*==\s*1\b/.test(String(guard ?? ''))) return 'cast';
-  if (/^on(?:Damage|DamageEval|InflictDamage|InflictDamageEval)$/.test(hook ?? '')) return 'instance';
-  if (/^on(?:Hit|InflictHit)$/.test(hook ?? '')) return 'hit';
-  return 'cast';
+  const own = /^on(?:Damage|DamageEval|InflictDamage|InflictDamageEval)$/.test(hook ?? '') ? 'instance'
+    : /^on(?:Hit|InflictHit)$/.test(hook ?? '') ? 'hit' : 'cast';
+  if (own === 'cast') return own;
+  const g = String(guard ?? '').replace(FIRST_HIT_OR_PROJECTILE, '$1.isFirstHit');
+  const first = (t) => /^[\w.?]+\.(?:isFirstHit(?:\(\))?|hitCount==1)$/.test(bare(t).replace(/\s+/g, ''));
+  // The terms of a conjunction, a parenthesised one inside it opened up.
+  const terms = (t) => {
+    const parts = splitTop(bare(t), '&&');
+    return parts.length > 1 ? parts.flatMap(terms) : [bare(t)];
+  };
+  const conds = /\bif\s*\(/.test(g) ? ifConds(g) : [{ cond: g, exits: false }];
+  for (const { cond, exits } of conds) {
+    const alts = splitTop(bare(cond), '||');
+    if (exits) {
+      // The rest runs only where every alternative fails: past a failed
+      // `!x.isFirstHit`, only a first hit.
+      if (alts.some((a) => { const t = bare(a).replace(/\s+/g, ''); return t.startsWith('!') && first(t.slice(1)); })) return 'cast';
+      continue;
+    }
+    if (alts.every((a) => splitTop(bare(a), '||').length === 1 && terms(a).some(first))) return 'cast';
+  }
+  return own;
 }
 
 /**
@@ -798,6 +826,47 @@ const hookUpTo = (body, index) =>
 // How a roll `rollOf` read is said: how often, and what a floor leaves out.
 const rollSaid = (chance, floor = null) => (chance < 1 ? `, ${Math.round(chance * 100)}% of the time` : '')
   + (floor ? ` - or whenever \`${floor}\` holds, which this reader does not count, so a floor` : '');
+// A TEST THE SCRIPT HANDS TO A FUNCTION OF ITS OWN, put back where it is
+// asked. A function the script declares (not a hook) whose whole body is
+// `return <expr>;` is the expression - its one parameter, if it has one,
+// replaced by the call's argument: `function opens(d) { return d.isFirstHit; }`
+// makes `if (opens(dmg) && dmg.isBaseAttack)` the first-hit test it is, as
+// `inlineReturnHelpers` does for the zero-argument kind (Expulse's
+// getOrbCount, build 25959898). Read unexpanded, such a call passed every
+// guard reader as no condition at all, and a swing clause was rolled on
+// every damage instance. Returns the scope with each such call put back, and
+// `left`: the script's own functions still called inside an if's condition -
+// a test this reader does not follow, which the caller refuses and names.
+function inlineGuardHelpers(scope, body) {
+  const src = String(body);
+  const helpers = new Map();
+  for (const m of src.matchAll(/\bfunction\s+(\w+)\s*\(\s*(\w*)\s*(,?)[^)]*\)\s*\{/g)) {
+    if (/^on[A-Z]/.test(m[1])) continue;
+    const open = m.index + m[0].length - 1;
+    let d = 0, close = -1;
+    for (let i = open; i < src.length; i++) {
+      if (src[i] === '{') d++;
+      else if (src[i] === '}' && --d === 0) { close = i; break; }
+    }
+    const r = !m[3] && close > 0 ? /^\s*return\s+([^;{}]+?)\s*;?\s*$/.exec(src.slice(open + 1, close)) : null;
+    helpers.set(m[1], r ? { param: m[2], expr: r[1] } : null);
+  }
+  let text = String(scope);
+  for (let pass = 0; pass < 3; pass++) {
+    for (const [name, h] of helpers) {
+      if (!h) continue;
+      text = text.replace(new RegExp(`(?<![\\w.])(?<!function\\s+)${name}\\s*\\(\\s*([^()]*?)\\s*\\)`, 'g'), (whole, arg) => {
+        if (!!h.param !== !!arg) return whole;
+        return `(${h.param ? h.expr.replace(new RegExp(`(?<![\\w.])${h.param}(?!\\w)`, 'g'), arg) : h.expr})`;
+      });
+    }
+  }
+  const left = new Set();
+  for (const { cond } of ifConds(text)) {
+    for (const name of helpers.keys()) if (new RegExp(`(?<![\\w.])${name}\\s*\\(`).test(cond)) left.add(name);
+  }
+  return { text, left: [...left] };
+}
 // A call that resets or shortens a cooldown (the cooldown reader in `resolve`
 // says what each part of it is, and why).
 const CD_MUT = /(?<![.\w?])(resetCooldown|reduceCooldown)\s*\(\s*(?:Skill\.([A-Za-z0-9_]+)|skill\.kind|kind)?\s*(?:,\s*(?:vars\.([A-Za-z0-9_]+)|([A-Za-z_]\w*)))?\s*\)/g;
@@ -5693,6 +5762,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // Through a helper, the guards in front of the helper's CALL gate the
         // site as much as the helper's own.
         let scope = (from.callAt != null ? enclosingBlock(body.slice(0, from.callAt)) + ' ' : '') + enclosingBlock(before);
+        // A test the script hands to a function of its own is put back in
+        // place (`inlineGuardHelpers`); one it cannot put back is a test this
+        // reader does not follow, said below where the site would be priced.
+        const helped = inlineGuardHelpers(scope, body);
+        scope = helped.text;
         const targetName = skills.get(targetId)?.texts?.name ?? targetId;
         if (!targetCast) {
           // A HELD TALENT HANDING COOLDOWN TO A SKILL THIS FIGHT DOES NOT
@@ -5734,12 +5808,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // nothing is: it used to be read as certain.
         const roll = rollOf(scope, hv,
           (from.callAt != null ? hookUpTo(body, from.callAt) + ' ' : '') + hookUpTo(body, site.index));
+        // (...and so is a test handed to a function of its own it cannot put
+        // back - `helped.left`.)
         const rollRefused = () => {
-          if (!roll.unread) return false;
+          if (!roll.unread && !helped.left.length) return false;
           unmodelled.push({
             id: hostId, name: hs.texts?.name ?? hostId, kind: 'conditional',
             why: `its script ${call === 'resetCooldown' ? 'resets' : 'shortens'} ${targetName}'s `
-              + `cooldown behind a roll written ${roll.unread}, which this reader cannot evaluate`,
+              + (roll.unread ? `cooldown behind a roll written ${roll.unread}, which this reader cannot evaluate`
+                : `cooldown, but only while ${helped.left[0]}() holds - a function of its own this reader does not follow`),
           });
           return true;
         };
@@ -10167,7 +10244,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // `checkProba` and its `isBaseAttack` to a call in the second, which is a
     // guard the call does not have. Walking back from the call, every `}` we
     // pass closes a sibling block whose text must be dropped.
-    const scope = enclosingBlock(handler);
+    // (A test handed to a function of the script's own is put back in place
+    // - `inlineGuardHelpers` - so the event, the count and the roll below
+    // read what it asks.)
+    const helped = inlineGuardHelpers(enclosingBlock(handler), liveScript(skill?.script ?? ''));
+    const scope = helped.text;
     // The roll, read as every cooldown and income reader reads it (`rollOf`).
     // One it cannot read was taken as certain - Floral Euphoria's
     // `checkProba(chance)` on `var chance = getProcChance();` put its charge
@@ -10345,7 +10426,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // ...and so can a roll this cannot read (`rollOf`), which is named under
     // the call's own name, `checkProba`, like any other unread test.
     const rollUnread = roll.unread && !perPoint ? roll.unread : null;
-    let unread = guard?.unread ?? (unreadCond(scope) ?? [null])[1] ?? (rollUnread ? 'checkProba' : null);
+    // ...and a function of its own it hands something other than the hit's
+    // skill or status (those are read as what `on` leaves out - `wider`,
+    // below), which it does not follow.
+    const helperUnread = helped.left.find((h) => !new RegExp(`(?<![.\\w])${h}\\s*\\(\\s*\\w+\\.(?:skill|status)\\b`).test(scope)) ?? null;
+    let unread = guard?.unread ?? (unreadCond(scope) ?? [null])[1] ?? (rollUnread ? 'checkProba' : null) ?? helperUnread;
     // ...with ONE exception, and it is a big one. `!owner.hasStatus(X)` where X
     // is the very status this call applies is not a question about live state -
     // it is the applier refusing to re-apply while its own buff is up, which is
@@ -10372,7 +10457,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         .test(scope.replace(/\s+/g, ' '))) {
       unread = (unreadCond(scope.replace(
         new RegExp(`!\\s*(?:\\w+\\.)?hasStatus\\s*\\(\\s*(?:[\\w.]+\\s*,\\s*)?(?:Skill\\.)?${appliedId}\\s*\\)`), ' '),
-      ) ?? [null])[1] ?? (rollUnread ? 'checkProba' : null);
+      ) ?? [null])[1] ?? (rollUnread ? 'checkProba' : null) ?? helperUnread;
       reapply = 'blocked';
     }
     // A CRITICAL HIT OF THE SKILL'S OWN is a rate, not live state: in the hook
