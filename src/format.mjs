@@ -559,7 +559,7 @@ export function talentBlock(engine, loadout, alloc, cov, { verbose = true } = {}
       // asking it alone printed "nothing readable" beside a talent the fight
       // was already playing.
       v.readable ? (affixSummary(v.affixes) || v.kind)
-        : engine.plan.empowermentIds(1).has(id) ? dim(engine.plan.empowermentLabel(id) ?? "a next-cast register")
+        : engine.plan.empowermentIds(1).has(id) ? dim(engine.plan.empowermentLabel(id, 1, null, rank) ?? "a next-cast register")
           : dim("nothing readable"),
     ];
   });

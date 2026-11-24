@@ -11891,9 +11891,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   /**
    * What a participant of an empowerment IS, in the words a talent table
    * prints beside it. A chain counter is not a next-cast register and must
-   * not be called one: its payoff is a free weapon skill, not a crit.
+   * not be called one: its payoff is a free weapon skill, not a crit. An
+   * amount is the node's at `points` (the count the table prints it at).
    */
-  function empowermentLabel(id, rank = 1, runes = null) {
+  function empowermentLabel(id, rank = 1, runes = null, points = 1) {
     for (const e of empowermentsOf([...skills.keys()], { rank, runes })) {
       if (e.chainFrom === id) {
         return `the chain: every ${e.armEveryActiveCasts} skills, the next weapon skill costs no Spark, `
@@ -11903,7 +11904,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if ((e.strikeFrom ?? []).includes(id)) return 'more damage on your attacks while a chain is armed';
       if ((e.bracketFrom ?? []).includes(id)) {
         const wb = /\.(physical|magic)DmgMult\s*\+=\s*vars\.(\w+)/.exec(liveScript(skills.get(id)?.script ?? ''));
-        const amount = wb ? skills.get(id)?.vars?.[wb[2]] : null;
+        const amount = wb ? varsOf(id, typeOf(id) === 'Talent' ? points : rank, runes)[wb[2]] : null;
         return `+${Math.round((amount ?? 0) * 100)}% ${wb?.[1] === 'magic' ? 'Magic' : 'Physical'} damage on the weapon skill that spends the chain`;
       }
       if (e.from === id || e.skill === id) return 'a next-cast register';
@@ -11915,8 +11916,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // second half of `empowermentsOf` for why the accessor hop is anonymous.
   const CHAIN_CRIT_CONSUMER = /function\s+onUseSkill\s*\(\s*(\w+)\s*\)\s*\{\s*if\s*\(\s*\1\.(?:\w+\??\.)?(?:isFinalAttack|isFinalCombo)\s*\(\s*\)\s*\)\s*\{\s*\1\.critChance\s*\+?=\s*1\b[\s\S]{0,200}?consumeStatus\s*\(\s*(?:owner|ownerHero)\s*,/;
 
-  function empowermentsOf(ownedIds, { rank = 1, runes = null } = {}) {
+  function empowermentsOf(ownedIds, { rank = 1, runes = null, points = null } = {}) {
     const out = [];
+    // A node's vars at ITS rank, through the one door (`varsOf`): a talent's
+    // rank is its points (`points`, the loadout's; a node a sigil hands over
+    // holds one), anything else's the weapon rank. Read off the bare row they
+    // were the first point's at every count - a second point bought nothing,
+    // and the label said the first point's amount.
+    const varsAt = (id) => varsOf(id, typeOf(id) === 'Talent' ? (points?.[id] ?? 1) : rank, runes);
     // ONE OF EACH, however many routes lead to it. A node held as a talent
     // point AND handed over by a sigil is in the caller's list twice, and a
     // register is a status, not a count of ways to own its armer: the hero
@@ -11948,7 +11955,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           const line = body.slice(0, m.index);
           const onFinisher = /isFinalAttack|isFinalCombo/.test(line);
           const cv = /checkProba\s*\(\s*vars\.(\w+)/.exec(line)?.[1];
-          const chance = cv ? skills.get(id)?.vars?.[cv] : 1;
+          const chance = cv ? varsAt(id)[cv] : 1;
           if (!onFinisher || typeof chance !== 'number' || !(chance > 0)) continue;
           out.push({ status, skill, from: id, chance, on: 'combo' });
         }
@@ -11972,7 +11979,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const body = liveScript(row?.script ?? '');
       if (!body || !/isActiveSkill\s*\(\s*\)/.test(body) || !/function\s+onMageChainCast\b/.test(body)) continue;
       const cnt = /<\s*vars\.(\w+)/.exec(body);
-      const every = cnt ? row.vars?.[cnt[1]] : null;
+      const every = cnt ? varsAt(id)[cnt[1]] : null;
       if (!(typeof every === 'number' && every > 0)) continue;
       // The ARM is the status whose presence freezes the counter and which
       // the counter itself sets at the cap; its own row says how long an
@@ -12030,7 +12037,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (/forceTriggerAllConduits/.test(rb)) { conduitVolleys++; volleyFrom.push(rid); }
         {
           const wb = /^\s*(\w+)\.(physical|magic)DmgMult\s*\+=\s*vars\.(\w+)\s*;\s*$/.exec(hookBody(rb, 'onMageChainCast'));
-          const amount = wb ? skills.get(rid)?.vars?.[wb[3]] : null;
+          const amount = wb ? varsAt(rid)[wb[3]] : null;
           if (typeof amount === 'number' && amount > 0) {
             const root = wb[2] === 'physical' ? 'Physical' : 'Magic';
             castBracket[root] = (castBracket[root] ?? 0) + amount;

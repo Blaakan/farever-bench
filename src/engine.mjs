@@ -473,8 +473,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // because Surge of Violence needs no talent point: DemonSigil_War_
       // SurgeOfViolence hands the node over from a Head socket, and bench's own
       // Warrior optimum slots exactly that sigil.
+      // (A talent's vars at its points: Kinetic Surge's bracket, Chaincast's
+      // count.)
       empowerments: plan.empowermentsOf(talents.runableSkillIds(loadout),
-        { rank, runes: new Set(rot.runes ?? []) }),
+        { rank, runes: new Set(rot.runes ?? []), points: loadout.talents ?? {} }),
       // A stack counter that arms a follow-up. Its rate is `events / maxStacks`
       // and the fight counts its own events, so the old refusal - "nothing in
       // the data says how many hits arm it" - was false: the data says 100.

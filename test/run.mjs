@@ -13547,6 +13547,60 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A NODE'S VARS ARE ITS VARS AT ITS POINTS. Kinetic Surge's chain-cast bracket
+// was read off the bare row - the first point's - and given the weapon rank,
+// where its tree-mates (Prodigious Mind, Nimble Fingers, Power Circuit) are
+// read at the node's points through varsOf. One point is what every build
+// kept holds, so nothing differed; a patch that gives it a second point the
+// way they have theirs (props.talent.maxPoints 2, a rankOverride from 2) was
+// priced and printed at the first point's 50%. The row given that shape in
+// memory before the engine reads it.
+group('a chain-cast bracket is the node\'s var at its points');
+if (on) try {
+  const KS = 'Mage_Talent_KineticSurge';
+  const orig = Cdb.prototype.sheet;
+  let applied = false;
+  Cdb.prototype.sheet = function (name) {
+    const s = orig.call(this, name);
+    if (name === 'skill' && !this.__ks2) {
+      this.__ks2 = true;
+      const r = s.lines.find((l) => l.id === KS);
+      if (r) {
+        // the tree-mates' shape: two points, the second an override
+        r.props = { ...r.props, talent: { ...(r.props?.talent ?? {}), maxPoints: 2 }, rankOverride: [{ minRank: 2, vars: { damage: 2 * r.vars.damage } }] };
+        applied = true;
+      }
+    }
+    return s;
+  };
+  let eng;
+  try { eng = createEngine({ quiet: true }); } finally { Cdb.prototype.sheet = orig; }
+  ok('premise: the row took the two-point shape, and its second point doubles the bracket',
+    applied && eng.combat.profile(KS, 2).vars.damage === 2 * eng.combat.profile(KS, 1).vars.damage, String(applied));
+  const target = eng.combat.foe('boss', 25);
+  const build = (pts) => {
+    const l = emptyLoadout(eng.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    l.talents = { Mage_Talent_Chaincast: 1, [KS]: pts };
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  ok('premise: the build holds two points', build(2).talents[KS] === 2, JSON.stringify(build(2).talents));
+  // The reader at the loadout's points, and the fight the engine hands it to.
+  const bracketAt = (pts) => {
+    const l = build(pts);
+    const bracket = eng.plan.empowermentsOf(eng.talents.runableSkillIds(l), { rank: 3, points: l.talents })
+      .map((x) => x.castBracket?.Physical).find((x) => x != null) ?? null;
+    return { dps: eng.evaluate(l, { target, rank: 3 }).throughput.dps, bracket };
+  };
+  const one = bracketAt(1), two = bracketAt(2);
+  ok('the bracket is the node\'s var at its points', one.bracket === eng.combat.profile(KS, 1).vars.damage && two.bracket === eng.combat.profile(KS, 2).vars.damage,
+    JSON.stringify({ one: one.bracket, two: two.bracket }));
+  ok('...and the fight pays the second point', two.dps > one.dps + 1e-6, `${one.dps} -> ${two.dps}`);
+  const want = `+${Math.round(eng.combat.profile(KS, 2).vars.damage * 100)}% Physical`;
+  ok('...and the table prints the second point\'s amount', eng.talents.readableValue(KS, 2).kind.startsWith(want), eng.talents.readableValue(KS, 2).kind);
+} catch (e) { crashed(e); }
+
 // --- Chrono Reset, a press whose payload is the other cooldowns ------------------
 // "Fully regenerates your Spark and resets the cooldowns of all your Weapon
 // Skills": its onStart hands every weapon skill a charge back, its rune

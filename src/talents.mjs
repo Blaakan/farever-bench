@@ -298,7 +298,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     //   * a node whose whole effect is to keep such a status from being
     //     spent - Solar Devotion, named by Sunlight's own script
     //     (`!hasSkill(Skill.<it>)`), and worth what the fight then plays.
-    const register = plan.empowermentIds(3).has(skillId) ? (plan.empowermentLabel(skillId, 3) ?? 'a next-cast register')
+    const register = plan.empowermentIds(3).has(skillId) ? (plan.empowermentLabel(skillId, 3, null, rank) ?? 'a next-cast register')
       : keeps.has(skillId) ? `keeps ${keeps.get(skillId)} from being spent by the swing that plays it` : null;
     const swingRiders = (statuses.applied ?? [])
       .filter((a) => a.to === 'Self')
