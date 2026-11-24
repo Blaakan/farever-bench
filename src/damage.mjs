@@ -7261,8 +7261,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
     { severity: 'assumption', what: 'the fight is ONE deterministic timeline, and where its presses fall moves its figure: at some frame rates a strictly better arsenal reads under the one it dominates (by up to 1.6%), and eight presses 0.3 s shorter move a whole build 3.7%',
       why: 'Every press lands on one instant of one timeline, and anything that moves one instant moves every ' +
            'press after it - the frame each cast carries (the entry on the Free state) moves them all. The ' +
-           'figure reported is that one timeline, and it is not smooth in what moves a press. ON THIS TREE ' +
-           '(every use holding the hero, a step\'s clock its frame): the suite\'s arsenal kit below reads +3.6% ' +
+           'figure reported is that one timeline - or, for a build holding a cooldown handed back at a ' +
+           'chance, the mean of --give-back-fights such timelines, those rolls rolled (the entry on the ' +
+           'give-backs) - and it is not smooth in what moves a press. ON THIS TREE ' +
+           '(every use holding the hero, a step\'s clock its frame; each figure played as one timeline, ' +
+           'before the give-backs were rolled): the suite\'s arsenal kit below reads +3.6% ' +
            'at --fps 0, +0.6% at 30, +2.4% at 55, +1.9% at 58, +3.1% at 60, +2.9% at 62, -0.9% at 65, -1.6% at ' +
            '75, +2.8% at 90, -0.5% at 102 and +2.9% at 120; and the default Mage search\'s build (Nibsham\'s ' +
            'Liberators, Clawdius, Mystic Empowerment) moved 816.0 -> 785.9 when Void Fangs\' throws were spaced ' +
@@ -7369,7 +7372,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'hands out 80, -13%; the replay\'s ticks read 12.9 against 17.0 per 100 s. NOT CHANGED: a credit ' +
            'that started at one half would hand out the nearest count instead of the floor, and would move ' +
            'every rolled line of every class a little; --fights <n> rolls them for real.' },
-    { severity: 'assumption', what: `a cooldown handed back at a chance is rolled over ${GIVE_BACK_FIGHTS} timelines of the one fight, not handed out evenly spaced - evenly spaced read the default Mage 2.9% over what rolled fights land, the Warrior 7.7%`,
+    { severity: 'assumption', what: `a cooldown handed back at a chance is rolled over ${GIVE_BACK_FIGHTS} timelines of the one fight (--give-back-fights), not handed out evenly spaced - evenly spaced read the default Mage 2.9% over what rolled fights land, the Warrior 7.7%; the mean of ${GIVE_BACK_FIGHTS} is itself an estimate, to about 1.2% on the Warrior (one standard deviation)`,
       why: 'THE RULE: a cooldown a talent, a weapon or a status hands back at a chance is a roll the game ' +
            'makes at every event, each one its own - script.ScriptBase.checkProba@6819 is ' +
            '`Math.random() < chance` (ops 0-1); Nimble Fingers rolls it on every swing and finisher ' +
@@ -7385,30 +7388,39 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'same seconds buy a different number of presses. Which way it reads depends on the build; a ' +
            'fraction at every event (the chance x the seconds) is no answer either, because what the bunches ' +
            'cost is the fight\'s answer to the spread of the rolls and not to their mean. SO: a deterministic ' +
-           `fight of a build that holds one is played ${GIVE_BACK_FIGHTS} times, each timeline rolling those ` +
-           'give-backs and nothing else (every other chance stays at its expected rate), and its figure is ' +
-           'their mean (sim.mjs "THE COOLDOWNS HANDED BACK ON A ROLL"; the sheet says so on its fight line). ' +
-           'Each give-back rolls off a stream of its own seeded by what it is and the fight\'s seed, so two ' +
-           'builds compared are dealt the same rolls, and the timelines share each roll out between them ' +
-           'evenly. A build that holds none is played once, as before. MEASURED on build 26790459 against ' +
+           `fight of a build that holds one is played over --give-back-fights timelines (${GIVE_BACK_FIGHTS} unless ` +
+           'said), each rolling those give-backs and nothing else (every other chance stays at its expected ' +
+           'rate), and its figure is their mean (sim.mjs "THE COOLDOWNS HANDED BACK ON A ROLL"; the sheet ' +
+           'says so on its fight line, with the error of that mean). The timelines are dealt every roll one ' +
+           'in each K-th of the unit, each timeline alone a run of independent rolls (sim.mjs `giveBackDie`), ' +
+           'off streams seeded by what the give-back is and the fight\'s seed, so two builds compared at one ' +
+           'count are dealt the same rolls. A build that holds none is played once, as before. MEASURED on build 26790459 against ' +
            'the bench\'s own 200 rolled fights, on the default search builds of the merged October wave ' +
-           '(named boss, rank 3, 200 s): at 60 frames a second the Mage read 905.3 and reads 880.6 (rolled ' +
-           '879.5), the Priest 1,092.4 and 1,058.1 (1,059.4), the Warrior 1,551.9 and 1,410.5 (1,440.6); ' +
-           'over ten frame rates from 50 to 144 the one fight stood +1.75% over the rolled mean on the Mage ' +
-           'and stands +0.35% (the same build without the two talents +0.37%, the rest of the fight\'s ' +
-           'rates), the Priest +0.82% and +0.34%, the Warrior +1.06% and +0.17%, and frame rate by frame ' +
-           'rate the root mean square of the gap fell from 2.1% to 0.4% (Mage), 1.7% to 0.6% (Priest) and ' +
-           '3.9% to 1.3% (Warrior). What two points are worth, over the same ten: Nimble Fingers 44.7 and ' +
-           'now 37.5 a second (rolled 33.9), Temporal Compression 92.9 and 83.7 (84.8). AND WHAT THE SEARCH ' +
+           '(named boss, rank 3, 200 s, 8 timelines): at 60 frames a second the Mage read 905.3 and reads ' +
+           '880.8 (rolled 879.5), the Priest 1,092.4 and 1,062.8 (1,059.4), the Warrior 1,551.9 and 1,436.8 ' +
+           '(1,440.6); over ten frame rates from 50 to 144 the one fight stood +1.75% over the rolled mean on ' +
+           'the Mage and stands +0.00% (the same build without the two talents +0.37%, the rest of the ' +
+           'fight\'s rates), the Priest +0.82% and +0.52%, the Warrior +1.06% and -0.11%, and frame rate by ' +
+           'frame rate the root mean square of the gap fell from 2.1% to 0.35% (Mage), 1.7% to 0.8% (Priest) ' +
+           'and 3.9% to 0.9% (Warrior). What two points are worth, over the same ten: Nimble Fingers 44.7 ' +
+           'and now 32.0 a second (rolled 33.9), Temporal Compression 92.9 and 82.9 (84.8). AND WHAT THE SEARCH ' +
            'PICKS: a one-restart search for the Mage on the timelines keeps both talents and takes Conduit ' +
            'Residues and Fervent Wizard where the evenly spaced fight took Infinite Resources and Power ' +
            'Circuit - 400 rolled fights land 896.8 for its build and 878.4 for the old one, which the evenly ' +
-           'spaced fight had scored 905.3 against 894.9. WHAT IT COSTS: an ' +
-           'evaluation of such a build about 2.4 times one fight (the Mage 22 ms against 53 at --lookahead ' +
-           '0, 78 against 199 at 8); and the mean of the timelines is itself an estimate - the Warrior\'s ' +
-           'scatter between them is up to 6% of its figure (one standard deviation), so at one frame rate ' +
-           'it reads within about 2% of the rolled mean where one timeline read up to 7.7% off. --fights ' +
-           '<n> rolls every die for real.' },
+           'spaced fight had scored 905.3 against 894.9 (that search was played when every timeline was ' +
+           'dealt one stream moved on by k/K, not yet stratified). WHAT IT COSTS: a play of the fight a ' +
+           'timeline. A warm evaluation of such a build at the default --lookahead 8 takes 3 to 5 times one ' +
+           'fight at 8 timelines (Mage 13.1 ms against 67.5, Warrior 13.1 against 39.5, Priest 12.9 against ' +
+           '49.8; 2.3 to 3.5 times at --lookahead 0) and 16 to 33 times at 64; a one-restart Mage search ' +
+           'took 870 s on one fight and 3,296 s on 8 timelines, 3.8 times. HOW CLOSE THE MEAN IS: it is an ' +
+           'estimate. Over 20 seeds at 60 frames a second its spread from seed to seed at 8, 16 and 64 ' +
+           'timelines is 1.2%, 0.9% and 0.4% on the Warrior (whose timelines scatter 4-5% of its figure), ' +
+           '0.35%, 0.3% and 0.1% on the Mage and 0.7%, 0.3% and 0.2% on the Priest, and the error the fight ' +
+           'line prints (the timelines\' spread over the root of their count) read at or over that spread ' +
+           'on every one. So at the default 8 the Warrior\'s figure is one draw within about 1.2% of its ' +
+           'mean, where one evenly spaced timeline read up to 7.7% off; --give-back-fights 64 buys 0.4% at ' +
+           'five to six times the cost of 8. How many the search and the sheet should play is the user\'s ' +
+           'call, not the game\'s. --fights <n> rolls every die for real.' },
   ];
   // Whose figures the RATE entry quotes, said as the audit is built: they are
   // a count by tools/rate-ledger.mjs, recorded with the tree and install it was

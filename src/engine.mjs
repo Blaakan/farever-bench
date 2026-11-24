@@ -2581,7 +2581,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       why: 'Cooldowns are pressed in priority order - highest damage per second of commitment first - ' +
            'charges are spent as the bank allows, statuses tick and expire, and the base-attack chain ' +
            'fills what is left. --fight changes the length and --fights rolls the procs for real ' +
-           'instead of folding them in at their expected rate.',
+           'instead of folding them in at their expected rate (a cooldown handed back at a chance is ' +
+           'rolled even in one fight, over --give-back-fights timelines - the entry on it).',
     },
     {
       severity: 'assumption',

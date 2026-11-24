@@ -21,11 +21,17 @@
 // cooldowns and charges tracked per skill, and statuses that tick and expire.
 //
 // DETERMINISTIC BY DEFAULT. Procs are folded in at their expected rate, which
-// is the mean of the distribution and therefore the number you would converge
-// to by averaging - so the default answer is the average, without paying for
-// repeated rolls. `fights > 1` rolls them for real with a seeded PRNG and
-// reports the mean and the spread, which is the honest way to show how much of
-// a build's damage is luck.
+// is the mean of the distribution - so the default answer is close to the
+// average without paying for repeated rolls, and not it to the decimal (where
+// the presses fall moves it, the audit's entry on the ONE timeline). One kind
+// of roll cannot be folded in: a cooldown handed back at a chance, which
+// handed out evenly spaced reads off the mean by up to 8%. A build that holds
+// one is played over `giveBackFights` timelines, only those rolls rolled, on
+// a seeded die (so it still re-derives exactly), and its figure is their mean
+// with their error beside it ("THE COOLDOWNS HANDED BACK ON A ROLL"); it costs
+// a play of the fight a timeline. `fights > 1` rolls every die for real with
+// a seeded PRNG and reports the mean and the spread, which is the honest way
+// to show how much of a build's damage is luck.
 // ---------------------------------------------------------------------------
 
 // What the fight is FOR. The derived player model - which skill is worth
@@ -188,7 +194,8 @@ function splitOf(s, damage, rolls) {
  *                      // state says nothing and the pricing keeps the share
  *                      // it was handed. See "CROWD CONTROL ON THE FOE".
  *   fight,             // seconds
- *   fights,            // how many to roll; 1 = deterministic expected value
+ *   fights,            // how many to roll; 1 = deterministic, procs at their
+ *                      // expected rate (but see giveBackFights)
  *   giveBackFights,    // with fights = 1, the timelines a cooldown handed
  *                      // back on a roll is rolled over, everything else at
  *                      // its rate (default 1: on a running credit; the
@@ -413,34 +420,65 @@ export function simulate(spec) {
 export const LANDER_WAYS = 8;
 
 // How many timelines the engine's fight plays a build in when it holds a
-// cooldown the game hands back on a roll (`giveBackFights`, and "THE
-// COOLDOWNS HANDED BACK ON A ROLL" in `runFight`). A budget of fights, not a
-// number of the game's: what it buys is the error of the mean, measured on
-// the default Mage of build 26790459 in the audit's entry on it.
+// cooldown the game hands back on a roll (`giveBackFights`, --give-back-fights,
+// and "THE COOLDOWNS HANDED BACK ON A ROLL" in `runFight`). A budget of
+// fights, not a number of the game's: what it buys is the error of their
+// mean, which the fight reports beside it (`giveBack.se`), and what it costs
+// is a play of the fight each - the audit's entry on it has both, measured.
 export const GIVE_BACK_FIGHTS = 8;
 
-// The die those timelines roll the give-backs on, and nothing else. One
-// stream of uniforms per give-back (`key`: what it is - a group of mutations
-// that one roll serves is one key), seeded by the key and the fight's seed,
-// so the i-th roll of a give-back is the same number in every build the bench
-// compares (common random numbers: two builds are dealt the same luck).
-// Timeline k of K reads every roll moved on by k/K, mod 1: each timeline
-// alone is a run of independent uniform rolls, as the game's are, and the K
-// of them share every roll's chance out as evenly as K allows (rotation
-// sampling), so their mean is not also at the mercy of how many fired.
-function giveBackDie(seed, k, K) {
-  const streams = new Map();
-  const shift = k / K;
+// The die those timelines roll the give-backs on, and nothing else. Each
+// timeline alone is a run of independent uniform rolls, as the game's are; the
+// K of them are stratified roll by roll (Latin hypercube): the i-th roll of a
+// give-back (`key`: what it is - a group of mutations that one roll serves is
+// one key) is read in timeline k as (pi_i(k) + w) / K, where pi_i is a
+// permutation of 0..K-1 the K timelines share and w a uniform of timeline k's
+// own - so the K timelines hold one roll in each K-th of the unit at every
+// roll, and their mean is not also at the mercy of how many fired. Both
+// streams are seeded by the key and the fight's seed (scrambled, so seeds
+// that sit next to each other start streams that do not), so the i-th roll of
+// a give-back is the same number in every build the bench compares at one K
+// (common random numbers: two builds are dealt the same luck). Rotating one
+// stream by k/K instead, as this die first did, shares the count out as
+// evenly, but two timelines then fire on the same rolls and their mean keeps
+// one stream's luck however many read it: on the default Warrior of build
+// 26790459 (60 frames a second, 20 seeds) its spread from seed to seed stood
+// near 0.9% at 8, 16 and 64 timelines alike, where this one's is 1.2%, 0.9%
+// and 0.4%.
+const keyHash = (key) => {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619) >>> 0;
+  return h;
+};
+const scrambled = (x) => {
+  x = Math.imul(x ^ (x >>> 16), 0x85ebca6b) >>> 0;
+  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0;
+  return (x ^ (x >>> 16)) >>> 0;
+};
+const warmRng = (seed) => {
+  const s = rng(seed || 1);
+  for (let j = 0; j < 8; j++) s();
+  return s;
+};
+// `shared` holds, per key, the stream the permutations are drawn from and the
+// ones drawn so far; one map serves the K timelines of one fight. (Exported
+// for the suite, which holds the die to the two properties above.)
+export function giveBackDie(seed, k, K, shared) {
+  const own = new Map();
   return (key) => {
-    let s = streams.get(key);
-    if (!s) {
-      let h = 2166136261;
-      for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619) >>> 0;
-      s = rng((h ^ seed) >>> 0);
-      streams.set(key, s);
+    let o = own.get(key);
+    if (!o) {
+      o = { s: warmRng(scrambled(((keyHash(key) ^ seed) + Math.imul(k + 1, 0x9e3779b9)) >>> 0)), i: 0 };
+      own.set(key, o);
     }
-    const u = s() + shift;
-    return u >= 1 ? u - 1 : u;
+    let sh = shared.get(key);
+    if (!sh) shared.set(key, (sh = { s: warmRng(scrambled((keyHash(key) ^ seed) >>> 0)), perms: [] }));
+    while (sh.perms.length <= o.i) {
+      const a = Array.from({ length: K }, (_, j) => j);
+      for (let j = K - 1; j > 0; j--) { const r = Math.floor(sh.s() * (j + 1)); const t = a[j]; a[j] = a[r]; a[r] = t; }
+      sh.perms.push(a);
+    }
+    return (sh.perms[o.i++][k] + o.s()) / K;
   };
 }
 
@@ -5652,7 +5690,10 @@ function runFight(spec) {
   // at its expected rate, as before - and its figure is their mean, summed
   // and divided exactly as the rolled fights below are. A build that holds
   // none is played once. `fights` stays 1 in what it returns, and
-  // `giveBack` says how many timelines it was and their spread.
+  // `giveBack` says how many timelines it was, their spread and the error
+  // of their mean. The mean is an estimate: its error falls with the
+  // timelines (the die stratifies them, `giveBackDie`), and what they cost
+  // is a play of the fight each - both measured in the audit's entry.
   const rolledFights = Math.max(1, fights | 0);
   const rand = rolledFights > 1 ? rng(seed) : null;
   const backRolls = (mu) => mu.on !== 'conduit'
@@ -5671,9 +5712,10 @@ function runFight(spec) {
   let last = null;
   const acc = { active: new Map(), filler: new Map(), dot: new Map(), trig: new Map(), pool: new Map(), pet: new Map(), extended: new Map(), windows: new Map() };
   for (const link of chain) link.total = { damage: 0, heal: 0, shield: 0, hits: 0, fires: 0 };
+  const backShared = backs > 1 ? new Map() : null;
   for (let i = 0; i < rolls; i++) {
     for (const link of chain) { link.damage = 0; link.heal = 0; link.shield = 0; link.hits = 0; link.fires = 0; link.split = null; }
-    last = runOne(rand, backs > 1 ? giveBackDie(seed, i, backs) : null);
+    last = runOne(rand, backs > 1 ? giveBackDie(seed, i, backs, backShared) : null);
     if (splitSum) {
       for (const s of [...actives, ...dots, ...triggers, ...chain]) {
         if (s.split) {
@@ -6589,8 +6631,12 @@ function runFight(spec) {
     dpsSd: rand ? sd((x) => x.damage) / elapsed : 0,
     // ...and those timelines, when it played them: how many, their spread
     // and what they rolled (see "THE COOLDOWNS HANDED BACK ON A ROLL").
+    // `se` is the error of their mean as K independent fights would leave it
+    // (sd / sqrt K); stratified as `giveBackDie` deals them, the mean's
+    // spread from seed to seed measured under it (the audit's entry on the
+    // give-backs), so it is an upper estimate.
     giveBack: backs > 1 ? {
-      fights: backs, sd: sd((x) => x.damage) / elapsed,
+      fights: backs, sd: sd((x) => x.damage) / elapsed, se: sd((x) => x.damage) / elapsed / Math.sqrt(backs),
       rolled: [...new Set([
         ...backsHeld.map((mu) => mu.host),
         ...backRiders.flatMap((d) => d.cooldownRiders.filter((r) => r.chance < 1).map((r) => r.from ?? d.status)),

@@ -13466,6 +13466,175 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- ...and the die those timelines are dealt --------------------------------
+// The mean of the timelines is an estimate, and its error has to fall as the
+// timelines are bought: the die (sim.mjs `giveBackDie`) splits every roll
+// across them, one in each K-th of the unit, and keeps each timeline a run of
+// independent rolls. A die that dealt every timeline the same stream moved on
+// by k/K (as it first did) shares the count out as evenly, but two timelines
+// then fire on the same rolls - a bunch in one is a bunch in all - and their
+// mean keeps that one stream's luck however many there are: on the default
+// Warrior of build 26790459 its spread from seed to seed stood near 0.9% at 8,
+// 16 and 64 timelines alike. The rolled fights stay the referee of the figure.
+group('the timelines a give-back is rolled over are dealt one roll in each K-th of the unit, each a run of independent rolls');
+if (on) try {
+  const { giveBackDie, GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const deal = (K, n, key = 'k', seed = 0x9e3779b9) => {
+    const shared = new Map();
+    return Array.from({ length: K }, (_, k) => { const die = giveBackDie(seed, k, K, shared); return Array.from({ length: n }, () => die(key)); });
+  };
+  {
+    const K = 16, n = 2000, u = deal(K, n);
+    let strata = 0;
+    for (let i = 0; i < n; i++) if (new Set(u.map((t) => Math.floor(t[i] * K))).size === K) strata++;
+    ok(`every roll of ${K} timelines lands one in each ${K}th of the unit`, strata === n, `${strata} of ${n} rolls`);
+    // Each timeline alone: a fifth of its rolls under 0.2, and one roll
+    // telling nothing of the next (both within four standard errors).
+    const under = u.map((t) => t.filter((x) => x < 0.2).length / n);
+    ok('...each timeline alone fires a 0.2 chance on a fifth of its rolls', under.every((f) => Math.abs(f - 0.2) < 4 * Math.sqrt(0.16 / n)),
+      under.map((f) => f.toFixed(3)).join(' '));
+    const corr = (a, b) => {
+      const ma = a.reduce((s, x) => s + x, 0) / a.length, mb = b.reduce((s, x) => s + x, 0) / b.length;
+      let c = 0, va = 0, vb = 0;
+      for (let i = 0; i < a.length; i++) { c += (a[i] - ma) * (b[i] - mb); va += (a[i] - ma) ** 2; vb += (b[i] - mb) ** 2; }
+      return c / Math.sqrt(va * vb);
+    };
+    const fires = (t) => t.map((x) => (x < 0.2 ? 1 : 0));
+    const lag = u.map((t) => corr(fires(t).slice(0, -1), fires(t).slice(1)));
+    ok('...and one roll tells nothing of the next', lag.every((c) => Math.abs(c) < 4 / Math.sqrt(n)), lag.map((c) => c.toFixed(3)).join(' '));
+  }
+  {
+    // Two timelines of 64 at one roll: under a stream moved on by 1/64 they
+    // fire together on almost every roll either fires (a correlation near
+    // 0.9); dealt one in each 64th they are near independent.
+    const K = 64, n = 2000, u = deal(K, n);
+    const f0 = u[0].map((x) => x < 0.2), f1 = u[1].map((x) => x < 0.2);
+    const both = f0.filter((x, i) => x && f1[i]).length, either = f0.filter((x, i) => x || f1[i]).length;
+    ok('two timelines do not fire on the same rolls: of the rolls either fires on, both do on under a fifth', both / either < 0.2,
+      `${both} of ${either}`);
+  }
+  {
+    // Common random numbers: a give-back's i-th roll is the same number
+    // whatever else the fight rolls between, so two builds compared are dealt
+    // the same luck on what they share.
+    const shared1 = new Map(), shared2 = new Map();
+    const a = giveBackDie(7, 3, 8, shared1), b = giveBackDie(7, 3, 8, shared2);
+    const alone = Array.from({ length: 50 }, () => a('x'));
+    const mixed = Array.from({ length: 50 }, () => { b('y'); return b('x'); });
+    ok('a give-back\'s rolls do not depend on what else is rolled between them', alone.every((x, i) => x === mixed[i]));
+  }
+  // The default Warrior of build 26790459, whose Wild Whirlwind hands itself
+  // a quarter second on every instance that crits: evenly spaced it read 8%
+  // over what rolled fights land. Over four seeds of 64 timelines (their
+  // spread from seed to seed is 0.4% at one) its figure sits within 1% of
+  // 1,000 rolled fights, and the error the fight reports of one 64 is under
+  // 1%. (60 frames a second, no lookahead, the named boss at rank 3.)
+  {
+    const run = (fight) => {
+      const eng = createEngine({ quiet: true, assume: { fps: 60 }, fight: { seconds: 200, lookahead: 0, ...fight } });
+      const l = emptyLoadout(eng.cat, 'Warrior', 28);
+      const epic = (item, infusion) => ({ item, rarity: 'Epic', stars: 0, generic: null, ...(infusion ? { infusion } : {}) });
+      Object.assign(l.gear, {
+        Slot_Head: epic('Head_EManfish_Fig', 'Infusion_Manfish_DPS'), Slot_Neck: { item: 'Necklace_Z2_Ap', rarity: 'Uncommon', stars: 0, generic: null },
+        Slot_Shoulders: epic('Shoulders_EKobold_Fig', 'Infusion_Crimson_DPS'), Slot_Chest: epic('Chest_EBee_Fig', 'Infusion_Bee_DPS'),
+        Slot_Back: epic('Back_ECrimson_Fig', 'Infusion_Crimson_DPS'), Slot_Hands: epic('Hands_ECrimson_Fig', 'Infusion_Crimson_DPS'),
+        Slot_Legs: epic('Legs_EKobold_Fig', 'Infusion_Crimson_DPS'), Slot_Feet: epic('Feet_EBee_Fig', 'Infusion_Bee_DPS'),
+        Slot_FingerLeft: { item: 'Finger_Z3RCraft_Ap', rarity: 'Rare', stars: 0, generic: null }, Slot_Trinket: epic('Trinket_Kobold_E'),
+        Slot_FingerRight: { item: 'Finger_Z3RCraft_Ap', rarity: 'Rare', stars: 0, generic: null },
+        Slot_Weapon2: { item: 'GA_Craft', rarity: 'Legendary', stars: 5, generic: null }, Slot_Weapon1: { item: 'GS_Nova', rarity: 'Legendary', stars: 5, generic: null },
+        Slot_Waist: epic('Waist_EManfish_Fig', 'Infusion_Manfish_DPS'),
+      });
+      l.augments = {
+        'Slot_Weapon2/AugmentDemon': 'DemonGearUpgrade_MPToCrit', 'Slot_Back/AugmentOutfitter': 'RunedEmbroidery', 'Slot_Weapon1/AugmentDemon': 'DemonGearUpgrade_MPToAP',
+        'Slot_Feet/AugmentEnchantFeet': 'FormulaFeetArmorPen_Z2', 'Slot_Neck/AugmentJeweller': 'BrutalityCursedCutEye', 'Slot_Hands/AugmentEnchantHands': 'FormulaHandsStrength_Z2',
+        'Slot_Chest/AugmentBlacksmith': 'RunedCopperPlate', 'Slot_FingerRight/AugmentJeweller': 'BrutalityCursedCutEye', 'Slot_Weapon1/AugmentEnchantWeapon': 'FormulaWeaponDevote',
+        'Slot_FingerLeft/AugmentJeweller': 'BrutalityCursedCutEye', 'Slot_Head/AugmentDemonSigil': 'DemonSigil_War_SurgeOfViolence',
+      };
+      l.skills = {
+        'class/ClassSkill': ['Warrior_Charge', 'Warrior_IgnorePain', 'Warrior_BattleShout', 'Warrior_Berserk'],
+        Slot_Weapon2: ['GA_Craft_Skill2', 'GA_Craft_Passive'], Slot_Weapon1: ['GS_Nova_Skill1', 'GS_Nova_Skill2'],
+      };
+      l.runes = { Warrior_Berserk: 'Warrior_Berserk_M1', Warrior_SurgingForce: 'Warrior_SurgingForce_M2', Warrior_BattleShout: 'Warrior_BattleShout_M1', Warrior_Rage_Strike: 'Warrior_RageStrike_M2', Warrior_Charge: 'Warrior_Charge_M3' };
+      l.talents = {
+        Warrior_Talent_SurgeOfViolence: 1, Warrior_Hemorrhage: 1, Warrior_Talent_Sever: 1, Warrior_Talent_SeasonedSoldier: 1, Warrior_RedTempo: 1, Warrior_RashSoul: 1,
+        Warrior_Talent_Heavy_Handed: 2, Warrior_Talent_Bloodletting: 2, Warrior_Talent_Bruise: 1, Warrior_Talent_Zealous_Rage: 2, Warrior_ExposedEssence: 2, Warrior_Talent_Exsanguination: 2,
+      };
+      return eng.evaluate(l, { target: eng.combat.foe('boss', 28), rank: 3 }).throughput;
+    };
+    const rolled = run({ count: 1000 }), credit = run({ count: 1, giveBackFights: 1 });
+    const seeds = [0x9e3779b9, 1, 2, 3].map((seed) => run({ count: 1, giveBackFights: 64, seed }));
+    const mean = seeds.reduce((s, t) => s + t.dps, 0) / seeds.length;
+    const gap = (x) => `${((x / rolled.dps - 1) * 100).toFixed(2)}%`;
+    ok('(the Warrior\'s give-back: Wild Whirlwind, evenly spaced more than 4% off 1,000 rolled fights)',
+      JSON.stringify(seeds[0].giveBack?.rolled) === '["GS_Nova_Skill1"]' && Math.abs(credit.dps / rolled.dps - 1) > 0.04, `${gap(credit.dps)} ${JSON.stringify(seeds[0].giveBack?.rolled)}`);
+    ok('four seeds of 64 timelines read within 1% of the rolled fights', Math.abs(mean / rolled.dps - 1) < 0.01,
+      `${gap(mean)} (${seeds.map((t) => gap(t.dps)).join(', ')}; rolled ${rolled.dps.toFixed(1)})`);
+    ok('...and the error one of them reports is under 1%', seeds.every((t) => t.giveBack.se / t.dps < 0.01 && t.giveBack.se > 0),
+      seeds.map((t) => `${(t.giveBack.se / t.dps * 100).toFixed(2)}%`).join(' '));
+    ok(`(at the engine's ${GIVE_BACK_FIGHTS} the error it reports is larger: what more timelines buy)`, run({ count: 1 }).giveBack?.se > seeds[0].giveBack.se);
+  }
+} catch (e) { crashed(e); }
+
+// --- ...and how many, on the command line ------------------------------------
+// How many timelines a give-back is rolled over is the user's to set, and a
+// result has to say what it was played at: --give-back-fights, saved with the
+// build like --fights and read back by --build. 1 is the evenly spaced fight
+// the bench played before; the sheet's fight line says how many there were
+// and the error of their mean.
+group('--give-back-fights sets the timelines a give-back is rolled over, the sheet says how many and their error, and a saved build plays them again');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-give-back-'));
+  const bench = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 300_000 });
+  const dpsOf = (text) => Number((/^damage \/ s\s+([\d,.]+)/m.exec(text)?.[1] ?? 'NaN').replace(/,/g, ''));
+  const fightLine = (text) => /one \d+s fight, procs at their expected rate[^\n]*/.exec(text)?.[0] ?? '';
+  try {
+    // The Mage of the group above (Nimble Fingers and Temporal Compression),
+    // with its weapons alone, saved as a build.
+    const build = {
+      class: 'Mage', level: 25,
+      gear: { Slot_Weapon1: { item: 'Fists_WaterUppecut', rarity: 'Legendary', stars: 5 }, Slot_Weapon2: { item: 'Staff_Censer', rarity: 'Legendary', stars: 5 } },
+      skills: {
+        'class/ClassSkill': ['Mage_Blink', 'Mage_MysticEmpowerment', 'Mage_StaticNova', 'Mage_ChronoReset'],
+        'class/MageConduit': ['Mage_Conduit_Projectile', 'Mage_Conduit_Projectile', 'Mage_Conduit_Projectile'],
+        Slot_Weapon1: ['Fists_WaterUppercut_S1', 'Fists_WaterUppercut_S2'], Slot_Weapon2: ['Staff_Censer_Skill1', 'Staff_Censer_Skill2'],
+      },
+      runes: { Mage_ChronoReset: 'Mage_ChronoReset_M2', Mage_RayOfSpark: 'Mage_RayOfSpark_M1', Mage_MysticEmpowerment: 'Mage_MysticEmpowerment_M1' },
+      talents: { Mage_Talent_TemporalCompression: 2, Mage_Talent_NimbleFingers: 2, Mage_Talent_Chaincast: 1, Mage_Talent_HighVoltage: 1 },
+    };
+    const file = join(dir, 'mage.json');
+    writeFileSync(file, JSON.stringify({ build, target: 'boss', rank: 3, fps: 60, lookahead: 0 }));
+    const one = bench('sheet', '--build', file, '--give-back-fights', '1'), dflt = bench('sheet', '--build', file);
+    ok('(the sheet reads the saved build both ways)', one.status === 0 && dflt.status === 0, `${one.stderr}${dflt.stderr}`.trim().split('\n').pop());
+    ok('--give-back-fights 1 plays one fight, evenly spaced, and its fight line names no timelines', !/timelines/.test(fightLine(one.stdout)) && fightLine(one.stdout) !== '',
+      fightLine(one.stdout));
+    ok(`by default the fight line says the mean of ${GIVE_BACK_FIGHTS} timelines and the error of that mean`,
+      new RegExp(`Nimble Fingers.*the mean of ${GIVE_BACK_FIGHTS} timelines, \\+/- \\d+\\.\\d% \\(one standard error\\)`).test(fightLine(dflt.stdout)), fightLine(dflt.stdout));
+    ok('...and reads another figure', dpsOf(one.stdout) > 0 && dpsOf(dflt.stdout) > 0 && dpsOf(one.stdout) !== dpsOf(dflt.stdout), `${dpsOf(one.stdout)} / ${dpsOf(dflt.stdout)}`);
+    const k3 = bench('sheet', '--build', file, '--give-back-fights', '3');
+    ok('--give-back-fights 3 plays three', /the mean of 3 timelines/.test(fightLine(k3.stdout)), fightLine(k3.stdout));
+    // A saved build carries its count, and --build plays it again.
+    const saved = join(dir, 'mage-1.json');
+    writeFileSync(saved, JSON.stringify({ build, target: 'boss', rank: 3, fps: 60, lookahead: 0, giveBackFights: 1 }));
+    const again = bench('sheet', '--build', saved);
+    ok('a build saved with giveBackFights 1 plays one fight again', dpsOf(again.stdout) === dpsOf(one.stdout) && !/timelines/.test(fightLine(again.stdout)),
+      `${dpsOf(again.stdout)} / ${dpsOf(one.stdout)}: ${fightLine(again.stdout)}`);
+    ok('...unless the command line says otherwise', dpsOf(bench('sheet', '--build', saved, '--give-back-fights', String(GIVE_BACK_FIGHTS)).stdout) === dpsOf(dflt.stdout));
+    for (const bad of ['0', '2.5', 'many']) {
+      const r = bench('sheet', '--build', file, '--give-back-fights', bad);
+      ok(`--give-back-fights ${bad} is refused`, r.status !== 0 && /--give-back-fights needs a/.test(r.stderr), (r.stderr || '').trim().split('\n').pop());
+    }
+    // ...and every command that saves a build (optimize, weapons, rotation:
+    // each a search too long to run here) writes the count it played at
+    // beside the fights, read off the file that writes them.
+    const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+    const writers = src.split('fights: s.fight.count').length - 1;
+    const withCount = src.split('fights: s.fight.count, giveBackFights: s.fight.giveBackFights').length - 1;
+    ok('every envelope that records the fights records giveBackFights beside them', writers >= 3 && withCount === writers, `${withCount} of ${writers}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); }
+
 // --- Chrono Reset, a press whose payload is the other cooldowns ------------------
 // "Fully regenerates your Spark and resets the cooldowns of all your Weapon
 // Skills": its onStart hands every weapon skill a charge back, its rune

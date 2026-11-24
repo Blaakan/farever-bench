@@ -44,6 +44,7 @@ import { unlinkSync, chmodSync } from 'node:fs';
 import { readZipDirectory, zipEntryProblem, MAX_ZIP_BYTES } from '../src/submission-public.mjs';
 import { resolve as resolvePath, dirname } from 'node:path';
 import { createEngine, GOALS, FERVOR_SCOPES, TICK_SOURCES } from '../src/engine.mjs';
+import { GIVE_BACK_FIGHTS } from '../src/sim.mjs';
 import { emptyLoadout, classOf } from '../src/loadout.mjs';
 import { optimize, rankSlot } from '../src/optimize.mjs';
 import {
@@ -1194,6 +1195,13 @@ function commonSetup(args) {
   const fight = {
     seconds: numFlag('fight', 200),
     count: numFlag('fights', 1, { integer: true }),
+    // With one fight, the timelines a cooldown handed back at a chance is
+    // rolled over (sim.mjs "THE COOLDOWNS HANDED BACK ON A ROLL"); 1 hands it
+    // out evenly spaced on a running credit. Kebab on the command line and
+    // camelCase in the envelope, so the saved value is the fallback, as
+    // targetHealth's is below.
+    giveBackFights: numFlag('give-back-fights',
+      typeof env.giveBackFights === 'number' ? env.giveBackFights : GIVE_BACK_FIGHTS, { integer: true }),
     targets: numFlag('targets', 1),
     // A PERCENT on the way in, because that is the number the game prints and
     // the number a player says out loud - "under 35%" is how the rune's own
@@ -2335,7 +2343,7 @@ const commands = {
         fps: s.engine.opts.assume.fps,
         stars: s.stars, rank: s.rank, level: s.level, mix: s.mix,
         rarityRoll: s.rarityRoll,
-        fight: s.fight.seconds, fights: s.fight.count, targets: s.fight.targets,
+        fight: s.fight.seconds, fights: s.fight.count, giveBackFights: s.fight.giveBackFights, targets: s.fight.targets,
         targetHealth: s.fight.targetHealth,
         lookahead: s.fight.lookahead,
         pinned: {
@@ -2892,7 +2900,7 @@ const commands = {
       fps: s.engine.opts.assume.fps,
       stars: s.stars, rank: s.rank, level: s.level, mix: s.mix,
       rarityRoll: s.rarityRoll,
-      fight: s.fight.seconds, fights: s.fight.count, targets: s.fight.targets,
+      fight: s.fight.seconds, fights: s.fight.count, giveBackFights: s.fight.giveBackFights, targets: s.fight.targets,
       targetHealth: s.fight.targetHealth,
       lookahead: s.fight.lookahead, restarts,
       main: m.id, mainName: m.name, arsenal: a.id, arsenalName: a.name,
@@ -3211,7 +3219,9 @@ const commands = {
 
     // --- is that edge real? -------------------------------------------------
     // The search runs deterministic - procs folded in at their expected rate,
-    // which is the mean exactly. A rotation tuned on the mean still has to beat
+    // and a cooldown handed back at a chance rolled over --give-back-fights
+    // timelines and averaged, which is close to the rolled mean and not it
+    // to the decimal. A rotation tuned on that figure still has to beat
     // the other one when the dice are actually rolled, and an edge inside the
     // spread is not an edge. This is the difference between "the search found
     // 0.4%" and "0.4% is there to find".
@@ -3398,7 +3408,7 @@ const commands = {
         tickSource: s.engine.opts.assume.tickSource,
         fps: s.engine.opts.assume.fps,
         stars: s.stars, rank: s.rank, level: s.level, mix: s.mix, rarityRoll: s.rarityRoll,
-        fight: s.fight.seconds, fights: s.fight.count, targets: s.fight.targets,
+        fight: s.fight.seconds, fights: s.fight.count, giveBackFights: s.fight.giveBackFights, targets: s.fight.targets,
         targetHealth: s.fight.targetHealth,
         lookahead: s.fight.lookahead,
         profile: s.profile, profileValues: s.profileValues,
@@ -6618,8 +6628,22 @@ Common flags
                           whatever the target name implies (see bench targets)
   --fight <s>             how long the simulated fight is    (default 200s)
   --fights <n>            roll the procs for real n times and report the mean
-                          and the spread; 1 folds them in at their expected
-                          rate, which is the same mean without the sampling
+                          and the spread; 1 (the default) folds them in at
+                          their expected rate, except a cooldown handed back
+                          at a chance, which is rolled over --give-back-fights
+                          timelines and averaged. Neither is the rolled mean
+                          to the decimal; --fights 200 says how far off it is
+  --give-back-fights <n>  with --fights 1, how many timelines a build holding
+                          a cooldown handed back at a chance (Nimble Fingers,
+                          Prosecutor, Wild Whirlwind) is played over, those
+                          rolls rolled and everything else at its rate
+                          (default 8; the fight line gives the error of their
+                          mean). 1 hands the time out evenly spaced, as the
+                          bench did before, which reads off the rolled mean
+                          by up to 8%; each timeline is a play of the fight,
+                          and at the default 8 a search of such a build
+                          (the default Mage, Priest and Warrior) takes about
+                          4 times as long as at 1
   --rotation-file <json>  play an AUTHORED rotation instead of the derived
                           order and the lookahead: the file bench rotation
                           --json writes, or a bare ["Skill_A", ...] priority

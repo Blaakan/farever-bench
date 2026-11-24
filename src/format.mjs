@@ -641,7 +641,10 @@ export function throughputBlock(engine, ev, { goal, authored = null }) {
   const spread = t.fights > 1 && t.dpsSd > 0
     ? dim(`mean of ${t.fights} fights, sd ${num(t.dpsSd, 1)} (${pct(t.dpsSd / Math.max(t.dps, 1e-9), 1)})`)
     : dim(`one ${t.fight}s fight, procs at their expected rate`
-      + (t.giveBack ? ` - the time ${named} hand${givers.length === 1 ? 's' : ''} back at a chance rolled, the mean of ${t.giveBack.fights} timelines` : ''));
+      + (t.giveBack ? ` - the time ${named} hand${givers.length === 1 ? 's' : ''} back at a chance rolled, the mean of ${t.giveBack.fights} timelines`
+        // ...and the error of that mean (sim.mjs `giveBack.se`), which
+        // --give-back-fights buys down.
+        + (t.giveBack.se > 0 ? `, +/- ${pct(t.giveBack.se / Math.max(t.dps, 1e-9), 1)} (one standard error)` : '') : ''));
   const lines = [
     table(
       ['METRIC', 'VALUE', ''],
