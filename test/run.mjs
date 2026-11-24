@@ -21822,6 +21822,42 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: the --against install's body is the accepted one only by its shape
+// --fn diffed against whatever function of that name the older install held:
+// for a body that changed between that build and the accepted one, the diff
+// mixed in what the model had already absorbed.
+group('drift: an older install\'s body is the accepted one only when it has the shape the fingerprint recorded - otherwise it is labelled as another build\'s');
+if (on) try {
+  const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [1], ret: 1 }];
+  const mk = (k) => {
+    const functions = [{ findex: 100, type: 2, regs: [1, 1, 1], ops: [{ op: 'Int', args: [1, k] }, { op: 'Add', args: [2, 0, 1] }, { op: 'Ret', args: [2] }] }];
+    return { version: 6, strings: [], ints: [7, 8, 9], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[100, 'x.F.a']]), byFindex: new Map(functions.map((fn) => [fn.findex, fn])), debugFiles: [] };
+  };
+  // The accepted build added 8; an older install added 7; this build adds 9.
+  const accepted = mk(1), older = mk(0), now = mk(2);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-fnrule-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// x.F.a@100\n');
+    const known = drift.resolveCitations(accepted, dir).resolved;
+    const rec = drift.recordedBody(known, 'x.F.a', 'x.F.a@100');
+    const same = drift.acceptedBodyOf('x.F.a', { rec, oldCode: accepted, oldLabel: 'install A' });
+    const other = drift.acceptedBodyOf('x.F.a', { rec, oldCode: older, oldLabel: 'install B' });
+    ok('an install holding the recorded shape gives the accepted body, by that install\'s name',
+      same.lines?.join('\n') === drift.bodyListing(accepted, 100).lines.join('\n') && same.from === 'install A' && !same.none, JSON.stringify(same));
+    ok('one holding another shape gives no accepted body - it says why, and hands its own body over as another build\'s',
+      !other.lines && /install B holds no x\.F\.a with the shape the fingerprint recorded/.test(other.none ?? '')
+        && other.other?.from === 'install B' && other.other.lines.some((l) => /#7/.test(l)), JSON.stringify(other));
+    const kept = drift.acceptedBodyOf('x.F.a', { rec, oldCode: older, oldLabel: 'install B', accepted: { listing: drift.LISTING_VERSION, bodies: { 'x.F.a': drift.bodyListing(accepted, 100).lines } } });
+    ok('...and the listing --accept kept is the accepted body before another build\'s', kept.from === 'the accepted bodies kept in .cache/' && kept.lines.some((l) => /#8/.test(l)), JSON.stringify(kept));
+    const rep = drift.resolveCitations(now, dir, { known }).report.find((c) => c.name === 'x.F.a');
+    drift.explainChanged([rep], now, { oldCode: older, oldLabel: 'install B', known });
+    ok('explainChanged holds the older install to the same rule: no diff against another build\'s body', rep.body === 'CHANGED' && /install B holds no x\.F\.a/.test(rep.bodyDiff?.none ?? ''), JSON.stringify(rep.bodyDiff));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: citations as they are written ------------------------------------
 // The scanner only knew `name@N`. Twenty-odd living citations were spelled
 // some other way and were never checked; three of the four "the cited

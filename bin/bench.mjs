@@ -72,7 +72,7 @@ import {
   deferredCitations, rowLines, fingerprintAgainst,
   installLevelsSha, alignHashes, rowListing,
   explainChanged, describeBodyDiff, saveAcceptedBodies, loadAcceptedBodies, bodyListing, listingDiff,
-  LISTING_VERSION,
+  LISTING_VERSION, acceptedBodyOf, recordedBody,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3691,18 +3691,21 @@ const commands = {
       const findex = cited ? (cited.now ?? cited.cached) : [...code.fnNames].find(([, n]) => n === want)?.[0];
       if (findex == null) die(`--fn: no function named ${want} on this build (a citation's name, or a qualified name)`);
       const now = bodyListing(code, findex);
-      const oi = oldCode ? [...oldCode.fnNames].find(([, n]) => n === qualified)?.[0] : null;
-      const kept = acceptedBodies?.listing === LISTING_VERSION ? acceptedBodies?.bodies?.[qualified] ?? null : null;
-      const was = oi != null ? bodyListing(oldCode, oi)?.lines : kept;
-      const from = oi != null ? oldLabel : was ? 'the accepted bodies kept in .cache/' : null;
+      // The accepted body by the rule explainChanged holds it to: the
+      // --against install's function only when it has the shape the
+      // fingerprint recorded, else the listing --accept kept.
+      const got = acceptedBodyOf(qualified, { rec: recordedBody(known, qualified, cited ? `${cited.name}@${cited.cached}` : null), oldCode, oldLabel, accepted: acceptedBodies });
       console.log(f.bold(`${qualified}@${findex}`) + f.dim(`  ${now.lines.length} lines on this build${cited?.body ? `, body ${cited.body}` : ''}; reads named by the values that reach them (a join as pK = phi(...)), constants by value, jumps to labels`));
+      const was = got.lines ?? got.other?.lines ?? null;
       if (!was) {
-        console.log(f.dim(`  no accepted body on hand - pass --against <an older install> whose bytecode holds ${qualified}; this build's listing:`));
+        console.log(f.dim(`  ${got.none}; this build's listing:`));
         for (const l of now.lines) console.log(`    ${l}`);
         return;
       }
       const d = listingDiff(was, now.lines);
-      console.log(f.dim(`  against ${from}: ${d.same ? 'the same program' : `${d.removed} lines out, ${d.added} in`}${now.trailing.length ? `; calls that now end in nulls: ${[...new Set(now.trailing)].join('; ')}` : ''}`));
+      const against = got.lines ? `the accepted body (${got.from})`
+        : `${got.other.from}'s body, NOT the accepted one (${got.none}) - what it shows includes whatever changed between that build and the accepted one`;
+      console.log((got.lines ? f.dim : f.warn)(`  against ${against}: ${d.same ? 'the same program' : `${d.removed} lines out, ${d.added} in`}${now.trailing.length ? `; calls that now end in nulls: ${[...new Set(now.trailing)].join('; ')}` : ''}`));
       for (const hk of d.hunks) {
         console.log(f.dim(`  @${hk.at}`));
         for (const l of hk.out) console.log(`  - ${l}`);
@@ -6508,8 +6511,10 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    inside each row; --row <sheet>:<id> prints one row's
                    changes in full, a skill's script among them (an added
                    or a removed row is printed whole); --fn <name> prints a
-                   function's body against the accepted one (from --against
-                   <install dir>, or the listings --accept keeps)
+                   function's body against the accepted one (the --against
+                   install's when its shape is the recorded one, or the
+                   listings --accept keeps; else against the --against
+                   install's own body, labelled as not the accepted one)
   bench audit      every assumption and gap in the model
   bench import     what a character sheet or a combat log says, as the bench
                    reads it: kept, dropped and why (--check for an
