@@ -13210,8 +13210,8 @@ if (on) try {
 // call by the slot it takes in its receiver's class, and a slot moves whenever
 // a parent class gains a method - the owner hook addResource raises sat at 58
 // on build 24452851, 66 on 25632706, 67 on 25959898 and 74 on 26790459, the
-// body unchanged - so a pin on the number fails on every patch while the read
-// it vouches for holds. The slot is named through the receiver's class chain,
+// call the same each time (the body op for op on 25632706 and 26790459) - so a
+// pin on the number fails on every patch while the read it vouches for holds. The slot is named through the receiver's class chain,
 // as drift.mjs names it; one it cannot name is left as it was printed.
 function namedListing(code, disasm, name) {
   const findex = [...code.fnNames].find(([, n]) => n === name)?.[0];
