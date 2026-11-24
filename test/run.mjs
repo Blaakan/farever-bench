@@ -22569,7 +22569,7 @@ if (on) try {
   // (Which units are re-measured - the targets the model prices, a player's
   // summons, the class chain - is its own group below.)
   ok('a unit that fights and that no priced target is or inherits from is a note naming it; one with no skill and no stats is an NPC',
-    one('Boss', 'unit').needs === 'none' && /^new row - unit Boss \("The Boss"\): a foe - no target the model prices is it or inherits from it/.test(one('Boss', 'unit').why)
+    one('Boss', 'unit').needs === 'none' && /^new row - unit Boss \("The Boss"\): not a target the model prices - none is it or inherits from it/.test(one('Boss', 'unit').why)
       && one('Merchant', 'unit').needs === 'none' && /an NPC/.test(one('Merchant', 'unit').why), JSON.stringify([one('Boss', 'unit'), one('Merchant', 'unit')]));
   ok('worn gear goes to the SHEET check - on a snapshot of THIS build',
     one('Sword_Iron').needs === 'sheet' && /taken on THIS build/.test(one('Sword_Iron').why), JSON.stringify(one('Sword_Iron')));
