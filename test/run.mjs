@@ -24240,6 +24240,78 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- release: --check speaks of the install without touching anything -----------
+// --check "runs nothing, writes nothing", and it located the install through
+// findGame to say whether a run here could write a stamp - which writes
+// .cache/game-path.txt when there is none and exits 1 on a FAREVER_DIR that
+// is no install. And its advice named a custody copy of the accepted build
+// that does not exist, and "accept the installed build first" on a preview,
+// whose acceptance the same gate never releases.
+group('release: --check finds the install with no side effect, and its advice follows what the install is');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-release-check-'));
+  try {
+    // Where the install is: FAREVER_DIR, else the path a run remembered - and
+    // nothing is written either way, and nothing exits.
+    const repo = join(dir, 'repo');
+    mkdirSync(repo, { recursive: true });
+    const game = steamFixture(join(dir, 'Steam'), { branch: 'public', buildid: '26297974', previewBuild: null }).game;
+    const notGame = join(dir, 'not-an-install');
+    mkdirSync(notGame, { recursive: true });
+    const files = () => treeState(dir);
+    const was = files();
+    ok('FAREVER_DIR names the install - or a file in it its folder - and one that names no install is nothing, not a guess at another and not an exit',
+      drift.knownInstallDir(repo, { env: { FAREVER_DIR: game } }) === game && drift.knownInstallDir(repo, { env: { FAREVER_DIR: join(game, 'Farever.exe') } }) === game
+        && drift.knownInstallDir(repo, { env: { FAREVER_DIR: notGame } }) === null && drift.knownInstallDir(repo, { env: { FAREVER_DIR: join(dir, 'nowhere') } }) === null);
+    ok('...with no FAREVER_DIR and no remembered path it is nothing, and no .cache/game-path.txt is written', drift.knownInstallDir(repo, { env: {} }) === null && files() === was, files());
+    mkdirSync(join(repo, '.cache'), { recursive: true });
+    writeFileSync(join(repo, '.cache', 'game-path.txt'), `${game}\n`);
+    const remembered = drift.knownInstallDir(repo, { env: {} });
+    writeFileSync(join(repo, '.cache', 'game-path.txt'), `${notGame}\n`);
+    ok('...and the path a run remembered is read, when it is an install, and never rewritten', remembered === game && drift.knownInstallDir(repo, { env: {} }) === null
+      && readFileSync(join(repo, '.cache', 'game-path.txt'), 'utf8') === `${notGame}\n`);
+
+    // The advice, by what the install is.
+    const stamp = { at: '2026-11-24T01:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', tree: 'T0', passed: 10 };
+    const accepted = { at: '2026-10-17T00:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb' };
+    const advice = (installed) => drift.suiteGate({ stamp, tree: 'T1', accepted, installed }).reason;
+    const onPreview = advice({ cdbSha: 'zzz', build: '26790459', branch: 'public-test-branch', verdict: 'preview', acceptedAs: null });
+    const onLive = advice({ cdbSha: 'zzz', build: '26297974', branch: 'public', verdict: 'live', acceptedAs: 'live' });
+    const onBehind = advice({ cdbSha: 'zzz', verdict: 'live-behind', acceptedAs: null });
+    ok('on a preview the refusal says accepting it releases nothing, never to accept it first, and names the custody tool only as the way to keep a build when it is accepted',
+      /Steam build 26790459 from the public-test-branch branch/.test(onPreview) && /this install is a preview, and accepting it releases nothing/.test(onPreview)
+        && !/accept the installed build first|or accept this build/.test(onPreview) && /where one was kept/.test(onPreview)
+        && /tools\/custody\.mjs, run when a build is accepted - it copies the build installed then, never an earlier one/.test(onPreview) && !/tools\/custody\.mjs keeps one/.test(onPreview), onPreview);
+    ok('...on an install an --accept would record as live it says that accepting it, and a suite run on it, is the way; behind the live build, that it releases nothing',
+      /or accept this build \(`bench update --accept`\), run the suite on it, and commit both/.test(onLive)
+        && /behind the live build, and accepting it \(--preview\) releases nothing/.test(onBehind), `${onLive} | ${onBehind}`);
+
+    // The command itself, in a copy of the tree with an acceptance of another
+    // build and a stamp for another tree: what it says of this install, and
+    // that it leaves the copy as it found it.
+    const box = join(dir, 'box');
+    for (const d of ['tools', 'model']) mkdirSync(join(box, d), { recursive: true });
+    cpSync(join(repoRoot, 'src'), join(box, 'src'), { recursive: true });
+    cpSync(join(repoRoot, 'tools', 'release.mjs'), join(box, 'tools', 'release.mjs'));
+    writeFileSync(join(box, 'package.json'), '{\n  "name": "farever-bench",\n  "version": "0.3.0"\n}\n');
+    writeFileSync(join(box, 'model', 'accepted-build.json'), `${JSON.stringify(accepted, null, 1)}\n`);
+    writeFileSync(join(box, 'model', 'suite-pass.json'), `${JSON.stringify(stamp, null, 1)}\n`);
+    const boxFiles = () => treeState(box);
+    const before = boxFiles();
+    const check = spawnSync(process.execPath, [join(box, 'tools', 'release.mjs'), '--check'], { cwd: box, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', FAREVER_DIR: cdb.meta.game }, timeout: 300_000 });
+    const here = drift.installIdentity(cdb.meta.game, { meta: cdb.meta });
+    const would = drift.branchVerdict(here);
+    ok(`release --check on this install (${here.verdict}) refuses the stale stamp, says what the install is, and writes nothing in the tree`,
+      check.status === 1 && /this install is another build \(cdb [0-9a-f]{12}/.test(check.stderr)
+        && (would.ok ? /or accept this build/.test(check.stderr) : here.verdict === 'preview' ? /this install is a preview, and accepting it releases nothing/.test(check.stderr) : /releases nothing/.test(check.stderr))
+        && boxFiles() === before && !existsSync(join(box, '.cache')), `exit ${check.status}: ${check.stderr.trim()}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- which build, from which branch: what Steam says ------------------------------
 // A build is accepted, and a release cut, on the LIVE update - and the
 // install can be a test-branch preview. src/lib/steam.mjs reads Steam's own

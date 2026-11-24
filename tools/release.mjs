@@ -39,6 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import { findGame } from '../src/lib/game.mjs';
 import { treeHash, loadSuiteStamp, suiteGate, liveAcceptanceGate, loadAcceptedStamp, loadFingerprint, levelsShaOf } from '../src/drift.mjs';
+import { knownInstallDir, installIdentity, branchVerdict } from '../src/drift.mjs';
 import { loadCdb } from '../src/cdb.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -339,16 +340,25 @@ function releaseGate() {
   return suiteGate({ stamp: loadSuiteStamp(ROOT), tree: treeHash(ROOT), accepted: acceptedForGate(), installed: installedHashes() });
 }
 
-// The install's own two hashes, where this machine has one - so a refusal
-// for a stale stamp can say whether a run here could write a new one. Read
-// once; none on a runner with no game.
+// The install's own two hashes, where this machine has one, and what it is -
+// so a refusal for a stale stamp can say whether a run here could write a new
+// one, and whether accepting this install would give a build a release can be
+// cut from. Read once; none on a runner with no game. Located by
+// knownInstallDir, never findGame: --check runs nothing and writes nothing,
+// and findGame writes .cache/game-path.txt when there is none and exits on a
+// FAREVER_DIR that is no install. Everything here only reads.
 let installedCache;
 function installedHashes() {
   if (installedCache !== undefined) return installedCache;
   installedCache = null;
   try {
-    const game = findGame([]);
-    if (game) installedCache = loadCdb({ game, quiet: true }).meta;
+    const game = knownInstallDir(ROOT);
+    if (game) {
+      const meta = loadCdb({ game, quiet: true }).meta;
+      const id = installIdentity(game, { meta });
+      const branch = branchVerdict(id);
+      installedCache = { cdbSha: meta.cdbSha, bootSha: meta.bootSha, build: id.build, branch: id.branch, verdict: id.verdict, acceptedAs: branch.ok ? branch.recorded : null };
+    }
   } catch { /* no readable install: the refusal says less, and nothing else changes */ }
   return installedCache;
 }

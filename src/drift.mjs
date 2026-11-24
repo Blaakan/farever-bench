@@ -89,6 +89,8 @@ import { prefabRecord, releaseStatusOpens, buildSources } from './sources.mjs';
 // Which build an install is, and from which branch (installIdentity).
 import { resolve } from 'node:path';
 import { steamState } from './lib/steam.mjs';
+// Which install the release gate may speak of (knownInstallDir).
+import { isGameDir } from './lib/game.mjs';
 
 // Every top-level sheet the bench reads anywhere - the model in src/, the
 // commands in bin/ and tools/, and the UI server in ui/. A sheet not listed
@@ -4615,9 +4617,13 @@ export function writeSuiteStamp(repoRoot, { cdbSha, bootSha, levelsSha = null, p
 // records no verdict, and is judged by its hashes alone, as it always was.
 //
 // `installed` (optional): the install's own two hashes where the caller has
-// read them. A stamp for this tree can only be written by a run on the
-// accepted build, so when the install is another build the refusal says
-// where such a run can happen.
+// read them, and what it is (`verdict`, installIdentity's; `acceptedAs`, what
+// an --accept of it would record - branchVerdict - or null where it would be
+// refused without --preview). A stamp for this tree can only be written by a
+// run on the accepted build, so when the install is another build the
+// refusal says where such a run can happen - and whether accepting this
+// install instead would give a build a release can be cut from: a preview's,
+// or one not known to be live, never does.
 // The one refusal nothing overrides: an acceptance that was not of the live
 // build (recorded with --preview) is never released - tools/release.mjs holds
 // even --unverified to it, which stands in for a suite stamp and never for the
@@ -4637,8 +4643,13 @@ export function suiteGate({ stamp, tree, accepted, installed = null }) {
   if (!stamp) return { ok: false, reason: 'no model/suite-pass.json - nothing says test/run.mjs ever passed on this tree; run it to the end on a machine that owns the game and commit the stamp it writes' };
   if (stamp.tree !== tree) {
     const elsewhere = installed?.cdbSha && installed.cdbSha !== accepted.cdbSha;
+    const what = !elsewhere ? '' : installed.acceptedAs === 'live' ? '; or accept this build (`bench update --accept`), run the suite on it, and commit both'
+      : installed.verdict === 'preview' ? '; this install is a preview, and accepting it releases nothing'
+        : installed.verdict ? `; this install is ${installed.verdict === 'live-behind' ? 'behind the live build' : 'not known to be the live build'}, and accepting it (--preview) releases nothing`
+          : '';
     return { ok: false, reason: `the suite passed on another tree (stamp ${stamp.tree}, this tree ${tree}) - something under src/, bin/, tools/, test/ or the UI server changed since; run test/run.mjs to the end on the accepted build (cdb ${String(accepted.cdbSha).slice(0, 12)}${accepted.steam?.build ? `, Steam build ${accepted.steam.build}` : ''}) and commit the stamp it writes`
-      + (elsewhere ? ` - this install is another build (cdb ${String(installed.cdbSha).slice(0, 12)}), so a run here cannot write it: run the suite with FAREVER_DIR=<a copy of the accepted build> (tools/custody.mjs keeps one), or accept the installed build first` : '') };
+      + (elsewhere ? ` - this install is another build (cdb ${String(installed.cdbSha).slice(0, 12)}${installed.build ? `, Steam build ${installed.build}${installed.branch ? ` from the ${installed.branch} branch` : ''}` : ''}), so a run here cannot write it: `
+        + `run the suite with FAREVER_DIR=<a copy of the accepted build>, where one was kept${what}. A copy is kept by tools/custody.mjs, run when a build is accepted - it copies the build installed then, never an earlier one` : '') };
   }
   if (stamp.cdbSha !== accepted.cdbSha || (stamp.bootSha && accepted.bootSha && stamp.bootSha !== accepted.bootSha)) {
     return { ok: false, reason: `the suite passed on game build cdb ${String(stamp.cdbSha).slice(0, 12)} and the model is accepted on ${String(accepted.cdbSha).slice(0, 12)} (${String(accepted.at).slice(0, 10)}) - the patch work is not finished: \`bench update\`, then --accept, then the suite again` };
@@ -4650,4 +4661,27 @@ export function suiteGate({ stamp, tree, accepted, installed = null }) {
   }
   return { ok: true, reason: `test/run.mjs passed (${stamp.passed ?? '?'} checks, ${String(stamp.at).slice(0, 10)}) on this tree and on the accepted game build`
     + (accepted.steam ? ` (${describeSteamRecord(accepted.steam)})` : ' (its Steam build and branch are not recorded)') };
+}
+
+// The install this machine names, found with no side effect, for a gate that
+// runs nothing and writes nothing (tools/release.mjs --check): FAREVER_DIR
+// where it holds an install (a file in one names its folder) - and when it
+// names something else, nothing, never a guess at another - else the path an
+// earlier run remembered (.cache/game-path.txt). Never src/lib/game.mjs
+// findGame, which writes that file when there is none and exits on a
+// FAREVER_DIR that is not an install: a gate check must not die, or leave a
+// file, for what has nothing to do with the gate. Null when neither names one.
+export function knownInstallDir(repoRoot, { env = process.env } = {}) {
+  const named = env?.FAREVER_DIR ? resolve(String(env.FAREVER_DIR)) : null;
+  if (named) {
+    let dir = named;
+    try { if (statSync(dir).isFile()) dir = dirname(dir); } catch { return null; }
+    return isGameDir(dir) ? dir : null;
+  }
+  try {
+    const remembered = readFileSync(join(repoRoot, '.cache', 'game-path.txt'), 'utf8').trim();
+    return remembered && isGameDir(remembered) ? remembered : null;
+  } catch {
+    return null;
+  }
 }
