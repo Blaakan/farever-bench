@@ -2475,6 +2475,10 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     // does not name ("#3") or a name the table has no rule for is not judged.
     const judge = (v) => (v === '(none)' ? true : releaseStatusOpens(v));
     const UNJUDGED = 'a status the reader has no rule for: a single one stops the whole level-file read from being judged, and nothing is withheld until the game\'s status check is read for it';
+    // ...and that single one is anywhere in the level files: the reader drops
+    // them whole (sources.mjs buildSources), so a side whose gates state one
+    // judges nothing, whichever gate moved.
+    const offIn = (gates) => Object.values(gates ?? {}).some((v) => judge(v) == null);
     // Is Heroic open for a boss on one side of the diff, as sources.mjs
     // heroicOf decides it: open when ANY dungeon it stands in declares a
     // Heroic the status check opens AND is open by its own releaseStatus (a
@@ -2538,7 +2542,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     const verdict = (row, col, v) => {
       if (col === 'heroicReleaseStatus') return heroicEffect(row);
       const open = v === undefined ? true : judge(v);
-      if (open == null) return UNJUDGED;
+      if (open == null || offIn(pf.gatesNow)) return UNJUDGED;
       const own = open ? 'open: what this row sells, holds or hands out counts as a source'
         : 'shut on the build Steam ships: what only this row hands out is withheld';
       // On a dungeon's activity row this column is the Heroic's gate too.
@@ -2567,12 +2571,37 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       items.push({ kind: 'prefab-gate-removed', id: c.key, needs: 'model', why: `${g.what}: the level files state no such gate any more (it read ${c.from}) - the row or its status is gone, and it is judged as a row that states none: ${verdict(g.row, g.col, undefined)}${followed}${since}` });
     }
     const lines = (v) => Number(String(v).split(':')[0]);
+    // A merchant's lines are sources only while its row's own releaseStatus
+    // opens and a level places it (sources.mjs release(): a shut merchant's
+    // lines are `dead` - which is how what only it sells is withheld - and an
+    // unplaced one's are not judged). So a shop item is judged by that gate,
+    // on the side it speaks of, by the table verdict() uses. Whether a level
+    // places the merchant is not in the record, and the open wording says so.
+    const merchant = (gates, key) => {
+      if (offIn(gates)) return null;
+      const v = gateIn(gates, key, 'releaseStatus');
+      return { v, open: v === undefined ? true : judge(v) };
+    };
+    const shutNow = (g) => `its releaseStatus is ${g.v}, which the game's status check refuses on the build Steam ships: none of its lines is a source the search counts while that holds`;
     for (const c of pf.shops.changed) {
+      const g = merchant(pf.gatesNow, c.key);
       items.push({ kind: 'prefab-shop-changed', id: c.key, needs: 'model',
-        why: `${label(c.key)} sells ${lines(c.from) === lines(c.to) ? `the same number of lines (${lines(c.to)}) with other items, prices or levels` : `${lines(c.to)} lines where it sold ${lines(c.from)}`} - a shop line is a source the search counts${followed}${since}` });
+        why: `${label(c.key)} sells ${lines(c.from) === lines(c.to) ? `the same number of lines (${lines(c.to)}) with other items, prices or levels` : `${lines(c.to)} lines where it sold ${lines(c.from)}`} - `
+          + `${g?.open === true ? 'a shop line is a source the search counts, where a level places the merchant' : g?.open === false ? shutNow(g) : UNJUDGED}${followed}${since}` });
     }
-    for (const c of pf.shops.added) items.push({ kind: 'prefab-shop-added', id: c.key, needs: 'model', why: `${label(c.key)}: a new merchant in the level files, ${lines(c.to)} lines - each a source the search counts${followed}${since}` });
-    for (const c of pf.shops.removed) items.push({ kind: 'prefab-shop-removed', id: c.key, needs: 'model', why: `${label(c.key)} is gone from the level files (it sold ${lines(c.from)} lines) - what only it sold has no source left${followed}${since}` });
+    for (const c of pf.shops.added) {
+      const g = merchant(pf.gatesNow, c.key);
+      items.push({ kind: 'prefab-shop-added', id: c.key, needs: 'model',
+        why: `${label(c.key)}: a new merchant in the level files, ${lines(c.to)} lines - ${g?.open === true ? 'each a source the search counts, where a level places it' : g?.open === false ? shutNow(g) : UNJUDGED}${followed}${since}` });
+    }
+    for (const c of pf.shops.removed) {
+      const g = merchant(pf.gatesWas, c.key);
+      items.push({ kind: 'prefab-shop-removed', id: c.key, needs: 'model',
+        why: `${label(c.key)} is gone from the level files (it sold ${lines(c.from)} lines) - `
+          + `${g?.open === true ? 'what only it sold has no source left'
+            : g?.open === false ? `its releaseStatus was ${g.v}, so none of those lines was a source the search counted: what only it sold was withheld for it, and is not judged once no row names it`
+              : 'its status was one the reader had no rule for, so nothing in the level files was judged then: none of its lines was counted or withheld'}${followed}${since}` });
+    }
     for (const k of ['changed', 'added', 'removed']) {
       for (const c of pf.levels[k]) {
         items.push({ kind: `prefab-level-${k}`, id: c.key, needs: 'model',

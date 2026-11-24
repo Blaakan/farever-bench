@@ -22106,6 +22106,60 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A merchant's list that moved was said to be "each a source the search
+// counts" whatever the merchant's own gate: the thirteen "Major Update Preview
+// Merchant (debug)" rows the September build added are Beta, the reader counts
+// none of their lines (sources.mjs release(): a shut merchant's lines are
+// dead), and the work list called all 444 of them sources beside the item
+// that said the same row was shut.
+group('drift: a merchant\'s list that moves in the level files is judged by the merchant\'s own release gate');
+if (on) try {
+  const { releaseStatusOpens, buildSources } = await import('../src/sources.mjs');
+  const fp = buildFingerprint(cdb);
+  const rec = fp.prefabs;
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const gk = (k) => `${k} releaseStatus`;
+  const casesOf = (sheet, c) => /^5:(.*)$/.exec(rec.statusEnum[`${sheet}@props.${c}`] ?? '')?.[1].split(',') ?? null;
+  // A merchant its own gate shuts: one this install has, or the first set so.
+  const shutShop = Object.keys(rec.shops).find((k) => releaseStatusOpens(rec.gates[gk(k)]) === false) ?? Object.keys(rec.shops)[0];
+  const shutAs = releaseStatusOpens(rec.gates[gk(shutShop)]) === false ? rec.gates[gk(shutShop)]
+    : casesOf(shutShop.split(':')[0], 'releaseStatus').find((x) => releaseStatusOpens(x) === false);
+  const gated = clone(fp);
+  gated.prefabs.gates[gk(shutShop)] = shutAs;
+  const restocked = clone(gated);
+  restocked.prefabs.shops[shutShop] = `${Number(rec.shops[shutShop].split(':')[0]) + 1}:000000000000`;
+  const without = clone(gated);
+  delete without.prefabs.shops[shutShop];
+  const itemOf = (d, kind) => workList(d, cdb, {}).find((x) => x.kind === kind && x.id === shutShop);
+  const sc = itemOf(diffFingerprints(restocked, gated), 'prefab-shop-changed');
+  const sa = itemOf(diffFingerprints(without, gated), 'prefab-shop-added');
+  const sr = itemOf(diffFingerprints(gated, without), 'prefab-shop-removed');
+  ok(`a merchant whose releaseStatus is shut (${shutShop}, ${shutAs}) is not said to sell sources - its list changed, added or removed, the item names the gate`,
+    [sc, sa, sr].every((x) => x && !/(a shop line is|each) a source the search counts|what only it sold has no source left/.test(x.why) && x.why.includes(shutAs) && /none of (its|those) lines/.test(x.why)),
+    JSON.stringify([sc?.why, sa?.why, sr?.why]));
+  // Held to the reader, not to itself: on an install whose level files gate
+  // a merchant shut, sources.mjs counts none of its lines.
+  const reader = buildSources(cdb);
+  const realShut = Object.keys(rec.shops).filter((k) => releaseStatusOpens(rec.gates[gk(k)]) === false);
+  const idOf = (k) => k.split(' @ ')[0].split(':').slice(1).join(':');
+  const sold = cdb.lines('item').flatMap((it) => reader.shopsFor(it.id).filter((s) => realShut.some((k) => s.id === idOf(k))));
+  ok(`...as the reader judges it: every line of a merchant its gate shuts on this install is dead (${realShut.length} merchants, ${sold.length} lines)`,
+    sold.every((s) => s.gate.open === false), sold.filter((s) => s.gate.open !== false).map((s) => `${s.id}:${s.item}`).slice(0, 6).join(', '));
+  // An open one keeps its sentence, and where the level files state a status
+  // the reader has no rule for, nothing in them is judged and the item says so.
+  const openShop = Object.keys(rec.shops).find((k) => !(gk(k) in rec.gates) || releaseStatusOpens(rec.gates[gk(k)]) === true);
+  const grown = clone(fp);
+  grown.prefabs.shops[openShop] = `${Number(rec.shops[openShop].split(':')[0]) + 1}:000000000000`;
+  const oc = workList(diffFingerprints(fp, grown), cdb, {}).find((x) => x.kind === 'prefab-shop-changed' && x.id === openShop);
+  const odd = clone(grown);
+  odd.prefabs.gates[Object.keys(rec.gates).find((k) => k !== gk(openShop))] = 'Synthetic_Status';
+  const uc = workList(diffFingerprints(fp, odd), cdb, {}).find((x) => x.kind === 'prefab-shop-changed' && x.id === openShop);
+  ok('...an open merchant\'s lines are still sources, and with a status nothing has a rule for anywhere in the level files, not judged',
+    /a shop line is a source the search counts, where a level places the merchant/.test(oc?.why ?? '')
+      && /has no rule for: a single one stops the whole level-file read/.test(uc?.why ?? '') && !/is a source the search counts/.test(uc.why),
+    `${oc?.why}\n${uc?.why}`);
+} catch (e) { crashed(e); }
+
 // --- drift: the capture line reads evidence -------------------------------------
 // It used to read the fourth byte of the loader's .hl and conclude: on the
 // first October 2026 launch a v4 loader and probe loaded on the v6 boot, and
