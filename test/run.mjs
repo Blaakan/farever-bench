@@ -23134,16 +23134,28 @@ if (on) try {
   }
   // The number is held to the text of the code that writes the record: when
   // that changes, this fails until someone has decided whether what it writes
-  // changed (then PREFAB_RECIPE goes up) and put the new hash here.
+  // changed (then PREFAB_RECIPE goes up) and put the new hash here. That code
+  // is prefabRecord and levelsReached, and what they read the rows through -
+  // the archive walk (readPrefabRows), the loader's archive names
+  // (readCodeLiterals), the schema walk (columnDef, walkRefs) - and the
+  // constants they key by: a change to any of them moves every level's hash
+  // as surely. (The archive decoders under src/lib are not in it: one that
+  // read a row otherwise would move far more than this record.)
   const sources = readFileSync(join(repoRoot, 'src', 'sources.mjs'), 'utf8').replace(/\r\n/g, '\n');
-  const fnText = (name) => { const at = sources.indexOf(`export function ${name}(`); return at < 0 ? '' : sources.slice(at, sources.indexOf('\n}\n', at) + 2); };
-  const code = ['levelsReached', 'prefabRecord'].map(fnText).join('\n').split('\n').map((l) => l.replace(/(^|\s)\/\/.*$/, '').trim()).filter(Boolean).join('\n');
+  const PINNED = ['readPrefabRows', 'readCodeLiterals', 'columnDef', 'walkRefs', 'levelsReached', 'prefabRecord'];
+  const fnText = (name) => { const at = sources.search(new RegExp(`^(export )?function ${name}\\(`, 'm')); return at < 0 ? '' : sources.slice(at, sources.indexOf('\n}\n', at) + 2); };
+  const consts = (sources.match(/^const (STATUS_COLS|short) = .*$/gm) ?? []).join('\n');
+  const strip = (t) => t.split('\n').map((l) => l.replace(/(^|\s)\/\/.*$/, '').trim()).filter(Boolean).join('\n');
+  const code = strip([...PINNED.map(fnText), consts].join('\n'));
   const { createHash } = await import('node:crypto');
   const hash = createHash('sha256').update(code).digest('hex').slice(0, 12);
-  const RECIPE_CODE = { recipe: 2, code: '4a3db767f644' };
+  ok('premise: every function the pin holds is found, and the two constants', PINNED.every((n) => fnText(n).length > 40) && consts.split('\n').length === 2,
+    PINNED.filter((n) => fnText(n).length <= 40).join(', ') + ` / ${consts}`);
+  const RECIPE_CODE = { recipe: 2, code: 'f22e295b2790' };
   ok(`PREFAB_RECIPE ${PREFAB_RECIPE} is the recipe of the code that writes the record as it stands (its text hashes ${hash})`,
     PREFAB_RECIPE === RECIPE_CODE.recipe && hash === RECIPE_CODE.code,
-    'the code that writes the level-file record changed: if what it puts in statusEnum, gates, shops or levels changed, raise PREFAB_RECIPE in src/sources.mjs; either way set RECIPE_CODE here to the new number and hash');
+    `the code that writes the level-file record changed - ${PINNED.join(', ')} or the constants STATUS_COLS and short in src/sources.mjs: `
+      + 'if what it puts in statusEnum, gates, shops or levels changed, raise PREFAB_RECIPE there; either way set RECIPE_CODE here to the new number and hash');
   // And on the accepted build itself, the committed record is this install's
   // when it is of this recipe: what the shared readers return, the pin above
   // does not see.

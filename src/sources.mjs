@@ -958,7 +958,9 @@ export function buildSources(cdb) {
 // files - unless the record says which recipe wrote it: a record of another
 // recipe is not diffed, and a same-build --accept writes it again. So any
 // change to what goes into statusEnum, gates, shops or levels bumps this, and
-// the suite holds the number to the text of the code that writes them.
+// the suite holds the number to the text of the code that writes them: this
+// function, levelsReached, the readers it goes through (readPrefabRows,
+// readCodeLiterals, columnDef, walkRefs) and the two constants below it.
 //   1  October 2026: no field
 //   2  a template that holds a row is recorded in every level it reaches
 //      through any chain of templates; 1 recorded the one hop up, and a hop
