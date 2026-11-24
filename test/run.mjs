@@ -28523,9 +28523,12 @@ if (on) try {
 // Overwhelming Tides puts its status on the foe for every crowd control its
 // wearer TRIES to apply (`onTryAddStatus(s, target) { if (isCrowdControl(s))
 // ... }`), and Going With the Flow's eruption puts its rank-2 slow on what it
-// hits from the passive's own onHit, with the call every control of the sheet
-// is put on with (SkillScript.addStatus, whose dispatcher is the server's).
-// So each eruption is a control attempted, as a press's control and any other
+// hits from the passive's own onHit (SkillScript.addStatus). Nothing in the
+// client sets a passive's call apart from a press's: a script's addStatus and
+// addStatusDuration both end in GameObject.addStatus, a server-only stub, and
+// a control a step authors (Static Nova's root, Charge's stun) has no client
+// call at all; the capture shows the set counting both kinds (below). So each
+// eruption is a control attempted, as a press's control and any other
 // rider's are, and the slow was kept out of that count only while it was not
 // raised at all. That a REFUSED one is counted too (the attempts are raised on
 // a Boss: see "infusion: a set passive fights at its own rank") is not the
@@ -28536,8 +28539,10 @@ if (on) try {
 // to measure it). MEASURED 2026-10-13 on the three players who wore the set
 // (none with Clawdius): a Wet application followed within 5 ms each of the 18
 // slows the weapon passive Power of the Tides put on from the area it starts
-// at its totems, and within 50 ms each of the 33 controls they put on - the
-// set adds it in a wait(0), and 3 of them drew it 38 to 39 ms after.
+// at its totems (a script's onDamage call) and each of the 10 roots of Static
+// Drag (which Static Nova's step authors), and within 50 ms each of the 33
+// controls they put on - the set adds it in a wait(0), and 3 of them drew it
+// 38 to 39 ms after.
 group('a set that counts the controls its wearer tries counts each slow Going With the Flow\'s eruption tries');
 if (on) try {
   const eng = createEngine({ quiet: true });
@@ -28585,6 +28590,58 @@ if (on) try {
   near('...and one application of the set\'s status', wetOf(tp).applied - wetOf(bare).applied, fires(tp), 1e-9);
   near('...while the slow itself lands nothing: what lands the more is that status alone',
     tp.events['status-apply'] - bare.events['status-apply'], wetOf(tp).applied - wetOf(bare).applied, 1e-9);
+} catch (e) { crashed(e); }
+
+// --- why the client does not set the eruption's call apart ------------------------
+// The count above rests on the set's script and on the capture, and not on
+// the call the eruption's slow is put on with: a script's addStatus and
+// addStatusDuration both end in GameObject.addStatus, which throws in this
+// client (the dispatch is the server's), so nothing here tells a passive's
+// call from a press's; and a control a step authors - Static Nova's root -
+// is a status on the step, with no client call at all. The capture's Wet
+// followed both kinds: the slows Power of the Tides' area puts on from its
+// script's onDamage, and the roots Static Nova's step authors. The eruption's
+// entry used to say the passive's control goes on "with the call every other
+// control is put on with", which the step-authored ones have none of.
+group('a control a script puts on and one a step authors reach the set through no client call that tells them apart, and the eruption\'s entry says so');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '');
+  const nameOf = (id) => skills.get(id)?.texts?.name ?? id;
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const code = readHlb(requireBoot([]));
+  const fnOf = (name) => [...code.fnNames].find(([, n]) => n === name)?.[0];
+  const listing = (name) => (fnOf(name) != null ? disasm(code, fnOf(name)) : '');
+  const calls = (text) => [...text.matchAll(/= ([\w.$]+)@\d+\(/g)].map((m) => m[1]);
+  const go = 'ent.GameObject.addStatus';
+  const scriptCalls = ['script.SkillScript.addStatus', 'script.SkillScript.addStatusDuration'];
+  ok('a script\'s addStatus and addStatusDuration both end in GameObject.addStatus',
+    scriptCalls.every((n) => calls(listing(n)).includes(go)), scriptCalls.map((n) => `${n}: ${calls(listing(n)).join(', ')}`).join(' | '));
+  const stub = listing(go);
+  ok('...which throws in this client and calls nothing else', /\bThrow\b/.test(stub) && calls(stub).length > 0
+    && calls(stub).every((c) => /\$Exception\.thrown$/.test(c)), stub.slice(-500));
+  // A control a step authors: a status ref on one of the row's steps, and a
+  // script that puts nothing on.
+  const stepRefs = (id) => [...JSON.stringify(skills.get(id)?.steps ?? []).matchAll(/"status":\{"ref":"(\w+)"/g)].map((m) => m[1]);
+  const nova = eng.plan.crowdControlOf('Mage_StaticNova', { rank: 3, runes: new Set() });
+  const root = nova.find((c) => stepRefs('Mage_StaticNova').includes(c.status));
+  ok('Static Nova\'s control is a status its step authors, and its script puts no status on', !!root && !/addStatus/.test(live('Mage_StaticNova')),
+    JSON.stringify({ steps: stepRefs('Mage_StaticNova'), cc: nova.map((c) => c.status) }));
+  // A control a script puts on: Power of the Tides' area, from its onDamage.
+  const tide = /function\s+onDamage\s*\(\s*(\w+)\s*\)\s*\{[\s\S]*?addStatus\s*\(\s*\1\.target\s*,\s*Skill\.(\w+)/.exec(live('Halos_Totem_Passive_Aoe'))?.[2];
+  const tideCc = eng.plan.crowdControlOf('Halos_Totem_Passive_Aoe', { rank: 3, runes: new Set() }).find((c) => c.status === tide);
+  ok('Power of the Tides\' area puts its slow on from its script\'s onDamage', !!tideCc && (tideCc.types ?? []).includes('Slow'),
+    JSON.stringify({ tide, tideCc: tideCc ?? null }));
+  // The entry that prices the eruption gives that reason, not the old one.
+  const entry = eng.audit.find((a) => /a step played for a skill different from the last one that played it/.test(a.what));
+  const why = entry?.why ?? '';
+  ok('the eruption\'s entry says nothing in the client tells the calls apart, and a step\'s control has none',
+    /RAISED: /.test(why) && !/the call every other control is put on with/.test(why)
+      && /a control a step authors has no client call/.test(why) && /addStatusDuration both end in GameObject\.addStatus/.test(why), why.slice(-1600));
+  ok('...and that the capture\'s Wet followed both kinds: the slows a script put on and the roots a step authors',
+    why.includes(nameOf('Halos_Totem_Passive')) && why.includes(nameOf(root?.status)) && why.includes(nameOf('Mage_StaticNova')),
+    why.slice(-1600));
 } catch (e) { crashed(e); }
 
 // --- a heal that is a share of one named row's hits -------------------------------

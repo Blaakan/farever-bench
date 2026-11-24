@@ -296,10 +296,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // fire; any other `host#...` rider at the fire, as it always was; a
     // whole row fired as a rider at its row's own step times from the fire.
     // Each is also a control attempted for a set that counts them
-    // (`castEvents` below): the script puts it on with the call every other
-    // control is put on with, and the set's onTryAddStatus asks only
-    // isCrowdControl of the status - Going With the Flow's eruption slow,
-    // as a press's control.
+    // (`castEvents` below), as a press's control is: the set's onTryAddStatus
+    // asks only isCrowdControl of the status, and nothing in the client sets
+    // a passive's call apart from a press's - a script's addStatus and
+    // addStatusDuration both end in GameObject.addStatus, a server-only stub,
+    // and a control a step authors has no client call at all. The capture
+    // shows the set counting both kinds (Wet after each of 18 slows Power of
+    // the Tides' area put on from its script's onDamage, and after each of 10
+    // roots Static Nova's step put on) - Going With the Flow's eruption slow.
     const riders = new Set(rot.triggered ?? []);
     const ccAll = [...rot.active, ...rot.filler, ...(rot.triggered ?? [])]
       .map((e) => {
@@ -3298,11 +3302,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
                 ? `. RAISED: ${landsRank ? `from weapon rank ${landsRank} ` : ''}each hit of the step puts ${nameOf(lands)} on what it `
                   + 'hits, as any rider\'s control is raised - a window on the foe where something reads one, a control '
                   + 'attempted and a status landed for the sets that count them (an infusion set that counts controls '
-                  + 'attempted counts each one: its onTryAddStatus asks only isCrowdControl of the status, and a '
-                  + 'passive\'s step puts its control on with the call every other control is put on with. MEASURED '
+                  + 'attempted counts each one: its onTryAddStatus asks only isCrowdControl of the status, and nothing '
+                  + 'in the client sets a passive\'s call apart from a press\'s - a script\'s addStatus and '
+                  + 'addStatusDuration both end in GameObject.addStatus, a server-only stub, and a control a step '
+                  + 'authors has no client call at all. MEASURED '
                   + '2026-10-13 on the three players who wore Overwhelming Tides, none of them with Clawdius: a Wet '
                   + 'application followed within 5 ms each of the 18 slows the weapon passive Power of the Tides put on '
-                  + 'from the area it starts at its totems, as one followed each of the 10 roots of Static Drag) - and what is gated on '
+                  + 'from the area it starts at its totems, a script\'s onDamage call, as one followed each of the 10 '
+                  + 'roots of Static Drag, which Static Nova\'s step authors) - and what is gated on '
                   + 'a slowed target sees it: Tide Rising Uppercut\'s '
                   + 'rank-3 stun (skills.mjs crowdControlIfOf). MEASURED on the same Clawdius players: a Stun followed 6 of the 7 '
                   + 'Uppercut hits Bee and Kotori landed on a target under this slow and none of the 36 on a target that '
