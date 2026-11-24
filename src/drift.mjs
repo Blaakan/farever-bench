@@ -76,6 +76,7 @@ import { join, basename, dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { COMBAT_CATEGORIES } from './catalog.mjs';
 import { prefabRecord, releaseStatusOpens, buildSources } from './sources.mjs';
+import { talentTreeReader, talentRules, TALENT_CONSTANTS } from './talents.mjs';
 
 // Every top-level sheet the bench reads anywhere - the model in src/, the
 // commands in bin/ and tools/, and the UI server in ui/. A sheet not listed
@@ -249,6 +250,49 @@ export function talentsOf(cdb) {
   return out;
 }
 
+// The talent TREES of every class that has one: per tree, in the data's
+// order, its root, its nodes, and the release gate of each node that carries
+// one (props.talent.feature), by status name. `talentsOf` keys a node by its
+// skill alone and cannot say which tree holds it - and keeps its shape, so a
+// stored record still compares - so a tree arriving whole, a node moving from
+// one tree to another, and a gate opening (what makes a tree's nodes
+// reachable at all) are recorded here.
+export function talentTreesOf(cdb) {
+  let reader;
+  try { reader = talentTreeReader(cdb); } catch { return null; }
+  const out = {};
+  for (const u of cdb.lines('unit')) {
+    if (!(u.talentTrees ?? []).length) continue;
+    out[u.id] = reader.treeFor(u.id).trees.map((t) => {
+      const gates = {};
+      for (const n of t.nodes) {
+        const g = reader.gateOf(n.skill);
+        if (g.value != null) gates[n.skill] = g.status ?? `#${g.value}`;
+      }
+      return { root: t.root, nodes: t.nodes.map((n) => n.skill).sort(), gates };
+    });
+  }
+  return out;
+}
+
+// The talent trees a build added, as this install has them: those the tree
+// record says arrived, and - against a stored fingerprint older than that
+// record - every tree whose ROOT is itself a talent the stored talents do not
+// hold. The work list and the report both ask it.
+export function talentTreesAdded(diff, cdb) {
+  let reader = null;
+  try { reader = talentTreeReader(cdb); } catch { return []; }
+  const units = new Set([...Object.keys(diff.talentTrees ?? {}), ...(diff.talentTreesUnknown ? Object.keys(diff.talents ?? {}) : [])]);
+  const out = [];
+  for (const unit of units) {
+    for (const t of reader.treeFor(unit).trees) {
+      if ((diff.talentTrees?.[unit]?.added ?? []).includes(t.root)
+        || (diff.talentTreesUnknown && (diff.talents?.[unit]?.added ?? []).includes(t.root))) out.push({ unit, tree: t });
+    }
+  }
+  return out;
+}
+
 // A qualified function name is package.Class.method; a dollar marks the
 // class's static side and is punctuation, not identity.
 const classOfFn = (qualified) => String(qualified).split('.').slice(0, -1).join('.');
@@ -337,6 +381,7 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
     scripts,
     hooks,
     talents: talentsOf(cdb),
+    talentTrees: talentTreesOf(cdb),
     others,
     schema: schemaOf(cdb),
   };
@@ -1352,7 +1397,7 @@ export function deferredCitations(stored, report) {
 // done.
 export function fingerprintGaps(stored, current, { report = null } = {}) {
   const gaps = [];
-  for (const k of ['core', 'numeric', 'hooks', 'talents', 'others', 'schema', 'code']) {
+  for (const k of ['core', 'numeric', 'hooks', 'talents', 'talentTrees', 'others', 'schema', 'code']) {
     if (!stored?.[k] && current?.[k]) gaps.push(k);
   }
   // The level files: never recorded, or recorded unreadable and read now.
@@ -1696,6 +1741,27 @@ export function diffFingerprints(oldFp, newFp) {
       if (d.added.length || d.removed.length || d.changed.length) talents[unit] = d;
     }
   }
+  // Talent trees, by class: a tree that arrived or left (named by its root),
+  // a node that moved from one tree to another, and the release gate of a
+  // node both sides hold - a new node's gate is said with its tree.
+  const talentTrees = {};
+  if (oldFp.talentTrees && newFp.talentTrees) {
+    for (const unit of new Set([...Object.keys(oldFp.talentTrees), ...Object.keys(newFp.talentTrees)])) {
+      const ta = oldFp.talentTrees[unit] ?? [], tb = newFp.talentTrees[unit] ?? [];
+      const ra = new Set(ta.map((t) => t.root)), rb = new Set(tb.map((t) => t.root));
+      const where = (trees) => new Map(trees.flatMap((t) => t.nodes.map((n) => [n, t.root])));
+      const gatesOf = (trees) => Object.assign({}, ...trees.map((t) => t.gates ?? {}));
+      const wa = where(ta), wb = where(tb), ga = gatesOf(ta), gb = gatesOf(tb);
+      const d = {
+        added: [...rb].filter((r) => !ra.has(r)),
+        removed: [...ra].filter((r) => !rb.has(r)),
+        moved: [...wb].filter(([n, r]) => wa.has(n) && wa.get(n) !== r).map(([n, r]) => ({ skill: n, from: wa.get(n), to: r })),
+        gates: [...wb.keys()].filter((n) => wa.has(n) && (ga[n] ?? null) !== (gb[n] ?? null))
+          .map((n) => ({ skill: n, from: ga[n] ?? null, to: gb[n] ?? null })),
+      };
+      if (d.added.length || d.removed.length || d.moved.length || d.gates.length) talentTrees[unit] = d;
+    }
+  }
   // Sheets nobody reads, changed anyway.
   const others = oldFp.others && newFp.others
     ? Object.keys(newFp.others).filter((s) => s in oldFp.others && oldFp.others[s] !== newFp.others[s])
@@ -1716,6 +1782,8 @@ export function diffFingerprints(oldFp, newFp) {
     // An empty `talents` from a fingerprint that never held them is not "no
     // talent moved". The report has to be able to tell.
     talentsUnknown: !(oldFp.talents && newFp.talents),
+    talentTrees,
+    talentTreesUnknown: !(oldFp.talentTrees && newFp.talentTrees),
     othersChanged: others ?? [],
     othersUnknown: others === null,
     schema: diffSchema(oldFp.schema ?? null, newFp.schema ?? { sheets: {}, customTypes: {} }),
@@ -2274,6 +2342,19 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       }
       if (k.kind === 'other') return ['none', `not wearable combat gear (${k.type ?? 'no type'}): no slot the model fills, no affixes, no status - nothing a number depends on`];
     }
+    // A constant the talent rule reads (talents.mjs TALENT_CONSTANTS) is no
+    // SHEET check of its own: the rule reads it at run time, so the value is
+    // absorbed with no code, and what the rule does with it is the client's,
+    // watched by its citations. MaxLevel keeps its routing - the sheet moves
+    // with it - and says the talent points move too.
+    if (sheet === 'constant' && Object.hasOwn(TALENT_CONSTANTS, id)) {
+      let t = null;
+      try { t = talentRules(cdb); } catch { /* the rule cannot be read from this data */ }
+      const said = `the talent rule reads it at run time: ${TALENT_CONSTANTS[id]}`
+        + (t ? ` - on this build ${t.pointsAtCap} points at the cap (level ${t.maxLevel}), unlocked at level ${t.unlockLevel}, tier thresholds ${t.thresholds.join('/')}` : '')
+        + ' - nothing in code to change; the rule itself is watched by its citations (src/talents.mjs)';
+      return id === 'MaxLevel' ? [needs, `${why}; and ${said}`] : ['none', said];
+    }
     if (sheet === 'constant' && src && !named(id)) {
       const token = added ? clusterOf(id) : null;
       if (token) return ['model', `a constant of a system nothing reads ("${token}" arrived across several sheets) - no formula of the model consumes it yet; read the system`];
@@ -2347,10 +2428,59 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         : { kind: `${sheet}-removed`, id, needs: 'none', why: stated ? 'gone, and nothing in the source or the living docs names it' : 'a row the model may cite no longer exists' });
     }
   }
+  // Talents, read against the trees as this build has them (talents.mjs, the
+  // client's rule): a node no character can reach - its own release gate or
+  // its tree's root's shut - is a note until the gate opens, since the client
+  // refuses every point there and there is nothing to price; the opening is a
+  // work item of its own (the tree record, below).
+  let trees = null;
+  try { trees = talentTreeReader(cdb); } catch { /* no trees to read */ }
+  const treeOf = (unit, skill) => trees?.treeFor(unit).trees.find((t) => t.nodes.some((n) => n.skill === skill)) ?? null;
+  const shutBy = (t, skill) => (trees?.gateOf(skill).open === false ? trees.gateOf(skill).why
+    : t?.gate.open === false ? `its tree's root ${t.root} cannot be taken: ${t.gate.why}` : null);
   for (const [unit, d] of Object.entries(diff.talents ?? {})) {
-    for (const s of d.added) items.push({ kind: 'talent-added', id: `${unit}:${s}`, needs: 'model', why: `a new talent in the ${unit} tree - read it, price it, and a dummy session if it is damage-bearing` });
+    const several = (trees?.treeFor(unit).trees.length ?? 0) > 1;
+    for (const s of d.added) {
+      const t = treeOf(unit, s);
+      const shut = shutBy(t, s);
+      items.push(shut
+        ? { kind: 'talent-added', id: `${unit}:${s}`, needs: 'none', why: `a new talent in the ${unit} tree ${t.name} that no character can take on this build (${shut}) - nothing to price until its gate opens` }
+        : { kind: 'talent-added', id: `${unit}:${s}`, needs: 'model', why: `a new talent in the ${unit} tree${several && t ? ` ${t.name}` : ''} - read it, price it, and a dummy session if it is damage-bearing` });
+    }
     for (const s of d.removed) items.push({ kind: 'talent-removed', id: `${unit}:${s}`, needs: 'model', why: `a talent the ${unit} tree no longer offers - any build pinning it is illegal now` });
-    for (const c of d.changed) items.push({ kind: 'talent-moved', id: `${unit}:${c.skill}`, needs: 'model', why: `tier:branch:max ${c.from} -> ${c.to} - the tier thresholds and the point budget the optimiser searches moved with it` });
+    for (const c of d.changed) items.push({ kind: 'talent-moved', id: `${unit}:${c.skill}`, needs: 'model', why: `tier:branch:max ${c.from} -> ${c.to} - the tier thresholds and the points the node holds, which the talent rule reads from the data: re-price it` });
+  }
+  // Talent trees: one that arrived or left, a node that moved between two, a
+  // release gate that moved. Against a stored fingerprint older than the tree
+  // record, a tree whose ROOT is itself a new talent arrived with this build.
+  for (const { unit, tree: t } of talentTreesAdded(diff, cdb)) {
+    const open = t.gate.open;
+    items.push({
+      kind: 'talent-tree-added', id: `${unit}:${t.root}`, needs: open === false ? 'none' : 'model',
+      why: `a new talent tree for ${unit}: ${t.name} (root ${t.root}, ${t.nodes.length} nodes) - `
+        + (open === false ? `shut on this build (${t.gate.why}): no character can open it, so nothing in it needs pricing until its gate opens, and the fingerprint records the gate so the opening is a work item`
+          : open === null ? `its gate is not judged (${t.gate.why}): the search takes none of it until the status is read`
+            : 'open on this build. Its points come from the one pool every tree shares (level - UnlockLevel_Talents + 1), and the talent rule reads any number of trees with no code (src/talents.mjs): price its nodes, the talent-added items'),
+    });
+  }
+  for (const [unit, d] of Object.entries(diff.talentTrees ?? {})) {
+    for (const root of d.removed) {
+      items.push({ kind: 'talent-tree-removed', id: `${unit}:${root}`, needs: 'model', why: `the ${unit} tree rooted at ${root} is gone - a build holding its nodes is refused now` });
+    }
+    for (const m of d.moved) {
+      items.push({ kind: 'talent-tree-moved', id: `${unit}:${m.skill}`, needs: 'model', why: `moved from the tree rooted at ${m.from} to the one rooted at ${m.to} - its tier counts the points of its new tree now, and opens with that tree's root: re-price it` });
+    }
+    for (const g of d.gates) {
+      const was = g.from == null ? true : releaseStatusOpens(g.from), now = g.to == null ? true : releaseStatusOpens(g.to);
+      const t = treeOf(unit, g.skill);
+      const whole = t?.root === g.skill ? ` - and with it the whole ${t.name} tree, ${t.nodes.length} nodes` : '';
+      const said = `release gate ${g.from ?? 'none'} -> ${g.to ?? 'none'}`;
+      items.push(now === true && was !== true
+        ? { kind: 'talent-gate-changed', id: `${unit}:${g.skill}`, needs: 'model', why: `${said}: the client takes it now${whole} - price what it opens, and a dummy session if it is damage-bearing` }
+        : now === false
+          ? { kind: 'talent-gate-changed', id: `${unit}:${g.skill}`, needs: 'none', why: `${said}: the client refuses it now${whole}, and the search no longer offers it` }
+          : { kind: 'talent-gate-changed', id: `${unit}:${g.skill}`, needs: now === null ? 'model' : 'none', why: now === null ? `${said}: a status the client's checkStatus was not read for - read it; the search takes none of it meanwhile` : `${said}: open before and after` });
+    }
   }
   for (const s of diff.othersChanged ?? []) {
     items.push({ kind: 'untracked-sheet-changed', id: s, needs: 'none', why: 'a sheet nothing in the bench reads changed - if a new system lives there, add it to SHEETS and read it' });

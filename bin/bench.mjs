@@ -70,7 +70,7 @@ import {
   acceptedBuild, acceptedStampPath, loadAcceptedStamp, syncAcceptedStamp,
   acceptedRowsPath, saveAcceptedRows, loadAcceptedRows,
   deferredCitations, rowLines, fingerprintAgainst,
-  installLevelsSha,
+  installLevelsSha, talentTreesAdded,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3953,6 +3953,21 @@ const commands = {
     }
     for (const [u, d] of Object.entries(diff.talents ?? {})) {
       console.log(`  ${('talents '.padEnd(12))} ${u}: +${d.added.length} -${d.removed.length} ~${d.changed.length} moved`);
+    }
+    // The trees, beside the talents: one a build adds is news whatever the
+    // work list makes of it, and a tree no character can open yet routes to
+    // a note there.
+    for (const { unit, tree: t } of talentTreesAdded(diff, cdb)) {
+      console.log(`  ${'trees'.padEnd(12)} ${unit}: a new tree, ${t.name} (root ${t.root}, ${t.nodes.length} nodes) - `
+        + (t.gate.open === false ? `shut on this build (props.talent.feature ${t.gate.status})` : t.gate.open === null ? 'its release gate not judged' : 'open on this build'));
+    }
+    for (const [u, d] of Object.entries(diff.talentTrees ?? {})) {
+      if (d.removed.length || d.moved.length || d.gates.length) {
+        console.log(`  ${'trees'.padEnd(12)} ${u}: -${d.removed.length} removed, ${d.moved.length} node${d.moved.length === 1 ? '' : 's'} moved between trees, ${d.gates.length} release gate${d.gates.length === 1 ? '' : 's'} moved`);
+      }
+    }
+    if (diff.talentTreesUnknown) {
+      console.log(f.dim(`  ${'trees'.padEnd(12)} the talent trees are not in the stored fingerprint - recorded on --accept; until then a tree is new when its root is a new talent`));
     }
     if (diff.othersUnknown) {
       console.log(f.dim(`  ${'unread'.padEnd(12)} sheets nothing reads are not in the stored fingerprint - recorded on --accept`));

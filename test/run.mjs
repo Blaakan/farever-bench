@@ -22615,6 +22615,84 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: the talent trees and the talent rule's constants ---------------------
+// The talents record keys a node by its skill alone, so the PTR's second tree
+// per class arrived as 88 "read it, price it" items and nothing said a tree
+// had come - one nobody can open yet, its root behind a Development gate. And
+// MaxLevel 25 -> 28 was routed to a SHEET check that said nothing of the 3
+// talent points it adds. The tree record says which tree holds each node and
+// each node's gate; the work list reads it against the client's rule.
+group('drift: a talent tree that arrives, leaves, takes a node from another or moves its release gate is a work item, and a constant the talent rule reads says what it moves');
+if (on) try {
+  const { talentTreeReader } = await import('../src/talents.mjs');
+  const reader = talentTreeReader(cdb);
+  const live = drift.talentTreesOf(cdb);
+  const units = cdb.lines('unit').filter((u) => (u.talentTrees ?? []).length);
+  ok('every class\'s trees are recorded, in the data\'s order, each node in exactly one',
+    units.length > 0 && units.every((u) => JSON.stringify((live[u.id] ?? []).map((t) => t.root)) === JSON.stringify(u.talentTrees.map((t) => t.root))
+      && (live[u.id] ?? []).flatMap((t) => t.nodes).length === new Set(u.talentTrees.flatMap((t) => (t.talents ?? []).map((x) => x.skill))).size),
+    JSON.stringify(Object.fromEntries(Object.entries(live).map(([u, ts]) => [u, ts.map((t) => `${t.root}:${t.nodes.length}`)]))));
+  ok('...and a gate by its status name, on the nodes that carry one', Object.values(live).flat().every((t) => Object.entries(t.gates).every(([id, g]) => g === (reader.gateOf(id).status ?? `#${reader.gateOf(id).value}`))));
+
+  // A stored side without the Warrior's last tree: its nodes not in the
+  // talents record either, as before that tree existed.
+  const warTrees = reader.treeFor('Warrior').trees;
+  const last = warTrees[warTrees.length - 1];
+  const talentsNow = drift.talentsOf(cdb);
+  const without = (rec) => ({ ...rec, Warrior: Object.fromEntries(Object.entries(rec.Warrior).filter(([id]) => !last.nodes.some((n) => n.skill === id))) });
+  const fpNow = { cdbSha: 'b', bootSha: 'x', sheets: {}, scripts: {}, talents: talentsNow, talentTrees: live };
+  const shutNow = last.gate.open === false;
+  const treeItem = (work) => work.find((w) => w.kind === 'talent-tree-added' && w.id === `Warrior:${last.root}`);
+  const withRecord = workList(diffFingerprints({ ...fpNow, cdbSha: 'a', talents: without(talentsNow), talentTrees: { ...live, Warrior: live.Warrior.slice(0, -1) } }, fpNow), cdb);
+  const noRecord = workList(diffFingerprints({ cdbSha: 'a', bootSha: 'x', sheets: {}, scripts: {}, talents: without(talentsNow) }, fpNow), cdb);
+  ok('a tree the stored record does not hold is one item, named by its root, with what its gate says',
+    treeItem(withRecord)?.needs === (shutNow ? 'none' : 'model') && treeItem(withRecord).why.includes(`root ${last.root}, ${last.nodes.length} nodes`)
+      && (shutNow ? /shut on this build/.test(treeItem(withRecord).why) : /open on this build/.test(treeItem(withRecord).why)), JSON.stringify(treeItem(withRecord)));
+  ok('...and against a stored fingerprint older than the tree record, a tree whose root is a new talent is the same item',
+    JSON.stringify(treeItem(noRecord)) === JSON.stringify(treeItem(withRecord)), JSON.stringify(treeItem(noRecord)));
+  const nodeItems = withRecord.filter((w) => w.kind === 'talent-added' && last.nodes.some((n) => w.id === `Warrior:${n.skill}`));
+  ok(`its ${last.nodes.length} nodes are talent-added items, a note while no character can take them and model work once they can`,
+    nodeItems.length === last.nodes.length && nodeItems.every((w) => w.needs === (shutNow || reader.gateOf(w.id.split(':')[1]).open === false ? 'none' : 'model')),
+    nodeItems.map((w) => w.needs).join(','));
+
+  // A gate that opens: the stored record has the first tree's root behind
+  // Development, and this build has it as it is.
+  const firstTree = live.Warrior[0];
+  const gatedRoot = { ...live, Warrior: [{ ...firstTree, gates: { ...firstTree.gates, [firstTree.root]: 'Development' } }, ...live.Warrior.slice(1)] };
+  const opened = workList(diffFingerprints({ ...fpNow, cdbSha: 'a', talentTrees: gatedRoot }, fpNow), cdb)
+    .find((w) => w.kind === 'talent-gate-changed' && w.id === `Warrior:${firstTree.root}`);
+  ok('a root whose gate opens is model work for the whole tree behind it',
+    reader.gateOf(firstTree.root).open !== true || (opened?.needs === 'model' && /release gate Development -> none: the client takes it now - and with it the whole .+ tree, \d+ nodes/.test(opened.why)), JSON.stringify(opened));
+  const closed = workList(diffFingerprints(fpNow, { ...fpNow, cdbSha: 'b2', talentTrees: gatedRoot }), cdb)
+    .find((w) => w.kind === 'talent-gate-changed' && w.id === `Warrior:${firstTree.root}`);
+  ok('...and one that shuts is a note: the search stops offering it', closed?.needs === 'none' && /the client refuses it now/.test(closed.why), JSON.stringify(closed));
+  // A node that moved from one tree to another.
+  if (live.Warrior.length > 1) {
+    const [a, b] = live.Warrior;
+    const mover = a.nodes.find((id) => id !== a.root);
+    const swapped = { ...live, Warrior: [{ ...a, nodes: a.nodes.filter((id) => id !== mover) }, { ...b, nodes: [...b.nodes, mover] }, ...live.Warrior.slice(2)] };
+    const moved = workList(diffFingerprints({ ...fpNow, cdbSha: 'a', talentTrees: swapped }, fpNow), cdb).find((w) => w.kind === 'talent-tree-moved');
+    ok('a node that moved between trees is model work, saying from which root to which', moved?.needs === 'model' && moved.id === `Warrior:${mover}`
+      && moved.why.includes(`from the tree rooted at ${b.root} to the one rooted at ${a.root}`), JSON.stringify(moved));
+  }
+  ok('a stored fingerprint without the tree record says so, and is a gap --accept fills',
+    diffFingerprints({ sheets: {}, scripts: {}, talents: {} }, { sheets: {}, scripts: {}, talents: {}, talentTrees: {} }).talentTreesUnknown === true
+      && drift.fingerprintGaps({ talents: {} }, { talents: {}, talentTrees: {} }).includes('talentTrees'));
+
+  // The constants the rule reads.
+  const consts = { MaxLevel: 'a1', UnlockLevel_Talents: 'b1', Talents_TierThresholds: 'c1' };
+  const moved = Object.fromEntries(Object.keys(consts).map((k) => [k, 'ff']));
+  const cw = workList(diffFingerprints({ cdbSha: 'a', bootSha: 'x', sheets: { constant: consts }, scripts: {} },
+    { cdbSha: 'b', bootSha: 'x', sheets: { constant: moved }, scripts: {} }), cdb);
+  const of = (id) => cw.find((w) => w.id === id);
+  const cap = Math.floor(cdb.constant('MaxLevel')), unlock = cdb.constant('UnlockLevel_Talents');
+  ok('MaxLevel keeps its SHEET routing and says the talent points at the cap move with it, and to what',
+    of('MaxLevel')?.needs === 'sheet' && of('MaxLevel').why.includes(`${cap - unlock + 1} points at the cap (level ${cap})`), of('MaxLevel')?.why);
+  ok('UnlockLevel_Talents and Talents_TierThresholds are notes: the rule reads them at run time, so there is no code to change',
+    ['UnlockLevel_Talents', 'Talents_TierThresholds'].every((id) => of(id)?.needs === 'none' && /the talent rule reads it at run time/.test(of(id).why)),
+    ['UnlockLevel_Talents', 'Talents_TierThresholds'].map((id) => `${id}: ${of(id)?.needs} ${of(id)?.why}`).join(' | '));
+} catch (e) { crashed(e); }
+
 // --- drift: what --accept will record ------------------------------------------
 group('drift: the fingerprint records what the next patch needs');
 if (on) try {
