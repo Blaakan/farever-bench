@@ -21411,6 +21411,52 @@ if (on) try {
     `exit ${run.status}: ${String(run.stdout).slice(0, 200)}`);
 } catch (e) { crashed(e); }
 
+// An unreadable bytecode was refused and unreadable level files were not: on
+// an install whose level archives the reader cannot open, --accept wrote a
+// record of nothing over the accepted build's, the stamp lost the level
+// files' hash, and once the reader was fixed the next report diffed nothing
+// against nothing - a Heroic that opened in between was never listed, and the
+// release gate stopped comparing level files.
+group('drift: --accept is refused while this install\'s level files cannot be read and the accepted build\'s were');
+if (on) try {
+  const rec = buildFingerprint(cdb).prefabs;
+  const lost = { read: false, why: 'res.levels.pak could not be opened (not a PAK archive)' };
+  const g = (was, now) => drift.acceptGate({ report: [], levels: { was, now } });
+  ok('the gate refuses, and says why and what it would lose',
+    g(rec, lost).ok === false && g(rec, lost).reason.includes('level files cannot be read (res.levels.pak could not be opened (not a PAK archive))')
+      && /accepting would replace their record with none/.test(g(rec, lost).reason), g(rec, lost).reason);
+  ok('...and only then: a record never made, one never read, or one read on both sides is no reason',
+    g(null, lost).ok === true && g({ read: false, why: 'x' }, lost).ok === true && g(rec, rec).ok === true && drift.acceptGate({ report: [] }).ok === true);
+  // The command, on a copy of this install whose level archives are not
+  // archives: the stored fingerprint is this install's own, read.
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-accept-unread-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const inst = join(parent, 'install');
+    mkdirSync(inst);
+    for (const f of ['Farever.exe', 'hlboot.dat', 'res.light.pak']) cpSync(join(cdb.meta.game, f), join(inst, f));
+    for (const f of ['res.pak', 'res.map.pak', 'res.levels.pak']) writeFileSync(join(inst, f), 'not a PAK archive\n');
+    const here = buildFingerprint(cdb);
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(here, null, 1) + '\n');
+    drift.syncAcceptedStamp(dir, here);
+    const before = readFileSync(join(dir, 'model', 'fingerprint.json'), 'utf8');
+    const stampBefore = readFileSync(join(dir, 'model', 'accepted-build.json'), 'utf8');
+    const a = spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--accept', '--with-stale-citations', '--game', inst],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_DIR: inst } });
+    ok('bench update --accept on such an install is refused with that reason, and writes neither the fingerprint nor the stamp',
+      a.status === 1 && /Not accepted: this install's level files cannot be read/.test(a.stdout)
+        && readFileSync(join(dir, 'model', 'fingerprint.json'), 'utf8') === before && readFileSync(join(dir, 'model', 'accepted-build.json'), 'utf8') === stampBefore
+        && /"levelsSha"/.test(stampBefore),
+      `exit ${a.status}: ${String(a.stdout).split('\n').filter((l) => /levels|Not accepted|Accepted/.test(l)).join(' | ')}${String(a.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: the work list routes by what a row IS -----------------------------
 // The October 2026 report sent foe skills to "a dummy session on class
 // Gatsbee", merchants to a boss re-measure, currencies to a SHEET check and

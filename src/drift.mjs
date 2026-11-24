@@ -1298,14 +1298,22 @@ export function staleCitations(report) {
 //               not against the fingerprint being replaced: accepting would
 //               record a comparison nobody was shown.
 //   bytecode    without a readable boot there is no citation table to record.
+//   level files (`levels`: the stored record and this install's) the same:
+//               where the accepted build's were read and this install's
+//               cannot be, accepting would write a record of nothing over
+//               theirs - the stamp would lose their hash, and once the reader
+//               is fixed what moved in them would never be listed.
 //   citations   stale ones block, naming the tool that fixes the free ones;
 //               --with-stale-citations is the conscious deferral and the list
 //               goes into the fingerprint so the deferral stays visible:
 //               every later `bench update` reads it back (deferredCitations)
 //               and says which of them are still owed.
-export function acceptGate({ report = [], codeError = null, against = false, withStale = false } = {}) {
+export function acceptGate({ report = [], codeError = null, against = false, withStale = false, levels = null } = {}) {
   if (against) return { ok: false, stale: [], reason: '--accept cannot be combined with --against: the diff shown is against another copy of the data, not against the fingerprint being replaced' };
   if (codeError) return { ok: false, stale: [], reason: `the bytecode is unreadable (${codeError}), so the citation table cannot be recorded - fix the reader first` };
+  if (levels?.was?.read && levels.now && !levels.now.read) {
+    return { ok: false, stale: [], reason: `this install's level files cannot be read (${levels.now.why ?? 'no reason given'}) and the accepted build's were: accepting would replace their record with none, and what moved in them would never be listed - fix the reader first` };
+  }
   const stale = staleCitations(report);
   if (stale.length && !withStale) {
     const by = (st) => stale.filter((x) => x.state === st).length;
