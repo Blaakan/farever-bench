@@ -25,8 +25,10 @@
 // WHICH ROWS. The probe appends every launch to one file, across builds. By
 // default only the rows recorded on the INSTALLED hlboot.dat are read: the
 // sessions, counted back from the last, whose row names it (drift.mjs
-// bootRun) - a session that names another file ends them. When the log holds
-// none, nothing is read and the tool exits 1: it never falls back to another
+// bootRun) - a session that names another file ends them, and one whose probe
+// could not read hlboot.dat cannot be told: it is read with them, and said,
+// when a session on this boot lies before it. When the log holds none,
+// nothing is read and the tool exits 1: it never falls back to another
 // build's rows on its own. --all reads the whole log, and --capture <file>
 // reads the file named whole (an archived capture is named on purpose); a log
 // written before session rows existed is read whole too. Either way the first
@@ -38,7 +40,7 @@ import { createEngine } from '../src/engine.mjs';
 import { freeFrame } from '../src/capture.mjs';
 import { requireGame } from '../src/lib/game.mjs';
 import { resolveCapture, describeMissingCapture, describeOtherCaptures, parseSession, captureEra, bootFacts } from '../src/capture.mjs';
-import { bootRun } from '../src/drift.mjs';
+import { bootRun, bootRunWords } from '../src/drift.mjs';
 
 const args = process.argv.slice(2);
 const flagOf = (name) => {
@@ -69,18 +71,16 @@ const run = whole ? null : bootRun(capture, boot);
 let start = 0;
 let read = whole ? `the whole log (${args.includes('--all') ? '--all' : 'the file named'})` : null;
 if (!whole) {
-  if (run?.sessionRows === false) read = 'the whole log: it has no session row (probe v9 or older), so only dates can place its rows';
-  else if (!run?.run) {
-    const last = run?.last;
-    console.error(`no rows recorded on this build in ${capture}: its last session row names ${last ? `another hlboot.dat (${last.bootBytes ?? '?'} bytes, `
-      + `${last.bootMtimeMs ? new Date(last.bootMtimeMs).toISOString().slice(0, 10) : '?'})` : 'no hlboot.dat'} and the installed one is ${boot ? `${boot.bytes} bytes` : 'unreadable'}.`);
-    console.error('Nothing of another build is read on its own: --all reads the whole log, --capture <file> reads one named.');
+  // (A session whose probe could not read hlboot.dat cannot be told, and is
+  // said so - drift.mjs bootRun / bootRunWords.)
+  const words = bootRunWords(run, boot, capture, { verb: 'read' });
+  if (words.refused) {
+    console.error(words.refused);
     console.error(describeOtherCaptures(resolved));
     process.exit(1);
-  } else {
-    start = run.run.offset;
-    read = `the ${run.run.sessions} session${run.run.sessions === 1 ? '' : 's'} recorded on this hlboot.dat${run.run.capped ? ' (in the last 256 MB: there may be more before)' : ''} - --all reads the whole log`;
   }
+  read = words.read;
+  if (run?.run) start = run.run.offset;
 }
 
 // A cast holds the hero 1.5 frames past its span (damage.mjs `frameCost`;

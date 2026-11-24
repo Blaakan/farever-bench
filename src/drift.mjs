@@ -2895,21 +2895,57 @@ const sessionNamesBoot = (x, boot) => !!boot && x.bootBytes === boot.bytes && x.
 // it holds, and whether the walk stopped at its cap with every row so far a
 // match. A build is recorded over many launches, so the LAST session alone is
 // the wrong window; and a session that names another file ends the run,
-// whatever lies before it. Null when there is no such file. `{ sessionRows:
-// false }` for a log with none (probe v9 or older: only dates can place it);
-// `run: null` when the last session names another hlboot.dat, with that row
-// as `last`.
+// whatever lies before it. A session whose probe could not read hlboot.dat
+// (`boot=unreadable`) names no file: which build it is cannot be told, as
+// captureEra says, and it neither joins the run as this build's nor ends it
+// as another's - it is read with the run when a session on this boot lies
+// before it (`unsure` counts those, for the tool to say), and not read when
+// none does. Null when there is no such file. `{ sessionRows: false }` for a
+// log with none (probe v9 or older: only dates can place it); `run: null`
+// when no session back from the last names this hlboot.dat before one names
+// another, with the last row as `last` and how many rows from the last could
+// not read one as `unreadable`.
 export function bootRun(path, boot) {
   const all = sessionRows(path);
   if (!all) return null;
   if (!all.sessions.length) return { sessionRows: false, capped: !!all.capped, size: all.size };
   const run = [];
-  for (const x of all.sessions) { if (!sessionNamesBoot(x, boot)) break; run.push(x); }
-  if (!run.length) return { sessionRows: true, run: null, last: all.sessions[0], size: all.size };
+  let pending = [];
+  for (const x of all.sessions) {
+    if (sessionNamesBoot(x, boot)) { run.push(...pending, x); pending = []; continue; }
+    if (x.bootUnreadable) { pending.push(x); continue; }
+    break;
+  }
+  const walkedAll = run.length + pending.length === all.sessions.length;
+  if (!run.length) return { sessionRows: true, run: null, last: all.sessions[0], unreadable: pending.length, size: all.size };
   const first = run[run.length - 1];
   return {
     sessionRows: true, last: all.sessions[0], size: all.size,
-    run: { sessions: run.length, offset: first.offset, firstTs: first.ts, capped: run.length === all.sessions.length && !!all.capped },
+    run: { sessions: run.length, unsure: run.filter((x) => x.bootUnreadable).length, offset: first.offset, firstTs: first.ts, capped: walkedAll && !!all.capped },
+  };
+}
+
+// What a tool says of bootRun's answer: the line it prints as `read:`, or the
+// refusal it exits 1 with. `verb` is the tool's own word ('read', 'weighed').
+export function bootRunWords(run, boot, capture, { verb = 'read' } = {}) {
+  const whole = { read: 'reads', weighed: 'weighs' }[verb] ?? verb;
+  if (run?.sessionRows === false) return { read: `the whole log: it has no session row (probe v9 or older), so only dates can place its rows` };
+  if (!run?.run) {
+    const last = run?.last;
+    const n = run?.unreadable ?? 0;
+    const says = !last ? 'it holds no session row this tool can read'
+      : last.bootUnreadable ? `its last ${n > 1 ? `${n} session rows say` : 'session row says'} the probe could not read hlboot.dat, so which build ${n > 1 ? 'their' : 'its'} rows are of cannot be told - and no session row before ${n > 1 ? 'them' : 'it'} names the installed one (${boot ? `${boot.bytes} bytes` : 'unreadable'})`
+        : `its last session row names another hlboot.dat (${last.bootBytes ?? '?'} bytes, ${last.bootMtimeMs ? new Date(last.bootMtimeMs).toISOString().slice(0, 10) : '?'}) and the installed one is ${boot ? `${boot.bytes} bytes` : 'unreadable'}`;
+    return {
+      refused: `no rows recorded on this build in ${capture}: ${says}.\nNothing that cannot be tied to this build is ${verb} on its own: --all ${whole} the whole log, --capture <file> ${verb === 'read' ? 'reads ' : ''}one named.`,
+    };
+  }
+  const r = run.run;
+  const capped = r.capped ? ' (in the last 256 MB: there may be more before)' : '';
+  if (!r.unsure) return { read: `the ${r.sessions} session${r.sessions === 1 ? '' : 's'} recorded on this hlboot.dat${capped} - --all ${whole} the whole log` };
+  return {
+    read: `the ${r.sessions} sessions back to the first that names this hlboot.dat: ${r.sessions - r.unsure} name it, ${r.unsure} ${r.unsure === 1 ? 'says' : 'say'} the probe could not read hlboot.dat`
+      + ` (which build ${r.unsure === 1 ? 'its' : 'their'} rows are of cannot be told)${capped} - --all ${whole} the whole log`,
   };
 }
 

@@ -43,7 +43,9 @@
 // this install's, so rows of another build are weighed against scripts that
 // may not be the ones that dealt them. By default it weighs only the rows
 // recorded on the INSTALLED hlboot.dat - the sessions counted back from the
-// last that name it (drift.mjs bootRun) - and with none it says so and exits
+// last that name it (drift.mjs bootRun; one whose probe could not read
+// hlboot.dat cannot be told, and is weighed with them, and said, when a
+// session on this boot lies before it) - and with none it says so and exits
 // 1, never falling back to another build's rows on its own. --all weighs the
 // whole log, --capture <file> the file named, and a log written before
 // session rows existed is weighed whole; the first lines say which.
@@ -51,7 +53,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { loadCdb } from '../src/cdb.mjs';
-import { scriptReaders, bootRun } from '../src/drift.mjs';
+import { scriptReaders, bootRun, bootRunWords } from '../src/drift.mjs';
 import { aggregate, resolveCapture, describeMissingCapture, describeOtherCaptures, captureEra, bootFacts } from '../src/capture.mjs';
 import { requireGame } from '../src/lib/game.mjs';
 
@@ -81,18 +83,16 @@ const run = whole ? null : bootRun(capture, boot);
 let from = null;
 let rowsRead = whole ? `the whole log (${argv.includes('--all') ? '--all' : 'the file named'})` : null;
 if (!whole) {
-  if (run?.sessionRows === false) rowsRead = 'the whole log: it has no session row (probe v9 or older), so only dates can place its rows';
-  else if (!run?.run) {
-    const last = run?.last;
-    console.error(`no rows recorded on this build in ${capture}: its last session row names ${last ? `another hlboot.dat (${last.bootBytes ?? '?'} bytes, `
-      + `${last.bootMtimeMs ? new Date(last.bootMtimeMs).toISOString().slice(0, 10) : '?'})` : 'no hlboot.dat'} and the installed one is ${boot ? `${boot.bytes} bytes` : 'unreadable'}.`);
-    console.error('Nothing of another build is weighed on its own: --all weighs the whole log, --capture <file> one named.');
+  // (A session whose probe could not read hlboot.dat cannot be told, and is
+  // said so - drift.mjs bootRun / bootRunWords.)
+  const words = bootRunWords(run, boot, capture, { verb: 'weighed' });
+  if (words.refused) {
+    console.error(words.refused);
     console.error(describeOtherCaptures(resolved));
     process.exit(1);
-  } else {
-    from = run.run.firstTs;
-    rowsRead = `the ${run.run.sessions} session${run.run.sessions === 1 ? '' : 's'} recorded on this hlboot.dat${run.run.capped ? ' (in the last 256 MB: there may be more before)' : ''} - --all weighs the whole log`;
   }
+  rowsRead = words.read;
+  if (run?.run) from = run.run.firstTs;
 }
 // A --since of the caller's own narrows it further, never wider.
 const since = from != null && asked != null ? Math.max(from, asked) : from ?? asked;

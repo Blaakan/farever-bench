@@ -25009,6 +25009,20 @@ if (on) try {
     ok('a session that names another hlboot.dat ends the run - an earlier match behind it is another stretch', split.run?.sessions === 1 && split.run.firstTs === 62, JSON.stringify(split.run));
     const stale = drift.bootRun(log('stale.csv', [[HERE, 50], [ELSE, 9]]), boot);
     ok('a log whose last session names another file has no run, and says what that session names', stale.run === null && stale.last?.bootBytes === 999);
+    // A session whose probe could not read hlboot.dat names no file: which
+    // build it is cannot be told (captureEra) - it is no other build.
+    const UNREAD = 'probe=v10;boot=unreadable';
+    const after = log('unreadable.csv', [[ELSE, 9], [HERE, 3], [UNREAD, 1]]);
+    const u = drift.bootRun(after, boot);
+    ok('a session whose probe could not read hlboot.dat is no other build: it is read with the run on this boot behind it, and counted as one that cannot be told',
+      u.run?.sessions === 2 && u.run.unsure === 1 && readFileSync(after, 'utf8').slice(u.run.offset).split('\n').filter((l) => /,inflict,/.test(l)).length === 4
+        && /1 says the probe could not read hlboot\.dat \(which build its rows are of cannot be told\)/.test(drift.bootRunWords(u, boot, 'x.csv').read ?? ''), JSON.stringify(u));
+    const only = drift.bootRun(log('unread-only.csv', [[ELSE, 9], [UNREAD, 2], [UNREAD, 1]]), boot);
+    const said = drift.bootRunWords(only, boot, 'x.csv').refused ?? '';
+    ok('...with no session on this boot behind it, the refusal says what its rows say - the probe could not read hlboot.dat - and never that they name another one',
+      only.run === null && only.unreadable === 2 && /its last 2 session rows say the probe could not read hlboot\.dat/.test(said) && !/another hlboot\.dat/.test(said) && !/\? bytes/.test(said), said);
+    const lead = drift.bootRun(log('unread-lead.csv', [[ELSE, 9], [UNREAD, 2], [HERE, 3]]), boot);
+    ok('...and one before the first session on this boot, next to another build\'s, is not read with the run', lead.run?.sessions === 1 && lead.run.unsure === 0, JSON.stringify(lead.run));
     const old = drift.bootRun(log('old.csv', [['probe=v9', 0]]).replace('old.csv', 'none.csv'), boot);
     writeFileSync(join(dir, 'v9.csv'), 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra\n1,inflict,Tester,Dummy#1,Slash,10,0,,,\n');
     ok('a log with no session row is said to have none, and a file that is not there is null', drift.bootRun(join(dir, 'v9.csv'), boot)?.sessionRows === false && old === null);
