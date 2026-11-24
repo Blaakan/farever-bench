@@ -22,7 +22,9 @@
 //
 // Threshold model (contract/talents-runes.md): a tier-N node needs
 // thresholds[N] points already spent at LOWER tiers of its branch, root
-// included (the root counts toward every branch). Sigil-granted nodes cost
+// included (the root counts toward every branch), all inside the node's own
+// tree - a class can hold several (each node's `tree`), and the client counts
+// one tree's points toward nothing in another. Sigil-granted nodes cost
 // nothing, count toward no threshold, and take no clicks. Right-click removes
 // one rank and CASCADES — every node the removal strands drops too, so
 // unlearning the root empties the tree. All rules are enforced locally before
@@ -78,10 +80,12 @@ function spentIn(m, ranks) {
   return sum;
 }
 
-// Points spent at lower tiers of `branch`, root included, granted excluded.
-function pointsBelow(m, ranks, branch, tier) {
+// Points spent at lower tiers of `branch` in tree `treeIdx`, root included,
+// granted excluded - counted inside that one tree, as the server's check does.
+function pointsBelow(m, ranks, branch, tier, treeIdx = 0) {
   let sum = 0;
   for (const n of m.tree.nodes) {
+    if ((n.tree ?? 0) !== treeIdx) continue;
     if (m.granted.has(n.id)) continue;
     const r = ranks[n.id] || 0;
     if (!r) continue;
@@ -96,8 +100,8 @@ const curRank = (m, node) =>
   m.granted.has(node.id) ? Math.max(1, m.ranks[node.id] || 0)
                          : (m.ranks[node.id] || 0);
 
-const lockedAt = (m, branch, tier) =>
-  pointsBelow(m, m.ranks, branch, tier) < (m.thresholds[tier] ?? 0);
+const lockedAt = (m, branch, tier, treeIdx = 0) =>
+  pointsBelow(m, m.ranks, branch, tier, treeIdx) < (m.thresholds[tier] ?? 0);
 
 // Pure: the legal allocation nearest `ranks`. A tier threshold is pass/fail,
 // not proportional, so a node that no longer meets it loses ALL its ranks;
@@ -112,7 +116,7 @@ function legalize(m, ranks) {
       if (n.tier === 0 || m.granted.has(n.id)) continue;   // no prerequisite
       if (!(out[n.id] > 0)) continue;
       const need = m.thresholds[n.tier] ?? 0;
-      if (pointsBelow(m, out, branchName(n.branch), n.tier) < need) {
+      if (pointsBelow(m, out, branchName(n.branch), n.tier, n.tree ?? 0) < need) {
         delete out[n.id];
         changed = true;
       }
@@ -147,9 +151,10 @@ function tryAdd(m, node, dom) {
   }
   const b = branchName(node.branch);
   const need = m.thresholds[node.tier] ?? 0;
-  const have = pointsBelow(m, m.ranks, b, node.tier);
+  const have = pointsBelow(m, m.ranks, b, node.tier, node.tree ?? 0);
   if (have < need) {
-    if (node.tier === 1 && !(m.ranks[m.tree.root] || 0)) {
+    const root = m.tree.trees?.[node.tree ?? 0]?.root ?? m.tree.root;
+    if (node.tier === 1 && !(m.ranks[root] || 0)) {
       return refuse(dom, 'take the root talent first');
     }
     return refuse(dom, `needs ${need} points at lower tiers in ${b} ` +

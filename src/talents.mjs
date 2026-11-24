@@ -123,13 +123,15 @@ import { releaseStatusOpens } from './sources.mjs';
 // in the client's map (see DemonSigil above).
 // ---------------------------------------------------------------------------
 
-// The constants the rule reads, and what moves with each - the work item of
-// a constant that changed names them (drift.mjs). The rule itself reads them
-// at run time, so a new value is absorbed with no code.
+// The constants the talents hang on, and what moves with each - the work item
+// of a constant that changed names them (drift.mjs). The rule reads the first
+// two at run time; MaxLevel is no part of it, but the bench prices at the cap
+// by default, so the points a default run spends follow it. A new value of
+// any of them is absorbed with no code.
 export const TALENT_CONSTANTS = {
   UnlockLevel_Talents: 'the level talents unlock at, and the talent points at every level (level - UnlockLevel_Talents + 1)',
   Talents_TierThresholds: 'the points every tier of every talent tree needs at the tiers below it',
-  MaxLevel: 'the talent points at the cap, the level the bench prices by default',
+  MaxLevel: 'the level the bench prices at by default, and so the talent points a default run spends',
 };
 
 // A talent's release gate, by status NAME. The column borrows its enum
@@ -271,7 +273,8 @@ export function talentRules(cdb) {
   // So the array is indexed BY TIER - [0,1,2,4,8] read straight - and all five
   // entries are used. An earlier reading here shifted it by one on the grounds
   // that 8 points could not fit in a seven-node branch; that was wrong twice
-  // over, because 48 of the 88 nodes hold two points, so a branch holds eleven.
+  // over, because 12 of every tree's 22 nodes hold two points, so a branch
+  // holds eleven.
   //
   // The ROOT counts toward every branch of its own tree. It has to: a tier-1
   // node is worth one point and every branch has exactly one, so tier 2 could
@@ -390,9 +393,9 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
   /**
    * What a node contributes AT A GIVEN RANK.
    *
-   * A talent node holds up to `props.talent.maxPoints` points, and 48 of the 88
-   * nodes hold two. The affix rows are rank-gated to match, with exactly the
-   * shape damage.mjs already honours for weapon-skill ranks:
+   * A talent node holds up to `props.talent.maxPoints` points, and 12 of every
+   * tree's 22 nodes hold two. The affix rows are rank-gated to match, with
+   * exactly the shape damage.mjs already honours for weapon-skill ranks:
    *
    *   Priest_Talent_SharpMind.affixes = [
    *     { CooldownReduction, conds: { maxRank: 1 }, val: 3 },
@@ -672,8 +675,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
               ? `nothing this fight pays: ${unpaidGains.map(unpaidLabel).join(', ')}`
               : 'none'),
       // `props.talent.maxPoints` caps how many points a node takes. It is 2 on
-      // 48 of the 88 nodes - every tier-2, and two thirds of tier 3 - so "one
-      // point per node" was wrong for more than half the tree.
+      // 12 of every tree's 22 nodes - every tier-2, and two thirds of tier 3 -
+      // so "one point per node" was wrong for more than half the tree.
       maxPoints: maxPointsOf(skillId),
       rank,
       hasScript: !!s?.script,
@@ -919,8 +922,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
   }
 
   /**
-   * Coverage, denominated in POINTS rather than nodes - 48 of the 88 nodes
-   * hold two, so counting nodes understates the spend by up to a third.
+   * Coverage, denominated in POINTS rather than nodes - 12 of every tree's
+   * 22 nodes hold two, so counting nodes understates the spend by up to a third.
    */
   function coverage(unitId, ranks, { granted = new Set() } = {}) {
     const tree = treeFor(unitId);

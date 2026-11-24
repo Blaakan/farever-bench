@@ -2757,10 +2757,15 @@ const commands = {
     }
 
     // The rule is the client's (talents.mjs, "THE RULE"), and every number
-    // in it is the data's: counted here, at print time.
+    // in it is the data's: counted here, at print time. What only a build
+    // with several trees, or with a release gate on a node, can show is said
+    // only where the data has it - on a one-tree build "more than one may be
+    // open" is no rule anyone can see, and build 25632706's client refused it.
     const all = s.engine.cat.classes.flatMap((c) => T.treeFor(c.unit).nodes);
     const caps = [...new Set(all.map((n) => T.maxPointsOf(n.skill)))].sort((a, b) => a - b);
     const most = caps[caps.length - 1];
+    const severalTrees = s.engine.cat.classes.some((c) => T.treeFor(c.unit).trees.length > 1);
+    const gated = all.filter((n) => T.gateOf(n.skill).value != null).length;
     console.log(f.bold("RULES") + f.dim("   the client's own, every number in them out of the data"));
     console.log([
       "  points           level - UnlockLevel_Talents + 1: " + T.pointsAt(s.level) + " at level " + s.level
@@ -2770,10 +2775,14 @@ const commands = {
       "  tier thresholds  " + T.thresholds.map((v, i) => "t" + i + "=" + v).join("  "),
       "                   points needed AT LOWER TIERS in that branch of the node's own",
       "                   tree, root included",
-      "  trees            a tree opens with a point in its root, and more than one may",
-      "                   be open at once",
-      "  release gate     a node whose props.talent.feature the client's checkStatus",
-      "                   refuses cannot be taken",
+      ...(severalTrees
+        ? ["  trees            a tree opens with a point in its root, and more than one may",
+          "                   be open at once"]
+        : ["  tree             it opens with a point in its root"]),
+      ...(gated
+        ? ["  release gate     a node whose props.talent.feature the client's checkStatus",
+          "                   refuses cannot be taken (" + gated + " of " + all.length + " carry one)"]
+        : []),
       "  points per node  " + caps.join(" or ") + " - props.talent.maxPoints, and it is " + most + " on "
         + all.filter((n) => T.maxPointsOf(n.skill) === most).length + " of " + all.length,
       "  DemonSigil       grants one tier-4 talent outright: costs no point, and does",

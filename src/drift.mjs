@@ -2345,12 +2345,13 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     // A constant the talent rule reads (talents.mjs TALENT_CONSTANTS) is no
     // SHEET check of its own: the rule reads it at run time, so the value is
     // absorbed with no code, and what the rule does with it is the client's,
-    // watched by its citations. MaxLevel keeps its routing - the sheet moves
-    // with it - and says the talent points move too.
+    // watched by its citations. MaxLevel is no part of the rule and keeps its
+    // routing - the sheet moves with it - and says the talent points a
+    // default run spends move too.
     if (sheet === 'constant' && Object.hasOwn(TALENT_CONSTANTS, id)) {
       let t = null;
       try { t = talentRules(cdb); } catch { /* the rule cannot be read from this data */ }
-      const said = `the talent rule reads it at run time: ${TALENT_CONSTANTS[id]}`
+      const said = `${id === 'MaxLevel' ? 'the talent points follow it' : 'the talent rule reads it at run time'}: ${TALENT_CONSTANTS[id]}`
         + (t ? ` - on this build ${t.pointsAtCap} points at the cap (level ${t.maxLevel}), unlocked at level ${t.unlockLevel}, tier thresholds ${t.thresholds.join('/')}` : '')
         + ' - nothing in code to change; the rule itself is watched by its citations (src/talents.mjs)';
       return id === 'MaxLevel' ? [needs, `${why}; and ${said}`] : ['none', said];
@@ -2475,11 +2476,17 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       const t = treeOf(unit, g.skill);
       const whole = t?.root === g.skill ? ` - and with it the whole ${t.name} tree, ${t.nodes.length} nodes` : '';
       const said = `release gate ${g.from ?? 'none'} -> ${g.to ?? 'none'}`;
+      // Beta opens only where the server's branch is not "live"
+      // ($HData.checkStatus, sources.mjs STATUS_OPEN): shut for the build
+      // Steam ships, open on a beta realm.
+      const beta = g.to === 'Beta' ? ' (Beta opens only where the server branch is not "live": shut for the build Steam ships, open on a beta realm)' : '';
       items.push(now === true && was !== true
         ? { kind: 'talent-gate-changed', id: `${unit}:${g.skill}`, needs: 'model', why: `${said}: the client takes it now${whole} - price what it opens, and a dummy session if it is damage-bearing` }
-        : now === false
-          ? { kind: 'talent-gate-changed', id: `${unit}:${g.skill}`, needs: 'none', why: `${said}: the client refuses it now${whole}, and the search no longer offers it` }
-          : { kind: 'talent-gate-changed', id: `${unit}:${g.skill}`, needs: now === null ? 'model' : 'none', why: now === null ? `${said}: a status the client's checkStatus was not read for - read it; the search takes none of it meanwhile` : `${said}: open before and after` });
+        : now === false && was === false
+          ? { kind: 'talent-gate-changed', id: `${unit}:${g.skill}`, needs: 'none', why: `${said}: shut before and after${whole}${beta} - nothing to price until it opens` }
+          : now === false
+            ? { kind: 'talent-gate-changed', id: `${unit}:${g.skill}`, needs: 'none', why: `${said}: the client refuses it now${whole}${beta}, and the search no longer offers it` }
+            : { kind: 'talent-gate-changed', id: `${unit}:${g.skill}`, needs: now === null ? 'model' : 'none', why: now === null ? `${said}: a status the client's checkStatus was not read for - read it; the search takes none of it meanwhile` : `${said}: open before and after` });
     }
   }
   for (const s of diff.othersChanged ?? []) {

@@ -1068,7 +1068,7 @@ export function optimize(engine, spec) {
 
   // ...and the gear has to be allowed to answer. Coordinate ascent may not stop
   // on the pass that moved something big: the tree has just been re-cut against
-  // the real objective, and the sixteen points it holds decide what the ratings
+  // the real objective, and the points it holds decide what the ratings
   // on your gear are worth. So the loop is re-entered from the build that came
   // out - one more ascent from a good starting point, not another restart - and
   // kept only if it improves.

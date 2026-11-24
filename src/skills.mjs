@@ -54,8 +54,9 @@ const ACTIVE_TYPES = new Set([
 // exactly SIX `ClassSkill` rows, at levels 3, 5, 10, 15, 20 and 30 - so at the
 // level-25 cap you have learned five and you slot four.
 //
-// That count is not in the data. It was told to us, the same way the 16 talent
-// points were, and it is deliberately a named constant with an override rather
+// That count is not in the data. It was told to us, as the 16 talent points
+// once were (those are the client's rule now, read from its bytecode -
+// talents.mjs), and it is deliberately a named constant with an override rather
 // than a number buried in an expression: `--class-skills`. Getting it wrong is
 // not subtle - handing the Warrior all five gave it a free cooldown, and the
 // class-skill bar is where a class's whole identity sits.

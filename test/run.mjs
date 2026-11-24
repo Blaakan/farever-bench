@@ -3529,6 +3529,11 @@ if (on) try {
   ok('checkTalentsValidity asks canHaveTalents, getTotalTalentPoints and $HData.checkStatus, and reads talentTrees, root, feature, maxPoints and Talents_TierThresholds',
     ['canHaveTalents@', 'getTotalTalentPoints@', '$HData.checkStatus@', '.talentTrees', '.root', '.feature', '.maxPoints', '.Talents_TierThresholds']
       .every((s) => check.includes(s)), check.slice(0, 400));
+  // ...and neither reads MaxLevel: the cap is no part of the rule, only the
+  // level the bench prices at by default (the work item of a MaxLevel that
+  // moved says the points follow it, not that the rule reads it).
+  ok('neither getTotalTalentPoints nor checkTalentsValidity reads MaxLevel', !!total && !!check
+    && ![total, check].some((body) => /= r\d+\.MaxLevel ;/.test(body)));
 } catch (e) { crashed(e); }
 
 // --- against a real character sheet ----------------------------------------
@@ -22668,6 +22673,15 @@ if (on) try {
   const closed = workList(diffFingerprints(fpNow, { ...fpNow, cdbSha: 'b2', talentTrees: gatedRoot }), cdb)
     .find((w) => w.kind === 'talent-gate-changed' && w.id === `Warrior:${firstTree.root}`);
   ok('...and one that shuts is a note: the search stops offering it', closed?.needs === 'none' && /the client refuses it now/.test(closed.why), JSON.stringify(closed));
+  // A gate that moves and stays shut - Development to Beta, which
+  // $HData.checkStatus opens only off the live server branch - is a note
+  // that says so, not one that says the client "refuses it now".
+  const betaRoot = { ...live, Warrior: [{ ...firstTree, gates: { ...firstTree.gates, [firstTree.root]: 'Beta' } }, ...live.Warrior.slice(1)] };
+  const stillShut = workList(diffFingerprints({ ...fpNow, cdbSha: 'a', talentTrees: gatedRoot }, { ...fpNow, talentTrees: betaRoot }), cdb)
+    .find((w) => w.kind === 'talent-gate-changed' && w.id === `Warrior:${firstTree.root}`);
+  ok('...and one that moves and stays shut (Development -> Beta) is a note saying it was shut before and after, and what Beta opens on',
+    stillShut?.needs === 'none' && /release gate Development -> Beta: shut before and after/.test(stillShut.why)
+      && /Beta opens only where the server branch is not "live"/.test(stillShut.why) && !/refuses it now/.test(stillShut.why), JSON.stringify(stillShut));
   // A node that moved from one tree to another.
   if (live.Warrior.length > 1) {
     const [a, b] = live.Warrior;
@@ -22688,8 +22702,9 @@ if (on) try {
     { cdbSha: 'b', bootSha: 'x', sheets: { constant: moved }, scripts: {} }), cdb);
   const of = (id) => cw.find((w) => w.id === id);
   const cap = Math.floor(cdb.constant('MaxLevel')), unlock = cdb.constant('UnlockLevel_Talents');
-  ok('MaxLevel keeps its SHEET routing and says the talent points at the cap move with it, and to what',
-    of('MaxLevel')?.needs === 'sheet' && of('MaxLevel').why.includes(`${cap - unlock + 1} points at the cap (level ${cap})`), of('MaxLevel')?.why);
+  ok('MaxLevel keeps its SHEET routing and says the talent points at the cap move with it, and to what - not that the rule reads it, which it does not',
+    of('MaxLevel')?.needs === 'sheet' && of('MaxLevel').why.includes(`${cap - unlock + 1} points at the cap (level ${cap})`)
+      && /the talent points follow it/.test(of('MaxLevel').why) && !/the talent rule reads it/.test(of('MaxLevel').why), of('MaxLevel')?.why);
   ok('UnlockLevel_Talents and Talents_TierThresholds are notes: the rule reads them at run time, so there is no code to change',
     ['UnlockLevel_Talents', 'Talents_TierThresholds'].every((id) => of(id)?.needs === 'none' && /the talent rule reads it at run time/.test(of(id).why)),
     ['UnlockLevel_Talents', 'Talents_TierThresholds'].map((id) => `${id}: ${of(id)?.needs} ${of(id)?.why}`).join(' | '));
