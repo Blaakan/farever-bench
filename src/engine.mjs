@@ -2581,10 +2581,12 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'moves every default number that slots such a press, and was not taken here. NOR IS THE ORDER OF ' +
            'TWO PRESSES THAT BOTH PAY: priority order ranks a press by what it deals per second of its hold - ' +
            'its whole cast bar, also for a cast a proc made instant - and weighs nothing of what a long ' +
-           'channel holds back from a short cooldown behind it. FOUND 2026-11-24 on Radiance at weapon rank ' +
+           'channel holds back from a short cooldown behind it. FOUND 2026-11-24 on game build 26790459\'s ' +
+           'data, which every figure here is taken on (not the accepted build\'s), on Radiance at weapon rank ' +
            '3, level 25, on the dummy: Blazing Beam\'s Blast priced under the slow it lands lifts the beam (a ' +
-           '3.28 s hold) above Pyroclasm (1.52 s, though a proc made 11 of its 18 casts instant in the second ' +
-           'build here), which then lands fewer casts. The staff alone reads 162.2 as played and 164.2 with ' +
+           '3.28 s hold) above Pyroclasm (1.52 s, though a proc made 11 of its 18 casts instant in the ' +
+           'six-piece Overwhelming Tides build below), which then lands fewer casts; against a target that ' +
+           'refuses the slow the beam ranks below it. The staff alone reads 162.2 as played and 164.2 with ' +
            'Pyroclasm ranked above the beam; with six pieces of Overwhelming Tides it reads 214.9 as played ' +
            '(218.8 while the Blast was priced without its slow) and 222.8 in that order. The lookahead does not ' +
            'find it either. WHAT WOULD SETTLE IT is an order that weighs what a press delays; it would move ' +
