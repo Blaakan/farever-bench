@@ -25278,6 +25278,12 @@ if (on) try {
 // beside Blazing Beam, whose rank-3 Blast lands the slow, where the fight
 // prices each of its presses at the slow standing then. The Warrior's mix
 // above holds Domination alone, which asks for no type, so nothing held this.
+// Held here is only WHICH lines are 'own'. For the beam only the Blast's hits
+// land inside its own slow; its ticks before it stand at whatever other Slow
+// the fight holds then, or none, and 'own' prints no count of them - the
+// ledger's "its hits land inside its own" says more than holds for a control
+// one step of the line lands (open: the count of the line's other hits beside
+// 'own').
 group('verify: a rider that asks for one crowd-control type says \'own\' only of a line that lands that type itself');
 if (on) try {
   const { bootFacts } = await import('../src/capture.mjs');
@@ -25333,7 +25339,7 @@ if (on) try {
   const line = (id) => mix?.lines?.find((x) => x.id === id) ?? null;
   ok('the ledger names the rider that asks for a Slow, read off the slow the build lands',
     run.status === 0 && mix?.name === slowRd.name && (mix.statuses ?? []).length > 0, JSON.stringify(mix ?? run.stderr.slice(-300)));
-  ok('a line whose hits land inside a Slow of its own is \'own\' under it: Blazing Beam\'s, its Blast at rank 3',
+  ok('a line that lands a Slow of its own is \'own\' under it: Blazing Beam\'s, whose Blast lands it at rank 3',
     line(typed[0])?.own === true, JSON.stringify(line(typed[0])));
   ok('...and a line whose own control is of another type is not: it carries the fight\'s count of the Slow at its hits',
     line(other[0])?.own === false && line(other[0]).hits > 0 && Number.isFinite(line(other[0]).under) && line(other[0]).under <= line(other[0]).hits,
