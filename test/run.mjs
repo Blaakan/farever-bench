@@ -27393,13 +27393,14 @@ if (on) try {
   // Status steps lay a press, by the game's rule for a step whose event comes
   // again within the press. A press clears every step's start
   // (BaseSkill.start@6324 op 17 reaches BaseSkill.reset@6327 - through
-  // Skill.reset@9988 on a hero's skill - whose op 26 is SkillStep.reset@6162),
-  // Hit comes on every hit (BaseSkill.onHit@6410 op 100), and a step that has
-  // started plays again only if it may repeat (BaseSkill.canStartEventStep@6393
-  // op 7, SkillStep.canStart@6166 ops 4-11): on Hit or ProjectileHit unless its
-  // canRepeat is false (SkillStep.canRepeat@6221 ops 3 and 11-23). Each play
-  // lays props.status.stacks, or 1 (fn@50895 ops 35-41, the closure
-  // SkillStep.applyStatus@6172 hands addStatus). Cascade's step is on Hit with
+  // Skill.reset@9988 on a hero's skill - whose op 26 resets each step,
+  // SkillStep.reset@6162), Hit comes on every hit (BaseSkill.onHit@6410 op
+  // 100), and a step that has started plays again only if it may repeat
+  // (BaseSkill.canStartEventStep@6393 op 7, SkillStep.canStart@6166 ops 4-11):
+  // on Hit or ProjectileHit unless its canRepeat is false
+  // (SkillStep.canRepeat@6221 ops 3 and 11-23). Each play lays
+  // props.status.stacks, or 1 (fn@50895 ops 35-41, the closure
+  // SkillStep.applyStatus@6172 makes to call addStatus). Cascade's step is on Hit with
   // canRepeat false: one stack a press however many hits the press lands (the
   // 2026-10-13 capture: of 199 presses, 149 laid one stack, none laid two, and
   // 49 of the rest refreshed it at the cap). A count filed once a hit doubled
