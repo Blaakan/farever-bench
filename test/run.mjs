@@ -13173,6 +13173,33 @@ if (on) try {
     `${wsCasts(a)} casts, ${a.throughput.dps.toFixed(3)} dps -> ${wsCasts(b)} casts, ${b.throughput.dps.toFixed(3)} dps`);
 } catch (e) { crashed(e); }
 
+// A function's listing with each method call NAMED. The disassembly prints a
+// call by the slot it takes in its receiver's class, and a slot moves whenever
+// a parent class gains a method - the owner hook addResource raises sat at 58
+// on build 24452851, 66 on 25632706, 67 on 25959898 and 74 on 26790459, the
+// body unchanged - so a pin on the number fails on every patch while the read
+// it vouches for holds. The slot is named through the receiver's class chain,
+// as drift.mjs names it; one it cannot name is left as it was printed.
+function namedListing(code, disasm, name) {
+  const findex = [...code.fnNames].find(([, n]) => n === name)?.[0];
+  const f = code.byFindex.get(findex);
+  if (!f) return '';
+  const slotName = (o) => {
+    let t = code.types[o.op === 'CallThis' ? f.regs[0] : f.regs[o.extra[0]]];
+    while (t && (t.kind === 14 || t.kind === 19 || t.kind === 22)) t = code.types[t.type];
+    for (; t; t = t.super >= 0 ? code.types[t.super] : null) {
+      const p = (t.protos ?? []).find((x) => x.pindex === o.args[1]);
+      if (p) return p.name;
+    }
+    return null;
+  };
+  return disasm(code, findex).replace(/^(\s*(\d+): [^\n]*?)\.proto(\d+)\(/gm, (m, head, i, slot) => {
+    const o = f.ops[Number(i)];
+    const n = (o?.op === 'CallMethod' || o?.op === 'CallThis') && o.args[1] === Number(slot) ? slotName(o) : null;
+    return n ? `${head}.${n}(` : m;
+  });
+}
+
 // --- six Mage talents, each read off its own script ----------------------------
 // Nimble Fingers, Temporal Compression, Kinetic Surge, Prodigious Mind,
 // Infinite Resources and Power Circuit read as nothing: each is a script the
@@ -13229,8 +13256,11 @@ if (on) try {
       calls(listing('script.SkillScript.forAllWeaponSkills'), 'st.skill.BaseSkill.isWeaponSkill'));
     ok('reduceCooldown adds time / cooldown to the charges', /\/ r\d+/.test(listing('st.skill.Skill.reduceCooldown'))
       && calls(listing('st.skill.Skill.reduceCooldown'), 'st.skill.Skill.getCooldown'));
-    ok('a spend raises the owner hook with what the pool fell by',
-      /r\d+ = r\d+ - r\d+/.test(listing('ent.Unit.addResource')) && /proto67\(/.test(listing('ent.Unit.addResource')));
+    // ...by the hook's name, never its slot (`namedListing`), at every call of it.
+    const spend = namedListing(code, disasm, 'ent.Unit.addResource');
+    const hooks = spend.match(/\.onOwnerConsumeResource\(/g)?.length ?? 0;
+    const fed = spend.match(/(r\d+) = r\d+ - r\d+[^\n]*\n\s*\d+: r\d+ = r\d+\.onOwnerConsumeResource\(r\d+, \1\)/g)?.length ?? 0;
+    ok('a spend raises the owner hook with what the pool fell by', hooks > 0 && fed === hooks, `${fed} of ${hooks} calls`);
   }
 
   // The fight, on schedules this test controls.
@@ -13341,9 +13371,9 @@ if (on) try {
     const { disasm } = await import('../src/lib/hl.mjs');
     const code = readHlb(requireBoot([]));
     const listing = (name) => disasm(code, [...code.fnNames].find(([, n]) => n === name)?.[0]) ?? '';
-    const start = listing('st.skill.BaseSkill.start');
-    ok('a skill\'s start runs its script\'s onStart (proto 5) where it simulates the server',
-      /simulatingServer[\s\S]{0,200}proto5\(/.test(start), start.slice(0, 200));
+    const start = namedListing(code, disasm, 'st.skill.BaseSkill.start');
+    ok('a skill\'s start runs its script\'s onStart, by name, where it simulates the server',
+      /simulatingServer[\s\S]{0,200}\.onStart\(/.test(start), start.slice(0, 200));
     ok('Chrono Reset\'s onStart hands its closure to forAllWeaponSkills, and the closure resets',
       /forAllWeaponSkills@\d+\(/.test(listing('script.skills.Mage_ChronoReset.onStart'))
         && /forAllClassSkills@\d+\(/.test(listing('script.skills.Mage_ChronoReset.onStart')));
@@ -28430,9 +28460,10 @@ if (on) try {
     const { disasm } = await import('../src/lib/hl.mjs');
     const code = readHlb(requireBoot([]));
     const fnOf = (name) => code.functions.find((x) => code.nameOf(x.findex) === name);
-    const val = disasm(code, fnOf('$HSkill.getStepEffectVal')?.findex ?? -1);
+    // (Every method call named - `namedListing` - so no slot number stands in for the multiplier's.)
+    const val = namedListing(code, disasm, '$HSkill.getStepEffectVal');
     ok('a dynVal effect\'s value and an authored one\'s come out of one function, which multiplies by no attribute',
-      /getStepEffectBaseVal@\d+/.test(val) && /\.dynVal\b/.test(val) && !/proto14\d\(\)|getHealGivenMultiplier/.test(val), val.slice(0, 300));
+      /getStepEffectBaseVal@\d+/.test(val) && /\.dynVal\b/.test(val) && !/\.proto\d+\(/.test(val) && !/getHealGivenMultiplier/.test(val), val.slice(0, 300));
     const tip = disasm(code, fnOf('$HText.skillEffectValText')?.findex ?? -1);
     ok('...and the client\'s tooltip multiplies a Heal by HealGivenMultiplier, by the effect\'s kind', /switch r\d+ \[0:\d+ 1:\d+ 2:\d+\]/.test(tip)
       && code.types.find((t) => t.name === 'ent.GameObject')?.protos?.find((p) => p.name === 'getHealGivenMultiplier') != null, '(listing)');
