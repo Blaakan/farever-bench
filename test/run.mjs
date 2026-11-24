@@ -19767,8 +19767,9 @@ if (on) try {
   near('Charge, on the target that takes its stun, is worth the clause more than on the one that refuses it',
     per(onceTwin, 'Warrior_Charge') / per(onceBig, 'Warrior_Charge'), 1 + dom.amount, 1e-6);
   // ...and every Charge of a whole fight, played in ONE order on both targets
-  // (whatever is ready first, in the order the twin's own fight derived), so
-  // each press of it meets the same state on both.
+  // (whatever is ready first, in the order the build lists its presses -
+  // `rotation.active`, which the target does not change - not the order either
+  // fight ranks them in), so each press of it meets the same state on both.
   const order = onTwin.rotation.active.map((a) => a.prof.id);
   const firstReady = ({ ready, actives }) => {
     for (const id of order) {
@@ -20413,7 +20414,8 @@ if (on) try {
   // it lands itself, so the order the fight derives may press the beam more
   // often where the slow lands than where it is refused, and a lift between
   // two schedules is not the rider alone. Whatever is ready first, in the
-  // order the soft fight derived.
+  // order the build lists its presses (`rotation.active`, the same on both
+  // targets; not the order either fight ranks them in).
   const order = rs.rotation.active.map((a) => a.prof.id);
   const firstReady = ({ ready, actives }) => {
     for (const id of order) {
