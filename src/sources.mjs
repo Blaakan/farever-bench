@@ -849,7 +849,7 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
     };
     // Who a merchant is, for the sentences: its own name or its NPC's - and,
     // for a row placed from a template (`source`) that states neither, the
-    // template's (eight Guild Merchant and stable rows on build 26790459 set
+    // template's (six Guild Merchant and stable rows on build 26790459 set
     // their own shop and leave the name and the NPC to WanderingMerchant.prefab
     // and MountTamer.prefab).
     const firstOfSheet = new Map();
