@@ -14163,6 +14163,64 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- Chrono Reset's hand-back walked by the owner's own doAllSkills ---------------
+// The sheet writes "every weapon skill" a second way: the owner's doAllSkills
+// (every skill the object holds and then every status) with the closure's own
+// test of the skill's type - with `s.isWeaponSkill()` it is the walk
+// forAllWeaponSkills makes. Any other test, or none, and a hand-back to a
+// walked skill no walk read holds, is a clause not read: named under the
+// press, whether the press stays in the fight or not, and never under a
+// reason that is false of it.
+group('a press whose hand-back walks doAllSkills reads the same, and one not read is named: Chrono Reset');
+if (on) try {
+  const CR = 'Mage_ChronoReset';
+  const none = new Set(), m3 = new Set([`${CR}_M3`]);
+  const ref = createEngine({ quiet: true });
+  const want0 = JSON.stringify(ref.plan.pressCooldownsOf(CR, 3, none));
+  const want3 = JSON.stringify(ref.plan.pressCooldownsOf(CR, 3, m3));
+  const respelled = (edit) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(CR);
+    const before = row.script;
+    row.script = edit(before);
+    return { e, applied: row.script !== before };
+  };
+  const buildOf = (e, rune) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const pool = l.skills['class/ClassSkill'] ?? [];
+    l.skills['class/ClassSkill'] = [CR, ...pool.filter((x) => x !== CR)].slice(0, Math.max(1, pool.length));
+    if (rune) l.runes = { [CR]: rune };
+    return l;
+  };
+  const WEAPON = /forAllWeaponSkills\s*\(\s*owner\s*,\s*\(\s*(\w+)\s*\)\s*->\s*resetCooldown\s*\(\s*\1\.kind\s*\)\s*\)\s*;/;
+  {
+    const { e, applied } = respelled((s) => s.replace(WEAPON, 'owner.doAllSkills(s -> { if (s.isWeaponSkill()) resetCooldown(s.kind); });'));
+    ok('(the fixture applied: the weapon reset walked by doAllSkills with the type test)', applied);
+    const got0 = JSON.stringify(e.plan.pressCooldownsOf(CR, 3, none)), got3 = JSON.stringify(e.plan.pressCooldownsOf(CR, 3, m3));
+    ok('walked by doAllSkills with `s.isWeaponSkill()`, the reset and Alignment\'s reduce read as on the row', got0 === want0 && got3 === want3, `${got0} | ${got3}`);
+    ok('...and nothing is named as not read', !(e.plan.pressCooldownMissesOf(CR, 3, m3) ?? []).length, JSON.stringify(e.plan.pressCooldownMissesOf(CR, 3, m3)));
+  }
+  for (const [what, to] of [
+    ['a test this reader does not take (the main-hand weapon\'s skills only)', 'owner.doAllSkills(s -> { if (isMainWeaponSkill(s)) resetCooldown(s.kind); });'],
+    ['no test at all (every skill and status, the press among them)', 'owner.doAllSkills(s -> resetCooldown(s.kind));'],
+    ['a loop over the owner\'s skills', 'for (s in owner.skills) resetCooldown(s.kind);'],
+  ]) {
+    const { e, applied } = respelled((s) => s.replace(WEAPON, to));
+    ok(`(the fixture applied: ${what})`, applied);
+    const al = e.evaluate(buildOf(e, `${CR}_M3`), { target: e.combat.foe('boss', 25), rank: 3 });
+    const said = al.throughput.unmodelled.filter((u) => u.id === CR);
+    ok(`with Alignment the press is scored for its reduce, and the reset walked by ${what} is named`,
+      al.throughput.lines.some((x) => x.id === CR && x.casts > 0) && said.length === 1 && /not in the number/.test(said[0].why),
+      JSON.stringify(said.map((u) => u.why)));
+    const rk = e.plan.resolve(buildOf(e, `${CR}_M2`), 3).unmodelled.filter((u) => u.id === CR);
+    ok(`...and with Rekindle it is named under the press, not under a reason that is false of it (${what})`,
+      rk.length === 1 && /onStart hands/.test(rk[0].why) && !/declares only a description|everything it does lives/.test(rk[0].why),
+      JSON.stringify(rk.map((u) => `[${u.kind}] ${u.why}`)));
+  }
+} catch (e) { crashed(e); }
+
 // --- The rune column reads what the fight reads, by content ------------------------
 // What a rune adds to a press is the sites read with it that the bare row
 // does not have, wherever they stand; and its own cooldown on a conduit

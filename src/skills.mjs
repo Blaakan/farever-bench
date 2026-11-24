@@ -6550,7 +6550,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           sayClause({
             id: hostId, name: hostName, source: a.source ?? null, kind: 'rider not read',
             why: `${hostName} is scored, but one clause of its onStart is not: it hands ${x.call} a clause this reader `
-              + `does not take (${x.why}) - what that does to your ${x.of === 'weapon' ? 'weapon' : 'other class'} skills' cooldowns is not in the number`,
+              + `does not take (${x.why}) - what that does to your ${x.of === 'weapon' ? 'weapon ' : x.of === 'class' ? 'other class ' : ''}skills' cooldowns is not in the number`,
           });
         }
       }
@@ -8579,15 +8579,30 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * onStart calls (one hop, `raisedFrom`, the helper's call guarding it
    * too - the move build 25959898 made for Expulse's count).
    *
+   * THE WALK MAY BE THE OWNER'S OWN: `owner.doAllSkills(s -> { if
+   * (s.isWeaponSkill()) resetCooldown(s.kind); })` is the same hand-back.
+   * On build 26790459 GameObject.doAllSkills@4770 hands its closure every
+   * skill the object holds and then every status, where
+   * SkillScript.forAllWeaponSkills@7095 and forAllClassSkills@7096 hand only
+   * the skills BaseSkill.isWeaponSkill@6342 (types 7 and 8) or
+   * BaseSkill.isClassSkill@6339 (type 9) pass - so the owner's walk with that
+   * test in its closure is theirs. With any other test (Transcendance's
+   * `isMainWeaponSkill(s)`, SkillScript.isMainWeaponSkill@7185: the main-hand
+   * weapon's skills only), or none (every skill and status, this press among
+   * them), it is a clause not read. So is a hand-back to the skill a walk
+   * hands it (`p.kind`) that no walk read here holds - a loop over the
+   * owner's skills, another iterator.
+   *
    * Returned per call site: `{ of: 'weapon' | 'class', kind: 'reset' |
    * 'reduce', seconds, exceptSelf }`. A site the build switches off is not
    * returned. A site raised from onStart that is NOT read - another shape, a
    * guard this does not answer, a roll (the fight plays the press's hand-back
    * whole, at the press), seconds that are not a number - is not returned
-   * either, and `pressCooldownMissesOf` names it, so the press that hands it
-   * is told rather than dropped in silence.
+   * either, and `pressCooldownMissesOf` names it (`of` 'every' where it
+   * hands every skill), so the press that hands it is told rather than
+   * dropped in silence.
    */
-  const FOR_ALL_SKILLS = /(?:\b(\w+)\s*\??\.\s*)?\bforAll(Weapon|Class)Skills\s*\(/g;
+  const FOR_ALL_SKILLS = /(?:\b(\w+)\s*\??\.\s*)?\b(?:forAll(Weapon|Class)Skills|doAllSkills)\s*\(/g;
   // The index of the bracket that closes the one at `open`, or -1.
   const closeAt = (text, open) => {
     let d = 0;
@@ -8600,7 +8615,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   };
   // What a one-parameter closure does to the skill it is handed: `{ call,
   // secVar, secLit, exceptSelf, guard }`, or `{ why }` for any other shape.
-  function closureCall(arg) {
+  // Handed everything the owner holds (`pick`, doAllSkills), a test of the
+  // skill's type picks the set the forAll walks hand: `of` says which.
+  function closureCall(arg, pick = false) {
     const h = /^\s*(?:function\s*\(\s*(\w+)\s*\)\s*(?=\{)|\(\s*(\w+)\s*\)\s*->|(\w+)\s*->)/.exec(arg);
     if (!h) return { why: 'it is not handed a one-parameter closure' };
     const p = h[1] ?? h[2] ?? h[3];
@@ -8631,24 +8648,32 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     if (!c || splitTop(cond, '||').length > 1) return { why: `its closure does ${shown}` };
     const terms = splitTop(cond, '&&').map(bare);
     const k = terms.findIndex((x) => self('!=').test(x));
-    const others = terms.filter((_, i) => i !== k);
+    const PICK = new RegExp(`^${p}\\.is(Weapon|Class)Skill\\(\\)$`);
+    const j = pick ? terms.findIndex((x) => PICK.test(x)) : -1;
+    const others = terms.filter((_, i) => i !== k && i !== j);
     if (others.some((x) => new RegExp(`\\b${p}\\b`).test(x))) return { why: `its closure asks \`${others.join(' && ')}\` of each skill` };
-    return { ...c, exceptSelf: k >= 0, guard: others.length ? `if (${others.join(' && ')}) {` : '' };
+    return {
+      ...c, exceptSelf: k >= 0, guard: others.length ? `if (${others.join(' && ')}) {` : '',
+      ...(j >= 0 ? { of: PICK.exec(terms[j])[1] === 'Weapon' ? 'weapon' : 'class' } : {}),
+    };
   }
   function pressCooldownRead(hostId, rank, runes, talents) {
     const body = liveScript(skills.get(hostId)?.script ?? '');
     const sites = [], misses = [];
-    if (!body || !/forAll(?:Weapon|Class)Skills/.test(body)) return { sites, misses };
+    if (!body || !/forAll(?:Weapon|Class)Skills|\bdoAllSkills\b|\b(?:reset|reduce)Cooldown\s*\(\s*\w+\.kind\b/.test(body)) return { sites, misses };
     const hv = varsOf(hostId, rank, runes);
+    const spans = [];
     FOR_ALL_SKILLS.lastIndex = 0;
     for (let m; (m = FOR_ALL_SKILLS.exec(body));) {
       const [, recv, which] = m;
-      const of = which === 'Weapon' ? 'weapon' : 'class';
+      const callName = which ? `forAll${which}Skills` : 'doAllSkills';
+      let of = which === 'Weapon' ? 'weapon' : which === 'Class' ? 'class' : 'every';
       const from = raisedFrom(body, m.index);
       if (from.hook !== 'onStart') continue;
       const scope = (from.callAt != null ? enclosingBlock(body.slice(0, from.callAt)) + ' ' : '') + enclosingBlock(body.slice(0, m.index));
       const upTo = (from.callAt != null ? hookUpTo(body, from.callAt) + ' ' : '') + hookUpTo(body, m.index);
       const open = m.index + m[0].length - 1, end = closeAt(body, open);
+      spans.push([open, end < 0 ? body.length : end]);
       const args = end < 0 ? '' : body.slice(open + 1, end);
       let d = 0, cut = -1;
       for (let i = 0; i < args.length && cut < 0; i++) {
@@ -8657,12 +8682,18 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         else if (args[i] === ',' && d === 0) cut = i;
       }
       const who = cut < 0 ? null : args.slice(0, cut).trim();
-      const r = recv && recv !== 'this' ? { why: `it is ${recv}'s forAll${which}Skills, not the script's` }
-        : who === 'owner' ? closureCall(args.slice(cut + 1)) : { why: `it walks ${who ?? 'something'}'s skills, not yours` };
+      // (doAllSkills is the walking object's own method: its one argument
+      // is the closure, and the object is the receiver.)
+      const r = !which
+        ? (recv === 'owner' ? closureCall(args, true) : { why: `it walks ${recv ?? 'something'}'s skills, not yours` })
+        : recv && recv !== 'this' ? { why: `it is ${recv}'s ${callName}, not the script's` }
+          : who === 'owner' ? closureCall(args.slice(cut + 1)) : { why: `it walks ${who ?? 'something'}'s skills, not yours` };
+      if (!which && r.of) of = r.of;
       const g = guardOf(scope + (r.guard ? ' ' + r.guard : ''), { rank, runes, talents });
       if (!g.fires) continue;
-      const miss = (why) => misses.push({ of, call: `forAll${which}Skills`, why });
+      const miss = (why) => misses.push({ of, call: callName, why });
       if (r.why) { miss(r.why); continue; }
+      if (of === 'every') { miss('its closure is handed every skill and status you hold, this press among them, and the fight plays a hand-back to your weapon or class skills only'); continue; }
       if (g.unread) { miss(`it stands behind \`${g.unread}\`, which this reader does not answer`); continue; }
       const roll = rollOf(scope, hv, upTo);
       if (roll.unread || roll.chance !== 1 || roll.floor) {
@@ -8675,6 +8706,19 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         continue;
       }
       sites.push({ of, kind: r.call === 'resetCooldown' ? 'reset' : 'reduce', seconds, exceptSelf: r.exceptSelf });
+    }
+    // ...and a hand-back to the skill a walk hands it (`p.kind`) that no walk
+    // above holds - a loop over the owner's skills, another iterator - is
+    // named too, where the build does not switch it off. (`Skill.X`,
+    // `skill.kind` and the bare `kind` are the cooldown reader's: CD_MUT.)
+    const HAND = /\b(resetCooldown|reduceCooldown)\s*\(\s*(\w+)\.kind\b/g;
+    for (let m; (m = HAND.exec(body));) {
+      if (m[2] === 'skill' || spans.some(([a, b]) => m.index > a && m.index < b)) continue;
+      const from = raisedFrom(body, m.index);
+      if (from.hook !== 'onStart') continue;
+      const scope = (from.callAt != null ? enclosingBlock(body.slice(0, from.callAt)) + ' ' : '') + enclosingBlock(body.slice(0, m.index));
+      if (!guardOf(scope, { rank, runes, talents }).fires) continue;
+      misses.push({ of: 'every', call: m[1], why: `it is handed \`${m[2]}.kind\` by a walk this reader does not take` });
     }
     return { sites, misses };
   }
