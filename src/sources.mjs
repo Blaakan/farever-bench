@@ -1562,6 +1562,18 @@ const REVIEWED = new Set([
 // A shape whose path ends so is a dynamic column's (walkDynamic).
 const DYNAMIC_PATH = / \(dynamic\)$/;
 
+/**
+ * Whether somebody has read the game's code for a shape: it is listed
+ * (`listed`, REVIEWED unless given), or its store's own rule covers it - the
+ * compiled code's one shape, a script's mention - which never covers a
+ * dynamic column's: nothing types what that holds. Listing a shape is what
+ * closes its work item (drift.mjs diffAcquisition routes one nobody has
+ * reviewed on every update until then), so it clears a dynamic one too.
+ */
+export function shapeReviewed({ key, store, path }, listed = REVIEWED) {
+  return listed.has(key) || (!DYNAMIC_PATH.test(path) && (store === 'code' || path === '(script)'));
+}
+
 /** The key of a shape: store, sheet and the path with its indices stripped. */
 export function shapeKey(store, sheet, path, target) {
   const p = String(path).replace(/\[\d+\]/g, '[]');
@@ -1681,8 +1693,7 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null, code:
   };
   const shapes = src.shapes().map((s) => ({
     key: s.key, store: s.store, sheet: s.sheet, path: s.path, target: s.target,
-    // A dynamic column's shape is never reviewed: nothing types what it holds.
-    readAs: readAs(s), reviewed: !DYNAMIC_PATH.test(s.path) && (REVIEWED.has(s.key) || s.store === 'code' || s.path === '(script)'),
+    readAs: readAs(s), reviewed: shapeReviewed(s),
     refs: s.refs, ids: s.ids.size, holderSheet: s.holderSheet,
   })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   // The schema of every sheet an offer's columns sit in, nested ones too, and

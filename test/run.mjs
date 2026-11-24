@@ -15809,7 +15809,7 @@ group('every way the install hands an item out is one record: each shape of refe
 if (on) try {
   const eng = createEngine({ quiet: true });
   const { cdb } = eng;
-  const { acquisitionRecord, acquisitionPrint, readPrefabRows, serverBranchOf } = await import('../src/sources.mjs');
+  const { acquisitionRecord, acquisitionPrint, readPrefabRows, serverBranchOf, shapeReviewed } = await import('../src/sources.mjs');
   const rec = acquisitionRecord(cdb);
   if (rec.read.levels && rec.read.code) {
     ok('the shapes come from the data, the level files and the compiled code', ['cdb', 'prefab', 'code'].every((s) => rec.shapes.some((x) => x.store === s)),
@@ -15898,6 +15898,9 @@ if (on) try {
       const dshape = crec.shapes.find((s) => s.key === 'prefab element.props.gearNote (dynamic) -> item');
       ok('an id in a dynamic column is a shape of its own, read as "dynamic" and never reviewed - and an empty string is no id',
         dshape?.reviewed === false && dshape.readAs === 'dynamic' && dshape.refs === 1 && !crec.shapes.some((s) => /gearNote.*-> lootTable$/.test(s.key)), JSON.stringify(dshape));
+      // ...until it is listed: what its work item says to do closes it.
+      ok('...until somebody reads the code that uses it and lists it in REVIEWED: then it is reviewed, as any listed shape is',
+        !!dshape && !shapeReviewed(dshape) && shapeReviewed(dshape, new Set([dshape.key])) && !shapeReviewed({ ...dshape, store: 'code' }));
       // The search does not take either for a source: a mention.
       const crow = crec.items[anyItem];
       ok('...and neither is a source of what it names', crow?.state === rec.items[anyItem]?.state && JSON.stringify(crow?.kinds) === JSON.stringify(rec.items[anyItem]?.kinds),
@@ -23305,6 +23308,47 @@ if (on) try {
   ok('another version of the reader is not diffed', diffOf({ ...copy(), v: real.v + 1 }).unknown === true && /another version of the reader/.test(diffOf({ ...copy(), v: real.v + 1 }).why));
   ok('a stored fingerprint with no record says so, and --accept records it', diffFingerprints({ ...fp, acquisition: undefined }, fp).acquisition.unknown === true
     && drift.fingerprintGaps({ ...fp, acquisition: undefined }, fp).includes('acquisition'));
+  // ...but a shape nobody has reviewed is model work whatever the stored side
+  // holds: REVIEWED is the code's, so the new record alone says it - with no
+  // record stored (the committed fingerprint of 25959898 holds none), against
+  // one another version of the reader wrote, and after an --accept stored it.
+  // One item per shape: new against the stored record it is "a new way".
+  {
+    const vendorKey = 'cdb gearVendor.stock[].item -> item';
+    const unrev = copy();
+    unrev.shapes[vendorKey] = 'mention (unreviewed):1';
+    const routed = (stored) => workList(diffFingerprints({ ...fp, acquisition: stored }, { ...fp, acquisition: unrev }), cdb).filter((w) => w.id === vendorKey);
+    const one = (ws, kind) => ws.length === 1 && ws[0].needs === 'model' && ws[0].kind === kind;
+    const noRecord = routed(undefined);
+    ok('with no record stored, a shape nobody has reviewed is still model work, saying it was not diffed and may be new on this build',
+      one(noRecord, 'acquisition-shape-unreviewed') && /not diffed: the stored fingerprint records none - it may be new on this build/.test(noRecord[0].why)
+        && /rows name 1 item at this path, read as "mention"/.test(noRecord[0].why) && /list the shape in sources\.mjs REVIEWED/.test(noRecord[0].why), JSON.stringify(noRecord));
+    ok('...and against a record another version of the reader wrote', one(routed({ ...copy(), v: real.v - 1 }), 'acquisition-shape-unreviewed')
+      && /another version of the reader/.test(routed({ ...copy(), v: real.v - 1 })[0].why), JSON.stringify(routed({ ...copy(), v: real.v - 1 })));
+    ok('...and against a stored side the reader could not read', one(routed({ v: real.v, error: 'synthetic' }), 'acquisition-shape-unreviewed'));
+    const accepted = routed(unrev);
+    ok('...and when the stored record holds it too: an --accept reviews nothing', one(accepted, 'acquisition-shape-unreviewed') && /the stored record holds it too/.test(accepted[0].why),
+      JSON.stringify(accepted));
+    ok('...and new against the stored record it is one item, "a new way to obtain items"', one(routed(copy()), 'acquisition-shape-added') && /^a new way to obtain items/.test(routed(copy())[0].why),
+      JSON.stringify(routed(copy())));
+    // A level-file shape the stored side could not compare (it read no level
+    // files) is not "new" - and is still nobody's reviewed.
+    const prefabKey = 'prefab element.props.gearShop[].item -> item';
+    const unrevPrefab = copy();
+    unrevPrefab.shapes[prefabKey] = 'mention (unreviewed):2';
+    const blind = copy();
+    blind.read = { ...blind.read, levels: false };
+    const hidden = workList(diffFingerprints({ ...fp, acquisition: blind }, { ...fp, acquisition: unrevPrefab }), cdb).filter((w) => w.id === prefabKey);
+    ok('...and a level-file shape the stored side could not compare is routed all the same, saying why', one(hidden, 'acquisition-shape-unreviewed')
+      && /not compared: one side read no level files/.test(hidden[0].why), JSON.stringify(hidden));
+    // A dynamic column's shape, worded as one (sources.mjs shapeReviewed
+    // clears it once it is listed - the record group holds that).
+    const dyn = copy();
+    dyn.shapes['prefab element.props.gearNote (dynamic) -> item'] = 'dynamic (unreviewed):1';
+    const dw = workList(diffFingerprints({ ...fp, acquisition: dyn }, { ...fp, acquisition: dyn }), cdb).filter((w) => /gearNote/.test(w.id));
+    ok('...a dynamic column\'s too, worded as one', one(dw, 'acquisition-shape-unreviewed') && /a dynamic column \(typed by nothing\) holds 1 item id at this path/.test(dw[0].why),
+      JSON.stringify(dw));
+  }
   const unread = copy();
   unread.read = { ...unread.read, levels: false };
   unread.merchants = {};
@@ -23392,6 +23436,14 @@ if (on) try {
   });
   const vw = workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(vendor)), vendor).find((w) => w.id === 'cdb gearVendor.stock[].item -> item');
   ok('a sheet the data did not have, naming an item, is "a new way to obtain items" end to end', vw?.needs === 'model' && /a new way to obtain items/.test(vw.why), JSON.stringify(vw));
+  // ...on the first patch day too, with no record stored (the committed
+  // fingerprint holds none), and on every update after an --accept stored it.
+  const vendorFp = buildFingerprint(vendor);
+  const firstDay = workList(diffFingerprints({ ...fp, acquisition: undefined }, vendorFp), vendor).filter((w) => w.id === 'cdb gearVendor.stock[].item -> item');
+  const afterAccept = workList(diffFingerprints(vendorFp, vendorFp), vendor).filter((w) => w.id === 'cdb gearVendor.stock[].item -> item');
+  ok('...and with no record stored, and after an --accept stored it: model work each time, one item',
+    firstDay.length === 1 && firstDay[0].needs === 'model' && afterAccept.length === 1 && afterAccept[0].needs === 'model'
+      && firstDay.concat(afterAccept).every((w) => w.kind === 'acquisition-shape-unreviewed'), JSON.stringify([firstDay, afterAccept]));
 
   // ...and so is a merchant column typed by a CUSTOM TYPE, the way the data
   // already names an item as an objective's target (ObjectiveTarget's Item

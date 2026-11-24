@@ -1650,6 +1650,10 @@ export function diffPrefabs(oldRec, newRec) {
 //   a shape of reference nobody reviewed       model: "a new way to obtain
 //                                              items" - read the code that uses
 //                                              it, then list it in sources.mjs
+//   ...and one the stored record holds too,    model, on every update until it
+//   one a store unread on one side hides, or   is listed: REVIEWED is the
+//   any at all while nothing can be diffed     code's, so the new record alone
+//                                              says it
 //   a way that handed items out, gone           model
 //   a column on a merchant's line              model when the shop reader does
 //                                              not read it (a price, a limit, a
@@ -1674,19 +1678,46 @@ export function diffPrefabs(oldRec, newRec) {
 // `prefabs` is the level files' own diff (diffPrefabs): a merchant added,
 // removed or with another list is already its work item, and is a note here
 // - model work here only when that record cannot say. Unknown when either
-// side has no record or another version of the reader wrote it; a store one
-// side could not read (the level files, the bytecode) is not compared.
+// side has no record or another version of the reader wrote it (a shape
+// nobody has reviewed is routed all the same); a store one side could not
+// read (the level files, the bytecode) is not compared.
 export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null } = {}) {
   const none = () => ({ added: [], removed: [], changed: [] });
   const out = {
     unknown: false, why: null, levels: true,
     shapes: none(), offerColumns: none(), currencies: none(), merchants: none(), items: [], work: [],
   };
-  if (!oldA || !newA) {
-    return { ...out, unknown: true, why: !oldA ? 'the stored fingerprint records none' : 'this data gives none' };
-  }
-  if (oldA.v !== newA.v) return { ...out, unknown: true, why: `the stored record was written by another version of the reader (v${oldA.v ?? '?'}, now v${newA.v})` };
-  if (oldA.error || newA.error) return { ...out, unknown: true, why: `the reader could not read ${oldA.error ? 'the stored side' : 'this data'} (${oldA.error ?? newA.error})` };
+  const asOf = (v) => String(v ?? '').split(':')[0];
+  const countOf = (v) => Number(String(v ?? '').split(':')[1] ?? 0);
+  const target = (k) => (/-> lootTable$/.test(k) ? 'loot table' : 'item');
+  const plural = (n, k) => `${n} ${target(k)}${n === 1 ? '' : 's'}`;
+  // A SHAPE NOBODY HAS REVIEWED is model work whatever the stored side holds:
+  // REVIEWED is in the code (sources.mjs), so the new record alone says it -
+  // on the first update after the record existed, after the reader's version
+  // moved, and on every update after an --accept stored it, until somebody
+  // reads the code that uses it and lists it. One item per shape: one new
+  // against the stored record is the "a new way to obtain items" item below.
+  const unreviewedNow = () => (newA && !newA.error ? Object.keys(newA.shapes ?? {}) : [])
+    .filter((k) => /\(unreviewed\)$/.test(asOf(newA.shapes[k])));
+  const routeUnreviewed = (k, why) => {
+    const as = asOf(newA.shapes[k]).replace(/ \(unreviewed\)$/, ''), n = countOf(newA.shapes[k]);
+    const holds = as === 'dynamic' ? `a dynamic column (typed by nothing) holds ${n} ${target(k)} id${n === 1 ? '' : 's'} at this path, each kept as a mention and none followed`
+      : `rows name ${plural(n, k)} at this path, read as "${as}" by a rule nobody has checked against the game's code for it`;
+    out.shapes.unreviewed.push({ key: k, readAs: as, ids: n, why });
+    out.work.push({
+      kind: 'acquisition-shape-unreviewed', id: k, needs: 'model',
+      why: `a way of naming items nobody has reviewed: ${holds} (${why}) - read the code that uses the column, `
+        + `then ${as === 'dynamic' ? 'give it a reader if it hands items out, and ' : ''}list the shape in sources.mjs REVIEWED`,
+    });
+  };
+  out.shapes.unreviewed = [];
+  const unknown = (why) => {
+    for (const k of unreviewedNow()) routeUnreviewed(k, `not diffed: ${why}${!oldA ? ' - it may be new on this build' : ''}`);
+    return { ...out, unknown: true, why };
+  };
+  if (!oldA || !newA) return unknown(!oldA ? 'the stored fingerprint records none' : 'this data gives none');
+  if (oldA.v !== newA.v) return unknown(`the stored record was written by another version of the reader (v${oldA.v ?? '?'}, now v${newA.v})`);
+  if (oldA.error || newA.error) return unknown(`the reader could not read ${oldA.error ? 'the stored side' : 'this data'} (${oldA.error ?? newA.error})`);
   // A store compares only when both sides read it: the level files' shapes,
   // merchants and gear need them on both sides, the code's shape needs the
   // bytecode on both, and how a row is obtained needs both stores.
@@ -1699,10 +1730,8 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
     removed: Object.keys(a).filter((k) => keep(k) && !(k in b)),
     changed: Object.keys(b).filter((k) => keep(k) && k in a && !same(a[k], b[k])),
   });
-  const asOf = (v) => String(v ?? '').split(':')[0];
-  const countOf = (v) => Number(String(v ?? '').split(':')[1] ?? 0);
   const sh = map(oldA.shapes, newA.shapes, inScope);
-  out.shapes = { added: sh.added, removed: sh.removed, changed: sh.changed.filter((k) => asOf(oldA.shapes[k]) !== asOf(newA.shapes[k])) };
+  out.shapes = { added: sh.added, removed: sh.removed, changed: sh.changed.filter((k) => asOf(oldA.shapes[k]) !== asOf(newA.shapes[k])), unreviewed: [] };
   out.offerColumns = out.levels ? map(oldA.offerColumns, newA.offerColumns) : none();
   out.currencies = out.levels ? map(oldA.currencies, newA.currencies) : none();
   const name = (k) => (newA.names?.[k] ?? oldA.names?.[k] ? `${newA.names?.[k] ?? oldA.names[k]} (${k})` : k);
@@ -1715,23 +1744,31 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
     return out;
   };
   const rowsWas = byRow(oldA.items), rowsNow = byRow(newA.items);
-  const target = (k) => (/-> lootTable$/.test(k) ? 'loot table' : 'item');
   const work = (kind, id, needs, why) => out.work.push({ kind, id, needs, why });
 
   for (const k of out.shapes.added) {
     const as = asOf(newA.shapes[k]);
     const n = countOf(newA.shapes[k]);
-    if (/^dynamic\b/.test(as)) {
+    if (!/\(unreviewed\)$/.test(as)) {
+      work('acquisition-shape-added', k, 'none', `a reviewed way of naming ${target(k)}s is in use now (${as}, ${n}) - the search follows it`);
+    } else if (/^dynamic\b/.test(as)) {
       // A dynamic column is typed by nothing: the search keeps its ids as
       // mentions and follows none of them.
       work('acquisition-shape-added', k, 'model', `a dynamic column (typed by nothing) now holds ${n} ${target(k)} id${n === 1 ? '' : 's'} at this path - `
-        + 'the search keeps each as a mention and follows none: read the code that uses the column, and give it a reader if it hands items out');
-    } else if (/\(unreviewed\)$/.test(as)) {
-      work('acquisition-shape-added', k, 'model', `a new way to obtain items: rows now name ${n} ${target(k)}${n === 1 ? '' : 's'} at this path, `
-        + `and the search reads it as "${as.replace(/ \(unreviewed\)$/, '')}" by a rule nobody has checked against the game's code for it - read the code that uses the column, then list the shape in sources.mjs REVIEWED`);
+        + 'the search keeps each as a mention and follows none: read the code that uses the column, and give it a reader if it hands items out (then list the shape in sources.mjs REVIEWED)');
     } else {
-      work('acquisition-shape-added', k, 'none', `a reviewed way of naming ${target(k)}s is in use now (${as}, ${n}) - the search follows it`);
+      work('acquisition-shape-added', k, 'model', `a new way to obtain items: rows now name ${plural(n, k)} at this path, `
+        + `and the search reads it as "${as.replace(/ \(unreviewed\)$/, '')}" by a rule nobody has checked against the game's code for it - read the code that uses the column, then list the shape in sources.mjs REVIEWED`);
     }
+  }
+  // ...and every other shape nobody has reviewed: one the stored record holds
+  // too (an --accept recorded it and reviewed nothing), or one a store unread
+  // on one side kept out of the comparison above.
+  const routedAdded = new Set(out.shapes.added);
+  for (const k of unreviewedNow()) {
+    if (routedAdded.has(k)) continue;
+    routeUnreviewed(k, k in (oldA.shapes ?? {}) ? 'the stored record holds it too, and nobody has reviewed it since'
+      : `not compared: ${/^prefab /.test(k) ? 'one side read no level files' : 'one side could not read the store it is in'}`);
   }
   for (const k of out.shapes.removed) {
     const as = asOf(oldA.shapes[k]).replace(/ \(unreviewed\)$/, '');

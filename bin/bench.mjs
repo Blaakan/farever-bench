@@ -665,6 +665,11 @@ function acquisitionLines(ad, cdb) {
   }
   // The premium read, every run: lost, it holds every purchase back.
   for (const w of ad.work.filter((x) => /^acquisition-premium-/.test(x.kind))) console.log(f.warn(`  ${label} ! ${w.why}`));
+  // A shape nobody has reviewed, every run until it is listed in sources.mjs
+  // REVIEWED - one new on this build is a "+" line below.
+  for (const u of ad.shapes.unreviewed ?? []) {
+    console.log(f.warn(`  ${label} ! ${u.key}  read as "${u.readAs}" (${u.ids} ${/-> lootTable$/.test(u.key) ? 'tables' : 'items'}) - a way nobody has reviewed (${u.why})`));
+  }
   const moved = ad.merchants.added.length + ad.merchants.removed.length + ad.merchants.changed.length;
   const n = ad.shapes.added.length + ad.shapes.removed.length + ad.offerColumns.added.length + ad.offerColumns.removed.length
     + ad.offerColumns.changed.length + ad.currencies.added.length + ad.currencies.changed.length + ad.currencies.removed.length + moved + ad.items.length;
