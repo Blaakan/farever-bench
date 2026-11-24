@@ -76,6 +76,11 @@ import { join, basename, dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { COMBAT_CATEGORIES } from './catalog.mjs';
 import { prefabRecord, releaseStatusOpens, buildSources } from './sources.mjs';
+// The bench's own target reader, for what a priced target's row change moves
+// (workList, targetReadings). Neither module imports this one.
+import { Cdb } from './cdb.mjs';
+import { buildContext } from './model.mjs';
+import { buildCombat } from './damage.mjs';
 
 // Every top-level sheet the bench reads anywhere - the model in src/, the
 // commands in bin/ and tools/, and the UI server in ui/. A sheet not listed
@@ -3041,6 +3046,138 @@ function itemKinds(cdb) {
   };
 }
 
+// WHAT THE MODEL READS OFF A PRICED TARGET, by the bench's own target reader
+// (damage.mjs buildCombat: armourIntent, foe, normalLevelSpan) - not by a
+// list of the columns it is thought to read, which left out a target's
+// Resilience, its type and the census an archetype's immunity is read from.
+// Per mode, the Normal rows and the Heroic rows: each school's reduction
+// intent (S), its levelMultiplier and flat value, the Resilience term,
+// isCCImmune and whether a stun is refused; and the level Normal stands it
+// at. Left out on purpose: the sentences that say why, the census counts
+// (every new heir moves them) and the pools, priced at a striker's level (a
+// new level cap moves them, and has an item of its own). `census` says the
+// immunity was read off the heirs, for the wording only.
+const READING_MODES = [['normal', false], ['heroic', true]];
+function readingOf(combat, id) {
+  const out = { census: false };
+  for (const [mode, heroic] of READING_MODES) {
+    const i = combat.armourIntent(id, heroic);
+    const r = {
+      physS: i.physS, magS: i.magS, physLevelMultiplier: i.physLevelMultiplier ?? null, magLevelMultiplier: i.magLevelMultiplier ?? null,
+      physFlat: i.physFlat ?? 0, magFlat: i.magFlat ?? 0,
+    };
+    try {
+      const f = combat.foe(heroic ? `${id}@heroic` : id, 1);
+      r.resilience = f.resilience;
+      r.ccImmune = f.ccImmune;
+      r.stunImmune = f.stunImmune;
+      if (/^assumed from its heirs/.test(f.ccImmuneWhy ?? '')) out.census = true;
+    } catch (e) {
+      // Refused by the reader: why, in a word, not in its sentence (which
+      // lists every shortcut and moves with them).
+      const m = String(e?.message ?? e);
+      r.refused = /^unknown target/.test(m) ? 'no armour intent' : /flat armour value/.test(m) ? 'a flat armour value' : /has no \w+ case/.test(m) ? 'no such difficulty' : 'refused';
+    }
+    out[mode] = r;
+  }
+  out.levelSpan = combat.normalLevelSpan(id);
+  return out;
+}
+const READING_LABEL = {
+  physS: 'Armor reduction', magS: 'MagicArmor reduction', physLevelMultiplier: 'Armor levelMultiplier',
+  magLevelMultiplier: 'MagicArmor levelMultiplier', physFlat: 'flat Armor', magFlat: 'flat MagicArmor',
+  resilience: 'Resilience', ccImmune: 'crowd-control immune', stunImmune: 'refuses a stun', refused: 'refused by the reader',
+};
+// What moved between two readings, each field once (a field that moved alike
+// in both modes is said once): [{ field, mode, from, to, text }].
+function readingDelta(a, b) {
+  const out = [];
+  const fmt = (k, v) => (v == null ? 'none' : /S$/.test(k) ? `${Math.round((v / (1 + v)) * 1000) / 10}%` : typeof v === 'object' ? JSON.stringify(v) : String(v));
+  const per = new Map();
+  for (const [mode] of READING_MODES) {
+    for (const k of new Set([...Object.keys(a?.[mode] ?? {}), ...Object.keys(b?.[mode] ?? {})])) {
+      const x = a?.[mode]?.[k] ?? null, y = b?.[mode]?.[k] ?? null;
+      if (JSON.stringify(x) === JSON.stringify(y)) continue;
+      (per.get(k) ?? per.set(k, {}).get(k))[mode] = [x, y];
+    }
+  }
+  for (const [k, m] of per) {
+    const alike = m.normal && m.heroic && JSON.stringify(m.normal) === JSON.stringify(m.heroic);
+    for (const [mode, [x, y]] of Object.entries(m)) {
+      if (alike && mode === 'heroic') continue;
+      out.push({ field: k, mode: alike ? null : mode, from: x, to: y,
+        text: `${READING_LABEL[k] ?? k}${alike ? '' : mode === 'heroic' ? ' (Heroic rows)' : ' (Normal rows)'} ${fmt(k, x)} -> ${fmt(k, y)}` });
+    }
+  }
+  if (JSON.stringify(a?.levelSpan ?? null) !== JSON.stringify(b?.levelSpan ?? null)) {
+    const span = (s) => (s == null ? 'the striker\'s level' : s.lo === s.hi ? `level ${s.lo}` : `level ${s.lo}-${s.hi}`);
+    out.push({ field: 'levelSpan', mode: null, from: a?.levelSpan ?? null, to: b?.levelSpan ?? null, text: `the level Normal stands it at, ${span(a?.levelSpan)} -> ${span(b?.levelSpan)}` });
+  }
+  return out;
+}
+
+// The same census read off the rows, for when a side's reader cannot be
+// built: an archetype - a unit with no lvl that others inherit and nothing
+// summons (damage.mjs isArchetypeBase) - is crowd-control immune when more
+// than half its heirs carry Elite, Boss or Miniboss through their merged
+// flags, and refuses a stun when more than half carry NoStun or Invulnerable,
+// are of type Critter (the type that refuses every status) or are immune.
+// Null for a unit that is no archetype on these rows.
+const SUMMON_CALL = /\b(?:requestSummonFoe|summonFoe|spawnFoe)\s*\(\s*Unit\.([A-Za-z_]\w*)/g;
+function rowCensus(c, id) {
+  let units;
+  try { units = c.byId('unit'); } catch { return null; }
+  const row = units.get(id);
+  if (!row || row.lvl != null) return null;
+  const parents = (x) => (x?.inherit ?? []).filter((i) => i && !i.textOnly && i.ref).map((i) => i.ref);
+  const kids = memo(c, 'unitKids', () => {
+    const m = new Map();
+    for (const x of units.values()) for (const p of parents(x)) (m.get(p) ?? m.set(p, []).get(p)).push(x.id);
+    return m;
+  });
+  if (!kids.has(id)) return null;
+  const summoned = memo(c, 'summoned', () => {
+    const s = new Set();
+    try {
+      for (const k of c.lines('skill')) {
+        for (const st of k.steps ?? []) if (st?.props?.summon?.unit) s.add(st.props.summon.unit);
+        for (const m of String(k.script ?? '').matchAll(SUMMON_CALL)) s.add(m[1]);
+      }
+    } catch { /* no skill sheet: nothing summons by a skill */ }
+    for (const x of units.values()) for (const m of String(x.script ?? '').matchAll(SUMMON_CALL)) s.add(m[1]);
+    return s;
+  });
+  if (summoned.has(id)) return null;
+  let names = [];
+  try { names = c.enumValues('unit', 'flags'); } catch { /* no flags column: no heir is flagged */ }
+  const bit = (n) => (names.includes(n) ? 1 << names.indexOf(n) : 0);
+  const flagsOf = (x, seen = new Set()) => {
+    const r = units.get(x);
+    if (!r || seen.has(x)) return 0;
+    seen.add(x);
+    let b = r.flags ?? 0;
+    for (const p of parents(r)) b |= flagsOf(p, seen);
+    return b;
+  };
+  const typeOf = (x, seen = new Set()) => {
+    const r = units.get(x);
+    if (!r || seen.has(x)) return null;
+    if (r.type != null) return r.type;
+    seen.add(x);
+    for (const p of parents(r)) { const t = typeOf(p, seen); if (t != null) return t; }
+    return null;
+  };
+  const heirs = new Set();
+  const walk = (x) => { for (const k of kids.get(x) ?? []) if (!heirs.has(k)) { heirs.add(k); walk(k); } };
+  walk(id);
+  const immune = bit('Elite') | bit('Boss') | bit('Miniboss');
+  const refuse = immune | bit('NoStun') | bit('Invulnerable');
+  const list = [...heirs];
+  const flagged = list.filter((x) => flagsOf(x) & immune).length;
+  const refusing = list.filter((x) => (flagsOf(x) & refuse) || typeOf(x) === 'Critter').length;
+  return { heirs: list, ccImmune: flagged * 2 > list.length, stunImmune: refusing * 2 > list.length };
+}
+
 // The work list: every change, mapped to what it invalidates and how it gets
 // re-validated. This is the honest half of the pipeline - the part that says
 // which numbers cannot be trusted until a human logs in.
@@ -3260,10 +3397,98 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     const heirs = t.base.get(id);
     return heirs ? `inherited by ${heirs.length === 1 ? 'the target' : `${heirs.length} targets the model prices, among them`} ${heirs.slice(0, 3).join(', ')}` : null;
   };
-  // What a target's mitigation is read from: its Armor and MagicArmor stat
-  // lines (a line paired by position may be either), its flags (crowd-control
-  // immunity, NoHit), its parents, its level and its heroic table.
-  const MITIGATION = /^(stats\[attribute=(Armor|MagicArmor)\]|stats\[\d+\]|stats( \(order\))?$|inherit|flags|lvl|maxLvl|props\.heroicLootTable)/;
+  // WHAT A UNIT ROW'S CHANGE MOVES, read by the bench's own target reader on
+  // both sides of the diff (readingOf): the priced targets - those above, the
+  // units the reader's own shortcuts point at, its heroic bosses on either
+  // side - whose reading moved, and which changed row CARRIES each of them:
+  // the target's own row, else the nearest changed row it inherits from (one
+  // item for every target built on that row, not one per target), else an
+  // item of the target's own - an archetype whose census of heirs flipped
+  // (one item on the archetype, never one per heir), or a reading that moved
+  // with no row under it changed. The old side is the old rows laid over this
+  // install's other sheets (the kept rows are the sheets the bench reads).
+  // `byReader` false: a side's reader could not be built (`why`), and only
+  // the census is read, off the rows (rowCensus); the paths that moved decide
+  // the rest. Null without old rows: nothing can be compared.
+  const unitDiff = diff.sheets?.unit ?? null;
+  const cosmeticUnits = new Set(unitDiff?.cosmeticOnly ?? []);
+  const unitMoved = new Set([...(unitDiff?.changed ?? []), ...(unitDiff?.added ?? [])].filter((x) => !cosmeticUnits.has(x)));
+  const unitGone = new Set(unitDiff?.removed ?? []);
+  let movesMemo;
+  const moves = () => {
+    if (movesMemo !== undefined) return movesMemo;
+    movesMemo = null;
+    if (!reach || !oldCdb?.raw?.sheets || !cdb?.raw?.sheets) return null;
+    const nowUnits = newRows('unit'), wasUnits = oldRows('unit');
+    if (!nowUnits || !wasUnits) return null;
+    let was = null, now = null, why = null;
+    try {
+      const over = new Set(oldCdb.raw.sheets.map((s) => s.name));
+      const wasCdb = new Cdb({
+        ...cdb.raw, sheets: [...cdb.raw.sheets.filter((s) => !over.has(s.name)), ...oldCdb.raw.sheets],
+        customTypes: oldCdb.raw.customTypes ?? cdb.raw.customTypes ?? [],
+      }, { ...(cdb.meta ?? {}), cdbSha: oldCdb.meta?.cdbSha ? `${oldCdb.meta.cdbSha}+${cdb.meta?.cdbSha ?? ''}` : null });
+      was = buildCombat(wasCdb, buildContext(wasCdb), {});
+      now = buildCombat(cdb, buildContext(cdb), {});
+    } catch (e) { was = now = null; why = String(e?.message ?? e).split('\n')[0]; }
+    const ids = new Set(targets().direct.keys());
+    for (const c of [was, now]) {
+      if (!c) continue;
+      for (const t of Object.values(c.namedTargets ?? {})) if (t?.unit) ids.add(t.unit);
+      for (const b of c.heroicBosses ?? []) ids.add(b);
+    }
+    const moved = new Map(), census = new Set();
+    for (const id of ids) {
+      if (!nowUnits.has(id)) continue;
+      if (!wasUnits.has(id)) { moved.set(id, [{ field: 'new', mode: null, from: null, to: null, text: 'a target the model prices from this build on' }]); continue; }
+      if (was && now) {
+        const a = readingOf(was, id), b = readingOf(now, id);
+        const d = readingDelta(a, b);
+        if (d.length) moved.set(id, d);
+        if (a.census || b.census) census.add(id);
+      } else {
+        const a = rowCensus(oldCdb, id), b = rowCensus(cdb, id);
+        if (!a || !b) continue;
+        census.add(id);
+        const d = ['ccImmune', 'stunImmune'].filter((k) => a[k] !== b[k]).map((k) => ({ field: k, mode: null, from: a[k], to: b[k], text: `${READING_LABEL[k]} ${a[k]} -> ${b[k]}` }));
+        if (d.length) moved.set(id, d);
+      }
+    }
+    // Who carries each moved target.
+    const heirsOn = (c, id) => rowCensus(c, id)?.heirs ?? [];
+    const carriers = new Map(), extra = [], censusHeirs = new Map(), under = new Map();
+    const push = (m, k, v) => (m.get(k) ?? m.set(k, []).get(k)).push(v);
+    for (const [t, d] of moved) {
+      const anc = (reach.ancestors(t) ?? []).filter((a) => unitMoved.has(a));
+      const flipped = census.has(t) && d.some((x) => x.field === 'ccImmune' || x.field === 'stunImmune');
+      const heirs = flipped ? [...new Set([...heirsOn(oldCdb, t), ...heirsOn(cdb, t)])].filter((h) => unitMoved.has(h) || unitGone.has(h)) : [];
+      for (const h of heirs) push(censusHeirs, h, t);
+      const entry = { target: t, delta: d, heirs };
+      const by = unitMoved.has(t) ? t : anc[0] ?? null;
+      if (by) push(carriers, by, { ...entry, how: by === t ? 'own' : 'ancestor' });
+      else extra.push(entry);
+      // Every other changed row it inherits: under a target whose reading moved.
+      for (const a of anc) if (a !== by) push(under, a, t);
+    }
+    return (movesMemo = { byReader: !!(was && now), why, moved, carriers, extra, censusHeirs, under });
+  };
+  const listed = (xs, n = 4) => `${xs.slice(0, n).join(', ')}${xs.length > n ? `, and ${xs.length - n} more` : ''}`;
+  const deltaText = (d) => d.map((x) => x.text).join(', ');
+  // When the reader cannot be built: what a target's mitigation is read from,
+  // by path - its Armor, MagicArmor and Resilience stat lines (a line paired
+  // by position may be any of them), its flags (crowd-control immunity,
+  // NoHit), its parents, its level and its heroic table - and its type, when
+  // it moves to or from Critter, the type that refuses every status.
+  const MITIGATION = /^(stats\[attribute=(Armor|MagicArmor|Resilience)\]|stats\[\d+\]|stats( \(order\))?$|inherit|flags|lvl|maxLvl|props\.heroicLootTable)/;
+  const typeOn = (rows, id, seen = new Set()) => {
+    const r = rows?.get(id);
+    if (!r || seen.has(id)) return null;
+    if (r.type != null) return r.type;
+    seen.add(id);
+    for (const p of (r.inherit ?? []).filter((i) => i && !i.textOnly && i.ref)) { const t = typeOn(rows, p.ref, seen); if (t != null) return t; }
+    return null;
+  };
+  const critterMoved = (id) => !!oldRows('unit') && (typeOn(oldRows('unit'), id) === 'Critter') !== (typeOn(newRows('unit'), id) === 'Critter');
   const classesInheriting = (id) => [...(newRows('unit')?.values() ?? [])].filter((u) => reach.isClass(u.id) && reach.ancestors(u.id).includes(id)).map((u) => u.id);
   // The routing one row earns, beyond what its sheet says. A unit's third
   // element is its role, which the report orders the in-game list by.
@@ -3293,13 +3518,37 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       const summon = reach.kitSummon(id);
       if (summon) return ['in-game', `unit ${id}${unitName(id)}: a player summon (${summon}) - what it deals or takes moved: a dummy session with its summoner on this build`, 'summon'];
       const t = targetOf(id);
-      if (t) {
-        if (all && !all.some((x) => MITIGATION.test(x.path))) {
-          return ['none', `unit ${id}${unitName(id)}: ${t} - and nothing its mitigation is read from moved (${[...new Set(all.map((x) => x.path.replace(/^([A-Za-z0-9_]+(\[[^\]]*\])?).*$/, '$1')))].join(', ')} only)`, 'target'];
+      const pathList = (ps) => [...new Set(ps.map((x) => x.path.replace(/^([A-Za-z0-9_]+(\[[^\]]*\])?).*$/, '$1')))].join(', ');
+      const mv = moves();
+      // A row that carries a moved reading: in-game, saying what the reader
+      // reads otherwise now and of which target.
+      const carried = mv?.carriers.get(id) ?? [];
+      if (carried.length) {
+        const own = carried.find((e) => e.how === 'own');
+        const others = carried.filter((e) => e.how !== 'own');
+        const parts = [];
+        if (own) parts.push(`${own.delta[0].field === 'new' ? own.delta[0].text : `the reading the model prices moved: ${deltaText(own.delta)}`}${own.heirs.length ? ` - its immunity is a census of its heirs, and ${own.heirs.length} of them changed (${listed(own.heirs)})` : ''}`);
+        if (others.length) parts.push(`${others.length === 1 ? 'a target built on it reads otherwise' : `${others.length} targets built on it read otherwise`} - ${others.slice(0, 4).map((e) => `${e.target}${unitName(e.target)}: ${deltaText(e.delta)}`).join('; ')}${others.length > 4 ? `; and ${others.length - 4} more` : ''}`);
+        const whom = [...(own ? [id] : []), ...others.map((e) => e.target)];
+        return ['in-game', `unit ${id}${unitName(id)}: ${t ?? 'a target the model prices'} - ${parts.join('; and ')}: re-measure ${whom.length === 1 ? whom[0] : listed(whom)} on this build`, 'target'];
+      }
+      const under = mv?.under.get(id) ?? [];
+      const counted = mv?.censusHeirs.get(id) ?? [];
+      const said = [
+        under.length ? `the reading of ${listed(under)}, built on it, moved - said on ${under.length === 1 ? 'its' : 'their'} own item` : '',
+        counted.length ? `one of the heirs ${listed(counted)} ${counted.length === 1 ? 'takes its' : 'take their'} immunity from as a census, which flipped - said once, on ${counted.length === 1 ? 'that item' : 'those items'}` : '',
+      ].filter(Boolean).join('; ');
+      if (mv?.byReader) {
+        // The reader read every priced target on both sides, and none built
+        // on this row reads otherwise: true by construction.
+        if (t) return ['none', `unit ${id}${unitName(id)}: ${t} - ${added ? 'a new row' : all ? `moved ${pathList(all)}` : 'it moved'}; no priced target's reading changed${said ? ` (${said})` : ''}`, 'target'];
+      } else if (t) {
+        if (all && !all.some((x) => MITIGATION.test(x.path)) && !critterMoved(id)) {
+          return ['none', `unit ${id}${unitName(id)}: ${t} - and nothing its mitigation is read from moved (${pathList(all)} only)${said ? `; ${said}` : ''}`, 'target'];
         }
         return ['in-game', `unit ${id}${unitName(id)}: ${t} - its mitigation is read from this row${added ? '' : ' and it moved'}: re-measure it on this build`, 'target'];
       }
-      return ['none', `unit ${id}${unitName(id)}: a foe - no target the model prices is it or inherits from it, and nothing a player owns summons it (\`--target ${id}\` reads its row as it stands)`, 'foe'];
+      return ['none', `unit ${id}${unitName(id)}: a foe - no target the model prices is it or inherits from it, and nothing a player owns summons it (\`--target ${id}\` reads its row as it stands)${said ? `; ${said}` : ''}`, 'foe'];
     }
     // A move set is a player's when a weapon type names it (itemType.moveSet,
     // which the catalog reads) or a class does (unit.moveSetBase on the class
@@ -3412,6 +3661,20 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         : { kind: `${sheet}-removed`, id, needs: 'none', why: stated ? 'gone, and nothing in the source or the living docs names it' : 'a row the model may cite no longer exists' });
     }
   }
+  // A priced target whose reading moved with no changed row of its own or of
+  // what it inherits to say so: an archetype whose census of heirs flipped -
+  // one item, here, never one per heir - or a reading something else moved.
+  if (unitMoved.size || unitGone.size || Object.values(diff.sheets?.statusType ?? {}).some((x) => Array.isArray(x) && x.length)) {
+    for (const e of moves()?.extra ?? []) {
+      items.push({ kind: 'target-reading-changed', id: e.target, needs: 'in-game', role: 'target',
+        why: `unit ${e.target}${unitName(e.target)}: ${targetOf(e.target) ?? 'a target the model prices'} - the reading the model prices moved: ${deltaText(e.delta)} - `
+          + (e.heirs.length
+            ? `an archetype, whose immunity the reader takes from a census of its heirs, and ${e.heirs.length} of them changed (${listed(e.heirs)}); said once, here, not on each heir`
+            : 'and no row of its own or of what it inherits changed: something else the reader reads moved (a summoner\'s level, a status type, the name of a flag)')
+          + ': re-measure it on this build' });
+    }
+  }
+
   // A talent whose skill row is new too is one thing to read: it is said on
   // the skill's own item (the preview build listed each of its 88 new
   // talents twice). One placed in a tree from a row that already existed

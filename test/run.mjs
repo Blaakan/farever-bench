@@ -22812,6 +22812,92 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: a priced target is routed by what the target reader reads ---------
+// The rule was a list of the columns a target's mitigation is read from, and
+// the reader reads more: Resilience (foe: the term is there so the first foe
+// that gains it moves the answer), the type a status is refused by (Critter),
+// and an archetype's immunity, a census of the units built from it. Each case
+// twice: on rows the reader cannot be built from (the rows' own census and
+// paths decide), and on this install's rows through the reader itself.
+group('drift: a priced target is routed by what the bench\'s target reader reads off it - Resilience, a type that refuses every status, an archetype\'s census of heirs - and a row that moves none of it is a note');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const FLAGS = 'Elite,Boss,Miniboss,NoStun,Invulnerable';
+  const NOSTUN = 1 << 3;
+  const world = ({ dummy = {}, dummyStats = [], heirFlags = [], tag = '' } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('script', '1'), col('steps', '8')], lines: [{ id: 'Hit' }] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('type', '6:unitType'), col('flags', `10:${FLAGS}`), col('lvl', '3')], lines: [
+        { id: 'BaseMob', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }] },
+        { id: 'Dummy', inherit: [{ ref: 'BaseMob' }], type: 'Environment', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.4 } }, ...dummyStats], ...dummy },
+        // An archetype: no level, built on, summoned by nothing.
+        { id: 'W_Base_Big', inherit: [{ ref: 'BaseMob' }] },
+        ...[0, 1, 2, 3].map((k) => ({ id: `Brute${k}`, inherit: [{ ref: 'W_Base_Big' }], skills: [{ skill: 'Hit' }], lvl: 10, type: 'Ogre', flags: heirFlags[k] ?? 0 })),
+      ] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+      { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17')] },
+    ], customTypes: [],
+  }, { cdbSha: `reader-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-reader-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' }, big: { unit: 'W_Base_Big' } };\n");
+    const older = world({ tag: 'old' });
+    const route = (newer) => workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir });
+    const item = (w, id) => w.find((x) => x.id === id);
+    const res = item(route(world({ dummyStats: [{ attribute: 'Resilience', value: 30 }], tag: 'res' })), 'Dummy');
+    ok('rows only: the Dummy gaining a Resilience line goes in-game - the reader takes Resilience off a target',
+      res?.needs === 'in-game' && res.role === 'target', JSON.stringify(res));
+    const crit = item(route(world({ dummy: { type: 'Critter' }, tag: 'crit' })), 'Dummy');
+    ok('rows only: the Dummy\'s type becoming Critter, the type that refuses every status, goes in-game', crit?.needs === 'in-game', JSON.stringify(crit));
+    const spirit = item(route(world({ dummy: { type: 'Spirit' }, tag: 'spirit' })), 'Dummy');
+    ok('rows only: a type change between two types that refuse nothing stays a note', spirit?.needs === 'none' && spirit.role === 'target', JSON.stringify(spirit));
+    const flip = route(world({ heirFlags: [NOSTUN, NOSTUN, NOSTUN], tag: 'flip' }));
+    const arche = flip.filter((x) => x.id === 'W_Base_Big');
+    ok('rows only: heirs that flip an archetype\'s census give ONE in-game item, on the archetype, naming them',
+      arche.length === 1 && arche[0].needs === 'in-game' && arche[0].kind === 'target-reading-changed' && /refuses a stun false -> true/.test(arche[0].why) && /3 of them changed \(Brute0, Brute1, Brute2\)/.test(arche[0].why)
+        && ['Brute0', 'Brute1', 'Brute2'].every((h) => item(flip, h)?.needs === 'none' && /W_Base_Big takes its immunity from as a census, which flipped/.test(item(flip, h).why)), JSON.stringify(flip));
+    const noFlip = route(world({ heirFlags: [NOSTUN], tag: 'one' }));
+    ok('rows only: an heir that moves without flipping the census stays a note, and the archetype gets no item',
+      item(noFlip, 'Brute0')?.needs === 'none' && !item(noFlip, 'W_Base_Big') && !noFlip.some((x) => x.needs === 'in-game'), JSON.stringify(noFlip));
+
+    // The install's own rows, through the reader (damage.mjs buildCombat on
+    // both sides): the training dummy gains Resilience; every unit built
+    // directly on an archetype shortcut whose census refuses no stun comes to
+    // carry NoStun; the named boss changes to another type that refuses
+    // nothing.
+    const { buildCombat } = await import('../src/damage.mjs');
+    const reader = buildCombat(cdb, buildContext(cdb), {});
+    const dummyId = reader.namedTargets.dummy?.unit, bossId = reader.namedTargets.boss?.unit;
+    const archetype = ['small', 'trash', 'big', 'dungeon', 'elite'].map((k) => reader.namedTargets[k]?.unit)
+      .find((u) => u && /^assumed from its heirs/.test(reader.foe(u, 1).ccImmuneWhy) && reader.foe(u, 1).stunImmune === false);
+    ok('premise: the install has a training dummy, a named boss and an archetype shortcut whose census refuses no stun', !!(dummyId && bossId && archetype), JSON.stringify({ dummyId, bossId, archetype }));
+    const raw = structuredClone(cdb.raw);
+    const units = raw.sheets.find((s) => s.name === 'unit').lines;
+    const row = (id) => units.find((u) => u.id === id);
+    const noStun = 1 << cdb.enumValues('unit', 'flags').indexOf('NoStun');
+    row(dummyId).stats.push({ attribute: 'Resilience', value: 30, levelScaling: [], flags: 0 });
+    const flagged = units.filter((u) => (u.inherit ?? []).some((i) => i?.ref === archetype && !i.textOnly) && !((u.flags ?? 0) & noStun));
+    for (const u of flagged) u.flags = (u.flags ?? 0) | noStun;
+    const otherType = row(bossId).type === 'Spirit' ? 'Human' : 'Spirit';
+    row(bossId).type = otherType;
+    const mutated = new Cdb(raw, { ...cdb.meta, cdbSha: 'reader-mutated' });
+    const real = workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(mutated)), mutated, { oldCdb: cdb, srcDir: fileURLToPath(new URL('../src', import.meta.url)) });
+    const r = (id) => item(real, id);
+    ok(`the install's rows: ${dummyId} gaining Resilience 30 goes in-game, saying the reading moved and how`,
+      r(dummyId)?.needs === 'in-game' && /the reading the model prices moved: Resilience 0 -> 30/.test(r(dummyId).why), JSON.stringify(r(dummyId)));
+    // A flagged heir that is a priced target itself is in-game for its own reading.
+    ok(`...${archetype}, whose heirs now refuse a stun, is one in-game item on the archetype, and its heirs are notes`,
+      real.filter((x) => x.id === archetype).length === 1 && r(archetype).needs === 'in-game' && /refuses a stun false -> true/.test(r(archetype).why)
+        && flagged.every((u) => r(u.id)?.needs === 'none' || (r(u.id)?.role === 'target' && /the reading the model prices moved/.test(r(u.id).why)))
+        && flagged.filter((u) => r(u.id)?.needs === 'none').length > flagged.length / 2, JSON.stringify([r(archetype), r(flagged[0]?.id)]));
+    ok(`...and ${bossId} changing to type ${otherType} moves nothing the reader reads: a note that says so`,
+      r(bossId)?.needs === 'none' && /no priced target's reading changed/.test(r(bossId).why), JSON.stringify(r(bossId)));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: what a patch moves without changing anything -----------------------
 // The preview build's work list held nine scripts that differ only in an
 // indent, a comment or a blank line (in-game, each), every new talent twice,
