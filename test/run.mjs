@@ -26200,12 +26200,15 @@ if (on) try {
 group('the arsenal inversion stays fixed');
 if (on) try {
   // On the authored clock (--fps 0), where the case was reproduced and fixed.
-  // The frame each cast carries moves every phase of this timeline: Legendary
-  // over Epic reads +7.5% at 0 frames a second, +4.2 at 30, +0.1 at 55, -3.2 at
-  // 60, -0.5 at 75, +3.0 at 102, +6.0 at 120 - the quantisation above, the
-  // presses landing elsewhere. At 60 it IS this case's arms rerouted (10 of the
-  // Legendary's 19 on Riptide against the Epic's 7), past a hold whose horizon
-  // no single widening fixes; the audit carries it (below).
+  // The frame each cast carries moves every phase of this timeline - the
+  // quantisation above, the presses landing elsewhere. Before the step clock
+  // (on 25959898) Legendary over Epic read +7.5% at 0 frames a second, +4.2 at
+  // 30, +0.1 at 55, -3.2 at 60, -0.5 at 75, +3.0 at 102, +6.0 at 120, and at 60
+  // it WAS this case's arms rerouted (10 of the Legendary's 19 on Riptide
+  // against the Epic's 7), past a hold whose horizon no single widening fixes.
+  // With it (this tree, on 26790459): +3.6% at 0, +0.6 at 30, +2.4 at 55, +3.1
+  // at 60, -0.9 at 65, -1.6 at 75, -0.5 at 102, +2.9 at 120. The audit's entry
+  // on the one timeline carries it (below).
   const eng = createEngine({ assume: { fps: 0 } });
   const target = eng.combat.foe('boss', 25);
   const kit = () => {
@@ -26244,10 +26247,16 @@ if (on) try {
   const legFlat = dps('Legendary', 2), epiFlat = dps('Epic', 2);
   ok('...and already did at matched cooldown, on the sheet alone',
     legFlat >= epiFlat - 1e-9, `${legFlat.toFixed(4)} vs ${epiFlat.toFixed(4)}`);
-  // At the DEFAULT frame rate the same kit reads the other way (the arms
-  // rerouted again, past the hold's horizon - the audit's entry on the one
-  // timeline has the sweep). Held both ways: while it reads inverted the
-  // audit must say so, and once it does not the entry must go.
+  // At the DEFAULT frame rate the same kit has read both ways (the arms
+  // rerouted past the hold's horizon - the audit's entry on the one timeline
+  // has the sweep). Held both ways on ONE current claim: the entry's `what`
+  // naming the engine's own default rate and the size, to the tenth ("at the
+  // default 60 frames a second a strictly better arsenal reads 3.2% under the
+  // one it dominates"). While the Legendary reads under, the `what` must say
+  // so, by as much; once it does not, the `what` must stop saying so. The
+  // history the `why` keeps (BEFORE THIS TREE, which names the Censer) is no
+  // claim about this tree and never counts: keyed on it, the guard passed with
+  // the kit inverted at the default.
   const def = createEngine({ quiet: true });
   const dpsAt = (e, rarity, stars) => {
     const l = kit();
@@ -26256,12 +26265,23 @@ if (on) try {
     return e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps;
   };
   const leg60 = dpsAt(def, 'Legendary', 5), epi60 = dpsAt(def, 'Epic', 4);
+  const fps = def.opts.assume.fps;
   const phase = def.audit.find((a) => /the fight is ONE deterministic timeline/.test(a.what));
-  ok('at the default frame rate the Legendary reads under the Epic only while the audit says so',
-    leg60 >= epi60 - 1e-9 || (phase?.severity === 'assumption' && phase.why.includes('Censer of Wool Hollow')),
-    `${leg60.toFixed(4)} vs ${epi60.toFixed(4)}`);
-  ok('...and the audit stops saying so once it does not', !(leg60 >= epi60 - 1e-9) || !/arsenal reads [\d.]+% under/.test(phase?.what ?? ''),
-    `${leg60.toFixed(4)} vs ${epi60.toFixed(4)}`);
+  const claim = /at the default (\d+) frames a second .*?arsenal reads ([\d.]+)% under/.exec(phase?.what ?? '');
+  const said = claim ? `${claim[2]}% under at ${claim[1]}` : 'nothing of the default rate';
+  // Holds when the reading is not inverted, or the entry says it is - at this
+  // engine's rate, by as much as it reads.
+  const holds = (leg, epi) => leg >= epi - 1e-9 || (phase?.severity === 'assumption' && !!claim
+    && Number(claim[1]) === fps && Math.abs(Number(claim[2]) - 100 * (1 - leg / epi)) <= 0.05 + 1e-9);
+  ok('premise: the entry on the one timeline is in the audit, and the default rate is a number', !!phase && Number.isFinite(fps) && fps > 0, `${fps} ${phase?.what?.slice(0, 80)}`);
+  ok('at the default frame rate the Legendary reads under the Epic only while the audit says so, by as much', holds(leg60, epi60),
+    `${leg60.toFixed(4)} vs ${epi60.toFixed(4)} (${(100 * (1 - leg60 / epi60)).toFixed(2)}% under at ${fps}); the audit says ${said}`);
+  ok('...and the audit stops saying so once it does not', !(leg60 >= epi60 - 1e-9) || !claim, `${leg60.toFixed(4)} vs ${epi60.toFixed(4)}; the audit says ${said}`);
+  // ...and the guard can fire: a reading inverted by a size the entry does not
+  // state (a point more than it states, or the 1.6% of its sweep when it
+  // states none) is refused, whatever else the entry's text holds.
+  const off = claim ? Number(claim[2]) + 1 : 1.6;
+  ok('...and the guard fires on an inversion the entry does not state', !holds(100 - off, 100) && !holds(100, 200), `${off}% under; the audit says ${said}`);
 } catch (e) { crashed(e); }
 
 // --- a summoner is worth its pets ------------------------------------------
