@@ -5021,6 +5021,27 @@ if (on) try {
     ok('a test handed to a function this reader does not follow prices no refund, and is named', !x.mu && x.said.some((s) => /opens\(\)/.test(s)),
       JSON.stringify({ mu: x.mu, said: x.said }));
   }
+  // ...and the status reader reads such a function the same way (`triggerOf`):
+  // Deadeye Focus's swing test moved into one.
+  {
+    const BOW = 'Bow_Craft_Passive';
+    const trig = (e) => e.plan.statusesOf(BOW, { rank: 1 }).applied.find((a) => a.status === 'Bow_Craft_Passive_Status')?.trigger ?? null;
+    const refT = trig(createEngine({ quiet: true }));
+    const swing = (fn) => {
+      const e = createEngine({ quiet: true });
+      const row = e.cdb.byId('skill').get(BOW);
+      const before = row.script;
+      row.script = row.script.replace(/dmg\.isBaseAttack\s*&&/, 'swing(dmg) &&') + `\n${fn}\n`;
+      ok('(the fixture moved the swing test into a function)', row.script !== before && /swing\(dmg\)/.test(row.script));
+      return trig(e);
+    };
+    const one = swing('function swing(d) { return d.isBaseAttack; }');
+    ok('a swing test in a one-return function: the status lands on the same event at the same roll, said the same way', !!refT && one?.on === refT.on
+      && one.chance === refT.chance && one.per === refT.per && one.why === refT.why && !one.everyInstance === !refT.everyInstance && !one.unread,
+      JSON.stringify({ one, refT }));
+    const many = swing('function swing(d) {\n\tvar s = d.isBaseAttack;\n\treturn s;\n}');
+    ok('...and one this reader does not follow leaves it unread, by the function\'s name', many?.unread === 'swing', JSON.stringify(many));
+  }
 } catch (e) { crashed(e); }
 
 // --- a reset one hop away, and the instant cast that comes with it ----------
@@ -13176,6 +13197,15 @@ if (on) try {
       JSON.stringify({ got, d, refDps }));
   }
   {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(FEED);
+    const before = row.script;
+    row.script = 'var bomb = Skill.Staff_Craft_Passive_Status;\n' + row.script.replace('addStatus(dmg.target, Skill.Staff_Craft_Passive_Status)', 'addStatus(dmg.target, bomb)');
+    ok('(the fixture named the counter through a local)', row.script !== before && /addStatus\(dmg\.target, bomb\)/.test(row.script));
+    ok('the counter named through the script\'s own name for it: the same feeder', fed(e)?.feeders.find((f) => f.id === FEED)?.chance === want.chance,
+      JSON.stringify(fed(e)?.feeders));
+  }
+  {
     const e = respelled('if( rank >= 3 && checkProba(vars.chance) && getStatusCount(owner, Skill.Staff_Craft_Passive) > 0 )');
     ok('behind a test this does not read it is not counted', !fed(e)?.feeders.some((f) => f.id === FEED), JSON.stringify(fed(e)));
     const said = e.plan.resolve(mage(e), 3).unmodelled.filter((u) => u.id === FEED);
@@ -13657,6 +13687,20 @@ if (on) try {
     const two = bow('var chance = vars.chance;\n\tif (owner.isInCombat) chance += vars.chance;');
     ok('...and one the hook adds to resets nothing and is named', !two.mu && two.said.some((u) => u.kind === 'conditional' && /checkProba\(chance\)/.test(u.why)),
       JSON.stringify(two));
+  }
+  // ...and the spend's own local (Temporal Compression, `amount` times the
+  // var a point spent): read while the roll is its one write, not once the
+  // hook adds to it.
+  {
+    const TC = 'Mage_Talent_TemporalCompression';
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(TC);
+    const before = row.script;
+    row.script = row.script.replace(/if\s*\(\s*checkProba\s*\(\s*chance\s*\)\s*\)/, 'if (owner.isInCombat) chance += 0.1;\n\t\tif (checkProba(chance))');
+    ok('(the fixture added to the spend\'s local)', row.script !== before);
+    const [mine] = ref.plan.allWeaponSkillCdOf(TC, 2), [s] = e.plan.allWeaponSkillCdOf(TC, 2);
+    ok('the spend\'s roll as the row writes it is the var a point spent', mine?.on === 'spend' && mine.perPoint === vars(TC, 2).chance && !mine.unread, JSON.stringify(mine));
+    ok('...and one the hook adds to is not read as certain', s?.on === 'spend' && !!s.unread && s.chance == null && s.perPoint == null, JSON.stringify(s));
   }
   // A roll that is one whole alternative of an `||` is a floor, and says so:
   // Rapid Assault, the first Raging Smash of a fight or 10% of them.
@@ -14617,8 +14661,12 @@ if (on) try {
     `${reach.length} rows, ${entries} entries`);
   ok('every control a player\'s row applies has its seconds, or the reason it has none', bare.length === 0,
     bare.slice(0, 6).join(', '));
-  ok('...and the ones with a reason are the two that wait on the foe moving',
-    JSON.stringify([...excused].sort()) === JSON.stringify(['Halos_Demon_Skill2', 'Staff_Censer_Skill2']),
+  // (...and, since a control behind a test the reader does not answer is held
+  // with its reason instead of left out, Fire Blast's stun - raised from
+  // onHitNewTarget, on a Burning target - and Luon flame's rank-3 stun on a
+  // critical hit: the same scripts on 25632706 and 26790459.)
+  ok('...and the ones with a reason are the two that wait on the foe moving, and two whose hook or test this reader does not take',
+    JSON.stringify([...excused].sort()) === JSON.stringify(['Book_Start_Skill2', 'Halos_Demon_Skill2', 'Scepter_Start_Skill1', 'Staff_Censer_Skill2']),
     [...excused].sort().join(', '));
 
   // --- which of a cast's own hits land inside its own control -----------------------

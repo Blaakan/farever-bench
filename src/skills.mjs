@@ -12102,7 +12102,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const fb = liveScript(skills.get(fid)?.script ?? '');
         const fv = varsOf(fid, rank, runes);
         const name = skills.get(fid)?.texts?.name ?? fid;
-        for (const am of fb.matchAll(new RegExp(`\\baddStatus\\s*\\(\\s*\\w+\\.target\\s*,\\s*Skill\\.${status}\\s*\\)`, 'g'))) {
+        // (S by its id, or by the script's own name for it.)
+        const said = [`Skill\\.${status}`];
+        SKILL_ALIAS.lastIndex = 0;
+        for (let al; (al = SKILL_ALIAS.exec(fb));) if (al[2] === status) said.push(al[1]);
+        for (const am of fb.matchAll(new RegExp(`\\baddStatus\\s*\\(\\s*\\w+\\.target\\s*,\\s*(?:${said.join('|')})\\s*\\)`, 'g'))) {
           const scope = enclosingBlock(fb.slice(0, am.index));
           const g = guardOf(scope, { rank, runes });
           if (!g.fires) continue;                     // switched off for this build
