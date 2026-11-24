@@ -24968,6 +24968,50 @@ if (on) try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
+// A cast whose own hits land inside its own control is said apart ('own') in
+// the control mix - asked without the target's say: on a unit that refuses a
+// stun (NoStun, a world or dungeon mob) Charge was printed 'own', "its hits land
+// inside its own", where the fight - whose reader of it (engine.mjs `ccOwn`)
+// takes the target's refusal - priced every one of its hits outside, and
+// `bench sheet` said the stun was refused. Asked here with the foe the fight
+// stood on, the line carries the fight's own count, and the refusal is said.
+group('verify: a cast whose own control the target refuses is not said to land inside it');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const ex = (p) => fileURLToPath(new URL(`../docs/examples/${p}`, import.meta.url));
+  const verify = (...a) => spawnSync(process.execPath, [BENCH, 'verify', '--capture', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json'), ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 180_000 });
+  const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+  // A target, from the data, that refuses a stun and takes other crowd
+  // control: the named ones first, then any unit row.
+  const foeOf = (id) => { try { return eng.combat.foe(id, 25); } catch { return null; } };
+  const refuser = ['big', 'dungeon', ...eng.cdb.lines('unit').map((u) => u.id)].find((id) => foeOf(id)?.stunImmune === true && foeOf(id).ccImmune !== true);
+  const taker = foeOf('Dummy')?.stunImmune === false && foeOf('Dummy').ccImmune !== true ? 'Dummy' : null;
+  ok('premise: the data holds a target that refuses a stun and takes crowd control, and the Dummy takes both', !!refuser && !!taker, `${refuser} ${taker}`);
+  const mixOf = (j) => (j?.stateMixes ?? []).find((m) => m.kind === 'control');
+  const onRefuser = asJson(verify('--price-as', refuser, '--json'));
+  const onTaker = asJson(verify('--price-as', taker, '--json'));
+  const foe = foeOf(refuser);
+  // The lines whose every own control is a stun this target refuses (the
+  // example log's Charge): own on the Dummy, not on it.
+  const ownOnly = (id) => {
+    const own = eng.plan.crowdControlOf(id, { rank: 3, runes: new Set() }).filter((c) => !c.unpriced && c.own != null);
+    return own.length > 0 && own.every((c) => eng.plan.refusalOf(c.status, foe) === 'stun');
+  };
+  const struck = (mixOf(onRefuser)?.lines ?? []).filter((x) => ownOnly(String(x.id).split('#')[0]));
+  ok('premise: the control mix prints on both, and a line of it lands only a stun of its own', !!mixOf(onRefuser) && !!mixOf(onTaker) && struck.length > 0,
+    JSON.stringify({ r: mixOf(onRefuser)?.lines?.map((x) => x.id), t: mixOf(onTaker)?.lines?.map((x) => x.id) }));
+  ok('on a target that refuses the stun, that line is not \'own\': it carries the fight\'s count, and the refusal is named',
+    struck.every((x) => x.own === false && x.refused === 'stun' && Number.isFinite(x.under) && x.hits > 0), JSON.stringify(struck));
+  ok('...where on the Dummy, which takes it, the same line is \'own\'', struck.every((x) => mixOf(onTaker)?.lines?.find((y) => y.id === x.id)?.own === true && !mixOf(onTaker).lines.find((y) => y.id === x.id).refused),
+    JSON.stringify(mixOf(onTaker)?.lines?.filter((y) => struck.some((x) => x.id === y.id))));
+  const text = verify('--price-as', refuser).stdout;
+  const line = text.split('\n').find((x) => /^ {2}model \/ window: /.test(x)) ?? '';
+  ok('...and the ledger prints that line\'s count and the refusal, not \'own\'', struck.every((x) => line.includes(`${x.name} ${+x.under.toFixed(1)} of ${+x.hits.toFixed(1)} (its own stun refused by the target) / `)
+    && !line.includes(`${x.name} own /`)), line);
+} catch (e) { crashed(e); }
+
 // --- a given window with nothing in it ---------------------------------------------
 // --since 1 --until 2 used to print a whole ledger and exit 0: the window
 // dated from the numbers typed ("1970 ... written before this boot was

@@ -5692,13 +5692,27 @@ const commands = {
           if (sts.length) {
             try { got = await statusHits(capturePath, { source: character, target: wantArchetype, windows, statuses: sts, on: 'target' }); } catch { got = null; }
           }
+          // The foe the model's fight stood on: what it refuses of a cast's
+          // own control does not stand (skills.mjs refusalOf, the game's
+          // canReceiveStatus), and the fight's own reader (`ccOwn`) is asked
+          // with that say - so this is too.
+          const foe = ev.target ?? verifyTarget;
+          const refused = (c) => engine.plan.refusalOf(c.status, foe);
           for (const x of lines) {
-            const w = got?.bySkill?.[String(x.id).split('#')[0]];
+            const row = String(x.id).split('#')[0];
+            const w = got?.bySkill?.[row];
             x.window = w ? { hits: w.hits, under: w.any } : null;
             // A cast whose own hits land inside the control it applies is
             // priced inside it by the one reader of its own (`ccOwn`), not by
             // a window the fight held: said apart, not counted as outside.
-            x.own = !!engine.plan.ownCrowdControlOf(String(x.id).split('#')[0], { rank, runes: new Set(ev.rotation?.runes ?? []) });
+            // One whose own control this target refuses (a stun on a unit
+            // that carries NoStun) is not: its count is the fight's, and the
+            // refusal is said.
+            const own = engine.plan.ownCrowdControlOf(row, { rank, runes: runesHeld });
+            x.own = !!engine.plan.ownCrowdControlOf(row, { rank, runes: runesHeld, lands: (c) => !refused(c) });
+            x.refused = own && !x.own
+              ? [...new Set(engine.plan.crowdControlOf(row, { rank, runes: runesHeld }).filter((c) => c.own != null).map(refused).filter(Boolean))].join(', ') || null
+              : null;
           }
           stateMixes.push({ kind: 'control', id: r.id, name: r.name, ccType: r.ccType, statuses: sts, lines });
         }
@@ -6298,7 +6312,8 @@ f.dim('SKILL'.padEnd(38) + 'STATUS'.padEnd(9) + 'MODEL'.padStart(8) + 'LIVE'.pad
                   + `  on average over that fight, from cold - a window whose hits stood at another count (several cold starts, a long press) reads the difference.\n`
               : m.kind === 'control'
                 ? `  ${m.name} pays only on a target ${m.ccType ? `under a ${m.ccType}` : 'under crowd control'}, and each line it rides is a mix of hits inside one and outside -\n`
-                  + `  model / window: ${m.lines.map((x) => `${x.name} ${x.own ? 'own' : `${+x.under.toFixed(1)} of ${+x.hits.toFixed(1)}`} / `
+                  + `  model / window: ${m.lines.map((x) => `${x.name} ${x.own ? 'own' : `${+x.under.toFixed(1)} of ${+x.hits.toFixed(1)}`}`
+                    + `${x.refused ? ` (its own ${x.refused} refused by the target)` : ''} / `
                     + (x.window ? `${x.window.under} of ${x.window.hits}` : '-')).join(', ')}\n`
                   + `  (the model's presses and swings priced inside a control another of its casts landed - 'own': its hits land inside its own;\n`
                   + `  the window's rows on a target wearing ${m.statuses.join(', ') || 'one'}).\n`
