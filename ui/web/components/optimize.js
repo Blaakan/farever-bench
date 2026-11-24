@@ -31,6 +31,8 @@
 // of app.js.
 // ---------------------------------------------------------------------------
 
+import { withheldSummary } from './withheld.mjs';
+
 const App = window.App;
 
 const btn = document.getElementById('optimize-btn');
@@ -681,11 +683,13 @@ function renderUnmodelled(view) {
 }
 
 // The gear rows the search was NOT offered, and on what evidence. The catalog
-// withholds a row nothing in the install hands out and a row whose every copy
-// exists above the character's level; a filter nobody can see is a filter
-// nobody can check, so the answer names each one with the source reader's own
-// sentence. With a store the reader could not open nothing is withheld at all,
-// and that is said instead.
+// withholds a row nothing in the install hands out, a row whose id reads like
+// a dev/test row, a row with no name that nothing names (catalog.mjs withheld)
+// and a row whose every copy exists above the character's level; a filter
+// nobody can see is a filter nobody can check, so the answer counts each kind
+// in its own words (withheld.mjs) and names each row with the source reader's
+// own sentence. With a store the reader could not open no row is withheld for
+// want of a source - only a dev/test row can be - and that is said too.
 function renderWithheld(search) {
   const g = search?.gear;
   if (!g) return null;
@@ -698,13 +702,8 @@ function renderWithheld(search) {
       `${g.unread}, so no row could be shown to be unobtainable`));
     return det;
   }
-  const gone = list.filter((w) => w.kind === 'unreleased').length;
-  const high = list.length - gone;
-  const bits = [];
-  if (gone) bits.push(`${gone} nothing in this install hands out`);
-  if (high) bits.push(`${high} that only exist above this level`);
-  det.appendChild(el('summary', null,
-    `not offered to the search: ${list.length} gear ${list.length === 1 ? 'row' : 'rows'} (${bits.join(', ')})`));
+  det.appendChild(el('summary', null, `not offered to the search: ${withheldSummary(list)}`));
+  if (g.unread) det.appendChild(el('div', 'opt-note', `${g.unread}, so no other row could be shown to be unobtainable`));
   const ul = el('ul');
   for (const w of list) {
     ul.appendChild(el('li', null, `${w.name ?? w.id} - ${w.why}`));

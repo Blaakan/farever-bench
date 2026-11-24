@@ -15721,7 +15721,9 @@ if (on) try {
         '--pin', `weapon1=${pin.item.id}`, '--restarts', '1', '--lookahead', '0'],
       { encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
       const line = String(r.stdout).split('\n').find((l) => /^withheld: /.test(l)) ?? '';
-      const words = { unreleased: 'nothing in this install hands out', dev: 'whose id reads like a dev/test row', nameless: 'with no name (or a placeholder for one) that nothing names' };
+      // The words the UI's optimize panel counts them in too (withheld.mjs).
+      const { WITHHELD_WORDS } = await import('../ui/web/components/withheld.mjs');
+      const words = Object.fromEntries(['unreleased', 'dev', 'nameless'].map((k) => [k, WITHHELD_WORDS[k]]));
       const count = (k) => gone.filter((x) => x.kind === k).length;
       ok('bench optimize\'s withheld: line counts every row the catalog holds back, each kind in its words',
         r.status === 0 && line.startsWith(`withheld: ${gone.length} stat-bearing row${gone.length === 1 ? '' : 's'} - `)
@@ -15734,6 +15736,46 @@ if (on) try {
   } else {
     ok('with the level files or the bytecode unread, nothing is held back', cat.withheldItems().every((x) => x.kind === 'dev'), src.prefabs.why ?? src.code.why);
   }
+} catch (e) { crashed(e); }
+
+// --- what the UI's optimize result says of them --------------------------------
+// The optimize worker hands the result panel the gear rows the candidate lists
+// left out (ui/view.mjs withheldItems), each with its kind, and the panel counts
+// them by kind (ui/web/components/withheld.mjs) - it used to count every row
+// that was not "unreleased" as one "that only exist above this level", which
+// a dev/test or nameless row is not. Built here as the worker builds it.
+group('the UI\'s optimize result counts the rows the search was not offered by kind, in bench optimize\'s words - a dev/test or nameless row is never one that only exists above the level');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat } = eng;
+  const maxLevel = eng.ctx.consts.maxLevel;
+  const { withheldItems } = await import('../ui/view.mjs');
+  const { WITHHELD_WORDS, withheldSummary } = await import('../ui/web/components/withheld.mjs');
+  const kinds = new Set([...cat.withheldItems().map((x) => x.kind), 'unreleased', 'dev', 'nameless', 'level']);
+  ok('every kind the catalog holds a row back for, and the UI\'s own "level", has its words', [...kinds].every((k) => typeof WITHHELD_WORDS[k] === 'string' && WITHHELD_WORDS[k].length > 0),
+    [...kinds].filter((k) => !WITHHELD_WORDS[k]).join(', '));
+  ok('a list of every kind is counted kind by kind, and a kind the table does not know is counted under its own name, never as another',
+    withheldSummary([{ kind: 'dev' }, { kind: 'nameless' }, { kind: 'nameless' }, { kind: 'level' }, { kind: 'unreleased' }, { kind: 'novel' }])
+      === `6 gear rows (1 ${WITHHELD_WORDS.unreleased}, 1 ${WITHHELD_WORDS.dev}, 2 ${WITHHELD_WORDS.nameless}, 1 ${WITHHELD_WORDS.level}, 1 held back as "novel")`);
+  // Every class at the cap, the list the worker builds with includeUnreleased
+  // off (on build 26790459 a Warrior's holds Snowball_Test and Mace_Ice).
+  const said = [];
+  for (const c of cat.classes) {
+    const leftOut = new Map();
+    for (const [slotId, rows] of withheldItems(eng, { aptitude: c.aptitude, level: maxLevel })) {
+      for (const r of rows) {
+        const e = leftOut.get(r.item.id) ?? { id: r.item.id, kind: r.kind, slots: [] };
+        e.slots.push(slotId);
+        leftOut.set(r.item.id, e);
+      }
+    }
+    const list = [...leftOut.values()];
+    const n = (k) => list.filter((w) => w.kind === k).length;
+    const text = withheldSummary(list);
+    const right = text.startsWith(`${list.length} gear row`) && Object.keys(WITHHELD_WORDS).every((k) => (n(k) ? text.includes(`${n(k)} ${WITHHELD_WORDS[k]}`) : !text.includes(WITHHELD_WORDS[k])));
+    if (!right) said.push(`${c.unit}: ${text} ${JSON.stringify(Object.fromEntries(Object.keys(WITHHELD_WORDS).map((k) => [k, n(k)])))}`);
+  }
+  ok('for every class at the cap, the panel says how many of each kind - a dev/test or nameless row counted as itself, none as one above the level', said.length === 0, said.join(' | '));
 } catch (e) { crashed(e); }
 
 // --- what a merchant sells, as the client reads it ----------------------------
