@@ -21020,7 +21020,7 @@ if (on) try {
 // bodies as the baseline - every one SAME from then on, a verdict nobody
 // earned. A body never recorded is owed a re-read on another build, as a
 // CHANGED one is, and never counts as the same.
-group('drift: a citation written after the last --accept is unread on another build - listed, flagged in a re-anchor, and holding --accept until it is read');
+group('drift: a citation written after the last --accept is unread on another build - listed, flagged in a re-anchor, and holding --accept');
 if (on) try {
   // Two functions on a synthetic bytecode: `base` moves them, `k` changes a
   // constant in the second one's body.
@@ -21049,10 +21049,10 @@ if (on) try {
     const rep = drift.resolveCitations(B2, dir, { known: table }).report;
     ok('on another build than the table\'s it is unread; on the table\'s own build nothing is - the sentence was read against that very body',
       drift.unreadCitations(rep).map((c) => c.name).join() === 'computeDamage' && drift.unreadCitations(rep, { sameBoot: true }).length === 0);
-    const g = drift.acceptGate({ report: rep, withStale: true, unread: drift.unreadCitations(rep) });
+    const g = drift.acceptGate({ report: rep, withStale: true, neverRecorded: drift.neverRecordedBodies(drift.unreadCitations(rep), B2) });
     ok('--accept is refused for it, with --with-stale-citations too, and the refusal names the function',
       g.ok === false && /never recorded by an --accept/.test(g.reason) && g.reason.includes('x.Unit.computeDamage') && /--with-stale-citations does not defer them/.test(g.reason), g.reason);
-    ok('...where the same report with nothing unread is accepted under --with-stale-citations', drift.acceptGate({ report: rep, withStale: true, unread: [] }).ok === true);
+    ok('...where the same report with nothing unread is accepted under --with-stale-citations', drift.acceptGate({ report: rep, withStale: true, neverRecorded: [] }).ok === true);
     const plan = drift.planReanchor(B2, dir, { known: table });
     ok('the re-anchor rewrites its number like any move, and the edit says the body was never recorded',
       plan.edits.some((e) => e.from === 'computeDamage@101' && e.to === 'computeDamage@901' && e.unrecorded === true)
@@ -21062,7 +21062,7 @@ if (on) try {
     const cd = after.find((c) => c.name === 'computeDamage');
     ok('...and after the rewrite it is OK, still unrecorded, still unread, and --accept still refuses it',
       cd?.state === 'OK' && cd.cached === 901 && cd.unrecorded === true && drift.unreadCitations(after).length === 1
-        && drift.acceptGate({ report: after, unread: drift.unreadCitations(after) }).ok === false, JSON.stringify(cd));
+        && drift.acceptGate({ report: after, neverRecorded: drift.neverRecordedBodies(drift.unreadCitations(after), B2) }).ok === false, JSON.stringify(cd));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -21099,6 +21099,142 @@ if (on) try {
         && new RegExp(`^\\s+UNREAD\\s+${cited.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'm').test(a.stdout)
         && b.status === 0 && /predates body hashes/.test(bodies(b.stdout)) && !/never recorded/.test(bodies(b.stdout)) && !/^\s+UNREAD /m.test(b.stdout),
       `${bodies(a.stdout)}\n${bodies(b.stdout)}${String(a.stderr).slice(0, 200)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// That refusal had no way out. The table was recorded on a build nobody has a
+// copy of any more, so every build after it is "another build", no flag
+// deferred the refusal, and nothing in the tree records a re-read: no
+// acceptance, and so no release, could pass on any build again. A citation
+// never recorded is taken into an acceptance on the record instead, as a stale
+// one is: --with-unread-citations, the list written into the fingerprint, and
+// every later report naming each function as owed a re-read - the same body
+// since is never counted as "same as accepted" - until it is cited nowhere.
+group('drift: a citation never recorded is taken into an acceptance only on the record, and every later report names it until it is cited nowhere');
+if (on) try {
+  const mk = ({ base = 100, k = 7 } = {}) => {
+    const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+    const fn = (findex, ops) => ({ findex, type: 2, regs: [1], ops });
+    const functions = [fn(base, [{ op: 'Int', args: [0, 0] }, { op: 'Ret', args: [0] }]), fn(base + 1, [{ op: 'Int', args: [0, 1] }, { op: 'Ret', args: [0] }])];
+    return { version: 6, strings: [], ints: [3, k], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[base, 'x.Unit.guarded'], [base + 1, 'x.Unit.computeDamage']]), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  const A = mk(), B2 = mk({ base: 900, k: 8 }), B3 = mk({ base: 950, k: 9 });
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-taken-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100\n');
+    const table = drift.resolveCitations(A, dir).resolved;                                 // the --accept on A
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100 computeDamage@101\n// computeDamage@101 again\n');
+    const rep = drift.resolveCitations(B2, dir, { known: table }).report;
+    const nr = drift.neverRecordedBodies(drift.unreadCitations(rep), B2);
+    ok('one entry per function never recorded: its body on this build, none before, every citation of it',
+      nr.length === 1 && nr[0].qualified === 'x.Unit.computeDamage' && nr[0].shapeWas === null && nr[0].shapeNow === drift.bodyShape(B2, 901).shape
+        && nr[0].keys.join() === 'computeDamage@101' && nr[0].neverRecorded === true && nr[0].at.length === 2, JSON.stringify(nr));
+    const refused = drift.acceptGate({ report: rep, withStale: true, neverRecorded: nr });
+    ok('the gate refuses it, names it and the flag that takes it in, and calls the list neverRecorded - never `unread`',
+      refused.ok === false && refused.neverRecorded?.join() === 'x.Unit.computeDamage' && !('unread' in refused)
+        && /--with-unread-citations takes it in as it is, on the record/.test(refused.reason), JSON.stringify(refused));
+    // A sentence written on this build's number (OK, never recorded) was read
+    // against the body under it now; one written before the patch was not.
+    // The record cannot tell the two apart, and says only what it knows.
+    writeFileSync(join(dir, 'y.mjs'), '// computeDamage@901 written on this build\n');
+    const onThis = drift.resolveCitations(B2, dir, { known: table }).report.find((c) => c.name === 'computeDamage' && c.cached === 901);
+    const sayOnThis = drift.acceptGate({ report: [], neverRecorded: drift.neverRecordedBodies([onThis], B2) }).reason;
+    rmSync(join(dir, 'y.mjs'));
+    ok('the refusal says what the record knows - it holds no body for it - which is as true of a citation written on this build, never that nothing compared it',
+      onThis?.state === 'OK' && onThis.unrecorded === true && drift.unreadCitations([onThis]).length === 1
+        && /the table holds no body for it, so nothing on the record says which body the sentence was read against/.test(refused.reason) && /the table holds no body for it/.test(sayOnThis)
+        && !/nothing compared/.test(refused.reason + sayOnThis), `${refused.reason}\n${sayOnThis}`);
+    const both = drift.acceptGate({ report: rep, neverRecorded: nr });
+    ok('...and with the stale ones too, both reasons in one refusal, the never-recorded first',
+      both.ok === false && /never recorded by an --accept.*; and \d+ citations? (is|are) stale/.test(both.reason), both.reason);
+    const taken = drift.acceptGate({ report: rep, withStale: true, neverRecorded: nr, withUnread: true });
+    ok('--with-unread-citations takes it in: accepted, and the gate still names it', taken.ok === true && taken.neverRecorded?.join() === 'x.Unit.computeDamage', JSON.stringify(taken));
+    ok('...and defers nothing stale', drift.acceptGate({ report: rep, neverRecorded: nr, withUnread: true }).ok === false);
+    const list = drift.unreadRecord(nr, [], { at: '2026-11-24T00:00:00.000Z' });
+    ok('the acceptance writes it into the fingerprint with the body it was taken in at and the date',
+      JSON.stringify(list) === JSON.stringify([{ qualified: 'x.Unit.computeDamage', keys: ['computeDamage@101'], shape: nr[0].shapeNow, since: '2026-11-24T00:00:00.000Z' }]), JSON.stringify(list));
+    // The acceptance on B2 hashes its body like any other.
+    const fp = { at: '2026-11-24T00:00:00.000Z', citations: drift.resolveCitations(B2, dir, { known: table }).resolved, unreadCitations: list };
+    const rep2 = drift.resolveCitations(B2, dir, { known: fp.citations }).report;
+    const back = drift.acceptedUnread(fp, rep2);
+    ok('read back on that build: recorded now, so never-recorded no more, and still owed - its body the same as the one taken in, never "same as accepted" alone',
+      drift.unreadCitations(rep2).length === 0 && back.length === 1 && back[0].open === true && back[0].body === 'SAME' && back[0].since === fp.at
+        && back[0].keys.join() === 'computeDamage@101', JSON.stringify(back));
+    ok('...and it is no gap: the same build accepted again has nothing to rewrite for it', !drift.fingerprintGaps(fp, fp, { report: rep2 }).includes('unreadCitations'));
+    // The next patch moves it and changes its body; the re-anchor rewrites
+    // the number. Neither reads the sentence.
+    const rep3 = drift.resolveCitations(B3, dir, { known: fp.citations }).report;
+    ok('on the next build its body CHANGED, and it is still owed', drift.acceptedUnread(fp, rep3)[0]?.open === true && drift.acceptedUnread(fp, rep3)[0].body === 'CHANGED',
+      JSON.stringify(drift.acceptedUnread(fp, rep3)));
+    drift.applyReanchor(drift.planReanchor(B3, dir, { known: fp.citations }));
+    const rep4 = drift.resolveCitations(B3, dir, { known: fp.citations }).report;
+    const kept = drift.unreadRecord([], drift.acceptedUnread(fp, rep4), { at: '2026-12-01T00:00:00.000Z' });
+    ok('...and after the re-anchor rewrote its number it is still owed, and the next acceptance keeps it with its first date and the citation as written now',
+      kept.length === 1 && kept[0].since === fp.at && kept[0].keys.join() === 'computeDamage@951' && kept[0].shape === nr[0].shapeNow, JSON.stringify(kept));
+    // Cited nowhere any more: GONE, a gap, and dropped.
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@950\n');
+    const rep5 = drift.resolveCitations(B3, dir, { known: fp.citations }).report;
+    const gone = drift.acceptedUnread(fp, rep5);
+    ok('cited nowhere, it is GONE: a gap the next --accept fills by dropping it from the list',
+      gone[0]?.open === false && drift.fingerprintGaps(fp, fp, { report: rep5 }).includes('unreadCitations') && drift.unreadRecord([], gone).length === 0, JSON.stringify(gone));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+// ...and as the command does it, on a copy of the tree whose stored table is
+// this install's own, lacking one citation the source makes and recorded on
+// another boot: the plain --accept is refused and writes nothing, the flag
+// takes it in and writes the list, and every report after names it.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-taken-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const here = buildFingerprint(cdb, { code: readHlb(requireBoot([])), srcDir: citationRoots(dir) });
+    const text = readFileSync(join(dir, 'src', 'sources.mjs'), 'utf8');
+    const records = Object.values(here.citations ?? {});
+    const cited = Object.keys(here.citations ?? {}).find((k) => here.citations[k]?.shape && !here.citations[k].stub && !here.citations[k].anon && text.includes(k)
+      && records.filter((r) => r?.qualified === here.citations[k].qualified).length === 1);
+    const q = here.citations[cited]?.qualified;
+    const stored = { ...here, bootSha: 'a-boot-that-is-not-this-one', citations: Object.fromEntries(Object.entries(here.citations).filter(([k]) => k !== cited)) };
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(stored, null, 1) + '\n');
+    drift.syncAcceptedStamp(dir, stored);
+    const files = () => ['fingerprint.json', 'accepted-build.json'].map((f) => readFileSync(join(dir, 'model', f), 'utf8')).join('\n');
+    const before = files();
+    const update = (...flags) => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', ...flags, '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const refusal = (r) => String(r.stdout).split('\n').find((l) => /^Not accepted:/.test(l)) ?? '';
+    const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const a = update('--accept', '--with-stale-citations');
+    const listed = String(a.stdout).split('\n').find((l) => new RegExp(`^\\s+UNREAD\\s+${esc(cited)}`).test(l)) ?? '';
+    ok(`bench update --accept --with-stale-citations is refused while a citation is never recorded (${cited}), names its function, and writes neither the fingerprint nor the stamp`,
+      !!q && a.status === 1 && refusal(a).includes(q) && /never recorded by an --accept/.test(refusal(a)) && /--with-unread-citations/.test(refusal(a)) && files() === before,
+      `exit ${a.status}: ${refusal(a).slice(0, 400)}${String(a.stderr).slice(0, 300)}`);
+    ok('...and the report and the refusal say what the record knows of it, never that nothing compared it',
+      /the table holds no body for it, so nothing on the record says which body the sentence was read against/.test(listed)
+        && /nothing on the record says which body/.test(refusal(a)) && !/nothing compared/.test(listed + refusal(a)), `${listed}\n${refusal(a)}`);
+    const b = update('--accept', '--with-stale-citations', '--with-unread-citations');
+    const fp = JSON.parse(readFileSync(join(dir, 'model', 'fingerprint.json'), 'utf8'));
+    ok('--with-unread-citations takes it in: accepted, its body hashed, and the fingerprint lists it with the date',
+      b.status === 0 && /^Accepted: /m.test(b.stdout) && /on the record as taken in UNREAD/.test(b.stdout) && fp.bootSha === cdb.meta.bootSha
+        && typeof fp.citations?.[cited]?.shape === 'string' && fp.unreadCitations?.length === 1 && fp.unreadCitations[0].qualified === q && fp.unreadCitations[0].since === fp.at,
+      `exit ${b.status}: ${JSON.stringify(fp.unreadCitations)} ${String(b.stdout).split('\n').filter((l) => /Accepted|UNREAD|Not accepted/.test(l)).join(' | ').slice(0, 500)}${String(b.stderr).slice(0, 300)}`);
+    const c = update();
+    const bodies = String(c.stdout).split('\n').find((l) => /^\s+bodies /.test(l)) ?? '';
+    ok('the next report names it as taken in unread and owed a re-read, and never counts its body as "same as accepted" alone',
+      c.status === 0 && new RegExp(`^\\s+UNREAD\\s+${esc(q)}: taken into the acceptance of ${esc(String(fp.at).slice(0, 10))} unread`, 'm').test(c.stdout)
+        && !new RegExp(`^\\s+UNREAD\\s+${esc(cited)}`, 'm').test(c.stdout) && /the same as the body an acceptance took in unread/.test(bodies),
+      `${bodies}\n${String(c.stdout).split('\n').filter((l) => /UNREAD/.test(l)).join('\n').slice(0, 500)}`);
+    const d = update('--accept', '--with-stale-citations');
+    ok('...and an --accept after it is not refused for it a second time, and keeps it on the list',
+      d.status === 0 && !/Not accepted/.test(d.stdout) && JSON.parse(readFileSync(join(dir, 'model', 'fingerprint.json'), 'utf8')).unreadCitations?.some((x) => x.qualified === q),
+      `exit ${d.status}: ${String(d.stdout).split('\n').filter((l) => /accept|Accepted|Nothing/.test(l)).join(' | ').slice(0, 400)}`);
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }

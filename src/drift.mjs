@@ -899,9 +899,9 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
   // UNHASHED has two causes. A table that holds no shape at all predates
   // body hashes. One that holds shapes and none for this function is older
   // than the CITATION: written after the last --accept, its body was never
-  // recorded, and nothing ever compared it with the one its sentence read
-  // (`unrecorded`) - which on another build than the table's is a formula
-  // owed a re-read, never one that is the same (unreadCitations).
+  // recorded, and nothing on the record says which body its sentence was read
+  // against (`unrecorded`) - which on another build than the table's is a
+  // formula owed a re-read, never one that is the same (unreadCitations).
   const tableHasShapes = Object.values(known ?? {}).some((r) => r && typeof r === 'object' && r.shape);
   const classify = (entry, findex, rec) => {
     rec ??= storedByQualified.get(entry.qualified) ?? null;
@@ -1320,49 +1320,126 @@ export function staleCitations(report) {
 //               goes into the fingerprint so the deferral stays visible:
 //               every later `bench update` reads it back (deferredCitations)
 //               and says which of them are still owed.
-//   unread      (unreadCitations) a cited body nothing ever compared with the
-//               one its sentence read, on another build than the table's,
-//               blocks with no flag to defer it: the acceptance records this
-//               build's body as the baseline, and from then on the citation
-//               would read SAME - a verdict nobody earned.
-export function acceptGate({ report = [], codeError = null, against = false, withStale = false, levels = null, unread = [] } = {}) {
+//   never recorded (`neverRecorded`, neverRecordedBodies: one entry per
+//               function) a cited body the table holds none of, on another
+//               build than the table's: nothing on the record says which body
+//               its sentence was read against, and the acceptance records
+//               this build's as the baseline - from then on it would read
+//               SAME, a verdict nobody earned. It blocks, and --with-stale-
+//               citations does not defer it; --with-unread-citations
+//               (`withUnread`) takes it in on the record instead, as the stale
+//               ones are: the fingerprint lists it (unreadRecord), and every
+//               later `bench update` reads the list back (acceptedUnread) and
+//               names each function as owed a re-read.
+// Every reason that holds past the first three is given, joined, so one run
+// says all of what is left to do.
+export function acceptGate({ report = [], codeError = null, against = false, withStale = false, levels = null, neverRecorded = [], withUnread = false } = {}) {
   if (against) return { ok: false, stale: [], reason: '--accept cannot be combined with --against: the diff shown is against another copy of the data, not against the fingerprint being replaced' };
   if (codeError) return { ok: false, stale: [], reason: `the bytecode is unreadable (${codeError}), so the citation table cannot be recorded - fix the reader first` };
   if (levels?.was?.read && levels.now && !levels.now.read) {
     return { ok: false, stale: [], reason: `this install's level files cannot be read (${levels.now.why ?? 'no reason given'}) and the accepted build's were: accepting would replace their record with none, and what moved in them would never be listed - fix the reader first` };
   }
+  const reasons = [];
+  const fns = (neverRecorded ?? []).map((b) => b.qualified);
+  if (fns.length && !withUnread) {
+    const n = neverRecorded.reduce((s, b) => s + (b.keys?.length || 1), 0);
+    reasons.push(`${n} citation${n > 1 ? 's were' : ' was'} never recorded by an --accept, on another build than the one the table was recorded on `
+      + `(${fns.length} function${fns.length > 1 ? 's' : ''}: ${fns.slice(0, 6).join(', ')}${fns.length > 6 ? ', ...' : ''}): the table holds no body for ${n > 1 ? 'them' : 'it'}, so nothing on the record says which body ${n > 1 ? 'each sentence was' : 'the sentence was'} read against - `
+      + `\`bench update\` lists ${n > 1 ? 'them' : 'it'} as UNREAD; --with-unread-citations takes ${n > 1 ? 'them' : 'it'} in as ${n > 1 ? 'they are' : 'it is'}, on the record: the fingerprint lists ${n > 1 ? 'them' : 'it'}, and every later \`bench update\` names ${n > 1 ? 'each' : 'it'} as owed a re-read `
+      + '(--with-stale-citations does not defer them)');
+  }
   const stale = staleCitations(report);
-  let staleWhy = null;
   if (stale.length && !withStale) {
     const by = (st) => stale.filter((x) => x.state === st).length;
     const parts = ['MOVED', 'MISSING', 'SUSPECT', 'STUB', 'ANON'].filter((st) => by(st))
       .map((st) => `${by(st)} ${st === 'STUB' ? 'STUB with a stale number' : st === 'ANON' ? 'anonymous and stale' : st}`);
-    staleWhy = `${stale.length} citation${stale.length > 1 ? 's are' : ' is'} stale (${parts.join(', ')}): ${stale.slice(0, 8).map((x) => x.key).join(', ')}${stale.length > 8 ? ', ...' : ''}. `
+    reasons.push(`${stale.length} citation${stale.length > 1 ? 's are' : ' is'} stale (${parts.join(', ')}): ${stale.slice(0, 8).map((x) => x.key).join(', ')}${stale.length > 8 ? ', ...' : ''}. `
       + 'Run `bench update --reanchor` to see what can be rewritten mechanically and what needs a person, '
-      + 'or pass --with-stale-citations to accept anyway and have the list recorded in the fingerprint';
+      + 'or pass --with-stale-citations to accept anyway and have the list recorded in the fingerprint');
   }
-  if (unread?.length) {
-    const fns = [...new Set(unread.map((c) => c.qualified ?? `${c.name}@${c.cached}`))];
-    return { ok: false, stale, unread: fns,
-      reason: `${unread.length} citation${unread.length > 1 ? 's were' : ' was'} never recorded by an --accept, and this is another build than the one the table was recorded on: nothing compared the body under ${unread.length > 1 ? 'them' : 'it'} with the one the sentence read `
-        + `(${fns.length} function${fns.length > 1 ? 's' : ''}: ${fns.slice(0, 6).join(', ')}${fns.length > 6 ? ', ...' : ''}) - each is owed a re-read on this build before an acceptance records its body as the baseline; \`bench update\` lists them as UNREAD, and --with-stale-citations does not defer them`
-        + (staleWhy ? `; and ${staleWhy}` : '') };
-  }
-  if (staleWhy) return { ok: false, stale, reason: staleWhy };
-  return { ok: true, stale };
+  const facts = fns.length ? { neverRecorded: fns } : {};
+  if (reasons.length) return { ok: false, stale, reason: reasons.join('; and '), ...facts };
+  return { ok: true, stale, ...facts };
 }
 
-// The citations nothing ever compared: written after the last --accept, so
-// the table holds no body for them (`unrecorded`), and read on ANOTHER build
-// than the one that table was recorded on (`sameBoot` false) - the body under
-// each may differ from the one its sentence read, and nothing can say. Owed
-// a re-read, as a CHANGED body is; never "the same". On the build the table
-// was recorded on, a sentence written since was read against this very body,
-// and --accept records it. A stub or a citation that resolves nowhere is its
-// own case (STUB, MISSING), and a SUSPECT pick is not resolved at all.
+// The citations never recorded: written after the last --accept, so the
+// table holds no body for them (`unrecorded`), and read on ANOTHER build than
+// the one that table was recorded on (`sameBoot` false). Whether a sentence
+// was read against the body under it now - written on this build - or
+// against the accepted build's - written before the patch, its number since
+// re-anchored or not - the record cannot tell: only an acceptance hashes a
+// body, and none hashed these. Owed a re-read, as a CHANGED body is; never
+// "the same". On the build the table was recorded on there is one body to
+// have read, and --accept records it. A stub or a citation that resolves
+// nowhere is its own case (STUB, MISSING), and a SUSPECT pick is not resolved
+// at all.
 export function unreadCitations(report, { sameBoot = false } = {}) {
   if (sameBoot) return [];
   return (report ?? []).filter((c) => c.unrecorded && (c.state === 'OK' || c.state === 'MOVED') && !c.suspect);
+}
+
+// ...one entry per function, as a changed body is given one: a function cited
+// at several places is one formula to re-read. Its qualified name, the body it
+// has on this build (`shapeNow`, `opsNow`; `shapeWas` null - none was ever
+// recorded), every citation of it as written and where they sit, and whether
+// a user is told one of them.
+export function neverRecordedBodies(citations, code) {
+  const out = new Map();
+  for (const c of citations ?? []) {
+    if (!c.qualified) continue;
+    let e = out.get(c.qualified);
+    if (!e) {
+      const findex = c.now ?? c.cached;
+      const b = code ? bodyShape(code, findex) : null;
+      e = { qualified: c.qualified, findex, shapeWas: null, shapeNow: b?.shape ?? null, opsWas: null, opsNow: c.ops ?? b?.ops ?? null, keys: [], at: [], printed: false, neverRecorded: true };
+      out.set(c.qualified, e);
+    }
+    e.keys.push(`${c.name}@${c.cached}`);
+    for (const a of c.at ?? c.in ?? []) if (!e.at.includes(a)) e.at.push(a);
+    e.printed ||= !!c.printed;
+  }
+  return [...out.values()].sort((a, b) => (b.printed - a.printed) || a.qualified.localeCompare(b.qualified));
+}
+
+// The list an acceptance writes into the fingerprint (`unreadCitations`), as
+// --with-stale-citations writes its own: every function it takes in never
+// recorded (--with-unread-citations), with the body it was taken in at and
+// the date, and every one an earlier acceptance took in that is still cited
+// (acceptedUnread `open`), with its first date. The acceptance hashes their
+// bodies like any other; this list is what says nothing on the record
+// compared them with what their sentences read. Empty: nothing to write.
+export function unreadRecord(taken = [], carried = [], { at = null } = {}) {
+  const out = new Map();
+  for (const d of carried ?? []) {
+    if (d.open) out.set(d.qualified, { qualified: d.qualified, keys: d.keys, shape: d.shape ?? null, since: d.since ?? null });
+  }
+  for (const b of taken ?? []) {
+    if (!out.has(b.qualified)) out.set(b.qualified, { qualified: b.qualified, keys: b.keys, shape: b.shapeNow ?? null, since: at });
+  }
+  return [...out.values()].sort((a, b) => a.qualified.localeCompare(b.qualified));
+}
+
+// What became of the functions an earlier --accept --with-unread-citations
+// took in: each against today's report, by the function (a re-anchor rewrites
+// the number, never the name) - still cited (`open`: every citation of it as
+// written, where they sit, whether one is printed, and its body as the last
+// acceptance recorded it, SAME, or CHANGED since), or cited nowhere any more
+// (GONE: the next --accept drops it from the list). An open one stays owed a
+// re-read on every build: nothing on the record says it was read.
+export function acceptedUnread(stored, report) {
+  const list = Array.isArray(stored?.unreadCitations) ? stored.unreadCitations : [];
+  if (!list.length) return [];
+  return list.map((d) => {
+    const cites = (report ?? []).filter((c) => c.qualified === d.qualified && c.state !== 'MISSING');
+    const at = [];
+    for (const c of cites) for (const a of c.at ?? c.in ?? []) if (!at.includes(a)) at.push(a);
+    return {
+      qualified: d.qualified, since: d.since ?? stored.at ?? null, shape: d.shape ?? null,
+      keys: cites.map((c) => `${c.name}@${c.cached}`), at, printed: cites.some((c) => c.printed),
+      body: cites.some((c) => c.body === 'CHANGED') ? 'CHANGED' : cites[0]?.body ?? null, ops: cites[0]?.ops ?? null,
+      open: cites.length > 0,
+    };
+  });
 }
 
 // What became of the citations a previous --accept --with-stale-citations let
@@ -1406,6 +1483,9 @@ export function fingerprintGaps(stored, current, { report = null } = {}) {
   const strip = (t) => JSON.stringify(Object.fromEntries(Object.entries(t ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
   if (current?.citations && strip(stored?.citations) !== strip(current.citations)) gaps.push('citations');
   if (report && deferredCitations(stored, report).some((d) => !d.open)) gaps.push('staleCitations');
+  // ...and the list of what an acceptance took in unread, naming a function
+  // nothing cites any more.
+  if (report && acceptedUnread(stored, report).some((d) => !d.open)) gaps.push('unreadCitations');
   return gaps;
 }
 
@@ -1422,8 +1502,9 @@ export function fingerprintGaps(stored, current, { report = null } = {}) {
 //   ...on a body CHANGED, or one never recorded (`unrecorded`: cited after the
 //   last --accept)            the same, and the edit says so: the sentence
 //                             is owed a re-read, and --accept on another
-//                             build refuses a body nobody compared
-//                             (unreadCitations) - the rewrite only says
+//                             build refuses a body the table holds none of
+//                             unless --with-unread-citations takes it in on
+//                             the record (acceptGate) - the rewrite only says
 //                             where the function went
 //   STUB an --accept recorded at a number that was true
 //                             the number - the sentence was dealt with when
@@ -1516,9 +1597,9 @@ export function planReanchor(code, roots, { known = null, only = null, deferred 
         path: s.path, file: s.file, line: s.line, start: s.start, end: s.end, from: s.text, to,
         why: c.ambiguous ? `${c.qualified}, placed via ${c.via}` : c.qualified ?? c.via ?? 'the recorded body shape',
         // A body never recorded moves like any other - the name is the
-        // identity - and the edit says nobody compared it: the number is
-        // rewritten, the sentence is owed a re-read (unreadCitations), as one
-        // on a CHANGED body is.
+        // identity - and the edit says the table holds none of it: the number
+        // is rewritten, the sentence is owed a re-read (unreadCitations), as
+        // one on a CHANGED body is.
         body: c.body ?? null, ...(c.unrecorded ? { unrecorded: true } : {}), printed: s.printed,
       });
     }

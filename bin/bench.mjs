@@ -63,6 +63,7 @@ import { readDump, toLoadout, listCharacters, fromSnapshot } from '../src/invent
 import { requireGame, requireBoot } from '../src/lib/game.mjs';
 import { readHlb } from '../src/lib/hl.mjs';
 import { loadCdb, Cdb } from '../src/cdb.mjs';
+import { unreadCitations, neverRecordedBodies, unreadRecord, acceptedUnread } from '../src/drift.mjs';
 import {
   buildFingerprint, diffFingerprints, resolveCitations, workList, loadFingerprint, fingerprintPath,
   clusters, addedItemsByKind, citationRoots, captureChain,
@@ -72,7 +73,6 @@ import {
   deferredCitations, rowLines, fingerprintAgainst,
   installLevelsSha,
 } from '../src/drift.mjs';
-import { unreadCitations } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
 import { FLAGS, REPEATABLE, nearestFlags } from '../src/flags.mjs';
@@ -3618,6 +3618,7 @@ const commands = {
     const srcDir = fileURLToPath(new URL('../src', import.meta.url));
     const repoRoot = fileURLToPath(new URL('..', import.meta.url));
     const withStale = !!args.flags['with-stale-citations'];
+    const withUnread = !!args.flags['with-unread-citations'];
 
     // Refused before anything is computed: nothing below may tempt a write.
     if (args.flags.accept && args.flags.against) {
@@ -3666,10 +3667,17 @@ const commands = {
     const deferredList = committed?.staleCitations ?? null;
     const cites = code ? resolveCitations(code, roots, { known, deferred: deferredList }) : { resolved: {}, report: [], sites: [] };
     // The citations written since the table was recorded, on another build
-    // than the one it was recorded on: nothing compared their bodies.
+    // than the one it was recorded on: the table holds no body for them, so
+    // nothing on the record says which body each sentence was read against
+    // (`unreadCites`; one entry per function in `neverRecorded`) - and the
+    // functions an earlier acceptance took in so (`takenUnread`), still owed.
     const sameBoot = !!committed?.bootSha && committed.bootSha === cdb.meta.bootSha;
-    const unread = code ? unreadCitations(cites.report, { sameBoot }) : [];
-    const gate = acceptGate({ report: cites.report, codeError, withStale, levels: { was: committed?.prefabs ?? null, now: current.prefabs ?? null }, unread });
+    const unreadCites = code ? unreadCitations(cites.report, { sameBoot }) : [];
+    const neverRecorded = neverRecordedBodies(unreadCites, code);
+    const takenUnread = code ? acceptedUnread(committed, cites.report) : [];
+    const takenOpen = new Map(takenUnread.filter((d) => d.open).map((d) => [d.qualified, d]));
+    for (const c of cites.report) if (takenOpen.has(c.qualified)) c.acceptedUnread = { since: takenOpen.get(c.qualified).since };
+    const gate = acceptGate({ report: cites.report, codeError, withStale, levels: { was: committed?.prefabs ?? null, now: current.prefabs ?? null }, neverRecorded, withUnread });
     // What the last acceptance deferred, against what the source says today.
     const deferred = code ? deferredCitations(committed, cites.report) : [];
 
@@ -3687,7 +3695,7 @@ const commands = {
       for (const e of plan.edits) {
         console.log(`  ${`${e.file}:${e.line}`.padEnd(24)} ${e.from} -> ${e.to}  ${f.dim(e.why)}`
           + (e.body === 'CHANGED' ? f.warn('  BODY CHANGED since the accepted build - the number moves, the sentence still needs a re-read') : '')
-          + (e.unrecorded ? f.warn('  BODY NEVER RECORDED - cited after the last --accept, so nothing compared it with the body the sentence read; the number moves, the sentence still needs a re-read') : '')
+          + (e.unrecorded ? f.warn('  BODY NEVER RECORDED - cited after the last --accept, and the table holds no body for it: nothing on the record says which body the sentence was read against; the number moves, the sentence still needs a re-read') : '')
           + (e.printed ? f.warn('  [printed to the user]') : ''));
       }
       if (plan.manual.length) {
@@ -3786,6 +3794,10 @@ const commands = {
       // - listed one by one on another build (UNREAD below), as CHANGED is.
       const unhashed = rep.filter((c) => c.body === 'UNHASHED' && !c.unrecorded).length;
       const unrecorded = rep.filter((c) => c.unrecorded);
+      // A body an acceptance took in never recorded is hashed now, and the same
+      // body since is still not one anybody compared with the sentence: never
+      // counted as "same as accepted".
+      const takenSame = rep.filter((c) => c.body === 'SAME' && c.acceptedUnread).length;
       console.log(f.bold(`BYTECODE   HLB v${code.version}, ${code.functions.length} functions, ${code.natives.length} natives`));
       // The in-game half, from what the install itself recorded: did the
       // loader run on this boot, and was anything captured against it.
@@ -3797,16 +3809,18 @@ const commands = {
         + (ambiguous.length ? f.dim(`  (${ambiguous.length} of the moved names match several functions - each placed by the shift its nearest unambiguous neighbour measured`) + (suspect.length ? f.warn(`, ${suspect.length} SUSPECT`) : '') + f.dim(')') : ''));
       // What a findex cannot say: whether the function under the name is still
       // the function the sentence read.
-      console.log(f.dim(`  bodies   ${rep.filter((c) => c.body === 'SAME').length} same as accepted, ${changed.length} CHANGED, ${rep.filter((c) => c.body === 'STRIPPED').length} STRIPPED to a stub`
+      console.log(f.dim(`  bodies   ${rep.filter((c) => c.body === 'SAME' && !c.acceptedUnread).length} same as accepted, ${changed.length} CHANGED, ${rep.filter((c) => c.body === 'STRIPPED').length} STRIPPED to a stub`
+        + (takenSame ? `, ${takenSame} the same as the body an acceptance took in unread - nothing on the record compared it with what the sentence read (UNREAD below)` : '')
         + (unhashed ? `, ${unhashed} not comparable - the stored fingerprint predates body hashes, so MOVED says where a function is and nothing about what is in it; recorded on --accept` : '')
         + (!unrecorded.length ? ''
           : sameBoot ? `, ${unrecorded.length} cited since the last --accept and never recorded - --accept on this build records the body each sentence was read against`
-            : `, ${unrecorded.length} never recorded - cited after the last --accept, so nothing compared the body under them with the one the sentence read (${unread.length} UNREAD below, owed a re-read before --accept)`)));
+            : `, ${unrecorded.length} never recorded - cited after the last --accept, and the table holds no body for them: nothing on the record says which body each sentence was read against (${unreadCites.length} UNREAD below)`)));
       for (const c of moved.filter((x) => !x.suspect).slice(0, 20)) {
         console.log(`  MOVED    ${c.name}  @${c.cached} -> @${c.now}  ${f.dim(c.qualified ?? '')}`
           + (c.ambiguous || c.via ? f.dim(`  via ${c.via}`) : '')
           + (c.body === 'CHANGED' ? f.warn(`  BODY CHANGED (${c.opsWas ?? '?'} -> ${c.ops} ops)`) : '')
-          + (unread.includes(c) ? f.warn('  BODY NEVER RECORDED') : ''));
+          + (unreadCites.includes(c) ? f.warn('  BODY NEVER RECORDED') : '')
+          + (c.acceptedUnread ? f.warn('  BODY TAKEN IN UNREAD') : ''));
       }
       if (moved.length > 20) console.log(f.dim(`  ...and ${moved.length - 20} more moved (all in --json)`));
       for (const c of changed) {
@@ -3814,8 +3828,19 @@ const commands = {
       }
       // Listed whether or not --reanchor rewrote the number since: the rewrite
       // says where the function went, not that anyone read it.
-      for (const c of unread) {
-        console.log(f.warn(`  UNREAD   ${c.name}@${c.cached}${c.state === 'MOVED' ? ` -> @${c.now}` : ''} ${c.qualified}: never recorded by an --accept (${c.ops ?? '?'} ops on this build) - nothing says this is the body the sentence read; re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}`));
+      for (const c of unreadCites) {
+        console.log(f.warn(`  UNREAD   ${c.name}@${c.cached}${c.state === 'MOVED' ? ` -> @${c.now}` : ''} ${c.qualified}: never recorded by an --accept (${c.ops ?? '?'} ops on this build) - the table holds no body for it, so nothing on the record says which body the sentence was read against; re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}`));
+      }
+      // ...and what an acceptance took in so (--with-unread-citations): its
+      // body is on the record now, and that is all - listed on every build
+      // for as long as it is cited.
+      for (const d of takenUnread.filter((x) => x.open)) {
+        console.log(f.warn(`  UNREAD   ${d.qualified}: taken into the acceptance of ${String(d.since).slice(0, 10)} unread (--with-unread-citations)${d.body === 'CHANGED' ? ', and its body CHANGED since the last acceptance' : ''}`
+          + ` - nothing on the record says which body the sentence was read against; re-read the formula at ${d.at.slice(0, 4).join(', ')}`));
+      }
+      const goneUnread = takenUnread.filter((x) => !x.open);
+      if (goneUnread.length) {
+        console.log(f.dim(`  UNREAD   ${goneUnread.length} function${goneUnread.length === 1 ? '' : 's'} taken in unread ${goneUnread.length === 1 ? 'is' : 'are'} cited nowhere any more (${goneUnread.slice(0, 6).map((d) => d.qualified).join(', ')}${goneUnread.length > 6 ? ', ...' : ''}) - the next --accept drops ${goneUnread.length === 1 ? 'it' : 'them'} from the list`));
       }
       for (const c of stubs) {
         const at = (c.at ?? c.in ?? []).slice(0, 4).join(', ');
@@ -3848,7 +3873,7 @@ const commands = {
       for (const c of rep.filter((x) => x.name === 'fn' && x.state === 'OK' && x.twins?.length)) {
         console.log(f.dim(`  ANON     fn@${c.cached} lands on the body the fingerprint recorded - and so ${c.twins.length === 1 ? 'does' : 'do'} ${c.twins.map((x) => `fn@${x}`).join(', ')}, with no owner recorded to tell them apart; the written number is taken at its word (${(c.at ?? []).slice(0, 3).join(', ')})`));
       }
-      const printed = rep.filter((c) => c.printed && (c.state !== 'OK' || c.body === 'CHANGED' || unread.includes(c)));
+      const printed = rep.filter((c) => c.printed && (c.state !== 'OK' || c.body === 'CHANGED' || unreadCites.includes(c) || c.acceptedUnread));
       if (printed.length) console.log(f.warn(`  ${printed.length} of these sit in strings the bench PRINTS (an audit's why:), so a user is being told it: ${printed.map((c) => `${c.name}@${c.cached}`).join(', ')}`));
       // A deferral is put on the record so that it stays in view: what the
       // last --accept --with-stale-citations let through, and which of those
@@ -3885,6 +3910,10 @@ const commands = {
         return;
       }
       if (gate.stale.length) current.staleCitations = gate.stale;
+      // What it takes in never recorded, and what earlier ones took in so and
+      // is still cited: on the record, as the stale ones are (unreadRecord).
+      const unreadList = unreadRecord(neverRecorded, takenUnread, { at: current.at });
+      if (unreadList.length) current.unreadCitations = unreadList;
       writeFileSync(fingerprintPath(repoRoot), JSON.stringify(current, null, 1));
       syncAcceptedStamp(repoRoot, current);
       const kept = saveAcceptedRows(repoRoot, cdb);
@@ -3893,6 +3922,11 @@ const commands = {
         + f.dim(` Commit model/fingerprint.json and model/accepted-build.json with the work that justified accepting.`));
       console.log(f.dim(`  recorded ${Object.keys(current.citations ?? {}).length} citations with their body shapes, ${stubbed} of them annotated as server-only stubs`
         + (gate.stale.length ? `, and ${gate.stale.length} accepted STALE (--with-stale-citations): ${gate.stale.map((x) => x.key).join(', ')}` : '')));
+      if (unreadList.length) {
+        const earlier = unreadList.filter((d) => !neverRecorded.some((b) => b.qualified === d.qualified)).length;
+        console.log(f.warn(`  ${unreadList.length} function${unreadList.length === 1 ? '' : 's'} on the record as taken in UNREAD (--with-unread-citations: ${unreadList.length - earlier} now, ${earlier} from earlier acceptances) - `
+          + `${unreadList.slice(0, 6).map((d) => d.qualified).join(', ')}${unreadList.length > 6 ? ', ...' : ''}: every later \`bench update\` names each as owed a re-read`));
+      }
       console.log(f.dim(`  the accepted rows are kept in ${kept} (this machine only, never committed) so the next report can say what changed inside a row`));
     };
     if (diff.same) {
@@ -6443,7 +6477,9 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    on the record: every later run lists the ones still
                    owed), while a body cited since the last acceptance was
                    never recorded and this is another build (UNREAD: owed a
-                   re-read), and while this install's level files cannot be
+                   re-read; --with-unread-citations takes them in, on the
+                   record: every later run names them until they are cited
+                   nowhere), and while this install's level files cannot be
                    read and the accepted build's were; --json <file> dumps
                    the report; --against
                    <data.cdb or install dir> diffs the game data against an
