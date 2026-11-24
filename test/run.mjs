@@ -21459,6 +21459,30 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: --against an install reads the loader's column types off it ------
+// The fingerprint the model was accepted on records no loader column types,
+// and --against an install took them from it even with that install's
+// hlboot.dat read for the bodies: a new column type (the preview build's
+// TFormula) stayed unknown on the one path that could see it.
+group('drift: --against an install takes the loader\'s column types from that install\'s own bytecode, so a new column type is seen against a fingerprint that recorded none');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const NAMES = ['TId', 'TString', 'TBool', 'TInt', 'TFloat', 'TEnum', 'TRef', 'TImage', 'TList', 'TCustom', 'TFlags', 'TColor', 'TLayer', 'TFile', 'TTilePos', 'TTileLayer', 'TDynamic', 'TProperties', 'TGradient', 'TCurve', 'TGuid', 'TPolymorph'];
+  const loader = (names) => ({ types: [{ kind: 18, name: 'cdb.ColumnType', constructs: names.map((name) => ({ name })) }] });
+  const data = (tag) => new Cdb({ sheets: [{ name: 'skill', columns: [col('id', '0')], lines: [] }, { name: 'unit', columns: [col('id', '0')], lines: [] }], customTypes: [] }, { cdbSha: `loader-${tag}`, bootSha: null });
+  const committed = { ...buildFingerprint(data('accepted')), at: 'accepted' };
+  delete committed.columnTypes;
+  const now = { ...buildFingerprint(data('now')), columnTypes: [...NAMES, 'TFormula'] };
+  const withCode = drift.fingerprintAgainst(data('old'), committed, 'an old install (--against)', { code: loader(NAMES) });
+  const d = diffFingerprints(withCode, now);
+  ok('the install\'s own loader enum is the stored side\'s: the new TFormula is a column type that arrived',
+    withCode.columnTypes?.join() === NAMES.join() && d.columnTypes.unknown === false && d.columnTypes.added.join() === 'TFormula', JSON.stringify(d.columnTypes));
+  const w = workList(d, data('now'));
+  ok('...and a work item', w.some((x) => x.kind === 'loader-type-added' && x.id === 'TFormula' && x.needs === 'model'), JSON.stringify(w.filter((x) => /^loader-/.test(x.kind))));
+  ok('a bare data.cdb (no bytecode beside it) keeps the committed record, which here says nothing: unknown, not "none arrived"',
+    diffFingerprints(drift.fingerprintAgainst(data('old'), committed, 'a bare copy (--against)'), now).columnTypes.unknown === true);
+} catch (e) { crashed(e); }
+
 // --- drift: a step value is held to the reader that reads it -----------------
 // The data-shape guard took a var name for readable in every TDynamic step
 // column, citing damage.mjs skillVal - and damage.mjs reads a projectile

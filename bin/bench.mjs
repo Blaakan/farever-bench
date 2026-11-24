@@ -3653,8 +3653,9 @@ const commands = {
         try { oldCode = readHlb(join(p, 'hlboot.dat')); } catch (e) { oldCodeError = e.message; }
       }
       // The data of the old copy, and the code half of the committed
-      // fingerprint: an old data.cdb has no bytecode beside it.
-      stored = fingerprintAgainst(oldCdb, committed, `${p} (--against)`);
+      // fingerprint: an old data.cdb has no bytecode beside it. (An install
+      // folder's loader column types are its own bytecode's.)
+      stored = fingerprintAgainst(oldCdb, committed, `${p} (--against)`, { code: oldCode });
     } else if (committed) {
       const raw = loadAcceptedRows(repoRoot, committed.cdbSha);
       if (raw) oldCdb = new Cdb(raw, { game: acceptedRowsPath(repoRoot), cdbSha: raw.cdbSha, bootSha: null });

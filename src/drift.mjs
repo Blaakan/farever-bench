@@ -497,7 +497,12 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
 // sit beside it. An install folder has its own and they are read; a file
 // leaves the committed fingerprint's record to diff against, and says whose
 // it is (`prefabsSince`), as the code half does.
-export function fingerprintAgainst(oldCdb, committed, label) {
+//
+// The loader's column types are the bytecode's: an install folder's own
+// (`code`, its hlboot.dat) when it has one - the committed fingerprint of
+// the October 2026 acceptance recorded none, so against it a new column
+// type of the loader is seen only this way - else the committed record.
+export function fingerprintAgainst(oldCdb, committed, label, { code = null } = {}) {
   const fp = buildFingerprint(oldCdb);
   fp.at = label;
   if (committed?.code) fp.code = committed.code;
@@ -505,8 +510,9 @@ export function fingerprintAgainst(oldCdb, committed, label) {
     fp.prefabs = committed.prefabs;
     fp.prefabsSince = committed.at ?? 'the accepted build';
   }
-  // The loader's column types are the bytecode's too.
-  if (committed?.columnTypes) fp.columnTypes = committed.columnTypes;
+  const own = code ? columnTypesOf(code) : null;
+  if (own) fp.columnTypes = own;
+  else if (committed?.columnTypes) fp.columnTypes = committed.columnTypes;
   return fp;
 }
 
