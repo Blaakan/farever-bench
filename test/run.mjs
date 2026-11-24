@@ -13270,6 +13270,126 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- A roll is read one way, and one not read is never certain ------------------
+// ScriptBase.checkProba@6819 (build 26790459) is `Math.random() < p`. A patch
+// that moves a roll into a local, writes it as its number or as a way out
+// keeps the rule; one that adds to the local, or rolls on another row's var
+// or on an expression, is a chance these readers do not have. Every roll
+// reader reads it one way (skills.mjs `rollOf`): Nimble Fingers read such a
+// roll as every swing, Prosecutor's label and Life Current's income as 100%.
+group('a roll respelled with the same rule reads as the same roll, and one the readers cannot read is named, never certain');
+if (on) try {
+  const NF = 'Mage_Talent_NimbleFingers', P = 'Priest_Talent_Prosecutor', LC = 'Mage_Talent_LifeCurrent';
+  const ROLL = /if\s*\(\s*checkProba\s*\(\s*vars\.chance\s*\)\s*\)/;
+  const respelled = (to, ids = [NF, P, LC]) => {
+    const e = createEngine({ quiet: true });
+    for (const id of ids) {
+      const row = e.cdb.byId('skill').get(id);
+      const before = row.script;
+      row.script = row.script.replace(ROLL, to);
+      ok(`(the fixture respelled ${id}'s roll)`, row.script !== before);
+    }
+    return e;
+  };
+  const ref = createEngine({ quiet: true });
+  const vars = (id, r) => ref.combat.profile(id, r).vars;
+  const mage = (e) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    l.talents = { Mage_Talent_Chaincast: 1, [NF]: 2 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  // THE RULE KEPT: a local written once, the number itself, a way out.
+  const local = respelled('var chance = vars.chance;\n\t\tif (checkProba(chance))');
+  for (const r of [1, 2]) {
+    const [s] = local.plan.allWeaponSkillCdOf(NF, r);
+    ok(`Nimble Fingers' roll in a local reads as its var at ${r} point(s): ${vars(NF, r).chance}`,
+      s?.chance === vars(NF, r).chance && !s.unread, JSON.stringify(s));
+  }
+  ok('...and the tree labels it at that roll',
+    local.talents.readableValue(NF, 2).kind.includes(`${Math.round(vars(NF, 2).chance * 100)}% of the time`), local.talents.readableValue(NF, 2).kind);
+  ok('Prosecutor\'s roll in a local is labelled at its var', local.plan.cooldownGiftsOf(P, 2)[0]?.chance === vars(P, 2).chance,
+    JSON.stringify(local.plan.cooldownGiftsOf(P, 2)));
+  ok('Life Current\'s roll in a local is income at its var, at each point',
+    [1, 2].every((r) => { const g = local.plan.resourceGainsOf(LC, { rank: r }); return g.length === 1 && g[0].chance === vars(LC, r).chance; }),
+    JSON.stringify([1, 2].map((r) => local.plan.resourceGainsOf(LC, { rank: r }).map((g) => g.chance))));
+  {
+    const at = (e) => e.evaluate(mage(e), { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps;
+    const a = at(ref), b = at(local);
+    ok('...and a Mage holding it prices the same fight either way', Math.abs(a - b) < 1e-9, `${a} / ${b}`);
+  }
+  const lit = respelled(`if (checkProba(${vars(NF, 1).chance}))`, [NF]);
+  ok('a roll written as its number reads as that number at every point',
+    [1, 2].every((r) => lit.plan.allWeaponSkillCdOf(NF, r)[0]?.chance === vars(NF, 1).chance),
+    JSON.stringify([1, 2].map((r) => lit.plan.allWeaponSkillCdOf(NF, r))));
+  for (const [what, to] of [
+    ['a way out', 'if (!checkProba(vars.chance)) return;\n\t\tif (ctx.skill.isBaseAttack())'],
+    ['a way out in braces', 'if (!checkProba(vars.chance)) { return; }\n\t\tif (ctx.skill.isBaseAttack())'],
+  ]) {
+    const e = respelled(to, [NF]);
+    ok(`a roll written as ${what} in front of the call reads as the same roll`,
+      [1, 2].every((r) => e.plan.allWeaponSkillCdOf(NF, r)[0]?.chance === vars(NF, r).chance),
+      JSON.stringify([1, 2].map((r) => e.plan.allWeaponSkillCdOf(NF, r))));
+  }
+  {
+    const e = respelled('if (checkProba(vars.chance) && checkProba(0.5))', [NF]);
+    ok('two rolls in front of the call are two draws: their product',
+      [1, 2].every((r) => Math.abs((e.plan.allWeaponSkillCdOf(NF, r)[0]?.chance ?? -1) - vars(NF, r).chance * 0.5) < 1e-12),
+      JSON.stringify([1, 2].map((r) => e.plan.allWeaponSkillCdOf(NF, r))));
+  }
+  // THE RULE NOT READ: refused and named, never 100%.
+  for (const [what, to] of [
+    ['a local the hook adds to', 'var chance = vars.chance;\n\t\tvar tc = getSkill(Skill.Mage_Talent_TemporalCompression);\n\t\tif (tc != null)\n\t\t\tchance += tc.vars.chance;\n\t\tif (checkProba(chance))'],
+    ['another row\'s var', 'var tc = getSkill(Skill.Mage_Talent_TemporalCompression);\n\t\tif (tc != null && checkProba(tc.vars.chance))'],
+    ['an expression', 'if (checkProba(vars.chance * 2))'],
+    ['the other side of the roll', 'if (checkProba(vars.chance)) { } else'],
+  ]) {
+    const e = respelled(to);
+    const sites = e.plan.allWeaponSkillCdOf(NF, 2);
+    ok(`Nimble Fingers behind ${what} is not read as certain`, sites.length === 1 && !!sites[0].unread && sites[0].chance == null, JSON.stringify(sites));
+    const rot = e.plan.resolve(mage(e), 3);
+    ok(`...the fight prices no time for it and names the roll (${what})`,
+      !(rot.cdMutations ?? []).some((mu) => mu.host === NF)
+        && (rot.unmodelled ?? []).some((u) => u.id === NF && u.kind === 'conditional' && /checkProba|roll/.test(u.why)),
+      JSON.stringify((rot.unmodelled ?? []).filter((u) => u.id === NF)));
+    ok(`...the tree does not label the time (${what})`, !/every weapon skill/.test(e.talents.readableValue(NF, 2).kind), e.talents.readableValue(NF, 2).kind);
+    ok(`...Prosecutor's label claims no time at 100% (${what})`, !e.plan.cooldownGiftsOf(P, 2).some((g) => g.chance === 1),
+      JSON.stringify(e.plan.cooldownGiftsOf(P, 2)));
+    ok(`...and Life Current's income is not certain (${what})`, !e.plan.resourceGainsOf(LC, { rank: 2 }).some((g) => g.chance === 1),
+      JSON.stringify(e.plan.resourceGainsOf(LC, { rank: 2 })));
+  }
+  // The cooldown reader the fight files resets with (a status-hosted reset:
+  // Deadeye Focus, Bow_Craft_Passive -> Bow_Craft_Passive_Status.onStart).
+  {
+    const bow = (to) => {
+      const e = createEngine({ quiet: true });
+      const row = e.cdb.byId('skill').get('Bow_Craft_Passive');
+      const before = row.script;
+      row.script = row.script.replace(/checkProba\s*\(\s*vars\.chance\s*\)/, 'checkProba(chance)').replace(/if\s*\(\s*dmg\.isBaseAttack/, `${to}\n\tif( dmg.isBaseAttack`);
+      ok('(the fixture moved Deadeye Focus\'s roll into a local)', row.script !== before && /checkProba\(chance\)/.test(row.script));
+      const l = emptyLoadout(e.cat, 'Rogue', 25);
+      l.gear.Slot_Weapon1 = { item: 'Bow_Craft', rarity: 'Legendary', stars: 5 };
+      e.plan.pruneSelection(l);
+      const rot = e.plan.resolve(l, 1);
+      return { mu: (rot.cdMutations ?? []).find((x) => x.host === 'Bow_Craft_Passive') ?? null, said: (rot.unmodelled ?? []).filter((u) => u.id === 'Bow_Craft_Passive') };
+    };
+    const one = bow('var chance = vars.chance;');
+    ok('a reset rolled through a local is the row\'s roll', one.mu?.chance === vars('Bow_Craft_Passive', 1).chance, JSON.stringify(one.mu));
+    const two = bow('var chance = vars.chance;\n\tif (owner.isInCombat) chance += vars.chance;');
+    ok('...and one the hook adds to resets nothing and is named', !two.mu && two.said.some((u) => u.kind === 'conditional' && /checkProba\(chance\)/.test(u.why)),
+      JSON.stringify(two));
+  }
+  // A roll that is one whole alternative of an `||` is a floor, and says so:
+  // Rapid Assault, the first Raging Smash of a fight or 10% of them.
+  {
+    const ra = ref.plan.statusesOf('Warrior_Talent_Rapid_Assault', { rank: 1 }).applied.find((a) => a.status === 'Warrior_Talent_Enrage_Status');
+    ok('Rapid Assault: its roll at its var, said as a floor beside what else lands it',
+      ra?.trigger?.chance === vars('Warrior_Talent_Rapid_Assault', 1).chance && !ra.trigger.unread
+        && /inCombatCount == 0/.test(ra.trigger.why) && /floor/.test(ra.trigger.why), JSON.stringify(ra?.trigger));
+  }
+} catch (e) { crashed(e); }
+
 // --- Chrono Reset, a press whose payload is the other cooldowns ------------------
 // "Fully regenerates your Spark and resets the cooldowns of all your Weapon
 // Skills": its onStart hands every weapon skill a charge back, its rune
