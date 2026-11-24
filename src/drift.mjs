@@ -1656,7 +1656,11 @@ export function diffPrefabs(oldRec, newRec) {
 //                                              condition a purchase may now be
 //                                              held to)
 //   a currency offers ask for, new             model - and said premium when
-//                                              the cash shop's code names it
+//                                              the cash shop's code names it;
+//                                              one no offer asks for now: a note
+//   the stored record's premium currency, no   model, and it stays premium
+//   longer named premium (the read was lost)
+//   a premium read that names no currency      model, and no in-game buy item
 //   a merchant whose offers moved while its    model: a table it sells from, a
 //   lines did not                              sell price, a row level or a
 //                                              gate moved under it
@@ -1750,6 +1754,23 @@ export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
   for (const k of out.offerColumns.removed) {
     work('acquisition-offer-column', k, 'model', 'a nested sheet of a merchant\'s line is gone - check the shop reader (sources.mjs shopLines) still reads what the client reads');
   }
+  // THE PREMIUM CURRENCY IS STICKY. One the stored record marked premium
+  // stays premium: when the cash shop's code no longer names it, the read
+  // was lost, not the money - and every purchase waits on reading it again.
+  const premiumLost = Object.keys(oldA.currencies ?? {}).filter((c) => oldA.currencies[c] === 'premium' && newA.currencies?.[c] !== 'premium');
+  // What `bench update` prints of the read, whatever else moved.
+  out.premium = { read: newA.premiumRead ?? null, now: Object.keys(newA.currencies ?? {}).filter((c) => newA.currencies[c] === 'premium'), lost: premiumLost };
+  for (const c of premiumLost) {
+    work('acquisition-premium-lost', c, 'model', `${c} was the premium currency in the stored record and the cash shop's code no longer names it `
+      + '(st.Shop / st.$ShopBundle renamed or restructured): it stays premium; read the cash shop before any session plans a purchase');
+  }
+  // ...and a read that names no currency at all leaves none spendable: no
+  // in-game buy item is made below while it does not.
+  if (newA.premiumRead === false) {
+    work('acquisition-premium-unread', 'the premium currency', 'model', 'the cash shop\'s code names no currency on this build (st.Shop / st.$Shop / '
+      + 'st.$ShopBundle, read by name, load no item id), so no currency can be told from the premium one and none is spendable: read the cash shop, '
+      + 'and teach sources.mjs readCodeLiterals where it names its currency now, before any session plans a purchase');
+  }
   for (const k of out.currencies.added) {
     const premium = newA.currencies[k] === 'premium';
     work('acquisition-currency-added', k, 'model', premium
@@ -1757,15 +1778,25 @@ export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
       : `offers ask for a new currency (${newA.currencies[k]}) - read what earns it before a session plans to spend it`);
   }
   for (const k of out.currencies.changed) {
+    if (premiumLost.includes(k)) continue;
     work('acquisition-currency-changed', k, 'model', `${oldA.currencies[k]} -> ${newA.currencies[k]}`
       + (newA.currencies[k] === 'premium' ? ' - it is the cash shop\'s now: bought with money, never a budget' : ''));
+  }
+  for (const k of out.currencies.removed) {
+    if (premiumLost.includes(k)) continue;
+    work('acquisition-currency-removed', k, 'none', `no offer asks for ${k} (${oldA.currencies[k]}) any more`);
   }
   // Merchants: what each sells, item by item.
   if (out.levels) {
     const listed = new Set([...(prefabs?.shops?.added ?? []), ...(prefabs?.shops?.removed ?? []), ...(prefabs?.shops?.changed ?? [])].map((x) => x.key));
     const gateMoved = (k) => (oldA.gates?.[k] ?? null) !== (newA.gates?.[k] ?? null);
     const gear = new Set(Object.keys(rowsNow));
-    const mm = map(oldA.merchants, newA.merchants);
+    // An offer moved when its terms did (the hash): its marks follow the
+    // currencies' and the rows' own status, each an item of its own - a
+    // premium read that is lost re-marks every offer, and moves none.
+    const terms = (ms = {}) => Object.fromEntries(Object.entries(ms).map(([k, m]) => [k, Object.fromEntries(Object.entries(m ?? {}).map(([id, v]) => [id, String(v).slice(0, 12)]))]));
+    const termsWas = terms(oldA.merchants), termsNow = terms(newA.merchants);
+    const mm = map(termsWas, termsNow);
     out.merchants = { added: mm.added, removed: mm.removed, changed: [] };
     // A merchant that came or went is the level files' own item - unless
     // their record cannot say (the stored fingerprint holds none). A key
@@ -1785,7 +1816,7 @@ export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
       }
     }
     for (const k of mm.changed) {
-      const d = map(oldA.merchants[k], newA.merchants[k]);
+      const d = map(termsWas[k], termsNow[k]);
       out.merchants.changed.push({ key: k, added: d.added, removed: d.removed, changed: d.changed });
     }
     for (const c of out.merchants.changed) {
@@ -1804,18 +1835,28 @@ export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
     // nothing new, and a gate that opens does. Only an offer of a piece worn
     // in a slot counts (sources.mjs acquisitionPrint's "^": snap_gear shows
     // it at the level and rarity it arrived at - an augment is socketed, and
-    // snap_socket names it with neither), and never one priced in a premium
-    // currency ("!": bought with money).
+    // snap_socket names it with neither), and only one a planner may pay
+    // for: never one marked "!" (premium: bought with money) or "?" (a
+    // currency with no wallet in the data, or any while the premium read
+    // names nothing), and only in currencies earned on BOTH sides - a new or
+    // changed currency is model work first (the currency items above). None
+    // at all while the premium read names no currency.
     const isOpen = (A, k) => /^(Release|\(none\))$/.test(A.gates?.[k] ?? '');
-    const worn = (v) => /\^$/.test(String(v));
+    // An offer in the print: "<hash><marks>|<currencies>".
+    const offerOf = (v) => {
+      const [h, paid = ''] = String(v).split('|');
+      return { marks: h.slice(12), paid: paid ? paid.split('+') : [] };
+    };
+    const worn = (v) => offerOf(v).marks === '^';
+    const earnedBoth = (v) => offerOf(v).paid.every((c) => oldA.currencies?.[c] === 'earned' && newA.currencies?.[c] === 'earned');
     const before = new Set();
     for (const [k, offers] of Object.entries(oldA.merchants ?? {})) {
       if (isOpen(oldA, k)) for (const [id, v] of Object.entries(offers)) if (worn(v)) before.add(id.replace(/#\d+$/, ''));
     }
     const buyable = new Map();
-    for (const k of Object.keys(newA.merchants ?? {})) {
+    for (const k of newA.premiumRead === false ? [] : Object.keys(newA.merchants ?? {})) {
       if (!isOpen(newA, k)) continue;
-      const fresh = Object.entries(newA.merchants[k]).filter(([, v]) => worn(v))
+      const fresh = Object.entries(newA.merchants[k]).filter(([, v]) => worn(v) && earnedBoth(v))
         .map(([id]) => id.replace(/#\d+$/, '')).filter((id) => gear.has(id) && !before.has(id));
       if (!fresh.length) continue;
       const who = newA.names?.[k] ?? k;

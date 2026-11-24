@@ -518,10 +518,14 @@ export function worldLootTop(level, band, cap) {
  * @param levelFiles the level files as readPrefabRows returns them, to judge
  *                   in place of the install's own - a set of rows that is not
  *                   on disk (what a patch might ship); never cached
+ * @param code       what readCodeLiterals read off the bytecode, to judge in
+ *                   place of the install's own (a read a patch might lose -
+ *                   the cash shop renamed, say); never cached
  */
-export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
+export function buildSources(cdb, { server = 'live', levelFiles = null, code: codeAsGiven = null } = {}) {
   const key = (cdb.meta?.cdbSha ?? '') + '|' + (cdb.meta?.game ?? '') + '|' + server;
-  if (!levelFiles && cdb.meta?.cdbSha && graphCache.has(key)) return graphCache.get(key);
+  const cached = !levelFiles && !codeAsGiven && cdb.meta?.cdbSha;
+  if (cached && graphCache.has(key)) return graphCache.get(key);
 
   const tables = cdb.sheets.has('lootTable') ? cdb.byId('lootTable') : new Map();
   const items = cdb.byId('item');
@@ -532,7 +536,7 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
   // Loot table ids are faction and unit ids too (`Bee`, `Cleodora`), so a
   // literal can be a mention of something else entirely - which only ever
   // errs towards "unknown", the safe side.
-  const code = readCodeLiterals(cdb.meta?.game ?? null,
+  const code = codeAsGiven ?? readCodeLiterals(cdb.meta?.game ?? null,
     { lootTable: new Set(tables.keys()), item: new Set(items.keys()) });
   const prefabsAsRead = levelFiles ?? readPrefabRows(cdb.meta?.game ?? null, { named: code.paks });
 
@@ -1351,7 +1355,7 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
     shapes: () => [...shapes.values()],
     checkStatus,
   };
-  if (!levelFiles && cdb.meta?.cdbSha) graphCache.set(key, api);
+  if (cached) graphCache.set(key, api);
   return api;
 }
 
@@ -1620,24 +1624,57 @@ export const isDevRow = (id) => !/^TODO_/.test(String(id)) && DEV_ROW.test(Strin
  *                   the live server - whatever branch the install came from.
  * @param levelFiles level files to read in place of the install's
  *                   (buildSources)
+ * @param code       a bytecode read in place of the install's (buildSources)
  * @returns {read, branch, shapes[], offerColumns, merchants[], offers[],
  *           currencies[], items}
+ *   read        {levels, levelsWhy, code, codeWhy, premium {named[], by[],
+ *               why}} - `premium` is the read that marks a currency premium,
+ *               and why it named nothing when it did not
  *   shapes      {key, store, sheet, path, target, readAs, reviewed, refs, ids}
  *   merchants   {key, id, name, npc, file, placed, gate, offers, open}
  *   offers      {item, itemName, merchant, merchantName, price[{currency,
  *               name, amount, premium}] | null, defaultPrice, amount, line,
  *               via, conditions {reputation, other, unique, release},
- *               arrives, placed, open, why}
- *   currencies  {id, name, premium, premiumBy[], offers, earned}
- *   items       per stat-bearing row: {state, floor, ceiling, kinds[]}
+ *               arrives, placed, shadowed, open, spendable, why}
+ *   currencies  {id, name, premium, premiumBy[], offers, earned, spendable}
+ *   items       per stat-bearing row: {state, floor, ceiling, kinds[], augment?}
+ *
+ * WHAT A PLANNER MAY SPEND. `open` is the merchant's: placed, its gate open
+ * on the server judged, and the line the one a purchase uses. `earned` is
+ * the data's: the currency's item row states a wallet (`props.currency`, the
+ * cap a hero holds - Gold, DemonicSoul, Nightblood, BadgeOfGlory on build
+ * 26790459, and not ShopCurrency, CraftPoint or Experience). A currency is
+ * `spendable` when it is earned, not premium, AND the premium read named
+ * something - a read that named nothing cannot tell a premium currency from
+ * the rest, so then none is spendable. An offer is `spendable` when it is
+ * open and every currency of its price is. A session planner budgets from
+ * `spendable` and from nothing else: never the premium currency, never one
+ * a premium read could not rule out, never a price this build does not let
+ * the bench read.
  */
-export function acquisitionRecord(cdb, { branch = null, levelFiles = null } = {}) {
+export function acquisitionRecord(cdb, { branch = null, levelFiles = null, code: codeAsGiven = null } = {}) {
   const items = cdb.byId('item');
   const tables = cdb.sheets.has('lootTable') ? cdb.byId('lootTable') : new Map();
-  const code = readCodeLiterals(cdb.meta?.game ?? null, { lootTable: new Set(tables.keys()), item: new Set(items.keys()) });
+  const code = codeAsGiven ?? readCodeLiterals(cdb.meta?.game ?? null, { lootTable: new Set(tables.keys()), item: new Set(items.keys()) });
   const placed = serverBranchOf(code.serverBranch ?? null, branch);
   const server = placed ?? 'live';
-  const src = buildSources(cdb, { server, levelFiles });
+  const src = buildSources(cdb, { server, levelFiles, code: codeAsGiven });
+  // THE PREMIUM READ (readCodeLiterals): a currency is premium when a function
+  // of the cash shop (st/Shop.hx - st.Shop, st.$Shop, st.$ShopBundle) loads its
+  // id by literal, ShopCurrency ("Spark Coin") on build 26790459, through
+  // st.Shop.getCurrencyName@10604 and st.$ShopBundle.createFromOffer@10681.
+  // A patch can lose that read - the cash shop renamed or restructured (st.Shop
+  // went from 45 methods on build 25632706 to 58 on 26790459) - and then it
+  // names nothing: said, and no currency is spendable until it names one.
+  const premiumNamed = [...(code.premium?.keys() ?? [])].sort();
+  const premiumRead = {
+    named: premiumNamed,
+    by: [...new Set([...(code.premium?.values() ?? [])].flat())].sort(),
+    why: premiumNamed.length ? null
+      : !code.read ? `the bytecode was not read (${code.why}), so no currency can be marked premium - read st.Shop before any purchase is planned`
+        : 'no function of the cash shop (st.Shop, st.$Shop, st.$ShopBundle, by name) loads an item id on this build: its classes may have been renamed or restructured, so no currency can be marked premium - read st.Shop before any purchase is planned',
+  };
+  const spendableCurrency = (id) => id != null && !!items.get(id)?.props?.currency && !src.premium(id) && premiumNamed.length > 0;
   const nameOf = (sheet, id) => {
     const r = cdb.sheets.has(sheet) ? cdb.byId(sheet).get(id) : null;
     return r?.texts?.name ?? r?.name ?? id;
@@ -1678,6 +1715,8 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null } = {}
     // A later line for an item the merchant already sells is never bought on
     // its own terms (shopLines): shown, and not open.
     placed: s.placed, shadowed: !!s.shadowed, open: !!(s.placed && s.gate?.open && !s.shadowed),
+    // Open, and paid only in currencies a planner may spend (see above).
+    spendable: !!(s.placed && s.gate?.open && !s.shadowed) && !!s.price?.length && s.price.every((c) => spendableCurrency(c.kind)),
     why: s.shadowed ? `${s.name ?? s.id} sells it on an earlier line, and the purchase uses its first line (ent.Element.getBuyTransaction@7643 ops 16-39)`
       : s.placed && s.gate?.open ? src.offerWords(s) : !s.placed ? `${s.name ?? s.id} sells it in ${s.file}, and no level places that prefab` : `${s.name ?? s.id} sells it, and that merchant is ${src.gateWords(s.gate)}`,
   }));
@@ -1696,7 +1735,7 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null } = {}
   const currencies = new Map();
   const currency = (id) => currencies.get(id) ?? currencies.set(id, {
     id, name: nameOf('item', id), premium: src.premium(id), premiumBy: code.premium?.get(id) ?? [],
-    offers: 0, earned: !!items.get(id)?.props?.currency,
+    offers: 0, earned: !!items.get(id)?.props?.currency, spendable: spendableCurrency(id),
   }).get(id);
   for (const o of offers) for (const c of o.price ?? []) if (c.currency != null) currency(c.currency).offers++;
   for (const id of code.premium?.keys() ?? []) currency(id);
@@ -1724,7 +1763,13 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null } = {}
     };
   }
   return {
-    read: { levels: src.prefabs.read, levelsWhy: src.prefabs.read ? null : src.prefabs.why, code: src.code.read, codeWhy: src.code.read ? null : src.code.why },
+    // The reader's version (acquisitionPrint): a record saved as JSON says
+    // which reader wrote it.
+    v: ACQUISITION_VERSION,
+    read: {
+      levels: src.prefabs.read, levelsWhy: src.prefabs.read ? null : src.prefabs.why, code: src.code.read, codeWhy: src.code.read ? null : src.code.why,
+      premium: premiumRead,
+    },
     branch: {
       asked: branch, server, rule: code.serverBranch ?? null,
       why: placed == null ? `"${branch}" could not be placed on a server - the bytecode's branch rule is unread (${code.read ? `no $Main.getServerBranch this reader can follow` : code.why}) - so the live server is judged` : null,
@@ -1742,7 +1787,11 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null } = {}
 // stat-bearing row by its state, levels and source kinds. `v` is the
 // version of this reader: a record another version wrote is not diffed
 // (what moved would be the reader, not the game). 2: custom-type and
-// dynamic columns are walked too (a v1 record would read their shapes as new).
+// dynamic columns are walked too (a v1 record would read their shapes as
+// new), an offer's hash holds ids and numbers only, each offer is marked
+// (below) with the currencies it asks for, and the premium read is kept. A
+// record (acquisitionRecord, `bench shops --json`) carries the version of the
+// reader that wrote it; one with none was written by the first.
 const ACQUISITION_VERSION = 2;
 export function acquisitionPrint(rec) {
   if (!rec) return null;
@@ -1751,6 +1800,8 @@ export function acquisitionPrint(rec) {
   for (const s of rec.shapes) shapes[s.key] = `${s.readAs}${s.reviewed ? '' : ' (unreviewed)'}:${s.ids}`;
   const offerColumns = {};
   for (const [name, c] of Object.entries(rec.offerColumns)) offerColumns[name] = c.cols;
+  // The currencies a planner may spend (acquisitionRecord's `spendable`).
+  const spendable = new Set(rec.currencies.filter((c) => c.spendable).map((c) => c.id));
   const merchants = {}, names = {};
   for (const o of rec.offers) {
     const m = merchants[o.merchant] ??= {};
@@ -1765,13 +1816,20 @@ export function acquisitionPrint(rec) {
     //        and whatever the server gives a row it imports with none (ops
     //        96-103). An augment is socketed: snap_socket names it with no
     //        level or rarity, so no log shows what a purchase made of it.
-    //   "!"  priced in a premium currency.
+    //   "!"  priced in a premium currency;
+    //   "?"  priced in a currency nobody may budget - one with no wallet in
+    //        the data, or any while the premium read names nothing - or at
+    //        a price this build does not let the bench read.
+    // And after a "|", the ids of the currencies it asks for: the drift diff
+    // holds an offer to what each was on the stored side too.
     const rep = o.conditions.reputation;
+    const price = o.price ?? [];
     m[k] = short(JSON.stringify([o.price ? o.price.map((c) => [c.currency, c.amount]) : null, o.amount, o.line, o.via,
       [rep ? [rep.faction, rep.level] : null, o.conditions.other, o.conditions.unique, o.conditions.release],
       o.arrives.level, o.placed, ...(o.shadowed ? ['shadowed'] : [])]))
       + (rec.items[o.item] && !rec.items[o.item].augment ? '^' : '')
-      + ((o.price ?? []).some((c) => c.premium) ? '!' : '');
+      + (price.some((c) => c.premium) ? '!' : !price.length || !price.every((c) => c.currency != null && spendable.has(c.currency)) ? '?' : '')
+      + `|${price.map((c) => c.currency).filter((c) => c != null).join('+')}`;
   }
   for (const m of rec.merchants) if (m.name) names[m.key] = m.name;
   const currencies = {};
@@ -1785,8 +1843,11 @@ export function acquisitionPrint(rec) {
   }
   for (const way of Object.keys(items)) items[way] = items[way].split(' ').sort().join(' ');
   return {
-    v: ACQUISITION_VERSION,
+    v: rec.v ?? 1,
     read: { levels: rec.read.levels, code: rec.read.code },
+    // Whether the premium read named a currency (null: a record that does
+    // not say) - with none named, no currency is spendable.
+    premiumRead: rec.read.premium ? rec.read.premium.named.length > 0 : null,
     server: rec.branch.server,
     shapes: sorted(shapes), offerColumns: sorted(offerColumns),
     merchants: sorted(Object.fromEntries(Object.entries(merchants).map(([k, v]) => [k, sorted(v)]))),

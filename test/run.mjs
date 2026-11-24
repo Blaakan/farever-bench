@@ -15929,7 +15929,7 @@ if (on) try {
       const prec = acquisitionRecord(cdb, { levelFiles: { ...asRead, rows: [...asRead.rows, prow] } });
       const offer = prec.offers.find((o) => o.merchant === 'element:SynthPremium');
       ok('...and an offer priced in it says so, and is marked in the drift record', offer?.price?.[0]?.premium === true && /premium: bought with money/.test(offer.why)
-        && acquisitionPrint(prec).merchants['element:SynthPremium']?.[anyItem]?.endsWith('!'), JSON.stringify(offer));
+        && /^[0-9a-f]{12}\^?!\|/.test(acquisitionPrint(prec).merchants['element:SynthPremium']?.[anyItem] ?? '') && offer.spendable === false, JSON.stringify(offer));
     }
 
     // BETA, by the server asked.
@@ -23018,7 +23018,9 @@ if (on) try {
   const { acquisitionPrintOf, acquisitionRecord, referenceSheets } = await import('../src/sources.mjs');
   const real = acquisitionPrintOf(cdb);
   ok('this install\'s record is kept by version, with what it could read', real?.v >= 1 && real.read && typeof real.shapes === 'object', JSON.stringify(real?.read));
-  ok('...and holds no price: an offer is a hash', Object.values(real.merchants ?? {}).every((m) => Object.values(m).every((v) => /^[0-9a-f]{12}\^?!?$/.test(v))));
+  // "<hash><marks>|<currencies>": "^" worn in a slot, "!" premium, "?" a
+  // currency nobody may budget - and the ids of what it is paid in.
+  ok('...and holds no price: an offer is a hash, its marks and the ids it is paid in', Object.values(real.merchants ?? {}).every((m) => Object.values(m).every((v) => /^[0-9a-f]{12}\^?[!?]?\|[^|]*$/.test(v))));
   const fp = { ...buildFingerprint(cdb), acquisition: real };
   ok('buildFingerprint records it', !!buildFingerprint(cdb).acquisition?.shapes);
   const copy = () => JSON.parse(JSON.stringify(real));
@@ -23082,7 +23084,7 @@ if (on) try {
   // open merchant sold before: in-game, one item per merchant by name -
   // never for an offer priced in a premium currency ("!").
   const openKey = (A, k) => /^(Release|\(none\))$/.test(A.gates[k] ?? '');
-  const worn = (v) => /\^$/.test(v);
+  const worn = (v) => /^[0-9a-f]{12}\^(\||$)/.test(v);
   const buyableNow = new Set(Object.entries(real.merchants).filter(([k]) => openKey(real, k))
     .flatMap(([, m]) => Object.entries(m).filter(([, v]) => worn(v)).map(([id]) => id.replace(/#\d+$/, ''))));
   const gearIds = Object.values(real.items).join(' ').split(' ').filter((id) => id && !buyableNow.has(id)).slice(0, 3);
@@ -23142,8 +23144,8 @@ if (on) try {
   const augOffer = recNow.offers.find((o) => recNow.items[o.item]?.augment);
   const wornOffer = recNow.offers.find((o) => recNow.items[o.item] && !recNow.items[o.item].augment);
   const markOf = (o) => Object.entries(printNow.merchants[o.merchant] ?? {}).find(([id]) => id.replace(/#\d+$/, '') === o.item)?.[1] ?? '';
-  ok('the record marks an offer of a piece worn in a slot with "^", and an augment\'s without', !!wornOffer && /\^!?$/.test(markOf(wornOffer))
-    && (!augOffer || !/\^/.test(markOf(augOffer))), JSON.stringify([wornOffer?.item, markOf(wornOffer ?? {}), augOffer?.item, augOffer ? markOf(augOffer) : null]));
+  ok('the record marks an offer of a piece worn in a slot with "^", and an augment\'s without', !!wornOffer && /^[0-9a-f]{12}\^/.test(markOf(wornOffer))
+    && (!augOffer || !/^[0-9a-f]{12}\^/.test(markOf(augOffer))), JSON.stringify([wornOffer?.item, markOf(wornOffer ?? {}), augOffer?.item, augOffer ? markOf(augOffer) : null]));
 
   // Rows obtained otherwise, grouped by the move.
   const rows = copy();
@@ -23242,6 +23244,108 @@ if (on) try {
   ok('...so its change is a note that says the source reader walks it, and a sheet nothing reads keeps "nothing in the bench reads"',
     notes.length === others.length && notes.every((w) => w.needs === 'none' && (walkedHere.includes(w.id) ? /sources\.mjs walks it/.test(w.why) && !/nothing in the bench reads changed/.test(w.why)
       : /nothing in the bench reads/.test(w.why))), JSON.stringify(notes.map((w) => [w.id, w.why.slice(0, 50)])));
+} catch (e) { crashed(e); }
+
+// --- the premium currency, whatever happens to the read that marks it ----------
+// A currency is premium because the cash shop's code names it (sources.mjs
+// readCodeLiterals, by the classes' names): a patch that renames or
+// restructures the cash shop loses that read, and with it the one mark that
+// keeps money out of a plan. So the stored record's premium currency stays
+// premium, a read that names nothing holds every buy item back, and gear is a
+// buy item only in currencies earned on both sides - a new or changed one is
+// model work first.
+group('drift: the premium currency stays premium when the read that marks it is lost, and gear is a buy item only in currencies a plan may spend');
+if (on) try {
+  const { acquisitionPrintOf, acquisitionRecord, acquisitionPrint, readCodeLiterals } = await import('../src/sources.mjs');
+  const real = acquisitionPrintOf(cdb);
+  const premiumIds = Object.keys(real?.currencies ?? {}).filter((c) => real.currencies[c] === 'premium');
+  const earnedIds = Object.keys(real?.currencies ?? {}).filter((c) => real.currencies[c] === 'earned');
+  ok('premise: this install\'s record names a premium currency and an earned one, and its premium read named something',
+    premiumIds.length > 0 && earnedIds.length > 0 && real.premiumRead === true, JSON.stringify([real?.currencies, real?.premiumRead]));
+  if (premiumIds.length && earnedIds.length) {
+    const fp = { ...buildFingerprint(cdb), acquisition: real };
+    const copy = (p = real) => JSON.parse(JSON.stringify(p));
+    const diffOf = (a, b) => diffFingerprints({ ...fp, acquisition: a }, { ...fp, acquisition: b }).acquisition;
+    const kinds = (d) => d.work.map((w) => `${w.needs} ${w.kind} ${w.id}`);
+    // A piece worn in a slot ("^") no open merchant sells now, sold by a new
+    // open merchant at a price `value` (marks and currencies, as the print has them).
+    const worn = (v) => /^[0-9a-f]{12}\^(\||$)/.test(v);
+    const sold = new Set(Object.entries(real.merchants).filter(([k]) => /^(Release|\(none\))$/.test(real.gates[k] ?? ''))
+      .flatMap(([, m]) => Object.entries(m).filter(([, v]) => worn(v)).map(([id]) => id.replace(/#\d+$/, ''))));
+    const piece = Object.values(real.items).join(' ').split(' ').find((id) => id && !sold.has(id));
+    const selling = (base, value) => {
+      const p = copy(base);
+      p.merchants['element:SynthArmourer'] = { [piece]: value };
+      p.gates['element:SynthArmourer'] = 'Release';
+      p.names['element:SynthArmourer'] = 'Synthetic armourer';
+      return p;
+    };
+    const P = premiumIds[0];
+    const E = earnedIds.includes('Gold') ? 'Gold' : earnedIds[0];
+    const buys = (d) => d.work.filter((w) => w.needs === 'in-game');
+
+    // The read lost on the new side: the currency is named premium no more.
+    const lostNew = selling(real, `aaaaaaaaaaaa^?|${P}`);
+    lostNew.currencies[P] = 'other';
+    lostNew.premiumRead = false;
+    const d1 = diffOf(real, lostNew);
+    ok('the read lost on the new side: no buy item, and the currency stays premium - a model item says the read was lost',
+      buys(d1).length === 0 && d1.work.some((w) => w.kind === 'acquisition-premium-lost' && w.id === P && w.needs === 'model' && /stays premium/.test(w.why))
+        && d1.work.some((w) => w.kind === 'acquisition-premium-unread' && w.needs === 'model') && !d1.work.some((w) => w.kind === 'acquisition-currency-changed' && w.id === P),
+      JSON.stringify(kinds(d1)));
+    // ...on both sides: nothing to stay premium, and still no buy item.
+    const lostOld = copy();
+    lostOld.premiumRead = false;
+    for (const c of premiumIds) delete lostOld.currencies[c];
+    const lostBoth = selling(lostOld, `aaaaaaaaaaaa^?|${P}`);
+    lostBoth.currencies[P] = 'other';
+    const d2 = diffOf(lostOld, lostBoth);
+    ok('the read lost on both sides: no buy item, and a model item says no currency can be told from the premium one',
+      buys(d2).length === 0 && d2.work.some((w) => w.kind === 'acquisition-premium-unread' && w.needs === 'model'), JSON.stringify(kinds(d2)));
+    // A new currency with no wallet in the data - an item row of type
+    // Currency with no props.currency, as CraftPoint on build 26790459.
+    const noWallet = [...cdb.byId('item').values()].find((i) => i.type === 'Currency' && !i.props?.currency && !(i.id in real.currencies))?.id ?? 'Synthetic_Token';
+    const nw = selling(real, `aaaaaaaaaaaa^?|${noWallet}`);
+    nw.currencies[noWallet] = 'other';
+    const d3 = diffOf(real, nw);
+    ok('gear for a new currency with no wallet: no buy item, and the currency is model work', buys(d3).length === 0
+      && d3.work.some((w) => w.kind === 'acquisition-currency-added' && w.id === noWallet && w.needs === 'model'), `${noWallet}: ${JSON.stringify(kinds(d3))}`);
+    // ...and one that gains a wallet: earned now, not before - model first.
+    const walleted = copy(nw);
+    walleted.currencies[noWallet] = 'earned';
+    walleted.merchants['element:SynthArmourer'][piece] = `aaaaaaaaaaaa^|${noWallet}`;
+    const d3b = diffOf(nw, walleted);
+    ok('...and gear for a currency earned now and not before: no buy item, the currency is model work', buys(d3b).length === 0
+      && d3b.work.some((w) => w.kind === 'acquisition-currency-changed' && w.id === noWallet && w.needs === 'model'), JSON.stringify(kinds(d3b)));
+    // The control: gear for a currency earned on both sides.
+    const d4 = diffOf(real, selling(real, `aaaaaaaaaaaa^|${E}`));
+    ok('the control: gear for a currency earned on both sides is one in-game buy item', buys(d4).length === 1 && buys(d4)[0].kind === 'acquisition-gear-buyable',
+      JSON.stringify(kinds(d4)));
+
+    // The RECORD with the read lost: the install's own bytecode read, with no
+    // function of the cash shop naming anything.
+    const items = cdb.byId('item'), tables = cdb.byId('lootTable');
+    const codeRead = readCodeLiterals(cdb.meta.game, { lootTable: new Set(tables.keys()), item: new Set(items.keys()) });
+    if (codeRead.read) {
+      const lost = acquisitionRecord(cdb, { code: { ...codeRead, premium: new Map() } });
+      ok('a record whose premium read names nothing says so and why, marks no currency premium, and leaves nothing spendable',
+        lost.read.premium.named.length === 0 && /renamed or restructured/.test(lost.read.premium.why)
+          && lost.currencies.every((c) => !c.premium && !c.spendable) && lost.offers.every((o) => !o.spendable), JSON.stringify(lost.read.premium));
+      const lp = acquisitionPrint(lost);
+      ok('...its print says the read named nothing, and marks every offer "?"', lp.premiumRead === false
+        && Object.values(lp.merchants).every((m) => Object.values(m).every((v) => /^[0-9a-f]{12}\^?\?\|/.test(v))));
+      const ld = diffOf(real, lp);
+      ok('...and against the record that had the read, it is the premium currency lost, with no buy item - and no offer moved, only its marks',
+        ld.work.some((w) => w.kind === 'acquisition-premium-lost' && w.id === P) && buys(ld).length === 0 && ld.merchants.changed.length === 0
+          && !ld.work.some((w) => w.kind === 'acquisition-offers-moved'), JSON.stringify(kinds(ld).slice(0, 8)));
+      const rec = acquisitionRecord(cdb);
+      const spendable = new Map(rec.currencies.map((c) => [c.id, c.spendable]));
+      ok('with the read intact, a currency is spendable when it is earned and not premium, and an offer when it is open and paid in those alone',
+        rec.read.premium.named.includes(P) && rec.currencies.every((c) => c.spendable === (c.earned && !c.premium))
+          && rec.offers.every((o) => o.spendable === (o.open && !!o.price?.length && o.price.every((c) => spendable.get(c.currency) === true))),
+        JSON.stringify(rec.currencies.map((c) => [c.id, c.earned, c.premium, c.spendable])));
+    }
+  }
 } catch (e) { crashed(e); }
 
 // --- drift: the capture line reads evidence -------------------------------------

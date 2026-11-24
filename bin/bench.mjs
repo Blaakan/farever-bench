@@ -650,19 +650,27 @@ function acquisitionLines(ad, cdb) {
       + `${rec.shapes.length} ways rows name an item or a loot table${unreviewed.length ? '' : ' (every one reviewed)'}, `
       + `${rec.merchants.length} merchants, ${rec.offers.length} offers (${rec.offers.filter((o) => o.open).length} open on "${rec.branch.server}"), `
       + `paid in ${paid.map((c) => c.name ?? c.id).join(', ') || 'nothing'}`
-      + (premium.length ? `; ${premium.join(', ')} is the premium currency, never a budget` : '')
+      + (premium.length ? `; ${premium.join(', ')} is the premium currency (read off ${rec.read.premium.by.slice(0, 2).join(', ')}), never a budget` : '')
       + (rec.read.levels ? '' : ` - the level files are not in it (${rec.read.levelsWhy})`)
       + '. `bench shops` prints it'));
+    if (!premium.length) console.log(f.warn(`    ! no currency is marked premium, so none is spendable: ${rec.read.premium.why}`));
     for (const s of unreviewed) console.log(f.warn(`    ! ${s.key}  read as "${s.readAs}" (${s.ids} ${s.target === 'lootTable' ? 'tables' : 'items'}) - a way nobody has reviewed`));
     return;
   }
+  // The premium read, every run: lost, it holds every purchase back.
+  for (const w of ad.work.filter((x) => /^acquisition-premium-/.test(x.kind))) console.log(f.warn(`  ${label} ! ${w.why}`));
   const moved = ad.merchants.added.length + ad.merchants.removed.length + ad.merchants.changed.length;
   const n = ad.shapes.added.length + ad.shapes.removed.length + ad.offerColumns.added.length + ad.offerColumns.removed.length
-    + ad.offerColumns.changed.length + ad.currencies.added.length + ad.currencies.changed.length + moved + ad.items.length;
-  if (!n) return;
+    + ad.offerColumns.changed.length + ad.currencies.added.length + ad.currencies.changed.length + ad.currencies.removed.length + moved + ad.items.length;
+  if (!n) {
+    if (ad.premium?.now?.length) console.log(f.dim(`  ${label} nothing moved; ${ad.premium.now.join(', ')} is the premium currency, never a budget`));
+    return;
+  }
   console.log(`  ${label} ${ad.shapes.added.length} way${ad.shapes.added.length === 1 ? '' : 's'} of naming items new, ${ad.shapes.removed.length} gone, `
     + `${moved} merchant${moved === 1 ? '' : 's'} with other offers, ${ad.items.length} stat-bearing row${ad.items.length === 1 ? '' : 's'} obtained otherwise`
     + (ad.currencies.added.length ? `, new currenc${ad.currencies.added.length === 1 ? 'y' : 'ies'} ${ad.currencies.added.join(', ')}` : '')
+    + (ad.currencies.removed.length ? `, no offer asks for ${ad.currencies.removed.join(', ')} any more` : '')
+    + (ad.premium?.now?.length ? f.dim(`; ${ad.premium.now.join(', ')} is the premium currency, never a budget`) : '')
     + (ad.levels ? '' : f.dim('  (one side read no level files: only the data\'s own shapes are compared)')));
   for (const k of ad.shapes.added) console.log(`    + ${k}`);
   for (const k of ad.shapes.removed) console.log(`    - ${k}`);
@@ -2244,6 +2252,7 @@ const commands = {
 
     const premium = rec.currencies.filter((c) => c.premium);
     const priceWords = (o) => (o.price ? o.price.map((c) => `${c.amount} ${c.name ?? c.currency}${c.premium ? ' (premium)' : ''}`).join(' + ') + (o.defaultPrice ? f.dim(' (default)') : '')
+      + (o.open && !o.spendable ? f.warn(' - not a budget') : '')
       : f.warn('not read'));
     const merchants = rec.merchants.slice().sort((a, b) => (b.open - a.open) || String(a.name ?? a.key).localeCompare(String(b.name ?? b.key)));
     const shut = merchants.filter((m) => !m.open);
@@ -2280,11 +2289,17 @@ const commands = {
 
     console.log('');
     console.log(f.bold(`CURRENCIES  ${rec.currencies.length}`));
+    // What a planner may spend (acquisitionRecord `spendable`): earned in play
+    // - a wallet the data states - and not premium, while the premium read
+    // names a currency at all.
     for (const c of rec.currencies) {
       console.log(`  ${(c.name ?? c.id).padEnd(18)} ${c.id.padEnd(16)} ${String(c.offers).padStart(4)} offers  `
-        + (c.premium ? f.warn(`PREMIUM - bought with money (${c.premiumBy.slice(0, 2).join(', ')}): never a budget`) : c.earned ? f.dim('earned in play') : f.dim('an item asked for as a price')));
+        + (c.premium ? f.warn(`PREMIUM - bought with money (${c.premiumBy.slice(0, 2).join(', ')}): never a budget`)
+          : c.spendable ? f.dim('earned in play: spendable')
+            : c.earned ? f.warn('earned in play, and not spendable while no currency is marked premium')
+              : f.dim('no wallet in the data (an item asked for as a price): never a budget')));
     }
-    if (!premium.length) console.log(f.warn('  no currency is named by the cash shop\'s code on this build, so none can be marked premium - read st.Shop before planning a purchase'));
+    if (!premium.length) console.log(f.warn(`  ${rec.read.premium.why}`));
 
     // Every way the install hands an item out: the shapes, and the ones
     // nobody has reviewed.
