@@ -3936,15 +3936,26 @@ const commands = {
       // install, and a copy is diffed against that record from then on.
       const was = pd.unread && !pd.unread.was ? `the stored side read no level files (${pd.unread.wasWhy ?? 'no reason given'})` : 'the level files are not in the stored fingerprint';
       const now = pd.unread && !pd.unread.now ? `, nor can this install's be read (${pd.unread.nowWhy ?? 'no reason given'})` : '';
-      console.log(f.dim(`  ${'levels'.padEnd(12)} ${was}${now}`
-        + (args.flags.against ? ' - and the committed fingerprint records none yet: the next --accept on an install records them, and --against diffs against that record from then on'
-          : ' - recorded on --accept, diffed from then on')
-        + ' (a Heroic\'s release, a merchant\'s list or a chest\'s table moving there is invisible in this report)'));
+      if (!args.flags.against && !now && (diff.cdbChanged || diff.bootChanged)) {
+        // The build moved and the one accepted is not here to be read: say
+        // what that leaves out, and the one way to see across it.
+        console.log(f.warn(`  ${'levels'.padEnd(12)} ${was}, and this install is another build than the one accepted ${String(stored.at).slice(0, 10)}: what moved in the level files between the two cannot be listed from here - a Heroic's release, a merchant's list or a chest's table moving there is not in this report. `
+          + '`bench update --against <an install folder>` lists their moves against that copy\'s own (read only); the next --accept records this build\'s'));
+      } else {
+        console.log(f.dim(`  ${'levels'.padEnd(12)} ${was}${now}`
+          + (args.flags.against ? ' - and the committed fingerprint records none yet: the next --accept on an install records them, and --against diffs against that record from then on'
+            : ' - recorded on --accept, diffed from then on')
+          + ' (a Heroic\'s release, a merchant\'s list or a chest\'s table moving there is invisible in this report)'));
+      }
     } else if (pd.changed) {
       const n = (d) => d.added.length + d.removed.length + d.changed.length;
       console.log(`  ${'levels'.padEnd(12)} ${n(pd.gates)} release gate${n(pd.gates) === 1 ? '' : 's'} moved, ${n(pd.shops)} shop list${n(pd.shops) === 1 ? '' : 's'}, ${n(pd.levels)} level${n(pd.levels) === 1 ? '' : 's'} in what they name`
         + (n(pd.statusEnum) ? `, the release-status enum` : '')
-        + (pd.since ? f.dim(`  against the accepted build's level files (${String(pd.since).slice(0, 10)}) - the copy it is diffed against holds none`) : ''));
+        + (pd.since ? f.dim(`  against the accepted build's level files (${String(pd.since).slice(0, 10)}) - the copy it is diffed against holds none`) : '')
+        // A copy's own level files, with nothing of the accepted build's to
+        // tell its moves apart: whatever the two builds share is in here too.
+        + (args.flags.against && !pd.since && !committed?.prefabs?.read
+          ? f.dim('  against the copy\'s own level files - the accepted build\'s were never recorded, so a move that build already had is listed too') : ''));
       const at = (key) => key.lastIndexOf(' ');
       const named = (key) => { const row = key.slice(0, at(key)); return pd.names?.[row] ? `${pd.names[row]} (${row})` : row; };
       const said = (key) => (key.slice(at(key) + 1) === 'heroicReleaseStatus' ? `the Heroic of ${named(key)}` : `${named(key)} ${key.slice(at(key) + 1)}`);

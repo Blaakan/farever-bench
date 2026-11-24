@@ -22323,6 +22323,52 @@ if (on) try {
     `${oc?.why}\n${uc?.why}`);
 } catch (e) { crashed(e); }
 
+// The accepted build's level files were never recorded (the fingerprint
+// predates the record) and that build is gone, so they can never be read on
+// it. On an install of another build the report said "level files n/a" in a
+// dim line, the work list said nothing, and an --accept would have taken this
+// build's level files for a baseline nobody looked across. Said now as what
+// it is - a warning on the levels line, an item an acceptance keeps owed -
+// with the one way to see across it.
+group('drift: level files the stored fingerprint never recorded are said, on another build, to be what this report cannot list');
+if (on) try {
+  const fp = buildFingerprint(cdb);
+  const kinds = (w) => w.filter((x) => x.kind === 'prefabs-unrecorded');
+  const never = kinds(workList(diffFingerprints({ ...fp, prefabs: undefined, cdbSha: 'another-build' }, fp), cdb, {}));
+  const unreadThen = kinds(workList(diffFingerprints({ ...fp, prefabs: { read: false, why: 'res.levels.pak was missing' }, bootSha: 'another-boot' }, fp), cdb, {}));
+  ok('a fingerprint that holds no record of its level files, on another build: one model item, saying it cannot be listed and how to see across',
+    never.length === 1 && never[0].needs === 'model' && /holds no record of its level files \(it predates the record\)/.test(never[0].why)
+      && /cannot be listed from it/.test(never[0].why) && /`bench update --against <an install folder of an earlier build>`/.test(never[0].why) && /the next --accept records this build's/.test(never[0].why),
+    never[0]?.why);
+  ok('...and one whose level files could not be read when it was made says that reason',
+    unreadThen.length === 1 && /could not read its level files \(res\.levels\.pak was missing\)/.test(unreadThen[0].why), unreadThen[0]?.why);
+  ok('...while on the same build there is no such item (the gap is --accept\'s), nor where this install\'s cannot be read either',
+    kinds(workList(diffFingerprints({ ...fp, prefabs: undefined }, fp), cdb, {})).length === 0
+      && kinds(workList(diffFingerprints({ ...fp, prefabs: undefined, cdbSha: 'another-build' }, { ...fp, prefabs: { read: false, why: 'x' } }), cdb, {})).length === 0);
+  // The command: this install's fingerprint with no level files, recorded on
+  // another build.
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-unrecorded-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const { prefabs: _p, ...noLevels } = fp;
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...noLevels, cdbSha: 'another-build' }, null, 1) + '\n');
+    const a = spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const levels = String(a.stdout).split('\n').find((l) => /^\s+levels\s/.test(l)) ?? '';
+    ok('bench update says so on the levels line: another build, what it leaves out, and --against',
+      a.status === 0 && /the level files are not in the stored fingerprint, and this install is another build than the one accepted/.test(levels)
+        && /what moved in the level files between the two cannot be listed from here/.test(levels) && /`bench update --against <an install folder>`/.test(levels)
+        && !/recorded on --accept, diffed from then on/.test(levels),
+      `exit ${a.status}: ${levels}${String(a.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: the capture line reads evidence -------------------------------------
 // It used to read the fourth byte of the loader's .hl and conclude: on the
 // first October 2026 launch a v4 loader and probe loaded on the v6 boot, and

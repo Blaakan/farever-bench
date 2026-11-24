@@ -1606,7 +1606,7 @@ export function diffPrefabs(oldRec, newRec) {
   const none = () => ({ added: [], removed: [], changed: [] });
   const out = { unknown: false, unread: null, changed: false, gates: none(), shops: none(), levels: none(),
     statusEnum: { added: [], removed: [], changed: [] }, names: { ...(oldRec?.names ?? {}), ...(newRec?.names ?? {}) } };
-  if (!oldRec || !newRec) return { ...out, unknown: true };
+  if (!oldRec || !newRec) return { ...out, unknown: true, missing: { was: !oldRec, now: !newRec, readNow: !!newRec?.read } };
   if (!oldRec.read || !newRec.read) {
     // Stored unread, read now: nothing to diff against, and --accept records
     // it. Each side keeps its own reason: either may be the one printed.
@@ -2434,6 +2434,23 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   if (pf?.unread && pf.unread.was && !pf.unread.now) {
     items.push({ kind: 'prefabs-unread', id: 'the level files', needs: 'model',
       why: `the accepted build's were read and this install's cannot be (${pf.unread.nowWhy ?? 'no reason given'}) - so no gate, merchant or chest in them is judged: nothing is withheld and every Heroic-only source is "not judged"; fix the read before trusting what the search offers` });
+  }
+  // The side diffed against holds no record of its level files - it predates
+  // the record, they could not be read when it was made, or another recipe
+  // wrote it - while this install's are read, and the data or the code moved
+  // between the two. What moved in the level files then cannot be listed from
+  // here at all, and saying nothing would read as "nothing moved": an item,
+  // so that an acceptance on this build keeps it owed instead of taking its
+  // record for a baseline nobody looked across.
+  const noRecordThen = pf?.missing?.was ? 'holds no record of its level files (it predates the record)'
+    : pf?.unread && !pf.unread.was && pf.unread.now ? `could not read its level files (${pf.unread.wasWhy ?? 'no reason given'})`
+      : pf?.recipe ? `recorded its level files by another recipe (${pf.recipe.was} -> ${pf.recipe.now}), which this one cannot diff against`
+        : null;
+  if (noRecordThen && (pf.missing ? pf.missing.readNow : true) && (diff.cdbChanged || diff.bootChanged)) {
+    items.push({ kind: 'prefabs-unrecorded', id: 'the level files', needs: 'model',
+      why: `the side this is diffed against ${noRecordThen}, and the data or the code moved since: a Heroic's release, a merchant's list or a chest's table that moved in the level files is not in this list, and cannot be listed from it - `
+        + '`bench update --against <an install folder of an earlier build>` lists their moves against that copy\'s own (read only; a move that copy and the build diffed against share is listed too), '
+        + 'and the next --accept records this build\'s, against which the patch after is diffed' });
   }
   if (pf && !pf.unknown) {
     const since = pf.since ? ` (diffed against the accepted build's level files of ${String(pf.since).slice(0, 10)}: the copy it is diffed against holds none)` : '';
