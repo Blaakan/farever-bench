@@ -3524,8 +3524,15 @@ if (on) try {
   const eng = createEngine({ quiet: true });
   const vfRow = eng.cdb.byId('skill').get('Daggers_Demondash_Skill2');
   const subId = (vfRow.props?.subskills ?? [])[0]?.skill;
-  ok('Void Fangs\' recast consumes one fang and fires one of its parent\'s projectiles',
-    /consumeStatus\s*\(\s*owner\s*,\s*Skill\.Daggers_Demondash_Skill2_Counter\s*\)\s*;\s*s\.fireProjectiles\s*\([^;]*,\s*1\s*,/.test(eng.cdb.byId('skill').get(subId)?.script ?? ''));
+  // (The two statements side by side, in either order: 25959898 consumes,
+  // then fires; 26790459 fires, then consumes - one use either way.)
+  {
+    const spend = String.raw`consumeStatus\s*\(\s*owner\s*,\s*Skill\.Daggers_Demondash_Skill2_Counter\s*\)\s*;`;
+    const fire = String.raw`s\.fireProjectiles\s*\([^;]*,\s*1\s*,[^;]*;`;
+    const shoot = eng.cdb.byId('skill').get(subId)?.script ?? '';
+    ok('Void Fangs\' recast consumes one fang and fires one of its parent\'s projectiles',
+      new RegExp(`${spend}\\s*${fire}|${fire}\\s*${spend}`).test(shoot), shoot);
+  }
   const build = (w2) => {
     const l = emptyLoadout(eng.cat, 'Mage', 25);
     l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
@@ -3569,6 +3576,70 @@ if (on) try {
   ok('...and the line says how long a shot holds you', new RegExp(`holds you ${+sh3.hold.toFixed(2)}s`).test(vf(withShots).why ?? ''), vf(withShots).why);
   const stacks = (r) => Number(/([0-9.]+) stacks of Tide Rising/.exec(line(r, 'Fists_WaterUppercut_S1')?.why ?? '')?.[1]);
   ok('...and each shot banks a Tide Rising stack', stacks(withShots) > stacks(without), `${stacks(without)} -> ${stacks(withShots)}`);
+} catch (e) { crashed(e); }
+
+// A RECAST'S USE IS READ BY WHAT IT DOES. Void Fangs' Shoot spends one stack
+// and throws one fang; build 25959898 writes the spend first and 26790459 the
+// throw first, and the shots reader, which took the first order only, priced
+// a press of 26790459 at one fang of three - while the line called the press
+// one use and the audit said every fang was priced. Both orders are one use,
+// read alike. A use the reader cannot follow is said: the press is priced at
+// the one throw it plays, its line says how many it lays, and the rest are
+// listed as not modelled. Each spelling on an engine of its own.
+group('a recast\'s use is read by what it does, in either order, and a use not read is said');
+if (on) try {
+  const PARENT = 'Daggers_Demondash_Skill2';
+  const base = createEngine({ quiet: true });
+  const subId = base.cdb.byId('skill').get(PARENT).props.subskills[0].skill;
+  const shoot = base.cdb.byId('skill').get(subId).script;
+  const fire = /\w+\s*\.\s*fireProjectiles\s*\([^;]*\)\s*;/.exec(shoot)?.[0];
+  const spend = /consumeStatus\s*\(\s*owner\s*,[^;]*\)\s*;/.exec(shoot)?.[0];
+  ok('premise: the Shoot throws once and spends once', !!fire && !!spend, shoot);
+  // Both statements out, and the given text where the first of them stood.
+  const at = Math.min(shoot.indexOf(fire), shoot.indexOf(spend));
+  const rest = shoot.replace(fire, '').replace(spend, '');
+  const put = (text) => rest.slice(0, at) + text + rest.slice(at);
+  const counter = base.plan.recastUsesOf(PARENT, 3)[0]?.counter;
+  const lays = Math.min(Math.round(base.combat.profile(PARENT, 3).vars.var1), base.plan.maxStacksOf(counter, 3));
+  ok('premise: a press lays more than one stack at rank 3', lays > 1, String(lays));
+  const run = (script) => {
+    const e = createEngine({ quiet: true });
+    e.cdb.byId('skill').get(subId).script = script;
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const vf = e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.lines.find((x) => x.id === PARENT);
+    return {
+      shot: (rot.shots ?? []).find((s) => s.parent === PARENT) ?? null,
+      ru: (rot.recastUses ?? []).find((x) => x.parent === PARENT) ?? null,
+      said: (rot.unmodelled ?? []).filter((u) => u.id === subId && u.kind === 'recast not priced'),
+      perCast: vf ? vf.hits / vf.casts : NaN, why: vf?.why ?? '',
+    };
+  };
+  const orders = { 'spend, then throw': run(put(`${spend}\n\t\t${fire}`)), 'throw, then spend': run(put(`${fire}\n\t\t${spend}`)) };
+  for (const [name, r] of Object.entries(orders)) {
+    ok(`${name}: a press hands over a use per stack it lays (${lays}), each a shot it is priced at`,
+      r.shot?.perPress === lays && r.ru?.uses === lays && r.ru?.plays === lays && r.said.length === 0,
+      JSON.stringify({ shot: r.shot?.perPress ?? null, uses: r.ru?.uses, plays: r.ru?.plays, said: r.said.map((u) => u.why) }));
+  }
+  near('...and the two orders are one fight', orders['throw, then spend'].perCast, orders['spend, then throw'].perCast, 1e-9);
+  // Not side by side: the spend no longer reads as the throw's.
+  const apart = run(put(`${spend}\n\t\tvar spent = true;\n\t\t${fire}`));
+  ok('a use written apart is not read as one: the press is priced at one throw, and says how many it lays',
+    !apart.shot && apart.ru?.uses === lays && apart.ru?.plays === 1 && apart.said.length === 1
+      && new RegExp(`lays ${lays} stacks`).test(apart.said[0].why) && new RegExp(`the other ${lays - 1} are not in the number`).test(apart.said[0].why),
+    JSON.stringify({ shot: apart.shot, uses: apart.ru?.uses, plays: apart.ru?.plays, said: apart.said.map((u) => u.why) }));
+  ok('...and its line does not call the press one use',
+    !/each press is 1 use/.test(apart.why) && new RegExp(`each press lays ${lays} uses of its recast and is priced at 1\\b`).test(apart.why), apart.why);
+  // Behind a condition other than the binding's null test: not the use.
+  const gated = run(put(`if (rank >= 3) {\n\t\t${spend}\n\t\t${fire}\n\t\t}`));
+  ok('a use behind a condition the reader does not take is said, not priced as every fang',
+    !gated.shot && gated.ru?.plays === 1 && gated.said.length === 1, JSON.stringify({ shot: gated.shot, said: gated.said.map((u) => u.why) }));
+  // A throw of some other count is not one fang a use.
+  const many = run(put(`${spend}\n\t\t${fire.replace(/,\s*1\s*,/, ', 2,')}`));
+  ok('a use that throws two of the parent\'s projectiles is not read as one fang a use',
+    !many.shot && many.said.length === 1, JSON.stringify({ shot: many.shot, said: many.said.map((u) => u.why) }));
 } catch (e) { crashed(e); }
 
 // --- pool dots -------------------------------------------------------------

@@ -6356,7 +6356,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '(Rogue, rank 3): 25 presses each laid 3 stacks; 14 recasts each took 3 -> 2 and a fang hit ' +
            'followed inside 0.15 s; no fang hit came without one, and the stacks never thrown ran out at 8 s ' +
            'and dealt nothing. The press was priced at one fang; it is priced at every fang it lays (its ' +
-           'shots, all taken as thrown), banks a Tide Rising stack per shot, and the fight plays that many ' +
+           'shots, all taken as thrown), where the recast\'s use is read - one stack spent and one fang thrown, ' +
+           'side by side in either order (build 26790459 writes the throw first) - and a press whose recast ' +
+           'is written in another shape is priced at one fang, its line saying how many it lays and the rest ' +
+           'listed as not modelled; it banks a Tide Rising stack per shot, and the fight plays that many ' +
            'recast uses at the press, each paying its Spark or taking the chain and, ' +
            'unlike a recast played off its parent\'s cast, raising no weapon-skill event of its own (the throw\'s hit is the press\'s) - ' +
            'THROWN BACK TO BACK, an assumption: each throw holds the hero its row\'s span (0.3 s, and the frame every ' +

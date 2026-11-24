@@ -5470,7 +5470,7 @@ function runFight(spec) {
       sparkSurge: surge ? { ...surgeOut } : null,
       // Each press's recasts: how many were played, how many took a chain.
       recastUses: [...recastUseOf.values()].flat().map((ru) => ({
-        parent: ru.parent, skill: ru.skill, name: ru.name, plays: ru.plays, fires: ru.fires, chains: ru.chains,
+        parent: ru.parent, skill: ru.skill, name: ru.name, uses: ru.uses, plays: ru.plays, fires: ru.fires, chains: ru.chains,
         spark: (ru.prof.costs ?? []).find((c) => c.atb === 'Spark')?.amount ?? 0,
         time: ru.time, hold: Math.max(ru.prof.occupancy ?? 0, holdFloor), cooldown: (ru.prof.cooldown ?? 0) * cooldownMult,
       })),
@@ -5878,8 +5878,14 @@ function runFight(spec) {
           return {
             recastUses: ru.fires / rolls,
             why: (shot?.read ? `${shot.read}; ` : '')
-              + `each press is ${ru.plays} use${ru.plays === 1 ? '' : 's'} of its recast, one throw each, and this line is the damage of `
-              + `${ru.plays === 1 ? 'that throw' : `all ${ru.plays}`}: ${+(ru.fires / rolls).toFixed(1)} uses of the recast in the fight`
+              // (A press that lays more uses than it is priced at says so:
+              // the rest are listed as not modelled, not called absent.)
+              + (ru.uses > ru.plays
+                ? `each press lays ${ru.uses} uses of its recast and is priced at ${ru.plays} - the other ${ru.uses - ru.plays} are not read `
+                  + `(see what is not modelled) - one throw each, and this line is the damage of ${ru.plays === 1 ? 'that throw' : `those ${ru.plays}`}`
+                : `each press is ${ru.plays} use${ru.plays === 1 ? '' : 's'} of its recast, one throw each, and this line is the damage of `
+                  + `${ru.plays === 1 ? 'that throw' : `all ${ru.plays}`}`)
+              + `: ${+(ru.fires / rolls).toFixed(1)} uses of the recast in the fight`
               + (ru.spark > 0 ? `, each paying ${ru.spark} Spark` + (chains > 0 ? ` or taking the chain (${+chains.toFixed(1)} did)` : '') : '')
               + (ru.plays > 1
                 ? `, thrown back to back from the press: each holds you ${+ru.hold.toFixed(2)}s and the next waits out its `

@@ -6092,6 +6092,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     //                     playStep(Steps.Projectiles); addStatus(owner, Counter); }); }
     //   sub-skill:      consumeStatus(owner, Skill.<Counter>);
     //                   s.fireProjectiles(ctx.aimTarget, null, 1, ..);   // s = the parent
+    //                   (26790459 writes the throw first - the same use:
+    //                   `subUseOf`)
     //
     // and the recast is the parent's override while the counter stands. The
     // parent's profile prices ONE projectile hit (its Projectile step makes
@@ -6114,20 +6116,37 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // skill, after the fang had left). The hold is the Shoot's profile
     // occupancy; the press itself is a use that holds the hero too (held
     // 292-364 ms on 38 of 44 presses) and is billed its own (takesControlOf).
+    // WHAT A PRESS LAYS - the counter, how many stacks, the step each is
+    // played with - is `recastUsesOf`'s reading of the parent, the one the
+    // press's recast uses are played at too: two readers of one loop could
+    // part, and the fangs priced and the throws played with them. What one
+    // USE does is read off the sub-skill by what it does (`subUseOf`), not by
+    // the order its two statements are written in. Where a press lays more
+    // uses than this reads a shot for, why is kept (`shotMiss`) and said with
+    // the recast's uses below.
     const shots = [];
+    const shotMiss = new Map();
     for (const a of active) {
       const pid = a.via ?? String(a.prof.id).split('#')[0];
       const prow = skills.get(pid);
       for (const sub of (prow?.props?.subskills ?? []).map((x) => x.skill)) {
         if (triggered.some((t) => t.prof.id === sub)) continue;
-        const pb = liveScript(prow.script ?? '');
-        const lm = /for\s*\(\s*\w+\s+in\s+0\s*\.\.\.\s*(?:round\s*\(\s*)?vars\.(\w+)\s*\)?\s*\)\s*\{\s*(?:wait|delay)\s*\([^{}]*?\(\s*\)\s*->\s*\{\s*playStep\s*\(\s*Steps\.(\w+)\s*\)\s*;\s*addStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*\)\s*;\s*\}\s*\)\s*;?\s*\}/
-          .exec(hookBody(pb, 'onProc'));
-        if (!lm) continue;
-        const counter = aliasOf(pb, lm[3]);
-        const sb = liveScript(skills.get(sub)?.script ?? '');
-        const fm = /(\w+)\s*=\s*owner\.getSkill\s*\(\s*Skill\.(\w+)\s*\)[\s\S]*?consumeStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*\)\s*;\s*(\w+)\.fireProjectiles\s*\([^;]*?,\s*1\s*[,)]/.exec(sb);
-        if (!fm || fm[2] !== pid || fm[4] !== fm[1] || aliasOf(sb, fm[3]) !== counter) continue;
+        const ru = recastUsesOf(pid, rank, runes).find((x) => x.skill === sub);
+        if (!(ru?.uses >= 1)) continue;
+        const { counter } = ru;
+        const pName = prow.texts?.name ?? pid;
+        const subName = skills.get(sub)?.texts?.name ?? prow.texts?.name ?? sub;
+        const miss = (why) => shotMiss.set(`${a.prof.id}|${sub}`, why);
+        if (ru.hook !== 'onProc' || !ru.throwStep) {
+          miss(`${pName} lays them from ${ru.hook ? `${ru.hook}, not from its press (onProc)` : 'outside any function'}`
+            + `${ru.throwStep ? '' : ', with no step played beside each stack'} - a shape this reader does not follow`);
+          continue;
+        }
+        if (!subUseOf(liveScript(skills.get(sub)?.script ?? ''), pid, counter)) {
+          miss(`what a use of ${subName} does with its stack is written in a shape this reader does not follow (one stack `
+            + `spent and one of ${pName}'s projectiles thrown, side by side in either order, under nothing but the binding's null test)`);
+          continue;
+        }
         // ...and the one projectile the profile prices is that step's: the
         // row's only Projectile step, making one, and every Damage effect of
         // the profile landed by a projectile.
@@ -6135,18 +6154,20 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const proj = steps.filter((x) => (stepTypeNames[x.type ?? -1] ?? '') === 'Projectile');
         const pp = combat.profile(pid, rank, runes);
         const dmgFx = (pp?.effects ?? []).filter((e) => e.kind === 'Damage');
-        if (proj.length !== 1 || proj[0].id !== lm[2] || (proj[0].props?.projectile?.generation?.count ?? 1) !== 1
-          || !dmgFx.length || !dmgFx.every((e) => (stepOnNames[steps[e.stepAt]?.on ?? -1] ?? '') === 'ProjectileHit')) continue;
-        const made = Math.round(Number(varsOf(pid, rank, runes)[lm[1]]));
+        if (proj.length !== 1 || proj[0].id !== ru.throwStep || (proj[0].props?.projectile?.generation?.count ?? 1) !== 1
+          || !dmgFx.length || !dmgFx.every((e) => (stepOnNames[steps[e.stepAt]?.on ?? -1] ?? '') === 'ProjectileHit')) {
+          miss(`the fang ${pName} lays with each stack (step ${ru.throwStep}) is not read as the one projectile its price carries `
+            + '(its only Projectile step, making one, every damage effect landing on that projectile\'s hit)');
+          continue;
+        }
+        const made = ru.laid;
         const cap = maxStacksOf(counter, rank);
-        const perPress = Math.min(made, cap);
-        if (!(perPress >= 1)) continue;
-        const subName = skills.get(sub)?.texts?.name ?? prow.texts?.name ?? sub;
+        const perPress = ru.uses;
         const hold = Math.max(0, combat.profile(sub, rank, runes)?.occupancy ?? 0);
         // (`read` is the count alone, for a line that says the time itself:
         // the press's recast uses - sim.mjs.)
-        const read = `${perPress} ${perPress === 1 ? 'shot' : 'shots'} a press: ${prow.texts?.name ?? pid} makes ${made} `
-          + `(vars.${lm[1]} at this rank${made > cap ? `, ${cap} at most` : ''}) and each recast of ${subName} throws one`;
+        const read = `${perPress} ${perPress === 1 ? 'shot' : 'shots'} a press: ${pName} makes ${made} `
+          + `(vars.${ru.per} at this rank${made > cap ? `, ${cap} at most` : ''}) and each recast of ${subName} throws one`;
         shots.push({
           parent: a.prof.id, sub, counter, perPress, hold, read,
           why: `${read} - all of them taken as thrown, each a use of a weapon sub-skill that holds you ${+hold.toFixed(2)}s, billed on the press`,
@@ -6156,9 +6177,21 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     }
     // ...and the throws the fight plays of a press's recast uses (`recastUses`:
     // their Spark, the chain, their time) are the shots the press is priced at.
+    // A press that lays more uses than it is priced at - its shots not read -
+    // says so, never in silence; the throws played stay the one it is priced
+    // at, so what the fight bills of them is what it prices.
     for (const ru of recastUses) {
       const s = shots.find((x) => x.parent === ru.parent && x.sub === ru.skill);
       if (s) ru.plays = s.perPress;
+      else if (ru.uses > ru.plays) {
+        const pName = skills.get(ru.parent)?.texts?.name ?? ru.parent;
+        unmodelled.push({
+          id: ru.skill, name: ru.name, source: active.find((a) => a.prof.id === ru.parent)?.source ?? null, kind: 'recast not priced',
+          why: `${pName} lays ${ru.uses} stacks of ${ru.counter} a press, each a use of its recast ${ru.name}, and `
+            + `${shotMiss.get(`${ru.parent}|${ru.skill}`) ?? 'no shot of it is read'} - so the press is priced at ${ru.plays} `
+            + `throw${ru.plays === 1 ? '' : 's'} and the other ${ru.uses - ru.plays} are not in the number`,
+        });
+      }
     }
 
     // WHICH ENTRIES LAND A SKILL'S HIT ON THE HERO WHO PLAYS THEM - what a
@@ -10771,6 +10804,48 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return { window, flag, test };
   }
 
+  // ONE USE OF A RECAST SUB-SKILL, read by what it does: one stack of the
+  // counter its parent lays spent, and one of the parent's own projectiles
+  // thrown. In the function that binds the parent (`<s> = owner.getSkill(
+  // Skill.<parent>)`) they are two statements side by side, in EITHER order -
+  // build 25959898 spends, then throws; 26790459 throws, then spends
+  // (Daggers_Demondash_Skill2_Shoot.fireProjectile@46610 calls
+  // BaseSkill.fireProjectiles@6423 at op 30 and SkillScript.consumeStatus@7108
+  // at op 42, both behind op 12's null test of the binding): one use - with
+  // nothing between them, and no condition over them but that null test, so
+  // neither is gated on the other or on anything this does not read. The spend
+  // takes one stack, written or not (consumeStatus@7108 ops 0-1: a count left
+  // out is 1); the throw fires one of the parent's hovering projectiles (its
+  // third argument is fireProjectiles@6423's `max`, ops 0-1: all of them when
+  // left out). True when the sub-skill's script holds that use.
+  function subUseOf(sb, parentId, counter) {
+    const bind = /\b(\w+)\s*=\s*owner\s*\.\s*getSkill\s*\(\s*Skill\.(\w+)\s*\)/.exec(sb);
+    if (!bind || bind[2] !== parentId) return false;
+    const s = bind[1];
+    const isCounter = (name) => {
+      SKILL_ALIAS.lastIndex = 0;
+      for (let am; (am = SKILL_ALIAS.exec(sb));) if (am[1] === name) return am[2] === counter;
+      return name === counter;
+    };
+    const SPEND = String.raw`consumeStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*(?:,\s*1\s*)?\)\s*;`;
+    const THROW = String.raw`${s}\s*\??\.\s*fireProjectiles\s*\(([^;]*)\)\s*;`;
+    const PAIR = new RegExp(String.raw`(^|[;{}])\s*(?:${SPEND}\s*${THROW}|${THROW}\s*${SPEND})`, 'g');
+    PAIR.lastIndex = bind.index + bind[0].length;
+    const m = PAIR.exec(sb);
+    if (!m) return false;
+    const at = m.index + m[1].length;
+    if (hookAt(sb, at) !== hookAt(sb, bind.index) || !isCounter(m[2] ?? m[5])) return false;
+    if ((splitTop(m[3] ?? m[4], ',')[2] ?? '').trim() !== '1') return false;
+    // Nothing over the pair but the binding's null test (`s != null`, or an
+    // early `if (s == null) return;`), and no loop or branch around it.
+    const scope = enclosingBlock(sb.slice(0, at));
+    if (/\b(?:else|for|while|do|switch)\b/.test(scope)) return false;
+    const nullTest = (term, op) => new RegExp(String.raw`^(?:${s}\s*${op}\s*null|null\s*${op}\s*${s})$`).test(bare(term));
+    return ifConds(scope).every(({ cond, exits }) => (exits
+      ? splitTop(cond, '||').every((t) => nullTest(t, '=='))
+      : splitTop(cond, '&&').every((t) => nullTest(t, '!='))));
+  }
+
   /**
    * THE USES OF A RECAST THAT IS A SUB-SKILL, one per stack of a counter its
    * parent lays. Void Fangs is the row (build 25959898):
@@ -10794,8 +10869,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * type 8), started from the same press path as any skill, and the time each
    * throw holds the hero (see where the fight plays them, sim.mjs
    * `throwSpan`). The fight used to play none of them. Returned per
-   * sub-skill: `{ skill, counter, uses, throwStep }`; a shape this does not
-   * read returns nothing.
+   * sub-skill: `{ skill, counter, uses, throwStep, laid, per, hook }` - `laid`
+   * the stacks a press lays before the cap, `per` the var that counts them,
+   * `hook` the function they are laid from (what the press's shots read:
+   * `shots` in `resolve` takes its count from here, so the two cannot part);
+   * a shape this does not read returns nothing.
    */
   function recastUsesOf(parentId, rank = 1, runes = null) {
     const s = skills.get(parentId);
@@ -10820,7 +10898,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // `for (i in 0...round(vars.X))` (or `0...vars.X`) it is that var.
       const site = new RegExp(`addStatus\\s*\\(\\s*owner\\s*,\\s*${nm}\\s*\\)`).exec(body);
       if (!site) continue;
-      let count = 1;
+      let count = 1, per = null;
       // ...and the step the same loop plays with each stack: what one use
       // throws (`throwStep`, the hovering projectile it fires).
       let throwStep = null;
@@ -10834,13 +10912,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const v = varsOf(parentId, rank, runes)[lm[1]];
         if (!(typeof v === 'number' && v > 0)) { count = null; break; }
         count = Math.round(v);
+        per = lm[1];
         throwStep = /playStep\s*\(\s*Steps\.(\w+)\s*\)/.exec(span)?.[1] ?? null;
         break;
       }
       if (!(count > 0)) continue;
       const cap = maxStacksOf(counter, rank);
       const uses = Number.isFinite(cap) && cap > 0 ? Math.min(count, cap) : count;
-      out.push({ skill: sub, counter, uses, throwStep });
+      out.push({ skill: sub, counter, uses, throwStep, laid: count, per, hook: hookAt(body, site.index) });
     }
     return out;
   }
