@@ -1562,6 +1562,10 @@ function runFight(spec) {
     const w = g.window;
     if (w?.opensOn?.allyHit && !allyWindows.has(w.from ?? g.prof.id)) allyWindows.set(w.from ?? g.prof.id, g);
   }
+  // The riders a fire can open a window for, in their order: the rest have no
+  // window to open, and a fire need not walk them (a rider's window is fixed
+  // when it is made).
+  const windowOpeners = triggers.filter((h) => h.window?.opensOn);
   let landingTally = new Map();
   const noteLanding = (g, opener, added) => {
     const key = g.window.from ?? g.prof.id;
@@ -4180,11 +4184,11 @@ function runFight(spec) {
         // area admits its caster, whether or not it heals. Only a WHOLE fire
         // opens that one: a hit either landed or it did not, and a rolled
         // rider's expected share is not an application.
-        if (share > 0) {
+        if (share > 0 && windowOpeners.length) {
           const host = String(g.prof.id).split('#')[0];
-          for (const h of triggers) {
-            const o = h.window?.opensOn;
-            if (!o || h === g) continue;
+          for (const h of windowOpeners) {
+            const o = h.window.opensOn;
+            if (h === g) continue;
             const lands = o.allyHit && share >= 1 ? g.landsOnCaster : null;
             const opens = (o.firesOf && o.firesOf === host && out.damage > 0) || !!lands;
             if (!opens) continue;
