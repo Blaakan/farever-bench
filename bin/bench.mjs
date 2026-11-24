@@ -60,6 +60,7 @@ import {
   compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, replaySchedule,
 } from '../src/verify.mjs';
 import { readDump, toLoadout, listCharacters, fromSnapshot } from '../src/inventory.mjs';
+import { skillNameOf } from '../src/skills.mjs';
 import { requireGame, requireBoot } from '../src/lib/game.mjs';
 import { readHlb } from '../src/lib/hl.mjs';
 import { loadCdb, Cdb } from '../src/cdb.mjs';
@@ -1685,7 +1686,7 @@ function sweepWeaponPairs(s, args, top) {
   const ranked = [...grid.entries()]
     .map(([k, v]) => ({ main: k.split('|')[0], ars: k.split('|')[1] || null, ...v }))
     .sort((a, b) => b.dps - a.dps);
-  const skillName = (x) => s.engine.cdb.byId('skill').get(x)?.texts?.name ?? x;
+  const skillName = (x) => skillNameOf(s.engine.cdb.byId('skill'), x) ?? x;
   console.log('\n' + f.bold('BEST PAIRINGS'));
   console.log(f.table([s.goal.toUpperCase(), 'MAIN HAND', 'MAIN SKILLS', 'ARSENAL', 'ARSENAL SKILLS', 'CLASS SKILLS'],
     ranked.slice(0, 12).map((r) => [
@@ -2152,7 +2153,7 @@ const commands = {
       const held = new Set(ev.rotation.active.map((a) => a.prof.id));
       const gone = [...new Set(s.savedRotation.apl.entries.map((e) => e.skill))].filter((id) => !held.has(id));
       if (gone.length) {
-        const nameOf = (id) => s.engine.cdb.byId('skill').get(id)?.texts?.name ?? id;
+        const nameOf = (id) => skillNameOf(s.engine.cdb.byId('skill'), id) ?? id;
         rotationGone = `the rotation saved in ${s.savedRotation.path} is NOT played: it presses ${gone.map(nameOf).join(', ')}, `
           + `which this build does not hold (a --pin or a --skills changed the kit it was written for). The derived order is played instead; `
           + `--rotation-file ${s.savedRotation.path} plays the saved list as it is, skipping those lines.`;
@@ -3069,7 +3070,7 @@ const commands = {
       goal: s.goal, weights: s.weights, target, rank: s.rank, mix: s.mix,
       ref: s.engine.evaluate(loadout, { target, rank: s.rank, mix: s.mix, goal: simGoalOf(s) }),
     });
-    const skillName = (x) => s.engine.cdb.byId('skill').get(x)?.texts?.name ?? x;
+    const skillName = (x) => skillNameOf(s.engine.cdb.byId('skill'), x) ?? x;
 
     const kitSearch = (policy) => optimize(s.engine, {
       loadout, ...pins, goal: s.goal, weights: s.weights, target,
@@ -3573,7 +3574,7 @@ const commands = {
         ? [f.warn('-'), '', r.name, '', '', '', f.warn(r.error), '']
         : [r.score.toFixed(1), best > 0 ? ((r.score / best - 1) * 100).toFixed(1) + '%' : '',
           r.name, r.type, String(r.chain), r.slots,
-          r.skills.map((x) => s.engine.cdb.byId('skill').get(x)?.texts?.name ?? x).join(', '),
+          r.skills.map((x) => skillNameOf(s.engine.cdb.byId('skill'), x) ?? x).join(', '),
           r.gaps.length ? f.warn(String(r.gaps.length)) : ''])),
       { align: ['r', 'r'] }));
 
@@ -3585,13 +3586,13 @@ const commands = {
       console.log('\n' + f.bold(`NOT SCORED (${gaps.size})`) + f.dim(' - what these weapons declare that the model cannot price'));
       const named = new Map();
       for (const id of gaps.keys()) {
-        const nm = s.engine.cdb.byId('skill').get(id)?.texts?.name ?? id;
+        const nm = skillNameOf(s.engine.cdb.byId('skill'), id) ?? id;
         named.set(nm, (named.get(nm) ?? 0) + 1);
       }
       for (const [id, why] of gaps) {
         // Five weapon types share the name "Weapon Upgraded" and they are five
         // different rows, so the id goes in wherever the name does not identify.
-        const nm = s.engine.cdb.byId('skill').get(id)?.texts?.name ?? id;
+        const nm = skillNameOf(s.engine.cdb.byId('skill'), id) ?? id;
         const label = named.get(nm) > 1 || nm === id ? `${nm} (${id})` : nm;
         console.log(`  ${label}  ${f.dim(why)}`);
       }
@@ -5004,7 +5005,7 @@ const commands = {
     {
       let pools = [];
       try { pools = engine.plan.pools(built.loadout); } catch { pools = []; }
-      const nameOf = (id) => engine.cdb.byId('skill').get(id)?.texts?.name ?? id;
+      const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
       const count = (ids) => [...new Set(ids)].map((id) => {
         const n = ids.filter((x) => x === id).length;
         return `${nameOf(id)}${n > 1 ? ` x${n}` : ''}`;
@@ -5335,7 +5336,7 @@ const commands = {
         const rest = (engine.plan.defaultSelection(built.loadout)[pool.key] ?? []).filter((id) => !pressedClass.includes(id));
         const fill = [...pressedClass, ...rest].slice(0, pool.slots);
         built.loadout.skills = { ...(built.loadout.skills ?? {}), [pool.key]: fill };
-        const nameOf = (id) => engine.cdb.byId('skill').get(id)?.texts?.name ?? id;
+        const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
         const dropped = pressedClass.slice(pool.slots);
         poolFacts.push({
           key: pool.key, label: pool.label, how: 'pressed', fill,
@@ -5552,7 +5553,7 @@ const commands = {
       }
       const rowsIn = cmp.rows.filter((r) => r.status === 'CARRIED-IN');
       if (rowsIn.length && windows[0].from != null) {
-        const nameOf = (id) => engine.cdb.byId('skill').get(id)?.texts?.name ?? id;
+        const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
         const state = await openingState(capturePath, { source: character, at: windows[0].from, wearers: cap.instances });
         const ago = (ts) => `${((windows[0].from - ts) / 1000).toFixed(1)}s`;
         opening = {
@@ -5607,7 +5608,7 @@ const commands = {
     const pricedLabel = ev.target?.name ?? verifyTarget?.name ?? null;
     // What the held chain priced as down (engine.mjs marks each row).
     const heldDown = (ev.buffs ?? []).filter((b) => b.heldDown)
-      .map((b) => ({ status: b.status, name: b.name ?? engine.cdb.byId('skill').get(b.status)?.texts?.name ?? b.status, from: b.from }));
+      .map((b) => ({ status: b.status, name: b.name ?? skillNameOf(engine.cdb.byId('skill'), b.status) ?? b.status, from: b.from }));
     // WHAT THIS BUILD HOLDS THAT A HIT CAN FIND IN TWO STATES, as far as the
     // model itself knows - for the closing paragraph, which used to call a
     // per-hit disagreement "a formula error and nothing else" over a Mage
@@ -5630,7 +5631,7 @@ const commands = {
     // Only what the ledger has a row for is named.
     const stateMixes = [];
     {
-      const nameOf = (id) => engine.cdb.byId('skill').get(id)?.texts?.name ?? id;
+      const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
       const inLedger = new Set(cmp.rows.filter((r) => (r.liveHits ?? 0) > 0).map((r) => r.id));
       const linesOf = (id) => (ev.throughput?.lines ?? []).filter((l) => l.id === id || String(l.id).startsWith(`${id}#`));
       for (const u of ev.throughput?.useRiders ?? []) {
@@ -5787,7 +5788,7 @@ const commands = {
       try { parts = (await stretches(capturePath, { source: character, target: wantArchetype, windows, gapMs: GAP_MS })).stretches; } catch { parts = []; }
       const pressing = parts.filter((x) => Object.keys(x.pressed).length);
       if (parts.length > 1 && pressing.length) {
-        const nameOf = (id) => engine.cdb.byId('skill').get(id)?.texts?.name ?? id;
+        const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
         const buffCasts = new Set((ev.buffs ?? []).filter((b) => b.duration > 0 && b.trigger?.on === 'cast').map((b) => b.from));
         const partial = [...pressed].filter((id) => buffCasts.has(id))
           .map((id) => ({ skill: id, name: nameOf(id), stretches: pressing.filter((x) => x.pressed[id]).length }))
@@ -5824,7 +5825,7 @@ const commands = {
         try {
           got = await statusHits(capturePath, { source: character, target: wantArchetype, windows, statuses: held.map((b) => b.status) });
         } catch { got = null; }
-        const nameOf = (id) => engine.cdb.byId('skill').get(id)?.texts?.name ?? id;
+        const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
         if (got?.hits > 0) {
           selfBuffFacts = held.map((b) => ({
             status: b.status, name: nameOf(b.status) === b.status ? (b.name ?? b.status) : nameOf(b.status),

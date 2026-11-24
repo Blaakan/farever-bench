@@ -47,7 +47,7 @@
 
 import { budget, resistForReduction, damageReduction } from './model.mjs';
 import { simulate } from './sim.mjs';
-import { enclosingBlock } from './skills.mjs';
+import { enclosingBlock, skillNameOf } from './skills.mjs';
 import { buildSources } from './sources.mjs';
 import { addRateProvenance } from './rate-record.mjs';
 
@@ -1197,7 +1197,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       if (!s.texts?.name || !VISUALS_CENSUS_TYPES.has(skillTypeNames[s.type ?? -1] ?? '')) continue;
       if (!(s.steps ?? []).some((st) => holdsAsVisuals(st, s))) continue;
       const hold = profile(s.id, rank)?.visualsHold;
-      if (hold) visualsHeld.push({ id: s.id, name: s.texts.name, ...hold });
+      if (hold) visualsHeld.push({ id: s.id, name: skillNameOf(cdb.byId('skill'), s.id) ?? s.id, ...hold });
     }
     return visualsHeld;
   }
@@ -2037,7 +2037,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
 
     p = {
       id: skillId,
-      name: s.texts?.name ?? skillId,
+      // The name the game shows (skills.mjs skillNameOf: a name written as a
+      // template is filled, and one that cannot be is the id).
+      name: skillNameOf(skills, skillId) ?? skillId,
       type: typeName,
       nature: natureName,
       cooldown: num(props.cooldown, num(s.cooldown)),
@@ -5149,7 +5151,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // The rows that interrupt the running skill when they are used, as the
   // sheet has them today, by name (see `interruptStyleNames`).
   const interrupterRows = cdb.lines('skill').filter((s) => s.props?.interruptStyle != null);
-  const interrupters = [...new Set(interrupterRows.map((s) => s.texts?.name ?? s.id))];
+  const interrupters = [...new Set(interrupterRows.map((s) => skillNameOf(cdb.byId('skill'), s.id) ?? s.id))];
 
   // THE ROW COUNTS THE ENTRIES BELOW QUOTE, TAKEN OFF THE SHEET AS THE LIST IS
   // BUILT. They were typed in on the 2026-08-11 data and then printed as
@@ -5163,7 +5165,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // from the same rows instead of beside them.
   const census = (() => {
     const rows = cdb.lines('skill');
-    const nameOf = (s) => s.texts?.name ?? s.id;
+    const nameOf = (s) => skillNameOf(cdb.byId('skill'), s.id) ?? s.id;
     const skillTypes = cdb.enumValues('skill', 'type');
     const policies = (() => { try { return cdb.enumValues('skill@props@status', 'stackingPolicy'); } catch { return []; } })();
     const statusRows = rows.filter((s) => s.props?.status != null);
@@ -5716,7 +5718,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '- but the guard is there and it says so by name rather than letting the multiplier run. The ' +
            'same -1 used to reach the affix scale through a bare `?? 1`, i.e. a buff worth MINUS its own ' +
            `value; ${census.uncappedWithAffixes.length ? `of those rows ${census.uncappedWithAffixes.length} carry affixes ` +
-             `(${census.uncappedWithAffixes.map((s) => (s.texts?.name ? `${s.texts.name}, ${s.id}` : s.id)).join('; ')}) and ` +
+             `(${census.uncappedWithAffixes.map((s) => (skillNameOf(cdb.byId('skill'), s.id) ? `${skillNameOf(cdb.byId('skill'), s.id)}, ${s.id}` : s.id)).join('; ')}) and ` +
              (census.uncappedAffixAppliers.length
                ? `${census.uncappedAffixAppliers.join(', ')} name one of them in a script or a step - read those before trusting the scale`
                : 'no skill row names any of them in a script or a step, so no hero\'s row applies one')
@@ -6190,7 +6192,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         + 'matched, scriptGapsOf returned an empty list, and a weapon skill worth SIX TIMES its base '
         + `hit at the cap priced at exactly its base hit. ${census.count(census.countWrites.length, 'script')} in the sheet `
         + `${census.countWrites.length === 1 ? 'writes' : 'write'} a stack count into dmgMult `
-        + `(${census.countWrites.map((s) => s.texts?.name ?? s.id).join(', ')}). The runtime, read op by op: `
+        + `(${census.countWrites.map((s) => skillNameOf(cdb.byId('skill'), s.id) ?? s.id).join(', ')}). The runtime, read op by op: `
         + 'onSkillProc fires once per skill USE (tryConsumeCharge@9631, latched by triggeredCD and '
         + 'cleared by Skill.reset@9627 from BaseSkill.start@6145); ctx.isSkill is '
         + '`isWeaponSkill() || isClassSkill() || isSignature()` (get_isSkill@5193), which is skill '
@@ -6324,9 +6326,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'BaseSkillAccess.get_isSkill@5193 is that plus isClassSkill and isSignature, so 7, 8, 9 and ' +
            '17-20. BaseSkill.isActiveSkill@6156 did NOT widen (its switch is still 7, 9 and 17), so the Mage chain ' +
            `counter ignores a sub-skill. ${census.count(census.subSkills.length, 'row is', 'rows are')} type 8, each a weapon's: ` +
-           `${census.subSkills.map((s) => s.texts?.name
-             ?? (/_Recast$/.test(s.id) && cdb.byId('skill').get(s.id.replace(/_Recast$/, ''))?.texts?.name
-               ? `${cdb.byId('skill').get(s.id.replace(/_Recast$/, '')).texts.name}'s recast` : s.id)).join(', ')}. What follows from ` +
+           `${census.subSkills.map((s) => skillNameOf(cdb.byId('skill'), s.id)
+             ?? (/_Recast$/.test(s.id) && skillNameOf(cdb.byId('skill'), s.id.replace(/_Recast$/, ''))
+               ? `${skillNameOf(cdb.byId('skill'), s.id.replace(/_Recast$/, ''))}'s recast` : s.id)).join(', ')}. What follows from ` +
            'the read alone is per HIT, and is priced: a guard written `dmg.isWeaponSkill` - Sever\'s +20% ' +
            'crit damage, a weapon-skill-scoped pool - now holds on a sub-skill\'s hits, and the modifier ' +
            'scope \'weaponSkill\' is routed to both types. Per USE it is READ on build 25959898, end to ' +
@@ -6660,7 +6662,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            (() => {
              const rows = cdb.lines('skill').filter((s) => s.props?.status != null && s.duration > 0
                && (s.affixes ?? []).some((a) => a.target?.attribute === 'CooldownReduction' && a.val > 0));
-             const names = [...new Set(rows.map((s) => s.texts?.name ?? s.id))];
+             const names = [...new Set(rows.map((s) => skillNameOf(cdb.byId('skill'), s.id) ?? s.id))];
              return `${rows.length} timed status rows of the sheet carry Cooldown Reduction (${names.join(', ')})`;
            })() +
            ' - and such a build presses on other seconds than it did, which this fight is sensitive to: ' +
@@ -6816,7 +6818,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'THE REMAINDER - checked in game on Hemorrhage, where a 200 crit banks 70 damage over 8s and a ' +
            'second crit for 100 two ticks later adds the 35 still owed to the new 35 - and ' +
            `${census.count(census.policy('DurationBased').length, 'status declares', 'statuses declare')} it ` +
-           `(${census.policy('DurationBased').map((s) => (s.texts?.name ? `${s.texts.name}, ${s.id}` : s.id)).join('; ') || 'none'}); ` +
+           `(${census.policy('DurationBased').map((s) => (skillNameOf(cdb.byId('skill'), s.id) ? `${skillNameOf(cdb.byId('skill'), s.id)}, ${s.id}` : s.id)).join('; ') || 'none'}); ` +
            `${census.policy('Additive').length} declare Additive and ${census.policy('Override').length} Override. ` +
            'A row that authors none refreshes, losing the overflow. Guessing which dots pool ' +
            'from "is the declared amount a total" instead matched nearly every dot in the game and took ' +

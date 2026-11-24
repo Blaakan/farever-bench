@@ -53,6 +53,8 @@
 // amounts as the row authors them and the reason the reader stopped.
 // ---------------------------------------------------------------------------
 
+import { skillNameOf } from './skills.mjs';
+
 // Comments out, whitespace kept, so nothing switched off is read.
 const blank = (s) => s.replace(/[^\n]/g, ' ');
 const stripComments = (src) => String(src ?? '')
@@ -314,7 +316,8 @@ export function buildInfusionPlan(cdb, cat, combat, plan) {
   const natures = cdb.enumValues('skill', 'nature');
   const isStatusRow = (id) => natures[skills.get(id)?.nature ?? -1] === 'Status';
   if (!natures.includes('Status')) throw new Error('skill.nature has no Status case - the game changed shape');
-  const nameOf = (id) => skills.get(id)?.texts?.name ?? null;
+  // The name the game shows (skills.mjs skillNameOf), null where it leaves none.
+  const nameOf = (id) => skillNameOf(skills, id);
   const label = (id) => (nameOf(id) ? `${nameOf(id)} (${id})` : id);
   const NO_RUNES = new Set();
   // How a step comes to run - its `on` column, by name. A Code or Trigger step

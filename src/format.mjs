@@ -9,6 +9,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { acceptedBuild } from './drift.mjs';
+import { skillNameOf } from './skills.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const useColour = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -393,7 +394,7 @@ export function skillsBlock(engine, loadout, ev, { pinnedSkills = new Set(), ver
   const pools = engine.plan.pools(loadout);
   if (!pools.length) return dim('(nothing equipped that offers a skill choice)');
   const skills = engine.cdb.byId('skill');
-  const name = (id) => skills.get(id)?.texts?.name ?? id;
+  const name = (id) => skillNameOf(skills, id) ?? id;
   const rows = [];
   for (const p of pools) {
     const chosen = loadout.skills?.[p.key] ?? p.options.slice(0, p.slots);

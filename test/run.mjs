@@ -9632,8 +9632,13 @@ if (on) try {
     const em = eng.evaluate(lm, { rank: 3, target: eng.combat.foe('none', 25) });
     const r3 = (em.throughput.stackBuffs ?? []).find((s) => s.status === 'Staff_SummonDemon_Combo_R3_Buff');
     const fin = eng.cdb.byId('skill').get('Staff_SummonDemon_Combo').texts.name;
+    // Nameless by the game's own rule: no name (25632706), or one the game
+    // fills with its granter's (`::ref_name::`, a link to the finisher, since
+    // 26790459) - either way the ledger names it by granter and gift.
+    const { skillNameOf } = await import('../src/skills.mjs');
+    const shown = skillNameOf(eng.cdb.byId('skill'), 'Staff_SummonDemon_Combo_R3_Buff');
     ok('a nameless status is named by its granter and what it gives',
-      !eng.cdb.byId('skill').get('Staff_SummonDemon_Combo_R3_Buff').texts?.name && !!r3
+      (!shown || shown === fin) && !!r3
       && r3.name.startsWith(fin) && r3.name !== fin
       && eng.cdb.byId('skill').get('Staff_SummonDemon_Combo_R3_Buff').affixes
         .every((a) => r3.name.includes(eng.cdb.byId('attribute').get(a.target.attribute).name)), JSON.stringify(r3 ?? null));
@@ -9666,6 +9671,89 @@ if (on) try {
     }
     ok('no infusion status is counted, whichever set is worn', worn > 0 && !counted.length, `${worn} sets worn; counted ${counted.join(', ')}`);
   }
+} catch (e) { crashed(e); }
+
+// --- a name written as a template --------------------------------------------------
+// Since build 26790459 151 skill rows are NAMED `::ref_name::` (or ref2, ref3):
+// a link to another row, which the client fills ($HText.skill@23247). The
+// bench read texts.name raw, and printed `::ref_name::` as a counted stack in
+// verify, a line of the DAMAGE table, a talent's status and eight names of the
+// audit; and a rune's `::ref1_damage%::` stayed raw, the client's index
+// (`ref1` is texts.refs.ref) not being the bench's. skills.mjs skillNameOf is
+// the client's rule, and what it cannot fill is no name - never the token.
+group('a name the data writes as a template is printed as the game fills it, never as the template');
+if (on) try {
+  const { skillNameOf, refKeyOf } = await import('../src/skills.mjs');
+  const TOKEN = /::[A-Za-z0-9_%#-]+::/;
+  // The rule, on rows of its own.
+  const rows = new Map(Object.entries({
+    A: { id: 'A', texts: { name: 'Plain' } },
+    B: { id: 'B', texts: { name: '::ref_name::', refs: { ref: 'A' } } },
+    C: { id: 'C', texts: { name: 'Dark ::ref2_name::', refs: { ref: 'B', ref2: 'A' } } },
+    D: { id: 'D', texts: { name: '::ref1_name::', refs: { ref: 'A' } } },
+    E: { id: 'E', texts: { name: '::ref5_name::', refs: { ref: 'A' } } },
+    F: { id: 'F', texts: { name: '::sourceItemName::' } },
+    G: { id: 'G', texts: { name: '::ref_name::', refs: { ref: 'H' } } },
+    H: { id: 'H', texts: { name: '::ref_name::', refs: { ref: 'G' } } },
+    I: { id: 'I', texts: { refs: { ref: 'B' } } },
+    J: { id: 'J', texts: {} },
+    K: { id: 'K', texts: { name: '::ref_name::', refs: { ref: 'nope' } } },
+  }));
+  const said = Object.fromEntries([...rows.keys()].map((k) => [k, skillNameOf(rows, k)]));
+  ok('a plain name stands; a template is filled from the row its refs name, by the client\'s index (ref, ref1 = ref, ref2)',
+    said.A === 'Plain' && said.B === 'Plain' && said.C === 'Dark Plain' && said.D === 'Plain', JSON.stringify(said));
+  ok('...a token it cannot fill - an index no row answers, the item in hand, a cycle, a row that is not there - is no name, never the token',
+    said.E === null && said.F === null && said.G === null && said.H === null && said.K === null, JSON.stringify(said));
+  ok('...no name of its own is the name of the row its refs.ref names, filled; nothing at all is no name', said.I === 'Plain' && said.J === null, JSON.stringify(said));
+  ok('refKeyOf reads N as the client does: none or 1 the first ref, 2-4 the next, anything else none',
+    refKeyOf('') === 'ref' && refKeyOf('1') === 'ref' && refKeyOf('2') === 'ref2' && refKeyOf('4') === 'ref4' && refKeyOf('5') === null && refKeyOf('0') === null);
+
+  // On this install: no row's name is ever the template.
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const templated = eng.cdb.lines('skill').filter((s) => typeof s.texts?.name === 'string' && TOKEN.test(s.texts.name));
+  const raw = templated.filter((s) => TOKEN.test(skillNameOf(skills, s.id) ?? ''));
+  ok(`every name the data writes as a template is filled or none (${templated.length} on this install)`, raw.length === 0, raw.slice(0, 5).map((s) => s.id).join(', '));
+
+  // What the bench prints of them: the audit, each class's lines and rune
+  // promises, and a counted stack's name - none carries a token (a row's text
+  // QUOTED as data, in double quotes, is not a name and is allowed).
+  const bare = (text) => String(text ?? '').replace(/"[^"]*"/g, '""');
+  const auditRaw = eng.audit.filter((a) => TOKEN.test(bare(a.what)) || TOKEN.test(bare(a.why))).map((a) => `${a.what.slice(0, 60)}: ${bare(a.why).match(TOKEN)?.[0] ?? bare(a.what).match(TOKEN)?.[0]}`);
+  ok('the audit prints no name as its template', auditRaw.length === 0, auditRaw.slice(0, 3).join(' | '));
+  const lineRaw = [];
+  for (const cls of eng.cat.classes) {
+    const l = emptyLoadout(eng.cat, cls.unit, 25);
+    eng.plan.pruneSelection(l);
+    const ev = eng.evaluate(l, { rank: 3, target: eng.combat.foe('boss', 25) });
+    for (const x of ev.throughput.lines ?? []) if (TOKEN.test(x.name ?? '') || TOKEN.test(bare(x.why))) lineRaw.push(`${cls.unit} ${x.id}: ${x.name} ${bare(x.why).match(TOKEN)?.[0] ?? ''}`);
+    for (const u of ev.rotation?.unmodelled ?? []) for (const r of u.runePromises ?? []) if (TOKEN.test(r.desc) || TOKEN.test(r.name)) lineRaw.push(`${cls.unit} ${u.id} rune ${r.id}: ${r.desc}`);
+  }
+  ok('each class\'s default build prints no line, line reason or rune promise as a template', lineRaw.length === 0, lineRaw.slice(0, 4).join(' | '));
+  // Phase Strike, Blink's rune, writes its value as `::ref1_damage%::`: the
+  // value of texts.refs.ref's row, a percentage.
+  const blink = skills.get('Mage_Blink');
+  const phase = (blink?.mastery ?? []).find((m) => /::ref1_\w+%::/.test(m.text?.desc ?? ''));
+  if (phase) {
+    const lm = emptyLoadout(eng.cat, 'Mage', 25);
+    eng.plan.pruneSelection(lm);
+    lm.skills = { ...lm.skills, 'class/ClassSkill': ['Mage_Blink', ...(lm.skills['class/ClassSkill'] ?? []).filter((x) => x !== 'Mage_Blink')].slice(0, 4) };
+    const promise = (eng.plan.resolve(lm, 3).unmodelled ?? []).find((u) => u.id === 'Mage_Blink')?.runePromises?.find((r) => r.id === phase.id);
+    const key = /::ref1_(\w+)%::/.exec(phase.text.desc)[1];
+    const want = `${+(skills.get(blink.texts.refs.ref).vars[key] * 100).toFixed(2)}%`;
+    ok('a `ref1_` value is read off texts.refs.ref\'s row, as the client reads it', !!promise && promise.desc.includes(want) && !TOKEN.test(promise.desc), JSON.stringify(promise ?? null));
+  }
+  // The counted stacks the review found named by the template.
+  const stackRaw = [];
+  for (const [cls, weapon] of [['Mage', 'Staff_SummonDemon'], ['Warrior', 'GS_Nova']]) {
+    if (!eng.cat.itemById.get(weapon)) continue;
+    const l = emptyLoadout(eng.cat, cls, 25);
+    l.gear.Slot_Weapon1 = { item: weapon, rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    const ev = eng.evaluate(l, { rank: 3, target: eng.combat.foe('none', 25) });
+    for (const s of ev.throughput.stackBuffs ?? []) if (TOKEN.test(s.name) || s.name === skillNameOf(skills, s.from)) stackRaw.push(`${s.status}: ${s.name}`);
+  }
+  ok('a counted stack is named, and not by its granter\'s name alone', stackRaw.length === 0, stackRaw.join(' | '));
 } catch (e) { crashed(e); }
 
 // --- a roll on every damage instance -----------------------------------------------
