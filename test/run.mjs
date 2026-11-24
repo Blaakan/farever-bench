@@ -25092,6 +25092,14 @@ if (on) try {
           `exit ${res.status}: ${res.stderr.slice(0, 400)}`);
       }
     }
+    // The smoke gate: on a build nothing was captured on yet - every patch
+    // day - the default runs end at that refusal, so each tool runs once more
+    // over the whole log, for its analysis to meet this build's data.
+    const list = spawnSync(process.execPath, [join(repoRoot, 'tools', 'smoke.mjs'), '--list', '--game', game], { encoding: 'utf8', timeout: 120_000 });
+    const names = list.stdout.split(/\r?\n/);
+    const refusing = names.filter((n) => /^(hook-coverage|timing-audit)-(?!all-)/.test(n));
+    ok('the smoke gate runs each capture tool once more with --all beside the run that checks its refusal', list.status === 0 && refusing.length > 0
+      && refusing.every((n) => names.includes(n.replace(/^(hook-coverage|timing-audit)-/, '$1-all-'))), `exit ${list.status}: ${refusing.join(', ')}`);
   }
 } catch (e) { crashed(e); }
 

@@ -210,9 +210,14 @@ function plan() {
         R(`cap-skills-${s}`, CAPTURE, ['skills', '--source', ch]),
         R(`cap-skills-json-${s}`, CAPTURE, ['skills', '--source', ch, '--json'], { stdoutJson: true }),
         // Both read only the rows recorded on the installed boot, and refuse
-        // when the log holds none of them.
+        // when the log holds none of them - which is every patch day, before
+        // a session: so each runs once more over the whole log (--all, said
+        // so in its `read:` line), for the analysis itself to meet this
+        // build's data.
         R(`hook-coverage-${s}`, 'tools/hook-coverage.mjs', ['--source', ch], { refuses: /^no rows recorded on this build/m, mayPass: true }),
         R(`timing-audit-${s}`, 'tools/timing-audit.mjs', [ch], { refuses: /^no rows recorded on this build/m, mayPass: true }),
+        R(`hook-coverage-all-${s}`, 'tools/hook-coverage.mjs', ['--source', ch, '--all']),
+        R(`timing-audit-all-${s}`, 'tools/timing-audit.mjs', [ch, '--all']),
       );
     }
   }
