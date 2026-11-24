@@ -3301,6 +3301,89 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// THE SAME COUNT IN ANOTHER SPELLING IS THE SAME COUNT. The reader of a
+// recast's uses took the loop's bound only as `round(vars.X)` written in the
+// header, the spend only without its count, the hand-over only as an `if`:
+// a bound set to a local first read as one use a press, and `, 1` or a `? :`
+// as no recast at all - each in silence. Every spelling below keeps the row's
+// rule; the second set changes it, or writes it where this does not read, and
+// is said. Each on an engine of its own, the rewrite checked to have taken.
+group('a recast\'s uses are read through any spelling of the same count, and a count not read is said');
+if (on) try {
+  const PARENT = 'Daggers_Demondash_Skill2';
+  const base = createEngine({ quiet: true });
+  const prow = base.cdb.byId('skill').get(PARENT);
+  const subId = prow.props.subskills[0].skill;
+  const ru0 = base.plan.recastUsesOf(PARENT, 3);
+  const lays = Math.min(Math.round(base.combat.profile(PARENT, 3).vars.var1), base.plan.maxStacksOf(ru0[0]?.counter, 3));
+  ok('premise: as shipped, a press of Void Fangs hands over a use per stack it lays', ru0.length === 1 && ru0[0].uses === lays && lays > 1,
+    JSON.stringify(ru0));
+  const LOOP = /for\s*\(\s*(\w+)\s+in\s+0\s*\.\.\.\s*round\s*\(\s*vars\.(\w+)\s*\)\s*\)\s*\{/;
+  const SPEND = /consumeStatus\s*\(\s*owner\s*,\s*([^,()]+?)\s*\)/;
+  const HAND = /if\s*\(\s*recast\(\)\s*\)\s*\{\s*return\s+(Skill\.\w+)\s*;\s*\}\s*return\s+null\s*;/;
+  ok('premise: the shipped loop, spend and hand-over are the spellings rewritten below',
+    LOOP.test(prow.script) && SPEND.test(base.cdb.byId('skill').get(subId).script) && HAND.test(prow.script));
+  const respell = (edits) => {
+    const e = createEngine({ quiet: true });
+    for (const [id, f] of Object.entries(edits)) {
+      const r = e.cdb.byId('skill').get(id);
+      const s = f(r.script);
+      if (s === r.script) throw new Error(`the rewrite of ${id} did not take`);
+      r.script = s;
+    }
+    const l = emptyLoadout(e.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const vf = e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.lines.find((x) => x.id === PARENT);
+    return {
+      of: e.plan.recastUsesOf(PARENT, 3),
+      shot: (rot.shots ?? []).find((s) => s.parent === PARENT) ?? null,
+      ru: (rot.recastUses ?? []).find((x) => x.parent === PARENT) ?? null,
+      said: (rot.unmodelled ?? []).filter((u) => u.id === subId && u.kind === 'recast not priced'),
+      perCast: vf ? vf.hits / vf.casts : NaN, why: vf?.why ?? '',
+    };
+  };
+  const shipped = respell({});
+  const same = {
+    'the bound set to a local first': { [PARENT]: (s) => s.replace(LOOP, (m0, i, v) => `var n = round(vars.${v});\n\tfor (${i} in 0...n) {`) },
+    'Math.round for round': { [PARENT]: (s) => s.replace(LOOP, (m0, i, v) => `for (${i} in 0...Math.round(vars.${v})) {`) },
+    'the spend\'s count of one written out': { [subId]: (s) => s.replace(SPEND, 'consumeStatus(owner, $1, 1)') },
+    'the hand-over as a `? :`': { [PARENT]: (s) => s.replace(HAND, 'return recast() ? $1 : null;') },
+  };
+  for (const [name, edits] of Object.entries(same)) {
+    const r = respell(edits);
+    ok(`${name}: the same uses, the same shots, and nothing said`,
+      r.of.length === 1 && r.of[0].uses === lays && !r.of[0].unread && r.shot?.perPress === lays && r.ru?.plays === lays && r.said.length === 0
+        && Math.abs(r.perCast - shipped.perCast) < 1e-9,
+      JSON.stringify({ of: r.of, shot: r.shot?.perPress ?? null, plays: r.ru?.plays, said: r.said.map((u) => u.why), perCast: [r.perCast, shipped.perCast] }));
+  }
+  const notRead = {
+    'a bound a helper works out': { [PARENT]: (s) => s.replace(LOOP, (m0, i) => `for (${i} in 0...stacksToLay()) {`)
+      + '\nfunction stacksToLay() {\n\tvar k = round(vars.var1);\n\treturn k;\n}\n' },
+    'a local set again before the loop': { [PARENT]: (s) => s.replace(LOOP, (m0, i, v) => `var n = round(vars.${v});\n\tn += 1;\n\tfor (${i} in 0...n) {`) },
+    'a spend of two stacks a use': { [subId]: (s) => s.replace(SPEND, 'consumeStatus(owner, $1, 2)') },
+    'a spend through a call this does not read': { [subId]: (s) => s.replace(SPEND, 'spendOne(owner, $1)') },
+    'a hand-over this does not follow': { [PARENT]: (s) => 'var SHOOTS = [Skill.' + subId + '];\n' + s.replace(HAND, 'if (recast()) {\n\t\treturn SHOOTS[0];\n\t}\n\treturn null;') },
+  };
+  for (const [name, edits] of Object.entries(notRead)) {
+    const r = respell(edits);
+    ok(`${name}: the uses are not counted, and that is said - beside a line that does not call the press one use`,
+      r.of.length === 1 && r.of[0].uses == null && typeof r.of[0].unread === 'string' && !r.shot && r.ru?.plays === 1
+        && r.said.length === 1 && r.said[0].why.includes(r.of[0].unread) && /how many it hands over is not read/.test(r.why),
+      JSON.stringify({ of: r.of, plays: r.ru?.plays, said: r.said.map((u) => u.why), why: r.why }));
+  }
+  // Expulse's recast spends a charge its parent never lays - not this shape,
+  // and for that reason (its spend writes the count, `, 1`, which no longer
+  // decides it).
+  const ex = base.cdb.byId('skill').get('Book_WaterOrbs_Skill2');
+  const exSub = (ex?.props?.subskills ?? []).map((x) => x.skill).find((id) => base.plan.typeOf(id) === 'WeaponSubSkill');
+  const spent = /consumeStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)/.exec(base.cdb.byId('skill').get(exSub)?.script ?? '')?.[1];
+  ok('a recast that spends a charge its parent never lays is not this shape, and that is why',
+    !!spent && !new RegExp(`addStatus\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?${spent}\\b`).test(ex.script)
+      && base.plan.recastUsesOf('Book_WaterOrbs_Skill2', 3).length === 0, JSON.stringify({ exSub, spent }));
+} catch (e) { crashed(e); }
+
 // Each of those uses is a skill of its own, and it holds the hero: on the
 // 2026-10-13 rows a throw of Void Fangs' Shoot holds 0.32 s, thrown back to
 // back the next one starts 0.50 s after the last (the row's cooldown), and a

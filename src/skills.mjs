@@ -5007,6 +5007,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // else the one a press was priced at before.
           plays: 1,
           throwHits,
+          // (What `recastUsesOf` could not read of the row - `uses` is then
+          // null: said where the shots are joined, below.)
+          ...(ru.unread ? { unread: ru.unread } : {}),
         });
       }
     }
@@ -6137,9 +6140,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const pName = prow.texts?.name ?? pid;
         const subName = skills.get(sub)?.texts?.name ?? prow.texts?.name ?? sub;
         const miss = (why) => shotMiss.set(`${a.prof.id}|${sub}`, why);
-        if (ru.hook !== 'onProc' || !ru.throwStep) {
-          miss(`${pName} lays them from ${ru.hook ? `${ru.hook}, not from its press (onProc)` : 'outside any function'}`
-            + `${ru.throwStep ? '' : ', with no step played beside each stack'} - a shape this reader does not follow`);
+        if (!ru.throwStep) {
+          miss(`${pName} plays no step of its own beside each stack it lays - nothing this reader takes as the fang a use throws`);
           continue;
         }
         if (!subUseOf(liveScript(skills.get(sub)?.script ?? ''), pid, counter)) {
@@ -6167,7 +6169,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // (`read` is the count alone, for a line that says the time itself:
         // the press's recast uses - sim.mjs.)
         const read = `${perPress} ${perPress === 1 ? 'shot' : 'shots'} a press: ${pName} makes ${made} `
-          + `(vars.${ru.per} at this rank${made > cap ? `, ${cap} at most` : ''}) and each recast of ${subName} throws one`;
+          + `(${ru.per ?? 'one a press'}${/vars\./.test(ru.per ?? '') ? ' at this rank' : ''}${made > cap ? `, ${cap} at most` : ''}) `
+          + `and each recast of ${subName} throws one`;
         shots.push({
           parent: a.prof.id, sub, counter, perPress, hold, read,
           why: `${read} - all of them taken as thrown, each a use of a weapon sub-skill that holds you ${+hold.toFixed(2)}s, billed on the press`,
@@ -6183,13 +6186,17 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     for (const ru of recastUses) {
       const s = shots.find((x) => x.parent === ru.parent && x.sub === ru.skill);
       if (s) ru.plays = s.perPress;
-      else if (ru.uses > ru.plays) {
+      else if (ru.unread || ru.uses > ru.plays) {
         const pName = skills.get(ru.parent)?.texts?.name ?? ru.parent;
+        const at = `${ru.plays} throw${ru.plays === 1 ? '' : 's'}`;
         unmodelled.push({
           id: ru.skill, name: ru.name, source: active.find((a) => a.prof.id === ru.parent)?.source ?? null, kind: 'recast not priced',
-          why: `${pName} lays ${ru.uses} stacks of ${ru.counter} a press, each a use of its recast ${ru.name}, and `
-            + `${shotMiss.get(`${ru.parent}|${ru.skill}`) ?? 'no shot of it is read'} - so the press is priced at ${ru.plays} `
-            + `throw${ru.plays === 1 ? '' : 's'} and the other ${ru.uses - ru.plays} are not in the number`,
+          why: ru.unread
+            ? `${pName} lays stacks of ${ru.counter} on a press, each a use of its recast ${ru.name}, and ${ru.unread} - so `
+              + `the press is priced at ${at}, and how many uses it hands over is not in the number`
+            : `${pName} lays ${ru.uses} stacks of ${ru.counter} a press, each a use of its recast ${ru.name}, and `
+              + `${shotMiss.get(`${ru.parent}|${ru.skill}`) ?? 'no shot of it is read'} - so the press is priced at ${at} `
+              + `and the other ${ru.uses - ru.plays} are not in the number`,
         });
       }
     }
@@ -10870,58 +10877,165 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * throw holds the hero (see where the fight plays them, sim.mjs
    * `throwSpan`). The fight used to play none of them. Returned per
    * sub-skill: `{ skill, counter, uses, throwStep, laid, per, hook }` - `laid`
-   * the stacks a press lays before the cap, `per` the var that counts them,
-   * `hook` the function they are laid from (what the press's shots read:
-   * `shots` in `resolve` takes its count from here, so the two cannot part);
-   * a shape this does not read returns nothing.
+   * the stacks a press lays before the cap, `per` the bound that counts them
+   * (`vars.var1`), `hook` the function they are laid from (what the press's
+   * shots read: `shots` in `resolve` takes its count from here, so the two
+   * cannot part).
+   *
+   * READ BY WHAT IT SAYS, NOT HOW IT IS SPELLED: the counter by its id or the
+   * script's own name for it, the spend with its count written or not
+   * (SkillScript.consumeStatus@7108 ops 0-1 take a count left out as 1), the
+   * hand-over as an `if` or a `? :`, and the loop's bound as `vars.X`,
+   * `round(vars.X)`, `Math.round(vars.X)`, a literal or a local set to one of
+   * those (`loopsAround`). A parent that does not lay a counter its sub-skill
+   * spends is not this shape and returns nothing (Expulse's recast spends a
+   * charge another skill lays); one that does and is written in a way this
+   * does not follow returns `{ skill, counter, uses: null, unread }` - said by
+   * `resolve`, never counted as one in silence.
    */
   function recastUsesOf(parentId, rank = 1, runes = null) {
     const s = skills.get(parentId);
     const body = liveScript(s?.script ?? '');
     if (!body) return [];
     const out = [];
+    // A script's own names for a row: `Skill.<id>`, or a `var X = Skill.<id>;`.
+    const namesIn = (text, id) => {
+      const names = [`Skill\\.${id}`];
+      SKILL_ALIAS.lastIndex = 0;
+      for (let am; (am = SKILL_ALIAS.exec(text));) if (am[2] === id) names.push(am[1]);
+      return `(?:${names.join('|')})`;
+    };
+    const idIn = (text, name) => {
+      SKILL_ALIAS.lastIndex = 0;
+      for (let am; (am = SKILL_ALIAS.exec(text));) if (am[1] === name) return am[2];
+      return name;
+    };
     for (const x of s?.props?.subskills ?? []) {
       const sub = x.skill ?? x.ref;
       if (!sub || typeOf(sub) !== 'WeaponSubSkill') continue;
       const sb = liveScript(skills.get(sub)?.script ?? '');
-      const counter = /consumeStatus\s*\(\s*owner\s*,\s*Skill\.([A-Za-z0-9_]+)\s*\)/.exec(sb)?.[1];
-      if (!counter || !skills.get(counter)?.props?.status) continue;
-      // Every name the parent gives the counter: the id, or its alias.
-      const names = [`Skill\\.${counter}`];
-      SKILL_ALIAS.lastIndex = 0;
-      for (let am; (am = SKILL_ALIAS.exec(body));) if (am[2] === counter) names.push(am[1]);
-      const nm = `(?:${names.join('|')})`;
-      // The parent hands its key over to the sub-skill while the counter stands.
-      if (!new RegExp(`return\\s+Skill\\.${sub}\\b`).test(body)) continue;
-      if (!new RegExp(`hasStatus\\s*\\(\\s*owner\\s*,\\s*${nm}\\s*\\)`).test(body)) continue;
-      // How many stacks one press lays: a bare addStatus is one, inside
-      // `for (i in 0...round(vars.X))` (or `0...vars.X`) it is that var.
-      const site = new RegExp(`addStatus\\s*\\(\\s*owner\\s*,\\s*${nm}\\s*\\)`).exec(body);
-      if (!site) continue;
-      let count = 1, per = null;
+      // The parent hands its key over to the sub-skill while a status of its
+      // owner stands: `return Skill.<sub>`, or `return <test> ? Skill.<sub> :
+      // ...`, beside `hasStatus(owner, <it>)`.
+      const handsOver = (id) => new RegExp(`\\breturn\\s+(?:[^;{}?]*\\?\\s*)?${namesIn(body, sub)}\\b`).test(body)
+        && new RegExp(`hasStatus\\s*\\(\\s*owner\\s*,\\s*${namesIn(body, id)}\\s*\\)`).test(body);
+      // The counter a use spends, and how many stacks it spends.
+      let counter = null, each = null;
+      for (const cm of sb.matchAll(/consumeStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*(?:,\s*((?:[^()]|\([^()]*\))*?)\s*)?\)/g)) {
+        const id = idIn(sb, cm[1]);
+        if (skills.get(id)?.props?.status) { counter = id; each = (cm[2] ?? '1').replace(/\s+/g, ''); break; }
+      }
+      // ...or, where no such spend is written, a status the parent lays on
+      // its owner IN A LOOP - several a press - hands its key over on, and
+      // the sub-skill names: the same counter, with its spend in a shape this
+      // does not read. (One laid a press is a recast pressed once, which
+      // prices as one whatever its spend: Snow Dance hands Crescent_Dance_
+      // Skill1_Recast_1 over on one Recast1_Proc that the recast removes.)
+      if (!counter) {
+        for (const am of body.matchAll(/addStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*[,)]/g)) {
+          const id = idIn(body, am[1]);
+          const lp = loopsAround(body, am.index, varsOf(parentId, rank, runes));
+          if (skills.get(id)?.props?.status && (lp.unread || lp.count > 1) && handsOver(id)
+            && new RegExp(`(?<![\\w.])${namesIn(sb, id)}\\b`).test(sb)) { counter = id; break; }
+        }
+      }
+      if (!counter) continue;
+      const nm = namesIn(body, counter);
+      // The parent lays it on its owner when pressed. One that does not is
+      // not this shape.
+      const sites = [...body.matchAll(new RegExp(`addStatus\\s*\\(\\s*owner\\s*,\\s*${nm}\\s*([,)])`, 'g'))];
+      if (!sites.length) continue;
+      const [site] = sites;
+      // From here the row is this shape, and what is not read is said.
+      const unread = (why) => out.push({ skill: sub, counter, uses: null, throwStep: null, unread: why });
+      if (each == null) { unread(`what a use spends of it is written in a shape this reader does not follow (consumeStatus(owner, ${counter}), one stack)`); continue; }
+      if (each !== '1') { unread(`each use spends ${each} stacks of it, a count this reader does not take`); continue; }
+      if (!handsOver(counter)) { unread('the hand-over of the key to it is written in a shape this reader does not follow'); continue; }
+      if (sites.length > 1) { unread(`a press lays it at ${sites.length} places in its script, which this reader does not add up`); continue; }
+      // (A third argument - stacks, a duration or an amount, by the row - is
+      // not read as a count.)
+      if (site[1] === ',') { unread('a press lays it with an argument this reader does not read as a count'); continue; }
+      // ...from the press itself: onProc is raised once a use (the skill's own
+      // onProc, tryConsumeCharge's op 124 - the sub-skill audit entry).
+      const hook = hookAt(body, site.index);
+      if (hook !== 'onProc') { unread(`a press lays it from ${hook || 'outside any function'}, not from its own onProc`); continue; }
+      // ...behind no condition but the row's own rank (it lays none where that
+      // vetoes): anything else is a count this does not read.
+      const scope = enclosingBlock(body.slice(0, site.index));
+      const rankOnly = (terms) => terms.every((t) => BARE_RANK.test(bare(t)));
+      if (/\b(?:else|switch)\b/.test(scope) || !ifConds(scope).every(({ cond, exits }) => (exits
+        ? rankOnly(splitTop(cond, '||'))
+        : splitTop(cond, '||').length === 1 && rankOnly(splitTop(cond, '&&'))))) {
+        unread('a press lays it behind a condition this reader does not take');
+        continue;
+      }
+      if (rankVeto(scope, rank)) continue;
+      // How many stacks one press lays: the loops around the addStatus...
+      const lp = loopsAround(body, site.index, varsOf(parentId, rank, runes));
+      if (lp.unread) { unread(`the stacks a press lays are laid in \`${lp.unread}\`, a count this reader does not read`); continue; }
       // ...and the step the same loop plays with each stack: what one use
       // throws (`throwStep`, the hovering projectile it fires).
-      let throwStep = null;
-      const before = body.slice(0, site.index);
-      const loops = [...before.matchAll(/for\s*\(\s*\w+\s+in\s+0\s*\.\.\.\s*(?:round\s*\(\s*)?vars\.(\w+)\s*\)?\s*\)\s*\{/g)];
-      for (const lm of loops.reverse()) {
-        // Still open at the call: more `{` than `}` from the loop to the call.
-        const span = body.slice(lm.index + lm[0].length - 1, site.index);
-        const open = (span.match(/\{/g) ?? []).length - (span.match(/\}/g) ?? []).length;
-        if (open <= 0) continue;
-        const v = varsOf(parentId, rank, runes)[lm[1]];
-        if (!(typeof v === 'number' && v > 0)) { count = null; break; }
-        count = Math.round(v);
-        per = lm[1];
-        throwStep = /playStep\s*\(\s*Steps\.(\w+)\s*\)/.exec(span)?.[1] ?? null;
-        break;
-      }
-      if (!(count > 0)) continue;
+      const throwStep = lp.span ? (/playStep\s*\(\s*Steps\.(\w+)\s*\)/.exec(lp.span)?.[1] ?? null) : null;
       const cap = maxStacksOf(counter, rank);
-      const uses = Number.isFinite(cap) && cap > 0 ? Math.min(count, cap) : count;
-      out.push({ skill: sub, counter, uses, throwStep, laid: count, per, hook: hookAt(body, site.index) });
+      const uses = Number.isFinite(cap) && cap > 0 ? Math.min(lp.count, cap) : lp.count;
+      out.push({ skill: sub, counter, uses, throwStep, laid: lp.count, per: lp.by.join(' x ') || null, hook });
     }
     return out;
+  }
+
+  // HOW MANY TIMES THE LOOPS AROUND A POSITION RUN, each off its own bound:
+  // `for (i in 0...B)`, B a count the row states in the spellings its scripts
+  // use - `vars.X`, `round(vars.X)`, `Math.round(vars.X)`, a literal - or a
+  // local the script set to one of those before the loop (`var n =
+  // round(vars.X); for (i in 0...n)`) and did not set again on the way. A
+  // loop's body is its braced block or the one statement after its header.
+  // Returns `{ count, span, by }` - `span` the innermost loop's body up to the
+  // position (null where no loop encloses it), `by` the bounds read - or
+  // `{ unread }` naming the first loop around it whose count is not read (a
+  // `while` never is): a count is never guessed.
+  const COUNT_BOUND = /^(?:(?:Math\.)?round\(vars\.(\w+)\)|vars\.(\w+)|(\d+))$/;
+  function loopsAround(body, at, vars) {
+    let count = 1, span = null;
+    const by = [];
+    const HEAD = /\b(for|while)\s*\(/g;
+    for (let m; (m = HEAD.exec(body)) && m.index < at;) {
+      let i = m.index + m[0].length;
+      for (let d = 1; i < body.length && d > 0; i++) d += body[i] === '(' ? 1 : body[i] === ')' ? -1 : 0;
+      const header = body.slice(m.index + m[0].length, i - 1);
+      let j = i;
+      while (j < body.length && /\s/.test(body[j])) j++;
+      const braced = body[j] === '{';
+      let end = j;
+      for (let d = 0; end < body.length; end++) {
+        const ch = body[end];
+        if ('([{'.includes(ch)) d++;
+        else if (')]}'.includes(ch)) {
+          d--;
+          // (a braceless body that is a block of its own ends with it; one
+          // that runs into the brace closing its own block ends there)
+          if (d < 0 || (d === 0 && (braced || ch === '}'))) { end++; break; }
+        } else if (!braced && ch === ';' && d === 0) { end++; break; }
+      }
+      if (!(at > j && at < end)) continue;
+      const said = `${m[1]} (${header.replace(/\s+/g, ' ').trim()})`;
+      if (m[1] !== 'for') return { unread: said };
+      let bound = /^\s*\w+\s+in\s+0\s*\.\.\.\s*([\s\S]+?)\s*$/.exec(header)?.[1] ?? null;
+      if (bound && /^[A-Za-z_]\w*$/.test(bound)) {
+        // (the local's last declaration before the loop, and only if nothing
+        // sets it again on the way)
+        const name = bound;
+        const decl = [...body.slice(0, m.index).matchAll(new RegExp(`\\bvar\\s+${name}\\s*(?::\\s*\\w+\\s*)?=\\s*([^;]+);`, 'g'))].pop();
+        bound = decl && !new RegExp(`\\b${name}\\s*(?:[-+*/%]?=(?!=)|\\+\\+|--)`).test(body.slice(decl.index + decl[0].length, m.index))
+          ? decl[1] : null;
+      }
+      const b = bound ? COUNT_BOUND.exec(bound.replace(/\s+/g, '')) : null;
+      const v = b ? (b[3] != null ? Number(b[3]) : vars?.[b[1] ?? b[2]]) : null;
+      if (!(typeof v === 'number' && v > 0)) return { unread: said };
+      count *= Math.round(v);
+      by.push(b[3] != null ? b[3] : `vars.${b[1] ?? b[2]}`);
+      span = body.slice(j, at);
+    }
+    return { count, span, by };
   }
 
   /**

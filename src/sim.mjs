@@ -5878,13 +5878,17 @@ function runFight(spec) {
           return {
             recastUses: ru.fires / rolls,
             why: (shot?.read ? `${shot.read}; ` : '')
-              // (A press that lays more uses than it is priced at says so:
-              // the rest are listed as not modelled, not called absent.)
-              + (ru.uses > ru.plays
-                ? `each press lays ${ru.uses} uses of its recast and is priced at ${ru.plays} - the other ${ru.uses - ru.plays} are not read `
-                  + `(see what is not modelled) - one throw each, and this line is the damage of ${ru.plays === 1 ? 'that throw' : `those ${ru.plays}`}`
-                : `each press is ${ru.plays} use${ru.plays === 1 ? '' : 's'} of its recast, one throw each, and this line is the damage of `
-                  + `${ru.plays === 1 ? 'that throw' : `all ${ru.plays}`}`)
+              // (A press that lays more uses than it is priced at, or uses its
+              // row does not let the reader count, says so: the rest are
+              // listed as not modelled, not called absent.)
+              + (ru.uses == null
+                ? `each press is priced at ${ru.plays} use${ru.plays === 1 ? '' : 's'} of its recast, and how many it hands over is not `
+                  + `read (see what is not modelled) - one throw each, and this line is the damage of ${ru.plays === 1 ? 'that throw' : `those ${ru.plays}`}`
+                : ru.uses > ru.plays
+                  ? `each press lays ${ru.uses} uses of its recast and is priced at ${ru.plays} - the other ${ru.uses - ru.plays} are not read `
+                    + `(see what is not modelled) - one throw each, and this line is the damage of ${ru.plays === 1 ? 'that throw' : `those ${ru.plays}`}`
+                  : `each press is ${ru.plays} use${ru.plays === 1 ? '' : 's'} of its recast, one throw each, and this line is the damage of `
+                    + `${ru.plays === 1 ? 'that throw' : `all ${ru.plays}`}`)
               + `: ${+(ru.fires / rolls).toFixed(1)} uses of the recast in the fight`
               + (ru.spark > 0 ? `, each paying ${ru.spark} Spark` + (chains > 0 ? ` or taking the chain (${+chains.toFixed(1)} did)` : '') : '')
               + (ru.plays > 1
