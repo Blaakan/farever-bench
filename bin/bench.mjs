@@ -78,7 +78,7 @@ import {
   installIdentity, installMarks, installMoved, installLines, acceptedLines, steamRecordOf, levelsShaOf,
   describeSteamRecord,
   loadWorklog, saveWorklog, worklogPath, changedBodies, rereadOf, findChangedBodies, recordReread, buildOf,
-  recordAcceptance, owedItems, owedCounts, settleItem, requiredStd, captureBlocked, acceptedRowsArchive,
+  recordAcceptance, owedItems, owedCounts, settleItem, voidItem, requiredStd, captureBlocked, acceptedRowsArchive,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3698,18 +3698,36 @@ const commands = {
 
     if (args.flags.note != null && !args.repeated.reread && !args.repeated.settle) die('--note is the note a --reread or a --settle is recorded with; on its own it records nothing.');
     if (args.flags.evidence != null && !args.repeated.settle) die('--evidence is the file a --settle is recorded on; on its own it settles nothing.');
+    if (args.flags.void != null && !args.repeated.settle) die('--void goes with --settle <kind:id> and a --note that says why the item needs nothing; on its own it records nothing.');
+    if (args.flags.void != null && args.flags.evidence != null) die('--void records that an item needs nothing, on a note - not on evidence: run it without --evidence.');
     if (args.repeated.reread && args.repeated.settle) die('--reread and --settle are two records: run them one at a time.');
 
     // --settle <kind:id> --note "<what was checked, and the verdict>"
     // [--evidence <bench verify --json output>]: one item the ledger holds,
     // settled on the record. A model item settles on its note; an in-game,
-    // SHEET or server-only one only on evidence from this build. Repeatable,
+    // SHEET or server-only one only on evidence from this build that judges
+    // it. With --void, an item the routing raised that needs nothing is
+    // recorded as voided, on its note, for the owner's review. Repeatable,
     // one note (and one file) for every item named. Nothing else runs.
     if (args.repeated.settle) {
       const note = typeof args.flags.note === 'string' ? args.flags.note.trim() : '';
       const keys = args.repeated.settle;
       if (keys.some((k) => typeof k !== 'string')) die('--settle needs an item: its key as the report prints it, kind:id.');
-      if (!note) die('--settle needs --note "<what was checked, and the verdict>".');
+      if (!note) die(args.flags.void != null ? '--settle --void needs --note "<why the item needs nothing>".' : '--settle needs --note "<what was checked, and the verdict>".');
+      if (args.flags.void != null) {
+        const voided = [];
+        try {
+          for (const key of keys) voided.push([key, voidItem(worklog, key, { note, fp: current, build: buildOf(cdb.meta, identity) })]);
+        } catch (e) {
+          die(`Nothing voided. ${e.message}.`);
+        }
+        saveWorklog(repoRoot, worklog);
+        if (committed) syncAcceptedStamp(repoRoot, committed, worklog);
+        for (const [key, v] of voided) console.log(`VOIDED     ${key}  ${f.dim(`${String(v.at).slice(0, 10)}: ${v.note} - recorded as needing nothing, not settled; every report lists it for the owner's review`)}`);
+        const left = owedItems(worklog, current).counts;
+        console.log(f.dim(`\nRecorded in ${worklogPath(repoRoot)}. ${left.open} item${left.open === 1 ? '' : 's'} still owed (in-game ${left['in-game']}, SHEET ${left.sheet}, model ${left.model}, server-only ${left.server}); ${left.voided} voided.`));
+        return;
+      }
       let evidence = null;
       if (args.flags.evidence != null) {
         if (typeof args.flags.evidence !== 'string' || !existsSync(args.flags.evidence)) die(`--evidence: ${args.flags.evidence === true ? 'it needs a file' : `${args.flags.evidence} does not exist`}.`);
@@ -4006,7 +4024,7 @@ const commands = {
       });
       console.log('');
       console.log((c.open ? f.warn : f.dim)(f.bold(`OWED       ${c.open} item${c.open === 1 ? '' : 's'} left open by the acceptance${when.length > 1 ? 's' : ''} of ${when.join(', ')} (model/worklog.json)`))
-        + f.dim(`: ${c['in-game']} need an in-game log, ${c.sheet} a SHEET check, ${c.model} a model re-read, ${c.server} server-only rules only an in-game measurement on the build checks; ${c.settled} settled`));
+        + f.dim(`: ${c['in-game']} need an in-game log, ${c.sheet} a SHEET check, ${c.model} a model re-read, ${c.server} server-only rules only an in-game measurement on the build checks; ${c.settled} settled${c.voided ? `, ${c.voided} voided` : ''}`));
       // This install is live: a settlement made on another branch's evidence
       // is open until the live acceptance reopens it.
       const off = new Map();
@@ -4031,6 +4049,17 @@ const commands = {
         console.log(f.warn(`  ${moved.length} of them ${moved.length === 1 ? 'was' : 'were'} raised on rows that have moved since - the drift lists the change; the next --accept carries ${moved.length === 1 ? 'it' : 'them'} onto the rows as they are then, merged into whatever it raises there, with ${moved.length === 1 ? 'its' : 'their'} need kept:`));
         for (const x of moved.slice(0, 12)) console.log(f.dim(`    [${x.needs}] ${x.key}  (raised ${String(x.raised).slice(0, 10)}; moved: ${x.moved.map((p) => p.join('.')).join(', ')})`));
         if (moved.length > 12) console.log(f.dim(`    ...and ${moved.length - 12} more (all in --json)`));
+      }
+      // Voided as needing nothing: not owed, and listed for the owner's
+      // review, by the note that voided them.
+      const voided = owed.items.filter((x) => x.state === 'voided');
+      if (voided.length) {
+        const byNote = new Map();
+        for (const x of voided) byNote.set(x.voided.note, [...(byNote.get(x.voided.note) ?? []), x]);
+        console.log(f.dim(`           ${voided.length} voided as needing nothing - not owed; for the owner's review:`));
+        for (const [n, xs] of byNote) {
+          console.log(f.dim(`             ${String(xs[0].voided.at).slice(0, 10)} "${n}" (${xs.length}): ${xs.slice(0, 12).map((x) => `${x.key} [${x.needs}]`).join(', ')}${xs.length > 12 ? `, ...and ${xs.length - 12} more (all in --json)` : ''}`));
+        }
       }
       const prov = open.filter((x) => x.provisional);
       if (prov.length) console.log(f.dim(`           ${prov.length} of them provisional: evidence on the record judges ${prov.length === 1 ? 'it' : 'them'} within no bar, so ${prov.length === 1 ? 'it is' : 'they are'} still owed (${prov.slice(0, 6).map((x) => x.key).join(', ')}${prov.length > 6 ? ', ...' : ''})`));
@@ -4083,7 +4112,7 @@ const commands = {
       console.log((left.open ? f.warn : f.dim)(`  OWED ${left.open} item${left.open === 1 ? '' : 's'}, recorded in model/worklog.json and printed by every later bench update until settled: `
         + `${left['in-game']} in-game, ${left.sheet} SHEET, ${left.model} model, ${left.server} server-only`
         + ` (${sum.raised} raised now, ${sum.replaced} raised again, ${sum.merged} earlier item${sum.merged === 1 ? '' : 's'} merged into what this drift raised on the same rows,`
-        + ` ${sum.carried} carried from earlier acceptances${sum.repremised ? `, ${sum.repremised} of them onto rows that moved since` : ''}; ${sum.settledKept} settled and kept)`));
+        + ` ${sum.carried} carried from earlier acceptances${sum.repremised ? `, ${sum.repremised} of them onto rows that moved since` : ''}; ${sum.settledKept} settled and kept${sum.voidedKept ? `, ${sum.voidedKept} voided and kept` : ''})`));
       // An open item is never lost to a weaker one raised later on the same
       // rows: say where it kept its need, and where a note did not clear one.
       for (const m of sum.merges.slice(0, 12)) {
@@ -6653,8 +6682,12 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    it: its own line met against the bar, a SHEET inside its
                    tolerance, a server-only rule named among those a
                    reference session exercised> - one that judges it within
-                   no bar is recorded provisional, and stays owed; --json
-                   <file> dumps the report; --against
+                   no bar is recorded provisional, and stays owed; --settle
+                   <kind:id> --void --note "<why it needs nothing>" records an
+                   item the routing raised in error as voided, not settled:
+                   it leaves the open count, and every report lists it for
+                   the owner's review; --json <file> dumps the report;
+                   --against
                    <data.cdb or install dir> diffs the game data against an
                    older copy instead of the fingerprint (the code still
                    against the fingerprint), and then says what changed

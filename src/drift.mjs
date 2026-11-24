@@ -4017,8 +4017,8 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
     notes.set(ITEM_KEY(w), w);
     for (const p of premiseOf(w, fp)) if (!notePaths.has(JSON.stringify(p.at))) notePaths.set(JSON.stringify(p.at), w);
   }
-  const sum = { raised: 0, replaced: 0, merged: 0, carried: 0, settledKept: 0, repremised: 0, dropped: [], merges: [], notesKept: [], reopened: [] };
-  const isOpen = (e) => !e.settled;
+  const sum = { raised: 0, replaced: 0, merged: 0, carried: 0, settledKept: 0, voidedKept: 0, repremised: 0, dropped: [], merges: [], notesKept: [], reopened: [] };
+  const isOpen = (e) => !e.settled && !e.voided;
   const freshKeys = new Set(), freshPaths = new Map(), into = new Map();
   for (const w of fresh) {
     const k = ITEM_KEY(w);
@@ -4042,10 +4042,11 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
     const moved = premiseMoved(e, fp);
     if (!moved.length) {
       next[k] = e;
-      if (e.settled) sum.settledKept++; else sum.carried++;
+      if (e.settled) sum.settledKept++; else if (e.voided) sum.voidedKept++; else sum.carried++;
       continue;
     }
     if (e.settled) { sum.dropped.push({ key: k, why: 'settled on a state of its rows they have since left' }); continue; }
+    if (e.voided) { sum.dropped.push({ key: k, why: 'voided as needing nothing on a state of its rows they have since left - the drift raises what the new state needs' }); continue; }
     if (e.kind === 'server-only') { sum.dropped.push({ key: k, why: 'no longer raised: its function is no longer a stub, or no longer cited' }); continue; }
     if (moved.every((p) => premiseAt(p, fp) === null)) { sum.dropped.push({ key: k, why: 'what it was raised on is gone from the data' }); continue; }
     const by = moved.map((p) => freshPaths.get(JSON.stringify(p))).find(Boolean);
@@ -4110,9 +4111,11 @@ export function owedItems(log, fp) {
     const moved = fp ? premiseMoved(e, fp) : [];
     const off = live && e.settled && onEvidence(e) && settledBranch(e.settled) !== 'public'
       ? { branch: settledBranch(e.settled), realm: e.settled.client?.realm ?? null } : null;
-    return { key, ...e, state: moved.length ? 'moved' : e.settled && !off ? 'settled' : 'open', moved, ...(off ? { offBranch: off } : {}) };
+    const state = moved.length ? 'moved' : e.settled && !off ? 'settled' : e.voided ? 'voided' : 'open';
+    return { key, ...e, state, moved, ...(off ? { offBranch: off } : {}) };
   });
-  const open = items.filter((x) => x.state !== 'settled');
+  // Settled, or voided as needing nothing (listed for review), is not owed.
+  const open = items.filter((x) => x.state !== 'settled' && x.state !== 'voided');
   const by = (needs) => open.filter((x) => x.needs === needs && x.kind !== 'server-only').length;
   return {
     items,
@@ -4123,6 +4126,7 @@ export function owedItems(log, fp) {
       offBranch: items.filter((x) => x.offBranch).length,
       // Open, with evidence on the record that judges nothing within a bar.
       provisional: open.filter((x) => x.provisional).length,
+      voided: items.filter((x) => x.state === 'voided').length,
     },
   };
 }
@@ -4132,7 +4136,7 @@ export function owedItems(log, fp) {
 // by need, read on the ledger alone (a premise needs the install to judge) -
 // and how many of them are provisional, where any are.
 export function owedCounts(log) {
-  const open = Object.values(log?.items ?? {}).filter((e) => !e.settled);
+  const open = Object.values(log?.items ?? {}).filter((e) => !e.settled && !e.voided);
   if (!open.length) return null;
   const n = (f) => open.filter(f).length;
   const provisional = n((e) => e.provisional);
@@ -4220,6 +4224,31 @@ export function judgeEvidence(e, doc) {
   return { verdict: 'settles', judged };
 }
 
+// VOID one item: the routing raised it, and it needs nothing - a unit no
+// player meets sent to the in-game list, an id no verify output will ever
+// carry. Settling it is impossible by construction (no evidence names it), so
+// without this a misrouted item stays owed for as long as its rows hold.
+// Recorded as `voided` with the note that says why - never as settled - and
+// every report lists it for the owner's review; it leaves the open counts. A
+// server-only rule is owed by what the client lacks, not by the routing, and
+// is never voided. Throws the refusal, and then nothing is changed.
+export function voidItem(log, key, { note, fp, build = null, at = new Date().toISOString() } = {}) {
+  const e = log?.items?.[key];
+  if (!e) {
+    const into = Object.entries(log?.items ?? {}).find(([, x]) => Array.isArray(x.was) && x.was.includes(key));
+    if (into) throw new Error(`${key}: merged into ${into[0]} by the acceptance of ${String(into[1].raised).slice(0, 10)} - void ${into[0]}, if it needs nothing`);
+    throw new Error(`${key}: no such item in model/worklog.json - an --accept records the work it leaves owed, under the key kind:id the report prints`);
+  }
+  if (e.settled) throw new Error(`${key}: settled already, ${String(e.settled.at).slice(0, 10)} (${e.settled.note})`);
+  if (e.voided) throw new Error(`${key}: voided already, ${String(e.voided.at).slice(0, 10)} (${e.voided.note})`);
+  if (e.kind === 'server-only') throw new Error(`${key}: a server-only rule is owed by what the client lacks, not by the routing - it is settled only on evidence that judges it, never voided`);
+  const moved = premiseMoved(e, fp);
+  if (moved.length) throw new Error(`${key}: what it was raised on has moved since (${moved.map((p) => p.join('.')).join(', ')}) - the next --accept carries it onto the rows as they are then; void it there`);
+  if (!note || !String(note).trim()) throw new Error(`${key}: a void is recorded with a note - why the item needs nothing`);
+  e.voided = { at, note: String(note).trim(), build };
+  return e.voided;
+}
+
 // Settle one item. `evidence` is { file, text } (the caller reads the file);
 // `boot` the install's bootFacts. Returns the settlement - `provisional: true`
 // on one recorded as provisional (judgeEvidence: on the record, still owed)
@@ -4239,6 +4268,7 @@ export function settleItem(log, key, { note, evidence = null, fp, build = null, 
     throw new Error(`${key}: no such item in model/worklog.json - an --accept records the work it leaves owed, under the key kind:id the report prints`);
   }
   if (e.settled) throw new Error(`${key}: settled already, ${String(e.settled.at).slice(0, 10)} (${e.settled.note})`);
+  if (e.voided) throw new Error(`${key}: voided ${String(e.voided.at).slice(0, 10)} as needing nothing (${e.voided.note}) - it is owed nothing to settle`);
   const moved = premiseMoved(e, fp);
   if (moved.length) throw new Error(`${key}: what it was raised on has moved since (${moved.map((p) => p.join('.')).join(', ')}) - a check made now is of rows it was not raised on; the drift lists the change, and the next --accept carries it onto the rows as they are then, with its need kept`);
   if (!note || !String(note).trim()) throw new Error(`${key}: a settlement is recorded with a note - what was checked, and the verdict`);

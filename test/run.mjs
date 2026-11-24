@@ -22306,7 +22306,7 @@ if (on) try {
       && log.acceptances.length === 1 && log.acceptances[0].steamBuild === '26297974' && log.acceptances[0].verdict === 'live', JSON.stringify(s1));
   const owedA = drift.owedItems(log, fpA);
   ok('read back on the same build, every item is open, counted by what it needs', owedA.items.every((x) => x.state === 'open')
-    && JSON.stringify(owedA.counts) === JSON.stringify({ open: 6, 'in-game': 2, sheet: 1, model: 1, server: 2, settled: 0, moved: 0, offBranch: 0, provisional: 0 }), JSON.stringify(owedA.counts));
+    && JSON.stringify(owedA.counts) === JSON.stringify({ open: 6, 'in-game': 2, sheet: 1, model: 1, server: 2, settled: 0, moved: 0, offBranch: 0, provisional: 0, voided: 0 }), JSON.stringify(owedA.counts));
   ok('...and the stamp carries the same counts', JSON.stringify(drift.owedCounts(log)) === JSON.stringify({ 'in-game': 2, sheet: 1, model: 1, server: 2 }));
 
   // Settling.
@@ -22379,6 +22379,28 @@ if (on) try {
   ok('...and an item\'s re-bake only on its own worn piece, its bake and item level agreeing', /checks no worn piece/.test(bk(null) ?? '') && /does not wear I/.test(bk([piece({ item: 'J' })]) ?? '')
     && /its item level disagrees \(logged 170, the bench 150\)/.test(bk([piece({ iLevelAgrees: false, logged: { level: 17, ilevel: 170 } })]) ?? '')
     && bk([piece()]) === null && bake.items['item-changed:I'].settled.evidence.judged.pieces[0].iLevel === 150);
+  // An item the routing raised that needs nothing: no evidence will ever
+  // judge it, so it is voided on its note, for the owner's review - never
+  // settled.
+  const vd = JSON.parse(JSON.stringify(log));
+  const v1 = refusal(() => drift.voidItem(vd, 'unit-changed:Gone', { note: 'an NPC\'s unit: no player fights it', fp: fpA, build: buildA, at: '2026-11-25T00:00:00.000Z' }));
+  ok('--void records an item the routing raised in error as voided on its note - not settled, out of the open counts and the stamp\'s, listed as voided, and settled no more',
+    v1 === null && vd.items['unit-changed:Gone'].voided?.note === 'an NPC\'s unit: no player fights it' && !vd.items['unit-changed:Gone'].settled
+      && drift.owedCounts(vd)['in-game'] === drift.owedCounts(log)['in-game'] - 1 && drift.owedItems(vd, fpA).items.find((x) => x.key === 'unit-changed:Gone').state === 'voided'
+      && drift.owedItems(vd, fpA).counts.voided === 1 && /voided .* as needing nothing/.test(refusal(() => drift.settleItem(vd, 'unit-changed:Gone', { note: 'x', fp: fpA })) ?? ''),
+    JSON.stringify(vd.items['unit-changed:Gone']));
+  ok('...never a server-only rule, nor without a note', /never voided/.test(refusal(() => drift.voidItem(vd, 'server-only:st.skill.BaseSkill.setRunning', { note: 'x', fp: fpA })) ?? '')
+    && /with a note/.test(refusal(() => drift.voidItem(vd, 'skill-added:S2', { note: ' ', fp: fpA })) ?? ''));
+  const vb = { acceptances: [], items: {}, rereads: [] };
+  drift.recordAcceptance(vb, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }, { kind: 'item-changed', id: 'I', needs: 'sheet', why: 'affixes moved' }], fp: fpA, at: fpA.at, build: buildA });
+  drift.voidItem(vb, 'unit-changed:U', { note: 'a unit no player fights', fp: fpA });
+  drift.voidItem(vb, 'item-changed:I', { note: 'an item nobody wears', fp: fpA });
+  const fpV = JSON.parse(JSON.stringify(fpA));
+  Object.assign(fpV, { at: '2026-12-04T00:00:00.000Z', cdbSha: 'cdbV' });
+  fpV.core.unit.U = 'c2v';
+  const sv = drift.recordAcceptance(vb, { work: [], fp: fpV, at: fpV.at, build: { ...buildA, cdbSha: 'cdbV' } });
+  ok('...at the next acceptance a voided item whose rows held stays voided; one whose rows moved is dropped and said, for the drift to raise what the new state needs',
+    !!vb.items['item-changed:I']?.voided && !vb.items['unit-changed:U'] && sv.voidedKept === 1 && sv.dropped.some((d) => d.key === 'unit-changed:U' && /voided as needing nothing/.test(d.why)), JSON.stringify(sv));
   ok('the open counts follow', JSON.stringify(drift.owedCounts(log)) === JSON.stringify({ 'in-game': 1, sheet: 1, model: 0, server: 1 }), JSON.stringify(drift.owedCounts(log)));
 
   // Accepted again on this very build - one citation added to the source, the
