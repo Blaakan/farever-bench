@@ -23026,6 +23026,29 @@ if (on) try {
   const workOf = (next) => workList(diffFingerprints(fp, { ...fp, acquisition: next }), cdb).filter((w) => /^acquisition-/.test(w.kind));
   ok('the same record diffs to nothing', diffOf(copy()).work.length === 0 && !diffOf(copy()).unknown);
 
+  // A NAME is the localisation's: a translation fix of a currency's name or
+  // of a reputation's faction moves no price, amount, condition, level or gate.
+  {
+    const recNow = acquisitionRecord(cdb);
+    const cur = recNow.offers.find((o) => o.price?.length)?.price[0].currency;
+    const fac = recNow.offers.find((o) => o.conditions.reputation)?.conditions.reputation.faction ?? null;
+    const renamedSheet = (name, id) => {
+      const s = cdb.sheets.get(name);
+      return { ...s, lines: s.lines.map((l) => (l.id === id ? { ...l, texts: { ...l.texts, name: `${l.texts?.name ?? id} (renamed)` } } : l)) };
+    };
+    const swap = new Map([['item', renamedSheet('item', cur)], ...(fac ? [['faction', renamedSheet('faction', fac)]] : [])]);
+    const renamed = Object.create(cdb, {
+      sheets: { value: new Map([...cdb.sheets].map(([k, v]) => [k, swap.get(k) ?? v])) },
+      raw: { value: { ...cdb.raw, sheets: cdb.raw.sheets.map((s) => swap.get(s.name) ?? s) } },
+      _byId: { value: new Map() },
+      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-renamed` } },
+    });
+    const { acquisitionPrint } = await import('../src/sources.mjs');
+    const rw = diffOf(acquisitionPrint(acquisitionRecord(renamed)));
+    ok('a currency or a faction renamed moves no offer: the record hashes ids and numbers', !!cur && rw.work.length === 0 && rw.merchants.changed.length === 0,
+      `${cur} / ${fac}: ${JSON.stringify(rw.work.map((w) => `${w.kind} ${w.id}`).slice(0, 4))}`);
+  }
+
   // A new way to obtain items: a shape nobody reviewed is model work; one
   // reviewed is a note.
   const shaped = copy();

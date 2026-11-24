@@ -1753,8 +1753,14 @@ export function acquisitionPrint(rec) {
     const m = merchants[o.merchant] ??= {};
     let k = o.item;
     for (let n = 2; k in m; n++) k = `${o.item}#${n}`;
-    // A trailing "!" marks an offer priced in a premium currency.
-    m[k] = short(JSON.stringify([o.price, o.amount, o.line, o.via, o.conditions, o.arrives.level, o.placed, ...(o.shadowed ? ['shadowed'] : [])]))
+    // A trailing "!" marks an offer priced in a premium currency. The hash
+    // is of ids and numbers only: a currency's or a faction's NAME is the
+    // localisation's, and a translation fix moves no price, amount,
+    // condition, level or gate.
+    const rep = o.conditions.reputation;
+    m[k] = short(JSON.stringify([o.price ? o.price.map((c) => [c.currency, c.amount]) : null, o.amount, o.line, o.via,
+      [rep ? [rep.faction, rep.level] : null, o.conditions.other, o.conditions.unique, o.conditions.release],
+      o.arrives.level, o.placed, ...(o.shadowed ? ['shadowed'] : [])]))
       + ((o.price ?? []).some((c) => c.premium) ? '!' : '');
   }
   for (const m of rec.merchants) if (m.name) names[m.key] = m.name;
