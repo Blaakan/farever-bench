@@ -7183,7 +7183,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'states only a cap the game was told (Framerate 144, VSync on), and under it these two sittings ' +
            'reached 60 a second (the first, a Free state of 16.6 ms) and 102 (the second, 9.8 ms) - so the ' +
            'cap is not the rate, and 60 is the first sitting\'s and a vsynced 60 Hz display\'s. At 60 the ' +
-           'dagger round is priced 1.2% to 2.8% long on the blocks played at a frame of 8 to 11 ms. --fps 0 prices the authored ' +
+           'dagger round is priced 2.1% to 3.7% long on the blocks played at a frame of 8 to 11 ms. --fps 0 prices the authored ' +
            'clock alone - every span as its rows author it, a Start Visuals hold and every use that takes ' +
            'control included, with no frame - which is not the numbers of a tree from before the frame was ' +
            'priced: the KITM Mage build read 701.0 there and 671.3 at --fps 0 with the Visuals hold, all of it ' +
@@ -7191,11 +7191,15 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'where the window holds too few Free states to read its own); a combat log holds no Free state, so it is priced at --fps, else at the rate ' +
            'a saved build was saved at, else at 60. Over the 37 chain-only blocks of that day, the round priced at each block\'s frame ' +
            'against the round its rows show, before and after: the Warrior -3.1% -> -0.8% (5 blocks, 59 ' +
-           'rounds), the Mage -6.1% -> -0.9% (6, 61), the Priest -5.9% -> -1.5% (4, 76), the Rogue -6.0% -> ' +
-           '-1.1% (22, 259); the Mage\'s includes its finisher\'s Start Visuals, which hold the hero 1.5 s ' +
-           'where the row authors 1.4 (1,512 ms measured). That round, off the state rows, is the measure: ' +
-           'bench verify\'s per-line RATE on the same blocks reads the Rogue\'s links +6.4% (round-weighted, ' +
-           'at each block\'s frame), and it is the window\'s edges, not the chain - time in play runs from ' +
+           'rounds), the Mage -6.1% -> -0.2% (6, 61), the Priest -5.9% -> -1.1% (4, 76), the Rogue -6.0% -> ' +
+           '-0.4% (22, 259); the Mage\'s includes its finisher\'s Start Visuals, which hold the hero 1.5 s ' +
+           'where the row authors 1.4 (1,512 ms measured). After is the round priced with the step clock (PRICED, above), ' +
+           'counted on build 26790459\'s rows (the chains\' are 25632706\'s): every link 1.5 frames past its span, but ' +
+           'Staff_Base_Attack 2.5, Daggers_Demondash_Combo 2.5, Staff_Base_Attack3 2, Staff_SummonDemon_Combo 2, ' +
+           'Sword_Base_Attack3 2 - at 1.5 a link, before the step clock was priced, it read -0.8 / -0.9 / -1.5 / -1.1%, ' +
+           'and 1.2% to 2.8% at 60. That round, off the state rows, is the measure: ' +
+           'bench verify\'s per-line RATE on the same blocks read the Rogue\'s links +6.4% (round-weighted, ' +
+           'at each block\'s frame, counted at 1.5 a link), and it is the window\'s edges, not the chain - time in play runs from ' +
            'the first matched row to the last of any line, so a block\'s link-1 hits imply a round 3.9% to ' +
            '16.8% long on the unskilled blocks of 5 to 29 rounds (+2.4% of the 6.4 over all 22), and a block ' +
            'of ten rounds holds ten or eleven of a link as its last round was cut: on the fourth talent step ' +

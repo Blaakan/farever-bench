@@ -13050,6 +13050,41 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// THE FRAME ENTRY'S TABLE IS HELD TO THE CLOCK IT WAS COUNTED ON. The audit's
+// frame entry quotes a residual over 37 chain-only blocks of the 2026-10-13
+// capture - the round priced at each block's frame against the round its
+// rows show - and kept the figures it was counted with at 1.5 frames a link
+// after the step clock (above) had priced five links longer: Mage -0.9%
+// printed where the tree counted -0.2%, Rogue -1.1% for -0.4%, Priest -1.5%
+// for -1.1%, the 60 fps dagger range 1.2-2.8% for 2.1-3.7%. The count needs
+// the session's journal and capture, so it is not redone here; the entry
+// names the frames a link it was counted with, and each is held to what the
+// engine prices now - a change to the chain's clock leaves the table stale,
+// and fails here until it is counted again.
+group('the frame entry names the frames a link its chain-round table was counted with, and the engine prices them');
+if (on) try {
+  const c60 = createEngine({ quiet: true }), c0 = createEngine({ quiet: true, assume: { fps: 0 } });
+  const entry = c60.audit.find((a) => /^a Free state of one frame sits before every link and press/.test(a.what));
+  const said = /every link ([\d.]+) frames past its span, but ((?:\w+ [\d.]+(?:, )?)+) - at 1\.5 a link/.exec(entry?.why ?? '');
+  ok('premise: the frame entry says the frames a link its table was counted with', !!said, (entry?.why ?? '').slice(0, 120));
+  const base = Number(said?.[1]);
+  const named = new Map([...(said?.[2] ?? '').matchAll(/(\w+) ([\d.]+)/g)].map((m) => [m[1], Number(m[2])]));
+  // The four chains the table counts: the weapons the 2026-10-13 heroes swung.
+  const chains = [['Warrior', 'GA_Craft'], ['Mage', 'Staff_SummonDemon'], ['Priest', 'Sword_Swarm'], ['Rogue', 'Daggers_Demondash']].map(([cls, weapon]) => {
+    const l = emptyLoadout(c60.cat, cls, 25);
+    l.gear.Slot_Weapon1 = { item: weapon, rarity: 'Legendary', stars: 5 };
+    c60.plan.pruneSelection(l);
+    return { cls, weapon, links: (c60.plan.resolve(l, 3).filler ?? []).map((x) => x.prof.id) };
+  });
+  ok('premise: each of the four weapons the table counts plays a chain of four or five links', chains.every((c) => c.links.length >= 4 && c.links.length <= 5),
+    JSON.stringify(chains.map((c) => [c.weapon, c.links.length])));
+  const priced = chains.flatMap((c) => c.links).map((id) => ({ id, frames: +((c60.combat.profile(id, 3).occupancy - c0.combat.profile(id, 3).occupancy) * 60).toFixed(2) }));
+  const off = priced.filter((p) => p.frames !== (named.get(p.id) ?? base));
+  ok('every link of the four chains is priced at the frames the entry says the table was counted with', off.length === 0,
+    off.map((p) => `${p.id}: priced ${p.frames}, said ${named.get(p.id) ?? base}`).join('; '));
+  ok('...and the entry names no link the chains do not play', [...named.keys()].every((id) => priced.some((p) => p.id === id)), [...named.keys()].join(', '));
+} catch (e) { crashed(e); }
+
 // --- a mark that detonates ----------------------------------------------------
 // Void Bomblet (Mirrors of the Nightgoddesses): each of the finisher's two
 // bolts leaves a stack on the target, and the status's own script plays a
