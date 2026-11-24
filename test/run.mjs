@@ -22551,8 +22551,8 @@ if (on) try {
 // The levels line named each gate that moved and only counted the merchants'
 // lists and the levels, whose items sort after the schema's in the work list
 // - and on a real patch the schema items alone fill its twenty model lines:
-// against the September custody copy no moved merchant or level was printed
-// anywhere. Run as a command, on a sandbox whose stored fingerprint is this
+// against an install of an earlier build no moved merchant or level was
+// printed anywhere. Run as a command, on a sandbox whose stored fingerprint is this
 // install's with 25 schema columns, one merchant's list and one level set back.
 group('drift: bench update names every merchant\'s list and level that moved in the level files, whatever the work list cuts off');
 if (on) try {
@@ -23792,8 +23792,8 @@ if (on) try {
 // The record quoted verify's sentence for the rows' build word for word -
 // "and the installed one is 14797138 bytes written 2026-10-15" - and the
 // audit printed it on every install as a fact about the user's own
-// hlboot.dat: on this preview (15829870 bytes, written 2026-11-20), on the
-// September custody copy, on every install after a patch. It is the counting
+// hlboot.dat: on this preview (15829870 bytes, written 2026-11-20), on an
+// install of an earlier build, on every install after a patch. It is the counting
 // machine's, on the day of the count, and is said as that.
 group('capture: the RATE entry tells the rows\' build as the count judged it, never as a fact about the install in hand');
 if (on) try {
