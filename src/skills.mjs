@@ -12520,28 +12520,46 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // hits from its own hits (onDamage), judged by its own guard - rank and
       // runes through `guardOf`, the roll through `rollOf`, in whatever order
       // the condition writes them (Scorching Embers' `rank >= 3 &&
-      // checkProba(vars.chance)` read only that way round). One whose guard
-      // or roll this does not read, or that lays S from another hook, is not
+      // checkProba(vars.chance)` read only that way round). What it hits is
+      // the hit's `target`, written out or held in a local the function
+      // writes it into (`var foe = dmg.target;`, as `crowdControlIfOf` reads
+      // one); the hook is the one the call is raised from, through a function
+      // of the script's own (`raisedFrom`, its caller's guard with it). Any
+      // other call of the owned rows that adds S - another hook, a guard or a
+      // roll this does not read, another unit, a count of its own - is not
       // counted and is named (`misses`, said by `resolve`).
       const feeders = [], misses = [];
       for (const fid of [...new Set(ownedIds)]) {
         if (fid === id) continue;
         const fb = liveScript(skills.get(fid)?.script ?? '');
+        if (!fb) continue;
         const fv = varsOf(fid, rank, runes);
         const name = skills.get(fid)?.texts?.name ?? fid;
         // (S by its id, or by the script's own name for it.)
         const said = [`Skill\\.${status}`];
         SKILL_ALIAS.lastIndex = 0;
         for (let al; (al = SKILL_ALIAS.exec(fb));) if (al[2] === status) said.push(al[1]);
-        for (const am of fb.matchAll(new RegExp(`\\baddStatus\\s*\\(\\s*\\w+\\.target\\s*,\\s*(?:${said.join('|')})\\s*\\)`, 'g'))) {
-          const scope = enclosingBlock(fb.slice(0, am.index));
+        const isS = (t) => new RegExp(`^(?:${said.join('|')})$`).test(t.replace(/\s+/g, ''));
+        for (const am of fb.matchAll(/(?:(?<![\w.])|(\b[\w.]+)\s*\.\s*)addStatus\s*\(/g)) {
+          const open = am.index + am[0].length - 1, close = closeAt(fb, open);
+          if (close < 0) continue;
+          const args = splitTop(fb.slice(open + 1, close), ',').map((x) => x.trim());
+          const [who, st, count] = am[1] ? [am[1], args[0], args[1]] : args;
+          if (!st || !isS(st)) continue;
+          const from = raisedFrom(fb, am.index);
+          const hook = from.hook;
+          const scope = (from.callAt != null ? enclosingBlock(fb.slice(0, from.callAt)) + ' ' : '') + enclosingBlock(fb.slice(0, am.index));
           const g = guardOf(scope, { rank, runes });
           if (!g.fires) continue;                     // switched off for this build
-          const hook = hookAt(fb, am.index);
-          const roll = rollOf(scope, fv, hookUpTo(fb, am.index));
+          const fn = hookBody(fb, hookAt(fb, am.index));
+          const local = (v) => new RegExp(`\\bvar\\s+${v.replace(/\./g, '\\.')}\\s*=\\s*([\\w.]+)\\s*;`).exec(fn)?.[1] ?? v;
+          const onHit = /^\w+\.target$/.test(local(who ?? ''));
+          const roll = rollOf(scope, fv, (from.callAt != null ? hookUpTo(fb, from.callAt) + ' ' : '') + hookUpTo(fb, am.index));
           const why = hook !== 'onDamage' ? `it lays a stack from ${hook || 'its script'}, an event this reader does not count for it`
-            : g.unread ? `it lays a stack only while ${g.unread}() holds, which this reader cannot evaluate`
-              : roll.unread ? `it lays a stack behind a roll written ${roll.unread}, which this reader cannot evaluate` : null;
+            : !onHit ? `it lays a stack on \`${who ?? 'something'}\`, which this reader does not take for what it hits`
+              : count != null && count !== '1' ? `it lays \`${count}\` stacks at once, which this reader does not count`
+                : g.unread ? `it lays a stack only while ${g.unread}() holds, which this reader cannot evaluate`
+                  : roll.unread ? `it lays a stack behind a roll written ${roll.unread}, which this reader cannot evaluate` : null;
           if (why) { misses.push({ id: fid, name, why }); continue; }
           if (roll.chance > 0 && !feeders.some((f) => f.id === fid)) feeders.push({ id: fid, name, chance: roll.chance });
         }

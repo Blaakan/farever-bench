@@ -13347,6 +13347,36 @@ if (on) try {
     ok('...and the build is told, under the feeder', said.length === 1 && /getStatusCount/.test(said[0].why) && /not in the number/.test(said[0].why),
       JSON.stringify(said.map((u) => u.why)));
   }
+  // What it hits held in a local, and the call moved into a function onDamage
+  // calls: the same feeder. Laid on anything else, or many at once: named.
+  const rewritten = (edit) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(FEED);
+    const before = row.script;
+    row.script = edit(before);
+    ok('(the fixture rewrote Scorching Embers)', row.script !== before);
+    return e;
+  };
+  const CALL = 'addStatus(dmg.target, Skill.Staff_Craft_Passive_Status)';
+  for (const [what, edit] of [
+    ['what it hits held in a local', (s) => s.replace(CALL, 'var foe = dmg.target;\n\t\taddStatus(foe, Skill.Staff_Craft_Passive_Status)')],
+    ['the call moved into a function its onDamage calls', (s) => s.replace(CALL, 'feed(dmg)') + '\nfunction feed(d) {\n\taddStatus(d.target, Skill.Staff_Craft_Passive_Status);\n}\n'],
+    ['the target\'s own method', (s) => s.replace(CALL, 'dmg.target.addStatus(Skill.Staff_Craft_Passive_Status)')],
+  ]) {
+    const e = rewritten(edit);
+    ok(`${what}: the same feeder, at the same roll`, fed(e)?.feeders.find((f) => f.id === FEED)?.chance === want.chance && !fed(e)?.misses,
+      JSON.stringify({ feeders: fed(e)?.feeders, misses: fed(e)?.misses }));
+  }
+  for (const [what, edit, word] of [
+    ['laid on its owner', (s) => s.replace(CALL, 'addStatus(owner, Skill.Staff_Craft_Passive_Status)'), /owner/],
+    ['two at a time', (s) => s.replace(CALL, 'addStatus(dmg.target, Skill.Staff_Craft_Passive_Status, 2)'), /stacks at once/],
+  ]) {
+    const e = rewritten(edit);
+    ok(`${what}: not counted`, !fed(e)?.feeders.some((f) => f.id === FEED), JSON.stringify(fed(e)?.feeders));
+    const said = e.plan.resolve(mage(e), 3).unmodelled.filter((u) => u.id === FEED);
+    ok(`...and named under the feeder (${what})`, said.length === 1 && word.test(said[0].why) && /not in the number/.test(said[0].why),
+      JSON.stringify(said.map((u) => u.why)));
+  }
 } catch (e) { crashed(e); }
 
 // --- the Mage chain is Chaincast's, and High Voltage only rides it -----------
