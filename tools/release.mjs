@@ -38,7 +38,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import { findGame } from '../src/lib/game.mjs';
-import { treeHash, loadSuiteStamp, suiteGate, loadAcceptedStamp, loadFingerprint, levelsShaOf } from '../src/drift.mjs';
+import { treeHash, loadSuiteStamp, suiteGate, liveAcceptanceGate, loadAcceptedStamp, loadFingerprint, levelsShaOf } from '../src/drift.mjs';
 import { loadCdb } from '../src/cdb.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -83,7 +83,8 @@ function parseArgs(argv) {
       say('  --skip-tests  do not run test/run.mjs here. The committed suite stamp');
       say('                (model/suite-pass.json) still has to vouch for this tree.');
       say('  --unverified  release with nothing vouching for it. Said in the changelog');
-      say('                entry and in the release notes.');
+      say('                entry and in the release notes. It never releases a model');
+      say('                accepted with --preview: it stands in for a suite stamp only.');
       say('  --check       evaluate that gate and exit 0 or 1. Runs nothing, writes nothing.');
       say('');
       say('  patch|minor|major  the new version\'s entry is the text under CHANGELOG.md\'s');
@@ -327,11 +328,15 @@ function unreleasedOf(src) {
 // And the acceptance must be of the LIVE build: one made with --preview (a
 // test-branch build, or one Steam did not list as live) is recorded as such
 // in the stamp (`steam.verdict`), and the gate refuses it whatever the suite
-// says.
-function releaseGate() {
+// says - and --unverified does not override that: it stands in for a missing
+// suite stamp, never for the live build (liveAcceptanceGate, checked before
+// anything is written, on every bump and on `none`).
+function acceptedForGate() {
   const fp = loadAcceptedStamp(ROOT) ?? loadFingerprint(ROOT);
-  const accepted = fp ? { at: fp.at, cdbSha: fp.cdbSha, bootSha: fp.bootSha ?? null, levelsSha: fp.levelsSha ?? levelsShaOf(fp.prefabs), steam: fp.steam ?? null } : null;
-  return suiteGate({ stamp: loadSuiteStamp(ROOT), tree: treeHash(ROOT), accepted, installed: installedHashes() });
+  return fp ? { at: fp.at, cdbSha: fp.cdbSha, bootSha: fp.bootSha ?? null, levelsSha: fp.levelsSha ?? levelsShaOf(fp.prefabs), steam: fp.steam ?? null } : null;
+}
+function releaseGate() {
+  return suiteGate({ stamp: loadSuiteStamp(ROOT), tree: treeHash(ROOT), accepted: acceptedForGate(), installed: installedHashes() });
 }
 
 // The install's own two hashes, where this machine has one - so a refusal
@@ -352,6 +357,12 @@ const UNVERIFIED_NOTE = '> **Unverified release.** Cut with `--unverified`: no r
   + 'vouches for this tree against the game build the model is accepted on.';
 
 function runSuite() {
+  // The one refusal --unverified does not override: a model accepted with
+  // --preview is never released.
+  const live = liveAcceptanceGate(acceptedForGate());
+  if (!live.ok) {
+    die(`${live.reason}. Nothing has been written.${args.unverified ? ' --unverified does not override this: it stands in for a suite stamp, never for the live build - accept the live build first.' : ''}`);
+  }
   if (args.unverified) {
     say('');
     say('  ###########################################################');
@@ -383,8 +394,8 @@ function runSuite() {
   }
   const gate = releaseGate();
   if (!gate.ok)
-    die(`${gate.reason}. Nothing has been written. --unverified releases anyway, and writes `
-      + 'that fact into the changelog entry and the release notes.');
+    die(`${gate.reason}. Nothing has been written.`
+      + (gate.preview ? '' : ' --unverified releases anyway, and writes that fact into the changelog entry and the release notes.'));
   say(`release: ${gate.reason}`);
 }
 

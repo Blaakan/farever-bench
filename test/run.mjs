@@ -23892,6 +23892,71 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- release: a preview acceptance is never released ------------------------------
+// --unverified stands in for a missing suite stamp - a release cut before a
+// full run on the accepted build could write one. It never stands in for the
+// live build: a model accepted with --preview (owner default 3) is refused
+// before anything is written, on a bump and on `none` alike.
+group('release: a model accepted with --preview is never released, --unverified or not, and nothing is written');
+if (on) try {
+  const { cpSync, statSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const src = readFileSync(join(repoRoot, 'tools', 'release.mjs'), 'utf8');
+  const shipped = [...(/const SHIPPED = \[([\s\S]*?)\];/.exec(src)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  const CHANGELOG = '# Changelog\n\nEvery release, newest first.\n\n## [Unreleased]\n\nBy hand.\n\n## [0.3.0] - 2026-08-22\n\nThe old entry.\n';
+  const PREVIEW = { build: '26790459', branch: 'public-test-branch', verdict: 'preview', live: '26297974', manifest: null, source: 'steam' };
+  const made = [];
+  const sandbox = (steam) => {
+    const parent = mkdtempSync(join(tmpdir(), 'bench-release-preview-'));
+    made.push(parent);
+    const dir = join(parent, 'repo');
+    for (const d of ['tools', 'ui', 'model']) mkdirSync(join(dir, d), { recursive: true });
+    cpSync(join(repoRoot, 'src'), join(dir, 'src'), { recursive: true });
+    cpSync(join(repoRoot, 'tools', 'release.mjs'), join(dir, 'tools', 'release.mjs'));
+    writeFileSync(join(dir, 'package.json'), '{\n  "name": "farever-bench",\n  "version": "0.3.0"\n}\n');
+    writeFileSync(join(dir, 'ui', 'package.json'), '{\n  "name": "farever-bench-ui",\n  "version": "0.3.0"\n}\n');
+    writeFileSync(join(dir, 'CHANGELOG.md'), CHANGELOG);
+    writeFileSync(join(dir, 'model', 'accepted-build.json'), `${JSON.stringify({ at: '2026-11-24T00:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', ...(steam ? { steam } : {}) }, null, 1)}\n`);
+    for (const p of shipped) {
+      if (existsSync(join(dir, p))) continue;
+      if (statSync(join(repoRoot, p)).isDirectory()) { mkdirSync(join(dir, p), { recursive: true }); writeFileSync(join(dir, p, 'stub.txt'), 'stub\n'); }
+      else { mkdirSync(join(dir, p, '..'), { recursive: true }); writeFileSync(join(dir, p), 'stub\n'); }
+    }
+    const notes = join(parent, 'notes.md');
+    const release = (argv) => spawnSync(process.execPath, [join(dir, 'tools', 'release.mjs'), ...argv, '--notes-out', notes],
+      { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_CEILING_DIRECTORIES: parent } });
+    const state = () => ['package.json', 'ui/package.json', 'CHANGELOG.md'].map((p) => readFileSync(join(dir, p), 'utf8')).join('\u0000');
+    const zips = () => readdirSync(dir).filter((n) => n.endsWith('.zip'));
+    return { notes, release, state, zips };
+  };
+  const WARN = '> **Unverified release.**';
+  try {
+    for (const bump of ['patch', 'none']) {
+      const s = sandbox(PREVIEW);
+      const before = s.state();
+      const r = s.release([bump, '--unverified']);
+      ok(`${bump} --unverified on a preview acceptance exits 1, names the preview, and says --unverified does not override it`,
+        r.status === 1 && r.stdout === '' && /not the live one - build 26790459 from the public-test-branch branch, a preview/.test(r.stderr)
+          && /--unverified does not override this/.test(r.stderr) && /Nothing has been written/.test(r.stderr), `exit ${r.status}: ${r.stderr.trim().split('\n').slice(-2).join(' | ')}`);
+      ok(`...and ${bump} writes nothing: both manifests and the changelog byte for byte, no zip, no notes`,
+        s.state() === before && s.zips().length === 0 && !existsSync(s.notes), JSON.stringify(s.zips()));
+    }
+    const plain = sandbox(PREVIEW).release(['patch']);
+    ok('...a release without --unverified is refused the same way, and is not told --unverified would release it',
+      plain.status === 1 && /not the live one/.test(plain.stderr) && !/--unverified releases anyway/.test(plain.stderr), plain.stderr.trim());
+    // The live build, or an acceptance from before the branch was recorded:
+    // --unverified still releases, and says so.
+    for (const [label, steam] of [['a live acceptance', { ...PREVIEW, verdict: 'live', branch: 'public', live: '26790459' }], ['an acceptance with no Steam record', null]]) {
+      const s = sandbox(steam);
+      const r = s.release(['patch', '--unverified']);
+      ok(`${label}: --unverified still releases, with the Unverified note`, r.status === 0 && r.stdout.trim() === '0.3.1' && s.zips().length === 1
+        && readFileSync(s.notes, 'utf8').startsWith(WARN), `exit ${r.status}: ${r.stderr.trim().split('\n').slice(-2).join(' | ')}`);
+    }
+  } finally {
+    for (const p of made) rmSync(p, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- which build, from which branch: what Steam says ------------------------------
 // A build is accepted, and a release cut, on the LIVE update - and the
 // install can be a test-branch preview. src/lib/steam.mjs reads Steam's own

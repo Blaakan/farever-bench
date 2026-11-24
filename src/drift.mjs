@@ -4388,11 +4388,22 @@ export function writeSuiteStamp(repoRoot, { cdbSha, bootSha, levelsSha = null, p
 // read them. A stamp for this tree can only be written by a run on the
 // accepted build, so when the install is another build the refusal says
 // where such a run can happen.
+// The one refusal nothing overrides: an acceptance that was not of the live
+// build (recorded with --preview) is never released - tools/release.mjs holds
+// even --unverified to it, which stands in for a suite stamp and never for the
+// live build. An acceptance from before the bench read Steam's files records
+// no verdict, and passes here.
+export function liveAcceptanceGate(accepted) {
+  if (accepted?.steam && accepted.steam.verdict !== 'live') {
+    return { ok: false, preview: true, reason: `the model is accepted on a build that is not the live one - ${describeSteamRecord(accepted.steam)}, accepted ${String(accepted.at).slice(0, 10)} with --preview - and nothing computed on such a build is released: accept the live build once Steam has it (\`bench update --accept\` there), run the suite on it, and commit both` };
+  }
+  return { ok: true };
+}
+
 export function suiteGate({ stamp, tree, accepted, installed = null }) {
   if (!accepted) return { ok: false, reason: 'no accepted build is recorded (model/accepted-build.json) - run `bench update` and accept a build before releasing numbers computed on it' };
-  if (accepted.steam && accepted.steam.verdict !== 'live') {
-    return { ok: false, reason: `the model is accepted on a build that is not the live one - ${describeSteamRecord(accepted.steam)}, accepted ${String(accepted.at).slice(0, 10)} with --preview - and nothing computed on such a build is released: accept the live build once Steam has it (\`bench update --accept\` there), run the suite on it, and commit both` };
-  }
+  const live = liveAcceptanceGate(accepted);
+  if (!live.ok) return { ok: false, preview: true, reason: live.reason };
   if (!stamp) return { ok: false, reason: 'no model/suite-pass.json - nothing says test/run.mjs ever passed on this tree; run it to the end on a machine that owns the game and commit the stamp it writes' };
   if (stamp.tree !== tree) {
     const elsewhere = installed?.cdbSha && installed.cdbSha !== accepted.cdbSha;
