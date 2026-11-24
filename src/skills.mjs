@@ -6607,8 +6607,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // 0-30); counted with the loop as well, every fang of a press rolled it
     // once for each fang - nine rolls a press of three.
     // Returns `{ count, said }` (`said`: the clauses the rule's sentence
-    // carries) or `{ unread }`, the loop or the sites as written - a count
-    // this reader does not read is never taken as one.
+    // carries) or `{ unread }`, how often it is played in words that name
+    // the loop as written or the sites - a count this reader does not read
+    // is never taken as one.
     const castPlays = (at, ownStep, inFan) => {
       const vars = prof.vars ?? s?.vars;
       let count = 1;
@@ -6617,7 +6618,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // reader's, priced at its floor.)
       if (!inFan) {
         const own = loopsAround(body, at, vars);
-        if (own.unread) return { unread: own.unread };
+        if (own.unread) return { unread: `as often as \`${own.unread}\` runs` };
         if (own.count > 1) { count *= own.count; said.push(`${own.count} times over (${own.by.join(' x ')}, the loop it is played in)`); }
       }
       if (!ownStep) return { count, said };
@@ -6627,9 +6628,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         said.push(`once on each ${ownStep} it plays - one a use of its recast, the press priced per use`);
         return { count, said };
       }
-      if (sites.length > 1) return { unread: `the ${sites.length} places its script plays ${ownStep}` };
+      if (sites.length > 1) return { unread: `once on each ${ownStep} it plays, which its script plays at ${sites.length} places` };
       const lp = loopsAround(body, sites[0].index, vars);
-      if (lp.unread) return { unread: lp.unread };
+      if (lp.unread) return { unread: `once on each ${ownStep} it plays, as often as \`${lp.unread}\` runs` };
       if (lp.count > 1) { count *= lp.count; said.push(`once on each ${ownStep} it plays (${lp.count} a cast: ${lp.by.join(' x ')})`); }
       return { count, said };
     };
@@ -7151,7 +7152,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             // silence.
             const plays = castPlays(m.index, ownStep, !!fanNote);
             if (plays.unread) {
-              countUnread = `${label} is played by the cast itself as often as \`${plays.unread}\` runs - a count this reader `
+              countUnread = `${label} is played by the cast itself ${plays.unread} - a count this reader `
                 + 'does not read, so the step is not priced';
               break;
             }
