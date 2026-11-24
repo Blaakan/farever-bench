@@ -1660,9 +1660,9 @@ export function diffPrefabs(oldRec, newRec) {
 //   a merchant whose offers moved while its    model: a table it sells from, a
 //   lines did not                              sell price, a row level or a
 //                                              gate moved under it
-//   a merchant that now sells combat gear     in-game: buy one, log its
-//                                              snap_gear (the level a bought
-//                                              piece arrives at is read, not
+//   combat gear worn in a slot that an open    in-game: buy one, log its
+//   merchant sells now and no open merchant    snap_gear (the level a bought
+//   sold before                                piece arrives at is read, not
 //                                              yet seen)
 //   stat-bearing rows whose state, floor or    model when the state, floor or
 //   source kinds moved, grouped by the move     ceiling moved; a note when only
@@ -1768,12 +1768,19 @@ export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
     const mm = map(oldA.merchants, newA.merchants);
     out.merchants = { added: mm.added, removed: mm.removed, changed: [] };
     // A merchant that came or went is the level files' own item - unless
-    // their record cannot say (the stored fingerprint holds none).
+    // their record cannot say (the stored fingerprint holds none). A key
+    // names its file only while two rows share the id, so the same id placed
+    // again renames the first: neither one gone nor two new.
     if (!prefabs || prefabs.unknown) {
+      const baseOf = (k) => k.replace(/ @ .*$/, '');
+      const basesWas = new Set(Object.keys(oldA.merchants ?? {}).map(baseOf));
+      const basesNow = new Set(Object.keys(newA.merchants ?? {}).map(baseOf));
       for (const k of mm.added) {
+        if (basesWas.has(baseOf(k))) continue;
         work('acquisition-merchant-added', k, 'model', `${name(k)}: a merchant the stored record did not have, ${Object.keys(newA.merchants[k]).length} offers - each a source the search counts (the level files' own record cannot say this here). \`bench shops\` prints them`);
       }
       for (const k of mm.removed) {
+        if (basesNow.has(baseOf(k))) continue;
         work('acquisition-merchant-removed', k, 'model', `${name(k)} is gone (it made ${Object.keys(oldA.merchants[k]).length} offers) - what only it sold has no source left`);
       }
     }
@@ -1788,15 +1795,28 @@ export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
       work('acquisition-offers-moved', c.key, listed.has(c.key) || gateMoved(c.key) ? 'none' : 'model',
         `${name(c.key)}: ${parts}${listed.has(c.key) ? ' - its list of lines moved too (the level files\' own item)' : ` - ${why}`}. \`bench shops\` prints what it sells now`);
     }
-    // Combat gear an open merchant offers now and did not before - one item
-    // per merchant by name, however many rows place it: the purchase is the
-    // one way to see a bought piece's level in a log. (Not an offer priced in
-    // a premium currency: that is bought with money.)
+    // Combat gear an open merchant offers now that NO open merchant offered
+    // before - one item per merchant by name, however many rows place it:
+    // the purchase is the one way to see a bought piece's level in a log.
+    // Compared across every open merchant, not row by row: a new placement
+    // of a merchant, an id placed a second time (its key then names its
+    // file) or another merchant selling what was buyable already sells
+    // nothing new, and a gate that opens does. Only an offer of a piece worn
+    // in a slot counts (sources.mjs acquisitionPrint's "^": snap_gear shows
+    // it at the level and rarity it arrived at - an augment is socketed, and
+    // snap_socket names it with neither), and never one priced in a premium
+    // currency ("!": bought with money).
+    const isOpen = (A, k) => /^(Release|\(none\))$/.test(A.gates?.[k] ?? '');
+    const worn = (v) => /\^$/.test(String(v));
+    const before = new Set();
+    for (const [k, offers] of Object.entries(oldA.merchants ?? {})) {
+      if (isOpen(oldA, k)) for (const [id, v] of Object.entries(offers)) if (worn(v)) before.add(id.replace(/#\d+$/, ''));
+    }
     const buyable = new Map();
-    for (const k of [...mm.added, ...mm.changed]) {
-      if (!/^(Release|\(none\))$/.test(newA.gates?.[k] ?? '')) continue;
-      const fresh = Object.keys(newA.merchants[k]).filter((id) => !(id in (oldA.merchants?.[k] ?? {})) && !String(newA.merchants[k][id]).endsWith('!'))
-        .map((id) => id.replace(/#\d+$/, '')).filter((id) => gear.has(id));
+    for (const k of Object.keys(newA.merchants ?? {})) {
+      if (!isOpen(newA, k)) continue;
+      const fresh = Object.entries(newA.merchants[k]).filter(([, v]) => worn(v))
+        .map(([id]) => id.replace(/#\d+$/, '')).filter((id) => gear.has(id) && !before.has(id));
       if (!fresh.length) continue;
       const who = newA.names?.[k] ?? k;
       const g = buyable.get(who) ?? buyable.set(who, { keys: [], ids: new Set() }).get(who);
@@ -1805,7 +1825,7 @@ export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
     }
     for (const [who, g] of buyable) {
       work('acquisition-gear-buyable', who, 'in-game', `${who} (${g.keys.join(', ')}) now sells ${g.ids.size} piece${g.ids.size === 1 ? '' : 's'} of combat gear (${list([...g.ids].sort())}): `
-        + 'buy one and log its snap_gear - the level and rarity a bought piece arrives at are read off the client\'s copy of the purchase (ent.Element.getBuyTransaction), and no log has shown one yet. `bench shops` prints the price');
+        + 'buy one and log its snap_gear - the level and rarity a bought piece arrives at are read off the client\'s copy of the purchase (ent.Element.getBuyTransaction: the row\'s level when it has one, and for a row with none whatever level the server gives it), and no log has shown one yet. `bench shops` prints the price and the level');
     }
   }
   // Stat-bearing rows, grouped by how their acquisition moved.

@@ -1718,6 +1718,9 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null } = {}
     itemStates[it.id] = {
       state: r.state, floor: r.floor ?? null, ceiling: r.ceiling === Infinity ? 'any' : (r.ceiling ?? null),
       kinds: [...new Set(r.sources.map((x) => x.kind))].sort(),
+      // Socketed, not worn: a log names it in snap_socket, with no level or
+      // rarity, and never in snap_gear.
+      ...(augmentType(it.type) ? { augment: true } : {}),
     };
   }
   return {
@@ -1753,14 +1756,21 @@ export function acquisitionPrint(rec) {
     const m = merchants[o.merchant] ??= {};
     let k = o.item;
     for (let n = 2; k in m; n++) k = `${o.item}#${n}`;
-    // A trailing "!" marks an offer priced in a premium currency. The hash
-    // is of ids and numbers only: a currency's or a faction's NAME is the
-    // localisation's, and a translation fix moves no price, amount,
-    // condition, level or gate.
+    // The hash is of ids and numbers only: a currency's or a faction's NAME
+    // is the localisation's, and a translation fix moves no price, amount,
+    // condition, level or gate. Then the marks:
+    //   "^"  a stat-bearing piece WORN in a slot - one a snap_gear row shows
+    //        at the level and rarity it arrived at: the row's level through
+    //        makeLootItem when it has one (getBuyTransaction@7643 ops 88-126),
+    //        and whatever the server gives a row it imports with none (ops
+    //        96-103). An augment is socketed: snap_socket names it with no
+    //        level or rarity, so no log shows what a purchase made of it.
+    //   "!"  priced in a premium currency.
     const rep = o.conditions.reputation;
     m[k] = short(JSON.stringify([o.price ? o.price.map((c) => [c.currency, c.amount]) : null, o.amount, o.line, o.via,
       [rep ? [rep.faction, rep.level] : null, o.conditions.other, o.conditions.unique, o.conditions.release],
       o.arrives.level, o.placed, ...(o.shadowed ? ['shadowed'] : [])]))
+      + (rec.items[o.item] && !rec.items[o.item].augment ? '^' : '')
       + ((o.price ?? []).some((c) => c.premium) ? '!' : '');
   }
   for (const m of rec.merchants) if (m.name) names[m.key] = m.name;

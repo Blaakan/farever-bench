@@ -23018,7 +23018,7 @@ if (on) try {
   const { acquisitionPrintOf, acquisitionRecord, referenceSheets } = await import('../src/sources.mjs');
   const real = acquisitionPrintOf(cdb);
   ok('this install\'s record is kept by version, with what it could read', real?.v >= 1 && real.read && typeof real.shapes === 'object', JSON.stringify(real?.read));
-  ok('...and holds no price: an offer is a hash', Object.values(real.merchants ?? {}).every((m) => Object.values(m).every((v) => /^[0-9a-f]{12}!?$/.test(v))));
+  ok('...and holds no price: an offer is a hash', Object.values(real.merchants ?? {}).every((m) => Object.values(m).every((v) => /^[0-9a-f]{12}\^?!?$/.test(v))));
   const fp = { ...buildFingerprint(cdb), acquisition: real };
   ok('buildFingerprint records it', !!buildFingerprint(cdb).acquisition?.shapes);
   const copy = () => JSON.parse(JSON.stringify(real));
@@ -23078,24 +23078,72 @@ if (on) try {
   ok('a currency offers ask for for the first time is model work', curw.find((w) => w.id === 'Synthetic_Token')?.needs === 'model');
   ok('...and a premium one is said to be bought with money, never a budget', /PREMIUM currency, bought with money - never a budget/.test(curw.find((w) => w.id === 'Synthetic_Cash')?.why ?? ''));
 
-  // Combat gear an open merchant sells now: in-game, one item per merchant
-  // by name - never for an offer priced in a premium currency.
-  const gearIds = Object.values(real.items).join(' ').split(' ').filter(Boolean).slice(0, 3);
+  // Combat gear worn in a slot ("^") that an open merchant sells now and no
+  // open merchant sold before: in-game, one item per merchant by name -
+  // never for an offer priced in a premium currency ("!").
+  const openKey = (A, k) => /^(Release|\(none\))$/.test(A.gates[k] ?? '');
+  const worn = (v) => /\^$/.test(v);
+  const buyableNow = new Set(Object.entries(real.merchants).filter(([k]) => openKey(real, k))
+    .flatMap(([, m]) => Object.entries(m).filter(([, v]) => worn(v)).map(([id]) => id.replace(/#\d+$/, ''))));
+  const gearIds = Object.values(real.items).join(' ').split(' ').filter((id) => id && !buyableNow.has(id)).slice(0, 3);
   const sells = copy();
-  sells.merchants['element:SynthGear_A'] = Object.fromEntries(gearIds.map((id) => [id, 'aaaaaaaaaaaa']));
-  sells.merchants['element:SynthGear_B'] = Object.fromEntries(gearIds.map((id) => [id, 'bbbbbbbbbbbb']));
+  sells.merchants['element:SynthGear_A'] = Object.fromEntries(gearIds.map((id) => [id, 'aaaaaaaaaaaa^']));
+  sells.merchants['element:SynthGear_B'] = Object.fromEntries(gearIds.map((id) => [id, 'bbbbbbbbbbbb^']));
   sells.gates['element:SynthGear_A'] = 'Release';
   sells.gates['element:SynthGear_B'] = '(none)';
   sells.names['element:SynthGear_A'] = 'Synthetic armourer';
   sells.names['element:SynthGear_B'] = 'Synthetic armourer';
-  sells.merchants['element:SynthCash'] = { [gearIds[0]]: 'cccccccccccc!' };
+  sells.merchants['element:SynthCash'] = { [gearIds[0]]: 'cccccccccccc^!' };
   sells.gates['element:SynthCash'] = 'Release';
-  sells.merchants['element:SynthBeta'] = { [gearIds[0]]: 'dddddddddddd' };
+  sells.merchants['element:SynthBeta'] = { [gearIds[0]]: 'dddddddddddd^' };
   sells.gates['element:SynthBeta'] = 'Beta';
   const buy = workOf(sells).filter((w) => w.kind === 'acquisition-gear-buyable');
   ok('an open merchant that now sells combat gear is one in-game item, by its name, whatever rows place it', buy.length === 1 && buy[0].needs === 'in-game'
     && buy[0].id === 'Synthetic armourer' && /element:SynthGear_A, element:SynthGear_B/.test(buy[0].why) && /buy one and log its snap_gear/.test(buy[0].why), JSON.stringify(buy));
   ok('...and neither a premium-priced offer nor a Beta-gated merchant is one', !buy.some((w) => /SynthCash|SynthBeta/.test(w.why)));
+  // What was buyable already is not new: another placement of a merchant
+  // under a new id, or the same id placed again (its key then names its file).
+  const [shopKey] = Object.entries(real.merchants).filter(([k]) => openKey(real, k))
+    .sort(([, a], [, b]) => Object.values(b).filter(worn).length - Object.values(a).filter(worn).length)[0] ?? [];
+  if (shopKey && Object.values(real.merchants[shopKey]).some(worn)) {
+    const placed = copy();
+    placed.merchants['element:SynthPlacedAgain'] = { ...placed.merchants[shopKey] };
+    placed.gates['element:SynthPlacedAgain'] = placed.gates[shopKey];
+    placed.names['element:SynthPlacedAgain'] = placed.names[shopKey];
+    ok('another placement of a merchant, selling what it sold, is no in-game item', !workOf(placed).some((w) => w.kind === 'acquisition-gear-buyable'), shopKey);
+    const twice = copy();
+    for (const file of ['a.prefab', 'b.prefab']) {
+      twice.merchants[`${shopKey} @ ${file}`] = { ...twice.merchants[shopKey] };
+      twice.gates[`${shopKey} @ ${file}`] = twice.gates[shopKey];
+      twice.names[`${shopKey} @ ${file}`] = twice.names[shopKey];
+    }
+    delete twice.merchants[shopKey];
+    const tw = diffFingerprints({ ...fp, prefabs: undefined }, { ...fp, acquisition: twice, prefabs: undefined }).acquisition.work;
+    ok('...nor the same id placed a second time, the level files\' record unknown: no merchant gone and none new either',
+      !tw.some((w) => /^acquisition-(gear-buyable|merchant-added|merchant-removed)$/.test(w.kind)), JSON.stringify(tw.map((w) => `${w.kind} ${w.id}`)));
+  } else ok('premise: an open merchant of this install sells a piece worn in a slot', false, JSON.stringify(Object.keys(real.merchants).slice(0, 4)));
+  // A gate that opens makes what the merchant sells buyable.
+  const shut = copy();
+  shut.merchants['element:SynthShut'] = Object.fromEntries(gearIds.map((id) => [id, 'eeeeeeeeeeee^']));
+  shut.gates['element:SynthShut'] = 'Beta';
+  shut.names['element:SynthShut'] = 'Synthetic gatekeeper';
+  const opened = JSON.parse(JSON.stringify(shut));
+  opened.gates['element:SynthShut'] = 'Release';
+  const ow = diffFingerprints({ ...fp, acquisition: shut }, { ...fp, acquisition: opened }).acquisition.work.filter((w) => w.kind === 'acquisition-gear-buyable');
+  ok('a Beta merchant whose gate opens to Release now sells its gear: one in-game item', ow.length === 1 && ow[0].id === 'Synthetic gatekeeper', JSON.stringify(ow));
+  // An augment is socketed: no "^", and no purchase a log could judge.
+  const sockets = copy();
+  sockets.merchants['element:SynthSockets'] = Object.fromEntries(gearIds.map((id) => [id, 'ffffffffffff']));
+  sockets.gates['element:SynthSockets'] = 'Release';
+  ok('...and an offer with no "^" - an augment, socketed and never in snap_gear - is none', !workOf(sockets).some((w) => w.kind === 'acquisition-gear-buyable'));
+  // The record marks a worn piece, and never an augment.
+  const recNow = acquisitionRecord(cdb);
+  const printNow = (await import('../src/sources.mjs')).acquisitionPrint(recNow);
+  const augOffer = recNow.offers.find((o) => recNow.items[o.item]?.augment);
+  const wornOffer = recNow.offers.find((o) => recNow.items[o.item] && !recNow.items[o.item].augment);
+  const markOf = (o) => Object.entries(printNow.merchants[o.merchant] ?? {}).find(([id]) => id.replace(/#\d+$/, '') === o.item)?.[1] ?? '';
+  ok('the record marks an offer of a piece worn in a slot with "^", and an augment\'s without', !!wornOffer && /\^!?$/.test(markOf(wornOffer))
+    && (!augOffer || !/\^/.test(markOf(augOffer))), JSON.stringify([wornOffer?.item, markOf(wornOffer ?? {}), augOffer?.item, augOffer ? markOf(augOffer) : null]));
 
   // Rows obtained otherwise, grouped by the move.
   const rows = copy();
