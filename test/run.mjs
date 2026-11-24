@@ -14303,6 +14303,115 @@ if (on) try {
     !said(bs, 'Halos_Demon_Skill1').some((u) => u.kind === 'off in this build'));
 } catch (e) { crashed(e); }
 
+// --- a rider that asks for one type, on the hit that lands that type ------------
+// Pyroclasm's rank-2 +30% asks for a Slow (`getStatusTypeCount(StatusType.Slow)
+// > 0`) on every hit its owner lands, and Blazing Beam's rank-3 Blast lands one
+// from the beam's own onHit behind `hit.stepId == Steps.Blast` - which runs
+// before the hit's damage (the read above), so the Blast is evaluated on a
+// slowed target. The own-control reader answered for every control a row lands
+// and only the untyped gate asked it, so the typed one never took the Blast:
+// x1.00 where Domination's untyped rider on the same hit is x1.25, and the beam
+// pressed alone took nothing of Pyroclasm. MEASURED 2026-10-13: the Blast
+// stands to the beam's tick at the rider's ratio on 40 of the 40 Blasts that
+// landed the slow for casters who press Pyroclasm, and at the bare one on 9 of 9
+// for a caster who never does and on 2 of 2 that landed no slow.
+group('a rider that asks for one crowd-control type rides the hit that lands that type: Pyroclasm on Blazing Beam\'s Blast');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const dummy = eng.combat.foe('dummy', 25);
+  const soft = { ...dummy, ccImmune: false };
+  const hard = { ...dummy, ccImmune: true, ccImmuneWhy: 'stated by this test' };
+  const typed = (rank) => (id, type) => eng.plan.ownCrowdControlOf(String(id).split('#')[0], { rank, type });
+  const beam = row('Staff_Craft_S2');
+  const bm = /function\s+onHit\s*\([^)]*\)\s*\{\s*if\s*\(\s*rank\s*>=\s*(\d+)\s*&&\s*\w+\.stepId\s*==\s*Steps\.(\w+)\s*\)\s*\{\s*addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)/.exec(beam.script);
+  ok('Blazing Beam lands a status from its onHit behind a rank and one named step', !!bm, beam.script);
+  const beamRank = Number(bm[1]), beamStep = bm[2];
+  const slowRow = eng.plan.crowdControlOf('Staff_Craft_S2', { rank: beamRank }).find((c) => c.status === bm[3]);
+  ok('...a Slow, and no Stun', !!slowRow && slowRow.types.includes('Slow') && !slowRow.types.includes('Stun'), JSON.stringify(slowRow));
+  // THE READER, BY TYPE.
+  ok('the reader answers by type: the beam\'s Blast for a Slow, nothing for a Stun',
+    typed(beamRank)('Staff_Craft_S2', 'Slow')?.has?.(beamStep) === true && typed(beamRank)('Staff_Craft_S2', 'Stun') === null,
+    JSON.stringify([[...(typed(beamRank)('Staff_Craft_S2', 'Slow') ?? [])], typed(beamRank)('Staff_Craft_S2', 'Stun')]));
+  ok('...Iron Cyclone\'s own stun for a Stun, nothing for a Slow',
+    typed(3)('DM_Multispin_Skill2', 'Stun') === '*' && typed(3)('DM_Multispin_Skill2', 'Slow') === null,
+    JSON.stringify([typed(3)('DM_Multispin_Skill2', 'Stun'), typed(3)('DM_Multispin_Skill2', 'Slow')]));
+  ok('...and asked of no type, every control the row lands, as before',
+    typed(3)('DM_Multispin_Skill2', null) === '*' && typed(beamRank)('Staff_Craft_S2', null)?.has?.(beamStep) === true);
+
+  // PRICED, one hit at a time.
+  const sheet = new Map([['Strength', 100], ['Dexterity', 100], ['Intellect', 100], ['Faith', 100],
+    ['CritDamage', 150], ['CritChance', 0], ['DamageModifier', 100]]);
+  const nc = (o) => (o.critRoll ? o.critRoll.fixed + o.critRoll.base : o.damage);
+  const price = (p, gates, extra = {}) => eng.combat.castOutput(p, sheet, dummy,
+    { targets: 1, assume: eng.opts.assume, attackerLevel: 25, gates, ...extra });
+  const pyroRd = eng.combat.profile('Staff_Craft_S1', beamRank).runeDamage
+    .filter((rd) => rd.ownerWide && rd.gate === 'cc' && rd.ccType === 'Slow')
+    .map((rd) => ({ ...rd, from: 'Staff_Craft_S1', name: row('Staff_Craft_S1').texts.name }));
+  ok('Pyroclasm carries one owner-wide rider that asks for a Slow, at the beam\'s rank', pyroRd.length === 1, JSON.stringify(pyroRd));
+  const S = pyroRd[0].amount;
+  const beamP = eng.combat.profile('Staff_Craft_S2', beamRank);
+  const part = (keep) => ({ ...beamP, effects: beamP.effects.filter((e) => keep(e.stepId)) });
+  const blast = part((s) => s === beamStep), before = part((s) => s !== beamStep);
+  const gates = { cc: 0, 'cc:Slow': 0 };
+  const dmg = (p, extra = {}) => price(p, gates, extra).damage;
+  const slowBy = { ownerRiders: pyroRd, ccOwn: typed(beamRank) };
+  ok('the beam has damage on both sides of that step', dmg(blast) > 0 && dmg(before) > 0, `${dmg(blast)} / ${dmg(before)}`);
+  near('a Slow rider rides the step that lands the slow, whole', dmg(blast, slowBy) / dmg(blast), 1 + S, 1e-9);
+  near('...and nothing before it', dmg(before, slowBy), dmg(before), 1e-9);
+  near('...so the cast moves by exactly that step\'s share of the rider',
+    dmg(beamP, slowBy) - dmg(beamP), dmg(blast, slowBy) - dmg(blast), 1e-6);
+  const domRd = eng.combat.profile('GA_Craft_Passive', 3).runeDamage.filter((rd) => rd.gate === 'cc' && !rd.ccType)
+    .map((rd) => ({ ...rd, from: 'GA_Craft_Passive' }));
+  near('...as the untyped rider rides that hit (Domination)',
+    dmg(blast, { ownerRiders: domRd, ccOwn: typed(beamRank) }) / dmg(blast), 1 + domRd[0].amount, 1e-9);
+  near('nothing on a target that refuses the slow',
+    price(blast, { ...gates, ccImmune: 1 }, slowBy).damage / price(blast, { ...gates, ccImmune: 1 }).damage, 1, 1e-9);
+  const cyc3 = eng.combat.profile('DM_Multispin_Skill2', 3);
+  near('a stun the cast lands on its own hits is not a Slow: Iron Cyclone takes none of it',
+    nc(price(cyc3, gates, { ownerRiders: pyroRd, ccOwn: typed(3) })) / nc(price(cyc3, gates)), 1, 1e-9);
+  near('...and a row of an attached infusion keeps what it had there (`ccShareOnly`)',
+    dmg(blast, { ...slowBy, ccShareOnly: () => true }), dmg(blast), 1e-9);
+
+  // IN THE FIGHT: the beam pressed alone, the fight ending after its Blast.
+  // Nothing else slows the foe, so the line moves by the rider's var on the
+  // Blast's share of the beam and by nothing else.
+  const radiance = () => {
+    const l = emptyLoadout(eng.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Staff_Craft', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    const cls = eng.plan.pools(l).find((p) => p.key === 'class/ClassSkill');
+    const quiet = cls.options.filter((id) => eng.plan.crowdControlOf(id, { rank: beamRank, runes: new Set() }).length === 0);
+    l.skills = { ...l.skills, 'class/ClassSkill': quiet.slice(0, cls.slots), Slot_Weapon1: ['Staff_Craft_S1', 'Staff_Craft_S2'] };
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  const sched = (plan) => {
+    const steps = plan.map((s) => ({ ...s, done: false }));
+    const pick = ({ ready, actives, t }) => {
+      const s = steps.find((x) => !x.done);
+      if (!s || t < s.at - 1e-9) return -1;
+      const i = actives.findIndex((a) => a.prof.id === s.id);
+      if (!ready.includes(i)) return -1;
+      s.done = true;
+      return i;
+    };
+    pick.nextAt = (t) => Math.min(Infinity, ...steps.filter((x) => !x.done && x.at > t).map((x) => x.at));
+    pick.reset = () => { for (const x of steps) x.done = false; };
+    return pick;
+  };
+  const end = slowRow.at + 0.5;
+  const alone = (target) => eng.evaluate(radiance(), {
+    target, rank: beamRank, fight: end, policy: sched([{ id: 'Staff_Craft_S2', at: 0 }]),
+  });
+  const as = alone(soft), ah = alone(hard);
+  const beamOf = (e) => e.throughput.lines.find((x) => x.id === 'Staff_Craft_S2');
+  ok('the beam is pressed once on each target, its Blast inside the fight',
+    beamOf(as)?.casts === 1 && beamOf(ah)?.casts === 1 && slowRow.at < end, `${beamOf(as)?.casts} / ${beamOf(ah)?.casts}`);
+  near('the beam pressed alone takes Pyroclasm\'s var on the Blast that lands its slow, and not on its ticks',
+    beamOf(as).perCast.damage / beamOf(ah).perCast.damage - 1, S * dmg(blast) / dmg(beamP), 1e-9);
+} catch (e) { crashed(e); }
+
 // --- crowd control is state of the foe -----------------------------------------
 // The gate's riders ask GameObject.isUnderAnyCC of the hit's target as the hit
 // is evaluated, so the fight holds every control a cast lands as a window on
@@ -20107,13 +20216,33 @@ if (on) try {
     finLift > 0.001 && finLift < pyAmount - 0.001, finLift.toFixed(4));
   // ...each on exactly the hits a Slow stood at, by the fight's own count
   // (`crowdControl.hits`: per press or swing, the Slow standing at its hit).
+  // Counted on ONE schedule for both targets: the beam's Blast reads the slow
+  // it lands itself, so the order the fight derives may press the beam more
+  // often where the slow lands than where it is refused, and a lift between
+  // two schedules is not the rider alone. Whatever is ready first, in the
+  // order the soft fight derived.
+  const order = rs.rotation.active.map((a) => a.prof.id);
+  const firstReady = ({ ready, actives }) => {
+    for (const id of order) {
+      const i = actives.findIndex((a) => a.prof.id === id);
+      if (i >= 0 && ready.includes(i)) return i;
+    }
+    return -1;
+  };
+  const fs = eng.evaluate(rad, { target: soft, rank: top, policy: firstReady });
+  const fh = eng.evaluate(rad, { target: hard, rank: top, policy: firstReady });
+  ok('(one schedule: every line pressed as often on both targets)',
+    fs.throughput.lines.every((x) => (x.casts ?? 0) === (fh.throughput.lines.find((y) => y.id === x.id)?.casts ?? 0)),
+    fs.throughput.lines.map((x) => `${x.id} ${x.casts}/${fh.throughput.lines.find((y) => y.id === x.id)?.casts}`).join(', '));
   const slowedShare = (id) => {
-    const h = rs.throughput.crowdControl?.hits?.[id];
+    const h = fs.throughput.crowdControl?.hits?.[id];
     return h ? (h.byType.Slow ?? 0) / h.hits : NaN;
   };
+  ok('(and on it a Slow stands at some of Pyroclasm\'s presses and not all)',
+    slowedShare('Staff_Craft_S1') > 0 && slowedShare('Staff_Craft_S1') < 1, String(slowedShare('Staff_Craft_S1')));
   near('Pyroclasm\'s lift is its var on the share of its presses a Slow stood at',
-    pyLift, pyAmount * slowedShare('Staff_Craft_S1'), 1e-9);
-  near('...and the finisher\'s on the share of its swings', finLift, pyAmount * slowedShare(fin), 1e-9);
+    per(fs, 'Staff_Craft_S1') / per(fh, 'Staff_Craft_S1') - 1, pyAmount * slowedShare('Staff_Craft_S1'), 1e-9);
+  near('...and the finisher\'s on the share of its swings', per(fs, fin) / per(fh, fin) - 1, pyAmount * slowedShare(fin), 1e-9);
   ok('against a target that refuses crowd control the clause is zero and said so',
     said(rh, 'Staff_Craft_S1').some((u) => u.kind === 'off against this target' && /Slow/.test(u.why)),
     said(rh, 'Staff_Craft_S1').map((u) => `[${u.kind}] ${u.why}`).join(' | '));

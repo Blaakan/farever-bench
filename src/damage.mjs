@@ -3570,14 +3570,27 @@ export function buildCombat(cdb, ctx, assume = {}) {
         // `ccOwn` handed in, no cast is taken to control its own target.
         // Asked only when a rider behind the gate is actually being priced:
         // most casts carry none, and the answer is a lookup per effect.
+        // A rider that asks for ONE type (`cc:Slow`) asks the same reader for
+        // the controls of that type alone (`ccOwn(id, type)`): a stun the cast
+        // lands is not a slow, and a slow it lands on this hit is one - the
+        // rank-3 Blast of Blazing Beam, slowed by the beam's own onHit behind
+        // `hit.stepId == Steps.Blast`, is under it for Pyroclasm's Slow rider
+        // as it is for Domination's. A row of an attached INFUSION keeps what
+        // it had there (`opts.ccShareOnly`, below).
         const ccImmune = (opts.gates?.ccImmune ?? 0) > 0;
-        let ccSelfIs;
-        const ccSelf = () => {
-          if (ccSelfIs === undefined) {
-            const ccOwn = ccImmune ? null : (opts.ccOwn?.(prof.id) ?? null);
-            ccSelfIs = ccOwn === '*' || (ccOwn instanceof Set && ccOwn.has(e.stepId));
+        let ccSelfIs, ccSelfBy;
+        const ownHit = (own) => own === '*' || (own instanceof Set && own.has(e.stepId));
+        const ccSelf = (type = null) => {
+          if (ccImmune) return false;
+          if (type == null) {
+            if (ccSelfIs === undefined) ccSelfIs = ownHit(opts.ccOwn?.(prof.id) ?? null);
+            return ccSelfIs;
           }
-          return ccSelfIs;
+          if (opts.ccShareOnly?.(prof.id)) return false;
+          ccSelfBy ??= new Map();
+          let is = ccSelfBy.get(type);
+          if (is === undefined) ccSelfBy.set(type, (is = ownHit(opts.ccOwn?.(prof.id, type) ?? null)));
+          return is;
         };
         // WHAT STANDS ON THE TARGET AT THIS HIT, where the fight carries it
         // (`foe.cc`, sim.mjs "CROWD CONTROL ON THE FOE"): the chance the hit
@@ -3598,12 +3611,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
         const gateShare = (g) => (ccHere && g === 'cc' ? ccHere.any
           : ccHere && g.startsWith('cc:') ? (ccHere.types[g.slice(3)] ?? 0)
             : (opts.gates?.[g] ?? 0));
-        const gateOn = (g) => g == null || (g === 'cc' && ccSelf()) || gateShare(g) > 0;
-        const gateVal = (g) => (g == null ? 1 : (g === 'cc' && ccSelf()) ? 1 : gateShare(g));
         // A rider that asks for ONE crowd-control type reads that type alone
-        // (`cc:Slow`). The cast's own control is not consulted for it:
-        // `ccOwn` does not say which type a row applies, so a cast that slows
-        // and reads the slow on the same hit is under-read by that hit.
+        // (`cc:Slow`): what stands of it at this hit, or the cast's own control
+        // of that type where it covers this hit (`ccSelf(type)`, above).
+        const ownGate = (g) => (g === 'cc' ? ccSelf() : g.startsWith('cc:') ? ccSelf(g.slice(3)) : false);
+        const gateOn = (g) => g == null || ownGate(g) || gateShare(g) > 0;
+        const gateVal = (g) => (g == null ? 1 : ownGate(g) ? 1 : gateShare(g));
         const gk = (rd) => (rd.gate === 'cc' && rd.ccType ? `cc:${rd.ccType}` : rd.gate);
         // ...AND THE RIDERS ITS OWNER CARRIES FOR EVERY HIT. A clause written
         // in `onInflictDamageEval` on a row that is never itself cast - a
@@ -6517,8 +6530,15 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'cut (not carried: a chain link\'s cut is). Opened at the first tick, the slow stood three seconds before it was there and ended ' +
            'three seconds early, and Radiance on a target that takes it was priced about 3.5% low (its ' +
            'default rotation at rank 3 on the dummy 140.6 a second against 145.8; `bench weapons --class ' +
-           'Mage --target dungeon --profile armorpen` 177.5 against 183.7). A cast ' +
-           'that both slows and reads the slow on the same hit is not credited on that hit. A Slow applied ' +
+           'Mage --target dungeon --profile armorpen` 177.5 against 183.7). A hit that lands its own ' +
+           'slow reads it, as one that lands its own stun reads that: the script\'s onHit runs before the ' +
+           'hit\'s damage (READ, see crowdControlOf), so the Blast takes Pyroclasm\'s +30% on the slow it ' +
+           'lands, and the beam\'s ticks before it do not - Pyroclasm\'s own script adds its status from ' +
+           'onInflictDamage, its comment says, "instead of onHit to avoid applying the status before damage ' +
+           'calculations". MEASURED 2026-10-13 (bench-probe.csv, full beams whose ticks are all one amount, ' +
+           'both amounts taken as the game rounds them up): the Blast stands to the tick at the rider\'s ' +
+           'ratio on 40 of the 40 Blasts that landed the slow for casters who press Pyroclasm, and at the ' +
+           'bare one on 9 of 9 for a caster who never presses it and on 2 of 2 that landed no slow. A Slow applied ' +
            'by something the fight does not play (Power of the Tides erupting at a totem) is not held. ' +
            'WHAT SETTLES IT: Radiance at weapon rank 3 on the Dummy - a Pyroclasm pressed inside the ' +
            '6 seconds after a Blazing Beam\'s final blast against one pressed outside them; x1.30 ' +

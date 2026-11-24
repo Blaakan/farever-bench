@@ -521,13 +521,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // no rune: its lines enter the fight beside the rotation (see the
       // fight view below), and the weapon's rank has no business answering
       // for them. The target's say (`lands`) is the same for both: a stun it
-      // refuses does not stand, whoever applied it.
-      ccOwn: (id) => {
+      // refuses does not stand, whoever applied it. `type`, when given, is the
+      // one status type a rider asks for (`cc:Slow`).
+      ccOwn: (id, type = null) => {
         const row = String(id).split('#')[0];
         const setRank = infusion.fight.rankOf.get(row);
         return plan.ownCrowdControlOf(row, setRank != null
-          ? { rank: setRank, runes: new Set(), lands: ccLands }
-          : { rank, runes: ccRunes, lands: ccLands });
+          ? { rank: setRank, runes: new Set(), lands: ccLands, type }
+          : { rank, runes: ccRunes, lands: ccLands, type });
       },
       // THE CONTROLS THE FIGHT CARRIES ON THE FOE: what each entry lands on
       // this target, with its seconds and its types - `ccAppliers`, the same

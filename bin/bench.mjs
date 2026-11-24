@@ -5671,7 +5671,9 @@ const commands = {
             // A cast whose own hits land inside the control it applies is
             // priced inside it by the one reader of its own (`ccOwn`), not by
             // a window the fight held: said apart, not counted as outside.
-            x.own = !!engine.plan.ownCrowdControlOf(String(x.id).split('#')[0], { rank, runes: new Set(ev.rotation?.runes ?? []) });
+            // For a reader that asks for one type, a control of that type.
+            x.own = !!engine.plan.ownCrowdControlOf(String(x.id).split('#')[0],
+              { rank, runes: new Set(ev.rotation?.runes ?? []), type: r.ccType ?? null });
           }
           stateMixes.push({ kind: 'control', id: r.id, name: r.name, ccType: r.ccType, statuses: sts, lines });
         }

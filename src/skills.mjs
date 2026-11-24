@@ -9559,12 +9559,17 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   /**
    * Which of a row's own hits are priced with the target already under the
    * control that row applies: '*' for every hit, a Set of step ids, or null.
+   * `opts.type` asks it of the controls of ONE status type alone, for a rider
+   * that asks for that type (`hasStatusType(StatusType.Slow)`): a stun the
+   * row lands does not answer it, and a slow it lands does. A type is the
+   * status row's own, as the fight's windows read it (sim.mjs `ccOver`).
    * See `crowdControlOf` for what each route is worth and why.
    */
   function ownCrowdControlOf(skillId, opts = {}) {
     const steps = new Set();
     for (const c of crowdControlOf(skillId, opts)) {
       if (c.unpriced || c.own == null) continue;
+      if (opts.type != null && !(c.types ?? []).includes(opts.type)) continue;
       // `opts.lands` is the TARGET's say: a control it refuses (a stun, on a
       // unit that carries NoStun) is applied and does not stand.
       if (opts.lands && !opts.lands(c)) continue;
