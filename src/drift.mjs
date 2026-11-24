@@ -2966,34 +2966,36 @@ function skillReach(cdb) {
   let skills, units;
   try { skills = cdb.byId('skill'); units = cdb.byId('unit'); } catch { return null; }
   const TOKEN = /[A-Za-z_][A-Za-z0-9_]*/g;
-  // A script names a unit the way it names a skill row, through the table of
-  // its sheet: `requestSummonFoe(Unit.Mage_SparkGolem, ...)`. The preview
-  // build's Spark Golem is summoned from scripts alone, and nothing else in
-  // the data names it.
-  const UNIT_TOKEN = /\bUnit\.([A-Za-z_][A-Za-z0-9_]*)/g;
   const tipCols = (cdb.sheets?.get?.('skill@texts@refs')?.columns ?? [])
     .filter((c) => String(c.typeStr) === '6:skill').map((c) => c.name);
-  // Every skill id and unit id a row mentions outside its texts, and (`tips`)
+  // Every skill id a row mentions outside its texts; the units it summons, by
+  // the target reader's own rule (summonsOf: a step's summon.unit, a unit a
+  // summon call of its script is handed - the preview build's Spark Golem
+  // is summoned from a script alone) - a script that names `Unit.X` to test
+  // a target's kind summons nothing, and a skill's `specialHit.unit` is a
+  // bonus against that unit, not one it brings; any other row that names a
+  // unit (an item that hands out a pet) is taken at its word; and (`tips`)
   // the skills its tooltip refers to.
   const refsCache = new Map();
   const refsOf = (row) => {
     if (refsCache.has(row)) return refsCache.get(row);
     const sk = new Set(), un = new Set(), tips = new Set();
+    const isSkill = !!row?.id && skills.get(row.id) === row;
     const walk = (v, k) => {
       if (typeof v === 'string') {
         if (k === 'script') {
           for (const m of v.matchAll(TOKEN)) if (skills.has(m[0])) sk.add(m[0]);
-          for (const m of v.matchAll(UNIT_TOKEN)) if (units.has(m[1])) un.add(m[1]);
           return;
         }
         if (skills.has(v)) sk.add(v);
-        if (k === 'unit' && units.has(v)) un.add(v);
+        if (k === 'unit' && !isSkill && units.has(v)) un.add(v);
         return;
       }
       if (Array.isArray(v)) { for (const x of v) walk(x, k); return; }
       if (v && typeof v === 'object') for (const kk of Object.keys(v)) { if (kk !== 'texts') walk(v[kk], kk); }
     };
     walk(row, '');
+    for (const u of summonsOf(row)) if (units.has(u)) un.add(u);
     for (const c of tipCols) { const t = row?.texts?.refs?.[c]; if (typeof t === 'string' && skills.has(t)) tips.add(t); }
     const out = { sk, un, tips };
     refsCache.set(row, out);
@@ -3272,7 +3274,21 @@ function readingDelta(a, b) {
 // flags, and refuses a stun when more than half carry NoStun or Invulnerable,
 // are of type Critter (the type that refuses every status) or are immune.
 // Null for a unit that is no archetype on these rows.
+//
+// WHAT A ROW SUMMONS - one rule, the target reader's (damage.mjs, who summons
+// whom): a step's `summon.unit`, and a unit a summon call of the script API
+// is handed in the row's script - requestSummonFoe and spawnFoe on a skill,
+// summonFoe on a unit (script.SkillScript, script.UnitScript). A script that
+// names `Unit.X` for anything else - `hit.target.kind == Unit.X` - summons
+// nothing. skillReach places a player's summons by it, and the census below
+// leaves out what something summons by it.
 const SUMMON_CALL = /\b(?:requestSummonFoe|summonFoe|spawnFoe)\s*\(\s*Unit\.([A-Za-z_]\w*)/g;
+function summonsOf(row) {
+  const out = new Set();
+  for (const st of row?.steps ?? []) if (typeof st?.props?.summon?.unit === 'string') out.add(st.props.summon.unit);
+  for (const m of String(row?.script ?? '').matchAll(SUMMON_CALL)) out.add(m[1]);
+  return out;
+}
 function rowCensus(c, id) {
   let units;
   try { units = c.byId('unit'); } catch { return null; }
@@ -3288,12 +3304,9 @@ function rowCensus(c, id) {
   const summoned = memo(c, 'summoned', () => {
     const s = new Set();
     try {
-      for (const k of c.lines('skill')) {
-        for (const st of k.steps ?? []) if (st?.props?.summon?.unit) s.add(st.props.summon.unit);
-        for (const m of String(k.script ?? '').matchAll(SUMMON_CALL)) s.add(m[1]);
-      }
+      for (const k of c.lines('skill')) for (const u of summonsOf(k)) s.add(u);
     } catch { /* no skill sheet: nothing summons by a skill */ }
-    for (const x of units.values()) for (const m of String(x.script ?? '').matchAll(SUMMON_CALL)) s.add(m[1]);
+    for (const x of units.values()) for (const u of summonsOf(x)) s.add(u);
     return s;
   });
   if (summoned.has(id)) return null;
@@ -3706,8 +3719,23 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         }
         return ['model', `unit ${id}: ${what} - ${added ? 'a new row on the class chain' : all ? 'skills, talent trees or a script moved, not base stats alone' : 'what moved cannot be told without the old rows'}: read it`, 'class-base'];
       }
+      // A player's summon, and a priced target: a unit may be both, and is
+      // then routed by both - in-game when either says so, each role said.
       const summon = reach.kitSummon(id);
-      if (summon) return ['in-game', `unit ${id}${unitName(id)}: a player summon (${summon}) - what it deals or takes moved: a dummy session with its summoner on this build`, 'summon'];
+      const head = `unit ${id}${unitName(id)}: `;
+      const asSummon = ['in-game', `${head}a player summon (${summon}) - what it deals or takes moved: a dummy session with its summoner on this build`, 'summon'];
+      const res = targetRoute(id, added, all);
+      if (!summon) return res;
+      if (res[2] === 'unpriced') return asSummon;
+      if (res[0] === 'in-game') return [res[0], `${res[1]}; and a player summon (${summon})`, res[2]];
+      return [asSummon[0], `${asSummon[1]}; and as a target the model prices: ${res[1].startsWith(head) ? res[1].slice(head.length) : res[1]}`, 'summon'];
+    }
+    return otherRoute(sheet, id, added, needs, why);
+  };
+  // A unit as the model prices it: a target, or what a target is built on,
+  // whose reading moved or did not - or not a target at all (`unpriced`).
+  const targetRoute = (id, added, all) => {
+    {
       const t = targetOf(id);
       const pathList = (ps) => [...new Set(ps.map((x) => x.path.replace(/^([A-Za-z0-9_]+(\[[^\]]*\])?).*$/, '$1')))].join(', ');
       const mv = moves();
@@ -3742,6 +3770,9 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       // Not "a foe": the training dummies and the ally dummy land here too.
       return ['none', `unit ${id}${unitName(id)}: not a target the model prices - none is it or inherits from it, and nothing a player owns summons it (\`--target ${id}\` reads its row as it stands)${said ? `; ${said}` : ''}`, 'unpriced'];
     }
+  };
+  // Every other sheet's row.
+  const otherRoute = (sheet, id, added, needs, why) => {
     // A move set is a player's when a weapon type names it (itemType.moveSet,
     // which the catalog reads) or a class does (unit.moveSetBase on the class
     // chain); the preview build's Heavy and Ursid are named by foes alone.

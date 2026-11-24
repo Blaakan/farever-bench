@@ -22647,14 +22647,15 @@ if (on) try {
         { id: 'Class_Strike', texts: { name: 'Strike', refs: { ref: 'Tip_Status' } } }, { id: 'Talent_Poison' }, { id: 'Tip_Status' },
         { id: 'Sword_Slash', steps: [{ status: 'Sword_Slash_Status' }], script: 'function onHit(h) { addStatus(h.target, Skill.Script_Named); }' },
         { id: 'Sword_Slash_Status' }, { id: 'Script_Named' }, { id: 'Sword_Upgrade' },
-        { id: 'Infusion_A', steps: [{ summon: { unit: 'Pet' } }] }, { id: 'Pet_Bite' },
+        // (A step summons through props.summon.unit, as the game's rows do.)
+        { id: 'Infusion_A', steps: [{ props: { summon: { unit: 'Pet' } } }] }, { id: 'Pet_Bite' },
         { id: 'Faction_Buff' }, { id: 'Boss_Slam' }, { id: 'Orphan' },
         // A skill nothing owns, and the status only its step names.
         { id: 'Ghost_Cast', steps: [{ status: 'Ghost_Status' }] }, { id: 'Ghost_Status' },
       ]),
-      sheet('skill@steps', [col('status', '6:skill'), col('summon', '17')]),
+      sheet('skill@steps', [col('status', '6:skill'), col('props', '17')]),
       sheet('skill@texts', [col('name', '1'), col('refs', '17')]), sheet('skill@texts@refs', [col('ref', '6:skill'), col('ref2', '6:skill')]),
-      sheet('skill@steps@summon', [col('unit', '6:unit')]),
+      sheet('skill@steps@props', [col('summon', '17')]), sheet('skill@steps@props@summon', [col('unit', '6:unit')]),
       sheet('unit', [col('id', '0'), col('skills', '8'), col('talentTrees', '8'), col('stats', '8')], [
         { id: 'Hero', skills: [{ skill: 'Class_Strike' }], talentTrees: [{ root: 'Talent_Poison', talents: [{ skill: 'Talent_Poison', tier: 0, branch: 1 }] }] },
         // Fights, with no stats list of its own: most units inherit theirs.
@@ -23109,6 +23110,62 @@ if (on) try {
     ok('without the old rows a target and its bases are re-measured, and the class chain is a model read, saying why',
       b('BaseMob')?.needs === 'in-game' && b('Queen')?.needs === 'in-game' && b('BaseHero')?.needs === 'model' && /cannot be told without the old rows/.test(b('BaseHero').why) && b('Grunt')?.needs === 'none',
       JSON.stringify([b('BaseMob'), b('BaseHero')]));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a player's summon is what a player's row summons -----------------
+// Every `Unit.<id>` in a player's script made that unit "a player summon": the
+// preview build's scripts test a target's kind that way ten times, three of
+// them in player kits, and one such test was enough to make the target the
+// bench prices as `boss` a summon of the player's, its whole kit the player's.
+group('drift: a unit is a player\'s summon only when a player\'s row summons it - a script that tests a target\'s kind, or a bonus against a unit, summons nothing - and a summon that is also a priced target is routed as both');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (v) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('script', '1'), col('steps', '8'), col('props', '17')], lines: [
+        { id: 'Class_Strike', script: 'function onDamageEval(hit) { if (hit.target != null && hit.target.kind == Unit.Grunt) hit.dmgMult += 0.1; }' },
+        { id: 'Class_Pet', steps: [{ props: { summon: { unit: 'Pet' } } }] },
+        { id: 'Class_Decoy', script: 'function onStart() { spawnFoe(Unit.Dummy, 1); }' },
+        { id: 'Class_Bane', props: { specialHit: { unit: 'Ogre' } } },
+        { id: 'Grunt_Hit', steps: [{ duration: v }] }, { id: 'Ogre_Smash', steps: [{ duration: v }] }, { id: 'Pet_Bite', steps: [{ duration: v }] },
+      ] },
+      { name: 'skill@steps', columns: [col('duration', '4'), col('props', '17')] },
+      { name: 'skill@steps@props', columns: [col('summon', '17')] },
+      { name: 'skill@steps@props@summon', columns: [col('unit', '6:unit')] },
+      { name: 'skill@props', columns: [col('specialHit', '17')] },
+      { name: 'skill@props@specialHit', columns: [col('unit', '6:unit')] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('talentTrees', '8'), col('stats', '8')], lines: [
+        { id: 'Hero', skills: ['Class_Strike', 'Class_Pet', 'Class_Decoy', 'Class_Bane'].map((skill) => ({ skill })), talentTrees: [{ root: 'Class_Strike', talents: [] }] },
+        { id: 'Grunt', skills: [{ skill: 'Grunt_Hit' }], stats: [{ attribute: 'Vitality', multiplier: v }] },
+        { id: 'Ogre', skills: [{ skill: 'Ogre_Smash' }], stats: [{ attribute: 'Vitality', multiplier: v }] },
+        { id: 'Pet', skills: [{ skill: 'Pet_Bite' }], stats: [{ attribute: 'Vitality', multiplier: v }] },
+        { id: 'Dummy', stats: [{ attribute: 'Vitality', multiplier: v }] },
+      ] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@talentTrees', columns: [col('root', '6:skill'), col('talents', '8')] },
+      { name: 'unit@talentTrees@talents', columns: [col('skill', '6:skill')] },
+    ], customTypes: [],
+  }, { cdbSha: `summons-${v}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-summons-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' } };\n");
+    const older = world(1), newer = world(2);
+    const w = workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir });
+    const u = (id) => w.find((x) => x.id === id && x.kind.startsWith('unit-'));
+    const s = (id) => w.find((x) => x.id === id && x.kind.startsWith('skill-'));
+    ok('a unit a player\'s script only tests the kind of is no summon: not a target the model prices, and its skills are a foe\'s',
+      u('Grunt')?.needs === 'none' && u('Grunt').role === 'unpriced' && /nothing a player owns summons it/.test(u('Grunt').why) && s('Grunt_Hit')?.needs === 'none' && / - a foe skill - named by unit Grunt and by nothing a player can own/.test(s('Grunt_Hit').why),
+      JSON.stringify([u('Grunt'), s('Grunt_Hit')]));
+    ok('...nor is a unit a player\'s skill strikes harder (specialHit.unit)', u('Ogre')?.role === 'unpriced' && s('Ogre_Smash')?.needs === 'none', JSON.stringify([u('Ogre'), s('Ogre_Smash')]));
+    ok('a unit a player\'s step summons is the player\'s summon, and what it casts is on the player\'s side',
+      u('Pet')?.needs === 'in-game' && u('Pet').role === 'summon' && /a player summon \(class Hero > Class_Pet > unit Pet\)/.test(u('Pet').why) && /\(on class Hero > Class_Pet > unit Pet\)$/.test(s('Pet_Bite')?.why ?? ''),
+      JSON.stringify([u('Pet'), s('Pet_Bite')]));
+    ok('a priced target a player\'s script also summons is routed as both: in-game as the summon, its reading as a target said too',
+      u('Dummy')?.needs === 'in-game' && u('Dummy').role === 'summon' && /a player summon \(class Hero > Class_Decoy > unit Dummy\)/.test(u('Dummy').why) && /; and as a target the model prices: a target the model prices \(src\/ names it\)/.test(u('Dummy').why),
+      JSON.stringify(u('Dummy')));
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }
