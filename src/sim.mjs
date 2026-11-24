@@ -5744,8 +5744,10 @@ function runFight(spec) {
         ? (() => {
           const sb = rotation.sphereBank, n = acc.sphereBank, nm = sb.names;
           return `${(n.thrown / n.recasts).toFixed(1)} orbs a recast on average: ${nm.source} spawned `
-            + `${(n.spawned / Math.max(1, n.rises)).toFixed(1)} spheres a press (its ${nm.tide} plus ${sb.plus}; ${nm.tide} is one every `
-            + `${sb.every}s of combat${sb.combo ? ` and ${sb.combo.amount} with each ${nm.finisher}` : ''}, to ${sb.tideCap}`
+            + `${(n.spawned / Math.max(1, n.rises)).toFixed(1)} spheres a press (its ${nm.tide} plus ${sb.plus}; ${nm.tide} is `
+            + ([sb.every > 0 ? `one every ${sb.every}s of combat` : null, sb.combo ? `${sb.combo.amount} with each ${nm.finisher}` : null]
+              .filter(Boolean).join(' and ') || 'added by nothing in this build')
+            + `, to ${sb.tideCap}`
             + `${sb.walked ? `; ${sb.walked} walked through for its shield` : ''}), `
             + `and ${nm.parent} gathered ${(n.gathered / Math.max(1, n.gathers)).toFixed(1)} a press (${sb.most} at most, of those still `
             + `lying from the last ${sb.life}s`

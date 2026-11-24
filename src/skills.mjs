@@ -5939,7 +5939,13 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     for (let i = triggered.length - 1; i >= 0; i--) {
       const t = triggered[i];
       if (t.rule?.kind !== 'per-parent-cast' || !t.rule.parent || t.source === 'scripted') continue;
-      const strip = (id) => inlineReturnHelpers(liveScript(skills.get(id)?.script ?? '').replace(/\s+/g, ''));
+      // `owner.getStatusCount(X)` and `getStatusCount(owner, X)` are one count
+      // and the game writes both - Expulse's own haveWaterOrbs the first, its
+      // recast's getOrbCount the second - so the readers below see one
+      // spelling (put in before the whitespace goes, while `return owner.`
+      // still has its space).
+      const strip = (id) => inlineReturnHelpers(liveScript(skills.get(id)?.script ?? '')
+        .replace(/(?<![\w.?])owner\s*\.\s*getStatusCount\s*\(/g, 'getStatusCount(owner,').replace(/\s+/g, ''));
       const fm = /var(\w+)=getStatusCount\(owner,(?:Skill\.)?(\w+)\);for\(\w+?in0\.\.\.\1\)\{delay\([^{}]*\(\)->\{consumeStatus\(owner,(?:Skill\.)?\2,1\);playStep\(Steps\.(\w+)\);\}\);\}/.exec(strip(t.prof.id));
       if (!fm) continue;
       const pb = strip(t.rule.parent);
@@ -5983,20 +5989,63 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // sphere each - what a Rise on an empty Tide spawns, and such a Rise
       // writes no Tide row). The fight keeps the banks (sim.mjs `sphereBank`).
       const sb0 = strip(src), srcBody = liveScript(srcRow.script ?? '');
-      const spawn = /var(\w+)=owner\.getStatusCount\((?:Skill\.)?(\w+)\)\+(\d+);for\(\w+?in0\.\.\.\1\)\{delay\([^{}]*\(\)->\{consumeStatus\(owner,(?:Skill\.)?\2,1\);playStep\(Steps\.(\w+)[,)]/.exec(sb0);
+      const spawn = /var(\w+)=getStatusCount\(owner,(?:Skill\.)?(\w+)\)\+(\d+);for\(\w+?in0\.\.\.\1\)\{delay\([^{}]*\(\)->\{consumeStatus\(owner,(?:Skill\.)?\2,1\);playStep\(Steps\.(\w+)[,)]/.exec(sb0);
       const tideId = spawn ? aliasOf(srcBody, spawn[2]) : null;
-      const timer = /if\(owner\.isInCombat\)\{(\w+)\+=dt;if\(\1>=vars\.(\w+)\)\{addStatus\(owner,(?:Skill\.)?(\w+)\);\1-=vars\.\2;\}\}/
-        .exec(hookBody(srcBody, 'onRegUpdate').replace(/\s+/g, ''));
-      const every = timer && aliasOf(srcBody, timer[3]) === tideId ? Number(varsOf(src, rank, runes)[timer[2]]) : null;
+      // A call that runs whenever its hook does: at the hook's own level (no
+      // brace open around it), starting a statement, no `return` before it.
+      // Takes text stripped of whitespace.
+      const atTop = (hb, at) => {
+        let depth = 0;
+        for (let k = 0; k < at; k++) { if (hb[k] === '{') depth++; else if (hb[k] === '}') depth--; }
+        return depth === 0 && (at === 0 || hb[at - 1] === ';' || hb[at - 1] === '}') && !/(?<![\w.])return/.test(hb.slice(0, at));
+      };
+      // Every place a script ADDS the Tide, in either spelling of the call -
+      // read with its whitespace, so `else addStatus(..)` is not lost to a
+      // stripped `elseaddStatus(`.
+      const tideAdds = (body) => (tideId ? [...body
+        .matchAll(/(?:(?<![\w.])addStatus\s*\(\s*owner\s*,|(?<![\w.?])owner\s*\.\s*addStatus\s*\()\s*(?:Skill\s*\.\s*)?(\w+)\s*[,)]/g)]
+        .filter((m) => aliasOf(body, m[1]) === tideId) : []);
+      // The combat timer: `T += dt` while in combat and, once T reaches
+      // vars.X, one Tide and `T -= vars.X`. The game's own scripts spell such a
+      // timer more than one way (DM_Multispin_Passive, Crescent_FlowerSpiral_Skill_1
+      // and Staff_SummonDemon_Skill1 take the time off BEFORE the add; `>` and
+      // `>=`), so those, the comparison written the other way round and an
+      // early `return` out of combat are put in one spelling first. Anything
+      // else around the add is not read.
+      const regBody = hookBody(srcBody, 'onRegUpdate').replace(/\s+/g, '')
+        .replace(/^if\(!owner\.isInCombat\)\{(\w+)=0;return;\}(.*)$/, 'if(owner.isInCombat){$2}else{$1=0;}')
+        .replace(/vars\.(\w+)(<=?)(\w+)\)/g, (_, v, op, tv) => `${tv}${op === '<=' ? '>=' : '>'}vars.${v})`)
+        .replace(/\{(\w+)-=vars\.(\w+);(addStatus\(owner,(?:Skill\.)?\w+\);)\}/g, '{$3$1-=vars.$2;}');
+      const tm = /if\(owner\.isInCombat\)\{(\w+)\+=dt;if\(\1>=?vars\.(\w+)\)\{addStatus\(owner,(?:Skill\.)?(\w+)\);\1-=vars\.\2;\}\}/.exec(regBody);
+      const timer = tm && atTop(regBody, tm.index) && aliasOf(srcBody, tm[3]) === tideId ? tm : null;
+      const every = timer ? Number(varsOf(src, rank, runes)[timer[2]]) : null;
+      // The finisher's feed: ONE `addStatus(owner, Tide, n)` that runs on every
+      // first hit (`onFirstHit`, at the hook's own level), n `vars.X`, a
+      // literal, or left out (one). The method spelling is counted by
+      // tideAdds, not read here: its arguments are not this call's.
       const fin = filler.find((x) => x.prof.isCombo);
       const finBody = liveScript(skills.get(fin?.prof.id)?.script ?? '');
-      const fed = /^addStatus\(owner,(?:Skill\.)?(\w+),vars\.(\w+)\);?$/.exec(hookBody(finBody, 'onFirstHit').replace(/\s+/g, ''));
-      const comboFed = fed && aliasOf(finBody, fed[1]) === tideId ? Number(varsOf(fin.prof.id, rank, runes)[fed[2]]) : 0;
+      const fhb = hookBody(finBody, 'onFirstHit').replace(/\s+/g, '');
+      const feeds = [...fhb.matchAll(/(?<![\w.])addStatus\(owner,(?:Skill\.)?(\w+)(?:,(vars\.(\w+)|\d+))?\);/g)]
+        .filter((m) => aliasOf(finBody, m[1]) === tideId && atTop(fhb, m.index));
+      const fed = feeds.length === 1 ? feeds[0] : null;
+      const comboFed = !fed ? 0 : fed[3] ? Number(varsOf(fin.prof.id, rank, runes)[fed[3]]) : fed[2] ? Number(fed[2]) : 1;
+      // What this reader saw ADD the Tide and did not read: the bank is then
+      // not built (read whole or not at all), and the line says what it lacks.
+      const tideWord = skills.get(tideId)?.texts?.name ?? tideId;
+      const finWord = fin ? (skills.get(fin.prof.id)?.texts?.name ?? fin.prof.id) : null;
+      const unread = [];
+      if (tideAdds(srcBody).length !== (timer ? 1 : 0) || (timer && !(every > 0))) {
+        unread.push(`${srcName}'s script adds ${tideWord} where this reader does not read it (it reads one combat timer in onRegUpdate)`);
+      }
+      if (fin && (tideAdds(finBody).length !== (fed ? 1 : 0) || (fed && !(comboFed > 0)))) {
+        unread.push(`${finWord}'s script adds ${tideWord} where this reader does not read it (it reads one add on every first hit)`);
+      }
       const prow = skills.get(t.rule.parent);
       const ret = (prow?.steps ?? []).find((x) => x.id && x.props?.status?.ref === fm[2]);
       const tideCap = tideId ? maxStacksOf(tideId, rank) : NaN;
       if (spawn && spawn[4] === objStep.id && skills.get(tideId) && Number.isFinite(tideCap) && Number.isFinite(most) && most > 0
-        && ret && pb.includes(`playStep(Steps.${ret.id}`) && Number(objStep.duration) > 0) {
+        && ret && pb.includes(`playStep(Steps.${ret.id}`) && Number(objStep.duration) > 0 && !unread.length) {
         const tideName = skills.get(tideId).texts?.name ?? tideId;
         const finName = fin ? (skills.get(fin.prof.id)?.texts?.name ?? fin.prof.id) : null;
         // A SPHERE WALKED THROUGH IS NOT THERE TO GATHER ("Walking through a
@@ -6057,8 +6106,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         unmodelled.push({
           id: t.prof.id, name: t.prof.name, kind: 'assumption',
           why: `${t.prof.name} (the recast) throws one orb for every ${chargeName} ${parentName} gathered, and the fight keeps the `
-            + `count: ${srcName} spends its ${tideName} (one every ${every}s of combat`
-            + (comboFed > 0 ? `, ${comboFed} with each ${finName}` : '') + `, to ${tideCap}) into that many spheres plus ${spawn[3]}, `
+            + `count: ${srcName} spends its ${tideName} (`
+            + ([every > 0 ? `one every ${every}s of combat` : null, comboFed > 0 ? `${comboFed} with each ${finName}` : null]
+              .filter(Boolean).join(', ') || 'nothing in this build adds any')
+            + `, to ${tideCap}) into that many spheres plus ${spawn[3]}, `
             + `each lying ${Number(objStep.duration)}s, and ${parentName} gathers up to ${most} of those still lying - and is not pressed `
             + 'while none is (a press then gathers nothing, and its recast cannot be cast). '
             + (walked
@@ -6082,7 +6133,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           + `${parentName}. ${parentName} gets them by pulling in what ${srcName} left on the ground`
           + (Number.isFinite(most) && most > 0 ? ` - ${most} at most` : '')
           + (Number(objStep.duration) > 0 ? `, each lying there ${Number(objStep.duration)}s` : '')
-          + ` - and how many that is at each press is a count this fight does not keep: ${srcName} spawns one with nothing `
+          + ' - and how many that is at each press is a count this fight '
+          + (unread.length ? `keeps only from a whole read, and this one is not: ${unread.join('; ')}. ` : 'does not keep: ')
+          + `${srcName} spawns one with nothing `
           + 'banked and one more per charge of its own counter. So the line is the single-object case, and it '
           + `assumes ${/^[aeiou]/i.test(srcName ?? '') ? 'an' : 'a'} ${srcName} shortly before every ${parentName}`,
       });

@@ -11427,6 +11427,69 @@ if (on) try {
     rc?.why ?? '(no why)');
 } catch (e) { crashed(e); }
 
+// THE BANK'S TIDE HAS TWO SOURCES, Abyssal Rise's combat timer and the
+// finisher's first hit, and each was read in one spelling: a statement beside
+// the finisher's feed dropped it (the Book 19% under, said nowhere), the
+// timer's two statements the other way round dropped the timer ("one every
+// nulls of combat"), and the recast's count written `owner.getStatusCount`
+// dropped the bank whole. A rewrite that keeps the rule reads the same; one
+// that changes it is refused by name - the recast priced at one - never a
+// bank with a source silently gone. Each on an engine of its own, the
+// rewrite checked to have taken.
+group('the sphere bank reads every source of Tide or refuses by name, whatever a patch rewrites');
+if (on) try {
+  const RISE = 'Book_WaterOrbs_Skill1', FIN = 'Book_WaterOrbs_Combo', REC = 'Book_WaterOrbs_Skill2_Recast';
+  const read = (rw = {}) => {
+    const e = createEngine({ quiet: true });
+    for (const [id, f] of Object.entries(rw)) {
+      const r = e.cdb.byId('skill').get(id);
+      const after = f(r.script);
+      if (after === r.script) throw new Error(`fixture: the rewrite of ${id} did not apply`);
+      r.script = after;
+    }
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const ev = e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 });
+    const said = (rot.unmodelled ?? []).filter((u) => u.id === REC).map((u) => u.why);
+    return { sb: rot.sphereBank, said, text: [...said, ev.throughput.lines.find((x) => x.id === REC)?.why ?? ''].join(' | '), dps: ev.throughput.dps };
+  };
+  const unread = /\b(?:nulls?|NaN|undefined)\b/;
+  const base = read();
+  ok('premise: the bank reads both sources off the rows', base.sb?.every > 0 && base.sb?.combo?.amount > 0, JSON.stringify(base.sb ?? null));
+  const same = {
+    'a statement beside the finisher\'s feed': { [FIN]: (s) => s.replace(/function onFirstHit\(hit\) \{/, '$&\n\tvar t = hit.target;') },
+    'the timer\'s two statements the other way round': { [RISE]: (s) => s.replace(/(addStatus\(owner, Orb\);)(\s*)(chargeTimer -= vars\.time;)/, '$3$2$1') },
+    'the timer\'s comparison the other way round': { [RISE]: (s) => s.replace('chargeTimer >= vars.time', 'vars.time <= chargeTimer') },
+    'the timer leaving combat by an early return': { [RISE]: (s) => s.replace(/if \(owner\.isInCombat\) \{\s*chargeTimer \+= dt;([\s\S]*?\})\s*\} else \{\s*chargeTimer = 0;\s*\}/,
+      'if (!owner.isInCombat) {\n\t\tchargeTimer = 0;\n\t\treturn;\n\t}\n\tchargeTimer += dt;$1') },
+    'the recast counting its charges as owner.getStatusCount': { [REC]: (s) => s.replace(/getStatusCount\(owner, (Skill\.Book_WaterOrbs_Orb_Charge)\)/, 'owner.getStatusCount($1)') },
+  };
+  for (const [what, rw] of Object.entries(same)) {
+    const r = read(rw);
+    ok(`${what}: the bank reads the same, at the same dps`, r.sb?.every === base.sb.every && r.sb?.combo?.amount === base.sb.combo.amount
+      && Math.abs(r.dps - base.dps) < 1e-9 && !unread.test(r.text), JSON.stringify({ sb: r.sb && { every: r.sb.every, combo: r.sb.combo }, dps: r.dps, text: r.text.slice(0, 300) }));
+  }
+  const other = {
+    'the finisher\'s feed behind a condition': [{ [FIN]: (s) => s.replace('addStatus(owner, Orb, vars.var1);', 'if (hit.critical) { addStatus(owner, Orb, vars.var1); }') }, 'Aquatic Embrace'],
+    'the finisher\'s feed on every hit': [{ [FIN]: (s) => s.replace('function onFirstHit(hit)', 'function onHit(hit)') }, 'Aquatic Embrace'],
+    'the timer running out of combat too': [{ [RISE]: (s) => s.replace(/if \(owner\.isInCombat\) \{\s*(chargeTimer \+= dt;[\s\S]*?\})\s*\} else \{\s*chargeTimer = 0;\s*\}/, '$1') }, 'Abyssal Rise'],
+  };
+  for (const [what, [rw, who]] of Object.entries(other)) {
+    const r = read(rw);
+    ok(`${what}: no bank, and the recast's line names ${who}'s unread Tide`, !r.sb && r.said.some((w) => /priced at ONE/.test(w) && w.includes(`${who}'s script adds`))
+      && !unread.test(r.text), JSON.stringify({ sb: r.sb ?? null, said: r.said }));
+  }
+  // A source the script no longer has: the bank goes on with the other, and
+  // no sentence prints a number it has not got.
+  const noTimer = read({ [RISE]: (s) => s.replace(/function onRegUpdate\(dt\) \{[\s\S]*?\n\}\n/, '') });
+  ok('a Rise with no timer: the finisher alone fills the Tide, and no sentence prints a number it has not got',
+    noTimer.sb?.every === null && noTimer.sb?.combo?.amount === base.sb.combo.amount && !unread.test(noTimer.text)
+      && noTimer.text.includes(`Tide is ${base.sb.combo.amount} with each Aquatic Embrace, to ${base.sb.tideCap}`),
+    noTimer.text.slice(0, 400));
+} catch (e) { crashed(e); }
+
 // --- the recast is a press of its own ------------------------------------------
 // Expulse's recast enters the Skill state like any use, and the fight billed it
 // nothing. On the 2026-10-13 rows (build 25782799, whose row authored 0.35 s)
