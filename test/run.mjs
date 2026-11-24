@@ -22834,9 +22834,25 @@ if (on) try {
   ok('...and against a stored fingerprint older than the tree record, a tree whose root is a new talent is the same item',
     JSON.stringify(treeItem(noRecord)) === JSON.stringify(treeItem(withRecord)), JSON.stringify(treeItem(noRecord)));
   const nodeItems = withRecord.filter((w) => w.kind === 'talent-added' && last.nodes.some((n) => w.id === `Warrior:${n.skill}`));
-  ok(`its ${last.nodes.length} nodes are talent-added items, a note while no character can take them and model work once they can`,
-    nodeItems.length === last.nodes.length && nodeItems.every((w) => w.needs === (shutNow || reader.gateOf(w.id.split(':')[1]).open === false ? 'none' : 'model')),
-    nodeItems.map((w) => w.needs).join(','));
+  // A node an item hands over with no point (a sigil's tier-4) is in reach
+  // whatever the gate, so it stays model work: whether the server honours a
+  // grant into a shut tree is settled in game.
+  const handedOver = (id) => reader.grantedBy(id).length > 0;
+  ok(`its ${last.nodes.length} nodes are talent-added items: a note while no character can take them, model work once they can - and while an item hands one over`,
+    nodeItems.length === last.nodes.length && nodeItems.every((w) => {
+      const id = w.id.split(':')[1];
+      const shut = shutNow || reader.gateOf(id).open === false;
+      return w.needs === (shut && !handedOver(id) ? 'none' : 'model');
+    }),
+    nodeItems.map((w) => `${w.id.split(':')[1]}:${w.needs}`).join(','));
+  const handed = nodeItems.filter((w) => handedOver(w.id.split(':')[1]));
+  ok(`...and a handed-over node of a shut tree names the item, says the grant is settled in game, and that the search keeps the item out (${handed.length})`,
+    !shutNow || (handed.length > 0 && handed.every((w) => w.why.includes(reader.grantedBy(w.id.split(':')[1])[0])
+      && /whether the server honours a grant into a shut tree is settled only in game/i.test(w.why) && /the search keeps that item out until then/.test(w.why))),
+    handed.map((w) => w.why).join(' | '));
+  ok('...and the tree\'s own item counts the nodes handed over, which are no note',
+    !shutNow || !handed.length || (treeItem(withRecord).why.includes(`but the ${handed.length} node${handed.length === 1 ? '' : 's'} an item hands over with no point`)
+      && handed.every((w) => treeItem(withRecord).why.includes(w.id.split(':')[1]))), treeItem(withRecord)?.why);
 
   // A gate that opens: the stored record has the first tree's root behind
   // Development, and this build has it as it is.

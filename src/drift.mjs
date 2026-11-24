@@ -2430,10 +2430,14 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     }
   }
   // Talents, read against the trees as this build has them (talents.mjs, the
-  // client's rule): a node no character can reach - its own release gate or
-  // its tree's root's shut - is a note until the gate opens, since the client
+  // client's rule): a node no point can reach - its own release gate or its
+  // tree's root's shut - is a note until the gate opens, since the client
   // refuses every point there and there is nothing to price; the opening is a
-  // work item of its own (the tree record, below).
+  // work item of its own (the tree record, below). Unless an item hands the
+  // node over with no point - the sigils of build 26790459 grant three tier-4
+  // nodes of each shut tree: whether the server honours such a grant is not
+  // on the client (talents.mjs `grantedBy`), so it is settled in game, and
+  // the node stays model work meanwhile.
   let trees = null;
   try { trees = talentTreeReader(cdb); } catch { /* no trees to read */ }
   const treeOf = (unit, skill) => trees?.treeFor(unit).trees.find((t) => t.nodes.some((n) => n.skill === skill)) ?? null;
@@ -2444,9 +2448,19 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     for (const s of d.added) {
       const t = treeOf(unit, s);
       const shut = shutBy(t, s);
-      items.push(shut
-        ? { kind: 'talent-added', id: `${unit}:${s}`, needs: 'none', why: `a new talent in the ${unit} tree ${t.name} that no character can take on this build (${shut}) - nothing to price until its gate opens` }
-        : { kind: 'talent-added', id: `${unit}:${s}`, needs: 'model', why: `a new talent in the ${unit} tree${several && t ? ` ${t.name}` : ''} - read it, price it, and a dummy session if it is damage-bearing` });
+      const by = shut ? (trees?.grantedBy(s) ?? []) : [];
+      const named = by.length ? trees.treeNamed(unit, s) : [];
+      items.push(shut && by.length
+        ? {
+          kind: 'talent-added', id: `${unit}:${s}`, needs: 'model',
+          why: `a new talent in the ${unit} tree ${t.name} that no point can reach on this build (${shut}) - but ${by.join(', ')} `
+            + `hand${by.length === 1 ? 's' : ''} it over with no point. Whether the server honours a grant into a shut tree is settled only in game`
+            + (named.length ? `, and its effect may need what only its tree brings (${named.join(', ')})` : '')
+            + `; the search keeps ${by.length === 1 ? 'that item' : 'those items'} out until then (--include-all or a pin puts ${by.length === 1 ? 'it' : 'them'} back) - read it, and price it for the day the grant is settled`,
+        }
+        : shut
+          ? { kind: 'talent-added', id: `${unit}:${s}`, needs: 'none', why: `a new talent in the ${unit} tree ${t.name} that no character can take on this build (${shut}) - nothing to price until its gate opens` }
+          : { kind: 'talent-added', id: `${unit}:${s}`, needs: 'model', why: `a new talent in the ${unit} tree${several && t ? ` ${t.name}` : ''} - read it, price it, and a dummy session if it is damage-bearing` });
     }
     for (const s of d.removed) items.push({ kind: 'talent-removed', id: `${unit}:${s}`, needs: 'model', why: `a talent the ${unit} tree no longer offers - any build pinning it is illegal now` });
     for (const c of d.changed) items.push({ kind: 'talent-moved', id: `${unit}:${c.skill}`, needs: 'model', why: `tier:branch:max ${c.from} -> ${c.to} - the tier thresholds and the points the node holds, which the talent rule reads from the data: re-price it` });
@@ -2456,10 +2470,14 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // record, a tree whose ROOT is itself a new talent arrived with this build.
   for (const { unit, tree: t } of talentTreesAdded(diff, cdb)) {
     const open = t.gate.open;
+    const handed = t.nodes.filter((n) => n.skill !== t.root && (trees?.grantedBy(n.skill) ?? []).length);
     items.push({
       kind: 'talent-tree-added', id: `${unit}:${t.root}`, needs: open === false ? 'none' : 'model',
       why: `a new talent tree for ${unit}: ${t.name} (root ${t.root}, ${t.nodes.length} nodes) - `
-        + (open === false ? `shut on this build (${t.gate.why}): no character can open it, so nothing in it needs pricing until its gate opens, and the fingerprint records the gate so the opening is a work item`
+        + (open === false ? `shut on this build (${t.gate.why}): no point can open it, so `
+          + (handed.length ? `nothing in it needs pricing until its gate opens but the ${handed.length} node${handed.length === 1 ? '' : 's'} an item hands over with no point (${handed.map((n) => n.skill).join(', ')}: their own work items)`
+            : 'nothing in it needs pricing until its gate opens')
+          + ', and the fingerprint records the gate so the opening is a work item'
           : open === null ? `its gate is not judged (${t.gate.why}): the search takes none of it until the status is read`
             : 'open on this build. Its points come from the one pool every tree shares (level - UnlockLevel_Talents + 1), and the talent rule reads any number of trees with no code (src/talents.mjs): price its nodes, the talent-added items'),
     });
