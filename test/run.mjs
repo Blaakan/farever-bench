@@ -13471,6 +13471,114 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- Chrono Reset respelled: the rule, not the spelling ----------------------------
+// The press's payload is a closure it hands to forAllWeaponSkills and, behind
+// Alignment, to forAllClassSkills. The sheet writes a one-parameter closure
+// four ways (`s -> e`, `(s) -> e`, `(s) -> { e; }`, `function(s) { e; }`),
+// an if's statement braced or not, the kind test either way round or as a
+// way out, and a patch moves code into helpers (Expulse's count, build
+// 25959898). A respelling that keeps the rule keeps the reading; a clause the
+// reader does not take is named, under the press, and not dropped.
+group('a press respelled the way the sheet writes closures reads the same, and a clause not read is named: Chrono Reset');
+if (on) try {
+  const CR = 'Mage_ChronoReset';
+  const none = new Set(), m3 = new Set([`${CR}_M3`]);
+  const ref = createEngine({ quiet: true });
+  const want0 = JSON.stringify(ref.plan.pressCooldownsOf(CR, 3, none));
+  const want3 = JSON.stringify(ref.plan.pressCooldownsOf(CR, 3, m3));
+  ok('premise: the row reads a weapon reset, and with Alignment a reduce of the other class skills',
+    JSON.parse(want0).length === 1 && JSON.parse(want3).length === 2, want3);
+  const respelled = (edit) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(CR);
+    const before = row.script;
+    row.script = edit(before);
+    return { e, applied: row.script !== before };
+  };
+  const buildOf = (e, rune) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const pool = l.skills['class/ClassSkill'] ?? [];
+    l.skills['class/ClassSkill'] = [CR, ...pool.filter((x) => x !== CR)].slice(0, Math.max(1, pool.length));
+    if (rune) l.runes = { [CR]: rune };
+    return l;
+  };
+  const WEAPON = /\(\s*(\w+)\s*\)\s*->\s*resetCooldown\s*\(\s*\1\.kind\s*\)/;
+  const CLASS_IF = /if\s*\(\s*(\w+)\.kind\s*!=\s*skill\.kind\s*\)\s*(reduceCooldown\s*\([^;]*\)\s*;)/;
+  const SAME_RULE = {
+    'a bare parameter, s -> e': (s) => s.replace(WEAPON, 's -> resetCooldown(s.kind)'),
+    'a braced arrow, (s) -> { e; }': (s) => s.replace(WEAPON, '(s) -> { resetCooldown(s.kind); }'),
+    'the call moved into a helper onStart calls': (s) => s.replace(/(function\s+onStart\s*\([^)]*\)\s*\{)(\s*)(forAllWeaponSkills\s*\([^;]*;)/,
+      'function resetWeapons() {$2$3\n}\n\n$1$2resetWeapons();'),
+    'braces round the if': (s) => s.replace(CLASS_IF, 'if ($1.kind != skill.kind) { $2 }'),
+    'the kind test the other way round': (s) => s.replace(/(\w+)\.kind\s*!=\s*skill\.kind/, 'skill.kind != $1.kind'),
+    'the script\'s own kind, bare': (s) => s.replace(/(\w+)\.kind\s*!=\s*skill\.kind/, '$1.kind != kind'),
+    'an early way out for this skill': (s) => s.replace(CLASS_IF, 'if ($1.kind == skill.kind) return; $2'),
+    'the rune\'s test moved into the closure': (s) => s.replace(/if\s*\(\s*hasMastery\s*\(\s*(\w+)\s*\)\s*\)\s*\{(\s*forAllClassSkills\s*\(\s*owner\s*,\s*function\s*\(\s*(\w+)\s*\)\s*\{\s*)if\s*\(\s*\3\.kind/,
+      'if (true) {$2if (hasMastery($1) && $3.kind'),
+  };
+  for (const [name, edit] of Object.entries(SAME_RULE)) {
+    const { e, applied } = respelled(edit);
+    ok(`(the fixture applied: ${name})`, applied);
+    const got0 = JSON.stringify(e.plan.pressCooldownsOf(CR, 3, none)), got3 = JSON.stringify(e.plan.pressCooldownsOf(CR, 3, m3));
+    ok(`${name}: the reset, and Alignment's reduce, read as on the row`, got0 === want0 && got3 === want3, `${got0} | ${got3}`);
+    const missed = e.plan.pressCooldownMissesOf?.(CR, 3, m3) ?? [];
+    ok(`${name}: nothing named as not read`, !missed.length, JSON.stringify(missed));
+  }
+  // The headline: respelled, it is still a line of a real build's fight, with
+  // the reset priced beside Alignment's reduce.
+  {
+    const { e } = respelled(SAME_RULE['a bare parameter, s -> e']);
+    const r = e.evaluate(buildOf(e, null), { target: e.combat.foe('boss', 25), rank: 3 });
+    const line = r.throughput.lines.find((x) => x.id === CR);
+    ok('a bare parameter: in a real build it is still pressed for what it hands back, and not filed as not scored',
+      line?.casts > 0 && /charges back to weapon skills/.test(line?.why ?? '') && !r.throughput.unmodelled.some((u) => u.id === CR),
+      JSON.stringify({ line: line ? { casts: line.casts } : null, said: r.throughput.unmodelled.filter((u) => u.id === CR).map((u) => u.why) }));
+    const rot = e.plan.resolve(buildOf(e, `${CR}_M3`), 3);
+    ok('...and with Alignment slotted the weapon reset is in the fight beside the reduce',
+      rot.cdMutations.some((mu) => mu.host === CR && mu.kind === 'reset') && rot.cdMutations.some((mu) => mu.host === CR && mu.kind === 'reduce'),
+      JSON.stringify(rot.cdMutations.filter((mu) => mu.host === CR).map((mu) => mu.kind)));
+  }
+  // NOT the same rule: a closure that picks which skills it resets is not
+  // "every weapon skill", and the build is told the press was not read - not
+  // the rune's sentence, which says Rekindle "declares only a description".
+  {
+    const { e, applied } = respelled((s) => s.replace(WEAPON, '(s) -> if (s.isMainWeapon()) resetCooldown(s.kind)'));
+    ok('(the fixture applied: a closure that picks its skills)', applied);
+    ok('a closure that picks its skills is not read as a reset of every weapon skill', e.plan.pressCooldownsOf(CR, 3, none).length === 0);
+    const said = e.plan.resolve(buildOf(e, `${CR}_M2`), 3).unmodelled.filter((u) => u.id === CR);
+    ok('...and a build that slots it is told the clause is not read, under the press',
+      said.length === 1 && /forAllWeaponSkills/.test(said[0].why) && /not in the number/.test(said[0].why)
+        && !/declares only a description/.test(said[0].why), JSON.stringify(said.map((u) => u.why)));
+    const al = e.plan.resolve(buildOf(e, `${CR}_M3`), 3);
+    ok('...and with Alignment, which keeps the press in the fight, the weapon clause is named all the same',
+      al.active.some((a) => a.prof.id === CR) && al.unmodelled.some((u) => u.id === CR && /forAllWeaponSkills/.test(u.why)),
+      JSON.stringify(al.unmodelled.filter((u) => u.id === CR).map((u) => u.why)));
+  }
+  // A clause not taken behind a rune the build slots, on a press the fight
+  // still makes for the other: the press is scored, and the clause is named.
+  {
+    const { e, applied } = respelled((s) => s.replace(CLASS_IF, 'if ($1.kind != skill.kind) { $2 $1.refreshCharges(); }'));
+    ok('(the fixture applied: a second statement in Alignment\'s closure)', applied);
+    const rot = e.plan.resolve(buildOf(e, `${CR}_M3`), 3);
+    const said = rot.unmodelled.filter((u) => u.id === CR);
+    ok('a clause not taken leaves the reset priced', rot.active.some((a) => a.prof.id === CR)
+      && rot.cdMutations.some((mu) => mu.host === CR && mu.kind === 'reset'));
+    ok('...and names the clause, behind the rune that is slotted', said.length === 1 && /forAllClassSkills/.test(said[0].why),
+      JSON.stringify(said.map((u) => u.why)));
+    ok('...and says nothing where the rune is not slotted', !e.plan.resolve(buildOf(e, null), 3).unmodelled.some((u) => u.id === CR));
+  }
+  // A roll in front of the hand-back is not played at the press: named.
+  {
+    const { e, applied } = respelled((s) => s.replace(/(\n\s*)(forAllWeaponSkills\s*\()/, '$1if (checkProba(0.5))\n\t\t$2'));
+    ok('(the fixture applied: a roll in front of the weapon reset)', applied);
+    ok('a hand-back behind a roll is not read as certain, and is named', e.plan.pressCooldownsOf(CR, 3, none).length === 0
+      && (e.plan.pressCooldownMissesOf?.(CR, 3, none) ?? []).some((x) => x.of === 'weapon' && /roll/.test(x.why)),
+      JSON.stringify(e.plan.pressCooldownMissesOf?.(CR, 3, none) ?? null));
+  }
+} catch (e) { crashed(e); }
+
 // --- Spark Surge, priced when asked and in no default number --------------------
 // Its status banks a share of everything you deal for its duration and pays
 // it back as Raw damage when it ends; the gauge that presses it fills on the

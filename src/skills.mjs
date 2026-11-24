@@ -2682,6 +2682,22 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           });
           return;
         }
+        // ...and one whose hand-back this does NOT read (`pressCooldownMissesOf`:
+        // a patch that respells the closure into a shape not taken) is said as
+        // that. Left to fall through, it was filed under its rune's
+        // description - "Rekindle ... declares only a description", of a rune
+        // the conduit reader does read - and the reset went unnamed.
+        if (bucket === active && prof.cooldown > 0) {
+          const missed = pressCooldownMissesOf(id, rank, runes, talents);
+          if (missed.length) {
+            unmodelled.push({
+              id, name: prof.name, source: extra.source ?? null, kind: 'rider not read',
+              why: `${prof.name}'s onStart hands ${missed.map((x) => `${x.call} a clause this reader does not take (${x.why})`).join(', and ')}`
+                + ' - what it hands back when pressed is its payload, so it is not pressed here and that is not in the number',
+            });
+            if (!(own.length || st.self.length || st.dots.length)) return;
+          }
+        }
         if (own.length || st.self.length || st.dots.length) {
           passive.push({ prof, source: extra.source, affixes: own, buffs: st.self, debuffs: st.onTarget, dots: st.dots });
           notePassiveDebuffs(id, prof, st, extra.source);
@@ -3336,10 +3352,16 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // applies behind `hasMastery(<rune>)` that the status reader keeps.
       // Spirited Disciple is the row - priced on the presses that release
       // three prayers, and printed here as declaring only a description.
+      // ...or one the cooldown readers take: what the press hands back
+      // (`pressCooldownsOf`: Alignment) or its own cooldown on a conduit
+      // trigger (`conduitCooldownOf`: Rekindle). With the press's own clause
+      // respelled, Rekindle was printed as declaring only a description.
       const readsRune = (m) => Object.keys(m.props ?? {}).length > 0
         || (s?.steps ?? []).some((x) => x.cond?.mastery === m.id || x.cond?.masteryExclude === m.id)
         || (s?.affixes ?? []).some((a) => a.conds?.mastery === m.id)
-        || runeStatusesOf(id, m.id, { rank, talents, talentRanks }).length > 0;
+        || runeStatusesOf(id, m.id, { rank, talents, talentRanks }).length > 0
+        || JSON.stringify(pressCooldownsOf(id, rank, new Set([m.id]), talents)) !== JSON.stringify(pressCooldownsOf(id, rank, new Set(), talents))
+        || (!!conduitCooldownOf(id, rank, new Set([m.id]), talents) && !conduitCooldownOf(id, rank, new Set(), talents));
       const slottedRune = (s?.mastery ?? []).find((m) => runes?.has(m.id)) ?? null;
       const unreadRunes = (s?.mastery ?? []).filter((m) => !readsRune(m) && (m.text?.desc ?? '').trim());
       const runePromises = unreadRunes.map((m) => ({
@@ -6051,10 +6073,24 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // every other class skill). The host's own press is the event ('host',
     // once a cast, certain), and `atPress` says the press itself does it, so
     // the lookahead that weighs the press sees it too (sim.mjs `rollout`).
+    const pressMissSaid = new Set();
     for (const a of active) {
       if (!activeIds.has(a.prof.id)) continue;
       const hostId = a.via ?? a.prof.id;
       const hostName = skills.get(hostId)?.texts?.name ?? hostId;
+      // A clause of the press the reader does not take, on a press the fight
+      // makes for the clauses it does (Alignment's, respelled; or the weapon
+      // reset, respelled, beside Alignment's): named, once a host.
+      if (!pressMissSaid.has(hostId)) {
+        pressMissSaid.add(hostId);
+        for (const x of pressCooldownMissesOf(hostId, rank, runes, talents)) {
+          unmodelled.push({
+            id: hostId, name: hostName, source: a.source ?? null, kind: 'rider not read',
+            why: `${hostName} is scored, but one clause of its onStart is not: it hands ${x.call} a clause this reader `
+              + `does not take (${x.why}) - what that does to your ${x.of === 'weapon' ? 'weapon' : 'other class'} skills' cooldowns is not in the number`,
+          });
+        }
+      }
       for (const site of pressCooldownsOf(hostId, rank, runes, talents)) {
         const targets = active.filter((x) => !x.recast && activeIds.has(x.prof.id) && x !== a
           && (site.of === 'weapon' ? (x.prof.type === 'WeaponSkill' || x.prof.type === 'WeaponSubSkill')
@@ -8030,30 +8066,125 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * skill but this one (SkillScript.forAllClassSkills@6871), `vars.dur1` at
    * the rune's vars (15 s with Alignment; the row's own 1 without).
    *
+   * THE CLOSURE IS READ BY ITS PARAMETER, in every spelling the sheet writes
+   * a one-parameter closure in: `s -> e`, `(s) -> e`, `(s) -> { e; }` and
+   * `function(s) { e; }` are one closure to the compiler (on build 26790459
+   * Chrono Reset's `(s) -> resetCooldown(s.kind)` is fn@47678, `r3 = s.kind;
+   * SkillScript.resetCooldown@7074(this, r3)`, and Cheesebane's bare
+   * `s -> reduceCooldown(s.kind, vars.time)` is the same call on each skill,
+   * Daggers_DuplicatePoison_ComboAttack.onInflictDamageEval@46574 ops
+   * 78-87) - with the `if`'s statement braced or not, the kind test either
+   * way round and against `skill.kind` or the bare `kind` (the script's own
+   * skill), or as the way out `if (s.kind == skill.kind) return;`, which is
+   * what Alignment's `!=` compiles to (fn@47679 ops 1-6: past the call when
+   * the two kinds are equal). A test in the closure that asks nothing of the
+   * skill it is handed (`hasMastery(...) && s.kind != skill.kind`) gates the
+   * press like one in front of the call. The call may sit in a helper
+   * onStart calls (one hop, `raisedFrom`, the helper's call guarding it
+   * too - the move build 25959898 made for Expulse's count).
+   *
    * Returned per call site: `{ of: 'weapon' | 'class', kind: 'reset' |
-   * 'reduce', seconds, exceptSelf }`. A site behind a guard this does not
-   * read, or that the build switches off, is not returned.
+   * 'reduce', seconds, exceptSelf }`. A site the build switches off is not
+   * returned. A site raised from onStart that is NOT read - another shape, a
+   * guard this does not answer, a roll (the fight plays the press's hand-back
+   * whole, at the press), seconds that are not a number - is not returned
+   * either, and `pressCooldownMissesOf` names it, so the press that hands it
+   * is told rather than dropped in silence.
    */
-  const PRESS_ALL_CD = /forAll(Weapon|Class)Skills\s*\(\s*owner\s*,\s*(?:\(\s*(\w+)\s*\)\s*->\s*|function\s*\(\s*(\w+)\s*\)\s*\{\s*)(?:if\s*\(\s*(\w+)\.kind\s*!=\s*skill\.kind\s*\)\s*)?(resetCooldown|reduceCooldown)\s*\(\s*(\w+)\.kind\s*(?:,\s*vars\.(\w+))?\s*\)\s*;?\s*\}?\s*\)/g;
-  function pressCooldownsOf(hostId, rank = 1, runes = null, talents = null) {
-    const body = liveScript(skills.get(hostId)?.script ?? '');
-    if (!body || !/forAll(?:Weapon|Class)Skills/.test(body)) return [];
-    const hv = varsOf(hostId, rank, runes);
-    const out = [];
-    PRESS_ALL_CD.lastIndex = 0;
-    for (let m; (m = PRESS_ALL_CD.exec(body));) {
-      const [, which, arrowP, fnP, exceptP, call, argP, secVar] = m;
-      const param = arrowP ?? fnP;
-      if (argP !== param || (exceptP && exceptP !== param)) continue;
-      if (hookAt(body, m.index) !== 'onStart') continue;
-      const g = guardOf(enclosingBlock(body.slice(0, m.index)), { rank, runes, talents });
-      if (!g.fires || g.unread) continue;
-      const seconds = call === 'reduceCooldown' ? hv[secVar] : 0;
-      if (call === 'reduceCooldown' && !(typeof seconds === 'number' && seconds > 0)) continue;
-      out.push({ of: which === 'Weapon' ? 'weapon' : 'class', kind: call === 'resetCooldown' ? 'reset' : 'reduce', seconds, exceptSelf: !!exceptP });
+  const FOR_ALL_SKILLS = /(?:\b(\w+)\s*\??\.\s*)?\bforAll(Weapon|Class)Skills\s*\(/g;
+  // The index of the bracket that closes the one at `open`, or -1.
+  const closeAt = (text, open) => {
+    let d = 0;
+    for (let i = open; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === '(' || ch === '{' || ch === '[') d++;
+      else if (ch === ')' || ch === '}' || ch === ']') { d--; if (d === 0) return i; }
     }
-    return out;
+    return -1;
+  };
+  // What a one-parameter closure does to the skill it is handed: `{ call,
+  // secVar, secLit, exceptSelf, guard }`, or `{ why }` for any other shape.
+  function closureCall(arg) {
+    const h = /^\s*(?:function\s*\(\s*(\w+)\s*\)\s*(?=\{)|\(\s*(\w+)\s*\)\s*->|(\w+)\s*->)/.exec(arg);
+    if (!h) return { why: 'it is not handed a one-parameter closure' };
+    const p = h[1] ?? h[2] ?? h[3];
+    let t = arg.slice(h[0].length).replace(/\s+/g, '');
+    if (t.startsWith('{') && closeAt(t, 0) === t.length - 1) t = t.slice(1, -1);
+    t = t.replace(/;+$/, '');
+    const shown = `\`${arg.replace(/\s+/g, ' ').trim().slice(0, 100)}\``;
+    if (/\bcheckProba\(/.test(t)) return { why: `its closure rolls for each skill (${shown})` };
+    const CALL = new RegExp(`^(resetCooldown|reduceCooldown)\\(${p}\\.kind(?:,(?:vars\\.(\\w+)|(\\d+(?:\\.\\d+)?)))?\\)$`);
+    const callOf = (x) => {
+      const y = x.startsWith('{') && closeAt(x, 0) === x.length - 1 ? x.slice(1, -1).replace(/;+$/, '') : x;
+      const c = CALL.exec(y);
+      return c ? { call: c[1], secVar: c[2] ?? null, secLit: c[3] != null ? Number(c[3]) : null } : null;
+    };
+    // `p.kind` against the script's own skill, either way round.
+    const self = (op) => new RegExp(`^(?:${p}\\.kind${op}(?:skill\\.)?kind|(?:skill\\.)?kind${op}${p}\\.kind)$`);
+    let c = callOf(t);
+    if (c) return { ...c, exceptSelf: false, guard: '' };
+    const close = t.startsWith('if(') ? closeAt(t, 2) : -1;
+    if (close < 0) return { why: `its closure does ${shown}` };
+    const cond = t.slice(3, close), rest = t.slice(close + 1);
+    const exit = /^return;(.+)$/.exec(rest);
+    if (exit) {
+      c = callOf(exit[1]);
+      return c && self('==').test(bare(cond)) ? { ...c, exceptSelf: true, guard: '' } : { why: `its closure does ${shown}` };
+    }
+    c = callOf(rest);
+    if (!c || splitTop(cond, '||').length > 1) return { why: `its closure does ${shown}` };
+    const terms = splitTop(cond, '&&').map(bare);
+    const k = terms.findIndex((x) => self('!=').test(x));
+    const others = terms.filter((_, i) => i !== k);
+    if (others.some((x) => new RegExp(`\\b${p}\\b`).test(x))) return { why: `its closure asks \`${others.join(' && ')}\` of each skill` };
+    return { ...c, exceptSelf: k >= 0, guard: others.length ? `if (${others.join(' && ')}) {` : '' };
   }
+  function pressCooldownRead(hostId, rank, runes, talents) {
+    const body = liveScript(skills.get(hostId)?.script ?? '');
+    const sites = [], misses = [];
+    if (!body || !/forAll(?:Weapon|Class)Skills/.test(body)) return { sites, misses };
+    const hv = varsOf(hostId, rank, runes);
+    FOR_ALL_SKILLS.lastIndex = 0;
+    for (let m; (m = FOR_ALL_SKILLS.exec(body));) {
+      const [, recv, which] = m;
+      const of = which === 'Weapon' ? 'weapon' : 'class';
+      const from = raisedFrom(body, m.index);
+      if (from.hook !== 'onStart') continue;
+      const scope = (from.callAt != null ? enclosingBlock(body.slice(0, from.callAt)) + ' ' : '') + enclosingBlock(body.slice(0, m.index));
+      const upTo = (from.callAt != null ? hookUpTo(body, from.callAt) + ' ' : '') + hookUpTo(body, m.index);
+      const open = m.index + m[0].length - 1, end = closeAt(body, open);
+      const args = end < 0 ? '' : body.slice(open + 1, end);
+      let d = 0, cut = -1;
+      for (let i = 0; i < args.length && cut < 0; i++) {
+        if ('({['.includes(args[i])) d++;
+        else if (')}]'.includes(args[i])) d--;
+        else if (args[i] === ',' && d === 0) cut = i;
+      }
+      const who = cut < 0 ? null : args.slice(0, cut).trim();
+      const r = recv && recv !== 'this' ? { why: `it is ${recv}'s forAll${which}Skills, not the script's` }
+        : who === 'owner' ? closureCall(args.slice(cut + 1)) : { why: `it walks ${who ?? 'something'}'s skills, not yours` };
+      const g = guardOf(scope + (r.guard ? ' ' + r.guard : ''), { rank, runes, talents });
+      if (!g.fires) continue;
+      const miss = (why) => misses.push({ of, call: `forAll${which}Skills`, why });
+      if (r.why) { miss(r.why); continue; }
+      if (g.unread) { miss(`it stands behind \`${g.unread}\`, which this reader does not answer`); continue; }
+      const roll = rollOf(scope, hv, upTo);
+      if (roll.unread || roll.chance !== 1 || roll.floor) {
+        miss(`it stands behind a roll (${roll.unread ?? 'checkProba'}), and the fight plays a press's hand-back whole`);
+        continue;
+      }
+      const seconds = r.call === 'reduceCooldown' ? (r.secVar ? hv[r.secVar] : r.secLit) : 0;
+      if (r.call === 'reduceCooldown' && !(typeof seconds === 'number' && seconds > 0)) {
+        miss(`the seconds it takes off (${r.secVar ? `vars.${r.secVar}` : 'none written'}) are not a number`);
+        continue;
+      }
+      sites.push({ of, kind: r.call === 'resetCooldown' ? 'reset' : 'reduce', seconds, exceptSelf: r.exceptSelf });
+    }
+    return { sites, misses };
+  }
+  function pressCooldownsOf(hostId, rank = 1, runes = null, talents = null) { return pressCooldownRead(hostId, rank, runes, talents).sites; }
+  // ...and the clauses of the press this does NOT read, each `{ of, call, why }`.
+  function pressCooldownMissesOf(hostId, rank = 1, runes = null, talents = null) { return pressCooldownRead(hostId, rank, runes, talents).misses; }
   // ...and the row's OWN cooldown handed back on each conduit trigger
   // (Rekindle: `function onConduitTriggers(conduits) { if
   // (hasMastery(Mage_ChronoReset_M2)) reduceCooldown(kind, vars.time); }`),
@@ -11849,7 +11980,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     pools, defaultSelection, pruneSelection, resolve, selfBuffs, selfBuffsOf, statusesOf, crowdControlOf,
     ownCrowdControlOf, crowdControlIfOf, refusalOf, wieldOf, recastOf, recastUsesOf, runeStatusesOf, conduitRefundOf, sparkRefundOf, allWeaponSkillCdOf, selfCritProcsOf, sparkSurgeOf,
     weaponSlotsAt, arsenalSlotsAt, typeOf, isBaseAttack, baseChain, resourceGainsOf, talentModifiers, maxStacksOf,
-    doseGateOf, hitHooksOf, scriptedRiders, stepIsDead, cooldownGiftsOf, pressCooldownsOf, conduitCooldownOf,
+    doseGateOf, hitHooksOf, scriptedRiders, stepIsDead, cooldownGiftsOf, pressCooldownsOf, pressCooldownMissesOf, conduitCooldownOf,
     empowermentsOf, empowermentIds, empowermentLabel, scriptGapsOf, stackProcsOf, markProcsOf, detonationsOf, magicCountersOf,
     slotOpeners, cooldownWindowOf, comboPointGainsOf,
     ccStepOf,
