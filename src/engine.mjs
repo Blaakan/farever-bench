@@ -1245,12 +1245,16 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       const row = cdb.byId('skill');
       // A status with no name of its own is named by what grants it AND what it
       // gives: Chaos Bolts' rank-3 buff has no texts.name, and "Chaos Bolts is
-      // counted ... of its 1 stack" read as the finisher holding a stack. A
-      // name of its own written out stands; one the row only LINKS to (since
-      // build 26790459 the same buff is named `::ref_name::`, a link to Chaos
-      // Bolts, which printed raw) is the name the game shows (skills.mjs
-      // skillNameOf) - and where that is its granter's, it is named the same
-      // way as a status with no name: by granter and gift.
+      // counted ... of its 1 stack" read as the finisher holding a stack. The
+      // same goes for a status the game shows under its granter's own name,
+      // however the row comes by it - LINKED (since build 26790459 that buff
+      // is named `::ref_name::`, a link to Chaos Bolts, which printed raw) or
+      // WRITTEN out (Brutal Frenzy's stack is "Brutal Frenzy", as are
+      // Cascade's, Fervent Strike's, Swift Strike's and Floral Euphoria's): on
+      // the buff bar the icon tells the status from the skill, and in a
+      // sentence of the ledger nothing does. So a status is named by the name
+      // the game shows (skills.mjs skillNameOf) where that is not its
+      // granter's, and by granter and gift where it is.
       const attrs = cdb.byId('attribute');
       const gives = () => b.affixes.map((a) => {
         const atb = a.target?.attribute;
@@ -1258,13 +1262,11 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         return ctx.affix.kindOf(a.ref) === 'addRatio' ? `+${+((a.val ?? 0) * 100).toFixed(2)}% ${label}` : `+${+(a.val ?? 0).toFixed(2)} ${label}`;
       }).join(', ');
       const fromName = skillNameOf(row, b.from);
-      const written = row.get(b.status)?.texts?.name;
-      const ownName = typeof written === 'string' && written.trim() && !written.includes('::') ? written : null;
-      const linked = ownName ? null : skillNameOf(row, b.status);
+      const shown = skillNameOf(row, b.status);
       return {
         status: b.status, from: b.from,
-        name: ownName ?? (linked && linked !== fromName ? linked
-          : (fromName ? `${fromName}${/s$/.test(fromName) ? '\'' : '\'s'} status (${gives()})` : b.status)),
+        name: shown && shown !== fromName ? shown
+          : (fromName ? `${fromName}${/s$/.test(fromName) ? '\'' : '\'s'} status (${gives()})` : b.status),
         cap: Math.max(1, b.stacks ?? 1), duration: b.duration, on,
         per: tr.per ?? 'cast', chance: tr.chance ?? 1, affixes: b.affixes,
       };

@@ -9761,9 +9761,11 @@ if (on) try {
     const want = `${+(skills.get(blink.texts.refs.ref).vars[key] * 100).toFixed(2)}%`;
     ok('a `ref1_` value is read off texts.refs.ref\'s row, as the client reads it', !!promise && promise.desc.includes(want) && !TOKEN.test(promise.desc), JSON.stringify(promise ?? null));
   }
-  // The counted stacks the review found named by the template.
+  // The counted stacks the review found named by the template, and one whose
+  // row writes out its granter's own name (Brutal Frenzy's).
   const stackRaw = [];
-  const weapons = [['Mage', 'Staff_SummonDemon'], ['Warrior', 'GS_Nova']];
+  let frenzy = null;
+  const weapons = [['Mage', 'Staff_SummonDemon'], ['Warrior', 'GS_Nova'], ['Warrior', 'GA_Craft']];
   ok('premise: the weapons those stacks ride are in the catalog', weapons.every(([, w]) => eng.cat.itemById.get(w)),
     weapons.filter(([, w]) => !eng.cat.itemById.get(w)).map(([, w]) => w).join(', '));
   for (const [cls, weapon] of weapons) {
@@ -9773,15 +9775,20 @@ if (on) try {
     eng.plan.pruneSelection(l);
     const ev = eng.evaluate(l, { rank: 3, target: eng.combat.foe('none', 25) });
     for (const s of ev.throughput.stackBuffs ?? []) {
-      // A name the row writes out stands; one it only links to (or none) is
-      // not to be the granter's name alone.
-      const written = skills.get(s.status)?.texts?.name;
-      const linked = !(typeof written === 'string' && written.trim() && !written.includes('::'));
-      if (TOKEN.test(s.name) || (linked && s.name === skillNameOf(skills, s.from))) stackRaw.push(`${s.status}: ${s.name}`);
-      if (!linked && s.name !== written) stackRaw.push(`${s.status}: ${s.name} for its own ${written}`);
+      // The name the game shows stands where it is not the granter's; the
+      // granter's alone - linked or written out - is never the name.
+      const shown = skillNameOf(skills, s.status);
+      const granter = skillNameOf(skills, s.from);
+      if (TOKEN.test(s.name) || s.name === granter) stackRaw.push(`${s.status}: ${s.name}`);
+      if (shown && shown !== granter && s.name !== shown) stackRaw.push(`${s.status}: ${s.name} for its own ${shown}`);
+      if (s.status === 'GA_Craft_FinalCombo_Status') frenzy = s;
     }
   }
-  ok('a counted stack is named, and not by its granter\'s name alone; a name its row writes out stands', stackRaw.length === 0, stackRaw.join(' | '));
+  ok('premise: Brutal Frenzy\'s stack is counted, its row writing out its granter\'s own name', !!frenzy
+    && skills.get(frenzy.status)?.texts?.name === skillNameOf(skills, frenzy.from) && !skills.get(frenzy.status).texts.name.includes('::'),
+    JSON.stringify(frenzy ?? null));
+  ok('a counted stack is named, and never by its granter\'s name alone - linked or written out; a name of its own that is not its granter\'s stands',
+    stackRaw.length === 0, stackRaw.join(' | '));
 } catch (e) { crashed(e); }
 
 // --- a roll on every damage instance -----------------------------------------------
