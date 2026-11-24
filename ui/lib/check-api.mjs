@@ -945,6 +945,81 @@ try {
       /cancelled/.test(terminal()?.data ?? ''), terminal() ? `${terminal().event} ${terminal().data}` : 'no terminal event');
   }
 
+  // --- optimize: a finished job is let go of --------------------------------
+  // The server lives as long as the app, and it kept every job it ever ran -
+  // each one's events, its done envelope, its worker - for that long. A
+  // finished job now goes once a client has read its end; of the finished
+  // jobs nobody read, the newest four stay; a job still running is never
+  // touched. A cancel reads nothing, so it is what asks whether a job is
+  // still there: a 200 while it is, a 400 "no such job" after.
+  {
+    const { data: wc } = await api(`/api/catalog?class=Warrior&level=${MAX_LEVEL}`);
+    const small = {
+      loadout: bare('Warrior'),
+      pins: { gear: Object.keys(wc.slots ?? {}), augments: [], skills: [], runes: [], talents: true, infusions: [] },
+      options: { goal: 'dps', target: 'boss', fight: 5, lookahead: 0, restarts: 1 },
+    };
+    const held = async (job) => (await api('/api/optimize/cancel', { job })).status === 200;
+    const gone = async (job) => {
+      const { status, data } = await api('/api/optimize/cancel', { job });
+      return status === 400 && /no such job/.test(data?.error ?? '');
+    };
+    // A job's stream, read to its terminal event the way the page reads it.
+    const readEnd = async (job, ms = 120000) => {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), ms);
+      const frames = [];
+      let status = null;
+      try {
+        const res = await fetch(`${base}/api/optimize/events?job=${job}`, { signal: ctl.signal });
+        status = res.status;
+        let buf = '';
+        if (status === 200) {
+          for await (const chunk of res.body) {
+            buf += Buffer.from(chunk).toString('utf8');
+            for (let sep; (sep = buf.indexOf('\n\n')) >= 0; buf = buf.slice(sep + 2)) {
+              const m = /^event: (\S+)\ndata: (.*)$/m.exec(buf.slice(0, sep));
+              if (m) frames.push({ event: m[1], data: m[2] });
+            }
+            if (frames.some((f) => f.event === 'done' || f.event === 'error')) break;
+          }
+        }
+      } catch (e) { if (e.name !== 'AbortError') throw e; }
+      clearTimeout(timer);
+      ctl.abort();
+      return { status, frames, end: frames.find((f) => f.event === 'done' || f.event === 'error') ?? null };
+    };
+    const until = async (cond, ms) => {
+      for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 100))) if (await cond()) return true;
+      return false;
+    };
+
+    // Read to its end: let go of.
+    const read = await runJob(small);
+    check('optimize: a small search runs to its end', read.done?.event === 'done',
+      read.done ? `${read.done.event} after ${read.elapsed.toFixed(1)}s` : `HTTP ${read.status}, no terminal event`);
+    // (Once the stream's close has reached the server.)
+    check('optimize: a job whose end was read is let go of', await until(() => gone(read.start.job), 5000), read.start.job);
+
+    // Six starts, each superseding the one before: five finish unread.
+    const ids = [];
+    for (let i = 0; i < 6; i++) ids.push((await api('/api/optimize/start', small)).data?.job);
+    check('optimize: six jobs started', ids.every((id) => typeof id === 'string') && new Set(ids).size === 6, ids.join(','));
+    check('optimize: of five finished jobs nobody read, the oldest is let go of',
+      await until(() => gone(ids[0]), 30000), ids[0]);
+    const kept = [];
+    for (const id of ids.slice(1, 5)) kept.push(await held(id));
+    check('optimize: ...and the newest four are still there', kept.every(Boolean), `${ids.slice(1, 5).join(',')}: ${kept.join(',')}`);
+    const replay = await readEnd(ids[1]);
+    check('optimize: an unread one still answers with its end', replay.status === 200 && replay.end?.event === 'error'
+      && /superseded/.test(replay.end.data), `HTTP ${replay.status} ${replay.end ? `${replay.end.event} ${replay.end.data}` : 'no end'}`);
+    check('optimize: ...and, read, is let go of', await until(() => gone(ids[1]), 5000), ids[1]);
+    // The last one was superseded by nothing: it runs to its own end.
+    const last = await readEnd(ids[5]);
+    check('optimize: the job still running is untouched by any of it', last.end?.event === 'done',
+      last.end ? `${last.end.event} ${last.end.data.slice(0, 80)}` : `HTTP ${last.status}, no terminal event`);
+  }
+
   // --- infusion: what a piece carries, on the sheet and in its tooltip -------
   // A gear entry may state three things about its infusion - which set
   // passive, which rating its bonus line rolled, whether the piece is
