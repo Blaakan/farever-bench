@@ -884,6 +884,19 @@ export function buildSources(cdb) {
     // The world-loot rule as this install states it, for whoever prints it.
     worldLoot: { band: wlBand, cap: wlCap, capAt: code.worldLootCap?.at ?? null },
     heroicOf,
+    // The units whose drops this reader gates by a Heroic: a heroicLootTable
+    // (judgeTable), or a Heroic-only line in a table a unit names through
+    // another column (release(), ownersOf) - for the fingerprint to link each
+    // to the dungeons heroicOf places it in (prefabRecord).
+    heroicUnits: () => {
+      const out = new Set();
+      for (const u of units.values()) if (u?.props?.heroicLootTable && typeof u.id === 'string') out.add(u.id);
+      for (const t of tables.values()) {
+        if (!(t.loot ?? []).some((l) => l.item && difficultyGate(l.conditions?.difficulty).heroic)) continue;
+        for (const u of ownersOf(t.id)) if (typeof u === 'string') out.add(u);
+      }
+      return [...out].sort();
+    },
     tableState: (id) => judgeTable(id),
     tableRefs: (id) => tableRefs.get(id) ?? [],
     shopsFor: (itemId) => shops.filter((s) => s.item === itemId),
@@ -918,6 +931,10 @@ export function buildSources(cdb) {
 //               follows there
 //   names       a row's own name for the report ("Cheese Station"); never
 //               compared
+//   heroic      every unit whose drops the reader gates by a Heroic, with the
+//               activity rows declaring one where it stands (heroicOf) -
+//               what the report judges a moved Heroic gate by, on each side;
+//               never compared on its own
 //
 // A row is keyed by sheet and id; an id two such rows share takes the file
 // it sits in as well. Null when the data names no install to read (a
@@ -1009,5 +1026,31 @@ export function prefabRecord(cdb) {
     levels[key] = `${list.length}:${short(list.join('\n'))}`;
   }
   const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-  return { read: true, statusEnum, gates: sorted(gates), shops: sorted(shops), levels, names: sorted(names) };
+
+  // Who stands where a Heroic is declared, as the reader links them
+  // (heroicOf): every unit whose drops it gates by a Heroic, with the activity
+  // rows declaring one in the levels it stands in - [] where it stands in
+  // none, and the reader leaves those drops not judged. For the work list,
+  // which judges a gate that moved by each side's own links (drift.mjs
+  // workList): a dungeon renamed is not a Heroic declared, and a row that
+  // stopped declaring one still names the bosses it held. Not in levelsSha:
+  // what it is read from - the units each level names, the templates it
+  // places, the activity rows and their gates - is. Null where the reader
+  // judges nothing in the level files.
+  let heroic = null;
+  try {
+    const src = buildSources(cdb);
+    if (src.prefabs.read) heroic = heroicLinks(src);
+  } catch { heroic = null; }
+  return { read: true, statusEnum, gates: sorted(gates), shops: sorted(shops), levels, names: sorted(names), heroic };
+}
+
+// ...the links themselves, off a reader (buildSources): unit id -> the
+// activity rows, keyed as the record keys a gate's row ("activity:<id>").
+export function heroicLinks(src) {
+  const out = {};
+  for (const u of src.heroicUnits()) {
+    out[u] = [...new Set((src.heroicOf(u).levels ?? []).map((l) => `activity:${l.activity ?? '(unnamed)'}`))].sort();
+  }
+  return out;
 }

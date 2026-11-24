@@ -22106,6 +22106,123 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A Heroic declared shut where none was declared read "nothing the search
+// offers changes: shut before and after" - while the reader withholds what
+// that boss drops on Heroic alone in one state and offers it, not judged, in
+// the other (sources.mjs heroicOf: known false with no dungeon declaring one).
+// And the old side was judged on the NEW side's links of a boss to its
+// dungeons, so a dungeon renamed read as a Heroic declared where none was.
+// Each side's record now keeps its own links (prefabRecord `heroic`).
+group('drift: a Heroic declared, dropped or renamed in the level files is judged by each side\'s own links of a boss to its dungeons, as the reader judges it');
+if (on) try {
+  const { readPrefabRows, readCodeLiterals, releaseStatusOpens, buildSources } = await import('../src/sources.mjs');
+  const fp = buildFingerprint(cdb);
+  const rec = fp.prefabs;
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const casesOf = (sheet, c) => /^5:(.*)$/.exec(rec.statusEnum[`${sheet}@props.${c}`] ?? '')?.[1].split(',') ?? null;
+  // An open Heroic whose boss stands in that dungeon alone (so its Heroic is
+  // that row's), and a shut case.
+  const alone = (rb) => Object.keys(rec.heroic ?? {}).filter((u) => rec.heroic[u].length === 1 && rec.heroic[u][0] === rb);
+  const heroic = Object.keys(rec.gates).find((k) => k.endsWith(' heroicReleaseStatus') && releaseStatusOpens(rec.gates[k]) === true
+    && alone(k.slice(0, k.lastIndexOf(' ')).split(' @ ')[0]).length > 0);
+  const row = heroic.slice(0, heroic.lastIndexOf(' '));
+  const rowBase = row.split(' @ ')[0];
+  const shutCase = casesOf(row.split(':')[0], 'heroicReleaseStatus').find((x) => releaseStatusOpens(x) === false);
+  const boss = alone(rowBase)[0];
+  ok(`the record links each unit the reader gates by a Heroic to the dungeons heroicOf places it in (${Object.keys(rec.heroic ?? {}).length} units)`,
+    !!rec.heroic && !!boss && Object.entries(rec.heroic).every(([u, rows]) => JSON.stringify(rows)
+      === JSON.stringify([...new Set((buildSources(cdb).heroicOf(u).levels ?? []).map((l) => `activity:${l.activity ?? '(unnamed)'}`))].sort())),
+    JSON.stringify({ heroic, boss, links: rec.heroic?.[boss] }));
+
+  // The reader first, so that what follows is held to it and not to drift.mjs:
+  // the boss's dungeon declaring no Heroic, and declaring a shut one - on the
+  // cached rows of this very dungeon, put back after.
+  const game = cdb.meta.game;
+  const named = readCodeLiterals(game, { lootTable: new Set(cdb.byId('lootTable').keys()), item: new Set(cdb.byId('item').keys()) }).paks;
+  const dungeonRows = readPrefabRows(game, { named }).rows.filter((r) => r.sheet === 'activity' && `activity:${r.row.id}` === rowBase && 'heroicReleaseStatus' in (r.row.props ?? {}));
+  const heroicDrops = (() => {
+    const out = new Set(), seen = new Set(), lt = cdb.byId('lootTable');
+    const walk = (id) => { if (!id || seen.has(id)) return; seen.add(id); for (const l of lt.get(id)?.loot ?? []) { if (l.item) out.add(l.item); walk(l.lootTable); } };
+    walk(cdb.byId('unit').get(boss)?.props?.heroicLootTable);
+    return [...out];
+  })();
+  const enumOf = (() => {
+    const col = cdb.sheets.get('activity@props').columns.find((x) => x.name === 'heroicReleaseStatus');
+    const at = col.structRef ? col.structRef.lastIndexOf('@') : -1;
+    return at < 0 ? cdb.enumValues('activity@props', 'heroicReleaseStatus') : cdb.enumValues(col.structRef.slice(0, at), col.structRef.slice(at + 1));
+  })();
+  const readAs = (v) => {
+    const kept = dungeonRows.map((r) => r.row.props.heroicReleaseStatus);
+    try {
+      for (const r of dungeonRows) { if (v === undefined) delete r.row.props.heroicReleaseStatus; else r.row.props.heroicReleaseStatus = v; }
+      const s = buildSources(new Cdb(cdb.raw, { game, cdbSha: null, bootSha: null }));
+      const h = s.heroicOf(boss);
+      return { known: h.known, open: h.open, withheld: heroicDrops.filter((it) => s.release(it).state === 'unreleased').length };
+    } finally {
+      dungeonRows.forEach((r, i) => { r.row.props.heroicReleaseStatus = kept[i]; });
+    }
+  };
+  const asNone = dungeonRows.length ? readAs(undefined) : null;
+  const asShut = dungeonRows.length ? readAs(enumOf.indexOf(shutCase)) : null;
+  ok(`the reader: a dungeon that declares no Heroic leaves what its boss drops there not judged; declared ${shutCase}, what only that boss drops is withheld`,
+    heroicDrops.length > 0 && asNone?.known === false && asNone.withheld === 0 && asShut?.known === true && asShut.open === false && asShut.withheld > 0,
+    JSON.stringify({ boss, rows: dungeonRows.length, drops: heroicDrops.length, asNone, asShut }));
+
+  // ...so the record of a build where the dungeon declared none - no gate,
+  // and no link of the boss to it - and one where it declares a shut Heroic.
+  const shut = clone(fp);
+  shut.prefabs.gates[heroic] = shutCase;
+  const undeclared = clone(fp);
+  delete undeclared.prefabs.gates[heroic];
+  for (const u of Object.keys(undeclared.prefabs.heroic)) undeclared.prefabs.heroic[u] = undeclared.prefabs.heroic[u].filter((r) => r !== rowBase);
+  const appeared = workList(diffFingerprints(undeclared, shut), cdb, {}).find((x) => x.kind === 'prefab-gate-added' && x.id === heroic);
+  const vanished = workList(diffFingerprints(shut, undeclared), cdb, {}).find((x) => x.kind === 'prefab-gate-removed' && x.id === heroic);
+  const bossName = cdb.byId('unit').get(boss)?.texts?.name ?? boss;
+  ok('a shut Heroic declared where none was says the search changes, and that its boss\'s drops are withheld now',
+    new RegExp(`what the search offers changes( for some of its bosses only)?: .*${bossName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: shut - what it drops on Heroic alone is withheld now`).test(appeared?.why ?? '')
+      && !/nothing the search offers changes/.test(appeared.why), appeared?.why);
+  ok('...and one no longer declared names the boss it held, and says what it withheld is offered again',
+    /what the search offers changes( for some of its bosses only)?: .*withheld, and is offered again/.test(vanished?.why ?? '') && vanished.why.includes(bossName)
+      && !/nothing the search offers changes|shut before and after|cannot be named/.test(vanished.why), vanished?.why);
+  // A boss the reader gates by a Heroic on this side only (its heroic loot
+  // table is new): its drops were not Heroic-gated before at all, and what
+  // the search made of them then is not in the record.
+  const ungated = clone(undeclared);
+  delete ungated.prefabs.heroic[boss];
+  const fresh = workList(diffFingerprints(ungated, shut), cdb, {}).find((x) => x.kind === 'prefab-gate-added' && x.id === heroic);
+  ok('...and a boss gated by a Heroic on one side only is said to be so, the search as one that may change',
+    new RegExp(`what the search offers (may change|changes for some of its bosses only): .*${bossName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: gated by a Heroic on this side only .*shut: what it drops on Heroic alone is withheld`).test(fresh?.why ?? '')
+      && !new RegExp(`${bossName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: shut - what it drops on Heroic alone is withheld now`).test(fresh.why), fresh?.why);
+  // A dungeon renamed, its shut Heroic and its boss going with it: the reader
+  // withholds what it withheld, and neither item may say otherwise.
+  const renamed = clone(shut);
+  const v2 = `${rowBase}_v2`;
+  delete renamed.prefabs.gates[heroic];
+  renamed.prefabs.gates[`${v2} heroicReleaseStatus`] = shutCase;
+  for (const u of Object.keys(renamed.prefabs.heroic)) renamed.prefabs.heroic[u] = renamed.prefabs.heroic[u].map((r) => (r === rowBase ? v2 : r));
+  const rw = workList(diffFingerprints(shut, renamed), cdb, {});
+  const gone = rw.find((x) => x.kind === 'prefab-gate-removed' && x.id === heroic);
+  const came = rw.find((x) => x.kind === 'prefab-gate-added' && x.id === `${v2} heroicReleaseStatus`);
+  ok('a dungeon renamed with its shut Heroic and its boss changes nothing, on either item',
+    [gone, came].every((x) => /nothing the search offers changes: .*shut before and after/.test(x?.why ?? '') && !/withheld now|offered again/.test(x.why)),
+    `${gone?.why}\n${came?.why}`);
+  // A dungeon no unit the reader gates by a Heroic stands in: nothing is at
+  // stake, whichever way its gate goes. And a record from before the links
+  // were kept: a row that stops declaring cannot name who stood in it.
+  const lone = 'activity:Synthetic_Dungeon heroicReleaseStatus';
+  const loneShut = clone(shut);
+  loneShut.prefabs.gates[lone] = shutCase;
+  const loneAdded = workList(diffFingerprints(shut, loneShut), cdb, {}).find((x) => x.id === lone);
+  const loneGone = workList(diffFingerprints(loneShut, shut), cdb, {}).find((x) => x.id === lone);
+  const unlinked = clone(shut);
+  delete unlinked.prefabs.heroic;
+  const blind = workList(diffFingerprints(unlinked, undeclared), cdb, {}).find((x) => x.kind === 'prefab-gate-removed' && x.id === heroic);
+  ok('a Heroic on a dungeon no such unit stands in changes nothing either way; a record without links says which side it took them from, and what it cannot name',
+    [loneAdded, loneGone].every((x) => /nothing the search offers changes: no unit whose drops the reader gates by a Heroic stands in it, before or after/.test(x?.why ?? ''))
+      && /what the search offers may change: .*its bosses cannot be named .*keeps no links of a boss to its dungeons/.test(blind?.why ?? ''),
+    `${loneAdded?.why}\n${loneGone?.why}\n${blind?.why}`);
+} catch (e) { crashed(e); }
+
 // A merchant's list that moved was said to be "each a source the search
 // counts" whatever the merchant's own gate: the thirteen "Major Update Preview
 // Merchant (debug)" rows the September build added are Beta, the reader counts

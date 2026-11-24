@@ -75,7 +75,7 @@ import {
 import { join, basename, dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { COMBAT_CATEGORIES } from './catalog.mjs';
-import { prefabRecord, releaseStatusOpens, buildSources } from './sources.mjs';
+import { prefabRecord, releaseStatusOpens, buildSources, heroicLinks } from './sources.mjs';
 
 // Every top-level sheet the bench reads anywhere - the model in src/, the
 // commands in bin/ and tools/, and the UI server in ui/. A sheet not listed
@@ -1621,9 +1621,13 @@ export function diffPrefabs(oldRec, newRec) {
   });
   out.gates = map(oldRec.gates, newRec.gates);
   // Both sides' gates whole: a Heroic is judged on two gates of its row and
-  // on every dungeon its boss stands in, so the work list needs the rest too.
+  // on every dungeon its boss stands in, so the work list needs the rest too -
+  // and both sides' links of a boss to its dungeons (`heroic`; null from a
+  // record written before they were kept).
   out.gatesWas = oldRec.gates ?? {};
   out.gatesNow = newRec.gates ?? {};
+  out.heroicWas = oldRec.heroic ?? null;
+  out.heroicNow = newRec.heroic ?? null;
   out.shops = map(oldRec.shops, newRec.shops);
   out.levels = map(oldRec.levels, newRec.levels);
   out.statusEnum = diffSchema({ sheets: { e: oldRec.statusEnum ?? {} }, customTypes: {} }, { sheets: { e: newRec.statusEnum ?? {} }, customTypes: {} })
@@ -2435,31 +2439,26 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     const since = pf.since ? ` (diffed against the accepted build's level files of ${String(pf.since).slice(0, 10)}: the copy it is diffed against holds none)` : '';
     const label = (rowKey) => (pf.names?.[rowKey] ? `${pf.names[rowKey]} (${rowKey})` : rowKey);
     const followed = '. Nothing in the model is written for it (the readers follow the row): look at what the search offers now - the withheld line of `bench optimize` - before accepting';
-    // A dungeon's bosses, as the loot side places them: the units with a
-    // heroic loot table whose spawner sits in the level of that activity row
-    // - and, the other way, every dungeon a boss stands in.
-    let dungeons = null;
-    const dungeonMap = () => {
-      if (!dungeons) {
-        dungeons = { byRow: new Map(), byUnit: new Map() };
-        try {
-          const src = buildSources(cdb);
-          for (const u of cdb.lines('unit')) {
-            if (!u.props?.heroicLootTable) continue;
-            for (const l of src.heroicOf(u.id).levels ?? []) {
-              const k = `activity:${l.activity}`;
-              const row = dungeons.byRow.get(k) ?? dungeons.byRow.set(k, []).get(k);
-              if (!row.some((b) => b.unit === u.id)) row.push({ unit: u.id, name: u.texts?.name ?? u.id });
-              (dungeons.byUnit.get(u.id) ?? dungeons.byUnit.set(u.id, new Set()).get(u.id)).add(k);
-            }
-          }
-        } catch { /* data with no units or no level files: no bosses to name */ }
-      }
-      return dungeons;
-    };
+    // A dungeon's bosses, and every dungeon a boss stands in, as EACH SIDE's
+    // record links them (sources.mjs prefabRecord `heroic`): the units whose
+    // drops the reader gates by a Heroic, each with the activity rows that
+    // declare one where it stands. Judged on the new side's links alone, a
+    // dungeon renamed read as a Heroic declared where none was, and a row
+    // that stopped declaring one named no boss at all. A record written before
+    // the links were kept is read through the other side's, and the item says
+    // so (`assumed`).
+    let installLinks = null;
+    const linksNow = () => pf.heroicNow ?? (installLinks ??= (() => {
+      try { return heroicLinks(buildSources(cdb)); } catch { return {}; }   // no units or no level files: no bosses to name
+    })());
+    const assumed = !pf.heroicWas;
+    const linksWas = () => pf.heroicWas ?? linksNow();
     const baseOf = (rowKey) => rowKey.split(' @ ')[0];
+    const unitName = (u) => { try { return cdb.byId('unit').get(u)?.texts?.name ?? u; } catch { return u; } };
+    const bossesAt = (rowBase) => [...new Set([linksWas(), linksNow()]
+      .flatMap((links) => Object.keys(links).filter((u) => (links[u] ?? []).includes(rowBase))))].sort();
     const bossesOf = (rowKey) => {
-      const list = (dungeonMap().byRow.get(baseOf(rowKey)) ?? []).map((b) => b.name);
+      const list = bossesAt(baseOf(rowKey)).map(unitName);
       return list.length ? `its boss${list.length === 1 ? '' : 'es'} ${list.join(', ')}` : '';
     };
     // A row's gate in one side's record: the case name, or undefined when the
@@ -2505,38 +2504,87 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       return 'it declares no Heroic';
     };
     const dungeonName = (rowBase) => pf.names?.[rowBase] ?? rowBase;
+    // What the reader does with what a boss drops on Heroic alone, in each
+    // state of its Heroic: open (true) offers it, at the level cap; shut
+    // (false) withholds it, and damage.mjs holds the boss out of the heroic
+    // targets (heroicAhead: known and not open); and with no dungeon of it
+    // declaring a Heroic ('none', heroicOf known: false) or the level files
+    // not judged (null) it is NOT JUDGED - kept in the search (catalog.mjs
+    // withholds 'unreleased' alone) and the boss among the heroic targets. So
+    // 'none' and null are one state to the search, and a move between any two
+    // of the three changes what it offers.
+    const fate = (v) => (v === true ? 'offered' : v === false ? 'withheld' : 'not judged');
     // What a gate that moved on a dungeon's activity row does to its Heroic,
-    // judged as the reader judges it: both gates of the row, and every other
-    // dungeon its bosses stand in.
+    // judged as the reader judges it: both gates of the row, every other
+    // dungeon its bosses stand in, and the bosses each side's links name.
     const heroicEffect = (rowKey) => {
+      if (offIn(pf.gatesNow)) return UNJUDGED;
       const rb = baseOf(rowKey);
-      const bosses = dungeonMap().byRow.get(rb) ?? [];
-      const subjects = bosses.length
-        ? bosses.map((b) => {
-          const rows = [...(dungeonMap().byUnit.get(b.unit) ?? [rb])];
-          return { name: b.name, rows, was: heroicState(pf.gatesWas, rows), now: heroicState(pf.gatesNow, rows) };
-        })
-        : [{ name: null, rows: [rb], was: heroicState(pf.gatesWas, [rb]), now: heroicState(pf.gatesNow, [rb]) }];
-      if (subjects.some((s) => s.now === null)) return UNJUDGED;
-      const opened = (s) => s.now === true && s.was !== true;
-      const shut = (s) => s.now !== true && s.was === true;
-      if (subjects.every(opened)) return 'the game\'s status check opens it: what its bosses drop on Heroic is offered at the level cap, and they count among the heroic targets';
-      if (subjects.every((s) => shut(s) && s.now === false)) return 'the game\'s status check refuses it: what its bosses drop on Heroic alone is withheld, and they are no heroic target';
+      const offWas = offIn(pf.gatesWas);
+      const subjects = bossesAt(rb).map((u) => {
+        const rowsWas = linksWas()[u] ?? [], rowsNow = linksNow()[u] ?? [];
+        // A unit the reader gates by a Heroic on one side only - it authors a
+        // heroic loot table, or owns a Heroic-only line, on that side and not
+        // the other: on the other its drops were not Heroic-gated at all, and
+        // the record cannot say what the search made of them there.
+        const only = assumed ? null : !(u in linksWas()) ? 'now' : !(u in linksNow()) ? 'was' : null;
+        return { name: unitName(u), unit: u, only, rowsWas, rowsNow, was: offWas ? null : heroicState(pf.gatesWas, rowsWas), now: heroicState(pf.gatesNow, rowsNow) };
+      });
+      // Why the old side did not judge a boss's Heroic drops, and why the new
+      // one does not.
+      const notJudgedThen = (s) => (s.was === null ? 'a status the reader had no rule for kept the level files from being judged' : 'no dungeon it stood in declared a Heroic');
+      const notJudgedNow = () => 'no dungeon it stands in declares a Heroic any more';
+      const shutBy = (rows) => (rows.includes(rb) ? refusedBy(rb)
+        : `where it stands now, ${rows.map((r) => `the Heroic of ${dungeonName(r)}: ${refusedBy(r)}`).join('; ')}`);
+      const asOf = assumed ? ' (the record of the build before keeps no links of a boss to its dungeons: they are taken to be this install\'s)' : '';
+      if (!subjects.length) {
+        // No unit whose drops the reader gates by a Heroic stands in it: with
+        // both sides' links that is known, and nothing is at stake. With the
+        // old side's assumed, a row that declares no Heroic now cannot name
+        // who stood in it before.
+        const was = offWas ? null : heroicState(pf.gatesWas, [rb]), now = heroicState(pf.gatesNow, [rb]);
+        if (!assumed) return 'nothing the search offers changes: no unit whose drops the reader gates by a Heroic stands in it, before or after';
+        if (was === false && now === 'none') return `what the search offers may change: what a boss standing in it dropped on Heroic alone was withheld, and is not judged now unless that boss stands in another dungeon declaring a Heroic - with the row declaring none, its bosses cannot be named${asOf}`;
+        return `nothing the search offers changes: no unit whose drops the reader gates by a Heroic stands in it by this install's links${asOf}`;
+      }
+      const moved = (s) => !s.only && fate(s.was) !== fate(s.now);
+      // One side's state of a one-sided subject: a Heroic it is gated by on
+      // that side and not judged on the other is a change the record cannot
+      // size; one not judged on its own side either changes nothing.
+      const maybe = (s) => (s.only === 'now' ? typeof s.now === 'boolean' : s.only === 'was' ? typeof s.was === 'boolean' : false);
+      if (subjects.every((s) => !s.only && s.now === true && s.was === false)) return `the game's status check opens it: what its bosses drop on Heroic is offered at the level cap, and they count among the heroic targets${asOf}`;
+      if (subjects.every((s) => !s.only && s.was === true && s.now === false)) return `the game's status check refuses it: what its bosses drop on Heroic alone is withheld, and they are no heroic target${asOf}`;
       const said = subjects.map((s) => {
-        const who = s.name ?? 'its Heroic';
-        if (opened(s)) return `${who}: opened - what it drops on Heroic is offered at the level cap`;
-        if (shut(s)) {
-          return s.now === 'none' ? `${who}: no dungeon of it declares a Heroic any more, so what it drops on Heroic is no longer judged`
-            : `${who}: shut - what it drops on Heroic alone is withheld`;
+        const who = s.name;
+        if (s.only === 'now') {
+          return typeof s.now !== 'boolean' ? `${who}: gated by a Heroic on this side only, and no dungeon it stands in declares one - not judged, as before`
+            : `${who}: gated by a Heroic on this side only (a heroic loot table or a Heroic-only line it did not have before) - ${s.now ? 'open: what it drops on Heroic is offered at the level cap' : 'shut: what it drops on Heroic alone is withheld, and it is no heroic target'}; whether the search offered those items before, the record does not say`;
+        }
+        if (s.only === 'was') {
+          return typeof s.was !== 'boolean' ? `${who}: gated by a Heroic on the build before only, where no dungeon it stood in declared one - not judged then, and not gated now`
+            : `${who}: gated by a Heroic on the build before only (its heroic loot table or Heroic-only line is gone) - ${s.was ? 'what it dropped on Heroic was offered at the level cap' : 'what it dropped on Heroic alone was withheld'}; what the search makes of those items now, the record does not say`;
+        }
+        if (moved(s) && s.now === true) {
+          return `${who}: opened - what it drops on Heroic is offered at the level cap${s.was === false ? '' : `, where before ${notJudgedThen(s)} and the search offered it at any level, not judged`}`;
+        }
+        if (moved(s) && s.now === false) {
+          return s.was === true ? `${who}: shut - what it drops on Heroic alone is withheld`
+            : `${who}: shut - what it drops on Heroic alone is withheld now, and it is no heroic target; before, ${notJudgedThen(s)}, so that was not judged and the search offered it`;
+        }
+        if (moved(s)) {
+          return s.was === true ? `${who}: ${notJudgedNow(s)}, so what it drops on Heroic is no longer judged`
+            : `${who}: ${notJudgedNow(s)} - what it drops on Heroic alone was withheld, and is offered again, not judged, with it among the heroic targets`;
         }
         if (s.now === true) {
-          const others = s.rows.filter((r) => r !== rb && heroicState(pf.gatesNow, [r]) === true).map(dungeonName);
+          const others = s.rowsNow.filter((r) => r !== rb && heroicState(pf.gatesNow, [r]) === true).map(dungeonName);
           return `${who}: open before and after${others.length ? ` - the Heroic of ${others.join(', ')} keeps it open` : ''}`;
         }
-        return `${who}: shut before and after - ${refusedBy(rb)}`;
+        if (s.now === false) return `${who}: shut before and after - ${shutBy(s.rowsNow)}`;
+        return `${who}: not judged before or after - ${notJudgedNow(s)}`;
       });
-      const moved = subjects.filter((s) => opened(s) || shut(s)).length;
-      return `${!moved ? 'nothing the search offers changes' : moved === subjects.length ? 'what the search offers changes' : 'what the search offers changes for some of its bosses only'}: ${said.join('; ')}`;
+      const n = subjects.filter(moved).length;
+      return `${n === subjects.length ? 'what the search offers changes' : n ? 'what the search offers changes for some of its bosses only'
+        : subjects.some(maybe) ? 'what the search offers may change' : 'nothing the search offers changes'}: ${said.join('; ')}${asOf}`;
     };
     // Which way a gate went, by the table the reader judges it by.
     const verdict = (row, col, v) => {
