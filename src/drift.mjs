@@ -2373,12 +2373,24 @@ export function diffSchema(oldSchema, newSchema) {
   const attrsBoth = !!oldSchema.attrs && !!newSchema.attrs;
   const aa = oldSchema.attrs ?? {}, ba = newSchema.attrs ?? {};
   let unrecorded = 0;
+  // WHAT THE STORED RECORD COULD NOT COMPARE (`uncompared`): the sheets it
+  // never held - those sources.mjs reads first (sourcesOfSchema, on this
+  // side's record), the merchant's line among them; the columns of the sheets
+  // it holds whose borrowed definition it could not read (a version-1 record
+  // read again from the kept rows: they hold no `types` sheet), or every
+  // borrowing column when it held no attributes at all; and data.cdb's
+  // top-level keys, when it held none. On the live update's default path -
+  // the October 2026 acceptance recorded version 1 - a new column on a
+  // merchant's line, a borrowed definition retyped, a new top-level key are
+  // each invisible but for this; the work list says so in one item.
+  const uncomparedSheets = [];
+  const borrowed = [];
   // A removed column's type is on the old side only: kept with the removal
   // (the one it borrowed, where the record holds that), so a reader of the
   // diff can tell what kind of column left.
   const typesOf = (name, cols) => Object.fromEntries(cols.map((c) => [c, aa[name]?.[c]?.type ?? a[name]?.[c] ?? null]));
   for (const name of new Set([...Object.keys(a), ...Object.keys(b)])) {
-    if (!covered(name)) { unrecorded++; continue; }
+    if (!covered(name)) { unrecorded++; uncomparedSheets.push(name); continue; }
     const ac = a[name], bc = b[name];
     if (!ac) { sheets[name] = { newSheet: true, added: Object.keys(bc), removed: [], changed: [] }; continue; }
     if (!bc) { sheets[name] = { goneSheet: true, added: [], removed: Object.keys(ac), changed: [], removedTypes: typesOf(name, Object.keys(ac)) }; continue; }
@@ -2389,6 +2401,9 @@ export function diffSchema(oldSchema, newSchema) {
       if (!(col in ac)) continue;
       const t = typeChange(col, ac[col], bc[col]);
       if (t) changed.push(t);
+      // A borrowed definition this side reads and the stored record could not.
+      const now = ba[name]?.[col];
+      if (now?.structRef && now.type != null && (!attrsBoth || (aa[name]?.[col]?.structRef && aa[name][col].type == null))) borrowed.push({ col: `${name}.${col}`, via: now.structRef });
       if (!attrsBoth) continue;
       const x = aa[name]?.[col] ?? {}, y = ba[name]?.[col] ?? {};
       for (const k of [...COLUMN_ATTRS, 'type']) {
@@ -2434,11 +2449,15 @@ export function diffSchema(oldSchema, newSchema) {
       changed: Object.keys(rb).filter((k) => k in ra && ra[k] !== rb[k]),
     };
   }
+  const first = sourcesOfSchema(newSchema);
+  const rank = (n) => (first.has(n.split('@')[0]) ? 0 : 1);
+  uncomparedSheets.sort((p, q) => rank(p) - rank(q) || (p < q ? -1 : p > q ? 1 : 0));
   return {
     unknown: false, sheets, customTypes, root,
     // What the stored record could not speak for: sheets it never held, and
     // column attributes when it held none.
     unrecorded, attrsUnknown: !attrsBoth,
+    uncompared: { sheets: uncomparedSheets, borrowed, root: !oldSchema.root && !!newSchema.root },
   };
 }
 
@@ -3364,27 +3383,80 @@ function rowCensus(c, id) {
 // spawners, dungeons), or one any of whose columns - its own, a nested
 // sheet's (`sheet@col`), or a definition one borrows (structRef), followed
 // the way sources.mjs walkRefs follows them - is a reference to an item or
-// a loot table. Map: sheet -> where items come from in it.
+// a loot table. Map: sheet -> where items come from in it. Read off the
+// schema record (schemaOf), so the same rule names them on either side of a
+// diff: `sourcesOfSchema(fp.schema)` for a fingerprint's.
 export function sourcesSheets(cdb) {
+  return sourcesOfSchema(schemaOf(cdb));
+}
+export function sourcesOfSchema(schema) {
   const out = new Map();
   const refs = (name, seen) => {
     if (seen.has(name)) return false;
     seen.add(name);
-    for (const col of cdb.sheets?.get?.(name)?.columns ?? []) {
-      const def = col.structRef ? borrowedDef(cdb, col.structRef) : col;
-      if (!def) continue;
-      const t = String(def.typeStr ?? '');
+    for (const [col, typeStr] of Object.entries(schema?.sheets?.[name] ?? {})) {
+      const a = schema?.attrs?.[name]?.[col];
+      // A borrowed definition's type, as the record holds it (null: unread).
+      if (a?.structRef && a.type == null) continue;
+      const t = String(a?.structRef ? a.type : typeStr);
       if (/^6:(item|lootTable)$/.test(t)) return true;
-      if ((t === '8' || t === '17') && refs(col.structRef ?? `${name}@${col.name}`, seen)) return true;
+      if ((t === '8' || t === '17') && refs(a?.structRef ?? `${name}@${col}`, seen)) return true;
     }
     return false;
   };
-  for (const [name, s] of cdb.sheets ?? []) {
+  for (const name of Object.keys(schema?.sheets ?? {})) {
     if (name.includes('@')) continue;
-    const why = [s.props?.dataFiles ? 'its rows in the level files' : '', refs(name, new Set()) ? 'its item and loot-table references' : ''].filter(Boolean);
+    const why = [schema?.props?.[name]?.dataFiles ? 'its rows in the level files' : '', refs(name, new Set()) ? 'its item and loot-table references' : ''].filter(Boolean);
     if (why.length) out.set(name, why.join(', and '));
   }
   return out;
+}
+
+// WHAT THE STORED SCHEMA RECORD COULD NOT COMPARE (diffSchema's
+// `uncompared`), said once: the sheets it never held, sources.mjs's first
+// and the merchant's line named; the definitions the read columns borrow
+// that it could not read, with the columns; data.cdb's top-level keys - and
+// the remedy. `{ text, accessors }`, or null when it compared everything:
+// `accessors` are the live path's own evidence, the generated accessor
+// classes of the bytecode (`_Data.$<Sheet>_Impl_`, the sheet's name with its
+// first letter capitalised and each @ an underscore) whose method set moved
+// since the accepted build, for sheets the record could not compare - a
+// column was likely added or removed there.
+export function uncomparedSchema(diff, cdb) {
+  const u = diff?.schema?.uncompared;
+  if (!u || !(u.sheets?.length || u.borrowed?.length || u.root)) return null;
+  const listed = (xs, n = 6) => `${xs.slice(0, n).join(', ')}${xs.length > n ? `, and ${xs.length - n} more` : ''}`;
+  const fromSources = sourcesSheets(cdb);
+  const top = (s) => s.split('@')[0];
+  const srcTops = [...new Set(u.sheets.map(top))].filter((t) => fromSources.has(t));
+  const read = srcTops.map((t) => {
+    const lines = u.sheets.filter((s) => top(s) === t && /@shop$/.test(s));
+    return lines.length ? `${t}, with the merchant's line ${lines.join(', ')}` : t;
+  });
+  // The borrowed definitions, by the sheet that defines them.
+  const defs = new Map();
+  for (const { col, via } of u.borrowed ?? []) {
+    const at = String(via).lastIndexOf('@');
+    const sheet = String(via).slice(0, at), def = String(via).slice(at + 1);
+    const m = defs.get(sheet) ?? defs.set(sheet, new Map()).get(sheet);
+    (m.get(def) ?? m.set(def, []).get(def)).push(col);
+  }
+  const defsText = [...defs].map(([sheet, m]) => `${sheet} (${[...m].map(([d, cols]) => `${d} for ${listed(cols, 2)}`).join('; ')})`).join(' and ');
+  const parts = [
+    u.sheets.length ? `the columns and attributes of ${u.sheets.length} sheet${u.sheets.length === 1 ? '' : 's'}${read.length ? ` - among them those sources.mjs reads (${read.join(', ')})` : ''}` : '',
+    u.borrowed?.length ? `the definitions ${u.borrowed.length} read column${u.borrowed.length === 1 ? '' : 's'} borrow from ${defsText}` : '',
+    diff.schema.attrsUnknown ? 'the attributes of every column of the sheets it holds (opt, kind, a borrowed type...)' : '',
+    u.root ? 'data.cdb\'s top-level keys' : '',
+  ].filter(Boolean);
+  const joined = parts.length > 1 ? `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}` : parts[0];
+  const accessorOf = new Map(u.sheets.map((s) => [`_Data.$${s[0].toUpperCase()}${s.slice(1).replace(/@/g, '_')}_Impl_`, s]));
+  const accessors = (diff.code?.changed ?? []).filter((c) => !c.cited && accessorOf.has(c.cls))
+    .map((c) => ({ sheet: accessorOf.get(c.cls), cls: c.cls, from: c.from, to: c.to }))
+    .sort((p, q) => u.sheets.indexOf(p.sheet) - u.sheets.indexOf(q.sheet));
+  return {
+    text: `could not compare ${joined}: a new or changed column there is invisible in this report - run \`bench update --against <a kept install of the build before this one>\`; an --accept records the whole schema from then on`,
+    accessors,
+  };
 }
 
 // The work list: every change, mapped to what it invalidates and how it gets
@@ -4295,6 +4367,18 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         schemaItem('schema-type-changed', `${sheet}.${c.col}`, 'model', `${formula}column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}${borrowed}${viaText(rc)}`);
       }
     }
+  }
+  // What the stored record could not compare: one item, model work - the
+  // --against run it names compares it, and the next --accept records the
+  // whole schema, after which it never arises again. (`acceptCloses`: the
+  // accept is what settles it, so a ledger of open work does not carry it.)
+  const unc = uncomparedSchema(diff, cdb);
+  if (unc) {
+    const ev = unc.accessors.length
+      ? `; generated accessors changed: a column was likely added or removed there - ${unc.accessors.slice(0, 8).map((a) => `${a.sheet} (${a.from === a.to ? `${a.to} methods, another set` : `${a.from} -> ${a.to} methods`})`).join(', ')}${unc.accessors.length > 8 ? `, and ${unc.accessors.length - 8} more` : ''}`
+      : '';
+    items.push({ kind: 'schema-uncompared', id: 'schema', needs: 'model', acceptCloses: true, uncompared: sch.uncompared, ...(unc.accessors.length ? { accessors: unc.accessors } : {}),
+      why: `the stored schema record ${unc.text}${ev}` });
   }
   // data.cdb's own top level: a key beside sheets and customTypes.
   for (const k of sch.root?.added ?? []) items.push({ kind: 'schema-root-added', id: k, needs: 'model', why: 'data.cdb gained a top-level key beside its sheets and custom types - nothing here reads it: read what the game does with it' });

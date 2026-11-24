@@ -72,7 +72,7 @@ import {
   deferredCitations, rowLines, fingerprintAgainst,
   installLevelsSha, alignHashes, rowListing,
   explainChanged, describeBodyDiff, saveAcceptedBodies, loadAcceptedBodies, bodyListing, listingDiff,
-  LISTING_VERSION, acceptedBodyOf, recordedBody, describeCallees, fnTarget,
+  LISTING_VERSION, acceptedBodyOf, recordedBody, describeCallees, fnTarget, uncomparedSchema,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -4125,10 +4125,11 @@ const commands = {
             : `    ~ customType ${t}  ${d.added.length ? 'gained ' + d.added.join(', ') : ''}${d.removed.length ? ' lost ' + d.removed.join(', ') : ''}`);
         }
       }
-      // What the stored record could not speak for.
-      if (sch.unrecorded || sch.attrsUnknown) {
-        console.log(f.dim(`  ${''.padEnd(12)} the stored record of the schema ${sch.unrecorded ? `holds the sheets the bench reads only (${sch.unrecorded} other sheets are recorded on --accept and diffed from then on)` : ''}${sch.unrecorded && sch.attrsUnknown ? ', and ' : ''}${sch.attrsUnknown ? 'holds no column attributes (opt, kind, a borrowed type...)' : ''}${aligned.schemaFromRows ? ' - read again from the accepted rows kept in .cache/' : ''}`));
-      }
+      // What the stored record could not compare - on the live update's
+      // default path, a new column on a merchant's line, a borrowed
+      // definition retyped or a new top-level key - and what would.
+      const unc = uncomparedSchema(diff, cdb);
+      if (unc) console.log(f.warn(`  ${''.padEnd(12)} the stored record of the schema ${unc.text}`));
     }
 
     // New code: the classes that arrived in the packages the model cites, and
@@ -4201,7 +4202,9 @@ const commands = {
     // Schema items first among the model re-reads: they are few, and each one
     // is a whole kind of thing the readers cannot see yet. The level files'
     // items next: as few, and each one moves what the search offers.
-    const lead = (w) => (w.kind.startsWith('schema-') ? 0 : /^prefabs?-/.test(w.kind) ? 1 : 2);
+    // (What the stored schema record could not compare leads them all: it
+    // says which of the rest this report cannot hold.)
+    const lead = (w) => (w.kind === 'schema-uncompared' ? -1 : w.kind.startsWith('schema-') ? 0 : /^prefabs?-/.test(w.kind) ? 1 : 2);
     const modelOrdered = [...needsModel].sort((a, b) => lead(a) - lead(b));
     // The in-game bucket: the targets every session is measured on first,
     // then what a player summons, then the rest.

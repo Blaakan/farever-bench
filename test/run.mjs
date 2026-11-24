@@ -21459,6 +21459,66 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: what the stored schema record could not compare is work ---------
+// The fingerprint the live build will be diffed against records the schema at
+// version 1: the sheets the bench reads, typeStr alone. Read again from the
+// rows --accept kept, it holds those sheets' attributes - and no `types`
+// sheet, so no borrowed definition, no other sheet and no top-level key. A
+// new column on a merchant's line, skillVal retyped, a new key of data.cdb:
+// each was invisible, and the report said so in a dim line naming no remedy.
+group('drift: what the stored schema record could not compare is one model item - the sheets it never held with the merchant\'s line, the definitions read columns borrow, data.cdb\'s keys - naming the --against that compares them');
+if (on) try {
+  const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
+  const data = ({ late = false } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('steps', '8')], lines: [{ id: 'Zap', steps: [{ duration: 2 }] }] },
+      { name: 'skill@steps', columns: [col('duration', '', { structRef: 'types@props@skillVal' })] },
+      { name: 'unit', columns: [col('id', '0')], lines: [{ id: 'Hero' }] },
+      { name: 'item', columns: [col('id', '0')], lines: [{ id: 'Sword' }] },
+      { name: 'types', columns: [col('id', '0'), col('props', '17')], lines: [] },
+      { name: 'types@props', columns: [col('skillVal', late ? '22' : '16')] },
+      { name: 'element', columns: [col('id', '0'), col('props', '17')], lines: [], props: { dataFiles: 'Level/*.prefab' } },
+      { name: 'element@props', columns: [col('shop', '8')] },
+      { name: 'element@props@shop', columns: [col('item', '6:item'), col('cost', '8'), ...(late ? [col('price', '3')] : [])] },
+    ],
+    customTypes: [],
+    ...(late ? { compress: false, vendors: [] } : { compress: false }),
+  }, { cdbSha: `uncompared-${late}`, bootSha: null });
+  const older = data(), newer = data({ late: true });
+  // What --accept keeps (saveAcceptedRows): the sheets the bench reads.
+  const kept = new Cdb({ sheets: older.raw.sheets.filter((s) => SHEETS.includes(s.name.split('@')[0])), customTypes: [] }, { cdbSha: 'uncompared-kept', bootSha: null });
+  const v1 = { ...buildFingerprint(older), schema: { sheets: { skill: { id: '0', steps: '8' }, 'skill@steps': { duration: '' }, unit: { id: '0' }, item: { id: '0' } }, customTypes: {} } };
+  const fpNew = buildFingerprint(newer);
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-uncompared-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), '// nothing here reads these sheets\n');
+    const a = drift.alignHashes(v1, fpNew, { oldCdb: kept, cdb: newer });
+    const d = diffFingerprints(a.stored, a.current);
+    // The accepted build's generated accessors, against this build's.
+    d.code = { unknown: false, added: [], removed: [], changed: [{ cls: '_Data.$Element_props_shop_Impl_', from: 6, to: 8, cited: false }] };
+    const w = workList(d, newer, { srcDir: sdir, oldCdb: kept });
+    const gap = w.filter((x) => x.kind === 'schema-uncompared');
+    ok('premise: the stored record read again from the kept rows holds no types sheet, no element and no top-level key',
+      a.schemaFromRows && !a.stored.schema.sheets.types && !a.stored.schema.sheets.element && !a.stored.schema.root, JSON.stringify(Object.keys(a.stored.schema.sheets)));
+    ok('against a version-1 record: exactly one model item, naming the merchant\'s line, the column that borrows and the --against that compares them',
+      gap.length === 1 && gap[0].needs === 'model' && gap[0].id === 'schema' && /with the merchant's line element@props@shop/.test(gap[0].why)
+        && /the definitions 1 read column borrow from types@props \(skillVal for skill@steps\.duration\)/.test(gap[0].why) && /data\.cdb's top-level keys/.test(gap[0].why)
+        && /invisible in this report - run `bench update --against <a kept install of the build before this one>`/.test(gap[0].why), JSON.stringify(gap));
+    ok('...with the bytecode\'s own evidence: the generated accessors of a sheet it could not compare moved',
+      /generated accessors changed: a column was likely added or removed there - element@props@shop \(6 -> 8 methods\)/.test(gap[0]?.why ?? ''), gap[0]?.why);
+    ok('...and no item per column it cannot see: the line\'s new column, the borrowed type and the new key are not claimed either way',
+      !w.some((x) => ['element@props@shop.price', 'types@props.skillVal', 'vendors', 'skill@steps.duration'].includes(x.id)), JSON.stringify(w.filter((x) => /^schema-/.test(x.kind))));
+    // A version-2 record compares all of it.
+    const whole = workList(diffFingerprints(buildFingerprint(older), fpNew), newer, { srcDir: sdir, oldCdb: older });
+    const it = (id) => whole.find((x) => x.id === id);
+    ok('against a version-2 record: no such item, and the column, the borrowed type and the key are each their own',
+      !whole.some((x) => x.kind === 'schema-uncompared') && it('element@props@shop.price')?.needs === 'model' && it('types@props.skillVal')?.kind === 'schema-type-changed'
+        && it('vendors')?.kind === 'schema-root-added', JSON.stringify(whole.filter((x) => /^schema-/.test(x.kind))));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: --against an install reads the loader's column types off it ------
 // The fingerprint the model was accepted on records no loader column types,
 // and --against an install took them from it even with that install's
