@@ -3222,12 +3222,18 @@ function readingOf(combat, id) {
       r.resilience = f.resilience;
       r.ccImmune = f.ccImmune;
       r.stunImmune = f.stunImmune;
-      if (/^assumed from its heirs/.test(f.ccImmuneWhy ?? '')) out.census = true;
+      // Whether the immunity is a census of the heirs: the reader's field
+      // when it gives one (`censusOf`), else its sentence - and moves()
+      // reads the rows' own census besides, so a sentence reworded names no
+      // fewer heirs.
+      if (f.censusOf != null ? !!f.censusOf : /^assumed from its heirs/.test(f.ccImmuneWhy ?? '')) out.census = true;
     } catch (e) {
-      // Refused by the reader: why, in a word, not in its sentence (which
-      // lists every shortcut and moves with them).
+      // Refused by the reader: why, in a word - its field when it gives one
+      // (`refused`), else read off its sentence (which lists every shortcut
+      // and moves with them).
       const m = String(e?.message ?? e);
-      r.refused = /^unknown target/.test(m) ? 'no armour intent' : /flat armour value/.test(m) ? 'a flat armour value' : /has no \w+ case/.test(m) ? 'no such difficulty' : 'refused';
+      r.refused = typeof e?.refused === 'string' ? e.refused
+        : /^unknown target/.test(m) ? 'no armour intent' : /flat armour value/.test(m) ? 'a flat armour value' : /has no \w+ case/.test(m) ? 'no such difficulty' : 'refused';
     }
     out[mode] = r;
   }
@@ -3289,27 +3295,42 @@ function summonsOf(row) {
   for (const m of String(row?.script ?? '').matchAll(SUMMON_CALL)) out.add(m[1]);
   return out;
 }
+// Who is built directly on whom (an inherit that is text only left out), and
+// every unit built on a unit - inheriting it, or what inherits it - and the
+// rows that summon one (summonsOf): on one cdb's rows.
+const unitParents = (x) => (x?.inherit ?? []).filter((i) => i && !i.textOnly && i.ref).map((i) => i.ref);
+function unitKids(c) {
+  return memo(c, 'unitKids', () => {
+    const m = new Map();
+    let units = null;
+    try { units = c.byId('unit'); } catch { return m; }
+    for (const x of units.values()) for (const p of unitParents(x)) (m.get(p) ?? m.set(p, []).get(p)).push(x.id);
+    return m;
+  });
+}
+function heirsOf(c, id) {
+  const kids = unitKids(c), out = new Set();
+  const walk = (x) => { for (const k of kids.get(x) ?? []) if (!out.has(k)) { out.add(k); walk(k); } };
+  walk(id);
+  return [...out];
+}
+function summonersOf(c, id) {
+  return memo(c, 'summoners', () => {
+    const m = new Map();
+    const note = (u, by) => (m.get(u) ?? m.set(u, []).get(u)).push(by);
+    try { for (const k of c.lines('skill')) for (const u of summonsOf(k)) note(u, `skill ${k.id}`); } catch { /* no skill sheet: nothing summons by a skill */ }
+    try { for (const x of c.lines('unit')) for (const u of summonsOf(x)) note(u, `unit ${x.id}`); } catch { /* no unit sheet */ }
+    return m;
+  }).get(id) ?? [];
+}
 function rowCensus(c, id) {
   let units;
   try { units = c.byId('unit'); } catch { return null; }
   const row = units.get(id);
   if (!row || row.lvl != null) return null;
-  const parents = (x) => (x?.inherit ?? []).filter((i) => i && !i.textOnly && i.ref).map((i) => i.ref);
-  const kids = memo(c, 'unitKids', () => {
-    const m = new Map();
-    for (const x of units.values()) for (const p of parents(x)) (m.get(p) ?? m.set(p, []).get(p)).push(x.id);
-    return m;
-  });
-  if (!kids.has(id)) return null;
-  const summoned = memo(c, 'summoned', () => {
-    const s = new Set();
-    try {
-      for (const k of c.lines('skill')) for (const u of summonsOf(k)) s.add(u);
-    } catch { /* no skill sheet: nothing summons by a skill */ }
-    for (const x of units.values()) for (const u of summonsOf(x)) s.add(u);
-    return s;
-  });
-  if (summoned.has(id)) return null;
+  const parents = unitParents;
+  if (!unitKids(c).has(id)) return null;
+  if (summonersOf(c, id).length) return null;
   let names = [];
   try { names = c.enumValues('unit', 'flags'); } catch { /* no flags column: no heir is flagged */ }
   const bit = (n) => (names.includes(n) ? 1 << names.indexOf(n) : 0);
@@ -3329,12 +3350,9 @@ function rowCensus(c, id) {
     for (const p of parents(r)) { const t = typeOf(p, seen); if (t != null) return t; }
     return null;
   };
-  const heirs = new Set();
-  const walk = (x) => { for (const k of kids.get(x) ?? []) if (!heirs.has(k)) { heirs.add(k); walk(k); } };
-  walk(id);
   const immune = bit('Elite') | bit('Boss') | bit('Miniboss');
   const refuse = immune | bit('NoStun') | bit('Invulnerable');
-  const list = [...heirs];
+  const list = heirsOf(c, id);
   const flagged = list.filter((x) => flagsOf(x) & immune).length;
   const refusing = list.filter((x) => (flagsOf(x) & refuse) || typeOf(x) === 'Critter').length;
   return { heirs: list, ccImmune: flagged * 2 > list.length, stunImmune: refusing * 2 > list.length };
@@ -3649,7 +3667,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         const a = readingOf(was, id), b = readingOf(now, id);
         const d = readingDelta(a, b);
         if (d.length) moved.set(id, d);
-        if (a.census || b.census) census.add(id);
+        if (a.census || b.census || rowCensus(oldCdb, id) || rowCensus(cdb, id)) census.add(id);
       } else {
         const a = rowCensus(oldCdb, id), b = rowCensus(cdb, id);
         if (!a || !b) continue;
@@ -3658,23 +3676,65 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         if (d.length) moved.set(id, d);
       }
     }
-    // Who carries each moved target.
-    const heirsOn = (c, id) => rowCensus(c, id)?.heirs ?? [];
-    const carriers = new Map(), extra = [], censusHeirs = new Map(), under = new Map();
+    // WHO CARRIES EACH MOVED TARGET: its own changed row; else the nearest
+    // changed row it inherits from whose change is what moved it - read again
+    // with that row's old self put back, the target reads as it did (where
+    // no reader can be built for that, the fields that moved are stat lines
+    // that row's own changed paths hold) - one item for every target built
+    // on it; else an item of the target's own, naming what else moved under
+    // it: heirs that arrived or left (an archetype is read off its heirs, and
+    // a unit with none is not one), what summons it (its level is its
+    // summoner's). Those heirs are notes that say so.
+    const restoredMemo = new Map();
+    const restored = (a) => {
+      if (restoredMemo.has(a)) return restoredMemo.get(a);
+      let r = null;
+      try {
+        const old = wasUnits.get(a);
+        const sheets = cdb.raw.sheets.map((s) => (s.name !== 'unit' ? s
+          : { ...s, lines: old ? (s.lines ?? []).map((x) => (x?.id === a ? old : x)) : (s.lines ?? []).filter((x) => x?.id !== a) }));
+        const c = new Cdb({ ...cdb.raw, sheets }, { ...(cdb.meta ?? {}), cdbSha: `${cdb.meta?.cdbSha ?? ''}~${a}` });
+        r = was && now ? { combat: buildCombat(c, buildContext(c), {}) } : { rows: c };
+      } catch { r = null; }
+      restoredMemo.set(a, r);
+      return r;
+    };
+    const STAT_OF = { physS: 'Armor', physLevelMultiplier: 'Armor', physFlat: 'Armor', magS: 'MagicArmor', magLevelMultiplier: 'MagicArmor', magFlat: 'MagicArmor', resilience: 'Resilience' };
+    const authors = (a, d) => {
+      const p = pathsOf('unit', a, Infinity) ?? [];
+      return !!p.length && d.every((x) => STAT_OF[x.field] && p.some((q) => q.path.startsWith(`stats[attribute=${STAT_OF[x.field]}]`) || /^stats(\[\d+\]| \(order\)|$)/.test(q.path)));
+    };
+    const explains = (a, t, d) => {
+      const r = restored(a);
+      if (!r) return authors(a, d);
+      if (r.combat) return readingDelta(readingOf(was, t), readingOf(r.combat, t)).length === 0;
+      const x = rowCensus(r.rows, t), y = rowCensus(oldCdb, t);
+      return !x === !y && (!x || (x.ccImmune === y.ccImmune && x.stunImmune === y.stunImmune));
+    };
+    const carriers = new Map(), extra = [], censusHeirs = new Map(), under = new Map(), heirMoves = new Map();
     const push = (m, k, v) => (m.get(k) ?? m.set(k, []).get(k)).push(v);
+    const gained = (a, b) => b.filter((x) => !a.includes(x));
     for (const [t, d] of moved) {
       const anc = (reach.ancestors(t) ?? []).filter((a) => unitMoved.has(a));
       const flipped = census.has(t) && d.some((x) => x.field === 'ccImmune' || x.field === 'stunImmune');
-      const heirs = flipped ? [...new Set([...heirsOn(oldCdb, t), ...heirsOn(cdb, t)])].filter((h) => unitMoved.has(h) || unitGone.has(h)) : [];
+      const heirsWas = heirsOf(oldCdb, t), heirsNow = heirsOf(cdb, t);
+      const heirs = flipped ? [...new Set([...heirsWas, ...heirsNow])].filter((h) => unitMoved.has(h) || unitGone.has(h)) : [];
       for (const h of heirs) push(censusHeirs, h, t);
       const entry = { target: t, delta: d, heirs };
-      const by = unitMoved.has(t) ? t : anc[0] ?? null;
+      const by = unitMoved.has(t) ? t : anc.find((a) => explains(a, t, d)) ?? null;
       if (by) push(carriers, by, { ...entry, how: by === t ? 'own' : 'ancestor' });
-      else extra.push(entry);
-      // Every other changed row it inherits: under a target whose reading moved.
-      for (const a of anc) if (a !== by) push(under, a, t);
+      else {
+        // What else moved under it.
+        const sumWas = summonersOf(oldCdb, t), sumNow = summonersOf(cdb, t);
+        const causes = { heirsIn: gained(heirsWas, heirsNow), heirsOut: gained(heirsNow, heirsWas), summonedBy: gained(sumWas, sumNow), notSummonedBy: gained(sumNow, sumWas) };
+        for (const h of [...causes.heirsIn, ...causes.heirsOut]) if (!heirs.includes(h)) push(heirMoves, h, t);
+        extra.push({ ...entry, causes, unexplained: anc });
+      }
+      // Every other changed row it inherits: under a target whose reading
+      // moved - carried by another row, or by none (`by` null).
+      for (const a of anc) if (a !== by) push(under, a, { target: t, by });
     }
-    return (movesMemo = { byReader: !!(was && now), why, moved, carriers, extra, censusHeirs, under });
+    return (movesMemo = { byReader: !!(was && now), why, moved, carriers, extra, censusHeirs, under, heirMoves });
   };
   const listed = (xs, n = 4) => `${xs.slice(0, n).join(', ')}${xs.length > n ? `, and ${xs.length - n} more` : ''}`;
   const deltaText = (d) => d.map((x) => x.text).join(', ');
@@ -3752,15 +3812,21 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         return ['in-game', `unit ${id}${unitName(id)}: ${t ?? 'a target the model prices'} - ${parts.join('; and ')}: re-measure ${whom.length === 1 ? whom[0] : listed(whom)} on this build`, 'target'];
       }
       const under = mv?.under.get(id) ?? [];
+      // ...a moved reading this row's change did not make: read again with
+      // its old row put back, the target reads as it does now.
+      const notBy = under.filter((e) => e.by == null).map((e) => e.target), carriedElse = under.filter((e) => e.by != null).map((e) => e.target);
       const counted = mv?.censusHeirs.get(id) ?? [];
+      const heirOf = mv?.heirMoves?.get(id) ?? [];
       const said = [
-        under.length ? `the reading of ${listed(under)}, built on it, moved - said on ${under.length === 1 ? 'its' : 'their'} own item` : '',
+        carriedElse.length ? `the reading of ${listed(carriedElse)}, built on it, moved - said on ${carriedElse.length === 1 ? 'its' : 'their'} own item` : '',
+        notBy.length ? `the reading of ${listed(notBy)}, built on it, moved, and not by this row - read again with its old row put back, ${notBy.length === 1 ? 'it reads' : 'they read'} as now; said on ${notBy.length === 1 ? 'its' : 'their'} own item` : '',
         counted.length ? `one of the heirs ${listed(counted)} ${counted.length === 1 ? 'takes its' : 'take their'} immunity from as a census, which flipped - said once, on ${counted.length === 1 ? 'that item' : 'those items'}` : '',
+        heirOf.length ? `${added ? 'a new heir' : 'an heir'} of ${listed(heirOf)}, a priced target whose reading moved with it - said once, on ${heirOf.length === 1 ? 'its' : 'their'} own item` : '',
       ].filter(Boolean).join('; ');
       if (mv?.byReader) {
         // The reader read every priced target on both sides, and none built
-        // on this row reads otherwise: true by construction.
-        if (t) return ['none', `unit ${id}${unitName(id)}: ${t} - ${added ? 'a new row' : all ? `moved ${pathList(all)}` : 'it moved'}; no priced target's reading changed${said ? ` (${said})` : ''}`, 'target'];
+        // on this row reads otherwise for it: true by construction.
+        if (t) return ['none', `unit ${id}${unitName(id)}: ${t} - ${added ? 'a new row' : all ? `moved ${pathList(all)}` : 'it moved'}; ${under.length ? said : `no priced target's reading changed${said ? ` (${said})` : ''}`}`, 'target'];
       } else if (t) {
         if (all && !all.some((x) => MITIGATION.test(x.path)) && !critterMoved(id)) {
           return ['none', `unit ${id}${unitName(id)}: ${t} - and nothing its mitigation is read from moved (${pathList(all)} only)${said ? `; ${said}` : ''}`, 'target'];
@@ -3918,17 +3984,40 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     }
   }
 
-  // A priced target whose reading moved with no changed row of its own or of
-  // what it inherits to say so: an archetype whose census of heirs flipped -
-  // one item, here, never one per heir - or a reading something else moved.
+  // A priced target whose reading moved with no changed row of its own, and
+  // no changed row it inherits from whose change explains it, to say so: an
+  // archetype whose census of heirs flipped - one item, here, never one per
+  // heir - or a reading what else moved under it moved: heirs that arrived or
+  // left, what summons it; or something the reader reads that this cannot
+  // name. The changed rows it inherits from that do not explain it are said.
   if (unitMoved.size || unitGone.size || Object.values(diff.sheets?.statusType ?? {}).some((x) => Array.isArray(x) && x.length)) {
     for (const e of moves()?.extra ?? []) {
+      const c = e.causes ?? {};
+      const plural = (xs, one, many) => `${xs.length === 1 ? one : many} ${listed(xs)}`;
+      const causes = [
+        c.heirsIn?.length ? plural(c.heirsIn, 'a new heir,', 'new heirs,') : '',
+        c.heirsOut?.length ? plural(c.heirsOut, 'an heir gone,', 'heirs gone,') : '',
+        c.summonedBy?.length ? `summoned now by ${listed(c.summonedBy)}` : '',
+        c.notSummonedBy?.length ? `no longer summoned by ${listed(c.notSummonedBy)}` : '',
+      ].filter(Boolean);
+      const ancs = e.unexplained ?? [];
+      const notAnc = ancs.length ? `; the changed row${ancs.length === 1 ? '' : 's'} it inherits from (${listed(ancs)}) ${ancs.length === 1 ? 'does' : 'do'} not explain it - read again with ${ancs.length === 1 ? 'its' : 'each one\'s'} old row put back, it still reads so` : '';
       items.push({ kind: 'target-reading-changed', id: e.target, needs: 'in-game', role: 'target',
         why: `unit ${e.target}${unitName(e.target)}: ${targetOf(e.target) ?? 'a target the model prices'} - the reading the model prices moved: ${deltaText(e.delta)} - `
           + (e.heirs.length
-            ? `an archetype, whose immunity the reader takes from a census of its heirs, and ${e.heirs.length} of them changed (${listed(e.heirs)}); said once, here, not on each heir`
-            : 'and no row of its own or of what it inherits changed: something else the reader reads moved (a summoner\'s level, a status type, the name of a flag)')
+            ? `an archetype, whose immunity the reader takes from a census of its heirs, and ${e.heirs.length} of them changed (${listed(e.heirs)}); said once, here, not on each heir${notAnc}`
+            : causes.length
+              ? `not by a row of its own: what moved under it is ${causes.join('; ')} (an archetype is read off its heirs, a summon at its summoner's level)${notAnc}`
+              : `and no row of its own${ancs.length ? '' : ' or of what it inherits'} changed${notAnc}: something else the reader reads moved (a summoner's level, a status type, the name of a flag)`)
           + ': re-measure it on this build' });
+    }
+  }
+  // A unit that left as an heir of a priced target whose reading moved with
+  // it says so (its removal item, above).
+  if (unitGone.size) {
+    for (const [h, ts] of moves()?.heirMoves ?? []) {
+      const gone = items.find((x) => x.kind === 'unit-removed' && x.id === h);
+      if (gone) gone.why += `; an heir of ${listed(ts)}, a priced target whose reading moved with it - said once, on ${ts.length === 1 ? 'its' : 'their'} own item`;
     }
   }
 

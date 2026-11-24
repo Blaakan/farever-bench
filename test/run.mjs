@@ -23286,6 +23286,82 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: a moved reading is carried by the row whose change moved it ------
+// A priced target's moved reading was pinned on the nearest changed row it
+// inherits from, whatever that change was: a new unit built on the Dummy -
+// which makes the Dummy an archetype the reader stands at the striker's
+// level - was said on BaseMob, whose Vitality lines had moved, as "a target
+// built on it reads otherwise", while the new heir was a note saying no
+// priced target is it or inherits from it.
+group('drift: a moved reading is pinned on an ancestor only when that ancestor\'s change, put back, restores it - otherwise the target\'s own item names the heirs that arrived or left, and they are notes that say so');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const FLAGS = 'Elite,Boss,Miniboss,NoStun,Invulnerable';
+  const NOSTUN = 1 << 3;
+  // An archetype (no level, built on, summoned by nothing) over four brutes,
+  // two of which refuse a stun: not more than half.
+  const world = ({ baseFlags = 0, baseVit = 1, fifth = false, tag = '' } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('script', '1'), col('steps', '8')], lines: [{ id: 'Hit' }] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('type', '6:unitType'), col('flags', `10:${FLAGS}`), col('lvl', '3')], lines: [
+        { id: 'BaseMob', flags: baseFlags, stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }, { attribute: 'Vitality', value: baseVit }] },
+        { id: 'W_Base_Big', inherit: [{ ref: 'BaseMob' }] },
+        ...[0, 1, 2, 3, ...(fifth ? [4] : [])].map((k) => ({ id: `Brute${k}`, inherit: [{ ref: 'W_Base_Big' }], skills: [{ skill: 'Hit' }], lvl: 10, type: 'Ogre', flags: k === 0 || k === 1 || k === 4 ? NOSTUN : 0 })),
+      ] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+      { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17')] },
+    ], customTypes: [],
+  }, { cdbSha: `carrier-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-carrier-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { big: { unit: 'W_Base_Big' } };\n");
+    const older = world({ tag: 'old' });
+    const route = (newer) => workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir });
+    const item = (w, id) => w.find((x) => x.id === id);
+    // A fifth brute that refuses a stun flips the census; BaseMob's Vitality moved too, and explains nothing.
+    const heir = route(world({ fifth: true, baseVit: 2, tag: 'heir' }));
+    ok('rows only: a new heir that flips the census is said on the archetype, naming it - and the changed row it inherits from is said not to explain it',
+      item(heir, 'W_Base_Big')?.kind === 'target-reading-changed' && item(heir, 'W_Base_Big').needs === 'in-game' && /refuses a stun false -> true/.test(item(heir, 'W_Base_Big').why)
+        && /1 of them changed \(Brute4\)/.test(item(heir, 'W_Base_Big').why) && /the changed row it inherits from \(BaseMob\) does not explain it - read again with its old row put back, it still reads so/.test(item(heir, 'W_Base_Big').why),
+      JSON.stringify(item(heir, 'W_Base_Big')));
+    ok('...and that row is a note that says the reading built on it moved, and not by it',
+      item(heir, 'BaseMob')?.needs === 'none' && /the reading of W_Base_Big, built on it, moved, and not by this row/.test(item(heir, 'BaseMob').why) && !heir.some((x) => x.needs === 'in-game' && x.id !== 'W_Base_Big'),
+      JSON.stringify(item(heir, 'BaseMob')));
+    // BaseMob gaining NoStun hands it to every brute: its own change is what moved the census.
+    const own = route(world({ baseFlags: NOSTUN, tag: 'own' }));
+    ok('rows only: an ancestor whose own change, put back, restores the reading carries it - in-game on that row, for every target built on it',
+      item(own, 'BaseMob')?.needs === 'in-game' && /a target built on it reads otherwise - W_Base_Big: refuses a stun false -> true/.test(item(own, 'BaseMob').why) && !item(own, 'W_Base_Big'),
+      JSON.stringify(own.filter((x) => /BaseMob|W_Base_Big/.test(x.id))));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+  // The install's rows, through the reader: a unit built on the Dummy, and a
+  // Vitality line more on what the Dummy is built on.
+  const { buildCombat } = await import('../src/damage.mjs');
+  const reader = buildCombat(cdb, buildContext(cdb), {});
+  const dummyId = reader.namedTargets.dummy?.unit;
+  const units = cdb.byId('unit');
+  const parentOf = (id) => (units.get(id)?.inherit ?? []).find((i) => i?.ref && !i.textOnly)?.ref ?? null;
+  const base = dummyId ? parentOf(dummyId) : null;
+  const heirs = [...units.values()].filter((u) => (u.inherit ?? []).some((i) => i?.ref === dummyId)).length;
+  ok('premise: the install\'s training dummy stands at a level of its own, has no heir, and is built on a unit', !!(dummyId && base && reader.normalLevelSpan(dummyId) && heirs === 0),
+    JSON.stringify({ dummyId, base, span: dummyId && reader.normalLevelSpan(dummyId), heirs }));
+  const raw = structuredClone(cdb.raw);
+  const lines = raw.sheets.find((s) => s.name === 'unit').lines;
+  lines.push({ id: `${dummyId}_Heir`, inherit: [{ ref: dummyId }], stats: [{ attribute: 'Vitality', value: 2, levelScaling: [], flags: 0 }] });
+  lines.find((u) => u.id === base).stats.push({ attribute: 'Vitality', value: 3, levelScaling: [], flags: 0 });
+  const mutated = new Cdb(raw, { ...cdb.meta, cdbSha: 'carrier-heir' });
+  const real = workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(mutated)), mutated, { oldCdb: cdb, srcDir: fileURLToPath(new URL('../src', import.meta.url)) });
+  const r = (id) => real.find((x) => x.id === id);
+  ok(`the install's rows: ${dummyId} gaining an heir is its own in-game item, naming the heir - not ${base}'s, whose Vitality line explains nothing`,
+    r(dummyId)?.kind === 'target-reading-changed' && r(dummyId).needs === 'in-game' && new RegExp(`a new heir, ${dummyId}_Heir`).test(r(dummyId).why)
+      && new RegExp(`the changed row it inherits from \\(${base}\\) does not explain it`).test(r(dummyId).why) && r(base)?.needs === 'none',
+    JSON.stringify([r(dummyId), r(base)]));
+  ok('...and the new heir is a note that says it moved a priced target\'s reading',
+    r(`${dummyId}_Heir`)?.needs === 'none' && new RegExp(`a new heir of ${dummyId}, a priced target whose reading moved with it`).test(r(`${dummyId}_Heir`).why), JSON.stringify(r(`${dummyId}_Heir`)));
+} catch (e) { crashed(e); }
+
 // --- drift: what a patch moves without changing anything -----------------------
 // The preview build's work list held nine scripts that differ only in an
 // indent, a comment or a blank line (in-game, each), every new talent twice,
