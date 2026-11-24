@@ -11607,6 +11607,27 @@ if (on) try {
     noTimer.sb?.every === null && noTimer.sb?.combo?.amount === base.sb.combo.amount && !unread.test(noTimer.text)
       && noTimer.text.includes(`Tide is ${base.sb.combo.amount} with each Aquatic Embrace, to ${base.sb.tideCap}`),
     noTimer.text.slice(0, 400));
+  // The charge the recast counts and spends, bound to a local first (the
+  // style Aquatic Embrace keeps its Orb in): the same row, the same bank -
+  // where it was no bank, and a line that called the local a game noun and
+  // the count one this fight does not keep.
+  const e0 = createEngine({ quiet: true });
+  const chargeRef = /getStatusCount\s*\(\s*owner\s*,\s*(Skill\.\w+)\s*\)/.exec(e0.cdb.byId('skill').get(REC).script)?.[1];
+  ok('premise: the recast counts its charge by the row\'s name', !!chargeRef && chargeRef === `Skill.${base.sb?.charge}`, chargeRef);
+  const aliased = read({ [REC]: (s) => `var Charge = ${chargeRef};\n` + s.split(chargeRef).join('Charge') });
+  ok('the recast\'s charge bound to a local: the bank reads the same, at the same dps, and names the charge by its row',
+    aliased.sb?.every === base.sb.every && aliased.sb?.combo?.amount === base.sb.combo.amount && aliased.sb?.charge === base.sb.charge
+      && Math.abs(aliased.dps - base.dps) < 1e-9 && !unread.test(aliased.text) && !/\bevery Charge\b/.test(aliased.text),
+    JSON.stringify({ sb: aliased.sb && { every: aliased.sb.every, charge: aliased.sb.charge }, dps: [aliased.dps, base.dps], said: aliased.said }));
+  // A part of the bank that is not read is named on the recast's line - never
+  // "a count this fight does not keep": it keeps it, from a whole read.
+  const EXP = 'Book_WaterOrbs_Skill2';
+  const retId = (e0.cdb.byId('skill').get(EXP)?.steps ?? []).find((x) => x.id && x.props?.status?.ref === base.sb?.charge)?.id;
+  ok('premise: Expulse hands the charge back with a step of its own', !!retId, String(retId));
+  const handBack = read({ [EXP]: (s) => s.replace(new RegExp(`playStep\\(\\s*Steps\\.${retId}\\b`), `handBack(Steps.${retId}`) });
+  ok('the hand-back written where the reader does not read it: no bank, and the recast\'s line names that step',
+    !handBack.sb && handBack.said.some((w) => /priced at ONE/.test(w) && w.includes(`does not play its ${retId} step`))
+      && !handBack.said.some((w) => /does not keep/.test(w)) && !unread.test(handBack.text), JSON.stringify({ sb: handBack.sb ?? null, said: handBack.said }));
 } catch (e) { crashed(e); }
 
 // --- the recast is a press of its own ------------------------------------------

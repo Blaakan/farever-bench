@@ -6034,7 +6034,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const most = Number(/if\(\w+>=(\d+)\)\{break;\}/.exec(pb)?.[1]);
       const srcRow = src ? skills.get(src) : null;
       const objStep = (srcRow?.steps ?? []).find((x) => (stepTypeNames[x.type ?? -1] ?? '') === 'SkillObject');
-      const chargeName = skills.get(fm[2])?.texts?.name ?? fm[2];
+      // The charge by the script's own name for it (`var Charge = Skill.X;`,
+      // the style Aquatic Embrace keeps its Orb in): the row it names, and
+      // never the local printed as a game noun.
+      const charge = aliasOf(liveScript(skills.get(t.prof.id)?.script ?? ''), fm[2]);
+      const chargeName = skills.get(charge)?.texts?.name ?? (skills.get(charge) ? charge : `\`${fm[2]}\``);
       const parentName = skills.get(t.rule.parent)?.texts?.name ?? t.rule.parent;
       const srcName = srcRow?.texts?.name ?? src;
       const held = !!src && active.some((a) => (a.via ?? a.prof.id) === src);
@@ -6123,7 +6127,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         unread.push(`${finWord}'s script adds ${tideWord} where this reader does not read it (it reads one add on every first hit)`);
       }
       const prow = skills.get(t.rule.parent);
-      const ret = (prow?.steps ?? []).find((x) => x.id && x.props?.status?.ref === fm[2]);
+      const ret = (prow?.steps ?? []).find((x) => x.id && x.props?.status?.ref === charge);
       const tideCap = tideId ? maxStacksOf(tideId, rank) : NaN;
       if (spawn && spawn[4] === objStep.id && skills.get(tideId) && Number.isFinite(tideCap) && Number.isFinite(most) && most > 0
         && ret && pb.includes(`playStep(Steps.${ret.id}`) && Number(objStep.duration) > 0 && !unread.length) {
@@ -6171,7 +6175,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           every: every > 0 ? every : null,
           combo: comboFed > 0 ? { id: fin.prof.id, amount: comboFed } : null,
           life: Number(objStep.duration), most,
-          charge: fm[2], chargeCap: maxStacksOf(fm[2], rank),
+          charge, chargeCap: maxStacksOf(charge, rank),
           names: { source: srcName, parent: parentName, tide: tideName, finisher: finName },
           // The recast is a use of its own and holds the hero (damage.mjs
           // `takesControlOf`): billed on the press it fires off, its own
@@ -6208,6 +6212,21 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         });
         continue;
       }
+      // (The fight keeps the count from a whole read and from nothing less, so
+      // the line names every part of the bank this reader did not read - one
+      // for each test the bank above is built behind.)
+      const missed = [...unread];
+      if (!skills.get(charge)) missed.push(`the charge ${t.prof.name} counts and spends (\`${fm[2]}\`) is not a row this reader resolves`);
+      if (!spawn) {
+        missed.push(`${srcName}'s spawn - one object for each stack of its counter it spends, and a literal more - is written in a shape `
+          + 'this reader does not follow');
+      } else if (spawn[4] !== objStep.id) missed.push(`the step ${srcName}'s spawn plays (${spawn[4]}) is not its object step (${objStep.id})`);
+      else if (!skills.get(tideId)) missed.push(`the counter ${srcName} spends (\`${spawn[2]}\`) is not a row this reader resolves`);
+      else if (!Number.isFinite(tideCap)) missed.push(`${tideWord}'s cap is not read`);
+      if (!(Number.isFinite(most) && most > 0)) missed.push(`${parentName}'s gather stops at no literal count this reader reads (\`if (<i> >= <n>) break;\`)`);
+      if (!ret) missed.push(`${parentName} has no step that hands you ${chargeName} (a Status step of it) for each object it pulls in`);
+      else if (!pb.includes(`playStep(Steps.${ret.id}`)) missed.push(`${parentName}'s script does not play its ${ret.id} step, the one that hands you ${chargeName}`);
+      if (!(Number(objStep.duration) > 0)) missed.push(`${srcName}'s object step states no duration`);
       unmodelled.push({
         id: t.prof.id, name: t.prof.name, kind: 'assumption',
         why: `${t.prof.name} (the recast) throws one projectile for every ${chargeName} it holds and is priced at ONE per `
@@ -6215,7 +6234,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           + (Number.isFinite(most) && most > 0 ? ` - ${most} at most` : '')
           + (Number(objStep.duration) > 0 ? `, each lying there ${Number(objStep.duration)}s` : '')
           + ' - and how many that is at each press is a count this fight '
-          + (unread.length ? `keeps only from a whole read, and this one is not: ${unread.join('; ')}. ` : 'does not keep: ')
+          + `keeps only from a whole read, and this one is not: ${missed.join('; ') || 'a part of it this reader does not name'}. `
           + `${srcName} spawns one with nothing `
           + 'banked and one more per charge of its own counter. So the line is the single-object case, and it '
           + `assumes ${/^[aeiou]/i.test(srcName ?? '') ? 'an' : 'a'} ${srcName} shortly before every ${parentName}`,
