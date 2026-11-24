@@ -25278,30 +25278,41 @@ if (on) try {
       ];
       // Each press puts up one id or the other for its whole life, ended by
       // its off row; a chain hit every second, 15 of each 119 under the buff.
+      // And a party: inside the first life another player's press hands
+      // Tester the twin for 3 s - three hits under both ids at once, which
+      // are three hits of the buff, not six.
       for (let i = 0; i < 4; i++) {
         const c = t0 + 1000 + i * 120_000;
         const s = ids[i % 2];
         rows.push(c + ',press,Tester,T:Dummy#3,' + b0.from + ',,,,,kind=' + b0.from);
         rows.push((c + 300) + ',status_on,Tester,Tester,' + s + ',,,1,,ok=1;dur=' + dur + ';refresh_dur=' + dur);
-        for (let k = 1; k <= 15; k++) rows.push(hit(c + k * 1000));
+        for (let k = 1; k <= 15; k++) {
+          rows.push(hit(c + k * 1000));
+          if (i === 0 && k === 2) rows.push((c + 2300) + ',status_on,Ally,Tester,' + ids[1] + ',,,1,,ok=1;dur=3;refresh_dur=3');
+          if (i === 0 && k === 5) rows.push((c + 5300) + ',status_off,,Tester,' + ids[1] + ',,,1,,reason=End', (c + 5300) + ',status_stacks,,Tester,' + ids[1] + ',,,0,,prev=1');
+        }
         rows.push((c + dur * 1000 + 300) + ',status_off,,Tester,' + s + ',,,1,,reason=End');
         rows.push((c + dur * 1000 + 300) + ',status_stacks,,Tester,' + s + ',,,0,,prev=1');
         for (let k = 16; k <= 119; k++) rows.push(hit(c + k * 1000));
       }
       const log = join(dir, 'twin.csv');
       writeFileSync(log, rows.join('\n') + '\n');
+      const per = await statusHits(log, { source: 'Tester', target: 'Dummy', statuses: ids });
+      ok('premise: the capture holds hits under both ids at once, so the ids\' hits sum to 63 where the buff stood at 60',
+        per.statuses[ids[0]].hits + per.statuses[ids[1]].hits === 63 && per.any === 60, JSON.stringify(per.statuses));
       const bench = (...args) => spawnSync(process.execPath,
         [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', home.c.unit, '--capture', log, '--target', 'Dummy', ...args],
         { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
       const run = bench('--json');
       let j = null; try { j = JSON.parse(run.stdout); } catch { j = null; }
       const b = j?.selfBuffs?.find((x) => x.status === b0.entry.status);
-      ok('the window\'s hits under either id are the buff\'s, each once, with both ids\' applications', run.status === 0 && b?.hits === 60 && b.of === 476
-        && b.applications === 4 && Math.abs(b.capture - 60 / 476) < 1e-12 && JSON.stringify(b.twins) === JSON.stringify([b0.swap.to]),
+      ok('the window\'s hits under either id are the buff\'s, each once - one under both ids at once too - with both ids\' applications, a party member\'s among them',
+        run.status === 0 && b?.hits === 60 && b.of === 476
+        && b.applications === 5 && Math.abs(b.capture - 60 / 476) < 1e-12 && JSON.stringify(b.twins) === JSON.stringify([b0.swap.to]),
       JSON.stringify(j?.selfBuffs ?? run.stderr.slice(-300)));
       const name = engine.cdb.byId('skill').get(b0.entry.status)?.texts?.name ?? b0.entry.status;
       const text = bench().stdout;
-      ok('...and printed so', new RegExp(`PRESSED SELF-BUFFS[^\\n]*${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} stood at 12\\.6% of the window's hits \\(60 of 476, 4 applications\\)`).test(text),
+      ok('...and printed so', new RegExp(`PRESSED SELF-BUFFS[^\\n]*${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} stood at 12\\.6% of the window's hits \\(60 of 476, 5 applications\\)`).test(text),
         text.split('\n').filter((x) => /PRESSED/.test(x)).join(' | '));
     }
     rmSync(dir, { recursive: true, force: true });
