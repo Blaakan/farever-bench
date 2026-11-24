@@ -23616,6 +23616,35 @@ if (on) try {
       rmSync(dir, { recursive: true, force: true });
     }
   }
+
+  // THE CASH SHOP'S OFFERS come from the server, with no data row to record:
+  // only a change to the methods of the classes that read an offer can show
+  // a purchase system the server runs arriving. Each such class - the cash
+  // shop's (st/Shop.hx) and its window, and the merchant window - owns a cited
+  // function, so `bench update` keeps its method set and routes a change to
+  // it as model work.
+  {
+    let code = null;
+    try { code = readHlb(requireBoot([])); } catch { /* no bytecode to read */ }
+    if (code) {
+      const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+      const accepted = drift.loadFingerprint(repoRoot);
+      const { resolved } = resolveCitations(code, citationRoots(repoRoot), { known: accepted?.citations ?? null, deferred: accepted?.staleCitations ?? null });
+      const classes = drift.classesOf(code, resolved);
+      const shopClasses = ['st.Shop', 'st.$ShopBundle', 'st.ShopElement', 'st.$ShopElement', 'ui.win.ShopUI', 'ui.win.ShopPreview', 'ui.win.MerchantUI', 'ui.win.ShopComp'];
+      ok('every class of the cash shop, its window and the merchant window that reads an offer owns a cited function',
+        shopClasses.every((c) => c in (classes?.methods ?? {})), shopClasses.filter((c) => !(c in (classes?.methods ?? {}))).join(', '));
+      if (classes?.methods?.['st.ShopElement']) {
+        const grown = JSON.parse(JSON.stringify(classes));
+        const m = `${grown.methods['st.ShopElement']} getEligibleOffers`.split(' ').sort();
+        grown.methods['st.ShopElement'] = m.join(' ');
+        grown.classes['st.ShopElement'] = `${m.length}:synthetic`;
+        const cw = workList({ ...diffFingerprints(fp, fp), code: diffFingerprints({ sheets: {}, scripts: {}, code: classes }, { sheets: {}, scripts: {}, code: grown }).code }, cdb)
+          .find((w) => w.kind === 'code-class-changed' && w.id === 'st.ShopElement');
+        ok('...so a method the cash shop\'s element gains is model work, naming it', cw?.needs === 'model' && /getEligibleOffers/.test(cw.why), JSON.stringify(cw));
+      }
+    }
+  }
 } catch (e) { crashed(e); }
 
 // --- the premium currency, whatever happens to the read that marks it ----------

@@ -286,6 +286,17 @@ export function readCodeLiterals(game, groups) {
     //     window buys more of it with money, ui.win.ShopUI.buyHardCurrency@30119)
     //     - names the PREMIUM currency: one bought with money, which nothing
     //     here may ever count as a budget.
+    // What the cash shop SELLS has no data row at all: the server sends its
+    // offers. Read on build 26790459: an offer's object is named "<kind>:<id>"
+    // and st.$ShopElement.getShopItem@10657 (Shop.hx:464-477) resolves an
+    // "item" id in the item sheet and a "unit" id in the unit sheet (anything
+    // else is nothing); a purchase hands it to the player's collection
+    // (st.ShopElement.processPurchase@10645, Shop.hx:438-440, through
+    // st.player.Collection.addShopItem); and the window prices a bundle against
+    // its pieces' own offers (ui.win.ShopPreview.getFullPrice@30132,
+    // ShopUI.hx:539-549). Nothing of it can be fingerprinted - these classes
+    // are cited so that a change to their methods is model work in `bench
+    // update`, the one way a purchase system the server runs shows arriving.
     const itemString = new Map();      // string index -> item id
     if (groups.item) code.strings.forEach((s, i) => { if (groups.item.has(s)) itemString.set(i, s); });
     const itemGlobal = new Map();      // constant global -> item id
