@@ -28353,7 +28353,10 @@ if (on) try {
 // as on one that takes it - the set's own rule, the one a press's control and
 // any other rider's are counted by (the attempts are raised on a Boss: see
 // "infusion: a set passive fights at its own rank"). The slow was kept out of
-// that count only while it was not raised at all.
+// that count only while it was not raised at all. MEASURED 2026-10-13 on the
+// three players who wore the set (none with Clawdius): a Wet application
+// followed within 5 ms each of the 18 slows the weapon passive Power of the
+// Tides put on from the area it starts at its totems.
 group('a set that counts the controls its wearer tries counts each slow Going With the Flow\'s eruption tries');
 if (on) try {
   const eng = createEngine({ quiet: true });

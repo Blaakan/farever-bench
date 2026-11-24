@@ -3288,7 +3288,12 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
                 ? `. RAISED: ${landsRank ? `from weapon rank ${landsRank} ` : ''}each hit of the step puts ${nameOf(lands)} on what it `
                   + 'hits, as any rider\'s control is raised - a window on the foe where something reads one, a control '
                   + 'attempted and a status landed for the sets that count them (an infusion set that counts controls '
-                  + 'attempted counts each one) - and what is gated on a slowed target sees it: Tide Rising Uppercut\'s '
+                  + 'attempted counts each one: its onTryAddStatus asks only isCrowdControl of the status, and a '
+                  + 'passive\'s step puts its control on with the call every other control is put on with. MEASURED '
+                  + '2026-10-13 on the three players who wore Overwhelming Tides, none of them with Clawdius: a Wet '
+                  + 'application followed within 5 ms each of the 18 slows the weapon passive Power of the Tides put on '
+                  + 'from the area it starts at its totems, as one followed each of the 10 roots of Static Drag) - and what is gated on '
+                  + 'a slowed target sees it: Tide Rising Uppercut\'s '
                   + 'rank-3 stun (skills.mjs crowdControlIfOf). MEASURED on the same players: a Stun followed 6 of the 7 '
                   + 'Uppercut hits Bee and Kotori landed on a target under this slow and none of the 36 on a target that '
                   + 'was not; Nyeth\'s 4 on a slowed target drew none (her weapon rank is not in the rows)'
