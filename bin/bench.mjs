@@ -3635,6 +3635,15 @@ const commands = {
     const identity = installIdentity(game, { meta: cdb.meta });
     const preview = !!args.flags.preview;
 
+    // A record (--reread, --settle, --reviewed) runs alone and returns: a flag
+    // of the report or of an acceptance beside it would be dropped without a
+    // word, and a script would take the exit 0 for an acceptance.
+    const record = ['reread', 'settle', 'reviewed'].find((k) => args.repeated[k]);
+    const beside = record ? ['accept', 'preview', 'with-stale-citations', 'reanchor', 'write', 'only', 'against', 'row', 'json'].filter((k) => args.flags[k] != null && args.flags[k] !== false) : [];
+    if (beside.length) {
+      die(`--${record} records, and runs nothing else: ${beside.map((k) => `--${k}`).join(', ')} would not run - nothing was recorded; give ${beside.length === 1 ? 'it' : 'them'} a run of ${beside.length === 1 ? 'its' : 'their'} own.`);
+    }
+
     // Refused before anything is computed: nothing below may tempt a write.
     if (args.flags.accept && args.flags.against) {
       console.log(f.warn(`Not accepted: ${acceptGate({ against: true }).reason}.`));

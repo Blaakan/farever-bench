@@ -22183,6 +22183,16 @@ if (on) try {
       ok('...and refuses an in-game item without evidence from this build, settling nothing', n.status === 1 && /Nothing settled/.test(n.stderr) && /--evidence/.test(n.stderr)
         && !drift.loadWorklog(box).items[inGame].settled, n.stderr.trim());
     }
+    // A record runs alone: beside --accept (or any flag of the report) it
+    // would have exited 0 having accepted nothing.
+    const state = () => files() + (existsSync(join(box, 'model', 'worklog.json')) ? readFileSync(join(box, 'model', 'worklog.json'), 'utf8') : '');
+    const was = state();
+    const withAccept = bench('--settle', model ?? inGame ?? 'none:none', '--note', 'n', '--accept', '--preview', '--with-stale-citations');
+    const withJson = bench('--reread', changedFns[0] ?? 'x.Y.z', '--note', 'n', '--json', join(box, 'out.json'));
+    ok('--settle or --reread with --accept, --json or any flag of the report beside it is refused, naming them, and nothing is recorded or written',
+      withAccept.status === 1 && /^--settle records, and runs nothing else: --accept, --preview, --with-stale-citations would not run/m.test(withAccept.stderr)
+        && withJson.status === 1 && /^--reread records, and runs nothing else: --json would not run/m.test(withJson.stderr) && !existsSync(join(box, 'out.json')) && state() === was,
+      `${withAccept.stderr.trim()} | ${withJson.stderr.trim()}`);
     const check = spawnSync(process.execPath, [join(box, 'tools', 'release.mjs'), '--check'], { encoding: 'utf8', env, timeout: 120_000 });
     ok(here.verdict === 'live' ? 'tools/release.mjs --check does not refuse a live acceptance for its branch'
       : 'tools/release.mjs --check refuses the tree, because its acceptance is not of the live build',
