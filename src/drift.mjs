@@ -1330,7 +1330,13 @@ export function staleCitations(report) {
 //               (`withUnread`) takes it in on the record instead, as the stale
 //               ones are: the fingerprint lists it (unreadRecord), and every
 //               later `bench update` reads the list back (acceptedUnread) and
-//               names each function as owed a re-read.
+//               names each function as owed a re-read until a re-read is
+//               recorded for the body it has then. That flag defers a body
+//               never recorded and nothing else, and on purpose: the list it
+//               writes keeps the only sign that nothing compared the body with
+//               its sentence. A body that CHANGED is never deferred by it:
+//               there the acceptance writes the new shape over the old, and
+//               with it goes the only sign that the formula changed.
 // Every reason that holds past the first three is given, joined, so one run
 // says all of what is left to do.
 export function acceptGate({ report = [], codeError = null, against = false, withStale = false, levels = null, neverRecorded = [], withUnread = false } = {}) {
@@ -1405,8 +1411,9 @@ export function neverRecordedBodies(citations, code) {
 // --with-stale-citations writes its own: every function it takes in never
 // recorded (--with-unread-citations), with the body it was taken in at and
 // the date, and every one an earlier acceptance took in that is still cited,
-// by its name or as the list holds it (acceptedUnread `open`), with its first
-// date and its citations as written now. The acceptance hashes their
+// by its name or as the list holds it, and not re-read since (acceptedUnread
+// `open`), with its first date and its citations as written now. The
+// acceptance hashes their
 // bodies like any other; this list is what says nothing on the record
 // compared them with what their sentences read. Empty: nothing to write.
 export function unreadRecord(taken = [], carried = [], { at = null } = {}) {
@@ -1433,10 +1440,18 @@ export function unreadRecord(taken = [], carried = [], { at = null } = {}) {
 //   GONE       cited nowhere, by its name or as the list holds it: the next
 //              --accept drops it from the list.
 // Any but GONE stays owed a re-read (`open`) on every build: nothing on the
-// record says it was read. Given the bytecode, a CITED one also says where its
-// function is and the body it has now (`findex`, `shapeNow`), as a changed
-// body is described.
-export function acceptedUnread(stored, report, code = null) {
+// record says it was read - until a re-read is recorded for the body it has
+// NOW (`rereads`: the ledger's entries, { qualified, shapeNow, ... }; the one
+// that matched is `settled`). That takes the bytecode: without it no body is
+// known, and nothing settles. A settled one is owed nothing, and the next
+// --accept drops it from the list (unreadRecord) as it drops a GONE one; a
+// re-read of a body the function has since moved on from settles nothing.
+// Given the bytecode, a CITED one also says where its function is and the
+// body it has now, in the fields a changed body is described by (`findex`,
+// `shapeWas` - the body it was taken in at - `shapeNow`, `opsWas`, `opsNow`,
+// `keys`, `at`), so the request that records the re-read of a changed formula
+// finds it, and ties the re-read to that body, the same way.
+export function acceptedUnread(stored, report, code = null, { rereads = [] } = {}) {
   const list = Array.isArray(stored?.unreadCitations) ? stored.unreadCitations : [];
   if (!list.length) return [];
   return list.map((d) => {
@@ -1448,13 +1463,15 @@ export function acceptedUnread(stored, report, code = null) {
     for (const c of live) for (const a of c.at ?? c.in ?? []) if (!at.includes(a)) at.push(a);
     const findex = cites.length ? cites[0].now ?? cites[0].cached : null;
     const state = cites.length ? 'CITED' : !lost.length ? 'GONE' : lost.every((c) => c.state === 'MISSING') ? 'MISSING' : 'ELSEWHERE';
+    const shapeNow = code && findex != null ? bodyShape(code, findex)?.shape ?? null : null;
+    const settled = shapeNow ? (rereads ?? []).find((r) => r?.qualified === d.qualified && r.shapeNow === shapeNow) ?? null : null;
     return {
       qualified: d.qualified, since: d.since ?? stored.at ?? null, shape: d.shape ?? null, state,
       keys: live.map((c) => `${c.name}@${c.cached}`), at, printed: live.some((c) => c.printed),
       body: cites.some((c) => c.body === 'CHANGED') ? 'CHANGED' : cites[0]?.body ?? null, ops: cites[0]?.ops ?? null,
       ...(state === 'ELSEWHERE' ? { now: [...new Set(lost.filter((c) => c.qualified).map((c) => c.qualified))] } : {}),
-      open: live.length > 0,
-      ...(code && findex != null ? { findex, shapeNow: bodyShape(code, findex)?.shape ?? null } : {}),
+      settled, open: live.length > 0 && !settled,
+      ...(code && findex != null ? { findex, shapeWas: d.shape ?? null, shapeNow, opsWas: null, opsNow: cites[0]?.ops ?? null } : {}),
     };
   });
 }
@@ -1487,8 +1504,10 @@ export function deferredCitations(stored, report) {
 // at the next patch. With
 // today's report in hand, a deferral list that still names a citation which is
 // no longer stale is one more thing to rewrite: it says work is owed that was
-// done.
-export function fingerprintGaps(stored, current, { report = null } = {}) {
+// done. So is a list of functions taken in unread that names one cited
+// nowhere, or one re-read since for the body it has now (given the bytecode
+// and the re-reads on record: acceptedUnread).
+export function fingerprintGaps(stored, current, { report = null, code = null, rereads = [] } = {}) {
   const gaps = [];
   for (const k of ['core', 'numeric', 'hooks', 'talents', 'others', 'schema', 'code']) {
     if (!stored?.[k] && current?.[k]) gaps.push(k);
@@ -1501,8 +1520,8 @@ export function fingerprintGaps(stored, current, { report = null } = {}) {
   if (current?.citations && strip(stored?.citations) !== strip(current.citations)) gaps.push('citations');
   if (report && deferredCitations(stored, report).some((d) => !d.open)) gaps.push('staleCitations');
   // ...and the list of what an acceptance took in unread, naming a function
-  // nothing cites any more.
-  if (report && acceptedUnread(stored, report).some((d) => !d.open)) gaps.push('unreadCitations');
+  // nothing cites any more, or one a re-read settled.
+  if (report && acceptedUnread(stored, report, code, { rereads }).some((d) => !d.open)) gaps.push('unreadCitations');
   return gaps;
 }
 

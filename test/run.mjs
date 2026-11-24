@@ -21293,6 +21293,56 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// Nothing could settle that list: an entry stayed owed for as long as its
+// function was cited, every acceptance carried it with its first date, and a
+// re-read recorded of the function changed nothing. A re-read recorded for
+// the body the function has now settles it - and only that one: a re-read of
+// a body it has since moved on from is about another body, and with no
+// bytecode no body is known.
+group('drift: a function taken in unread is settled by a re-read recorded for the body it has now, and the next acceptance drops it');
+if (on) try {
+  const mk = ({ base = 100, k = 7 } = {}) => {
+    const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+    const fn = (findex, ops) => ({ findex, type: 2, regs: [1], ops });
+    const functions = [fn(base, [{ op: 'Int', args: [0, 0] }, { op: 'Ret', args: [0] }]), fn(base + 1, [{ op: 'Int', args: [0, 1] }, { op: 'Ret', args: [0] }])];
+    return { version: 6, strings: [], ints: [3, k], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[base, 'x.Unit.guarded'], [base + 1, 'x.Unit.computeDamage']]), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  const A = mk(), B2 = mk({ base: 900, k: 8 }), B3 = mk({ base: 950, k: 9 });
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-settle-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100\n');
+    const table = drift.resolveCitations(A, dir).resolved;                                 // the --accept on A
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100 computeDamage@101\n');
+    const nr = drift.neverRecordedBodies(drift.unreadCitations(drift.resolveCitations(B2, dir, { known: table }).report), B2);
+    const fp = { at: '2026-11-24T00:00:00.000Z', citations: drift.resolveCitations(B2, dir, { known: table }).resolved, unreadCitations: drift.unreadRecord(nr, [], { at: '2026-11-24T00:00:00.000Z' }) };
+    const rep2 = drift.resolveCitations(B2, dir, { known: fp.citations }).report;
+    const owed = drift.acceptedUnread(fp, rep2, B2)[0];
+    ok('given the bytecode, an entry is described as a changed body is: where its function is, the body it was taken in at and the one it has now, its citations as written and where they sit',
+      owed?.qualified === 'x.Unit.computeDamage' && owed.findex === 901 && owed.shapeWas === nr[0].shapeNow && owed.shapeNow === drift.bodyShape(B2, 901).shape
+        && owed.opsWas === null && owed.opsNow === drift.bodyShape(B2, 901).ops && owed.keys.join() === 'computeDamage@101' && owed.at.length === 1 && owed.settled === null && owed.open === true, JSON.stringify(owed));
+    // A re-read on the record, as the ledger keeps one.
+    const reread = { qualified: 'x.Unit.computeDamage', shapeWas: owed.shapeWas, shapeNow: owed.shapeNow, at: '2026-11-25T00:00:00.000Z', note: 'read: the constant is the damage factor' };
+    const back = drift.acceptedUnread(fp, rep2, B2, { rereads: [reread] });
+    ok('a re-read recorded for the body it has now settles it: owed nothing, the re-read named', back[0]?.settled === reread && back[0].open === false && back[0].state === 'CITED', JSON.stringify(back));
+    ok('...and on that same build it is a gap - the list names work that was done - so --accept rewrites the fingerprint, and the list it writes drops it',
+      drift.fingerprintGaps(fp, fp, { report: rep2, code: B2, rereads: [reread] }).includes('unreadCitations')
+        && !drift.fingerprintGaps(fp, fp, { report: rep2, code: B2 }).includes('unreadCitations') && drift.unreadRecord([], back).length === 0);
+    ok('without the bytecode no body is known, and nothing settles', drift.acceptedUnread(fp, rep2, null, { rereads: [reread] })[0]?.open === true
+      && !drift.fingerprintGaps(fp, fp, { report: rep2, rereads: [reread] }).includes('unreadCitations'));
+    ok('a re-read of another function settles nothing', drift.acceptedUnread(fp, rep2, B2, { rereads: [{ ...reread, qualified: 'x.Unit.guarded' }] })[0]?.open === true);
+    // The next patch changes the body before the list was rewritten.
+    const rep3 = drift.resolveCitations(B3, dir, { known: fp.citations }).report;
+    const moved = drift.acceptedUnread(fp, rep3, B3, { rereads: [reread] })[0];
+    ok('a re-read of a body the function has since moved on from settles nothing: still owed, its body CHANGED',
+      moved?.open === true && moved.settled === null && moved.body === 'CHANGED' && moved.shapeNow === drift.bodyShape(B3, 951).shape
+        && drift.unreadRecord([], [moved]).length === 1, JSON.stringify(moved));
+    ok('...and one recorded for the body it has on that build does', drift.acceptedUnread(fp, rep3, B3, { rereads: [reread, { ...reread, shapeNow: moved.shapeNow }] })[0]?.open === false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // The list was read back by the function's name alone, and a MISSING citation
 // carries none: when a patch renamed or removed a function taken in unread,
 // the sentence still cited it, and the report said the function was "cited

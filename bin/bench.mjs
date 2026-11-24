@@ -3852,7 +3852,13 @@ const commands = {
         console.log(f.warn(`${taken}${d.body === 'CHANGED' ? ', and its body CHANGED since the last acceptance' : ''}`
           + ` - nothing on the record says which body the sentence was read against; re-read the formula at ${d.at.slice(0, 4).join(', ')}`));
       }
-      const goneUnread = takenUnread.filter((x) => !x.open);
+      // Owed no more: re-read since for the body it has now (the re-read is
+      // listed with the others), or cited nowhere.
+      const rereadUnread = takenUnread.filter((x) => x.settled);
+      if (rereadUnread.length) {
+        console.log(f.dim(`  UNREAD   ${rereadUnread.length} function${rereadUnread.length === 1 ? '' : 's'} taken in unread ${rereadUnread.length === 1 ? 'was' : 'were'} re-read since, for the body ${rereadUnread.length === 1 ? 'it has' : 'each has'} now (${rereadUnread.slice(0, 6).map((d) => d.qualified).join(', ')}${rereadUnread.length > 6 ? ', ...' : ''}) - the next --accept drops ${rereadUnread.length === 1 ? 'it' : 'them'} from the list`));
+      }
+      const goneUnread = takenUnread.filter((x) => x.state === 'GONE');
       if (goneUnread.length) {
         console.log(f.dim(`  UNREAD   ${goneUnread.length} function${goneUnread.length === 1 ? '' : 's'} taken in unread ${goneUnread.length === 1 ? 'is' : 'are'} cited nowhere any more (${goneUnread.slice(0, 6).map((d) => d.qualified).join(', ')}${goneUnread.length > 6 ? ', ...' : ''}) - the next --accept drops ${goneUnread.length === 1 ? 'it' : 'them'} from the list`));
       }
@@ -3962,7 +3968,7 @@ const commands = {
       // The same build can still leave --accept something to record: a table
       // written before hooks, talents, schemas or body shapes existed, or
       // citations added to the source since.
-      const gaps = fingerprintGaps(stored, current, { report: code ? cites.report : null });
+      const gaps = fingerprintGaps(stored, current, { report: code ? cites.report : null, code });
       const where = levelsUnseen ? 'this data.cdb and hlboot.dat' : 'this build';
       if (gaps.length) console.log(f.dim(`The stored fingerprint is not what this version would write for ${where} (${gaps.join(', ')}) - --accept rewrites it on ${levelsUnseen ? 'them' : 'this same build'}.`));
       writeJson({ clusters: [], itemsAdded: [], work: [], gaps });
