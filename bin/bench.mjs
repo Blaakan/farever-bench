@@ -2046,7 +2046,7 @@ const commands = {
 
   classes(args) {
     const { engine } = commonSetup(args);
-    console.log(f.header(engine, VERSION) + '\n');
+    console.log(f.header(engine, VERSION, { priced: false }) + '\n');
     console.log(f.table(['CLASS', 'APTITUDE', 'PRIMARY', 'ARMOUR TARGET', 'RESOURCE'],
       engine.cat.classes.map((c) => {
         const apt = engine.cdb.byId('aptitude').get(c.aptitude);
@@ -2059,7 +2059,7 @@ const commands = {
 
   slots(args) {
     const { engine } = commonSetup(args);
-    console.log(f.header(engine, VERSION) + '\n');
+    console.log(f.header(engine, VERSION, { priced: false }) + '\n');
     console.log(f.table(['SLOT', 'CATEGORY', 'STAT FACTOR', 'HOSTS AUGMENT', 'INFUSION'],
       engine.cat.combatSlots().map((s) => {
         const here = engine.cat.items.filter((i) => i.slots.includes(s.id) && !i.isAugment);
@@ -2100,7 +2100,7 @@ const commands = {
     const anyInfusable = list.some((c) => cat.canInfuse(c.item));
     const pricedAt = (item) => cat.instanceLevel(item, { charLevel: s.level });
     const anyRaised = list.some((c) => c.item.level != null && pricedAt(c.item) !== c.item.level);
-    console.log(f.header(s.engine, VERSION) + '\n');
+    console.log(f.header(s.engine, VERSION, { priced: false }) + '\n');
     console.log(`${cls.unit} ${s.level} - ${f.short(slot)} - ${list.length} legal ` +
       `${s.rarityRoll ? '(item, rarity) pairs' : 'items'}\n`);
     console.log(f.table(['ITEM', 'NAME', 'RAR', 'ROLL', 'MAX UPG', 'LVL', 'FACTION', 'GIVES', 'SKILLS',
@@ -2381,7 +2381,7 @@ const commands = {
   rarity(args) {
     const s = commonSetup(args);
     const { cat } = s.engine;
-    console.log(f.header(s.engine, VERSION) + '\n');
+    console.log(f.header(s.engine, VERSION, { priced: false }) + '\n');
 
     console.log(f.bold('WHAT THE DATA SAYS'));
     console.log(f.table(
@@ -2509,7 +2509,7 @@ const commands = {
     const cc = (t) => (t.ccImmune ? 'immune' : t.stunImmune ? 'no stun' : 'lands')
       + (/^assumed/.test(t.ccImmune ? t.ccImmuneWhy : t.stunImmuneWhy) ? '*' : '');
 
-    console.log(f.header(s.engine, VERSION) + '\n');
+    console.log(f.header(s.engine, VERSION, { priced: false }) + '\n');
     console.log(`What the world resists at level ${s.level}, and what penetration buys against it.\n`);
     console.log(f.table(
       ['TARGET', 'WHAT', 'PHYS', 'MAG', 'LEVEL', 'ARMOUR', 'NO PEN', '25% PEN', '50% PEN', 'GAIN @50%', 'CC'],
@@ -2696,7 +2696,7 @@ const commands = {
     const want = typeof args.flags.class === "string"
       ? resolve(args.flags.class, s.engine.cat.classes.flatMap((c) => [c.unit, c.aptitude]), "class")
       : null;
-    console.log(f.header(s.engine, VERSION) + "\n");
+    console.log(f.header(s.engine, VERSION, { priced: false }) + "\n");
 
     const classes = want
       ? s.engine.cat.classes.filter((c) => c.unit === want || c.aptitude === want)
@@ -3434,7 +3434,7 @@ const commands = {
     const want = typeof args.flags.class === 'string'
       ? resolve(args.flags.class, s.engine.cat.classes.flatMap((c) => [c.unit, c.aptitude]), 'class')
       : null;
-    console.log(f.header(s.engine, VERSION) + '\n');
+    console.log(f.header(s.engine, VERSION, { priced: false }) + '\n');
     const classes = want
       ? s.engine.cat.classes.filter((c) => c.unit === want || c.aptitude === want)
       : s.engine.cat.classes;
@@ -4079,7 +4079,7 @@ const commands = {
 
   audit(args) {
     const { engine } = commonSetup(args);
-    console.log(f.header(engine, VERSION) + '\n');
+    console.log(f.header(engine, VERSION, { priced: false }) + '\n');
     console.log(f.auditBlock(engine));
     console.log('\n' + f.dim('See docs/MODEL.md for where each formula came from.'));
   },

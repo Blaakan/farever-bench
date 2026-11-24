@@ -50,7 +50,9 @@ export function header(engine, version, { priced = true } = {}) {
   // ...and the frame rate every cast was priced at, which is the player's
   // machine and not the install (damage.mjs `frameCost`, --fps). Not on a
   // command that prices nothing (`bench import`, `bench submit`: they read a
-  // file and pack it, with an engine that never plays a fight), whose header
+  // file and pack it; `bench classes`, `slots`, `items`, `rarity`, `targets`,
+  // `talents`, `profiles` and `audit`: they list the data and what the model
+  // assumes - each with an engine that never plays a fight), whose header
   // would name a rate nothing was priced at.
   const clock = priced ? engine.combat?.clock : null;
   const lines = [

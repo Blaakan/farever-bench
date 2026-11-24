@@ -33168,6 +33168,26 @@ if (on) try {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 } catch (e) { crashed(e); }
 
+// A LISTING NAMES NO FRAME RATE EITHER. bench classes, slots, items, rarity,
+// targets, talents, profiles and audit build an engine and play no fight -
+// they list the data, what a level holds and what the model assumes - and
+// under --fps 144 their header still said "priced at 144 frames a second".
+group('a command that plays no fight names no frame rate in its header: the listings and the audit');
+if (on) try {
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
+  const PRICED = /priced at [\d.]+ frames a second|priced on the authored clock/;
+  const head = (r) => (r.stdout ?? '').split('\n').slice(0, 3).join(' | ');
+  for (const a of [['classes'], ['slots'], ['items', '--class', 'Mage', '--slot', 'legs'], ['rarity'], ['targets'],
+    ['talents', '--class', 'Mage'], ['profiles', '--class', 'Mage'], ['audit']]) {
+    const r = bench(...a, '--fps', '144');
+    ok(`bench ${a[0]}: its header names the install and no frame rate`, r.status === 0 && /cdb [0-9a-f]{8}\s+boot /.test(head(r)) && !PRICED.test(head(r)),
+      head(r) || (r.stderr ?? '').trim().slice(-200));
+  }
+  const priced = bench('sheet', '--class', 'Mage', '--fps', '144');
+  ok('...while one that plays a fight names the rate it priced at', priced.status === 0 && /priced at 144 frames a second/.test(head(priced)), head(priced));
+} catch (e) { crashed(e); }
+
 // --- verify reads a combat log ---------------------------------------------------
 // A combat log another program wrote (src/combatlog.mjs, through capture.mjs
 // combatLogOf) is one fight: with no window asked for, its span is the window
