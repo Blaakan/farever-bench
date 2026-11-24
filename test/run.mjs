@@ -19,9 +19,9 @@
 // THE SHAPE. A group is `group('title');` followed by one or more blocks, and a
 // block is written
 //
-//   if (on) try {
+//   if (on) await (async () => { try {
 //     ...
-//   } catch (e) { crashed(e); }
+//   } catch (e) { crashed(e); } })();
 //
 // so that a throw costs its own block one failure and nothing else. It used to
 // cost the run its summary: on the patch day of build 25782799 one TypeError at
@@ -29,6 +29,16 @@
 // the 35 real failures behind it were found only by wrapping every block from
 // outside. `on` is what `--only` switches. Nothing asserts outside a block -
 // the first group below holds the file to that.
+//
+// ...and each block is a function of its own, awaited in turn, so that what
+// it holds goes when it returns. Blocks written as bare `try` blocks side by
+// side in this one module body kept every const they declared - an engine, a
+// search's results - alive until the body's last line: the interpreter gives
+// each its own register in the body's frame and neither clears nor reuses it.
+// The heap of a full run grew a group at a time - short of V8 happening to
+// compile the body afresh mid-run, which let some of it go and which no run
+// can count on - and the wave of October 2026 took it past the default 4 GB
+// (heap out of memory, 80 minutes in).
 //
 // WHAT A GREEN LINE MEANS. A group that ran and asserted nothing is a failure,
 // in a full run and a filtered one: "0 passed, 0 failed" under `--only` was
@@ -127,6 +137,7 @@ const ONLY = (() => {
 const SELF = /(?:\()?(\S+?):\d+:\d+\)?\s*$/.exec(String(new Error().stack).split('\n')[1] ?? '')?.[1] ?? '';
 let on = true;              // does the group passing by run?
 let current = '(setup)';    // its title: every failure carries it
+let parked = null;          // the retention drill's weak reference (SUITE_DRILL=retain)
 let groupsRun = 0, groupsSeen = 0;
 // Where each title stands in this file, for naming the group a late throw
 // belongs to; and what the running group had counted when it began.
@@ -141,13 +152,21 @@ function near(name, got, want, tol = 1e-6) {
   const d = Math.abs(got - want);
   ok(name, d <= tol, `got ${got}, want ${want} (diff ${d.toExponential(2)})`);
 }
+// This file's own lines, for ownLine to tell a block's frame from a statement's.
+const OWN_SRC = (() => { try { return readFileSync(fileURLToPath(import.meta.url), 'utf8').split(/\r?\n/); } catch { return []; } })();
 // The line of this file a frame of `stack` stands on - the OUTERMOST one, the
 // block's own, when a helper of this file raised it - or null when no frame
-// is this file's.
+// is this file's. A block is a function of its own (THE SHAPE), so the
+// outermost frame of all is the module body calling it, on the block's first
+// or last line: the statement is the frame inside that one, and its line is
+// the one said.
 function ownLine(stack) {
   if (!SELF) return null;
-  const mine = String(stack ?? '').split('\n').filter((l) => /^\s+at /.test(l) && l.includes(SELF)).pop();
-  return mine ? Number(/:(\d+):\d+\)?\s*$/.exec(mine)?.[1]) || null : null;
+  const lineOf = (l) => Number(/:(\d+):\d+\)?\s*$/.exec(l)?.[1]) || null;
+  const mine = String(stack ?? '').split('\n').filter((l) => /^\s+at /.test(l) && l.includes(SELF));
+  const blockEdge = (l) => ['if (on) await (async () => { try {', '} catch (e) { crashed(e); } })();'].includes(OWN_SRC[lineOf(l) - 1]);
+  if (mine.length > 1 && blockEdge(mine[mine.length - 1])) mine.pop();
+  return mine.length ? lineOf(mine.pop()) : null;
 }
 // A group that ran and counted nothing - a title with no block, a block whose
 // loop found nothing to ask - is a failure of its own. Asked when the next
@@ -238,12 +257,12 @@ function shapeOf(src, first, last) {
   for (let i = first; i < last; i++) {
     const l = src[i];
     if (open != null) {
-      if (l === '} catch (e) { crashed(e); }') open = null;
-      else if (l === '}' || l === 'if (on) try {') { unclosed.push(open + 1); open = l === '}' ? null : i; }
+      if (l === '} catch (e) { crashed(e); } })();') open = null;
+      else if (l === '}' || l === 'if (on) await (async () => { try {') { unclosed.push(open + 1); open = l === '}' ? null : i; }
       continue;
     }
     if (helper) { if (l === '}') helper = false; continue; }
-    if (l === 'if (on) try {') { open = i; continue; }
+    if (l === 'if (on) await (async () => { try {') { open = i; continue; }
     if (l === '{') { bare.push(i + 1); continue; }
     if (/^function \w+\(.*\{$/.test(l)) { helper = true; continue; }
     if (!l.trim() || l.trim().startsWith('//') || TITLE.test(l) || /^function \w+\(.*\}$/.test(l)) continue;
@@ -266,7 +285,7 @@ if (on) await (async () => { try {
   // The rule itself, on lines written here: each is what one careless edit
   // looks like, and each has to be seen.
   const judge = (...lines) => shapeOf(lines, 0, lines.length);
-  const block = ['if (on) try {', "  ok('x', true);", '} catch (e) { crashed(e); }'];
+  const block = ['if (on) await (async () => { try {', "  ok('x', true);", '} catch (e) { crashed(e); } })();'];
   const clean = judge("group('a title');", ...block, '', '// a comment', '  // an indented one', "group('it\\'s another');", ...block,
     'function oneLine(x) { return x; }', 'function several(x) {', '  return x;', '}');
   ok('a file written to the shape is passed whole', clean.bare.length + clean.loose.length + clean.unclosed.length === 0, JSON.stringify(clean));
@@ -277,7 +296,7 @@ if (on) await (async () => { try {
   ok('a title that is not one string literal is seen', judge("group('a' + suffix);", ...block).loose.join() === '1'
     && judge('group(`a ${b}`);', ...block).loose.join() === '1');
   ok('a block opened with a bare brace is seen', judge("group('a');", '{', "  ok('x', true);", '}').bare.join() === '2');
-  ok('a block that never closes into crashed() is seen', judge("group('a');", 'if (on) try {', "  ok('x', true);", '}').unclosed.join() === '2');
+  ok('a block that never closes into crashed() is seen', judge("group('a');", 'if (on) await (async () => { try {', "  ok('x', true);", '}').unclosed.join() === '2');
   // ...and what a guard writes names the line of THIS file the block had
   // reached, whichever module the error was raised in.
   let said = null;
@@ -363,6 +382,62 @@ if (on) await (async () => { try {
   ok('the summary and the stamp are inside the beforeExit handler, in that order', handler > tail && summary > handler && stamp > summary
     && src[src.length - 1 - (src[src.length - 1] === '' ? 1 : 0)] === '});', `${tail} ${handler} ${summary} ${stamp}`);
   ok('...and nothing after the last group awaits a turn of the loop in place of it', !src.slice(tail).some((l) => /await new Promise|setImmediate/.test(l)));
+} catch (e) { crashed(e); } })();
+
+// --- what a block holds, and when it lets go -----------------------------------
+// A block is a function of its own (THE SHAPE, at the top), and what it held
+// is garbage once it returns. Written as bare `try` blocks in the module body,
+// every block's locals stayed reachable to the file's last line, and a full
+// run's heap grew with every group (short of V8 happening to compile the body
+// afresh mid-run, which no run can count on). The group is a drill of its own
+// as well: run again in a child that can collect on demand (--expose-gc,
+// SUITE_DRILL=retain), its first block parks a weak reference to an object
+// only that block holds, and its second looks for it.
+group('the suite: a block lets go of what it holds when it ends');
+if (on) await (async () => { try {
+  if (process.env.SUITE_DRILL === 'retain') {
+    const local = { payload: new Array(100000).fill(0) };
+    parked = new WeakRef(local);
+    ok('the drill parks a weak reference to an object only its block holds', parked.deref() === local);
+  } else {
+    const self = fileURLToPath(import.meta.url);
+    const TITLE = 'the suite: a block lets go of what it holds when it ends';
+    const src = readFileSync(self, 'utf8').split(/\r?\n/);
+    const first = src.findIndex((l) => /^group\(/.test(l));
+    const last = src.findIndex((l) => l.startsWith('// --- summary'));
+    const bare = [];
+    src.forEach((l, i) => { if (i >= first && i < last && (l === 'if (on) try {' || l === '} catch (e) { crashed(e); }')) bare.push(i + 1); });
+    ok('no block is a bare try in the module body, which holds what it declares to the end of the file', first > 0 && last > first && bare.length === 0,
+      `line ${bare.join(', ')}`);
+    const r = spawnSync(process.execPath, ['--expose-gc', self, '--only', `^${TITLE}$`], { encoding: 'utf8', env: { ...process.env, SUITE_DRILL: 'retain' } });
+    ok('an object only a block held is collected once the block has ended', r.status === 0 && String(r.stdout ?? '').split(/\r?\n/).includes('3 passed, 0 failed'),
+      `${r.status}: ${String(r.stdout ?? '').trim().split(/\r?\n/).slice(-6).join(' | ')} ${String(r.stderr ?? '').slice(0, 300)}`);
+  }
+} catch (e) { crashed(e); } })();
+if (on) await (async () => { try {
+  if (process.env.SUITE_DRILL === 'retain') {
+    // A WeakRef keeps its target until the job that made it ends: a turn of
+    // the event loop first, then a full collection.
+    await new Promise((r) => setImmediate(r));
+    ok('the drill can collect on demand (--expose-gc)', typeof globalThis.gc === 'function');
+    globalThis.gc?.();
+    ok("the first block's object is gone once its block has ended", parked?.deref() === undefined, "the first block's object is still reachable");
+  }
+} catch (e) { crashed(e); } })();
+
+// A death that arrives after the file has been read names the group by the
+// line on its stack (diedIn). The outermost frame of this file is now the
+// module body calling the block, on the block's last line; the line said is
+// the statement's, inside it (ownLine).
+group('the suite: a death after the file has been read is reported at the statement that caused it');
+if (on) await (async () => { try {
+  const self = fileURLToPath(import.meta.url);
+  const DRILL = 'the suite: a fault drill for the run itself';
+  const at = readFileSync(self, 'utf8').split(/\r?\n/).findIndex((l) => l.trim() === "Promise.reject(new Error('drill: a rejection nobody awaits'));") + 1;
+  const r = spawnSync(process.execPath, [self, '--only', `^${DRILL}$`], { encoding: 'utf8', env: { ...process.env, SUITE_DRILL: 'floating' } });
+  const died = String(r.stdout ?? '').split(/\r?\n/).find((l) => /the run DIED outside a block/.test(l)) ?? '';
+  ok('a rejection nobody awaited is reported at the line that made it, not at the end of its block', at > 0 && died.includes(`at line ${at}, in "${DRILL}"`),
+    `${died} (the statement is line ${at})`);
 } catch (e) { crashed(e); } })();
 
 // --- the curve -------------------------------------------------------------
