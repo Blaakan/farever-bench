@@ -11385,6 +11385,50 @@ if (on) try {
     JSON.stringify([line(land, 'Exp')?.casts, line(land, 'Recast')?.hits, line(noLand, 'Exp')?.casts, line(noLand, 'Recast')?.hits]));
 } catch (e) { crashed(e); }
 
+// The finisher's sphere is read by its guard - its own uses, the rank and the
+// roll, in whatever order - and one this does not read is said: read one way
+// round, Aquatic Embrace's sphere left the bank without a word.
+group('the finisher\'s sphere is read whatever order its guard is written in, and one not read is named: Aquatic Embrace');
+if (on) try {
+  const FIN = 'Book_WaterOrbs_Combo';
+  const respelled = (edit) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(FIN);
+    const before = row.script;
+    row.script = edit(before);
+    ok('(the fixture rewrote Aquatic Embrace)', row.script !== before);
+    return e;
+  };
+  const mage = (e) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const sphere = (e) => e.plan.resolve(mage(e), 3).sphereBank?.comboSphere ?? null;
+  const dps = (e) => e.evaluate(mage(e), { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps;
+  const ref = createEngine({ quiet: true });
+  const want = sphere(ref), refDps = dps(ref);
+  ok('premise: the finisher lays a sphere on its roll', want?.chance === ref.combat.profile(FIN, 3).vars.chance, JSON.stringify(want));
+  for (const [what, edit] of [
+    ['the rank written first', (s) => s.replace('checkProba(vars.chance) && rank >= 3', 'rank >= 3 && checkProba(vars.chance)')],
+    ['its own use tested the other way round', (s) => s.replace('ctx.skillId == skill.kind', 'skill.kind == ctx.skillId')],
+    ['the two tests in one condition', (s) => s.replace(/if \(ctx\.skillId == skill\.kind\) \{\s*if \(checkProba\(vars\.chance\) && rank >= 3\) \{/,
+      'if (ctx.skillId == skill.kind && rank >= 3 && checkProba(vars.chance)) { {')],
+  ]) {
+    const e = respelled(edit);
+    const got = sphere(e), d = dps(e);
+    ok(`${what}: the sphere is read at the same roll, and the fight prices the same`, got?.chance === want.chance && Math.abs(d - refDps) < 1e-9,
+      JSON.stringify({ got, d, refDps }));
+  }
+  {
+    const e = respelled((s) => s.replace('checkProba(vars.chance) && rank >= 3', 'checkProba(vars.chance) && rank >= 3 && hasStatus(owner, Orb)'));
+    const said = e.plan.resolve(mage(e), 3).unmodelled.filter((u) => u.id === FIN && /sphere/.test(u.why));
+    ok('behind a test this does not read the sphere is not banked, and the build is told', !sphere(e) && said.length === 1 && /hasStatus/.test(said[0].why),
+      JSON.stringify(said.map((u) => u.why)));
+  }
+} catch (e) { crashed(e); }
+
 // --- a press that interrupts nothing takes no control -------------------------
 // ent.GameObject.doUseSkill@4651: ops 0-10 stop the running skill unless the
 // pressed row is flagged NonInterupting, and since build 25959898 ops 20-32
@@ -13093,6 +13137,51 @@ if (on) try {
   ok('in a real build it pops as often as the stacks laid fill it, and the passive is no longer filed as not scored',
     line?.hits > 0 && Math.abs(line.hits - Math.floor(fed / capAt(3) + 1e-9)) < 1e-6
       && !(ev.rotation.unmodelled ?? []).some((u) => u.id === 'Staff_Craft_Passive'), line?.why);
+} catch (e) { crashed(e); }
+
+// A row that feeds the counter is read by its own guard - the rank and the
+// roll, in whatever order its condition writes them. Read one way round,
+// Scorching Embers' stack dropped out of Flame Bomb without a word.
+group('a counter\'s feeder is read whatever order its guard is written in, and one not read is named: Scorching Embers on Flame Bomb');
+if (on) try {
+  const FEED = 'Staff_Craft_C';
+  const respelled = (to) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(FEED);
+    const before = row.script;
+    row.script = row.script.replace(/if\(\s*rank >= 3 && checkProba\(vars\.chance\)\s*\)/, to);
+    ok('(the fixture rewrote Scorching Embers\' guard)', row.script !== before);
+    return e;
+  };
+  const mage = (e) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Staff_Craft', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const fed = (e) => e.plan.magicCountersOf(e.cdb.lines('skill').map((s) => s.id), { rank: 3 })[0];
+  const dps = (e) => e.evaluate(mage(e), { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps;
+  const ref = createEngine({ quiet: true });
+  const want = fed(ref)?.feeders.find((f) => f.id === FEED);
+  ok('premise: Scorching Embers feeds the counter at its roll', want?.chance === ref.combat.profile(FEED, 3).vars.chance, JSON.stringify(fed(ref)?.feeders));
+  const refDps = dps(ref);
+  for (const [what, to] of [
+    ['the roll written first', 'if( checkProba(vars.chance) && rank >= 3 )'],
+    ['the rank as an if of its own', 'if( rank >= 3 ) if( checkProba(vars.chance) )'],
+  ]) {
+    const e = respelled(to);
+    const got = fed(e)?.feeders.find((f) => f.id === FEED);
+    const d = dps(e);
+    ok(`${what}: it feeds the counter at the same roll, and the fight prices the same`, got?.chance === want.chance && Math.abs(d - refDps) < 1e-9,
+      JSON.stringify({ got, d, refDps }));
+  }
+  {
+    const e = respelled('if( rank >= 3 && checkProba(vars.chance) && getStatusCount(owner, Skill.Staff_Craft_Passive) > 0 )');
+    ok('behind a test this does not read it is not counted', !fed(e)?.feeders.some((f) => f.id === FEED), JSON.stringify(fed(e)));
+    const said = e.plan.resolve(mage(e), 3).unmodelled.filter((u) => u.id === FEED);
+    ok('...and the build is told, under the feeder', said.length === 1 && /getStatusCount/.test(said[0].why) && /not in the number/.test(said[0].why),
+      JSON.stringify(said.map((u) => u.why)));
+  }
 } catch (e) { crashed(e); }
 
 // --- the Mage chain is Chaincast's, and High Voltage only rides it -----------
@@ -27520,6 +27609,39 @@ if (on) try {
   ok('a rolled stack: the rider plays on part of the links, as often as the rolled fights say', det > 0 && det < free.swings * 200 / 30 && Math.abs(det / mc - 1) < 0.03, `${det} / ${mc}`);
 } catch (e) { crashed(e); }
 
+// The proc's guard is the whole condition its roll stands in, not the text in
+// front of the roll: with Cascade's Axe rolled first, the cap test after it
+// went unseen and the Axe rolled from a cold start on every finisher.
+group('a proc\'s guard is the whole condition its roll stands in: Cascade\'s Axe rolled first still waits for the cap');
+if (on) try {
+  const AXE = 'DA_Water_Combo_PassiveRank3';
+  const warrior = (e) => {
+    const l = emptyLoadout(e.cat, 'Warrior', 25);
+    l.gear.Slot_Weapon1 = { item: 'DA_Water', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const read = (e) => {
+    const l = warrior(e);
+    return {
+      rule: e.plan.resolve(l, 3).triggered.find((t) => t.prof.id === AXE)?.rule ?? null,
+      dps: e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps,
+    };
+  };
+  const ref = read(createEngine({ quiet: true }));
+  ok('premise: the Axe rolls only while Cascade is at its cap', !!ref.rule?.capOf && ref.rule.chance > 0, JSON.stringify(ref.rule));
+  const e = createEngine({ quiet: true });
+  const row = e.cdb.byId('skill').get(AXE);
+  const before = row.script;
+  row.script = row.script.replace('status != null && status.stacks >= status.getMaxStacks() && checkProba(vars.chance)',
+    'checkProba(vars.chance) && status != null && status.stacks >= status.getMaxStacks()');
+  ok('(the fixture wrote the roll first)', row.script !== before);
+  const got = read(e);
+  ok('rolled first, it still waits for the cap, at the same chance, and the fight prices the same',
+    got.rule?.capOf === ref.rule.capOf && got.rule.chance === ref.rule.chance && got.rule.kind === ref.rule.kind && Math.abs(got.dps - ref.dps) < 1e-9,
+    JSON.stringify({ rule: got.rule && { capOf: got.rule.capOf, kind: got.rule.kind, chance: got.rule.chance }, dps: got.dps, ref: ref.dps }));
+} catch (e) { crashed(e); }
+
 // --- one hook, one count ------------------------------------------------------------
 // A row that is its own rider (`triggerRule`) was counted once per hit of the
 // swing, and a step a script plays (`scriptedRiders`) once per swing - on the
@@ -28585,6 +28707,52 @@ if (on) try {
     && (dummy.crowdControl?.byType?.Stun ?? 0) > 0 && /lands only on a target already under a Slow/.test(uLine?.why ?? ''), uLine?.why);
   const boss = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 }).throughput;
   ok('...and a target immune to control holds neither', !(boss.crowdControl?.byType?.Stun > 0) && !(boss.crowdControl?.byType?.Slow > 0));
+} catch (e) { crashed(e); }
+
+// The test on the target in both its spellings - the target's own method,
+// and the script's `hasStatusType(target, type)` (SkillScript.hasStatusType
+// @7111 on build 26790459 is GameObject.hasStatusType@4774(obj, type, null)) -
+// and the target through a local the hook binds. Read one way, the stun on a
+// slowed foe left the fight without a word; a control behind a test this
+// does not read is held as one the fight cannot count, with the reason.
+group('a control on a controlled target is read in either spelling of the test, and one not read is held with its reason: Tide Rising Uppercut');
+if (on) try {
+  const UP = 'Fists_WaterUppercut_S1';
+  const respelled = (edit) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(UP);
+    const before = row.script;
+    row.script = edit(before);
+    ok('(the fixture rewrote Tide Rising Uppercut)', row.script !== before);
+    return e;
+  };
+  const rogue = (e) => {
+    const l = emptyLoadout(e.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Fists_WaterUppecut', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const ref = createEngine({ quiet: true });
+  const want = JSON.stringify(ref.plan.crowdControlIfOf(UP, { rank: 3, runes: new Set() }));
+  const stun = (e) => e.evaluate(rogue(e), { target: e.combat.foe('dummy', 25), rank: 3 }).throughput.crowdControl?.byType?.Stun ?? 0;
+  const refStun = stun(ref);
+  ok('premise: the stun on a slowed target, and the dummy stunned in the fight', JSON.parse(want).length === 1 && refStun > 0, want);
+  for (const [what, edit] of [
+    ['the script\'s own hasStatusType(target, type)', (s) => s.replace('hit.target.hasStatusType(StatusType.Slow)', 'hasStatusType(hit.target, StatusType.Slow)')],
+    ['the target through a local', (s) => s.replace(/(if\( rank >= 3 && )hit\.target\.hasStatusType\(StatusType\.Slow\)( \) \{\s*)addStatusDuration\(hit\.target,/,
+      'var foe = hit.target;\n\t$1foe.hasStatusType(StatusType.Slow)$2addStatusDuration(foe,')],
+  ]) {
+    const e = respelled(edit);
+    const got = JSON.stringify(e.plan.crowdControlIfOf(UP, { rank: 3, runes: new Set() }));
+    ok(`${what}: read as the row is, and the fight stuns the same`, got === want && Math.abs(stun(e) - refStun) < 1e-12, `${got} ${stun(e)} ${refStun}`);
+  }
+  {
+    const e = respelled((s) => s.replace('hit.target.hasStatusType(StatusType.Slow)', 'hit.target.hasStatusType(StatusType.Slow) && getStatusCount(owner, Skill.Fists_WaterUppercut_S3) > 0'));
+    const held = e.plan.crowdControlOf(UP, { rank: 3, runes: new Set() }).filter((c) => c.status === 'Stun');
+    ok('behind a test this does not read, the stun is held as a control the fight cannot count, with the reason',
+      !e.plan.crowdControlIfOf(UP, { rank: 3, runes: new Set() }).length && held.length === 1 && /holds, which this reader cannot evaluate/.test(held[0].unpriced ?? ''),
+      JSON.stringify(held));
+  }
 } catch (e) { crashed(e); }
 
 // --- a heal that is a share of one named row's hits -------------------------------

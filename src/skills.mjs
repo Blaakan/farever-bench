@@ -6212,6 +6212,19 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         });
       }
     }
+    // A ROW THAT FEEDS A COUNTER THE BUILD HOLDS, read and not counted
+    // (`magicCountersOf` misses: Scorching Embers' stack on Flame Bomb behind a
+    // guard, a roll or a hook it does not take) - named under the feeder; the
+    // counter pops without its stacks.
+    for (const c of magicCountersOf([...new Set([...seen, ...Object.keys(loadout.talents ?? {})])], { rank, runes })) {
+      for (const x of c.misses ?? []) {
+        if (unmodelled.some((u) => u.id === x.id && u.counter === c.status)) continue;
+        unmodelled.push({
+          id: x.id, name: x.name, kind: 'rider not read', counter: c.status,
+          why: `${x.name} feeds ${c.name} on what it hits, but ${x.why} - those stacks are not in the number`,
+        });
+      }
+    }
     // ...AND WHAT A PRESS HANDS THEM AS IT STARTS (`pressCooldownsOf`: Chrono
     // Reset's charge back to every weapon skill; with Alignment, 15 s off
     // every other class skill). The host's own press is the event ('host',
@@ -6371,10 +6384,30 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         //     orb ends, which a parent with a 15s cooldown never finds lying.
         const gid = objStep.props?.stepGlobal?.globalId ?? null;
         const playsGlobal = (body) => !!gid && new RegExp(`playGlobalStep\\s*\\(\\s*StepGlobal\\.${gid}\\b`).test(body);
-        const finProc = hookBody(finBody, 'onSkillProc');
-        const rollM = playsGlobal(finProc) && /ctx\.skillId\s*==\s*skill\.kind/.test(finProc)
-          ? /checkProba\s*\(\s*vars\.(\w+)\s*\)\s*&&\s*rank\s*>=\s*(\d+)/.exec(finProc) : null;
-        const comboSphere = rollM && rank >= Number(rollM[2]) ? Number(varsOf(fin.prof.id, rank, runes)[rollM[1]]) : 0;
+        // (The finisher's play read by its guard - its own uses, the rank and
+        // the roll, in whatever order the condition writes them; one this
+        // does not read is said rather than left out of the bank in silence.)
+        let comboSphere = 0;
+        {
+          const site = gid && finBody ? new RegExp(`playGlobalStep\\s*\\(\\s*StepGlobal\\.${gid}\\b`).exec(finBody) : null;
+          if (site && hookAt(finBody, site.index) === 'onSkillProc') {
+            const scope = enclosingBlock(finBody.slice(0, site.index));
+            const own = /\b\w+\.skillId\s*==\s*(?:skill\.)?kind\b|\b(?:skill\.)?kind\s*==\s*\w+\.skillId\b/.test(scope);
+            const g = guardOf(scope, { rank, runes, talents });
+            const roll = rollOf(scope, varsOf(fin.prof.id, rank, runes), hookUpTo(finBody, site.index));
+            if (g.fires && own && !g.unread && !roll.unread) comboSphere = roll.chance;
+            else if (g.fires) {
+              unmodelled.push({
+                id: fin.prof.id, name: fin.prof.name, kind: 'rider not read',
+                why: `${skills.get(fin.prof.id)?.texts?.name ?? fin.prof.id} plays one of ${srcName}'s spheres on its own uses (onSkillProc), `
+                  + (!own ? 'behind a test of which use it is that this reader does not take'
+                    : g.unread ? `only while ${g.unread}() holds, which this reader cannot evaluate`
+                      : `behind a roll written ${roll.unread}, which this reader cannot evaluate`)
+                  + ` - those spheres are not in what ${parentName} gathers`,
+              });
+            }
+          }
+        }
         const landSphere = playsGlobal(hookBody(liveScript(skills.get(t.prof.id)?.script ?? ''), 'onProjectileEnd'));
         sphereBank = {
           source: src, parent: t.rule.parent, recast: t.prof.id,
@@ -7626,7 +7659,18 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // different handler entirely calls `getStatusCount`, and reading the file
       // as one guard would refuse a rate the roll does not actually depend on.
       const at = full.search(/checkProba\s*\(\s*vars\.chance/);
-      const script = at >= 0 ? enclosingBlock(full.slice(0, at)) : full;
+      // ...the WHOLE condition the roll stands in, not the text before it: a
+      // term after the roll is as much a test of the proc as one in front of
+      // it. Cut there, Cascade's Axe with its roll written first rolled from
+      // a cold start on every finisher (`capOf` below never saw the count it
+      // waits for); fifteen rows of build 26790459 write the roll first
+      // (Naya Blessed's `checkProba(vars.chance) && dmg.isAttack` among them).
+      let rollEnd = at;
+      for (const m of at >= 0 ? full.slice(0, at).matchAll(/\bif\s*\(/g) : []) {
+        const close = closeAt(full, m.index + m[0].length - 1);
+        if (close > at) rollEnd = close + 1;
+      }
+      const script = at >= 0 ? enclosingBlock(full.slice(0, rollEnd)) : full;
       // A roll that rides a DOT'S OWN TICKS, not a swing. `Cracking Blood`
       // guards on `dmg.isStatusType(StatusType.Hemorage)`, so the event is the
       // bleed hurting the target - which happens every `tick` seconds while it
@@ -10076,7 +10120,23 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const types = (skills.get(m[2])?.props?.status?.types ?? []).map((t) => t.type);
       if (!isCC(types)) continue;
       const site = siteAt(m.index);
-      if (!site.g.fires || site.g.unread) continue;
+      if (!site.g.fires) continue;
+      // A guard this does not answer is `crowdControlIfOf`'s to carry where
+      // it takes it (a control on a target already under another); any other
+      // is held as a control the fight cannot count, with the reason - it was
+      // left out without a word.
+      if (site.g.unread) {
+        if (crowdControlIfOf(skillId, { runes, rank, talents }).some((c) => c.status === m[2])) continue;
+        const d0 = m[3] ? vars[m[3]] : Number(m[4]);
+        out.push(timed({
+          status: m[2], name: skills.get(m[2])?.texts?.name ?? m[2], types,
+          duration: typeof d0 === 'number' ? d0 : null, own: null,
+          unpriced: notRaised(site) ? `it is applied from ${notRaised(site)}`
+            : `it is applied only while ${site.g.unread}() holds, which this reader cannot evaluate`,
+          step: site.step,
+        }, (instant) => landsAt(site, instant)));
+        continue;
+      }
       const d = m[3] ? vars[m[3]] : Number(m[4]);
       out.push(timed({
         status: m[2], name: skills.get(m[2])?.texts?.name ?? m[2], types,
@@ -10106,28 +10166,38 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * the status type that must stand on the target at the hit; the rest of
    * the guard must read and hold for this build.
    */
-  const HAS_TYPE = /\b[\w.]+\.target\.hasStatusType\s*\(\s*StatusType\.(\w+)\s*\)/;
+  // The test in both its spellings: the target's own method, and the
+  // script's - SkillScript.hasStatusType@7111 (build 26790459) is
+  // GameObject.hasStatusType@4774(obj, type, null), the method's own rule
+  // with no instigator named. The target may be the hit's (`<x>.target`) or a
+  // local the hook binds to it (`var t = hit.target;`). Read in one spelling
+  // only, the stun on a slowed foe left the fight without a word.
+  const HAS_TYPE = /(?:\b([\w.]+)\.hasStatusType\s*\(\s*StatusType\.(\w+)\s*\)|(?<![.\w])hasStatusType\s*\(\s*([\w.]+)\s*,\s*StatusType\.(\w+)\s*\))/g;
   function crowdControlIfOf(skillId, { runes = null, rank = 1, talents = null } = {}) {
     const body = liveScript(skills.get(skillId)?.script ?? '');
-    if (!body || !HAS_TYPE.test(body)) return [];
+    if (!body || !/\bhasStatusType\s*\(/.test(body)) return [];
     const vars = combat.profile(skillId, rank, runes)?.vars ?? {};
     const isCC = (types) => types.some((t) => statusTypeFlagsDeep(t).has('CrowdControl'));
     const out = [];
     const TIMED = /addStatusDuration\s*\(\s*([A-Za-z_.]+)\s*,\s*(?:Skill\.)?([A-Za-z0-9_]+)\s*,\s*(?:vars\.(\w+)|(\d*\.?\d+))\s*[,)]/g;
     for (let m; (m = TIMED.exec(body));) {
-      if (!ENEMY_TARGETS.has(m[1])) continue;
+      // The target the stun goes on, and what a local of the hook names.
+      const fn = hookBody(body, hookAt(body, m.index));
+      const local = (v) => new RegExp(`\\bvar\\s+${v.replace(/\./g, '\\.')}\\s*=\\s*([\\w.]+)\\s*;`).exec(fn)?.[1] ?? v;
+      if (!ENEMY_TARGETS.has(local(m[1])) && !/^\w+\.target$/.test(local(m[1]))) continue;
       const types = (skills.get(m[2])?.props?.status?.types ?? []).map((t) => t.type);
       if (!isCC(types)) continue;
       const hook = hookAt(body, m.index);
       if (!RIDER_HOOKS.test(hook)) continue;
       const scope = enclosingBlock(body.slice(0, m.index));
-      const need = HAS_TYPE.exec(scope);
+      const needs = [...scope.matchAll(HAS_TYPE)].filter((h) => /^\w+\.target$/.test(local(h[1] ?? h[3])));
+      const need = needs.length === 1 ? { text: needs[0][0], type: needs[0][2] ?? needs[0][4] } : null;
       if (!need || /\|\|/.test(scope)) continue;
-      const g = guardOf(scope.replace(need[0], ' '), { rank, runes, talents });
+      const g = guardOf(scope.replace(need.text, ' '), { rank, runes, talents });
       if (!g.fires || g.unread) continue;
       const d = m[3] ? vars[m[3]] : Number(m[4]);
       if (!(typeof d === 'number' && d > 0)) continue;
-      out.push({ status: m[2], name: skills.get(m[2])?.texts?.name ?? m[2], types, duration: d, ifType: need[1] });
+      out.push({ status: m[2], name: skills.get(m[2])?.texts?.name ?? m[2], types, duration: d, ifType: need.type });
     }
     return out;
   }
@@ -12019,18 +12089,36 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!step || !(step.effects ?? []).some((e) => (e.scaling ?? []).length)) continue;
       const cap = maxStacksOf(status, rank);
       if (!Number.isFinite(cap) || cap < 2) continue;
-      const feeders = [];
+      // A FEEDER is any call of another owned row that adds S to what it
+      // hits from its own hits (onDamage), judged by its own guard - rank and
+      // runes through `guardOf`, the roll through `rollOf`, in whatever order
+      // the condition writes them (Scorching Embers' `rank >= 3 &&
+      // checkProba(vars.chance)` read only that way round). One whose guard
+      // or roll this does not read, or that lays S from another hook, is not
+      // counted and is named (`misses`, said by `resolve`).
+      const feeders = [], misses = [];
       for (const fid of [...new Set(ownedIds)]) {
         if (fid === id) continue;
         const fb = liveScript(skills.get(fid)?.script ?? '');
-        const fm = new RegExp(`if\\s*\\(\\s*rank\\s*>=\\s*(\\d+)\\s*&&\\s*checkProba\\s*\\(\\s*vars\\.(\\w+)\\s*\\)\\s*\\)\\s*\\{?\\s*addStatus\\s*\\(\\s*\\w+\\.target\\s*,\\s*Skill\\.${status}\\s*\\)`).exec(hookBody(fb, 'onDamage'));
-        if (!fm || rank < Number(fm[1])) continue;
-        const chance = varsOf(fid, rank, runes)[fm[2]];
-        if (typeof chance === 'number' && chance > 0) feeders.push({ id: fid, name: skills.get(fid)?.texts?.name ?? fid, chance });
+        const fv = varsOf(fid, rank, runes);
+        const name = skills.get(fid)?.texts?.name ?? fid;
+        for (const am of fb.matchAll(new RegExp(`\\baddStatus\\s*\\(\\s*\\w+\\.target\\s*,\\s*Skill\\.${status}\\s*\\)`, 'g'))) {
+          const scope = enclosingBlock(fb.slice(0, am.index));
+          const g = guardOf(scope, { rank, runes });
+          if (!g.fires) continue;                     // switched off for this build
+          const hook = hookAt(fb, am.index);
+          const roll = rollOf(scope, fv, hookUpTo(fb, am.index));
+          const why = hook !== 'onDamage' ? `it lays a stack from ${hook || 'its script'}, an event this reader does not count for it`
+            : g.unread ? `it lays a stack only while ${g.unread}() holds, which this reader cannot evaluate`
+              : roll.unread ? `it lays a stack behind a roll written ${roll.unread}, which this reader cannot evaluate` : null;
+          if (why) { misses.push({ id: fid, name, why }); continue; }
+          if (roll.chance > 0 && !feeders.some((f) => f.id === fid)) feeders.push({ id: fid, name, chance: roll.chance });
+        }
       }
       out.push({
         status, name: row.texts?.name ?? skills.get(id)?.texts?.name ?? status, step: step.id, cap,
         critExtra: m[3] != null && rank >= Number(m[3]), feeders, host: id, hostName: skills.get(id)?.texts?.name ?? id,
+        ...(misses.length ? { misses } : {}),
       });
     }
     return out;
