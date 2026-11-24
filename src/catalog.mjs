@@ -35,7 +35,7 @@ import { buildSources, isDevRow } from './sources.mjs';
 // the four consumable slots are read but never scored - see docs/MODEL.md.
 export const COMBAT_CATEGORIES = new Set(['Left', 'Right', 'Weapons']);
 
-export function buildCatalog(cdb, ctx) {
+export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
   const itemTypes = cdb.byId('itemType');
   const rarityOrder = new Map(cdb.lines('rarity').map((r, i) => [r.id, i]));
   const statGroupNames = cdb.enumValues('aptitude@atbScaling', 'statGroup').map((s) => s.toLowerCase());
@@ -278,7 +278,9 @@ export function buildCatalog(cdb, ctx) {
   let includeUnreleasedMode = false;
   function setIncludeUnreleased(v) { includeUnreleasedMode = !!v; }
   let sourcesMemo = null;
-  const sources = () => (sourcesMemo ??= buildSources(cdb));
+  // `levelFiles` (buildCatalog's third argument): level files to judge in
+  // place of the install's - a merchant a patch might add (buildSources).
+  const sources = () => (sourcesMemo ??= buildSources(cdb, levelFiles ? { levelFiles } : {}));
   /** live | unreleased | unknown, with the sentence that says why. */
   function release(item) {
     return sources().release(item.id);
@@ -306,19 +308,47 @@ export function buildCatalog(cdb, ctx) {
     return null;
   }
   // Where a piece comes from, in a few words for a table's SOURCE column: why
-  // it is held back, else the first open offer (merchant and price), else the
-  // kinds of its live sources, else "unknown".
+  // it is held back, else where the copy the table PRICES comes from, else
+  // the kinds of its live sources, else "unknown".
+  //
+  // A merchant is named first only when its copy is the one priced: a bought
+  // piece is made at its row's level (sources.mjs shopLines, read off
+  // ent.Element.getBuyTransaction@7643 ops 88-126 - inferred, the server
+  // runs the purchase), and a row that also drops is priced at the
+  // character's level. So at level 28 the Guild Merchant's 2000-Gold "Glory"
+  // is a level-4 copy beside a level-28 score: the other sources lead, and
+  // the merchant follows with the level its copy is made at. `charLevel` is
+  // the level the table prices at (unstated: no comparison, the first open
+  // offer); `rarity` is the rarity it prices - taken, and not compared until
+  // it is read whether the purchase's loot record fixes the rarity
+  // (getBuyTransaction ops 104-111 name "Rare").
   const KIND_WORDS = { loot: 'loot', 'world-loot': 'world loot', 'faction-drop': 'faction drop', craft: 'craft', row: 'given' };
   const HELD_WORDS = { unreleased: 'not obtainable', dev: 'dev/test row', nameless: 'no name, no source' };
-  function sourceLabel(item) {
+  function sourceLabel(item, { charLevel = null, rarity = null } = {}) {
     const held = withheld(item);
     if (held) return { kind: held.kind, text: HELD_WORDS[held.kind], held };
     const r = release(item);
-    const shop = r.sources.find((s) => s.kind === 'shop');
-    if (shop) {
-      const o = sources().offers(item.id).find((x) => x.merchant === shop.merchant && x.placed && x.gate.open);
-      const price = (o?.price ?? []).map((c) => `${c.amount} ${cdb.byId('item').get(c.kind)?.texts?.name ?? c.kind}`).join(' + ');
-      return { kind: 'shop', text: `${o?.name ?? 'a merchant'}${price ? `, ${price}` : ''}`, held: null };
+    const offers = r.sources.some((s) => s.kind === 'shop')
+      ? sources().offers(item.id).filter((o) => o.placed && o.gate.open && !o.shadowed) : [];
+    if (offers.length) {
+      const priceOf = (o) => (o.price ?? []).map((c) => `${c.amount} ${cdb.byId('item').get(c.kind)?.texts?.name ?? c.kind}`).join(' + ');
+      const lvl = charLevel != null ? instanceLevel(item, { charLevel }) : null;
+      // The copy priced here: any, when no level is compared; one the
+      // purchase imports with no level of its own, for a row that has none;
+      // else one made at the very level priced.
+      const priced = offers.find((o) => lvl == null || (item.level == null && o.arrives == null) || o.arrives === lvl);
+      if (priced) {
+        const price = priceOf(priced);
+        return { kind: 'shop', text: `${priced.name ?? 'a merchant'}${price ? `, ${price}` : ''}`, held: null };
+      }
+      const o = offers[0];
+      const price = priceOf(o);
+      const at = o.arrives != null ? `at level ${o.arrives}` : 'at no level of its own';
+      const others = [...new Set(r.sources.map((s) => s.kind).filter((k) => k !== 'shop'))];
+      if (others.length) {
+        return { kind: others[0], text: `${others.map((k) => KIND_WORDS[k] ?? k).join(', ')}; ${o.name ?? 'a merchant'}${price ? ` ${price}` : ''} makes it ${at} (inferred)`, held: null };
+      }
+      return { kind: 'shop', text: `${o.name ?? 'a merchant'}${price ? `, ${price}` : ''}, ${at} (inferred)`, held: null };
     }
     if (r.state === 'live') {
       const kinds = [...new Set(r.sources.map((s) => s.kind))];

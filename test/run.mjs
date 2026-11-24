@@ -15998,6 +15998,73 @@ if (on) try {
     held.map((i) => i.id).join(', ') || '(none held back for this class at the cap)');
 } catch (e) { crashed(e); }
 
+// --- a SOURCE cell and the copy it prices ------------------------------------------
+// A bought piece is made at its row's level (sources.mjs shopLines, read off
+// ent.Element.getBuyTransaction@7643 - inferred), and a row that also drops is
+// priced at the character's: at 28 the Guild Merchant's "Glory" is a level-4
+// copy beside a level-28 score. So a merchant leads the cell only when its
+// copy is the one priced.
+group('a SOURCE cell names a merchant first only when that merchant\'s copy is the one priced, and otherwise says the level the merchant makes it at');
+if (on) try {
+  const bench = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 180_000 });
+  const eng = createEngine({ quiet: true });
+  const { cat, cdb } = eng;
+  const src = cat.sources();
+  const cap = eng.ctx.consts.maxLevel;
+  const openOffers = (id) => src.offers(id).filter((o) => o.placed && o.gate.open && !o.shadowed);
+  // Every stat-bearing row an open merchant sells whose copy is made at
+  // another level than the one the cap prices it at.
+  const elsewhere = cat.items.filter((it) => (it.aptitudes.length || it.isAugment) && !cat.withheld(it) && openOffers(it.id).length
+    && !openOffers(it.id).some((o) => (it.level == null && o.arrives == null) || o.arrives === cat.instanceLevel(it, { charLevel: cap })));
+  ok('premise: an open merchant sells rows priced at the cap at another level than its copy', elsewhere.length > 0, elsewhere.map((it) => it.id).join(', '));
+  const bad = elsewhere.filter((it) => {
+    const o = openOffers(it.id)[0];
+    const t = cat.sourceLabel(it, { charLevel: cap }).text;
+    return t.startsWith(o.name) || !t.includes(o.arrives != null ? `level ${o.arrives}` : 'no level of its own');
+  });
+  ok('...each says first where the priced copy comes from, then the merchant and the level its copy is made at', bad.length === 0,
+    bad.map((it) => `${it.id}: ${cat.sourceLabel(it, { charLevel: cap }).text}`).join(' | '));
+  // ...and bench items prints that cell.
+  const shown = elsewhere.filter((it) => it.slots.includes('Slot_Weapon1'));
+  const cls = cat.classes.find((c) => shown.some((it) => it.aptitudes.includes(c.aptitude))) ?? cat.classes[0];
+  const listing = bench('items', '--class', cls.unit, '--slot', 'weapon1', '--level', String(cap));
+  const lines = listing.stdout.split('\n');
+  const mine = shown.filter((it) => it.aptitudes.includes(cls.aptitude) && lines.some((l) => l.startsWith(`${it.id} `)));
+  ok('bench items prints it so: a row the merchant makes at another level does not lead with the merchant', listing.status === 0 && mine.length > 0
+    && mine.every((it) => {
+      const l = lines.find((x) => x.startsWith(`${it.id} `));
+      const o = openOffers(it.id)[0];
+      return l.includes(`; ${o.name}`) && l.includes(`makes it at level ${o.arrives}`);
+    }), `${cls.unit}: ${mine.map((it) => lines.find((x) => x.startsWith(`${it.id} `))?.replace(/\s+/g, ' ')).join(' | ')}`);
+  // At the level the merchant's copy is made at, it is the one priced.
+  const atRow = elsewhere.find((it) => (it.level ?? 0) > 0 && cat.instanceLevel(it, { charLevel: it.level }) === it.level
+    && openOffers(it.id).some((o) => o.arrives === it.level));
+  ok('at a character level equal to the row\'s, the merchant\'s copy is the one priced and leads the cell', !!atRow
+    && cat.sourceLabel(atRow, { charLevel: atRow.level }).text.startsWith(openOffers(atRow.id).find((o) => o.arrives === atRow.level).name),
+    atRow ? `${atRow.id} at ${atRow.level}: ${cat.sourceLabel(atRow, { charLevel: atRow.level }).text}` : 'none');
+  // A row sold by a merchant and by nothing else is priced at the level the
+  // merchant makes it at, and names the merchant - a synthetic merchant
+  // selling a row with a level that nothing in the install names.
+  const lonely = cat.items.find((it) => it.aptitudes.length && (it.level ?? 0) > 0 && src.release(it.id).noSource);
+  if (lonely) {
+    const asRead = (await import('../src/sources.mjs')).readPrefabRows(cdb.meta.game, { named: src.code.paks });
+    const currency = [...cdb.byId('item').values()].find((i) => i.props?.currency);
+    const only = buildCatalog(cdb, eng.ctx, {
+      levelFiles: {
+        ...asRead,
+        rows: [...asRead.rows, {
+          sheet: 'element', row: { id: 'SynthOnlySeller', texts: { name: 'Synthetic only seller' }, props: { shop: [{ item: lonely.id, cost: [{ kind: currency.id, amount: 9 }] }] } },
+          pak: 'synthetic', file: 'Level/World/Synthetic.dat/gameplayData/synthetic.prefab', level: 'Level/World/Synthetic.dat', instanceOf: null,
+        }],
+      },
+    });
+    const item = only.itemById.get(lonely.id);
+    ok('a row a merchant alone sells is priced at the level it makes it at, and names the merchant', only.instanceLevel(item, { charLevel: cap }) === lonely.level
+      && only.sourceLabel(item, { charLevel: cap }).text.startsWith('Synthetic only seller, 9 '), `${lonely.id}: ${only.sourceLabel(item, { charLevel: cap }).text}`);
+  } else ok('premise: a stat-bearing row with a level nothing in the install names', false);
+} catch (e) { crashed(e); }
+
 // --- "no level file in this install" means every archive ------------------------
 // The prefab reader used to open three archives it named itself, so the
 // sentence was only ever proven for those three. It opens every .pak in the

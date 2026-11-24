@@ -627,9 +627,11 @@ function simGoalOf(s) {
 const DEFAULT_EXCLUDE = null;
 
 // A table's SOURCE cell (catalog.mjs sourceLabel): why the search holds the
-// row back, in the warning colour, else where it comes from.
-function sourceCell(cat, item) {
-  const s = cat.sourceLabel(item);
+// row back, in the warning colour, else where it comes from - a merchant
+// first only when its copy is the one the table prices (`opts.charLevel`,
+// the level it prices at, and `opts.rarity`).
+function sourceCell(cat, item, opts = {}) {
+  const s = cat.sourceLabel(item, opts);
   return s.held ? f.warn(s.text) : s.kind === 'unknown' ? f.dim(s.text) : s.text;
 }
 
@@ -2193,7 +2195,7 @@ const commands = {
           ? cat.infusionBonusPool(c.item).map((p) => p.replace(/Rating$/, '')).join('/') : f.dim('-')] : []),
         // Where it comes from: a merchant and its price, loot, a recipe... or
         // why the search holds it back.
-        sourceCell(cat, c.item),
+        sourceCell(cat, c.item, { charLevel: s.level, rarity: c.rarity }),
       ]), { align: [null, null, null, 'r', 'r', 'r'] }));
     if (anyRaised) {
       console.log(f.dim('\nLVL: the level an unpinned piece is priced at. "N (row n)": the row authors level n and the piece is priced at N - a weapon '
@@ -2205,7 +2207,9 @@ const commands = {
       console.log(f.dim('\nINFUSE: the ratings the piece\'s infusion bonus can roll (the ones it does not already pay).'));
     }
     console.log(f.dim('\nSOURCE: where a piece comes from - a merchant and its price, loot, world loot, a faction\'s drop, a recipe, or "given" '
-      + '(a reward or a kit). `bench shops` lists every merchant and offer.'));
+      + '(a reward or a kit). A merchant is named first only when its copy is the one priced here: a bought piece is made at its row\'s level, '
+      + 'so where the row is priced at another level the other sources lead and the merchant follows with the level it makes the piece at '
+      + '(inferred from the client\'s purchase code). `bench shops` lists every merchant and offer.'));
     if (gone.size) {
       console.log(f.warn(`\n${gone.size} row${gone.size === 1 ? '' : 's'} above ${gone.size === 1 ? 'is' : 'are'} held back, and the search does not `
         + 'offer them (--include-all does, and a --pin names one anyway):'));
@@ -2398,9 +2402,11 @@ const commands = {
         f.ratingGiven(s.engine.cat, r.item, apt, r.rarity, r.generic) ?? f.dim('-'),
         f.num(r.score, 1),
         r.delta == null ? f.dim('-') : f.signedPct(r.delta),
-        sourceCell(s.engine.cat, r.item),
+        sourceCell(s.engine.cat, r.item, { charLevel: s.level, rarity: r.rarity }),
       ]), { align: [null, null, null, 'r', null, null, null, 'r', 'r'] }));
     if (rows.length > limit) console.log(f.dim(`\n... ${rows.length - limit} more (--all to see them)`));
+    console.log(f.dim('\nSOURCE: where a piece comes from. A merchant is named first only when its copy is the one ranked here; '
+      + 'otherwise it follows the other sources with the level it makes the piece at (inferred). `bench shops` lists every offer.'));
     // A row the search would not offer is ranked only when asked for: say so.
     const held = rows.slice(0, limit).filter((r) => s.engine.cat.withheld(r.item));
     if (held.length) {
@@ -3736,7 +3742,7 @@ const commands = {
           talentPoints: s.talentPoints, allowEmpty: true, restarts,
         });
       } catch (err) {
-        rows.push({ id: c.item.id, name: c.item.name ?? c.item.id, error: err.message, source: sourceCell(s.engine.cat, c.item) });
+        rows.push({ id: c.item.id, name: c.item.name ?? c.item.id, error: err.message, source: sourceCell(s.engine.cat, c.item, { charLevel: s.level, rarity: c.rarity }) });
         continue;
       }
       const ev = res.evaluation;
@@ -3753,7 +3759,7 @@ const commands = {
         slots: pool ? `${res.loadout.skills?.Slot_Weapon1?.length ?? 0}/${pool.options?.length ?? 0}` : '',
         arsenal: res.loadout.gear.Slot_Weapon2?.item ?? null,
         gaps: (ev.throughput.unmodelled ?? []).filter((u) => u.source !== 'talent'),
-        source: sourceCell(s.engine.cat, c.item),
+        source: sourceCell(s.engine.cat, c.item, { charLevel: s.level, rarity: c.rarity }),
       });
     }
     if (process.stderr.isTTY) process.stderr.write('\r' + ' '.repeat(50) + '\r');
@@ -3797,8 +3803,10 @@ const commands = {
     }
     console.log('\n' + f.dim('CHAIN is how many links the base-attack chain has. A weapon whose kit the model\n'
       + 'cannot read scores low for a reason the GAPS column names, not because it is weak.\n'
-      + 'SOURCE is where the weapon comes from (`bench shops` lists every merchant); a row the search\n'
-      + 'holds back is ranked only under --include-all, and says why there.'));
+      + 'SOURCE is where the weapon comes from (`bench shops` lists every merchant); a merchant is named\n'
+      + 'first only when its copy is the one scored - a bought weapon is made at its row\'s level, so\n'
+      + 'otherwise it follows the other sources with the level it makes the weapon at (inferred). A row\n'
+      + 'the search holds back is ranked only under --include-all, and says why there.'));
   },
 
   // The patch-day pipeline. `bench update` diffs the install against the
