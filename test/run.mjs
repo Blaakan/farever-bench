@@ -25010,6 +25010,114 @@ if (on) try {
   near('...as its share of the fight', s?.uptime ?? NaN, 38 / 80, 1e-9);
 } catch (e) { crashed(e); }
 
+// A self-buff whose script swaps its status for a twin on a roll (`var status
+// = Skill.A; if (hasMastery(M)) { if (checkProba(p)) status = Skill.B; } ...
+// addStatus(h, status)`: Mystic Empowerment with Cosmic Singularity) is one
+// buff to the model, blended from both rows, and two ids in a capture, which
+// writes the id of the status a cast really put up. The window was read for
+// the first id alone, so every hit under the twin stood outside the buff and
+// the line printed about half the share - and the warning that blames the mix.
+group('verify: a self-buff its script swaps for a twin on a roll is followed in the window under both ids, once a hit');
+if (on) try {
+  const { bootFacts, statusHits } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  // The reader: ids followed as one. In a party both can stand at once (the
+  // script hands the status to every hero in range), and a hit is one hit.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'bench-statushits-groups-'));
+    const file = join(dir, 'pair.csv');
+    const hit = (ts) => ts + ',inflict,Hero,Dummy#1,Swing,10,0,,,affinity=Physical;hits=1;tlvl=1';
+    const on_ = (ts, s) => ts + ',status_on,Other,Hero,' + s + ',,,1,,ok=1;dur=10;refresh_dur=10';
+    writeFileSync(file, ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      on_(1000, 'A'), hit(2000), on_(3000, 'B'), hit(4000), hit(12000), hit(20000), ''].join('\n'));
+    const g = await statusHits(file, { source: 'Hero', target: 'Dummy', groups: { buff: ['A', 'B'] } });
+    ok('a hit at which either id of a group stood is one hit of the group, however many stood, and the group\'s applications are its ids\'',
+      g.hits === 4 && g.groups?.buff?.hits === 3 && g.groups.buff.applications === 2 && g.statuses.A.hits === 2 && g.statuses.B.hits === 2, JSON.stringify(g));
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const engine = createEngine({ quiet: true });
+  // Every self-buff the reader blends from a twin, by the scripts: a row that
+  // rolls (checkProba) and assigns a local another status's id, under each of
+  // its runes.
+  const found = [];
+  for (const s of engine.cdb.lines('skill')) {
+    const text = String(s.script ?? '');
+    if (!/checkProba/.test(text) || !/(?<![\w.])\w+\s*=\s*Skill\.\w+\s*;/.test(text)) continue;
+    for (const m of s.mastery ?? []) {
+      const st = engine.plan.statusesOf(s.id, { rank: 3, runes: new Set([m.id]) });
+      for (const e of st.self) {
+        const swap = st.applied.find((a) => a.status === e.status)?.site?.swap ?? null;
+        if ((e.affixes ?? []).some((a) => a.swapShare != null) || e.twins) found.push({ from: s.id, rune: m.id, entry: e, swap });
+      }
+    }
+  }
+  const said = JSON.stringify(found.map((x) => [x.from, x.rune, x.entry.status, x.entry.twins ?? null, x.swap?.to ?? null]));
+  ok('premise: the data holds a self-buff its script swaps for a twin on a roll', found.length > 0, said);
+  ok('every self-buff blended from a twin names it by the id its script swaps in, and none other names one',
+    found.every((x) => !!x.swap && JSON.stringify(x.entry.twins) === JSON.stringify([x.swap.to])), said);
+
+  // The command, on a capture of four presses whose statuses alternate the
+  // two ids, as the script's roll hands them out.
+  const b0 = found.find((x) => x.swap);
+  if (b0) {
+    const dir = mkdtempSync(join(tmpdir(), 'bench-verify-twin-'));
+    const HEADER = 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra';
+    const boot = bootFacts(dirname(requireBoot()));
+    // The class whose fight presses it.
+    const home = engine.cat.classes.map((c) => {
+      const gear = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet']
+        .map((slot) => engine.cat.candidates(slot, { aptitude: c.aptitude, charLevel: 25 })[0]).filter(Boolean);
+      const l = emptyLoadout(cat, c.unit, 25);
+      if (gear[0]) l.gear.Slot_Weapon1 = { item: gear[0].item.id, rarity: gear[0].rarity, stars: 0, level: 25 };
+      engine.plan.pruneSelection(l);
+      return { c, gear, rot: engine.plan.resolve(l, 3) };
+    }).find((x) => (x.rot.active ?? []).some((a) => a.prof.id === b0.from));
+    ok('premise: a class\'s fight presses it', !!home && !!home.rot.filler?.[0], b0.from);
+    if (home) {
+      const chainId = home.rot.filler[0].prof.id;
+      const ids = [b0.entry.status, b0.swap.to];
+      const dur = b0.entry.duration;
+      const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+      const hit = (ts) => ts + ',inflict,Tester,Dummy#3,' + chainId + ',30,0,,,affinity=Fire;hits=1;tlvl=1';
+      const rows = [
+        HEADER,
+        t0 + ',session,,,bench-probe,10,,,,probe=v10;boot_bytes=' + boot.bytes + ';boot_mtime_ms=' + Math.floor(boot.mtimeMs / 1000) * 1000,
+        (t0 + 500) + ',snap,Tester,,,,,,,level=25;key=k1',
+        ...home.gear.map((g) => (t0 + 500) + ',snap_gear,Tester,,' + g.item.id + ',,,,,upgrade=0;rarity=' + g.rarity + ';level=25'),
+        (t0 + 500) + ',snap_rune,Tester,,' + b0.rune + ',,,,,host=spec',
+      ];
+      // Each press puts up one id or the other for its whole life, ended by
+      // its off row; a chain hit every second, 15 of each 119 under the buff.
+      for (let i = 0; i < 4; i++) {
+        const c = t0 + 1000 + i * 120_000;
+        const s = ids[i % 2];
+        rows.push(c + ',press,Tester,T:Dummy#3,' + b0.from + ',,,,,kind=' + b0.from);
+        rows.push((c + 300) + ',status_on,Tester,Tester,' + s + ',,,1,,ok=1;dur=' + dur + ';refresh_dur=' + dur);
+        for (let k = 1; k <= 15; k++) rows.push(hit(c + k * 1000));
+        rows.push((c + dur * 1000 + 300) + ',status_off,,Tester,' + s + ',,,1,,reason=End');
+        rows.push((c + dur * 1000 + 300) + ',status_stacks,,Tester,' + s + ',,,0,,prev=1');
+        for (let k = 16; k <= 119; k++) rows.push(hit(c + k * 1000));
+      }
+      const log = join(dir, 'twin.csv');
+      writeFileSync(log, rows.join('\n') + '\n');
+      const bench = (...args) => spawnSync(process.execPath,
+        [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', home.c.unit, '--capture', log, '--target', 'Dummy', ...args],
+        { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
+      const run = bench('--json');
+      let j = null; try { j = JSON.parse(run.stdout); } catch { j = null; }
+      const b = j?.selfBuffs?.find((x) => x.status === b0.entry.status);
+      ok('the window\'s hits under either id are the buff\'s, each once, with both ids\' applications', run.status === 0 && b?.hits === 60 && b.of === 476
+        && b.applications === 4 && Math.abs(b.capture - 60 / 476) < 1e-12 && JSON.stringify(b.twins) === JSON.stringify([b0.swap.to]),
+      JSON.stringify(j?.selfBuffs ?? run.stderr.slice(-300)));
+      const name = engine.cdb.byId('skill').get(b0.entry.status)?.texts?.name ?? b0.entry.status;
+      const text = bench().stdout;
+      ok('...and printed so', new RegExp(`PRESSED SELF-BUFFS[^\\n]*${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} stood at 12\\.6% of the window's hits \\(60 of 476, 4 applications\\)`).test(text),
+        text.split('\n').filter((x) => /PRESSED/.test(x)).join(' | '));
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- a given window with nothing in it ---------------------------------------------
 // --since 1 --until 2 used to print a whole ledger and exit 0: the window
 // dated from the numbers typed ("1970 ... written before this boot was

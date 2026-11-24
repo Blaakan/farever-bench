@@ -2750,7 +2750,13 @@ function runFight(spec) {
     const selfSpan = (b, at) => {
       const until = upUntil(b.status);
       const s = selfSpans.get(b.status);
-      if (!s) { selfSpans.set(b.status, { status: b.status, name: b.name ?? b.status, from: b.from ?? null, start: at, until, seconds: 0, casts: 1 }); return; }
+      if (!s) {
+        // (A twin its script swaps in on a roll is this buff too, under its
+        // own id: `twins`, skills.mjs, which a capture is read for as well.)
+        selfSpans.set(b.status, { status: b.status, name: b.name ?? b.status, from: b.from ?? null, ...(b.twins?.length ? { twins: b.twins } : {}),
+          start: at, until, seconds: 0, casts: 1 });
+        return;
+      }
       s.casts++;
       if (s.until > at) { s.until = until; return; }
       s.seconds += Math.max(0, Math.min(s.until, fight) - Math.min(s.start, fight));
@@ -5465,7 +5471,7 @@ function runFight(spec) {
       }),
       // Each pressed self-buff's seconds up inside the fight (`selfSpans`).
       selfBuffs: [...selfSpans.values()].map((s) => ({
-        status: s.status, name: s.name, from: s.from, casts: s.casts,
+        status: s.status, name: s.name, from: s.from, ...(s.twins ? { twins: s.twins } : {}), casts: s.casts,
         seconds: s.seconds + Math.max(0, Math.min(s.until, fight) - Math.min(s.start, fight)),
       })),
       applyCounts: applyCounters.map((c) => c.count),
@@ -6520,7 +6526,7 @@ function runFight(spec) {
       const by = new Map();
       for (const x of totals) {
         for (const s of x.selfBuffs ?? []) {
-          const e = by.get(s.status) ?? { status: s.status, name: s.name, from: s.from, seconds: 0, casts: 0 };
+          const e = by.get(s.status) ?? { status: s.status, name: s.name, from: s.from, ...(s.twins ? { twins: s.twins } : {}), seconds: 0, casts: 0 };
           e.seconds += s.seconds / totals.length;
           e.casts += s.casts / totals.length;
           by.set(s.status, e);

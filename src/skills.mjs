@@ -9096,6 +9096,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         types,
         to: wearer,
         affixes,
+        // The twin blended in above, by its own id: a capture writes the id
+        // of the status a cast really put up, so a window holds this buff
+        // under either (bench verify follows both).
+        ...(twin ? { twins: [site.swap.to] } : {}),
         trigger,
         // A Status step authored `on: Hit` lands WITH the hit that triggers
         // it and before that hit's damage is worked out, so what it puts on

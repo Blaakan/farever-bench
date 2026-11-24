@@ -1163,6 +1163,10 @@ export async function stretches(path, { source, target = null, windows = null, g
 //   target    count only damage rows on this archetype (null: any target)
 //   windows   [{ from, to }] as `aggregate` takes them (null: the whole log)
 //   statuses  the status ids to follow
+//   groups    { <name>: [ids] } - ids followed as ONE status as well: a hit
+//             at which any of them stood is one hit of the group, however
+//             many stood (a status its script swaps for a twin on a roll is
+//             worn as either - Mystic Empowerment with Cosmic Singularity)
 //   on        'self': the actor's own statuses (applied by anyone to the
 //             actor); 'target': the statuses on the instance each hit lands
 //             on, whoever applied them - the game's own question
@@ -1189,25 +1193,31 @@ export async function stretches(path, { source, target = null, windows = null, g
 //
 // Returns { hits, any, statuses: { <id>: { hits, applications } },
 // bySkill: { <skill>: { hits, any, statuses: { <id>: hits } } } } - `any` the
-// hits at which at least one of them stood.
-export async function statusHits(path, { source, target = null, windows = null, statuses = [], on = 'self' } = {}) {
+// hits at which at least one of them stood - and, when `groups` were given,
+// groups: { <name>: { hits, applications } }, its ids' applications summed.
+export async function statusHits(path, { source, target = null, windows = null, statuses = [], groups = null, on = 'self' } = {}) {
   if (!source) throw new Error('capture: statusHits() needs a source');
   const inWindows = windowTest(windows);
-  const want = new Set(statuses);
+  const want = new Set([...statuses, ...Object.values(groups ?? {}).flat()]);
+  // status -> the names of the groups it is one of
+  const groupsOf = new Map();
+  for (const [g, ids] of Object.entries(groups ?? {})) for (const s of new Set(ids)) groupsOf.set(s, [...(groupsOf.get(s) ?? []), g]);
   // "wearer\tstatus" -> the life standing: `exp` its clock (ms, null for
   // none), and `late` the hits that landed past that clock while no row had
   // ended it - counted when its off row comes, dropped when the status is
   // applied again, a session row comes or the log ends first.
   const up = new Map();
   const out = { hits: 0, any: 0, statuses: Object.fromEntries([...want].map((s) => [s, { hits: 0, applications: 0 }])), bySkill: {} };
+  if (groups) out.groups = Object.fromEntries(Object.keys(groups).map((g) => [g, { hits: 0, applications: 0 }]));
   const seconds = (v) => { const n = num(v ?? ''); return n !== null && n > 0 ? n : null; };
   const worn = (wearer) => (on === 'target' ? wearer !== source : wearer === source);
   // One hit, counted under status `s`: as it lands, or when the row that
-  // ends a life it landed late in comes.
+  // ends a life it landed late in comes - and once under each group of it.
   const credit = (h, s) => {
     out.statuses[s].hits++;
     h.sk.statuses[s] = (h.sk.statuses[s] ?? 0) + 1;
     if (!h.any) { h.any = true; out.any++; h.sk.any++; }
+    for (const g of groupsOf.get(s) ?? []) if (!h.groups.has(g)) { h.groups.add(g); out.groups[g].hits++; }
   };
   await streamCapture(path, (r) => {
     if (r.ts === null) return;
@@ -1217,7 +1227,7 @@ export async function statusHits(path, { source, target = null, windows = null, 
       out.hits++;
       const sk = (out.bySkill[r.skill] ??= { hits: 0, any: 0, statuses: {} });
       sk.hits++;
-      const h = { sk, any: false };
+      const h = { sk, any: false, groups: new Set() };
       const wearer = on === 'target' ? r.target : source;
       for (const s of want) {
         const life = up.get(`${wearer}\t${s}`);
@@ -1234,7 +1244,10 @@ export async function statusHits(path, { source, target = null, windows = null, 
       if (x.ok === '0') return;
       const dur = seconds(x.dur);
       up.set(k, { exp: dur === null ? null : r.ts + dur * 1000, late: [] });
-      if (inWindows(r.ts) && !isInitialRow(r)) out.statuses[r.skill].applications++;
+      if (inWindows(r.ts) && !isInitialRow(r)) {
+        out.statuses[r.skill].applications++;
+        for (const g of groupsOf.get(r.skill) ?? []) out.groups[g].applications++;
+      }
       return;
     }
     const life = up.get(k);
