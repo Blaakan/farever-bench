@@ -114,6 +114,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // what makes a banked charge worth anything.
     fight: fight.seconds ?? 200,
     fights: fight.count ?? 1,
+    // With one fight, the timelines a cooldown handed back on a roll is
+    // rolled over (sim.mjs GIVE_BACK_FIGHTS when not given; 1 hands it out on
+    // a running credit).
+    giveBackFights: fight.giveBackFights,
     targets: fight.targets ?? 1,
     // How far ahead the rotation looks before choosing a cast. 0 is a plain
     // first-available priority list, which is what SimulationCraft does with an

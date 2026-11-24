@@ -46,7 +46,7 @@
 // ---------------------------------------------------------------------------
 
 import { budget, resistForReduction, damageReduction } from './model.mjs';
-import { simulate } from './sim.mjs';
+import { simulate, GIVE_BACK_FIGHTS } from './sim.mjs';
 import { enclosingBlock } from './skills.mjs';
 import { buildSources } from './sources.mjs';
 import { addRateProvenance } from './rate-record.mjs';
@@ -4705,6 +4705,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // ...and what a press lands only where another control stands.
       ccIfOnFoe: opts.ccIfOnFoe ?? null,
       fights: opts.fights ?? 1,
+      // A cooldown the game hands back on a roll is rolled over this many
+      // timelines when the fight is not (sim.mjs, "THE COOLDOWNS HANDED BACK
+      // ON A ROLL"); a build that holds none is played once.
+      giveBackFights: opts.giveBackFights ?? GIVE_BACK_FIGHTS,
       lookahead: opts.lookahead ?? 0,
       seed: opts.seed ?? 0x9e3779b9,
       // An authored rotation, when one is being tested rather than derived.
@@ -7354,7 +7358,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
     { severity: 'assumption', what: 'the deterministic fight thins a rolled application to whole ones on a credit that starts at zero each fight, so a short fight lands fewer than its rate',
       why: 'With fights = 1 a proc is priced at its expected rate by a running credit of the chance of each ' +
            'event, the status applied each time the credit reaches one (sim.mjs `put` and the channels that ' +
-           'feed it; a cooldown mutation and a foe\'s stacks the same way). The credit starts at zero, so a ' +
+           'feed it; a foe\'s stacks the same way, and a cooldown handed back at a certainty - one handed ' +
+           'back at a chance is rolled instead, the entry after this one). The credit starts at zero, so a ' +
            'fight hands out the floor of what it expects - on average half an application a channel short, ' +
            'and each one later than the mean. Over a 200 s fight that is one application in the fight; over ' +
            'a 28 s sitting it is not. MEASURED 2026-10-13 (Rogue, the 30 sittings of the ten steps that hold ' +
@@ -7363,6 +7368,42 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'hands out 80, -13%; the replay\'s ticks read 12.9 against 17.0 per 100 s. NOT CHANGED: a credit ' +
            'that started at one half would hand out the nearest count instead of the floor, and would move ' +
            'every rolled line of every class a little; --fights <n> rolls them for real.' },
+    { severity: 'assumption', what: `a cooldown handed back at a chance is rolled over ${GIVE_BACK_FIGHTS} timelines of the one fight, not handed out evenly spaced - evenly spaced read the default Mage 2.9% over what rolled fights land, the Warrior 7.7%`,
+      why: 'THE RULE: a cooldown a talent, a weapon or a status hands back at a chance is a roll the game ' +
+           'makes at every event, each one its own - script.ScriptBase.checkProba@6819 is ' +
+           '`Math.random() < chance` (ops 0-1); Nimble Fingers rolls it on every swing and finisher ' +
+           '(Mage_Talent_NimbleFingers.onSkillProc@47700 op 13) and hands every weapon skill its half second ' +
+           'off that one roll (SkillScript.forAllWeaponSkills@7095, op 25), Temporal Compression on every ' +
+           'Spark spend (Mage_Talent_TemporalCompression.onOwnerConsumeResource@47687 ops 13, 25), Prosecutor ' +
+           'on every critical swing or finisher (Priest_Talent_Prosecutor.onInflictDamage@47574 ops 1, 30, ' +
+           '41), and Wild Whirlwind (Martyr of Enripit) takes its own time ' +
+           'back on every damage instance that crits from rank 3 - a crit is a roll of each instance too. ' +
+           'Handed out whole on a running credit (the entry before this one), they came EVENLY SPACED, and ' +
+           'evenly spaced is not their mean: rolled, they come in bunches and gaps, the skills they make ' +
+           'ready come ready together and wait on each other and on what the order presses first, and the ' +
+           'same seconds buy a different number of presses. Which way it reads depends on the build; a ' +
+           'fraction at every event (the chance x the seconds) is no answer either, because what the bunches ' +
+           'cost is the fight\'s answer to the spread of the rolls and not to their mean. SO: a deterministic ' +
+           `fight of a build that holds one is played ${GIVE_BACK_FIGHTS} times, each timeline rolling those ` +
+           'give-backs and nothing else (every other chance stays at its expected rate), and its figure is ' +
+           'their mean (sim.mjs "THE COOLDOWNS HANDED BACK ON A ROLL"; the sheet says so on its fight line). ' +
+           'Each give-back rolls off a stream of its own seeded by what it is and the fight\'s seed, so two ' +
+           'builds compared are dealt the same rolls, and the timelines share each roll out between them ' +
+           'evenly. A build that holds none is played once, as before. MEASURED on build 26790459 against ' +
+           'the bench\'s own 200 rolled fights, on the default search builds of the merged October wave ' +
+           '(named boss, rank 3, 200 s): at 60 frames a second the Mage read 905.3 and reads 880.6 (rolled ' +
+           '879.5), the Priest 1,092.4 and 1,058.1 (1,059.4), the Warrior 1,551.9 and 1,410.5 (1,440.6); ' +
+           'over ten frame rates from 50 to 144 the one fight stood +1.75% over the rolled mean on the Mage ' +
+           'and stands +0.35% (the same build without the two talents +0.37%, the rest of the fight\'s ' +
+           'rates), the Priest +0.82% and +0.34%, the Warrior +1.06% and +0.17%, and frame rate by frame ' +
+           'rate the root mean square of the gap fell from 2.1% to 0.4% (Mage), 1.7% to 0.6% (Priest) and ' +
+           '3.9% to 1.3% (Warrior). What two points are worth, over the same ten: Nimble Fingers 44.7 and ' +
+           'now 37.5 a second (rolled 33.9), Temporal Compression 92.9 and 83.7 (84.8). WHAT IT COSTS: an ' +
+           'evaluation of such a build about 2.4 times one fight (the Mage 22 ms against 53 at --lookahead ' +
+           '0, 78 against 199 at 8); and the mean of the timelines is itself an estimate - the Warrior\'s ' +
+           'scatter between them is up to 6% of its figure (one standard deviation), so at one frame rate ' +
+           'it reads within about 2% of the rolled mean where one timeline read up to 7.7% off. --fights ' +
+           '<n> rolls every die for real.' },
   ];
   // Whose figures the RATE entry quotes, said as the audit is built: they are
   // a count by tools/rate-ledger.mjs, recorded with the tree and install it was

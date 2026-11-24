@@ -189,6 +189,10 @@ function splitOf(s, damage, rolls) {
  *                      // it was handed. See "CROWD CONTROL ON THE FOE".
  *   fight,             // seconds
  *   fights,            // how many to roll; 1 = deterministic expected value
+ *   giveBackFights,    // with fights = 1, the timelines a cooldown handed
+ *                      // back on a roll is rolled over, everything else at
+ *                      // its rate (default 1: on a running credit; the
+ *                      // engine passes GIVE_BACK_FIGHTS)
  *   seed,
  * }
  */
@@ -408,6 +412,38 @@ export function simulate(spec) {
 // the game's.
 export const LANDER_WAYS = 8;
 
+// How many timelines the engine's fight plays a build in when it holds a
+// cooldown the game hands back on a roll (`giveBackFights`, and "THE
+// COOLDOWNS HANDED BACK ON A ROLL" in `runFight`). A budget of fights, not a
+// number of the game's: what it buys is the error of the mean, measured on
+// the default Mage of build 26790459 in the audit's entry on it.
+export const GIVE_BACK_FIGHTS = 8;
+
+// The die those timelines roll the give-backs on, and nothing else. One
+// stream of uniforms per give-back (`key`: what it is - a group of mutations
+// that one roll serves is one key), seeded by the key and the fight's seed,
+// so the i-th roll of a give-back is the same number in every build the bench
+// compares (common random numbers: two builds are dealt the same luck).
+// Timeline k of K reads every roll moved on by k/K, mod 1: each timeline
+// alone is a run of independent uniform rolls, as the game's are, and the K
+// of them share every roll's chance out as evenly as K allows (rotation
+// sampling), so their mean is not also at the mercy of how many fired.
+function giveBackDie(seed, k, K) {
+  const streams = new Map();
+  const shift = k / K;
+  return (key) => {
+    let s = streams.get(key);
+    if (!s) {
+      let h = 2166136261;
+      for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619) >>> 0;
+      s = rng((h ^ seed) >>> 0);
+      streams.set(key, s);
+    }
+    const u = s() + shift;
+    return u >= 1 ? u - 1 : u;
+  };
+}
+
 function runFight(spec) {
   const {
     rotation, cast, dotOutput, rollCrit = null, cooldownMult = 1, weaponSkillRefund = 0, fight = 200, fights = 1,
@@ -429,6 +465,12 @@ function runFight(spec) {
     // profile's own (two frames at --fps, 0.1s on the authored clock - see
     // HOLD_FLOOR in damage.mjs); 0.05s is only for a caller with no clock.
     holdFloor = 0.05,
+    // With fights = 1, how many timelines a build that holds a cooldown the
+    // game hands back on a roll is played in, those rolls rolled and every
+    // other chance at its expected rate (see "THE COOLDOWNS HANDED BACK ON A
+    // ROLL" below). 1 hands them out whole on a running credit, which reads
+    // high; the engine passes GIVE_BACK_FIGHTS.
+    giveBackFights = 1,
   } = spec;
   // The objective the derived player maximises - see `goalWeights`.
   const [wDmg, wHeal, wShield] = goalWeights(goal);
@@ -1535,11 +1577,17 @@ function runFight(spec) {
 
   // Cooldown mutations: "reset Bonethrow when Tear crits". Resolved to the
   // active they mutate; one whose target is not in the rotation is inert.
-  // Deterministic runs thin the applications the way `put` thins a proc dot -
-  // a 30%-per-combo reset fires once every ~3.3 combos, never "30% of a
-  // reset" - and rolled runs roll.
+  // A deterministic run played once thins the applications the way `put`
+  // thins a proc dot - a 30%-per-combo reset fires once every ~3.3 combos,
+  // never "30% of a reset"; the engine's deterministic run rolls the ones
+  // that come at a chance over `giveBackFights` timelines instead (`rollKey`
+  // names a mutation's own die there - its group's, where one roll serves a
+  // group), and rolled runs roll.
   const cdMutations = (rotation.cdMutations ?? [])
-    .map((m) => ({ ...m, targetIdx: actives.findIndex((a) => a.prof.id === m.target), credit: 0 }))
+    .map((m) => ({
+      ...m, targetIdx: actives.findIndex((a) => a.prof.id === m.target), credit: 0,
+      rollKey: m.group ?? `${m.host}>${m.target}:${m.on}:${m.of ?? ''}:${m.per ?? ''}:${m.kind}`,
+    }))
     .filter((m) => m.targetIdx >= 0);
   // A WINDOW ON ANOTHER SKILL'S COOLDOWN (skills.mjs `cooldownWindowOf`, with
   // the reads and the rows): the host's press puts a status on the hero
@@ -1834,7 +1882,10 @@ function runFight(spec) {
     return total;
   }
 
-  function runOne(rand) {
+  // `back`: in a deterministic fight played over several timelines, the die
+  // its cooldowns handed back on a roll are rolled on (`giveBackDie`), and
+  // nothing else; null hands them out on the credit.
+  function runOne(rand, back = null) {
     // Crit is a die like any other, and until this it was the one die the
     // repeated fight did not throw: procs rolled, the ±10% swing band rolled,
     // and crit stayed at its expectation - so a build whose entire damage
@@ -2100,7 +2151,8 @@ function runFight(spec) {
     // feeds, and cooldown its owner earns back per damage instance (Noxious
     // Stratagem: a roll per hit of the status for seconds off every weapon
     // skill still on cooldown - reduceWeaponsCooldown). Expectation-priced in
-    // the deterministic fight, rolled when the fight is.
+    // a deterministic fight played once, rolled when the fight is - and on
+    // the give-back die when the deterministic fight plays its timelines.
     const afterStatusHit = (d, at, stepId = null) => {
       const sr = d.stackRider;
       if (sr && (sr.fedByStep == null || sr.fedByStep === stepId)) {
@@ -2108,8 +2160,11 @@ function runFight(spec) {
         const held = cur && cur.expires >= at ? cur.stacks : 0;
         stackOn.set(d, { stacks: Math.min(sr.cap, held + 1), expires: at + sr.duration });
       }
-      for (const r of d.cooldownRiders ?? []) {
-        const give = rand ? (rand() < r.chance ? r.seconds : 0) : r.chance * r.seconds;
+      for (let j = 0; j < (d.cooldownRiders ?? []).length; j++) {
+        const r = d.cooldownRiders[j];
+        const give = rand ? (rand() < r.chance ? r.seconds : 0)
+          : back && r.chance < 1 ? (back(`${d.status}#cooldown${j}`) < r.chance ? r.seconds : 0)
+            : r.chance * r.seconds;
         if (!(give > 0)) continue;
         for (let i = 0; i < actives.length; i++) {
           if (!weaponSkillIds.has(actives[i].prof.id)) continue;
@@ -3362,6 +3417,7 @@ function runFight(spec) {
         let fire = 0;
         if (mu.group && groupFire.has(mu.group)) fire = groupFire.get(mu.group);
         else if (rand) fire = rand() < p ? 1 : 0;
+        else if (back && p < 1) fire = back(mu.rollKey) < p ? 1 : 0;
         else { mu.credit += p; if (mu.credit >= 1 - 1e-12) { mu.credit = Math.max(0, mu.credit - 1); fire = 1; } }
         if (mu.group && !groupFire.has(mu.group)) groupFire.set(mu.group, fire);
         if (!fire || mu.targetIdx === except) continue;
@@ -3934,8 +3990,15 @@ function runFight(spec) {
         if (mu.group && groupFire.has(mu.group)) fire = groupFire.get(mu.group);
         else if (perHit && mu.kind !== 'reset') {
           if (rand) { for (let i = 0; i < Math.round(n); i++) if (rand() < q) fire++; }
-          else { mu.credit += p; fire = Math.floor(mu.credit); mu.credit -= fire; }
+          else if (back && q < 1) {
+            // (A part instance rolls at its part of the chance, so the
+            // expectation stays q x n.)
+            const whole = Math.floor(n);
+            for (let i = 0; i < whole; i++) if (back(mu.rollKey) < q) fire++;
+            if (n > whole && back(mu.rollKey) < q * (n - whole)) fire++;
+          } else { mu.credit += p; fire = Math.floor(mu.credit); mu.credit -= fire; }
         } else if (rand) fire = rand() < p ? 1 : 0;
+        else if (back && p < 1) fire = back(mu.rollKey) < p ? 1 : 0;
         else { mu.credit += p; if (mu.credit >= 1) { mu.credit -= 1; fire = 1; } }
         if (mu.group && !groupFire.has(mu.group)) groupFire.set(mu.group, fire);
         if (!fire) continue;
@@ -5555,15 +5618,69 @@ function runFight(spec) {
   // of the two is a lower bound on what a player can get, and the lower one
   // never was. It is also what a SimulationCraft user does by hand when they
   // A/B two action lists. `rotationSearched` reports which won.
-  const rolls = Math.max(1, fights | 0);
-  const rand = rolls > 1 ? rng(seed) : null;
+  //
+  // THE COOLDOWNS HANDED BACK ON A ROLL. A cooldown a talent, a weapon or a
+  // status hands back at a chance - a mutation whose event comes with one
+  // under 1 (Nimble Fingers' 15% a swing or finisher, half a second off every
+  // weapon skill on one roll; Temporal Compression's 4% a Spark point spent;
+  // Prosecutor's 15% a critical hit, a second off Judgment; a reset behind a
+  // crit) and a status's own (`cooldownRiders`) - is a roll the game makes at
+  // every event, each one its own: ScriptBase.checkProba@6819 is
+  // `Math.random() < chance` (ops 0-1). Handed out whole on a running credit,
+  // as a fight played once hands them, they come EVENLY SPACED, and evenly
+  // spaced is not their mean. Rolled, as many come in bunches and gaps, the
+  // skills they make ready come ready together and wait on each other and on
+  // the presses the order puts first, and the same seconds buy a different
+  // number of presses: on the default Mage of build 26790459 at 60 frames a
+  // second Blinding Light was pressed 31 times where 200 rolled fights press
+  // it 27.7, Twin Claws 79 where they press 77.1, and the build read 905.3
+  // where they average 879.5 - over ten frame rates +1.75%, of which the two
+  // talents' give-backs were 1.38 points, and the worth of Nimble Fingers'
+  // two points 44.7 where rolled fights make it 33.9. Which way it reads
+  // depends on the build (one weapon skill a quarter of the swings hand two
+  // seconds reads 8% UNDER - the suite has it). Handing back the fraction at
+  // every event instead (p x the seconds) still read the Mage +1.27% (914.1 at
+  // 60): no one timeline carries the expectation, because what the bunches
+  // cost is the fight's answer to the spread of the rolls and not to their
+  // mean.
+  // So a deterministic fight (fights = 1) of a build that holds such a
+  // give-back is played `giveBackFights` times, each timeline rolling those
+  // give-backs on `giveBackDie` - and nothing else: every other chance stays
+  // at its expected rate, as before - and its figure is their mean, summed
+  // and divided exactly as the rolled fights below are. A build that holds
+  // none is played once. `fights` stays 1 in what it returns, and
+  // `giveBack` says how many timelines it was and their spread.
+  const rolledFights = Math.max(1, fights | 0);
+  const rand = rolledFights > 1 ? rng(seed) : null;
+  const backRolls = (mu) => mu.on !== 'conduit'
+    && (mu.chance < 1 || mu.critGated || mu.on === 'magic-crit' || (mu.on === 'spend' && mu.perPoint < 1));
+  const backsHeld = cdMutations.filter(backRolls);
+  const backRiders = dots.filter((d) => (d.cooldownRiders ?? []).some((r) => r.chance < 1));
+  const backs = !rand && giveBackFights > 1 && (backsHeld.length || backRiders.length) ? Math.floor(giveBackFights) : 1;
+  const rolls = rand ? rolledFights : backs;
+  // How many of them rolled every die: what a line's crit halves ask.
+  const fightsRolled = rand ? rolls : 1;
+  // A line's crit halves (`splitOf`) are a deterministic fight's: over the
+  // timelines they are summed like everything else, and averaged after.
+  const splitSum = backs > 1 ? new Map() : null;
+  const splitLost = backs > 1 ? new Set() : null;
   const totals = [];
   let last = null;
   const acc = { active: new Map(), filler: new Map(), dot: new Map(), trig: new Map(), pool: new Map(), pet: new Map(), extended: new Map(), windows: new Map() };
   for (const link of chain) link.total = { damage: 0, heal: 0, shield: 0, hits: 0, fires: 0 };
   for (let i = 0; i < rolls; i++) {
     for (const link of chain) { link.damage = 0; link.heal = 0; link.shield = 0; link.hits = 0; link.fires = 0; link.split = null; }
-    last = runOne(rand);
+    last = runOne(rand, backs > 1 ? giveBackDie(seed, i, backs) : null);
+    if (splitSum) {
+      for (const s of [...actives, ...dots, ...triggers, ...chain]) {
+        if (s.split) {
+          const e = splitSum.get(s) ?? { ncDamage: 0, ncHits: 0, cDamage: 0, cHits: 0 };
+          for (const k of Object.keys(e)) e[k] += s.split[k] ?? 0;
+          splitSum.set(s, e);
+        }
+        if (s.splitUnknown) splitLost.add(s);
+      }
+    }
     for (const [status, n] of last.chargeExtends ?? []) acc.extended.set(status, (acc.extended.get(status) ?? 0) + n);
     for (const [host, pg] of last.pressGiven ?? []) {
       const e = (acc.pressGiven ??= new Map()).get(host) ?? { charges: 0, seconds: 0, conduit: 0 };
@@ -5699,6 +5816,13 @@ function runFight(spec) {
     }
     totals.push({ damage, heal, shield, ...last });
   }
+  if (splitSum) {
+    for (const s of [...actives, ...dots, ...triggers, ...chain]) {
+      const e = splitSum.get(s);
+      s.split = e ? Object.fromEntries(Object.entries(e).map(([k, v]) => [k, v / rolls])) : null;
+      if (splitLost.has(s)) s.splitUnknown = true;
+    }
+  }
 
   const mean = (pick) => totals.reduce((s, x) => s + pick(x), 0) / totals.length;
   const sd = (pick) => {
@@ -5733,7 +5857,7 @@ function runFight(spec) {
       // Two riders on one line: the decomposition is theirs together or not
       // at all.
       {
-        const mine = splitOf(g, (e.damage ?? 0) / rolls, rolls).split;
+        const mine = splitOf(g, (e.damage ?? 0) / rolls, fightsRolled).split;
         if (prior.split && mine) for (const k of Object.keys(mine)) prior.split[k] += mine[k];
         else delete prior.split;
       }
@@ -5774,7 +5898,7 @@ function runFight(spec) {
         shield: (e.shield ?? 0) / rolls,
       },
       hits: fires * ((g.out?.hits ?? 0) || 1),
-      ...splitOf(g, (e.damage ?? 0) / rolls, rolls),
+      ...splitOf(g, (e.damage ?? 0) / rolls, fightsRolled),
     });
   }
 
@@ -5800,7 +5924,7 @@ function runFight(spec) {
       // than one, and that is what a meter counts and what the capture logs a
       // row for.
       hits: (e.hits ?? 0) / rolls,
-      ...splitOf(a, e.damage / rolls, rolls),
+      ...splitOf(a, e.damage / rolls, fightsRolled),
       interval: elapsed / casts, share: (casts * a.occupancy - e.saved / rolls + (e.heldPast ?? 0) / rolls) / elapsed,
       casts,
       // A press that spent a bank on top of its own spin says how much.
@@ -6170,7 +6294,7 @@ function runFight(spec) {
       hits: (out.hits ?? 1) * crits,
       interval: elapsed / crits, share: 0,
       postHoc: true,
-      ...(rolls === 1 ? { split: tally.split } : {}),
+      ...(fightsRolled === 1 ? { split: tally.split } : {}),
       why: `its ${u.critStep.stepId} step, once per critical hit of your own while its ${u.every}s cooldown runs - `
         + `${+crits.toFixed(1)} of them in this fight (a summon's critical hit plays none); `
         + `${+fires.toFixed(1)} presses spent the cooldown, each for +${Math.round(u.amount * 100)}% in its ${u.bracketRoot} bracket`,
@@ -6192,7 +6316,7 @@ function runFight(spec) {
     const hits = e.hits / rolls;
     // The swings' crit halves, when every swing was priced with one die.
     const tally = {};
-    if (rolls === 1 && e.critRoll && e.damage > 0) splitTally(tally, { damage: e.damage, critRoll: e.critRoll }, 1, 1, hits);
+    if (fightsRolled === 1 && e.critRoll && e.damage > 0) splitTally(tally, { damage: e.damage / rolls, critRoll: e.critRoll }, 1, 1, hits);
     lines.push({
       id: `${from}#pets`, name: `${e.prof?.name ?? e.unit} (summon)`, kind: 'summon', source: from,
       perCast: { damage: hits > 0 ? (e.damage / rolls) / hits : 0, heal: 0, shield: 0 },
@@ -6275,7 +6399,7 @@ function runFight(spec) {
         },
         total: { damage: dmg, heal, shield },
         hits: (link.total?.hits ?? 0) / rolls,
-        ...splitOf(link, dmg, rolls),
+        ...splitOf(link, dmg, fightsRolled),
         interval: fires > 0 ? elapsed / (fires / rolls) : chainTime,
         share: (link.prof.occupancy * (fires / rolls)) / elapsed,
         chainLink: true,
@@ -6333,7 +6457,7 @@ function runFight(spec) {
       // fight - so the two agree here by construction.
       total: { damage: e.damage / rolls, heal: e.heal / rolls, shield: 0 },
       hits: ticks,   // a tick IS the damage event
-      ...(d.splitUnknown ? {} : splitOf(d, e.damage / rolls, rolls)),
+      ...(d.splitUnknown ? {} : splitOf(d, e.damage / rolls, fightsRolled)),
       interval: elapsed, share: 0,
       why: `${ticks.toFixed(0)} ticks of ${perTick.toFixed(0)}${healsOnly ? ' healing' : ''} every ${d.tick}s from ${d.fromName}`
         // One that a shield set on you applies says so: that is its rate.
@@ -6457,7 +6581,18 @@ function runFight(spec) {
     dps: (mean((x) => x.damage) + extra.damage) / elapsed,
     hps: (mean((x) => x.heal) + extra.heal) / elapsed,
     sps: (mean((x) => x.shield) + extra.shield) / elapsed,
-    dpsSd: sd((x) => x.damage) / elapsed,
+    // The spread of the rolled fights; the timelines a deterministic fight
+    // rolls its give-backs over are not one (`giveBack.sd` is theirs).
+    dpsSd: rand ? sd((x) => x.damage) / elapsed : 0,
+    // ...and those timelines, when it played them: how many, their spread
+    // and what they rolled (see "THE COOLDOWNS HANDED BACK ON A ROLL").
+    giveBack: backs > 1 ? {
+      fights: backs, sd: sd((x) => x.damage) / elapsed,
+      rolled: [...new Set([
+        ...backsHeld.map((mu) => mu.host),
+        ...backRiders.flatMap((d) => d.cooldownRiders.filter((r) => r.chance < 1).map((r) => r.from ?? d.status)),
+      ])],
+    } : null,
     busy,
     idle,
     fillerShare: fillerTime / elapsed,
@@ -6488,7 +6623,7 @@ function runFight(spec) {
     // leaves the chain unused, and saying "the cooldowns fill the whole clock"
     // beside "100% idle" is a contradiction on one screen.
     oversubscribed: chain.length > 0 && fillerTime <= 0 && idle <= 1e-9,
-    fight, fights: rolls, elapsed,
+    fight, fights: fightsRolled, elapsed,
     // The next-weapon-skill register, with how often this fight spent it - a
     // register nothing ever arms is the difference between "scored" and
     // "scored at zero", and the plan has to be able to tell the two apart.
