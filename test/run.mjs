@@ -25140,6 +25140,36 @@ if (on) try {
   const s = (fightOf({ on: 'weapon-skill-charge', amount: 1 }).selfBuffs ?? []).find((x) => x.status === 'Emp');
   near('a self-buff a returning weapon-skill charge lengthens is reported for the life the fight held: 0-18 s and 40-60 s of 80', s?.seconds ?? NaN, 38, 1e-9);
   near('...as its share of the fight', s?.uptime ?? NaN, 38 / 80, 1e-9);
+  // ...and a press inside a life the fight lengthened past it sets the fight's
+  // clock for the status back to the row's life from the press (`upSelf`,
+  // setUp), where the report goes too: a 4 s buff on a 6 s cooldown, a second
+  // more each time a 0.5 s weapon skill gets its charge back, the weapon skill
+  // pressed only before 5 s. Nine charges back under it bank it to 13 s; the
+  // press at 6 s sets it to 10 and it falls there, then stands 12-16, 18-22
+  // and 24-28 s of 30: 22 s. Kept at the longer of the two clocks, the report
+  // ran the first life to 13 s and on into the next press: 24 s.
+  {
+    const clock = [];
+    const buff = { status: 'Emp', name: 'Emp', from: 'E', duration: 4, affixes: [], extendOn: { on: 'weapon-skill-charge', amount: 1 } };
+    const r = simulate({
+      rotation: { active: [
+        { prof: P('E', 6, 'ClassSkill'), source: 't', applies: { self: [buff], target: [] } },
+        { prof: P('W', 0.5, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } }],
+      filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30, timedBuffs: [buff],
+      policy: ({ ready, t, buffs }) => {
+        clock.push([t, Math.max(-1, ...[...buffs].filter(([b]) => b.status === 'Emp').map(([, exp]) => exp))]);
+        return ready.includes(0) ? 0 : t < 5 && ready.includes(1) ? 1 : -1;
+      },
+    });
+    const at = (x) => clock.find(([t]) => Math.abs(t - x) < 1e-9)?.[1];
+    ok('premise: the fight\'s clock for the buff stood at 13 s when it was pressed again at 6 s, and at 6 + 4 after', at(6) === 13 && at(6.5) === 10,
+      JSON.stringify(clock));
+    const s2 = (r.selfBuffs ?? []).find((x) => x.status === 'Emp');
+    near('a self-buff pressed again inside a life the fight lengthened past the press is reported to where the press set the fight\'s clock: 0-10, 12-16, 18-22 and 24-28 s of 30',
+      s2?.seconds ?? NaN, 22, 1e-9);
+  }
 } catch (e) { crashed(e); }
 
 // A self-buff whose script swaps its status for a twin on a roll (`var status
