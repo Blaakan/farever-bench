@@ -1611,12 +1611,24 @@ export function readAs({ store, sheet, path, target }) {
 // 26790459, whose getShopItems takes the item row's level instead - and a NEW
 // one is a price, a limit or a condition a purchase may now be held to.
 const OFFER_COLUMNS_READ = {
+  // The merchant ROW's own shop columns, read on build 26790459: its lines and
+  // its shop list (ent.Element.getShopItems@7660), its price multiplier
+  // (ent.Element.getSellPriceMultiplier@7662), and whether the merchant window
+  // hides what the hero has no aptitude for (ui.win.ShopComp.init@33232 ops
+  // 36-72, through $HItem.hasUnitAptitude@21152 - the list shown, not what a
+  // purchase is held to). A new one beside them - a currency, a stock limit,
+  // a discount - may hold every line of the merchant to something. Only the
+  // row's columns named for its shop are kept (ROW_SHOP_COLUMN): the row holds
+  // an NPC, dialogs, loot and much else besides, which are not offers.
+  'element@props': ['shop', 'shopList', 'shopPriceMultiplier', 'shopHideUnusable'],
   'element@props@shop': ['item', 'lootTable', 'amount', 'cost', 'conds'],
   'element@props@shop@cost': ['kind', 'amount'],
   'element@props@shop@conds': ['reputation'],
   'element@props@shop@conds@reputation': ['faction', 'level'],
   'element@props@shopList': ['lootTable'],
 };
+const ROW_SHEET = 'element@props';
+const ROW_SHOP_COLUMN = /^shop/;
 
 // Rows whose id reads like a developer's scratch entry. They ship in data.cdb
 // like everything else and, unflagged, become candidates the optimiser offers.
@@ -1697,16 +1709,20 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null, code:
     refs: s.refs, ids: s.ids.size, holderSheet: s.holderSheet,
   })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   // The schema of every sheet an offer's columns sit in, nested ones too, and
-  // which of their columns the shop reader leaves unread.
+  // which of their columns the shop reader leaves unread - and the merchant
+  // row's own shop columns (only those: see OFFER_COLUMNS_READ).
   const offerSheets = new Set(Object.keys(OFFER_COLUMNS_READ));
   for (const s of shapes) if (s.readAs === 'offer' || (s.readAs === 'price' && s.store === 'prefab' && s.sheet === 'element')) if (s.holderSheet) offerSheets.add(s.holderSheet);
+  offerSheets.delete(ROW_SHEET);
   const offerColumns = {};
   for (const [name, sheet] of cdb.sheets) {
-    if (![...offerSheets].some((o) => name === o || name.startsWith(`${o}@`))) continue;
+    const row = name === ROW_SHEET;
+    if (!row && ![...offerSheets].some((o) => name === o || name.startsWith(`${o}@`))) continue;
     const read = new Set(OFFER_COLUMNS_READ[name] ?? []);
+    const columns = (sheet.columns ?? []).filter((c) => !row || ROW_SHOP_COLUMN.test(c.name));
     offerColumns[name] = {
-      cols: (sheet.columns ?? []).map((c) => `${c.name}:${c.typeStr ?? ''}${c.structRef ? `<${c.structRef}` : ''}`).join(' '),
-      unread: (sheet.columns ?? []).map((c) => c.name).filter((c) => !read.has(c)),
+      cols: columns.map((c) => `${c.name}:${c.typeStr ?? ''}${c.structRef ? `<${c.structRef}` : ''}`).join(' '),
+      unread: columns.map((c) => c.name).filter((c) => !read.has(c)),
     };
   }
   const offers = src.offers().map((s) => ({
@@ -1809,10 +1825,12 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null, code:
 // (what moved would be the reader, not the game). 2: custom-type and
 // dynamic columns are walked too (a v1 record would read their shapes as
 // new), an offer's hash holds ids and numbers only, each offer is marked
-// (below) with the currencies it asks for, and the premium read is kept. A
+// (below) with the currencies it asks for, and the premium read is kept. 3:
+// the merchant row's own shop columns are in `offerColumns` (a v2 record
+// would read them as a new sheet). A
 // record (acquisitionRecord, `bench shops --json`) carries the version of the
 // reader that wrote it; one with none was written by the first.
-const ACQUISITION_VERSION = 2;
+const ACQUISITION_VERSION = 3;
 export function acquisitionPrint(rec) {
   if (!rec) return null;
   const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));

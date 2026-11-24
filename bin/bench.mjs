@@ -685,7 +685,9 @@ function acquisitionLines(ad, cdb) {
     + (ad.levels ? '' : f.dim('  (one side read no level files: only the data\'s own shapes are compared)')));
   for (const k of ad.shapes.added) console.log(`    + ${k}`);
   for (const k of ad.shapes.removed) console.log(`    - ${k}`);
-  for (const k of [...ad.offerColumns.added, ...ad.offerColumns.changed, ...ad.offerColumns.removed]) console.log(`    ~ ${k}  (a merchant's line changed shape)`);
+  for (const k of [...ad.offerColumns.added, ...ad.offerColumns.changed, ...ad.offerColumns.removed]) {
+    console.log(`    ~ ${k}  (${k === 'element@props' ? 'a merchant\'s row changed its shop columns' : 'a merchant\'s line changed shape'})`);
+  }
   // The rest by name, a line each - the work list's text is cut, and these
   // are what the search offers.
   const m = ad.merchants;

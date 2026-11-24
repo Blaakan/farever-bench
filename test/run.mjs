@@ -15919,6 +15919,15 @@ if (on) try {
     ok('the columns of a merchant\'s line the client\'s shop code reads are its own, and the rest are named', Object.keys(rec.offerColumns).includes('element@props@shop')
       && rec.offerColumns['element@props@shop'].unread.every((c) => !['item', 'lootTable', 'amount', 'cost', 'conds'].includes(c)),
       JSON.stringify(rec.offerColumns['element@props@shop']));
+    // ...and the merchant ROW's own shop columns - its lines, its shop list,
+    // its price multiplier (getSellPriceMultiplier@7662), whether the window
+    // hides what the hero cannot use (ui.win.ShopComp.init@33232) - and none
+    // of the row's other columns (its NPC, its dialogs): taken off the schema.
+    const rowShop = (cdb.sheets.get('element@props')?.columns ?? []).filter((c) => /^shop/.test(c.name)).map((c) => c.name);
+    const rowCols = rec.offerColumns['element@props'];
+    ok('the merchant row\'s own shop columns are recorded too - every column named for its shop and no other, the ones the client reads not called unread',
+      rowShop.length > 0 && !!rowCols && JSON.stringify(rowCols.cols.split(' ').map((c) => c.split(':')[0])) === JSON.stringify(rowShop)
+        && rowCols.unread.every((c) => !['shop', 'shopList', 'shopPriceMultiplier', 'shopHideUnusable'].includes(c)), `${rowShop.join(' ')} | ${JSON.stringify(rowCols)}`);
 
     // THE PREMIUM CURRENCY.
     const premium = rec.currencies.filter((c) => c.premium);
@@ -23176,6 +23185,30 @@ if (on) try {
   cols.offerColumns['element@props@shop'] += ' limit:3?';
   const cw = workOf(cols).find((w) => w.kind === 'acquisition-offer-column');
   ok('a new column on a merchant\'s line is model work naming it', cw?.needs === 'model' && /gained limit:3\?/.test(cw.why), JSON.stringify(cw));
+  // ...and a new shop column on the merchant's ROW, beside its price
+  // multiplier - a currency, a stock limit, a discount every line may now be
+  // held to: model work, worded for the row. End to end from the data too,
+  // where a column of the row NOT named for its shop is not the acquisition
+  // record's (the schema record's, when it covers the sheet).
+  const rowCase = copy();
+  rowCase.offerColumns['element@props'] = `${rowCase.offerColumns['element@props'] ?? ''} shopLimitPerDay:3`.trim();
+  const rcw = workOf(rowCase).find((w) => w.kind === 'acquisition-offer-column' && w.id === 'element@props');
+  ok('a new shop column on a merchant\'s row is model work naming it', rcw?.needs === 'model' && /^a merchant's row changed its shop columns: gained shopLimitPerDay:3 /.test(rcw.why), JSON.stringify(rcw));
+  {
+    const ep = cdb.sheets.get('element@props');
+    const withCols = (extra, tag) => Object.create(cdb, {
+      sheets: { value: new Map([...cdb.sheets].map(([k, v]) => [k, k === 'element@props' ? { ...ep, columns: [...ep.columns, ...extra] } : v])) },
+      raw: { value: cdb.raw },
+      _byId: { value: new Map() },
+      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-${tag}` } },
+    });
+    const { acquisitionPrint } = await import('../src/sources.mjs');
+    const limit = workOf(acquisitionPrint(acquisitionRecord(withCols([{ name: 'shopLimitPerDay', typeStr: '3', opt: true }], 'shop-limit'))));
+    const npc = workOf(acquisitionPrint(acquisitionRecord(withCols([{ name: 'npcMood', typeStr: '3', opt: true }], 'npc-mood'))));
+    ok('...end to end from the data: one model item for the row\'s new shop column, and none for a new column of the row not named for its shop',
+      !!ep && limit.length === 1 && limit[0].id === 'element@props' && limit[0].needs === 'model' && npc.length === 0,
+      JSON.stringify([limit.map((w) => `${w.kind} ${w.id}`), npc.map((w) => `${w.kind} ${w.id}`)]));
+  }
 
   // A new currency, and a premium one.
   const cur = copy();

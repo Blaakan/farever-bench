@@ -1655,8 +1655,8 @@ export function diffPrefabs(oldRec, newRec) {
 //   any at all while nothing can be diffed     code's, so the new record alone
 //                                              says it
 //   a way that handed items out, gone           model
-//   a column on a merchant's line              model when the shop reader does
-//                                              not read it (a price, a limit, a
+//   a column on a merchant's line, or a shop   model when the shop reader does
+//   column on the merchant's row               not read it (a price, a limit, a
 //                                              condition a purchase may now be
 //                                              held to)
 //   a currency offers ask for, new             model - and said premium when
@@ -1785,8 +1785,13 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
   for (const k of out.offerColumns.changed) {
     const a = new Set(String(oldA.offerColumns[k]).split(' ')), b = String(newA.offerColumns[k]).split(' ');
     const gained = b.filter((c) => !a.has(c)), lost = [...a].filter((c) => !b.includes(c));
-    work('acquisition-offer-column', k, 'model', `a merchant's line changed shape: ${[gained.length ? `gained ${gained.join(', ')}` : '', lost.length ? `lost ${lost.join(', ')}` : ''].filter(Boolean).join('; ')}`
-      + ' - a price, a limit or a condition a purchase may now be held to: read what the client\'s shop code (ent.Element.getShopItems and what it calls) does with it');
+    const moved = [gained.length ? `gained ${gained.join(', ')}` : '', lost.length ? `lost ${lost.join(', ')}` : ''].filter(Boolean).join('; ');
+    // The merchant ROW's own shop columns (element@props), or a line's.
+    work('acquisition-offer-column', k, 'model', k === 'element@props'
+      ? `a merchant's row changed its shop columns: ${moved} - a price, a currency, a limit or a condition every line of the merchant may now be held to: `
+        + 'read what the client\'s shop code (ent.Element.getShopItems, getCost, getSellPriceMultiplier, and the merchant window ui.win.ShopComp) does with it'
+      : `a merchant's line changed shape: ${moved}`
+        + ' - a price, a limit or a condition a purchase may now be held to: read what the client\'s shop code (ent.Element.getShopItems and what it calls) does with it');
   }
   for (const k of out.offerColumns.removed) {
     work('acquisition-offer-column', k, 'model', 'a nested sheet of a merchant\'s line is gone - check the shop reader (sources.mjs shopLines) still reads what the client reads');
