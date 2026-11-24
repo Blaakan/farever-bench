@@ -13609,6 +13609,59 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A WINDOW BANKS EVERY DAMAGE INSTANCE OF YOURS BUT THE MARK'S OWN - a magic
+// counter's pops (Flame Bomb) and a register's volleys (Bladeleaf) among
+// them. The fight's running total of what it dealt, which a window banks its
+// share of, left those two out while the run's own total counted them: the
+// window paid on less than the fight dealt in it. A surge of the bank's shape
+// stated here (a 0.2 share, a point a stack), on schedules this test controls.
+group('a Spark Surge window banks what every source of the fight dealt in it, pops and volleys too');
+if (on) try {
+  const surgeOf = (duration) => ({ status: 'S', name: 'S', share: 0.2, duration, mark: 'Mark', perStack: 1, unmodifiable: true, proxies: true,
+    gauge: null, cube: { item: 'Cube', name: 'Cube', charges: 1, duration }, viaGauge: false, viaCube: true });
+  const paid = (r) => r.lines.find((x) => x.id === 'Mark')?.total.damage ?? 0;
+  // A Magic swing of 1 a second; a counter of 10 Magic hits pops for 100. A
+  // cube at the pull opens 20 s: 20 swings, and the pops of the 10th and 20th.
+  {
+    const Swing = { id: 'Swing', name: 'Swing', cooldown: 0, occupancy: 1, charges: 1, isCombo: false, type: 'Attack', isFiller: true };
+    const Pop = { id: 'Pop', name: 'Pop', cooldown: 0, occupancy: 0, charges: 1, isCombo: false, isFiller: false, type: 'Status', effects: [] };
+    const fightOf = (counter) => simulate({
+      rotation: { active: [], filler: [{ prof: Swing, applies: { self: [], target: [] } }], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: (p) => (p.id === 'Pop' ? { damage: 100, heal: 0, shield: 0, hits: 1 } : { damage: 1, heal: 0, shield: 0, hits: 1, hitsMagic: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 200,
+      magicCounters: counter ? [{ status: 'Pop', name: 'Pop', step: 'Pop', cap: 10, critExtra: false, feeders: [], host: 'H', prof: Pop, out: { damage: 100 } }] : [],
+      sparkSurge: surgeOf(20),
+    });
+    near('premise: without the counter a window banks its 20 swings', paid(fightOf(false)), 0.2 * 20, 1e-9);
+    near('a window banks the pops inside it too, by hand: 0.2 x (20 swings + 2 pops of 100)', paid(fightOf(true)), 0.2 * (20 + 2 * 100), 1e-9);
+  }
+  // Bladeleaf's shape (the register's hand fight below): a Signature every
+  // 5 s fires the two stacks the finishers laid since the last, from the
+  // press at 5 on. A 27 s window holds the presses at 5, 10, 15, 20 and 25 -
+  // ten projectiles - so a volley of 7 against one of 0 moves the payout by
+  // 0.2 x 70, by hand.
+  {
+    const P = (id, type, occ, extra = {}) => ({ id, name: id, cooldown: 0, occupancy: occ, charges: 1, isCombo: false, type, ...extra });
+    const vprof = P('Volley', null, 0, { isStatusTick: true });
+    const reg = { amount: 0.5, level: 'ctx', forcedCrit: false, status: 'Volley', from: 'Fin', armedBy: 'combo',
+      otherSpend: { by: 'signature', cap: 4, hits: [], prof: vprof, perArm: 1, perHit: 0, duration: 6, armerName: 'Fin' } };
+    const run = (volley) => simulate({
+      rotation: {
+        active: [{ prof: { ...P('Sig', 'SignatureSkill', 1), cooldown: 5 }, source: 't', applies: { self: [], target: [] } }],
+        filler: [{ prof: { ...P('Swing', 'Attack', 1), isFiller: true }, applies: { self: [], target: [] } },
+          { prof: { ...P('Fin', 'AttackCombo', 1), isFiller: true, isCombo: true }, applies: { self: [], target: [] } }],
+        triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, wsRiders: [reg],
+      },
+      cast: (prof) => ({ damage: prof.id === 'Volley' ? volley : 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 40, sparkSurge: surgeOf(27),
+    });
+    const seven = run(7);
+    ok('premise: the volleys are fired, two a press after the first', seven.lines.find((x) => x.id === 'Volley')?.hits === 14,
+      JSON.stringify(seven.lines.find((x) => x.id === 'Volley')?.why ?? null));
+    near('a window banks the volleys inside it too', paid(seven) - paid(run(0)), 0.2 * 10 * 7, 1e-9);
+  }
+} catch (e) { crashed(e); }
+
 // ASKED FOR, SPARK SURGE IS PRICED OR REFUSED - NEVER THE PLAIN NUMBER UNDER A
 // SENTENCE SAYING IT WAS PRICED. The bank's status was respelled on each of
 // the last two builds (25632706 wrote its share off `dmg.amount`, 26790459

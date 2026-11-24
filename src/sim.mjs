@@ -4201,8 +4201,12 @@ function runFight(spec) {
     const surge = sparkSurge && (sparkSurge.viaGauge || sparkSurge.viaCube) ? sparkSurge : null;
     let surgeGauge = 0, surgeUntil = -Infinity, surgeFrom = 0, surgeBank0 = 0;
     const surgeOut = { windows: 0, paid: 0, damage: 0, dropped: 0, upSeconds: 0, gaugePresses: 0, cubes: 0 };
-    // What the fight has dealt so far, every line it books as it goes (the
-    // closed-form lines priced after the bell are not in it: a floor).
+    // What the fight has dealt so far, every line it books as it goes: the
+    // sources the run's own total adds up below (`totals`) but the mark's -
+    // presses, swings, ticks, pool ticks, triggers, summons, detonations,
+    // magic-counter pops (Flame Bomb) and a register's volleys (Bladeleaf).
+    // The game banks every damage instance of yours but the mark's own; the
+    // closed-form lines priced after the bell are not in it (a floor).
     const dealtNow = () => {
       let d = 0;
       for (const a of actives) d += a.damage;
@@ -4215,6 +4219,8 @@ function runFight(spec) {
       for (const g of triggers) d += g.damage;
       for (const s2 of summonState) d += s2.damage;
       for (const s of detoState) d += s.damage;
+      for (const s of mcState) d += s.damage;
+      for (const w of wsRegs) d += w.damage ?? 0;
       return d;
     };
     const surgeOpen = (at) => {
