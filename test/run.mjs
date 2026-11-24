@@ -28325,6 +28325,66 @@ if (on) try {
   ok('...and a target immune to control holds neither', !(boss.crowdControl?.byType?.Stun > 0) && !(boss.crowdControl?.byType?.Slow > 0));
 } catch (e) { crashed(e); }
 
+// --- what a set that counts controls attempted makes of the eruption's slow -------
+// Overwhelming Tides puts its status on the foe for every crowd control its
+// wearer TRIES to apply (`onTryAddStatus(s, target) { if (isCrowdControl(s))
+// ... }`), and Going With the Flow's eruption puts its rank-2 slow on what it
+// hits from the passive's own onHit, with the call every control of the sheet
+// is put on with (SkillScript.addStatus, whose dispatcher is the server's).
+// So each eruption is a control attempted, on a target that refuses the slow
+// as on one that takes it - the set's own rule, the one a press's control and
+// any other rider's are counted by (the attempts are raised on a Boss: see
+// "infusion: a set passive fights at its own rank"). The slow was kept out of
+// that count only while it was not raised at all.
+group('a set that counts the controls its wearer tries counts each slow Going With the Flow\'s eruption tries');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat } = eng;
+  const skills = eng.cdb.byId('skill');
+  const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '');
+  // THE SET, by its script.
+  const ON_TRY = /function\s+onTryAddStatus\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*\{\s*if\s*\(\s*isCrowdControl\s*\(\s*\1\s*\)\s*\)\s*\{[^}]*addStatus\s*\(\s*\2\s*,\s*Skill\.(\w+)/;
+  const sets = [...cat.infusions.keys()].filter((id) => ON_TRY.test(live(id)));
+  ok('an infusion set puts its status on the foe for every crowd control its wearer tries to apply', sets.length >= 1, sets.join(', '));
+  const set = sets[0], wet = ON_TRY.exec(live(set))?.[3];
+  // THE SLOW, by the reader, and the hook it is put on from.
+  const host = 'Fists_WaterUppercut_P';
+  const slow = eng.plan.crowdControlOf(host, { rank: 2, runes: new Set() });
+  ok('Going With the Flow\'s eruption puts a crowd-control status on what it hits, from the passive\'s own onHit',
+    slow.length === 1 && slow[0].types.includes('Slow') && !slow[0].unpriced
+      && /function\s+onHit\s*\([^)]*\)\s*\{[^}]*addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)/.exec(live(host))?.[1] === slow[0].status,
+    JSON.stringify(slow));
+  // THE FIGHT: Clawdius in a bare Rogue's main hand, the set on its first cap
+  // of pieces, on the named boss (which refuses the slow) - against the same
+  // engine with the slow not read at all.
+  const apt = cat.classes.find((c) => c.unit === 'Rogue').aptitude;
+  const armour = cat.combatSlots().map((s) => s.id).filter((id) => cat.items.some((i) => i.slots.includes(id) && cat.canInfuse(i)));
+  const build = (e) => {
+    const l = emptyLoadout(e.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Fists_WaterUppecut', rarity: 'Legendary', stars: 5 };
+    for (const slot of armour.slice(0, cat.infusionCaps[0])) {
+      const c = e.cat.candidates(slot, { aptitude: apt, charLevel: 25 }).find((x) => e.cat.canInfuse(x.item));
+      if (c) l.gear[slot] = { item: c.item.id, infusion: set };
+    }
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const unread = createEngine({ quiet: true });
+  const read = unread.plan.crowdControlOf;
+  unread.plan.crowdControlOf = (id, o) => (String(id).split('#')[0] === host ? [] : read(id, o));
+  const fight = (e) => e.evaluate(build(e), { target: e.combat.foe('boss', 25), rank: 3 }).throughput;
+  const tp = fight(eng), bare = fight(unread);
+  const fires = (t) => t.lines.find((x) => x.id === `${host}#Eruption`)?.hits ?? 0;
+  const wetOf = (t) => (t.foeDebuffs ?? []).find((d) => d.status === wet);
+  ok('the set is worn, and the eruption plays as often whether its slow is read or not',
+    !!wetOf(tp) && fires(tp) > 10 && Math.abs(fires(tp) - fires(bare)) < 1e-9, `${fires(tp)} / ${fires(bare)}`);
+  near('every eruption is one control attempted, on a target that refuses the slow',
+    tp.events['cc-apply'] - bare.events['cc-apply'], fires(tp), 1e-9);
+  near('...and one application of the set\'s status', wetOf(tp).applied - wetOf(bare).applied, fires(tp), 1e-9);
+  near('...while the slow itself lands nothing: what lands the more is that status alone',
+    tp.events['status-apply'] - bare.events['status-apply'], wetOf(tp).applied - wetOf(bare).applied, 1e-9);
+} catch (e) { crashed(e); }
+
 // --- a heal that is a share of one named row's hits -------------------------------
 // `if (dmg.skillId == Skill.S) { setDynVal(1, dmg.amount * vars.v); if (...owner
 // != null) playStep(Steps.Heal, dmg.status.owner); }` - a share of what one row

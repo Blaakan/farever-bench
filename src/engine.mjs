@@ -295,9 +295,13 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // that ride that step or any hit of the row, its own delay after the
     // fire; any other `host#...` rider at the fire, as it always was; a
     // whole row fired as a rider at its row's own step times from the fire.
+    // Each is also a control attempted for a set that counts them
+    // (`castEvents` below): the script puts it on with the call every other
+    // control is put on with, and the set's onTryAddStatus asks only
+    // isCrowdControl of the status - Going With the Flow's eruption slow,
+    // as a press's control.
     const riders = new Set(rot.triggered ?? []);
     const ccAll = [...rot.active, ...rot.filler, ...(rot.triggered ?? [])]
-      .filter((e) => !e.ccUncounted)
       .map((e) => {
         const cc = plan.crowdControlOf(e.via ?? String(e.prof.id).split('#')[0], { rank, runes: ccRunes });
         if (!riders.has(e) || !String(e.prof.id).includes('#')) return { prof: e.prof, cc };
