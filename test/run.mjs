@@ -9698,6 +9698,9 @@ if (on) try {
     I: { id: 'I', texts: { refs: { ref: 'B' } } },
     J: { id: 'J', texts: {} },
     K: { id: 'K', texts: { name: '::ref_name::', refs: { ref: 'nope' } } },
+    L: { id: 'L', texts: { name: 'Power ::val1::' }, vars: { val1: 5 } },
+    M: { id: 'M', texts: { name: '', refs: { ref: 'A' } } },
+    N: { id: 'N', texts: { name: '' } },
   }));
   const said = Object.fromEntries([...rows.keys()].map((k) => [k, skillNameOf(rows, k)]));
   ok('a plain name stands; a template is filled from the row its refs name, by the client\'s index (ref, ref1 = ref, ref2)',
@@ -9705,6 +9708,12 @@ if (on) try {
   ok('...a token it cannot fill - an index no row answers, the item in hand, a cycle, a row that is not there - is no name, never the token',
     said.E === null && said.F === null && said.G === null && said.H === null && said.K === null, JSON.stringify(said));
   ok('...no name of its own is the name of the row its refs.ref names, filled; nothing at all is no name', said.I === 'Plain' && said.J === null, JSON.stringify(said));
+  // The departures it says it makes (skillNameOf's comment): a value in a
+  // name is not filled - the client shows it at the context's rank, or at
+  // every rank (fn@23369, displayVar), and this reads no context - and a name
+  // written '' is no name, where the client shows nothing.
+  ok('...a value in a name is no name, never a guess at the number; a name written \'\' is no name, the rule going on to its refs.ref',
+    said.L === null && said.M === 'Plain' && said.N === null, JSON.stringify({ L: said.L, M: said.M, N: said.N }));
   ok('refKeyOf reads N as the client does: none or 1 the first ref, 2-4 the next, anything else none',
     refKeyOf('') === 'ref' && refKeyOf('1') === 'ref' && refKeyOf('2') === 'ref2' && refKeyOf('4') === 'ref4' && refKeyOf('5') === null && refKeyOf('0') === null);
 
@@ -9714,6 +9723,14 @@ if (on) try {
   const templated = eng.cdb.lines('skill').filter((s) => typeof s.texts?.name === 'string' && TOKEN.test(s.texts.name));
   const raw = templated.filter((s) => TOKEN.test(skillNameOf(skills, s.id) ?? ''));
   ok(`every name the data writes as a template is filled or none (${templated.length} on this install)`, raw.length === 0, raw.slice(0, 5).map((s) => s.id).join(', '));
+  // ...and each of its tokens is one the reader fills: a row's name, or the
+  // item in hand (none, with no item). A patch that writes a value into a
+  // name - which the client fills and skillNameOf does not - is named here,
+  // not left to print the row's id in silence.
+  const kinds = templated.flatMap((s) => [...s.texts.name.matchAll(/::(-?)(ref(\d*)_)?([a-zA-Z]+)(\d*)(%?)(#?)::/g)]
+    .map((m) => (m[2] && m[4] === 'name' && !m[1] && !m[5] && !m[6] && !m[7] ? 'a row\'s name' : m[0])));
+  const unfilled = [...new Set(kinds.filter((k) => k !== 'a row\'s name' && k !== '::sourceItemName::'))];
+  ok(`every token in a name on this install is a row's name or the item in hand (${kinds.length} tokens)`, kinds.length > 0 && unfilled.length === 0, unfilled.join(', '));
 
   // What the bench prints of them: the audit, each class's lines and rune
   // promises, and a counted stack's name - none carries a token (a row's text
@@ -9734,6 +9751,7 @@ if (on) try {
   // value of texts.refs.ref's row, a percentage.
   const blink = skills.get('Mage_Blink');
   const phase = (blink?.mastery ?? []).find((m) => /::ref1_\w+%::/.test(m.text?.desc ?? ''));
+  ok('premise: a rune of Blink writes its value as `::ref1_<var>%::`', !!phase, (blink?.mastery ?? []).map((m) => m.id).join(', ') || 'no Mage_Blink');
   if (phase) {
     const lm = emptyLoadout(eng.cat, 'Mage', 25);
     eng.plan.pruneSelection(lm);
@@ -9745,7 +9763,10 @@ if (on) try {
   }
   // The counted stacks the review found named by the template.
   const stackRaw = [];
-  for (const [cls, weapon] of [['Mage', 'Staff_SummonDemon'], ['Warrior', 'GS_Nova']]) {
+  const weapons = [['Mage', 'Staff_SummonDemon'], ['Warrior', 'GS_Nova']];
+  ok('premise: the weapons those stacks ride are in the catalog', weapons.every(([, w]) => eng.cat.itemById.get(w)),
+    weapons.filter(([, w]) => !eng.cat.itemById.get(w)).map(([, w]) => w).join(', '));
+  for (const [cls, weapon] of weapons) {
     if (!eng.cat.itemById.get(weapon)) continue;
     const l = emptyLoadout(eng.cat, cls, 25);
     l.gear.Slot_Weapon1 = { item: weapon, rarity: 'Legendary', stars: 5 };

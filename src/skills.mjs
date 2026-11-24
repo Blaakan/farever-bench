@@ -1066,9 +1066,22 @@ export function refKeyOf(digits) {
  * null instead, and the caller says what it says of an unnamed row (most, the
  * id): a token it cannot fill (no such row, the automatic reference the
  * client's data cache builds and the bench does not, a cycle,
- * `::sourceItemName::` with no item in hand), and no name anywhere. One
- * departure more: a referenced row's name that is itself a template is filled
- * against that row, where the client would print it raw.
+ * `::sourceItemName::` with no item in hand), and no name anywhere. Three
+ * departures more, each said here so none is silent:
+ *  - a referenced row's name that is itself a template is filled against
+ *    that row, where the client would print it raw;
+ *  - a token that is not a name - a value, `::val1::`, `::ref_damage%::` - is
+ *    not filled: makeSkillText maps EVERY token through fn@23369, which
+ *    displays a value at the context's rank through displayVar fn@23375, or
+ *    at every rank where the context carries a maxRank (ops 130-134 choose,
+ *    135-264 build the ranks, 265-267 the one), and this reads no context.
+ *    Such a name is null (the caller's id), not a guess at the game's
+ *    number. On build 26790459 no name holds one (the suite counts them);
+ *  - a name written as '' is no name here, and the rule goes on (the row
+ *    texts.refs.ref names, or null). The client tests the name for null
+ *    alone ($HText.skill op 24), so in game it shows nothing - a label that
+ *    names nothing is no use to a reader. Three rows on 26790459:
+ *    Scepter_Storm_Skill2_Debuff, Cleodora_SparkAfllux_Start and _End.
  */
 export function skillNameOf(skills, id, seen = new Set()) {
   if (typeof id !== 'string' || seen.has(id) || seen.size > 8) return null;
