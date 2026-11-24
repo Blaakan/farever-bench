@@ -9711,6 +9711,33 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A finisher's own status is one stack a PRESS, however many hits the press
+// lands: Cascade is laid from one Status step of its finisher's row, and the
+// 2026-10-13 capture saw 134 two-hit presses lay one stack each and none lay
+// two. The group above holds the rule on a finisher of one hit, where a press
+// and a hit cannot be told apart - and so did the only check of it on the
+// rows (Brutal Frenzy's finisher lands one).
+group('a finisher\'s own status is one stack a press, however many hits the press lands');
+if (on) try {
+  const link = (id, isCombo) => ({ prof: { id, name: id, cooldown: 0, occupancy: 0.5, charges: 1, isCombo, isFiller: true, type: isCombo ? 'AttackCombo' : 'Attack', costs: [] }, source: 't', applies: { self: [], target: [] } });
+  const sb = { status: 'S', from: 'C', name: 'S', cap: 3, duration: 10, on: 'cast', per: 'cast', chance: 1, affixes: [] };
+  const priced = [];
+  const r = simulate({
+    rotation: { active: [], filler: [link('A', false), link('B', false), link('C', true)], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+    cast: (prof, state) => {
+      const short = (state?.self ?? []).filter((b) => b.deficitOf === sb.status).reduce((n, b) => n + b.stacks, 0);
+      if (prof.isFiller) priced.push(sb.cap + short);
+      return { damage: sb.cap + short, heal: 0, shield: 0, hits: 2 };
+    },
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30, stackBuffs: [sb],
+    policy: ({ ready }) => ready[0] ?? -1,
+  });
+  ok('a finisher of two hits a press lays its own status once a press: the links priced at 0, 0, 0, 1, 1, 1, 2, 2, 2, then the cap',
+    priced.slice(0, 10).join() === '0,0,0,1,1,1,2,2,2,3', priced.slice(0, 12).join());
+  const presses = r.lines.find((x) => x.id === 'C')?.hits / 2;
+  near('...one application a press', r.stackBuffs[0].applications, presses, 1e-9);
+} catch (e) { crashed(e); }
+
 // --- a roll on every damage instance -----------------------------------------------
 // The Finger of Sukuna'Maatata rolls its curse in onInflictDamage with no test
 // of what dealt the damage, and not while the curse stands. The fight put the
@@ -27256,12 +27283,22 @@ if (on) try {
   // ...on the hits at which the fight's own count of Cascade stands at five:
   // short of every hit by the ramp to the fifth finisher, about cap / n of
   // the fight for n finishers (a hit before the first finisher rolls nothing
-  // either, a finisher's own hits roll at the stack it lays).
+  // either, a finisher's own hits roll at the stack it lays). The n is the
+  // ROW's, not the fight's own count of Cascade: the finisher lays it from
+  // one Status step, once a press however many hits the press lands (the
+  // 2026-10-13 capture: of 199 presses, 149 laid one stack, none laid two, and
+  // 49 of the rest refreshed it at the cap). A count filed once a hit doubled
+  // n and shortened the ramp together, and a band built on it moved with it.
   const cascade = (ev.throughput.stackBuffs ?? []).find((s) => /getStatus\(Skill\.(\w+)\)/.exec(axe.script)?.[1] === s.status);
-  const nFin = cascade?.applications ?? 0;
+  const fin = ev.throughput.lines.filter((x) => x.kind === 'filler').find((x) => eng.plan.typeOf(x.id) === 'AttackCombo');
+  const presses = ev.throughput.elapsed / fin.interval;
+  const perPress = (skills.get('DA_Water_Combo').steps ?? []).filter((st) => st.props?.status?.ref === cascade?.status).length;
+  const nFin = presses * perPress;
   const ratio = line.hits / (chainHits * axe.vars.chance);
   ok('one axe per roll that lands at the cap: chance x the chain\'s hits, less the ramp to the fifth finisher',
-    !!cascade && nFin > 10 && ratio < 1 - (cascade.cap - 2) / nFin && ratio > 1 - (cascade.cap + 1) / nFin, `${ratio} over ${nFin} finishers`);
+    !!cascade && nFin > 10 && fin.hits > presses && Math.abs(cascade.applications - nFin) < 1e-9
+      && ratio < 1 - (cascade.cap - 2) / nFin && ratio > 1 - (cascade.cap + 1) / nFin,
+    `${ratio} over ${presses} presses x ${perPress} a press (the fight counted ${cascade?.applications}; ${fin?.hits} finisher hits)`);
   ok('below that rank the passive is not held at all',
     !fins(granted.minRank - 1).rotation.triggered.some((t) => t.prof.id === axe.id));
   // A counter NOTHING in the build fills stays the live-state question it is.
@@ -27408,12 +27445,17 @@ if (on) try {
   // (It rolls only while Cascade stands at its cap, which the fight counts:
   // every hit short of the ramp to the fifth finisher, about cap / n of the
   // fight for n finishers. Counted per swing instead of per hit, it would sit
-  // a finisher's second hit in every chain round lower than that band.)
+  // a finisher's second hit in every chain round lower than that band. The n
+  // is the presses times the stacks the finisher's row lays a press, as in
+  // "a counter the build fills itself", never the fight's own count.)
   const cascade = (ev.throughput.stackBuffs ?? []).find((s) => /getStatus\(Skill\.(\w+)\)/.exec(own.script)?.[1] === s.status);
-  const nFin = cascade?.applications ?? 0;
+  const granter = [...skills.values()].find((s) => (s.props?.rankPassives ?? []).some((r) => (r.passives ?? []).some((p) => p.ref === own.id)));
+  const perPress = (granter?.steps ?? []).filter((st) => st.props?.status?.ref === cascade?.status).length;
+  const nFin = presses * perPress;
   const ratio = line(own.id).hits / (a.chance * fillers.reduce((s, x) => s + x.hits, 0));
   ok('the row that rolls for itself is counted on every hit of every swing it names, at its counter\'s cap',
-    !!cascade && nFin > 10 && ratio < 1 - (cascade.cap - 2) / nFin && ratio > 1 - (cascade.cap + 1) / nFin, `${ratio} over ${nFin} finishers`);
+    !!cascade && nFin > 10 && Math.abs(cascade.applications - nFin) < 1e-9 && ratio < 1 - (cascade.cap - 2) / nFin && ratio > 1 - (cascade.cap + 1) / nFin,
+    `${ratio} over ${presses} presses x ${perPress} a press (the fight counted ${cascade?.applications})`);
   near('the step the script plays is counted on every hit of the finisher',
     line(`${played.id}#Attack`).hits, b.chance * fin.hits, 1);
   ok('...and says so', /every hit the swing lands/.test(a.why) && /every hit the swing lands/.test(b.why), `${a.why} | ${b.why}`);
