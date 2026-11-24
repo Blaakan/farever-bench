@@ -343,34 +343,103 @@ export function swingHookPerLanding(hook) {
  * alternative of an `||` (Zeal's `hit.isFirstHit && !hit.isFinalCombo &&
  * hit.isWeaponSkill || hit.isBaseAttack` stacks on every hit of a base
  * attack), un-negated (`!dmg.isFirstHit` is every hit but the first), or the
- * way out in front of the clause (`if (!dmg.isFirstHit) return;`). A test
- * the script hands to a function of its own is put back first by the readers
- * (`inlineGuardHelpers`), so `opens(dmg)` with `return d.isFirstHit;` reads
- * as the test it is.
+ * way out in front of the clause (`if (!dmg.isFirstHit) return;`, braced or
+ * not, statements in front of its exit or not, or the call in the `else` of
+ * a first-hit test - read off the hook's own text, `upTo`, as `rollOf` reads
+ * a roll's). A test the script hands to a function of its own is put back
+ * first by the readers (`inlineGuardHelpers`), so `opens(dmg)` with `return
+ * d.isFirstHit;` reads as the test it is; one held in a local the hook writes
+ * once (`var first = dmg.isFirstHit;`) is what it holds, and `== true`, `!=
+ * false` and `!!` are the test itself. Any other spelling of it - a local
+ * written twice, the test inside an `||` of one term, a way out that leaves
+ * on some paths only - is not a count this can give: `hookCountOf` returns
+ * it as `unread`, with no count, and a reader names it rather than roll the
+ * clause per hit (`hookCount` returns null).
  */
-export function hookCount(hook, guard) {
+export function hookCountOf(hook, guard, upTo = guard) {
   const own = /^on(?:Damage|DamageEval|InflictDamage|InflictDamageEval)$/.test(hook ?? '') ? 'instance'
     : /^on(?:Hit|InflictHit)$/.test(hook ?? '') ? 'hit' : 'cast';
-  if (own === 'cast') return own;
+  if (own === 'cast') return { per: own, own, unread: null };
   const g = String(guard ?? '').replace(FIRST_HIT_OR_PROJECTILE, '$1.isFirstHit');
-  const first = (t) => /^[\w.?]+\.isFirstHit(?:\(\))?$/.test(bare(t).replace(/\s+/g, ''));
+  const text = String(upTo ?? '').replace(FIRST_HIT_OR_PROJECTILE, '$1.isFirstHit');
+  // What the hook writes into a name before the call (`x = e`, `x += e`,
+  // `var x = e`), and the value of a local it declares and writes once.
+  const writesOf = (x) => [...text.matchAll(new RegExp(`(?<![\\w.$])${x}\\s*(?:[-+*/%]?=(?!=)\\s*([^;]*)|\\+\\+|--)|(?:\\+\\+|--)\\s*${x}\\b`, 'g'))]
+    .map((m) => m[1] ?? '');
+  const once = (x) => {
+    const d = new RegExp(`\\b(?:var|final)\\s+${x}\\s*=\\s*([^;]+?)\\s*;`).exec(text);
+    return d && writesOf(x).length === 1 ? d[1] : null;
+  };
+  // Whether a text asks the first-hit test at all, itself or through a name
+  // the hook writes it into.
+  const involves = (t, depth = 0) => /\bisFirstHit\b/.test(t)
+    || (depth < 3 && [...String(t).matchAll(/(?<![\w.$])([A-Za-z_]\w*)(?![\w$]|\s*\()/g)]
+      .some((m) => writesOf(m[1]).some((e) => involves(e, depth + 1))));
+  // A term as the first-hit test: 1, its negation: -1, a term that does not
+  // ask it: 0, and NaN for one that asks it in a shape not read.
+  const FIRST = /^[\w.?]+\.isFirstHit(?:\(\))?$/;
+  const asFirst = (term, depth = 0) => {
+    let t = bare(term).replace(/\s+/g, ''), neg = false;
+    for (let k = 0; k < 8; k++) {
+      if (t.startsWith('!')) { neg = !neg; t = bare(t.slice(1)); continue; }
+      let m = /^(true|false)(==|!=)(.+)$/.exec(t);
+      if (m) { t = bare(m[3]); if ((m[1] === 'false') !== (m[2] === '!=')) neg = !neg; continue; }
+      m = /^(.+?)(==|!=)(true|false)$/.exec(t);
+      if (m) { t = bare(m[1]); if ((m[3] === 'false') !== (m[2] === '!=')) neg = !neg; continue; }
+      const v = depth < 3 && /^[A-Za-z_]\w*$/.test(t) ? once(t) : null;
+      if (v != null) { const r = asFirst(v, depth + 1); return neg ? -r : r; }
+      break;
+    }
+    if (FIRST.test(t)) return neg ? -1 : 1;
+    return involves(t) ? NaN : 0;
+  };
   // The terms of a conjunction, a parenthesised one inside it opened up.
   const terms = (t) => {
     const parts = splitTop(bare(t), '&&');
     return parts.length > 1 ? parts.flatMap(terms) : [bare(t)];
   };
-  const conds = /\bif\s*\(/.test(g) ? ifConds(g) : [{ cond: g, exits: false }];
+  let unread = null;
+  const note = (t) => { unread ??= bare(String(t)).replace(/\s+/g, ' '); };
+  // The ways out the scope no longer holds (`if (!dmg.isFirstHit) { return;
+  // }` went with its braces), and a first-hit test whose `else` the call is
+  // in: from the hook's text (`closedIfOf`). (A braceless way out the scope
+  // still holds is read twice, to the same answer.)
+  const conds = [];
+  {
+    const blanked = handedOnBlanked(text);
+    for (const m of blanked.matchAll(/\bif\s*\(/g)) {
+      const f = { at: m.index, open: m.index + m[0].length - 1 };
+      f.close = closingAt(blanked, f.open);
+      if (f.close < 0) continue;
+      const cond = blanked.slice(f.open + 1, f.close);
+      if (!involves(cond)) continue;
+      if (stmtEnd(blanked, f.at) < 0 && stmtEnd(blanked, f.close + 1) < 0) continue;   // the call is behind it: the scope's
+      const w = closedIfOf(blanked, f);
+      if (w.refuse) note(w.refuse);
+      else if (w.out || w.inElse) conds.push({ cond, exits: true });
+    }
+  }
+  conds.push(...(/\bif\s*\(/.test(g) ? ifConds(g) : [{ cond: g, exits: false }]));
+  let cast = false;
   for (const { cond, exits } of conds) {
     const alts = splitTop(bare(cond), '||');
     if (exits) {
       // The rest runs only where every alternative fails: past a failed
       // `!x.isFirstHit`, only a first hit.
-      if (alts.some((a) => { const t = bare(a).replace(/\s+/g, ''); return t.startsWith('!') && first(t.slice(1)); })) return 'cast';
+      const v = alts.map((a) => { const ts = terms(a); return ts.length === 1 ? asFirst(ts[0]) : ts.some((x) => asFirst(x) !== 0) ? NaN : 0; });
+      if (v.includes(-1)) cast = true;
+      v.forEach((x, i) => { if (Number.isNaN(x)) note(alts[i]); });
       continue;
     }
-    if (alts.every((a) => splitTop(bare(a), '||').length === 1 && terms(a).some(first))) return 'cast';
+    const v = alts.map((a) => (splitTop(bare(a), '||').length === 1 ? terms(a).map((x) => [x, asFirst(x)]) : [[a, involves(a) ? NaN : 0]]));
+    if (v.every((ts) => ts.some(([, x]) => x === 1))) cast = true;
+    for (const ts of v) for (const [t, x] of ts) if (Number.isNaN(x)) note(t);
   }
-  return own;
+  return unread ? { per: null, own, unread } : { per: cast ? 'cast' : own, own, unread: null };
+}
+// The count alone (`hookCountOf`): null where the first-hit test is not read.
+export function hookCount(hook, guard, upTo = guard) {
+  return hookCountOf(hook, guard, upTo).per;
 }
 
 /**
@@ -772,6 +841,41 @@ function endsLeaving(stmt) {
   }
   return /^\s*(?:return|continue|break|throw)\b[^;{}]*$/.test(inner.slice(from));
 }
+// AN `if` THE SCOPE NO LONGER HOLDS, asked what it does to the call at the end
+// of `own` (a hook's text up to the call, the closures it hands on blanked;
+// `f` the if's `{ at, open, close }`). `{ out }` where it is a way out read
+// like a braceless one - its statement leaves on every path past it (the
+// exit, or one block that ends in one) and an `else` beside it leaves on
+// none, the `if` is not itself an `else`, and it stands in a block still open
+// at the call - or the call is in its `else`, the way on past it (`inElse`
+// too); `{ inElse }` for the call in the `else` of any other; `{ skip }` where
+// it gates only its own statement; else `{ refuse }`, its text: it leaves on
+// some paths only (an exit behind another test, or in its `else`) or gates
+// only some ways in (a block closed since).
+const LEAVES_WORD = /\b(?:return|continue|break|throw)\b/;
+function closedIfOf(own, f) {
+  const cond = own.slice(f.open + 1, f.close);
+  const said = (stmt) => `if (${bare(cond)}) ${stmt.length > 48 ? `${stmt.slice(0, 48)} ...` : stmt}`;
+  const thenEnd = stmtEnd(own, f.close + 1);
+  const thenPart = thenEnd < 0 ? own.slice(f.close + 1).trim() : own.slice(f.close + 1, thenEnd).trim();
+  const el = thenEnd < 0 ? null : /^\s*else\b/.exec(own.slice(thenEnd));
+  const isElse = /\belse\s*$/.test(own.slice(0, f.at));
+  const end = stmtEnd(own, f.at);                         // the `if`, with any `else`
+  if (end < 0) {
+    if (!el) return { refuse: said(thenPart) };
+    return !isElse && endsLeaving(thenPart) ? { out: true, inElse: true } : { inElse: true };
+  }
+  const whole = own.slice(f.close + 1, end).trim();
+  if (!LEAVES_WORD.test(whole)) return { skip: true };
+  let open = true;
+  for (let i = end, depth = 0; i < own.length && open; i++) {
+    if (own[i] === '{') depth++;
+    else if (own[i] === '}' && --depth < 0) open = false;
+  }
+  const elsePart = el ? own.slice(thenEnd + el[0].length, end) : '';
+  if (!open || isElse || !endsLeaving(thenPart) || LEAVES_WORD.test(elsePart)) return { refuse: said(whole) };
+  return { out: true };
+}
 // EVERY `else` IN A TEXT, with whether the end of the text stands in it (its
 // block not closed, or its one statement not ended) and the tests it is the
 // other side of: the test of the `if` it belongs to and, back along an
@@ -894,12 +998,10 @@ function rollOf(scope, vars, upTo = scope) {
   // since): refused, and named by its text. A roll kept or handed on in a
   // closed block that can leave is refused too.
   const own = handedOnBlanked(hook);
-  const LEAVES = /\b(?:return|continue|break|throw)\b/;
   // Whether the scope keeps the roll at `at`: marked, and looked for in it.
   const held = (at) => enclosingBlock(`${own.slice(0, at)}checkProbX${own.slice(at + 10)}`).includes('checkProbX');
   const ifs = [...own.matchAll(/\bif\s*\(/g)].map((m) => ({ at: m.index, open: m.index + m[0].length - 1 }))
     .map((x) => ({ ...x, close: closingAt(own, x.open) })).filter((x) => x.close > 0);
-  const said = (cond, stmt) => `if (${bare(cond)}) ${stmt.length > 48 ? `${stmt.slice(0, 48)} ...` : stmt}`;
   const braced = [], asked = new Set();
   for (const r of own.matchAll(ROLL)) {
     if (held(r.index)) continue;                          // the scope's own: read below
@@ -911,36 +1013,17 @@ function rollOf(scope, vars, upTo = scope) {
         else if (own[i] === '{' && d-- === 0) { o = i; break; }
       }
       const c = o < 0 ? -1 : closingAt(own, o);
-      if (c >= 0 && LEAVES.test(own.slice(o, c + 1))) {
+      if (c >= 0 && LEAVES_WORD.test(own.slice(o, c + 1))) {
         return refuse(`a roll kept in a block that can leave (${own.slice(o, c + 1).replace(/\s+/g, ' ').slice(0, 48)} ...)`);
       }
       continue;
     }
     if (asked.has(f.at)) continue;
     asked.add(f.at);
-    const cond = own.slice(f.open + 1, f.close);
-    const thenEnd = stmtEnd(own, f.close + 1);
-    const thenPart = thenEnd < 0 ? own.slice(f.close + 1).trim() : own.slice(f.close + 1, thenEnd).trim();
-    const el = thenEnd < 0 ? null : /^\s*else\b/.exec(own.slice(thenEnd));
-    const isElse = /\belse\s*$/.test(own.slice(0, f.at));
-    const end = stmtEnd(own, f.at);                       // the `if`, with any `else`
-    if (end < 0) {
-      // The call is in its `else`: past a way out, the way on; any other
-      // `else` is the rule below's.
-      if (!el) return refuse(said(cond, thenPart));
-      if (!isElse && endsLeaving(thenPart)) braced.push(cond);
-      continue;
-    }
-    const whole = own.slice(f.close + 1, end).trim();
-    if (!LEAVES.test(whole)) continue;                    // it gates only its own statement
-    let open = true;
-    for (let i = end, depth = 0; i < own.length && open; i++) {
-      if (own[i] === '{') depth++;
-      else if (own[i] === '}' && --depth < 0) open = false;
-    }
-    const elsePart = el ? own.slice(thenEnd + el[0].length, end) : '';
-    if (!open || isElse || !endsLeaving(thenPart) || LEAVES.test(elsePart)) return refuse(said(cond, whole));
-    braced.push(cond);
+    // (The call in the `else` of any other than a way out is the rule below's.)
+    const w = closedIfOf(own, f);
+    if (w.refuse) return refuse(w.refuse);
+    if (w.out) braced.push(own.slice(f.open + 1, f.close));
   }
   // The call on the `else` side of a test that rolls - the `if` that `else`
   // belongs to, or an earlier link of its `else if` chain (`elsesOf`): the
@@ -6014,8 +6097,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // that prices it below - a press, a conduit trigger, an event's hits.
         // One it cannot read is named where the site would be priced, and
         // nothing is: it used to be read as certain.
-        const roll = rollOf(scope, hv,
-          (from.callAt != null ? hookUpTo(body, from.callAt) + ' ' : '') + hookUpTo(body, site.index));
+        const upTo = (from.callAt != null ? hookUpTo(body, from.callAt) + ' ' : '') + hookUpTo(body, site.index);
+        const roll = rollOf(scope, hv, upTo);
         // (...and so is a test handed to a function of its own it cannot put
         // back - `helped.left`.)
         const rollRefused = () => {
@@ -6025,6 +6108,19 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             why: `its script ${call === 'resetCooldown' ? 'resets' : 'shortens'} ${targetName}'s `
               + (roll.unread ? `cooldown behind a roll written ${roll.unread}, which this reader cannot evaluate`
                 : `cooldown, but only while ${helped.left[0]}() holds - a function of its own this reader does not follow`),
+          });
+          return true;
+        };
+        // ...and HOW OFTEN the event raises the clause (`hookCountOf`): a
+        // first-hit test it cannot read is named, and the clause is not rolled
+        // per hit in its place.
+        const counted = hookCountOf(hook, scope, upTo);
+        const countRefused = () => {
+          if (!counted.unread) return false;
+          sayClause({
+            id: hostId, name: hs.texts?.name ?? hostId, kind: 'conditional',
+            why: `its script ${call === 'resetCooldown' ? 'resets' : 'shortens'} ${targetName}'s cooldown behind a test of the `
+              + `first hit written \`${counted.unread}\`, which this reader cannot count - not priced`,
           });
           return true;
         };
@@ -6273,9 +6369,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           const fired = of && of !== hostId && (activeIds.has(of)
             || triggered.some((t) => t.prof?.id === of && t.rule?.kind === 'per-parent-cast'));
           if (fired) {
+            if (countRefused()) continue;
             const ofName = skills.get(of)?.texts?.name ?? of;
             cdMutations.push({
-              host: hostId, target: targetId, on: 'skill-hit', of, per: hookCount(hook, scope), supply: null,
+              host: hostId, target: targetId, on: 'skill-hit', of, per: counted.per, supply: null,
               chance, critGated, kind: call === 'resetCooldown' ? 'reset' : 'reduce', seconds: seconds ?? 0,
               alt, via: null, instant: null,
               why: `${hs.texts?.name ?? hostId} ${call === 'resetCooldown' ? 'resets' : `gives back ${seconds}s of`} `
@@ -6288,6 +6385,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           }
         }
         if (!ownHit && !ev.size && !magicCrit && !subHit) continue;   // no producible event stated
+        if (!magicCrit && countRefused()) continue;
         // The instant cast that comes with it - only where the reset's own
         // site puts the status up: the status whose onStart IS the reset, or
         // an `addStatus(owner, <it>)` in the same block as the call.
@@ -6304,10 +6402,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           host: hostId, target: targetId,
           on: subHit ? 'skill-hit' : ownHit ? 'host' : magicCrit ? 'magic-crit' : ev.has('combo') && ev.has('attack') ? 'attack-or-combo'
             : ev.has('combo') ? 'combo' : ev.has('attack') ? 'attack' : 'weapon-skill',
-          // ...and how many times that event raises the hook (`hookCount`):
+          // ...and how many times that event raises the hook (`hookCountOf`):
           // Chaos Bolts' onDamage once per bolt, four a finisher, where it was
           // rolled once per finisher. A magic crit carries its own count.
-          per: magicCrit ? null : hookCount(hook, scope),
+          per: magicCrit ? null : counted.per,
           ...(subHit ? { of: subHit } : {}),
           // The reset SPENDS a mark another skill supplies, so the fight banks
           // one per supplier cast and each reset consumes one - "the mark is
@@ -10750,7 +10848,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // bucketed - a debuff the target wears (statusesOf) - and nowhere else.
     const critOnly = !rollUnread && (unread === 'critical' || unread === 'isCrit') && /^on(?:Damage|Hit)$/.test(hook ?? '')
       && !unreadCond(scope.replace(/\b\w+\.critical\b|\bisCrit\b/g, ' '));
+    // ...and a first-hit test it cannot count (`hookCountOf`): the status is
+    // held with it, not rolled per hit in its place.
+    const counted = hookCountOf(hook, scope, handler);
+    if (counted.unread && !unread) unread = 'isFirstHit';
     if (unread === 'checkProba') why += `, behind a roll its script writes as ${rollUnread}, which this reader cannot evaluate`;
+    else if (unread === 'isFirstHit') why += `, behind a test of the first hit written \`${counted.unread}\`, which this reader cannot count`;
     else if (unread) why += `, and only while ${unread}() holds - which this reader cannot evaluate`;
     else if (reapply === 'blocked') why += ', and not again until it has run out';
     // WHAT `on` LEAVES OUT. `on` is one event, and a guard can name more:
@@ -10771,9 +10874,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (helper && new RegExp(`\\bfunction\\s+${helper}\\s*\\(`).test(liveScript(skill?.script ?? ''))) left.push(`${helper}()`);
       if (left.length) wider = left;
     }
-    // `per`: how many times one event raises the hook (`hookCount`) - what a
+    // `per`: how many times one event raises the hook (`hookCountOf`) - what a
     // stack the fight tracks takes from a swing or a cast (sim.mjs `selfStacks`).
-    return { on, chance, why, hook, per: hookCount(hook, scope), unread, reapply, ...(uses ? { uses } : {}), ...(named ?? {}), ...(everyInstance ? { everyInstance: true } : {}), ...(perPoint ? { perPoint } : {}), ...(wider ? { wider } : {}), ...(critOnly ? { critOnly: true } : {}) };
+    return { on, chance, why, hook, per: counted.per ?? counted.own, unread, reapply, ...(uses ? { uses } : {}), ...(named ?? {}), ...(everyInstance ? { everyInstance: true } : {}), ...(perPoint ? { perPoint } : {}), ...(wider ? { wider } : {}), ...(critOnly ? { critOnly: true } : {}) };
   }
 
   /**

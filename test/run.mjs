@@ -5056,6 +5056,92 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- the first-hit test by what it holds, wherever the hook keeps it -----------
+// A first-hit test kept in a local the hook writes once is what it holds; one
+// compared with true or false is the test or its negation; one braced as a way
+// out, statements in front of its exit or not, is the way out; the call in the
+// `else` of a negated one runs on the first hit only. Any other spelling - a
+// local written twice, the test inside an `||` of one term, a way out that
+// leaves on some paths only - is a count this reader does not have: named,
+// and not rolled per hit in its place.
+group('a first-hit test held in a local, compared with true or braced as a way out counts once a cast, and one not read is named: Groundswell Strike');
+if (on) try {
+  const { hookCount, enclosingBlock } = await import('../src/skills.mjs');
+  const D = 'function onInflictDamage(dmg) {\n\t';
+  for (const [what, pre, want] of [
+    ['held in a local written once', 'var first = dmg.isFirstHit;\n\tif (first && dmg.isBaseAttack)\n\t\t', 'cast'],
+    ['compared with true', 'if (dmg.isFirstHit == true && dmg.isBaseAttack)\n\t\t', 'cast'],
+    ['compared as not false', 'if (dmg.isFirstHit != false && dmg.isBaseAttack)\n\t\t', 'cast'],
+    ['negated in a local: every hit but the first', 'var later = !dmg.isFirstHit;\n\tif (later && dmg.isBaseAttack)\n\t\t', 'instance'],
+    ['braced as a way out', 'if (!dmg.isFirstHit) { return; }\n\tif (dmg.isBaseAttack)\n\t\t', 'cast'],
+    ['braced as a way out with a statement in front of its exit', 'if (!dmg.isFirstHit) {\n\t\tvar skip = true;\n\t\treturn;\n\t}\n\tif (dmg.isBaseAttack)\n\t\t', 'cast'],
+    ['negated, with the call in its else: the first hit only', 'if (!dmg.isFirstHit) {\n\t\tvar skip = true;\n\t} else {\n\t\t', 'cast'],
+    ['held in a local written twice', 'var first = dmg.isFirstHit;\n\tif (dmg.critical) { first = true; }\n\tif (first && dmg.isBaseAttack)\n\t\t', null],
+    ['inside an || that is one term', 'if ((dmg.isFirstHit || dmg.critical) && dmg.isBaseAttack)\n\t\t', null],
+    ['as a way out in a block closed before the call', 'if (dmg.isBaseAttack) {\n\t\tif (!dmg.isFirstHit) return;\n\t}\n\tif (dmg.isBaseAttack)\n\t\t', null],
+  ]) {
+    const text = D + pre;
+    const got = hookCount('onInflictDamage', enclosingBlock(text), text);
+    ok(`the first-hit test ${what}: ${want ?? 'not counted, and named'}`, got === want, String(got));
+  }
+  ok('a local that is not the first-hit test keeps the hook\'s own count (Energizing Flux\'s validSkill)',
+    hookCount('onInflictHit', 'if (validSkill && hit.target.isAlly(owner)) {', 'function onInflictHit(hit) {\n\tvar validSkill = true;\n\tif (validSkill && hit.target.isAlly(owner)) {') === 'hit');
+  // Groundswell Strike in the fight: the refund respelled with the same rule
+  // is the same refund; respelled with another, it is named and not priced.
+  const GS = 'DA_Water_Skill2';
+  const iron = (e) => {
+    const l = emptyLoadout(e.cat, 'Warrior', 25);
+    l.gear.Slot_Weapon1 = { item: 'DA_Water', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const read = (e) => {
+    const l = iron(e);
+    const rot = e.plan.resolve(l, 3);
+    return {
+      mu: (rot.cdMutations ?? []).find((m) => m.host === GS) ?? null,
+      said: rot.unmodelled.filter((u) => u.id === GS).map((u) => u.why),
+      dps: e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps,
+    };
+  };
+  const respelled = (to) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(GS);
+    const before = row.script;
+    row.script = row.script.replace(/if\(\s*dmg\.isFirstHit && dmg\.isBaseAttack\)/, to);
+    ok('(the fixture rewrote Groundswell Strike\'s guard)', row.script !== before);
+    return e;
+  };
+  const ref = read(createEngine({ quiet: true }));
+  ok('premise: Groundswell Strike\'s refund is rolled once a swing', ref.mu?.per === 'cast', JSON.stringify(ref.mu));
+  for (const [what, to] of [
+    ['held in a local', 'var first = dmg.isFirstHit;\n\tif( first && dmg.isBaseAttack)'],
+    ['compared with true', 'if( dmg.isFirstHit == true && dmg.isBaseAttack)'],
+  ]) {
+    const x = read(respelled(to));
+    ok(`its first-hit test ${what}: the refund is rolled once a swing, and the fight prices the same`,
+      x.mu?.per === 'cast' && x.mu.on === ref.mu.on && Math.abs(x.dps - ref.dps) < 1e-9 && !x.said.length,
+      JSON.stringify({ mu: x.mu && { on: x.mu.on, per: x.mu.per }, dps: x.dps, ref: ref.dps, said: x.said }));
+  }
+  {
+    const x = read(respelled('var first = dmg.isFirstHit;\n\tif (dmg.critical) first = true;\n\tif( first && dmg.isBaseAttack)'));
+    ok('its first-hit test in a local written twice: no refund is priced, and the test is named',
+      !x.mu && x.said.some((s) => /first hit written `first`/.test(s)), JSON.stringify({ mu: x.mu, said: x.said }));
+  }
+  // ...and the status reader holds a status behind such a test with it.
+  {
+    const SV = 'Warrior_Talent_SurgeOfViolence';
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(SV);
+    const before = row.script;
+    row.script = row.script.replace(/if\s*\(\s*hit\.isFinalCombo\s*&&\s*hit\.isFirstHit\s*\)/, 'var first = hit.isFirstHit;\n\tif (hit.critical) first = true;\n\tif (hit.isFinalCombo && first)');
+    ok('(the fixture rewrote Surge of Violence\'s guard)', row.script !== before);
+    const t = e.plan.statusesOf(SV, { rank: 1 }).applied.find((a) => a.status === `${SV}_Status`)?.trigger ?? null;
+    ok('a status behind a first-hit test not read is held with it, not rolled per hit', !!t?.unread && /first hit written `first`/.test(t.why ?? ''),
+      JSON.stringify(t));
+  }
+} catch (e) { crashed(e); }
+
 // --- a reset one hop away, and the instant cast that comes with it ----------
 // Build 25782799 moved Deadeye Focus's reset out of the passive and into the
 // status the passive applies: Bow_Craft_Passive rolls on a base attack and
