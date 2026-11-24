@@ -6802,7 +6802,7 @@ Common flags
                           required there, and bench slots names them
   --all                   (bench rank) every row, not the first fifteen;
                           (bench shops) the shut offers and every shape too
-  --no-empty             (optimize, rotation) the search may not leave a slot
+  --no-empty              (optimize, rotation) the search may not leave a slot
                           empty - the off hand excepted
   --target <t>            none | dummy | reference | trash | small | big | elite
                           | boss | dungeon | heroic | any unit id   (default
