@@ -914,61 +914,118 @@ const INSTANT_RIDER_ROWS = {
 
 /**
  * A step a script plays for a skill DIFFERENT FROM THE LAST ONE THAT PLAYED
- * IT: a script-level variable the guard compares with the hitting skill's
- * kind and the block sets to it beside the play. Returns the step, whether
- * only a cast's first hit counts, and which skills the guard admits - read
- * off the guard and off the body of any helper the guard hands the skill to
+ * IT: a script-level variable a condition over the play compares with the
+ * hitting skill's kind, set to it beside the play. Returns the step, whether
+ * only a cast's first hit counts, and which skills the conditions admit -
+ * read off them and off what any helper they hand the skill to returns
  * (`isSkillCompatible(s)`) - and where in the comment-blanked script the
- * play sits (`at`: the site the step reader leaves to this one) - or null
- * when the script has no such memory.
+ * play sits (`at`: the site the step reader leaves to this one), with
+ * `unread` naming the first condition over the play this does not read - or
+ * null when no condition over a play compares the memory as "differs".
  */
+const EVENT_NAME = /\bis(?:WeaponSkill|FinalAttack|FinalCombo|Bas(?:e|ic)Attack|ClassSkill)\b/;
 function lastFiredRider(script) {
   const body = liveScript(script ?? '');
-  // The block plays the step and sets the memory to the hitting skill's kind
-  // in either order - the play does not read the memory - and the guard
-  // compares the two either way round. One spelling read and its swap
-  // refused was "no trigger rate can be derived from the data" for a rule the
-  // script still states whole.
-  const BLOCK = /(if\s*\(([^{}]*?)\)\s*\{\s*)(?:playStep\s*\(\s*Steps\.(\w+)[^;]*;\s*(\w+)\s*=\s*(\w+)\.kind\s*;|((\w+)\s*=\s*(\w+)\.kind\s*;\s*)playStep\s*\(\s*Steps\.(\w+)[^;]*;)/g;
-  // (The kind DIFFERS from the memory: `!=` either way round, or the `==`
-  // turned round by a `!`.)
-  const differs = (guard, mem, who) => new RegExp(`\\b${mem}\\s*!=\\s*${who}\\.kind\\b|\\b${who}\\.kind\\s*!=\\s*${mem}\\b`
-    + `|!\\s*\\(\\s*(?:${mem}\\s*==\\s*${who}\\.kind|${who}\\.kind\\s*==\\s*${mem})\\s*\\)`).test(guard);
-  let m = null;
-  for (let b; !m && (b = BLOCK.exec(body));) {
-    const [mem, who] = b[4] ? [b[4], b[5]] : [b[7], b[8]];
-    if (differs(b[2], mem, who)) {
-      m = { guard: b[2], memory: mem, step: b[3] ?? b[9], at: b.index + b[1].length + (b[6]?.length ?? 0) };
-    }
-  }
-  // ...or the same rule written as a way out of the hook in front of the two:
-  // `if (<a> || <mem> == <who>.kind || <b>) return;`, then the play and the
-  // memory. Its guard is each alternative turned round (`!dmg.isFirstHit`
-  // is the first hit, `!isSkillCompatible(s)` the helper's skills) - read
-  // only where that way out is the one condition over the play.
-  const EXIT = /(if\s*\(([^{};]*?)\)\s*return\s*;\s*)(?:playStep\s*\(\s*Steps\.(\w+)[^;]*;\s*(\w+)\s*=\s*(\w+)\.kind\s*;|((\w+)\s*=\s*(\w+)\.kind\s*;\s*)playStep\s*\(\s*Steps\.(\w+)[^;]*;)/g;
-  for (let b; !m && (b = EXIT.exec(body));) {
-    const [mem, who] = b[4] ? [b[4], b[5]] : [b[7], b[8]];
-    const alts = splitTop(b[2], '||').map((t) => bare(t));
-    const same = new RegExp(`^(?:${mem}\\s*==\\s*${who}\\.kind|${who}\\.kind\\s*==\\s*${mem})$`);
-    const at = b.index + b[1].length + (b[6]?.length ?? 0);
-    if (!alts.some((t) => same.test(t)) || ifConds(enclosingBlock(body.slice(0, at))).length !== 1) continue;
-    m = { guard: alts.map((t) => (t.startsWith('!') ? t.slice(1).trim() : `!(${t})`)).join(' && '), memory: mem, step: b[3] ?? b[9], at };
-  }
-  if (!m) return null;
-  const { guard, memory, step, at } = m;
+  // The play and the memory set to the hitting skill's kind, side by side in
+  // either order - the play does not read the memory.
+  const PAIR = /\bplayStep\s*\(\s*Steps\.(\w+)[^;]*;\s*(\w+)\s*=\s*(\w+)\.kind\s*;|\b(\w+)\s*=\s*(\w+)\.kind\s*;\s*playStep\s*\(\s*Steps\.(\w+)[^;]*;/g;
   // The memory has to be the script's own, declared outside every function:
   // a local would be new at each hit and remember nothing.
-  if (!new RegExp(`(?:^|\\n)\\s*var\\s+${memory}\\b`).test(body.replace(/function\s+\w+\s*\([^)]*\)\s*\{[\s\S]*?\n\}/g, ''))) return null;
-  const helpers = [...guard.matchAll(/\b([a-z]\w*)\s*\(\s*\w+\s*\)/g)].map((h) => hookBody(body, h[1])).join(' ');
-  const said = `${guard} ${helpers}`;
-  const events = [
-    /\bisWeaponSkill\b/.test(said) ? 'a weapon skill' : null,
-    /\bisFinalAttack\b|\bisFinalCombo\b/.test(said) ? 'a finisher' : null,
-    /\bisBas(?:e|ic)Attack\b/.test(said) ? 'a base attack' : null,
-    /\bisClassSkill\b/.test(said) ? 'a class skill' : null,
-  ].filter(Boolean);
-  return { step, memory, firstHit: /\bisFirstHit\b/.test(guard), events, at };
+  const top = body.replace(/function\s+\w+\s*\([^)]*\)\s*\{[\s\S]*?\n\}/g, '');
+  // A way out turned round: `!<t>` is <t>, `a == b` is `a != b` (and back),
+  // anything else is `!(<t>)`.
+  const turn = (a) => {
+    const t = bare(a);
+    if (/^!(?!=)/.test(t) && splitTop(t, '&&').length === 1 && splitTop(t, '||').length === 1) return bare(t.slice(1));
+    const eq = /^([\w.]+)\s*(==|!=)\s*([\w.]+)$/.exec(t);
+    return eq ? `${eq[1]} ${eq[2] === '==' ? '!=' : '=='} ${eq[3]}` : `!(${t})`;
+  };
+  const isEvent = (a) => /^\w+\.is\w+(?:\s*\(\s*\))?$/.test(a) && EVENT_NAME.test(a);
+  const helperCall = (a) => {
+    const c = /^([a-z]\w*)\s*\(\s*\w+\s*\)$/.exec(a);
+    return c && new RegExp(`function\\s+${c[1]}\\s*\\(`).test(body) ? c[1] : null;
+  };
+  // What a helper admits: the events its `return`s name, each term that
+  // names one being exactly `<x>.isEvent()` or an `||` of those. One it names
+  // any other way - under a `!`, beside something else, in a test of its own
+  // - is a rule this does not read.
+  const helperRead = (name) => {
+    const hb = hookBody(body, name);
+    const alts = [];
+    let bad = null;
+    for (const [, r] of hb.matchAll(/\breturn\s+([^;]+);/g)) {
+      for (const t of splitTop(r, '&&').map((x) => bare(x))) {
+        if (!EVENT_NAME.test(t)) continue;
+        const a = splitTop(t, '||').map((x) => bare(x));
+        if (a.every(isEvent)) alts.push(...a);
+        else bad ??= `behind \`${t}\` in ${name}, a condition this reader does not read`;
+      }
+    }
+    const named = (hb.match(new RegExp(EVENT_NAME.source, 'g')) ?? []).length;
+    if (!bad && named !== alts.length) bad = `behind a test of the hitting skill in ${name} outside what it returns, which this reader does not read`;
+    return { alts, bad };
+  };
+  for (let b; (b = PAIR.exec(body));) {
+    const [mem, who, step] = b[1] ? [b[2], b[3], b[1]] : [b[4], b[5], b[6]];
+    const at = b[1] ? b.index : b.index + b[0].search(/playStep/);
+    if (!new RegExp(`(?:^|\\n)\\s*var\\s+${mem}\\b`).test(top)) continue;
+    // EVERY condition over the play, wherever it is written: the `if`s it
+    // sits in, nested or not, and each way out in front of it, turned round
+    // (`ifConds` over `enclosingBlock`, as the other readers take them) -
+    // the terms that must all hold for it to play. A block guard read as a
+    // span of text took a way out in front of it into the same guard, and a
+    // way out read by its alternatives took `!(dmg.isFirstHit)` for the
+    // first hit.
+    const scope = enclosingBlock(body.slice(0, at));
+    const terms = [];
+    for (const { cond, exits } of ifConds(scope)) {
+      for (const h of exits ? splitTop(cond, '||').map(turn) : [cond]) terms.push(...splitTop(h, '&&').map((t) => bare(t)));
+    }
+    // (The kind DIFFERS from the memory: `!=` either way round, or the `==`
+    // turned round by a `!`.) No term that says so is not this rule - one
+    // that asks for the same kind is a memory the step reader refuses.
+    const differs = new RegExp(`^(?:${mem}\\s*!=\\s*${who}\\.kind|${who}\\.kind\\s*!=\\s*${mem}`
+      + `|!\\s*\\(\\s*(?:${mem}\\s*==\\s*${who}\\.kind|${who}\\.kind\\s*==\\s*${mem})\\s*\\))$`);
+    if (!terms.some((t) => differs.test(t))) continue;
+    // The first hit is a term that IS `<x>.isFirstHit`, and the skills
+    // admitted are the terms whose every alternative IS an event or a helper
+    // the script declares. A term that names either any other way - under a
+    // `!`, beside something else under an `||` - is another rule: named,
+    // never read as this one. So is anything else that tests the memory, and
+    // a branch or a loop around the play.
+    // (`unread` is said as written: "behind `<term>`, a condition this
+    // reader does not read".)
+    const behind = (t) => `behind \`${t}\`, a condition this reader does not read`;
+    let unread = /\b(?:else|switch|for|while|do)\b/.test(scope.slice(scope.lastIndexOf('function ')))
+      ? 'inside an else, a switch or a loop, which this reader does not read' : null;
+    let firstHit = false;
+    const said = [];
+    for (const t of terms) {
+      if (differs.test(t)) continue;
+      if (new RegExp(`(?<![\\w.])${mem}\\b`).test(t)) { unread ??= behind(t); continue; }
+      if (/^\w+\.isFirstHit$/.test(t)) { firstHit = true; continue; }
+      if (/\bisFirstHit\b/.test(t)) { unread ??= behind(t); continue; }
+      const calls = [...t.matchAll(/\b([a-z]\w*)\s*\(\s*\w+\s*\)/g)].some((c) => new RegExp(`function\\s+${c[1]}\\s*\\(`).test(body));
+      if (!EVENT_NAME.test(t) && !calls) continue;
+      const alts = splitTop(t, '||').map((x) => bare(x));
+      if (!alts.every((a) => isEvent(a) || helperCall(a))) { unread ??= behind(t); continue; }
+      for (const a of alts) {
+        if (isEvent(a)) { said.push(a); continue; }
+        const h = helperRead(helperCall(a));
+        if (h.bad) unread ??= h.bad;
+        said.push(...h.alts);
+      }
+    }
+    const text = said.join(' ');
+    const events = [
+      /\bisWeaponSkill\b/.test(text) ? 'a weapon skill' : null,
+      /\bisFinalAttack\b|\bisFinalCombo\b/.test(text) ? 'a finisher' : null,
+      /\bisBas(?:e|ic)Attack\b/.test(text) ? 'a base attack' : null,
+      /\bisClassSkill\b/.test(text) ? 'a class skill' : null,
+    ].filter(Boolean);
+    return { step, memory: mem, firstHit, events, at, ...(unread ? { unread } : {}) };
+  }
+  return null;
 }
 
 // The text INSIDE one hook's braces, or '' when the script does not declare
@@ -3050,7 +3107,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // every player measured swung Clawdius's own chain (the main hand).
         const memo = lastFiredRider(skills.get(id)?.script);
         const memoStep = memo ? (combat.profile(id, rank, runes)?.scripted ?? []).find((x) => x.stepId === memo.step) : null;
-        if (memo && memoStep && memo.firstHit && memo.events.length
+        if (memo && !memo.unread && memoStep && memo.firstHit && memo.events.length
           && memo.events.every((e) => e === 'a weapon skill' || e === 'a finisher')
           && (memoStep.effects ?? []).some((e) => e.kind === 'Damage' && (e.baseVal || e.scaling?.length))) {
           triggered.push({
@@ -3078,13 +3135,27 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           accountedLate.add(`${id}#${memo.step}`);
           return;
         }
+        // (A condition over the play the reader does not read - `!dmg.isFirstHit`,
+        // a helper's skills turned round - is named, and nothing of the rule
+        // is priced: read as the rule it is not, it was priced as the shipped
+        // one in silence.)
+        if (memo?.unread) {
+          unmodelled.push({
+            id, name: prof.name, source, kind: 'conditional', lastFired: memo,
+            why: `its script plays its ${memo.step} step for a skill whose row differs from the last one that played it, `
+              + `${memo.unread} - not priced`
+              + keepAlwaysOn(),
+          });
+          return;
+        }
         if (memo) {
           unmodelled.push({
             id, name: prof.name, source, kind: 'conditional', lastFired: memo,
             why: `its script plays its ${memo.step} step on ${memo.firstHit ? 'the first hit of ' : ''}`
               + `${memo.events.length ? memo.events.join(' or ') : 'a skill'} whose row differs from the last one that played it `
               + '(the first one always does) - a rate the script states in full, and one this fight does not '
-              + 'produce: no rider here remembers which skill fired it last. Read, and not priced'
+              + 'produce: the memory it keeps of the row that played a step last rides only a damaging step played on '
+              + 'the first hit of a weapon skill or a finisher. Read, and not priced'
               + keepAlwaysOn(),
           });
           return;
@@ -12193,7 +12264,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     slotOpeners, cooldownWindowOf, comboPointGainsOf,
     ccStepOf,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
-    lastFiredOf: (id) => lastFiredRider(skills.get(id)?.script),
+    // (A rule with a condition over the play this does not read is not one the
+    // audit can call read: null, as for a row without the shape.)
+    lastFiredOf: (id) => { const m = lastFiredRider(skills.get(id)?.script); return m && !m.unread ? m : null; },
     mechanicTypes: MECHANIC_TYPES,
   };
 }

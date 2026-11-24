@@ -28901,6 +28901,104 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// The same rule is read off EVERY condition over the play - nested `if`s, a
+// way out in front of a block - and a rewrite that CHANGES it (the step on
+// every hit but the first, on every skill but the helper's, a test of the
+// hitting skill under a `!`) is said by the term, never priced as the shipped
+// rule. A way out's alternatives turned round used to read `!(dmg.isFirstHit)`
+// as the first hit, and a block's guard taken as a span of text reached back
+// across a `;` into a way out in front of it: the changed rule priced as the
+// old one, with nothing said.
+group('a step played for a skill different from the last one is read off every condition over its play, and a changed rule is said, never priced as the shipped one');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat, plan } = eng;
+  const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id));
+  ok('premise: a row of the sheet has the shape', read.length >= 1, read.map((s) => s.id).join(', '));
+  for (const s of read) {
+    const name = s.texts?.name ?? s.id;
+    const m = plan.lastFiredOf(s.id);
+    const step = m.step;
+    const item = cat.items.find((x) => x.moveSet && (x.skills ?? []).includes(s.id) && (x.slots ?? []).includes('Slot_Weapon1'));
+    const cls = item && cat.classes.find((c) => cat.usableBy(item, c.aptitude));
+    if (!item || !cls) { ok(`${name}: a main hand carries it`, false, `${item?.id} ${cls?.unit}`); continue; }
+    const fightOf = (script) => {
+      const e2 = createEngine({ quiet: true });
+      if (script != null) e2.cdb.byId('skill').get(s.id).script = script;
+      const l2 = emptyLoadout(e2.cat, cls.unit, 25);
+      l2.gear.Slot_Weapon1 = { item: item.id, rarity: 'Legendary', stars: 5 };
+      e2.plan.pruneSelection(l2);
+      const t2 = e2.evaluate(l2, { target: e2.combat.foe('dummy', 25), rank: 3 }).throughput;
+      return {
+        read: e2.plan.lastFiredOf(s.id),
+        lines: t2.lines.filter((x) => String(x.id) === `${s.id}#${step}`).map((x) => ({ hits: x.hits, damage: x.total.damage })),
+        told: (t2.unmodelled ?? []).filter((u) => u.id === s.id || u.id === `${s.id}#${step}`).map((u) => `[${u.kind}] ${u.why}`),
+      };
+    };
+    const shipped = fightOf(null);
+    // The shipped block, its guard's terms and its helper, from the row's own
+    // text.
+    const src = String(s.script);
+    const cmp = new RegExp(`\\b${m.memory}\\s*!=\\s*(\\w+)\\.kind\\b|\\b(\\w+)\\.kind\\s*!=\\s*${m.memory}\\b`).exec(src);
+    const who = cmp ? (cmp[1] ?? cmp[2]) : null;
+    const P = `playStep\\s*\\(\\s*Steps\\.${step}\\b[^;]*;`, A = `${m.memory}\\s*=\\s*${who}\\.kind\\s*;`;
+    const block = who && new RegExp(`if\\s*\\(([^{};]*?)\\)\\s*\\{\\s*((?:${P}\\s*${A})|(?:${A}\\s*${P}))\\s*\\}`).exec(src);
+    const topAnd = (text) => {
+      const out = [];
+      let d = 0, from = 0;
+      for (let i = 0; i < text.length; i++) {
+        if (text[i] === '(') d++;
+        else if (text[i] === ')') d--;
+        else if (d === 0 && text.startsWith('&&', i)) { out.push(text.slice(from, i).trim()); from = i + 2; i++; }
+      }
+      return [...out, text.slice(from).trim()];
+    };
+    const terms = block ? topAnd(block[1]) : [];
+    const fh = terms.find((t) => /^\w+\.isFirstHit$/.test(t)) ?? null;
+    const call = terms.find((t) => /^[a-z]\w*\s*\(\s*\w+\s*\)$/.test(t)) ?? null;
+    const helper = call && /^([a-z]\w*)/.exec(call)[1];
+    const ret = helper && new RegExp(`(function\\s+${helper}\\s*\\([^)]*\\)\\s*\\{[^}]*?\\breturn\\s+)([^;]*\\bis\\w+\\s*\\([^;]*);`).exec(src);
+    ok(`${name}: premise - the shipped play sits in one block whose guard asks for the first hit and hands the skill to a helper that returns its events`,
+      !!(block && fh && call && ret), JSON.stringify({ block: block?.[1], fh, call, ret: ret?.[2] }));
+    if (!(block && fh && call && ret)) continue;
+    const negate = (t) => { const ne = /^([\w.]+)\s*!=\s*([\w.]+)$/.exec(t); return ne ? `${ne[1]} == ${ne[2]}` : t.startsWith('!') ? t.slice(1).trim() : `!${t}`; };
+    const exit = (alts) => src.replace(block[0], `if (${alts.join(' || ')}) return;\n\t${block[2]}`);
+    const inBlock = (ts) => src.replace(block[0], `if (${ts.join(' && ')}) {\n\t\t${block[2]}\n\t}`);
+    const rest = terms.filter((t) => t !== fh);
+    // Spellings that keep the rule: priced exactly as shipped, nothing said.
+    const kept = {
+      'the first hit an if of its own around the block (nested ifs)': src.replace(block[0], `if (${fh}) {\n\t\tif (${rest.join(' && ')}) {\n\t\t\t${block[2]}\n\t\t}\n\t}`),
+      'a way out on any hit but the first, in front of the block': src.replace(block[0], `if (!${fh}) return;\n\tif (${rest.join(' && ')}) {\n\t\t${block[2]}\n\t}`),
+      'the whole guard a way out, the first hit turned round in it': exit(terms.map(negate)),
+    };
+    for (const [how, script] of Object.entries(kept)) {
+      const got = script !== src ? fightOf(script) : null;
+      ok(`${name}: ${how} keeps the rule - one line, the shipped plays and damage, nothing said`,
+        !!got && got.read?.step === step && got.lines.length === 1 && got.told.length === 0 && shipped.lines.length === 1
+          && Math.abs(got.lines[0].hits - shipped.lines[0].hits) < 1e-9 && Math.abs(got.lines[0].damage - shipped.lines[0].damage) < 1e-6,
+        JSON.stringify(got ?? 'the spelling could not be written from this script'));
+    }
+    // Spellings that change it: nothing of the step priced, one entry that
+    // names the condition.
+    const changed = {
+      'a way out on the first hit (every hit but the first), as an alternative of the guard turned round': [exit(terms.map((t) => (t === fh ? t : negate(t)))), fh],
+      'a way out on the first hit in front of the block': [src.replace(block[0], `if (${fh}) return;\n\tif (${rest.join(' && ')}) {\n\t\t${block[2]}\n\t}`), fh],
+      'the first hit under a ! in the block': [inBlock(terms.map((t) => (t === fh ? `!${t}` : t))), fh],
+      'the helper under a ! in the block (every skill but its own)': [inBlock(terms.map((t) => (t === call ? `!${t}` : t))), helper],
+      'the helper left as it is in a way out (every skill but its own)': [exit(terms.map((t) => (t === call ? t : negate(t)))), helper],
+      'a test of the hitting skill under a ! written in the guard': [inBlock(terms.map((t) => (t === call ? `!(${who}.isWeaponSkill())` : t))), 'isWeaponSkill'],
+      'what the helper returns turned round': [src.replace(ret[0], `${ret[1]}!(${ret[2]});`), helper],
+    };
+    for (const [how, [script, term]] of Object.entries(changed)) {
+      const got = script !== src ? fightOf(script) : null;
+      ok(`${name}: ${how} is another rule - not read as this one, nothing of the step priced, and the condition named`,
+        !!got && !got.read && got.lines.length === 0 && got.told.length === 1
+          && got.told[0].includes(term) && /not read/.test(got.told[0]),
+        JSON.stringify(got ?? 'the spelling could not be written from this script'));
+    }
+  }
+} catch (e) { crashed(e); }
+
 // --- a control a press lands only on a target already controlled -----------------
 // Going With the Flow's eruption slows what it hits from weapon rank 2, and Tide
 // Rising Uppercut's rank-3 onDamage stuns a target that carries a Slow. The slow
