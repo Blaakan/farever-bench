@@ -21094,11 +21094,59 @@ if (on) try {
     store({ ...base, citations: Object.fromEntries(Object.entries(committed.citations).map(([k, r]) => [k, { findex: r.findex, qualified: r.qualified, ...(r.stub ? { stub: r.stub } : {}) }])) });
     const b = update();
     const bodies = (s) => String(s).split('\n').find((l) => /^\s+bodies /.test(l)) ?? '';
+    const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // Listed by its function, with the citation as written among its own.
+    const q = committed?.citations?.[cited]?.qualified;
     ok(`bench update says a citation newer than the table was never recorded and lists it UNREAD (${cited}), and the old sentence goes with a table that has no body hash`,
-      !!cited && a.status === 0 && /never recorded - cited after the last --accept/.test(bodies(a.stdout)) && !/predates body hashes/.test(bodies(a.stdout))
-        && new RegExp(`^\\s+UNREAD\\s+${cited.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'm').test(a.stdout)
+      !!cited && !!q && a.status === 0 && /never recorded - cited after the last --accept/.test(bodies(a.stdout)) && !/predates body hashes/.test(bodies(a.stdout))
+        && new RegExp(`^\\s+UNREAD\\s+${esc(q)} \\((?:[^)]*, )?${esc(cited)}(?: -> @\\d+)?(?:, |\\)): never recorded by an --accept`, 'm').test(a.stdout)
         && b.status === 0 && /predates body hashes/.test(bodies(b.stdout)) && !/never recorded/.test(bodies(b.stdout)) && !/^\s+UNREAD /m.test(b.stdout),
       `${bodies(a.stdout)}\n${bodies(b.stdout)}${String(a.stderr).slice(0, 200)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// The UNREAD list was one line per citation as written, while the refusal, the
+// gate and a re-read all count functions: a function cited under two
+// spellings was listed twice, and the list read longer than the work. On a
+// copy of the tree whose stored table is this install's own, recorded on
+// another boot and lacking every record of one function the source cites
+// under two spellings or more.
+group('drift: the UNREAD list names each function never recorded once, with every citation of it as written - as the refusal counts them');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-fn-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const here = buildFingerprint(cdb, { code: readHlb(requireBoot([])), srcDir: citationRoots(dir) });
+    const keysOf = new Map();
+    for (const [k, r] of Object.entries(here.citations ?? {})) {
+      if (!r?.qualified || !r.shape || r.stub || r.anon) continue;
+      keysOf.set(r.qualified, [...(keysOf.get(r.qualified) ?? []), k]);
+    }
+    // A function every record of which is a plain body, cited two ways or more.
+    const q = [...keysOf.keys()].sort().find((x) => keysOf.get(x).length >= 2
+      && Object.values(here.citations).filter((r) => r?.qualified === x).length === keysOf.get(x).length);
+    const keys = keysOf.get(q) ?? [];
+    ok(`premise: the source cites one function under ${keys.length} spellings (${q}: ${keys.join(', ')})`, !!q && keys.length >= 2);
+    const stored = { ...here, bootSha: 'a-boot-that-is-not-this-one', citations: Object.fromEntries(Object.entries(here.citations).filter(([, r]) => r?.qualified !== q)) };
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(stored, null, 1) + '\n');
+    const r = spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const lines = String(r.stdout).split('\n');
+    const never = lines.filter((l) => /^\s+UNREAD\s+\S+ \(.*\): never recorded by an --accept/.test(l));
+    const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const mine = never.filter((l) => new RegExp(`^\\s+UNREAD\\s+${esc(q)} \\(`).test(l));
+    ok('one UNREAD line for the function, naming every citation of it as written, and saying each sentence was read against no recorded body',
+      r.status === 0 && mine.length === 1 && keys.every((k) => new RegExp(`[(, ]${esc(k)}(?: -> @\\d+)?[,)]`).test(mine[0])) && /which body each sentence was read against/.test(mine[0]),
+      `exit ${r.status}: ${never.join('\n').slice(0, 800)}${String(r.stderr).slice(0, 300)}`);
+    const bodies = lines.find((l) => /^\s+bodies /.test(l)) ?? '';
+    ok('...and the bodies line counts the citations and the functions, the list being one line per function',
+      never.length === 1 && new RegExp(`${keys.length} citations of 1 function UNREAD below, one line per function`).test(bodies), `${never.length} lines; ${bodies}`);
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
@@ -21215,7 +21263,9 @@ if (on) try {
     const refusal = (r) => String(r.stdout).split('\n').find((l) => /^Not accepted:/.test(l)) ?? '';
     const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const a = update('--accept', '--with-stale-citations');
-    const listed = String(a.stdout).split('\n').find((l) => new RegExp(`^\\s+UNREAD\\s+${esc(cited)}`).test(l)) ?? '';
+    // The never-recorded line of its function, which names the citation as written.
+    const neverLine = new RegExp(`^\\s+UNREAD\\s+${esc(q)} \\((?:[^)]*, )?${esc(cited)}(?: -> @\\d+)?(?:, |\\)): never recorded by an --accept`);
+    const listed = String(a.stdout).split('\n').find((l) => neverLine.test(l)) ?? '';
     ok(`bench update --accept --with-stale-citations is refused while a citation is never recorded (${cited}), names its function, and writes neither the fingerprint nor the stamp`,
       !!q && a.status === 1 && refusal(a).includes(q) && /never recorded by an --accept/.test(refusal(a)) && /--with-unread-citations/.test(refusal(a)) && files() === before,
       `exit ${a.status}: ${refusal(a).slice(0, 400)}${String(a.stderr).slice(0, 300)}`);
@@ -21232,7 +21282,7 @@ if (on) try {
     const bodies = String(c.stdout).split('\n').find((l) => /^\s+bodies /.test(l)) ?? '';
     ok('the next report names it as taken in unread and owed a re-read, and never counts its body as "same as accepted" alone',
       c.status === 0 && new RegExp(`^\\s+UNREAD\\s+${esc(q)}: taken into the acceptance of ${esc(String(fp.at).slice(0, 10))} unread`, 'm').test(c.stdout)
-        && !new RegExp(`^\\s+UNREAD\\s+${esc(cited)}`, 'm').test(c.stdout) && /the same as the body an acceptance took in unread/.test(bodies),
+        && !String(c.stdout).split('\n').some((l) => neverLine.test(l)) && /the same as the body an acceptance took in unread/.test(bodies),
       `${bodies}\n${String(c.stdout).split('\n').filter((l) => /UNREAD/.test(l)).join('\n').slice(0, 500)}`);
     const d = update('--accept', '--with-stale-citations');
     ok('...and an --accept after it is not refused for it a second time, and keeps it on the list',

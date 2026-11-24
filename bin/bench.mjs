@@ -3816,7 +3816,7 @@ const commands = {
         + (unhashed ? `, ${unhashed} not comparable - the stored fingerprint predates body hashes, so MOVED says where a function is and nothing about what is in it; recorded on --accept` : '')
         + (!unrecorded.length ? ''
           : sameBoot ? `, ${unrecorded.length} cited since the last --accept and never recorded - --accept on this build records the body each sentence was read against`
-            : `, ${unrecorded.length} never recorded - cited after the last --accept, and the table holds no body for them: nothing on the record says which body each sentence was read against (${unreadCites.length} UNREAD below)`)));
+            : `, ${unrecorded.length} never recorded - cited after the last --accept, and the table holds no body for them: nothing on the record says which body each sentence was read against (${unreadCites.length} citation${unreadCites.length === 1 ? '' : 's'} of ${neverRecorded.length} function${neverRecorded.length === 1 ? '' : 's'} UNREAD below, one line per function)`)));
       for (const c of moved.filter((x) => !x.suspect).slice(0, 20)) {
         console.log(`  MOVED    ${c.name}  @${c.cached} -> @${c.now}  ${f.dim(c.qualified ?? '')}`
           + (c.ambiguous || c.via ? f.dim(`  via ${c.via}`) : '')
@@ -3829,9 +3829,13 @@ const commands = {
         console.log(f.warn(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: the body is not the one the fingerprint recorded (${c.opsWas ?? '?'} -> ${c.ops} ops) - re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}`));
       }
       // Listed whether or not --reanchor rewrote the number since: the rewrite
-      // says where the function went, not that anyone read it.
-      for (const c of unreadCites) {
-        console.log(f.warn(`  UNREAD   ${c.name}@${c.cached}${c.state === 'MOVED' ? ` -> @${c.now}` : ''} ${c.qualified}: never recorded by an --accept (${c.ops ?? '?'} ops on this build) - the table holds no body for it, so nothing on the record says which body the sentence was read against; re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}`));
+      // says where the function went, not that anyone read it. One line per
+      // function, as the refusal counts them and a re-read is made - a
+      // function cited under two spellings is one formula to re-read - with
+      // every citation of it as written.
+      for (const b of neverRecorded) {
+        const written = unreadCites.filter((c) => c.qualified === b.qualified).map((c) => `${c.name}@${c.cached}${c.state === 'MOVED' ? ` -> @${c.now}` : ''}`);
+        console.log(f.warn(`  UNREAD   ${b.qualified} (${written.join(', ')}): never recorded by an --accept (${b.opsNow ?? '?'} ops on this build) - the table holds no body for it, so nothing on the record says which body ${written.length > 1 ? 'each sentence was' : 'the sentence was'} read against; re-read the formula at ${b.at.slice(0, 4).join(', ')}${b.at.length > 4 ? ', ...' : ''}`));
       }
       // ...and what an acceptance took in so (--with-unread-citations): its
       // body is on the record now, and that is all - listed on every build
