@@ -13579,6 +13579,57 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- The rune column reads what the fight reads, by content ------------------------
+// What a rune adds to a press is the sites read with it that the bare row
+// does not have, wherever they stand; and its own cooldown on a conduit
+// trigger is read with the fight's own expression (CD_MUT: `kind`,
+// `skill.kind`, the row's `Skill.X`, a local written once). Taken by
+// position and by one spelling, the column said Alignment resets every
+// weapon skill, and called Rekindle unreadable while the fight priced it.
+group('the rune column says what a rune adds by what it adds, read the way the fight reads it: Alignment and Rekindle');
+if (on) try {
+  const CR = 'Mage_ChronoReset', M2 = `${CR}_M2`, M3 = `${CR}_M3`;
+  const ref = createEngine({ quiet: true });
+  const vars = (rune) => ref.combat.profile(CR, 3, new Set([rune])).vars;
+  const respelled = (edit) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(CR);
+    const before = row.script;
+    row.script = edit(before);
+    ok('(the fixture applied)', row.script !== before);
+    return e;
+  };
+  const rune = (e, id) => e.talents.runesFor(CR).find((r) => r.id === id);
+  // Alignment's block written first in onStart: the same two statements.
+  {
+    const e = respelled((s) => s.replace(/(function onStart\(ctx\) \{\n)(\tforAllWeaponSkills[^\n]*\n)(\n?)(\tif \(hasMastery\(Mage_ChronoReset_M3\)\) \{[\s\S]*?\n\t\}\n)/, '$1$4$3$2'));
+    const al = rune(e, M3);
+    ok('with Alignment\'s block first, the column says Alignment\'s seconds off every other class skill',
+      al?.scripted.includes(`${vars(M3).dur1}s off every other class skill's cooldown on the press`), JSON.stringify(al?.scripted));
+    ok('...and not the weapon reset the bare row does too', !al?.scripted.some((x) => /^resets every weapon skill/.test(x)), JSON.stringify(al?.scripted));
+  }
+  // Rekindle's call written three ways the fight reads.
+  for (const [what, edit] of [
+    ['skill.kind', (s) => s.replace('reduceCooldown(kind, vars.time)', 'reduceCooldown(skill.kind, vars.time)')],
+    ['the row\'s own id', (s) => s.replace('reduceCooldown(kind, vars.time)', `reduceCooldown(Skill.${CR}, vars.time)`)],
+    ['a local written once', (s) => s.replace(/if \(hasMastery\(Mage_ChronoReset_M2\)\)\s*reduceCooldown\(kind, vars\.time\);/,
+      'if (hasMastery(Mage_ChronoReset_M2)) { var t = vars.time; reduceCooldown(kind, t); }')],
+  ]) {
+    const e = respelled(edit);
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const pool = l.skills['class/ClassSkill'] ?? [];
+    l.skills['class/ClassSkill'] = [CR, ...pool.filter((x) => x !== CR)].slice(0, Math.max(1, pool.length));
+    l.runes = { [CR]: M2 };
+    ok(`premise (${what}): the fight gives the rune's seconds back on a conduit trigger`,
+      e.plan.resolve(l, 3).cdMutations.some((mu) => mu.host === CR && mu.on === 'conduit' && mu.seconds === vars(M2).time));
+    const rk = rune(e, M2);
+    ok(`...and the column reads Rekindle as the fight does (${what})`,
+      rk?.readable && rk.scripted.includes(`${vars(M2).time}s off its own cooldown on each conduit trigger`), JSON.stringify(rk?.scripted));
+  }
+} catch (e) { crashed(e); }
+
 // --- Spark Surge, priced when asked and in no default number --------------------
 // Its status banks a share of everything you deal for its duration and pays
 // it back as Raw damage when it ends; the gauge that presses it fills on the

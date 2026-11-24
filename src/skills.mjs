@@ -798,6 +798,9 @@ const hookUpTo = (body, index) =>
 // How a roll `rollOf` read is said: how often, and what a floor leaves out.
 const rollSaid = (chance, floor = null) => (chance < 1 ? `, ${Math.round(chance * 100)}% of the time` : '')
   + (floor ? ` - or whenever \`${floor}\` holds, which this reader does not count, so a floor` : '');
+// A call that resets or shortens a cooldown (the cooldown reader in `resolve`
+// says what each part of it is, and why).
+const CD_MUT = /(?<![.\w?])(resetCooldown|reduceCooldown)\s*\(\s*(?:Skill\.([A-Za-z0-9_]+)|skill\.kind|kind)?\s*(?:,\s*(?:vars\.([A-Za-z0-9_]+)|([A-Za-z_]\w*)))?\s*\)/g;
 
 // Comments out of a script body, so nothing switched off is ever credited.
 // Whitespace is preserved so an index into the result still points at the same
@@ -5376,7 +5379,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // `kind` or absent (group 2 is set only for the first); the seconds are
     // `vars.X` (group 3) or a local's name (group 4), and only after a comma -
     // so a lone local (`reduceCooldown(t)`) is still no match, as before.
-    const CD_MUT = /(?<![.\w?])(resetCooldown|reduceCooldown)\s*\(\s*(?:Skill\.([A-Za-z0-9_]+)|skill\.kind|kind)?\s*(?:,\s*(?:vars\.([A-Za-z0-9_]+)|([A-Za-z_]\w*)))?\s*\)/g;
+    // (`CD_MUT`, kept beside `rollOf` so the rune column's `conduitCooldownOf`
+    // reads the call with the very expression the fight does.)
     // The casts this fight MAKES. A releaser is in `active` for what it
     // releases (Judgment and the prayers), and one with nothing to press for
     // - no rider that fires off its press, no status of its own to put up,
@@ -8189,15 +8193,38 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // (Rekindle: `function onConduitTriggers(conduits) { if
   // (hasMastery(Mage_ChronoReset_M2)) reduceCooldown(kind, vars.time); }`),
   // which `resolve` files as an `on: 'conduit'` mutation off the same call;
-  // asked here by the rune column (talents.mjs `scriptReads`).
+  // asked here by the rune column (talents.mjs `scriptReads`). Read the way
+  // the fight reads it - the same expression (`CD_MUT`: `kind`, `skill.kind`
+  // or the row's own `Skill.X`, the seconds a var or a local written once),
+  // one helper hop (`raisedFrom`), the guard of the caller and of the site,
+  // and the roll (`rollOf`) - so the column cannot call a rune the fight
+  // prices "nothing this model can read". Returns `{ kind, seconds, chance }`.
   function conduitCooldownOf(hostId, rank = 1, runes = null, talents = null) {
     const body = liveScript(skills.get(hostId)?.script ?? '');
-    const m = /\breduceCooldown\s*\(\s*kind\s*,\s*vars\.(\w+)\s*\)/.exec(hookBody(body, 'onConduitTriggers') ?? '');
-    if (!m) return null;
-    const at = body.indexOf(m[0], body.indexOf('onConduitTriggers'));
-    const g = guardOf(enclosingBlock(body.slice(0, at)), { rank, runes, talents });
-    const seconds = varsOf(hostId, rank, runes)[m[1]];
-    return g.fires && !g.unread && typeof seconds === 'number' && seconds > 0 ? { seconds } : null;
+    if (!/\bonConduitTriggers\b/.test(body)) return null;
+    const hv = varsOf(hostId, rank, runes);
+    const RE = new RegExp(CD_MUT.source, 'g');
+    for (let m; (m = RE.exec(body));) {
+      const [, call, named = null, secVar0, secLocal] = m;
+      if (named && named !== hostId) continue;
+      const from = raisedFrom(body, m.index);
+      if (from.hook !== 'onConduitTriggers') continue;
+      let secVar = secVar0;
+      if (call === 'reduceCooldown' && secLocal) {
+        const fn = hookBody(body, hookAt(body, m.index));
+        secVar = new RegExp(`\\bvar\\s+${secLocal}\\s*=\\s*vars\\.(\\w+)\\s*;`).exec(fn)?.[1] ?? null;
+        if (!secVar || [...fn.matchAll(new RegExp(`\\b${secLocal}\\s*[-+*/]?=[^=]`, 'g'))].length !== 1) continue;
+      }
+      const seconds = call === 'reduceCooldown' ? hv[secVar] : 0;
+      if (call === 'reduceCooldown' && !(typeof seconds === 'number' && seconds > 0)) continue;
+      const scope = (from.callAt != null ? enclosingBlock(body.slice(0, from.callAt)) + ' ' : '') + enclosingBlock(body.slice(0, m.index));
+      const g = guardOf(scope, { rank, runes, talents });
+      if (!g.fires || g.unread) continue;
+      const roll = rollOf(scope, hv, (from.callAt != null ? hookUpTo(body, from.callAt) + ' ' : '') + hookUpTo(body, m.index));
+      if (roll.unread || !(roll.chance > 0)) continue;
+      return { kind: call === 'resetCooldown' ? 'reset' : 'reduce', seconds, chance: roll.chance };
+    }
+    return null;
   }
 
   function cooldownGiftsOf(hostId, rank = 1) {

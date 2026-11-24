@@ -850,14 +850,25 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     // starts (`pressCooldownsOf`: Chrono Reset's Alignment, time off every
     // other class skill), or to its own cooldown on each conduit trigger
     // (`conduitCooldownOf`: Rekindle). The fight plays both.
+    // What the rune ADDS is asked by content - the sites read with it that
+    // the bare row does not have, wherever they stand in the script: taken
+    // by position, a patch that wrote Alignment's block first had the column
+    // say Alignment resets every weapon skill.
+    const added = (bare, withIt, key) => {
+      const left = bare.map(key);
+      return withIt.filter((x) => { const i = left.indexOf(key(x)); if (i >= 0) left.splice(i, 1); return i < 0; });
+    };
     {
       const none = new Set(), with1 = new Set([runeId]);
       const p0 = plan.pressCooldownsOf(skillId, 3, none), p1 = plan.pressCooldownsOf(skillId, 3, with1);
-      for (const s of p1.slice(p0.length)) {
+      for (const s of added(p0, p1, (x) => `${x.of}|${x.kind}|${x.seconds}|${x.exceptSelf}`)) {
         what.push(`${s.kind === 'reset' ? 'resets' : `${s.seconds}s off`} every ${s.of === 'weapon' ? 'weapon' : 'other class'} skill's cooldown on the press`);
       }
       const c0 = plan.conduitCooldownOf(skillId, 3, none), c1 = plan.conduitCooldownOf(skillId, 3, with1);
-      if (c1 && !c0) what.push(`${c1.seconds}s off its own cooldown on each conduit trigger`);
+      if (c1 && !c0) {
+        what.push(`${c1.kind === 'reset' ? 'resets its own cooldown' : `${c1.seconds}s off its own cooldown`} on each conduit trigger`
+          + (c1.chance < 1 ? `, ${Math.round(c1.chance * 100)}% of the time` : ''));
+      }
     }
     // ...and what a rune changes about the Rogue's Combo Points, which are
     // read where the plan collects income and where it caps the pool: Combo
@@ -871,7 +882,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       const cap0 = plan.comboPointCapOf(none), cap1 = plan.comboPointCapOf(with1);
       if (cap1 > cap0) what.push(`the ${pool} bar holds ${cap1} instead of ${cap0}`);
       const g0 = plan.comboPointGainsOf(none), g1 = plan.comboPointGainsOf(with1);
-      for (const g of g1.slice(g0.length)) {
+      for (const g of added(g0, g1, (x) => `${x.atb}|${x.amount}|${(x.on ?? []).join('/')}|${!!x.critGated}|${x.from}`)) {
         const named = cdb.byId('attribute').get(g.atb)?.name ?? g.atb;
         what.push((g.on ?? []).includes('cast')
           ? `+${g.amount} ${named} back after each press, once it has consumed the pool`
