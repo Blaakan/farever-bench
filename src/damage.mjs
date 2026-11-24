@@ -6539,12 +6539,24 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'both amounts taken as the game rounds them up): the Blast stands to the tick above the bare ' +
            'ratio and not above the rider\'s on 40 of the 40 Blasts that landed the slow for casters who ' +
            'press Pyroclasm - at the rider\'s, to the game\'s rounding, on 31, and between the two on the ' +
-           'other 9 (two casters\', each at the rider\'s on others), which the rows do not explain - and at the ' +
-           'bare one on 9 of 9 for a caster who never presses it and on 2 of 2 that landed no slow. A Slow applied ' +
+           'other 9 - and at the bare one on 9 of 9 for a caster who never presses it and on 2 of 2 that ' +
+           'landed no slow. The 9 are Pyroclasm\'s own debuff. Pyroclasm puts Staff_Craft_S1_Status on what ' +
+           'its own hit lands on ("[Magic] damage suffered increased", 15 s), whose onReceiveDamageEval adds ' +
+           'its var1 to the dmgMult of every Magic hit its wearer takes - the sum the rider adds to - so a ' +
+           'beam landed under it stands at (1 + 0.3 + var1) / (1 + var1) of the bare ratio: 15.03 at var1 ' +
+           '0.08 (game build 26790459\'s data; the capture\'s build\'s value is not in hand), where the rider ' +
+           'alone is 15.29. It stood on the target through 20 of the 40 beams (on 5 of them it is logged off ' +
+           'at the Blast\'s own millisecond, a Blast that killed the target), and every one of the 20 holds ' +
+           '15.03 - together they hold 15.000 to 15.107, which puts var1 between 0.056 and 0.091 - the 9 ' +
+           'among them excluding 15.29; it stood through none of the other 20, and every one of those holds ' +
+           '15.29 - together 15.143 to 15.386, excluding 15.03. THE FIGHT DOES NOT PRICE THAT DEBUFF: no ' +
+           'reader takes a target status\'s own dmgMult line behind an affinity guard, so every Magic hit ' +
+           'landed on a target under it is short by its var1 in that sum. A Slow applied ' +
            'by something the fight does not play (Power of the Tides erupting at a totem) is not held. ' +
            'WHAT SETTLES IT: Radiance at weapon rank 3 on the Dummy - a Pyroclasm pressed inside the ' +
-           '6 seconds after a Blazing Beam\'s final blast against one pressed outside them; x1.30 ' +
-           'inside is this reading.' },
+           '6 seconds after a Blazing Beam\'s final blast against one pressed outside them, each on a ' +
+           'target no earlier Pyroclasm\'s debuff stands on; x1.30 inside is this reading (under a ' +
+           'standing debuff both take its var1 and the ratio is 1.38 / 1.08).' },
     { severity: 'assumption', what: 'a rider that waits for a status type on the target (Scorch against a burning one) is paid while one of your own statuses of that type stands - read, not measured',
       why: 'Scorch, the finisher of the Apprentice\'s Grimoire, adds 25 points of critical chance from ' +
            'weapon rank 3 behind `hit.target.hasStatusType(StatusType.Burn)`. READ: ' +

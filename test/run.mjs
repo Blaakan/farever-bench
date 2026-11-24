@@ -14366,9 +14366,13 @@ if (on) try {
 // stands to the beam's tick above the bare ratio and not above the rider's on
 // 40 of the 40 Blasts that landed the slow for casters who press Pyroclasm -
 // at the rider's, to the game's rounding, on 31, and between the two on the
-// other 9 (two casters', each at the rider's on others), which the rows do not
-// explain - and at the bare one on 9 of 9 for a caster who never does and on
-// 2 of 2 that landed no slow.
+// other 9 - and at the bare one on 9 of 9 for a caster who never does and on
+// 2 of 2 that landed no slow. The 9 were each landed under Pyroclasm's own
+// debuff (Staff_Craft_S1_Status), whose onReceiveDamageEval adds its var1 to
+// the same dmgMult as the rider: 1.38 / 1.08 of the bare ratio at this data's
+// 0.08, inside all 9 and inside each of the 20 beams it stood through, where
+// the 20 it stood through none of sit at the rider's alone. The fight does not
+// price that debuff; the group after this one holds the Slow entry to saying so.
 group('a rider that asks for one crowd-control type rides the hit that lands that type: Pyroclasm on Blazing Beam\'s Blast');
 if (on) try {
   const eng = createEngine({ quiet: true });
@@ -14464,6 +14468,51 @@ if (on) try {
     beamOf(as)?.casts === 1 && beamOf(ah)?.casts === 1 && slowRow.at < end, `${beamOf(as)?.casts} / ${beamOf(ah)?.casts}`);
   near('the beam pressed alone takes Pyroclasm\'s var on the Blast that lands its slow, and not on its ticks',
     beamOf(as).perCast.damage / beamOf(ah).perCast.damage - 1, S * dmg(blast) / dmg(beamP), 1e-9);
+} catch (e) { crashed(e); }
+
+// --- Pyroclasm's own debuff, in the Slow entry ----------------------------------
+// Pyroclasm puts a status on what its own hit lands on (from onInflictDamage,
+// after that hit's damage), whose onReceiveDamageEval adds its var1 to the
+// dmgMult of every Magic hit its wearer takes - the sum Pyroclasm's rider adds
+// to. The capture's Blasts landed under it sit at 1.38 / 1.08 of the bare
+// ratio, not at the rider's (the group above). Whether the fight prices it is
+// asked of the fight - the var moved, the number read again - and the Slow
+// entry is held to say what the fight does with it, so the sentence goes when
+// a reader takes the line.
+group('the Slow entry names Pyroclasm\'s own debuff on the target, and says whether the fight prices it as the fight does');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '');
+  const put = /function\s+onInflictDamage\s*\(\s*(\w+)\s*\)\s*\{[\s\S]*?if\s*\(\s*\1\.skill\s*==\s*skill\s*\)\s*\{?\s*addStatus\s*\(\s*\1\.target\s*,\s*Skill\.(\w+)\s*\)/
+    .exec(live('Staff_Craft_S1'));
+  ok('Pyroclasm puts a status on what its own hit lands on, from onInflictDamage', !!put, live('Staff_Craft_S1'));
+  const debuff = put[2];
+  const recv = /function\s+onReceiveDamageEval\s*\(\s*(\w+)\s*\)\s*\{\s*if\s*\(\s*\1\.isMagic\s*\)\s*\{?\s*\1\.dmgMult\s*\+=\s*vars\.(\w+)\s*;/
+    .exec(live(debuff));
+  const v = Number(skills.get(debuff)?.vars?.[recv?.[2]]);
+  ok('...whose onReceiveDamageEval adds a var to the dmgMult of every Magic hit its wearer takes', !!recv && v > 0,
+    `${live(debuff)} ${JSON.stringify(skills.get(debuff)?.vars ?? null)}`);
+  // THE FIGHT: Radiance at weapon rank 3 on the dummy, the var as the data
+  // writes it and moved far.
+  const fight = (moveTo) => {
+    const e = createEngine({ quiet: true });
+    if (moveTo != null) { const r = e.cdb.byId('skill').get(debuff); r.vars = { ...r.vars, [recv[2]]: moveTo }; }
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Staff_Craft', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    return e.evaluate(l, { target: e.combat.foe('dummy', 25), rank: 3 }).throughput;
+  };
+  const asIs = fight(null), moved = fight(v + 5);
+  ok('(Pyroclasm is pressed in that fight)', (asIs.lines.find((x) => x.id === 'Staff_Craft_S1')?.casts ?? 0) > 0);
+  const priced = Math.abs(moved.dps - asIs.dps) > 1e-6;
+  const entry = eng.audit.find((a) => /^a rider that asks for a Slow is paid/.test(a.what));
+  ok('the Slow entry names the debuff and the sum it adds to', !!entry && entry.why.includes(debuff)
+    && entry.why.includes('onReceiveDamageEval') && entry.why.includes('dmgMult'), (entry?.why ?? '').slice(-1200));
+  ok(priced ? '...and, the fight pricing it, does not say it is left out'
+    : '...and, the fight not pricing it (the var moved, the same number), says so',
+  priced ? !/DOES NOT PRICE THAT DEBUFF/.test(entry?.why ?? '') : /THE FIGHT DOES NOT PRICE THAT DEBUFF/.test(entry?.why ?? ''),
+  `${asIs.dps} / ${moved.dps}`);
 } catch (e) { crashed(e); }
 
 // --- what the Blast's price does to the fight's order ---------------------------
