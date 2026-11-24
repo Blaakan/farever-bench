@@ -22001,6 +22001,15 @@ if (on) try {
     ok('a custody copy is live when its record\'s hashes are the copy\'s and Steam lists its build as live now - behind, a preview or unknown otherwise',
       kept.verdict === 'live' && kept.source === 'custody' && /custody\.json/.test(kept.why) && old.verdict === 'live-behind' && ptr.verdict === 'preview'
         && touched.verdict === 'unknown' && /changed after it was made/.test(touched.why), [kept, old, ptr, touched].map((x) => `${x.verdict}: ${x.why}`).join(' | '));
+    // A download_depot copy made without --branch: its record names none.
+    const noBranch = drift.installIdentity(copy('nobranch', rec({ branch: null, buildid: '25959898' })), { steamRoot, meta });
+    const noBranchLive = drift.installIdentity(copy('nobranch-live', rec({ branch: null })), { steamRoot, meta });
+    ok('a custody record that names no branch is not called a preview: its branch is unknown, and the copy is live only when its build is the one Steam lists as live',
+      noBranch.verdict === 'unknown' && /names no branch/.test(noBranch.why) && !/test build/.test(noBranch.why) && noBranchLive.verdict === 'live',
+      [noBranch, noBranchLive].map((x) => `${x.verdict}: ${x.why}`).join(' | '));
+    const copyLines = drift.installLines(kept).map(([, t]) => t).join('\n');
+    ok('...and a copy with no game.log is said to leave the logs out, never to be a folder the client has not run from',
+      /no game\.log here \(a copy leaves the logs out\)/.test(copyLines) && !/has not run/.test(copyLines), copyLines);
     const named = drift.installIdentity(copy('25632706_2026-09-30_manifest-7973671432997178945', null), { steamRoot, meta });
     ok('a copy known only by its folder\'s name says so, and is not known to be live', named.source === 'folder' && named.build === '25632706'
       && named.verdict === 'unknown' && /a name, not a record/.test(named.why), named.why);

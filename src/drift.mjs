@@ -3309,10 +3309,18 @@ export function installIdentity(gameDir, { steamRoot = null, meta = null } = {})
   if (rec?.buildid) {
     Object.assign(out, { source: 'custody', build: rec.buildid, branch: rec.branch, manifest: rec.manifest, installedAt: rec.made, custody: rec });
     const own = meta?.cdbSha ? rec.cdbSha === meta.cdbSha && (rec.bootSha ?? null) === (meta.bootSha ?? null) : null;
-    const what = `a custody copy of build ${rec.buildid} from the ${rec.branch ?? 'unnamed'} branch (custody.json, made ${dayOf(rec.made)})`;
+    const what = `a custody copy of build ${rec.buildid} ${rec.branch ? `from the ${rec.branch} branch` : 'whose record names no branch'} (custody.json, made ${dayOf(rec.made)})`;
     if (own === false) {
       out.verdict = 'unknown';
       out.why = `${what}, and this copy's data.cdb or hlboot.dat is not the one the record hashed - it was changed after it was made`;
+    } else if (!rec.branch) {
+      // A download_depot copy made without --branch: which branch it came
+      // from is not said, so only its build can speak - the build Steam lists
+      // as live now is the live build, whatever branch served it.
+      const isLive = own === true && !!out.live && out.live === rec.buildid;
+      out.verdict = isLive ? 'live' : 'unknown';
+      out.why = isLive ? `${what}, and the build it names is the one Steam lists as live now${steam.appinfoUpdated ? ` (appinfo.vdf refreshed ${steam.appinfoUpdated})` : ''}`
+        : `${what} - which branch it was copied from is unknown, so whether it is the live update cannot be told${out.live ? `; the live build is ${out.live}` : ''}`;
     } else if (rec.branch !== 'public') {
       out.verdict = 'preview';
       out.why = `${what}, a test build and not the live update${out.live ? `; the live build is ${out.live}` : ''}`;
@@ -3437,7 +3445,9 @@ export function installLines(identity, { meta = null, levelsSha = null, gameDir 
   if (where) lines.push(['dim', `           ${where}`]);
   if (meta) lines.push(['dim', `           cdb ${short12(meta.cdbSha)}  boot ${short12(meta.bootSha)}  levels ${short12(levelsSha)}`]);
   const c = id.client;
-  if (!c) lines.push(['dim', '           no game.log: the client has not run from this folder, so nothing says which branch it played']);
+  // No game.log says nothing of whether the client ever ran: a custody copy
+  // leaves the logs out (tools/custody.mjs).
+  if (!c) lines.push(['dim', `           no game.log here${id.source === 'custody' || id.source === 'folder' ? ' (a copy leaves the logs out)' : ''}, so nothing here says which branch the client last ran on`]);
   else {
     const other = c.branch && id.branch && c.branch !== id.branch;
     lines.push([other ? 'warn' : 'dim', `           the client last ran ${dayOf(c.at)} on Steam branch ${c.branch ?? '(not said)'}${c.realm ? `, realm ${c.realm}` : ''} (game.log)`
