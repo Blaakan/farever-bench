@@ -385,7 +385,8 @@ export function simulate(spec) {
       const without = best.landings ?? [], withIt = pressed?.result.landings ?? [];
       const opens = [...new Set([...withIt, ...without].map((w) => w.name))];
       const fires = (r, w) => +r.lines.filter((x) => w.riders.includes(x.id)).reduce((sum, x) => sum + (x.hits ?? 0), 0).toFixed(1);
-      const landingsOf = (x) => `${x.opens} landing${x.opens === 1 ? '' : 's'}`;
+      // (a mean when the fight was played more than once, to the tenth)
+      const landingsOf = (x) => `${+x.opens.toFixed(1)} landing${x.opens === 1 ? '' : 's'}`;
       return {
         id: l.id, name: l.name, source: l.source, kind: 'not pressed',
         why: `${l.name} is slotted and not pressed. All its press does ${l.releases ? 'toward this goal is release what lands' : 'in this build is land'} on you, which opens `
@@ -5746,6 +5747,19 @@ function runFight(spec) {
       e.opens += w.opens; e.seconds += w.seconds; e.paid += w.paid; e.presses += w.presses;
       acc.windows.set(w.host, e);
     }
+    // The windows landings on the hero open, summed like the lines, so the
+    // sentence that sets them beside the lines (`simulate`, a press left
+    // out) reads one mean against another.
+    for (const w of last.landings ?? []) {
+      let e = (acc.landings ??= new Map()).get(w.status);
+      if (!e) acc.landings.set(w.status, (e = { ...w, seconds: 0, by: new Map() }));
+      e.seconds += w.seconds;
+      for (const b of w.by) {
+        let x = e.by.get(b.id);
+        if (!x) e.by.set(b.id, (x = { ...b, opens: 0, seconds: 0 }));
+        x.opens += b.opens; x.seconds += b.seconds;
+      }
+    }
     let damage = 0, heal = 0, shield = 0;
     for (const a of actives) {
       damage += a.damage; heal += a.heal; shield += a.shield;
@@ -6307,7 +6321,10 @@ function runFight(spec) {
       hits: (out.hits ?? 1) * fires,
       interval: elapsed / fires, share: 0,
       postHoc: true,
+      // (Played more than once, the count is the mean of the fights or the
+      // timelines, and the fires are priced off that mean.)
       why: `${ep.why} - ${Math.round(count)} counted in this fight`
+        + (rolls > 1 ? ` (the mean of its ${rolls} ${rand ? 'rolled fights' : 'timelines'})` : '')
         + (ep.selfFeeds > 0 ? `, plus ${ep.selfFeeds} from each cast of its own` : '')
         + ', from a cold start',
     });
@@ -6646,9 +6663,11 @@ function runFight(spec) {
     idle,
     fillerShare: fillerTime / elapsed,
     // Income that pays a skill different from the last one it paid: per gain,
-    // the events that asked and what was paid (the last fight played).
+    // the events that asked and what was paid - in the LAST fight played,
+    // or the last of a deterministic fight's timelines, not their mean.
     incomeTally: last?.incomeTally ?? [],
-    // Each window on another skill's cooldown, as the fight played it.
+    // Each window on another skill's cooldown, as the last fight or
+    // timeline played it (the lines carry the mean of them all).
     cdWindows: last?.cdWindows ?? [],
     // Each ultimate a counter arms (`ults`): what its counter counted and
     // took, how often it armed, and how many windows ran out unpressed -
@@ -6738,14 +6757,20 @@ function runFight(spec) {
       return {
         applications: mean((x) => x.crowdControl?.applications ?? 0), seconds, share: seconds / elapsed,
         byType: Object.fromEntries(types.map((ty) => [ty, mean((x) => x.crowdControl?.byType?.[ty] ?? 0) / elapsed])),
+        // (the windows of the last fight or timeline played; the figures
+        // above are the mean of them all)
         windows: last?.crowdControl?.windows ?? [], hits,
       };
     })() : null,
     // The presses that land on their caster for a rider that waits for one
     // (`landerFacts`), and what the windows such landings open came to in
-    // the last fight played - what `simulate` places those presses on.
+    // the fights played (their mean) - what `simulate` places those presses
+    // on.
     landers: landerFacts,
-    landings: last?.landings ?? [],
+    landings: [...(acc.landings?.values() ?? [])].map((w) => ({
+      ...w, seconds: w.seconds / rolls,
+      by: [...w.by.values()].map((b) => ({ ...b, opens: b.opens / rolls, seconds: b.seconds / rolls })),
+    })),
     // ...and the statuses a press of this fight can never put up (`neverLands`).
     unmodelled: neverLands.length ? [...(rotation.unmodelled ?? []), ...neverLands] : rotation.unmodelled,
   };

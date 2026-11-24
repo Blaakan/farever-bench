@@ -13635,6 +13635,57 @@ if (on) try {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 } catch (e) { crashed(e); }
 
+// --- ...and what is said beside their mean -----------------------------------
+// A fight played over several timelines reports the mean of its lines; what a
+// sentence sets beside them has to be the same mean, not the last timeline
+// played. The windows landings on the hero open (what `simulate` says of a
+// press it leaves out) are summed like the lines; a counter's count says it
+// is a mean. Each timeline here presses Lane a different number of times,
+// because a swing hands it three seconds at 0.3.
+group('beside the mean of the timelines, the windows landings open are their mean too, and a counter says its count is one');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const P = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type: 'ClassSkill', costs: [], ...extra });
+  const swingBack = [{ host: 'T', target: 'Lane', on: 'attack', chance: 0.3, critGated: false, kind: 'reduce', seconds: 3, group: 'g' }];
+  {
+    const r = simulate({
+      rotation: {
+        active: [{ prof: P('Lane', 20), source: 'class', applies: { self: [], target: [] }, landsOnCaster: { step: 'A', lasts: 0 } }],
+        filler: [
+          { prof: { ...P('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } },
+          { prof: { ...P('Finish', 0), type: 'AttackCombo', isFiller: true, isCombo: true }, applies: { self: [], target: [] } },
+        ],
+        triggered: [{ prof: P('Worn', 0), source: 't', rule: { kind: 'per-combo', chance: 1, divisor: 1, window: { from: 'Status', opensOn: { allyHit: true }, duration: 6 } } }],
+        passive: [], dots: [], unmodelled: [], runes: [], rank: 3, cdMutations: swingBack,
+      },
+      cast: (prof) => ({ damage: { Lane: 30, Worn: 50 }[prof.id] ?? 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 100, goal: 'dps', giveBackFights: GIVE_BACK_FIGHTS,
+    });
+    const casts = r.lines.find((x) => x.id === 'Lane')?.casts ?? 0;
+    const opens = (r.landings ?? []).flatMap((w) => w.by).filter((b) => b.id === 'Lane').reduce((s, b) => s + b.opens, 0);
+    ok('(the timelines press Lane a different number of times: its mean is no whole number)', r.giveBack?.fights === GIVE_BACK_FIGHTS && casts % 1 !== 0,
+      `${casts} presses, ${JSON.stringify(r.giveBack)}`);
+    near('the window its landings open is opened as often as it is pressed, both the mean of the timelines', opens, casts, 1e-9);
+  }
+  {
+    // Every press of Applier lands D; a counter of D's applications arms
+    // Ult at three.
+    const r = simulate({
+      rotation: {
+        active: [{ prof: P('Applier', 4, { type: 'WeaponSkill' }), source: 't', applies: { self: [], target: [{ from: 'Applier', status: 'D', name: 'D', stacks: 1, duration: 6, types: ['Debuff'], to: 'Target', affixes: [] }] } }],
+        filler: [{ prof: { ...P('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } }],
+        triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+        eventProcs: [{ prof: P('Ult', 0), from: 'Set', source: 't', countsStatus: 'D', cap: 3, selfFeeds: 0, why: 'one per 3' }],
+        cdMutations: [{ host: 'T', target: 'Applier', on: 'attack', chance: 0.3, critGated: false, kind: 'reduce', seconds: 1, group: 'g' }],
+      },
+      cast: () => ({ damage: 10, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 40, giveBackFights: GIVE_BACK_FIGHTS,
+    });
+    const ult = r.lines.find((x) => x.id === 'Ult');
+    ok(`a counter's count says it is the mean of the ${GIVE_BACK_FIGHTS} timelines`, new RegExp(`counted in this fight \\(the mean of its ${GIVE_BACK_FIGHTS} timelines\\)`).test(ult?.why ?? ''), ult?.why);
+  }
+} catch (e) { crashed(e); }
+
 // --- Chrono Reset, a press whose payload is the other cooldowns ------------------
 // "Fully regenerates your Spark and resets the cooldowns of all your Weapon
 // Skills": its onStart hands every weapon skill a charge back, its rune
