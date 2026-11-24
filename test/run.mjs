@@ -14466,6 +14466,51 @@ if (on) try {
     beamOf(as).perCast.damage / beamOf(ah).perCast.damage - 1, S * dmg(blast) / dmg(beamP), 1e-9);
 } catch (e) { crashed(e); }
 
+// --- what the Blast's price does to the fight's order ---------------------------
+// The fight ranks its presses by what each deals per second of its hold
+// (sim.mjs, `density`), and the Blast priced under the slow it lands lifts
+// Blazing Beam above Pyroclasm. Pyroclasm, its cast bar charged whole, then
+// lands fewer casts, and the bare staff on the dummy reads less as played than
+// the same bar with Pyroclasm ranked above the beam. The order is a heuristic
+// and the rotation's audit entry names this case of it; held here to the fight,
+// so the entry goes when the order learns what a press delays.
+group('the fight\'s order ranks Blazing Beam above Pyroclasm once the Blast is priced under its slow, and the rotation\'s entry says what that costs');
+if (on) try {
+  const eng = createEngine({ quiet: true, fight: { lookahead: 0 } });
+  const nameOf = (id) => eng.cdb.byId('skill').get(id)?.texts?.name ?? id;
+  const l = emptyLoadout(eng.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: 'Staff_Craft', rarity: 'Legendary', stars: 5 };
+  eng.plan.pruneSelection(l);
+  const target = eng.combat.foe('dummy', 25);
+  // The order the fight ranks its presses in, as its policy is handed them,
+  // played first-ready - which is the fight's own play with no lookahead.
+  let order = null;
+  const spy = ({ ready, actives }) => { order ??= actives.map((a) => a.prof.id); return ready.length ? ready[0] : -1; };
+  const asRanked = eng.evaluate(l, { target, rank: 3, policy: spy }).throughput;
+  const own = eng.evaluate(l, { target, rank: 3 }).throughput;
+  near('(first-ready over the order the fight ranks is the fight\'s own play)', asRanked.dps, own.dps, 1e-9);
+  const beam = 'Staff_Craft_S2', pyro = 'Staff_Craft_S1';
+  ok('the fight ranks the beam above Pyroclasm', !!order && order.includes(beam) && order.includes(pyro) && order.indexOf(beam) < order.indexOf(pyro),
+    JSON.stringify(order));
+  const swapped = order.map((id) => (id === beam ? pyro : id === pyro ? beam : id));
+  const firstReady = (ids) => ({ ready, actives }) => {
+    for (const id of ids) {
+      const i = actives.findIndex((a) => a.prof.id === id);
+      if (i >= 0 && ready.includes(i)) return i;
+    }
+    return -1;
+  };
+  const pyroFirst = eng.evaluate(l, { target, rank: 3, policy: firstReady(swapped) }).throughput;
+  const casts = (t, id) => t.lines.find((x) => x.id === id)?.casts ?? 0;
+  ok('...and the same bar with Pyroclasm ranked above the beam reads more, on more casts of Pyroclasm',
+    pyroFirst.dps > own.dps && casts(pyroFirst, pyro) > casts(own, pyro),
+    `${own.dps.toFixed(3)} (${casts(own, pyro)} casts) / ${pyroFirst.dps.toFixed(3)} (${casts(pyroFirst, pyro)} casts)`);
+  const entry = eng.audit.find((a) => /^the rotation is /.test(a.what));
+  ok('the rotation\'s audit entry names the case, with what would settle it',
+    /NOR IS THE ORDER OF\s+TWO PRESSES THAT BOTH PAY/.test(entry?.why ?? '') && entry.why.includes(nameOf(beam)) && entry.why.includes(nameOf(pyro))
+      && /an order that weighs what a press delays/.test(entry.why), (entry?.why ?? '').slice(-400));
+} catch (e) { crashed(e); }
+
 // --- crowd control is state of the foe -----------------------------------------
 // The gate's riders ask GameObject.isUnderAnyCC of the hit's target as the hit
 // is evaluated, so the fight holds every control a cast lands as a window on
