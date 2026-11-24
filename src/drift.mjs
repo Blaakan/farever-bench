@@ -1724,6 +1724,11 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
   if (!oldA || !newA) return unknown(!oldA ? 'the stored fingerprint records none' : 'this data gives none');
   if (oldA.v !== newA.v) return unknown(`the stored record was written by another version of the reader (v${oldA.v ?? '?'}, now v${newA.v})`);
   if (oldA.error || newA.error) return unknown(`the reader could not read ${oldA.error ? 'the stored side' : 'this data'} (${oldA.error ?? newA.error})`);
+  // Judged for another server, a Beta merchant is open on one side and shut
+  // on the other: every offer it makes would read as moved.
+  if ((oldA.server ?? 'live') !== (newA.server ?? 'live')) {
+    return unknown(`the stored record was judged for the "${oldA.server ?? 'live'}" server, and this one for "${newA.server ?? 'live'}"`);
+  }
   // A store compares only when both sides read it: the level files' shapes,
   // merchants and gear need them on both sides, the code's shape needs the
   // bytecode on both, and how a row is obtained needs both stores.

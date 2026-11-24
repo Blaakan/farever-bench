@@ -3892,6 +3892,14 @@ const commands = {
       if (!Array.isArray(saved?.offers) || !Array.isArray(saved?.shapes) || !Array.isArray(saved?.currencies)) {
         throw new Error(`--acquisition-from: ${file} is not a record \`bench shops --json\` writes (no offers, shapes and currencies in it)`);
       }
+      // The fingerprint's record is judged for the live server: one saved for
+      // another (`bench shops --branch public-test-branch` judges for "beta")
+      // opens what live keeps shut, and every offer it opened would read as
+      // moved.
+      if (saved.branch?.server !== 'live') {
+        throw new Error(`--acquisition-from: ${file} was judged for ${saved.branch?.server ? `the "${saved.branch.server}" server (\`bench shops --json --branch ${saved.branch.asked ?? saved.branch.server}\` wrote it)` : 'no server it names'}, `
+          + 'and the fingerprint\'s record is judged for "live" - save the record with `bench shops --json <file>`, no --branch');
+      }
       stored = { ...stored, acquisition: acquisitionPrint(saved) };
     }
     // The qualified names, body shapes and stub annotations a previous
@@ -6664,7 +6672,8 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    changes in full, a skill's script among them;
                    --acquisition-from <file> diffs how items are obtained
                    against a record \`bench shops --json\` saved on the
-                   previous build, where the stored side holds none
+                   previous build (with no --branch), where the stored side
+                   holds none
   bench audit      every assumption and gap in the model
   bench import     what a character sheet or a combat log says, as the bench
                    reads it: kept, dropped and why (--check for an

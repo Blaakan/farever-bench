@@ -23439,6 +23439,11 @@ if (on) try {
       JSON.stringify(fromSaved.work.map((w) => `${w.needs} ${w.kind}`)));
     const older = diffFingerprints({ ...fp, acquisition: acquisitionPrint({ ...saved, v: undefined }) }, fp).acquisition;
     ok('...and one the first version of the reader wrote (it carried no version) is not diffed', older.unknown === true && /another version of the reader \(v1, now v/.test(older.why), older.why);
+    // Judged for another server, every offer of a Beta merchant reads as
+    // moved: such a record is not diffed, whoever hands it over.
+    const onBeta = diffFingerprints({ ...fp, acquisition: { ...copy(), server: 'beta' } }, fp).acquisition;
+    ok('...nor one judged for another server than this record\'s', onBeta.unknown === true && /judged for the "beta" server, and this one for "live"/.test(onBeta.why)
+      && onBeta.work.every((w) => w.kind === 'acquisition-shape-unreviewed'), onBeta.why);
     // End to end, on this install against the committed fingerprint (which
     // records none): the saved record lacks one merchant, and the update says so.
     const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -23467,6 +23472,14 @@ if (on) try {
         writeFileSync(file, '{"install": {}}');
         const bad = update('--acquisition-from', file);
         ok('...and a file that is no such record is refused, saying so', bad.status !== 0 && /is not a record `bench shops --json` writes/.test(bad.stderr), String(bad.stderr).trim().slice(0, 300));
+        // A record judged for another server (`bench shops --json --branch
+        // public-test-branch` judges for "beta"): its Beta merchants are open,
+        // and every offer they make would read as moved against live.
+        writeFileSync(file, JSON.stringify({ ...saved, branch: { ...saved.branch, asked: 'public-test-branch', server: 'beta' } }));
+        const beta = update('--acquisition-from', file);
+        ok('...and so is a record judged for another server than the fingerprint\'s "live", naming the --branch that wrote it and the one to save',
+          beta.status !== 0 && /was judged for the "beta" server \(`bench shops --json --branch public-test-branch` wrote it\)/.test(beta.stderr)
+            && /`bench shops --json <file>`, no --branch/.test(beta.stderr), String(beta.stderr).trim().slice(0, 300));
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
