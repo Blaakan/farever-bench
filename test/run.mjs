@@ -14363,9 +14363,12 @@ if (on) try {
 // and only the untyped gate asked it, so the typed one never took the Blast:
 // x1.00 where Domination's untyped rider on the same hit is x1.25, and the beam
 // pressed alone took nothing of Pyroclasm. MEASURED 2026-10-13: the Blast
-// stands to the beam's tick at the rider's ratio on 40 of the 40 Blasts that
-// landed the slow for casters who press Pyroclasm, and at the bare one on 9 of 9
-// for a caster who never does and on 2 of 2 that landed no slow.
+// stands to the beam's tick above the bare ratio and not above the rider's on
+// 40 of the 40 Blasts that landed the slow for casters who press Pyroclasm -
+// at the rider's, to the game's rounding, on 31, and between the two on the
+// other 9 (two casters', each at the rider's on others), which the rows do not
+// explain - and at the bare one on 9 of 9 for a caster who never does and on
+// 2 of 2 that landed no slow.
 group('a rider that asks for one crowd-control type rides the hit that lands that type: Pyroclasm on Blazing Beam\'s Blast');
 if (on) try {
   const eng = createEngine({ quiet: true });

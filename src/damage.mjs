@@ -6536,8 +6536,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'lands, and the beam\'s ticks before it do not - Pyroclasm\'s own script adds its status from ' +
            'onInflictDamage, its comment says, "instead of onHit to avoid applying the status before damage ' +
            'calculations". MEASURED 2026-10-13 (bench-probe.csv, full beams whose ticks are all one amount, ' +
-           'both amounts taken as the game rounds them up): the Blast stands to the tick at the rider\'s ' +
-           'ratio on 40 of the 40 Blasts that landed the slow for casters who press Pyroclasm, and at the ' +
+           'both amounts taken as the game rounds them up): the Blast stands to the tick above the bare ' +
+           'ratio and not above the rider\'s on 40 of the 40 Blasts that landed the slow for casters who ' +
+           'press Pyroclasm - at the rider\'s, to the game\'s rounding, on 31, and between the two on the ' +
+           'other 9 (two casters\', each at the rider\'s on others), which the rows do not explain - and at the ' +
            'bare one on 9 of 9 for a caster who never presses it and on 2 of 2 that landed no slow. A Slow applied ' +
            'by something the fight does not play (Power of the Tides erupting at a totem) is not held. ' +
            'WHAT SETTLES IT: Radiance at weapon rank 3 on the Dummy - a Pyroclasm pressed inside the ' +
