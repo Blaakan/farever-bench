@@ -4854,9 +4854,13 @@ if (on) try {
   ok('a hit hook counts hits', hookCount('onHit', '') === 'hit' && hookCount('onInflictHit', '') === 'hit');
   ok('a first-hit hook, a new-target hook and a use count once',
     ['onFirstHit', 'onHitNewTarget', 'onSkillProc'].every((h) => hookCount(h, '') === 'cast'));
-  ok('...and so does any damage or hit hook behind isFirstHit or hitCount == 1',
-    hookCount('onInflictDamage', 'dmg.isFirstHit && dmg.skillId == Skill.X') === 'cast'
-    && hookCount('onInflictDamage', 'dmg.hitCount == 1 && x') === 'cast' && hookCount('onDamage', 'dmg.hitCount == 3') === 'instance');
+  ok('...and so does any damage or hit hook behind isFirstHit',
+    hookCount('onInflictDamage', 'dmg.isFirstHit && dmg.skillId == Skill.X') === 'cast');
+  // A hit count compared in the guard is not that test: the guard readers
+  // refuse a guard that asks one, and a projectile's first hit is
+  // `hitCount == 0` in the game's own scripts.
+  ok('...and not a hit count compared in the guard, whatever it is compared with',
+    hookCount('onInflictDamage', 'dmg.hitCount == 1 && x') === 'instance' && hookCount('onDamage', 'dmg.hitCount == 3') === 'instance');
   // ...as the reader files the rows.
   const cb = muOf('Mage', 'Staff_SummonDemon', 'Staff_SummonDemon_Combo');
   ok('Chaos Bolts\' reset is written in onDamage, with no first-hit guard',
@@ -5020,6 +5024,14 @@ if (on) try {
       + '\nfunction opens(d) {\n\tvar first = d.isFirstHit;\n\treturn first;\n}\n'));
     ok('a test handed to a function this reader does not follow prices no refund, and is named', !x.mu && x.said.some((s) => /opens\(\)/.test(s)),
       JSON.stringify({ mu: x.mu, said: x.said }));
+  }
+  // A hit count in place of the first-hit test is not read as it: the refund
+  // is refused under the count's name, and priced at no rate.
+  {
+    const x = read(respelled((s) => s.replace(/if\(\s*dmg\.isFirstHit && dmg\.isBaseAttack\)/, 'if( dmg.hitCount == 1 && dmg.isBaseAttack)')));
+    ok('a refund behind a hit count is not priced, and the count is named', !x.mu && x.said.some((s) => /hitCount/.test(s)),
+      JSON.stringify({ mu: x.mu, said: x.said }));
+    ok('...nor counted as one a cast where a reader would ask', hookCount('onInflictDamage', 'dmg.hitCount == 1 && dmg.isBaseAttack') === 'instance');
   }
   // ...and the status reader reads such a function the same way (`triggerOf`):
   // Deadeye Focus's swing test moved into one.

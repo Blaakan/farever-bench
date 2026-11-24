@@ -330,7 +330,13 @@ export function swingHookPerLanding(hook) {
  *   'cast'      onFirstHit (ops 83-88, `hitCount == 1`), onHitNewTarget (once
  *               per enemy the cast reaches, ops 17-22 - one, against the one
  *               target this fight has), onSkillProc (once per use), and any
- *               of the above behind `isFirstHit` / `hitCount == 1`.
+ *               of the above behind `isFirstHit`.
+ *
+ * A hit count the script compares (`dmg.hitCount == 1`) is not read as the
+ * first-hit test: every guard reader refuses a guard that asks one
+ * (`UNREAD_COND`), and the game's own scripts spell a projectile's first hit
+ * `hitCount == 0` (`FIRST_HIT_OR_PROJECTILE`), so the comparison is not the
+ * one rule for every hit.
  *
  * "Behind" by the guard's structure, not by the word appearing in it: the
  * first-hit test has to be a term of the plain conjunction in every
@@ -347,7 +353,7 @@ export function hookCount(hook, guard) {
     : /^on(?:Hit|InflictHit)$/.test(hook ?? '') ? 'hit' : 'cast';
   if (own === 'cast') return own;
   const g = String(guard ?? '').replace(FIRST_HIT_OR_PROJECTILE, '$1.isFirstHit');
-  const first = (t) => /^[\w.?]+\.(?:isFirstHit(?:\(\))?|hitCount==1)$/.test(bare(t).replace(/\s+/g, ''));
+  const first = (t) => /^[\w.?]+\.isFirstHit(?:\(\))?$/.test(bare(t).replace(/\s+/g, ''));
   // The terms of a conjunction, a parenthesised one inside it opened up.
   const terms = (t) => {
     const parts = splitTop(bare(t), '&&');
