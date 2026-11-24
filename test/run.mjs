@@ -3482,6 +3482,26 @@ if (on) try {
       clientAccepts(cdb, c.unit, paid, cap) && res.talentAlloc?.budget === T.pointsAt(cap) && res.talentAlloc.spent <= res.talentAlloc.budget,
       `${res.talentAlloc?.spent}/${res.talentAlloc?.budget}: ${JSON.stringify(res.loadout.talents)}`);
   }
+
+  // 6. What `bench talents` prints of the rule holds on the build it prints
+  //    on: the level's points, and the several-trees and release-gate lines
+  //    only where the data has them - build 25632706's client refused a
+  //    second open tree, and its data had no gate column.
+  {
+    const page = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'talents'],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 }).stdout ?? '';
+    const several = engine.cat.classes.some((c) => T.treeFor(c.unit).trees.length > 1);
+    const every = engine.cat.classes.flatMap((c) => T.treeFor(c.unit).nodes);
+    const gated = every.filter((n) => T.gateOf(n.skill).value != null).length;
+    ok(`bench talents gives every class the ${T.pointsAt(cap)} points of level ${cap}, and its rule as the level less UnlockLevel_Talents plus one`,
+      engine.cat.classes.every((c) => page.includes(`${c.unit} - `) && new RegExp(`^${c.unit} - .*, ${T.pointsAt(cap)} points at level ${cap}$`, 'm').test(page))
+        && page.includes(`level - UnlockLevel_Talents + 1: ${T.pointsAt(cap)} at level ${cap}, the cap`),
+      page.split('\n').filter((x) => /points at level|UnlockLevel_Talents/.test(x)).join(' | '));
+    ok(`...says more than one tree may be open only where a class holds several (${several}), and names the release gate only where a node carries one (${gated})`,
+      /more than one may/.test(page) === several && /^ {2}tree {13}it opens with a point in its root$/m.test(page) === !several
+        && /^ {2}release gate /m.test(page) === (gated > 0) && (!gated || page.includes(`(${gated} of ${every.length} carry one)`)),
+      page.split('\n').filter((x) => /^ {2}(trees?|release gate) /.test(x)).join(' | '));
+  }
 } catch (e) { crashed(e); }
 
 // --- the talent rule is the body it was read from ----------------------------
