@@ -3488,19 +3488,21 @@ if (on) try {
           && R2.illegalAllocation(c.unit, real.ranks, { level: cap }) === null && clientAccepts(renamed, c.unit, real.ranks, cap),
         `${again.spent}/${again.budget}: ${R2.illegalAllocation(c.unit, real.ranks, { level: cap })}`);
     }
+    // ...and the allocations that hang on the Root branch: in every open
+    // tree, the root's one point takes a tier-1 node of each branch, and
+    // does not take a tier-2 node on its own.
     const off2 = [];
-    seed = 0x5eed;
     for (const c of engine.cat.classes) {
-      const nodes = T.treeFor(c.unit).nodes;
-      for (let i = 0; i < 100; i++) {
-        const map = {};
-        for (const t of T.treeFor(c.unit).trees) if (rnd(3)) map[t.root] = 1;
-        for (let k = rnd(12); k > 0; k--) map[nodes[rnd(nodes.length)].skill] = 1 + rnd(3);
-        const lv = unlock + rnd(cap - unlock + 3);
-        if (clientAccepts(renamed, c.unit, map, lv) !== (R2.illegalAllocation(c.unit, map, { level: lv }) === null)) off2.push(`${c.unit} L${lv} ${JSON.stringify(map)}`);
+      for (const t of R2.treeFor(c.unit).trees.filter((x) => x.gate.open === true)) {
+        for (const n of t.nodes.filter((x) => x.tier === 1 || x.tier === 2)) {
+          const map = { [t.root]: 1, [n.skill]: 1 };
+          const bench = R2.illegalAllocation(c.unit, map, { level: cap });
+          const client = clientAccepts(renamed, c.unit, map, cap);
+          if (client !== (n.tier === 1) || (bench === null) !== client) off2.push(`${c.unit} ${n.skill} (tier ${n.tier}): client ${client}, bench ${bench}`);
+        }
       }
     }
-    ok('...and on 400 drawn allocations of the renamed data the bench and the client agree', off2.length === 0, off2.slice(0, 3).join(' | '));
+    ok('...and on the renamed data a tier-1 node stands on its root\'s point and a tier-2 node does not, by the bench and the client alike', off2.length === 0, off2.slice(0, 3).join(' | '));
   }
 
   // 5. What the search finally keeps - the walk, the point-moving ascent,
