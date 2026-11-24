@@ -4661,17 +4661,29 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
       return null;
     };
+    // WHICH call arms it: every call that puts a status on the owner, in
+    // order, each asked its OWN guard - the `if`s it sits behind
+    // (enclosingBlock + rankVeto), not every rank test written above it in
+    // the text - and named through the script's own aliases (`var Leaf =
+    // Skill.X;`), as every other status reader names it. Hook order is no
+    // rule, and a rank test in another hook gates nothing here. The first
+    // call this rank reaches whose status is a register is the one.
     const riderFrom = (armerId, armedBy) => {
       const body = liveScript(skills.get(armerId)?.script ?? '');
-      const add = /addStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)/.exec(body);
-      if (!add) return null;
-      const gate = /rank\s*>=\s*(\d+)/.exec(body.slice(0, add.index));
-      if (gate && rank < Number(gate[1])) return null;
-      const v = riderShape(skills.get(add[1]));
-      // (The status's own life, where its row gives one: the fight lets an
-      // unspent register run out with it.)
-      const life = Number(skills.get(add[1])?.duration);
-      return v ? { ...v, status: add[1], from: armerId, armedBy, otherSpend: otherSpendOf(add[1], armerId), ...(life > 0 ? { life } : {}) } : null;
+      const alias = new Map();
+      SKILL_ALIAS.lastIndex = 0;
+      for (let am; (am = SKILL_ALIAS.exec(body));) alias.set(am[1], am[2]);
+      for (const add of body.matchAll(/addStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)/g)) {
+        const id = alias.get(add[1]) ?? add[1];
+        if (rankVeto(enclosingBlock(body.slice(0, add.index)), rank)) continue;
+        const v = riderShape(skills.get(id));
+        if (!v) continue;
+        // (The status's own life, where its row gives one: the fight lets an
+        // unspent register run out with it.)
+        const life = Number(skills.get(id)?.duration);
+        return { ...v, status: id, from: armerId, armedBy, otherSpend: otherSpendOf(id, armerId), ...(life > 0 ? { life } : {}) };
+      }
+      return null;
     };
     // A register can have a SECOND spender, which the fight plays. Royal
     // Severance's Bladeleaf is the one row (re-read on build 25959898, the
@@ -4707,16 +4719,47 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!hits.length) return null;
       const prof = combat.profile(statusId, rank, runes);
       const ab = liveScript(skills.get(armerId)?.script ?? '');
-      const oneEach = new RegExp(`^\\s*addStatus\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?${statusId}\\s*\\)\\s*;?\\s*$`).test(hookBody(ab, 'onFirstHit'));
-      const more = new RegExp(`if\\s*\\(\\s*rank\\s*>=\\s*(\\d+)\\s*&&\\s*checkProba\\s*\\(\\s*vars\\.(\\w+)\\s*\\)\\s*\\)\\s*\\{?\\s*addStatus\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?${statusId}\\s*\\)`).exec(hookBody(ab, 'onHit'));
-      const moreChance = more && rank >= Number(more[1]) ? varsOf(armerId, rank, runes)[more[2]] : 0;
+      // The armer's names for the status: its id, and any local its script
+      // binds to it (`var Leaf = Skill.X;`).
+      const names = [statusId];
+      SKILL_ALIAS.lastIndex = 0;
+      for (let am; (am = SKILL_ALIAS.exec(ab));) if (am[2] === statusId) names.push(am[1]);
+      const call = `addStatus\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?(?:${names.join('|')})\\s*`;
+      const oneEach = new RegExp(`^\\s*${call}\\)\\s*;?\\s*$`).test(hookBody(ab, 'onFirstHit'));
+      // ...and the roll for MORE on each hit the armer lands: every such call
+      // in its onHit, asked the `if`s it sits behind whatever their order or
+      // nesting. A rank test this rank fails puts the call out; a checkProba
+      // is its rate; anything else - another condition, an else branch, a
+      // loop, a stack count of the call's own - is not one stack a roll, and
+      // then the count is not read at all (the engine names it) rather than
+      // read without it.
+      const onHit = hookBody(ab, 'onHit');
+      const rankOnly = (t) => BARE_RANK.test(bare(t));
+      let moreChance = 0, moreRead = true;
+      for (const m of onHit.matchAll(new RegExp(`${call}([,)])`, 'g'))) {
+        const scope = enclosingBlock(onHit.slice(0, m.index));
+        if (rankVeto(scope, rank)) continue;
+        if (m[1] === ',' || /\b(?:else|for|while)\b/.test(scope)) moreRead = false;
+        let p = 1;
+        for (const { cond, exits } of ifConds(scope)) {
+          if (exits) { if (!splitTop(cond, '||').every(rankOnly)) moreRead = false; continue; }
+          for (const term of splitTop(cond, '&&')) {
+            if (rankOnly(term)) continue;
+            const cp = /^checkProba\s*\(\s*(?:vars\.(\w+)|(\d*\.?\d+))\s*\)$/.exec(bare(term));
+            const c = cp ? (cp[1] ? varsOf(armerId, rank, runes)[cp[1]] : Number(cp[2])) : null;
+            if (typeof c === 'number' && c >= 0 && c <= 1) p *= c;
+            else moreRead = false;
+          }
+        }
+        moreChance += p;
+      }
       return {
         by: 'signature', cap: maxStacksOf(statusId, rank), hits,
         // What the fight needs to keep the count: the projectile priced off
         // the status's own row, the stacks an arm adds, the per-hit roll for
         // more, and the status's life.
-        ...(prof && oneEach && Number(row.duration) > 0 ? {
-          prof, perArm: 1, perHit: typeof moreChance === 'number' && moreChance > 0 ? moreChance : 0, duration: Number(row.duration),
+        ...(prof && oneEach && moreRead && Number(row.duration) > 0 ? {
+          prof, perArm: 1, perHit: moreChance > 0 ? moreChance : 0, duration: Number(row.duration),
           armerName: skills.get(armerId)?.texts?.name ?? armerId,
         } : {}),
       };

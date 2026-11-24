@@ -26919,6 +26919,83 @@ if (on) try {
     JSON.stringify(os ? { perArm: os.perArm, perHit: os.perHit, duration: os.duration } : null));
 } catch (e) { crashed(e); }
 
+// A PATCH THAT RESPELLS THE ARMER AND KEEPS ITS RULE READS THE SAME REGISTER.
+// The reader took the FIRST `addStatus(owner, X)` by its literal id, vetoed it
+// on any `rank >= N` written above it anywhere in the text, and read the extra
+// roll in one order only - so Bladeleaf bound to a local (the way Aquatic
+// Embrace binds its Orb and Void Fangs its Counter), onHit declared above
+// onFirstHit, and the rank and the roll swapped or nested each dropped the
+// +50% register and the volley, or the volley's roll, with no line saying so;
+// and a rank test in ANOTHER hook armed Demonic Bite's register a rank early.
+// A rule that did change is read as changed. Each spelling on an engine of
+// its own, read at ranks 1 and 3.
+group('a register is read through any spelling of its armer: a local, the hooks in either order, the roll in either order or nested');
+if (on) try {
+  const RS = 'DS_Bladeleaf_Combo', BL = 'DS_Bladeleaf_Combo_Status';
+  const holderOf = (e, id) => e.cat.items.find((i) => (i.skills ?? []).includes(id));
+  const readAt = (armer, status, cls, edit, priced = false) => {
+    const e2 = createEngine({ quiet: true });
+    const r2 = e2.cdb.byId('skill').get(armer);
+    const before = r2.script;
+    r2.script = edit(before);
+    const at = {};
+    let said = null;
+    for (const rank of [1, 2, 3]) {
+      const l2 = emptyLoadout(e2.cat, cls, 25);
+      l2.gear.Slot_Weapon1 = { item: holderOf(e2, armer).id, rarity: 'Legendary', stars: 5 };
+      e2.plan.pruneSelection(l2);
+      const w = (e2.plan.resolve(l2, rank).wsRiders ?? []).find((x) => x.status === status);
+      at[rank] = w ? JSON.stringify({ amount: w.amount, armedBy: w.armedBy, life: w.life ?? null, cap: w.otherSpend?.cap ?? null,
+        perArm: w.otherSpend?.perArm ?? null, perHit: w.otherSpend?.perHit ?? null, counted: !!w.otherSpend?.prof }) : null;
+      if (priced && rank === 3) said = (e2.evaluate(l2, { target: e2.combat.foe('boss', 25), rank }).throughput.unmodelled ?? []).find((u) => u.id === status)?.why ?? null;
+    }
+    return { applied: r2.script !== before, at, said };
+  };
+  const blade = (edit, priced) => readAt(RS, BL, 'Mage', edit, priced);
+  const asIs = blade((s) => s);
+  ok('premise: as written, the register at ranks 1 and 3, its count read at both, the roll at 3', !!asIs.at[1] && !!asIs.at[3]
+    && JSON.parse(asIs.at[1]).counted && JSON.parse(asIs.at[3]).perHit > 0, JSON.stringify(asIs.at));
+  const ROLL = /rank\s*>=\s*3\s*&&\s*checkProba\s*\(\s*vars\.chance\s*\)/;
+  ok('premise: the shipped roll is written `rank >= 3 && checkProba(vars.chance)`', ROLL.test(createEngine({ quiet: true }).cdb.byId('skill').get(RS).script));
+  const swapHooks = (first, second) => (s) => {
+    const a = new RegExp(`function\\s+${first}\\b[\\s\\S]*?\\n\\}`).exec(s)?.[0], b = new RegExp(`function\\s+${second}\\b[\\s\\S]*?\\n\\}`).exec(s)?.[0];
+    return a && b && s.indexOf(a) < s.indexOf(b) ? s.replace(a, '\u0000').replace(b, a).replace('\u0000', b) : s;
+  };
+  const respellings = {
+    'the status bound to a local': (s) => `var Leaf = Skill.${BL};\n\n${s.split(`Skill.${BL}`).join('Leaf')}`,
+    'onHit declared above onFirstHit': swapHooks('onFirstHit', 'onHit'),
+    'the roll written before the rank': (s) => s.replace(ROLL, 'checkProba(vars.chance) && rank >= 3'),
+    'the rank and the roll nested': (s) => s.replace(/if\s*\(\s*rank\s*>=\s*3\s*&&\s*checkProba\s*\(\s*vars\.chance\s*\)\s*\)\s*\{([^{}]*)\}/,
+      'if (rank >= 3) {\n\t\tif (checkProba(vars.chance)) {$1}\n\t}'),
+  };
+  for (const [how, edit] of Object.entries(respellings)) {
+    const r = blade(edit);
+    ok(`${how}: the same register and count at every rank`, r.applied && [1, 2, 3].every((k) => r.at[k] === asIs.at[k]),
+      JSON.stringify({ applied: r.applied, at: r.at, asIs: asIs.at }));
+  }
+  // A rule that DID change is read as changed: a roll that also asks for a
+  // critical hit is a condition this reader does not price - the count is
+  // refused and named, not priced as nothing more a hit in silence; an early
+  // return below rank 2 in front of the arming call gates it.
+  const crit = blade((s) => s.replace(ROLL, 'rank >= 3 && hit.critical && checkProba(vars.chance)'), true);
+  ok('a roll behind a condition the reader does not price: the count refused, and named', crit.applied
+    && JSON.parse(crit.at[3] ?? 'null')?.counted === false && /does not read here/.test(crit.said ?? ''), JSON.stringify(crit));
+  const gated = blade((s) => s.replace(/(function\s+onFirstHit\s*\([^)]*\)\s*\{)/, '$1\n\tif (rank < 2) return;'));
+  ok('an early return below rank 2 in front of the arming call: no register at rank 1, one at rank 3', gated.applied
+    && gated.at[1] === null && !!gated.at[3], JSON.stringify(gated.at));
+  // A rank test in another hook gates nothing here: Demonic Bite's register
+  // is armed from rank 3, whatever hook is declared first.
+  const DB = 'Daggers_Demondash_Combo';
+  const dbRow = createEngine({ quiet: true }).cdb.byId('skill').get(DB);
+  const dbStatus = /addStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)/.exec(dbRow?.script ?? '')?.[1];
+  if (dbRow && dbStatus && /function\s+onDamageEval\b/.test(dbRow.script) && /function\s+onHit\b/.test(dbRow.script)) {
+    const shipped = readAt(DB, dbStatus, 'Rogue', (s) => s);
+    const moved = readAt(DB, dbStatus, 'Rogue', swapHooks('onHit', 'onDamageEval'));
+    ok('Demonic Bite with its hooks the other way round arms its register at the ranks it did', moved.applied
+      && [1, 2, 3].every((k) => moved.at[k] === shipped.at[k]), JSON.stringify({ shipped: shipped.at, moved: moved.at }));
+  }
+} catch (e) { crashed(e); }
+
 // --- a summon's hit reaches its owner through the proxy hooks ----------------
 // Build 25782799 split "damage I deal" in two. BaseSkill.evalDamage@6124 ops
 // 9-13 test `instigator != instigator.resolveProxy()`; for such a hit ops
