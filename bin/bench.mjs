@@ -4060,6 +4060,15 @@ const commands = {
         off.set(w, (off.get(w) ?? 0) + 1);
       }
       for (const [w, n] of off) console.log(f.warn(`           ${n} settled on ${w} evidence - reopened: not evidence for the live build (counted open above; the live --accept reopens ${n === 1 ? 'it' : 'them'} on the record)`));
+      // A server-only rule is owed per build: one settled on another build
+      // than this install is owed on this one (owedItems).
+      const elsewhere = new Map();
+      for (const x of owed.items.filter((y) => y.settledElsewhere)) {
+        const b = x.settledElsewhere;
+        const w = `${b.steamBuild ? `build ${b.steamBuild}` : 'a build'}${b.branch && b.branch !== 'public' ? ` (${b.branch})` : ''}, cdb ${String(b.cdbSha ?? '?').slice(0, 12)}`;
+        elsewhere.set(w, (elsewhere.get(w) ?? 0) + 1);
+      }
+      for (const [w, n] of elsewhere) console.log(f.warn(`           ${n} server-only rule${n === 1 ? '' : 's'} settled on ${w} - owed on this build (counted open above; the next --accept raises ${n === 1 ? 'it' : 'them'} again on the record)`));
       const open = owed.items.filter((x) => x.state === 'open');
       const kinds = new Map();
       for (const x of open) kinds.set(x.kind, (kinds.get(x.kind) ?? 0) + 1);

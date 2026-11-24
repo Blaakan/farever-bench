@@ -4272,14 +4272,27 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
 // another branch than the public one is read as OPEN (`offBranch`: its branch
 // and realm) - the next live acceptance reopens it (recordAcceptance), and
 // until then nothing may read it as done.
+//
+// A server-only rule is owed per build: recordAcceptance raises it again on
+// any build but the very one it was settled on (sameBuild - the same cdb,
+// boot, Steam build and branch). Its premise holds only its function's shape
+// and the boot, so a data-only hotfix (a new data.cdb on the same boot) moves
+// none of it - and the report would read it settled until the next --accept
+// owed it again, counting short of what that acceptance owes. Judged against
+// the build the fingerprint describes (its two hashes, and the Steam build
+// and branch it recorded), a settlement made on another build is read as OPEN
+// here (`settledElsewhere`: the build it was settled on).
+const buildOfFingerprint = (fp) => ({ cdbSha: fp?.cdbSha ?? null, bootSha: fp?.bootSha ?? null, steamBuild: fp?.steam?.build ?? null, branch: fp?.steam?.branch ?? null });
 export function owedItems(log, fp) {
   const live = fp?.steam?.verdict === 'live';
+  const here = fp ? buildOfFingerprint(fp) : null;
   const items = Object.entries(log?.items ?? {}).map(([key, e]) => {
     const moved = fp ? premiseMoved(e, fp) : [];
     const off = live && e.settled && onEvidence(e) && settledBranch(e.settled) !== 'public'
       ? { branch: settledBranch(e.settled), realm: e.settled.client?.realm ?? null } : null;
-    const state = moved.length ? 'moved' : e.settled && !off ? 'settled' : e.voided ? 'voided' : 'open';
-    return { key, ...e, state, moved, ...(off ? { offBranch: off } : {}) };
+    const elsewhere = here && e.kind === 'server-only' && e.settled && !sameBuild(e.settled.build, here) ? (e.settled.build ?? {}) : null;
+    const state = moved.length ? 'moved' : e.settled && !off && !elsewhere ? 'settled' : e.voided ? 'voided' : 'open';
+    return { key, ...e, state, moved, ...(off ? { offBranch: off } : {}), ...(elsewhere ? { settledElsewhere: elsewhere } : {}) };
   });
   // Settled, or voided as needing nothing (listed for review), is not owed.
   const open = items.filter((x) => x.state !== 'settled' && x.state !== 'voided');

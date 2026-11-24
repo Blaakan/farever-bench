@@ -22818,6 +22818,52 @@ if (on) try {
   ok('...and takes public-branch evidence', settle(c, 'script-changed:S1', { fp: live, build: buildPub, client: onPublic, accepted: live.steam }) === null && !!c.items['script-changed:S1'].settled);
 } catch (e) { crashed(e); }
 
+// --- drift: a server-only rule is owed per build, and the report says so --------
+// Every acceptance raises a server-only rule again unless it was settled on
+// that very build. Its premise is its function's shape and the boot, so a
+// data-only hotfix moved nothing of it, and until the hotfix was accepted the
+// report read it settled - an OWED count short of what that acceptance then
+// owed. The report reads it against the build it describes now.
+group('drift: a server-only rule settled on one build is read as owed on any other - before the acceptance that raises it again, so the report owes what that acceptance will');
+if (on) try {
+  const stub = { 'applyDamage@4914': { findex: 4914, qualified: 'ent.Unit.applyDamage', ops: 3, shape: 'x', stub: { thrown: '!isServer' } } };
+  const report = [{ name: 'applyDamage', cached: 4914, state: 'STUB', qualified: 'ent.Unit.applyDamage', stub: { thrown: '!isServer' }, at: ['src/damage.mjs:18'] }];
+  const fpOf = (o = {}) => ({ at: '2026-12-01T00:00:00.000Z', cdbSha: 'cdbA', bootSha: 'bootA', steam: { build: '26800000', branch: 'public', verdict: 'live', live: '26800000' },
+    sheets: { skill: { S1: 'r1' } }, core: { skill: { S1: 'c1' } }, scripts: { S1: 's1' }, citations: stub, ...o });
+  const buildOfFp = (fp) => ({ cdbSha: fp.cdbSha, bootSha: fp.bootSha, steamBuild: fp.steam.build, branch: fp.steam.branch });
+  const fpA = fpOf();
+  const boot = { bytes: 1234, mtimeMs: 1795000000000 };
+  const line = (lid) => ({ id: lid, status: 'BOTH', verdict: 'MATCH', liveHits: 40, liveMean: 100, modelMean: 100.4, bar: { id: lid, kind: 'mean', verdict: 'met', hits: 40, delta: 0.004, ci: [-0.003, 0.009] } });
+  const evidence = { file: 'v.json', text: JSON.stringify({ captureEra: { onThisBuild: true, reason: 'recorded on this build', boot }, rows: [line('S1')],
+    accuracy: { bar: { perHit: 0.01, confidence: 0.95, provisional: true }, verdict: 'met', perHit: { delta: 0.004, ci: [-0.003, 0.009], hits: 40 } }, exercises: ['ent.Unit.applyDamage'] }) };
+  const settledOnA = () => {
+    const log = { acceptances: [], items: {}, rereads: [] };
+    drift.recordAcceptance(log, { work: [{ kind: 'script-changed', id: 'S1', needs: 'in-game', why: 'its script changed - a dummy session' }], report, fp: fpA, at: fpA.at, build: buildOfFp(fpA) });
+    for (const key of ['server-only:ent.Unit.applyDamage', 'script-changed:S1']) {
+      drift.settleItem(log, key, { note: 'a reference session', evidence, fp: fpA, build: buildOfFp(fpA), boot, client: { branch: 'public', logged: 'null', realm: 'eu' }, accepted: fpA.steam, at: '2026-12-02T00:00:00.000Z' });
+    }
+    return log;
+  };
+  const state = (log, fp) => { const o = drift.owedItems(log, fp); return { rule: o.items.find((x) => x.key === 'server-only:ent.Unit.applyDamage'), line: o.items.find((x) => x.key === 'script-changed:S1'), counts: o.counts }; };
+  const onA = state(settledOnA(), fpA);
+  ok('on the build it was settled on, a server-only rule reads settled', onA.rule.state === 'settled' && !onA.rule.settledElsewhere && onA.counts.server === 0 && onA.counts.settled === 2, JSON.stringify(onA.counts));
+  // A data-only hotfix: a new data.cdb and Steam build on the same boot.
+  const fpB = fpOf({ at: '2026-12-09T00:00:00.000Z', cdbSha: 'cdbB', steam: { build: '26800001', branch: 'public', verdict: 'live', live: '26800001' } });
+  const log = settledOnA();
+  const before = state(log, fpB);
+  ok('on a data-only hotfix (the same boot, its shape unmoved), it reads open, with the build it was settled on - and an item whose rows held stays settled',
+    before.rule.state === 'open' && before.rule.moved.length === 0 && before.rule.settledElsewhere?.cdbSha === 'cdbA' && before.rule.settledElsewhere.steamBuild === '26800000'
+      && before.counts.server === 1 && before.line.state === 'settled', JSON.stringify(before.counts));
+  drift.recordAcceptance(log, { work: [], report, fp: fpB, at: fpB.at, build: buildOfFp(fpB) });
+  const after = state(log, fpB);
+  ok('...so the report owes what the hotfix\'s acceptance then owes', JSON.stringify(after.counts) === JSON.stringify(before.counts) && after.rule.state === 'open' && !after.rule.settledElsewhere,
+    `${JSON.stringify(before.counts)} / ${JSON.stringify(after.counts)}`);
+  // The same build from another branch is another build too (a preview gone live).
+  const other = state(settledOnA(), fpOf({ steam: { build: '26800000', branch: 'public-test-branch', verdict: 'preview', live: '26700000' } }));
+  ok('...and so is the same data and boot from another branch', other.rule.state === 'open' && other.rule.settledElsewhere?.branch === 'public', JSON.stringify(other.rule.settledElsewhere));
+  ok('a ledger read with no install to judge against keeps the settlement as recorded', drift.owedItems(settledOnA(), null).items.find((x) => x.key === 'server-only:ent.Unit.applyDamage').state === 'settled');
+} catch (e) { crashed(e); }
+
 // --- drift: the work list routes by what a row IS -----------------------------
 // The October 2026 report sent foe skills to "a dummy session on class
 // Gatsbee", merchants to a boss re-measure, currencies to a SHEET check and
