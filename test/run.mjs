@@ -22816,6 +22816,29 @@ if (on) try {
       && (live[u.id] ?? []).flatMap((t) => t.nodes).length === new Set(u.talentTrees.flatMap((t) => (t.talents ?? []).map((x) => x.skill))).size),
     JSON.stringify(Object.fromEntries(Object.entries(live).map(([u, ts]) => [u, ts.map((t) => `${t.root}:${t.nodes.length}`)]))));
   ok('...and a gate by its status name, on the nodes that carry one', Object.values(live).flat().every((t) => Object.entries(t.gates).every(([id, g]) => g === (reader.gateOf(id).status ?? `#${reader.gateOf(id).value}`))));
+  // A tree goes by its root's name as the game prints it: term links filled
+  // (the Spark Golem tree's root is named "[Mage_SparkGolem]"). The UI's
+  // link pass, ui/api.mjs fillLinks, is the reference - on the installed
+  // data, and on a root renamed to hold a unit's link, an attribute's and
+  // one no sheet holds.
+  {
+    const { fillLinks } = await import('../ui/api.mjs');
+    const rawName = (data, id) => data.byId('skill').get(id)?.texts?.name;
+    const off = units.flatMap((u) => reader.treeFor(u.id).trees)
+      .filter((t) => typeof rawName(cdb, t.root) === 'string' && t.name !== fillLinks(cdb, rawName(cdb, t.root)));
+    ok('every tree is named as its root\'s name prints, its term links filled', off.length === 0,
+      off.map((t) => `${t.root}: ${t.name} / ${fillLinks(cdb, rawName(cdb, t.root))}`).join(', '));
+    const raw = JSON.parse(JSON.stringify(cdb.raw));
+    const unitTerm = cdb.lines('unit').find((x) => typeof x.texts?.name === 'string' && x.texts.name && !/\[/.test(x.texts.name))?.id;
+    const atbTerm = cdb.lines('attribute').find((x) => typeof x.name === 'string' && x.name)?.id;
+    const text = `[${unitTerm}] of [${atbTerm}] and [NoSuchTerm_Here]`;
+    const rootRow = raw.sheets.find((s) => s.name === 'skill').lines.find((r) => r.id === units[0].talentTrees[0].root);
+    rootRow.texts = { ...(rootRow.texts ?? {}), name: text };
+    const synth = new Cdb(raw, { ...cdb.meta });
+    const got = talentTreeReader(synth).treeFor(units[0].id).trees[0].name;
+    ok('...and a root renamed to hold a unit\'s link, an attribute\'s and one no sheet holds is named as the UI fills it',
+      got === fillLinks(synth, text) && !/\[/.test(got) && got.endsWith(' and NoSuchTerm_Here'), `${text} -> ${got} / ${fillLinks(synth, text)}`);
+  }
 
   // A stored side without the Warrior's last tree: its nodes not in the
   // talents record either, as before that tree existed.

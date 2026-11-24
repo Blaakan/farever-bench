@@ -153,6 +153,50 @@ function gateNames(cdb) {
   return m ? { names: m[1].split(',') } : { names: null, why: `props.talent.feature is not an enum in this data.cdb (typeStr ${def.typeStr ?? 'none'})` };
 }
 
+// A tree goes by its root's name, and a root's texts.name can be a term link:
+// Mage_Talent_SparkGolem's is "[Mage_SparkGolem]", which the game prints
+// "Spark Golem". The link names the first row with that id in these sheets,
+// in this order - the table ui/api.mjs `fillLinks` walks, which is the
+// game's own link pass, and is read here in its plain form: `[id]`, no
+// option, no declension letters (a name in its `v` form). src/ has no link
+// pass of its own yet; the one lane P4 moves into src/cdb.mjs (`skillName`,
+// `fillLinks`) takes the place of this at the merge. A link no sheet holds
+// keeps its id, as in game. Each sheet is read by its literal name, so the
+// suite's sheet lint sees it.
+const TERM_SHEETS = [
+  [(cdb, id) => cdb.byId('gameTerm').get(id), (r) => r.texts?.name],
+  [(cdb, id) => cdb.byId('attribute').get(id), (r) => r.name],
+  [(cdb, id) => cdb.byId('affinity').get(id), (r) => r.name],
+  [(cdb, id) => cdb.byId('unit').get(id), (r) => r.texts?.name],
+  [(cdb, id) => cdb.byId('faction').get(id), (r) => r.texts?.name],
+  [(cdb, id) => cdb.byId('icon').get(id), (r) => r.name],
+  [(cdb, id) => cdb.byId('item').get(id), (r) => r.texts?.name],
+  [(cdb, id) => cdb.byId('rarity').get(id), (r) => r.name],
+  [(cdb, id) => cdb.byId('itemType').get(id), (r, cdb) => {
+    let t = r;
+    for (let hops = 0; t && t.texts?.name == null && hops < 16; hops++) t = t.inherit ? cdb.byId('itemType').get(t.inherit) : null;
+    return t?.texts?.name;
+  }],
+  [(cdb, id) => cdb.byId('skill').get(id), (r, cdb) => r.texts?.name ?? cdb.byId('skill').get(r.texts?.refs?.ref)?.texts?.name],
+  [(cdb, id) => cdb.byId('statusType').get(id), (r) => r.texts?.name],
+  [(cdb, id) => cdb.byId('gameBeat').get(id), (r) => r.texts?.name],
+  [(cdb, id) => cdb.byId('aptitude').get(id), (r) => r.name],
+];
+function linkedName(cdb, text) {
+  return String(text).replace(/\[([!;A-Za-z0-9][A-Za-z0-9_]+)\]/g, (whole, raw) => {
+    const id = raw.replace(/[!;]/g, '');
+    for (const [rowOf, nameOf] of TERM_SHEETS) {
+      let row = null;
+      try { row = rowOf(cdb, id); } catch { /* a sheet this data.cdb does not have */ }
+      if (!row) continue;
+      const n = nameOf(row, cdb);
+      const plain = typeof n === 'string' ? n : n?.v;
+      return typeof plain === 'string' && plain ? plain : id;
+    }
+    return id;
+  });
+}
+
 /**
  * The trees of every class and each node's release gate, out of the data
  * alone and needing no constant: what the fingerprint records (drift.mjs
@@ -203,7 +247,7 @@ export function talentTreeReader(cdb) {
   // Every tree of a class, each with its own root and nodes, in the data's
   // order (the order the client looks in), and the nodes of all of them
   // together. A node carries its tree: its index, its root and the name the
-  // tree goes by (its root's).
+  // tree goes by (its root's, links filled - `linkedName` above).
   const treeCache = new Map();
   function treeFor(unitId) {
     let t = treeCache.get(unitId);
@@ -211,7 +255,8 @@ export function talentTreeReader(cdb) {
     const trees = [];
     const nodes = [];
     (units.get(unitId)?.talentTrees ?? []).forEach((tr, index) => {
-      const name = skills.get(tr.root)?.texts?.name ?? tr.root;
+      const raw = skills.get(tr.root)?.texts?.name;
+      const name = typeof raw === 'string' && raw ? linkedName(cdb, raw) : tr.root;
       const own = (tr.talents ?? []).filter((x) => x?.skill).map((x) => ({
         skill: x.skill,
         tier: x.tier ?? 0,
