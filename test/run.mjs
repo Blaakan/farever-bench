@@ -32588,6 +32588,32 @@ if (on) try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
+// A COMMAND THAT PRICES NOTHING NAMES NO FRAME RATE. The header's "priced at
+// 60 frames a second" (format.mjs header, the frame every cast is priced at)
+// rode on `bench import` and `bench submit` too, which read a file and pack
+// it with an engine that never plays a fight: submit refused --fps because it
+// "prices nothing" under a header saying it priced at 60, and import took
+// --fps 144 without a word and still said 60.
+group('bench import and bench submit price nothing: their header names no frame rate, and --fps is refused by both');
+if (on) try {
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
+  const ex = (name) => fileURLToPath(new URL(`../docs/examples/${name}`, import.meta.url));
+  const PRICED = /priced at [\d.]+ frames a second|priced on the authored clock/;
+  const head = (r) => (r.stdout ?? '').split('\n').slice(0, 3).join(' | ');
+  const imp = bench('import', ex('sheet-warrior.json'));
+  ok('bench import\'s header names the install and no frame rate', imp.status === 0 && /cdb [0-9a-f]{8}\s+boot /.test(imp.stdout) && !PRICED.test(imp.stdout), head(imp));
+  const sub = bench('submit', '--log', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json'));
+  ok('bench submit\'s (a dry run) the same', sub.status === 0 && /cdb [0-9a-f]{8}\s+boot /.test(sub.stdout) && !PRICED.test(sub.stdout), head(sub));
+  const fps = bench('import', ex('sheet-warrior.json'), '--fps', '144');
+  ok('bench import --fps is refused, as bench submit refuses it, with the command that prices at a rate', fps.status !== 0 && fps.stdout === ''
+    && /--fps is not read by `bench import`, which reads a file and prices nothing - bench sheet --import .*sheet-warrior\.json --fps <n> prices the build at that frame rate/.test(fps.stderr), fps.stderr.trim());
+  const subFps = bench('submit', '--log', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json'), '--fps', '30');
+  ok('...the way bench submit does', subFps.status !== 0 && /--fps is not read by `bench submit`/.test(subFps.stderr), subFps.stderr.trim());
+  const sheet = bench('sheet', '--import', ex('sheet-warrior.json'), '--fps', '144');
+  ok('...while a command that prices still names the rate it priced at', sheet.status === 0 && /priced at 144 frames a second/.test(sheet.stdout), head(sheet));
+} catch (e) { crashed(e); }
+
 // --- verify reads a combat log ---------------------------------------------------
 // A combat log another program wrote (src/combatlog.mjs, through capture.mjs
 // combatLogOf) is one fight: with no window asked for, its span is the window

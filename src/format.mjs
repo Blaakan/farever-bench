@@ -44,11 +44,14 @@ export function signedPct(v, digits = 2) {
   return v > 0 ? '+' + s : s;
 }
 
-export function header(engine, version) {
+export function header(engine, version, { priced = true } = {}) {
   const m = engine.meta;
   // ...and the frame rate every cast was priced at, which is the player's
-  // machine and not the install (damage.mjs `frameCost`, --fps).
-  const clock = engine.combat?.clock;
+  // machine and not the install (damage.mjs `frameCost`, --fps). Not on a
+  // command that prices nothing (`bench import`, `bench submit`: they read a
+  // file and pack it, with an engine that never plays a fight), whose header
+  // would name a rate nothing was priced at.
+  const clock = priced ? engine.combat?.clock : null;
   const lines = [
     `${bold('farever-bench')} ${version}`,
     dim(`cdb ${m.cdbSha.slice(0, 8)}  boot ${m.bootSha ? m.bootSha.slice(0, 8) : '(absent)'}  game ${m.game}`

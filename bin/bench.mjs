@@ -4125,6 +4125,12 @@ const commands = {
     }
     if (args.flags.level === true) die('--level needs a number');
     if (args.flags.class === true) die('--class needs a class');
+    // It reads a file and prices nothing, so a frame rate has nothing to set
+    // (bench submit refuses it the same way).
+    if (args.flags.fps != null) {
+      die('--fps is not read by `bench import`, which reads a file and prices nothing - '
+        + `bench sheet --import ${path} --fps <n> prices the build at that frame rate.`);
+    }
     const jsonOut = args.flags.json;
     const toStdout = jsonOut === true;
     const tooBig = oversizedImport(path);
@@ -4206,7 +4212,7 @@ const commands = {
         console.log(JSON.stringify(report, null, 2));
         for (const line of readBack) console.error(line);
       } else {
-        console.log(f.header(engine, VERSION) + '\n');
+        console.log(f.header(engine, VERSION, { priced: false }) + '\n');
         console.log(f.bold(path));
         if (wrapped) console.log(f.dim('  The report `bench import --json` wrote: the sheet under its "sheet" key is read.'));
         for (const item of sheetReportItems(r)) console.log(warnedLine(item) ? f.warn(`  ${item.text}`) : `  ${item.text}`);
@@ -4444,7 +4450,8 @@ const commands = {
     // --- what the zip holds, and where it would go. The readers' own
     // reports follow, and they name what the player's files named - the
     // player's own screen, not the bundle - so a line says so above them.
-    console.log(f.header(engine, VERSION) + '\n');
+    // The header names no frame rate: nothing here is priced.
+    console.log(f.header(engine, VERSION, { priced: false }) + '\n');
     if (beside) {
       // Said from what was packed: a summary beside the timeline that the
       // log reader did not take is not "read with it".
