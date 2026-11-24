@@ -5387,11 +5387,17 @@ const commands = {
             + `. --skills ${pool.label.replace(/\s+/g, '')}=<a,b,...> names them outright.`,
         });
       }
+      // The same said in the lists below, pointing at that line: the presses
+      // that did not fit counted as it counts them, and the model's default
+      // only where the presses left it a slot.
+      const pressedSaid = (where) => `the ${got.slotted.length} the window pressed are slotted (${where})`
+        + (got.dropped.length ? ` and ${got.dropped.length} more it pressed do not fit` : '')
+        + (got.fill.length > got.kept.length + got.slotted.length ? ', the model\'s default the rest' : '');
       // The dump says nothing of the bar, and its closing list says so, with
       // what stood in its place.
       if (pool && !named && !imported && !buildSnap) {
         built.gaps.push(`the ${pool.label} slotted are not in the dump - `
-          + (got ? `the ${got.slotted.length} the window pressed are slotted (the ${pool.label} line above the table), the model's default the rest`
+          + (got ? pressedSaid(`the ${pool.label} line above the table`)
             : `the model's default stands (${(built.loadout.skills?.[pool.key]?.length ? built.loadout.skills[pool.key] : engine.plan.defaultSelection(built.loadout)[pool.key] ?? []).map((id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id).join(', ')}); `
               + `--skills ${pool.label.replace(/\s+/g, '')}=<a,b,...> names it`));
       }
@@ -5412,7 +5418,7 @@ const commands = {
         if (!new RegExp(`classSkills\\.${type}\\b`).test(text) && !text.includes(`classSkills records no ${pool.label},`)) return text;
         return text.slice(0, at) + ' - ' + (fate.how === 'named'
           ? `--skills names them (the ${pool.label} line ${where})`
-          : `the ${got.slotted.length} the window pressed are slotted (the ${pool.label} line ${where}), the model's default the rest`)
+          : pressedSaid(`the ${pool.label} line ${where}`))
           + text.slice(at + STANDS.length);
       };
       built.gaps = built.gaps.map(barSaid('above the table'));

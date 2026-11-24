@@ -12905,6 +12905,96 @@ if (on) try {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 } catch (e) { crashed(e); }
 
+// A BAR THE PRESSES FILL. The lists above said "the model's default the
+// rest" after any press slotted, while the class skills line tests whether a
+// slot was left: a window that pressed as many class skills as the bar holds
+// leaves the default nothing, and one that pressed more has presses that do
+// not fit - which the class skills line counts and the lists did not.
+group('verify\'s lists say the model\'s default fills the class bar only where the presses left it a slot, and count the presses that do not fit');
+if (on) try {
+  const { listCharacters, readDump, toLoadout } = await import('../src/inventory.mjs');
+  const { requireGame } = await import('../src/lib/game.mjs');
+  const eng = createEngine({ quiet: true });
+  const rogue = emptyLoadout(eng.cat, 'Rogue', 25);
+  const pool = eng.plan.pools(rogue).find((p) => p.kind === 'class');
+  const dflt = pool ? eng.plan.defaultSelection(rogue)[pool.key] : [];
+  // Five class skills to press: one the default leaves off, then the rest of
+  // the options.
+  const off = pool ? pool.options.find((id) => !dflt.includes(id)) : null;
+  const five = pool ? [off, ...pool.options.filter((id) => id !== off)].slice(0, pool.slots + 1) : [];
+  // The hit the window holds: the Rogue's signature (no class skill).
+  const hit = eng.cdb.lines('skill').find((s) => s.script && /^Rogue_/.test(s.id) && eng.plan.typeOf(s.id) === 'SignatureSkill')?.id ?? null;
+  ok('premise: a Rogue\'s class bar holds 4, and it has 5 class skills to press and a signature to hit with', !!pool && pool.slots === 4 && !!off && five.length === 5 && !!hit,
+    JSON.stringify({ slots: pool?.slots, options: pool?.options, hit }));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-classbar-full-'));
+  try {
+    const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+    const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 180_000 });
+    const apt = eng.cat.classes.find((c) => c.unit === 'Rogue').aptitude;
+    const gear = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet']
+      .map((slot) => [slot, eng.cat.candidates(slot, { aptitude: apt, charLevel: 25 })[0]]).filter(([, c]) => c);
+    const sheet = join(dir, 'sheet.json');
+    writeFileSync(sheet, JSON.stringify({ format: 'farever-character-sheet', version: 1, character: { name: 'Tester', class: 'Rogue', level: 25 },
+      gear: Object.fromEntries(gear.map(([slot, c]) => [slot, { item: c.item.id, rarity: c.rarity }])) }));
+    const t0 = 1_700_000_000_000;
+    const probeOf = (name, presses) => {
+      const p = join(dir, name);
+      writeFileSync(p, ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+        `${t0},snap,Tester,,,,,,,level=25;key=k1`,
+        ...gear.map(([, g]) => `${t0},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+        ...presses.map((id, i) => `${t0 + 500 + 100 * i},press,Tester,T:Dummy#3,${id},,,,,kind=${id}`),
+        `${t0 + 2200},inflict,Tester,Dummy#3,${hit},300,0,,,affinity=Physical;hits=1;tlvl=1`, ''].join('\n'));
+      return ['--character', 'Tester', '--class', 'Rogue', '--capture', p, '--target', 'Dummy', '--since', String(t0), '--until', String(t0 + 5000), '--import', sheet];
+    };
+    const top = (r) => r.stdout.slice(0, Math.max(0, r.stdout.indexOf('farever-bench ')));
+    const closing = (r) => r.stdout.split('does not record:').pop();
+    const line = (r) => r.stdout.split('\n').find((x) => x.startsWith('class skills: ')) ?? '';
+    const bar = (s) => s.split('\n').filter((x) => /classSkills/.test(x)).join(' | ');
+
+    const over = run(...probeOf('five.csv', five));
+    ok('five presses on a bar of four: the class skills line slots four and says one does not fit, and leaves nothing to the model',
+      over.status === 0 && /the 4 this window pressed are slotted \([^)]+\) and 1 more it pressed do not fit\. --skills/.test(line(over)) && !/the rest as the model fills it/.test(line(over)),
+      line(over) || over.stderr.slice(-300));
+    ok('...and the report says the same: four slotted, one that does not fit, no default',
+      top(over).includes('Gap: the class skills (classSkills.ClassSkill) are not recorded - the 4 the window pressed are slotted (the class skills line below) and 1 more it pressed do not fit.')
+        && !/model's default/.test(bar(top(over))), bar(top(over)));
+    ok('...as does the list of what the file does not record',
+      closing(over).includes('- the class skills (classSkills.ClassSkill) are not recorded - the 4 the window pressed are slotted (the class skills line above the table) and 1 more it pressed do not fit\n')
+        && !/model's default/.test(bar(closing(over))), bar(closing(over)));
+    const full = run(...probeOf('four.csv', five.slice(0, 4)));
+    ok('four presses on a bar of four: slotted, and nothing more said',
+      top(full).includes('Gap: the class skills (classSkills.ClassSkill) are not recorded - the 4 the window pressed are slotted (the class skills line below).')
+        && closing(full).includes('are not recorded - the 4 the window pressed are slotted (the class skills line above the table)\n')
+        && !/model's default|do not fit/.test(bar(top(full)) + bar(closing(full))) && !/do not fit|the rest as the model fills it/.test(line(full)),
+      `${bar(top(full))} || ${line(full)}`);
+    const some = run(...probeOf('two.csv', five.slice(0, 2)));
+    ok('two presses: the model\'s default the rest, and nothing said not to fit',
+      top(some).includes('are not recorded - the 2 the window pressed are slotted (the class skills line below), the model\'s default the rest.')
+        && !/do not fit/.test(bar(top(some))) && /the rest as the model fills it/.test(line(some)), `${bar(top(some))} || ${line(some)}`);
+
+    // The modkit dump's own list (a combat log with no --import, where this
+    // install holds a Rogue's dump): the same rule.
+    const game = requireGame([]);
+    const dumped = listCharacters(game).find((c) => { try { return toLoadout(eng.cat, readDump(game, c)).unit === 'Rogue'; } catch { return false; } });
+    if (dumped) {
+      const me = '812';
+      const ev = (o) => JSON.stringify({ source: me, target: '900', targetKind: 'Dummy', ...o });
+      const log = join(dir, 'fight.jsonl');
+      const presses = five.map((id, i) => ev({ seq: i + 1, time: 0.1 * i, kind: 'skill_use', skill: id, origin: id, instance: String(i + 1), outcome: 'Used' }));
+      writeFileSync(log, [JSON.stringify({ format: 'farever-combat-log', version: 1, source: { exporter: 'test', exporterVersion: '1.0.0' }, startedAt: t0, clock: 'client-observed',
+        me, character: { name: dumped, class: 'Rogue', level: 25 }, encounter: { bossKind: 'Dummy', difficulty: 0, targetDummy: true, partySize: 1 }, initial: [], duration: 3.5, count: 6, leadIn: 0 }),
+      ...presses,
+      ev({ seq: 6, time: 1.2, kind: 'damage', skill: hit, origin: hit, amount: 300, critical: false, hits: 1, damageType: 'physical', outcome: 'Hit', affinity: 'Physical', targetLevel: 1 }), ''].join('\n'));
+      const viaDump = run('--capture', log, '--target', 'Dummy');
+      const said = viaDump.stdout.split('the dump cannot see:').pop().split('\n').find((x) => /class skills slotted are not in the dump/.test(x)) ?? '';
+      const m = /the (\d+) the window pressed are slotted \(the class skills line above the table\)(?: and (\d+) more it pressed do not fit)?(, the model's default the rest)?$/.exec(said.trim());
+      const slots = Number(/does not say what the (\d+) slots hold/.exec(line(viaDump))?.[1]);
+      ok('the modkit dump\'s list: as many slotted as the bar holds, the rest of the five said not to fit, and no default',
+        !!m && Number(m[1]) === slots && Number(m[2] ?? 0) === 5 - slots && !m[3], said || viaDump.stderr.slice(-300));
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); }
+
 // --- the Finisher's runes, where the fight prices them -------------------------------
 // The Finisher's script names three masteries: Combo Ruler's keeps a State
 // of one more point of bar up, Killing Spree's pays a point back at the step
