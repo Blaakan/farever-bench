@@ -655,7 +655,7 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
   // Every SHAPE a row names an item or a loot table at - the store, the sheet
   // and the path with its indices stripped - with how often and how many ids:
   // what `acquisitionRecord` lays out, and how a new way of handing items out
-  // is seen at all (see SHAPES).
+  // is seen at all (see REVIEWED).
   const shapes = new Map();
   const tally = (store, sheet, target, value, path, holderSheet = null) => {
     if (!((target === 'item' && items.has(value)) || (target === 'lootTable' && tables.has(value)))) return;
@@ -776,14 +776,15 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
     const lines = [];
     for (const line of Array.isArray(p.shop) ? p.shop : []) {
       if (!line || typeof line !== 'object') continue;
-      const each = line.lootTable != null
-        ? (tables.has(line.lootTable) ? expand(line.lootTable) : [])
-        : (items.has(line.item) ? [{ item: line.item, table: null }] : []);
+      // Ops 35-36 test the RESOLVED table: an id no table answers to sells
+      // the line's item instead.
+      const table = line.lootTable != null && tables.has(line.lootTable) ? line.lootTable : null;
+      const each = table ? expand(table) : (items.has(line.item) ? [{ item: line.item, table: null }] : []);
       for (const e of each) {
         lines.push({
           item: e.item, amount: line.amount ?? 1, authored: Array.isArray(line.cost) ? line.cost : null,
-          conds: line.conds ?? null, via: line.lootTable ?? null, from: e.table,
-          line: line.lootTable != null ? 'table' : 'item', rowLevel: true,
+          conds: line.conds ?? null, via: table, from: e.table,
+          line: table ? 'table' : 'item', rowLevel: true,
         });
       }
     }
@@ -928,7 +929,6 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
   const betaBranch = Object.entries(code.serverBranch?.map ?? {}).find(([, s]) => s === 'beta')?.[0] ?? null;
   const gateWords = (g) => (g.name === 'Beta'
     ? `Beta-gated: shut on the live server and open on every other${betaBranch ? ` (Steam's ${betaBranch} plays on "beta")` : ''}`
-      + (server !== 'live' ? `, and this is judged for "${server}"` : '')
     : `${g.name}-gated`);
   /** One offer, as a sentence: who, for what, from which line, on what condition. */
   const offerWords = (s) => {
@@ -1248,7 +1248,7 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
     offerWords, gateWords,
     premium: (id) => premiumOf(id),
     server,
-    // Every shape a row names an item or a loot table at (see SHAPES).
+    // Every shape a row names an item or a loot table at (see REVIEWED).
     shapes: () => [...shapes.values()],
     checkStatus,
   };
@@ -1609,9 +1609,9 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null } = {}
   };
 }
 
-// The record as the drift fingerprint keeps it: small, and with no game
-// number in it - each shape by what it is read as, each offer by a hash,
-// each stat-bearing row by its state, floor and source kinds. `v` is the
+// The record as the drift fingerprint keeps it: small, and with no price in
+// it - each shape by what it is read as, each offer by a hash, each
+// stat-bearing row by its state, levels and source kinds. `v` is the
 // version of this reader: a record another version wrote is not diffed
 // (what moved would be the reader, not the game).
 const ACQUISITION_VERSION = 1;

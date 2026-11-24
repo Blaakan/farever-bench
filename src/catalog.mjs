@@ -302,7 +302,7 @@ export function buildCatalog(cdb, ctx) {
     const r = release(item);
     if (r.state === 'unreleased') return { kind: 'unreleased', why: `nothing in this install hands it out - ${r.why}` };
     if (isDevRow(item.id)) return { kind: 'dev', why: 'its id reads like a developer\'s dev/test row' };
-    if (item.name === item.id && r.noSource) return { kind: 'nameless', why: 'it has no name of its own, and nothing in this install names it - no source row, no merchant, no function' };
+    if (!item.raw?.texts?.name && r.noSource) return { kind: 'nameless', why: 'it has no name of its own, and nothing in this install names it - no source row, no merchant, no function' };
     return null;
   }
   // Where a piece comes from, in a few words for a table's SOURCE column: why

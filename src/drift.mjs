@@ -1668,9 +1668,10 @@ export function diffPrefabs(oldRec, newRec) {
 //   source kinds moved, grouped by the move     ceiling moved; a note when only
 //                                              the kinds did
 // `prefabs` is the level files' own diff (diffPrefabs): a merchant added,
-// removed or with another list is already its work item, and is a note here.
-// Unknown when either side has no record or another version of the reader
-// wrote it; a side that could not read the level files diffs its data half.
+// removed or with another list is already its work item, and is a note here
+// - model work here only when that record cannot say. Unknown when either
+// side has no record or another version of the reader wrote it; a store one
+// side could not read (the level files, the bytecode) is not compared.
 export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
   const none = () => ({ added: [], removed: [], changed: [] });
   const out = {
@@ -1682,10 +1683,12 @@ export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
   }
   if (oldA.v !== newA.v) return { ...out, unknown: true, why: `the stored record was written by another version of the reader (v${oldA.v ?? '?'}, now v${newA.v})` };
   if (oldA.error || newA.error) return { ...out, unknown: true, why: `the reader could not read ${oldA.error ? 'the stored side' : 'this data'} (${oldA.error ?? newA.error})` };
-  // With the level files unread on either side only the data's own shapes
-  // compare: merchants, gear and states all lean on the level files.
+  // A store compares only when both sides read it: the level files' shapes,
+  // merchants and gear need them on both sides, the code's shape needs the
+  // bytecode on both, and how a row is obtained needs both stores.
   out.levels = !!(oldA.read?.levels && newA.read?.levels);
-  const inScope = (key) => out.levels || /^(cdb|code) /.test(key);
+  const codeBoth = !!(oldA.read?.code && newA.read?.code);
+  const inScope = (key) => (/^code /.test(key) ? codeBoth : /^prefab /.test(key) ? out.levels : true);
   const same = (x, y) => (x && typeof x === 'object' ? JSON.stringify(x) === JSON.stringify(y) : x === y);
   const map = (a = {}, b = {}, keep = () => true) => ({
     added: Object.keys(b).filter((k) => keep(k) && !(k in a)),
@@ -1759,6 +1762,16 @@ export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
     const gear = new Set(Object.keys(rowsNow));
     const mm = map(oldA.merchants, newA.merchants);
     out.merchants = { added: mm.added, removed: mm.removed, changed: [] };
+    // A merchant that came or went is the level files' own item - unless
+    // their record cannot say (the stored fingerprint holds none).
+    if (!prefabs || prefabs.unknown) {
+      for (const k of mm.added) {
+        work('acquisition-merchant-added', k, 'model', `${name(k)}: a merchant the stored record did not have, ${Object.keys(newA.merchants[k]).length} offers - each a source the search counts (the level files' own record cannot say this here). \`bench shops\` prints them`);
+      }
+      for (const k of mm.removed) {
+        work('acquisition-merchant-removed', k, 'model', `${name(k)} is gone (it made ${Object.keys(oldA.merchants[k]).length} offers) - what only it sold has no source left`);
+      }
+    }
     for (const k of mm.changed) {
       const d = map(oldA.merchants[k], newA.merchants[k]);
       out.merchants.changed.push({ key: k, added: d.added, removed: d.removed, changed: d.changed });
@@ -1791,7 +1804,7 @@ export function diffAcquisition(oldA, newA, { prefabs = null } = {}) {
     }
   }
   // Stat-bearing rows, grouped by how their acquisition moved.
-  if (out.levels) {
+  if (out.levels && codeBoth) {
     const a = rowsWas, b = rowsNow;
     const groups = new Map();
     for (const id of Object.keys(b)) {

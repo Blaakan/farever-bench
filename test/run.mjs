@@ -22998,6 +22998,23 @@ if (on) try {
   unread.merchants = {};
   ok('with the level files unread on one side, only the data\'s own shapes compare - no merchant or row is called gone', diffOf(unread).levels === false
     && diffOf(unread).merchants.removed.length === 0 && diffOf(unread).items.length === 0);
+  // The stored side read no bytecode (a bare data.cdb under --against): the
+  // code's shape is neither added nor removed, and no row is said to move.
+  const noCode = copy();
+  noCode.read = { ...noCode.read, code: false };
+  for (const k of Object.keys(noCode.shapes)) if (/^code /.test(k)) delete noCode.shapes[k];
+  const nc = diffFingerprints({ ...fp, acquisition: noCode }, fp).acquisition;
+  ok('...and with the bytecode unread on one side, the code\'s shape is not compared and no row is said to move',
+    !nc.shapes.added.some((k) => /^code /.test(k)) && nc.items.length === 0, JSON.stringify(nc.shapes.added));
+  // A merchant the stored record lacks, where the level files' own record
+  // cannot say so either, is model work here.
+  const lacking = copy();
+  const someMerchant = Object.keys(lacking.merchants)[0];
+  delete lacking.merchants[someMerchant];
+  const unseen = diffFingerprints({ ...fp, acquisition: lacking, prefabs: undefined }, { ...fp, prefabs: undefined }).acquisition.work
+    .find((w) => w.kind === 'acquisition-merchant-added');
+  ok('a merchant the stored record lacks, when the level files\' own record cannot say so, is model work naming it',
+    unseen?.needs === 'model' && unseen.id === someMerchant, JSON.stringify(unseen));
 
   // The reader's own end: a sheet the data does not have, naming items.
   const anyItem = cdb.lines('item').find((i) => (i.aptitudes ?? []).length).id;
