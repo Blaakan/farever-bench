@@ -5377,6 +5377,7 @@ const commands = {
         const rest = got.fill.slice(got.kept.length + got.slotted.length);
         poolFacts.push({
           key: pool.key, label: pool.label, how: 'pressed', fill: got.fill,
+          kept: got.kept, slotted: got.slotted, dropped: got.dropped,
           note: `${pool.label}: ${from} `
             + (got.kept.length
               ? `records ${got.kept.length} of the ${pool.slots} slots (${got.kept.map(nameOf).join(', ')}); the ${got.slotted.length} more this window pressed are slotted `
@@ -5389,7 +5390,9 @@ const commands = {
       }
       // The same said in the lists below, pointing at that line: the presses
       // that did not fit counted as it counts them, and the model's default
-      // only where the presses left it a slot.
+      // only where the presses left it a slot. A --json ledger prints no
+      // such line and no table: there it is the pool's entry in `pools`.
+      const lineOf = (where) => (args.flags.json ? `the ${pool.key} entry in the JSON's pools` : `the ${pool.label} line ${where}`);
       const pressedSaid = (where) => `the ${got.slotted.length} the window pressed are slotted (${where})`
         + (got.dropped.length ? ` and ${got.dropped.length} more it pressed do not fit` : '')
         + (got.fill.length > got.kept.length + got.slotted.length ? ', the model\'s default the rest' : '');
@@ -5397,7 +5400,7 @@ const commands = {
       // what stood in its place.
       if (pool && !named && !imported && !buildSnap) {
         built.gaps.push(`the ${pool.label} slotted are not in the dump - `
-          + (got ? pressedSaid(`the ${pool.label} line above the table`)
+          + (got ? pressedSaid(lineOf('above the table'))
             : `the model's default stands (${(built.loadout.skills?.[pool.key]?.length ? built.loadout.skills[pool.key] : engine.plan.defaultSelection(built.loadout)[pool.key] ?? []).map((id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id).join(', ')}); `
               + `--skills ${pool.label.replace(/\s+/g, '')}=<a,b,...> names it`));
       }
@@ -5417,8 +5420,8 @@ const commands = {
         const type = pool.key.slice('class/'.length);
         if (!new RegExp(`classSkills\\.${type}\\b`).test(text) && !text.includes(`classSkills records no ${pool.label},`)) return text;
         return text.slice(0, at) + ' - ' + (fate.how === 'named'
-          ? `--skills names them (the ${pool.label} line ${where})`
-          : pressedSaid(`the ${pool.label} line ${where}`))
+          ? `--skills names them (${lineOf(where)})`
+          : pressedSaid(lineOf(where)))
           + text.slice(at + STANDS.length);
       };
       built.gaps = built.gaps.map(barSaid('above the table'));
@@ -5989,6 +5992,10 @@ const commands = {
         snapshot: snapFacts, mixedBuilds: mixed,
         // The mechanic pools the snapshot did not carry: how each was filled
         // ('named' with --skills, from the 'rows', or the model's 'default').
+        // And the class bar where the build's source did not say it,
+        // 'pressed': `kept` what the source recorded, `slotted` the window's
+        // class presses put on, `dropped` the presses that did not fit, and
+        // `fill` the bar priced (the model's default in what is left).
         pools: poolFacts.map(({ note, ...rest }) => rest),
         // Other players' hits on the same target instances inside the window.
         foreign,

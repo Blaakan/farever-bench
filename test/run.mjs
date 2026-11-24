@@ -12889,9 +12889,21 @@ if (on) try {
         && !/default picks stand/.test(named.stdout), `${bar(top(named))} || ${bar(closing(named))}`);
     const json = run(...pressed, '--import', sheetOf({}), '--json');
     let j = null; try { j = JSON.parse(json.stdout); } catch { j = null; }
-    ok('with --json the report is on stderr, said the same way, and the ledger parses',
-      !!j && json.stderr.includes(`Gap: the class skills (classSkills.ClassSkill) are not recorded - ${slotted}.`)
-        && j.gaps.some((g) => g.includes('the 1 the window pressed are slotted (the class skills line above the table)')), bar(json.stderr) || json.stdout.slice(0, 200));
+    // A --json ledger prints no class skills line and no table: the pointer
+    // is the pool's entry in the JSON, which holds what that line says.
+    const inJson = `the 1 the window pressed are slotted (the ${pool.key} entry in the JSON's pools), the model's default the rest`;
+    const entry = j?.pools?.find((p) => p.key === pool.key);
+    ok('with --json the report is on stderr, said the same way, pointing at the pool\'s entry in the JSON, and the ledger parses',
+      !!j && json.stderr.includes(`Gap: the class skills (classSkills.ClassSkill) are not recorded - ${inJson}.`)
+        && j.gaps.some((g) => g.includes(inJson)) && !/class skills line/.test(json.stderr + j.gaps.join(' | '))
+        && entry?.how === 'pressed' && JSON.stringify(entry.slotted) === JSON.stringify([host]) && JSON.stringify(entry.dropped) === '[]' && entry.fill?.[0] === host,
+      `${bar(json.stderr) || json.stdout.slice(0, 200)} || ${JSON.stringify(j?.gaps?.filter((g) => /classSkills/.test(g)))} || ${JSON.stringify(entry)}`);
+    const namedJson = run(...pressed, '--import', sheetOf({}), '--json', '--skills', `classskills=${[host, ...dflt].slice(0, pool.slots).join(',')}`);
+    let nj = null; try { nj = JSON.parse(namedJson.stdout); } catch { nj = null; }
+    ok('...and a bar --skills names, the same',
+      !!nj && namedJson.stderr.includes(`are not recorded - --skills names them (the ${pool.key} entry in the JSON's pools).`)
+        && nj.gaps.some((g) => g.includes(`--skills names them (the ${pool.key} entry in the JSON's pools)`)) && !/class skills line/.test(namedJson.stderr),
+      bar(namedJson.stderr) || namedJson.stdout.slice(0, 200));
     const unpressed = run(...quiet, '--import', sheetOf({}));
     ok('...while a window that pressed no class skill leaves the default picks standing, and the report says so',
       top(unpressed).includes('Gap: the class skills (classSkills.ClassSkill) are not recorded - the bench\'s default picks stand, open to the search.')
@@ -12909,7 +12921,9 @@ if (on) try {
 // rest" after any press slotted, while the class skills line tests whether a
 // slot was left: a window that pressed as many class skills as the bar holds
 // leaves the default nothing, and one that pressed more has presses that do
-// not fit - which the class skills line counts and the lists did not.
+// not fit - which the class skills line counts and the lists did not. And a
+// --json ledger, which prints neither that line nor a table, was pointed at
+// them.
 group('verify\'s lists say the model\'s default fills the class bar only where the presses left it a slot, and count the presses that do not fit');
 if (on) try {
   const { listCharacters, readDump, toLoadout } = await import('../src/inventory.mjs');
@@ -12971,6 +12985,17 @@ if (on) try {
     ok('two presses: the model\'s default the rest, and nothing said not to fit',
       top(some).includes('are not recorded - the 2 the window pressed are slotted (the class skills line below), the model\'s default the rest.')
         && !/do not fit/.test(bar(top(some))) && /the rest as the model fills it/.test(line(some)), `${bar(top(some))} || ${line(some)}`);
+    // With --json there is no such line to point at: the pool's entry in the
+    // JSON holds the presses slotted and the one that did not fit.
+    const overJson = run(...probeOf('five.csv', five), '--json');
+    let oj = null; try { oj = JSON.parse(overJson.stdout); } catch { oj = null; }
+    const entry = oj?.pools?.find((p) => p.key === pool.key);
+    const said = `the 4 the window pressed are slotted (the ${pool.key} entry in the JSON's pools) and 1 more it pressed do not fit`;
+    ok('with --json: the report and the gaps point at the pool\'s entry, which holds the four slotted and the one that did not fit',
+      !!oj && overJson.stderr.includes(`are not recorded - ${said}.`) && oj.gaps.some((g) => g.endsWith(said)) && !/class skills line|model's default/.test(bar(overJson.stderr))
+        && entry?.how === 'pressed' && JSON.stringify(entry.slotted) === JSON.stringify(five.slice(0, 4)) && JSON.stringify(entry.dropped) === JSON.stringify(five.slice(4))
+        && JSON.stringify(entry.fill) === JSON.stringify(five.slice(0, 4)),
+      `${bar(overJson.stderr) || overJson.stdout.slice(0, 200)} || ${JSON.stringify(entry)}`);
 
     // The modkit dump's own list (a combat log with no --import, where this
     // install holds a Rogue's dump): the same rule.
@@ -12991,6 +13016,11 @@ if (on) try {
       const slots = Number(/does not say what the (\d+) slots hold/.exec(line(viaDump))?.[1]);
       ok('the modkit dump\'s list: as many slotted as the bar holds, the rest of the five said not to fit, and no default',
         !!m && Number(m[1]) === slots && Number(m[2] ?? 0) === 5 - slots && !m[3], said || viaDump.stderr.slice(-300));
+      const dumpJson = run('--capture', log, '--target', 'Dummy', '--json');
+      let dj = null; try { dj = JSON.parse(dumpJson.stdout); } catch { dj = null; }
+      const gap = dj?.gaps?.find((g) => /class skills slotted are not in the dump/.test(g)) ?? '';
+      ok('...and with --json its gap points at the pool\'s entry in the JSON, not at a line',
+        dj?.build?.from === 'dump' && gap.includes(`slotted (the ${pool.key} entry in the JSON's pools)`) && !/line above the table/.test(gap), gap || dumpJson.stderr.slice(-300));
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 } catch (e) { crashed(e); }
