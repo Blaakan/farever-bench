@@ -24932,6 +24932,55 @@ if (on) try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
+// A status a script lengthens as it stands (extendStatusDuration: Mystic
+// Continuum adds half a second to Mystic Empowerment each time a weapon skill
+// gets a charge back) outlives its clock, and the probe writes no row for the
+// extension - only the off row that ends the life. The 2026-10-13 Mage's
+// lives stood 15.0, 15.5 and 16.0 s by theirs, and the reader cut every one
+// at 15: 83 of her default window's 763 hits, where the rows hold 91. And a
+// combat log's initial[] - what stood when its recording opened - was counted
+// as an application the window made.
+group('verify: a self-buff stands in the window until the row that ends it, past a clock a script lengthened, and a combat log\'s initial[] is not an application');
+if (on) try {
+  const { statusHits } = await import('../src/capture.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-selfbuff-life-'));
+  const HEADER = 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra';
+  const hit = (ts) => ts + ',inflict,Hero,Dummy#1,Swing,10,0,,,affinity=Physical;hits=1;tlvl=1';
+  const on_ = (ts, s, dur) => ts + ',status_on,Hero,Hero,' + s + ',,,1,,ok=1;dur=' + dur + ';refresh_dur=' + dur;
+  const off = (ts, s) => ts + ',status_off,,Hero,' + s + ',,,1,,reason=End';
+  const file = join(dir, 'lives.csv');
+  writeFileSync(file, [
+    HEADER,
+    // X up at 1000 for 15 s, ended by its off row at 17000: the hit at 16500,
+    // past its clock, stood under it; the one at 17500 did not.
+    on_(1000, 'X', 15), hit(2000), hit(16500), off(17000, 'X'), hit(17500),
+    // Y past its clock at 35500 with no row ending it before it is applied
+    // again: the clock ended that life. Z past its clock, then a new boot of
+    // the game, after which its off row ends nothing; W past its clock when
+    // the log ends.
+    on_(20000, 'Y', 15), hit(35500), on_(40000, 'Y', 15), hit(41000),
+    on_(50000, 'Z', 5), hit(56000), '57000,session,,,bench-probe,10,,,,probe=v10', off(58000, 'Z'),
+    on_(60000, 'W', 5), hit(66000),
+    '',
+  ].join('\n'));
+  const r = await statusHits(file, { source: 'Hero', target: 'Dummy', statuses: ['X', 'Y', 'Z', 'W'] });
+  ok('a status stands past its clock until the off row that ends it - what a script added to it writes no row', r.statuses.X.hits === 2, JSON.stringify(r.statuses));
+  ok('...and its clock still ends a life no row ends before it is applied again, a new session or the end of the log',
+    r.statuses.Y.hits === 1 && r.statuses.Z.hits === 0 && r.statuses.W.hits === 0, JSON.stringify(r.statuses));
+  ok('...a hit counted when the row came is one of the hits a status stood at, skill by skill', r.hits === 7 && r.any === 3
+    && r.bySkill.Swing?.any === 3 && r.bySkill.Swing.statuses.X === 2, JSON.stringify(r));
+
+  // The initial[] of a combat log: standing at its hits, applied before it.
+  const log = join(dir, 'initial.jsonl');
+  writeFileSync(log, combatLogFixture().text);
+  const c = await statusHits(log, { source: 'Tester', target: 'Dummy', statuses: ['Warrior_BattleShoutStatus', 'GA_Craft_FinalCombo_Status'] });
+  const shout = c.statuses.Warrior_BattleShoutStatus, combo = c.statuses.GA_Craft_FinalCombo_Status;
+  ok('a combat log\'s initial[] status stands at every hit until it is removed, and is no application the window made',
+    c.hits === 7 && shout.hits === 7 && shout.applications === 0, JSON.stringify(c.statuses));
+  ok('...while a status the log applies is one', combo.applications === 1 && combo.hits === 2, JSON.stringify(combo));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
 // --- a given window with nothing in it ---------------------------------------------
 // --since 1 --until 2 used to print a whole ledger and exit 0: the window
 // dated from the numbers typed ("1970 ... written before this boot was

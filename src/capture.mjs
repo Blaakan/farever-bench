@@ -1169,11 +1169,23 @@ export async function stretches(path, { source, target = null, windows = null, g
 //             (isCrowdControlled asks the target, not who controlled it)
 //
 // A status stands from its `status_on` (an application the row says did not
-// take, `ok=0`, never) until a `status_off`, a `status_stacks` to 0 or its
-// own clock - `dur`, renewed by a `status_refresh`'s `refresh_dur` - ends
-// it; a `session` row starts over, as in `openingState`. Statuses are
-// followed through the whole log, so one put up before the window opened
+// take, `ok=0`, never) until its `status_off` or a `status_stacks` to 0 ends
+// it - the game's own word, which can come after its clock: a script that
+// lengthens a standing status (extendStatusDuration) writes no row of its
+// own, and the 2026-10-13 Mage's 15 s Mystic Empowerment, which Mystic
+// Continuum lengthens each time a weapon skill gets a charge back, stood
+// 15.0, 15.5 and 16.0 s by its off rows with no refresh between. A life no
+// such row ends before the status is applied again, before a `session` row
+// or before the log ends is ended by its own clock - `dur`, renewed by a
+// `status_refresh`'s `refresh_dur` - which is all a log that writes no
+// removal has. A `session` row starts over, as in `openingState`. Statuses
+// are followed through the whole log, so one put up before the window opened
 // still counts at its hits.
+//
+// `applications` are the status_on rows inside the windows - never the rows
+// of a combat log's initial[] (`isInitialRow`): what stood when the recording
+// opened was put up before it, and is counted at its hits, not as an
+// application the window made.
 //
 // Returns { hits, any, statuses: { <id>: { hits, applications } },
 // bySkill: { <skill>: { hits, any, statuses: { <id>: hits } } } } - `any` the
@@ -1182,10 +1194,21 @@ export async function statusHits(path, { source, target = null, windows = null, 
   if (!source) throw new Error('capture: statusHits() needs a source');
   const inWindows = windowTest(windows);
   const want = new Set(statuses);
-  const up = new Map();     // "wearer\tstatus" -> expires (ms), null for no clock
+  // "wearer\tstatus" -> the life standing: `exp` its clock (ms, null for
+  // none), and `late` the hits that landed past that clock while no row had
+  // ended it - counted when its off row comes, dropped when the status is
+  // applied again, a session row comes or the log ends first.
+  const up = new Map();
   const out = { hits: 0, any: 0, statuses: Object.fromEntries([...want].map((s) => [s, { hits: 0, applications: 0 }])), bySkill: {} };
   const seconds = (v) => { const n = num(v ?? ''); return n !== null && n > 0 ? n : null; };
   const worn = (wearer) => (on === 'target' ? wearer !== source : wearer === source);
+  // One hit, counted under status `s`: as it lands, or when the row that
+  // ends a life it landed late in comes.
+  const credit = (h, s) => {
+    out.statuses[s].hits++;
+    h.sk.statuses[s] = (h.sk.statuses[s] ?? 0) + 1;
+    if (!h.any) { h.any = true; out.any++; h.sk.any++; }
+  };
   await streamCapture(path, (r) => {
     if (r.ts === null) return;
     if (r.event === 'session') { up.clear(); return; }
@@ -1194,18 +1217,14 @@ export async function statusHits(path, { source, target = null, windows = null, 
       out.hits++;
       const sk = (out.bySkill[r.skill] ??= { hits: 0, any: 0, statuses: {} });
       sk.hits++;
+      const h = { sk, any: false };
       const wearer = on === 'target' ? r.target : source;
-      let any = false;
       for (const s of want) {
-        const k = `${wearer}\t${s}`;
-        if (!up.has(k)) continue;
-        const exp = up.get(k);
-        if (exp !== null && exp <= r.ts) continue;
-        out.statuses[s].hits++;
-        sk.statuses[s] = (sk.statuses[s] ?? 0) + 1;
-        any = true;
+        const life = up.get(`${wearer}\t${s}`);
+        if (!life) continue;
+        if (life.exp === null || life.exp > r.ts) credit(h, s);
+        else life.late.push(h);
       }
-      if (any) { out.any++; sk.any++; }
       return;
     }
     if (!r.event || !r.event.startsWith('status_') || !worn(r.target) || !want.has(r.skill)) return;
@@ -1214,16 +1233,20 @@ export async function statusHits(path, { source, target = null, windows = null, 
       const x = parseExtra(r.extra);
       if (x.ok === '0') return;
       const dur = seconds(x.dur);
-      up.set(k, dur === null ? null : r.ts + dur * 1000);
-      if (inWindows(r.ts)) out.statuses[r.skill].applications++;
+      up.set(k, { exp: dur === null ? null : r.ts + dur * 1000, late: [] });
+      if (inWindows(r.ts) && !isInitialRow(r)) out.statuses[r.skill].applications++;
       return;
     }
-    if (!up.has(k)) return;
-    if (r.event === 'status_off' || (r.event === 'status_stacks' && r.stacks === 0)) { up.delete(k); return; }
+    const life = up.get(k);
+    if (!life) return;
+    if (r.event === 'status_off' || (r.event === 'status_stacks' && r.stacks === 0)) {
+      for (const h of life.late) credit(h, r.skill);
+      up.delete(k);
+      return;
+    }
     if (r.event === 'status_refresh') {
       const again = seconds(parseExtra(r.extra).refresh_dur);
-      const exp = up.get(k);
-      if (again !== null && exp !== null) up.set(k, Math.max(exp, r.ts + again * 1000));
+      if (again !== null && life.exp !== null) life.exp = Math.max(life.exp, r.ts + again * 1000);
     }
   });
   return out;
