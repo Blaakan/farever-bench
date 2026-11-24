@@ -12835,6 +12835,28 @@ if (on) try {
     ok('the point back without braces is still read', e.plan.comboPointGainsOf(new Set([ks])).some((g) => g.from === FIN && g.rune === ks),
       JSON.stringify(e.plan.comboPointGainsOf(new Set([ks]))));
   }
+  // The step's test either way round, and the spend through a local the hook
+  // writes once: the same step, and the same point back.
+  const SPEND = /addAtb\(owner, Attribute\.ComboPoint, -getCp\(\)\);/;
+  for (const [what, edit] of [
+    ['the spend through a local written once', (s) => s.replace(SPEND, 'var spent = getCp();\n\t\taddAtb(owner, Attribute.ComboPoint, -spent);')],
+    ['the step\'s test the other way round', (s) => s.replace(/s\.kind == Steps\.ConsumeCP/, 'Steps.ConsumeCP == s.kind')],
+  ]) {
+    const e = respelled(edit);
+    ok(`${what}: the point back is read as on the row`, e.plan.comboPointGainsOf(new Set([ks])).some((g) => g.from === FIN && g.rune === ks),
+      JSON.stringify(e.plan.comboPointGainsOf(new Set([ks]))));
+  }
+  // NOT read: a point back the reader cannot put at the step is named.
+  for (const [what, edit] of [
+    ['a spend in another shape', (s) => s.replace(SPEND, 'addAtb(owner, Attribute.ComboPoint, -1 * getCp());')],
+    ['a local the hook writes twice', (s) => s.replace(SPEND, 'var spent = getCp();\n\t\tif (isServer) spent = 0;\n\t\taddAtb(owner, Attribute.ComboPoint, -spent);')],
+  ]) {
+    const e = respelled(edit);
+    ok(`${what}: no point back is paid`, !e.plan.comboPointGainsOf(new Set([ks])).some((g) => g.from === FIN));
+    const said = e.plan.resolve(rogueOf(e, ks), 3).unmodelled.filter((u) => u.id === ks);
+    ok(`...and a build with that rune is told so, under the rune (${what})`, said.length === 1 && /not in the number/.test(said[0].why),
+      JSON.stringify(said.map((u) => u.why)));
+  }
   // NOT read: counted nowhere, and named.
   {
     const e = respelled((s) => s.replace(CHECK, `function checkComboPoints() {\n\tif (hasMastery(Mastery.${ruler}) && getStatusCount(owner, Skill.Rogue_UrgeToKill_Status) > 0)\n\t\taddStatus(owner, comboPoint);\n}\n`));

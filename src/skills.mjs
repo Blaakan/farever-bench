@@ -8878,24 +8878,61 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // rune. One this does not read is named where its rune is slotted
     // (`consumeRefundMiss`), as the critical lane's is: it used to drop out
     // of the number without a word.
+    // The step is found by its test either way round (`s.kind ==
+    // Steps.ConsumeCP` or `Steps.ConsumeCP == s.kind`), its statement braced
+    // or not, and the spend through the script's own getCp(), what it
+    // returns, or a local the hook writes once as either. A point paid back
+    // of the spent pool in that hook that is not read so - outside the step's
+    // statement, or beside a spend in another shape - is a miss too.
     if (!consumeRefunds) {
       consumeRefunds = [];
       consumeRefundMiss = [];
+      const ADD = /\baddAtb\s*\(\s*owner\s*,\s*Attribute\.(\w+)\s*,\s*([^;]*?)\s*\)\s*;/g;
       for (const row of skills.values()) {
         const body = liveScript(row.script ?? '');
         if (!/Steps\.ConsumeCP/.test(body)) continue;
-        for (const cm of body.matchAll(/\bif\s*\(\s*\w+\.kind\s*==\s*Steps\.ConsumeCP\s*\)\s*\{/g)) {
-          const open = cm.index + cm[0].length - 1, close = closeAt(body, open);
-          if (close < 0) continue;
-          const block = body.slice(open, close);
-          const atb = /\baddAtb\s*\(\s*owner\s*,\s*Attribute\.(\w+)\s*,\s*-\s*getCp\s*\(\s*\)\s*\)/.exec(block)?.[1];
-          if (!atb) continue;
-          for (const am of block.matchAll(new RegExp(`\\baddAtb\\s*\\(\\s*owner\\s*,\\s*Attribute\\.${atb}\\s*,\\s*([^;]*?)\\s*\\)\\s*;`, 'g'))) {
-            const arg = am[1].trim();
+        // The pool's own count: getCp() or what it returns.
+        const COUNT = String.raw`(?:getCp\s*\(\s*\)|round\s*\(\s*getAtb\s*\(\s*owner\s*,\s*Attribute\.\w+\s*\)\s*\))`;
+        const spends = (text, hook) => {
+          const out = new Set();
+          for (const am of text.matchAll(ADD)) {
+            const arg = am[2].trim();
+            if (new RegExp(`^-\\s*${COUNT}$`).test(arg)) { out.add(am[1]); continue; }
+            const local = /^-\s*([A-Za-z_]\w*)$/.exec(arg)?.[1];
+            if (!local) continue;
+            const writes = hook.match(new RegExp(`(?<![\\w.$])${local}\\s*(?:[-+*/%]?=(?!=)|\\+\\+|--)|(?:\\+\\+|--)\\s*${local}\\b`, 'g')) ?? [];
+            if (writes.length === 1 && new RegExp(`\\bvar\\s+${local}\\s*=\\s*${COUNT}\\s*;`).test(hook)) out.add(am[1]);
+          }
+          return out;
+        };
+        const pools = new Set([...body.matchAll(/\bgetAtb\s*\(\s*owner\s*,\s*Attribute\.(\w+)\s*\)/g)].map((h) => h[1]));
+        const taken = new Set();       // the addAtb calls read, by index
+        let stepRead = false;
+        for (const cm of body.matchAll(/\bif\s*\(/g)) {
+          const po = cm.index + cm[0].length - 1, pc = closeAt(body, po);
+          if (pc < 0 || !/^(?:\w+\.kind==Steps\.ConsumeCP|Steps\.ConsumeCP==\w+\.kind)$/.test(bare(body.slice(po + 1, pc)).replace(/\s+/g, ''))) continue;
+          const end = stmtEnd(body, pc + 1);
+          if (end < 0) continue;
+          const stmt = body.slice(pc + 1, end);
+          const hook = hookBody(body, hookAt(body, cm.index));
+          const spent = spends(stmt, hook);
+          for (const x of spent) pools.add(x);
+          if (spent.size !== 1) continue;
+          const atb = [...spent][0];
+          stepRead = true;
+          for (const am of stmt.matchAll(ADD)) {
+            if (am[1] !== atb) continue;
+            const at = pc + 1 + am.index;
+            taken.add(at);
+            const arg = am[2].trim();
             if (/^-/.test(arg)) continue;                    // the spend itself
-            // (The spend in front of it is a statement, not a test of it.)
-            const scope = enclosingBlock(body.slice(0, open + am.index))
-              .replace(/\baddAtb\s*\(\s*owner\s*,\s*Attribute\.\w+\s*,\s*-\s*getCp\s*\(\s*\)\s*\)\s*;/g, ' ');
+            // (The spend in front of it is a statement, not a test of it, and
+            // so is the local it spends through, where nothing else asks it.)
+            let scope = enclosingBlock(body.slice(0, at)).replace(/\baddAtb\s*\(\s*owner\s*,\s*Attribute\.\w+\s*,\s*-[^;]*\)\s*;/g, ' ');
+            for (const d of [...scope.matchAll(new RegExp(String.raw`\bvar\s+([A-Za-z_]\w*)\s*=\s*${COUNT}\s*;`, 'g'))]) {
+              const rest = scope.replace(d[0], ' ');
+              if (!new RegExp(`(?<![\\w.$])${d[1]}(?![\\w$])`).test(rest)) scope = rest;
+            }
             const gates = [...new Set([...scope.matchAll(new RegExp(HAS_BUILD.source, 'g'))].map((h) => h[1]))];
             const rune = gates.length === 1 ? gates[0] : null;
             const v = /^vars\.(\w+)$/.exec(arg)?.[1] ?? null;
@@ -8910,6 +8947,20 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
                     : `it stands behind \`${g?.unread ?? 'a test'}\`, which this reader does not answer`,
             });
           }
+        }
+        // ...and any other point of a spent pool paid in a hook that asks
+        // for the step: named, not dropped.
+        for (const am of body.matchAll(ADD)) {
+          if (taken.has(am.index) || !pools.has(am[1]) || /^-/.test(am[2].trim())) continue;
+          if (!/Steps\.ConsumeCP/.test(hookBody(body, hookAt(body, am.index)))) continue;
+          const scope = enclosingBlock(body.slice(0, am.index));
+          const gates = [...new Set([...scope.matchAll(new RegExp(HAS_BUILD.source, 'g'))].map((h) => h[1]))];
+          const named = gates[0] ?? null;
+          consumeRefundMiss.push({
+            row, atb: am[1], rune: named, name: (row.mastery ?? []).find((x) => x.id === named)?.text?.name ?? named,
+            why: stepRead ? 'it is not in the statement of the step that consumes the pool'
+              : 'the step that consumes the pool spends it in a shape this reader does not take',
+          });
         }
       }
     }
