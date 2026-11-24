@@ -1665,12 +1665,15 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
     // otherwise - RECOMPILED, not CHANGED - where the stored record holds a
     // listing shape OF THIS LISTING VERSION to say so. One of another version
     // was made by other rules and proves nothing either way. And the nulls its
-    // calls end in, which the listing leaves out of its lines (`trailing`):
-    // the same listing calling a callee with another count of them is a
-    // callee that gained or lost an optional parameter - what it does with
-    // that parameter left null is part of the formula now. Such a body reads
-    // CHANGED, `callees` saying which, until someone has read them; one whose
-    // record holds no trailing list to compare reads CHANGED too.
+    // calls end in, which the listing leaves out of its lines (`trailing`),
+    // recorded beside it: the same listing calling a callee with another
+    // count of them is RECOMPILED with `callees` - a callee that gained or
+    // lost an optional parameter - and the report says so, in the warning
+    // colour, on its RECOMPILED line and in --reanchor: the caller's program
+    // is the same, and what the callee does with the parameter left null is
+    // the callee's to read. (Not CHANGED: between the September build and the
+    // preview, 10 of the 19 such citations differed in a logging call's arity
+    // alone.) A record that holds no trailing list says nothing of callees.
     const listing = b1 ? bodyListing(code, findex) : null;
     const b = b1 ? { ...b1, shape2: listing?.shape ?? null, trailing: listing ? [...new Set(listing.trailing)].sort() : null } : null;
     const thrown = throwOnly(code, findex);
@@ -1678,9 +1681,9 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
       entry.ops = b.ops;
       if (rec?.shape) {
         const listed = rec.shape2 && rec.listing === LISTING_VERSION;
-        const callees = listed && rec.shape2 === b.shape2 ? trailingMoves(rec.trailing, b.trailing) : null;
-        entry.body = rec.shape === b.shape ? 'SAME' : callees && !callees.length ? 'RECOMPILED' : 'CHANGED';
-        if (entry.body === 'CHANGED' && callees?.length) entry.callees = callees;
+        entry.body = rec.shape === b.shape ? 'SAME' : listed && rec.shape2 === b.shape2 ? 'RECOMPILED' : 'CHANGED';
+        const callees = entry.body === 'RECOMPILED' ? trailingMoves(rec.trailing, b.trailing) : null;
+        if (callees?.length) entry.callees = callees;
         if (entry.body !== 'SAME') entry.opsWas = rec.ops ?? null;
       } else entry.body = 'UNHASHED';
     }

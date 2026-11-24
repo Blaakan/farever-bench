@@ -3754,8 +3754,8 @@ const commands = {
         + f.dim(only ? `  (only files matching ${only})` : ''));
       for (const e of plan.edits) {
         console.log(`  ${`${e.file}:${e.line}`.padEnd(24)} ${e.from} -> ${e.to}  ${f.dim(e.why)}`
-          + (e.body === 'CHANGED' ? f.warn(`  BODY CHANGED since the accepted build - the number moves, the sentence still needs a re-read${e.callees?.length ? ` (its listing is the recorded one, but ${describeCallees(e.callees)})` : ''}`) : '')
-          + (e.body === 'RECOMPILED' ? f.warn('  BODY RECOMPILED since the accepted build - the same program by its listing, compiled otherwise; the number moves, and `bench update --fn` shows the body') : '')
+          + (e.body === 'CHANGED' ? f.warn('  BODY CHANGED since the accepted build - the number moves, the sentence still needs a re-read') : '')
+          + (e.body === 'RECOMPILED' ? f.warn(`  BODY RECOMPILED since the accepted build - the same program by its listing, compiled otherwise; the number moves, and \`bench update --fn\` shows the body${e.callees?.length ? ` - but ${describeCallees(e.callees)}: what it does with that parameter left null is the callee's to read` : ''}`) : '')
           + (e.printed ? f.warn('  [printed to the user]') : ''));
       }
       if (plan.manual.length) {
@@ -3884,15 +3884,19 @@ const commands = {
       // What a findex cannot say: whether the function under the name is still
       // the function the sentence read.
       const recompiled = rep.filter((c) => c.body === 'RECOMPILED' && c.state !== 'STUB');
-      // (A body whose listing is the recorded one and whose calls end in
-      // other nulls is CHANGED for its callees, not the same program.)
-      const calleesOnly = changed.filter((c) => c.callees?.length).length;
-      const sameProgram = changed.filter((c) => c.bodyDiff?.same && !c.callees?.length).length;
-      console.log(f.dim(`  bodies   ${rep.filter((c) => c.body === 'SAME').length} same as accepted, ${changed.length} CHANGED${sameProgram ? ` (${sameProgram} of them the same program compiled otherwise, by the accepted body on hand)` : ''}${calleesOnly ? ` (${calleesOnly} of them the recorded listing, calling a callee whose optional parameters moved)` : ''}${recompiled.length ? `, ${recompiled.length} RECOMPILED (the same program, by the listing shape the fingerprint recorded)` : ''}, ${rep.filter((c) => c.body === 'STRIPPED').length} STRIPPED to a stub`
+      // (A RECOMPILED body calling a callee with another count of nulls last:
+      // a callee that gained or lost an optional parameter, said by name.)
+      const calleesMoved = recompiled.filter((c) => c.callees?.length).length;
+      const sameProgram = changed.filter((c) => c.bodyDiff?.same).length;
+      console.log(f.dim(`  bodies   ${rep.filter((c) => c.body === 'SAME').length} same as accepted, ${changed.length} CHANGED${sameProgram ? ` (${sameProgram} of them the same program compiled otherwise, by the accepted body on hand)` : ''}${recompiled.length ? `, ${recompiled.length} RECOMPILED (the same program, by the listing shape the fingerprint recorded${calleesMoved ? `; ${calleesMoved} of them calling a callee whose optional parameters moved` : ''})` : ''}, ${rep.filter((c) => c.body === 'STRIPPED').length} STRIPPED to a stub`
         + (unhashed ? `, ${unhashed} not comparable - the stored fingerprint predates body hashes, so MOVED says where a function is and nothing about what is in it; recorded on --accept` : '')));
       // Each by name: a verdict nobody can see is one nobody can check.
       for (const c of recompiled) {
-        console.log(f.dim(`  RECOMPILED ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.opsWas ?? '?'} -> ${c.ops} ops - its listing (listing version ${LISTING_VERSION}: reads named by the values that reach them) is the one the fingerprint recorded, and so are the nulls its calls end in, so the program is the same; ${(c.at ?? c.in ?? []).slice(0, 2).join(', ')}`));
+        const head = `  RECOMPILED ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.opsWas ?? '?'} -> ${c.ops} ops - its listing (listing version ${LISTING_VERSION}: reads named by the values that reach them) is the one the fingerprint recorded`;
+        // ...and the nulls its calls end in, which the listing leaves out:
+        // a callee that gained or lost an optional parameter is said.
+        if (c.callees?.length) console.log(f.warn(`${head}, but ${describeCallees(c.callees)} - the caller is the same program, and what the callee does with that parameter left null is the callee's to read; ${(c.at ?? c.in ?? []).slice(0, 2).join(', ')}`));
+        else console.log(f.dim(`${head}, and so are the nulls its calls end in, so the program is the same; ${(c.at ?? c.in ?? []).slice(0, 2).join(', ')}`));
       }
       if (oldCodeError) console.log(f.warn(`  the bytecode beside --against could not be read (${oldCodeError}): no CHANGED body is diffed against it`));
       const noBody = changed.filter((c) => c.bodyDiff?.none);
@@ -3907,10 +3911,7 @@ const commands = {
         // With the accepted body on hand, what moved in it - and the same
         // program compiled otherwise is said as that, not as a re-read.
         const what = c.bodyDiff && !c.bodyDiff.none ? ` - ${describeBodyDiff(c.bodyDiff)}` : '';
-        // The recorded listing, calling a callee that gained or lost an
-        // optional parameter: what the call leaves null is the callee's to say.
-        if (c.callees?.length) console.log(f.warn(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: its listing is the one the fingerprint recorded (${c.opsWas ?? '?'} -> ${c.ops} ops), but ${describeCallees(c.callees)} - what it does with the parameter left null is part of the formula now: read it, then re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}`));
-        else if (c.bodyDiff?.same) console.log(f.dim(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.opsWas ?? '?'} -> ${c.ops} ops${what}`));
+        if (c.bodyDiff?.same) console.log(f.dim(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.opsWas ?? '?'} -> ${c.ops} ops${what}`));
         else console.log(f.warn(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: the body is not the one the fingerprint recorded (${c.opsWas ?? '?'} -> ${c.ops} ops) - re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}${what}${c.bodyDiff && !c.bodyDiff.none ? ` (\`--fn ${c.qualified}\` prints it)` : ''}`));
       }
       for (const c of stubs) {

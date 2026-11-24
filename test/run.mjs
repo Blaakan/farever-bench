@@ -21913,12 +21913,6 @@ if (on) try {
     { op: 'Type', args: [3, 5] }, { op: 'Call2', args: [4, 901, 3, 0] }, { op: 'JNull', args: [4, 1] }, { op: 'Ret', args: [1] },
     { op: 'Null', args: [5] }, { op: 'Call2', args: [6, 902, 1, 5] }, { op: 'Ret', args: [6] },
   ], [3, 3, 3, 4, 2, 2, 3]);
-  // The same, its call passing what the accepted one passed (no null last).
-  const sameArity = build([
-    { op: 'Int', args: [2, 0] }, { op: 'Add', args: [1, 0, 2] },
-    { op: 'Type', args: [3, 5] }, { op: 'Call2', args: [4, 901, 3, 0] }, { op: 'JNull', args: [4, 1] }, { op: 'Ret', args: [1] },
-    { op: 'Call1', args: [6, 902, 1] }, { op: 'Ret', args: [6] },
-  ], [3, 3, 3, 4, 2, 2, 3]);
   // A rewrite: + 8.
   const rewritten = build([
     { op: 'Int', args: [1, 1] }, { op: 'Add', args: [2, 0, 1] }, { op: 'Mov', args: [3, 2] },
@@ -21938,9 +21932,7 @@ if (on) try {
     writeFileSync(join(dir, 'x.mjs'), '// x.F.a@100\n');
     const known = drift.resolveCitations(accepted, dir).resolved;
     ok('a citation is recorded with both shapes', typeof known['x.F.a@100']?.shape === 'string' && known['x.F.a@100'].shape2 === la.shape, JSON.stringify(known));
-    // (Compiled otherwise with every call passing what it passed: a call that
-    // now ends in a null is a callee's new parameter - the next group.)
-    const r1 = drift.resolveCitations(sameArity, dir, { known }).report.find((c) => c.name === 'x.F.a');
+    const r1 = drift.resolveCitations(recompiled, dir, { known }).report.find((c) => c.name === 'x.F.a');
     const r2 = drift.resolveCitations(rewritten, dir, { known }).report.find((c) => c.name === 'x.F.a');
     ok('the same program compiled otherwise is RECOMPILED, which blocks nothing; a rewrite is CHANGED',
       r1?.body === 'RECOMPILED' && r2?.body === 'CHANGED' && drift.staleCitations([r1, r2]).length === 0, JSON.stringify([r1?.body, r2?.body]));
@@ -22025,10 +22017,11 @@ if (on) try {
 // --- drift: a callee's optional parameter is not hidden by the same listing ---
 // The listing leaves out the nulls a call ends in - how code that does not
 // use a callee's new optional parameter calls it - so a body whose callee
-// gained one read RECOMPILED, "so the program is the same": 15 of the 54
-// RECOMPILED citations of the September build against the preview called a
-// callee with another count of nulls (BaseSkill.initData's applyMasteries).
-group('drift: a body whose listing is the recorded one but whose calls end in other nulls is CHANGED, naming the callee that gained or lost an optional parameter');
+// gained one read RECOMPILED, "so the program is the same", and nothing was
+// said: 15 of the 54 RECOMPILED functions of the September build against the
+// preview called a callee with another count of nulls (BaseSkill.initData's
+// applyMasteries among them).
+group('drift: a body whose listing is the recorded one but whose calls end in other nulls is RECOMPILED with the callee named - one that gained or lost an optional parameter - never silently');
 if (on) try {
   const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [1], ret: 1 }, { kind: 9, kindName: 'dyn' }];
   const mk = (ops, regs) => {
@@ -22049,16 +22042,26 @@ if (on) try {
     const known = drift.resolveCitations(accepted, dir).resolved;
     const at = (code, k) => drift.resolveCitations(code, dir, { known: k }).report.find((c) => c.name === 'x.F.a');
     ok('the record keeps the nulls its calls end in beside the listing shape', Array.isArray(known['x.F.a@100']?.trailing) && known['x.F.a@100'].trailing.length === 0, JSON.stringify(known));
-    ok('compiled otherwise with every call as it was: RECOMPILED', at(moved, known)?.body === 'RECOMPILED');
+    ok('compiled otherwise with every call as it was: RECOMPILED, and no callee named', at(moved, known)?.body === 'RECOMPILED' && !at(moved, known).callees);
     const g = at(gained, known);
-    ok('the same listing calling a callee with a null last more: CHANGED, the callee named as having gained an optional parameter',
-      g?.body === 'CHANGED' && g.callees?.length === 1 && g.callees[0].callee === 'x.G.log'
+    ok('the same listing calling a callee with a null last more: RECOMPILED, the callee named as having gained an optional parameter',
+      g?.body === 'RECOMPILED' && g.callees?.length === 1 && g.callees[0].callee === 'x.G.log'
         && drift.describeCallees(g.callees) === 'callee x.G.log gained an optional parameter (called with 1 null last now, every argument passed on the accepted build)', JSON.stringify(g));
     const l = at(accepted, drift.resolveCitations(gained, dir).resolved);
-    ok('...and one null fewer is a parameter lost', l?.body === 'CHANGED' && /^callee x\.G\.log lost an optional parameter/.test(drift.describeCallees(l.callees)), JSON.stringify(l));
+    ok('...and one null fewer is a parameter lost', l?.body === 'RECOMPILED' && /^callee x\.G\.log lost an optional parameter/.test(drift.describeCallees(l.callees)), JSON.stringify(l));
+    // And --reanchor carries it to the line it marks.
+    const tmp = mkdtempSync(join(tmpdir(), 'bench-callees-moved-'));
+    try {
+      writeFileSync(join(tmp, 'x.mjs'), '// x.F.a@110\n');
+      const plan = drift.planReanchor(gained, tmp, { known: { 'x.F.a@110': { ...known['x.F.a@100'], findex: 110 } } });
+      ok('...and the re-anchor of its citation carries the callee with the RECOMPILED mark',
+        plan.edits.length === 1 && plan.edits[0].body === 'RECOMPILED' && plan.edits[0].callees?.[0]?.callee === 'x.G.log', JSON.stringify(plan.edits));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
     const bare = JSON.parse(JSON.stringify(known));
     delete bare['x.F.a@100'].trailing;
-    ok('a record that holds no such list says nothing either way: CHANGED, never RECOMPILED, and no callee claimed', at(moved, bare)?.body === 'CHANGED' && !at(moved, bare).callees);
+    ok('a record that holds no such list claims no callee either way', at(gained, bare)?.body === 'RECOMPILED' && !at(gained, bare).callees);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
