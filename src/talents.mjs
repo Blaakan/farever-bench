@@ -278,7 +278,10 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     // script that counts combat time in onUpdate is paid on that clock where
     // its shape is read (Infinite Resources, `on: 'time'`), and one that is
     // not says so.
-    const rollOf = (g) => ((g.chance ?? 1) < 1 ? `, ${Math.round(g.chance * 100)}% of the time` : '');
+    // (A roll read as a floor says what else lets it through, as the fight's
+    // line does.)
+    const rollOf = (g) => ((g.chance ?? 1) < 1 ? `, ${Math.round(g.chance * 100)}% of the time` : '')
+      + (g.floor ? ` - or whenever \`${g.floor}\` holds, which this reader does not count, so a floor` : '');
     const gainLabel = (g) => (onGauge(g) ? `+${g.amount} ${g.atb} back on a conduit trigger${rollOf(g)}`
       : `+${g.amount} ${g.atb}${g.critGated ? ' per crit' : ''}${g.on === 'time' && g.every > 0 ? ` every ${g.every}s` : ''}`);
     const unpaidLabel = (g) => `+${g.amount} ${g.atb} `
@@ -380,7 +383,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
         + (g.events.includes('combo') && g.events.includes('attack') ? ' per attack or combo finisher'
           : g.events.includes('combo') ? ' per combo finisher' : g.events.includes('attack') ? ' per attack' : '')
         + (g.perPoint ? ` per spend, ${pct(g.perPoint)} for each ${g.atb} point spent` : '')
-        + (g.critGated ? ' that crits' : '') + (g.chance < 1 ? `, ${pct(g.chance)} of the time` : '')),
+        + (g.critGated ? ' that crits' : '') + (g.chance < 1 ? `, ${pct(g.chance)} of the time` : '')
+        + (g.floor ? ` - or whenever \`${g.floor}\` holds, which this reader does not count, so a floor` : '')),
     ];
     // A step whose every play site is a hook the fight never raises (a kill,
     // a block) is DECLARED - the tree still says so - and is not something a
@@ -867,7 +871,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       const c0 = plan.conduitCooldownOf(skillId, 3, none), c1 = plan.conduitCooldownOf(skillId, 3, with1);
       if (c1 && !c0) {
         what.push(`${c1.kind === 'reset' ? 'resets its own cooldown' : `${c1.seconds}s off its own cooldown`} on each conduit trigger`
-          + (c1.chance < 1 ? `, ${Math.round(c1.chance * 100)}% of the time` : ''));
+          + (c1.chance < 1 ? `, ${Math.round(c1.chance * 100)}% of the time` : '')
+          + (c1.floor ? ` - or whenever \`${c1.floor}\` holds, which this reader does not count, so a floor` : ''));
       }
     }
     // ...and what a rune changes about the Rogue's Combo Points, which are

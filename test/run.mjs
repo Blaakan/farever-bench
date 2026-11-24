@@ -14026,6 +14026,90 @@ if (on) try {
     JSON.stringify(r.throughput.unmodelled.filter((u) => u.id === NF)));
 } catch (e) { crashed(e); }
 
+// --- A roll read as a floor is said wherever it is priced -------------------------
+// A roll that is one whole alternative of an `||` lands at least that often:
+// a floor, and what else lets the call through is said beside it. Every
+// reader that prices it says it - the tree's label, the rune column, the
+// fight's line - and a reader with nowhere to say it (a modifier, a counter's
+// stacks, a sphere bank, a register) does not price it and names it where it
+// can.
+group('a roll read as a floor is said wherever it is priced, and refused where nothing can say it');
+if (on) try {
+  const FLOOR = 'if (inCombatCount == 0 || checkProba(vars.chance))';
+  const respelled = (id, edit) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(id);
+    const before = row.script;
+    row.script = edit(before);
+    ok(`(the fixture respelled ${id})`, row.script !== before);
+    return e;
+  };
+  const ROLL = /if\s*\(\s*checkProba\s*\(\s*vars\.chance\s*\)\s*\)/;
+  // The tree's label: Prosecutor's time on Divine Intervention.
+  {
+    const P = 'Priest_Talent_Prosecutor';
+    const e = respelled(P, (s) => s.replace(ROLL, FLOOR));
+    const [g] = e.plan.cooldownGiftsOf(P, 2);
+    ok('a talent\'s cooldown gift read as a floor carries what else lets it through', g?.floor === 'inCombatCount == 0'
+      && g.chance === e.combat.profile(P, 2).vars.chance, JSON.stringify(g));
+    ok('...and the tree says it', /inCombatCount == 0/.test(e.talents.readableValue(P, 2).kind) && /a floor/.test(e.talents.readableValue(P, 2).kind),
+      e.talents.readableValue(P, 2).kind);
+  }
+  // The rune column: Rekindle's second on a conduit trigger.
+  {
+    const CR = 'Mage_ChronoReset', M2 = `${CR}_M2`;
+    const e = respelled(CR, (s) => s.replace('reduceCooldown(kind, vars.time);', 'if (inCombatCount == 0 || checkProba(0.5)) reduceCooldown(kind, vars.time);'));
+    const c = e.plan.conduitCooldownOf(CR, 3, new Set([M2]));
+    ok('a rune\'s own cooldown on a conduit trigger read as a floor carries it', c?.floor === 'inCombatCount == 0' && c.chance === 0.5, JSON.stringify(c));
+    const rk = e.talents.runesFor(CR).find((r) => r.id === M2);
+    ok('...and the rune column says it', (rk?.scripted ?? []).some((x) => /conduit trigger, 50% of the time/.test(x) && /a floor/.test(x)), JSON.stringify(rk?.scripted));
+  }
+  // A modifier has no line: Red Tempo's time per bleed tick is not priced at
+  // a floor, and the clause is named.
+  {
+    const RT = 'Warrior_RedTempo';
+    const ref = createEngine({ quiet: true });
+    ok('premise: Red Tempo\'s roll is a cooldown per bleed tick', ref.plan.talentModifiers(RT, 1).some((m) => m.field === 'cooldownPerTick'));
+    const e = respelled(RT, (s) => s.replace(ROLL, FLOOR));
+    ok('read as a floor it is no cooldown per tick', !e.plan.talentModifiers(RT, 1).some((m) => m.field === 'cooldownPerTick'),
+      JSON.stringify(e.plan.talentModifiers(RT, 1)));
+    ok('...and the gap reader names the clause with its floor', e.plan.scriptGapsOf(RT, 1).some((g) => /inCombatCount == 0/.test(g.why ?? '') && /not in the number/.test(g.why ?? '')),
+      JSON.stringify(e.plan.scriptGapsOf(RT, 1)));
+  }
+  // A counter's stacks: Scorching Embers on Flame Bomb.
+  {
+    const FEED = 'Staff_Craft_C';
+    const e = respelled(FEED, (s) => s.replace(/if\(\s*rank >= 3 && checkProba\(vars\.chance\)\s*\)/, `if( rank >= 3 ) ${FLOOR}`));
+    const c = e.plan.magicCountersOf(e.cdb.lines('skill').map((s) => s.id), { rank: 3 })[0];
+    ok('a feeder read as a floor feeds nothing, and is named with it', !c?.feeders.some((f) => f.id === FEED)
+      && (c?.misses ?? []).some((x) => x.id === FEED && /inCombatCount == 0/.test(x.why)), JSON.stringify({ feeders: c?.feeders, misses: c?.misses }));
+  }
+  // A sphere bank: Aquatic Embrace.
+  {
+    const FIN = 'Book_WaterOrbs_Combo';
+    const e = respelled(FIN, (s) => s.replace('checkProba(vars.chance) && rank >= 3', 'rank >= 3) if (inCombatCount == 0 || checkProba(vars.chance)'));
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    ok('a finisher\'s sphere read as a floor is not banked, and is named with it', !rot.sphereBank?.comboSphere
+      && rot.unmodelled.some((u) => u.id === FIN && /sphere/.test(u.why) && /inCombatCount == 0/.test(u.why)),
+      JSON.stringify(rot.unmodelled.filter((u) => u.id === FIN).map((u) => u.why)));
+  }
+  // A register: Surge of Violence arms Raging Smash on a quarter of combo
+  // finishers; read as a floor, it arms nothing.
+  {
+    const SV = 'Warrior_Talent_SurgeOfViolence';
+    const ids = [SV, 'Warrior_Rage_Strike'];
+    const ref = createEngine({ quiet: true });
+    ok('premise: Surge of Violence is a register armed on its roll', ref.plan.empowermentsOf(ids, { rank: 3 }).some((x) => x.from === SV && x.chance === ref.combat.profile(SV, 1).vars.chance));
+    const e = respelled(SV, (s) => s.replace(ROLL, FLOOR));
+    ok('read as a floor it arms no register', !e.plan.empowermentsOf(ids, { rank: 3 }).some((x) => x.from === SV), JSON.stringify(e.plan.empowermentsOf(ids, { rank: 3 })));
+    ok('...and the status it puts up is still said with its floor', /inCombatCount == 0/.test(e.plan.statusesOf(SV, { rank: 1 }).applied.find((a) => a.status === `${SV}_Status`)?.trigger?.why ?? ''),
+      JSON.stringify(e.plan.statusesOf(SV, { rank: 1 }).applied.map((a) => a.trigger?.why)));
+  }
+} catch (e) { crashed(e); }
+
 // --- Chrono Reset, a press whose payload is the other cooldowns ------------------
 // "Fully regenerates your Spark and resets the cooldowns of all your Weapon
 // Skills": its onStart hands every weapon skill a charge back, its rune

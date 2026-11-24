@@ -6701,14 +6701,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             const own = /\b\w+\.skillId\s*==\s*(?:skill\.)?kind\b|\b(?:skill\.)?kind\s*==\s*\w+\.skillId\b/.test(scope);
             const g = guardOf(scope, { rank, runes, talents });
             const roll = rollOf(scope, varsOf(fin.prof.id, rank, runes), hookUpTo(finBody, site.index));
-            if (g.fires && own && !g.unread && !roll.unread) comboSphere = roll.chance;
+            if (g.fires && own && !g.unread && !roll.unread && !roll.floor) comboSphere = roll.chance;
             else if (g.fires) {
               sayClause({
                 id: fin.prof.id, name: fin.prof.name, kind: 'rider not read',
                 why: `${skills.get(fin.prof.id)?.texts?.name ?? fin.prof.id} plays one of ${srcName}'s spheres on its own uses (onSkillProc), `
                   + (!own ? 'behind a test of which use it is that this reader does not take'
                     : g.unread ? `only while ${g.unread}() holds, which this reader cannot evaluate`
-                      : `behind a roll written ${roll.unread}, which this reader cannot evaluate`)
+                      : roll.unread ? `behind a roll written ${roll.unread}, which this reader cannot evaluate`
+                        : `behind a roll${rollSaid(roll.chance, roll.floor)}, which the bank cannot say`)
                   + ` - those spheres are not in what ${parentName} gathers`,
               });
             }
@@ -8734,7 +8735,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // or the row's own `Skill.X`, the seconds a var or a local written once),
   // one helper hop (`raisedFrom`), the guard of the caller and of the site,
   // and the roll (`rollOf`) - so the column cannot call a rune the fight
-  // prices "nothing this model can read". Returns `{ kind, seconds, chance }`.
+  // prices "nothing this model can read". Returns `{ kind, seconds, chance,
+  // floor? }` - `floor` what else lets a roll read as a floor through, which
+  // the column says as the fight's line does.
   function conduitCooldownOf(hostId, rank = 1, runes = null, talents = null) {
     const body = liveScript(skills.get(hostId)?.script ?? '');
     if (!/\bonConduitTriggers\b/.test(body)) return null;
@@ -8758,7 +8761,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!g.fires || g.unread) continue;
       const roll = rollOf(scope, hv, (from.callAt != null ? hookUpTo(body, from.callAt) + ' ' : '') + hookUpTo(body, m.index));
       if (roll.unread || !(roll.chance > 0)) continue;
-      return { kind: call === 'resetCooldown' ? 'reset' : 'reduce', seconds, chance: roll.chance };
+      return { kind: call === 'resetCooldown' ? 'reset' : 'reduce', seconds, chance: roll.chance, ...(roll.floor ? { floor: roll.floor } : {}) };
     }
     return null;
   }
@@ -8780,13 +8783,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (m[1] === 'reduceCooldown' && !(typeof seconds === 'number' && seconds > 0)) continue;
       const scope = enclosingBlock(body.slice(0, m.index));
       // The label's roll is the fight's (`rollOf`, as the cooldown reader in
-      // `resolve` reads it): one it cannot read is not labelled at all.
+      // `resolve` reads it): one it cannot read is not labelled at all, and
+      // one read as a floor carries what else lets the call through, which
+      // the label says (`floor`) as the fight's line does.
       const roll = rollOf(scope, vars, hookUpTo(body, m.index));
       if (roll.unread || !(roll.chance > 0)) continue;
       out.push({
         call: m[1], target: m[2], targetName: skills.get(m[2])?.texts?.name ?? m[2], seconds,
         events: [...eventsOf(scope)],
-        chance: roll.chance,
+        chance: roll.chance, ...(roll.floor ? { floor: roll.floor } : {}),
         critGated: /\bcritical\b|\bisCrit\b/.test(scope),
         // Whether the time can buy a cast without a rune's help.
         pressed: pressIsScored(m[2]),
@@ -8798,7 +8803,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       out.push({
         call: 'reduceCooldown', target: null, targetName: 'every weapon skill', seconds: site.seconds,
         events: site.on === 'attack-or-combo' ? ['attack', 'combo'] : site.on === 'spend' ? [] : [site.on],
-        chance: site.chance, perPoint: site.perPoint, atb: site.atb, critGated: false, pressed: true,
+        chance: site.chance, ...(site.floor ? { floor: site.floor } : {}), perPoint: site.perPoint, atb: site.atb, critGated: false, pressed: true,
       });
     }
     return out;
@@ -11140,7 +11145,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (roll.unread || !(roll.chance > 0)) continue;
         const chance = roll.chance;
         out.push({
-          atb, amount, chance,
+          atb, amount, chance, ...(roll.floor ? { floor: roll.floor } : {}),
           critGated, affinity,
           // Which factor path this income rides: Unit.addAtb@4876 op 21 reads
           // the LIVE gain factor (Berserk's doubled RageGainFactor reaches
@@ -11316,9 +11321,13 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           if (field !== 'cooldown'
             && read.some((r) => r.field === m[1] && Math.abs(r.amount - amount) < 1e-9)) continue;
           const guard = enclosingBlock(body.slice(0, m.index));
+          // A cooldown clause the modifier reader refuses for its roll - one
+          // it cannot read, or one read as a floor - is a gap, said with it.
+          const roll = field === 'cooldown' ? rollOf(guard, vars, hookUpTo(body, m.index)) : null;
+          const rollGap = roll && (roll.unread || roll.floor) ? roll : null;
           // Read, not a gap - unless it sits in a proxy hook, where the
           // modifier reader does not take it (it is not the owner's rider).
-          if (!PROXY_HOOK.test(hookAt(body, m.index)) && scopeOf(guard, asTalent ? null : rank)) continue;
+          if (!PROXY_HOOK.test(hookAt(body, m.index)) && scopeOf(guard, asTalent ? null : rank) && !rollGap) continue;
           // DEAD IS NOT A GAP. A clause behind a rune you did not slot, or
           // behind a rank this weapon has not reached, contributes nothing in
           // game either - reporting it as something the reader could not answer
@@ -11346,6 +11355,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             // WHICH hook the clause sits in, because it decides whose hits
             // it rides - a proxy hook's rider is the summons', not the owner's.
             hook: hookAt(body, m.index) || null,
+            ...(rollGap ? {
+              why: `${s.texts?.name ?? skillId} is scored, but one clause of its script is not: ${amount}s off your weapon skills `
+                + (rollGap.unread ? `behind a roll written ${rollGap.unread}, which this reader cannot evaluate`
+                  : `behind a roll${rollSaid(rollGap.chance, rollGap.floor)}, which a modifier cannot say`)
+                + ' - not in the number',
+            } : {}),
           });
         }
       };
@@ -11636,9 +11651,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const sc0 = scopeOf(scope0, asTalent ? null : rank);
         if (!sc0) continue;
         // A roll this cannot read (`rollOf`) is no modifier: it was the whole
-        // seconds on every tick.
+        // seconds on every tick. Nor is one read as a floor (a roll that is
+        // one alternative of an `||`): a modifier has no line to say what
+        // else lets it through, so it is not priced, and `scriptGapsOf` names
+        // the clause on a row the fight scores.
         const roll = rollOf(scope0, vars, hookUpTo(body, m.index));
-        if (roll.unread || !(roll.chance > 0)) continue;
+        if (roll.unread || roll.floor || !(roll.chance > 0)) continue;
         const chance = roll.chance;
         out.push({
           field: 'cooldownPerTick', scope: sc0.scope, statusType: sc0.statusType ?? null,
@@ -12559,7 +12577,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             : !onHit ? `it lays a stack on \`${who ?? 'something'}\`, which this reader does not take for what it hits`
               : count != null && count !== '1' ? `it lays \`${count}\` stacks at once, which this reader does not count`
                 : g.unread ? `it lays a stack only while ${g.unread}() holds, which this reader cannot evaluate`
-                  : roll.unread ? `it lays a stack behind a roll written ${roll.unread}, which this reader cannot evaluate` : null;
+                  : roll.unread ? `it lays a stack behind a roll written ${roll.unread}, which this reader cannot evaluate`
+                    : roll.floor ? `it lays a stack behind a roll${rollSaid(roll.chance, roll.floor)}, which the counter's stacks cannot say` : null;
           if (why) { misses.push({ id: fid, name, why }); continue; }
           if (roll.chance > 0 && !feeders.some((f) => f.id === fid)) feeders.push({ id: fid, name, chance: roll.chance });
         }
@@ -12678,9 +12697,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           const line = body.slice(0, m.index);
           const onFinisher = /isFinalAttack|isFinalCombo/.test(line);
           // The roll in front of the call (`rollOf`); one it cannot read arms
-          // nothing here - it was a register on every finisher.
+          // nothing here - it was a register on every finisher - and nor does
+          // one read as a floor, which the register has no line to say.
           const roll = rollOf(enclosingBlock(line), skills.get(id)?.vars, hookUpTo(body, m.index));
-          const chance = roll.unread ? null : roll.chance;
+          const chance = roll.unread || roll.floor ? null : roll.chance;
           if (!onFinisher || typeof chance !== 'number' || !(chance > 0)) continue;
           out.push({ status, skill, from: id, chance, on: 'combo' });
         }
