@@ -21714,7 +21714,7 @@ if (on) try {
       rep[0].bodyDiff?.same === true && rep[0].bodyDiff.from === 'an older install' && /^the same program as the accepted body \(an older install\)/.test(drift.describeBodyDiff(rep[0].bodyDiff))
         && rep[1].bodyDiff?.same === false && rep[1].bodyDiff.removed === 1 && /#7/.test(rep[1].bodyDiff.hunks[0].out[0]) && /#8/.test(rep[1].bodyDiff.hunks[0].in[0]),
       JSON.stringify(rep.map((c) => c.bodyDiff)));
-    const kept = { bodies: { 'x.F.a': la.lines } };
+    const kept = { listing: drift.LISTING_VERSION, bodies: { 'x.F.a': la.lines } };
     const rep3 = drift.resolveCitations(rewritten, dir, { known: old }).report.find((c) => c.name === 'x.F.a');
     drift.explainChanged([rep3], rewritten, { accepted: kept, known: old });
     ok('...and so are the listings an --accept keeps; with neither on hand, the report says what would tell',
@@ -21729,6 +21729,94 @@ if (on) try {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a read is named by what reaches it -------------------------------
+// A register set on two paths - a ternary, an if-assign, a clamp - was named
+// by the store last in op order: the other constant and the choice itself
+// left the listing, and a real change to them read RECOMPILED, which blocks
+// nothing. Each pair below is one function on the accepted build and on the
+// next, with one constant (or one argument) changed on one path only.
+group('drift: a read is named by the definitions that reach it - a constant on one of two paths is part of the program, a re-allocated one is not');
+if (on) try {
+  const types = [
+    { kind: 0, kindName: 'void' }, { kind: 6, kindName: 'f64' }, { kind: 7, kindName: 'bool' },
+    { kind: 10, kindName: 'fun', args: [2], ret: 1 }, { kind: 10, kindName: 'fun', args: [1, 1], ret: 1 },
+    { kind: 10, kindName: 'fun', args: [2, 1, 1, 1], ret: 1 }, { kind: 10, kindName: 'fun', args: [1], ret: 1 },
+    { kind: 10, kindName: 'fun', args: [2, 1], ret: 1 }, { kind: 10, kindName: 'fun', args: [], ret: 1 },
+    { kind: 9, kindName: 'dyn' },
+  ];
+  const mk = (type, regs, ops, floats) => {
+    const functions = [{ findex: 100, type, regs, ops }, { findex: 900, type: 6, regs: [1], ops: [{ op: 'Ret', args: [0] }] },
+      { findex: 901, type: 8, regs: [1], ops: [{ op: 'Float', args: [0, 0] }, { op: 'Ret', args: [0] }] }];
+    return { version: 6, strings: [], ints: [], floats, types, globals: [], constants: [], functions,
+      fnNames: new Map([[100, 'x.F.a'], [900, 'x.G.f'], [901, 'x.G.g']]), byFindex: new Map(functions.map((fn) => [fn.findex, fn])), debugFiles: [] };
+  };
+  // m = K; try { m = M; return g(); } catch (e) { return m; } - the handler
+  // sees either, since a throw may come before or after the store.
+  const tried = (K, M) => mk(8, [1, 9, 1], [{ op: 'Float', args: [0, 0] }, { op: 'Trap', args: [1, 3] }, { op: 'Float', args: [0, 1] }, { op: 'Call0', args: [2, 901] }, { op: 'Ret', args: [2] }, { op: 'Ret', args: [0] }], [K, M]);
+  // What the source says; the accepted build's value and the new one.
+  const pairs = {
+    'm = c ? K : 1.0 (a ternary)': [1.5, 9.0, (K) => mk(3, [2, 1], [{ op: 'JFalse', args: [0, 2] }, { op: 'Float', args: [1, 0] }, { op: 'JAlways', args: [1] }, { op: 'Float', args: [1, 1] }, { op: 'Ret', args: [1] }], [K, 1.0])],
+    'm = B; if (c) m = 1.5 (an if-assign)': [1.0, 2.0, (B) => mk(3, [2, 1], [{ op: 'Float', args: [1, 0] }, { op: 'JFalse', args: [0, 1] }, { op: 'Float', args: [1, 1] }, { op: 'Ret', args: [1] }], [B, 1.5])],
+    'x / (r < 0.5 ? F : r) (a clamp: the compare kept, the floor moved)': [0.5, 0.75, (F) => mk(4, [1, 1, 1, 1, 1], [{ op: 'Float', args: [2, 0] }, { op: 'JNotLt', args: [1, 2, 2] }, { op: 'Float', args: [3, 1] }, { op: 'JAlways', args: [1] }, { op: 'Mov', args: [3, 1] }, { op: 'SDiv', args: [4, 0, 3] }, { op: 'Ret', args: [4] }], [0.5, F])],
+    'm = c ? a1 : a2, copied at the join (another argument on one path)': [1, 3, (S) => mk(5, [2, 1, 1, 1, 1], [{ op: 'JFalse', args: [0, 2] }, { op: 'Mov', args: [4, S] }, { op: 'JAlways', args: [1] }, { op: 'Mov', args: [4, 2] }, { op: 'Ret', args: [4] }], [])],
+    'm = c ? K : f(x) (a constant arm against a call arm)': [1.5, 3.0, (K) => mk(7, [2, 1, 1], [{ op: 'JFalse', args: [0, 2] }, { op: 'Float', args: [2, 0] }, { op: 'JAlways', args: [1] }, { op: 'Call1', args: [2, 900, 1] }, { op: 'Ret', args: [2] }], [K])],
+    'm = K; if (c) return m; m = 2.0; return m * m (the early return)': [1.5, 9.0, (K) => mk(3, [2, 1, 1], [{ op: 'Float', args: [1, 0] }, { op: 'JTrue', args: [0, 3] }, { op: 'Float', args: [1, 1] }, { op: 'Mul', args: [2, 1, 1] }, { op: 'Ret', args: [2] }, { op: 'Ret', args: [1] }], [K, 2.0])],
+    'm = K before a try whose handler returns m (the value from before the try)': [1.0, 4.0, (K) => tried(K, 2.0)],
+    'm = M inside a try whose handler returns m (a value the try body sets, read only by the handler)': [2.0, 3.0, (M) => tried(1.0, M)],
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'bench-joins-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// x.F.a@100\n');
+    const verdict = (a, b) => {
+      const known = drift.resolveCitations(a, dir).resolved;
+      return { known, rep: drift.resolveCitations(b, dir, { known }).report.find((c) => c.name === 'x.F.a') };
+    };
+    for (const [what, [was, now, make]] of Object.entries(pairs)) {
+      const a = make(was), b = make(now);
+      const la = drift.bodyListing(a, 100), lb = drift.bodyListing(b, 100);
+      const { rep } = verdict(a, b);
+      ok(`${what}: the value that moved is in the listing, and the body is CHANGED, not RECOMPILED`,
+        drift.bodyShape(a, 100).shape !== drift.bodyShape(b, 100).shape && la.shape !== lb.shape
+          && drift.listingDiff(la.lines, lb.lines).same === false && rep?.body === 'CHANGED',
+        JSON.stringify({ accepted: la.lines, now: lb.lines, body: rep?.body }));
+    }
+    // A join is a value of its own, written once where it is first read,
+    // its arms in the order they are defined - and the same ternary with
+    // its value in another register is the same program.
+    const tern = (R) => mk(3, R === 1 ? [2, 1] : [2, 1, 1], [{ op: 'JFalse', args: [0, 2] }, { op: 'Float', args: [R, 0] }, { op: 'JAlways', args: [1] }, { op: 'Float', args: [R, 1] }, { op: 'Ret', args: [R] }], [1.5, 1.0]);
+    const lt = drift.bodyListing(tern(1), 100).lines;
+    ok('a join is written once, as pK = phi(...) with its arms in the order they are defined, and read by its name',
+      lt.filter((l) => / = phi\(/.test(l)).length === 1 && lt.some((l) => /p1 = phi\(#1\.5, #1\)$/.test(l)) && lt.at(-1) === 'Ret p1', JSON.stringify(lt));
+    const { known: kt, rep: rt } = verdict(tern(1), tern(2));
+    ok('the same ternary with its value in another register is RECOMPILED: the join names values, not registers',
+      drift.bodyShape(tern(1), 100).shape !== drift.bodyShape(tern(2), 100).shape && rt?.body === 'RECOMPILED', JSON.stringify(rt?.body));
+    // The listing's own version is recorded beside its shape, and a shape
+    // of another version proves nothing.
+    const unversioned = JSON.parse(JSON.stringify(kt));
+    delete unversioned['x.F.a@100'].listing;
+    const ru = drift.resolveCitations(tern(2), dir, { known: unversioned }).report.find((c) => c.name === 'x.F.a');
+    ok('a citation records the listing version with the listing shape; one recorded without it (version 2) reads CHANGED, never RECOMPILED',
+      kt['x.F.a@100'].listing === drift.LISTING_VERSION && drift.LISTING_VERSION >= 3 && ru?.body === 'CHANGED', JSON.stringify([kt['x.F.a@100'], ru?.body]));
+    const kept = { bootSha: 'boot-a', bodies: { 'x.F.a': lt } };
+    drift.explainChanged([ru], tern(2), { accepted: kept, known: unversioned });
+    ok('...and listings kept by another version are compared with nothing: the report says which version wrote them',
+      !ru.bodyDiff?.lines && /listing version 2/.test(ru.bodyDiff?.none ?? ''), JSON.stringify(ru.bodyDiff));
+    // A big body stays affordable: 4,000 ternaries summed, each through the
+    // one temporary a compiler reuses for them.
+    const ops = [];
+    for (let k = 0; k < 4000; k++) {
+      ops.push({ op: 'JFalse', args: [0, 2] }, { op: 'Float', args: [1, 0] }, { op: 'JAlways', args: [1] }, { op: 'Float', args: [1, 1] }, { op: 'Add', args: [2, 2, 1] });
+    }
+    ops.push({ op: 'Ret', args: [2] });
+    const t0 = Date.now();
+    const big = drift.bodyListing(mk(3, [2, 1, 1], ops, [1.5, 1.0]), 100);
+    const took = Date.now() - t0;
+    ok('a body of 20,000 ops with 4,000 joins is listed in seconds, each join its own value', big.lines.filter((l) => / = phi\(/.test(l)).length === 4000 && took < 20000, `${took} ms, ${big.lines.length} lines`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

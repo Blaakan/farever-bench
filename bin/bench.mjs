@@ -72,6 +72,7 @@ import {
   deferredCitations, rowLines, fingerprintAgainst,
   installLevelsSha, alignHashes, rowListing,
   explainChanged, describeBodyDiff, saveAcceptedBodies, loadAcceptedBodies, bodyListing, listingDiff,
+  LISTING_VERSION,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3691,9 +3692,10 @@ const commands = {
       if (findex == null) die(`--fn: no function named ${want} on this build (a citation's name, or a qualified name)`);
       const now = bodyListing(code, findex);
       const oi = oldCode ? [...oldCode.fnNames].find(([, n]) => n === qualified)?.[0] : null;
-      const was = oi != null ? bodyListing(oldCode, oi)?.lines : acceptedBodies?.bodies?.[qualified] ?? null;
+      const kept = acceptedBodies?.listing === LISTING_VERSION ? acceptedBodies?.bodies?.[qualified] ?? null : null;
+      const was = oi != null ? bodyListing(oldCode, oi)?.lines : kept;
       const from = oi != null ? oldLabel : was ? 'the accepted bodies kept in .cache/' : null;
-      console.log(f.bold(`${qualified}@${findex}`) + f.dim(`  ${now.lines.length} lines on this build${cited?.body ? `, body ${cited.body}` : ''}; registers named by the value they hold, constants by value, jumps to labels`));
+      console.log(f.bold(`${qualified}@${findex}`) + f.dim(`  ${now.lines.length} lines on this build${cited?.body ? `, body ${cited.body}` : ''}; reads named by the values that reach them (a join as pK = phi(...)), constants by value, jumps to labels`));
       if (!was) {
         console.log(f.dim(`  no accepted body on hand - pass --against <an older install> whose bytecode holds ${qualified}; this build's listing:`));
         for (const l of now.lines) console.log(`    ${l}`);
@@ -3723,6 +3725,7 @@ const commands = {
       for (const e of plan.edits) {
         console.log(`  ${`${e.file}:${e.line}`.padEnd(24)} ${e.from} -> ${e.to}  ${f.dim(e.why)}`
           + (e.body === 'CHANGED' ? f.warn('  BODY CHANGED since the accepted build - the number moves, the sentence still needs a re-read') : '')
+          + (e.body === 'RECOMPILED' ? f.warn('  BODY RECOMPILED since the accepted build - the same program by its listing, compiled otherwise; the number moves, and `bench update --fn` shows the body') : '')
           + (e.printed ? f.warn('  [printed to the user]') : ''));
       }
       if (plan.manual.length) {
@@ -3850,10 +3853,14 @@ const commands = {
         + (ambiguous.length ? f.dim(`  (${ambiguous.length} of the moved names match several functions - each placed by the shift its nearest unambiguous neighbour measured`) + (suspect.length ? f.warn(`, ${suspect.length} SUSPECT`) : '') + f.dim(')') : ''));
       // What a findex cannot say: whether the function under the name is still
       // the function the sentence read.
-      const recompiled = rep.filter((c) => c.body === 'RECOMPILED').length;
+      const recompiled = rep.filter((c) => c.body === 'RECOMPILED' && c.state !== 'STUB');
       const sameProgram = changed.filter((c) => c.bodyDiff?.same).length;
-      console.log(f.dim(`  bodies   ${rep.filter((c) => c.body === 'SAME').length} same as accepted, ${changed.length} CHANGED${sameProgram ? ` (${sameProgram} of them the same program compiled otherwise, by the accepted body on hand)` : ''}${recompiled ? `, ${recompiled} RECOMPILED (the same program, by the listing shape the fingerprint recorded)` : ''}, ${rep.filter((c) => c.body === 'STRIPPED').length} STRIPPED to a stub`
+      console.log(f.dim(`  bodies   ${rep.filter((c) => c.body === 'SAME').length} same as accepted, ${changed.length} CHANGED${sameProgram ? ` (${sameProgram} of them the same program compiled otherwise, by the accepted body on hand)` : ''}${recompiled.length ? `, ${recompiled.length} RECOMPILED (the same program, by the listing shape the fingerprint recorded)` : ''}, ${rep.filter((c) => c.body === 'STRIPPED').length} STRIPPED to a stub`
         + (unhashed ? `, ${unhashed} not comparable - the stored fingerprint predates body hashes, so MOVED says where a function is and nothing about what is in it; recorded on --accept` : '')));
+      // Each by name: a verdict nobody can see is one nobody can check.
+      for (const c of recompiled) {
+        console.log(f.dim(`  RECOMPILED ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.opsWas ?? '?'} -> ${c.ops} ops - its listing (listing version ${LISTING_VERSION}: reads named by the values that reach them) is the one the fingerprint recorded, so the program is the same; ${(c.at ?? c.in ?? []).slice(0, 2).join(', ')}`));
+      }
       if (oldCodeError) console.log(f.warn(`  the bytecode beside --against could not be read (${oldCodeError}): no CHANGED body is diffed against it`));
       const noBody = changed.filter((c) => c.bodyDiff?.none);
       if (noBody.length) console.log(f.dim(`  ${noBody.length} CHANGED, and nothing says what moved in them: ${noBody[0].bodyDiff.none}`));

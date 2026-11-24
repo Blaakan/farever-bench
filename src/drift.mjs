@@ -939,21 +939,35 @@ export function bodyShape(code, findex) {
   return out;
 }
 
-// THE CANONICAL LISTING of a function body - shape version 2, and what a
+// THE CANONICAL LISTING of a function body - the second shape, and what a
 // changed body is diffed by. The version-1 shape names registers by number
 // and lists their types on a line of their own, so a compiler that allocates
 // one more temporary moves every line after it; on the preview build 44 of
 // the 106 CHANGED bodies differed in nothing the source said. Here:
 //
-//   registers   named by the op that DEFINES them: `a0..` the arguments,
-//               `v1:Int`, `v2:dyn`... in the order values are made, each
-//               with the type it is made with - a use names the value, not
-//               the slot it happens to sit in
+//   registers   a read names the value it reads: `a0..` the arguments,
+//               `v1:Int`, `v2:dyn`... the values ops make, in the order they
+//               are made, each with the type it is made with; a constant by
+//               its value and a copy by what it copies - not the slot a value
+//               happens to sit in
+//   joins       which value a read sees is decided by the definitions that
+//               REACH it along the jumps (reachingDefs), not by the one last
+//               written in op order: `x = c ? 1.5 : 1.0` sets one register on
+//               two paths, and naming the read by the later store hid the
+//               other constant and the choice itself. A read that more than
+//               one definition reaches names the join as a value of its own,
+//               written once where it is first read - `p1 = phi(#1.5, #1)`,
+//               its arms in the order they are defined - and called p1
+//               wherever else that join is read
 //   jumps       to labels (`L3`), numbered in the order they stand, so an op
 //               folded away does not move every jump after it
 //   the rest    as version 1 resolves it: callees, fields and virtual slots
 //               by name, strings by text, constants by value, the line
 //               number a haxe.PosInfos carries left out
+//
+// LISTING_VERSION is recorded beside every listing shape and every kept
+// listing, and only listings of one version are ever compared. Version 2
+// named a read by the last store in op order and is compared with nothing.
 //
 // And two rewritings the toolchain of the preview build made everywhere,
 // folded: a cast tested as `check(T, x)` then JFalse/JTrue on that result,
@@ -983,6 +997,142 @@ const OPERANDS = {
   Assert: '', RefData: 'dr', RefOffset: 'drr', Nop: '', Prefetch: 'rii', Asm: 'iii', Catch: 'g',
 };
 const CAST_TEST = { JFalse: 'JNull', JTrue: 'JNotNull' };
+export const LISTING_VERSION = 3;
+const COND_JUMP = new Set(['JTrue', 'JFalse', 'JNull', 'JNotNull', 'JSLt', 'JSGte', 'JSGt', 'JSLte', 'JULt', 'JUGte', 'JNotLt', 'JNotGte', 'JEq', 'JNotEq']);
+
+// WHICH DEFINITIONS REACH EACH READ: forward reaching definitions over the op
+// graph. The edges are the jumps (both ways out of a conditional one), a
+// Switch's cases and its end, and the handler of a Trap - from every op
+// between the Trap and its handler, since a throw anywhere in the try body
+// lands there with the registers as they are; Ret, Throw and Rethrow end a
+// path. A register's value on entry is a definition of its own: an argument,
+// or nothing yet. Solved over basic blocks, and only for the registers some
+// block reads before writing (a temporary written and read within a block
+// needs no flow), so a body of a hundred thousand ops stays affordable.
+//
+//   readsAt(i)   the registers op i reads
+//   defOf(op)    the register an op writes, or -1
+//
+// Returns, per op, a Map from each register it reads to the definitions that
+// reach that read, ascending: `r` (below nregs) is the register's value on
+// entry, `nregs + j` the value op j wrote. An empty list is a read no path
+// from the entry reaches.
+function reachingDefs(ops, nregs, readsAt, defOf) {
+  const n = ops.length;
+  const uses = new Array(n);
+  if (!n) return uses;
+  const succ = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const o = ops[i], A = o.args, t = (off) => i + 1 + off;
+    if (o.op === 'JAlways') succ[i] = [t(A[0])];
+    else if (COND_JUMP.has(o.op)) succ[i] = [i + 1, t(A[A.length - 1])];
+    else if (o.op === 'Switch') succ[i] = [i + 1, ...(o.extra ?? []).map(t), t(A[1])];
+    else if (o.op === 'Ret' || o.op === 'Throw' || o.op === 'Rethrow') succ[i] = [];
+    else succ[i] = [i + 1];
+  }
+  for (let i = 0; i < n; i++) {
+    if (ops[i].op !== 'Trap') continue;
+    const h = i + 1 + ops[i].args[1];
+    if (h > i && h < n) for (let j = i; j < h; j++) succ[j].push(h);
+  }
+  for (let i = 0; i < n; i++) succ[i] = [...new Set(succ[i])].filter((x) => x >= 0 && x < n);
+  // Basic blocks: an op with anything but a fall-through ends one, and every
+  // place a jump lands starts one.
+  const starts = new Uint8Array(n + 1);
+  starts[0] = 1;
+  for (let i = 0; i < n; i++) {
+    const s = succ[i];
+    if (s.length === 1 && s[0] === i + 1) continue;
+    starts[i + 1] = 1;
+    for (const x of s) starts[x] = 1;
+  }
+  const bStart = [];
+  const blockOf = new Int32Array(n);
+  for (let i = 0; i < n; i++) { if (starts[i]) bStart.push(i); blockOf[i] = bStart.length - 1; }
+  const B = bStart.length;
+  const bEnd = (b) => (b + 1 < B ? bStart[b + 1] : n);
+  const bSucc = new Array(B);
+  for (let b = 0; b < B; b++) bSucc[b] = [...new Set(succ[bEnd(b) - 1].map((x) => blockOf[x]))];
+  const readsOf = new Array(n);
+  for (let i = 0; i < n; i++) readsOf[i] = readsAt(i).filter((r) => r >= 0 && r < nregs);
+  const defs = new Int32Array(n);
+  for (let i = 0; i < n; i++) { const d = defOf(ops[i]); defs[i] = d >= 0 && d < nregs ? d : -1; }
+  // The registers that flow between blocks: read in a block before written there.
+  const global = new Uint8Array(nregs);
+  const seenIn = new Int32Array(nregs).fill(-1);
+  for (let b = 0; b < B; b++) {
+    for (let i = bStart[b]; i < bEnd(b); i++) {
+      for (const r of readsOf[i]) if (seenIn[r] !== b) global[r] = 1;
+      if (defs[i] >= 0) seenIn[defs[i]] = b;
+    }
+  }
+  // One bit per definition of such a register, its entry value first and its
+  // own bits side by side, so a write clears one range.
+  const base = new Int32Array(nregs).fill(-1), span = new Int32Array(nregs);
+  for (let i = 0; i < n; i++) if (defs[i] >= 0 && global[defs[i]]) span[defs[i]]++;
+  let nbits = 0;
+  for (let r = 0; r < nregs; r++) if (global[r]) { base[r] = nbits; span[r] += 1; nbits += span[r]; }
+  const bitOf = new Int32Array(n).fill(-1);
+  const defOfBit = new Int32Array(nbits);
+  const next = new Int32Array(nregs);
+  for (let r = 0; r < nregs; r++) if (global[r]) { defOfBit[base[r]] = r; next[r] = base[r] + 1; }
+  for (let i = 0; i < n; i++) if (defs[i] >= 0 && global[defs[i]]) { bitOf[i] = next[defs[i]]; defOfBit[next[defs[i]]++] = nregs + i; }
+  const W = (nbits + 31) >>> 5;
+  const clearRange = (s, lo, hi) => {
+    while (lo < hi && (lo & 31)) { s[lo >>> 5] &= ~(1 << (lo & 31)); lo++; }
+    while (lo + 32 <= hi) { s[lo >>> 5] = 0; lo += 32; }
+    while (lo < hi) { s[lo >>> 5] &= ~(1 << (lo & 31)); lo++; }
+  };
+  // What each block leaves behind: the last write of each such register in it.
+  const gen = new Array(B);
+  for (let b = 0; b < B; b++) {
+    const last = new Map();
+    for (let i = bStart[b]; i < bEnd(b); i++) if (bitOf[i] >= 0) last.set(defs[i], bitOf[i]);
+    gen[b] = [...last];
+  }
+  const IN = Array.from({ length: B }, () => new Uint32Array(W));
+  for (let r = 0; r < nregs; r++) if (global[r]) IN[0][base[r] >>> 5] |= 1 << (base[r] & 31);
+  const out = new Uint32Array(W);
+  const queued = new Uint8Array(B).fill(1);
+  let queue = Array.from({ length: B }, (_, b) => b), head = 0;
+  while (head < queue.length) {
+    const b = queue[head++];
+    queued[b] = 0;
+    out.set(IN[b]);
+    for (const [r, bit] of gen[b]) { clearRange(out, base[r], base[r] + span[r]); out[bit >>> 5] |= 1 << (bit & 31); }
+    for (const s of bSucc[b]) {
+      const t = IN[s];
+      let moved = false;
+      // (>>> 0: a Uint32Array reads back unsigned and `|` gives a signed int,
+      // so without it a set top bit never compares equal and this never ends.)
+      for (let w = 0; w < W; w++) { const v = (t[w] | out[w]) >>> 0; if (v !== t[w]) { t[w] = v; moved = true; } }
+      if (moved && !queued[s]) { queued[s] = 1; queue.push(s); }
+    }
+    if (head > 4096 && head * 2 > queue.length) { queue = queue.slice(head); head = 0; }
+  }
+  // Each read, in one walk: a write earlier in the same block is the one
+  // definition that reaches it; otherwise the block's entry set says.
+  const lastOp = new Int32Array(nregs).fill(-1), lastBlock = new Int32Array(nregs).fill(-1);
+  for (let b = 0; b < B; b++) {
+    const s = IN[b];
+    for (let i = bStart[b]; i < bEnd(b); i++) {
+      if (readsOf[i].length) {
+        const m = new Map();
+        for (const r of readsOf[i]) {
+          if (m.has(r)) continue;
+          if (lastBlock[r] === b) { m.set(r, [nregs + lastOp[r]]); continue; }
+          const ds = [];
+          for (let k = base[r], hi = base[r] + span[r]; k < hi; k++) if (s[k >>> 5] & (1 << (k & 31))) ds.push(defOfBit[k]);
+          m.set(r, ds);
+        }
+        uses[i] = m;
+      }
+      if (defs[i] >= 0) { lastOp[defs[i]] = i; lastBlock[defs[i]] = b; }
+    }
+  }
+  return uses;
+}
+
 export function bodyListing(code, findex) {
   const f = code?.byFindex?.get?.(findex);
   if (!f || !code.types) return null;
@@ -1058,13 +1208,83 @@ function listingOf(code, f) {
     if (o.op === 'Switch') { for (const x of o.extra) targets.add(target(i, x)); targets.add(target(i, o.args[1])); }
   });
   const label = new Map([...targets].sort((a, b) => a - b).map((t, k) => [t, `L${k + 1}`]));
-  // Names: an argument by its position, a value by the order it is made.
+  // A constant is named by its value where it is read, and a copy by the
+  // value it copies: where the compiler loads a constant, and how many
+  // copies it makes on the way, is its own business.
+  const constantAt = (i) => {
+    const o = ops[i], A = o.args;
+    return o.op === 'Int' ? (lineInts.has(i) ? '#L' : `#${code.ints?.[A[1]]}`)
+      : o.op === 'Float' ? `#${code.floats?.[A[1]]}` : o.op === 'Bool' ? `#${A[1] !== 0}`
+        : o.op === 'String' ? str(A[1]) : o.op === 'Bytes' ? `#bytes${A[1]}` : o.op === 'Null' ? 'null'
+          : o.op === 'Type' ? `#${T(A[1])}` : o.op === 'GetGlobal' && constantString(code, A[1]) != null ? G(A[1]) : null;
+  };
+  // What reaches each read. The UnsafeCast a folded downcast feeds names the
+  // value the cast tested, as the check it replaced did: a read of it there.
+  const nregs = f.regs.length;
+  const uses = reachingDefs(ops, nregs, (i) => (castSource.has(i) ? [...reads(ops[i]), castSource.get(i)] : reads(ops[i])),
+    (o) => (defines(o) ? o.args[0] : -1));
+  // The values ops make, numbered in the order they are made - a first walk,
+  // so a join can name a value whose own line comes later.
   const nargs = code.types[f.type]?.args?.length ?? 0;
-  const name = f.regs.map((_, r) => (r < nargs ? `a${r}` : `u${r}`));
-  let made = 0;
-  const def = (r) => { name[r] = `v${++made}:${T(f.regs[r])}`; return name[r]; };
+  const madeAt = new Map();
+  {
+    let made = 0;
+    for (let i = 0; i < ops.length; i++) {
+      const o = ops[i];
+      if (castAt.has(i)) { i++; continue; }
+      if (constantAt(i) != null || o.op === 'Mov') continue;
+      if (o.op === 'UnsafeCast' && castSource.has(i)) { madeAt.set(i, `v${++made}:${T(f.regs[o.args[0]])}`); continue; }
+      const kinds = OPERANDS[o.op];
+      let dst = null;
+      if (/^Call/.test(o.op) || o.op === 'MakeEnum') dst = o.args[0];
+      else if (o.op !== 'Switch' && kinds != null) for (let k = 0; k < kinds.length; k++) if (kinds[k] === 'd' || kinds[k] === 'u') dst = o.args[k];
+      if (dst != null) madeAt.set(i, `v${++made}:${T(f.regs[dst])}`);
+    }
+  }
+  // The name of one definition: an argument by its position, a constant by
+  // its value, a copy by what reaches the read it makes, a made value by its
+  // number. (A copy of itself round a loop is the one cycle there is.)
+  const defNames = new Map(), naming = new Set();
+  const defName = (d) => {
+    if (d < nregs) return d < nargs ? `a${d}` : 'undef';
+    const i = d - nregs;
+    if (defNames.has(i)) return defNames.get(i);
+    let s = constantAt(i);
+    if (s == null && ops[i].op === 'Mov') {
+      if (naming.has(i)) return 'loop';
+      naming.add(i);
+      s = N(i, ops[i].args[1]);
+      naming.delete(i);
+    }
+    s ??= madeAt.get(i) ?? `?${i}`;
+    defNames.set(i, s);
+    return s;
+  };
+  // A read: the one definition that reaches it, or the join of several - a
+  // value of its own, `pK = phi(...)`, its line written once, in front of the
+  // first line that reads it, and numbered in the order joins are first read.
+  // Never the phi's text inside another name: joins of joins would nest.
+  const joins = new Map();
+  let fresh = [];
+  const N = (i, r) => {
+    const ds = uses[i]?.get(r) ?? [];
+    if (ds.length === 1) return defName(ds[0]);
+    if (!ds.length) return 'unreached';
+    const key = ds.join(',');
+    if (joins.has(key)) return joins.get(key);
+    const p = `p${joins.size + 1}`;
+    joins.set(key, p);
+    fresh.push(`${p} = phi(${ds.map(defName).join(', ')})`);
+    return p;
+  };
   const lines = [`fn ${T(f.type)}`];
   const trailing = [];
+  // The joins a line's reads made go in front of it, its label on the first.
+  const write = (lab, s) => {
+    const all = [...fresh, s];
+    fresh = [];
+    lines.push(`${lab}${all[0]}`, ...all.slice(1));
+  };
   // A label that lands on an op the listing leaves out (a constant, a copy)
   // goes to the next line that is written.
   let pending = '';
@@ -1075,53 +1295,45 @@ function listingOf(code, f) {
     pending = '';
     const cast = castAt.get(i);
     if (cast) {
-      lines.push(`${lab}cast ${name[cast.value]} ${name[cast.type]} ${cast.test} -> ${label.get(cast.to) ?? 'L?'}`);
+      write(lab, `cast ${N(i, cast.value)} ${N(i, cast.type)} ${cast.test} -> ${label.get(cast.to) ?? 'L?'}`);
       i++;
       continue;
     }
-    // A constant is named by its value where it is used, and a copy by the
-    // value it copies: where the compiler loads a constant, and how many
-    // copies it makes on the way, is its own business.
-    const constant = o.op === 'Int' ? (lineInts.has(i) ? '#L' : `#${code.ints?.[A[1]]}`)
-      : o.op === 'Float' ? `#${code.floats?.[A[1]]}` : o.op === 'Bool' ? `#${A[1] !== 0}`
-        : o.op === 'String' ? str(A[1]) : o.op === 'Bytes' ? `#bytes${A[1]}` : o.op === 'Null' ? 'null'
-          : o.op === 'Type' ? `#${T(A[1])}` : o.op === 'GetGlobal' && constantString(code, A[1]) != null ? G(A[1]) : null;
-    if (constant != null || o.op === 'Mov') {
-      name[A[0]] = constant ?? name[A[1]];
+    if (constantAt(i) != null || o.op === 'Mov') {
       pending = lab;
       continue;
     }
     const kinds = OPERANDS[o.op];
+    const me = madeAt.get(i);
     let s;
     // Arguments of a call, with the nulls it ends with set apart.
     const callArgs = (regs, callee) => {
       let n = regs.length;
-      while (n > 0 && name[regs[n - 1]] === 'null') n--;
+      while (n > 0 && N(i, regs[n - 1]) === 'null') n--;
       if (n < regs.length) trailing.push(`${callee}: ${regs.length - n} null${regs.length - n === 1 ? '' : 's'} last`);
-      return regs.slice(0, n).map((r) => name[r]).join(', ');
+      return regs.slice(0, n).map((r) => N(i, r)).join(', ');
     };
     if (o.op === 'UnsafeCast' && castSource.has(i)) {
-      lines.push(`${lab}${def(A[0])} = UnsafeCast ${name[castSource.get(i)]}`);
+      write(lab, `${me} = UnsafeCast ${N(i, castSource.get(i))}`);
       continue;
     }
     if (/^Call[0-4]$/.test(o.op)) {
       const args = callArgs(A.slice(2), fname(A[1]));
-      s = `${def(A[0])} = call ${fname(A[1])}(${args})`;
+      s = `${me} = call ${fname(A[1])}(${args})`;
     } else if (o.op === 'CallN') {
       const args = callArgs(o.extra, fname(A[1]));
-      s = `${def(A[0])} = call ${fname(A[1])}(${args})`;
+      s = `${me} = call ${fname(A[1])}(${args})`;
     } else if (o.op === 'CallMethod' || o.op === 'CallThis') {
       const recv = o.op === 'CallMethod' ? o.extra[0] : 0;
       const m = protoNameOf(code, f.regs[recv], A[1]);
       const args = callArgs(o.op === 'CallMethod' ? o.extra.slice(1) : o.extra, m);
-      const r = name[recv];
-      s = `${def(A[0])} = ${o.op === 'CallThis' ? 'this' : r}.${m}(${args})`;
+      s = `${me} = ${o.op === 'CallThis' ? 'this' : N(i, recv)}.${m}(${args})`;
     } else if (o.op === 'CallClosure') {
-      s = `${def(A[0])} = ${name[A[1]]}(${o.extra.map((r) => name[r]).join(', ')})`;
+      s = `${me} = ${N(i, A[1])}(${o.extra.map((r) => N(i, r)).join(', ')})`;
     } else if (o.op === 'MakeEnum') {
-      s = `${def(A[0])} = MakeEnum ${T(f.regs[A[0]])}#${A[1]}(${(o.extra ?? []).map((r) => name[r]).join(', ')})`;
+      s = `${me} = MakeEnum ${T(f.regs[A[0]])}#${A[1]}(${(o.extra ?? []).map((r) => N(i, r)).join(', ')})`;
     } else if (o.op === 'Switch') {
-      s = `switch ${name[A[0]]} [${o.extra.map((x) => label.get(target(i, x))).join(' ')}] end ${label.get(target(i, A[1]))}`;
+      s = `switch ${N(i, A[0])} [${o.extra.map((x) => label.get(target(i, x))).join(' ')}] end ${label.get(target(i, A[1]))}`;
     } else if (kinds != null) {
       const parts = [];
       let dst = null;
@@ -1129,9 +1341,11 @@ function listingOf(code, f) {
         const a = A[k];
         switch (kinds[k]) {
           case 'd': dst = a; break;
-          case 'r': parts.push(name[a]); break;
-          case 'u': parts.push(name[a]); dst = a; break;
-          case 'i': parts.push(o.op === 'Int' && lineInts.has(i) ? 'L' : String(code.ints?.[a] ?? a)); break;
+          case 'r': parts.push(N(i, a)); break;
+          case 'u': parts.push(N(i, a)); dst = a; break;
+          // (An Int's operand indexes the table of ints, and an Int is a
+          // constant, folded above; here it is a field or a mode, as written.)
+          case 'i': parts.push(String(a)); break;
           case 'f': parts.push(String(code.floats?.[a] ?? a)); break;
           case 'b': parts.push(String(a)); break;
           case 'B': parts.push(`bytes${a}`); break;
@@ -1147,12 +1361,11 @@ function listingOf(code, f) {
           default: parts.push(String(a));
         }
       }
-      // A use names the value it reads; the definition is named after.
-      s = `${dst != null ? `${def(dst)} = ` : ''}${o.op}${parts.length ? ` ${parts.join(' ')}` : ''}`;
+      s = `${dst != null ? `${me} = ` : ''}${o.op}${parts.length ? ` ${parts.join(' ')}` : ''}`;
     } else {
       s = `${o.op} ${A.join(',')}${o.extra ? ` [${o.extra.join(',')}]` : ''}`;
     }
-    lines.push(`${lab}${s}`);
+    write(lab, s);
   }
   if (pending) lines.push(pending.trimEnd());
   return { lines, trailing, shape: h(lines.join('\n')) };
@@ -1327,16 +1540,18 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
     entry.rec = rec;
     if (!hasBodies) return null;
     const b1 = bodyShape(code, findex);
-    // The listing's shape too (version 2, bodyListing): a body whose
-    // version-1 shape moved and whose listing did not is the same program,
-    // compiled otherwise - RECOMPILED, not CHANGED - where the stored record
-    // holds a listing shape to say so.
+    // The listing's shape too (bodyListing): a body whose version-1 shape
+    // moved and whose listing did not is the same program, compiled
+    // otherwise - RECOMPILED, not CHANGED - where the stored record holds a
+    // listing shape OF THIS LISTING VERSION to say so. One of another version
+    // was made by other rules and proves nothing either way.
     const b = b1 ? { ...b1, shape2: bodyListing(code, findex)?.shape ?? null } : null;
     const thrown = throwOnly(code, findex);
     if (b) {
       entry.ops = b.ops;
       if (rec?.shape) {
-        entry.body = rec.shape === b.shape ? 'SAME' : rec.shape2 && rec.shape2 === b.shape2 ? 'RECOMPILED' : 'CHANGED';
+        const listed = rec.shape2 && rec.listing === LISTING_VERSION;
+        entry.body = rec.shape === b.shape ? 'SAME' : listed && rec.shape2 === b.shape2 ? 'RECOMPILED' : 'CHANGED';
         if (entry.body !== 'SAME') entry.opsWas = rec.ops ?? null;
       } else entry.body = 'UNHASHED';
     }
@@ -1371,7 +1586,7 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
   };
   const record = (entry, pick, b) => {
     const out = { findex: pick.findex, qualified: pick.name };
-    if (b) { out.ops = b.ops; out.shape = b.shape; if (b.shape2) out.shape2 = b.shape2; }
+    if (b) { out.ops = b.ops; out.shape = b.shape; if (b.shape2) { out.shape2 = b.shape2; out.listing = LISTING_VERSION; } }
     // A stub keeps the annotation it was first accepted with; a new one says
     // what the stored record knew of the body, for buildFingerprint to date.
     const rec = entry.rec;
@@ -4251,11 +4466,13 @@ export function saveAcceptedBodies(repoRoot, code, citations, bootSha) {
   }
   const p = acceptedBodiesPath(repoRoot);
   mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, gzipSync(Buffer.from(JSON.stringify({ bootSha: bootSha ?? null, bodies }))));
+  writeFileSync(p, gzipSync(Buffer.from(JSON.stringify({ bootSha: bootSha ?? null, listing: LISTING_VERSION, bodies }))));
   return p;
 }
 
-// The kept listings, or null when there are none for that boot.
+// The kept listings, or null when there are none for that boot. They are
+// returned whatever listing version wrote them (`listing`, absent = 2):
+// whoever compares them holds them to LISTING_VERSION and says why not.
 export function loadAcceptedBodies(repoRoot, bootSha) {
   const p = acceptedBodiesPath(repoRoot);
   if (!existsSync(p) || !bootSha) return null;
@@ -4277,42 +4494,70 @@ export function loadAcceptedBodies(repoRoot, bootSha) {
 // hunks, and the calls that end in nulls (a callee that gained an optional
 // parameter) - or `{ none }` saying why there is nothing to diff against.
 export function explainChanged(report, code, { oldCode = null, oldLabel = null, accepted = null, known = null } = {}) {
-  const oldByName = oldCode?.fnNames ? memo(oldCode, 'byQualified', () => {
-    const m = new Map();
-    for (const [i, n] of oldCode.fnNames) if (!m.has(String(n))) m.set(String(n), i);
-    return m;
-  }) : null;
-  const recOf = (c) => {
-    const own = known?.[`${c.name}@${c.cached}`];
-    if (own && typeof own === 'object' && own.qualified === c.qualified) return own;
-    return Object.values(known ?? {}).find((r) => r && typeof r === 'object' && r.qualified === c.qualified && r.shape) ?? null;
-  };
   for (const c of report ?? []) {
     if (c.body !== 'CHANGED' || !c.qualified) continue;
     const now = bodyListing(code, c.now ?? c.cached);
     if (!now) continue;
-    let was = null, from = null;
-    const rec = recOf(c);
-    const oi = oldByName?.get(c.qualified);
-    if (oi != null && rec?.shape && bodyShape(oldCode, oi)?.shape === rec.shape) { was = bodyListing(oldCode, oi)?.lines ?? null; from = oldLabel ?? 'the older install'; }
-    if (!was && accepted?.bodies?.[c.qualified]) { was = accepted.bodies[c.qualified]; from = 'the accepted bodies kept in .cache/'; }
-    if (!was) {
-      c.bodyDiff = { none: oldByName
-        ? `${oldLabel ?? 'the older install'} holds no ${c.qualified} with the shape the fingerprint recorded, and no listing of it was kept here`
-        : 'no accepted body on hand - pass --against <an older install> whose bytecode holds it; from the next --accept on, the listings are kept in .cache/' };
+    const got = acceptedBodyOf(c.qualified, { rec: recordedBody(known, c.qualified, `${c.name}@${c.cached}`), oldCode, oldLabel, accepted });
+    if (!got.lines) {
+      c.bodyDiff = { none: got.none };
       continue;
     }
-    const d = listingDiff(was, now.lines);
-    c.bodyDiff = { from, same: d.same, removed: d.removed, added: d.added, hunks: d.hunks.slice(0, 8), trailing: [...new Set(now.trailing)] };
+    const d = listingDiff(got.lines, now.lines);
+    c.bodyDiff = { from: got.from, same: d.same, removed: d.removed, added: d.added, hunks: d.hunks.slice(0, 8), trailing: [...new Set(now.trailing)] };
   }
   return report;
+}
+
+// The record a fingerprint holds of a function's body: the citation's own
+// (`key`, name@findex as written), else any record of that function with a
+// shape.
+export function recordedBody(known, qualified, key = null) {
+  const own = key ? known?.[key] : null;
+  if (own && typeof own === 'object' && own.qualified === qualified) return own;
+  return Object.values(known ?? {}).find((r) => r && typeof r === 'object' && r.qualified === qualified && r.shape) ?? null;
+}
+
+// THE ACCEPTED BODY of a function, as a listing, and where it came from: the
+// --against install's function of that name when its version-1 shape is the
+// one the fingerprint recorded (`rec`) - then it IS the accepted body - or
+// the listing the last --accept kept (bootSha-keyed, so the accepted build's
+// own), when this listing version wrote it. With neither, `none` says why;
+// and when the --against install holds a function of that name with another
+// shape, `other` is its listing - a body of ANOTHER build, which diffs in
+// whatever changed between that build and the accepted one, already absorbed.
+export function acceptedBodyOf(qualified, { rec = null, oldCode = null, oldLabel = null, accepted = null } = {}) {
+  const label = oldLabel ?? 'the older install';
+  const byName = oldCode?.fnNames ? memo(oldCode, 'byQualified', () => {
+    const m = new Map();
+    for (const [i, n] of oldCode.fnNames) if (!m.has(String(n))) m.set(String(n), i);
+    return m;
+  }) : null;
+  const oi = byName?.get(qualified);
+  const there = oi != null ? bodyListing(oldCode, oi)?.lines ?? null : null;
+  if (there && rec?.shape && bodyShape(oldCode, oi)?.shape === rec.shape) return { lines: there, from: label };
+  const keptVersion = accepted?.listing ?? 2;
+  const kept = accepted?.bodies?.[qualified] ?? null;
+  if (kept && keptVersion === LISTING_VERSION) return { lines: kept, from: 'the accepted bodies kept in .cache/' };
+  const why = [];
+  if (byName) {
+    why.push(!there ? `${label} holds no ${qualified}`
+      : rec?.shape ? `${label} holds no ${qualified} with the shape the fingerprint recorded`
+        : `the fingerprint recorded no shape of ${qualified} to tell ${label}'s body for the accepted one`);
+  }
+  if (kept) why.push(`the listing kept of it in .cache/ was written by listing version ${keptVersion}, which names a read by other rules, and is compared with nothing`);
+  else if (byName) why.push('no listing of it was kept here');
+  return {
+    none: why.length ? why.join(', and ') : 'no accepted body on hand - pass --against <an older install> whose bytecode holds it; from the next --accept on, the listings are kept in .cache/',
+    ...(there ? { other: { lines: there, from: label } } : {}),
+  };
 }
 
 // One line saying what a CHANGED body changed, from `bodyDiff`.
 export function describeBodyDiff(d) {
   if (!d) return '';
   if (d.none) return d.none;
-  if (d.same) return `the same program as the accepted body (${d.from}), compiled otherwise - register allocation, constants, copies, the cast idiom${d.trailing.length ? `, and calls that now end in nulls: ${d.trailing.slice(0, 3).join('; ')}` : ''}`;
+  if (d.same) return `the same program as the accepted body (${d.from}), compiled otherwise - register allocation, where constants are loaded, copies, the cast idiom${d.trailing.length ? `, and calls that now end in nulls: ${d.trailing.slice(0, 3).join('; ')}` : ''}`;
   return `${d.removed} line${d.removed === 1 ? '' : 's'} out and ${d.added} in against the accepted body (${d.from})${d.trailing.length ? `; calls that now end in nulls: ${d.trailing.slice(0, 3).join('; ')}` : ''}`;
 }
 
