@@ -13817,12 +13817,12 @@ if (on) try {
     !!ss && ss.share === row(ss.status).vars.var1 && ss.duration === row(ss.status).duration && ss.perStack === 1
       && ss.unmodifiable && ss.proxies && row(ss.mark)?.props?.status != null, JSON.stringify(ss && { share: ss.share, duration: ss.duration, mark: ss.mark }));
   ok('the gauge fills by the script\'s own literal toward its attribute\'s cap',
-    ss.gauge?.per > 0 && new RegExp(`gainSparkParticle\\(${ss.gauge.per}\\)`).test(row(ss.gauge.skill).script.replace(/\s+/g, ''))
+    ss?.gauge?.per > 0 && new RegExp(`gainSparkParticle\\(${ss.gauge.per}\\)`).test(row(ss.gauge.skill).script.replace(/\s+/g, ''))
       && ss.gauge.max === eng.cdb.byId('attribute').get(eng.cdb.byId('attribute').get('SparkParticle').maxAtb).defVal,
-    JSON.stringify(ss.gauge));
+    JSON.stringify(ss?.gauge));
   ok('...and the cube is the item whose use effect is the status, with its charges',
-    ss.cube?.item && (eng.cdb.byId('item').get(ss.cube.item).props.effects ?? []).some((e) => (e.status ?? []).some((x) => x.ref === ss.status))
-      && ss.cube.charges > 0, JSON.stringify(ss.cube));
+    ss?.cube?.item && (eng.cdb.byId('item').get(ss.cube.item).props.effects ?? []).some((e) => (e.status ?? []).some((x) => x.ref === ss.status))
+      && ss.cube.charges > 0, JSON.stringify(ss?.cube));
   // No class's own unit row hands the gauge's skill over: the merge takes a
   // parent's skills only for a unit that lists none of its own.
   {
@@ -13836,11 +13836,14 @@ if (on) try {
       /r(\d+) = r\d+\.skills[\s\S]{0,120}?\.length[\s\S]{0,120}?if r\d+ != r\d+ ->[\s\S]{0,160}?r\d+\.skills = r\d+/.test(merge));
     for (const cls of eng.cat.classes) {
       ok(`${cls.unit} lists skills of its own, and not the gauge's`,
-        (eng.cdb.byId('unit').get(cls.unit).skills ?? []).length > 0 && eng.plan.sparkSurgeOf({ class: cls.unit, level: 25 }).gauge.owned === false);
+        (eng.cdb.byId('unit').get(cls.unit).skills ?? []).length > 0 && eng.plan.sparkSurgeOf({ class: cls.unit, level: 25 })?.gauge?.owned === false);
     }
   }
+  // (The three blocks below price the bank this install reads. Where it reads
+  // none, the first check above has failed already and they have nothing to
+  // run on: they are not run, rather than crash the group.)
   // Default: nothing; asked: a line under the mark, Raw.
-  {
+  if (ss) {
     const l = emptyLoadout(eng.cat, 'Mage', 25);
     l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
     eng.plan.pruneSelection(l);
@@ -13857,7 +13860,7 @@ if (on) try {
   // second dealing 1, 200 s. The cube: 20 swings banked, 0.2 each. The
   // gauge: 10 a first hit to 100, nothing while the window stands, each
   // window paid at the first swing at or after its end - counted here.
-  {
+  if (ss) {
     const P = { id: 'Swing', name: 'Swing', cooldown: 0, occupancy: 1, charges: 1, isCombo: false, type: 'Attack', isFiller: true };
     const fightOf = (viaGauge, viaCube) => simulate({
       rotation: { active: [], filler: [{ prof: P, applies: { self: [], target: [] } }], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
@@ -13877,7 +13880,7 @@ if (on) try {
   // A press whose hits are all its throws' lands none of its own: each throw
   // is a fresh context and fills the gauge once, the press not at all. A
   // press every 2 s, three throws each, nothing else, 200 s - counted here.
-  {
+  if (ss) {
     const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type, ...extra });
     const r = simulate({
       rotation: {
@@ -14043,6 +14046,20 @@ if (on) try {
   } });
   ok('no item uses the status: --spark-cube is refused, --spark-surge still priced',
     /no Spark Cube/.test(noCube.plan.sparkSurgeRefusal(lo, { sparkCube: true }) ?? '') && noCube.plan.sparkSurgeRefusal(lo, { sparkSurge: true }) === null);
+  // ...and the audit says the same, flag by flag: the one refused, for the
+  // part not read, and the one still priced - not both refused and the bank
+  // unread for one part missing.
+  const entryOf = (e) => e.audit.find((a) => /^Spark Surge, and the Spark Cube/.test(a.what));
+  const ng = entryOf(noGauge), nc = entryOf(noCube);
+  ok('the audit, the gauge not read: --spark-surge refused, --spark-cube priced, the bank read',
+    !!ng && /gauge is NOT READ/.test(ng.what) && /--spark-surge is refused/.test(ng.what) && /--spark-cube is priced when asked/.test(ng.what)
+      && /bank is read/.test(ng.what) && /^NOT READ ON THIS BUILD: --spark-surge: /.test(ng.why) && !/--spark-cube: /.test(ng.why), JSON.stringify(ng && { what: ng.what, why: ng.why.slice(0, 300) }));
+  ok('the audit, no cube: --spark-cube refused, --spark-surge priced, the bank read',
+    !!nc && /no Spark Cube/.test(nc.what) && /--spark-cube is refused/.test(nc.what) && /--spark-surge is priced when asked/.test(nc.what)
+      && /bank is read/.test(nc.what) && /^NOT READ ON THIS BUILD: --spark-cube: /.test(nc.why) && !/--spark-surge: /.test(nc.why), JSON.stringify(nc && { what: nc.what, why: nc.why.slice(0, 300) }));
+  const full = entryOf(engineWith(READ));
+  ok('...and with everything read, the entry says both are priced when asked', !!full && /are priced when asked/.test(full.what) && !/NOT READ/.test(full.why),
+    full?.what);
 } catch (e) { crashed(e); }
 
 // --- each orb a recast throws is a first hit of its own ---------------------------

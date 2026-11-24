@@ -3012,18 +3012,41 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     },
     // (Built from this install's read, as the world-loot entry is: where what
     // the flags need is not read they are refused, and the entry says so
-    // first - the reading below is then the accepted build's.)
+    // first - the reading below is then the accepted build's. Each flag is
+    // asked on its own: the gauge not read refuses --spark-surge and leaves
+    // --spark-cube priced, a build with no cube the other way round, and the
+    // entry names the one refused and the one still priced.)
     ((entry) => {
       let memo;
-      const miss = () => (memo ??= { no: plan.sparkSurgeRefusal({ class: null, level: ctx.consts.maxLevel }, { sparkSurge: true, sparkCube: true }) }).no;
+      const read = () => (memo ??= (() => {
+        const lo = { class: null, level: ctx.consts.maxLevel };
+        return {
+          bank: !!plan.sparkSurgeOf(lo),
+          surge: plan.sparkSurgeRefusal(lo, { sparkSurge: true }),
+          cube: plan.sparkSurgeRefusal(lo, { sparkCube: true }),
+          both: plan.sparkSurgeRefusal(lo, { sparkSurge: true, sparkCube: true }),
+        };
+      })());
       return {
         severity: entry.severity,
         get what() {
-          return miss()
-            ? 'Spark Surge, and the Spark Cube that grants it, are NOT READ on this build - --spark-surge and --spark-cube are refused, and they are in no default number'
-            : entry.what;
+          const r = read();
+          if (!r.surge && !r.cube) return entry.what;
+          if (!r.bank) {
+            return 'Spark Surge, and the Spark Cube that grants it, are NOT READ on this build - --spark-surge and --spark-cube are refused, and they are in no default number';
+          }
+          const refused = [r.surge && '--spark-surge', r.cube && '--spark-cube'].filter(Boolean);
+          const priced = !r.surge ? '--spark-surge' : !r.cube ? '--spark-cube' : null;
+          return `Spark Surge, and the Spark Cube that grants it: the bank is read on this build${priced ? ` and ${priced} is priced when asked` : ''}, `
+            + `but ${[r.surge && 'Spark Surge\'s gauge is NOT READ', r.cube && 'there is no Spark Cube'].filter(Boolean).join(' and ')} - `
+            + `${refused.join(' and ')} ${refused.length > 1 ? 'are' : 'is'} refused; neither is in a default number`;
         },
-        get why() { return miss() ? `NOT READ ON THIS BUILD: ${miss()}. What follows is build 25959898's reading. ${entry.why}` : entry.why; },
+        get why() {
+          const r = read();
+          if (!r.surge && !r.cube) return entry.why;
+          const no = r.bank ? [r.surge, r.cube].filter(Boolean).join('; ') : r.both;
+          return `NOT READ ON THIS BUILD: ${no}. What follows is build 25959898's reading. ${entry.why}`;
+        },
       };
     })({
       severity: 'assumption',
