@@ -44,8 +44,9 @@
 // may not be the ones that dealt them. By default it weighs only the rows
 // recorded on the INSTALLED hlboot.dat - the sessions counted back from the
 // last that name it (drift.mjs bootRun; one whose probe could not read
-// hlboot.dat cannot be told, and is weighed with them, and said, when a
-// session on this boot lies before it) - and with none it says so and exits
+// hlboot.dat, or whose row names none by size and time, cannot be told, and
+// is weighed with them, and said, when a session on this boot lies before
+// it) - and with none it says so and exits
 // 1, never falling back to another build's rows on its own. --all weighs the
 // whole log, --capture <file> the file named, and a log written before
 // session rows existed is weighed whole; the first lines say which.

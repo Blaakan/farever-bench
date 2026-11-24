@@ -25282,6 +25282,35 @@ if (on) try {
       only.run === null && only.unreadable === 2 && /its last 2 session rows say the probe could not read hlboot\.dat/.test(said) && !/another hlboot\.dat/.test(said) && !/\? bytes/.test(said), said);
     const lead = drift.bootRun(log('unread-lead.csv', [[ELSE, 9], [UNREAD, 2], [HERE, 3]]), boot);
     ok('...and one before the first session on this boot, next to another build\'s, is not read with the run', lead.run?.sessions === 1 && lead.run.unsure === 0, JSON.stringify(lead.run));
+    // A row in a shape this reader has not seen - neither a size and time nor
+    // boot=unreadable, say a probe that names its boot another way - names no
+    // file either: its build cannot be told, and it is never "another".
+    const UNSEEN = 'probe=v11;boot_sha256=e9fff3f57f7775329da731c360b6e62e29b4a17f24c12b7a9a4793119d5d4827';
+    const unseen = drift.bootRun(log('unseen-only.csv', [[ELSE, 9], [UNSEEN, 1]]), boot);
+    const unseenSaid = drift.bootRunWords(unseen, boot, 'x.csv').refused ?? '';
+    ok('a session row with neither a size and time nor boot=unreadable is one whose build cannot be told: the refusal says what it carries, and never that it names another hlboot.dat',
+      unseen.run === null && unseen.untold?.length === 1
+        && /its last session row names no hlboot\.dat by size and time \(probe v11; it carries probe, boot_sha256\), so which build its rows are of cannot be told - and no session row before it names the installed one \(1234 bytes\)/.test(unseenSaid)
+        && !/another hlboot\.dat/.test(unseenSaid) && !/\? bytes|null|undefined/.test(unseenSaid), unseenSaid);
+    const unseenAfter = drift.bootRun(log('unseen-after.csv', [[ELSE, 9], [HERE, 3], [UNSEEN, 1], [UNREAD, 1]]), boot);
+    const unseenRead = drift.bootRunWords(unseenAfter, boot, 'x.csv').read ?? '';
+    ok('...after a session on this boot it is read with the run, and said apart from a row whose probe could not read hlboot.dat',
+      unseenAfter.run?.sessions === 3 && unseenAfter.run.unsure === 2
+        && /the 3 sessions back to the first that names this hlboot\.dat: 1 name it, 2 cannot be tied to a build - 1 says the probe could not read hlboot\.dat, 1 names none by size and time \(probe v11; it carries probe, boot_sha256\)/.test(unseenRead),
+      unseenRead);
+    const sized = drift.bootRun(log('sized.csv', [[HERE, 3], ['probe=v11;boot_bytes=999', 1]]), boot);
+    ok('...while a row whose size is not this file\'s names another one, time or no, and ends the run', sized.run === null
+      && /names another hlboot\.dat \(999 bytes, no date given\)/.test(drift.bootRunWords(sized, boot, 'x.csv').refused ?? ''), drift.bootRunWords(sized, boot, 'x.csv').refused);
+    // The CAPTURE line reads the same row the same way.
+    const g = join(dir, 'game');
+    mkdirSync(join(g, 'hlx', 'logs'), { recursive: true });
+    writeFileSync(join(g, 'hlboot.dat'), Buffer.alloc(1234, 7));
+    utimesSync(join(g, 'hlboot.dat'), T0, T0);
+    writeFileSync(join(g, 'hlx', 'logs', 'bench-probe.csv'), readFileSync(join(dir, 'unseen-only.csv')));
+    const capLine = drift.captureLine(captureChain(g, 6)).text;
+    ok('...and the CAPTURE line says what such a row carries, never that it was written against another hlboot.dat',
+      /damage log: its last session row names no hlboot\.dat by size and time \(probe v11; it carries probe, boot_sha256\), so nothing ties its 1 rows to this build/.test(capLine)
+        && !/damage log: its last session row was written against/.test(capLine), capLine);
     const old = drift.bootRun(log('old.csv', [['probe=v9', 0]]).replace('old.csv', 'none.csv'), boot);
     writeFileSync(join(dir, 'v9.csv'), 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra\n1,inflict,Tester,Dummy#1,Slash,10,0,,,\n');
     ok('a log with no session row is said to have none, and a file that is not there is null', drift.bootRun(join(dir, 'v9.csv'), boot)?.sessionRows === false && old === null);

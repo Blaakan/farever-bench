@@ -26,8 +26,9 @@
 // default only the rows recorded on the INSTALLED hlboot.dat are read: the
 // sessions, counted back from the last, whose row names it (drift.mjs
 // bootRun) - a session that names another file ends them, and one whose probe
-// could not read hlboot.dat cannot be told: it is read with them, and said,
-// when a session on this boot lies before it. When the log holds none,
+// could not read hlboot.dat, or whose row names none by size and time, cannot
+// be told: it is read with them, and said, when a session on this boot lies
+// before it. When the log holds none,
 // nothing is read and the tool exits 1: it never falls back to another
 // build's rows on its own. --all reads the whole log, and --capture <file>
 // reads the file named whole (an archived capture is named on purpose); a log
