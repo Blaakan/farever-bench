@@ -28785,11 +28785,37 @@ if (on) try {
     const inline = (t) => (call ? t.replace(call[0], `!${who}.isPassive() && (${said})`) : null);
     const swap = (t) => (site ? t.replace(site[0], `${site[3]}${site[2]}${site[1]}`) : null);
     const turn = (t) => (fwd ? t.replace(fwd[0], `${who}.kind != ${m.memory}`) : rev ? t.replace(rev[0], `${m.memory} != ${who}.kind`) : null);
+    // ...the `!=` as an `==` under a `!`, and the guard as a way out of the
+    // hook in front of the play (each term turned round, joined by `||`):
+    // the same rule. Read through `!=` alone, both priced the step blind to
+    // the memory, or not at all, in silence.
+    const notEq = (t) => (fwd ? t.replace(fwd[0], `!(${m.memory} == ${who}.kind)`) : rev ? t.replace(rev[0], `!(${who}.kind == ${m.memory})`) : null);
+    const negate = (term) => {
+      const t = term.trim(), ne = /^([\w.]+)\s*!=\s*([\w.]+)$/.exec(t);
+      return ne ? `${ne[1]} == ${ne[2]}` : t.startsWith('!') ? t.slice(1).trim() : `!${t}`;
+    };
+    const topAnd = (text) => {
+      const out = [];
+      let d = 0, from = 0;
+      for (let i = 0; i < text.length; i++) {
+        if (text[i] === '(') d++;
+        else if (text[i] === ')') d--;
+        else if (d === 0 && text.startsWith('&&', i)) { out.push(text.slice(from, i)); from = i + 2; i++; }
+      }
+      return [...out, text.slice(from)];
+    };
+    const exitOf = (t) => {
+      const block = who && new RegExp(`if\\s*\\(([^{}]*?)\\)\\s*\\{\\s*((?:${P}\\s*${A})|(?:${A}\\s*${P}))\\s*\\}`).exec(t);
+      return block ? t.replace(block[0], `if (${topAnd(block[1]).map(negate).join(' || ')}) return;\n\t${block[2]}`) : null;
+    };
     const spellings = {
       'the helper the guard calls written out in the guard': inline(src),
       'the play and the memory the other way round': swap(src),
       'the comparison turned round': turn(src),
       'all three at once': call && site && (fwd ?? rev) ? turn(inline(swap(src))) : null,
+      'the comparison an == under a !': notEq(src),
+      'the guard a way out of the hook in front of the play': exitOf(src),
+      'that way out with the helper written out in it': exitOf(inline(src) ?? ''),
     };
     for (const [how, script] of Object.entries(spellings)) {
       const got = script && script !== src ? fightOf(script) : null;
@@ -28806,6 +28832,15 @@ if (on) try {
       ok(`${name}: a memory the reader does not follow is refused by the step reader, not priced as if it were not there`,
         !hidden.read && hidden.lines.length === 0 && hidden.told.some((w) => /a memory the script sets as it goes/.test(w)),
         JSON.stringify(hidden));
+    }
+    // A guard that asks for the SAME kind as the memory (`==`, and the play
+    // inside the `if`) is another rule, and a memory all the same: refused by
+    // name, not priced blind to it.
+    if (fwd ?? rev) {
+      const sameKind = fightOf(fwd ? src.replace(fwd[0], `${m.memory} == ${who}.kind`) : src.replace(rev[0], `${who}.kind == ${m.memory}`));
+      ok(`${name}: a guard that asks for the same kind as the memory is refused by the step reader, not priced as if it were not there`,
+        !sameKind.read && sameKind.lines.length === 0 && sameKind.told.some((w) => /a memory the script sets as it goes/.test(w)),
+        JSON.stringify(sameKind));
     }
   }
 } catch (e) { crashed(e); }

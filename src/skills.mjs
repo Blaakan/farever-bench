@@ -930,12 +930,30 @@ function lastFiredRider(script) {
   // refused was "no trigger rate can be derived from the data" for a rule the
   // script still states whole.
   const BLOCK = /(if\s*\(([^{}]*?)\)\s*\{\s*)(?:playStep\s*\(\s*Steps\.(\w+)[^;]*;\s*(\w+)\s*=\s*(\w+)\.kind\s*;|((\w+)\s*=\s*(\w+)\.kind\s*;\s*)playStep\s*\(\s*Steps\.(\w+)[^;]*;)/g;
+  // (The kind DIFFERS from the memory: `!=` either way round, or the `==`
+  // turned round by a `!`.)
+  const differs = (guard, mem, who) => new RegExp(`\\b${mem}\\s*!=\\s*${who}\\.kind\\b|\\b${who}\\.kind\\s*!=\\s*${mem}\\b`
+    + `|!\\s*\\(\\s*(?:${mem}\\s*==\\s*${who}\\.kind|${who}\\.kind\\s*==\\s*${mem})\\s*\\)`).test(guard);
   let m = null;
   for (let b; !m && (b = BLOCK.exec(body));) {
     const [mem, who] = b[4] ? [b[4], b[5]] : [b[7], b[8]];
-    if (new RegExp(`\\b${mem}\\s*!=\\s*${who}\\.kind\\b|\\b${who}\\.kind\\s*!=\\s*${mem}\\b`).test(b[2])) {
+    if (differs(b[2], mem, who)) {
       m = { guard: b[2], memory: mem, step: b[3] ?? b[9], at: b.index + b[1].length + (b[6]?.length ?? 0) };
     }
+  }
+  // ...or the same rule written as a way out of the hook in front of the two:
+  // `if (<a> || <mem> == <who>.kind || <b>) return;`, then the play and the
+  // memory. Its guard is each alternative turned round (`!dmg.isFirstHit`
+  // is the first hit, `!isSkillCompatible(s)` the helper's skills) - read
+  // only where that way out is the one condition over the play.
+  const EXIT = /(if\s*\(([^{};]*?)\)\s*return\s*;\s*)(?:playStep\s*\(\s*Steps\.(\w+)[^;]*;\s*(\w+)\s*=\s*(\w+)\.kind\s*;|((\w+)\s*=\s*(\w+)\.kind\s*;\s*)playStep\s*\(\s*Steps\.(\w+)[^;]*;)/g;
+  for (let b; !m && (b = EXIT.exec(body));) {
+    const [mem, who] = b[4] ? [b[4], b[5]] : [b[7], b[8]];
+    const alts = splitTop(b[2], '||').map((t) => bare(t));
+    const same = new RegExp(`^(?:${mem}\\s*==\\s*${who}\\.kind|${who}\\.kind\\s*==\\s*${mem})$`);
+    const at = b.index + b[1].length + (b[6]?.length ?? 0);
+    if (!alts.some((t) => same.test(t)) || ifConds(enclosingBlock(body.slice(0, at))).length !== 1) continue;
+    m = { guard: alts.map((t) => (t.startsWith('!') ? t.slice(1).trim() : `!(${t})`)).join(' && '), memory: mem, step: b[3] ?? b[9], at };
   }
   if (!m) return null;
   const { guard, memory, step, at } = m;
@@ -6541,7 +6559,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       return [...top.matchAll(/(?:^|\n)\s*var\s+(\w+)\b/g)].map((v) => v[1])
         .filter((v) => new RegExp(`(?<![\\w.])${v}\\s*=(?!=)`).test(fns));
     })();
-    const kindMemory = (scope) => memories.find((v) => new RegExp(`\\b${v}\\s*!=\\s*\\w+\\.kind\\b|\\b\\w+\\.kind\\s*!=\\s*${v}\\b`).test(scope)) ?? null;
+    // (Compared either way, with `!=` or `==` - an `==` that leaves the hook,
+    // or sits under a `!`, is the same "differs" - the rate is the memory's.)
+    const kindMemory = (scope) => memories.find((v) => new RegExp(`\\b${v}\\s*[!=]=\\s*\\w+\\.kind\\b|\\b\\w+\\.kind\\s*[!=]=\\s*${v}\\b`).test(scope)) ?? null;
 
     // HOW MANY TIMES A CAST PLAYS A STEP ITS SCRIPT PLAYS AT `at`, read by what
     // the script says and not where it says it: the loops around the site
@@ -6702,7 +6722,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         {
           const mem = kindMemory(scope);
           if (mem) {
-            why ??= `${label} is played only while the hitting skill's kind differs from ${mem}, a memory the script `
+            why ??= `${label} is played behind a test of the hitting skill's kind against ${mem}, a memory the script `
               + 'sets as it goes, which this reader does not keep';
             memoryHeld = true;
             continue;
