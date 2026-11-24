@@ -718,7 +718,12 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
   // the item unreleased, because it shows the row is wired to something
   // (GIVES, at the top of the module: the acquisition record says by the same
   // rule what each shape of reference is read as).
-  // ...and a merchant's own columns, which `shopLines` reads instead.
+  // ...and what a merchant's line names in the columns `shopLines` reads
+  // instead: the line's item, its table, its price, a shop list's table.
+  // Anything ELSE a line names - a column the client's shop code was not read
+  // for (`shop[].bundle[].item`, say) - is kept as a MENTION: shopLines makes
+  // no offer of it, and it is no "nothing names it" either.
+  const SHOP_READ = /^props\.(?:shop\[\d+\]\.(?:item|lootTable|cost\[\d+\]\.kind)|shopList\[\d+\]\.lootTable)$/;
   const SHOP_PATH = /^props\.(?:shop|shopList)\[\d+\]\./;
 
   // SCRIPTS name things too, and no schema types what a script says: a dialog
@@ -739,11 +744,14 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
     } else if (Array.isArray(v)) { for (const x of v) noteScript(x, store, sheet); }
     else if (v && typeof v === 'object') { for (const k of Object.keys(v)) noteScript(v[k], store, sheet); }
   };
+  // A loot table something names without a rule this reader was written
+  // for - a dynamic column, a column of a merchant's line the shop code was
+  // not read for: enough to stop it being called dead, never a drop.
+  const tableMentions = new Map();   // lootTable id -> why, the first such place
   // A DYNAMIC column's string that equals an id (walkDynamic): nothing types
   // the column, so it is its own shape - "<path> (dynamic)", never reviewed -
   // and a MENTION: enough to stop this reader calling the row or the table
   // dead, never a way to obtain either.
-  const dynamicMentions = new Map();   // lootTable id -> where a dynamic column names it
   const noteDynamic = (store, sheet, value, path, holderSheet, ref) => {
     if (items.has(value) && !(sheet === 'item' && value === ref.id)) {
       tally(store, sheet, 'item', value, path, holderSheet);
@@ -751,7 +759,7 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
     }
     if (tables.has(value)) {
       tally(store, sheet, 'lootTable', value, path, holderSheet);
-      if (!dynamicMentions.has(value)) dynamicMentions.set(value, `${sheet} ${ref.id ?? '(unnamed)'} ${path}`);
+      if (!tableMentions.has(value)) tableMentions.set(value, `a dynamic column names it (${sheet} ${ref.id ?? '(unnamed)'} ${path}), and what reads that column is not read`);
     }
   };
 
@@ -967,7 +975,20 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
       walkRefs(cdb, r.sheet, r.row, (target, value, path, holder, holderSheet) => {
         if (target === '(dynamic)') { noteDynamic('prefab', r.sheet, value, path, holderSheet, at); return; }
         tally('prefab', r.sheet, target, value, path, holderSheet);
-        if (merchant && SHOP_PATH.test(path)) return;
+        // What shopLines reads - but not the `item` of a line whose table
+        // resolves: the client reads that line's table instead (ops 35-36).
+        const tableLine = target === 'item' && /^props\.shop\[\d+\]\.item$/.test(path)
+          && holder?.lootTable != null && tables.has(holder.lootTable);
+        if (merchant && SHOP_READ.test(path) && !tableLine) return;
+        // A column of a merchant's line the shop reader does not read: a
+        // mention (SHOP_READ above), whatever the generic rule would make of it.
+        if (merchant && SHOP_PATH.test(path)) {
+          if (target === 'item' && items.has(value)) push(itemRefs, value, { ...at, path, gives: false });
+          else if (target === 'lootTable' && tables.has(value) && !tableMentions.has(value)) {
+            tableMentions.set(value, `a merchant's line names it (${r.sheet} ${r.row.id ?? '(unnamed)'} in ${r.file}, ${path}) in a column the shop reader does not read`);
+          }
+          return;
+        }
         if (target === 'lootTable' && tables.has(value)) push(tableRefs, value, { ...at, path });
         else if (target === 'unit' && units.has(value)) {
           for (const l of levels) { let s = unitLevels.get(value); if (!s) unitLevels.set(value, s = new Set()); s.add(l); }
@@ -1118,9 +1139,9 @@ export function buildSources(cdb, { server = 'live', levelFiles = null } = {}) {
       if (scriptMentions.has(id)) {
         res.known = false;
         res.why.push('a script mentions it, and what a script does with a loot table is not read');
-      } else if (dynamicMentions.has(id)) {
+      } else if (tableMentions.has(id)) {
         res.known = false;
-        res.why.push(`a dynamic column names it (${dynamicMentions.get(id)}), and what reads that column is not read`);
+        res.why.push(tableMentions.get(id));
       } else res.why.push('no unit, item, loot table, level file, script or compiled function in this install names it');
     }
     stack.delete(id);
@@ -1543,8 +1564,11 @@ export function readAs({ store, sheet, path, target }) {
   if (store === 'code') return 'code';
   if (path === '(script)') return 'script';
   if (DYNAMIC_PATH.test(path)) return 'dynamic';
+  // A merchant's line: an offer or a price where shopLines reads the column,
+  // a mention anywhere else on the line (buildSources' SHOP_READ).
   if (store === 'prefab' && sheet === 'element' && /^props\.(?:shop|shopList)\[\]\./.test(path)) {
-    return /\.cost\[\]\.kind$/.test(path) ? 'price' : 'offer';
+    return path === 'props.shop[].cost[].kind' ? 'price'
+      : /^props\.(?:shop\[\]\.(?:item|lootTable)|shopList\[\]\.lootTable)$/.test(path) ? 'offer' : 'mention';
   }
   if (store === 'cdb' && sheet === 'lootTable') return 'loot-graph';
   if (target === 'lootTable') return 'loot';

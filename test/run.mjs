@@ -15749,6 +15749,36 @@ if (on) try {
         live.release(priced.id).dead.join(' | '));
       ok('...and open on "beta"', of(beta, 'SynthBeta').every((o) => o.gate.open === true) && !!shopOf(beta, priced.id, 'SynthBeta'));
       ok('a merchant no level places is not judged', live.release(priced.id).unjudged.some((u) => /Synthetic SynthUnplaced sells it in Gameplay\/Synthetic\/unplaced\.prefab, and no level places that prefab/.test(u)));
+
+      // What a merchant's line names in a column the shop code was not read
+      // for - a nested `bundle` list here, or the `item` of a line whose table
+      // resolves (the client reads the table, ops 35-36): no offer, and a
+      // MENTION - never "nothing in this install names it".
+      const lonely = [...items.values()].find((i) => real.release(i.id).noSource);
+      if (lonely) {
+        const shopSheet = cdb.sheets.get('element@props@shop');
+        const bundled = Object.create(cdb, {
+          sheets: {
+            value: new Map([...cdb.sheets,
+              ['element@props@shop', { ...shopSheet, columns: [...shopSheet.columns, { name: 'bundle', typeStr: '8', opt: true }] }],
+              ['element@props@shop@bundle', { name: 'element@props@shop@bundle', columns: [{ name: 'item', typeStr: '6:item' }], lines: [] }]]),
+          },
+          raw: { value: cdb.raw },
+          _byId: { value: new Map() },
+          meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-bundle` } },
+        });
+        const withRow = (r) => ({ ...asRead, rows: [...asRead.rows, r] });
+        const bundleFiles = withRow(row('SynthBundle', { shop: [{ bundle: [{ item: lonely.id }], cost: price(3) }] }));
+        const b = buildSources(bundled, { levelFiles: bundleFiles });
+        const t2 = buildSources(cdb, { levelFiles: withRow(row('SynthTableItem', { shop: [{ lootTable: nesting.id, item: lonely.id, cost: price(3) }] })) });
+        ok('a column of a merchant\'s line the shop code was not read for makes no offer of what it names, and names it all the same',
+          !b.offers().some((o) => o.item === lonely.id) && b.release(lonely.id).noSource === false && /bundle\[0\]\.item/.test(b.release(lonely.id).why),
+          `${lonely.id}: ${JSON.stringify(b.release(lonely.id))}`.slice(0, 400));
+        ok('...as does the item of a line whose table resolves, which the client does not read', !t2.offers().some((o) => o.item === lonely.id && o.merchant === 'element:SynthTableItem')
+          && t2.release(lonely.id).noSource === false, JSON.stringify(t2.release(lonely.id)).slice(0, 300));
+        ok('...and the shape is read as a mention', acquisitionRecord(bundled, { levelFiles: bundleFiles }).shapes
+          .find((s) => s.key === 'prefab element.props.shop[].bundle[].item -> item')?.readAs === 'mention');
+      }
     }
   } else {
     ok('with the level files or the bytecode unread, no merchant is read', real.offers().length === 0, real.prefabs.why ?? real.code.why);
