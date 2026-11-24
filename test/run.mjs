@@ -3362,6 +3362,8 @@ if (on) try {
     'a bound a helper works out': { [PARENT]: (s) => s.replace(LOOP, (m0, i) => `for (${i} in 0...stacksToLay()) {`)
       + '\nfunction stacksToLay() {\n\tvar k = round(vars.var1);\n\treturn k;\n}\n' },
     'a local set again before the loop': { [PARENT]: (s) => s.replace(LOOP, (m0, i, v) => `var n = round(vars.${v});\n\tn += 1;\n\tfor (${i} in 0...n) {`) },
+    'the stacks laid in a do ... while': { [PARENT]: (s) => s.replace(/for\s*\(\s*(\w+)\s+in\s+0\s*\.\.\.\s*round\s*\(\s*vars\.(\w+)\s*\)\s*\)\s*\{([\s\S]*?\}\s*\)\s*;)\s*\}/,
+      (m0, i, v, b) => `var ${i} = 0;\n\tdo {${b}\n\t\t${i}++;\n\t} while (${i} < round(vars.${v}));`) },
     'a spend of two stacks a use': { [subId]: (s) => s.replace(SPEND, 'consumeStatus(owner, $1, 2)') },
     'a spend through a call this does not read': { [subId]: (s) => s.replace(SPEND, 'spendOne(owner, $1)') },
     'a hand-over this does not follow': { [PARENT]: (s) => 'var SHOOTS = [Skill.' + subId + '];\n' + s.replace(HAND, 'if (recast()) {\n\t\treturn SHOOTS[0];\n\t}\n\treturn null;') },

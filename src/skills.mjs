@@ -11144,16 +11144,17 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // Returns `{ count, span, by }` - `span` the innermost loop's body up to the
   // position (null where no loop encloses it), `by` the bounds read - or
   // `{ unread }` naming the first loop around it whose count is not read (a
-  // `while` never is): a count is never guessed.
+  // `while` never is, nor a `do { ... } while (...)`, whose body comes before
+  // its test): a count is never guessed.
   const COUNT_BOUND = /^(?:(?:Math\.)?round\(vars\.(\w+)\)|vars\.(\w+)|(\d+))$/;
   function loopsAround(body, at, vars) {
     let count = 1, span = null;
     const by = [];
-    const HEAD = /\b(for|while)\s*\(/g;
+    const HEAD = /\b(for|while)\s*\(|(?<![\w.])do\b/g;
     for (let m; (m = HEAD.exec(body)) && m.index < at;) {
       let i = m.index + m[0].length;
-      for (let d = 1; i < body.length && d > 0; i++) d += body[i] === '(' ? 1 : body[i] === ')' ? -1 : 0;
-      const header = body.slice(m.index + m[0].length, i - 1);
+      if (m[1]) for (let d = 1; i < body.length && d > 0; i++) d += body[i] === '(' ? 1 : body[i] === ')' ? -1 : 0;
+      const header = m[1] ? body.slice(m.index + m[0].length, i - 1) : '';
       let j = i;
       while (j < body.length && /\s/.test(body[j])) j++;
       const braced = body[j] === '{';
@@ -11169,7 +11170,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         } else if (!braced && ch === ';' && d === 0) { end++; break; }
       }
       if (!(at > j && at < end)) continue;
-      const said = `${m[1]} (${header.replace(/\s+/g, ' ').trim()})`;
+      const said = m[1] ? `${m[1]} (${header.replace(/\s+/g, ' ').trim()})`
+        : `do ... while (${(/^\s*while\s*\(([^;]*)\)\s*;/.exec(body.slice(end))?.[1] ?? '...').replace(/\s+/g, ' ').trim()})`;
       if (m[1] !== 'for') return { unread: said };
       let bound = /^\s*\w+\s+in\s+0\s*\.\.\.\s*([\s\S]+?)\s*$/.exec(header)?.[1] ?? null;
       if (bound && /^[A-Za-z_]\w*$/.test(bound)) {
