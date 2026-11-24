@@ -4152,7 +4152,10 @@ const commands = {
       // written before hooks, talents, schemas or body shapes existed, or
       // citations added to the source since.
       const gaps = fingerprintGaps(stored, current, { report: code ? cites.report : null });
-      if (gaps.length) console.log(f.dim(`The stored fingerprint is not what this version would write for this build (${gaps.join(', ')}) - --accept rewrites it on this same build.`));
+      if (gaps.length) {
+        console.log(f.dim(`The stored fingerprint is not what this version would write for this build (${gaps.join(', ')}) - --accept rewrites it on this same build`
+          + (gate.ok ? '.' : `, once its gate is open: it would be refused now (${gate.reason}).`)));
+      }
       printOwed();
       writeJson({ clusters: [], itemsAdded: [], work: [], gaps });
       if (args.flags.accept) {

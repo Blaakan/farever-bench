@@ -1396,11 +1396,15 @@ export function fingerprintGaps(stored, current, { report = null } = {}) {
   }
   // The level files: never recorded, or recorded unreadable and read now.
   if (current?.prefabs?.read && !stored?.prefabs?.read) gaps.push('prefabs');
-  // Which Steam build and branch it is: never recorded, or recorded as
-  // another - the same hashes on the public branch after the preview that
-  // carried them went live are a live build now, and only an --accept says so.
+  // Which Steam build and branch it is: never recorded, recorded as another
+  // build or branch, or recorded as not live and live now - the same hashes
+  // on the public branch after the preview that carried them went live are a
+  // live build, and only an --accept says so. A live acceptance that reads
+  // behind or unknown now is no gap: Steam listing a newer build, or its
+  // cache unreadable for a moment, is no new fact about THIS build, and
+  // recording it so would need --preview and bar the release.
   const s = stored?.steam, c = current?.steam;
-  if (c && (!s || s.build !== c.build || s.branch !== c.branch || s.verdict !== c.verdict)) gaps.push('steam');
+  if (c && (!s || s.build !== c.build || s.branch !== c.branch || (s.verdict !== 'live' && c.verdict === 'live'))) gaps.push('steam');
   const strip = (t) => JSON.stringify(Object.fromEntries(Object.entries(t ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
   if (current?.citations && strip(stored?.citations) !== strip(current.citations)) gaps.push('citations');
   if (report && deferredCitations(stored, report).some((d) => !d.open)) gaps.push('staleCitations');

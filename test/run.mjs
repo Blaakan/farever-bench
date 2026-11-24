@@ -22043,6 +22043,12 @@ if (on) try {
     ok('a fingerprint that never recorded the branch, or recorded another verdict, is a gap --accept fills on the same build',
       drift.fingerprintGaps({}, { steam: rec2 }).includes('steam') && drift.fingerprintGaps({ steam: rec2 }, { steam: { ...rec2, verdict: 'live', branch: 'public' } }).includes('steam')
         && !drift.fingerprintGaps({ steam: rec2 }, { steam: { ...rec2, live: '26999999' } }).includes('steam'));
+    const liveRec = { ...rec2, branch: 'public', verdict: 'live', live: '26790459' };
+    ok('...a preview gone live is one even on the same build and branch; a live acceptance Steam now lists a newer build beside, or cannot read, is none',
+      drift.fingerprintGaps({ steam: { ...liveRec, verdict: 'preview' } }, { steam: liveRec }).includes('steam')
+        && drift.fingerprintGaps({ steam: liveRec }, { steam: { ...liveRec, verdict: 'live-behind', live: '26999999' } }).length === 0
+        && drift.fingerprintGaps({ steam: liveRec }, { steam: { ...liveRec, verdict: 'unknown', live: null } }).length === 0
+        && drift.fingerprintGaps({ steam: liveRec }, { steam: { ...liveRec, build: '26999999' } }).includes('steam'));
 
     // The release gate.
     const stamp = { at: '2026-11-24T01:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', tree: 'T1', passed: 10 };
