@@ -1354,7 +1354,7 @@ export function acceptGate({ report = [], codeError = null, against = false, wit
       + 'Run `bench update --reanchor` to see what can be rewritten mechanically and what needs a person, '
       + 'or pass --with-stale-citations to accept anyway and have the list recorded in the fingerprint');
   }
-  const verdict = branch ? { recorded: branch.ok ? branch.recorded : null, note: branch.note ?? null } : {};
+  const verdict = branch ? { recorded: branch.ok ? branch.recorded : null, note: branch.note ?? null, ...(branch.ok && branch.basis ? { basis: branch.basis } : {}) } : {};
   const bodyFacts = bodies === undefined ? {} : { unread: unread.map((b) => b.qualified) };
   if (reasons.length) return { ok: false, stale, reason: reasons.join('; and '), ...verdict, ...bodyFacts };
   return { ok: true, stale, ...verdict, ...bodyFacts };
@@ -3418,12 +3418,20 @@ export function steamRecordOf(identity) {
   };
 }
 
+// ...as an acceptance writes it: the verdict the gate recorded (acceptGate's
+// `recorded`), and where that verdict stood on the app manifest alone, on
+// what (`basis`: branchVerdict).
+export function acceptedSteamRecord(steam, gate) {
+  return { ...steam, verdict: gate?.recorded ?? steam?.verdict ?? 'unknown', ...(gate?.basis ? { basis: gate.basis } : {}) };
+}
+
 // The record in words: "build 26790459 from the public-test-branch branch, a
 // preview when accepted".
 export function describeSteamRecord(s) {
   if (!s) return 'its Steam build and branch are not recorded (accepted before the bench read Steam\'s files)';
   const as = { live: 'the live build when accepted', 'live-behind': 'behind the live build when accepted', preview: 'a preview when accepted', unknown: 'not known to be live when accepted' };
   return `${s.build ? `build ${s.build}` : 'a build of unknown number'} from the ${s.branch ?? 'unknown'} branch, ${as[s.verdict] ?? `${s.verdict} when accepted`}`
+    + (s.basis ? ` (on ${s.basis})` : '')
     + (s.verdict !== 'live' && s.live ? ` (the live build was ${s.live})` : '');
 }
 
@@ -3450,10 +3458,31 @@ export function installMoved(before, after) {
   return Object.keys(before ?? {}).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after?.[k]));
 }
 
-// May this build be recorded as the model's, as far as its branch goes? Only
-// Steam's `live` is the live update. Any other verdict needs --preview, and is
-// then recorded as what it is - and tools/release.mjs refuses to release an
-// acceptance that is not live.
+// May this build be recorded as the model's, as far as its branch goes?
+//
+// STEAM'S APP MANIFEST DECIDES. Its record of THIS install - MountedConfig's
+// BetaKey absent or "public", the state settled and the build it targets the
+// one it holds (steamState's `updatePending` says otherwise) - says the folder
+// holds the public branch's build. appinfo.vdf, Steam's undocumented cache of
+// what every branch serves, only REPORTS which build is live: when it names a
+// newer one, this install is behind it (live-behind, refused below); when it
+// cannot be read, or names an older one (the cache behind the install),
+// nothing contradicts the manifest, and the build is recorded as live on the
+// manifest's word, with that basis on the record (`basis`, no path in it).
+// A test branch, and an install Steam is still at work on, are refused as
+// before. Any other verdict needs --preview, and is then recorded as what it
+// is - and tools/release.mjs refuses to release an acceptance that is not
+// live.
+const manifestBasis = (install) => {
+  const s = install?.steam;
+  const inst = s?.installed;
+  if (install?.source !== 'steam' || !inst || inst.branch !== 'public' || inst.updatePending || install.verdict !== 'unknown') return null;
+  const appinfo = s.live?.buildid ? `lists an older live build (${s.live.buildid}): its cache is behind the install`
+    : !s.files?.appinfo ? 'was not found'
+      : s.appinfoUpdated ? 'lists no public branch'
+        : 'could not be read for this app';
+  return `Steam's app manifest alone - the public branch, fully installed; appinfo.vdf ${appinfo}`;
+};
 export function branchVerdict(install, { preview = false } = {}) {
   if (!install) {
     return preview ? { ok: true, recorded: 'unknown', note: 'recorded as a build not known to be live - never released' }
@@ -3469,6 +3498,10 @@ export function branchVerdict(install, { preview = false } = {}) {
   const v = install.verdict;
   if (v === 'live') {
     return { ok: true, recorded: 'live', note: preview ? '--preview is not needed: Steam lists this build as the live one, and it is recorded as live' : null };
+  }
+  const basis = manifestBasis(install);
+  if (basis) {
+    return { ok: true, recorded: 'live', basis, note: `appinfo.vdf only reports which build is live${preview ? ', and --preview is not needed' : ''}` };
   }
   if (preview) {
     return { ok: true, recorded: v, note: `recorded as ${v === 'preview' ? 'a preview' : v === 'live-behind' ? 'a build behind the live one' : 'a build not known to be live'} (--preview): tools/release.mjs refuses to release it` };
@@ -3488,6 +3521,9 @@ export function installLines(identity, { meta = null, levelsSha = null, gameDir 
   const label = { live: 'LIVE', 'live-behind': 'BEHIND THE LIVE BUILD', preview: 'PREVIEW', unknown: 'UNKNOWN' };
   const id = identity ?? { verdict: 'unknown', why: 'Steam\'s files were not read' };
   const lines = [[id.verdict === 'live' ? 'ok' : 'warn', `INSTALL    ${label[id.verdict] ?? id.verdict.toUpperCase()} - ${id.why}`]];
+  // Where the app manifest alone says live (branchVerdict), --accept takes it as such.
+  const basis = manifestBasis(id);
+  if (basis) lines.push(['dim', `           --accept records it as the live build, on ${basis} (appinfo.vdf only reports which build is live)`]);
   const where = [
     id.installedAt ? `${id.source === 'custody' ? 'copied' : 'installed'} ${id.installedAt}` : null,
     id.manifest ? `manifest ${id.manifest}` : null,

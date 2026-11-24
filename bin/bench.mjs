@@ -76,7 +76,7 @@ import {
 // word, and what an acceptance records of it.
 import {
   installIdentity, installMarks, installMoved, installLines, acceptedLines, steamRecordOf, levelsShaOf,
-  describeSteamRecord,
+  describeSteamRecord, acceptedSteamRecord,
   loadWorklog, saveWorklog, worklogPath, changedBodies, rereadOf, findChangedBodies, recordReread, buildOf,
   recordAcceptance, owedItems, owedCounts, settleItem, voidItem, requiredStd, captureBlocked, acceptedRowsArchive,
   rereadListing, reviewRereads,
@@ -3917,7 +3917,7 @@ const commands = {
         return;
       }
       if (last.stale.length) current.staleCitations = last.stale;
-      current.steam = { ...current.steam, verdict: last.recorded ?? current.steam?.verdict ?? 'unknown' };
+      current.steam = acceptedSteamRecord(current.steam, last);
       mkdirSync(join(repoRoot, 'model'), { recursive: true });
       writeFileSync(fingerprintPath(repoRoot), JSON.stringify(current, null, 1));
       // A baseline has no drift to owe work on - but the server-only rules it
@@ -4120,7 +4120,7 @@ const commands = {
         return;
       }
       if (last.stale.length) current.staleCitations = last.stale;
-      current.steam = { ...current.steam, verdict: last.recorded ?? current.steam?.verdict ?? 'unknown' };
+      current.steam = acceptedSteamRecord(current.steam, last);
       writeFileSync(fingerprintPath(repoRoot), JSON.stringify(current, null, 1));
       const kept = saveAcceptedRows(repoRoot, cdb);
       // The re-reads this acceptance stands on are dated with it; any other

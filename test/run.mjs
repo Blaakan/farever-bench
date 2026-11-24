@@ -22301,6 +22301,72 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: the app manifest decides the branch, appinfo.vdf only reports -------
+// Steam's app manifest is its record of THIS install: the branch it mounted,
+// whether it is done with it. appinfo.vdf is an undocumented cache of what
+// every branch serves, in a layout Steam may change at any update. The gate
+// passed only steamState's `live`, which needs that cache read - so a public
+// install Steam had finished with could not be accepted as live the day the
+// cache came in a layout the reader did not know, and with --preview it was
+// recorded `unknown`, which the release gate then refused.
+group('drift: Steam\'s app manifest says whether an install holds the live branch\'s build - appinfo.vdf only reports which build is live, and a public install Steam is done with is accepted as live when the cache cannot say, with that basis on the record');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-manifest-'));
+  try {
+    const LIVE = { branch: 'public', buildid: '26297974', previewBuild: null };
+    const g = (install, o = {}) => drift.acceptGate({ report: [], install, ...o });
+    const plain = steamFixture(join(dir, 'v29'), LIVE);
+    const v29 = drift.installIdentity(plain.game);
+    ok('a public install at the build appinfo.vdf lists as live is live, with no basis beyond Steam\'s verdict', v29.verdict === 'live' && g(v29).ok === true
+      && g(v29).recorded === 'live' && g(v29).basis === undefined);
+    // The same install, its cache rewritten in a layout the reader does not know.
+    writeFileSync(join(plain.root, 'appcache', 'appinfo.vdf'), steamAppInfo(steamApps(), { version: 29, magic: 0x07564430 }));
+    const v30 = drift.installIdentity(plain.game);
+    const a = g(v30);
+    ok('appinfo.vdf in a layout the reader does not know leaves Steam\'s verdict unknown, and the install is still accepted as live, on the app manifest, without --preview',
+      v30.verdict === 'unknown' && /format of appinfo\.vdf this reader does not know/.test(v30.why) && a.ok === true && a.recorded === 'live'
+        && /^Steam's app manifest alone - the public branch, fully installed; appinfo\.vdf could not be read/.test(a.basis ?? ''), JSON.stringify(a));
+    const rec = drift.acceptedSteamRecord(drift.steamRecordOf(v30), a);
+    ok('...the record says live, and on what - with no path in it - and the release gate takes it as the live build',
+      rec.verdict === 'live' && rec.basis === a.basis && !rec.basis.includes(dir) && !/[\\/]/.test(rec.basis)
+        && /the live build when accepted \(on Steam's app manifest alone/.test(drift.describeSteamRecord(rec))
+        && drift.liveAcceptanceGate({ at: '2026-12-05T00:00:00.000Z', steam: rec }).ok === true
+        && drift.suiteGate({ stamp: { tree: 'T', cdbSha: 'a', bootSha: 'b', passed: 1, at: '2026-12-05T01:00:00.000Z' }, tree: 'T', accepted: { at: '2026-12-05T00:00:00.000Z', cdbSha: 'a', bootSha: 'b', steam: rec } }).ok === true,
+      JSON.stringify(rec));
+    ok('...and the report says what --accept will record, and on what', drift.installLines(v30).some(([lv, t]) => lv === 'dim' && /--accept records it as the live build, on Steam's app manifest alone/.test(t)));
+    const gone = drift.installIdentity(steamFixture(join(dir, 'no-appinfo'), { ...LIVE, appinfo: false }).game);
+    const behindCache = drift.installIdentity(steamFixture(join(dir, 'cache-behind'), { ...LIVE, publicBuild: 26111592 }).game);
+    ok('no appinfo.vdf at all, or one that lists an older live build than the install holds, is the same: live on the manifest, the basis said',
+      gone.verdict === 'unknown' && /appinfo\.vdf was not found$/.test(g(gone).basis ?? '') && g(gone).recorded === 'live'
+        && behindCache.verdict === 'unknown' && /appinfo\.vdf lists an older live build \(26111592\): its cache is behind the install$/.test(g(behindCache).basis ?? ''),
+      `${g(gone).basis} | ${g(behindCache).basis}`);
+    // What the manifest does not say is live stays refused.
+    const behind = drift.installIdentity(steamFixture(join(dir, 'behind'), { branch: 'public', buildid: '26111592' }).game);
+    const ptr = steamFixture(join(dir, 'ptr'));
+    writeFileSync(join(ptr.root, 'appcache', 'appinfo.vdf'), steamAppInfo(steamApps(), { version: 29, magic: 0x07564430 }));
+    const ptrBlind = drift.installIdentity(ptr.game);
+    const queued = steamFixture(join(dir, 'queued'), { ...LIVE, target: '26999999' });
+    writeFileSync(join(queued.root, 'appcache', 'appinfo.vdf'), steamAppInfo(steamApps(), { version: 29, magic: 0x07564430 }));
+    const queuedBlind = drift.installIdentity(queued.game);
+    ok('a public install appinfo.vdf lists a newer live build for is still behind and refused; a test branch, or a public install Steam is still at work on, is refused whatever the cache says',
+      behind.verdict === 'live-behind' && g(behind).ok === false && /newer live build/.test(g(behind).reason)
+        && ptrBlind.verdict === 'preview' && g(ptrBlind).ok === false && g(ptrBlind, { preview: true }).recorded === 'preview'
+        && g(queuedBlind).ok === false && g(queuedBlind, { preview: true }).ok === false && /Steam is not done with the install/.test(g(queuedBlind, { preview: true }).reason),
+      [g(behind).reason, g(ptrBlind).reason, g(queuedBlind, { preview: true }).reason].join(' | '));
+    // A copy outside Steam has no manifest of its own: its record and Steam's
+    // live build decide, as before.
+    const meta = { cdbSha: 'c'.repeat(64), bootSha: 'b'.repeat(64) };
+    const copyDir = join(dir, 'custody', 'kept');
+    mkdirSync(copyDir, { recursive: true });
+    writeFileSync(join(copyDir, 'custody.json'), JSON.stringify({ buildid: '26297974', branch: 'public', manifest: '1', cdbSha: meta.cdbSha, bootSha: meta.bootSha, made: '2026-12-01T00:00:00.000Z' }));
+    const copy = drift.installIdentity(copyDir, { steamRoot: plain.root, meta });
+    ok('...and a custody copy is not judged by a manifest it does not have: with the cache unreadable it is unknown, and refused without --preview',
+      copy.source === 'custody' && copy.verdict === 'unknown' && g(copy).ok === false && g(copy).basis === undefined, `${copy.verdict}: ${copy.why}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: a changed formula is re-read before it is accepted ------------------
 // staleCitations looked at where a citation's function was, never at whether
 // its body was still the one read: a body CHANGED at its own findex never
