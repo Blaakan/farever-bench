@@ -3777,9 +3777,11 @@ export function buildOf(meta, identity = null) {
 //             function's shape, and for a server-only rule the boot it is
 //             owed on - each with the hash it had. Never the build's cdbSha:
 //             every hotfix moves that, and would reopen everything at once. A
-//             premise that moved means the row changed again since: the item
-//             describes a state the game is no longer in, and the next
-//             --accept replaces it with what that drift raised.
+//             premise that moved means the row changed again since: the next
+//             --accept carries the item onto the rows as they are then,
+//             merged into whatever that drift raised there with the stronger
+//             need kept (recordAcceptance) - an obligation nobody has met is
+//             never dropped for a later, lesser change to the same rows.
 //
 //             SETTLED by `bench update --settle <kind:id> --note "..."`: a
 //             model item on the note (what was read, the verdict, where - a
@@ -3876,12 +3878,19 @@ export function serverOnlyItems(report) {
 // are the game's data), where in the row it moved (the paths, no values), its
 // premise on the fingerprint being accepted, and when and on what it was
 // raised.
-export function ledgerEntry(item, fp, { at, first = null } = {}) {
-  let why = String(item.why ?? '');
-  if (Array.isArray(item.paths) && item.paths.length) {
+// The routing's sentence without the values the row moved between, which lead
+// it as "<path> <from> -> <to> - ".
+const ledgerWhy = (item) => {
+  let why = String(item?.why ?? '');
+  if (Array.isArray(item?.paths) && item.paths.length) {
     const lead = `${describePaths(item.paths)} - `;
     if (why.startsWith(lead)) why = why.slice(lead.length);
   }
+  return why;
+};
+
+export function ledgerEntry(item, fp, { at, first = null } = {}) {
+  const why = ledgerWhy(item);
   return {
     kind: item.kind, id: item.id, needs: item.needs, why,
     ...(item.host ? { host: item.host } : {}),
@@ -3894,51 +3903,127 @@ export function ledgerEntry(item, fp, { at, first = null } = {}) {
 }
 
 // What an acceptance does to the ledger, given the work list it is accepted
-// with, the citation report and the fingerprint being written. Every item that
-// needs something is recorded fresh (one raised before under the same key is
-// replaced, keeping when it was first raised). An earlier item is carried
-// while its premise holds; one whose premise moved is replaced by what this
-// drift raised on the same rows (`superseded`), dropped when the drift calls
-// its row a note or the row is gone, and otherwise carried, marked `stale`. A
-// settled item is kept while its premise holds and dropped when it moves (the
-// settlement was of another state of the row). A server-only rule this
-// build's report no longer raises is dropped: no longer a stub, or no longer
-// cited. Returns what happened, for the command to say.
+// with, the citation report and the fingerprint being written.
+//
+// The next drift is computed from the LAST accepted build to this one, so it
+// routes only that delta: a row the preview changed and the live build
+// changed again for a lesser reason is raised now as the lesser item - and
+// the obligation the first change left (a measurement nobody has made yet) is
+// still owed. So an open item is never lost to a later, weaker one:
+//
+//   fresh     every item this drift raised that needs something, and every
+//             server-only rule the build cites, is recorded on this build.
+//   merged    an OPEN earlier item under the same key, or whose moved rows a
+//             fresh item stands on, is merged into that fresh item: the
+//             strongest need of them all (in-game, then SHEET, then model),
+//             the earliest `first`, the older items' reasons in `owed` (key,
+//             need, why, paths, when raised) and their keys in `was` - on
+//             the fresh item's premise, so it can be settled on this build.
+//             A same-key item that adds nothing but its date is simply
+//             raised again.
+//   carried   an earlier item whose premise holds is kept as it is. One whose
+//             rows moved and that no fresh item stands on - the drift calls
+//             its rows a note, or raised nothing there - is carried onto its
+//             rows as they are now (`carried`: since when, and the note):
+//             its need, why and `first` stay, and it can be settled on this
+//             build. A note never clears an open item.
+//   dropped   only: a settled item whose rows moved (the settlement was of
+//             another state of them), an item whose rows are gone from the
+//             data, a server-only rule this build no longer raises (no longer
+//             a stub, or no longer cited) - and an open item whose rows a
+//             note marks `moot` (the router's word that they are out of scope
+//             by what they are). Each is said.
+//
+// Returns what happened, for the command to say.
+const NEEDS_RANK = { 'in-game': 3, sheet: 2, model: 1 };
+const strongerNeed = (a, b) => ((NEEDS_RANK[b] ?? 0) > (NEEDS_RANK[a] ?? 0) ? b : a);
+
+// Merge earlier open items into a fresh entry (in place). Returns, per item,
+// whether it brought anything beyond its date - a stronger need, a reason the
+// fresh item does not state, another key.
+function mergeInto(target, targetKey, olds) {
+  const own = { needs: target.needs, why: target.why, paths: JSON.stringify(target.paths ?? []) };
+  const same = (a, b) => a.key === b.key && a.needs === b.needs && a.why === b.why && JSON.stringify(a.paths ?? []) === JSON.stringify(b.paths ?? []);
+  return olds.map(([k, e]) => {
+    let brought = k !== targetKey;
+    const was = target.needs;
+    target.needs = strongerNeed(target.needs, e.needs);
+    if (target.needs !== was) brought = true;
+    const firstOld = e.first ?? e.raised;
+    if (firstOld && firstOld < (target.first ?? target.raised)) target.first = firstOld;
+    const owed = target.owed ?? [];
+    for (const o of [...(e.owed ?? []), { key: k, needs: e.needs, why: e.why, paths: e.paths ?? [], raised: e.raised }]) {
+      // The obligation the fresh item states itself is not owed twice.
+      if (o.key === targetKey && o.needs === own.needs && o.why === own.why && JSON.stringify(o.paths ?? []) === own.paths) continue;
+      if (owed.some((x) => same(x, o))) continue;
+      owed.push(o);
+      brought = true;
+    }
+    if (owed.length) target.owed = owed;
+    const keys = [...(e.was ?? []), ...(k !== targetKey ? [k] : [])].filter((x) => x !== targetKey);
+    if (keys.length) target.was = [...new Set([...(target.was ?? []), ...keys])];
+    return brought;
+  });
+}
+
 export function recordAcceptance(log, { work = [], report = [], fp, at, build = null } = {}) {
   const old = log.items ?? {};
   const next = {};
   // Each acceptance once, with its build: the items name it by its date.
   log.acceptances = [...(log.acceptances ?? []).filter((a) => a.at !== at), { at, ...(build ?? {}), verdict: fp?.steam?.verdict ?? null }];
   const fresh = [...work.filter((w) => w.needs && w.needs !== 'none'), ...serverOnlyItems(report)];
-  const notes = new Set(work.filter((w) => w.needs === 'none').map(ITEM_KEY));
-  const sum = { raised: 0, replaced: 0, carried: 0, settledKept: 0, stale: 0, dropped: [] };
-  const freshPaths = new Map();
+  // The notes: what the drift raised as needing nothing, by key and by the
+  // rows each stands on.
+  const notes = new Map(), notePaths = new Map();
+  for (const w of work.filter((x) => x.needs === 'none')) {
+    notes.set(ITEM_KEY(w), w);
+    for (const p of premiseOf(w, fp)) if (!notePaths.has(JSON.stringify(p.at))) notePaths.set(JSON.stringify(p.at), w);
+  }
+  const sum = { raised: 0, replaced: 0, merged: 0, carried: 0, settledKept: 0, repremised: 0, dropped: [], merges: [], notesKept: [] };
+  const isOpen = (e) => !e.settled;
+  const freshKeys = new Set(), freshPaths = new Map(), into = new Map();
   for (const w of fresh) {
     const k = ITEM_KEY(w);
     const was = old[k];
     next[k] = ledgerEntry(w, fp, { at, first: was ? (was.first ?? was.raised) : null });
+    freshKeys.add(k);
     for (const p of next[k].premise) freshPaths.set(JSON.stringify(p.at), k);
-    if (was) sum.replaced++; else sum.raised++;
+    if (!was) sum.raised++;
+    else if (isOpen(was)) into.set(k, [[k, was]]);
+    else sum.replaced++;
   }
   for (const [k, e] of Object.entries(old)) {
-    if (next[k]) continue;
+    if (freshKeys.has(k)) continue;
     const moved = premiseMoved(e, fp);
     if (!moved.length) {
       next[k] = e;
       if (e.settled) sum.settledKept++; else sum.carried++;
       continue;
     }
+    if (e.settled) { sum.dropped.push({ key: k, why: 'settled on a state of its rows they have since left' }); continue; }
+    if (e.kind === 'server-only') { sum.dropped.push({ key: k, why: 'no longer raised: its function is no longer a stub, or no longer cited' }); continue; }
+    if (moved.every((p) => premiseAt(p, fp) === null)) { sum.dropped.push({ key: k, why: 'what it was raised on is gone from the data' }); continue; }
     const by = moved.map((p) => freshPaths.get(JSON.stringify(p))).find(Boolean);
-    const gone = moved.every((p) => premiseAt(p, fp) === null);
-    if (e.settled) sum.dropped.push({ key: k, why: 'settled on a state of its rows they have since left' });
-    else if (e.kind === 'server-only') sum.dropped.push({ key: k, why: 'no longer raised: its function is no longer a stub, or no longer cited' });
-    else if (by) sum.dropped.push({ key: k, why: `superseded by ${by}, raised on the same rows` });
-    else if (notes.has(k)) sum.dropped.push({ key: k, why: 'its rows moved, and the drift now routes it as needing nothing' });
-    else if (gone) sum.dropped.push({ key: k, why: 'what it was raised on is gone from the data' });
-    else {
-      next[k] = { ...e, stale: { since: at, moved } };
-      sum.carried++; sum.stale++;
+    if (by) { into.set(by, [...(into.get(by) ?? []), [k, e]]); continue; }
+    const note = notes.get(k) ?? moved.map((p) => notePaths.get(JSON.stringify(p))).find(Boolean) ?? null;
+    if (note?.moot) {
+      sum.dropped.push({ key: k, why: `the drift now routes its rows as out of scope (${ITEM_KEY(note)}${typeof note.moot === 'string' ? `: ${note.moot}` : ''})` });
+      continue;
     }
+    // Carried onto its own rows as they are now: kept on the old hashes, it
+    // could never be settled.
+    const { stale, ...kept } = e;
+    next[k] = {
+      ...kept, premise: (e.premise ?? []).map((p) => ({ at: p.at, hash: premiseAt(p.at, fp) })),
+      carried: { since: at, moved, note: note ? ITEM_KEY(note) : null, ...(note ? { why: ledgerWhy(note) } : {}) },
+    };
+    sum.carried++; sum.repremised++;
+    if (note) sum.notesKept.push({ key: k, needs: e.needs, note: ITEM_KEY(note) });
+  }
+  for (const [k, olds] of into) {
+    const own = next[k].needs;
+    for (const b of mergeInto(next[k], k, olds)) if (b) sum.merged++; else sum.replaced++;
+    if (next[k].needs !== own) sum.merges.push({ key: k, kept: next[k].needs, from: olds.filter(([, e]) => e.needs === next[k].needs).map(([ok]) => ok), first: next[k].first ?? next[k].raised });
   }
   log.items = next;
   return sum;
@@ -3980,10 +4065,15 @@ export function owedCounts(log) {
 // refusal - in which case nothing is changed.
 export function settleItem(log, key, { note, evidence = null, fp, build = null, boot = null, at = new Date().toISOString(), client = null } = {}) {
   const e = log?.items?.[key];
-  if (!e) throw new Error(`${key}: no such item in model/worklog.json - an --accept records the work it leaves owed, under the key kind:id the report prints`);
+  if (!e) {
+    // Merged into an item a later drift raised on the same rows (recordAcceptance).
+    const into = Object.entries(log?.items ?? {}).find(([, x]) => Array.isArray(x.was) && x.was.includes(key));
+    if (into) throw new Error(`${key}: merged into ${into[0]} by the acceptance of ${String(into[1].raised).slice(0, 10)} (a later drift raised its rows again), which owes ${into[1].needs} and carries its reason - settle ${into[0]}`);
+    throw new Error(`${key}: no such item in model/worklog.json - an --accept records the work it leaves owed, under the key kind:id the report prints`);
+  }
   if (e.settled) throw new Error(`${key}: settled already, ${String(e.settled.at).slice(0, 10)} (${e.settled.note})`);
   const moved = premiseMoved(e, fp);
-  if (moved.length) throw new Error(`${key}: what it was raised on has moved since (${moved.map((p) => p.join('.')).join(', ')}) - it describes a state the game is no longer in; the drift lists the change, and the next --accept replaces it`);
+  if (moved.length) throw new Error(`${key}: what it was raised on has moved since (${moved.map((p) => p.join('.')).join(', ')}) - a check made now is of rows it was not raised on; the drift lists the change, and the next --accept carries it onto the rows as they are then, with its need kept`);
   if (!note || !String(note).trim()) throw new Error(`${key}: a settlement is recorded with a note - what was checked, and the verdict`);
   const settled = { at, note: String(note).trim(), build };
   if (client?.branch) settled.client = { branch: client.branch, realm: client.realm ?? null };

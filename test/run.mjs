@@ -22344,13 +22344,59 @@ if (on) try {
   });
   const B = log.items;
   ok('the next acceptance raises again what its drift raised, keeping when it was first raised; a settled item whose rows held stays settled',
-    B['unit-changed:U'] && !B['unit-changed:U'].settled && B['unit-changed:U'].raised === fpB.at && B['unit-changed:U'].first === fpA.at
+    B['unit-changed:U'] && B['unit-changed:U'].raised === fpB.at && B['unit-changed:U'].first === fpA.at
       && B['skill-added:S']?.settled && B['server-only:ent.Unit.applyDamage'].raised === fpB.at && !B['server-only:ent.Unit.applyDamage'].settled, JSON.stringify(s2));
-  ok('...an item superseded by one raised on the same rows, and one whose rows are gone, are dropped and said',
-    !B['skill-added:S2'] && B['skill-changed:S2'] && !B['unit-changed:Gone']
-      && s2.dropped.some((d) => d.key === 'skill-added:S2' && /superseded by skill-changed:S2/.test(d.why)) && s2.dropped.some((d) => d.key === 'unit-changed:Gone' && /gone/.test(d.why)),
-    JSON.stringify(s2.dropped));
+  ok('...and a settled item whose rows moved is replaced by what the drift raised: its settlement was of another state of them',
+    !B['unit-changed:U'].settled && B['unit-changed:U'].why === 'moved again' && !B['unit-changed:U'].owed, JSON.stringify(B['unit-changed:U']));
+  // The obligation an open item stands for is never lost to a later, weaker
+  // item on the same rows: the next drift routes only what moved since.
+  ok('an open item a later item is raised on the same rows of is merged into it - the stronger need kept, first raised when it was, its reason owed, its key in was - and said',
+    !B['skill-added:S2'] && B['skill-changed:S2']?.needs === 'sheet' && B['skill-changed:S2'].first === fpA.at && B['skill-changed:S2'].raised === fpB.at
+      && B['skill-changed:S2'].owed?.some((o) => o.key === 'skill-added:S2' && o.needs === 'sheet' && o.why === 'new row' && o.raised === fpA.at)
+      && B['skill-changed:S2'].was?.join() === 'skill-added:S2' && s2.merged === 1 && s2.merges.some((m) => m.key === 'skill-changed:S2' && m.kept === 'sheet' && m.from.join() === 'skill-added:S2')
+      && !s2.dropped.some((d) => d.key === 'skill-added:S2'), JSON.stringify({ S2: B['skill-changed:S2'], s2 }));
+  ok('...--settle on the key it was merged from says where it went', /merged into skill-changed:S2/.test(settle('skill-added:S2', { fp: fpB }) ?? ''), settle('skill-added:S2', { fp: fpB }));
+  ok('...one whose rows are gone is dropped and said', !B['unit-changed:Gone'] && s2.dropped.some((d) => d.key === 'unit-changed:Gone' && /gone/.test(d.why)), JSON.stringify(s2.dropped));
   ok('...and both acceptances are on the record with their builds', log.acceptances.map((a) => a.steamBuild).join() === '26297974,26999999');
+
+  // Merging and carrying, each on a ledger of its own: two acceptances in a row
+  // with nothing measured between them.
+  const twice = (first, second, edit) => {
+    const fp1 = JSON.parse(JSON.stringify(fpA));
+    const fp2 = JSON.parse(JSON.stringify(fpA));
+    Object.assign(fp2, { at: '2026-12-03T00:00:00.000Z', cdbSha: 'cdbH' });
+    edit(fp2);
+    const l = { acceptances: [], items: {}, rereads: [] };
+    drift.recordAcceptance(l, { work: first, fp: fp1, at: fp1.at, build: buildA });
+    const sum = drift.recordAcceptance(l, { work: second, fp: fp2, at: fp2.at, build: { ...buildA, cdbSha: 'cdbH' } });
+    return { l, sum, fp2 };
+  };
+  const scr = twice([{ kind: 'script-changed', id: 'S', needs: 'in-game', why: 'the script the readers execute changed - a dummy session' }],
+    [{ kind: 'skill-changed', id: 'S', needs: 'model', why: 'steps moved - re-price' }], (fp) => { fp.core.skill.S = 'c1h'; });
+  ok('a script change owed in game, followed by a model change to the same skill, keeps the in-game need',
+    scr.l.items['skill-changed:S']?.needs === 'in-game' && !scr.l.items['script-changed:S'] && scr.l.items['skill-changed:S'].was?.join() === 'script-changed:S'
+      && scr.l.items['skill-changed:S'].owed?.[0]?.why === 'the script the readers execute changed - a dummy session' && drift.owedCounts(scr.l)['in-game'] === 1, JSON.stringify(scr.l.items));
+  const key = twice([{ kind: 'item-changed', id: 'I', needs: 'sheet', why: 'affixes moved - re-run SHEET' }],
+    [{ kind: 'item-changed', id: 'I', needs: 'model', why: 'its slot moved - re-read' }], (fp) => { fp.core.item.I = 'c3h'; });
+  ok('the same key raised again for a lesser reason keeps the stronger need, with the older reason owed',
+    key.l.items['item-changed:I']?.needs === 'sheet' && key.l.items['item-changed:I'].why === 'its slot moved - re-read'
+      && key.l.items['item-changed:I'].owed?.some((o) => o.why === 'affixes moved - re-run SHEET') && key.sum.merged === 1 && key.sum.replaced === 0, JSON.stringify(key));
+  const note = twice([{ kind: 'schema-customtype-changed', id: 'Shape', needs: 'model', why: 'a case was added - read what decodes it' }],
+    [{ kind: 'schema-customtype-changed', id: 'Shape', needs: 'none', why: 'its cases were reordered only' }], (fp) => { fp.schema.customTypes.Shape = 'B|A'; });
+  const kept = note.l.items['schema-customtype-changed:Shape'];
+  ok('a note the drift raises on an open item\'s rows does not clear it: it is carried onto the rows as they are, its need and reason kept, and said',
+    kept?.needs === 'model' && kept.why === 'a case was added - read what decodes it' && kept.raised === fpA.at && kept.premise[0]?.hash === 'B|A'
+      && kept.carried?.note === 'schema-customtype-changed:Shape' && drift.premiseMoved(kept, note.fp2).length === 0 && drift.owedCounts(note.l).model === 1
+      && note.sum.notesKept.some((n) => n.key === 'schema-customtype-changed:Shape'), JSON.stringify({ kept, sum: note.sum }));
+  const quiet = twice([{ kind: 'unit-changed', id: 'U', needs: 'model', why: 'a stat the model reads moved' }], [], (fp) => { fp.core.unit.U = 'c2h'; });
+  ok('...and an item whose rows moved with nothing raised there is carried the same way, and can be settled on the new build',
+    quiet.l.items['unit-changed:U']?.carried?.note === null && drift.premiseMoved(quiet.l.items['unit-changed:U'], quiet.fp2).length === 0
+      && refusal(() => drift.settleItem(quiet.l, 'unit-changed:U', { note: 'read again on the new rows', fp: quiet.fp2 })) === null && quiet.l.items['unit-changed:U'].settled,
+    JSON.stringify(quiet.l.items['unit-changed:U']));
+  const moot = twice([{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved - re-measure' }],
+    [{ kind: 'unit-changed', id: 'U', needs: 'none', why: 'an NPC\'s unit', moot: 'a unit no player fights' }], (fp) => { fp.core.unit.U = 'c2h'; });
+  ok('only a note the router marks moot - out of scope by what its rows are - drops an open item, and says why',
+    !moot.l.items['unit-changed:U'] && moot.sum.dropped.some((d) => d.key === 'unit-changed:U' && /out of scope/.test(d.why) && /a unit no player fights/.test(d.why)), JSON.stringify(moot.sum));
 
   // The stamp, and what a report opens with.
   const dir = mkdtempSync(join(tmpdir(), 'bench-owed-'));
@@ -22359,7 +22405,7 @@ if (on) try {
     const st = drift.loadAcceptedStamp(dir);
     ok('the stamp carries the open counts, acceptedBuild hands them back, and the ACCEPTED line says them', JSON.stringify(st.owed) === JSON.stringify(drift.owedCounts(log))
       && acceptedBuild(dir, { cdbSha: 'cdbB', bootSha: 'bootB' })?.owed?.['in-game'] === 1
-      && /with 4 checks owed \(in-game 1, SHEET 0, model 1, server-only 2\)/.test(drift.acceptedLines(st, null)[0][1]), drift.acceptedLines(st, null)[0][1]);
+      && /with 4 checks owed \(in-game 1, SHEET 1, model 0, server-only 2\)/.test(drift.acceptedLines(st, null)[0][1]), drift.acceptedLines(st, null)[0][1]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

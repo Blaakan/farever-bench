@@ -78,7 +78,7 @@ import {
   installIdentity, installMarks, installMoved, installLines, acceptedLines, steamRecordOf, levelsShaOf,
   describeSteamRecord,
   loadWorklog, saveWorklog, worklogPath, changedBodies, rereadOf, findChangedBodies, recordReread, buildOf,
-  recordAcceptance, owedItems, settleItem, requiredStd, captureBlocked, acceptedRowsArchive,
+  recordAcceptance, owedItems, owedCounts, settleItem, requiredStd, captureBlocked, acceptedRowsArchive,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3874,7 +3874,7 @@ const commands = {
       saveAcceptedRows(repoRoot, cdb);
       console.log(`No fingerprint existed. Recorded the current build as the baseline:`);
       console.log(`  cdb ${current.cdbSha.slice(0, 12)}  boot ${current.bootSha?.slice(0, 12)}  - ${describeSteamRecord(current.steam)}${last.note ? f.dim(`; ${last.note}`) : ''}`);
-      console.log(`  ${Object.keys(current.sheets).length} sheets, ${Object.keys(current.scripts).length} scripts, ${Object.keys(current.citations ?? {}).length} citations; ${sum.raised + sum.replaced} server-only rules owed an in-game check (model/worklog.json)`);
+      console.log(`  ${Object.keys(current.sheets).length} sheets, ${Object.keys(current.scripts).length} scripts, ${Object.keys(current.citations ?? {}).length} citations; ${owedCounts(worklog)?.server ?? 0} server-only rules owed an in-game check (model/worklog.json)${sum.settledKept ? `, ${sum.settledKept} earlier item${sum.settledKept === 1 ? '' : 's'} settled and kept` : ''}`);
       console.log(f.dim('Commit model/fingerprint.json, model/accepted-build.json and model/worklog.json. Future runs diff against them.'));
       return;
     }
@@ -4007,9 +4007,16 @@ const commands = {
       const kinds = new Map();
       for (const x of open) kinds.set(x.kind, (kinds.get(x.kind) ?? 0) + 1);
       if (kinds.size) console.log(f.dim(`           by kind: ${[...kinds].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ')}`));
+      // What a later drift raised on the rows of an item still open: merged,
+      // the older reasons owed with it (recordAcceptance).
+      const merged = open.filter((x) => x.owed?.length);
+      if (merged.length) {
+        console.log(f.dim(`           ${merged.length} of them carry the reasons of earlier items raised on the same rows (owed, in model/worklog.json and --json): `
+          + `${merged.slice(0, 6).map((x) => `${x.key} [${x.needs}] <- ${x.owed.map((o) => `${o.key} [${o.needs}] ${String(o.raised).slice(0, 10)}`).join(', ')}`).join('; ')}${merged.length > 6 ? '; ...' : ''}`));
+      }
       const moved = owed.items.filter((x) => x.state === 'moved');
       if (moved.length) {
-        console.log(f.warn(`  ${moved.length} of them ${moved.length === 1 ? 'was' : 'were'} raised on rows that have moved since - ${moved.length === 1 ? 'it describes' : 'they describe'} a state the game is no longer in; the drift lists the change, and the next --accept replaces ${moved.length === 1 ? 'it' : 'them'}:`));
+        console.log(f.warn(`  ${moved.length} of them ${moved.length === 1 ? 'was' : 'were'} raised on rows that have moved since - the drift lists the change; the next --accept carries ${moved.length === 1 ? 'it' : 'them'} onto the rows as they are then, merged into whatever it raises there, with ${moved.length === 1 ? 'its' : 'their'} need kept:`));
         for (const x of moved.slice(0, 12)) console.log(f.dim(`    [${x.needs}] ${x.key}  (raised ${String(x.raised).slice(0, 10)}; moved: ${x.moved.map((p) => p.join('.')).join(', ')})`));
         if (moved.length > 12) console.log(f.dim(`    ...and ${moved.length - 12} more (all in --json)`));
       }
@@ -4061,7 +4068,18 @@ const commands = {
       if (usedReads.size) console.log(f.dim(`  ${usedReads.size} changed function${usedReads.size === 1 ? ' was' : 's were'} accepted on the re-read${usedReads.size === 1 ? '' : 's'} recorded in model/worklog.json, now dated with this acceptance`));
       console.log((left.open ? f.warn : f.dim)(`  OWED ${left.open} item${left.open === 1 ? '' : 's'}, recorded in model/worklog.json and printed by every later bench update until settled: `
         + `${left['in-game']} in-game, ${left.sheet} SHEET, ${left.model} model, ${left.server} server-only`
-        + ` (${sum.raised} raised now, ${sum.replaced} raised again, ${sum.carried} carried from earlier acceptances${sum.stale ? `, ${sum.stale} of them on rows that moved since` : ''}; ${sum.settledKept} settled and kept)`));
+        + ` (${sum.raised} raised now, ${sum.replaced} raised again, ${sum.merged} earlier item${sum.merged === 1 ? '' : 's'} merged into what this drift raised on the same rows,`
+        + ` ${sum.carried} carried from earlier acceptances${sum.repremised ? `, ${sum.repremised} of them onto rows that moved since` : ''}; ${sum.settledKept} settled and kept)`));
+      // An open item is never lost to a weaker one raised later on the same
+      // rows: say where it kept its need, and where a note did not clear one.
+      for (const m of sum.merges.slice(0, 12)) {
+        console.log(f.dim(`  MERGED   ${m.key} keeps ${m.kept} from ${m.from.join(', ')}, owed since ${String(m.first).slice(0, 10)}`));
+      }
+      if (sum.merges.length > 12) console.log(f.dim(`  ...and ${sum.merges.length - 12} more merges that kept a stronger need (each item's owed and was in model/worklog.json)`));
+      if (sum.notesKept.length) {
+        console.log(f.dim(`  KEPT     ${sum.notesKept.length} open item${sum.notesKept.length === 1 ? '' : 's'} the drift now calls a note, carried onto ${sum.notesKept.length === 1 ? 'its rows' : 'their rows'} as they are: `
+          + `${sum.notesKept.slice(0, 6).map((n) => `${n.key} [${n.needs}] (${n.note})`).join(', ')}${sum.notesKept.length > 6 ? ', ...' : ''} - a note settles nothing`));
+      }
       if (sum.dropped.length) {
         console.log(f.dim(`  dropped ${sum.dropped.length} earlier item${sum.dropped.length === 1 ? '' : 's'}: ${sum.dropped.slice(0, 6).map((d) => `${d.key} (${d.why})`).join(', ')}${sum.dropped.length > 6 ? ', ...' : ''}`));
       }
