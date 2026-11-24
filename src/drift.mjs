@@ -789,7 +789,9 @@ export function bodyShape(code, findex) {
 // whether it is still the function the citing sentence read: the body may be a
 // server-only stub (state STUB), or it may differ from the shape the
 // fingerprint recorded (body CHANGED), or the fingerprint may predate shapes
-// and have nothing to compare (body UNHASHED - not "the same", unknown).
+// and have nothing to compare (body UNHASHED - not "the same", unknown), or
+// the citation may be newer than the table and its body never recorded at all
+// (UNHASHED and `unrecorded` - unread on any other build: unreadCitations).
 // (No example with a findex here: this file is scanned too.)
 export function resolveCitations(code, roots, { known = null, deferred = null } = {}) {
   const sites = scanCitationSites(roots);
@@ -894,6 +896,13 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
   const deferralText = (was) => `it was placed near @${was.then} when it was accepted stale${was.via && !/^it was placed near/.test(was.via) ? ` (${was.via})` : ''}${was.since ? `, and ${was.since} since` : ''}`;
 
   const hasBodies = !!code.byFindex;
+  // UNHASHED has two causes. A table that holds no shape at all predates
+  // body hashes. One that holds shapes and none for this function is older
+  // than the CITATION: written after the last --accept, its body was never
+  // recorded, and nothing ever compared it with the one its sentence read
+  // (`unrecorded`) - which on another build than the table's is a formula
+  // owed a re-read, never one that is the same (unreadCitations).
+  const tableHasShapes = Object.values(known ?? {}).some((r) => r && typeof r === 'object' && r.shape);
   const classify = (entry, findex, rec) => {
     rec ??= storedByQualified.get(entry.qualified) ?? null;
     entry.rec = rec;
@@ -905,7 +914,10 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
       if (rec?.shape) {
         entry.body = rec.shape === b.shape ? 'SAME' : 'CHANGED';
         if (entry.body === 'CHANGED') entry.opsWas = rec.ops ?? null;
-      } else entry.body = 'UNHASHED';
+      } else {
+        entry.body = 'UNHASHED';
+        if (tableHasShapes) entry.unrecorded = true;
+      }
     }
     if (thrown?.thrown === SERVER_ONLY) {
       // A server-only stub. STRIPPED when the stored record held a body.
@@ -1308,25 +1320,49 @@ export function staleCitations(report) {
 //               goes into the fingerprint so the deferral stays visible:
 //               every later `bench update` reads it back (deferredCitations)
 //               and says which of them are still owed.
-export function acceptGate({ report = [], codeError = null, against = false, withStale = false, levels = null } = {}) {
+//   unread      (unreadCitations) a cited body nothing ever compared with the
+//               one its sentence read, on another build than the table's,
+//               blocks with no flag to defer it: the acceptance records this
+//               build's body as the baseline, and from then on the citation
+//               would read SAME - a verdict nobody earned.
+export function acceptGate({ report = [], codeError = null, against = false, withStale = false, levels = null, unread = [] } = {}) {
   if (against) return { ok: false, stale: [], reason: '--accept cannot be combined with --against: the diff shown is against another copy of the data, not against the fingerprint being replaced' };
   if (codeError) return { ok: false, stale: [], reason: `the bytecode is unreadable (${codeError}), so the citation table cannot be recorded - fix the reader first` };
   if (levels?.was?.read && levels.now && !levels.now.read) {
     return { ok: false, stale: [], reason: `this install's level files cannot be read (${levels.now.why ?? 'no reason given'}) and the accepted build's were: accepting would replace their record with none, and what moved in them would never be listed - fix the reader first` };
   }
   const stale = staleCitations(report);
+  let staleWhy = null;
   if (stale.length && !withStale) {
     const by = (st) => stale.filter((x) => x.state === st).length;
     const parts = ['MOVED', 'MISSING', 'SUSPECT', 'STUB', 'ANON'].filter((st) => by(st))
       .map((st) => `${by(st)} ${st === 'STUB' ? 'STUB with a stale number' : st === 'ANON' ? 'anonymous and stale' : st}`);
-    return {
-      ok: false, stale,
-      reason: `${stale.length} citation${stale.length > 1 ? 's are' : ' is'} stale (${parts.join(', ')}): ${stale.slice(0, 8).map((x) => x.key).join(', ')}${stale.length > 8 ? ', ...' : ''}. `
-        + 'Run `bench update --reanchor` to see what can be rewritten mechanically and what needs a person, '
-        + 'or pass --with-stale-citations to accept anyway and have the list recorded in the fingerprint',
-    };
+    staleWhy = `${stale.length} citation${stale.length > 1 ? 's are' : ' is'} stale (${parts.join(', ')}): ${stale.slice(0, 8).map((x) => x.key).join(', ')}${stale.length > 8 ? ', ...' : ''}. `
+      + 'Run `bench update --reanchor` to see what can be rewritten mechanically and what needs a person, '
+      + 'or pass --with-stale-citations to accept anyway and have the list recorded in the fingerprint';
   }
+  if (unread?.length) {
+    const fns = [...new Set(unread.map((c) => c.qualified ?? `${c.name}@${c.cached}`))];
+    return { ok: false, stale, unread: fns,
+      reason: `${unread.length} citation${unread.length > 1 ? 's were' : ' was'} never recorded by an --accept, and this is another build than the one the table was recorded on: nothing compared the body under ${unread.length > 1 ? 'them' : 'it'} with the one the sentence read `
+        + `(${fns.length} function${fns.length > 1 ? 's' : ''}: ${fns.slice(0, 6).join(', ')}${fns.length > 6 ? ', ...' : ''}) - each is owed a re-read on this build before an acceptance records its body as the baseline; \`bench update\` lists them as UNREAD, and --with-stale-citations does not defer them`
+        + (staleWhy ? `; and ${staleWhy}` : '') };
+  }
+  if (staleWhy) return { ok: false, stale, reason: staleWhy };
   return { ok: true, stale };
+}
+
+// The citations nothing ever compared: written after the last --accept, so
+// the table holds no body for them (`unrecorded`), and read on ANOTHER build
+// than the one that table was recorded on (`sameBoot` false) - the body under
+// each may differ from the one its sentence read, and nothing can say. Owed
+// a re-read, as a CHANGED body is; never "the same". On the build the table
+// was recorded on, a sentence written since was read against this very body,
+// and --accept records it. A stub or a citation that resolves nowhere is its
+// own case (STUB, MISSING), and a SUSPECT pick is not resolved at all.
+export function unreadCitations(report, { sameBoot = false } = {}) {
+  if (sameBoot) return [];
+  return (report ?? []).filter((c) => c.unrecorded && (c.state === 'OK' || c.state === 'MOVED') && !c.suspect);
 }
 
 // What became of the citations a previous --accept --with-stale-citations let
@@ -1383,6 +1419,12 @@ export function fingerprintGaps(stored, current, { report = null } = {}) {
 //   MOVED, several candidates the number AND the shortest qualified spelling
 //                             that names exactly the function picked, so the
 //                             citation is not ambiguous a second time
+//   ...on a body CHANGED, or one never recorded (`unrecorded`: cited after the
+//   last --accept)            the same, and the edit says so: the sentence
+//                             is owed a re-read, and --accept on another
+//                             build refuses a body nobody compared
+//                             (unreadCitations) - the rewrite only says
+//                             where the function went
 //   STUB an --accept recorded at a number that was true
 //                             the number - the sentence was dealt with when
 //                             the annotation was accepted, and the function
@@ -1473,7 +1515,11 @@ export function planReanchor(code, roots, { known = null, only = null, deferred 
       edits.push({
         path: s.path, file: s.file, line: s.line, start: s.start, end: s.end, from: s.text, to,
         why: c.ambiguous ? `${c.qualified}, placed via ${c.via}` : c.qualified ?? c.via ?? 'the recorded body shape',
-        body: c.body ?? null, printed: s.printed,
+        // A body never recorded moves like any other - the name is the
+        // identity - and the edit says nobody compared it: the number is
+        // rewritten, the sentence is owed a re-read (unreadCitations), as one
+        // on a CHANGED body is.
+        body: c.body ?? null, ...(c.unrecorded ? { unrecorded: true } : {}), printed: s.printed,
       });
     }
   }

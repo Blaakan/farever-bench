@@ -20498,9 +20498,12 @@ if (on) try {
     const accepted = drift.loadFingerprint(repoRoot);
     const cites = resolveCitations(code, citationRoots(repoRoot), { known: accepted?.citations ?? null, deferred: accepted?.staleCitations ?? null });
     const stale = new Set(drift.staleCitations(cites.report).map((x) => x.key));
+    // A body cited since the last --accept, on another build than the one the
+    // table was recorded on, is one nobody compared: an alarm like CHANGED.
+    const unread = new Set(drift.unreadCitations(cites.report, { sameBoot: !!accepted?.bootSha && accepted.bootSha === cdb.meta.bootSha }).map((c) => `${c.name}@${c.cached}`));
     const why = (c) => (stale.has(`${c.name}@${c.cached}`) ? (c.suspect ? 'SUSPECT' : c.state === 'STUB' ? 'STUB, stale number' : c.state)
       : c.state === 'STUB' && !c.stub.recorded ? 'STUB, not annotated by an --accept'
-      : c.body === 'CHANGED' ? 'BODY CHANGED' : null);
+      : c.body === 'CHANGED' ? 'BODY CHANGED' : unread.has(`${c.name}@${c.cached}`) ? 'BODY NEVER RECORDED' : null);
     const byRoot = new Map();
     for (const c of cites.report) {
       for (const at of c.at ?? []) {
@@ -21007,6 +21010,98 @@ if (on) try {
     done.written.length === 1 && after?.state === 'OK' && after.cached === 905 && after.body === 'CHANGED', JSON.stringify(after));
   ok('...and a second plan has nothing left to rewrite', drift.planReanchor(B2, dir, { known: stored }).edits.length === 0);
   rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// The October wave cited 68 functions after the last --accept, and the build
+// that accepted the table is gone: their bodies were never recorded, and can
+// never be read on it. The report said "the stored fingerprint predates body
+// hashes" of a table that holds 432 of them, --reanchor planned the new
+// numbers with no flag, and an --accept would have recorded this build's
+// bodies as the baseline - every one SAME from then on, a verdict nobody
+// earned. A body never recorded is owed a re-read on another build, as a
+// CHANGED one is, and never counts as the same.
+group('drift: a citation written after the last --accept is unread on another build - listed, flagged in a re-anchor, and holding --accept until it is read');
+if (on) try {
+  // Two functions on a synthetic bytecode: `base` moves them, `k` changes a
+  // constant in the second one's body.
+  const mk = ({ base = 100, k = 7 } = {}) => {
+    const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+    const fn = (findex, ops) => ({ findex, type: 2, regs: [1], ops });
+    const functions = [fn(base, [{ op: 'Int', args: [0, 0] }, { op: 'Ret', args: [0] }]), fn(base + 1, [{ op: 'Int', args: [0, 1] }, { op: 'Ret', args: [0] }])];
+    return { version: 6, strings: [], ints: [3, k], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[base, 'x.Unit.guarded'], [base + 1, 'x.Unit.computeDamage']]), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  const A = mk(), B2 = mk({ base: 900, k: 8 });
+  ok('the premise: the second function\'s body differs between the two builds', drift.bodyShape(A, 101)?.shape !== drift.bodyShape(B2, 901)?.shape);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100\n');
+    const table = drift.resolveCitations(A, dir).resolved;                                // the --accept on A
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100 computeDamage@101\n');              // cited on A, after it
+    const by = (code, known) => Object.fromEntries(drift.resolveCitations(code, dir, { known }).report.map((c) => [c.name, c]));
+    const nb = by(B2, table);
+    ok('a citation newer than the table moves on the next build UNHASHED and unrecorded; one the table holds is SAME and not',
+      nb.computeDamage?.state === 'MOVED' && nb.computeDamage.body === 'UNHASHED' && nb.computeDamage.unrecorded === true
+        && nb.guarded?.state === 'MOVED' && nb.guarded.body === 'SAME' && !nb.guarded.unrecorded, JSON.stringify([nb.computeDamage, nb.guarded]));
+    const shapeless = Object.fromEntries(Object.entries(table).map(([k, r]) => [k, { findex: r.findex, qualified: r.qualified }]));
+    ok('...a table with no body hash at all is the old case, and no table is none: UNHASHED, not unrecorded',
+      by(B2, shapeless).computeDamage?.body === 'UNHASHED' && !by(B2, shapeless).computeDamage.unrecorded && !by(B2, null).computeDamage.unrecorded);
+    const rep = drift.resolveCitations(B2, dir, { known: table }).report;
+    ok('on another build than the table\'s it is unread; on the table\'s own build nothing is - the sentence was read against that very body',
+      drift.unreadCitations(rep).map((c) => c.name).join() === 'computeDamage' && drift.unreadCitations(rep, { sameBoot: true }).length === 0);
+    const g = drift.acceptGate({ report: rep, withStale: true, unread: drift.unreadCitations(rep) });
+    ok('--accept is refused for it, with --with-stale-citations too, and the refusal names the function',
+      g.ok === false && /never recorded by an --accept/.test(g.reason) && g.reason.includes('x.Unit.computeDamage') && /--with-stale-citations does not defer them/.test(g.reason), g.reason);
+    ok('...where the same report with nothing unread is accepted under --with-stale-citations', drift.acceptGate({ report: rep, withStale: true, unread: [] }).ok === true);
+    const plan = drift.planReanchor(B2, dir, { known: table });
+    ok('the re-anchor rewrites its number like any move, and the edit says the body was never recorded',
+      plan.edits.some((e) => e.from === 'computeDamage@101' && e.to === 'computeDamage@901' && e.unrecorded === true)
+        && plan.edits.some((e) => e.from === 'guarded@100' && !e.unrecorded) && !plan.manual.length, JSON.stringify([plan.edits.map((e) => `${e.from}->${e.to}${e.unrecorded ? ' unrecorded' : ''}`), plan.manual]));
+    drift.applyReanchor(plan);
+    const after = drift.resolveCitations(B2, dir, { known: table }).report;
+    const cd = after.find((c) => c.name === 'computeDamage');
+    ok('...and after the rewrite it is OK, still unrecorded, still unread, and --accept still refuses it',
+      cd?.state === 'OK' && cd.cached === 901 && cd.unrecorded === true && drift.unreadCitations(after).length === 1
+        && drift.acceptGate({ report: after, unread: drift.unreadCitations(after) }).ok === false, JSON.stringify(cd));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+// ...and as the command prints it: a sandbox whose stored table holds bodies
+// and lacks one of the citations the source makes, recorded on another boot
+// than this one; and the same table with no body hash in it at all.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const committed = drift.loadFingerprint(repoRoot);
+  const text = readFileSync(join(repoRoot, 'src', 'sources.mjs'), 'utf8');
+  // One the source cites, whose function no other record of the table names
+  // (a record is also found by the function it names).
+  const records = Object.values(committed?.citations ?? {});
+  const cited = Object.keys(committed?.citations ?? {}).find((k) => committed.citations[k]?.shape && !committed.citations[k].stub && !committed.citations[k].anon && text.includes(k)
+    && records.filter((r) => r?.qualified === committed.citations[k].qualified).length === 1);
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const store = (fpObj) => writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(fpObj, null, 1) + '\n');
+    const update = () => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const base = { ...committed, bootSha: 'a-boot-that-is-not-this-one' };
+    store({ ...base, citations: Object.fromEntries(Object.entries(committed.citations).filter(([k]) => k !== cited)) });
+    const a = update();
+    store({ ...base, citations: Object.fromEntries(Object.entries(committed.citations).map(([k, r]) => [k, { findex: r.findex, qualified: r.qualified, ...(r.stub ? { stub: r.stub } : {}) }])) });
+    const b = update();
+    const bodies = (s) => String(s).split('\n').find((l) => /^\s+bodies /.test(l)) ?? '';
+    ok(`bench update says a citation newer than the table was never recorded and lists it UNREAD (${cited}), and the old sentence goes with a table that has no body hash`,
+      !!cited && a.status === 0 && /never recorded - cited after the last --accept/.test(bodies(a.stdout)) && !/predates body hashes/.test(bodies(a.stdout))
+        && new RegExp(`^\\s+UNREAD\\s+${cited.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'm').test(a.stdout)
+        && b.status === 0 && /predates body hashes/.test(bodies(b.stdout)) && !/never recorded/.test(bodies(b.stdout)) && !/^\s+UNREAD /m.test(b.stdout),
+      `${bodies(a.stdout)}\n${bodies(b.stdout)}${String(a.stderr).slice(0, 200)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
 } catch (e) { crashed(e); }
 
 // --- drift: citations as they are written ------------------------------------
