@@ -22160,6 +22160,16 @@ if (on) try {
     ok('the next bench update reads it back and prints it, on the build it was accepted on', again.status === 0 && /^No drift/m.test(again.stdout)
       && new RegExp(`^OWED {7}${drift.owedItems(ledger, null).counts.open} items? left open by the acceptances? of .*${String(stamp?.at).slice(0, 10)}`, 'm').test(again.stdout),
     again.stdout.split('\n').filter((l) => /^OWED|^No drift/.test(l)).join(' | '));
+    if (changedFns.length) {
+      // The re-reads it stood on are listed after it too, for review, until marked.
+      const ourNote = 'the suite: a sandbox acceptance, nothing was read';
+      const listed = again.stdout.includes(changedFns.length > 1 ? `, accepted ${String(stamp?.at).slice(0, 10)}: one note for ${changedFns.length} functions - ${ourNote}` : ourNote);
+      const rv = bench('--reviewed', 'all', '--note', 'the suite: reviewed in a sandbox');
+      const third = bench();
+      ok('the next report still lists the re-reads the acceptance stood on - one note for many said so - until --reviewed marks them',
+        listed && rv.status === 0 && /^REVIEWED {3}/m.test(rv.stdout) && third.status === 0 && !third.stdout.includes(ourNote),
+        `${again.stdout.split('\n').filter((l) => /RE-READ/.test(l)).slice(0, 3).join(' | ')} / ${rv.stdout.slice(0, 200)}${rv.stderr.slice(0, 200)}`);
+    }
     const model = Object.keys(ledger.items).find((k) => ledger.items[k].needs === 'model');
     const inGame = Object.keys(ledger.items).find((k) => ledger.items[k].needs === 'in-game' && ledger.items[k].kind !== 'server-only');
     if (model) {
@@ -22240,6 +22250,28 @@ if (on) try {
   const movedOn = [{ ...bodies[0], shapeNow: 'a-later-shape' }, bodies[1]];
   ok('a re-read recorded for a body the function no longer has does not count: it changed again', drift.acceptGate({ report: [], bodies: movedOn, rereads: log.rereads }).ok === false
     && drift.rereadOf(log.rereads, movedOn[0]) === null);
+
+  // Every recorded re-read is listed for the owner to review (owner default
+  // 1) - before its acceptance and after it - until it is marked reviewed;
+  // one note recorded for several functions at once is said as such.
+  const many = { items: {}, rereads: [] };
+  for (const q of ['a.A.one', 'a.A.two', 'a.A.three']) {
+    drift.recordReread(many, { qualified: q, shapeWas: 'w', shapeNow: `n-${q}`, opsWas: 1, opsNow: 2, at: [] }, { note: 'read all three: same clamp', at: '2026-11-24T00:00:00.000Z' });
+  }
+  drift.recordReread(many, bodies[0], { note: 'read alone', at: '2026-11-24T00:00:00.000Z' });
+  for (const r of many.rereads) r.accepted = '2026-11-24T01:00:00.000Z';
+  const listing = drift.rereadListing(many, []).join('\n');
+  ok('after their acceptance the re-reads are still listed, with its date, one note for several functions said so with every function it covered',
+    /RE-READ {2}2026-11-24, accepted 2026-11-24: one note for 3 functions - read all three: same clamp/.test(listing) && /a\.A\.one, a\.A\.two, a\.A\.three/.test(listing)
+      && /RE-READ {2}ent\.GameObject\.getDamageRatio 2026-11-24, accepted 2026-11-24: read alone/.test(listing) && /--reviewed <function\|all>/.test(listing), listing);
+  const unknown = drift.reviewRereads(many, ['a.A.one', 'nothing.Here'], { note: 'owner: read and agreed' });
+  ok('a review naming a re-read nobody recorded marks nothing', unknown.marked.length === 0 && unknown.missing.join() === 'nothing.Here' && many.rereads.every((r) => !r.reviewed));
+  const one = drift.reviewRereads(many, ['getDamageRatio'], { note: 'owner: read and agreed', at: '2026-11-25T00:00:00.000Z' });
+  ok('...one named is marked reviewed with its note and leaves the listing; the rest stay', one.marked.length === 1 && many.rereads.find((r) => r.qualified === 'ent.GameObject.getDamageRatio').reviewed?.note === 'owner: read and agreed'
+    && !/getDamageRatio/.test(drift.rereadListing(many, []).join('\n')) && /one note for 3 functions/.test(drift.rereadListing(many, []).join('\n')) && /1 more reviewed/.test(drift.rereadListing(many, []).join('\n')));
+  drift.reviewRereads(many, ['all'], { note: 'owner: the rest' });
+  ok('...and all marks every one still listed: the listing then says only how many were reviewed', many.rereads.every((r) => r.reviewed)
+    && drift.rereadListing(many, []).join('\n') === '  RE-READ  4 more reviewed (all in model/worklog.json)', drift.rereadListing(many, []).join('\n'));
 
   // The ledger on disk: written in key order, read back, and never written
   // over when it cannot be read.

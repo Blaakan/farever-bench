@@ -3806,6 +3806,58 @@ export function recordReread(log, body, { note, at = new Date().toISOString(), b
   return entry;
 }
 
+// THE RE-READS FOR REVIEW (owner default 1: every recorded re-read is listed
+// for the owner to review). A re-read stays listed - before its acceptance,
+// and with the date of the acceptance that stood on it after - until it is
+// marked reviewed (reviewRereads); one note recorded for several functions at
+// once is said as such, with every function it covered. Lines of text, the
+// report's; `bodies` (changedBodies) says which re-read is for a body its
+// function no longer has.
+export function rereadListing(log, bodies = []) {
+  const listed = (log?.rereads ?? []).filter((r) => !r.reviewed);
+  const groups = new Map();
+  for (const r of listed) {
+    const k = JSON.stringify([r.accepted ?? null, r.note, String(r.at).slice(0, 10)]);
+    groups.set(k, [...(groups.get(k) ?? []), r]);
+  }
+  const lines = [];
+  const again = (r) => { const b = bodies.find((x) => x.qualified === r.qualified); return !!b && b.shapeNow !== r.shapeNow; };
+  for (const rs of groups.values()) {
+    const r0 = rs[0];
+    const when = `${String(r0.at).slice(0, 10)}${r0.accepted ? `, accepted ${String(r0.accepted).slice(0, 10)}` : ''}`;
+    if (rs.length === 1) {
+      lines.push(`  RE-READ  ${r0.qualified} ${when}${again(r0) ? ' (for a body it no longer has - the function changed again)' : ''}: ${r0.note}`);
+      continue;
+    }
+    lines.push(`  RE-READ  ${when}: one note for ${rs.length} functions - ${r0.note}`);
+    const names = rs.map((r) => `${r.qualified}${again(r) ? ' (changed again since)' : ''}`);
+    for (let i = 0; i < names.length; i += 6) lines.push(`           ${names.slice(i, i + 6).join(', ')}`);
+  }
+  const reviewed = (log?.rereads ?? []).length - listed.length;
+  if (reviewed) lines.push(`  RE-READ  ${reviewed} more reviewed (all in model/worklog.json)`);
+  if (listed.length) lines.push('  RE-READ  listed until reviewed: bench update --reviewed <function|all> --note "<who reviewed them, and the verdict>"');
+  return lines;
+}
+
+// Mark recorded re-reads reviewed (in memory; the caller saves): the ones
+// named - a qualified name, or a bare name only one listed re-read ends with -
+// or `all` of those still listed. Returns { marked, missing }.
+export function reviewRereads(log, names, { note, at = new Date().toISOString() } = {}) {
+  if (!note || !String(note).trim()) throw new Error('a review is recorded with a note: who reviewed them, and the verdict');
+  const listed = (log?.rereads ?? []).filter((r) => !r.reviewed);
+  const marked = new Set(), missing = [];
+  for (const n of names) {
+    const want = String(n).trim();
+    if (want === 'all') { for (const r of listed) marked.add(r); continue; }
+    const hit = listed.filter((r) => r.qualified === want);
+    const tail = hit.length ? hit : listed.filter((r) => r.qualified.replace(/\$/g, '').endsWith(`.${want.replace(/\$/g, '')}`));
+    if (!tail.length || new Set(tail.map((r) => r.qualified)).size > 1) missing.push(want); else for (const r of tail) marked.add(r);
+  }
+  if (missing.length) return { marked: [], missing };
+  for (const r of marked) r.reviewed = { at, note: String(note).trim() };
+  return { marked: [...marked], missing };
+}
+
 // The build a ledger entry was made on, as every entry states it.
 export function buildOf(meta, identity = null) {
   return {

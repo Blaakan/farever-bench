@@ -79,6 +79,7 @@ import {
   describeSteamRecord,
   loadWorklog, saveWorklog, worklogPath, changedBodies, rereadOf, findChangedBodies, recordReread, buildOf,
   recordAcceptance, owedItems, owedCounts, settleItem, voidItem, requiredStd, captureBlocked, acceptedRowsArchive,
+  rereadListing, reviewRereads,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3694,15 +3695,32 @@ const commands = {
       report: cites.report, codeError, withStale, install: identity, preview, bodies, rereads: worklog.rereads,
       moved: installMoved(marks, installMarks(game, installIdentity(game, { meta: cdb.meta }))),
     });
-    if (worklog.error && (args.flags.accept || args.repeated.reread || args.repeated.settle)) {
-      die(`model/worklog.json is there and ${worklog.error} - an acceptance, a re-read and a settlement all write it, so none runs until it reads as a ledger again (git shows what changed in it).`);
+    if (worklog.error && (args.flags.accept || args.repeated.reread || args.repeated.settle || args.repeated.reviewed)) {
+      die(`model/worklog.json is there and ${worklog.error} - an acceptance, a re-read, a settlement and a review all write it, so none runs until it reads as a ledger again (git shows what changed in it).`);
     }
 
-    if (args.flags.note != null && !args.repeated.reread && !args.repeated.settle) die('--note is the note a --reread or a --settle is recorded with; on its own it records nothing.');
+    if (args.flags.note != null && !args.repeated.reread && !args.repeated.settle && !args.repeated.reviewed) die('--note is the note a --reread, a --settle or a --reviewed is recorded with; on its own it records nothing.');
+    if ([args.repeated.reread, args.repeated.settle, args.repeated.reviewed].filter(Boolean).length > 1) die('--reread, --settle and --reviewed are separate records: run them one at a time.');
     if (args.flags.evidence != null && !args.repeated.settle) die('--evidence is the file a --settle is recorded on; on its own it settles nothing.');
     if (args.flags.void != null && !args.repeated.settle) die('--void goes with --settle <kind:id> and a --note that says why the item needs nothing; on its own it records nothing.');
     if (args.flags.void != null && args.flags.evidence != null) die('--void records that an item needs nothing, on a note - not on evidence: run it without --evidence.');
-    if (args.repeated.reread && args.repeated.settle) die('--reread and --settle are two records: run them one at a time.');
+
+    // --reviewed <function|all> --note "<who reviewed them, and the verdict>":
+    // the owner's review of recorded re-reads, on the record. Every report
+    // lists a re-read until it is reviewed (rereadListing). Nothing else runs.
+    if (args.repeated.reviewed) {
+      const note = typeof args.flags.note === 'string' ? args.flags.note.trim() : '';
+      const names = args.repeated.reviewed;
+      if (names.some((n) => typeof n !== 'string')) die('--reviewed needs a function - its qualified name as the report lists it - or all.');
+      if (!note) die('--reviewed needs --note "<who reviewed them, and the verdict>".');
+      const { marked, missing } = reviewRereads(worklog, names, { note });
+      if (missing.length) die(`Nothing marked. ${missing.map((n) => `${n}: no re-read listed for review under that name`).join('; ')} - the report lists them (RE-READ).`);
+      saveWorklog(repoRoot, worklog);
+      console.log(`REVIEWED   ${marked.length} re-read${marked.length === 1 ? '' : 's'}: ${marked.slice(0, 6).map((r) => r.qualified).join(', ')}${marked.length > 6 ? ', ...' : ''}  ${f.dim(note)}`);
+      const left = worklog.rereads.filter((r) => !r.reviewed).length;
+      console.log(f.dim(`\nRecorded in ${worklogPath(repoRoot)}. ${left ? `${left} re-read${left === 1 ? '' : 's'} still listed for review.` : 'Every recorded re-read is reviewed.'}`));
+      return;
+    }
 
     // --settle <kind:id> --note "<what was checked, and the verdict>"
     // [--evidence <bench verify --json output>]: one item the ledger holds,
@@ -3939,20 +3957,15 @@ const commands = {
         else console.log(f.warn(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: the body is not the one the fingerprint recorded (${c.opsWas ?? '?'} -> ${c.ops} ops) - re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}`));
       }
       // The re-reads: how many changed functions have one, and every one
-      // recorded since the last acceptance, in full, for the owner to review.
+      // recorded and not yet reviewed - before its acceptance and after it,
+      // with that acceptance's date - in full, for the owner to review.
       if (bodies.length || worklog.rereads.length) {
         const covered = bodies.filter((b) => rereadOf(worklog.rereads, b)).length;
-        const since = worklog.rereads.filter((r) => !r.accepted);
         if (bodies.length) {
           console.log((covered < bodies.length ? f.warn : f.dim)(`  RE-READ  ${covered} of ${bodies.length} changed function${bodies.length === 1 ? ' has' : 's have'} a re-read on the record (model/worklog.json)`
             + (covered < bodies.length ? `; --accept is refused until the rest do: bench update --reread <function> --note "<what was read, and the verdict>"` : '')));
         }
-        for (const r of since) {
-          const live = bodies.find((b) => b.qualified === r.qualified);
-          console.log(f.dim(`  RE-READ  ${r.qualified} ${String(r.at).slice(0, 10)}${live && live.shapeNow !== r.shapeNow ? ' (for a body it no longer has - the function changed again)' : ''}: ${r.note}`));
-        }
-        const accepted = worklog.rereads.length - since.length;
-        if (accepted) console.log(f.dim(`  RE-READ  ${accepted} more ${accepted === 1 ? 'was' : 'were'} recorded with earlier acceptances (all in model/worklog.json)`));
+        for (const l of rereadListing(worklog, bodies)) console.log(f.dim(l));
       }
       for (const c of stubs) {
         const at = (c.at ?? c.in ?? []).slice(0, 4).join(', ');
@@ -6676,8 +6689,10 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    function's body CHANGED with no re-read on the record:
                    --reread <function> --note "<what was read, and the
                    verdict>" records one in model/worklog.json (repeatable;
-                   each report lists those made since the last acceptance,
-                   for review). What an acceptance leaves open - every item
+                   every report lists each recorded re-read, before its
+                   acceptance and after, until --reviewed <function|all>
+                   --note "<who reviewed them>" marks it reviewed). What an
+                   acceptance leaves open - every item
                    that needs something, and every server-only rule the
                    build cites - goes into that ledger, and every later run
                    prints it until it is settled: --settle <kind:id> --note
