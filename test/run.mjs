@@ -22966,9 +22966,13 @@ if (on) try {
 // A combat log names its build by the hash of the hlboot.dat it was written on
 // (its session row's `build`), never by a file on this machine, and `bench
 // verify` holds that hash to the installed one. The two tools did not hand the
-// installed hash over, so a log of this very build "cannot be placed on a
-// build" - "the installed hlboot.dat is not hashed here".
-group('capture: the timing audit and the hook coverage hold a log that names its build by hash to the installed hlboot.dat');
+// installed hash over, so the hook coverage said a log of this very build
+// "cannot be placed on a build" - "the installed hlboot.dat is not hashed
+// here". The timing audit reads a probe's lines only and no combat log ("no
+// inflict rows" of one), so its half is held on a probe-shaped file that
+// carries a log's session row - a file nothing writes: its hash path waits
+// for the day the audit reads a combat log.
+group('capture: the timing audit and the hook coverage hold a session row that names its build by hash to the installed hlboot.dat - a combat log\'s, and the audit\'s in a probe-shaped file');
 if (on) try {
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const game = cdb.meta.game;
