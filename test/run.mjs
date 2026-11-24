@@ -23131,6 +23131,45 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: a hook a reader's pattern names is known, whatever stands before it
+// The literals were read off src/ after a comment strip that cut every line at
+// a `//` - and damage.mjs strips a script's comments with a regex ending in
+// `\//`: the cut regex ran on into the next line, where the reader's own
+// pattern for evalCost stands, and a hook the bench reads was reported as
+// "never named in src/".
+group('drift: a hook a reader\'s pattern names is known whatever stands before it - a regex ending in an escaped slash, a string holding //, and a comment naming a hook is prose');
+if (on) try {
+  const text = String.raw`const body = String(s.script).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+const fn = /function\s+evalCost\s*\(([^)]*)\)/.exec(body);
+// a comment quoting 'onFakeHook' is prose
+const url = 'http://example'; /* 'notAHook' */ const tail = 'after//both';
+`;
+  const lits = drift.literalsOf(text);
+  ok('the literals are read off the source as written: a regex ending in \\// ends there, the next line\'s pattern is a literal of its own, and a string keeps its //',
+    lits.includes(String.raw`\/\*[\s\S]*?\*\/`) && lits.includes(String.raw`function\s+evalCost\s*\(([^)]*)\)`) && lits.includes('http://example') && lits.includes('after//both')
+      && !lits.some((l) => /\n/.test(l)), JSON.stringify(lits));
+  ok('...and a comment, line or block, holds no literal', !lits.some((l) => /onFakeHook|notAHook/.test(l)), JSON.stringify(lits));
+  const col = (name, typeStr) => ({ name, typeStr });
+  const data = new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('script', '1')], lines: [{ id: 'Strike', script: 'function evalCost(c) { return 0; }\nfunction onFakeHook() {}' }] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('talentTrees', '8')], lines: [{ id: 'Hero', skills: [{ skill: 'Strike' }], talentTrees: [{ root: 'Strike', talents: [] }] }] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@talentTrees', columns: [col('root', '6:skill'), col('talents', '8')] },
+    ], customTypes: [],
+  }, { cdbSha: 'hooks-known', bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-hooks-known-'));
+  try {
+    writeFileSync(join(sdir, 'reader.mjs'), text);
+    const diff = { sheets: {}, scripts: { added: [], removed: [], changed: ['Strike'], hooksAdded: { Strike: ['evalCost', 'onFakeHook'] } }, schema: { sheets: {}, customTypes: {} } };
+    const item = workList(diff, data, { srcDir: sdir }).find((x) => x.id === 'Strike');
+    ok('a hook a reader\'s regex names after one ending in \\// is known; one named in a comment alone is not',
+      /declares new hooks evalCost, onFakeHook \(never named in src\/: onFakeHook - /.test(item?.why ?? ''), JSON.stringify(item));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: the update that raises the level cap lists the gear it reaches ---
 // Gear worn from above the cap is a note on the build it arrives on ("until
 // the cap reaches it"), and nothing ever raised it again: the update that

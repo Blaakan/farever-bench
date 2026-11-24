@@ -2548,16 +2548,26 @@ function codeOnly(src) {
 
 // The string, template and regular-expression literals of JavaScript source:
 // where the readers name what they look for in a script's TEXT. A regex is
-// told from a division by what stands before the slash.
+// told from a division by what stands before the slash. Read from the source
+// as written, its comments skipped here - in step with the literals, so a
+// `//` inside a regex or a string is neither a comment nor the end of one
+// (codeOnly's line rule cut damage.mjs's comment-stripping regex at its
+// `\//`, the regex then ran on into the next line, and the evalCost reader's
+// own pattern there was read as code). A quoted string or a regex ends at the
+// end of its line: neither can hold a raw newline.
 export function literalsOf(text) {
   const out = [];
   const s = String(text ?? '');
   let last = '';
   for (let i = 0; i < s.length;) {
     const c = s[i];
+    // A comment is prose, and `//` or `/*` never opens a regex.
+    if (c === '/' && s[i + 1] === '/') { const e = s.indexOf('\n', i); i = e < 0 ? s.length : e; continue; }
+    if (c === '/' && s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); i = e < 0 ? s.length : e + 2; continue; }
     if (c === '"' || c === "'") {
       let j = i + 1;
-      while (j < s.length && s[j] !== c) j += s[j] === '\\' ? 2 : 1;
+      // (A backslash before the newline continues the line.)
+      while (j < s.length && s[j] !== c && s[j] !== '\n') j += s[j] === '\\' ? 2 : 1;
       out.push(s.slice(i + 1, j)); i = j + 1; last = c; continue;
     }
     // A template's text, without what its ${...} computes: that part is code.
@@ -2579,7 +2589,7 @@ export function literalsOf(text) {
     if (c === '/' && (last === '' || /[(,=:[!&|?{};+\-*%<>~^]/.test(last) || /\b(return|typeof|case)$/.test(s.slice(Math.max(0, i - 8), i).trimEnd()))) {
       let j = i + 1, inClass = false;
       while (j < s.length && s[j] !== '\n' && (s[j] !== '/' || inClass)) {
-        if (s[j] === '\\') j++;
+        if (s[j] === '\\' && s[j + 1] !== '\n') j++;
         else if (s[j] === '[') inClass = true;
         else if (s[j] === ']') inClass = false;
         j++;
@@ -3260,13 +3270,14 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // whole string, or between `\s+`, `(`, `|`, `)` and the like - never as a
   // word of a sentence the bench prints or of a tag: the preview build's new
   // script function `trigger` passed as known on "no trigger rate can be
-  // derived" and on 'per-conduit-trigger'.
+  // derived" and on 'per-conduit-trigger'. The literals are read off each
+  // file as written (literalsOf skips the comments itself), not off `code`.
   const named = (word) => !!src && new RegExp(`['"\`]${escapeRe(word)}['"\`]`).test(code);
   const columnRead = (col) => !!src && new RegExp(`[.'"\`]${escapeRe(col)}(?![A-Za-z0-9_])`).test(code);
   let literals = null;
   const hookKnown = (name) => {
     if (!src) return false;
-    literals ??= literalsOf(code);
+    literals ??= src.filter((f) => !f.prose).flatMap(({ text }) => literalsOf(text));
     const re = new RegExp(`(^|[^A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`, 'g');
     const plain = /^[a-z]+$/.test(name);
     for (const lit of literals) {
