@@ -1772,7 +1772,16 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null, code:
     },
     branch: {
       asked: branch, server, rule: code.serverBranch ?? null,
-      why: placed == null ? `"${branch}" could not be placed on a server - the bytecode's branch rule is unread (${code.read ? `no $Main.getServerBranch this reader can follow` : code.why}) - so the live server is judged` : null,
+      why: placed == null ? `"${branch}" could not be placed on a server - the bytecode's branch rule is unread (${code.read ? `no $Main.getServerBranch this reader can follow` : code.why}) - so the live server is judged`
+        // A name the rule does not name - a server's, or a Steam branch it
+        // compares against - is a Steam branch it does not know: it plays on
+        // the rule's default. Said, so that a mistyped "Beta" is not judged
+        // for "live" without a word.
+        : branch != null && branch !== 'live' && code.serverBranch && !(branch in code.serverBranch.map)
+          && ![code.serverBranch.otherwise, ...Object.values(code.serverBranch.map)].includes(branch)
+          ? `"${branch}" is neither a server nor a Steam branch the game's own rule names (${[...new Set([code.serverBranch.otherwise, ...Object.values(code.serverBranch.map)])].join(', ')}; `
+            + `${Object.keys(code.serverBranch.map).join(', ')}) - read as a Steam branch: it plays on "${server}"`
+          : null,
     },
     shapes, offerColumns,
     merchants: [...merchants.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),

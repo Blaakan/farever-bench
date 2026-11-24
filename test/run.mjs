@@ -15974,6 +15974,17 @@ if (on) try {
   }
   const bare = bench('shops', '--branch');
   ok('--branch with no name is refused', bare.status !== 0 && /--branch needs a name/.test(bare.stderr), bare.stderr.trim());
+  // A name the game's own branch rule does not name is a Steam branch it
+  // does not know - it plays on the rule's default - and is said to be.
+  if (rec.branch.rule) {
+    const typo = bench('shops', '--branch', 'Beta');
+    ok('a branch name the game\'s rule does not know is said to be read as a Steam branch playing on its default server',
+      typo.status === 0 && new RegExp(`"Beta" is neither a server nor a Steam branch the game's own rule names .*read as a Steam branch: it plays on "${rec.branch.rule.otherwise}"`).test(typo.stdout),
+      String(typo.stdout).split('\n').find((l) => /judged for/.test(l)) ?? typo.stderr.slice(0, 300));
+  }
+  // ...and --branch is read by bench shops alone: elsewhere it is refused.
+  const elsewhere = bench('slots', '--branch', 'public-test-branch');
+  ok('--branch outside bench shops is refused, not ignored', elsewhere.status !== 0 && /--branch is read by `bench shops` only/.test(elsewhere.stderr), elsewhere.stderr.trim());
   // bench items: a SOURCE for every row, and the held-back rows with why.
   const cls = eng.cat.classes[0];
   const level = eng.ctx.consts.maxLevel;

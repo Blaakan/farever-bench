@@ -7293,6 +7293,11 @@ async function main(argv) {
     die(`--character is read by \`bench verify\` only. \`bench ${cmd}\` would ignore it: `
       + 'a build is given with --class and --pin, or a questlog link.');
   }
+  // --branch names the server `bench shops` judges offers for. Every other
+  // command models the live server, and would take it without a word.
+  if (args.flags.branch != null && cmd !== 'shops') {
+    die(`--branch is read by \`bench shops\` only. \`bench ${cmd}\` would ignore it: every other command judges what is obtainable on the live server.`);
+  }
   // --import is a build to start from, and these commands start from none.
   // Read anyway, the file was validated and its whole report printed above a
   // listing that never looked at it (`bench talents --import <a Rogue>`
