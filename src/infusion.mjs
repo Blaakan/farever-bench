@@ -53,7 +53,7 @@
 // amounts as the row authors them and the reason the reader stopped.
 // ---------------------------------------------------------------------------
 
-import { skillNameOf } from './skills.mjs';
+import { skillNameOf, overrideTargetOf } from './skills.mjs';
 
 // Comments out, whitespace kept, so nothing switched off is read.
 const blank = (s) => s.replace(/[^\n]/g, ' ');
@@ -1043,18 +1043,15 @@ export function buildInfusionPlan(cdb, cat, combat, plan) {
     //    applications of a status this same passive puts on the foe.
     //
     //    WHICH SLOT, said: the `slot` column this reader was written against;
-    //    on build 26790459 a `target` instead (skill@props@status@skillOverride
-    //    @target) - its `type` (a `ref` into skill@type, the column's
-    //    structRef, and an `index` among the slots of that type) or its
-    //    `skill` (the slot that holds that skill). A shape neither names is
-    //    said so, never printed as undefined.
-    const skillTypeNames = cdb.enumValues('skill', 'type');
+    //    on build 26790459 a `target` instead - its `type` (a skill type, and
+    //    an `index` among the slots of that type) or its `skill` (the slot
+    //    that holds that skill), read by skills.mjs overrideTargetOf, the one
+    //    reader of that shape. A shape it does not read is said so, never
+    //    printed as undefined.
     const slotOf = (over) => {
-      if (typeof over?.slot === 'string' && over.slot) return `the ${over.slot} slot`;
-      const t = over?.target;
-      const typeName = Number.isInteger(t?.type?.ref) ? skillTypeNames[t.type.ref] : null;
-      if (typeName) return t.type.index > 0 ? `slot ${t.type.index + 1} of the ${typeName} slots` : `the ${typeName} slot`;
-      if (typeof t?.skill === 'string' && t.skill) return `the slot that holds ${nameOf(t.skill) ?? t.skill}`;
+      const at = overrideTargetOf(cdb, over);
+      if (at?.type) return at.index > 0 ? `slot ${at.index + 1} of the ${at.type} slots` : `the ${at.type} slot`;
+      if (at?.skill) return `the slot that holds ${nameOf(at.skill) ?? at.skill}`;
       return 'a slot its row does not name in a shape this reader reads';
     };
     for (const s of sites) {

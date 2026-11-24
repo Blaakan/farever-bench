@@ -9763,30 +9763,6 @@ if (on) try {
   ok('a counted stack is named, and not by its granter\'s name alone; a name its row writes out stands', stackRaw.length === 0, stackRaw.join(' | '));
 } catch (e) { crashed(e); }
 
-// THE SLOT A STATUS PUTS A SKILL ON, said in the data's own shape. Build
-// 26790459 replaced skillOverride's `slot` with a `target` - a type of skill
-// (`ref` into skill@type) or the skill a slot holds - and the infusion reader's
-// sentence printed "arms it on the undefined slot" in the audit and on the
-// line of every build wearing the set.
-group('a slot a status puts a skill on is said in the data\'s own shape, never as undefined');
-if (on) try {
-  const eng = createEngine({ quiet: true });
-  const skills = eng.cdb.byId('skill');
-  const types = eng.cdb.enumValues('skill', 'type');
-  const armed = eng.audit.filter((a) => / arms it on /.test(a.why ?? ''));
-  ok('premise: the audit says where a counter arms a cast', armed.length > 0, String(armed.length));
-  ok('the audit prints no undefined', !eng.audit.some((a) => /\bundefined\b/.test(`${a.what} ${a.why}`)),
-    eng.audit.filter((a) => /\bundefined\b/.test(`${a.what} ${a.why}`)).map((a) => a.what.slice(0, 80)).join(' | '));
-  // Each such sentence names the slot its status's own override gives.
-  const overrides = eng.cdb.lines('skill').flatMap((s) => (s.props?.status?.skillOverride ?? []).map((o) => ({ from: s.id, o })));
-  const said = (o) => (typeof o.slot === 'string' ? `the ${o.slot} slot`
-    : Number.isInteger(o.target?.type?.ref) ? (o.target.type.index > 0 ? `slot ${o.target.type.index + 1} of the ${types[o.target.type.ref]} slots` : `the ${types[o.target.type.ref]} slot`)
-      : null);
-  const named = armed.filter((a) => overrides.some(({ o }) => o?.skill && skills.has(o.skill) && said(o) && a.why.includes(` arms it on ${said(o)} `)));
-  ok('...and each says the slot its override names, by the skill type the data gives it', named.length === armed.length,
-    armed.filter((a) => !named.includes(a)).map((a) => a.why.slice(a.why.indexOf(' arms it on '), a.why.indexOf(' arms it on ') + 60)).join(' | '));
-} catch (e) { crashed(e); }
-
 // --- a roll on every damage instance -----------------------------------------------
 // The Finger of Sukuna'Maatata rolls its curse in onInflictDamage with no test
 // of what dealt the damage, and not while the curse stands. The fight put the
@@ -10737,6 +10713,48 @@ if (on) try {
   ok('Hidden Power\'s presses lay the Luon Mark: the mark counts them among its applications',
     String(mark?.source ?? '').split('+').includes('Staff_Censer_Ultimate') && ct.lines.find((x) => x.id === 'Staff_Censer_Ultimate')?.casts > 0
       && Math.abs(laid - Math.round(byAppliers)) <= 1, `${mark?.source}: ${laid} laid, ${byAppliers} presses of its appliers`);
+} catch (e) { crashed(e); }
+
+// THE SLOT A STATUS PUTS A SKILL ON, read once and said in the data's own
+// shape. Build 26790459 replaced skillOverride's `slot` with a `target` - a
+// type of skill (`ref` into skill@type) or the skill a slot holds - and the
+// infusion reader's sentence printed "arms it on the undefined slot" in the
+// audit and on the line of every build wearing the set. skills.mjs
+// overrideTargetOf is the one reader of that shape, and the sentence says
+// the slot it reads.
+group('a slot a status puts a skill on is said in the data\'s own shape, never as undefined');
+if (on) try {
+  const { overrideTargetOf, skillNameOf } = await import('../src/skills.mjs');
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const sig = eng.cdb.enumValues('skill', 'type').indexOf('SignatureSkill');
+  ok('premise: the skill types name the Signature slot, and the column names the sheet a type is read from',
+    sig >= 0 && eng.cdb.column('skill@props@status@skillOverride@target@type', 'ref').structRef === 'skill@type', String(sig));
+  // The reader, on rows of its own.
+  const read = (ov) => JSON.stringify(overrideTargetOf(eng.cdb, ov));
+  ok('the reader: an older build\'s `slot`, a `target` by type and index, a `target` by skill; nothing it reads is no answer',
+    read({ slot: 'SignatureSkill', skill: 'X' }) === JSON.stringify({ type: 'SignatureSkill', index: 0, skill: null })
+      && read({ skill: 'X', target: { type: { ref: sig, index: 0 } } }) === JSON.stringify({ type: 'SignatureSkill', index: 0, skill: null })
+      && read({ skill: 'X', target: { type: { ref: sig, index: 1 } } }) === JSON.stringify({ type: 'SignatureSkill', index: 1, skill: null })
+      && read({ skill: 'X', target: { skill: 'Y' } }) === JSON.stringify({ type: null, index: 0, skill: 'Y' })
+      && read({ skill: 'X', target: {} }) === 'null' && read({ skill: 'X' }) === 'null' && read(null) === 'null',
+    [read({ slot: 'SignatureSkill' }), read({ target: { type: { ref: sig, index: 1 } } }), read({ target: { skill: 'Y' } })].join(' | '));
+  // Every override this install writes is in a shape it reads.
+  const overrides = eng.cdb.lines('skill').flatMap((s) => (s.props?.status?.skillOverride ?? []).map((o) => ({ from: s.id, o })));
+  const unread = overrides.filter(({ o }) => overrideTargetOf(eng.cdb, o) == null);
+  ok(`every skillOverride on this install is read (${overrides.length})`, overrides.length > 0 && unread.length === 0,
+    unread.map(({ from, o }) => `${from} ${JSON.stringify(o)}`).join(' | '));
+  // The audit says where a counter arms a cast, by what the reader gives.
+  const armed = eng.audit.filter((a) => / arms it on /.test(a.why ?? ''));
+  ok('premise: the audit says where a counter arms a cast', armed.length > 0, String(armed.length));
+  ok('the audit prints no undefined', !eng.audit.some((a) => /\bundefined\b/.test(`${a.what} ${a.why}`)),
+    eng.audit.filter((a) => /\bundefined\b/.test(`${a.what} ${a.why}`)).map((a) => a.what.slice(0, 80)).join(' | '));
+  const phrase = (at) => (at?.type ? (at.index > 0 ? `slot ${at.index + 1} of the ${at.type} slots` : `the ${at.type} slot`)
+    : at?.skill ? `the slot that holds ${skillNameOf(skills, at.skill) ?? at.skill}` : null);
+  const named = armed.filter((a) => overrides.some(({ o }) => o?.skill && skills.has(o.skill) && phrase(overrideTargetOf(eng.cdb, o))
+    && a.why.includes(` arms it on ${phrase(overrideTargetOf(eng.cdb, o))} `)));
+  ok('...and each names the slot its override does, as the reader reads it', named.length === armed.length,
+    armed.filter((a) => !named.includes(a)).map((a) => a.why.slice(a.why.indexOf(' arms it on '), a.why.indexOf(' arms it on ') + 60)).join(' | '));
 } catch (e) { crashed(e); }
 
 // --- a cast armed by ground pickups is priced on a stated share ----------------

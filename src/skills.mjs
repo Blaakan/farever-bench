@@ -1092,6 +1092,42 @@ export function skillNameOf(skills, id, seen = new Set()) {
 }
 
 /**
+ * WHERE A SKILL OVERRIDE PUTS ITS SKILL (a status's
+ * props.status.skillOverride), read in the shape each build writes it - the
+ * one reader of that shape, for every sentence and every fight that names
+ * the slot.
+ *
+ * Through build 25959898 `slot` names an `input` row whose id is the skill
+ * type pressed there (SignatureSkill). From 26790459 it is a `target`: its
+ * `type` - `ref` into the sheet the column's structRef names (read off the
+ * column, never assumed: skill@type) and `index` among the slots of that
+ * type - which st.skill.Status.getSkillTypeOverride@16749 matches against the
+ * type and the index asked (ops 35-58); or its `skill`, the skill whose slot
+ * it takes wherever that sits, which getSkillOverride@16750 matches (ops
+ * 31-34). Read on build 26790459.
+ *
+ * Returns { type, index, skill } - `type` the skill type's name, `index` 0
+ * for the first slot of that type, `skill` the skill whose slot it is, each
+ * null where the override does not name it - or null when it names neither
+ * in a shape this reads.
+ */
+export function overrideTargetOf(cdb, ov) {
+  if (typeof ov?.slot === 'string' && ov.slot) return { type: ov.slot, index: 0, skill: null };
+  const t = ov?.target;
+  const skill = typeof t?.skill === 'string' && t.skill ? t.skill : null;
+  let type = null;
+  if (Number.isInteger(t?.type?.ref)) {
+    try {
+      if (cdb.column('skill@props@status@skillOverride@target@type', 'ref').structRef === 'skill@type') {
+        type = cdb.enumValues('skill', 'type')[t.type.ref] ?? null;
+      }
+    } catch { type = null; }
+  }
+  if (!type && !skill) return null;
+  return { type, index: type && Number.isInteger(t?.type?.index) ? t.type.index : 0, skill };
+}
+
+/**
  * Fill a `texts.desc` template from the numbers beside it.
  *
  * A description is written as `"::name:: generates ::var1:: [ComboPoint]."` and
