@@ -4696,7 +4696,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // Almaz established; a `Code` step is played by a script, and the script
     // says what pays for it. A shape neither of these reads is REFUSED rather
     // than guessed at - a summon priced on an invented rate is the flattering
-    // direction, and this file does not take it.
+    // direction, and this file does not take it. A feed whose roll the reader
+    // cannot evaluate is refused by NAME (`{ refused }`, said where the
+    // summon would be priced), not dropped and never taken as certain.
     const summonTriggerOf = (id, hostId, step) => {
       if ((stepOnNames[step.on ?? -1] ?? '') !== 'Code') return { on: 'cast' };
       const hostRow = skills.get(hostId);
@@ -4708,10 +4710,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const stacks = maxStacksOf(hostId, rank);
         if (!Number.isFinite(stacks) || stacks < 2) return null;
         const body = liveScript(skills.get(id)?.script ?? '');
-        if (!new RegExp(`addStatus\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?${hostId}\\b`).test(body)) return null;
-        const ch = /checkProba\s*\(\s*vars\.(\w+)\s*\)/.exec(body);
-        const chance = ch ? (varsOf(id, rank, runes)[ch[1]] ?? 0) : 1;
-        if (!(chance > 0)) return null;
+        const ADD = new RegExp(`addStatus\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?${hostId}\\b`, 'g');
+        const adds = [...body.matchAll(ADD)];
+        if (!adds.length) return null;
         // WHICH events roll it. `onInflictDamage` is every damage instance you
         // deal, and the fight counts those; `onReceiveDamage` is one the
         // simulated foe never produces. Both hooks are NAMED so the rate can be
@@ -4719,6 +4720,38 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // its defensive half - which is exactly how this weapon came to be
         // worth zero.
         if (!/function\s+onInflictDamage\b/.test(body)) return null;
+        // THE ROLL in front of the feed, on the way the hook the trigger
+        // prices reaches it: in onInflictDamage itself, or in a function of
+        // the script's own that onInflictDamage calls (Mad Buzz's
+        // `tryAddStatus()`), that call's own block joined to the helper's -
+        // a roll around the call gates the feed as much as one inside it. Read
+        // by `rollOf`, as every roll in front of a call is: a local written
+        // once or a number is the roll it is, and one it cannot read (an
+        // expression, a local the hook adds to) or a floor REFUSES the summon
+        // and is named (`refused`) - priced as certain, Mad Buzz's 20% became
+        // a bee for every damage instance.
+        // (The first feed on that way is the one read; a feed onInflictDamage
+        // reaches by no way read is refused and named as that.)
+        const pathOf = (at) => {
+          const fed = hookAt(body, at);
+          if (fed === 'onInflictDamage') return { callAt: null };
+          if (!fed || /^on[A-Z]/.test(fed)) return null;
+          const CALL = new RegExp(`(?<!function\\s)(?<![.\\w])${fed}\\s*\\(`, 'g');
+          for (let c; (c = CALL.exec(body));) if (hookAt(body, c.index) === 'onInflictDamage') return { callAt: c.index };
+          return null;
+        };
+        const am = adds.find((a) => pathOf(a.index));
+        if (!am) return { refused: `through an addStatus written in ${hookAt(body, adds[0].index) || 'no function'}, which onInflictDamage reaches by no way this reader follows` };
+        const { callAt } = pathOf(am.index);
+        const roll = rollOf(
+          (callAt != null ? enclosingBlock(body.slice(0, callAt)) + ' ' : '') + enclosingBlock(body.slice(0, am.index)),
+          varsOf(id, rank, runes),
+          (callAt != null ? hookUpTo(body, callAt) + ' ' : '') + hookUpTo(body, am.index),
+        );
+        if (roll.unread) return { refused: `behind a roll its script writes as ${roll.unread}, which this reader cannot evaluate` };
+        if (roll.floor) return { refused: `behind a roll that also lets it through whenever \`${roll.floor}\` holds, which this reader does not count` };
+        const chance = roll.chance;
+        if (!(chance > 0)) return null;
         // ...and a THIRD since build 25782799: `onProxyDamage`, the hook for
         // damage the owner's SUMMONS deal. Mad Buzz gained one whose body is
         // the same roll its onInflictDamage runs, and its text changed with it
@@ -4757,6 +4790,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const { hostId, step: st } = found;
       const trigger = summonTriggerOf(id, hostId, st);
       if (!trigger) return null;
+      if (trigger.refused) return { refused: trigger.refused, from: id, hostId };
       // Vars come off the HOST row, because the step's `duration` names one of
       // the host's - `Buzzing`'s "dur1" is 15 and lives on `Buzzing`.
       const row = skills.get(hostId);
@@ -4946,9 +4980,30 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // place in the ROTATION with it - a passive whose script summons on a proc
     // is not a skill anybody presses, and pressing it is how a 5%-per-weapon-
     // skill bee came to be priced at one press per fight.
+    //
+    // A summon whose feed the reader REFUSED (`summonTriggerOf`: a roll it
+    // cannot evaluate, a floor, a way in it does not follow) is said where it
+    // would be priced, once a row: in place of what an unscored row said of
+    // itself, or as a clause of a scored one (`sayClause`). Dropped without a
+    // word, the build read lower than its tooltip with no reason given.
+    const summonRefusedSaid = new Set();
+    const summonRefusal = (spec) => {
+      const nm = (sid) => skills.get(sid)?.texts?.name ?? sid;
+      return {
+        kind: 'conditional',
+        why: `${nm(spec.from)} feeds ${nm(spec.hostId)}, which summons at its cap, ${spec.refused}, so the summon is not in the number`,
+      };
+    };
     for (let i = unmodelled.length - 1; i >= 0; i--) {
       const spec = summonSpecOf(unmodelled[i].id);
       if (!spec) continue;
+      if (spec.refused) {
+        if (clauseRefusals.has(unmodelled[i])) continue;
+        if (summonRefusedSaid.has(spec.from)) { unmodelled.splice(i, 1); continue; }
+        summonRefusedSaid.add(spec.from);
+        unmodelled[i] = { ...unmodelled[i], ...summonRefusal(spec) };
+        continue;
+      }
       const prof = profileOf(unmodelled[i].id);
       if (!prof) continue;
       unmodelled.splice(i, 1);
@@ -4957,17 +5012,24 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
       summons.push(spec);
     }
+    const sayRefusedSummon = (spec, row) => {
+      if (summonRefusedSaid.has(spec.from)) return;
+      summonRefusedSaid.add(spec.from);
+      sayClause({ id: spec.from, name: row.prof.name, source: row.source ?? null, ...summonRefusal(spec) });
+    };
     for (const a of active) {
       if (summons.some((sp) => sp.from === a.prof.id)) continue;
       const spec = summonSpecOf(a.prof.id);
-      if (spec) summons.push(spec);
+      if (spec?.refused) sayRefusedSummon(spec, a);
+      else if (spec) summons.push(spec);
     }
     // ...and one nothing else reclaimed: a PASSIVE the build owns outright,
     // kept for the stat it grants, whose script also summons.
     for (const p of passive) {
       if (summons.some((sp) => sp.from === p.prof.id)) continue;
       const spec = summonSpecOf(p.prof.id);
-      if (spec) summons.push(spec);
+      if (spec?.refused) sayRefusedSummon(spec, p);
+      else if (spec) summons.push(spec);
     }
 
     // A WEAPON-SKILL COOLDOWN RESET on an internal cooldown - Inner Demon's
@@ -9657,8 +9719,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // B on p of them (Cosmic Singularity: +5 MagicMastery, or the twin's
         // +5 PhysicalMastery, half and half). Read for that spelling: a later
         // plain assignment of the same local, behind a guard that holds in
-        // this build and rolls a literal or a var. The two rows are then
-        // blended where the entry is built (`swap`).
+        // this build and a roll `rollOf` reads (a number, `vars.X`, a local
+        // written once). The two rows are then blended where the entry is
+        // built (`swap`). A roll it cannot read, or a floor, comes back as
+        // `unread` with `p` null: the status is then refused and named where
+        // the entry is built, never priced on every cast in place of its share.
         const swap = (() => {
           if (skills.get(raw) || !alias.has(raw)) return null;
           const re = new RegExp(`(?<![\\w.])${raw}\\s*=\\s*Skill\\.([A-Za-z0-9_]+)\\s*;`, 'g');
@@ -9666,8 +9731,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             if (sm.index >= m.index || /\b(?:var|final)\s+$/.test(live.slice(0, sm.index)) || !skills.get(sm[1]) || sm[1] === resolved) continue;
             const sg = enclosingBlock(live.slice(0, sm.index));
             if (!guardOf(sg, { rank, runes, talents }).fires) continue;
-            const roll = /checkProba\s*\(\s*(?:vars\.([A-Za-z0-9_]+)|(\d*\.?\d+))\s*\)/.exec(sg);
-            const p = roll ? (roll[1] ? varsOf(skillId, rank, runes)[roll[1]] : Number(roll[2])) : null;
+            const roll = rollOf(sg, varsOf(skillId, rank, runes), hookUpTo(live, sm.index));
+            if (roll.unread) return { to: sm[1], p: null, unread: roll.unread };
+            if (roll.floor) return { to: sm[1], p: null, unread: `a roll that also lets it through whenever \`${roll.floor}\` holds` };
+            const p = roll.chance;
             if (typeof p === 'number' && p > 0 && p < 1) return { to: sm[1], p };
           }
           return null;
@@ -10115,7 +10182,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // is linear, so the expectation is exact, and nothing here pretends to
       // know which cast got which. Only for two rows of one life: a twin
       // that lasts another time is not a blend.
-      const twin = site?.swap && skills.get(site.swap.to)?.duration === st.duration ? skills.get(site.swap.to) : null;
+      const twin = site?.swap?.p != null && skills.get(site.swap.to)?.duration === st.duration ? skills.get(site.swap.to) : null;
       const same = (a, b) => a.target.attribute === b.target.attribute && a.ref === b.ref && a.val === b.val && !a.mod?.dynVal && !b.mod?.dynVal;
       const affixes = (twin
         ? [
@@ -10274,6 +10341,19 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // without the guard, so the buff was credited on every cast at ~100%
       // uptime. That is the refuse-don't-approximate rule inverted: the
       // conditional reward was maximised. Refused and named instead.
+      //
+      // ...and a status its script swaps for a twin behind a roll this does
+      // not read (`swap.unread`): which of the two a cast hands out is not
+      // known, so neither is priced on every cast.
+      if (site?.swap?.unread) {
+        const twinName = skills.get(site.swap.to)?.texts?.name ?? site.swap.to;
+        unreadable.push({
+          ...entry, kind: 'conditional',
+          why: `its script hands out ${twinName === (st.texts?.name ?? statusId) ? `a twin row of the same name (${site.swap.to})` : twinName} `
+            + `in its place behind a roll it writes as ${site.swap.unread}, which this reader cannot evaluate`,
+        });
+        continue;
+      }
       if (trigger?.unread) {
         // ...except a debuff the target wears behind nothing but a critical
         // hit of the applying skill's own (`critOnly`, triggerOf): the fight

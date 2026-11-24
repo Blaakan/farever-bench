@@ -27385,6 +27385,61 @@ if (on) try {
     (r.rotation.unmodelled ?? []).map((u) => u.id).join(', '));
 } catch (e) { crashed(e); }
 
+// --- the feed's roll is read as written, or named ----------------------------
+// Mad Buzz feeds the counter behind `checkProba(vars.chance)`. The reader took
+// the first `checkProba(vars.X)` anywhere in the script and, finding none,
+// priced the feed at 100%: a local, a number or an expression in that place
+// made a bee of every damage instance. Read by `rollOf` on the way
+// onInflictDamage reaches the feed - the hook's own block joined to the
+// helper's - the same roll respelled reads the same, and one it cannot read
+// leaves the summon out and says so.
+group('a counter\'s feed is rolled as its script writes the roll, and one this reader cannot read is named, never certain: Mad Buzz');
+if (on) try {
+  const MB = 'GM_MassGrab_Passive';
+  const ROLL = /checkProba\s*\(\s*vars\.chance\s*\)/;
+  const IF_ROLL = /if\s*\(\s*checkProba\s*\(\s*vars\.chance\s*\)\s*\)\s*\{\s*(addStatus\s*\([^;]*;)\s*\}/;
+  const HOOK = /function onInflictDamage\(dmg\) \{\s*tryAddStatus\(\);/;
+  const planOf = (edit) => {
+    const eng = createEngine({ quiet: true });
+    const row = eng.cdb.byId('skill').get(MB);
+    const before = row.script;
+    row.script = edit(before);
+    const l = emptyLoadout(eng.cat, 'Priest', 25);
+    l.gear.Slot_Weapon1 = { item: 'GM_MassGrab', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    const rot = eng.plan.resolve(l, 3);
+    return {
+      applied: row.script !== before,
+      sp: (rot.summons ?? []).find((x) => x.from === MB) ?? null,
+      said: (rot.unmodelled ?? []).filter((u) => u.id === MB),
+    };
+  };
+  const want = createEngine({ quiet: true }).combat.profile(MB, 3).vars.chance;
+  for (const [what, edit] of [
+    ['a local written once', (s) => s.replace(/if\s*\(\s*checkProba\s*\(\s*vars\.chance\s*\)/, 'var chance = vars.chance;\n\t\tif (checkProba(chance)')],
+    ['the number itself', (s) => s.replace(ROLL, `checkProba(${want})`)],
+    ['the roll moved round the call in onInflictDamage', (s) => s.replace(IF_ROLL, '$1').replace(HOOK, 'function onInflictDamage(dmg) {\n\tif (checkProba(vars.chance)) tryAddStatus();')],
+    ['the roll a braced way out in onInflictDamage', (s) => s.replace(IF_ROLL, '$1').replace(HOOK, 'function onInflictDamage(dmg) {\n\tif (!checkProba(vars.chance)) { return; }\n\ttryAddStatus();')],
+  ]) {
+    const { applied, sp } = planOf(edit);
+    ok(`(the fixture applied: ${what})`, applied);
+    ok(`${what}: the feed rolls at the row's ${want}, not at 100%`, sp?.trigger?.on === 'damageEvent' && sp.trigger.chance === want,
+      JSON.stringify(sp?.trigger ?? null));
+  }
+  for (const [what, edit, text] of [
+    ['a local the script adds to', (s) => s.replace(/if\s*\(\s*checkProba\s*\(\s*vars\.chance\s*\)/, 'var chance = vars.chance;\n\t\tif (hasTalent(Skill.Priest_Talent_Zeal)) chance += 0.5;\n\t\tif (checkProba(chance)'), 'checkProba(chance)'],
+    ['an expression', (s) => s.replace(ROLL, 'checkProba(vars.chance * 1)'), 'checkProba(vars.chance * 1)'],
+    ['a roll that is one side of an ||', (s) => s.replace(ROLL, 'hasStatus(owner, Skill.GM_MassGrab_Passive_Status) || checkProba(vars.chance)'), 'hasStatus(owner, Skill.GM_MassGrab_Passive_Status)'],
+  ]) {
+    const { applied, sp, said } = planOf(edit);
+    ok(`(the fixture applied: ${what})`, applied);
+    ok(`${what}: no bee is priced on it, and never at 100%`, !sp && !(sp?.trigger?.chance === 1), JSON.stringify(sp?.trigger ?? null));
+    ok(`...and the build is told, by the roll's own text (${what})`, said.length === 1 && said[0].kind === 'conditional'
+      && said[0].why.includes(text) && /Mad Buzz feeds Buzzing/.test(said[0].why) && /not in the number/.test(said[0].why),
+    JSON.stringify(said.map((u) => u.why)));
+  }
+} catch (e) { crashed(e); }
+
 // --- the headline is the sum of its own lines -------------------------------
 // Pet damage was counted TWICE from the day the first summoner landed: the run
 // folds it into its own total AND the pets ride a postHoc line the aggregation
@@ -28996,6 +29051,52 @@ if (on) try {
     && entry.why.includes(`${carriers.length} timed status rows of the sheet carry Cooldown Reduction`)
     && carriers.every((s) => entry.why.includes(s.texts?.name ?? s.id)), (entry?.why ?? '').slice(-400));
   ok('...and says what is assumed of a press\'s own status', /ASSUMED: a press's OWN status is not up when its own cooldown starts/.test(entry?.why ?? ''));
+} catch (e) { crashed(e); }
+
+// --- a status swapped for its twin on a roll: the roll read as written --------
+// Mystic Empowerment's second rune hands out the Physical twin in place of the
+// status on `checkProba(0.5)`, and the two are blended at that share. The swap
+// reader took a number or `vars.X` only: any other spelling dropped the swap
+// without a word and the status was priced on every cast. Read by `rollOf`, a
+// local written once is the same roll; one it cannot read refuses the status
+// and names the roll.
+group('a status swapped for its twin is blended at the roll as its script writes it, and one not read is named: Mystic Empowerment');
+if (on) try {
+  const ID = 'Mage_MysticEmpowerment', M2 = `${ID}_M2`, TWIN = 'Mage_MysticEmpowerment_Status_Physical';
+  const DECL = 'var status = Skill.Mage_MysticEmpowerment_Status;';
+  const read = (edit) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(ID);
+    const before = row.script;
+    row.script = edit(before);
+    const st = e.plan.statusesOf(ID, { rank: 3, runes: new Set([M2]) });
+    const mine = (k) => (st[k] ?? []).filter((x) => x.status === `${ID}_Status`);
+    return {
+      applied: row.script !== before,
+      swap: (st.applied ?? []).find((x) => x.status === `${ID}_Status`)?.site?.swap ?? null,
+      self: mine('self'), unreadable: mine('unreadable'),
+    };
+  };
+  const ref = read((s) => s);
+  ok('(as installed the status is swapped at the script\'s 0.5)', ref.swap?.to === TWIN && ref.swap.p === 0.5, JSON.stringify(ref.swap));
+  {
+    const x = read((s) => s.replace(DECL, `${DECL}\n\t\tvar p = 0.5;`).replace('checkProba(0.5)', 'checkProba(p)'));
+    ok('(the fixture applied: the roll through a local written once)', x.applied);
+    ok('a local written once: the swap reads at 0.5, and the status is blended as installed',
+      x.swap?.to === TWIN && x.swap.p === 0.5 && JSON.stringify(x.self.map((a) => a.affixes)) === JSON.stringify(ref.self.map((a) => a.affixes)),
+      JSON.stringify({ swap: x.swap, self: x.self.map((a) => a.affixes?.map((f) => [f.target?.attribute, f.val])) }));
+  }
+  for (const [what, edit, text] of [
+    ['an expression', (s) => s.replace('checkProba(0.5)', 'checkProba(0.5 * 1)'), 'checkProba(0.5 * 1)'],
+    ['a local the script adds to', (s) => s.replace(DECL, `${DECL}\n\t\tvar p = 0.5;\n\t\tp += 0.1;`).replace('checkProba(0.5)', 'checkProba(p)'), 'checkProba(p)'],
+  ]) {
+    const x = read(edit);
+    ok(`(the fixture applied: ${what})`, x.applied);
+    ok(`${what}: the status is not priced on every cast`, !x.self.length, JSON.stringify(x.self.map((a) => a.affixes?.map((f) => [f.target?.attribute, f.val]))));
+    ok(`...and it is named, with the roll's own text and the twin it hands out (${what})`,
+      x.unreadable.length === 1 && x.unreadable[0].why.includes(text) && x.unreadable[0].why.includes(TWIN),
+      JSON.stringify(x.unreadable.map((u) => u.why)));
+  }
 } catch (e) { crashed(e); }
 
 // --- a passive whose whole script works on one other skill ------------------------
