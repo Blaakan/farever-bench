@@ -7185,8 +7185,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'clock alone - every span as its rows author it, a Start Visuals hold and every use that takes ' +
            'control included, with no frame - which is not the numbers of a tree from before the frame was ' +
            'priced: the KITM Mage build read 701.0 there and 671.3 at --fps 0 with the Visuals hold, all of it ' +
-           'that hold (701.0 again with it switched off). And bench verify prices a window at the frame its own rows show (the sitting\'s, ' +
-           'where the window holds too few Free states to read its own). Over the 37 chain-only blocks of that day, the round priced at each block\'s frame ' +
+           'that hold (701.0 again with it switched off). And bench verify prices a probe window at the frame its own rows show (the sitting\'s, ' +
+           'where the window holds too few Free states to read its own); a combat log holds no Free state, so it is priced at --fps, else at the rate ' +
+           'a saved build was saved at, else at 60. Over the 37 chain-only blocks of that day, the round priced at each block\'s frame ' +
            'against the round its rows show, before and after: the Warrior -3.1% -> -0.8% (5 blocks, 59 ' +
            'rounds), the Mage -6.1% -> -0.9% (6, 61), the Priest -5.9% -> -1.5% (4, 76), the Rogue -6.0% -> ' +
            '-1.1% (22, 259); the Mage\'s includes its finisher\'s Start Visuals, which hold the hero 1.5 s ' +

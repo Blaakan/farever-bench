@@ -4680,7 +4680,7 @@ const commands = {
     // of the build's damage at zero. (Build 25782799 emptied that row's script;
     // 109 others in the sheet still test `rank >= 3`.) Every other command
     // takes this from commonSetup; so does this one.
-    const { engine, rank, mix, targetLevel, policy: authoredPolicy, fight: fightSetup } = commonSetup(args);
+    const { engine, rank, mix, targetLevel, policy: authoredPolicy, fight: fightSetup, saved } = commonSetup(args);
     const game = requireGame(args._);
     // An imported sheet as the build, a combat log as the capture (verifySources).
     const { imported, combatLog } = verifySources(args, game, engine);
@@ -5127,25 +5127,45 @@ const commands = {
     // over at that rate, the engine's every occupancy carrying it. A window
     // too short to read its own takes the frame of the sitting it was played
     // in (capture.mjs freeFrame `sitting`), and only a sitting with none
-    // either falls back to the engine's default.
+    // either falls back - to the rate the build file was saved at (--build,
+    // or --import of a bench envelope: commonSetup), else the engine's
+    // default. A COMBAT LOG holds no Free state at all (combatlog.mjs
+    // captureRows writes a skill's start as the Skill state, and no format it
+    // reads records the state before it), so its frame is never read: the
+    // line says so, and that --fps names it, rather than that the window was
+    // too short.
     const frameSeen = args.frameSeen ?? await freeFrame(capturePath, { source: character, windows });
     const frameRead = frameSeen.n >= 20 ? frameSeen : frameSeen.sitting?.n >= 20 ? frameSeen.sitting : null;
     if (args.flags.fps == null && frameRead) {
       return commands.verify({ ...args, flags: { ...args.flags, fps: String(1000 / frameRead.meanMs) }, frameSeen });
     }
-    const frameFrom = args.frameSeen ? (frameSeen.n >= 20 ? 'capture' : 'sitting') : args.flags.fps == null ? 'default' : 'given';
+    // Where the rate priced came from, in that order: the window's rows (or
+    // its sitting's), a typed --fps, the saved build's, the default.
+    const savedFps = Number.isFinite(saved?.envelope?.fps) && saved.envelope.fps >= 0;
+    const frameFrom = args.frameSeen ? (frameSeen.n >= 20 ? 'capture' : 'sitting')
+      : args.flags.fps != null ? 'given' : savedFps ? 'saved' : 'default';
+    const frameSaid = {
+      capture: 'the capture\'s own', sitting: 'the sitting\'s', given: 'given', default: 'the default',
+      saved: `the rate ${saved?.path} was saved at`,
+    }[frameFrom];
     const pricedFrame = engine.combat.clock.fps > 0
-      ? `${+engine.combat.clock.fps.toFixed(1)} a second priced (${{ capture: 'the capture\'s own', sitting: 'the sitting\'s', default: 'the default', given: 'given' }[frameFrom]}), `
+      ? `${+engine.combat.clock.fps.toFixed(1)} a second priced (${frameSaid}), `
         + 'every cast holding the hero 1.5 frames past its span (a frame more where a step that starts with it holds it, half a frame where one that starts later does)'
-      : 'none priced (--fps 0: the authored clock alone)';
+      : `none priced (${{ given: '--fps 0', saved: `${saved?.path} was saved at --fps 0`, default: 'the default is 0' }[frameFrom] ?? frameSaid}: `
+        + 'the authored clock alone)';
+    const noFrameInLog = !!combatLog && frameSeen.n === 0 && !(frameSeen.sitting?.n > 0);
     const frameNote = `frame: ${pricedFrame}; ` + (frameSeen.n >= 20
       ? `the window's rows show a Free state of ${frameSeen.meanMs.toFixed(1)}ms before ${frameSeen.n.toLocaleString()} actions `
         + `(${+(1000 / frameSeen.meanMs).toFixed(1)} a second)`
-      : `the window holds ${frameSeen.n} Free state${frameSeen.n === 1 ? '' : 's'} before an action, too few to read its own`
-        + (frameSeen.sitting?.n >= 20
-          ? `; the sitting it was played in shows ${frameSeen.sitting.meanMs.toFixed(1)}ms before ${frameSeen.sitting.n.toLocaleString()} `
-            + `(${+(1000 / frameSeen.sitting.meanMs).toFixed(1)} a second)`
-          : ''));
+      : noFrameInLog
+        ? 'a combat log holds no Free state before an action (it records when a skill starts, not the state before it), '
+          + 'so the frame it was played at cannot be read from it'
+          + (frameFrom === 'default' ? ' - --fps <the rate you play at> prices yours' : '')
+        : `the window holds ${frameSeen.n} Free state${frameSeen.n === 1 ? '' : 's'} before an action, too few to read its own`
+          + (frameSeen.sitting?.n >= 20
+            ? `; the sitting it was played in shows ${frameSeen.sitting.meanMs.toFixed(1)}ms before ${frameSeen.sitting.n.toLocaleString()} `
+              + `(${+(1000 / frameSeen.sitting.meanMs).toFixed(1)} a second)`
+            : ''));
     // WHICH INSTANCE of the unit. The model fights one target; three yard
     // dummies are three, and what a rotation lands on the two it is not
     // fighting (Acidic Splatter spreads to the enemies around the one hit,
@@ -5889,7 +5909,10 @@ const commands = {
         holdChain: holdChain || nothingToPlay,
         // The frame rate priced, and the Free states the window's rows show
         // (their mean is the frame verify prices at when --fps is not given;
-        // `seen.sitting`'s, when the window holds too few - `from` says which).
+        // `seen.sitting`'s, when the window holds too few). `from` says which
+        // it was: capture, sitting, given (--fps), saved (the rate the --build
+        // or --import envelope was saved at) or default; a combat log holds
+        // no Free state, so it is never capture or sitting.
         frame: { fps: engine.combat.clock.fps, seen: frameSeen, from: frameFrom },
         // ...and what was priced as down for it: every timed status on the
         // character that is not a pressed skill's own - a swing's, and also
@@ -6746,8 +6769,10 @@ Common flags
                           at 60); 0 prices every span as its rows author it
                           with no frame (not an older tree's numbers). The game's
                           own Framerate setting is a cap, not the rate you
-                          reach. bench verify prices a window at the frame
-                          its capture ran at, and --json records the rate
+                          reach. bench verify prices a bench-probe window at
+                          the frame its own rows show; a combat log records
+                          none, so give --fps there (else a saved build's
+                          rate, or 60). --json records the rate and its source
   --build <file.json>     start from a saved build - either a bare loadout or
                           the envelope --json writes, whose recorded goal,
                           target, level, fight and pins become the defaults

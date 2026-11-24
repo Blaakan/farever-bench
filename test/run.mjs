@@ -32739,6 +32739,70 @@ if (on) try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
+// THE FRAME A COMBAT LOG WAS PLAYED AT is not in it: combatlog.mjs writes a
+// skill's start as the Skill state and nothing as the Free state before it,
+// so verify never reads a frame off a log. Its line said the window held "0
+// Free states before an action, too few to read its own" - as if a longer
+// fight would do - and the --fps help that verify "prices a window at the
+// frame its capture ran at". And a rate a saved build carried (--import or
+// --build of an envelope, which commonSetup prices at) was printed, and
+// recorded in --json, as "the default".
+group('cli verify reads a combat log: the frame it was played at is not in it, and the rate priced says where it came from - --fps, a saved build, or the default');
+if (on) try {
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const ex = (p) => fileURLToPath(new URL(`../docs/examples/${p}`, import.meta.url));
+  const LOG = ex('combat-log.jsonl');
+  const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 180_000 });
+  const tail = (r) => (r.stderr || r.stdout || '').trim().split('\n').slice(-3).join(' | ');
+  const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+  const frameLine = (r) => (r.stdout ?? '').split('\n').find((x) => x.startsWith('frame: ')) ?? '';
+  const dir = mkdtempSync(join(tmpdir(), 'bench-cli-verify-frame-'));
+  try {
+    const text = bench('verify', '--capture', LOG, '--import', ex('sheet-warrior.json'));
+    const json = asJson(bench('verify', '--capture', LOG, '--import', ex('sheet-warrior.json'), '--json'));
+    ok('premise: the log holds no Free state, in the window or the sitting', json?.frame?.seen?.n === 0 && json.frame.seen.sitting?.n === 0, JSON.stringify(json?.frame));
+    ok('a combat log is priced at the default and says why its own frame is not read, and how to give one',
+      /^frame: 60 a second priced \(the default\), .*; a combat log holds no Free state before an action \(it records when a skill starts, not the state before it\), so the frame it was played at cannot be read from it - --fps <the rate you play at> prices yours$/.test(frameLine(text)),
+      frameLine(text));
+    ok('...and never that the window was too short to read it', !/too few to read its own/.test(text.stdout) && json?.frame?.fps === 60 && json.frame.from === 'default', frameLine(text));
+    const given = bench('verify', '--capture', LOG, '--import', ex('sheet-warrior.json'), '--fps', '144');
+    const givenJ = asJson(bench('verify', '--capture', LOG, '--import', ex('sheet-warrior.json'), '--fps', '144', '--json'));
+    ok('--fps names it: "given", the log still said to hold none, and no --fps offered',
+      /^frame: 144 a second priced \(given\), .*a combat log holds no Free state/.test(frameLine(given)) && !/--fps <the rate you play at>/.test(frameLine(given))
+        && givenJ?.frame?.fps === 144 && givenJ.frame.from === 'given', frameLine(given));
+
+    // A build saved at a rate: the envelope `bench optimize --json` writes,
+    // its rate set apart from the default (60) both ways.
+    const saveAt = (fps) => {
+      const p = join(dir, `warrior-${fps}.json`);
+      const r = bench('optimize', '--import', ex('sheet-warrior.json'), '--fps', String(fps), '--restarts', '1', '--lookahead', '0', '--json', p);
+      let env = null; try { env = JSON.parse(readFileSync(p, 'utf8')); } catch { env = null; }
+      return { p, r, env };
+    };
+    const at120 = saveAt(120);
+    ok('premise: an envelope written at --fps 120 records it', at120.r.status === 0 && at120.env?.fps === 120, tail(at120.r));
+    const saved = bench('verify', '--capture', LOG, '--import', at120.p);
+    const savedJ = asJson(bench('verify', '--capture', LOG, '--import', at120.p, '--json'));
+    ok('a saved build\'s rate is priced and named as the rate that file was saved at, not as the default',
+      /priced at 120 frames a second/.test(saved.stdout) && frameLine(saved).startsWith(`frame: 120 a second priced (the rate ${at120.p} was saved at), `)
+        && !/\(the default\)/.test(frameLine(saved)) && savedJ?.frame?.fps === 120 && savedJ.frame.from === 'saved', frameLine(saved));
+    ok('...and the line does not offer --fps for a rate a file set', !/--fps <the rate you play at>/.test(frameLine(saved)), frameLine(saved));
+    const over = asJson(bench('verify', '--capture', LOG, '--import', at120.p, '--fps', '60', '--json'));
+    ok('...while a typed --fps still wins, and is "given"', over?.frame?.fps === 60 && over.frame.from === 'given', JSON.stringify(over?.frame));
+    const at0 = saveAt(0);
+    const zero = bench('verify', '--capture', LOG, '--import', at0.p);
+    ok('a build saved at --fps 0 says the file set the authored clock, not a --fps nobody typed',
+      at0.env?.fps === 0 && frameLine(zero).startsWith(`frame: none priced (${at0.p} was saved at --fps 0: the authored clock alone); `), frameLine(zero));
+
+    // The help says what verify reads a frame off.
+    const help = bench('--help').stdout.replace(/\s+/g, ' ');
+    const fpsHelp = help.slice(help.indexOf('--fps <n>'), help.indexOf('--build <file.json>'));
+    ok('the --fps help says verify reads the frame off a probe window and a combat log carries none',
+      /bench verify prices a bench-probe window at the frame its own rows show; a combat log records none, so give --fps there/.test(fpsHelp)
+        && !/prices a window at the frame its capture ran at/.test(help), fpsHelp);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); }
+
 // What the review of the combat-log path through verify found, held: a modkit
 // dump given by --import beside a log of its own character was refused for
 // want of a class the log names; a header that says Heroic over the training
