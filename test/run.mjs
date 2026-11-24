@@ -3221,7 +3221,8 @@ if (on) try {
     const r = { [root.skill]: 1 };
     const fill = (tier, pts) => {
       let left = pts;
-      for (const n of tree.nodes.filter((x) => x.tier === tier && x.branch === 'Left')) {
+      // The root's own tree: a tier counts the points of its tree alone.
+      for (const n of tree.trees[0].nodes.filter((x) => x.tier === tier && x.branch === 'Left')) {
         const cap = sk.get(n.skill)?.props?.talent?.maxPoints ?? 1;
         const take = Math.min(cap, left);
         if (take > 0) { r[n.skill] = take; left -= take; }
@@ -3263,8 +3264,9 @@ if (on) try {
   const noRoot = build(1, 2, 0, false);
   delete noRoot[root.skill];
   ok('without the root, tier 2 is unreachable', check(noRoot) !== null, check(noRoot) ?? '');
-  ok('a branch holds exactly one tier-1 node',
-    tree.nodes.filter((n) => n.tier === 1 && n.branch === 'Left').length === 1);
+  ok('a branch holds exactly one tier-1 node, in every tree',
+    tree.trees.every((t) => t.nodes.filter((n) => n.tier === 1 && n.branch === 'Left').length === 1),
+    tree.trees.map((t) => `${t.name} ${t.nodes.filter((n) => n.tier === 1 && n.branch === 'Left').length}`).join(', '));
 
   // And the allocator obeys its own rule.
   for (const cls of ['Warrior', 'Rogue', 'Mage', 'Priest']) {
@@ -3275,6 +3277,258 @@ if (on) try {
     ok(`${cls}: with ranks and the real thresholds, the budget is fully used`,
       a.unspent === 0, `${a.spent} of ${a.budget}`);
   }
+} catch (e) { crashed(e); }
+
+// --- the talent rule is the client's ----------------------------------------
+// The points were a hand-written 16 "at the cap", and the trees one tree: at
+// the PTR's level 28 a character holds 19 points, and each class two trees.
+// The client says both (src/talents.mjs, "THE RULE"): getTotalTalentPoints is
+// the level less UnlockLevel_Talents plus one, and checkTalentsValidity takes
+// a whole allocation as one pool over every tree, a tree open while its root
+// holds a point, every tier counted inside its own tree, and no node whose
+// release gate checkStatus refuses. The oracle below is that function,
+// transcribed again here from its listing - not the bench's code - and the
+// shapes nobody has seen yet (a third tree, a gate) are made from the
+// installed data, so none of it waits for a build that has them.
+group('the talent points are the client\'s at every level, one pool spans every tree, a tree opens by its root, and a node behind a shut release gate is refused');
+if (on) try {
+  const engine = createEngine({ quiet: true });
+  const T = engine.talents;
+  const { talentRules } = await import('../src/talents.mjs');
+  const unlock = cdb.constant('UnlockLevel_Talents');
+  const cap = Math.floor(cdb.constant('MaxLevel'));
+
+  // checkTalentsValidity (HeroSpecialization.hx:371-410, read on build
+  // 26790459), on a map of points by node with no 0 in it - a sigil's node is
+  // not in the client's map. checkStatus by name: no gate or Release passes,
+  // Disabled and Development do not, and Beta not on the live branch.
+  const clientAccepts = (data, unit, map, level) => {
+    const units = data.byId('unit'), skills = data.byId('skill');
+    const branches = data.enumValues('unit@talentTrees@talents', 'branch');
+    const types = data.enumValues('skill', 'type');
+    const thr = data.constantFloats('Talents_TierThresholds');
+    const statusNames = /^5:(.*)$/.exec(data.sheets.get('types@props')?.columns.find((c) => c.name === 'releaseStatus')?.typeStr ?? '')?.[1].split(',') ?? [];
+    const gateOpen = (sk) => sk?.props?.talent?.feature == null || statusNames[sk.props.talent.feature] === 'Release';
+    const entries = Object.entries(map).filter(([, p]) => p !== 0);
+    if (!entries.length) return true;
+    if (level < data.constant('UnlockLevel_Talents')) return false;
+    const open = (units.get(unit)?.talentTrees ?? []).filter((t) => (map[t.root] ?? 0) > 0);
+    if (!open.length) return false;
+    let total = 0;
+    for (const [tid, p] of entries) {
+      total += p;
+      const sk = skills.get(tid);
+      if (p < 0 || types[sk?.type] !== 'Talent' || sk?.texts?.name == null) return false;
+      if ((sk.props?.talent == null ? 1 : sk.props.talent.maxPoints) < p) return false;
+      if (!gateOpen(sk)) return false;
+      const tree = open.find((t) => (t.talents ?? []).some((x) => x.skill === tid));
+      if (!tree) return false;
+      const def = tree.talents.find((x) => x.skill === tid);
+      const br = (x) => branches[x.branch ?? 0];
+      const below = tree.talents.filter((x) => (br(def) === 'Root' || br(x) === 'Root' || br(x) === br(def)) && x.tier < def.tier)
+        .reduce((s, x) => s + (map[x.skill] ?? 0), 0);
+      if (below < (def.tier < thr.length ? thr[def.tier] : 0)) return false;
+    }
+    return total <= level - data.constant('UnlockLevel_Talents') + 1;
+  };
+
+  // 1. The points: none before the unlock level, one there, one more a level.
+  const off = [];
+  for (let lv = 1; lv <= cap + 2; lv++) if (T.pointsAt(lv) !== (lv < unlock ? 0 : lv - unlock + 1)) off.push(`${lv}:${T.pointsAt(lv)}`);
+  ok('every level holds level - UnlockLevel_Talents + 1 points, and none before the unlock level', off.length === 0, off.join(' '));
+  ok('16 at level 25: the root and the 15 unspent the talent pane of a level-25 Warrior showed (GROUND-TRUTH, 2026-08-02)',
+    unlock !== 10 || T.pointsAt(25) === 16, `UnlockLevel_Talents ${unlock}, ${T.pointsAt(25)} at 25`);
+  ok(`at the cap, level ${cap}, ${T.pointsAt(cap)} - the figure bench talents and the UI print`, T.pointsAtCap === T.pointsAt(cap) && T.pointsAt(cap) === cap - unlock + 1,
+    `${T.pointsAtCap} / ${T.pointsAt(cap)}`);
+  ok('--talent-points is a what-if the caller asked for, and overrides', T.pointsAt(25, 3) === 3 && T.pointsAt(5, 7) === 7);
+
+  // 2. Every class, the walk at four levels: what the client accepts, and
+  //    one level lower its points are one too many.
+  for (const c of engine.cat.classes) {
+    for (const lv of [unlock, unlock + 5, 25, cap]) {
+      const a = T.suggest(c.unit, { level: lv });
+      ok(`${c.unit} at ${lv}: the walk spends at most the level's ${T.pointsAt(lv)} points, on an allocation the client accepts`,
+        a.budget === T.pointsAt(lv) && a.spent <= a.budget && clientAccepts(cdb, c.unit, a.ranks, lv) && T.illegalAllocation(c.unit, a.ranks, { level: lv }) === null,
+        `${a.spent}/${a.budget}: ${JSON.stringify(a.ranks)}`);
+    }
+    const full = T.suggest(c.unit, { level: cap });
+    if (full.spent === full.budget && full.spent > 0) {
+      const why = T.illegalAllocation(c.unit, full.ranks, { level: cap - 1 });
+      ok(`${c.unit}: the same ${full.spent} points a level below the cap are one too many, and the sentence says so`,
+        why === `${full.spent} points allocated but only ${full.spent - 1} available` && !clientAccepts(cdb, c.unit, full.ranks, cap - 1), String(why));
+    }
+  }
+
+  // 3. The bench's verdict is the client's on allocations nobody chose: the
+  //    trees of the installed data, ranks drawn at random - across trees,
+  //    over caps, without roots - each judged by both.
+  let seed = 0x5eed;
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) >>> 0; return seed % n; };
+  const disagree = [];
+  let accepted = 0, tried = 0;
+  for (const c of engine.cat.classes) {
+    const nodes = T.treeFor(c.unit).nodes;
+    for (let i = 0; i < 300; i++) {
+      const map = {};
+      // Roots more often than their share: an allocation with none is refused whatever else.
+      for (const t of T.treeFor(c.unit).trees) if (rnd(3)) map[t.root] = 1;
+      for (let k = rnd(12); k > 0; k--) map[nodes[rnd(nodes.length)].skill] = 1 + rnd(3);
+      const lv = unlock + rnd(cap - unlock + 3);
+      const client = clientAccepts(cdb, c.unit, map, lv);
+      const bench = T.illegalAllocation(c.unit, map, { level: lv }) === null;
+      tried++;
+      if (client) accepted++;
+      if (client !== bench) disagree.push(`${c.unit} L${lv} ${JSON.stringify(map)}: client ${client}, bench ${bench}`);
+    }
+  }
+  ok(`on ${tried} drawn allocations the bench and the client agree on every one`, disagree.length === 0, disagree.slice(0, 3).join(' | '));
+  ok('premise: the draw holds allocations both accept and both refuse', accepted > 20 && accepted < tried - 20, `${accepted} of ${tried} accepted`);
+
+  // 4. Shapes the installed data may not have: the Warrior given three trees
+  //    - its first, a copy of it under new ids, and another copy whose root
+  //    sits behind a Development gate. Nothing in the rule names a count.
+  const raw = JSON.parse(JSON.stringify(cdb.raw));
+  const sheetOf = (name) => raw.sheets.find((s) => s.name === name);
+  const talentCols = sheetOf('skill@props@talent')?.columns;
+  if (talentCols && !talentCols.some((c) => c.name === 'feature')) talentCols.push({ name: 'feature', structRef: 'types@props@releaseStatus', opt: true });
+  const statuses = /^5:(.*)$/.exec(sheetOf('types@props')?.columns.find((c) => c.name === 'releaseStatus')?.typeStr ?? '')?.[1].split(',') ?? [];
+  const war = sheetOf('unit').lines.find((u) => u.id === 'Warrior');
+  const first = war.talentTrees[0];
+  const copyTree = (tag, feature) => {
+    const id = (s) => `Synthetic_${tag}_${s}`;
+    for (const x of first.talents) {
+      const row = JSON.parse(JSON.stringify(sheetOf('skill').lines.find((s) => s.id === x.skill)));
+      row.id = id(x.skill);
+      row.props ??= {};
+      row.props.talent = { ...(row.props.talent ?? { maxPoints: 1 }) };
+      delete row.props.talent.feature;
+      if (feature != null && x.skill === first.root) row.props.talent.feature = feature;
+      sheetOf('skill').lines.push(row);
+    }
+    return { root: id(first.root), desc: '', talents: first.talents.map((x) => ({ ...x, skill: id(x.skill) })) };
+  };
+  war.talentTrees = [first, copyTree('B', null), copyTree('C', statuses.indexOf('Development'))];
+  const synth = new Cdb(raw, { ...cdb.meta });
+  const R = talentRules(synth);
+  const tree = R.treeFor('Warrior');
+  const [t1, t2, t3] = tree.trees;
+  const at = (t, tier, branch) => t.nodes.find((n) => n.tier === tier && (tier === 0 || n.branch === branch));
+  const judge = (map, lv = cap) => ({ bench: R.illegalAllocation('Warrior', map, { level: lv }), client: clientAccepts(synth, 'Warrior', map, lv) });
+  ok('premise: three trees of 22 nodes each, every node in one', tree.trees.length === 3 && tree.trees.every((t) => t.nodes.length === first.talents.length)
+    && new Set(tree.nodes.map((n) => n.skill)).size === tree.nodes.length, tree.trees.map((t) => t.nodes.length).join(','));
+  const lone = judge({ [at(t1, 0).skill]: 1, [at(t2, 1, 'Left').skill]: 1 });
+  ok('a node of a tree whose root holds no point is refused, and the sentence names the root that opens it',
+    !lone.client && /is in a tree no point has opened - a tree opens with a point in its root, /.test(lone.bench ?? '') && lone.bench.includes(t2.name), lone.bench);
+  const crossed = judge({ [at(t1, 0).skill]: 1, [at(t1, 1, 'Left').skill]: 1, [at(t2, 0).skill]: 1,
+    [at(t2, 2, 'Left').skill]: 1 });
+  ok('a tier counts the points of its own tree only: tree one\'s tier-1 point opens nothing in tree two',
+    !crossed.client && /is tier 2 and needs 2 points at lower tiers in Left, but only 1 are there/.test(crossed.bench ?? ''), crossed.bench);
+  const both = judge({ [at(t1, 0).skill]: 1, [at(t1, 1, 'Left').skill]: 1, [at(t2, 0).skill]: 1, [at(t2, 1, 'Left').skill]: 1 });
+  ok('two trees open at once, each by its own root, is an allocation the client takes', both.client && both.bench === null, both.bench);
+  const gated = judge({ [at(t3, 0).skill]: 1 });
+  ok('a root behind a release gate the client refuses cannot be taken, and says why', !gated.client
+    && /cannot be taken on this build: its release gate props\.talent\.feature is Development, which the client's checkStatus refuses/.test(gated.bench ?? ''), gated.bench);
+  ok('...the tree it opens is shut, by the root\'s gate', t3.gate.open === false && t1.gate.open === true && t2.gate.open === true);
+  // One pool: points in two trees add up against the one budget.
+  const pool = { [at(t1, 0).skill]: 1, [at(t2, 0).skill]: 1 };
+  ok('the points of every tree are one pool: two roots are two of the level\'s points', judge(pool, unlock + 1).bench === null
+    && judge(pool, unlock).bench === '2 points allocated but only 1 available' && !judge(pool, unlock).client, judge(pool, unlock).bench);
+  // The walk on the shape, asked to want the two copies above all: it opens
+  // the second tree with a point in its root like any other point, keeps to
+  // the client's rule at every level, and never enters the shut one.
+  const { buildTalentPlan } = await import('../src/talents.mjs');
+  const TP = buildTalentPlan(synth, engine.ctx, engine.cat, engine.combat, engine.plan);
+  const inB = new Set(t2.nodes.map((n) => n.skill)), inC = new Set(t3.nodes.map((n) => n.skill));
+  const want = (id) => (inB.has(id) || inC.has(id) ? 100 : 0);
+  for (const lv of [unlock, 25, cap]) {
+    const a = TP.suggest('Warrior', { level: lv, value: want });
+    const held = Object.keys(a.ranks);
+    ok(`at ${lv}, wanted there, the second tree is opened by its root and the shut one is never entered - and the client takes it`,
+      a.ranks[t2.root] === 1 && held.some((id) => inB.has(id)) && !held.some((id) => inC.has(id))
+        && clientAccepts(synth, 'Warrior', a.ranks, lv) && TP.illegalAllocation('Warrior', a.ranks, { level: lv }) === null,
+      `${a.spent}/${a.budget}: ${held.join(', ')}`);
+  }
+  // A node a session has to hold (`must`): reached by the fewest points the
+  // client allows - a tier-4 node takes its threshold below it and itself,
+  // so it is held from the level that gives that many, and not one before.
+  const t4 = T.treeFor('Warrior').trees[0].nodes.find((n) => n.tier === 4);
+  const fewest = T.thresholds[4] + 1;
+  const reach = T.suggest('Warrior', { level: unlock + fewest - 1, must: [t4.skill] });
+  const short = T.suggest('Warrior', { level: unlock + fewest - 2, must: [t4.skill] });
+  ok(`a node the caller must hold is held from the level that gives the ${fewest} points it takes, on an allocation the client accepts`,
+    reach.ranks[t4.skill] === 1 && reach.spent === fewest && reach.unmet.length === 0 && clientAccepts(cdb, 'Warrior', reach.ranks, unlock + fewest - 1),
+    `${reach.spent}/${reach.budget}: ${JSON.stringify(reach.ranks)}`);
+  ok('...and a level before, it is said unmet and nothing is spent toward it', !short.ranks[t4.skill]
+    && JSON.stringify(short.unmet) === JSON.stringify([{ id: t4.skill, why: `the ${fewest - 1} points do not reach it` }])
+    && clientAccepts(cdb, 'Warrior', short.ranks, unlock + fewest - 2), JSON.stringify(short.unmet));
+  const behind = TP.suggest('Warrior', { level: cap, must: [at(t3, 1, 'Left').skill] });
+  ok('...as is one in a tree whose root a release gate shuts, with the gate\'s reason', behind.unmet.length === 1
+    && /its tree's root .+ cannot be taken: its release gate props\.talent\.feature is Development/.test(behind.unmet[0].why)
+    && !Object.keys(behind.ranks).some((id) => inC.has(id)), JSON.stringify(behind.unmet));
+
+  // 5. What the search finally keeps - the walk, the point-moving ascent,
+  //    the objective's re-allocation and the hand-back - is an allocation
+  //    the client takes: every class at the cap, its first main hand held.
+  for (const c of engine.cat.classes) {
+    const w = engine.cat.candidates('Slot_Weapon1', { aptitude: c.aptitude, charLevel: cap })[0];
+    const l = emptyLoadout(engine.cat, c.unit, cap);
+    l.gear.Slot_Weapon1 = { item: w.item.id, rarity: w.rarity, stars: 3, level: cap };
+    engine.plan.pruneSelection(l);
+    const res = optimize(engine, { loadout: l, goal: 'dps', target: engine.combat.foe('boss', cap), rank: 3, restarts: 1,
+      pinnedGear: new Set(engine.cat.combatSlots().map((s) => s.id)) });
+    const granted = new Set(res.talentAlloc?.granted ?? []);
+    const paid = Object.fromEntries(Object.entries(res.loadout.talents ?? {}).filter(([id]) => !granted.has(id)));
+    ok(`${c.unit}: the search's tree at the cap is one the client takes, within the level's ${T.pointsAt(cap)} points`,
+      clientAccepts(cdb, c.unit, paid, cap) && res.talentAlloc?.budget === T.pointsAt(cap) && res.talentAlloc.spent <= res.talentAlloc.budget,
+      `${res.talentAlloc?.spent}/${res.talentAlloc?.budget}: ${JSON.stringify(res.loadout.talents)}`);
+  }
+} catch (e) { crashed(e); }
+
+// --- the talent rule is the body it was read from ----------------------------
+// src/talents.mjs transcribes five functions of the client ("THE RULE"). The
+// citations put them in the drift scan, but a body is compared there only
+// against what an --accept recorded, and these were read on a build no
+// acceptance recorded (26790459). So the shapes read are held here - drift's
+// bodyShape, which names callees, fields and constants instead of numbering
+// them, so a function that only moved keeps its shape (getTotalTalentPoints
+// is the same on 24452851, 25632706 and 26790459). A body that is not one of
+// these is a rule nobody has read yet: re-read it and the transcription, and
+// only then the shape here.
+group('the talent rule, pinned in the bytecode it was read from: the points, the whole-allocation check, the one-point edit, the level gate and the release gate');
+if (on) try {
+  const { readHlb, disasm } = await import('../src/lib/hl.mjs');
+  const { findBoot } = await import('../src/lib/game.mjs');
+  const code = readHlb(findBoot([]));
+  const findexOf = (name) => [...code.fnNames].find(([, n]) => n === name)?.[0] ?? null;
+  const READ = {
+    'st.player.HeroSpecialization.getTotalTalentPoints': '6a737e344605',
+    'st.player.HeroSpecialization.checkTalentsValidity': '88d391094bef',
+    'st.player.HeroSpecialization.implSetTalentRank': '47b32be4f430',
+    'st.player.HeroSpecialization.canHaveTalents': 'a7eabfde9638',
+    '$HData.checkStatus': '5faf7cd128ae',
+  };
+  for (const [name, shape] of Object.entries(READ)) {
+    const fx = findexOf(name);
+    const got = fx == null ? null : drift.bodyShape(code, fx)?.shape;
+    ok(`${name} is the body src/talents.mjs transcribes`, got === shape,
+      fx == null ? 'not in this hlboot.dat - the rule has to be found again' : `its shape is ${got}, the one read was ${shape} - re-read it before trusting the talent rule`);
+  }
+  // ...and what the points rest on, said by the ops: the level, less
+  // Const.Hero.UnlockLevel_Talents, plus one.
+  const total = findexOf('st.player.HeroSpecialization.getTotalTalentPoints') != null
+    ? disasm(code, findexOf('st.player.HeroSpecialization.getTotalTalentPoints')) : '';
+  const lv = /(r\d+) = ent\.Unit\.get_level@\d+\(r\d+\)/.exec(total)?.[1];
+  const un = /(r\d+) = r\d+\.UnlockLevel_Talents ;/.exec(total)?.[1];
+  ok('getTotalTalentPoints is the level, less UnlockLevel_Talents, plus one', !!lv && !!un
+    && new RegExp(`${lv} = ${lv} - ${un} ;`).test(total) && new RegExp(`(r\\d+) = 1 ;[^\\n]*\\n[^\\n]*${lv} = ${lv} \\+ \\1 ;`).test(total)
+    && new RegExp(`ret ${lv} ;`).test(total), total);
+  // ...and the check asks the level gate, the points and the release gate,
+  // and reads the trees, their roots and the thresholds itself.
+  const check = findexOf('st.player.HeroSpecialization.checkTalentsValidity') != null
+    ? disasm(code, findexOf('st.player.HeroSpecialization.checkTalentsValidity')) : '';
+  ok('checkTalentsValidity asks canHaveTalents, getTotalTalentPoints and $HData.checkStatus, and reads talentTrees, root, feature, maxPoints and Talents_TierThresholds',
+    ['canHaveTalents@', 'getTotalTalentPoints@', '$HData.checkStatus@', '.talentTrees', '.root', '.feature', '.maxPoints', '.Talents_TierThresholds']
+      .every((s) => check.includes(s)), check.slice(0, 400));
 } catch (e) { crashed(e); }
 
 // --- against a real character sheet ----------------------------------------
@@ -31923,6 +32177,40 @@ if (on) try {
   // THE GUARANTEE, on every fixture above.
   const broken = fixtures.map((r, i) => ({ i, ...sheetAccepted(engine, r) })).filter((x) => !x.same || x.illegal);
   ok(`every one of the ${fixtures.length} fixtures above reads to a build sanitizeLoadout leaves as is and the game accepts`, fixtures.length > 20 && broken.length === 0, JSON.stringify(broken));
+} catch (e) { crashed(e); }
+
+// A character at the cap holds the points its level gives - 19 at the PTR's
+// 28, where the bench used to allow 16 at any level and dropped a real
+// level-28 Warrior's talents whole. The block is still dropped whole when it
+// holds more than the level gives, with the budget's sentence.
+group('character sheet import: a character keeps the talent points its level gives, at the cap too, and one point past them drops the block with the budget\'s sentence');
+if (on) try {
+  const engine = createEngine({ quiet: true });
+  const { readSheet } = sheetLib;
+  const T = engine.talents;
+  const cap = Math.floor(engine.ctx.consts.maxLevel);
+  const sheet = (level, talents) => ({ format: 'farever-character-sheet', version: 1, character: { class: 'Warrior', level }, gear: {}, talents });
+  const spentIn = (r) => Object.values(r.loadout.talents).reduce((a, b) => a + b, 0);
+  const walk = T.suggest('Warrior', { level: cap });
+  ok(`premise: the walk spends the ${T.pointsAt(cap)} points level ${cap} gives`, walk.spent === T.pointsAt(cap), `${walk.spent}/${walk.budget}`);
+  const atCap = readSheet(engine, sheet(cap, walk.ranks));
+  ok(`a level-${cap} sheet holding ${walk.spent} points keeps them all`, atCap.pins.talents === true && !atCap.dropped.some((d) => d.field === 'talents')
+    && spentIn(atCap) === walk.spent, JSON.stringify(atCap.dropped));
+  const below = readSheet(engine, sheet(cap - 1, walk.ranks));
+  ok(`...one level lower the same block is dropped whole: ${walk.spent} points, ${walk.spent - 1} given`, below.pins.talents === false
+    && below.dropped.some((d) => d.field === 'talents' && d.why === `${walk.spent} points allocated but only ${walk.spent - 1} available - the talents block is dropped whole, since part of a tree would be priced as if it were all of it`),
+    JSON.stringify(below.dropped));
+  // The CLI says the same of the file.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-talents-cap-'));
+  try {
+    const file = join(dir, 'warrior-cap.json');
+    writeFileSync(file, JSON.stringify(sheet(cap, walk.ranks)));
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'import', file],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
+    ok(`bench import of the level-${cap} sheet reports its ${walk.spent} talent points and drops none`, run.status === 0
+      && new RegExp(`${walk.spent} talent points in \\d+ nodes`).test(run.stdout) && !/Dropped talents|talents block is dropped/.test(run.stdout + run.stderr),
+      (run.stdout + run.stderr).split('\n').filter((x) => /talent/i.test(x)).join(' | '));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 } catch (e) { crashed(e); }
 
 group('character sheet import: pins, the round trip, and the report');

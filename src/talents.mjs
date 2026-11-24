@@ -16,8 +16,13 @@
 // a 16-point build can reach tier 4 in one branch (8 spent) with 8 left over,
 // or spread across two.
 //
-// A DemonSigil grants one tier-4 talent outright: 16 points PLUS that node
-// already slotted. Confirmed in game - it costs no point, and no point may be
+// A class may hold more than one tree (build 26790459 gave each class a
+// second). The points, the thresholds and the way in are the client's own
+// rule, read from its bytecode - see "THE RULE" at `talentRules` below - and
+// that rule is per tree, for any number of them.
+//
+// A DemonSigil grants one tier-4 talent outright: the level's points PLUS that
+// node already slotted. Confirmed in game - it costs no point, and no point may be
 // spent on that talent afterwards even where the thresholds would allow it,
 // because it is already yours. Whether it counts toward its branch's
 // thresholds is untestable today: it is always a tier-4 node and there is no
@@ -75,26 +80,183 @@
 //     without saying so in the output.
 // ---------------------------------------------------------------------------
 
-export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
+import { releaseStatusOpens } from './sources.mjs';
+
+// ---------------------------------------------------------------------------
+// THE RULE is the client's, transcribed from its bytecode and cited by name,
+// so the drift scan re-checks every function below at each patch and the
+// suite holds their bodies to the ones read here ("the talent rule, pinned in
+// the bytecode it was read from"). Read on build 26790459.
+//
+//   POINTS  st.player.HeroSpecialization.getTotalTalentPoints@9675 is
+//           `hero.get_level() - Const.Hero.UnlockLevel_Talents + 1`: 16 at
+//           level 25, which is the figure the talent pane shows there
+//           (GROUND-TRUTH), and 19 at 28. One pool for every tree. The body
+//           is the same on 24452851 and 25632706, so the 16 this file used to
+//           hold as an observation was always this rule at level 25.
+//
+//   AN ALLOCATION  st.player.HeroSpecialization.checkTalentsValidity@9673 is
+//           what setTalents holds a whole allocation to - a map of points by
+//           node, with no 0 in it (implSetTalentRank's closure removes a node
+//           taken down to 0):
+//             * an empty one is legal; any other needs the level to have
+//               reached UnlockLevel_Talents (HeroSpecialization.canHaveTalents@9667);
+//             * a tree is OPEN when its root holds a point, and none open is
+//               refused;
+//             * each node: a row of type Talent that has a name, at most
+//               props.talent.maxPoints points (1 when the row has no
+//               props.talent), its release gate props.talent.feature passing
+//               $HData.checkStatus@23008, in an OPEN tree (the first that
+//               holds it), and Talents_TierThresholds[its tier] points at
+//               LOWER tiers of THAT tree, counting the nodes of its own branch
+//               and of the Root branch (a Root-branch node counts all of its
+//               tree);
+//             * every node's points, summed over every tree, at most POINTS.
+//           Nothing in it refuses a second open tree. Build 25632706's
+//           implSetTalentRank refused a node outside the one tree whose root
+//           held a point; this build's HeroSpecialization.implSetTalentRank@9669,
+//           the one-point edit, dropped that and holds each point to the same
+//           thresholds, tree by tree, and to the same gate.
+//
+// The constants are the data's, read at run time; the rule's use of them is
+// what the citations watch. A sigil's node is granted, not spent: it is not
+// in the client's map (see DemonSigil above).
+// ---------------------------------------------------------------------------
+
+// The constants the rule reads, and what moves with each - the work item of
+// a constant that changed names them (drift.mjs). The rule itself reads them
+// at run time, so a new value is absorbed with no code.
+export const TALENT_CONSTANTS = {
+  UnlockLevel_Talents: 'the level talents unlock at, and the talent points at every level (level - UnlockLevel_Talents + 1)',
+  Talents_TierThresholds: 'the points every tier of every talent tree needs at the tiers below it',
+  MaxLevel: 'the talent points at the cap, the level the bench prices by default',
+};
+
+// A talent's release gate, by status NAME. The column borrows its enum
+// (`structRef: types@props@releaseStatus`), so the names come from the column
+// that defines it, the way sources.mjs reads a merchant's gate - and the
+// verdict is the one table that reads $HData.checkStatus (sources.mjs
+// releaseStatusOpens).
+function gateNames(cdb) {
+  const col = cdb.sheets.get('skill@props@talent')?.columns?.find((c) => c.name === 'feature');
+  if (!col) return { names: null, why: 'this data.cdb has no props.talent.feature column' };
+  let def = col;
+  if (col.structRef) {
+    const at = col.structRef.lastIndexOf('@');
+    def = cdb.sheets.get(col.structRef.slice(0, at))?.columns?.find((c) => c.name === col.structRef.slice(at + 1)) ?? null;
+    if (!def) return { names: null, why: `props.talent.feature borrows ${col.structRef}, which this data.cdb does not define` };
+  }
+  const m = /^5:(.*)$/.exec(String(def.typeStr ?? ''));
+  return m ? { names: m[1].split(',') } : { names: null, why: `props.talent.feature is not an enum in this data.cdb (typeStr ${def.typeStr ?? 'none'})` };
+}
+
+/**
+ * The trees of every class and each node's release gate, out of the data
+ * alone and needing no constant: what the fingerprint records (drift.mjs
+ * talentTreesOf), and what `talentRules` holds an allocation against.
+ */
+export function talentTreeReader(cdb) {
   const skills = cdb.byId('skill');
   const units = cdb.byId('unit');
+  let branchNames = null;
+  try { branchNames = cdb.enumValues('unit@talentTrees@talents', 'branch'); } catch { /* not an enum: no branch has a name */ }
+  const gates = gateNames(cdb);
+
+  // The points one node holds at most: props.talent.maxPoints, 1 when the row
+  // has no props.talent at all, as the client reads it. (A props.talent with
+  // no maxPoints is a shape no row has; the fingerprint records the cap as
+  // "-" then, so one that appears is a talent-moved work item.)
+  const maxPointsOf = (skillId) => {
+    const t = skills.get(skillId)?.props?.talent;
+    return t == null ? 1 : (t.maxPoints ?? 1);
+  };
+
+  // What a node's release gate says: open (no gate, or a status checkStatus
+  // passes), shut, or NOT JUDGED (null) - a status the function was not read
+  // for, or a value its column does not name. Not judged refuses nothing
+  // here, as sources.mjs withholds nothing it cannot judge; the search never
+  // offers such a node (`suggest`), and `bench talents` names it.
+  const gateCache = new Map();
+  function gateOf(skillId) {
+    let g = gateCache.get(skillId);
+    if (g) return g;
+    const v = skills.get(skillId)?.props?.talent?.feature;
+    if (v == null) g = { open: true, status: null, value: null, why: null };
+    else {
+      const status = gates.names?.[v] ?? null;
+      const open = status == null ? null : releaseStatusOpens(status);
+      g = {
+        open, status, value: v,
+        why: open === false ? `its release gate props.talent.feature is ${status}, which the client's checkStatus refuses`
+          : open === true ? null
+            : status == null ? `its release gate props.talent.feature is ${v}, which ${gates.names ? `its column does not name (${gates.names.join(', ')})` : gates.why}`
+              : `its release gate props.talent.feature is ${status}, a status the client's checkStatus was not read for`,
+      };
+    }
+    gateCache.set(skillId, g);
+    return g;
+  }
+
+  // Every tree of a class, each with its own root and nodes, in the data's
+  // order (the order the client looks in), and the nodes of all of them
+  // together. A node carries its tree: its index, its root and the name the
+  // tree goes by (its root's).
+  const treeCache = new Map();
+  function treeFor(unitId) {
+    let t = treeCache.get(unitId);
+    if (t) return t;
+    const trees = [];
+    const nodes = [];
+    (units.get(unitId)?.talentTrees ?? []).forEach((tr, index) => {
+      const name = skills.get(tr.root)?.texts?.name ?? tr.root;
+      const own = (tr.talents ?? []).filter((x) => x?.skill).map((x) => ({
+        skill: x.skill,
+        tier: x.tier ?? 0,
+        branch: branchNames?.[x.branch ?? 0] ?? (branchNames ? 'Root' : String(x.branch ?? 0)),
+        branchIndex: x.branch ?? 0,
+        name: skills.get(x.skill)?.texts?.name ?? x.skill,
+        root: tr.root,
+        tree: index,
+        treeName: name,
+      }));
+      trees.push({ index, root: tr.root, name, desc: tr.desc ?? '', nodes: own, gate: gateOf(tr.root) });
+      nodes.push(...own);
+    });
+    const byId = new Map();
+    for (const n of nodes) if (!byId.has(n.skill)) byId.set(n.skill, n);
+    t = { trees, nodes, byId };
+    treeCache.set(unitId, t);
+    return t;
+  }
+
+  return { branchNames, maxPointsOf, gateOf, treeFor };
+}
+
+/**
+ * The talent rule, out of the data alone: no combat model, no plan - what
+ * `buildTalentPlan` builds its search on, and what anything that has to know
+ * whether a character could hold an allocation can ask (the session plans,
+ * the importers).
+ */
+export function talentRules(cdb) {
+  const skills = cdb.byId('skill');
+  const { maxPointsOf, gateOf, treeFor } = talentTreeReader(cdb);
   const branchNames = cdb.enumValues('unit@talentTrees@talents', 'branch');
   const thresholds = cdb.constantFloats('Talents_TierThresholds');
   const unlockLevel = cdb.constant('UnlockLevel_Talents');
+  const maxLevel = cdb.constant('MaxLevel');
+  let typeNames = null;
+  try { typeNames = cdb.enumValues('skill', 'type'); } catch { /* not an enum here: the type test is not made */ }
 
-  // Points available. The unlock level is declared; the rate is not, so the
-  // total is the one number that had to be told to us: 16 at the current cap,
-  // confirmed in game.
-  //
-  // Deliberately NOT interpolated for the levels in between. A half-built tree
-  // is not what anyone gears against, and a made-up rate would be a number this
-  // tool invented sitting in a column next to numbers it read. Below the unlock
-  // level you have none; at or above it you get the full allowance.
-  // `--talent-points` overrides if a partial build is what you want to see.
-  const DEFAULT_POINTS_AT_CAP = 16;
+  // POINTS, as getTotalTalentPoints counts them: the level reached, less the
+  // unlock level, plus one. The client asks only once canHaveTalents holds,
+  // so below the unlock level there are none; a level is whole (Unit.get_level
+  // is an int). `override` is --talent-points, a what-if the caller asked for.
   function pointsAt(level, override = null) {
     if (override != null) return override;
-    return level < unlockLevel ? 0 : DEFAULT_POINTS_AT_CAP;
+    const lv = Math.floor(Number(level));
+    if (!Number.isFinite(lv) || lv < unlockLevel) return 0;
+    return lv - unlockLevel + 1;
   }
 
   // Tier N opens when the points ALREADY SPENT AT LOWER TIERS reach
@@ -111,39 +273,119 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
   // that 8 points could not fit in a seven-node branch; that was wrong twice
   // over, because 48 of the 88 nodes hold two points, so a branch holds eleven.
   //
-  // The ROOT counts toward every branch. It has to: a tier-1 node is worth one
-  // point and every branch has exactly one, so tier 2 could never reach its
-  // threshold of 2 from same-branch points alone. Tier 1 needing "tier 0 to
-  // hold 1 point" says the same thing from the other side.
+  // The ROOT counts toward every branch of its own tree. It has to: a tier-1
+  // node is worth one point and every branch has exactly one, so tier 2 could
+  // never reach its threshold of 2 from same-branch points alone. Tier 1
+  // needing "tier 0 to hold 1 point" says the same thing from the other side.
+  // The client says it as a branch, not a tier: a node counts the nodes of
+  // its own branch and of the Root branch, inside its own tree.
   //
   // Checked against two real allocations that both open tier 4:
   //   1 - 1 - 2 - 4  (root, tier1, tier2, tier3) = 8
   //   1 - 1 - 3 - 3                              = 8
-  const tierThreshold = (tier) => (tier <= 0 ? 0 : (thresholds[tier] ?? 0));
-  // --- the tree -------------------------------------------------------------
-  const treeCache = new Map();
-  function treeFor(unitId) {
-    let t = treeCache.get(unitId);
-    if (t) return t;
-    const u = units.get(unitId);
-    const trees = u?.talentTrees ?? [];
-    const nodes = [];
-    for (const tr of trees) {
-      for (const x of tr.talents ?? []) {
-        nodes.push({
-          skill: x.skill,
-          tier: x.tier ?? 0,
-          branch: branchNames[x.branch ?? 0] ?? 'Root',
-          branchIndex: x.branch ?? 0,
-          name: skills.get(x.skill)?.texts?.name ?? x.skill,
-          root: tr.root,
-        });
+  //
+  // Past the end of the array a tier needs nothing, as the client reads it.
+  const tierThreshold = (tier) => (tier >= 0 && tier < thresholds.length ? thresholds[tier] : 0);
+  const rootBranch = (n) => n.branch === 'Root';
+  // The points checkTalentsValidity counts toward a node's tier: those at
+  // LOWER tiers of the node's own tree, in its branch or the Root branch (all
+  // of the tree's lower tiers, for a node of the Root branch).
+  function pointsBelow(tree, n, pointsOf) {
+    let have = 0;
+    for (const x of tree.trees[n.tree].nodes) {
+      if (x.tier >= n.tier) continue;
+      if (!rootBranch(n) && !rootBranch(x) && x.branch !== n.branch) continue;
+      have += pointsOf(x.skill);
+    }
+    return have;
+  }
+
+  /**
+   * Is this an allocation the client accepts? Returns null, or a sentence
+   * saying what is wrong. `ranks` is points by node; `granted` the nodes a
+   * DemonSigil hands over - a point spent on one is refused, and the grant is
+   * not part of the allocation; `points` the budget, POINTS at `level`
+   * unless the caller asks for another (--talent-points).
+   *
+   * The checks are checkTalentsValidity's. The budget is asked before the
+   * trees, where the client asks it last: the verdict is the same, and "19
+   * points allocated but only 16 available" is the sentence that helps.
+   */
+  function illegalAllocation(unitId, ranks, { level, points = null, granted = new Set() } = {}) {
+    const tree = treeFor(unitId);
+    const several = tree.trees.length > 1;
+    const label = (n) => (!several ? n.name
+      : n.skill === n.root ? `${n.name} (the ${n.treeName} tree's root)` : `${n.name} (in the ${n.treeName} tree)`);
+    const spentOn = new Map();
+    for (const [id, rank] of Object.entries(ranks ?? {})) {
+      if (rank === 0) continue;
+      if (granted.has(id)) {
+        if (rank > 1) return `${tree.byId.get(id)?.name ?? id} came from a sigil; no point may be spent on it`;
+        continue;
+      }
+      spentOn.set(id, rank);
+    }
+    if (!spentOn.size) return null;
+    if (level < unlockLevel) return `talents unlock at level ${unlockLevel}`;
+
+    const budget = points ?? pointsAt(level);
+    let spent = 0;
+    const held = [];
+    for (const [id, rank] of spentOn) {
+      const n = tree.byId.get(id);
+      if (!n) return `${id} is not in the ${unitId} tree${several ? 's' : ''}`;
+      const row = skills.get(id);
+      if (typeNames && typeNames[row?.type] !== 'Talent') {
+        return `${n.name} is not a talent - its row's type is ${typeNames[row?.type] ?? 'not set'}, and the client takes Talent rows only`;
+      }
+      if (row?.texts?.name == null) return `${id} has no name, and the client refuses a talent without one`;
+      if (!Number.isInteger(rank) || rank < 0) return `${n.name} holds ${JSON.stringify(rank)} points - a node holds a whole number of them`;
+      const cap = maxPointsOf(id);
+      if (rank > cap) return `${n.name} holds at most ${cap} point${cap === 1 ? '' : 's'}, not ${rank}`;
+      const g = gateOf(id);
+      if (g.open === false) return `${label(n)} cannot be taken on this build: ${g.why}`;
+      spent += rank;
+      held.push(n);
+    }
+    if (spent > budget) return `${spent} points allocated but only ${budget} available`;
+
+    // A node counts only inside an OPEN tree - one whose root holds a point -
+    // the first in the data's order that holds it. In tier order, so the
+    // sentence names the lowest node that fails.
+    const pointsOf = (id) => spentOn.get(id) ?? 0;
+    const open = tree.trees.filter((t) => pointsOf(t.root) > 0);
+    for (const h of held.sort((a, b) => a.tier - b.tier)) {
+      const t = open.find((x) => x.nodes.some((y) => y.skill === h.skill));
+      if (!t) {
+        return `${label(h)} is in a tree no point has opened - a tree opens with a point in its root, `
+          + `${tree.trees[h.tree].name}`;
+      }
+      const n = t.nodes.find((y) => y.skill === h.skill);
+      const need = tierThreshold(n.tier);
+      const have = pointsBelow(tree, n, pointsOf);
+      if (have < need) {
+        return `${label(n)} is tier ${n.tier} and needs ${need} points at lower tiers in ${n.branch}, `
+          + `but only ${have} are there`;
       }
     }
-    t = { nodes, byId: new Map(nodes.map((n) => [n.skill, n])), root: trees[0]?.root ?? null };
-    treeCache.set(unitId, t);
-    return t;
+    return null;
   }
+
+  return {
+    thresholds, unlockLevel, maxLevel, branchNames,
+    pointsAt, pointsAtCap: pointsAt(maxLevel),
+    maxPointsOf, gateOf, tierThreshold, pointsBelow, rootBranch,
+    treeFor, illegalAllocation,
+  };
+}
+
+export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
+  const skills = cdb.byId('skill');
+  const rules = talentRules(cdb);
+  const {
+    thresholds, unlockLevel, branchNames, pointsAt, maxPointsOf, gateOf, tierThreshold, pointsBelow,
+    rootBranch, treeFor, illegalAllocation,
+  } = rules;
 
   /**
    * What a node contributes AT A GIVEN RANK.
@@ -162,9 +404,6 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
    * castHoldStep charge levels, in a second place.
    */
   const valueCache = new Map();
-  function maxPointsOf(skillId) {
-    return skills.get(skillId)?.props?.talent?.maxPoints ?? 1;
-  }
   /**
    * `have` is the rest of the allocation, and it is not optional decoration:
    * four nodes across three trees do nothing at all unless another node is
@@ -454,55 +693,12 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     return { rank: next, value: readableValue(skillId, next), from: readableValue(skillId, currentRank) };
   }
 
-  /**
-   * Is this allocation legal? Returns null, or a sentence saying what is wrong.
-   * `granted` is the set of nodes handed over for free by a DemonSigil.
-   */
-  function illegalAllocation(unitId, ranks, { level, points, granted = new Set() }) {
-    const tree = treeFor(unitId);
-    const entries = Object.entries(ranks ?? {});
-    if (!entries.length) return null;
-    if (level < unlockLevel) return `talents unlock at level ${unlockLevel}`;
+  // `illegalAllocation` is the rule's (talentRules, above). A sigil grants its
+  // tier-4 OUTRIGHT - that is the entire value of the socket - so the grant
+  // neither needs its branch's threshold nor counts toward it: requiring
+  // eight Center points under a granted Infused Wound would refuse the exact
+  // build the sigil exists to enable.
 
-    let spent = 0;
-    for (const [id, rank] of entries) {
-      const n = tree.byId.get(id);
-      if (!n) return `${id} is not in the ${unitId} tree`;
-      const cap = maxPointsOf(id);
-      if (rank > cap) return `${n.name} holds at most ${cap} point${cap === 1 ? "" : "s"}, not ${rank}`;
-      if (granted.has(id) && rank > 1) return `${n.name} came from a sigil; no point may be spent on it`;
-      if (!granted.has(id)) spent += rank;
-    }
-    if (spent > points) return `${spent} points allocated but only ${points} available`;
-
-    // Thresholds are denominated in points in that branch, so replay the
-    // allocation point by point in tier order and check each one as it lands.
-    // The root's points count toward every branch, so they are tracked apart
-    // and added in rather than living in one branch's tally.
-    const perBranch = new Map();
-    let rootPoints = 0;
-    const cumulative = (b) => (perBranch.get(b) ?? 0) + rootPoints;
-    const inOrder = entries
-      .map(([id, rank]) => ({ n: tree.byId.get(id), rank, granted: granted.has(id) }))
-      .sort((a, b) => a.n.tier - b.n.tier);
-    for (const { n, rank, granted: free } of inOrder) {
-      // A sigil grants its tier-4 OUTRIGHT - that is the entire value of the
-      // socket. The grant neither needs the branch's threshold nor counts
-      // toward it, so it sits wholly outside the replay: requiring eight
-      // Center points under a granted Infused Wound would refuse the exact
-      // build the sigil exists to enable.
-      if (free) continue;
-      const have = cumulative(n.branchIndex);
-      const need = tierThreshold(n.tier);
-      if (n.tier > 0 && have < need) {
-        return `${n.name} is tier ${n.tier} and needs ${need} points at lower tiers in ${n.branch}, `
-          + `but only ${have} are there`;
-      }
-      if (n.tier === 0) rootPoints += rank;
-      else perBranch.set(n.branchIndex, (perBranch.get(n.branchIndex) ?? 0) + rank);
-    }
-    return null;
-  }
   /**
    * A greedy legal allocation over the nodes this model can score. Walks tiers
    * in order so thresholds are satisfiable, and stops when it runs out of
@@ -514,11 +710,19 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
    * reaches that value. Where it does not, the point bought nothing: the
    * search takes those back from the ranks it finally keeps (optimize.mjs,
    * "points that bought nothing are handed back").
+   *
+   * Every point is one the client's rule allows where it lands, tree by tree:
+   * a tree's nodes only once its root holds a point, a tier only on the
+   * points below it in that tree, and never a node behind a release gate the
+   * client refuses or this reader cannot judge.
+   *
+   * `must` is the nodes the caller needs held - a session that measures one -
+   * bought first, each by the fewest points that open it (see below); one
+   * that cannot be held comes back in `unmet`, with why.
    */
-  function suggest(unitId, { level, points = null, granted = new Set(), value = null } = {}) {
+  function suggest(unitId, { level, points = null, granted = new Set(), value = null, must = [] } = {}) {
     const tree = treeFor(unitId);
     const budget = pointsAt(level, points);
-    const perBranch = new Map();
     let spent = 0;
 
     // What a point is worth, at the rank it would buy. A node holding two
@@ -586,37 +790,41 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       return { score: value(id, atRank, ranks), heuristic };
     };
 
-    // An allocation is a rank per node, not a set of nodes. `perBranch` counts
-    // POINTS, which is what the thresholds are denominated in.
+    // An allocation is a rank per node, not a set of nodes, and the thresholds
+    // are denominated in POINTS - counted the client's way (`pointsBelow`),
+    // inside each node's own tree. A sigil's node is granted, not spent: it
+    // opens no tree and counts toward no threshold.
     const ranks = new Map();
     for (const id of granted) ranks.set(id, 1);
     const blind = [];
-
-    // The root's point counts toward every branch's threshold, so it is held
-    // separately and added in by `cumulative`.
-    let rootPoints = 0;
-    const cumulative = (b) => (perBranch.get(b) ?? 0) + rootPoints;
+    const pointsOf = (id) => (granted.has(id) ? 0 : (ranks.get(id) ?? 0));
     const addPoint = (n, atRank) => {
       ranks.set(n.skill, atRank);
       if (atRank === 1 && !readableValue(n.skill, 1).readable) blind.push(n.skill);
-      if (n.tier === 0) rootPoints += 1;
-      else perBranch.set(n.branchIndex, (perBranch.get(n.branchIndex) ?? 0) + 1);
       spent++;
     };
 
-    // The root costs a point and is the way in - confirmed in game.
-    const rootNode = tree.nodes.find((n) => n.tier === 0);
-    if (rootNode && !ranks.has(rootNode.skill) && spent < budget) addPoint(rootNode, 1);
+    // What a point may go in: a node whose release gate the client passes.
+    // One it refuses is never offered, nor one this reader cannot judge.
+    const offered = tree.nodes.filter((n) => gateOf(n.skill).open === true);
+    // A root costs a point and is the way into its tree - confirmed in game,
+    // and the client's rule: a tree is open while its root holds one. So the
+    // walk's first point is a root, and another tree is opened by buying its
+    // root like any other point, when that is worth more than what is left
+    // in the trees already open.
+    const isOpen = (t) => pointsOf(t.root) > 0;
 
-    // Readable value still unclaimed in a branch: what a gate point is buying.
-    // Always the heuristic, never the objective - `promise` has to compare
-    // branches by what is LEFT in them, and evaluating a build for every
-    // unbought point in every branch on every iteration is not worth it. It
-    // calls `heuristicWeight` directly rather than `pointWeight`, because
-    // going through the latter would run the objective hook and throw the
-    // answer away - about six full evaluations per point, for nothing.
-    const promise = (branchIndex) => tree.nodes
-      .filter((n) => n.branchIndex === branchIndex)
+    // Readable value still unclaimed behind a point: what a gate point is
+    // buying - its branch of its own tree, or the whole tree behind a point
+    // in its Root branch. Always the heuristic, never the objective -
+    // `promise` has to compare branches by what is LEFT in them, and
+    // evaluating a build for every unbought point in every branch on every
+    // iteration is not worth it. It calls `heuristicWeight` directly rather
+    // than `pointWeight`, because going through the latter would run the
+    // objective hook and throw the answer away - about six full evaluations
+    // per point, for nothing.
+    const promise = (p) => tree.trees[p.tree].nodes
+      .filter((n) => gateOf(n.skill).open === true && (rootBranch(p) || n.branch === p.branch))
       .reduce((sum, n) => {
         const at = ranks.get(n.skill) ?? 0;
         let rest = 0;
@@ -626,17 +834,60 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
         return sum + rest;
       }, 0);
 
+    // Can one more point go in `n` now, by the client's rule? A root always
+    // can; any other node once its tree is open and its tier is.
+    const canBuy = (n) => {
+      const at = ranks.get(n.skill) ?? 0;
+      // A sigil-granted talent is already yours and takes no point, even
+      // where the thresholds would allow one - confirmed in game.
+      if (granted.has(n.skill) || gateOf(n.skill).open !== true) return false;
+      if (at >= maxPointsOf(n.skill)) return false;
+      const t = tree.trees[n.tree];
+      if (n.skill !== t.root && !isOpen(t)) return false;
+      return !(at === 0 && pointsBelow(tree, n, pointsOf) < tierThreshold(n.tier));
+    };
+
+    // What the caller needs held, bought first by the fewest points that open
+    // it: the node itself once it can take one, else the lowest tier below it
+    // in its own branch or the Root branch of its tree that can - its root
+    // first - and the readable node first among equals. A tier needs its
+    // threshold in points below it however they are spread, so no path to a
+    // node costs less. One that cannot be held is said, and costs nothing.
+    const unmet = [];
+    for (const id of must) {
+      const n = tree.byId.get(id);
+      const t = n ? tree.trees[n.tree] : null;
+      const shut = !n ? `it is not in the ${unitId} tree${tree.trees.length > 1 ? 's' : ''}`
+        : gateOf(id).open !== true ? (gateOf(id).why ?? 'its release gate is not judged')
+          : t.gate.open !== true ? `its tree's root ${t.root} cannot be taken: ${t.gate.why ?? 'its release gate is not judged'}` : null;
+      if (shut) { unmet.push({ id, why: shut }); continue; }
+      const before = { ranks: new Map(ranks), spent, blind: blind.length };
+      while ((ranks.get(id) ?? 0) < 1 && spent < budget) {
+        const step = canBuy(n) ? n
+          : t.nodes.filter((x) => x.tier < n.tier && (rootBranch(n) || rootBranch(x) || x.branch === n.branch) && canBuy(x))
+            .sort((a, b) => a.tier - b.tier
+              || heuristicWeight(b.skill, (ranks.get(b.skill) ?? 0) + 1) - heuristicWeight(a.skill, (ranks.get(a.skill) ?? 0) + 1)
+              || (a.skill < b.skill ? -1 : 1))[0];
+        if (!step) break;
+        addPoint(step, (ranks.get(step.skill) ?? 0) + 1);
+      }
+      if ((ranks.get(id) ?? 0) < 1) {
+        ranks.clear();
+        for (const [k, v] of before.ranks) ranks.set(k, v);
+        spent = before.spent;
+        blind.length = before.blind;
+        unmet.push({ id, why: budget === 1 ? 'the 1 point does not reach it' : `the ${budget} points do not reach it` });
+      }
+    }
+
     while (spent < budget) {
-      // Every point that could legally be bought right now: a fresh node whose
-      // tier is open, or a second rank in a node already held.
+      // Every point that could legally be bought right now: a root, a fresh
+      // node of an open tree whose tier is open, or a second rank in a node
+      // already held.
       const legal = [];
-      for (const n of tree.nodes) {
+      for (const n of offered) {
+        if (!canBuy(n)) continue;
         const at = ranks.get(n.skill) ?? 0;
-        // A sigil-granted talent is already yours and takes no point, even
-        // where the thresholds would allow one - confirmed in game.
-        if (granted.has(n.skill)) continue;
-        if (at >= maxPointsOf(n.skill)) continue;
-        if (at === 0 && cumulative(n.branchIndex) < tierThreshold(n.tier)) continue;
         const w = pointWeight(n.skill, at + 1, ranks);
         legal.push({ n, next: at + 1, w: w.score, h: w.heuristic });
       }
@@ -647,7 +898,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
         if (Math.abs(d) > 1e-9) return d;
         const h = b.h - a.h;
         if (Math.abs(h) > 1e-9) return h;
-        const p = promise(b.n.branchIndex) - promise(a.n.branchIndex);
+        const p = promise(b.n) - promise(a.n);
         if (Math.abs(p) > 1e-9) return p;
         if (a.n.tier !== b.n.tier) return a.n.tier - b.n.tier;
         return a.n.skill < b.n.skill ? -1 : 1;
@@ -656,14 +907,14 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       const best = legal[0];
       // Nothing readable is reachable and nothing is locked behind what is
       // left: stop rather than spend the tail at random.
-      if (best.w <= 0 && best.h <= 0 && promise(best.n.branchIndex) <= 0) break;
+      if (best.w <= 0 && best.h <= 0 && promise(best.n) <= 0) break;
       addPoint(best.n, best.next);
     }
 
     const picked = [...ranks.keys()];
     return {
       picked, ranks: Object.fromEntries(ranks), spent, budget,
-      unspent: budget - spent, blind, granted: [...granted],
+      unspent: budget - spent, blind, granted: [...granted], unmet,
     };
   }
 
@@ -687,6 +938,13 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       total: tree.nodes.length,
       totalPoints: tree.nodes.reduce((s, n) => s + maxPointsOf(n.skill), 0),
       totalReadable: tree.nodes.filter((n) => readableValue(n.skill, 1).readable).length,
+      // The same per tree, and whether a character can open it on this build
+      // (its root's release gate): the totals above are every tree's.
+      trees: tree.trees.map((t) => ({
+        name: t.name, root: t.root, open: t.gate.open, gate: t.gate.why,
+        total: t.nodes.length,
+        totalPoints: t.nodes.reduce((s, n) => s + maxPointsOf(n.skill), 0),
+      })),
     };
   }
   // --- runes ----------------------------------------------------------------
@@ -1029,6 +1287,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     treeFor, readableValue, illegalAllocation, suggest, coverage, pointsAt,
     runesFor, runePools, gatedSteps, runeFacts, runeCoverage, runableSkillIds,
     thresholds, unlockLevel, branchNames,
-    defaultPointsAtCap: DEFAULT_POINTS_AT_CAP,
+    // The points at the cap, for display - every budget is `pointsAt` the
+    // level asked about - and each node's release gate.
+    pointsAtCap: rules.pointsAtCap, maxLevel: rules.maxLevel, gateOf, maxPointsOf,
   };
 }

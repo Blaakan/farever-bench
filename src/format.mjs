@@ -546,7 +546,8 @@ export function talentBlock(engine, loadout, alloc, cov, { verbose = true } = {}
     const cap = v.maxPoints;
     return [
       "  " + (n?.tier ?? "-"),
-      n?.branch ?? "-",
+      // A branch is a branch of one tree: with several, say whose.
+      n ? (tree.trees.length > 1 ? `${n.branch} (${n.treeName})` : n.branch) : "-",
       n?.name ?? id,
       granted.has(id) ? warn("from sigil") : cap > 1 ? `${rank}/${cap}` : "",
       // At any rank: a node holding two such points is two gate points, and
@@ -573,7 +574,7 @@ export function talentBlock(engine, loadout, alloc, cov, { verbose = true } = {}
       : dim("  (nothing in this tree declares a value this model can score)"),
     verbose
       ? dim(`  ${cov.readable} of ${cov.spent} spent points bought a readable value. `
-        + `The tree holds ${cov.totalPoints} points across\n  ${cov.total} nodes; `
+        + `${(cov.trees?.length ?? 1) > 1 ? `The ${cov.trees.length} trees hold` : 'The tree holds'} ${cov.totalPoints} points across\n  ${cov.total} nodes; `
         + `${cov.total - cov.totalReadable} of those nodes declare nothing at all, so points that only `
         + "open\n  a tier are spent blind and marked. See `bench talents`.")
       : null,

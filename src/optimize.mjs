@@ -343,13 +343,17 @@ export function optimize(engine, spec) {
    * greedy had already committed them elsewhere.
    *
    * Every candidate is checked against the real rules before it is scored, so
-   * nothing here can produce an allocation a character could not have.
+   * nothing here can produce an allocation a character could not have - the
+   * client's rule, tree by tree (talents.mjs illegalAllocation) - and, as the
+   * walk does, no point lands in a node whose release gate this reader cannot
+   * judge.
    */
   function refineTalents(loadout, granted) {
     if (spec.pinnedTalents) return false;
     const tree = engine.talents.treeFor(loadout.class);
     const points = engine.talents.pointsAt(loadout.level, spec.talentPoints ?? null);
     if (!points) return false;
+    const offered = tree.nodes.filter((n) => engine.talents.gateOf(n.skill).open === true);
     let best = scoreOf(loadout);
     let moved = false;
     for (let round = 0; round < 6; round++) {
@@ -357,7 +361,7 @@ export function optimize(engine, spec) {
       const ranks = { ...(loadout.talents ?? {}) };
       const held = Object.keys(ranks).filter((id) => !granted.has(id));
       for (const from of held) {
-        for (const node of tree.nodes) {
+        for (const node of offered) {
           if (granted.has(node.skill)) continue;
           if (node.skill === from) continue;
           const trial = { ...ranks };
@@ -895,7 +899,7 @@ export function optimize(engine, spec) {
       }
 
       // Sigils are augments, and a sigil changes which tier-4 node is already
-      // yours - which changes what the remaining 16 points should buy. So the
+      // yours - which changes what the remaining points should buy. So the
       // tree is re-allocated after the augment pass, not before it.
       //
       // KEPT ONLY IF IT WINS. The in-pass allocation is the cheap heuristic
@@ -1046,7 +1050,7 @@ export function optimize(engine, spec) {
     else {
       // Put the heuristic allocation back - and re-derive its DESCRIPTOR too,
       // not just its ranks. Leaving `talentAlloc` null here handed the printer
-      // a build with sixteen points spent and nothing to say about them.
+      // a build with every point spent and nothing to say about them.
       winner.loadout.talents = heuristicRanks;
       winner.talentAlloc = allocateTalents(winner.loadout);
       winner.loadout.talents = heuristicRanks;

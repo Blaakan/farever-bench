@@ -1090,7 +1090,10 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
     for (const c of cat.classes) {
       const tree = talents.treeFor(c.unit);
       talentTrees[c.unit] = {
-        root: tree.root,
+        // The first tree's root, for the editor that draws one tree; `trees`
+        // is every tree of the class, each node carrying its tree's index.
+        root: tree.trees[0]?.root ?? null,
+        trees: tree.trees.map((t) => ({ index: t.index, root: t.root, name: t.name, open: t.gate.open, gate: t.gate.why })),
         thresholds: talents.thresholds,
         displayCost: talents.thresholds.map((t) => Math.max(0, t - 1)),
         unlockLevel: talents.unlockLevel,
@@ -1103,6 +1106,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
             tier: n.tier,
             branch: n.branch,
             branchIndex: n.branchIndex,
+            tree: n.tree,
             maxPoints: rv.maxPoints,
             icon: skillIcon(n.skill),
             desc: fillDesc(cdb, row?.texts?.desc, {
@@ -1208,7 +1212,9 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       infusions: [...cat.infusions.keys()].map(infusionEntry),
       constants: {
         maxLevel: ctx.consts.maxLevel,
-        talentPointsAtCap: talents.defaultPointsAtCap,
+        // At MaxLevel. The points at any other level are the view's
+        // talentState.budget (talents.mjs pointsAt).
+        talentPointsAtCap: talents.pointsAtCap,
         // null on a build with no Infusion system. `caps` are the piece
         // counts a set's ranks start at (Item_InfusionCaps), `minRarity` the
         // rarity a piece must at least be to carry one

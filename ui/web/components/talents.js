@@ -58,7 +58,9 @@ function model(opts, tree) {
   const displayCost = tree.displayCost ?? FALLBACK_DISPLAY;
   const unlockLevel = tree.unlockLevel ?? 10;
   const unlocked = (opts.loadout?.level ?? 0) >= unlockLevel;
-  const budget = unlocked ? (opts.boot?.constants?.talentPointsAtCap ?? 16) : 0;
+  // The level's own points (the view's, talents.mjs pointsAt); the cap's
+  // only before a view exists.
+  const budget = unlocked ? (opts.view?.talentState?.budget ?? opts.boot?.constants?.talentPointsAtCap ?? 16) : 0;
   const m = { tree, granted, ranks, thresholds, displayCost, unlockLevel,
               unlocked, budget, spent: 0, inter: !opts.readOnly };
   m.spent = spentIn(m, ranks);
@@ -364,7 +366,11 @@ function renderTree(host, opts = {}) {
   }
 
   // ---- group the 22 nodes: root + per-branch {head, pair[2], tri[3], t4}
-  const nodes = tree.nodes;
+  // Of ONE tree, the class's first: a class can hold several (`tree.trees`,
+  // each node's `tree`), and drawing them merged put one tree's heads under
+  // the other's root. The others need a tree switcher; the server's own
+  // check (`talentState.illegal`) still speaks for every tree.
+  const nodes = tree.nodes.filter((n) => (n.tree ?? 0) === 0);
   const root = nodes.find((n) => n.tier === 0) ??
                nodes.find((n) => n.id === tree.root);
   const branches = [];
