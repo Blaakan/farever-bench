@@ -540,9 +540,11 @@ try {
   }
 
   // --- catalog: what is withheld, on what evidence, and where a row comes from -
-  // `cat.candidates` leaves out a row nothing in the install hands out, and a
-  // row whose every copy is made above the character's level. The picker used
-  // to list both kinds like any other row - 26 Epic pieces that sit only in
+  // `cat.candidates` leaves out a row nothing in the install hands out, a row
+  // whose id reads like a dev/test row, a row with no name (or a placeholder
+  // for one) that nothing names - the three catalog.mjs `withheld` holds back
+  // - and a row whose every copy is made above the character's level. The
+  // picker used to list the first and the last like any other row - 26 Epic pieces that sit only in
   // loot tables nothing points at, and every Epic piece offered to a level-10
   // character - with no source text on any of them. Each has to come back
   // apart, with the reader's reason, and the reason has to be TRUE.
@@ -582,9 +584,12 @@ try {
             const rel = witness.cat.release(item);
             const floor = witness.cat.minInstanceLevel(item);
             // the kind is the reader's, and so is the sentence inside the reason
+            // (a dev/test row and a nameless one: the catalog's own `withheld`)
+            const own = witness.cat.withheld(item);
             const ok = w.kind === 'unreleased' ? (rel.state === 'unreleased' && w.why.includes(rel.why))
               : w.kind === 'level' ? (floor > level && w.floor === floor && w.why.includes(String(floor)) && w.why.includes(rel.why))
-                : false;
+                : w.kind === 'dev' || w.kind === 'nameless' ? (own?.kind === w.kind && own.why === w.why)
+                  : false;
             if (!ok) wrongKind.push(`${cls} ${level} ${r.id}: ${JSON.stringify(w)}`);
             if (level === MAX_LEVEL && w.kind === 'unreleased') heldAtCap.add(r.id);
             if (w.kind === 'level' && priceChecks.length < 6) priceChecks.push([cls, level, slot, r, floor]);
