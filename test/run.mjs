@@ -8840,10 +8840,18 @@ if (on) try {
     ok(`[lookahead ${lookahead}] the bar is four of them, the lane among the first`, withLane.includes(lane) && withoutLane.length === 4);
 
     // WHEN: a main hand under which, ranked by the rune's hit, the lane is
-    // pressed where it buys less than pressed last.
+    // pressed where it buys less than pressed last - one whose fight rolls no
+    // cooldown handed back at a chance, either way. Such a fight is the mean
+    // of its timelines (sim.mjs "THE COOLDOWNS HANDED BACK ON A ROLL"), and a
+    // lander's call on it can sit inside that mean's error: under Amon Ram,
+    // the Creator, whose Smite hands Ram Veil back on a crit, the lane pressed
+    // and left out are 0.05 to 0.22 apart over 2,000 rolled fights, which 8
+    // timelines read with an error of 0.35 to 1.0, and call either way by
+    // seed and lookahead.
     const shows = mains.map((i) => i.id).find((main) => {
       const e = build(main, withLane, hitRune.id);
-      return kept(e)[lane] === 'tail' && asRanked(e).total < e.throughput.dps - 0.1;
+      return !e.throughput.giveBack && kept(e)[lane] === 'tail' && asRanked(e).total < e.throughput.dps - 0.1
+        && !build(main, withLane).throughput.giveBack;
     });
     ok(`[lookahead ${lookahead}] some main hand shows the rune's lane ranked where it buys less`, !!shows, String(shows));
     if (shows) {
