@@ -158,9 +158,10 @@ function gateNames(cdb) {
 // "Spark Golem". The link names the first row with that id in these sheets,
 // in this order - the table ui/api.mjs `fillLinks` walks, which is the
 // game's own link pass, and is read here in its plain form: `[id]`, no
-// option, no declension letters (a name in its `v` form). src/ has no link
-// pass of its own yet; the one lane P4 moves into src/cdb.mjs (`skillName`,
-// `fillLinks`) takes the place of this at the merge. A link no sheet holds
+// option, no declension letters (a name in its `v` form). Until src/ has a
+// link pass of its own that this module can import, this is the table
+// ui/api.mjs `fillLinks` walks - ui/api.mjs itself cannot be imported here
+// (it imports engine.mjs, which imports this module). A link no sheet holds
 // keeps its id, as in game. Each sheet is read by its literal name, so the
 // suite's sheet lint sees it.
 const TERM_SHEETS = [
