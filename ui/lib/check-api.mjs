@@ -231,7 +231,15 @@ const BONUS_RATINGS = [...new Set((cdb.byId('aptitude').get('InfusionBonus')?.at
 
 // One optimize job, start to terminal event, over the same SSE stream the
 // page reads.
-async function runJob(body, limitMs = 120000) {
+// Its time limit is a hang guard, not a speed test: what each optimize job
+// here checks is where the search lands, and a job cut off skips every check
+// behind it. The old 120 s was crossed on a loaded machine by the fast Mage
+// job and the infusion-pins one - a Mage search costs more since Chrono Reset
+// and its runes are priced (the pins job took 90.7 s of it before, the
+// includeUnreleased one 52 s before and 108-117 s after) - and by the Warrior
+// one with every other weapon excluded, which took 94 s of it before.
+const JOB_LIMIT_MS = 300000;
+async function runJob(body, limitMs = JOB_LIMIT_MS) {
   const { status, data: start } = await api('/api/optimize/start', body);
   if (status !== 200) return { start, status, events: [], done: null, elapsed: 0 };
   const events = [];
@@ -2669,7 +2677,7 @@ try {
     const events = [];
     const t0 = Date.now();
     const ctl = new AbortController();
-    const timeout = setTimeout(() => ctl.abort(), 120000);
+    const timeout = setTimeout(() => ctl.abort(), JOB_LIMIT_MS);
     let done = null;
     try {
       const res = await fetch(`${base}/api/optimize/events?job=${startData.job}`, {
@@ -2699,7 +2707,7 @@ try {
     const progress = events.filter((e) => e.event === 'progress');
     check('optimize: >=1 progress event', progress.length >= 1,
       `${progress.length} events, last evals=${progress.at(-1)?.data?.evals}`);
-    check('optimize: done within 120s', done?.event === 'done',
+    check(`optimize: done within ${JOB_LIMIT_MS / 1000}s`, done?.event === 'done',
       done ? `${done.event} after ${elapsed.toFixed(1)}s` : `no terminal event in ${elapsed.toFixed(1)}s`);
 
     if (done?.event === 'done') {
@@ -2874,10 +2882,7 @@ try {
       pins: { gear: ['Slot_Chest', 'Slot_Legs', 'Slot_Head'], augments: [], skills: [], runes: [], talents: false,
         infusions: ['Slot_Chest', 'Slot_Legs'] },
       options: { goal: 'dps', target: 'boss', fight: 60, lookahead: 0, restarts: 1, rank: 3, mix: 0.5 },
-    // (A Mage search has more to climb since Chrono Reset and its three runes
-    // price: this job ran 90.7s against the old 120s budget before, and over it
-    // after. What it checks is where the pins land, not how fast.)
-    }, 300000);
+    });
     const g = run.done?.data?.envelope?.build?.gear ?? {};
     const free = Object.entries(g).filter(([slot, e]) => e.infusion && !['Slot_Chest', 'Slot_Legs'].includes(slot));
     check(`optimize: a pinned infusion is kept (${kept.name} on the chest, with its roll), a pinned "none" stays none, and the rest is planned`,
@@ -2911,9 +2916,7 @@ try {
           infusions: 'none', includeUnreleased: true,
           exclude: `^(${c.slots[slot].map((r) => r.id).join('|')})$`,
         },
-      // (The same Mage search: 52s before Chrono Reset priced, 108-117s after,
-      // against the old 120s budget.)
-      }, 300000);
+      });
       const d = run.done?.data;
       const got = d?.envelope?.build?.gear?.[slot]?.item;
       check(`optimize: with includeUnreleased and every offered ${slot.replace('Slot_', '')} row shut, the search wears one of the withheld (${unreleased.join(', ')})`,
