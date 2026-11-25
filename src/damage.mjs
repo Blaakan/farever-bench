@@ -7362,8 +7362,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
     { severity: 'assumption', what: 'the deterministic fight thins a rolled application to whole ones on a credit that starts at zero each fight, so a short fight lands fewer than its rate',
       why: 'With fights = 1 a proc is priced at its expected rate by a running credit of the chance of each ' +
            'event, the status applied each time the credit reaches one (sim.mjs `put` and the channels that ' +
-           'feed it; a foe\'s stacks the same way, and a cooldown handed back at a certainty - one handed ' +
-           'back at a chance is rolled instead, the entry after this one). The credit starts at zero, so a ' +
+           'feed it; a foe\'s stacks the same way; and a cooldown handed back at a chance where ' +
+           '--give-back-fights is 1 - past 1 such a give-back is rolled over that many timelines instead, ' +
+           'the entry after this one). The credit starts at zero, so a ' +
            'fight hands out the floor of what it expects - on average half an application a channel short, ' +
            'and each one later than the mean. Over a 200 s fight that is one application in the fight; over ' +
            'a 28 s sitting it is not. MEASURED 2026-10-13 (Rogue, the 30 sittings of the ten steps that hold ' +
@@ -7419,8 +7420,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'timelines is 1.2%, 0.9% and 0.4% on the Warrior (whose timelines scatter 4-5% of its figure), ' +
            '0.35%, 0.3% and 0.1% on the Mage and 0.7%, 0.3% and 0.2% on the Priest, and the error the fight ' +
            'line prints (the timelines\' spread over the root of their count) read at or over that spread ' +
-           'on every one. So at the default 8 the Warrior\'s figure is one draw within about 1.2% of its ' +
-           'mean, where one evenly spaced timeline read up to 7.7% off; --give-back-fights 64 buys 0.4% at ' +
+           'on every one. So at the default 8 the Warrior\'s figure is one draw that scatters about its ' +
+           'mean by about 1.2% - one standard deviation, not a bound: of the 20 seeds, 9 read more than 1% ' +
+           'off 1,000 rolled fights, from -2.0% to +1.9% - where one evenly spaced timeline read up to ' +
+           '7.7% off; --give-back-fights 64 buys 0.4% (none of the 20 past 1%) at ' +
            'five to six times the cost of 8. How many the search and the sheet should play is the user\'s ' +
            'call, not the game\'s. --fights <n> rolls every die for real.' },
   ];

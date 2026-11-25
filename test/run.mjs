@@ -13693,6 +13693,25 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- ...and what the audit says of the two -----------------------------------
+// The spread of the timelines' mean is a standard deviation and not a bound,
+// and the audit says so beside the figure. The entry on the credit says what
+// still rides it, a give-back at a chance where --give-back-fights is 1, and
+// the entry on the give-backs which builds are still played once.
+group('the audit calls the spread of the timelines\' mean a standard deviation, and says which give-backs still ride the credit');
+if (on) try {
+  const audit = createEngine({ quiet: true }).audit;
+  const credit = audit.find((a) => /^the deterministic fight thins a rolled application/.test(a.what));
+  const backs = audit.find((a) => /^a cooldown handed back at a chance is rolled over/.test(a.what));
+  ok('(both entries are in the audit)', !!credit && !!backs);
+  ok('the credit still hands out a give-back at a chance where --give-back-fights is 1, and none is said to be at a certainty',
+    /a cooldown handed back at a chance where --give-back-fights is 1/.test(credit?.why ?? '') && !/at a certainty/.test(credit?.why ?? ''), credit?.why);
+  ok('the Warrior\'s spread at the default count is one standard deviation, not a bound, with how often it was passed',
+    /one standard deviation, not a bound/.test(backs?.why ?? '') && /9 read more than 1%/.test(backs?.why ?? '') && !/one draw within about/.test(backs?.why ?? ''));
+  ok('...and a build whose give-back cannot come out either way is played once',
+    /whose give-back cannot come out either way/.test(backs?.why ?? ''));
+} catch (e) { crashed(e); }
+
 // --- ...and how many, on the command line ------------------------------------
 // How many timelines a give-back is rolled over is the user's to set, and a
 // result has to say what it was played at: --give-back-fights, saved with the
