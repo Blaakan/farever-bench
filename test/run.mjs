@@ -14059,9 +14059,9 @@ if (on) try {
 } catch (e) { crashed(e); }
 
 // ASKED FOR, SPARK SURGE IS PRICED OR REFUSED - NEVER THE PLAIN NUMBER UNDER A
-// SENTENCE SAYING IT WAS PRICED. The bank's status was respelled on each of
-// the last two builds (25632706 wrote its share off `dmg.amount`, 26790459
-// consumes the marks through forAllInstigatedStatuses), and where the reader
+// SENTENCE SAYING IT WAS PRICED. The bank's status was respelled (26790459
+// consumes the marks through forAllInstigatedStatuses, which the reader does
+// not follow), and where the reader
 // missed, both flags printed the plain sheet byte for byte while the audit
 // said they were priced. Each spelling on an engine of its own (the read is
 // cached per engine): the bank's row put in the spelling the reader reads,
