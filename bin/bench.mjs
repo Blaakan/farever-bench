@@ -6722,9 +6722,13 @@ Common flags
                           full: 10 particles a first hit to 100, then 20s
                           that bank 20% of your damage and pay it back as Raw
                           damage at the end. Off by default: the gauge's skill
-                          sits on no class's own unit row (bench audit)
+                          sits on no class's own unit row (bench audit).
+                          Refused, naming the part not read, where this
+                          install does not read the bank or the gauge
   --spark-cube            use one Spark Cube at the pull (the same 20s; one
-                          charge, refilled at an Obelisk). Off by default
+                          charge, refilled at an Obelisk). Off by default.
+                          Refused, naming the part not read, where this
+                          install does not read the bank or has no cube
   --drops <s>            authored | scaled   (default scaled)
                           whether an unpinned WEAPON or piece of WORN ARMOUR
                           is priced at its own row's level or as a drop at

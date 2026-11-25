@@ -14159,6 +14159,20 @@ if (on) try {
     full?.what);
 } catch (e) { crashed(e); }
 
+// THE HELP SAYS EACH SPARK SURGE FLAG IS REFUSED WHERE IT IS NOT READ. Both
+// flags exit with the part not read on an install that does not read the bank
+// (the group above), and the help described them only as played or used.
+group('the help says --spark-surge and --spark-cube are refused, naming the part not read, where the install does not read it');
+if (on) try {
+  const help = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), '--help'],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' } }).stdout ?? '';
+  for (const flag of ['--spark-surge', '--spark-cube']) {
+    const para = new RegExp(`\\n  ${flag}\\b[^\\n]*(?:\\n {4,}[^\\n]*)*`).exec(help)?.[0] ?? '';
+    ok(`${flag}'s help says it is refused, naming the part not read, where the install does not read it`,
+      /\bRefused\b/.test(para) && /\bnot read\b/.test(para) && /\bbank\b/.test(para), para || help.slice(0, 200));
+  }
+} catch (e) { crashed(e); }
+
 // --- each orb a recast throws is a first hit of its own ---------------------------
 // Spark Surge's gauge fills on a context's FIRST hit, and the fight counts a
 // first hit for every orb Expulse's recast throws (`surgeGain(at, share)` at the
