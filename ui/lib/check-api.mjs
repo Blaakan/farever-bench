@@ -958,8 +958,9 @@ try {
   // each one's events, its done envelope, its worker - for that long. A
   // finished job now goes once a client has read its end; of the finished
   // jobs nobody read, the newest four stay; a job still running is never
-  // touched. A cancel reads nothing, so it is what asks whether a job is
-  // still there: a 200 while it is, a 400 "no such job" after.
+  // touched; and what a finished job keeps for a late reader is its last
+  // count and its end. A cancel reads nothing, so it is what asks whether a
+  // job is still there: a 200 while it is, a 400 "no such job" after.
   {
     const { data: wc } = await api(`/api/catalog?class=Warrior&level=${MAX_LEVEL}`);
     const small = {
@@ -1009,12 +1010,51 @@ try {
     // (Once the stream's close has reached the server.)
     check('optimize: a job whose end was read is let go of', await until(() => gone(read.start.job), 5000), read.start.job);
 
-    // Six starts, each superseding the one before: five finish unread.
+    // A stream held open on a job, the way the page holds its own: the frames
+    // as they come, `ended` once the terminal one is in - the connection kept
+    // until `close()`, so the job keeps a watcher past its end.
+    const watch = (job, ms = 120000) => {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), ms);
+      const frames = [];
+      let status = null, onEnd;
+      const ended = new Promise((r) => { onEnd = r; });
+      const reading = (async () => {
+        try {
+          const res = await fetch(`${base}/api/optimize/events?job=${job}`, { signal: ctl.signal });
+          status = res.status;
+          if (status !== 200) return;
+          let buf = '';
+          for await (const chunk of res.body) {
+            buf += Buffer.from(chunk).toString('utf8');
+            for (let sep; (sep = buf.indexOf('\n\n')) >= 0; buf = buf.slice(sep + 2)) {
+              const m = /^event: (\S+)\ndata: (.*)$/m.exec(buf.slice(0, sep));
+              if (m) frames.push({ event: m[1], data: m[2] });
+            }
+            if (frames.some((f) => f.event === 'done' || f.event === 'error')) onEnd();
+          }
+        } catch (e) { if (e.name !== 'AbortError') throw e; } finally { clearTimeout(timer); onEnd(); }
+      })();
+      return {
+        ended: ended.then(() => ({ status, frames, end: frames.find((f) => f.event === 'done' || f.event === 'error') ?? null })),
+        close: async () => { ctl.abort(); await reading; },
+      };
+    };
+
+    // Six starts, each superseding the one before: five finish unread. The
+    // sixth is superseded by nothing and searches the talents as well - a
+    // thousand evaluations and more, so it reports its count more than once,
+    // and it is still running when the five are counted. It is watched from
+    // the moment the oldest has gone: a job with a watcher at its end has had
+    // its end read, so its finishing cannot push one of the five out while
+    // they are counted.
+    const longer = { ...small, pins: { ...small.pins, talents: false } };
     const ids = [];
-    for (let i = 0; i < 6; i++) ids.push((await api('/api/optimize/start', small)).data?.job);
+    for (let i = 0; i < 6; i++) ids.push((await api('/api/optimize/start', i < 5 ? small : longer)).data?.job);
     check('optimize: six jobs started', ids.every((id) => typeof id === 'string') && new Set(ids).size === 6, ids.join(','));
     check('optimize: of five finished jobs nobody read, the oldest is let go of',
       await until(() => gone(ids[0]), 30000), ids[0]);
+    const live = watch(ids[5]);
     const kept = [];
     for (const id of ids.slice(1, 5)) kept.push(await held(id));
     check('optimize: ...and the newest four are still there', kept.every(Boolean), `${ids.slice(1, 5).join(',')}: ${kept.join(',')}`);
@@ -1023,9 +1063,20 @@ try {
       && /superseded/.test(replay.end.data), `HTTP ${replay.status} ${replay.end ? `${replay.end.event} ${replay.end.data}` : 'no end'}`);
     check('optimize: ...and, read, is let go of', await until(() => gone(ids[1]), 5000), ids[1]);
     // The last one was superseded by nothing: it runs to its own end.
-    const last = await readEnd(ids[5]);
+    const last = await live.ended;
     check('optimize: the job still running is untouched by any of it', last.end?.event === 'done',
       last.end ? `${last.end.event} ${last.end.data.slice(0, 80)}` : `HTTP ${last.status}, no terminal event`);
+    // A reader who comes after the end is replayed the count where it stood
+    // and the end - not every count on the way - and they are the very frames
+    // the watcher was sent.
+    const counts = last.frames.filter((f) => f.event === 'progress');
+    const late = await readEnd(ids[5]);
+    check('optimize: a job that reported its count more than once replays two frames, its last count and its end, as its watcher got them',
+      counts.length >= 2 && late.status === 200 && late.frames.map((f) => f.event).join() === 'progress,done'
+      && late.frames[0].data === counts.at(-1).data && late.frames[1].data === last.end?.data,
+      `HTTP ${late.status}: ${late.frames.map((f) => f.event === 'progress' ? `progress ${f.data}` : f.event).join(', ')}; watched: ${counts.map((f) => JSON.parse(f.data).evals).join(',')}`);
+    await live.close();
+    check('optimize: ...and, its watcher gone, it is let go of', await until(() => gone(ids[5]), 5000), ids[5]);
   }
 
   // --- infusion: what a piece carries, on the sheet and in its tooltip -------
