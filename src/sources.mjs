@@ -370,17 +370,7 @@ export function buildSources(cdb) {
   const statusNamesOf = new Map();
   const statusNames = (sheetName, colName) => {
     const key = `${sheetName}.${colName}`;
-    if (!statusNamesOf.has(key)) {
-      const col = cdb.sheets.get(sheetName)?.columns.find((c) => c.name === colName);
-      const def = col ? columnDef(cdb, sheetName, col)?.def : null;
-      const m = /^5:(.*)$/.exec(def?.typeStr ?? '');
-      statusNamesOf.set(key, m ? { names: m[1].split(',') } : {
-        names: null,
-        why: !col ? `\`${sheetName}\` declares no column \`${colName}\` in this data.cdb`
-          : !def ? `its column borrows \`${col.structRef}\`, which this data.cdb does not define`
-            : `its column is not an enum in this data.cdb (typeStr ${def.typeStr ?? 'none'})`,
-      });
-    }
+    if (!statusNamesOf.has(key)) statusNamesOf.set(key, releaseStatusNames(cdb, sheetName, colName));
     return statusNamesOf.get(key);
   };
   /**
@@ -891,6 +881,38 @@ export function buildSources(cdb) {
   };
   if (cdb.meta?.cdbSha) graphCache.set(key, api);
   return api;
+}
+
+// --- a release status, read where it is stated -------------------------------
+// A gate stores an INDEX into its column's case list, and the column borrows
+// that list (`structRef: types@props@releaseStatus`), so the names are read
+// off the column that carries the value, through what it borrows. One reader
+// for every gate the bench judges: buildSources' (a merchant's, an
+// activity's) and talents.mjs's (a talent's props.talent.feature).
+/** `{names}`, or `{names: null, why}` where the column names none. */
+export function releaseStatusNames(cdb, sheetName, colName) {
+  const col = cdb.sheets.get(sheetName)?.columns.find((c) => c.name === colName);
+  const def = col ? columnDef(cdb, sheetName, col)?.def : null;
+  const m = /^5:(.*)$/.exec(def?.typeStr ?? '');
+  return m ? { names: m[1].split(',') } : {
+    names: null,
+    why: !col ? `\`${sheetName}\` declares no column \`${colName}\` in this data.cdb`
+      : !def ? `its column borrows \`${col.structRef}\`, which this data.cdb does not define`
+        : `its column is not an enum in this data.cdb (typeStr ${def.typeStr ?? 'none'})`,
+  };
+}
+
+/**
+ * A value of that column, judged by its name (STATUS_OPEN): `{open, name,
+ * names, why}`. No value is open. `open` is null - not judged - for a name
+ * checkStatus was not read for, and for an index the column does not name
+ * (`name` null; `why` says why when the column names nothing at all).
+ */
+export function judgeReleaseStatus(cdb, sheetName, colName, v) {
+  if (v == null) return { open: true, name: null, names: null, why: null };
+  const { names, why = null } = releaseStatusNames(cdb, sheetName, colName);
+  const name = names?.[v] ?? null;
+  return { open: name == null ? null : releaseStatusOpens(name), name, names, why };
 }
 
 // --- what the fingerprint keeps of the level files ---------------------------

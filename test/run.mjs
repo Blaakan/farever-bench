@@ -3505,6 +3505,34 @@ if (on) try {
     ok('...and on the renamed data a tier-1 node stands on its root\'s point and a tier-2 node does not, by the bench and the client alike', off2.length === 0, off2.slice(0, 3).join(' | '));
   }
 
+  // 4c. A talent's release gate is read and judged where every gate of the
+  //     data is (sources.mjs): the rule's verdict on each node is the one
+  //     buildSources gives a gate of the same column, and a column that
+  //     borrows another case list is read through it by both.
+  {
+    const { buildSources, judgeReleaseStatus } = await import('../src/sources.mjs');
+    const S = buildSources(cdb);
+    const every = engine.cat.classes.flatMap((c) => T.treeFor(c.unit).nodes);
+    const featureOf = (data, id) => data.byId('skill').get(id)?.props?.talent?.feature;
+    const off3 = every.filter((n) => T.gateOf(n.skill).open !== S.checkStatus(featureOf(cdb, n.skill), 'skill@props@talent', 'feature').open);
+    ok(`every talent node's gate is judged as buildSources judges a gate of its column (${every.filter((n) => featureOf(cdb, n.skill) != null).length} of ${every.length} carry one)`,
+      off3.length === 0, off3.slice(0, 3).map((n) => `${n.skill}: ${JSON.stringify(T.gateOf(n.skill))}`).join(' | '));
+    const raw3 = JSON.parse(JSON.stringify(cdb.raw));
+    const feature = raw3.sheets.find((s) => s.name === 'skill@props@talent')?.columns.find((c) => c.name === 'feature');
+    const gated = every.find((n) => featureOf(cdb, n.skill) != null);
+    if (feature && gated) {
+      raw3.sheets.find((s) => s.name === 'types@props').columns.push({ name: 'talentGate', typeStr: '5:Development,Release,Disabled,Beta' });
+      feature.structRef = 'types@props@talentGate';
+      const synth3 = new Cdb(raw3, { ...cdb.meta });
+      const R3 = talentRules(synth3);
+      const v = featureOf(cdb, gated.skill);
+      const read = judgeReleaseStatus(synth3, 'skill@props@talent', 'feature', v);
+      ok(`a feature column that borrows another case list is read through it: ${gated.skill}'s ${v} is ${read.name} there, by the rule and by sources.mjs alike`,
+        read.name === ['Development', 'Release', 'Disabled', 'Beta'][v] && R3.gateOf(gated.skill).status === read.name && R3.gateOf(gated.skill).open === read.open,
+        `${JSON.stringify(R3.gateOf(gated.skill))} / ${JSON.stringify(read)}`);
+    }
+  }
+
   // 5. What the search finally keeps - the walk, the point-moving ascent,
   //    the objective's re-allocation and the hand-back - is an allocation
   //    the client takes: every class at the cap, its first main hand held.

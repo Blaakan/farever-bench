@@ -80,7 +80,7 @@
 //     without saying so in the output.
 // ---------------------------------------------------------------------------
 
-import { releaseStatusOpens } from './sources.mjs';
+import { judgeReleaseStatus } from './sources.mjs';
 import { ADD_STATUS, SKILL_ALIAS, liveScript } from './skills.mjs';
 
 // ---------------------------------------------------------------------------
@@ -134,24 +134,6 @@ export const TALENT_CONSTANTS = {
   Talents_TierThresholds: 'the points every tier of every talent tree needs at the tiers below it',
   MaxLevel: 'the level the bench prices at by default, and so the talent points a default run spends',
 };
-
-// A talent's release gate, by status NAME. The column borrows its enum
-// (`structRef: types@props@releaseStatus`), so the names come from the column
-// that defines it, the way sources.mjs reads a merchant's gate - and the
-// verdict is the one table that reads $HData.checkStatus (sources.mjs
-// releaseStatusOpens).
-function gateNames(cdb) {
-  const col = cdb.sheets.get('skill@props@talent')?.columns?.find((c) => c.name === 'feature');
-  if (!col) return { names: null, why: 'this data.cdb has no props.talent.feature column' };
-  let def = col;
-  if (col.structRef) {
-    const at = col.structRef.lastIndexOf('@');
-    def = cdb.sheets.get(col.structRef.slice(0, at))?.columns?.find((c) => c.name === col.structRef.slice(at + 1)) ?? null;
-    if (!def) return { names: null, why: `props.talent.feature borrows ${col.structRef}, which this data.cdb does not define` };
-  }
-  const m = /^5:(.*)$/.exec(String(def.typeStr ?? ''));
-  return m ? { names: m[1].split(',') } : { names: null, why: `props.talent.feature is not an enum in this data.cdb (typeStr ${def.typeStr ?? 'none'})` };
-}
 
 // A tree goes by its root's name, and a root's texts.name can be a term link:
 // Mage_Talent_SparkGolem's is "[Mage_SparkGolem]", which the game prints
@@ -208,7 +190,6 @@ export function talentTreeReader(cdb) {
   const units = cdb.byId('unit');
   let branchNames = null;
   try { branchNames = cdb.enumValues('unit@talentTrees@talents', 'branch'); } catch { /* not an enum: no branch has a name */ }
-  const gates = gateNames(cdb);
 
   // The points one node holds at most: props.talent.maxPoints, 1 when the row
   // has no props.talent at all, as the client reads it. (A props.talent with
@@ -223,7 +204,10 @@ export function talentTreeReader(cdb) {
   // passes), shut, or NOT JUDGED (null) - a status the function was not read
   // for, or a value its column does not name. Not judged refuses nothing
   // here, as sources.mjs withholds nothing it cannot judge; the search never
-  // offers such a node (`suggest`), and `bench talents` names it.
+  // offers such a node (`suggest`), and `bench talents` names it. The value
+  // is read, and judged, by sources.mjs's reader of every release gate: the
+  // column borrows its case list (`types@props@releaseStatus`), and the
+  // verdict is the one table read from $HData.checkStatus.
   const gateCache = new Map();
   function gateOf(skillId) {
     let g = gateCache.get(skillId);
@@ -231,13 +215,12 @@ export function talentTreeReader(cdb) {
     const v = skills.get(skillId)?.props?.talent?.feature;
     if (v == null) g = { open: true, status: null, value: null, why: null };
     else {
-      const status = gates.names?.[v] ?? null;
-      const open = status == null ? null : releaseStatusOpens(status);
+      const { open, name: status, names, why } = judgeReleaseStatus(cdb, 'skill@props@talent', 'feature', v);
       g = {
         open, status, value: v,
         why: open === false ? `its release gate props.talent.feature is ${status}, which the client's checkStatus refuses`
           : open === true ? null
-            : status == null ? `its release gate props.talent.feature is ${v}, which ${gates.names ? `its column does not name (${gates.names.join(', ')})` : gates.why}`
+            : status == null ? `its release gate props.talent.feature is ${v}, which ${names ? `its column does not name (${names.join(', ')})` : why}`
               : `its release gate props.talent.feature is ${status}, a status the client's checkStatus was not read for`,
       };
     }
