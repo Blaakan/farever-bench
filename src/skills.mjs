@@ -1106,6 +1106,85 @@ function rollOf(scope, vars, upTo = scope) {
 // The hook's own text, from its `function` up to `index` (closed blocks kept).
 const hookUpTo = (body, index) =>
   body.slice([...body.slice(0, index).matchAll(/function\s+\w+\s*\(/g)].pop()?.index ?? 0, index);
+// THE BUILD TESTS OF A CALL THAT `guardOf` OVER `enclosingBlock` DOES NOT
+// READ RIGHT, in a hook's text up to the call (the closures it hands on
+// blanked). guardOf reads every build test in the scope as one the build must
+// have, and the scope has lost an `if` that closed - a braced way out in
+// front of the call, or the `if` whose `else` the call is in - with its
+// header. Such an `if` lets the call run where its test FAILS, so `!hasMastery(X)`
+// there is a gate on X and is put back (`extra`, `if (hasMastery(X)) {`);
+// any other test (`hasMastery(X)` itself - the call then runs without X - or
+// one joined to others) is `unread`, never a gate passed. So is a build test
+// the call stands behind that is not a plain term of a conjunction - `if
+// (!hasMastery(X)) { call }`, one alternative of an `||` - which guardOf would
+// read as the build having it. Returns `{ extra, unread }`.
+const PLAIN_BUILD = /^(?:hasTalent|hasMastery|hasGlobalMastery)\s*\([^()]*\)$/;
+const NOT_BUILD = /^!\s*((?:hasTalent|hasMastery|hasGlobalMastery)\s*\([^()]*\))$/;
+function lostBuildGates(text) {
+  const own = handedOnBlanked(text);
+  const flat = (t) => bare(t).replace(/\s+/g, ' ');
+  const names = (t) => { HAS_BUILD.lastIndex = 0; return HAS_BUILD.test(t); };
+  let extra = '';
+  for (const m of own.matchAll(/\bif\s*\(/g)) {
+    const f = { at: m.index, open: m.index + m[0].length - 1 };
+    f.close = closingAt(own, f.open);
+    if (f.close < 0) continue;
+    const cond = own.slice(f.open + 1, f.close);
+    if (!names(cond)) continue;
+    if (stmtEnd(own, f.at) < 0 && stmtEnd(own, f.close + 1) < 0) {
+      // The call is behind it, and the scope keeps it.
+      const alts = splitTop(cond, '||');
+      if (alts.length > 1 || splitTop(cond, '&&').some((t) => names(t) && !PLAIN_BUILD.test(flat(t)))) {
+        return { extra, unread: `if (${flat(cond)}) ...` };
+      }
+      continue;
+    }
+    const w = closedIfOf(own, f);
+    if (w.skip) continue;
+    if (w.refuse) return { extra, unread: w.refuse.replace(/\s+/g, ' ') };
+    const n = NOT_BUILD.exec(flat(cond));
+    if (!n) return { extra, unread: `if (${flat(cond)}) ...` };
+    extra += ` if (${n[1]}) {`;
+  }
+  return { extra, unread: null };
+}
+// THE BUILD GATE OF A CALL, read whole: the guard the scope keeps, with what
+// `lostBuildGates` puts back or refuses, and - where the call sits in a
+// function of the script's own - the gate of each call to that function, up
+// to three hops (any caller, not only an on-hook as `raisedFrom` takes): the
+// call fires where some way in fires and is read; where every way in that
+// fires is unread, it is unread; where no way in fires, it does not fire. A
+// function nothing calls in a spelling this reads (handed on by name, say) is
+// unread too (`note` says so): a way in this reader does not follow is not a
+// gate passed. `clean` is what the reader takes out of a scope before guardOf
+// reads it.
+function buildGateOf(src, index, opts, clean = (s) => s, hops = 3) {
+  const lost = lostBuildGates(hookUpTo(src, index));
+  if (lost.unread) return { fires: true, unread: lost.unread };
+  const g = guardOf(clean(enclosingBlock(src.slice(0, index))) + lost.extra, opts);
+  if (!g.fires || g.unread) return g;
+  const name = hookAt(src, index);
+  if (!name || /^on[A-Z]/.test(name) || hops <= 0) return g;
+  const CALL = new RegExp('(?<!function\\s)(?<![.\\w])' + name + '\\s*\\(', 'g');
+  let calls = 0, unread = null;
+  for (let m; (m = CALL.exec(src));) {
+    if (hookAt(src, m.index) === name) continue;
+    calls++;
+    const c = buildGateOf(src, m.index, opts, clean, hops - 1);
+    if (!c.fires) continue;
+    if (!c.unread) return g;
+    unread ??= c;
+  }
+  if (unread) return unread;
+  return calls ? { fires: false, why: `no call to ${name}() fires for this build` }
+    : { fires: true, unread: `${name}()`, note: `it sits in ${name}(), which no call this reader reads reaches` };
+}
+// ...and `lostBuildGates` for a call one helper hop from its hook
+// (`raisedFrom`'s `from`): the helper's call and the call itself.
+function lostGatesVia(body, from, index) {
+  const parts = [from.callAt != null ? lostBuildGates(hookUpTo(body, from.callAt)) : null, lostBuildGates(hookUpTo(body, index))].filter(Boolean);
+  return { extra: parts.map((x) => x.extra).join(''), unread: parts.find((x) => x.unread)?.unread ?? null };
+}
 // How a roll `rollOf` read is said: how often, and what a floor leaves out.
 const rollSaid = (chance, floor = null) => (chance < 1 ? `, ${Math.round(chance * 100)}% of the time` : '')
   + (floor ? ` - or whenever \`${floor}\` holds, which this reader does not count, so a floor` : '');
@@ -1606,20 +1685,23 @@ function comboPointCap(cdb, runes = null, sources = null, misses = null) {
       for (const x of states) { counted.add(x); cap += flatOf(x); sources?.add(x); }
       continue;
     }
-    // WHEN THE RUNES ARE KNOWN, a State counts where the guard of a call that
-    // puts it on the owner fires for them - read as every other call site's
-    // guard is (`guardOf` over `enclosingBlock`), so it is the mastery in
-    // front of THAT call, in whatever shape the script writes it: Combo
-    // Ruler's `if (hasMastery(Mastery.Rogue_Finisher_M2)) { if
-    // (!hasStatus(owner, comboPoint)) addStatus(owner, comboPoint); }`, and the
-    // same written as one `&&`, braceless, or through a local. Not every
+    // WHEN THE RUNES ARE KNOWN, a State counts where the gate of a call that
+    // puts it on the owner fires for them (`buildGateOf`), so it is the
+    // mastery in front of THAT call: Combo Ruler's `if
+    // (hasMastery(Mastery.Rogue_Finisher_M2)) { if (!hasStatus(owner,
+    // comboPoint)) addStatus(owner, comboPoint); }`, and the same written as
+    // one `&&`, braceless, through a local, as a way out on
+    // `!hasMastery(...)` braced or not, as the `else` of one, or in the
+    // function's caller (up to three hops: Combo Ruler's own call is in
+    // checkComboPoints, which onStart and onMasteriesChanged call). Not every
     // mastery the script names: the Finisher also tests Killing Spree
     // (Rogue_Finisher_M3, a point back after the spend - `comboPointGainsOf`),
     // and read so the bar was Combo Ruler's six with that rune. The call's
     // own `!hasStatus(owner, <it>)` is it not adding the State twice - no
-    // condition on holding it. A gate this does not read counts nothing and
-    // is named (`misses`): failing open, a respelled gate priced the sixth
-    // point under every rune.
+    // condition on holding it. A gate placed any other way - the call behind
+    // the mastery's absence, an `||`, a way in this does not follow - counts
+    // nothing and is named (`misses`): failing open, a respelled gate priced
+    // the sixth point under every rune.
     const alias = new Map();
     SKILL_ALIAS.lastIndex = 0;
     for (let am; (am = SKILL_ALIAS.exec(src));) alias.set(am[1], am[2]);
@@ -1630,20 +1712,23 @@ function comboPointCap(cdb, runes = null, sources = null, misses = null) {
       for (const site of sites) {
         // (A function's own header is not a test: the Finisher's is
         // `function checkComboPoints()`, a name the unread list holds.)
-        const scope = enclosingBlock(src.slice(0, site.index))
+        const clean = (s) => s
           .replace(/\bfunction\s+\w+\s*\([^)]*\)/g, ' ')
           .replace(new RegExp(`!\\s*hasStatus\\s*\\(\\s*(?:owner|ownerHero)\\s*,\\s*(?:Skill\\.)?(?:${names})\\s*\\)`, 'g'), ' ');
-        const g = guardOf(scope, { runes });
+        const g = buildGateOf(src, site.index, { runes }, clean);
         if (!g.fires) continue;
-        if (g.unread) { unread ??= g.unread; continue; }
+        if (g.unread) { unread ??= g; continue; }
         fires = true;
       }
       if (fires) { counted.add(x); cap += flatOf(x); sources?.add(x); continue; }
       if (unread || !sites.length) {
         // (`cause`: a gate this does not read, or no call in a spelling it
         // takes - two different things to tell a build.)
-        misses?.push({ status: x, from: id, cause: unread ? 'gate' : 'call', why: unread ? `the call that puts it on you stands behind \`${unread}\`, which this reader does not answer`
-          : 'no call this reader takes puts it on you' });
+        misses?.push({
+          status: x, from: id, cause: unread ? 'gate' : 'call',
+          why: !unread ? 'no call this reader takes puts it on you'
+            : unread.note ?? `the call that puts it on you stands behind \`${unread.unread}\`, which this reader does not answer`,
+        });
       }
     }
   }
@@ -6262,10 +6347,24 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // a trigger. Rekindle is the row: `if (hasMastery(Mage_ChronoReset_M2))
         // reduceCooldown(kind, vars.time)` - a second off Chrono Reset each
         // trigger (Mage_ChronoReset.onConduitTriggers@45432).
+        // The build tests the scope lost or cannot read (`lostBuildGates`: a
+        // braced way out, an `else`, a negation, an `||`) are asked with it,
+        // as the rune column's `conduitCooldownOf` asks them; a test this does
+        // not answer is named as a clause of the conduit trigger, the event it
+        // is - not as one this fight does not produce.
         if (hook === 'onConduitTriggers') {
-          const g = guardOf(scope, { rank: hostRank, runes, talents });
-          if (!g.fires) continue;
-          if (!g.unread) {
+          const lost = lostGatesVia(body, from, site.index);
+          const g = guardOf(scope + lost.extra, { rank: hostRank, runes, talents });
+          if (!lost.unread && !g.fires) continue;
+          if (lost.unread || g.unread) {
+            sayClause({
+              id: hostId, name: hs.texts?.name ?? hostId, kind: 'conditional',
+              why: `its script ${call === 'resetCooldown' ? 'resets' : 'shortens'} ${targetId === hostId ? 'its own' : `${targetName}'s`} cooldown `
+                + `on each conduit trigger behind \`${lost.unread ?? g.unread}\`, which this reader does not answer`,
+            });
+            continue;
+          }
+          {
             if (rollRefused()) continue;
             if (!(roll.chance > 0)) continue;
             cdMutations.push({
@@ -8645,7 +8744,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * skill it is handed (`hasMastery(...) && s.kind != skill.kind`) gates the
    * press like one in front of the call. The call may sit in a helper
    * onStart calls (one hop, `raisedFrom`, the helper's call guarding it
-   * too - the move build 25959898 made for Expulse's count).
+   * too - the move build 25959898 made for Expulse's count). The rune's test
+   * is read wherever it stands in front of the call: the open `if` around it,
+   * or a way out on `!hasMastery(...)` braced or not, or the `else` of one
+   * (`lostBuildGates`); in any other place - the call behind the rune's
+   * absence, one alternative of an `||` - it is a guard this does not answer.
    *
    * THE WALK MAY BE THE OWNER'S OWN: `owner.doAllSkills(s -> { if
    * (s.isWeaponSkill()) resetCooldown(s.kind); })` is the same hand-back.
@@ -8757,12 +8860,21 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         : recv && recv !== 'this' ? { why: `it is ${recv}'s ${callName}, not the script's` }
           : who === 'owner' ? closureCall(args.slice(cut + 1)) : { why: `it walks ${who ?? 'something'}'s skills, not yours` };
       if (!which && r.of) of = r.of;
-      const g = guardOf(scope + (r.guard ? ' ' + r.guard : ''), { rank, runes, talents });
-      if (!g.fires) continue;
+      // (The build tests the scope lost or cannot read - a braced way out,
+      // an `else`, a negation, an `||`: `lostBuildGates` - of the helper's
+      // call and of the walk, and of the closure's own test. One it cannot
+      // read decides nothing: the guard over the scope would read it as the
+      // build having the rune, so the clause is named under every build.)
+      const lost = lostGatesVia(body, from, m.index);
+      const own = r.guard ? lostBuildGates(r.guard) : { extra: '', unread: null };
+      const g = guardOf(scope + lost.extra + own.extra + (r.guard ? ' ' + r.guard : ''), { rank, runes, talents });
+      const unreadBuild = lost.unread ?? own.unread;
+      if (!unreadBuild && !g.fires) continue;
       const miss = (why) => misses.push({ of, call: callName, why });
       if (r.why) { miss(r.why); continue; }
       if (of === 'every') { miss('its closure is handed every skill and status you hold, this press among them, and the fight plays a hand-back to your weapon or class skills only'); continue; }
-      if (g.unread) { miss(`it stands behind \`${g.unread}\`, which this reader does not answer`); continue; }
+      const unread = unreadBuild ?? g.unread;
+      if (unread) { miss(`it stands behind \`${unread}\`, which this reader does not answer`); continue; }
       const roll = rollOf(scope, hv, upTo);
       if (roll.unread || roll.chance !== 1 || roll.floor) {
         miss(`it stands behind a roll (${roll.unread ?? 'checkProba'}), and the fight plays a press's hand-back whole`);
@@ -8785,7 +8897,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const from = raisedFrom(body, m.index);
       if (from.hook !== 'onStart') continue;
       const scope = (from.callAt != null ? enclosingBlock(body.slice(0, from.callAt)) + ' ' : '') + enclosingBlock(body.slice(0, m.index));
-      if (!guardOf(scope, { rank, runes, talents }).fires) continue;
+      const lost = lostGatesVia(body, from, m.index);
+      if (!lost.unread && !guardOf(scope + lost.extra, { rank, runes, talents }).fires) continue;
       misses.push({ of: 'every', call: m[1], why: `it is handed \`${m[2]}.kind\` by a walk this reader does not take` });
     }
     return { sites, misses };
@@ -8800,7 +8913,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // asked here by the rune column (talents.mjs `scriptReads`). Read the way
   // the fight reads it - the same expression (`CD_MUT`: `kind`, `skill.kind`
   // or the row's own `Skill.X`, the seconds a var or a local written once),
-  // one helper hop (`raisedFrom`), the guard of the caller and of the site,
+  // one helper hop (`raisedFrom`), the guard of the caller and of the site
+  // with the build tests the scope lost (`lostBuildGates`: a braced way out
+  // or an `else` on `!hasMastery(...)`; a test there it cannot read, which
+  // the fight names, gives nothing here),
   // and the roll (`rollOf`) - so the column cannot call a rune the fight
   // prices "nothing this model can read". Returns `{ kind, seconds, chance,
   // floor? }` - `floor` what else lets a roll read as a floor through, which
@@ -8824,8 +8940,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const seconds = call === 'reduceCooldown' ? hv[secVar] : 0;
       if (call === 'reduceCooldown' && !(typeof seconds === 'number' && seconds > 0)) continue;
       const scope = (from.callAt != null ? enclosingBlock(body.slice(0, from.callAt)) + ' ' : '') + enclosingBlock(body.slice(0, m.index));
-      const g = guardOf(scope, { rank, runes, talents });
-      if (!g.fires || g.unread) continue;
+      const lost = lostGatesVia(body, from, m.index);
+      const g = guardOf(scope + lost.extra, { rank, runes, talents });
+      if (!g.fires || g.unread || lost.unread) continue;
       const roll = rollOf(scope, hv, (from.callAt != null ? hookUpTo(body, from.callAt) + ' ' : '') + hookUpTo(body, m.index));
       if (roll.unread || !(roll.chance > 0)) continue;
       return { kind: call === 'resetCooldown' ? 'reset' : 'reduce', seconds, chance: roll.chance, ...(roll.floor ? { floor: roll.floor } : {}) };

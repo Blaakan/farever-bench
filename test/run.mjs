@@ -12882,6 +12882,76 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- the Combo Point bar's gate, read whole -------------------------------------------
+// The gate was read by guardOf over enclosingBlock alone, which loses an `if`
+// that closed before the call with its header - a braced way out on
+// `!hasMastery(...)`, the `if` whose `else` the call is in - and follows no
+// caller: written so, the same rule priced the sixth point under every rune.
+// Read whole, it reads as on the row; a gate placed any other way (the State
+// put on without the rune, the rune one alternative of an `||`, a helper
+// reached by no call read) counts nothing and is named.
+group('the Combo Point bar\'s gate is read through a braced way out, an else and its callers, and a gate placed any other way is named');
+if (on) try {
+  const FIN = 'Rogue_Sig_Finisher';
+  const CHECK = /function checkComboPoints\(\) \{[\s\S]*?\n\}\n/;
+  const ref = createEngine({ quiet: true });
+  const runes = (ref.cdb.byId('skill').get(FIN)?.mastery ?? []).map((m) => m.id);
+  const bars = (e) => [null, [], ...runes.map((r) => [r])].map((r) => e.plan.comboPointCapOf(r && new Set(r)));
+  const want = JSON.stringify(bars(ref));
+  const bare0 = ref.plan.comboPointCapOf(new Set());
+  const ruler = runes.find((r) => ref.plan.comboPointCapOf(new Set([r])) > bare0);
+  const other = runes.find((r) => r !== ruler);
+  ok('premise: one rune raises the bar, and the script\'s checkComboPoints puts the State on', !!ruler && !!other && CHECK.test(ref.cdb.byId('skill').get(FIN).script), want);
+  const respelled = (edit) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(FIN);
+    const before = row.script;
+    row.script = edit(before).replace(/RULER/g, ruler).replace(/OTHER/g, other);
+    return { e, applied: row.script !== before };
+  };
+  const rogueOf = (e, rune) => {
+    const l = emptyLoadout(e.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    l.runes = { [FIN]: rune };
+    return l;
+  };
+  const barSaid = (e, rune) => e.plan.resolve(rogueOf(e, rune), 3).unmodelled.filter((u) => u.id === FIN && /bar/.test(u.why ?? ''));
+  const HOLD = '\n\nfunction holdState() {\n\tif (!hasStatus(owner, comboPoint)) addStatus(owner, comboPoint);\n}\n';
+  const SAME_RULE = {
+    'the else of the rune\'s absence, braced': (s) => s.replace(CHECK, 'function checkComboPoints() {\n\tif (!hasMastery(Mastery.RULER)) {\n\t\tif (hasStatus(owner, comboPoint)) {\n\t\t\tremoveStatus(owner, comboPoint);\n\t\t}\n\t} else {\n\t\tif (!hasStatus(owner, comboPoint)) {\n\t\t\taddStatus(owner, comboPoint);\n\t\t}\n\t}\n}\n'),
+    'a braced way out on the rune\'s absence': (s) => s.replace(CHECK, 'function checkComboPoints() {\n\tif (!hasMastery(Mastery.RULER)) {\n\t\tremoveStatus(owner, comboPoint);\n\t\treturn;\n\t}\n\tif (!hasStatus(owner, comboPoint)) addStatus(owner, comboPoint);\n}\n'),
+    'the gate in the caller of a helper': (s) => s.replace(CHECK, `function checkComboPoints() {\n\tif (hasMastery(Mastery.RULER)) holdState();\n\telse removeStatus(owner, comboPoint);\n}${HOLD}`),
+    'the gate in the hooks that call the helper': (s) => s.replace(CHECK, `${HOLD.trimStart()}`)
+      .replace(/(function onStart\(ctx\) \{[^}]*?)checkComboPoints\(\);/, '$1if (hasMastery(Mastery.RULER)) holdState();')
+      .replace(/(function onMasteriesChanged\(\) \{\s*)checkComboPoints\(\);/, '$1if (hasMastery(Mastery.RULER)) holdState();'),
+  };
+  for (const [name, edit] of Object.entries(SAME_RULE)) {
+    const { e, applied } = respelled(edit);
+    ok(`(the fixture applied: ${name})`, applied);
+    ok(`${name}: the bar under every rune is as on the row`, JSON.stringify(bars(e)) === want, `${JSON.stringify(bars(e))} against ${want}`);
+    const said = [...barSaid(e, ruler), ...barSaid(e, other)];
+    ok(`${name}: and nothing is said of the bar`, !said.length, JSON.stringify(said.map((u) => u.why)));
+  }
+  // NOT read: no sixth point under any rune, and the build with the rune is
+  // told the bar is priced without it, by the test it does not read.
+  const NOT_READ = {
+    'a way out on the rune itself (the State put on without it)': [(s) => s.replace(CHECK, 'function checkComboPoints() {\n\tif (hasMastery(Mastery.RULER)) {\n\t\treturn;\n\t}\n\tif (!hasStatus(owner, comboPoint)) addStatus(owner, comboPoint);\n}\n'), /if \(hasMastery\(Mastery\.RULER\)\)/],
+    'the else of the rune itself': [(s) => s.replace(CHECK, 'function checkComboPoints() {\n\tif (hasMastery(Mastery.RULER)) {\n\t\tremoveStatus(owner, comboPoint);\n\t} else {\n\t\taddStatus(owner, comboPoint);\n\t}\n}\n'), /if \(hasMastery\(Mastery\.RULER\)\)/],
+    'the State behind the rune\'s absence': [(s) => s.replace(CHECK, 'function checkComboPoints() {\n\tif (!hasMastery(Mastery.RULER)) {\n\t\tif (!hasStatus(owner, comboPoint)) addStatus(owner, comboPoint);\n\t}\n}\n'), /if \(!hasMastery\(Mastery\.RULER\)\)/],
+    'the rune as one alternative of an ||': [(s) => s.replace(CHECK, 'function checkComboPoints() {\n\tif (hasMastery(Mastery.RULER) || hasMastery(Mastery.OTHER)) {\n\t\tif (!hasStatus(owner, comboPoint)) addStatus(owner, comboPoint);\n\t}\n}\n'), /\|\|/],
+    'a helper reached by no call read (handed on by name)': [(s) => s.replace(CHECK, `function checkComboPoints() {\n\tif (hasMastery(Mastery.RULER)) wait(0, holdState);\n}${HOLD}`), /holdState\(\)/],
+  };
+  for (const [name, [edit, test]] of Object.entries(NOT_READ)) {
+    const { e, applied } = respelled(edit);
+    ok(`(the fixture applied: ${name})`, applied);
+    ok(`${name}: no sixth point under any rune`, bars(e).slice(1).every((b) => b === bare0), JSON.stringify(bars(e)));
+    const said = barSaid(e, ruler);
+    const re = new RegExp(test.source.replace(/RULER/g, ruler));
+    ok(`${name}: and a build with the rune is told the bar is priced without it, by the test`, said.length === 1 && re.test(said[0].why), JSON.stringify(said.map((u) => u.why)));
+  }
+} catch (e) { crashed(e); }
+
 // Finality's critical lane was keyed on the literal rune id and amount
 // ('Rogue_Finisher_M1', 1), not on what Rogue_ComboPoints' tryGetComboPoint
 // asks hasGlobalMastery for.
@@ -14304,6 +14374,96 @@ if (on) try {
     ok('a hand-back behind a roll is not read as certain, and is named', e.plan.pressCooldownsOf(CR, 3, none).length === 0
       && (e.plan.pressCooldownMissesOf?.(CR, 3, none) ?? []).some((x) => x.of === 'weapon' && /roll/.test(x.why)),
       JSON.stringify(e.plan.pressCooldownMissesOf?.(CR, 3, none) ?? null));
+  }
+} catch (e) { crashed(e); }
+
+// --- a press's rune test read whole -----------------------------------------------
+// The press and the conduit refund read the rune by guardOf over
+// enclosingBlock, which loses an `if` that closed before the call with its
+// header: Alignment's clause behind a braced way out on
+// `!hasMastery(Mage_ChronoReset_M3)`, or in the `else` of that test, was
+// priced without the rune (the row's own 1 s off every other class skill),
+// and nothing was said. Read whole, the same rule reads as on the row; a rune
+// test placed any other way is named under every build, the press's clause
+// and Rekindle's refund alike, and priced in none.
+group('a press\'s rune test is read through a braced way out and an else, and one placed any other way is named: Alignment and Rekindle');
+if (on) try {
+  const CR = 'Mage_ChronoReset', M2 = `${CR}_M2`, M3 = `${CR}_M3`;
+  const builds = [new Set(), new Set([M3]), new Set([M2])];
+  const ref = createEngine({ quiet: true });
+  const press = (e) => JSON.stringify(builds.map((r) => e.plan.pressCooldownsOf(CR, 3, r)));
+  const conduit = (e) => JSON.stringify(builds.map((r) => e.plan.conduitCooldownOf(CR, 3, r)));
+  const row0 = ref.cdb.byId('skill').get(CR).script;
+  const START = /function onStart\(ctx\) \{[\s\S]*?\n\}\n/;
+  const CONDUIT = /function onConduitTriggers\(conduits\) \{[\s\S]*?\n\}/;
+  const weapon = /forAllWeaponSkills\(owner, \(s\) -> resetCooldown\(s\.kind\)\);/.exec(row0)?.[0];
+  const align = /forAllClassSkills\(owner, function\(s\) \{[\s\S]*?\n\t\t\}\);/.exec(row0)?.[0];
+  const refund = /reduceCooldown\(kind, vars\.time\);/.exec(row0)?.[0];
+  ok('premise: the row resets the weapon skills, Alignment reduces the class skills and Rekindle refunds on a conduit trigger',
+    !!weapon && !!align && !!refund && START.test(row0) && CONDUIT.test(row0)
+      && ref.plan.pressCooldownsOf(CR, 3, new Set([M3])).some((x) => x.of === 'class') && !!ref.plan.conduitCooldownOf(CR, 3, new Set([M2])));
+  const respelled = (edit) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(CR);
+    const before = row.script;
+    row.script = edit(before);
+    return { e, applied: row.script !== before };
+  };
+  const buildOf = (e, rune) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const pool = l.skills['class/ClassSkill'] ?? [];
+    l.skills['class/ClassSkill'] = [CR, ...pool.filter((x) => x !== CR)].slice(0, Math.max(1, pool.length));
+    if (rune) l.runes = { [CR]: rune };
+    return l;
+  };
+  const onStart = (inner) => (s) => s.replace(START, `function onStart(ctx) {\n\t${weapon}\n${inner}}\n`);
+  const onConduit = (inner) => (s) => s.replace(CONDUIT, `function onConduitTriggers(conduits) {\n${inner}}`);
+  const SAME_RULE = {
+    'Alignment behind a braced way out on its absence': onStart(`\tif (!hasMastery(${M3})) {\n\t\treturn;\n\t}\n\t${align}\n`),
+    'Alignment in the else of its absence': onStart(`\tif (!hasMastery(${M3})) {\n\t} else {\n\t\t${align}\n\t}\n`),
+    'Rekindle behind a braced way out on its absence': onConduit(`\tif (!hasMastery(${M2})) {\n\t\treturn;\n\t}\n\t${refund}\n`),
+    'Rekindle in the else of its absence': onConduit(`\tif (!hasMastery(${M2})) {\n\t} else {\n\t\t${refund}\n\t}\n`),
+  };
+  for (const [name, edit] of Object.entries(SAME_RULE)) {
+    const { e, applied } = respelled(edit);
+    ok(`(the fixture applied: ${name})`, applied);
+    ok(`${name}: the press and the conduit refund read as on the row, with no rune, Alignment and Rekindle`,
+      press(e) === press(ref) && conduit(e) === conduit(ref), `${press(e)} | ${conduit(e)}`);
+    const missed = builds.flatMap((r) => e.plan.pressCooldownMissesOf(CR, 3, r));
+    ok(`${name}: nothing is named as not read`, !missed.length, JSON.stringify(missed));
+  }
+  // NOT read: the clause runs without the rune it names, or behind it
+  // negated where it is open - priced under no build, named under each.
+  for (const [name, inner, test] of [
+    ['Alignment behind a way out on Rekindle (run without it)', `\tif (hasMastery(${M2})) {\n\t\treturn;\n\t}\n\t${align}\n`, `if (hasMastery(${M2}))`],
+    ['Alignment behind the absence of Rekindle', `\tif (!hasMastery(${M2})) {\n\t\t${align}\n\t}\n`, `if (!hasMastery(${M2}))`],
+  ]) {
+    const { e, applied } = respelled(onStart(inner));
+    ok(`(the fixture applied: ${name})`, applied);
+    ok(`${name}: no class skill's cooldown is reduced under any build`,
+      builds.every((r) => !e.plan.pressCooldownsOf(CR, 3, r).some((x) => x.of === 'class')), press(e));
+    ok(`${name}: and the clause is named under every build, by the test`,
+      builds.every((r) => e.plan.pressCooldownMissesOf(CR, 3, r).some((x) => x.of === 'class' && x.why.includes(test))),
+      JSON.stringify(builds.map((r) => e.plan.pressCooldownMissesOf(CR, 3, r))));
+    const said = e.plan.resolve(buildOf(e, M3), 3).unmodelled.filter((u) => u.id === CR);
+    ok(`${name}: and a build with Alignment is told so, under the press`, said.some((u) => u.why.includes(test)), JSON.stringify(said.map((u) => u.why)));
+  }
+  {
+    const test = `if (hasMastery(${M2}))`;
+    const { e, applied } = respelled(onConduit(`\t${test} {\n\t\treturn;\n\t}\n\t${refund}\n`));
+    ok('(the fixture applied: Rekindle behind a way out on itself)', applied);
+    ok('Rekindle behind a way out on itself: no refund is read, with or without the rune', builds.every((r) => e.plan.conduitCooldownOf(CR, 3, r) == null), conduit(e));
+    const rot = e.plan.resolve(buildOf(e, M2), 3);
+    ok('...and the fight with Rekindle plays none', !rot.cdMutations.some((mu) => mu.host === CR && mu.on === 'conduit'),
+      JSON.stringify(rot.cdMutations.filter((mu) => mu.host === CR)));
+    const said = rot.unmodelled.filter((u) => u.id === CR);
+    ok('...and says the refund on a conduit trigger stands behind that test, not that the fight raises no such event',
+      said.length === 1 && said[0].why.includes(test) && /conduit trigger/.test(said[0].why) && !/does not produce/.test(said[0].why),
+      JSON.stringify(said.map((u) => u.why)));
+    const col = e.talents.runesFor(CR).find((r) => r.id === M2)?.scripted ?? [];
+    ok('...and the rune column gives Rekindle no refund', !col.some((x) => /conduit trigger/.test(x)), JSON.stringify(col));
   }
 } catch (e) { crashed(e); }
 
