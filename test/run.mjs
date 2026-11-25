@@ -3888,8 +3888,16 @@ if (on) try {
     ok('the search fills the socket with a sigil whose node sits in an open tree, and the node is granted',
       open.some((x) => x.id === took && plain.talentAlloc?.granted?.includes(x.node)), `${took}: ${JSON.stringify(plain.talentAlloc?.granted)}`);
     const said = (x) => plain.sigils?.withheld?.find((w) => w.id === x.id)?.why ?? '';
+    // The gate's words are the tree's own (its status, from the data), so a
+    // build that shuts a tree as Disabled or Beta is held to that word.
+    const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const gateWords = (x) => {
+      const t = tree.trees[tree.byId.get(x.node).tree], own = T.gateOf(x.node);
+      return own.open !== true ? (own.open === false ? `whose own release gate this build shuts \\(props\\.talent\\.feature ${esc(own.status)}\\)` : 'whose own release gate is not judged')
+        : t.gate.open === false ? `whose root this build shuts \\(props\\.talent\\.feature ${esc(t.gate.status)}\\)` : 'whose root\'s release gate is not judged';
+    };
     ok(`...withholds the ${shut.length} whose node sits in a shut tree, one sentence each: the node, its tree, the gate, that the grant is the server's, and what offers it`,
-      shut.every((x) => new RegExp(`withheld: it grants ${tree.byId.get(x.node).name}, a node of the ${tree.trees[tree.byId.get(x.node).tree].name} tree, whose root this build shuts \\(props\\.talent\\.feature Development\\)`).test(said(x))
+      shut.every((x) => new RegExp(`withheld: it grants ${esc(tree.byId.get(x.node).name)}, a node of the ${esc(tree.trees[tree.byId.get(x.node).tree].name)} tree, ${gateWords(x)}`).test(said(x))
         && /Whether the server honours that grant is not in the client/.test(said(x)) && /--include-all, or a pin of the socket, offers it$/.test(said(x)))
         && plain.sigils.withheld.length === shut.length,
       shut.map(said).join(' | '));
