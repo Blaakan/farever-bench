@@ -635,8 +635,10 @@ export function throughputBlock(engine, ev, { goal, authored = null }) {
   const t = ev.throughput;
   const s = ev.survivability;
   // One fight that holds a cooldown handed back on a roll is the mean of the
-  // timelines that rolled it (sim.mjs, "THE COOLDOWNS HANDED BACK ON A ROLL").
-  const givers = [...new Set((t.giveBack?.rolled ?? []).map((id) => engine.cdb.byId('skill').get(id)?.texts?.name ?? id))];
+  // timelines that rolled it (sim.mjs, "THE COOLDOWNS HANDED BACK ON A ROLL"),
+  // each giver by its skill's name - or by its id where there is no engine
+  // to ask, as a caller that prints a bare fight passes none.
+  const givers = [...new Set((t.giveBack?.rolled ?? []).map((id) => engine?.cdb?.byId('skill')?.get(id)?.texts?.name ?? id))];
   const named = givers.length > 1 ? `${givers.slice(0, -1).join(', ')} and ${givers[givers.length - 1]}` : givers[0];
   const spread = t.fights > 1 && t.dpsSd > 0
     ? dim(`mean of ${t.fights} fights, sd ${num(t.dpsSd, 1)} (${pct(t.dpsSd / Math.max(t.dps, 1e-9), 1)})`)

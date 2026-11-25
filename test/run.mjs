@@ -13712,6 +13712,45 @@ if (on) try {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 } catch (e) { crashed(e); }
 
+// --- ...and named on the fight line, with an engine or without ---------------
+// The sheet's fight line names each give-back the timelines rolled by its
+// skill's name, which it asks the engine for. A caller that prints a bare
+// fight hands it no engine (the lander group's sheet does), and there the
+// line names the giver by its id rather than throwing.
+group('the fight line names a give-back by its skill\'s name, and by its id where the sheet is printed without an engine');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const { throughputBlock } = await import('../src/format.mjs');
+  const P = (id, cooldown, type) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [] });
+  // Two seconds off W on a quarter of the swings, handed back by a host that
+  // bears Wild Whirlwind's id.
+  const host = 'GS_Nova_Skill1';
+  const r = simulate({
+    rotation: {
+      active: [{ prof: P('W', 6, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } }],
+      filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      cdMutations: [{ host, target: 'W', on: 'attack', chance: 0.25, critGated: false, kind: 'reduce', seconds: 2 }],
+    },
+    cast: (prof) => ({ damage: prof.id === 'W' ? 100 : 10, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 200, giveBackFights: GIVE_BACK_FIGHTS,
+  });
+  const sv = { ehp: 1, ehpPhysical: 1, ehpMagical: 1, physReduction: 0, magicReduction: 0 };
+  const lineOf = (engine) => {
+    const text = throughputBlock(engine, { throughput: r, survivability: sv }, { goal: 'dps' }).replace(/\x1b\[[0-9;]*m/g, '');
+    return /one \d+s fight, procs at their expected rate[^\n]*/.exec(text)?.[0] ?? '';
+  };
+  ok('(the fight is the mean of its timelines, and names the give-back it rolled)', r.giveBack?.fights === GIVE_BACK_FIGHTS
+    && JSON.stringify(r.giveBack?.rolled) === JSON.stringify([host]), JSON.stringify(r.giveBack));
+  let bare = '', threw = null;
+  try { bare = lineOf(null); } catch (e) { threw = e; }
+  ok('printed without an engine, the fight line names the giver by its id',
+    !threw && bare.includes(`the time ${host} hands back at a chance rolled, the mean of ${GIVE_BACK_FIGHTS} timelines`), threw ? String(threw) : bare);
+  const eng = createEngine({ quiet: true });
+  const name = eng.cdb.byId('skill').get(host)?.texts?.name;
+  ok('...and with one, by its name in the data', !!name && name !== host && lineOf(eng).includes(`the time ${name} hands back at a chance rolled`), lineOf(eng));
+} catch (e) { crashed(e); }
+
 // --- ...and what is said beside their mean -----------------------------------
 // A fight played over several timelines reports the mean of its lines; what a
 // sentence sets beside them has to be the same mean, not the last timeline
