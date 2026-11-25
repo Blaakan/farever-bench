@@ -2769,16 +2769,19 @@ const commands = {
     // with several trees, or with a release gate on a node, can show is said
     // only where the data has it - on a one-tree build "more than one may be
     // open" is no rule anyone can see, and build 25632706's client refused it.
+    // The sigil's line is the one that is not the client's: what it does is
+    // what the game showed, and part of it an assumption, and it says so.
     const all = s.engine.cat.classes.flatMap((c) => T.treeFor(c.unit).nodes);
     const caps = [...new Set(all.map((n) => T.maxPointsOf(n.skill)))].sort((a, b) => a - b);
     const most = caps[caps.length - 1];
     const severalTrees = s.engine.cat.classes.some((c) => T.treeFor(c.unit).trees.length > 1);
     const gated = all.filter((n) => T.gateOf(n.skill).value != null).length;
-    console.log(f.bold("RULES") + f.dim("   the client's own, every number in them out of the data"));
+    console.log(f.bold("RULES") + f.dim("   the client's own, every number in them out of the data\n"
+      + "        (the DemonSigil line is not: it is what the game showed)"));
     console.log([
       "  points           level - UnlockLevel_Talents + 1: " + T.pointsAt(s.level) + " at level " + s.level
         + (Math.floor(s.level) === Math.floor(T.maxLevel) ? ", the cap" : ", " + T.pointsAtCap + " at the cap, " + T.maxLevel),
-      "                   one pool, whatever tree they go in",
+      ...(severalTrees ? ["                   one pool, whatever tree they go in"] : []),
       "  unlock level     " + T.unlockLevel,
       "  tier thresholds  " + T.thresholds.map((v, i) => "t" + i + "=" + v).join("  "),
       "                   points needed AT LOWER TIERS in that branch of the node's own",
@@ -2793,8 +2796,9 @@ const commands = {
         : []),
       "  points per node  " + caps.join(" or ") + " - props.talent.maxPoints, and it is " + most + " on "
         + all.filter((n) => T.maxPointsOf(n.skill) === most).length + " of " + all.length,
-      "  DemonSigil       grants one tier-4 talent outright: costs no point, and does",
-      "                   not count toward its branch thresholds",
+      "  DemonSigil       grants one tier-4 talent outright and costs no point - seen in",
+      "                   game, not read from the client; that it counts toward no branch",
+      "                   threshold is an assumption (no tier sits above 4 for it to open)",
     ].join("\n"));
 
     console.log("\n" + f.warn("WHY THIS IS MOSTLY STRUCTURE"));

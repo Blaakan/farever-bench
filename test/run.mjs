@@ -3608,6 +3608,15 @@ if (on) try {
       /more than one may/.test(page) === several && /^ {2}tree {13}it opens with a point in its root$/m.test(page) === !several
         && /^ {2}release gate /m.test(page) === (gated > 0) && (!gated || page.includes(`(${gated} of ${every.length} carry one)`)),
       page.split('\n').filter((x) => /^ {2}(trees?|release gate) /.test(x)).join(' | '));
+    // ..."one pool" only where there are several trees to pool, and the
+    // DemonSigil line, which no bytecode was read for, says what it is: seen
+    // in game, its threshold half an assumption (talents.mjs, DemonSigil).
+    const sigilLines = page.split(/\r?\n/).slice(page.split(/\r?\n/).findIndex((x) => /^ {2}DemonSigil /.test(x))).slice(0, 3).join('\n');
+    ok(`...prints "one pool" only where a class holds several trees (${several}), and gives the DemonSigil line as seen in game, its threshold half as an assumption`,
+      /one pool, whatever tree they go in/.test(page) === several
+        && /\(the DemonSigil line is not: it is what the game showed\)/.test(page)
+        && /costs no point - seen in\s+game, not read from the client; that it counts toward no branch\s+threshold is an assumption/.test(sigilLines),
+      sigilLines);
   }
 } catch (e) { crashed(e); }
 
