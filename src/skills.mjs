@@ -8116,9 +8116,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // on an unrelated summon became "its script gates on rank >= 3", and an
     // isInCooldown() beside it "vars.chance = 0.15, but its script also gates
     // on isInCooldown()". Both reasons were false. Narrow on purpose: a script
-    // that rolls a local (`checkProba(chance)`), or reads the var another way
-    // (`sourceSkill.vars.chance`), still comes through here as before, and so
-    // does a row with no script at all. Five rows a player can own match the
+    // that rolls a local (`checkProba(chance)`, read below as the roll it is),
+    // or reads the var another way (`sourceSkill.vars.chance`), still comes
+    // through here, and so does a row with no script at all. Five rows a player can own match the
     // exclusion besides those two (a mace passive, a flame's status, two
     // Rogue talents and a Priest one); none of them reaches this function,
     // and the whole weapon / talent / trinket surface reads the same with and
@@ -8132,19 +8132,58 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // `Daggers_DuplicatePoison_ComboAttack` rolls in `onInflictDamage` while a
       // different handler entirely calls `getStatusCount`, and reading the file
       // as one guard would refuse a rate the roll does not actually depend on.
-      const at = full.search(/checkProba\s*\(\s*vars\.chance/);
+      // (The roll the row writes on its own var, else the first roll it
+      // writes at all: a number or a local is read below as what it is.)
+      let at = full.search(/checkProba\s*\(\s*vars\.chance/);
+      if (at < 0) at = full.search(/\bcheckProba\s*\(/);
       // ...the WHOLE condition the roll stands in, not the text before it: a
       // term after the roll is as much a test of the proc as one in front of
       // it. Cut there, Cascade's Axe with its roll written first rolled from
       // a cold start on every finisher (`capOf` below never saw the count it
       // waits for); fifteen rows of build 26790459 write the roll first
       // (Naya Blessed's `checkProba(vars.chance) && dmg.isAttack` among them).
-      let rollEnd = at;
+      let rollEnd = at, rollIf = -1;
       for (const m of at >= 0 ? full.slice(0, at).matchAll(/\bif\s*\(/g) : []) {
         const close = closeAt(full, m.index + m[0].length - 1);
-        if (close > at) rollEnd = close + 1;
+        if (close > at) { rollEnd = close + 1; rollIf = m.index; }
       }
       const script = at >= 0 ? enclosingBlock(full.slice(0, rollEnd)) : full;
+      // THE RATE is that roll, read as every roll in front of a call is
+      // (`rollOf`) where what it gates starts: in the `if` it is a test of,
+      // or past that `if` where it is a way out (`if (!checkProba(p))
+      // return;` - the rest runs p of the time). `vars.chance` rolled
+      // through a local written once is the var; a number the script writes
+      // is that number, whatever the row's var says; a roll it cannot read -
+      // an expression, a local the hook adds to, a roll that is no `if`'s
+      // test - refuses the rate and is named, where it used to be priced at
+      // the row's var. A floor (a roll that is one alternative of an `||`) is
+      // said with what else lets the proc through.
+      // (Said once the guard has been asked: a proc the build switches off
+      // is not one with a rate this cannot read.)
+      let rate = chance, rateFloor = null, rateRefused = null;
+      if (at >= 0) {
+        let pos = rollIf < 0 ? -1 : rollEnd;
+        if (pos >= 0) {
+          const thenEnd = stmtEnd(full, rollEnd);
+          const leaves = thenEnd >= 0 && endsLeaving(full.slice(rollEnd, thenEnd)) && !/^\s*else\b/.test(full.slice(thenEnd));
+          if (leaves) pos = thenEnd;
+        }
+        const roll = pos < 0 ? { unread: `a roll that is no test of an \`if\` (${full.slice(at, at + 40).replace(/\s+/g, ' ')} ...)` }
+          : rollOf(enclosingBlock(full.slice(0, pos)), prof?.vars ?? s?.vars, hookUpTo(full, pos));
+        if (roll.unread) {
+          rateRefused = {
+            kind: 'conditional',
+            why: `vars.chance = ${chance}, but its script rolls the proc as ${roll.unread}, which this reader cannot evaluate - so the rate is not derivable`,
+          };
+        } else if (!(roll.chance > 0)) {
+          rateRefused = { kind: 'never', why: `its script rolls the proc at ${roll.chance}` };
+        } else {
+          rate = roll.chance;
+          rateFloor = roll.floor ?? null;
+        }
+      }
+      const rateSaid = rate === chance ? `vars.chance = ${chance}` : `its roll of ${+rate.toFixed(6)}`;
+      const floorSaid = rateFloor ? ` - or whenever \`${rateFloor}\` holds, which this reader does not count, so the rate is a floor` : '';
       // A roll that rides a DOT'S OWN TICKS, not a swing. `Cracking Blood`
       // guards on `dmg.isStatusType(StatusType.Hemorage)`, so the event is the
       // bleed hurting the target - which happens every `tick` seconds while it
@@ -8219,19 +8258,20 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // ...and the rest of that guard decides whether the rate applies at all.
       const g = guardOf(scope2, opts);
       if (!g.fires) return { kind: 'never', why: g.why };
+      if (rateRefused) return rateRefused;
       if (!g.unread && onDotTick) {
         return {
           // This path only ever matched isStatusType(Bleed), so it stays on
           // the pool-dot clock - regular dots now raise ticks too, and without
           // this flag the two Warrior bleed talents would ride every poison.
-          kind: 'per-dot-tick', chance, bleedOnly: true,
-          why: `vars.chance = ${chance} on every tick of a bleed`,
+          kind: 'per-dot-tick', chance: rate, bleedOnly: true,
+          why: `${rateSaid} on every tick of a bleed${floorSaid}`,
         };
       }
       if (g.unread) {
         return {
           kind: 'conditional',
-          why: `vars.chance = ${chance}, but its script also gates on ${g.unread}(), `
+          why: `${rateSaid}, but its script also gates on ${g.unread}(), `
             + 'which is a question about live state this reader cannot answer - so the rate is not derivable',
         };
       }
@@ -8246,8 +8286,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const each = perHit ? ', rolled for every hit the swing lands' : '';
       if (sw.combo && !sw.attack) {
         return {
-          kind: 'per-combo', chance, divisor: 1, perHit, perLanding, ...capOf,
-          why: `vars.chance = ${chance}, and its script gates on the combo finisher${each}${reapplyNote}${cappedNote}`,
+          kind: 'per-combo', chance: rate, divisor: 1, perHit, perLanding, ...capOf,
+          why: `${rateSaid}, and its script gates on the combo finisher${each}${reapplyNote}${cappedNote}${floorSaid}`,
         };
       }
       // A roll behind `isSkill` is not a base-attack proc. `ctx.isSkill` is a
@@ -8262,17 +8302,17 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // below: with no swing predicate in the guard, `swingsOf` keeps the
       // base-attack reading, which is the one this arm exists to correct.)
       if (/\.isSkill\b/.test(script) && !/isBaseAttack|isBasicAttack/.test(script)) {
-        return { kind: 'per-skill', chance, ...capOf, why: `vars.chance = ${chance} on every skill you use${reapplyNote}${cappedNote}` };
+        return { kind: 'per-skill', chance: rate, ...capOf, why: `${rateSaid} on every skill you use${reapplyNote}${cappedNote}${floorSaid}` };
       }
       if (sw.combo && sw.attack) {
         return {
-          kind: 'per-attack-or-combo', chance, perHit, perLanding, ...capOf,
-          why: `vars.chance = ${chance} on a base attack or a combo finisher${each}${reapplyNote}${cappedNote}`,
+          kind: 'per-attack-or-combo', chance: rate, perHit, perLanding, ...capOf,
+          why: `${rateSaid} on a base attack or a combo finisher${each}${reapplyNote}${cappedNote}${floorSaid}`,
         };
       }
       return {
-        kind: 'per-attack', chance, perHit, perLanding, ...capOf,
-        why: `vars.chance = ${chance} on a base-attack proc${each}${reapplyNote}${cappedNote}`,
+        kind: 'per-attack', chance: rate, perHit, perLanding, ...capOf,
+        why: `${rateSaid} on a base-attack proc${each}${reapplyNote}${cappedNote}${floorSaid}`,
       };
     }
 

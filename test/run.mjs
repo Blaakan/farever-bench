@@ -28501,6 +28501,60 @@ if (on) try {
     JSON.stringify({ rule: got.rule && { capOf: got.rule.capOf, kind: got.rule.kind, chance: got.rule.chance }, dps: got.dps, ref: ref.dps }));
 } catch (e) { crashed(e); }
 
+// --- a proc's rate is its roll, read as written --------------------------------------
+// A row that is its own rider took its rate from its own `vars.chance`
+// whenever the script rolled at all: a number written in the roll, a roll
+// that lets the proc through when it fails, a local the hook adds to or an
+// expression were all priced at the var. The rate is the roll the proc
+// stands behind, read as every roll in front of a call is (`rollOf`); one it
+// cannot read refuses the rate and is named.
+group('a proc\'s rate is the roll its script writes, and one the reader cannot read is named: Cascade\'s Axe');
+if (on) try {
+  const AXE = 'DA_Water_Combo_PassiveRank3';
+  const ROLL = 'checkProba(vars.chance)';
+  const warrior = (e) => {
+    const l = emptyLoadout(e.cat, 'Warrior', 25);
+    l.gear.Slot_Weapon1 = { item: 'DA_Water', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const read = (edit) => {
+    const e = createEngine({ quiet: true });
+    if (edit) {
+      const row = e.cdb.byId('skill').get(AXE);
+      const before = row.script;
+      row.script = edit(before);
+      ok('(the fixture respelled the Axe\'s roll)', row.script !== before);
+    }
+    const rot = e.plan.resolve(warrior(e), 3);
+    return { rule: rot.triggered.find((t) => t.prof.id === AXE)?.rule ?? null, said: rot.unmodelled.filter((u) => u.id === AXE) };
+  };
+  const ref = read(null);
+  const p = ref.rule?.chance;
+  ok('premise: the Axe rolls its own var, behind its counter\'s cap', p > 0 && p < 1 && !!ref.rule.capOf && createEngine({ quiet: true }).cdb.byId('skill').get(AXE).script.includes(ROLL),
+    JSON.stringify(ref.rule));
+  const local = (decl) => (s) => s.replace(/(var status = )/, `${decl}\n\t\t$1`).replace(ROLL, 'checkProba(p)');
+  for (const [what, edit, want] of [
+    ['through a local written once', local('var p = vars.chance;'), p],
+    ['written as a number', (s) => s.replace(ROLL, 'checkProba(0.5)'), 0.5],
+    ['as a roll that lets it through when it fails', (s) => s.replace(ROLL, '!checkProba(vars.chance)'), 1 - p],
+  ]) {
+    const x = read(edit);
+    ok(`the Axe's roll ${what}: its rate is ${+want.toFixed(4)}, behind the same cap`,
+      Math.abs((x.rule?.chance ?? -1) - want) < 1e-12 && x.rule.capOf === ref.rule.capOf && x.rule.kind === ref.rule.kind && !x.said.length,
+      JSON.stringify({ rule: x.rule && { chance: x.rule.chance, kind: x.rule.kind, capOf: x.rule.capOf }, said: x.said.map((u) => u.why) }));
+  }
+  for (const [what, edit, text] of [
+    ['through a local the hook adds to', local('var p = vars.chance;\n\t\tif (hit.critical) p += 0.1;'), 'checkProba(p)'],
+    ['as an expression', (s) => s.replace(ROLL, 'checkProba(vars.chance * 2)'), 'checkProba(vars.chance * 2)'],
+  ]) {
+    const x = read(edit);
+    ok(`the Axe's roll ${what}: no rate is priced, and the roll is named by its text`,
+      !x.rule && x.said.length === 1 && x.said[0].kind === 'conditional' && x.said[0].why.includes(text),
+      JSON.stringify({ rule: x.rule && { chance: x.rule.chance, kind: x.rule.kind }, said: x.said.map((u) => u.why) }));
+  }
+} catch (e) { crashed(e); }
+
 // --- one hook, one count ------------------------------------------------------------
 // A row that is its own rider (`triggerRule`) was counted once per hit of the
 // swing, and a step a script plays (`scriptedRiders`) once per swing - on the
