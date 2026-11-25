@@ -3448,6 +3448,64 @@ if (on) try {
   near('...and rolls that throw\'s splash once', uncounted.rolls, chance, 1e-9);
 } catch (e) { crashed(e); }
 
+// THE FANG A PRESS LAYS IS READ IN EITHER ORDER BESIDE ITS STACK, AND WITH ANY
+// ARGUMENT LIST. Void Fangs' loop plays the fang and lays a stack each time
+// round; the throw was read only between the loop's start and the stack, in
+// one spelling, so the stack laid first, or `playStep(Steps.X, null)` (the
+// target SkillScript.playStep@7059 takes, null when left out), lost the
+// throw: the press priced at one fang under a reason that was not so, while
+// the splash that rides the fang was still rolled once for every fang the
+// loop plays - three rolls on the one fang priced. A loop that plays two
+// steps is not read as throwing either, and says so; and the Shoot's binding
+// is read with a type written on it.
+group('a fang a press lays is read in either order beside its stack and with any argument list, and its splash rolls once a fang');
+if (on) try {
+  const PARENT = 'Daggers_Demondash_Skill2';
+  const base = createEngine({ quiet: true });
+  const row = base.cdb.byId('skill').get(PARENT);
+  const subId = row.props.subskills[0].skill;
+  const LOOP = /playStep\s*\(\s*Steps\.(\w+)\s*\)\s*;(\s*)addStatus\s*\(\s*owner\s*,\s*(\w+)\s*\)\s*;/;
+  ok('premise: the shipped loop plays the fang, then lays its stack', LOOP.test(row.script), row.script);
+  const hit = /function\s+onHit\s*\(\s*(\w+)\s*\)\s*\{[\s\S]*?\1\.stepId\s*==\s*Steps\.(\w+)[\s\S]*?checkProba\s*\(\s*vars\.(\w+)\s*\)[\s\S]*?playStep\s*\(\s*Steps\.(\w+)/.exec(row.script);
+  const chance = Number(base.combat.profile(PARENT, 3).vars[hit?.[3]]);
+  ok('premise: the splash is a roll below one on each hit of the fang', !!hit && chance > 0 && chance < 1, JSON.stringify(hit?.slice(2)));
+  const run = (id, f) => {
+    const e = createEngine({ quiet: true });
+    if (f) { const r = e.cdb.byId('skill').get(id); const s = f(r.script); if (s === r.script) throw new Error('the rewrite did not take'); r.script = s; }
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const ratio = (fx) => (fx?.scaling ?? []).reduce((s, sc) => s + (sc.ratio ?? 0), 0) + (fx?.baseVal ?? 0);
+    const raw = (e.combat.profile(PARENT, 3).scripted ?? []).find((st) => st.stepId === hit[4])?.effects.find((x) => x.kind === 'Damage');
+    const folded = rot.active.find((a) => a.prof.id === PARENT)?.prof.effects.find((x) => x.kind === 'Damage' && x.stepId === hit[4]);
+    const shot = (rot.shots ?? []).find((s) => s.parent === PARENT) ?? null;
+    const ru = (rot.recastUses ?? []).find((x) => x.parent === PARENT) ?? null;
+    const fangs = shot?.perPress ?? ru?.plays ?? NaN;
+    const said = (rot.unmodelled ?? []).filter((u) => u.id === subId && u.kind === 'recast not priced').map((u) => u.why);
+    return { fangs, shot: shot?.perPress ?? null, uses: ru?.uses ?? null, rolls: fangs * ratio(folded) / ratio(raw), said };
+  };
+  const shipped = run();
+  ok('as written: the press is priced at its shots, one a use, and nothing said',
+    shipped.shot > 1 && shipped.shot === shipped.uses && shipped.said.length === 0, JSON.stringify(shipped));
+  for (const [how, f] of Object.entries({
+    'the stack laid before the fang is played': (s) => s.replace(LOOP, 'addStatus(owner, $3);$2playStep(Steps.$1);'),
+    'the fang played with its target written as null': (s) => s.replace(LOOP, 'playStep(Steps.$1, null);$2addStatus(owner, $3);'),
+  })) {
+    const r = run(PARENT, f);
+    ok(`${how}: the same shots, one a use, and nothing said`,
+      r.shot === shipped.shot && r.shot === r.uses && r.said.length === 0, JSON.stringify({ r, shipped }));
+    near(`${how}: the splash rolled once on each fang`, r.rolls, r.fangs * chance, 1e-9);
+  }
+  const two = run(PARENT, (s) => s.replace(LOOP, 'playStep(Steps.FX);$2playStep(Steps.$1);$2addStatus(owner, $3);'));
+  ok('a loop that plays two steps beside each stack: the throw is not read, the press is priced at the one throw it plays, and the two steps are said',
+    two.shot === null && two.fangs === 1 && two.said.length === 1 && /plays 2 steps/.test(two.said[0]), JSON.stringify(two));
+  near('...and that throw\'s splash is rolled once', two.rolls, chance, 1e-9);
+  const typed = run(subId, (s) => s.replace(/var\s+(\w+)\s*=\s*owner\s*\.\s*getSkill/, 'var $1 : Dynamic = owner.getSkill'));
+  ok('the Shoot\'s binding with a type written on it: the same shots, and nothing said',
+    typed.shot === shipped.shot && typed.said.length === 0, JSON.stringify(typed));
+} catch (e) { crashed(e); }
+
 // A STEP PLAYED ON EACH PLAY OF ANOTHER IS COUNTED BY THE LOOPS AROUND BOTH,
 // IN ANY SPELLING. Mad bombing (MChuck_MadBombing) plays its Area in a loop of
 // round(vars.var1) and its onHit an Explosion on each Area that hits; the

@@ -6365,7 +6365,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const subName = skills.get(sub)?.texts?.name ?? prow.texts?.name ?? sub;
         const miss = (why) => shotMiss.set(`${a.prof.id}|${sub}`, why);
         if (!ru.throwStep) {
-          miss(`${pName} plays no step of its own beside each stack it lays - nothing this reader takes as the fang a use throws`);
+          miss(ru.throwUnread ?? 'the fang a use throws is not read');
           continue;
         }
         if (!subUseOf(liveScript(skills.get(sub)?.script ?? ''), pid, counter)) {
@@ -6665,7 +6665,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // a spaced range or the hooks in the other order dropped the count, in
     // silence.
     // NOT the plays of a step a recast's use throws (`recastUsesOf`'s
-    // throwStep), nor any where the recast's uses are not read: Void Fangs'
+    // throwStep), nor any where the recast's uses are not read, nor a step
+    // played in the loop that lays its stacks where the throw is not: Void Fangs'
     // press plays its Projectiles round(vars.var1) times (live, 13 presses
     // threw 30), each a fang that hovers with a stack laid beside it, and
     // each use of its Shoot throws one
@@ -6695,8 +6696,18 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!ownStep) return { count, said };
       const sites = [...body.matchAll(new RegExp(`\\bplayStep\\s*\\(\\s*Steps\\.${ownStep}\\b`, 'g'))];
       if (!sites.length) return { count, said };
-      if (recastUsesOf(skillId, opts.rank ?? 1, opts.runes ?? null).some((ru) => ru.throwStep === ownStep || ru.uses == null)) {
+      const rus = recastUsesOf(skillId, opts.rank ?? 1, opts.runes ?? null);
+      if (rus.some((ru) => ru.throwStep === ownStep)) {
         said.push(`once on each ${ownStep} it plays - one a use of its recast, the press priced per use`);
+        return { count, said };
+      }
+      // (...and where the uses, or the fang a use throws, are not read, the
+      // press is priced at the one throw it plays - so a step played in the
+      // loop that lays the stacks is counted once with it, as that throw.)
+      if (rus.some((ru) => ru.uses == null
+        || (ru.throwStep == null && ru.within && sites.every((x) => x.index > ru.within[0] && x.index < ru.within[1])))) {
+        said.push(`once on each ${ownStep} it plays - counted once, the press priced at the one throw it plays where its recast's uses `
+          + 'or the fang a use throws are not read (said as not priced)');
         return { count, said };
       }
       if (sites.length > 1) return { unread: `once on each ${ownStep} it plays, which its script plays at ${sites.length} places` };
@@ -11151,7 +11162,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // third argument is fireProjectiles@6423's `max`, ops 0-1: all of them when
   // left out). True when the sub-skill's script holds that use.
   function subUseOf(sb, parentId, counter) {
-    const bind = /\b(\w+)\s*=\s*owner\s*\.\s*getSkill\s*\(\s*Skill\.(\w+)\s*\)/.exec(sb);
+    // (`var s : Dynamic = ...` binds `s`: a type written on the local is
+    // skipped, as `loopsAround` skips it on a bound.)
+    const bind = /\b(\w+)\s*(?::\s*\w+\s*)?=\s*owner\s*\.\s*getSkill\s*\(\s*Skill\.(\w+)\s*\)/.exec(sb);
     if (!bind || bind[2] !== parentId) return false;
     const s = bind[1];
     const isCounter = (name) => {
@@ -11201,7 +11214,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * type 8), started from the same press path as any skill, and the time each
    * throw holds the hero (see where the fight plays them, sim.mjs
    * `throwSpan`). The fight used to play none of them. Returned per
-   * sub-skill: `{ skill, counter, uses, throwStep, laid, per, hook }` - `laid`
+   * sub-skill: `{ skill, counter, uses, throwStep, throwUnread?, within, laid,
+   * per, hook }` - `throwStep` the one step the loop that lays the stacks
+   * plays (null, and `throwUnread` why, where it plays none or more than
+   * one), `within` where that loop runs in the comment-blanked script, `laid`
    * the stacks a press lays before the cap, `per` the bound that counts them
    * (`vars.var1`), `hook` the function they are laid from (what the press's
    * shots read: `shots` in `resolve` takes its count from here, so the two
@@ -11299,11 +11315,23 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const lp = loopsAround(body, site.index, varsOf(parentId, rank, runes));
       if (lp.unread) { unread(`the stacks a press lays are laid in \`${lp.unread}\`, a count this reader does not read`); continue; }
       // ...and the step the same loop plays with each stack: what one use
-      // throws (`throwStep`, the hovering projectile it fires).
-      const throwStep = lp.span ? (/playStep\s*\(\s*Steps\.(\w+)\s*\)/.exec(lp.span)?.[1] ?? null) : null;
+      // throws (`throwStep`, the hovering projectile it fires) - the ONE step
+      // played anywhere in that loop's body, before the stack or after it, its
+      // target and position written or left out (SkillScript.playStep@7059
+      // takes `(step, target, pos, dir)`; a target left out is null). Read
+      // only between the loop's start and the stack, in one spelling, the
+      // stack laid first or `playStep(Steps.X, null)` lost the throw and
+      // priced the press at one fang under a reason that was not so; a loop
+      // that plays two steps is not read as throwing either (`throwUnread`).
+      const plays = lp.whole ? [...lp.whole.matchAll(/\bplayStep\s*\(\s*Steps\.(\w+)\s*[,)]/g)].map((x) => x[1]) : [];
+      const throwStep = plays.length === 1 ? plays[0] : null;
+      const throwUnread = throwStep ? null
+        : plays.length ? `the loop that lays them plays ${plays.length} steps (${plays.join(', ')}), and this reader does not take one as the fang a use throws`
+          : lp.whole ? 'the loop that lays them plays no step of its own - nothing this reader takes as the fang a use throws'
+            : 'no loop lays them - nothing this reader takes as the fang a use throws';
       const cap = maxStacksOf(counter, rank);
       const uses = Number.isFinite(cap) && cap > 0 ? Math.min(lp.count, cap) : lp.count;
-      out.push({ skill: sub, counter, uses, throwStep, laid: lp.count, per: lp.by.join(' x ') || null, hook });
+      out.push({ skill: sub, counter, uses, throwStep, ...(throwUnread ? { throwUnread } : {}), within: lp.within, laid: lp.count, per: lp.by.join(' x ') || null, hook });
     }
     return out;
   }
@@ -11314,14 +11342,16 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // local the script set to one of those before the loop (`var n =
   // round(vars.X); for (i in 0...n)`) and did not set again on the way. A
   // loop's body is its braced block or the one statement after its header.
-  // Returns `{ count, span, by }` - `span` the innermost loop's body up to the
-  // position (null where no loop encloses it), `by` the bounds read - or
+  // Returns `{ count, span, whole, within, by }` - `span` the innermost loop's
+  // body up to the position, `whole` all of that body and `within` where it
+  // runs in `body` (`[from, to)`; all three null where no loop encloses it),
+  // `by` the bounds read - or
   // `{ unread }` naming the first loop around it whose count is not read (a
   // `while` never is, nor a `do { ... } while (...)`, whose body comes before
   // its test): a count is never guessed.
   const COUNT_BOUND = /^(?:(?:Math\.)?round\(vars\.(\w+)\)|vars\.(\w+)|(\d+))$/;
   function loopsAround(body, at, vars) {
-    let count = 1, span = null;
+    let count = 1, span = null, whole = null, within = null;
     const by = [];
     const HEAD = /\b(for|while)\s*\(|(?<![\w.])do\b/g;
     for (let m; (m = HEAD.exec(body)) && m.index < at;) {
@@ -11361,8 +11391,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       count *= Math.round(v);
       by.push(b[3] != null ? b[3] : `vars.${b[1] ?? b[2]}`);
       span = body.slice(j, at);
+      whole = body.slice(j, end);
+      within = [j, end];
     }
-    return { count, span, by };
+    return { count, span, whole, within, by };
   }
 
   /**
