@@ -15,7 +15,7 @@ import { loadCdb } from './cdb.mjs';
 import { buildContext, baseStats, auditModel } from './model.mjs';
 import { buildCatalog } from './catalog.mjs';
 import { buildCombat } from './damage.mjs';
-import { LANDER_WAYS } from './sim.mjs';
+import { LANDER_WAYS, GIVE_BACK_FIGHTS } from './sim.mjs';
 import { buildSkillPlan } from './skills.mjs';
 import { buildTalentPlan } from './talents.mjs';
 import { buildProfiles } from './profiles.mjs';
@@ -116,8 +116,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     fights: fight.count ?? 1,
     // With one fight, the timelines a cooldown handed back on a roll is
     // rolled over (sim.mjs GIVE_BACK_FIGHTS when not given; 1 hands it out on
-    // a running credit).
-    giveBackFights: fight.giveBackFights,
+    // a running credit) - held here as played, so what saves a build off this
+    // engine can say what its numbers were computed at.
+    giveBackFights: fight.giveBackFights ?? GIVE_BACK_FIGHTS,
     targets: fight.targets ?? 1,
     // How far ahead the rotation looks before choosing a cast. 0 is a plain
     // first-available priority list, which is what SimulationCraft does with an

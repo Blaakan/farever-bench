@@ -13753,6 +13753,34 @@ if (on) try {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 } catch (e) { crashed(e); }
 
+// --- ...and held by the engine, and saved by the UI --------------------------
+// An engine holds the count it plays a give-back at, given or not, and the
+// envelope the UI saves records it beside the fights - field for field the
+// CLI's - so a build saved there is played again at the count its numbers
+// were computed at.
+group('the engine holds how many timelines it rolls a give-back over, and the UI\'s envelope records it beside the fights');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const { buildEnvelope } = await import('../ui/view.mjs');
+  const dflt = createEngine({ quiet: true }), one = createEngine({ quiet: true, fight: { giveBackFights: 1 } });
+  ok(`an engine given no count holds the one it plays, ${GIVE_BACK_FIGHTS}`, dflt.opts.giveBackFights === GIVE_BACK_FIGHTS, String(dflt.opts.giveBackFights));
+  ok('...and one given a count holds that', one.opts.giveBackFights === 1, String(one.opts.giveBackFights));
+  const envOf = (engine) => {
+    const l = emptyLoadout(engine.cat, 'Rogue', 25);
+    engine.plan.pruneSelection(l);
+    const ev = engine.evaluate(l, { target: engine.combat.foe('boss', 25), rank: 3 });
+    return buildEnvelope({ engine, loadout: l, metrics: {}, ev, pinned: { gear: [], augments: [], skills: [] } });
+  };
+  const eDflt = envOf(dflt), eOne = envOf(one);
+  ok('the UI\'s envelope records the count its numbers were computed at, beside the fights',
+    eDflt.fights === 1 && eDflt.giveBackFights === GIVE_BACK_FIGHTS && eOne.giveBackFights === 1, `${eDflt.giveBackFights} / ${eOne.giveBackFights}`);
+  // ...read off the file, as the CLI's writers are.
+  const uiText = readFileSync(fileURLToPath(new URL('../ui/view.mjs', import.meta.url)), 'utf8');
+  const writers = (uiText.match(/^\s*fights: engine\.opts\.fights,/gm) ?? []).length;
+  const withCount = (uiText.match(/^\s*fights: engine\.opts\.fights,\s*\n(?:\s*\/\/[^\n]*\n)*\s*giveBackFights: engine\.opts\.giveBackFights,/gm) ?? []).length;
+  ok('...and so does every envelope the UI writes', writers >= 1 && withCount === writers, `${withCount} of ${writers}`);
+} catch (e) { crashed(e); }
+
 // --- ...and named on the fight line, with an engine or without ---------------
 // The sheet's fight line names each give-back the timelines rolled by its
 // skill's name, which it asks the engine for. A caller that prints a bare
