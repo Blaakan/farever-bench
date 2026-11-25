@@ -3629,6 +3629,59 @@ if (on) try {
     ok('the fight prices Divine Aura in the walk at nothing, and at +5 to both masteries once its root is held',
       ['PhysicalMastery', 'MagicMastery'].every((a) => (plus.get(a) ?? 0) === (base.get(a) ?? 0) && (rooted.get(a) ?? 0) - (base.get(a) ?? 0) === 5),
       ['PhysicalMastery', 'MagicMastery'].map((a) => `${a} ${base.get(a)} / ${plus.get(a)} / ${rooted.get(a)}`).join(', '));
+
+    // 1b. A guard is read as the expression it is, not as a list of the
+    //     statuses it names. Divine Aura's script rewritten (on an engine of
+    //     its own) so that EITHER its own status or one the open tree's root
+    //     puts up plays the aura: with that root held the aura lands, with
+    //     neither status within reach nothing does.
+    const e2 = createEngine({ quiet: true });
+    const row = e2.cdb.byId('skill').get(aura);
+    const stepId = (row.steps ?? []).find((st) => st.props?.status?.ref)?.id;
+    const openRoot = tree.trees.find((t) => t.gate.open === true)?.root;
+    const other = openRoot ? e2.plan.statusesOf(openRoot, { rank: 1, talents: new Set([openRoot]) }).all.find((x) => x !== waits) : null;
+    ok('premise: Divine Aura plays its buff from a step, and the open tree\'s root puts a status up', !!stepId && !!other && !!waits, `${stepId} ${openRoot} ${other}`);
+    if (stepId && other && waits) {
+      const guard = (body) => `function onReceiveStatusEval(s) {\n\tif (${body}) {\n\t\tplayStep(Steps.${stepId});\n\t}\n}`;
+      // That the other status alone is out of reach without the root: its
+      // own guard, asked at another rank (statusesOf keeps its answers).
+      row.script = guard(`s.status.kind == Skill.${other}`);
+      const alone = e2.plan.statusesOf(aura, { rank: 2, talents: new Set([aura]) });
+      row.script = guard(`s.status.kind == Skill.${waits} || s.status.kind == Skill.${other}`);
+      const either = e2.talents.readableValue(aura, 1, { have: new Set([openRoot, aura]) });
+      const neither = e2.talents.readableValue(aura, 1, { have: new Set([aura]) });
+      ok(`with a guard of two statuses joined by ||, the aura lands where one of them (${other}) can be put up`,
+        either.readable && ['PhysicalMastery', 'MagicMastery'].every((a) => either.affixes.some((x) => x.target?.attribute === a && x.val === 5)) && !either.needs.length,
+        JSON.stringify({ kind: either.kind, needs: either.needs }));
+      ok('...and gives nothing where neither can', (alone.unmetDeps ?? []).some((d) => d.needs === other)
+        && !neither.readable && /^nothing without /.test(neither.kind), JSON.stringify({ alone: alone.unmetDeps, kind: neither.kind }));
+    }
+  }
+  // ...the reader of one condition, on the shapes a guard takes: `&&`
+  // waits on each operand, `||` on all of them, `!` and `!=` turn it round,
+  // and what it cannot read (a ternary, a bracket left open) it does not judge.
+  {
+    const { conditionVerdict } = await import('../src/skills.mjs');
+    const ofThese = (n) => (['A', 'B', 'C'].includes(n) ? n : null);
+    const verdict = (t) => conditionVerdict(t, ofThese, (id) => id !== 'C');
+    const cases = [
+      ['s.kind == A', false], ['s.kind == A && foo()', false], ['s.kind == A || s.kind == B', false],
+      ['s.kind == A || s.kind == C', null], ['s.kind == A || s.isType(StatusType.Poison_Dose)', null],
+      ['(s.kind == A || x) && s.kind == B', false], ['!(s.kind == A)', true], ['s.kind != A', true],
+      ['x ? s.kind == A : y', null], ['(s.kind == A', null], ['s.kind == Unit.A', null],
+    ];
+    const off = cases.filter(([t, want]) => verdict(t).value !== want);
+    ok('a condition is false only where it is false whatever the atoms nobody can answer turn out to be', off.length === 0,
+      off.map(([t, want]) => `${t}: ${JSON.stringify(verdict(t))}, wanted ${want}`).join(' | '));
+    // On the data: Crippling Poison's addStatus stands under
+    // `LethalPoison_Status || isType(Poison_Dose)` - any poison dose fires
+    // it - so it is not dead for want of Lethal Poison.
+    const cp = cdb.byId('skill').get('Rogue_Talent_CripplingPoison');
+    if (cp && /kind\s*==\s*Skill\.Rogue_Talent_LethalPoison_Status\s*\|\|/.test(String(cp.script ?? ''))) {
+      const st = engine.plan.statusesOf(cp.id, { rank: 1, talents: new Set([cp.id]) });
+      ok('Crippling Poison, whose guard ends "|| isType(Poison_Dose)", is not read as waiting on Lethal Poison',
+        !(st.unmetDeps ?? []).length && st.all.length > 0, JSON.stringify({ all: st.all, unmet: st.unmetDeps }));
+    }
   }
 
   // 2. The search, at the cap, every combat slot pinned: a main hand and a
