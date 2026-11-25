@@ -12415,6 +12415,48 @@ if (on) try {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 } catch (e) { crashed(e); }
 
+// --- a hold that never bites, and the line of the play that is kept ------------------
+// A play whose hold never bites is not played again (sim `holdsLike`): it is
+// the play before it, to the last bit, and it carries that play's line, which
+// names the smaller hold. So it must never be the play kept, or the line
+// would say one hold and `spendSearched.kept` another; of equal totals the
+// first is kept. By hand: a press U (deals nothing, cooldown 100) and a
+// spender F (+30% a point on a hit of 100, full bar five, cooldown 8); the
+// window up 0.5 s after U, for 10 s, F answered with 3 s inside it, a point
+// at +1 .. +10 s; nothing resets F:
+//    0.0 F  finds 0: 100, back at 8
+//    0.5 U  the window 1.0 .. 11.0, points at 2.0 .. 11.0
+//    8.0 F  inside: finds the full bar (7 points came, 5 kept): 250, back at 11
+//   11.0 F  outside now: finds 3 (9.0, 10.0, 11.0): 190, back at 19
+//   19.0 F  100        27.0 F  100                         740 in 30 s
+// Its one press inside the window finds the bar full, so a hold of any size
+// lets it through at once: every hold plays this same fight.
+group('a hold that never bites ties the play before it, the first of equal totals is kept, and the spender\'s line names the hold that was kept');
+if (on) try {
+  const P = (id, more = {}) => ({ id, name: id, cooldown: 1, occupancy: 0.5, charges: 1, isCombo: false, type: 'WeaponSkill', execOffset: 0, costs: [], ...more });
+  const U = P('U', { type: 'ClassSkill', cooldown: 100 });
+  const F = P('F', { type: 'SignatureSkill', cooldown: 8, costs: [{ atb: 'CP', amount: 5, all: true }], poolRider: { atb: 'CP', per: 0.3, full: 5 } });
+  const W = { host: 'U', hostName: 'U', status: 'S', statusName: 'S', duration: 10, delay: 0.5, income: { atb: 'CP', amount: 1, every: 1 },
+    overrides: [{ target: 'F', targetName: 'F', seconds: 3 }], rampUp: null, onKill: null };
+  const rotation = {
+    active: [{ prof: U, source: 'class', applies: { self: [], target: [] } }, { prof: F, source: 'class', applies: { self: [], target: [] } }],
+    filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    resources: { tracked: ['CP'], gains: [] }, cdMutations: [], cooldownWindows: [W],
+  };
+  const cast = (prof, st, xr) => ({ damage: prof.id === 'F' ? 100 * (1 + 0.3 * 5 + (xr?.add ?? 0)) : 0, heal: 0, shield: 0, hits: prof.id === 'U' ? 0 : 1 });
+  const r = simulate({ rotation, cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30, resources: { CP: { max: 5, start: 0 } } });
+  const s = r.spendSearched;
+  const line = r.lines.find((x) => x.id === 'F');
+  near('the fight: 100 + 250 + 190 + 100 + 100 in 30 s', line?.total?.damage ?? 0, 740, 1e-6);
+  ok('...one of its five presses inside the window, and every hold comes to it, to the last bit', s?.holds?.length === 6
+    && s.holds.every((x) => x === s.holds[0]) && Math.abs(s.holds[0] * 30 - 740) < 1e-6
+    && line?.casts === 5 && /1 of its 5 casts inside S/.test(line.why ?? ''), JSON.stringify(s));
+  ok('...and the first of them is kept: pressed whenever it is ready', s?.kept === 0, JSON.stringify(s));
+  const says = !s ? null : s.kept === 0 ? 'pressed there whenever it is ready as well'
+    : s.kept >= s.full ? 'held there until the pool is full' : `held there until the pool holds ${s.kept}`;
+  ok('the spender\'s line names the hold that was kept', !!says && (line?.why ?? '').includes(`${says} (every hold was played`), `kept ${s?.kept}: ${line?.why}`);
+} catch (e) { crashed(e); }
+
 // --- the Finisher's runes, where the fight prices them -------------------------------
 // The Finisher's script names three masteries: Combo Ruler's keeps a State
 // of one more point of bar up, Killing Spree's pays a point back at the step

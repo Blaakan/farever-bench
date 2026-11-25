@@ -242,6 +242,13 @@ export function simulate(spec) {
   // nothing also sleeps through a pause where any hold would wake: `woke`.)
   // Such a play is not played again; it comes to the same total, and the
   // first of equal totals is the one kept.
+  // The fight reads the hold in three places: where it lets a held spender
+  // through inside its window, where it wakes for income to do so - the two
+  // `least` and `woke` watch - and where it writes the spender's line ("held
+  // there until the pool holds" so many). A play not played again carries the
+  // line of the one it copies, which names that one's hold; it is right only
+  // because such a play is never the one kept: it ties the play it copies,
+  // and of equal totals the first is kept (`>` below, not `>=`).
   const holdsLike = (watch, n) => !!watch && !(watch.hold === 0 && watch.woke)
     && watch.caps.every((c) => !c.pool || !(watch.least.get(c.i) < Math.min(n, c.full, c.max) - 1e-9));
   const spendChoice = (s) => {
