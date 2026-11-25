@@ -825,7 +825,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
    * Every point is one the client's rule allows where it lands, tree by tree:
    * a tree's nodes only once its root holds a point, a tier only on the
    * points below it in that tree, and never a node behind a release gate the
-   * client refuses or this reader cannot judge.
+   * client refuses or this reader cannot judge. The trees it will not enter
+   * for that reason come back in `notEntered`, each with its gate's sentence.
    *
    * `must` is the nodes the caller needs held - a session that measures one -
    * bought first, each by the fewest points that open it (see below); one
@@ -918,6 +919,13 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     // What a point may go in: a node whose release gate the client passes.
     // One it refuses is never offered, nor one this reader cannot judge.
     const offered = tree.nodes.filter((n) => gateOf(n.skill).open === true);
+    // ...and so a tree whose ROOT's gate is shut, or not judged, is never
+    // entered: said, with the gate's sentence, so that points left unspent
+    // for it are not read as points nothing was worth (format.mjs
+    // talentBlock). The rule refuses nothing it cannot judge
+    // (`illegalAllocation`); the walk takes nothing it cannot judge.
+    const notEntered = tree.trees.filter((t) => t.gate.open !== true)
+      .map((t) => ({ index: t.index, root: t.root, name: t.name, status: t.gate.status, why: t.gate.why ?? 'its release gate is not judged' }));
     // A root costs a point and is the way into its tree - confirmed in game,
     // and the client's rule: a tree is open while its root holds one. So the
     // walk's first point is a root, and another tree is opened by buying its
@@ -1025,7 +1033,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     const picked = [...ranks.keys()];
     return {
       picked, ranks: Object.fromEntries(ranks), spent, budget,
-      unspent: budget - spent, blind, granted: [...granted], unmet,
+      unspent: budget - spent, blind, granted: [...granted], unmet, notEntered,
     };
   }
 

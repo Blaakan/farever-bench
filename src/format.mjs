@@ -573,13 +573,25 @@ export function talentBlock(engine, loadout, alloc, cov, { verbose = true } = {}
     ];
   });
 
+  // A tree the search does not enter for its root's release gate (talents.mjs
+  // `suggest`, `notEntered`) is why points went unspent there, and nothing
+  // else says so: with nothing allocated it is the reason, in place of the
+  // sentence about nodes that declare nothing.
+  const shut = (alloc.notEntered ?? (cov.trees ?? []).filter((t) => t.open !== true)
+    .map((t) => ({ name: t.name, why: t.gate ?? "its release gate is not judged" })));
+  const lead = rows.length ? "  " : `  ${alloc.unspent} point${alloc.unspent === 1 ? "" : "s"} unspent: `;
+  const gates = alloc.unspent && shut.length
+    ? shut.map((t, i) => dim(`${i === 0 ? lead : " ".repeat(lead.length)}the ${t.name} tree is not entered - ${t.why}`))
+    : [];
   return [
     dim(`  ${alloc.spent} of ${alloc.budget} points spent`
       + (alloc.unspent ? `, ${alloc.unspent} unspent` : "")
       + (granted.size ? `, ${granted.size} granted by a sigil` : "")),
     rows.length
       ? table(["  TIER", "BRANCH", "TALENT", "RANK", "", "GIVES"], rows)
-      : dim("  (nothing in this tree declares a value this model can score)"),
+      : gates.length ? null
+        : dim("  (nothing in this tree declares a value this model can score)"),
+    ...gates,
     verbose
       ? dim(`  ${cov.readable} of ${cov.spent} spent points bought a readable value. `
         + `${(cov.trees?.length ?? 1) > 1 ? `The ${cov.trees.length} trees hold` : 'The tree holds'} ${cov.totalPoints} points across\n  ${cov.total} nodes; `

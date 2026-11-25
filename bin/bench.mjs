@@ -2361,8 +2361,10 @@ const commands = {
         },
         // What the infusion search was allowed to do, so --build reproduces it.
         infusionSearch: { offered: res.infusion.offered, stat: res.infusion.statPolicy },
-        // ...and the sigils it withheld from a socket it searched, with why.
+        // ...and the sigils it withheld from a socket it searched, with why,
+        // and the talent trees it did not enter for their root's release gate.
         withheldSigils: res.sigils?.withheld ?? [],
+        talentTreesNotEntered: res.talentAlloc?.notEntered ?? [],
         build: res.loadout,
         // The sets the build wears and each piece's bonus line, as the engine
         // attached them: {sets: [{id, name, pieces, slots, rank, title,

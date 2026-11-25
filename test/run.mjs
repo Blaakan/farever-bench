@@ -3533,6 +3533,46 @@ if (on) try {
     }
   }
 
+  // 4d. A tree the walk will not enter for its root's gate is said, not left
+  //     to read as points nothing was worth: on the installed data the walk
+  //     names exactly the trees whose root's gate is not open; and where the
+  //     first tree's root carries a status nobody read checkStatus for (an
+  //     index the column does not name), every tree is closed to the walk,
+  //     which spends nothing, and the talent table gives each gate as the
+  //     reason in place of "nothing in this tree declares a value".
+  {
+    const { talentBlock } = await import('../src/format.mjs');
+    for (const c of engine.cat.classes) {
+      const want = T.treeFor(c.unit).trees.filter((t) => t.gate.open !== true).map((t) => t.root);
+      const got = T.suggest(c.unit, { level: cap }).notEntered ?? [];
+      ok(`${c.unit}: the walk names the trees it does not enter, each with its gate's sentence (${want.length})`,
+        JSON.stringify(got.map((t) => t.root)) === JSON.stringify(want) && got.every((t) => t.why === T.treeFor(c.unit).trees[t.index].gate.why),
+        JSON.stringify(got));
+    }
+    const raw4 = JSON.parse(JSON.stringify(cdb.raw));
+    const statuses4 = /^5:(.*)$/.exec(raw4.sheets.find((s) => s.name === 'types@props')?.columns.find((c) => c.name === 'releaseStatus')?.typeStr ?? '')?.[1].split(',') ?? [];
+    const cols4 = raw4.sheets.find((s) => s.name === 'skill@props@talent')?.columns;
+    if (cols4 && !cols4.some((c) => c.name === 'feature')) cols4.push({ name: 'feature', structRef: 'types@props@releaseStatus', opt: true });
+    const war4 = raw4.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === 'Warrior');
+    const root4 = raw4.sheets.find((s) => s.name === 'skill').lines.find((s) => s.id === war4.talentTrees[0].root);
+    root4.props ??= {};
+    root4.props.talent = { ...(root4.props.talent ?? { maxPoints: 1 }), feature: statuses4.length + 5 };
+    const synth4 = new Cdb(raw4, { ...cdb.meta });
+    const TP4 = buildTalentPlan(synth4, engine.ctx, engine.cat, engine.combat, engine.plan);
+    const trees4 = TP4.treeFor('Warrior').trees;
+    const walk4 = TP4.suggest('Warrior', { level: cap });
+    ok('premise: on that copy no Warrior tree is open to the walk', trees4.every((t) => t.gate.open !== true) && trees4[0].gate.open === null,
+      JSON.stringify(trees4.map((t) => t.gate)));
+    ok('...the walk spends nothing, and names every tree it did not enter with why',
+      walk4.spent === 0 && walk4.notEntered.length === trees4.length && walk4.notEntered[0].why === trees4[0].gate.why
+        && /props\.talent\.feature is \d+, which its column does not name/.test(walk4.notEntered[0].why), JSON.stringify(walk4.notEntered));
+    const block = talentBlock({ talents: TP4, plan: engine.plan }, { class: 'Warrior', talents: {} }, walk4, TP4.coverage('Warrior', {}), { verbose: false });
+    ok(`...and the talent table says the ${walk4.budget} points went unspent because no tree could be entered, each tree with its gate`,
+      block.includes(`${walk4.budget} points unspent: the ${trees4[0].name} tree is not entered - ${trees4[0].gate.why}`)
+        && trees4.every((t) => block.includes(`the ${t.name} tree is not entered - ${t.gate.why}`))
+        && !/nothing in this tree declares/.test(block), block);
+  }
+
   // 5. What the search finally keeps - the walk, the point-moving ascent,
   //    the objective's re-allocation and the hand-back - is an allocation
   //    the client takes: every class at the cap, its first main hand held.
