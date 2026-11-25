@@ -13543,6 +13543,47 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- ...but only a roll that can come out either way -------------------------
+// A give-back behind a crit fires at its chance x the fight's crit chance. At a
+// crit chance of 0 it never fires, and at 1, behind a chance of 1, it fires
+// every time: the timelines would be copies of the one fight, a play of the
+// fight each, and the fight line would call that a mean of them. Such a build
+// is played once. Behind a chance of a half, a crit chance of 1 leaves it a
+// roll; behind a chance of 1, so does a crit chance of a half.
+group('a give-back behind a crit the fight never lands, or always lands, is no roll, and its build is played once');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const P = (id, cooldown, type) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [] });
+  // W (6 s, fourteen instances) and C (8 s), pressed in that order, swings between.
+  const fight = (muts, extra = {}) => simulate({
+    rotation: {
+      active: [{ prof: P('W', 6, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } }, { prof: P('C', 8, 'ClassSkill'), source: 't', applies: { self: [], target: [] } }],
+      filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, cdMutations: muts,
+    },
+    cast: (prof) => ({ damage: { W: 100, C: 70, Swing: 10 }[prof.id] ?? 0, heal: 0, shield: 0, hits: prof.id === 'W' ? 14 : 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 200, ...extra,
+  });
+  // Wild Whirlwind's shape - a quarter second of W's own on each of its
+  // instances that crits - and a reset of C on a press of W that crits.
+  const shapes = [
+    ['a quarter second on each instance that crits', (chance) => [{ host: 'W', target: 'W', on: 'host', per: 'instance', chance, critGated: true, kind: 'reduce', seconds: 0.25 }]],
+    ['a reset on a press that crits', (chance) => [{ host: 'W', target: 'C', on: 'host', per: 'cast', chance, critGated: true, kind: 'reset', seconds: 0 }]],
+  ];
+  for (const [shape, muts] of shapes) {
+    for (const critChance of [0, 1]) {
+      const once = fight(muts(1), { critChance }), asked = fight(muts(1), { critChance, giveBackFights: GIVE_BACK_FIGHTS });
+      ok(`${shape}, at a crit chance of ${critChance}: no roll - the build is played once, and reads what the one fight reads`,
+        asked.giveBack === null && asked.dps === once.dps, `${JSON.stringify(asked.giveBack)}; ${asked.dps} / ${once.dps}`);
+    }
+    for (const [chance, critChance] of [[0.5, 1], [1, 0.5]]) {
+      const r = fight(muts(chance), { critChance, giveBackFights: GIVE_BACK_FIGHTS });
+      ok(`...behind a chance of ${chance} at a crit chance of ${critChance} it is a roll, over the ${GIVE_BACK_FIGHTS} timelines`,
+        r.giveBack?.fights === GIVE_BACK_FIGHTS && r.giveBack.sd > 0 && JSON.stringify(r.giveBack.rolled) === '["W"]', JSON.stringify(r.giveBack));
+    }
+  }
+} catch (e) { crashed(e); }
+
 // --- ...and the die those timelines are dealt --------------------------------
 // The mean of the timelines is an estimate, and its error has to fall as the
 // timelines are bought: the die (sim.mjs `giveBackDie`) splits every roll

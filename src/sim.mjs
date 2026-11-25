@@ -5695,10 +5695,16 @@ function runFight(spec) {
   // of their mean. The mean is an estimate: its error falls with the
   // timelines (the die stratifies them, `giveBackDie`), and what they cost
   // is a play of the fight each - both measured in the audit's entry.
+  // A give-back is such a roll only where it can come out either way: one
+  // behind a crit is rolled at its chance x the fight's crit chance (the `q`
+  // the cast's hook fires it at), so at a crit chance of 0 it never fires,
+  // and at 1 behind a chance of 1 it fires every time - the timelines would
+  // be copies of the one fight, and it is played once.
   const rolledFights = Math.max(1, fights | 0);
   const rand = rolledFights > 1 ? rng(seed) : null;
+  const backChance = (mu) => mu.chance * (mu.critGated ? critChance : 1);
   const backRolls = (mu) => mu.on !== 'conduit'
-    && (mu.chance < 1 || mu.critGated || mu.on === 'magic-crit' || (mu.on === 'spend' && mu.perPoint < 1));
+    && ((backChance(mu) > 0 && backChance(mu) < 1) || mu.on === 'magic-crit' || (mu.on === 'spend' && mu.perPoint < 1));
   const backsHeld = cdMutations.filter(backRolls);
   const backRiders = dots.filter((d) => (d.cooldownRiders ?? []).some((r) => r.chance < 1));
   const backs = !rand && giveBackFights > 1 && (backsHeld.length || backRiders.length) ? Math.floor(giveBackFights) : 1;

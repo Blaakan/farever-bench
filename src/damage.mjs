@@ -7394,7 +7394,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'says so on its fight line, with the error of that mean). The timelines are dealt every roll one ' +
            'in each K-th of the unit, each timeline alone a run of independent rolls (sim.mjs `giveBackDie`), ' +
            'off streams seeded by what the give-back is and the fight\'s seed, so two builds compared at one ' +
-           'count are dealt the same rolls. A build that holds none is played once, as before. MEASURED on build 26790459 against ' +
+           'count are dealt the same rolls. A build that holds none is played once, as before, and so is one ' +
+           'whose give-back cannot come out either way: one behind a crit fires at its chance x the crit ' +
+           'chance, never at a crit chance of 0 and every time at 1 behind a chance of 1. MEASURED on build 26790459 against ' +
            'the bench\'s own 200 rolled fights, on the default search builds of the merged October wave ' +
            '(named boss, rank 3, 200 s, 8 timelines): at 60 frames a second the Mage read 905.3 and reads ' +
            '880.8 (rolled 879.5), the Priest 1,092.4 and 1,062.8 (1,059.4), the Warrior 1,551.9 and 1,436.8 ' +
