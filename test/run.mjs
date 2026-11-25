@@ -3935,13 +3935,17 @@ if (on) try {
 // --- the talent rule is the body it was read from ----------------------------
 // src/talents.mjs transcribes five functions of the client ("THE RULE"). The
 // citations put them in the drift scan, but a body is compared there only
-// against what an --accept recorded, and these were read on a build no
-// acceptance recorded (26790459). So the shapes read are held here - drift's
+// against what an --accept recorded, and four of them were read on a build no
+// acceptance recorded (26790459). So the shape read is held here - drift's
 // bodyShape, which names callees, fields and constants instead of numbering
 // them, so a function that only moved keeps its shape (getTotalTalentPoints
-// is the same on 24452851, 25632706 and 26790459). A body that is not one of
-// these is a rule nobody has read yet: re-read it and the transcription, and
-// only then the shape here.
+// is the same on 24452851, 25632706 and 26790459) - for each function the
+// accepted fingerprint has not recorded, and for no other: once an --accept
+// records a body, the citation gate compares it on every build (BODY CHANGED
+// stops it) and a changed formula is settled by its recorded re-read, so a
+// literal here would only be a second copy to edit by hand at every patch.
+// A body that is not the one held here is a rule nobody has read yet:
+// re-read it and the transcription, and only then the shape here.
 group('the talent rule, pinned in the bytecode it was read from: the points, the whole-allocation check, the one-point edit, the level gate and the release gate');
 if (on) try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
@@ -3955,7 +3959,21 @@ if (on) try {
     'st.player.HeroSpecialization.canHaveTalents': 'a7eabfde9638',
     '$HData.checkStatus': '5faf7cd128ae',
   };
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const recorded = new Set(Object.values(drift.loadFingerprint(repoRoot)?.citations ?? {})
+    .filter((r) => r && typeof r === 'object' && r.qualified && r.shape).map((r) => r.qualified));
+  const talentsSrc = readFileSync(fileURLToPath(new URL('../src/talents.mjs', import.meta.url)), 'utf8');
+  // `name@<findex>` in src/talents.mjs, under its full name or its last two parts.
+  const citesIt = (name) => {
+    const short = name.split('.').slice(-2).join('.').replace(/[$.]/g, (c) => `\\${c}`);
+    return new RegExp(`(?<![A-Za-z0-9_$])(?:[\\w$]+\\.)*${short}@\\d+`).test(talentsSrc);
+  };
   for (const [name, shape] of Object.entries(READ)) {
+    if (recorded.has(name)) {
+      ok(`${name}: the accepted fingerprint records its body and src/talents.mjs cites it, so the citation gate holds it - no shape is pinned here`,
+        citesIt(name), 'src/talents.mjs no longer cites it: the gate would not see the body change');
+      continue;
+    }
     const fx = findexOf(name);
     const got = fx == null ? null : drift.bodyShape(code, fx)?.shape;
     ok(`${name} is the body src/talents.mjs transcribes`, got === shape,
