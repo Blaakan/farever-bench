@@ -1090,8 +1090,10 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
     for (const c of cat.classes) {
       const tree = talents.treeFor(c.unit);
       talentTrees[c.unit] = {
-        // The first tree's root, for the editor that draws one tree; `trees`
-        // is every tree of the class, each node carrying its tree's index.
+        // The first tree's root, as the entry held before it listed `trees`:
+        // every tree of the class, each node carrying its tree's index, and
+        // whether the client opens it (`open`) - the editor draws the tree
+        // the allocation's root is in, else the first open one.
         root: tree.trees[0]?.root ?? null,
         trees: tree.trees.map((t) => ({ index: t.index, root: t.root, name: t.name, open: t.gate.open, gate: t.gate.why })),
         thresholds: talents.thresholds,

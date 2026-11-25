@@ -3611,6 +3611,140 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- the talent editor draws the tree a character can use ----------------------
+// ui/web/components/talents.js draws one tree of a class at a time. It drew
+// the first in the data's order: a build that lists the shut tree first had
+// it show only that one, and hide the tree every point was spent in. Driven
+// here under a stand-in DOM (no layout: elements, classes, text), fed a
+// bootstrap made as ui/api.mjs makes it, the node names replaced by their
+// ids so that what is drawn can be read back off the tooltips.
+group('the talent editor draws the tree that holds the allocation\'s root, else the first one the client opens, and counts a tier by branch index inside it');
+if (on) try {
+  const engine = createEngine({ quiet: true });
+  const { talentRules } = await import('../src/talents.mjs');
+  const cap = Math.floor(cdb.constant('MaxLevel'));
+  const vm = await import('node:vm');
+  const src = readFileSync(fileURLToPath(new URL('../ui/web/components/talents.js', import.meta.url)), 'utf8');
+  class StandIn {
+    constructor(tag) {
+      Object.assign(this, { tag, children: [], className: '', textContent: '', innerHTML: '', isConnected: true });
+      this.classList = {
+        add: (c) => { this.className = `${this.className} ${c}`.trim(); },
+        remove: (c) => { this.className = this.className.split(' ').filter((x) => x !== c).join(' '); },
+      };
+    }
+    appendChild(c) { this.children.push(c); return c; }
+    replaceChildren(...c) { this.children = c; }
+    setAttribute() {}
+    addEventListener() {}
+    getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0 }; }
+    get offsetWidth() { return 0; }
+  }
+  const tips = [];
+  const ctx = {
+    document: { createElement: (t) => new StandIn(t), createElementNS: (ns, t) => new StandIn(t) },
+    window: { addEventListener() {} },
+    ResizeObserver: class { observe() {} unobserve() {} },
+    __App: { view() {}, icon: () => new StandIn('img'), bindTip: (dom, fn) => tips.push(fn), toast() {}, setTalent() {} },
+  };
+  vm.createContext(ctx);
+  ok('premise: the editor takes App from ../app.js, and nothing else from outside', /^import App from '\.\.\/app\.js';\s*$/m.test(src)
+    && (src.match(/^import /gm) ?? []).length === 1);
+  vm.runInContext(src.replace(/^import App from '\.\.\/app\.js';\s*$/m, 'const App = globalThis.__App;'), ctx);
+  // The bootstrap's talents entry, as ui/api.mjs builds it, from a rule.
+  const bootOf = (R, unit, edit = (b) => b) => {
+    const t = R.treeFor(unit);
+    return edit({
+      root: t.trees[0]?.root ?? null,
+      trees: t.trees.map((x) => ({ index: x.index, root: x.root, name: x.name, open: x.gate.open, gate: x.gate.why })),
+      thresholds: R.thresholds, displayCost: R.thresholds.map((v) => Math.max(0, v - 1)), unlockLevel: R.unlockLevel,
+      nodes: t.nodes.map((n) => ({ id: n.skill, name: n.skill, tier: n.tier, branch: n.branch, branchIndex: n.branchIndex,
+        tree: n.tree, maxPoints: R.maxPointsOf(n.skill), icon: null, desc: '', readable: false, kind: null })),
+    });
+  };
+  const render = (boot, cls, talents) => {
+    tips.length = 0;
+    const host = new StandIn('div');
+    ctx.window.TalentsView.renderTree(host, { loadout: { class: cls, level: cap, talents }, view: null,
+      boot: { talents: { [cls]: boot }, constants: {} }, cls, readOnly: true });
+    const all = [];
+    const walk = (x) => { all.push(x); for (const c of x.children ?? []) walk(c); };
+    walk(host);
+    return { all, drawn: new Set(tips.map((fn) => /class="tname tgold">([^<]*)</.exec(fn())?.[1])) };
+  };
+  const R = talentRules(cdb);
+  const units = engine.cat.classes.map((c) => c.unit).filter((u) => R.treeFor(u).trees.length > 1);
+  // On a one-tree build the Warrior is given a second tree, a copy whose
+  // root a Development gate shuts, as the client-rule group does.
+  let data = cdb;
+  if (!units.length) {
+    const raw = JSON.parse(JSON.stringify(cdb.raw));
+    const sheetOf = (name) => raw.sheets.find((s) => s.name === name);
+    const cols = sheetOf('skill@props@talent')?.columns;
+    if (cols && !cols.some((c) => c.name === 'feature')) cols.push({ name: 'feature', structRef: 'types@props@releaseStatus', opt: true });
+    const dev = (/^5:(.*)$/.exec(sheetOf('types@props')?.columns.find((c) => c.name === 'releaseStatus')?.typeStr ?? '')?.[1].split(',') ?? []).indexOf('Development');
+    const war = sheetOf('unit').lines.find((u) => u.id === 'Warrior');
+    const first = war.talentTrees[0];
+    for (const x of first.talents) {
+      const row = JSON.parse(JSON.stringify(sheetOf('skill').lines.find((s) => s.id === x.skill)));
+      row.id = `Copy_${x.skill}`;
+      row.props = { ...(row.props ?? {}), talent: { ...(row.props?.talent ?? { maxPoints: 1 }), ...(x.skill === first.root ? { feature: dev } : {}) } };
+      sheetOf('skill').lines.push(row);
+    }
+    war.talentTrees = [first, { root: `Copy_${first.root}`, desc: '', talents: first.talents.map((x) => ({ ...x, skill: `Copy_${x.skill}` })) }];
+    data = new Cdb(raw, { ...cdb.meta });
+    units.push('Warrior');
+  }
+  const Rd = talentRules(data);
+  for (const unit of units) {
+    const trees = Rd.treeFor(unit).trees;
+    const open = trees.find((t) => t.gate.open === true);
+    const shut = trees.find((t) => t.gate.open !== true);
+    const ids = (t) => new Set(t.nodes.map((n) => n.skill));
+    const same = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
+    if (!open || !shut) { ok(`premise: ${unit} holds an open tree and a shut one`, false, JSON.stringify(trees.map((t) => t.gate))); continue; }
+    // The trees in the other order, so that the shut one is listed first.
+    const raw2 = JSON.parse(JSON.stringify(data.raw));
+    raw2.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === unit).talentTrees.reverse();
+    const R2 = talentRules(new Cdb(raw2, { ...data.meta }));
+    const first2 = R2.treeFor(unit).trees[0];
+    ok(`premise: ${unit}'s trees reversed list the shut one first`, first2.root === trees[trees.length - 1].root && first2.gate.open !== true, first2.root);
+    const empty = render(bootOf(R2, unit), unit, {});
+    ok(`${unit}, the shut tree listed first, nothing allocated: the editor draws the open tree (${open.name}), not the shut one`,
+      same(empty.drawn, ids(open)), [...empty.drawn].slice(0, 3).join(', '));
+    const walk = Object.fromEntries(Object.entries(engine.talents.suggest(unit, { level: cap }).ranks));
+    const held = data === cdb ? render(bootOf(R2, unit), unit, walk) : null;
+    if (held) {
+      ok(`${unit}, the shut tree listed first, the walk allocated: the editor draws the tree its points are in`, same(held.drawn, ids(open)),
+        [...held.drawn].slice(0, 3).join(', '));
+    }
+    const note = empty.all.find((x) => /\btnote\b/.test(x.className));
+    ok(`...and says which tree it shows and that ${shut.name} is shut on this build`,
+      !!note && note.textContent.startsWith(`${open.name} tree shown; not shown: `) && note.textContent.includes(`${shut.name} (shut on this build)`), note?.textContent);
+    // Both trees open (a gate opened), the allocation in the second one: that one.
+    const both = bootOf(Rd, unit, (b) => ({ ...b, trees: b.trees.map((t) => ({ ...t, open: true })) }));
+    const second = trees[1];
+    const inSecond = render(both, unit, { [second.root]: 1 });
+    ok(`${unit}, both trees open, a point in the second's root: the editor draws the second`, same(inSecond.drawn, ids(second)),
+      [...inSecond.drawn].slice(0, 3).join(', '));
+    // A branch is its index: every node's printed name made the same, the
+    // root and one tier-1 node of branch 1 open that branch's tier 2 and no
+    // other, as the client's rule has it.
+    const t0 = open;
+    const head = t0.nodes.find((n) => n.tier === 1 && n.branchIndex === 1);
+    const alloc = { [t0.root]: 1, [head.skill]: 1 };
+    const sameName = bootOf(Rd, unit, (b) => ({ ...b, nodes: b.nodes.map((n) => ({ ...n, branch: 'Left' })) }));
+    const r = render(sameName, unit, alloc);
+    const row2 = r.all.find((x) => /\btrow\b/.test(x.className) && /\bt2\b/.test(x.className));
+    const clusters = (row2?.children ?? []).filter((x) => /\btcluster\b/.test(x.className));
+    const branchesOf = [...new Set(t0.nodes.filter((n) => n.tier === 2).map((n) => n.branchIndex))].sort((a, b) => a - b);
+    const want = branchesOf.map((b) => Rd.pointsBelow(Rd.treeFor(unit), { tree: t0.index, tier: 2, branchIndex: b }, (id) => alloc[id] ?? 0) < Rd.tierThreshold(2));
+    ok(`${unit}: with every branch printed "Left", the editor still draws ${branchesOf.length} tier-2 clusters and locks the ones the client's rule locks (${want.map((x) => (x ? 'locked' : 'open')).join(', ')})`,
+      clusters.length === branchesOf.length && clusters.every((c, i) => /\blocked\b/.test(c.className) === want[i]) && want.includes(false) && want.includes(true),
+      clusters.map((c) => c.className).join(' | '));
+  }
+} catch (e) { crashed(e); }
+
 // --- a sigil into a tree the client shuts ------------------------------------
 // A DemonSigil hands its tier-4 node over with no point, and on build 26790459
 // three of each class's six grant a node of a tree whose root the client shuts

@@ -24,7 +24,9 @@
 // thresholds[N] points already spent at LOWER tiers of its branch, root
 // included (the root counts toward every branch), all inside the node's own
 // tree - a class can hold several (each node's `tree`), and the client counts
-// one tree's points toward nothing in another. Sigil-granted nodes cost
+// one tree's points toward nothing in another. A branch is its INDEX
+// (`branchIndex`), as the client compares it: index 0 is the root's branch,
+// whatever the enum calls it; the name is for printing. Sigil-granted nodes cost
 // nothing, count toward no threshold, and take no clicks. Right-click removes
 // one rank and CASCADES — every node the removal strands drops too, so
 // unlearning the root empties the tree. All rules are enforced locally before
@@ -49,6 +51,25 @@ const el = (tag, cls) => {
 
 const branchName = (b) =>
   typeof b === 'number' ? (BRANCH_NAMES[b] ?? String(b)) : String(b);
+
+// A node's branch as the client compares it: its index (the bootstrap's
+// `branchIndex`; a bootstrap older than it gives only the name).
+const branchIdx = (n) =>
+  typeof n.branchIndex === 'number' ? n.branchIndex
+    : typeof n.branch === 'number' ? n.branch : BRANCH_NAMES.indexOf(branchName(n.branch));
+
+// The tree drawn, of a class that holds several: the one whose root holds a
+// point of the allocation (the first, in the data's order), else the first
+// one the client opens on this build (`trees[].open`), else the first. The
+// editor draws one tree until it has a switcher; drawing the first in the
+// data's order showed a tree the client shuts while every point sat in the
+// other.
+function drawnTree(tree, ranks) {
+  const trees = Array.isArray(tree.trees) && tree.trees.length
+    ? tree.trees : [{ index: 0, root: tree.root, open: true }];
+  return trees.find((t) => (ranks[t.root] || 0) > 0)
+    ?? trees.find((t) => t.open === true) ?? trees[0];
+}
 
 // ----------------------------------------------------------------- model
 
@@ -80,18 +101,18 @@ function spentIn(m, ranks) {
   return sum;
 }
 
-// Points spent at lower tiers of `branch` in tree `treeIdx`, root included,
-// granted excluded - counted inside that one tree, as the server's check does.
-function pointsBelow(m, ranks, branch, tier, treeIdx = 0) {
+// Points spent at lower tiers of branch `bIdx` in tree `treeIdx`, the root's
+// branch (index 0) included, granted excluded - counted inside that one tree,
+// as the server's check does (a node of branch 0 counts all of its tree).
+function pointsBelow(m, ranks, bIdx, tier, treeIdx = 0) {
   let sum = 0;
   for (const n of m.tree.nodes) {
     if ((n.tree ?? 0) !== treeIdx) continue;
     if (m.granted.has(n.id)) continue;
     const r = ranks[n.id] || 0;
-    if (!r) continue;
-    if (n.tier === 0 || (branchName(n.branch) === branch && n.tier < tier)) {
-      sum += r;
-    }
+    if (!r || n.tier >= tier) continue;
+    const b = branchIdx(n);
+    if (bIdx === 0 || b === 0 || b === bIdx) sum += r;
   }
   return sum;
 }
@@ -100,8 +121,8 @@ const curRank = (m, node) =>
   m.granted.has(node.id) ? Math.max(1, m.ranks[node.id] || 0)
                          : (m.ranks[node.id] || 0);
 
-const lockedAt = (m, branch, tier, treeIdx = 0) =>
-  pointsBelow(m, m.ranks, branch, tier, treeIdx) < (m.thresholds[tier] ?? 0);
+const lockedAt = (m, bIdx, tier, treeIdx = 0) =>
+  pointsBelow(m, m.ranks, bIdx, tier, treeIdx) < (m.thresholds[tier] ?? 0);
 
 // Pure: the legal allocation nearest `ranks`. A tier threshold is pass/fail,
 // not proportional, so a node that no longer meets it loses ALL its ranks;
@@ -116,7 +137,7 @@ function legalize(m, ranks) {
       if (n.tier === 0 || m.granted.has(n.id)) continue;   // no prerequisite
       if (!(out[n.id] > 0)) continue;
       const need = m.thresholds[n.tier] ?? 0;
-      if (pointsBelow(m, out, branchName(n.branch), n.tier, n.tree ?? 0) < need) {
+      if (pointsBelow(m, out, branchIdx(n), n.tier, n.tree ?? 0) < need) {
         delete out[n.id];
         changed = true;
       }
@@ -151,7 +172,7 @@ function tryAdd(m, node, dom) {
   }
   const b = branchName(node.branch);
   const need = m.thresholds[node.tier] ?? 0;
-  const have = pointsBelow(m, m.ranks, b, node.tier, node.tree ?? 0);
+  const have = pointsBelow(m, m.ranks, branchIdx(node), node.tier, node.tree ?? 0);
   if (have < need) {
     const root = m.tree.trees?.[node.tree ?? 0]?.root ?? m.tree.root;
     if (node.tier === 1 && !(m.ranks[root] || 0)) {
@@ -371,20 +392,32 @@ function renderTree(host, opts = {}) {
   }
 
   // ---- group the 22 nodes: root + per-branch {head, pair[2], tri[3], t4}
-  // Of ONE tree, the class's first: a class can hold several (`tree.trees`,
-  // each node's `tree`), and drawing them merged put one tree's heads under
-  // the other's root. The others need a tree switcher; the server's own
-  // check (`talentState.illegal`) still speaks for every tree.
-  const nodes = tree.nodes.filter((n) => (n.tree ?? 0) === 0);
-  const root = nodes.find((n) => n.tier === 0) ??
-               nodes.find((n) => n.id === tree.root);
+  // Of ONE tree (`drawnTree`): a class can hold several (`tree.trees`, each
+  // node's `tree`), and drawing them merged put one tree's heads under the
+  // other's root. The others need a tree switcher - the note below names
+  // them - and the server's own check (`talentState.illegal`) still speaks
+  // for every tree.
+  const drawn = drawnTree(tree, m.ranks);
+  const di = drawn.index ?? 0;
+  const nodes = tree.nodes.filter((n) => (n.tree ?? 0) === di);
+  const root = nodes.find((n) => n.id === drawn.root) ??
+               nodes.find((n) => n.tier === 0 && branchIdx(n) === 0);
+  if ((tree.trees?.length ?? 0) > 1) {
+    const note = el('div', 'tnote');
+    note.textContent = `${drawn.name ?? drawn.root} tree shown; not shown: ` + tree.trees
+      .filter((t) => t !== drawn)
+      .map((t) => (t.name ?? t.root) + (t.open === false ? ' (shut on this build)'
+        : t.open == null ? ' (its release gate is not judged)' : ''))
+      .join(', ');
+    wrap.appendChild(note);
+  }
   const branches = [];
   for (const n of nodes) {
-    if (n.tier === 0) continue;
-    const name = branchName(n.branch);
-    let br = branches.find((x) => x.name === name);
+    if (n === root) continue;
+    const index = branchIdx(n);
+    let br = branches.find((x) => x.index === index);
     if (!br) {
-      br = { name, order: BRANCH_NAMES.indexOf(name),
+      br = { index, name: branchName(n.branch),
              head: null, pair: [], tri: [], t4: null };
       branches.push(br);
     }
@@ -393,7 +426,7 @@ function renderTree(host, opts = {}) {
     else if (n.tier === 3) br.tri.push(n);
     else if (n.tier === 4) br.t4 = n;
   }
-  branches.sort((a, b) => a.order - b.order);         // Left, Center, Right
+  branches.sort((a, b) => a.index - b.index);         // Left, Center, Right
 
   const ttree = el('div', 'ttree');
   const svg = document.createElementNS(SVG_NS, 'svg');
@@ -411,7 +444,7 @@ function renderTree(host, opts = {}) {
   const row1 = el('div', 'trow t1');
   for (const br of branches) {
     if (!br.head) continue;
-    br.headEl = makeTnode(m, br.head, lockedAt(m, br.name, 1));
+    br.headEl = makeTnode(m, br.head, lockedAt(m, br.index, 1, di));
     row1.appendChild(br.headEl);
   }
   ttree.appendChild(row1);
@@ -421,7 +454,7 @@ function renderTree(host, opts = {}) {
   row2.appendChild(tierLabel(m, 2));
   for (const br of branches) {
     const cl = el('div', 'tcluster pair' +
-                  (lockedAt(m, br.name, 2) ? ' locked' : ''));
+                  (lockedAt(m, br.index, 2, di) ? ' locked' : ''));
     cl.appendChild(el('div', 'plate'));
     const orbs = el('div', 'orbs');
     for (const n of br.pair) orbs.appendChild(makeTorb(m, n));
@@ -435,7 +468,7 @@ function renderTree(host, opts = {}) {
   row3.appendChild(tierLabel(m, 3));
   for (const br of branches) {
     const cl = el('div', 'tcluster tri' +
-                  (lockedAt(m, br.name, 3) ? ' locked' : ''));
+                  (lockedAt(m, br.index, 3, di) ? ' locked' : ''));
     cl.appendChild(el('div', 'plate'));
     const orbs = el('div', 'orbs');
     for (const n of br.tri.slice(0, 2)) orbs.appendChild(makeTorb(m, n));
@@ -454,7 +487,7 @@ function renderTree(host, opts = {}) {
   row4.appendChild(tierLabel(m, 4));
   for (const br of branches) {
     if (!br.t4) continue;
-    br.t4El = makeTnode(m, br.t4, lockedAt(m, br.name, 4));
+    br.t4El = makeTnode(m, br.t4, lockedAt(m, br.index, 4, di));
     row4.appendChild(br.t4El);
   }
   ttree.appendChild(row4);
