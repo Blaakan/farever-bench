@@ -324,7 +324,30 @@ export function classesOf(code, resolved) {
     classes[cls] = `${names.length}:${h(names.join(' ')).slice(0, 6)}`;
     if (cited.has(cls)) methods[cls] = names.join(' ');
   }
-  return { packages: [...packages].sort(), classes, methods };
+  // A class cited only for bodies this client leaves EMPTY - one op, `ret` -
+  // is cited for what the client does not do: st.Equipment is, for
+  // refreshAllItemSkills (where an item's skills reach the hero, on the
+  // server). No formula stands on such a class, so a method it gains or loses
+  // is a note (workList); each body is still watched by its own citation,
+  // which says when one ships. Recorded only where there is one, by class,
+  // the functions' names.
+  const emptyBody = (r) => {
+    const ops = code.byFindex?.get?.(r.findex)?.ops;
+    return !!ops && ops.length === 1 && ops[0]?.op === 'Ret';
+  };
+  const citedFns = new Map();   // class -> { full: a cited body that is not empty, empty: names }
+  for (const r of Object.values(resolved)) {
+    if (!r?.qualified) continue;
+    const cls = classOfFn(r.qualified);
+    if (!citedFns.has(cls)) citedFns.set(cls, { full: false, empty: new Set() });
+    if (Number.isInteger(r.findex) && emptyBody(r)) citedFns.get(cls).empty.add(String(r.qualified).split('.').pop());
+    else citedFns.get(cls).full = true;
+  }
+  const emptyCited = {};
+  for (const [cls, c] of [...citedFns].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    if (methods[cls] != null && !c.full && c.empty.size) emptyCited[cls] = [...c.empty].sort().join(' ');
+  }
+  return { packages: [...packages].sort(), classes, methods, ...(Object.keys(emptyCited).length ? { emptyCited } : {}) };
 }
 
 // The sheets whose changed rows the work list sends to a SHEET check. That
@@ -1623,6 +1646,8 @@ function diffCode(oldCode, newCode) {
   for (const cls of Object.keys(b)) {
     if (!(cls in a) || a[cls] === b[cls]) continue;
     const entry = { cls, from: Number(a[cls].split(':')[0]), to: Number(b[cls].split(':')[0]), cited: cls in (newCode.methods ?? {}) };
+    // Cited only for bodies this client leaves empty (classesOf), by name.
+    if (newCode.emptyCited?.[cls]) entry.emptyCited = newCode.emptyCited[cls].split(' ');
     const om = oldCode.methods?.[cls], nm = newCode.methods?.[cls];
     if (om != null && nm != null) {
       const o = new Set(om.split(' ')), n = new Set(nm.split(' '));
@@ -2768,17 +2793,22 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // New code. A class the model cites that grew or lost a method is a place
   // where a formula may have gained a branch; a class that arrived in a
   // package the model cites is a system to look at. Neither is priced by
-  // anything yet, so the first is model work and the second a note.
+  // anything yet, so the first is model work and the second a note - and so
+  // is the first, where the class is cited only for bodies this client leaves
+  // empty (classesOf `emptyCited`): no formula stands on it, and each of those
+  // bodies is watched by its own citation.
   const cd = diff.code;
   if (cd && !cd.unknown) {
     for (const c of cd.changed) {
       if (!c.cited) continue;
       items.push({
-        kind: 'code-class-changed', id: c.cls, needs: 'model',
+        kind: 'code-class-changed', id: c.cls, needs: c.emptyCited?.length ? 'none' : 'model',
         why: `a class the model cites: ${c.from} -> ${c.to} methods`
           + (c.methodsAdded?.length ? `, gained ${c.methodsAdded.join(', ')}` : '')
           + (c.methodsRemoved?.length ? `, lost ${c.methodsRemoved.join(', ')}` : '')
-          + ' - read the new ones before trusting the formulas around them',
+          + (c.emptyCited?.length
+            ? ` - cited only for ${c.emptyCited.join(', ')}, whose body this client leaves empty (one op, ret): no formula stands on the class, and that body is watched by its own citation`
+            : ' - read the new ones before trusting the formulas around them'),
       });
     }
     for (const cls of cd.added) items.push({ kind: 'code-class-added', id: cls, needs: 'none', why: 'a class that did not exist on the accepted build, in a package the model cites - nothing reads it' });

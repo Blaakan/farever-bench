@@ -23053,6 +23053,48 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: a class cited for a body the client leaves empty ---------------------
+// A citation can be there to say what the client does NOT do: an item's
+// skills reach the hero in st.Equipment.refreshAllItemSkills, a lone `ret` on
+// the client, so whether a grant is honoured is the server's (talents.mjs).
+// That made st.Equipment a cited class, and its method count moving 45 -> 46
+// a "read the new ones before trusting the formulas" item, of a class no
+// formula stands on. Such a class is a note; the body keeps its citation.
+group('drift: a class the model cites only for bodies the client leaves empty is a note when its methods move, and one cited for a body too is model work');
+if (on) try {
+  const ret = { ops: [{ op: 'Ret', args: [1] }] };
+  const body = { ops: [{ op: 'Int', args: [0, 0] }, { op: 'Ret', args: [0] }] };
+  const byFindex = new Map([[1, ret], [3, body], [4, ret]]);
+  const cited = { 'frob@1': { findex: 1, qualified: 'a.B.frob' }, 'twirl@3': { findex: 3, qualified: 'a.C.twirl' }, 'nap@4': { findex: 4, qualified: 'a.C.nap' } };
+  const names1 = [[1, 'a.B.frob'], [2, 'a.B.gone'], [3, 'a.C.twirl'], [4, 'a.C.nap']];
+  const c1 = drift.classesOf({ fnNames: new Map(names1), byFindex }, cited);
+  const c2 = drift.classesOf({ fnNames: new Map([...names1, [5, 'a.B.fresh'], [6, 'a.C.fresh']]), byFindex }, cited);
+  ok('the record names a class whose every citation is an empty body, and not one cited for a body as well',
+    JSON.stringify(c2.emptyCited) === JSON.stringify({ 'a.B': 'frob' }), JSON.stringify(c2.emptyCited));
+  ok('...and a record of code with no bodies to read (or none empty) holds no such entry, as before',
+    !('emptyCited' in drift.classesOf({ fnNames: new Map(names1) }, cited)), JSON.stringify(drift.classesOf({ fnNames: new Map(names1) }, cited)));
+  const cd = diffFingerprints({ sheets: {}, scripts: {}, code: c1 }, { sheets: {}, scripts: {}, code: c2 }).code;
+  const blank = () => ({ sheets: {}, scripts: { added: [], removed: [], changed: [] }, schema: { sheets: {}, customTypes: {} } });
+  const w = workList({ ...blank(), code: cd }, cdb);
+  const of = (id) => w.find((x) => x.kind === 'code-class-changed' && x.id === id);
+  ok('a class cited only for an empty body that gained a method is a note, and says which body and that its citation watches it',
+    of('a.B')?.needs === 'none' && /cited only for frob, whose body this client leaves empty \(one op, ret\)/.test(of('a.B').why)
+      && /watched by its own citation/.test(of('a.B').why), JSON.stringify(of('a.B')));
+  ok('...one cited for a body as well is model work, as every cited class was', of('a.C')?.needs === 'model'
+    && /read the new ones before trusting the formulas around them/.test(of('a.C').why), JSON.stringify(of('a.C')));
+  // On this install: whatever src/ cites, a class it cites only for lone
+  // `ret` bodies is recorded so - read off the bytecode, not listed here.
+  const code = readHlb(requireBoot([]));
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const cites = resolveCitations(code, citationRoots(repoRoot), { known: drift.loadFingerprint(repoRoot)?.citations ?? null });
+  const rec = drift.classesOf(code, cites.resolved);
+  const lone = Object.values(cites.resolved).filter((r) => r?.qualified && code.byFindex.get(r.findex)?.ops.length === 1 && code.byFindex.get(r.findex).ops[0].op === 'Ret');
+  const want = [...new Set(lone.map((r) => r.qualified.split('.').slice(0, -1).join('.')))]
+    .filter((cls) => Object.values(cites.resolved).every((r) => !r?.qualified || r.qualified.split('.').slice(0, -1).join('.') !== cls || lone.includes(r))).sort();
+  ok(`on this install the record names the classes src/ cites only for empty bodies (${want.join(', ') || 'none'})`,
+    JSON.stringify(Object.keys(rec?.emptyCited ?? {})) === JSON.stringify(want), JSON.stringify(rec?.emptyCited ?? null));
+} catch (e) { crashed(e); }
+
 // --- drift: the talent trees and the talent rule's constants ---------------------
 // The talents record keys a node by its skill alone, so the PTR's second tree
 // per class arrived as 88 "read it, price it" items and nothing said a tree
