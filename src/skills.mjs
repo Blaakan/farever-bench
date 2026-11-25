@@ -3192,7 +3192,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           if (missed.length) {
             sayClause({
               id, name: prof.name, source: extra.source ?? null, kind: 'rider not read',
-              why: `${prof.name}'s onStart hands ${missed.map((x) => `${x.call} a clause this reader does not take (${x.why})`).join(', and ')}`
+              why: `${prof.name}'s onStart ${missed.map((x) => x.said).join(', and ')}`
                 + ' - what it hands back when pressed is its payload, so it is not pressed here and that is not in the number',
             });
             if (!(own.length || st.self.length || st.dots.length)) return;
@@ -3260,8 +3260,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (!u.trigger?.unread) continue;
         unmodelled.push({
           id: u.status, name: u.name, source: extra.source ?? null, kind: 'buff refused',
-          why: `${prof.name} is scored, but ${u.name} lands only while ${u.trigger.unread}() `
-            + 'holds, which this reader cannot evaluate',
+          why: `${prof.name} is scored, but ${u.name} lands `
+            + (u.trigger.unreadSaid ?? `only while ${u.trigger.unread}() holds, which this reader cannot evaluate`),
         });
       }
       bucket.push({ ...extra, prof, applies: { self: st2.self, target: st2.onTarget } });
@@ -6714,8 +6714,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         for (const x of pressCooldownMissesOf(hostId, rank, runes, talents)) {
           sayClause({
             id: hostId, name: hostName, source: a.source ?? null, kind: 'rider not read',
-            why: `${hostName} is scored, but one clause of its onStart is not: it hands ${x.call} a clause this reader `
-              + `does not take (${x.why}) - what that does to your ${x.of === 'weapon' ? 'weapon ' : x.of === 'class' ? 'other class ' : ''}skills' cooldowns is not in the number`,
+            why: `${hostName} is scored, but one clause of its onStart is not: it ${x.said} - what that does to your `
+              + `${x.of === 'weapon' ? 'weapon ' : x.of === 'class' ? 'other class ' : ''}skills' cooldowns is not in the number`,
           });
         }
       }
@@ -8870,7 +8870,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const g = guardOf(scope + lost.extra + own.extra + (r.guard ? ' ' + r.guard : ''), { rank, runes, talents });
       const unreadBuild = lost.unread ?? own.unread;
       if (!unreadBuild && !g.fires) continue;
-      const miss = (why) => misses.push({ of, call: callName, why });
+      const miss = (why) => misses.push({ of, call: callName, why, said: `hands ${callName} a clause this reader does not take (${why})` });
       if (r.why) { miss(r.why); continue; }
       if (of === 'every') { miss('its closure is handed every skill and status you hold, this press among them, and the fight plays a hand-back to your weapon or class skills only'); continue; }
       const unread = unreadBuild ?? g.unread;
@@ -8899,12 +8899,16 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const scope = (from.callAt != null ? enclosingBlock(body.slice(0, from.callAt)) + ' ' : '') + enclosingBlock(body.slice(0, m.index));
       const lost = lostGatesVia(body, from, m.index);
       if (!lost.unread && !guardOf(scope + lost.extra, { rank, runes, talents }).fires) continue;
-      misses.push({ of: 'every', call: m[1], why: `it is handed \`${m[2]}.kind\` by a walk this reader does not take` });
+      misses.push({
+        of: 'every', call: m[1], why: `it is handed \`${m[2]}.kind\` by a walk this reader does not take`,
+        said: `hands back cooldown with \`${m[1]}(${m[2]}.kind)\` to each skill a walk this reader does not take gives it`,
+      });
     }
     return { sites, misses };
   }
   function pressCooldownsOf(hostId, rank = 1, runes = null, talents = null) { return pressCooldownRead(hostId, rank, runes, talents).sites; }
-  // ...and the clauses of the press this does NOT read, each `{ of, call, why }`.
+  // ...and the clauses of the press this does NOT read, each `{ of, call, why,
+  // said }` - `said` the clause as a sentence says it after "onStart".
   function pressCooldownMissesOf(hostId, rank = 1, runes = null, talents = null) { return pressCooldownRead(hostId, rank, runes, talents).misses; }
   // ...and the row's OWN cooldown handed back on each conduit trigger
   // (Rekindle: `function onConduitTriggers(conduits) { if
@@ -9857,7 +9861,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             trig.readyPrayers = test;
             trig.why = `${trig.hook ?? 'its script'} applies it on a press made with `
               + `${test.op === '==' ? 'exactly' : test.op} ${test.n} prayer${test.n === 1 ? '' : 's'} ready`
-              + (trig.unread ? `, and only while ${trig.unread}() holds - which this reader cannot evaluate` : '');
+              + (trig.unread ? `, ${trig.unreadSaid ?? `and only while ${trig.unread}() holds - which this reader cannot evaluate`}` : '');
           } else if (!trig.unread) {
             trig.unread = 'getChargedPrayerCount';
             trig.why += ', and only at a count of ready prayers this reader cannot evaluate';
@@ -10520,7 +10524,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         }
         unreadable.push({
           ...entry, kind: 'conditional',
-          why: `its script applies it only while ${trigger.unread}() holds, which this reader cannot evaluate`,
+          why: trigger.unreadSaid ? `it is applied ${trigger.unreadSaid}`
+            : `its script applies it only while ${trigger.unread}() holds, which this reader cannot evaluate`,
         });
         continue;
       }
@@ -11208,8 +11213,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // held with it, not rolled per hit in its place.
     const counted = hookCountOf(hook, scope, handler);
     if (counted.unread && !unread) unread = 'isFirstHit';
-    if (unread === 'checkProba') why += `, behind a roll its script writes as ${rollUnread}, which this reader cannot evaluate`;
-    else if (unread === 'isFirstHit') why += `, behind a test of the first hit written \`${counted.unread}\`, which this reader cannot count`;
+    // (`unreadSaid`: a roll or a first-hit test is said by its text, here
+    // and wherever the trigger's refusal is said - "only while checkProba()
+    // holds" names no test a player can find.)
+    const unreadSaid = unread === 'checkProba' ? `behind a roll its script writes as ${rollUnread}, which this reader cannot evaluate`
+      : unread === 'isFirstHit' ? `behind a test of the first hit written \`${counted.unread}\`, which this reader cannot count` : null;
+    if (unreadSaid) why += `, ${unreadSaid}`;
     else if (unread) why += `, and only while ${unread}() holds - which this reader cannot evaluate`;
     else if (reapply === 'blocked') why += ', and not again until it has run out';
     // WHAT `on` LEAVES OUT. `on` is one event, and a guard can name more:
@@ -11232,7 +11241,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     }
     // `per`: how many times one event raises the hook (`hookCountOf`) - what a
     // stack the fight tracks takes from a swing or a cast (sim.mjs `selfStacks`).
-    return { on, chance, why, hook, per: counted.per ?? counted.own, unread, reapply, ...(uses ? { uses } : {}), ...(named ?? {}), ...(everyInstance ? { everyInstance: true } : {}), ...(perPoint ? { perPoint } : {}), ...(wider ? { wider } : {}), ...(critOnly ? { critOnly: true } : {}) };
+    return { on, chance, why, hook, per: counted.per ?? counted.own, unread, reapply, ...(unreadSaid ? { unreadSaid } : {}), ...(uses ? { uses } : {}), ...(named ?? {}), ...(everyInstance ? { everyInstance: true } : {}), ...(perPoint ? { perPoint } : {}), ...(wider ? { wider } : {}), ...(critOnly ? { critOnly: true } : {}) };
   }
 
   /**

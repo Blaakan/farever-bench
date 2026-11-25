@@ -14019,6 +14019,43 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- a refused status says its roll or its count by the text ---------------------
+// A status behind a roll the reader cannot read, or a first-hit test it
+// cannot count, was refused "only while checkProba() holds" (or
+// isFirstHit()): no test a player finds in the script. It is said by its
+// text, as the trigger's own line says it.
+group('a status behind a roll or a first-hit test the reader cannot read is said by its text, not as checkProba() holding');
+if (on) try {
+  const Z = 'Enchant_Zealot', W = 'Staff_SummonDemon_Combo';
+  const respelled = (id, edit) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(id);
+    const before = row.script;
+    row.script = edit(before);
+    ok(`(the fixture respelled ${id})`, row.script !== before);
+    return e;
+  };
+  for (const [what, edit, text] of [
+    ['a roll written as an expression', (s) => s.replace(/checkProba\(vars\.chance\)/, 'checkProba(vars.chance * 1)'), /behind a roll its script writes as checkProba\(vars\.chance \* 1\)/],
+    ['a first-hit test held in a local written twice', (s) => s.replace(/if\( hit\.isBaseAttack\)/, 'var first = hit.isFirstHit;\n\tif (hit.critical) first = true;\n\tif (hit.isBaseAttack && first)'),
+      /behind a test of the first hit written `first`/],
+  ]) {
+    const e = respelled(Z, edit);
+    const u = e.plan.statusesOf(Z, { rank: 1 }).unreadable.find((x) => x.status === `${Z}_Status`);
+    ok(`Zealot behind ${what}: its status is refused and said by the test's text`, !!u && text.test(u.why) && !/\(\) holds/.test(u.why), JSON.stringify(u?.why ?? null));
+  }
+  {
+    const e = respelled(W, (s) => s.replace(/checkProba\(vars\.chance\)/, 'checkProba(vars.chance * 1)'));
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Staff_SummonDemon', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const said = e.plan.resolve(l, 3).unmodelled.filter((u) => u.id === `${W}_R3_Buff`);
+    ok('a scored skill whose buff stands behind such a roll says the roll by its text', said.length > 0
+      && said.every((u) => /behind a roll its script writes as checkProba\(vars\.chance \* 1\)/.test(u.why) && !/\(\) holds/.test(u.why)),
+      JSON.stringify(said.map((u) => u.why)));
+  }
+} catch (e) { crashed(e); }
+
 // --- A roll's way out reads whole however it is written, or is named --------------
 // A roll that takes the way out of its hook gates every call after it the same
 // whether the exit is braced, braceless, or has statements in front of it in
@@ -14586,6 +14623,37 @@ if (on) try {
     ok(`...and with Rekindle it is named under the press, not under a reason that is false of it (${what})`,
       rk.length === 1 && /onStart hands/.test(rk[0].why) && !/declares only a description|everything it does lives/.test(rk[0].why),
       JSON.stringify(rk.map((u) => `[${u.kind}] ${u.why}`)));
+  }
+} catch (e) { crashed(e); }
+
+// --- a hand-back no walk read holds, said as what it is ---------------------------
+// A press's hand-back to the skill a walk hands it (`s.kind`), outside every
+// walk read, was said as "onStart hands resetCooldown a clause this reader
+// does not take": the cooldown call put where a walk's name goes. It is said
+// as the call on the skill a walk this reader does not take gives it, both
+// where the press is not pressed and where it is scored for another clause.
+group('a press\'s hand-back to a skill no walk read hands it is said as that call: Chrono Reset');
+if (on) try {
+  const CR = 'Mage_ChronoReset';
+  const e = createEngine({ quiet: true });
+  const row = e.cdb.byId('skill').get(CR);
+  const before = row.script;
+  row.script = row.script.replace(/forAllWeaponSkills\s*\(\s*owner\s*,\s*\(\s*(\w+)\s*\)\s*->\s*resetCooldown\s*\(\s*\1\.kind\s*\)\s*\)\s*;/, 'for (s in owner.skills) resetCooldown(s.kind);');
+  ok('(the fixture applied: a loop over the owner\'s skills)', row.script !== before);
+  const buildOf = (rune) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const pool = l.skills['class/ClassSkill'] ?? [];
+    l.skills['class/ClassSkill'] = [CR, ...pool.filter((x) => x !== CR)].slice(0, Math.max(1, pool.length));
+    l.runes = { [CR]: rune };
+    return l;
+  };
+  for (const [what, rune] of [['not pressed (Rekindle)', `${CR}_M2`], ['scored for Alignment\'s clause', `${CR}_M3`]]) {
+    const said = e.plan.resolve(buildOf(rune), 3).unmodelled.filter((u) => u.id === CR).map((u) => u.why);
+    ok(`${what}: the hand-back is said as the call on the skill a walk this reader does not take gives it`,
+      said.length === 1 && /`resetCooldown\(s\.kind\)`/.test(said[0]) && /a walk this reader does not take/.test(said[0])
+        && !/hands resetCooldown a clause/.test(said[0]), JSON.stringify(said));
   }
 } catch (e) { crashed(e); }
 
