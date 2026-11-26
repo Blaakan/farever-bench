@@ -8847,13 +8847,18 @@ if (on) try {
     // the Creator, whose Smite hands Ram Veil back on a crit, the lane pressed
     // and left out are 0.05 to 0.22 apart over 2,000 rolled fights, which 8
     // timelines read with an error of 0.35 to 1.0, and call either way by
-    // seed and lookahead.
-    const shows = mains.map((i) => i.id).find((main) => {
+    // seed and lookahead. And a main hand with a name in the data: a row with
+    // none is no item a player holds (build 26790459 put an unnamed book
+    // first, and a test row without a name sits among the candidates too).
+    const named = (id) => !!eng.cdb.byId('item').get(id)?.texts?.name;
+    const shows = mains.map((i) => i.id).filter(named).find((main) => {
       const e = build(main, withLane, hitRune.id);
       return !e.throughput.giveBack && kept(e)[lane] === 'tail' && asRanked(e).total < e.throughput.dps - 0.1
         && !build(main, withLane).throughput.giveBack;
     });
     ok(`[lookahead ${lookahead}] some main hand shows the rune's lane ranked where it buys less`, !!shows, String(shows));
+    ok(`[lookahead ${lookahead}] ...one with a name in the data`, !!shows && named(shows),
+      `${shows} "${eng.cdb.byId('item').get(shows)?.texts?.name ?? ''}"`);
     if (shows) {
       const none = build(shows, withLane), runed = build(shows, withLane, hitRune.id);
       const own = line(runed, lane).total.damage / runed.throughput.elapsed;
