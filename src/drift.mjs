@@ -4887,7 +4887,10 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
 // through varsOf); a projectile generation's `count` is a number and nothing
 // else (damage.mjs, projectiles per hit, `g.count > 0`), so a var name there
 // counts as no projectile at all. A TDynamic step column in neither list is
-// held to the stricter rule, a number.
+// held to the stricter rule, a number. The count's entry is held to
+// damage.mjs itself by the suite (a skill of the install priced with its
+// count moved into a var): when the reader comes to resolve a var name
+// there, the suite fails until this says `vars: true`.
 const STEP_DYNAMIC_READERS = {
   'skill@steps@effects.duration': { vars: true, reader: 'skills.mjs, the effect route (varsOf)' },
   'skill@steps@props@projectile@generation.count': { vars: false, reader: 'damage.mjs, projectiles per hit (`g.count > 0`)' },

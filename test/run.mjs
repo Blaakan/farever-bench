@@ -21632,6 +21632,36 @@ if (on) try {
     item?.needs === 'model' && /the reader takes for a number only \(damage\.mjs, projectiles per hit/.test(item.why) && /read as nothing, not as the var's value/.test(item.why), JSON.stringify(item));
 } catch (e) { crashed(e); }
 
+// --- drift: the rule a step column is held to is its reader's own -------------
+// The table that says a projectile generation's count is read as a number
+// only is a copy of damage.mjs's rule, and its test restated the table: once
+// damage.mjs resolves a var name there, the work list would go on saying "a
+// var name is read as nothing" and nothing would catch it. So the reader
+// itself prices a skill of the install whose count is moved into a var.
+group('drift: the rule a step column is held to is its reader\'s own - damage.mjs prices a projectile count named by a var of the skill as the work list says it reads it');
+if (on) try {
+  const { buildCombat } = await import('../src/damage.mjs');
+  const reader = buildCombat(cdb, buildContext(cdb), {});
+  let probe = null;
+  for (const s of cdb.lines('skill')) {
+    const step = (s.steps ?? []).findIndex((st) => typeof st?.props?.projectile?.generation?.count === 'number' && st.props.projectile.generation.count >= 2);
+    if (step < 0) continue;
+    const n = s.steps[step].props.projectile.generation.count;
+    const effect = (reader.profile(s.id, 1)?.effects ?? []).findIndex((x) => x.projectiles === n);
+    if (effect >= 0) { probe = { id: s.id, step, n, effect }; break; }
+  }
+  ok('premise: a skill of the install whose projectile count damage.mjs prices as that many projectiles', !!probe, JSON.stringify(probe));
+  const raw = structuredClone(cdb.raw);
+  const row = raw.sheets.find((s) => s.name === 'skill').lines.find((s) => s.id === probe.id);
+  row.vars = { ...(row.vars ?? {}), probe_count: probe.n };
+  row.steps[probe.step].props.projectile.generation.count = 'probe_count';
+  const moved = new Cdb(raw, { ...cdb.meta, cdbSha: 'count-by-var' });
+  const priced = buildCombat(moved, buildContext(moved), {}).profile(probe.id, 1)?.effects?.[probe.effect]?.projectiles;
+  const listed = drift.unreadableValues(moved).find((v) => v.column === 'skill@steps@props@projectile@generation.count')?.rows.some((r) => r.id === probe.id && r.value === 'probe_count') ?? false;
+  ok(`a count named by a var of the skill (${probe.id}: probe_count = ${probe.n}) is listed as read as nothing exactly when damage.mjs prices it as nothing - one projectile, not ${probe.n}`,
+    (priced === probe.n || priced === 1) && listed === (priced !== probe.n), JSON.stringify({ priced, listed }));
+} catch (e) { crashed(e); }
+
 // --- drift: where items come from is a sheet something reads -----------------
 // element, activity and spawner are declared empty in data.cdb because their
 // rows live in the level files, where sources.mjs reads every merchant, chest
