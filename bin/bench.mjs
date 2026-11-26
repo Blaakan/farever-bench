@@ -653,7 +653,12 @@ function acquisitionLines(ad, cdb) {
     const premium = rec.currencies.filter((c) => c.premium).map((c) => c.name ?? c.id);
     // What would diff it now, on the run that most needs it: the first
     // update after the record existed has nothing stored to diff against.
-    const remedy = /records none/.test(ad?.why ?? '') ? ' (`--against <a kept copy of the previous build>` diffs it, or `--acquisition-from <the bench shops --json saved on it>`)'
+    // --acquisition-from first: it stands in for the record alone, and the
+    // rest of the report stays the stored fingerprint's; --against replaces
+    // the stored data side, so its report is another one.
+    const remedy = /records none/.test(ad?.why ?? '')
+      ? ' (`--acquisition-from <the bench shops --json saved on the previous build>` diffs it, the rest of this report unchanged; '
+        + '`--against <a kept copy of the previous build>` diffs it too, but replaces the stored data side as well - an extra run, never instead)'
       : /another version/.test(ad?.why ?? '') ? ' (a record saved by this version - `bench shops --json` on that build - diffs it)' : '';
     console.log(f.dim(`  ${label} ${ad?.why ?? 'not diffed'}${remedy} - recorded on --accept, diffed from then on. This install: `
       + `${rec.shapes.length} ways rows name an item or a loot table${unreviewed.length ? '' : ' (every one reviewed)'}, `
@@ -667,6 +672,12 @@ function acquisitionLines(ad, cdb) {
     if (!premium.length) console.log(f.warn(`    ! no currency is marked premium, so none is spendable: ${rec.read.premium.why}`));
     for (const s of unreviewed) console.log(f.warn(`    ! ${s.key}  read as "${s.readAs}" (${s.ids} ${s.target === 'lootTable' ? 'tables' : 'items'}) - a way nobody has reviewed`));
     return;
+  }
+  // The stored record, when --acquisition-from stood it in: another build's,
+  // so what moved between the stored fingerprint's build and that one is in
+  // no comparison here.
+  if (ad.baseline) {
+    console.log(f.dim(`  ${label} diffed from ${ad.baseline} (--acquisition-from), not from the stored fingerprint: what moved in how items are obtained between the stored fingerprint's build and that one is not compared`));
   }
   for (const w of flagged) console.log(f.warn(`  ${label} ! ${w.why}`));
   // The premium read, every run: lost, it holds every purchase back.
@@ -3913,7 +3924,10 @@ const commands = {
         throw new Error(`--acquisition-from: ${file} was judged for ${saved.branch?.server ? `the "${saved.branch.server}" server (\`bench shops --json --branch ${saved.branch.asked ?? saved.branch.server}\` wrote it)` : 'no server it names'}, `
           + 'and the fingerprint\'s record is judged for "live" - save the record with `bench shops --json <file>`, no --branch');
       }
-      stored = { ...stored, acquisition: acquisitionPrint(saved) };
+      // Marked as another build's (`baseline`): everything else in this report
+      // runs from the stored fingerprint's build, and the diffs must not mix
+      // the two (drift.mjs diffFingerprints, workList's walked notes).
+      stored = { ...stored, acquisition: { ...acquisitionPrint(saved), baseline: `the record saved in ${file}${saved.install?.buildid ? ` (build ${saved.install.buildid})` : ''}` } };
     }
     // The qualified names, body shapes and stub annotations a previous
     // --accept recorded. They describe the bytecode, not the data, so they
@@ -4198,12 +4212,16 @@ const commands = {
       const walked = referenceSheets(cdb);
       const w = diff.othersChanged.filter((s) => walked.has(s)), u = diff.othersChanged.filter((s) => !walked.has(s));
       if (w.length) {
-        // Said as far as the acquisition diff compared it (diffAcquisition `rows`).
+        // Said as far as the acquisition diff compared it (diffAcquisition
+        // `rows`), and from where: --acquisition-from runs it from another
+        // build than the one these sheets changed since.
         const acq = diff.acquisition;
         console.log(`  ${'walked'.padEnd(12)} sheets the source reader walks for items and loot tables, and nothing else reads, changed: ${w.join(', ')} `
           + (!acq || acq.unknown ? `(what that moved in how items are obtained is NOT diffed: ${acq?.why ?? 'no record of it on either side'})`
-            : !acq.rows?.compared ? `(the ways they name items are on the acquisition line; how a stat-bearing row is obtained was NOT compared: ${acq.rows?.why ?? 'the record does not say why'})`
-              : '(what that moved is on the acquisition line)'));
+            : acq.baseline ? `(the acquisition diff runs from ${acq.baseline}, so what these sheets moved between the stored fingerprint's build and that one is NOT compared`
+              + `${acq.rows?.compared ? '' : `; nor, since then, how a stat-bearing row is obtained: ${acq.rows?.why ?? 'the record does not say why'}`})`
+              : !acq.rows?.compared ? `(the ways they name items are on the acquisition line; how a stat-bearing row is obtained was NOT compared: ${acq.rows?.why ?? 'the record does not say why'})`
+                : '(what that moved is on the acquisition line)'));
       }
       if (u.length) console.log(`  ${'unread'.padEnd(12)} sheets nothing in the bench reads changed: ${u.join(', ')}`);
     }

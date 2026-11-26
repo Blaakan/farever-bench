@@ -23885,6 +23885,78 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// `bench update --acquisition-from` stands another build's record in for the
+// stored fingerprint's - which records none until an --accept does - and runs
+// everything else from the stored fingerprint's build: two baselines. The diff
+// is marked with the one it ran from, an offer that moved is not excused by an
+// item row that changed since the OTHER build, a walked sheet's note claims no
+// comparison between the two, and the first update's remedy names this run
+// first. Synthetic prints for the routing; the command on this install.
+group('bench update --acquisition-from says the acquisition diff runs from the saved record, excuses no moved offer by the stored build\'s item rows, claims no comparison between the two builds, and is the remedy named first');
+if (on) try {
+  const fp = buildFingerprint(cdb);
+  // A stat-bearing row of this data, sold by one synthetic open merchant.
+  const X = cdb.lines('item').find((i) => (i.aptitudes ?? []).length && typeof i.id === 'string')?.id;
+  const print = {
+    v: 3, read: { levels: true, code: true }, premiumRead: true, server: 'live', shapes: {}, offerColumns: {},
+    merchants: { 'element:SynthSmith': { [X]: 'aaaaaaaaaaaa^|Gold' } }, gates: { 'element:SynthSmith': 'Release' },
+    names: { 'element:SynthSmith': 'Synthetic smith' }, currencies: { Gold: 'earned' }, items: { 'live|-|any|shop': X },
+  };
+  // The offer's terms moved since the saved record; its item row changed
+  // since the stored fingerprint's build (and, as far as anything says, not
+  // since the saved one's).
+  const moved = { ...print, merchants: { 'element:SynthSmith': { [X]: 'bbbbbbbbbbbb^|Gold' } } };
+  const withRow = (p, h, acquisition) => ({ ...p, sheets: { ...p.sheets, item: { ...(p.sheets?.item ?? {}), [X]: h } }, core: { ...p.core, item: { ...(p.core?.item ?? {}), [X]: h } }, acquisition });
+  const offersMoved = (stored) => workList(diffFingerprints(stored, withRow(fp, 'f00dfeedbeef', moved)), cdb).find((w) => w.kind === 'acquisition-offers-moved');
+  const same = offersMoved(withRow(fp, '0123456789ab', print));
+  const from = offersMoved(withRow(fp, '0123456789ab', { ...print, baseline: 'the record saved in shops-before.json (build 1)' }));
+  ok('premise: from one baseline, an offer that moved with its item row\'s change is a note (the item sheet\'s items carry it)', same?.needs === 'none' && /changed in its own row/.test(same.why), JSON.stringify(same));
+  ok('from a saved record, the item rows that changed since the stored fingerprint\'s build excuse nothing: the moved offer is model work', from?.needs === 'model' && !/changed in its own row/.test(from.why),
+    JSON.stringify(from));
+  const d = diffFingerprints(withRow(fp, '0123456789ab', { ...print, baseline: 'the record saved in shops-before.json (build 1)' }), withRow(fp, 'f00dfeedbeef', moved));
+  ok('...and the diff says which record it ran from', d.acquisition.baseline === 'the record saved in shops-before.json (build 1)' && diffFingerprints(fp, fp).acquisition.baseline === null);
+  const { referenceSheets } = await import('../src/sources.mjs');
+  const walkedSheet = [...referenceSheets(cdb)].find((s) => !SHEETS.includes(s));
+  const note = walkedSheet ? workList({ ...d, othersChanged: [walkedSheet] }, cdb).find((w) => w.kind === 'untracked-sheet-changed') : null;
+  ok('a walked sheet\'s note says the acquisition diff ran from the saved record, and that what the sheet moved between the two builds is NOT compared',
+    !!note && note.why.includes('the acquisition diff runs from the record saved in shops-before.json (build 1)') && /between the stored fingerprint's build and that one is NOT compared/.test(note.why)
+      && !note.why.includes('what its change moved in how items are obtained is in the acquisition items'), `${walkedSheet}: ${note?.why}`);
+
+  // The command, on this install, against the committed fingerprint (which
+  // records no acquisition): the stand-in is said, and the walked line says
+  // what it did not compare; without it, the remedy names it first.
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
+  ok('premise: the committed fingerprint records no acquisition', !!committedFp && !committedFp.acquisition);
+  if (committedFp && !committedFp.acquisition) {
+    const { acquisitionRecord } = await import('../src/sources.mjs');
+    const dir = mkdtempSync(join(tmpdir(), 'bench-acq-baseline-'));
+    try {
+      const file = join(dir, 'shops-before.json');
+      writeFileSync(file, JSON.stringify({ install: { buildid: '12345678', branch: 'public', verdict: 'live' }, ...acquisitionRecord(cdb) }));
+      const update = (...a) => spawnSync(process.execPath, [join(repoRoot, 'bin', 'bench.mjs'), 'update', ...a],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const u = update('--acquisition-from', file);
+      const lines = String(u.stdout).split('\n');
+      const said = lines.filter((l) => /^ {2}acquisition /.test(l));
+      const walkedLine = lines.find((l) => /^ {2}walked /.test(l));
+      ok('bench update --acquisition-from <a saved record>: the acquisition line says it diffed from that record and its build, not from the stored fingerprint',
+        u.status === 0 && said.some((l) => l.includes(`diffed from the record saved in ${file} (build 12345678) (--acquisition-from), not from the stored fingerprint`)),
+        `exit ${u.status}: ${said.join(' | ').slice(0, 400)} ${String(u.stderr).slice(0, 300)}`);
+      ok('...and the walked line, when a walked sheet changed, claims no comparison between the stored fingerprint\'s build and the record\'s',
+        !walkedLine || (walkedLine.includes(`the acquisition diff runs from the record saved in ${file} (build 12345678)`) && /NOT compared/.test(walkedLine)
+          && !/what that moved is on the acquisition line/.test(walkedLine)), walkedLine ?? '(no walked sheet changed)');
+      const plain = update();
+      const acqLine = String(plain.stdout).split('\n').find((l) => /^ {2}acquisition /.test(l)) ?? '';
+      ok('plain bench update, nothing stored: the remedy names --acquisition-from first, and says --against replaces the stored data side',
+        plain.status === 0 && /records none/.test(acqLine) && acqLine.indexOf('--acquisition-from') >= 0 && acqLine.indexOf('--acquisition-from') < acqLine.indexOf('--against')
+          && /replaces the stored data side/.test(acqLine), acqLine.slice(0, 500));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+} catch (e) { crashed(e); }
+
 // --- the premium currency, whatever happens to the read that marks it ----------
 // A currency is premium because the cash shop's code names it (sources.mjs
 // readCodeLiterals, by the classes' names): a patch that renames or

@@ -1688,13 +1688,18 @@ export function diffPrefabs(oldRec, newRec) {
 // nobody has reviewed is routed all the same); a store one side could not
 // read (the level files, the bytecode) is not compared - and the level files
 // PARSED with a gate no rule judges compare by their shapes alone.
+// `rowsChanged` is the item rows that changed since the stored fingerprint's
+// build; a stored record of another build (`baseline`, which bench update
+// --acquisition-from sets) is diffed with none (diffFingerprints).
 export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null } = {}) {
   const none = () => ({ added: [], removed: [], changed: [] });
   // `rows`: whether how each stat-bearing row is obtained was compared at
   // all, and why not - a note that points at the acquisition items must not
-  // claim a comparison that was never made.
+  // claim a comparison that was never made. `baseline`: what the stored
+  // record is when it is not the stored fingerprint's own (a record saved on
+  // another build, or a kept copy read here) - null when it is.
   const out = {
-    unknown: false, why: null, levels: true, parsed: true, rows: { compared: false, why: null },
+    unknown: false, why: null, levels: true, parsed: true, rows: { compared: false, why: null }, baseline: oldA?.baseline ?? null,
     shapes: none(), offerColumns: none(), currencies: none(), merchants: none(), items: [], work: [],
   };
   const asOf = (v) => String(v ?? '').split(':')[0];
@@ -2120,11 +2125,16 @@ export function diffFingerprints(oldFp, newFp) {
   const prefabs = diffPrefabs(oldFp.prefabs ?? null, newFp.prefabs ?? null);
   if (oldFp.prefabsSince) prefabs.since = oldFp.prefabsSince;
   // The item rows that changed in more than their texts: each is a work item
-  // of its own, and an offer that moved with it is no second one.
+  // of its own, and an offer that moved with it is no second one - when both
+  // diffs run from the same build. A stored record of another build (its
+  // `baseline`: bench update --acquisition-from) is diffed with none: a row
+  // that changed since the stored fingerprint's build may not have changed
+  // since that one.
   const itemRows = sheets.item;
   const acquisition = diffAcquisition(oldFp.acquisition ?? null, newFp.acquisition ?? null, {
     prefabs,
-    rowsChanged: itemRows ? new Set([...itemRows.added, ...itemRows.removed, ...itemRows.changed.filter((id) => !(itemRows.cosmeticOnly ?? []).includes(id))]) : new Set(),
+    rowsChanged: itemRows && !oldFp.acquisition?.baseline
+      ? new Set([...itemRows.added, ...itemRows.removed, ...itemRows.changed.filter((id) => !(itemRows.cosmeticOnly ?? []).includes(id))]) : new Set(),
   });
   return {
     acquisition,
@@ -2779,19 +2789,27 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // A sheet outside SHEETS that can name an item or a loot table is walked by
   // sources.mjs for its sources (referenceSheets): what its change moved in
   // how items are obtained is the acquisition items' to say - as far as the
-  // acquisition diff compared it (diffAcquisition `rows`), and no further.
+  // acquisition diff compared it (diffAcquisition `rows`), and no further. A
+  // sheet's change is counted from the stored fingerprint's build; when the
+  // acquisition diff runs from another build's record (`baseline`, bench
+  // update --acquisition-from), what moved between the two is in neither.
   let walked = new Set();
   try { walked = referenceSheets(cdb); } catch { /* data with no schema to read */ }
   const acq = diff.acquisition ?? null;
+  const fromOther = acq && !acq.unknown && acq.baseline
+    ? `the acquisition diff runs from ${acq.baseline}, so what its change moved in how items are obtained between the stored fingerprint's build and that one is NOT compared, `
+    : '';
   for (const s of diff.othersChanged ?? []) {
     items.push(walked.has(s)
       ? {
         kind: 'untracked-sheet-changed', id: s, needs: 'none',
         why: 'sources.mjs walks it for item and loot-table references, and nothing else in the bench reads it - '
           + (!acq || acq.unknown ? `what its change moved in how items are obtained is NOT diffed (${acq?.why ?? 'no record of it on either side'})`
-            : !acq.rows?.compared ? `the ways it names items are compared (bench update's acquisition line), and how a stat-bearing row is obtained is NOT `
-              + `(${acq.rows?.why ?? 'the record does not say why'}): a row its change moved is in no item`
-              : 'what its change moved in how items are obtained is in the acquisition items (bench update\'s acquisition line)'),
+            : fromOther ? `${fromOther}and what it moved since that one is ${acq.rows?.compared ? 'in the acquisition items (bench update\'s acquisition line)'
+              : `compared only in the ways it names items - how a stat-bearing row is obtained is NOT (${acq.rows?.why ?? 'the record does not say why'})`}`
+              : !acq.rows?.compared ? `the ways it names items are compared (bench update's acquisition line), and how a stat-bearing row is obtained is NOT `
+                + `(${acq.rows?.why ?? 'the record does not say why'}): a row its change moved is in no item`
+                : 'what its change moved in how items are obtained is in the acquisition items (bench update\'s acquisition line)'),
       }
       : { kind: 'untracked-sheet-changed', id: s, needs: 'none', why: 'a sheet nothing in the bench reads changed - if a new system lives there, add it to SHEETS and read it' });
   }
