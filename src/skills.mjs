@@ -4768,13 +4768,27 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // the text - and named through the script's own aliases (`var Leaf =
     // Skill.X;`), as every other status reader names it. Hook order is no
     // rule, and a rank test in another hook gates nothing here. The first
-    // call this rank reaches whose status is a register is the one.
+    // call this rank reaches whose status is a register is the one. The
+    // owner is any of its names, or the call its own method
+    // (`owner.addStatus(X)`, `selfCall`): read in one spelling, both arms of
+    // Royal Severance respelled took the register out of the fight with
+    // nothing said.
+    const SELF_ADD = new RegExp(`${selfCall('addStatus')}(?:Skill\\.)?(\\w+)`, 'g');
+    // Every call that adds a status, in any spelling, with its argument text.
+    const ANY_ADD = /(?<![\w.])(?:[A-Za-z_][\w.]*\s*\??\.\s*)?(?:addStatus|enforceStatus|setStatus)\s*\(/g;
+    const argsAt = (body, open) => {
+      let d = 0, i = open;
+      for (; i < body.length; i++) { if (body[i] === '(') d++; else if (body[i] === ')' && --d === 0) break; }
+      return body.slice(open + 1, i);
+    };
     const riderFrom = (armerId, armedBy) => {
       const body = liveScript(skills.get(armerId)?.script ?? '');
       const alias = new Map();
       SKILL_ALIAS.lastIndex = 0;
       for (let am; (am = SKILL_ALIAS.exec(body));) alias.set(am[1], am[2]);
-      for (const add of body.matchAll(/addStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)/g)) {
+      const read = new Set();
+      for (const add of body.matchAll(SELF_ADD)) {
+        read.add(add.index);
         const id = alias.get(add[1]) ?? add[1];
         if (rankVeto(enclosingBlock(body.slice(0, add.index)), rank)) continue;
         const v = riderShape(skills.get(id));
@@ -4783,6 +4797,26 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // unspent register run out with it.)
         const life = Number(skills.get(id)?.duration);
         return { ...v, status: id, from: armerId, armedBy, otherSpend: otherSpendOf(id, armerId), ...(life > 0 ? { life } : {}) };
+      }
+      // A REGISTER LAID IN A CALL NOT READ ABOVE - on a local bound to the
+      // owner, by a function this does not take as an add on you - is not
+      // no register: it is said, by the status it names, at the ranks that
+      // reach the call.
+      for (const add of body.matchAll(ANY_ADD)) {
+        if (read.has(add.index) || rankVeto(enclosingBlock(body.slice(0, add.index)), rank)) continue;
+        const args = argsAt(body, add.index + add[0].length - 1);
+        for (const [, tok] of args.matchAll(/(?<![\w.])(?:Skill\.)?([A-Za-z_]\w*)/g)) {
+          const id = alias.get(tok) ?? tok;
+          const v = skills.get(id) ? riderShape(skills.get(id)) : null;
+          if (!v || unmodelled.some((u) => u.id === id && u.kind === 'rider not read')) continue;
+          const armerName = skills.get(armerId)?.texts?.name ?? armerId;
+          unmodelled.push({
+            id, name: skills.get(id)?.texts?.name ?? id, source: 'script', kind: 'rider not read',
+            why: `${skills.get(id)?.texts?.name ?? id} (${id}) is a register - the next weapon skill takes +${Math.round(v.amount * 100)}% - `
+              + `and ${armerName}'s script lays it in \`${body.slice(add.index, add.index + add[0].length)}${args.replace(/\s+/g, ' ').trim()})\`, `
+              + 'a call this reader does not read as one on you: not armed in this fight, and in no number',
+          });
+        }
       }
       return null;
     };
@@ -4825,7 +4859,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const names = [statusId];
       SKILL_ALIAS.lastIndex = 0;
       for (let am; (am = SKILL_ALIAS.exec(ab));) if (am[2] === statusId) names.push(am[1]);
-      const call = `addStatus\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?(?:${names.join('|')})\\s*`;
+      // (On the owner by any of its names, or through its own method.)
+      const call = `${selfCall('addStatus')}(?:Skill\\.)?(?:${names.join('|')})\\s*`;
       const oneEach = new RegExp(`^\\s*${call}\\)\\s*;?\\s*$`).test(hookBody(ab, 'onFirstHit'));
       // ...and the roll for MORE on each hit the armer lands: every such call
       // in its onHit, asked the `if`s it sits behind whatever their order or
@@ -4853,6 +4888,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           }
         }
         moreChance += p;
+      }
+      // (A call that adds it in a spelling not read above, or from a hook
+      // other than these two, at a rank that reaches it, lays stacks this
+      // count would not hold: the count is then not read at all.)
+      const NAMED = new RegExp(`(?<![\\w.])(?:Skill\\.)?(?:${names.join('|')})\\b`);
+      for (const m of ab.matchAll(ANY_ADD)) {
+        if (!NAMED.test(argsAt(ab, m.index + m[0].length - 1)) || rankVeto(enclosingBlock(ab.slice(0, m.index)), rank)) continue;
+        if (!(['onFirstHit', 'onHit'].includes(hookAt(ab, m.index)) && new RegExp(`^${call}[,)]`).test(ab.slice(m.index)))) moreRead = false;
       }
       return {
         by: 'signature', cap: maxStacksOf(statusId, rank), hits,

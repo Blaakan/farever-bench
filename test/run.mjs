@@ -27237,8 +27237,10 @@ if (on) try {
 // onFirstHit, and the rank and the roll swapped or nested each dropped the
 // +50% register and the volley, or the volley's roll, with no line saying so;
 // and a rank test in ANOTHER hook armed Demonic Bite's register a rank early.
-// A rule that did change is read as changed. Each spelling on an engine of
-// its own, read at ranks 1 and 3.
+// Both arms laid through the owner's own method, or on `ownerHero`, did the
+// same. A rule that did change is read as changed, and an arm laid where the
+// reader does not look is said. Each spelling on an engine of its own, read
+// at ranks 1 and 3.
 group('a register is read through any spelling of its armer: a local, the hooks in either order, the roll in either order or nested');
 if (on) try {
   const RS = 'DS_Bladeleaf_Combo', BL = 'DS_Bladeleaf_Combo_Status';
@@ -27267,6 +27269,9 @@ if (on) try {
     && JSON.parse(asIs.at[1]).counted && JSON.parse(asIs.at[3]).perHit > 0, JSON.stringify(asIs.at));
   const ROLL = /rank\s*>=\s*3\s*&&\s*checkProba\s*\(\s*vars\.chance\s*\)/;
   ok('premise: the shipped roll is written `rank >= 3 && checkProba(vars.chance)`', ROLL.test(createEngine({ quiet: true }).cdb.byId('skill').get(RS).script));
+  const ARM = new RegExp(`addStatus\\s*\\(\\s*owner\\s*,\\s*Skill\\.${BL}\\s*\\)`, 'g');
+  ok('premise: both arms are written `addStatus(owner, Skill.<status>)`',
+    (createEngine({ quiet: true }).cdb.byId('skill').get(RS).script.match(ARM) ?? []).length === 2);
   const swapHooks = (first, second) => (s) => {
     const a = new RegExp(`function\\s+${first}\\b[\\s\\S]*?\\n\\}`).exec(s)?.[0], b = new RegExp(`function\\s+${second}\\b[\\s\\S]*?\\n\\}`).exec(s)?.[0];
     return a && b && s.indexOf(a) < s.indexOf(b) ? s.replace(a, '\u0000').replace(b, a).replace('\u0000', b) : s;
@@ -27277,6 +27282,10 @@ if (on) try {
     'the roll written before the rank': (s) => s.replace(ROLL, 'checkProba(vars.chance) && rank >= 3'),
     'the rank and the roll nested': (s) => s.replace(/if\s*\(\s*rank\s*>=\s*3\s*&&\s*checkProba\s*\(\s*vars\.chance\s*\)\s*\)\s*\{([^{}]*)\}/,
       'if (rank >= 3) {\n\t\tif (checkProba(vars.chance)) {$1}\n\t}'),
+    // (The owner by another of its names, or the call its own method - the
+    // spellings the game's scripts lay their statuses in.)
+    'both arms through the owner\'s own method': (s) => s.replace(ARM, `owner.addStatus(Skill.${BL})`),
+    'both arms on ownerHero': (s) => s.replace(ARM, `addStatus(ownerHero, Skill.${BL})`),
   };
   for (const [how, edit] of Object.entries(respellings)) {
     const r = blade(edit);
@@ -27293,6 +27302,19 @@ if (on) try {
   const gated = blade((s) => s.replace(/(function\s+onFirstHit\s*\([^)]*\)\s*\{)/, '$1\n\tif (rank < 2) return;'));
   ok('an early return below rank 2 in front of the arming call: no register at rank 1, one at rank 3', gated.applied
     && gated.at[1] === null && !!gated.at[3], JSON.stringify(gated.at));
+  // A register laid where this reader does not look - both arms on a local
+  // the script binds to the owner - is said by the status it names, never
+  // dropped from the fight in silence; one arm of the count laid that way,
+  // or a third arm in another hook, refuses the count by name.
+  const local = blade((s) => s.replace(/(function\s+(?:onFirstHit|onHit)\s*\([^)]*\)\s*\{)/g, '$1\n\tvar me = owner;').replace(ARM, `addStatus(me, Skill.${BL})`), true);
+  ok('both arms on a local bound to the owner: no register armed, and the status named as one not read', local.applied
+    && [1, 2, 3].every((k) => local.at[k] === null) && /a call this reader does not read as one on you/.test(local.said ?? ''), JSON.stringify(local));
+  const hitLocal = blade((s) => s.replace(/(function\s+onHit\s*\([^)]*\)\s*\{)([\s\S]*?)addStatus\s*\(\s*owner\s*,/, '$1\n\tvar me = owner;$2addStatus(me,'), true);
+  ok('the roll\'s arm alone on a local: the register armed, its count refused, and named', hitLocal.applied
+    && JSON.parse(hitLocal.at[3] ?? 'null')?.counted === false && /does not read here/.test(hitLocal.said ?? ''), JSON.stringify(hitLocal));
+  const third = blade((s) => `${s}\nfunction onDamage(dmg) {\n\taddStatus(owner, Skill.${BL});\n}\n`, true);
+  ok('a third arm in another hook: the register armed, its count refused, and named', third.applied
+    && JSON.parse(third.at[3] ?? 'null')?.counted === false && /does not read here/.test(third.said ?? ''), JSON.stringify(third));
   // A rank test in another hook gates nothing here: Demonic Bite's register
   // is armed from rank 3, whatever hook is declared first.
   const DB = 'Daggers_Demondash_Combo';
