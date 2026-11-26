@@ -4016,7 +4016,9 @@ export function buildOf(meta, identity = null) {
 //             fingerprint entries it was raised on - a row's core hash, a
 //             script's, a schema column, a level-file gate, a cited
 //             function's shape, and for a server-only rule the boot it is
-//             owed on - each with the hash it had. Never the build's cdbSha:
+//             owed on - each with the hash it had, by an exact table of
+//             kinds (PREMISE; a kind it does not hold is recorded with
+//             `premise: unknown`, and every report names it). Never the build's cdbSha:
 //             every hotfix moves that, and would reopen everything at once. A
 //             premise that moved means the row changed again since: the next
 //             --accept carries the item onto the rows as they are then,
@@ -4051,7 +4053,6 @@ export function buildOf(meta, identity = null) {
 //             carry a character's).
 
 const ITEM_KEY = (w) => `${w.kind}:${w.id}`;
-const PREFAB_SECTION = { gate: 'gates', shop: 'shops', level: 'levels' };
 
 // What a premise path holds on a fingerprint, as one hash: a string as it
 // is, anything else hashed, nothing as null. Two paths are not plain keys:
@@ -4073,38 +4074,94 @@ export function premiseAt(path, fp) {
   return v == null ? null : typeof v === 'string' ? v : h(JSON.stringify(v));
 }
 
-// The fingerprint entries a work item stands on, read off its kind and id the
-// way the work list builds them. An item may carry its own (`premise`, a list
-// of paths) - a router that knows better says so; a kind this does not know
-// is looked for as a row id in every sheet the fingerprint holds, and an item
-// none of that finds has an empty premise, which nothing can move: it stays
-// owed until settled, and says why.
-export function premiseOf(item, fp) {
-  const at = [];
-  const add = (...path) => { if (!at.some((p) => JSON.stringify(p) === JSON.stringify(path))) at.push(path); };
-  const row = (sheet, id) => add(fp?.core?.[sheet] ? 'core' : 'sheets', sheet, id);
-  const { kind = '', id = '' } = item ?? {};
-  let m;
-  if (Array.isArray(item?.premise)) for (const p of item.premise) if (Array.isArray(p)) add(...p);
-  if (at.length) { /* the router's own */ }
-  else if (kind.startsWith('script-')) { add('scripts', id); row('skill', id); }
-  else if (kind.startsWith('talent-')) { const i = id.indexOf(':'); add('talents', id.slice(0, i), id.slice(i + 1)); }
-  else if (kind === 'schema-sheet-added' || kind === 'schema-sheet-removed') add('schema', 'sheets', id);
-  else if (kind.startsWith('schema-customtype-')) add('schema', 'customTypes', id);
-  else if (kind.startsWith('schema-')) { const i = id.lastIndexOf('.'); add('schema', 'sheets', id.slice(0, i), id.slice(i + 1)); }
-  else if ((m = /^prefab-(gate|shop|level)-/.exec(kind))) add('prefabs', PREFAB_SECTION[m[1]], id);
-  else if (kind === 'prefab-status-enum-changed') add('prefabs', 'statusEnum', id);
-  else if (kind === 'prefabs-unread') add('prefabs', 'read');
-  else if (kind.startsWith('code-class-')) add('code', 'classes', id);
-  else if (kind === 'untracked-sheet-changed') add('others', id);
-  else if (kind === 'server-only') { add('citation', id); add('build', 'bootSha'); }
-  else if ((m = /^(.+)-(changed|added|removed)$/.exec(kind)) && (fp?.sheets?.[m[1]] || fp?.core?.[m[1]])) {
-    row(m[1], id);
-    if (m[1] === 'skill') add('scripts', id);
-  } else {
-    for (const [sheet, rows] of Object.entries(fp?.core ?? fp?.sheets ?? {})) if (rows && Object.hasOwn(rows, id)) row(sheet, id);
+// THE PREMISE TABLE: every kind the work list raises (workList, and
+// serverOnlyItems), by its exact name, to the fingerprint entries an item of
+// it stands on. Exact names, never a prefix: a kind another router adds that
+// shares a prefix with one of these, and not its id format, would read a path
+// that means nothing - its hash null forever, never stale.
+const rowAt = (sheet, id, fp) => [fp?.core?.[sheet] ? 'core' : 'sheets', sheet, id];
+const PREMISE = {
+  'script-changed': (id, fp) => [['scripts', id], rowAt('skill', id, fp)],
+  'script-added': (id, fp) => [['scripts', id], rowAt('skill', id, fp)],
+  'script-removed': (id, fp) => [['scripts', id], rowAt('skill', id, fp)],
+  'sheet-newly-tracked': (id) => [['sheets', id]],
+  'untracked-sheet-changed': (id) => [['others', id]],
+  'schema-sheet-added': (id) => [['schema', 'sheets', id]],
+  'schema-sheet-removed': (id) => [['schema', 'sheets', id]],
+  'prefab-status-enum-changed': (id) => [['prefabs', 'statusEnum', id]],
+  'prefabs-unread': () => [['prefabs', 'read']],
+  'server-only': (id) => [['citation', id], ['build', 'bootSha']],
+};
+// A column of a sheet, `<sheet>.<column>` (the sheet's own path holds no dot).
+for (const k of ['schema-column-added', 'schema-column-removed', 'schema-enum-changed', 'schema-type-changed']) {
+  PREMISE[k] = (id) => { const i = id.lastIndexOf('.'); return [['schema', 'sheets', id.slice(0, i), id.slice(i + 1)]]; };
+}
+for (const k of ['added', 'removed', 'changed']) PREMISE[`schema-customtype-${k}`] = (id) => [['schema', 'customTypes', id]];
+for (const k of ['added', 'removed', 'moved']) PREMISE[`talent-${k}`] = (id) => { const i = id.indexOf(':'); return [['talents', id.slice(0, i), id.slice(i + 1)]]; };
+for (const [kind, section] of [['prefab-gate-moved', 'gates'], ['prefab-gate-added', 'gates'], ['prefab-gate-removed', 'gates'],
+  ['prefab-shop-changed', 'shops'], ['prefab-shop-added', 'shops'], ['prefab-shop-removed', 'shops'],
+  ['prefab-level-changed', 'levels'], ['prefab-level-added', 'levels'], ['prefab-level-removed', 'levels']]) {
+  PREMISE[kind] = (id) => [['prefabs', section, id]];
+}
+for (const k of ['added', 'removed', 'changed']) PREMISE[`code-class-${k}`] = (id) => [['code', 'classes', id]];
+// A row of a sheet the bench reads (SHEETS), and a skill's script with it.
+for (const sheet of SHEETS) {
+  for (const k of ['added', 'removed', 'changed']) {
+    PREMISE[`${sheet}-${k}`] ??= (id, fp) => [rowAt(sheet, id, fp), ...(sheet === 'skill' ? [['scripts', id]] : [])];
   }
-  return at.map((path) => ({ at: path, hash: premiseAt(path, fp) }));
+}
+export const PREMISE_KINDS = Object.freeze(Object.keys(PREMISE).sort());
+
+// Is the path's parent on the fingerprint - the table a row, a column or a
+// gate sits in? A path into a table the fingerprint does not hold is no
+// premise: its hash would read null on every build.
+const parentOn = (path, fp) => {
+  if (path[0] === 'citation') return !!fp?.citations && typeof fp.citations === 'object';
+  if (path[0] === 'build') return !!fp;
+  let v = fp;
+  for (const k of path.slice(0, -1)) {
+    if (v == null || typeof v !== 'object' || !Object.hasOwn(v, k)) return false;
+    v = v[k];
+  }
+  return v != null && typeof v === 'object';
+};
+
+// The fingerprint entries a work item stands on (`premise`, each path with
+// its hash), read off the table above - or the item's own (`premise`, a list
+// of paths: a router that knows better says so). A kind the table does not
+// hold, and a path whose table the fingerprint does not hold, is
+// `premise: unknown` (`unknown`: why): nothing can mark such an item stale,
+// so it is recorded as such (ledgerEntry `premiseUnknown`), and every report
+// and acceptance names its kind (premiseUnknownLine) - it stays owed until
+// settled.
+export function premiseRead(item, fp) {
+  const { kind = '', id = '' } = item ?? {};
+  const own = Array.isArray(item?.premise) ? item.premise.filter((p) => Array.isArray(p) && p.length) : [];
+  const make = PREMISE[kind];
+  if (!own.length && !make) {
+    return { premise: [], unknown: `no premise is known for the kind ${kind || '(none)'} - this version's table does not hold it, and the item names none of its own` };
+  }
+  const paths = [];
+  for (const p of own.length ? own : make(String(id), fp)) if (!paths.some((q) => JSON.stringify(q) === JSON.stringify(p))) paths.push(p);
+  const orphan = paths.find((p) => !parentOn(p, fp));
+  if (orphan) {
+    return { premise: [], unknown: `${kind}:${id} stands on ${orphan.join('.')}, and the fingerprint it was raised on holds no ${orphan.slice(0, -1).join('.') || 'such table'}` };
+  }
+  return { premise: paths.map((path) => ({ at: path, hash: premiseAt(path, fp) })), unknown: null };
+}
+export function premiseOf(item, fp) {
+  return premiseRead(item, fp).premise;
+}
+
+// The open items recorded with `premise: unknown`, counted by kind - the
+// sentence a report and an acceptance print of them, or null when none is.
+export function premiseUnknownLine(items) {
+  // A ledger entry, or owedItems' reading of one (its `state`).
+  const open = (items ?? []).filter((e) => e?.premiseUnknown && (e.state ? e.state !== 'settled' && e.state !== 'voided' : !e.settled && !e.voided));
+  if (!open.length) return null;
+  const kinds = new Map();
+  for (const e of open) kinds.set(e.kind, (kinds.get(e.kind) ?? 0) + 1);
+  return `${open.length} with premise: unknown (${[...kinds].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ')}) - this version has no premise for their kind or their table, so nothing marks them stale when what they were raised on moves: each stays owed until settled`;
 }
 
 // The premise paths whose hash is not the one recorded, on a fingerprint.
@@ -4148,12 +4205,15 @@ const ledgerWhy = (item) => {
 
 export function ledgerEntry(item, fp, { at, first = null } = {}) {
   const why = ledgerWhy(item);
+  const read = premiseRead(item, fp);
   return {
     kind: item.kind, id: item.id, needs: item.needs, why,
     ...(item.host ? { host: item.host } : {}),
     ...(item.via ? { via: item.via } : {}),
     ...(Array.isArray(item.paths) ? { paths: item.paths.filter((p) => p.path != null).map((p) => p.path) } : {}),
-    premise: premiseOf(item, fp),
+    premise: read.premise,
+    // Nothing can mark it stale: why (premiseRead).
+    ...(read.unknown ? { premiseUnknown: read.unknown } : {}),
     // The acceptance that raised it - `acceptances` says on which build.
     raised: at, ...(first && first !== at ? { first } : {}),
   };

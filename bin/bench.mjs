@@ -78,7 +78,7 @@ import {
   installIdentity, readUnderMarks, installLines, acceptedLines, steamRecordOf, levelsShaOf,
   describeSteamRecord, acceptedSteamRecord,
   loadWorklog, saveWorklog, worklogPath, changedBodies, rereadOf, findChangedBodies, recordReread, buildOf,
-  recordAcceptance, owedItems, owedCounts, settleItem, voidItem, requiredStd, captureBlocked, acceptedRowsArchive,
+  recordAcceptance, owedItems, owedCounts, settleItem, voidItem, requiredStd, captureBlocked, acceptedRowsArchive, premiseUnknownLine,
   rereadListing, reviewRereads,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
@@ -4077,6 +4077,9 @@ const commands = {
       const kinds = new Map();
       for (const x of open) kinds.set(x.kind, (kinds.get(x.kind) ?? 0) + 1);
       if (kinds.size) console.log(f.dim(`           by kind: ${[...kinds].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ')}`));
+      // Items no premise could be read for (premiseRead): nothing marks them stale.
+      const unknownPremise = premiseUnknownLine(owed.items);
+      if (unknownPremise) console.log(f.warn(`           ${unknownPremise}`));
       // What a later drift raised on the rows of an item still open: merged,
       // the older reasons owed with it (recordAcceptance).
       const merged = open.filter((x) => x.owed?.length);
@@ -4154,6 +4157,8 @@ const commands = {
         + `${left['in-game']} in-game, ${left.sheet} SHEET, ${left.model} model, ${left.server} server-only`
         + ` (${sum.raised} raised now, ${sum.replaced} raised again, ${sum.merged} earlier item${sum.merged === 1 ? '' : 's'} merged into what this drift raised on the same rows,`
         + ` ${sum.carried} carried from earlier acceptances${sum.repremised ? `, ${sum.repremised} of them onto rows that moved since` : ''}; ${sum.settledKept} settled and kept${sum.voidedKept ? `, ${sum.voidedKept} voided and kept` : ''})`));
+      const unknownPremise = premiseUnknownLine(Object.values(worklog.items ?? {}));
+      if (unknownPremise) console.log(f.warn(`  PREMISE  ${unknownPremise}`));
       // An open item is never lost to a weaker one raised later on the same
       // rows: say where it kept its need, and where a note did not clear one.
       for (const m of sum.merges.slice(0, 12)) {

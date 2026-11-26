@@ -22521,8 +22521,10 @@ if (on) try {
     ['script-changed:S', 'schema-sheet-added:fresh'].map((k) => paths(...k.split(':'))).join(' | '));
   ok('a server-only rule stands on its function\'s shape and on the boot it is owed on; a removed row on its absence',
     /^citation\/ent\.Unit\.applyDamage=[0-9a-f]{12} build\/bootSha=bootA$/.test(paths('server-only', 'ent.Unit.applyDamage')) && paths('unit-removed', 'Nobody') === 'core/unit/Nobody=null');
-  ok('a kind the ledger does not know is found by its id among the rows, an item may name its own premise, and one found nowhere has none',
-    paths('frobnicated', 'I') === 'core/item/I=c3' && paths('frobnicated', 'I', { premise: [['core', 'unit', 'U']] }) === 'core/unit/U=c2' && paths('frobnicated', 'Nowhere') === '');
+  ok('a kind the premise table does not hold has none - never one guessed from a row its id happens to match - and says so; an item may name its own premise',
+    paths('frobnicated', 'I') === '' && /no premise is known for the kind frobnicated/.test(drift.premiseRead({ kind: 'frobnicated', id: 'I' }, fpA).unknown ?? '')
+      && paths('frobnicated', 'I', { premise: [['core', 'unit', 'U']] }) === 'core/unit/U=c2' && drift.premiseRead({ kind: 'frobnicated', id: 'I', premise: [['core', 'unit', 'U']] }, fpA).unknown === null
+      && paths('frobnicated', 'Nowhere') === '');
 
   const report = [
     { name: 'applyDamage', cached: 4914, state: 'STUB', qualified: 'ent.Unit.applyDamage', stub: { thrown: '!isServer' }, at: ['src/damage.mjs:18'] },
@@ -22752,6 +22754,75 @@ if (on) try {
       && /with 4 checks owed \(in-game 1, SHEET 1, model 0, server-only 2\)/.test(drift.acceptedLines(st, null)[0][1]), drift.acceptedLines(st, null)[0][1]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: the premise of an item, by an exact table ---------------------------
+// premiseOf guessed an item's premise from its kind's prefix and an id format:
+// a kind another router adds that shares a prefix (schema-root-added, its id a
+// top-level key) read a path that means nothing, its hash null forever, and a
+// kind it did not know got none - neither ever stale, and nothing said so. A
+// new top-level key or a new sheet is where a gear-buying system would land.
+group('drift: a work item\'s premise is read off an exact table of kinds - a kind it does not hold, or a path into a table the fingerprint lacks, is recorded as premise: unknown and named wherever OWED is printed');
+if (on) try {
+  const fp = {
+    at: '2026-12-01T00:00:00.000Z', cdbSha: 'c', bootSha: 'b', core: { unit: { Boss: 'u1' }, item: { I: 'i1' } }, sheets: { unit: { Boss: 'r' }, item: { I: 'r' } },
+    scripts: {}, schema: { sheets: { skill: { col: '1' } }, customTypes: {}, root: { newKey: 'k1' } }, talents: { Mage: { Root: '1:L:1' } },
+  };
+  // Kinds the other routers raise, with their ids as they raise them.
+  const sibling = [['schema-root-added', 'newKey'], ['sheet-added', 'shopOffers'], ['loader-type-added', 'Merchant'], ['data-shape', 'item.price'],
+    ['talent-tree-added', 'Mage:Root'], ['talent-gate-changed', 'Mage'], ['target-reading-changed', 'Boss']];
+  const reads = sibling.map(([kind, id]) => ({ kind, ...drift.premiseRead({ kind, id }, fp) }));
+  ok('a kind the table does not hold - whatever it shares a prefix with, whatever row its id matches - is premise: unknown, its kind named',
+    reads.every((r) => r.premise.length === 0 && r.unknown?.includes(`the kind ${r.kind} `)), JSON.stringify(reads.filter((r) => r.premise.length || !r.unknown)));
+  const orphan = drift.premiseRead({ kind: 'schema-column-added', id: 'newSheet@props.col' }, fp);
+  const known = drift.premiseRead({ kind: 'schema-column-added', id: 'skill.col' }, fp);
+  ok('a kind it holds whose path leads into a table the fingerprint lacks is premise: unknown too, saying which; one whose table is there reads its path',
+    orphan.premise.length === 0 && /holds no schema\.sheets\.newSheet@props$/.test(orphan.unknown ?? '')
+      && known.unknown === null && JSON.stringify(known.premise) === JSON.stringify([{ at: ['schema', 'sheets', 'skill', 'col'], hash: '1' }]), `${orphan.unknown} | ${JSON.stringify(known)}`);
+
+  // Recorded, read back, and said.
+  const log = { acceptances: [], items: {}, rereads: [] };
+  drift.recordAcceptance(log, { fp, at: fp.at, build: { cdbSha: 'c', bootSha: 'b' }, work: [
+    { kind: 'schema-root-added', id: 'newKey', needs: 'model', why: 'a new top-level key' },
+    { kind: 'sheet-added', id: 'shopOffers', needs: 'model', why: 'a new sheet' },
+    { kind: 'schema-root-changed', id: 'newKey', needs: 'model', why: 'a key its router names the premise of', premise: [['schema', 'root', 'newKey']] },
+    { kind: 'unit-changed', id: 'Boss', needs: 'in-game', why: 'stats moved' },
+  ] });
+  const L = log.items;
+  ok('an acceptance records them with premise: unknown and why; an item whose router named its own premise, and a kind the table holds, stand on theirs',
+    /the kind schema-root-added /.test(L['schema-root-added:newKey'].premiseUnknown ?? '') && L['sheet-added:shopOffers'].premise.length === 0 && !!L['sheet-added:shopOffers'].premiseUnknown
+      && !L['schema-root-changed:newKey'].premiseUnknown && L['schema-root-changed:newKey'].premise[0]?.hash === 'k1' && !L['unit-changed:Boss'].premiseUnknown, JSON.stringify(L));
+  const said = drift.premiseUnknownLine(Object.values(L));
+  ok('...and the acceptance names them by kind, and that nothing marks them stale', /^2 with premise: unknown \((schema-root-added 1, sheet-added 1|sheet-added 1, schema-root-added 1)\)/.test(said ?? '')
+    && /nothing marks them stale/.test(said ?? ''), said);
+  // The key moves again: the item whose router named it goes stale, the
+  // unknown one cannot - and is still said.
+  const fp2 = JSON.parse(JSON.stringify(fp));
+  fp2.schema.root.newKey = 'k2';
+  const read = drift.owedItems(log, fp2);
+  const state = (k) => read.items.find((x) => x.key === k)?.state;
+  ok('when the key moves, the item standing on it reads moved; the unknown ones stay open, and OWED still names them',
+    state('schema-root-changed:newKey') === 'moved' && state('schema-root-added:newKey') === 'open' && /^2 with premise: unknown/.test(drift.premiseUnknownLine(read.items) ?? ''));
+  drift.settleItem(log, 'sheet-added:shopOffers', { note: 'read: a list of offers', fp });
+  ok('...a settled one is no longer counted', /^1 with premise: unknown \(schema-root-added 1\)/.test(drift.premiseUnknownLine(Object.values(log.items)) ?? ''));
+
+  // bench update prints it in OWED, on this install, from a copy of the tree
+  // that holds this ledger: no bytecode is needed to read a ledger back.
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const box = mkdtempSync(join(tmpdir(), 'bench-premise-'));
+  try {
+    for (const d of ['src', 'bin', 'model']) cpSync(join(repoRoot, d), join(box, d), { recursive: true });
+    cpSync(join(repoRoot, 'package.json'), join(box, 'package.json'));
+    drift.saveWorklog(box, log);
+    const run = spawnSync(process.execPath, [join(box, 'bin', 'bench.mjs'), 'update'], { encoding: 'utf8', timeout: 600_000,
+      env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', FAREVER_DIR: cdb.meta.game } });
+    const owedBlock = run.stdout.split('\n').filter((l) => /^OWED|premise: unknown/.test(l));
+    ok('bench update prints them in its OWED block, by kind', run.status === 0 && owedBlock.some((l) => /^ {11}1 with premise: unknown \(schema-root-added 1\) - /.test(l)),
+      `exit ${run.status}: ${owedBlock.join(' | ')}${run.stderr.slice(0, 300)}`);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
   }
 } catch (e) { crashed(e); }
 
