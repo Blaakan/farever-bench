@@ -23322,11 +23322,13 @@ if (on) try {
       return { ...s, lines: s.lines.map((l) => (l.id === id ? { ...l, texts: { ...l.texts, name: `${l.texts?.name ?? id} (renamed)` } } : l)) };
     };
     const swap = new Map([['item', renamedSheet('item', cur)], ...(fac ? [['faction', renamedSheet('faction', fac)]] : [])]);
+    // Its own hash: buildSources caches by it, and `-renamed` is the gate
+    // group's data with Release renamed (it read no level file judged here).
     const renamed = Object.create(cdb, {
       sheets: { value: new Map([...cdb.sheets].map(([k, v]) => [k, swap.get(k) ?? v])) },
       raw: { value: { ...cdb.raw, sheets: cdb.raw.sheets.map((s) => swap.get(s.name) ?? s) } },
       _byId: { value: new Map() },
-      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-renamed` } },
+      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-currency-renamed` } },
     });
     const { acquisitionPrint } = await import('../src/sources.mjs');
     const rw = diffOf(acquisitionPrint(acquisitionRecord(renamed)));
@@ -23785,6 +23787,101 @@ if (on) try {
         ok('...so a method the cash shop\'s element gains is model work, naming it', cw?.needs === 'model' && /getEligibleOffers/.test(cw.why), JSON.stringify(cw));
       }
     }
+  }
+} catch (e) { crashed(e); }
+
+// A release status the reader has no rule for - a case the enum gains, say
+// "Event" on the update's gear merchants - stops the level files being JUDGED
+// (one unjudged gate takes the store with it: sources.mjs buildSources). They
+// are still PARSED, and a shape needs no gate: what their rows name is in the
+// record, so a new merchant column arriving behind that very gate is still "a
+// new way to obtain items", and the case itself is one model item. Built from
+// this install's data with synthetic level files and no bytecode, so it holds
+// whatever the install's own level files and bytecode are.
+group('drift: level files parsed with a release status no rule judges keep their shapes in the record, say so as a third read state, and route the case as model work');
+if (on) try {
+  const { acquisitionRecord, acquisitionPrint } = await import('../src/sources.mjs');
+  const { diffAcquisition } = drift;
+  const tp = cdb.sheets.get('types@props'), ep = cdb.sheets.get('element@props');
+  const statusCol = tp?.columns.find((c) => c.name === 'releaseStatus');
+  const names = /^5:(.*)$/.exec(statusCol?.typeStr ?? '')?.[1].split(',') ?? [];
+  const sold = cdb.lines('item').filter((i) => (i.aptitudes ?? []).length && typeof i.id === 'string').slice(0, 2).map((i) => i.id);
+  ok('premise: this data states release statuses in an enum with a Release case, and has two stat-bearing rows to sell', names.includes('Release') && !names.includes('Event') && !!ep && sold.length === 2,
+    statusCol?.typeStr);
+  if (names.includes('Release') && !names.includes('Event') && ep && sold.length === 2) {
+    // The data: the enum with or without "Event", and the merchant row with
+    // or without a gear-shop column of its own.
+    const dataOf = ({ event, gearShop }, tag) => Object.create(cdb, {
+      sheets: { value: new Map([...[...cdb.sheets].map(([k, v]) => [k,
+        k === 'types@props' && event ? { ...tp, columns: tp.columns.map((c) => (c === statusCol ? { ...c, typeStr: `${c.typeStr},Event` } : c)) }
+          : k === 'element@props' && gearShop ? { ...ep, columns: [...ep.columns, { name: 'gearShop', typeStr: '8', opt: true }] } : v]),
+      ...(gearShop ? [['element@props@gearShop', { name: 'element@props@gearShop', columns: [{ name: 'item', typeStr: '6:item' }, { name: 'price', typeStr: '3' }], lines: [] }]] : [])]) },
+      raw: { value: cdb.raw },
+      _byId: { value: new Map() },
+      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-${tag}` } },
+    });
+    // One placed merchant selling both rows in Gold, gated as asked - and,
+    // with the column, offering them through it too.
+    const levelsOf = (status, gearShop) => ({
+      read: true, why: null, paks: ['synthetic.pak'], files: 1, placedBy: new Map(),
+      rows: [{
+        sheet: 'element', pak: 'synthetic.pak', file: 'Level/World/Synthetic.dat/gameplayData/synthetic.prefab', level: 'Level/World/Synthetic.dat', instanceOf: null,
+        row: { id: 'SynthGateMerchant', texts: { name: 'Synthetic merchant' }, props: {
+          releaseStatus: status, shop: sold.map((id) => ({ item: id, cost: [{ kind: 'Gold', amount: 100 }] })),
+          ...(gearShop ? { gearShop: sold.map((id) => ({ item: id, price: 100 })) } : {}),
+        } },
+      }],
+    });
+    const noCode = { read: false, why: 'no bytecode (synthetic)', by: new Map(), paks: null };
+    const recordOf = (data, levelFiles) => acquisitionRecord(data, { levelFiles, code: noCode });
+    const before = recordOf(dataOf({}, 'gate-release'), levelsOf(names.indexOf('Release'), false));
+    const eventAt = names.length;
+    const after = recordOf(dataOf({ event: true, gearShop: true }, 'gate-event'), levelsOf(eventAt, true));
+    const gearKey = 'prefab element.props.gearShop[].item -> item', shopKey = 'prefab element.props.shop[].item -> item';
+    ok('premise: with the merchant Release-gated the level files are read, and it sells both rows', before.read.levels === true && before.offers.length === 2,
+      JSON.stringify(before.read));
+    ok('a release status no rule judges: the level files are parsed and not judged, and the record says which status ({sheet, column, value, name})',
+      after.read.levels === false && after.read.parsed === true && after.read.gate?.sheet === 'element@props' && after.read.gate?.column === 'releaseStatus'
+        && after.read.gate?.value === eventAt && after.read.gate?.name === 'Event' && /cannot be judged/.test(after.read.levelsWhy ?? ''), JSON.stringify(after.read));
+    ok('...every shape their rows name is in the record all the same - the merchant\'s lines, and the new column, unreviewed',
+      after.shapes.some((s) => s.key === shopKey) && after.shapes.find((s) => s.key === gearKey)?.reviewed === false, after.shapes.filter((s) => s.store === 'prefab').map((s) => s.key).join(', '));
+    ok('...and nothing in them is a source: no merchant, no offer, and neither row obtained from a shop',
+      after.merchants.length === 0 && after.offers.length === 0 && sold.every((id) => !(after.items[id]?.kinds ?? []).includes('shop')), JSON.stringify(sold.map((id) => after.items[id])));
+    const pAfter = acquisitionPrint(after), pBefore = acquisitionPrint(before);
+    ok('its print carries the third read state, and a print of the other two is what it always was',
+      pAfter.read.parsed === true && pAfter.read.gate === `element@props.releaseStatus ${eventAt} "Event"` && pAfter.read.levels === false
+        && JSON.stringify(pBefore.read) === JSON.stringify({ levels: true, code: false }), JSON.stringify([pAfter.read, pBefore.read]));
+    const d = diffAcquisition(pBefore, pAfter, { prefabs: null, rowsChanged: new Set() });
+    const kinds = d.work.map((w) => `${w.needs} ${w.kind} ${w.id}`);
+    const gateItem = d.work.find((w) => w.kind === 'acquisition-gate-unjudged');
+    ok('diffed against the record before: the column that arrived behind the gate is still "a new way to obtain items", model work',
+      d.work.some((w) => w.kind === 'acquisition-shape-added' && w.id === gearKey && w.needs === 'model' && /^a new way to obtain items/.test(w.why)), JSON.stringify(kinds));
+    ok('...the case itself is ONE model item naming it, saying what is not compared and what to read',
+      d.work.filter((w) => w.kind === 'acquisition-gate-unjudged').length === 1 && gateItem?.needs === 'model' && gateItem.id === `element@props.releaseStatus ${eventAt} "Event"`
+        && /only the ways their rows name items are compared/.test(gateItem.why) && /\$HData\.checkStatus/.test(gateItem.why) && /STATUS_OPEN/.test(gateItem.why), JSON.stringify(gateItem));
+    ok('...the reason given is the real one - parsed, with a status no rule judges - and no merchant is called gone',
+      d.parsed === true && d.levels === false && d.rows.compared === false
+        && String(d.rows.why).startsWith(`this side's level files state a release status the reader has no rule for (element@props.releaseStatus ${eventAt} "Event")`)
+        && !/read no level files/.test(d.rows.why) && d.merchants.removed.length === 0 && !d.work.some((w) => /merchant-removed|offers-moved/.test(w.kind)), JSON.stringify([d.rows, d.merchants.removed]));
+    // ...and a walked sheet's note gives that reason too.
+    const { referenceSheets } = await import('../src/sources.mjs');
+    const walkedSheet = [...referenceSheets(cdb)].find((s) => !SHEETS.includes(s));
+    const fp = buildFingerprint(cdb);
+    const note = walkedSheet ? workList({ ...diffFingerprints(fp, fp), acquisition: d, othersChanged: [walkedSheet] }, cdb).find((w) => w.kind === 'untracked-sheet-changed') : null;
+    ok('...and a walked sheet\'s note says how a row is obtained was NOT compared, for that reason', !!note
+      && /how a stat-bearing row is obtained is NOT \(this side's level files state a release status the reader has no rule for/.test(note.why) && !/is in the acquisition items/.test(note.why),
+    `${walkedSheet}: ${note?.why}`);
+    // With nothing stored (the first patch day), the case is model work all
+    // the same; and a stored print with no third state was parsed exactly when
+    // it was read - one that read no level files compares no level-file shape.
+    const first = diffAcquisition(null, pAfter);
+    ok('with no record stored, the case is still one model item', first.unknown === true && first.work.some((w) => w.kind === 'acquisition-gate-unjudged' && w.needs === 'model'),
+      JSON.stringify(first.work.map((w) => `${w.needs} ${w.kind}`)));
+    const blind = diffAcquisition({ ...pBefore, read: { levels: false, code: false } }, pAfter);
+    ok('...and against a stored side that read no level files, no level-file shape is compared, and both reasons are said',
+      blind.parsed === false && !blind.shapes.added.some((k) => /^prefab /.test(k))
+        && blind.rows.why === `the stored side read no level files, this side's level files state a release status the reader has no rule for (element@props.releaseStatus ${eventAt} "Event"), the stored side read no bytecode, this side read no bytecode`,
+      blind.rows.why);
   }
 } catch (e) { crashed(e); }
 

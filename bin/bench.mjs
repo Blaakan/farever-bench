@@ -641,6 +641,9 @@ function sourceCell(cat, item, opts = {}) {
 // says what can be obtained and how.
 function acquisitionLines(ad, cdb) {
   const label = 'acquisition'.padEnd(12);
+  // Said on every run, diffed or not: this build's level files parsed with a
+  // release status no rule judges.
+  const flagged = (ad?.work ?? []).filter((x) => x.kind === 'acquisition-gate-unjudged');
   if (!ad || ad.unknown) {
     let rec = null;
     try { rec = acquisitionRecord(cdb); } catch { /* data with no item sheet */ }
@@ -657,12 +660,15 @@ function acquisitionLines(ad, cdb) {
       + `${rec.merchants.length} merchants, ${rec.offers.length} offers (${rec.offers.filter((o) => o.open).length} open on "${rec.branch.server}"), `
       + `paid in ${paid.map((c) => c.name ?? c.id).join(', ') || 'nothing'}`
       + (premium.length ? `; ${premium.join(', ')} is the premium currency (read off ${rec.read.premium.by.slice(0, 2).join(', ')}), never a budget` : '')
-      + (rec.read.levels ? '' : ` - the level files are not in it (${rec.read.levelsWhy})`)
+      + (rec.read.levels ? '' : rec.read.parsed ? ` - the level files' merchants and gear are not in it, only the ways their rows name items (${rec.read.levelsWhy})`
+        : ` - the level files are not in it (${rec.read.levelsWhy})`)
       + '. `bench shops` prints it'));
+    for (const w of flagged) console.log(f.warn(`    ! ${w.why}`));
     if (!premium.length) console.log(f.warn(`    ! no currency is marked premium, so none is spendable: ${rec.read.premium.why}`));
     for (const s of unreviewed) console.log(f.warn(`    ! ${s.key}  read as "${s.readAs}" (${s.ids} ${s.target === 'lootTable' ? 'tables' : 'items'}) - a way nobody has reviewed`));
     return;
   }
+  for (const w of flagged) console.log(f.warn(`  ${label} ! ${w.why}`));
   // The premium read, every run: lost, it holds every purchase back.
   for (const w of ad.work.filter((x) => /^acquisition-premium-/.test(x.kind))) console.log(f.warn(`  ${label} ! ${w.why}`));
   // A shape nobody has reviewed, every run until it is listed in sources.mjs
@@ -677,7 +683,8 @@ function acquisitionLines(ad, cdb) {
   // (diffAcquisition `rows`) - "nothing moved" is only about what was.
   const notCompared = ad.rows?.compared === false
     ? f.dim(`  (not compared - ${ad.rows.why ?? 'the record does not say why'}: ${ad.levels ? 'how a stat-bearing row is obtained'
-      : 'the level files\' shapes, merchants and gear, and how a stat-bearing row is obtained'})`) : '';
+      : ad.parsed ? 'the level files\' merchants and gear, and how a stat-bearing row is obtained'
+        : 'the level files\' shapes, merchants and gear, and how a stat-bearing row is obtained'})`) : '';
   if (!n) {
     if (ad.premium?.now?.length || notCompared) {
       console.log(f.dim(`  ${label} nothing moved${notCompared ? ' in what was compared' : ''}${ad.premium?.now?.length ? `; ${ad.premium.now.join(', ')} is the premium currency, never a budget` : ''}`) + notCompared);
@@ -2268,9 +2275,14 @@ const commands = {
       + (playsOn ? f.dim(` (it plays on the "${playsOn}" server, by ${rule.at})`) : ''));
     console.log(`judged for the "${rec.branch.server}" server` + (rec.branch.why ? f.warn(` - ${rec.branch.why}`)
       : rec.branch.server === 'live' && playsOn && playsOn !== 'live' ? f.dim(` - Beta-gated merchants are open on "${playsOn}": --branch ${install.branch} judges for it`) : ''));
-    if (!rec.read.levels || !rec.read.code) {
-      console.log(f.warn(`  ${rec.read.levelsWhy ?? rec.read.codeWhy} - what that store holds is not in this record`));
+    // Each store this record could not read, and what that leaves out of it:
+    // level files parsed with a release status no rule judges keep their
+    // shapes (WAYS TO OBTAIN) and nothing else.
+    if (!rec.read.levels) {
+      console.log(f.warn(`  ${rec.read.levelsWhy} - ${rec.read.parsed ? 'the level files\' merchants and gear are not in this record, only the ways their rows name items'
+        : 'what that store holds is not in this record'}`));
     }
+    if (!rec.read.code) console.log(f.warn(`  ${rec.read.codeWhy} - what that store holds is not in this record`));
 
     const premium = rec.currencies.filter((c) => c.premium);
     const priceWords = (o) => (o.price ? o.price.map((c) => `${c.amount} ${c.name ?? c.currency}${c.premium ? ' (premium)' : ''}`).join(' + ') + (o.defaultPrice ? f.dim(' (default)') : '')

@@ -1675,19 +1675,23 @@ export function diffPrefabs(oldRec, newRec) {
 //   stat-bearing rows whose state, floor or    model when the state, floor or
 //   source kinds moved, grouped by the move     ceiling moved; a note when only
 //                                              the kinds did
+//   this side's level files parsed, with a     model: read the game's status
+//   release status no rule judges              check for the case - until then
+//                                              only their shapes compare
 // `prefabs` is the level files' own diff (diffPrefabs): a merchant added,
 // removed or with another list is already its work item, and is a note here
 // - model work here only when that record cannot say. Unknown when either
 // side has no record or another version of the reader wrote it (a shape
 // nobody has reviewed is routed all the same); a store one side could not
-// read (the level files, the bytecode) is not compared.
+// read (the level files, the bytecode) is not compared - and the level files
+// PARSED with a gate no rule judges compare by their shapes alone.
 export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null } = {}) {
   const none = () => ({ added: [], removed: [], changed: [] });
   // `rows`: whether how each stat-bearing row is obtained was compared at
   // all, and why not - a note that points at the acquisition items must not
   // claim a comparison that was never made.
   const out = {
-    unknown: false, why: null, levels: true, rows: { compared: false, why: null },
+    unknown: false, why: null, levels: true, parsed: true, rows: { compared: false, why: null },
     shapes: none(), offerColumns: none(), currencies: none(), merchants: none(), items: [], work: [],
   };
   const asOf = (v) => String(v ?? '').split(':')[0];
@@ -1717,8 +1721,27 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
     });
   };
   out.shapes.unreviewed = [];
+  // THE LEVEL FILES' THREE READ STATES: not parsed; parsed, with a release
+  // status in them no rule judges (sources.mjs buildSources keeps their
+  // shapes, and no merchant, offer or row obtained through them); read. A
+  // record that does not say (`parsed` came later) parsed them exactly when it
+  // read them.
+  const parsedOf = (A) => !!(A?.read?.parsed ?? A?.read?.levels);
+  // ...and THIS side parsed with a gate no rule judges is one model item,
+  // whatever the stored side holds: it is this build's alone.
+  const routeGate = () => {
+    if (!newA || newA.error || newA.read?.levels || !parsedOf(newA)) return;
+    const gate = newA.read?.gate ?? null;
+    out.work.push({
+      kind: 'acquisition-gate-unjudged', id: gate ?? 'a release status in the level files', needs: 'model',
+      why: `this build's level files were read, and a release status in them is a case the reader has no rule for (${gate ?? 'the record does not say which'}): `
+        + 'none of their merchants, offers or gear, nor any row obtained through them, is in the record, and of the level files only the ways their rows name items are compared - '
+        + 'read the game\'s status check ($HData.checkStatus) for that case, and teach sources.mjs STATUS_OPEN it',
+    });
+  };
   const unknown = (why) => {
     for (const k of unreviewedNow()) routeUnreviewed(k, `not diffed: ${why}${!oldA ? ' - it may be new on this build' : ''}`);
+    routeGate();
     return { ...out, unknown: true, why, rows: { compared: false, why } };
   };
   if (!oldA || !newA) return unknown(!oldA ? 'the stored fingerprint records none' : 'this data gives none');
@@ -1729,15 +1752,20 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
   if ((oldA.server ?? 'live') !== (newA.server ?? 'live')) {
     return unknown(`the stored record was judged for the "${oldA.server ?? 'live'}" server, and this one for "${newA.server ?? 'live'}"`);
   }
-  // A store compares only when both sides read it: the level files' shapes,
-  // merchants and gear need them on both sides, the code's shape needs the
-  // bytecode on both, and how a row is obtained needs both stores.
+  // A store compares only when both sides read it: the level files' shapes
+  // need them parsed on both sides, their merchants and gear read (every gate
+  // judged) on both, the code's shape needs the bytecode on both, and how a
+  // row is obtained needs both stores.
   out.levels = !!(oldA.read?.levels && newA.read?.levels);
+  out.parsed = parsedOf(oldA) && parsedOf(newA);
   const codeBoth = !!(oldA.read?.code && newA.read?.code);
-  const unreadBy = [!oldA.read?.levels ? 'the stored side read no level files' : '', !newA.read?.levels ? 'this side read no level files' : '',
+  const levelsWhy = (A, side) => (!parsedOf(A) ? `${side} read no level files`
+    : !A.read?.levels ? `${side === 'this side' ? 'this side\'s' : 'the stored side\'s'} level files state a release status the reader has no rule for (${A.read?.gate ?? 'the record does not say which'})` : '');
+  const unreadBy = [levelsWhy(oldA, 'the stored side'), levelsWhy(newA, 'this side'),
     !oldA.read?.code ? 'the stored side read no bytecode' : '', !newA.read?.code ? 'this side read no bytecode' : ''].filter(Boolean);
   out.rows = { compared: out.levels && codeBoth, why: unreadBy.length ? unreadBy.join(', ') : null };
-  const inScope = (key) => (/^code /.test(key) ? codeBoth : /^prefab /.test(key) ? out.levels : true);
+  routeGate();
+  const inScope = (key) => (/^code /.test(key) ? codeBoth : /^prefab /.test(key) ? out.parsed : true);
   const same = (x, y) => (x && typeof x === 'object' ? JSON.stringify(x) === JSON.stringify(y) : x === y);
   const map = (a = {}, b = {}, keep = () => true) => ({
     added: Object.keys(b).filter((k) => keep(k) && !(k in a)),
@@ -1746,7 +1774,9 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
   });
   const sh = map(oldA.shapes, newA.shapes, inScope);
   out.shapes = { added: sh.added, removed: sh.removed, changed: sh.changed.filter((k) => asOf(oldA.shapes[k]) !== asOf(newA.shapes[k])), unreviewed: [] };
-  out.offerColumns = out.levels ? map(oldA.offerColumns, newA.offerColumns) : none();
+  // A merchant line's schema is the data's, and its nested sheets are the ones
+  // the level files' offer shapes sit in: parsed is enough.
+  out.offerColumns = out.parsed ? map(oldA.offerColumns, newA.offerColumns) : none();
   out.currencies = out.levels ? map(oldA.currencies, newA.currencies) : none();
   const name = (k) => (newA.names?.[k] ?? oldA.names?.[k] ? `${newA.names?.[k] ?? oldA.names[k]} (${k})` : k);
   const list = (ids) => `${ids.slice(0, 6).map((x) => x.replace(/#\d+$/, '')).join(', ')}${ids.length > 6 ? ` and ${ids.length - 6} more` : ''}`;

@@ -605,7 +605,10 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
   // ONE status that cannot be judged takes the whole prefab store with it. The
   // enum is shared, so if one row's gate is unreadable every row's is, and a
   // reader that cannot tell an open merchant from a shut one can show nothing
-  // to be unobtainable: nothing is withheld, and the output says why.
+  // to be unobtainable: nothing is withheld, and the output says why. The
+  // files are still PARSED (`parsed` below), and the shapes their rows name
+  // are tallied all the same - see "parsed, and a gate cannot be judged".
+  // `unjudged` is the status that stopped it: {sheet, column, value, name}.
   let prefabs = prefabsAsRead;
   if (prefabsAsRead.read) {
     scan: for (const r of prefabsAsRead.rows) {
@@ -618,6 +621,7 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
           ...prefabsAsRead, read: false,
           why: `a release status in the level files cannot be judged (${r.sheet} ${r.row.id ?? '(unnamed)'} in ${r.file} `
             + `states ${col} ${v}, ${g.why})`,
+          unjudged: { sheet: `${r.sheet}@props`, column: col, value: v, name: g.name ?? null },
         };
         break scan;
       }
@@ -747,17 +751,18 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
   // store is tokenised, and a loot table whose id appears as a whole token is
   // "mentioned" - never proof it drops, always enough to stop this reader
   // calling it dead.
+  // (`mention` false: the shape is tallied and nothing is kept as a mention.)
   const scriptMentions = new Set();
-  const noteScript = (v, store, sheet) => {
+  const noteScript = (v, store, sheet, mention = true) => {
     if (typeof v === 'string') {
       if (v.length < 12 || !v.includes('(')) return;
       for (const m of v.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
         if (!tables.has(m[0])) continue;
-        scriptMentions.add(m[0]);
+        if (mention) scriptMentions.add(m[0]);
         tally(store, sheet, 'lootTable', m[0], '(script)');
       }
-    } else if (Array.isArray(v)) { for (const x of v) noteScript(x, store, sheet); }
-    else if (v && typeof v === 'object') { for (const k of Object.keys(v)) noteScript(v[k], store, sheet); }
+    } else if (Array.isArray(v)) { for (const x of v) noteScript(x, store, sheet, mention); }
+    else if (v && typeof v === 'object') { for (const k of Object.keys(v)) noteScript(v[k], store, sheet, mention); }
   };
   // A loot table something names without a rule this reader was written
   // for - a dynamic column, a column of a merchant's line the shop code was
@@ -1040,6 +1045,23 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
         } else if (target === 'item' && items.has(value)) {
           push(itemRefs, value, { ...at, path, gives: GIVES.test(path) });
         }
+      });
+    }
+  } else if (prefabsAsRead.read) {
+    // PARSED, AND A GATE CANNOT BE JUDGED (the scan above): nothing in the
+    // level files is a source, an offer or a mention - what the search
+    // concludes is what it concludes with them unread - and every shape their
+    // rows name is tallied all the same. A shape needs no gate, and a new way
+    // of handing items out may arrive behind the very case nobody has read.
+    for (const r of prefabsAsRead.rows) {
+      noteScript(r.row, 'prefab', r.sheet, false);
+      if (!cdb.sheets.has(r.sheet)) {
+        walkDynamic(r.row, (v) => { for (const t of ['item', 'lootTable']) tally('prefab', r.sheet, t, v, UNDECLARED); });
+        continue;
+      }
+      walkRefs(cdb, r.sheet, r.row, (target, value, path, holder, holderSheet) => {
+        if (target === '(dynamic)') { for (const t of ['item', 'lootTable']) tally('prefab', r.sheet, t, value, path, holderSheet); return; }
+        tally('prefab', r.sheet, target, value, path, holderSheet);
       });
     }
   }
@@ -1363,8 +1385,9 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
 
   const api = {
     // `read` is "can a gate in them be judged"; `parsed` is whether the files
-    // themselves were read - they differ when a release status has no name.
-    prefabs: { read: prefabs.read, parsed: prefabsAsRead.read, why: prefabs.why, files: prefabs.files, rows: prefabs.rows.length, paks: prefabs.paks },
+    // themselves were read - they differ when a release status has no name,
+    // and `unjudged` is then that status ({sheet, column, value, name}).
+    prefabs: { read: prefabs.read, parsed: prefabsAsRead.read, why: prefabs.why, files: prefabs.files, rows: prefabs.rows.length, paks: prefabs.paks, unjudged: prefabs.unjudged ?? null },
     code: { read: code.read, why: code.why, namedBy: (id) => code.by.get(id) ?? [], paks: code.paks },
     release,
     minInstanceLevel: (itemId) => release(itemId).floor,
@@ -1688,9 +1711,14 @@ export const isDevRow = (id) => !/^TODO_/.test(String(id)) && DEV_ROW.test(Strin
  * @param code       a bytecode read in place of the install's (buildSources)
  * @returns {read, branch, shapes[], offerColumns, merchants[], offers[],
  *           currencies[], items}
- *   read        {levels, levelsWhy, code, codeWhy, premium {named[], by[],
- *               why}} - `premium` is the read that marks a currency premium,
- *               and why it named nothing when it did not
+ *   read        {levels, levelsWhy, parsed, gate, code, codeWhy, premium
+ *               {named[], by[], why}} - the level files have three states:
+ *               not parsed (`parsed` false), parsed with a release status in
+ *               them no rule judges (`levels` false, `gate` that status
+ *               {sheet, column, value, name}: their shapes are in `shapes`,
+ *               and no merchant, offer or row obtained through them is), and
+ *               read (`levels` true); `premium` is the read that marks a
+ *               currency premium, and why it named nothing when it did not
  *   shapes      {key, store, sheet, path, target, readAs, reviewed, refs, ids}
  *   merchants   {key, id, name, npc, file, placed, gate, offers, open}
  *   offers      {item, itemName, merchant, merchantName, price[{currency,
@@ -1832,6 +1860,7 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null, code:
     v: ACQUISITION_VERSION,
     read: {
       levels: src.prefabs.read, levelsWhy: src.prefabs.read ? null : src.prefabs.why, code: src.code.read, codeWhy: src.code.read ? null : src.code.why,
+      parsed: !!src.prefabs.parsed, gate: src.prefabs.read ? null : src.prefabs.unjudged ?? null,
       premium: premiumRead,
     },
     branch: {
@@ -1867,7 +1896,11 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null, code:
 // would read them as a new sheet), and a level-file row of a type data.cdb
 // does not declare is tallied as a shape of its own. A
 // record (acquisitionRecord, `bench shops --json`) carries the version of the
-// reader that wrote it; one with none was written by the first.
+// reader that wrote it; one with none was written by the first. The level
+// files' third read state (`parsed`, `gate`: parsed, with a release status no
+// rule judges) moved no version: a print carries it only in that state, so
+// every other print is what it was, and one without it parsed them exactly
+// when it read them (drift.mjs diffAcquisition).
 const ACQUISITION_VERSION = 3;
 export function acquisitionPrint(rec) {
   if (!rec) return null;
@@ -1918,9 +1951,17 @@ export function acquisitionPrint(rec) {
     items[way] = items[way] ? `${items[way]} ${id}` : id;
   }
   for (const way of Object.keys(items)) items[way] = items[way].split(' ').sort().join(' ');
+  // The level files PARSED with a gate no rule judges - the third read state,
+  // and the only one that carries `parsed` and `gate` (the status by where it
+  // sits, its index and its name: `element@props.releaseStatus 4 "Event"`), so
+  // a print of the other two is what it always was.
+  const g = rec.read.gate;
   return {
     v: rec.v ?? 1,
-    read: { levels: rec.read.levels, code: rec.read.code },
+    read: {
+      levels: rec.read.levels, code: rec.read.code,
+      ...(!rec.read.levels && rec.read.parsed ? { parsed: true, gate: g ? `${g.sheet}.${g.column} ${g.value}${g.name != null ? ` "${g.name}"` : ''}` : null } : {}),
+    },
     // Whether the premium read named a currency (null: a record that does
     // not say) - with none named, no currency is spendable.
     premiumRead: rec.read.premium ? rec.read.premium.named.length > 0 : null,
