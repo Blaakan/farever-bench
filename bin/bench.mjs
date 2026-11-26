@@ -2505,19 +2505,11 @@ const commands = {
         (pins.pinnedInfusion.size ? `   infusions: ${[...pins.pinnedInfusion].map(f.short).join(', ')}` : '')));
     }
     // What the candidate lists left out, and on what evidence - a filter you
-    // cannot see is a filter you cannot check.
+    // cannot see is a filter you cannot check (catalog.mjs withheldLine: with
+    // a store unread, that no other row could be shown to be unobtainable).
     if (!args.flags['include-all']) {
-      const src = s.engine.cat.sources();
-      const gone = s.engine.cat.withheldItems().filter((x) => !x.item.isAugment);
-      if (gone.length) {
-        const n = (k) => gone.filter((x) => x.kind === k).length;
-        const parts = [n('unreleased') ? `${n('unreleased')} nothing in this install hands out` : '',
-          n('dev') ? `${n('dev')} whose id reads like a dev/test row` : '', n('nameless') ? `${n('nameless')} with no name (or a placeholder for one) that nothing names` : ''].filter(Boolean);
-        console.log(f.dim(`withheld: ${gone.length} stat-bearing row${gone.length === 1 ? '' : 's'} - ${parts.join(', ')} `
-          + '(--include-all offers them; `bench audit` says how that was read)'));
-      } else if (!src.prefabs.read || !src.code.read) {
-        console.log(f.dim(`withheld: nothing - ${src.prefabs.why ?? src.code.why}, so no row could be shown to be unobtainable`));
-      }
+      const line = s.engine.cat.withheldLine();
+      if (line) console.log(f.dim(line));
     }
     // The seeds are not all random. After `--restarts` random ones, the search
     // starts once from each secondary rating the class can wear, with every

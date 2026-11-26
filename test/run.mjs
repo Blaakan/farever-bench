@@ -15738,6 +15738,52 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A dev/test row is held back whether the stores were read or not, so with the
+// level files or the bytecode unread the withheld list is never empty - and
+// `bench optimize` must still say that no OTHER row could be shown to be
+// unobtainable, as the UI's result panel does. Through the catalog's
+// levelFiles seam (level files unread), with a synthetic dev/test row.
+group('bench optimize\'s withheld line says, with a store unread, that no other row could be shown to be unobtainable - whatever it holds back for its id');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cdb } = eng;
+  const unread = { read: false, why: 'res.pak is not in the synthetic install', paks: [], files: 0, rows: [], placedBy: new Map() };
+  const proto = cdb.lines('item').find((i) => (i.aptitudes ?? []).length && typeof i.id === 'string' && !cdb.byId('item').has(`${i.id}_Test`));
+  ok('premise: a stat-bearing row to clone as a dev/test one', !!proto);
+  if (proto) {
+    const itemSheet = cdb.sheets.get('item');
+    const grown = { ...itemSheet, lines: [...itemSheet.lines, { ...proto, id: `${proto.id}_Test` }] };
+    const synth = Object.create(cdb, {
+      sheets: { value: new Map([...cdb.sheets].map(([k, v]) => [k, k === 'item' ? grown : v])) },
+      raw: { value: { ...cdb.raw, sheets: cdb.raw.sheets.map((s) => (s.name === 'item' ? grown : s)) } },
+      _byId: { value: new Map() },
+      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-dev-row-unread` } },
+    });
+    const scat = buildCatalog(synth, eng.ctx, { levelFiles: unread });
+    const gone = scat.withheldItems().filter((x) => !x.item.isAugment);
+    const line = typeof scat.withheldLine === 'function' ? scat.withheldLine() : null;
+    ok('premise: with the level files unread, the dev/test row is held back all the same', scat.sources().prefabs.read === false && gone.some((x) => x.item.id === `${proto.id}_Test` && x.kind === 'dev'),
+      gone.map((x) => `${x.item.id}:${x.kind}`).join(' '));
+    ok('the withheld line counts it, and says no other row could be shown to be unobtainable, and why',
+      !!line && line.startsWith(`withheld: ${gone.length} stat-bearing row${gone.length === 1 ? '' : 's'} - `) && line.includes('whose id reads like a dev/test row')
+        && line.endsWith('; res.pak is not in the synthetic install, so no other row could be shown to be unobtainable'), line);
+    // With nothing held back, the line still says why nothing is.
+    const plain = buildCatalog(cdb, eng.ctx, { levelFiles: unread });
+    const plainLine = typeof plain.withheldLine === 'function' ? plain.withheldLine() : null;
+    ok('...and with nothing held back, that no row could be shown to be unobtainable',
+      plain.withheldItems().some((x) => !x.item.isAugment) ? plainLine?.endsWith('so no other row could be shown to be unobtainable')
+        : plainLine === 'withheld: nothing - res.pak is not in the synthetic install, so no row could be shown to be unobtainable', plainLine);
+  }
+  // The command prints the catalog's line, on this install as it stands.
+  const full = fileURLToPath(new URL('../docs/examples/sheet-full.json', import.meta.url));
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'optimize', '--import', full, '--restarts', '1', '--lookahead', '0'],
+    { encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+  const printed = String(r.stdout).split('\n').find((l) => /^withheld: /.test(l)) ?? null;
+  const expected = typeof eng.cat.withheldLine === 'function' ? eng.cat.withheldLine() : undefined;
+  ok('bench optimize prints that line, as the catalog words it for this install', r.status === 0 && printed === expected,
+    `exit ${r.status}: ${printed} | expected ${expected} ${String(r.stderr).slice(-200)}`);
+} catch (e) { crashed(e); }
+
 // --- what the UI's optimize result says of them --------------------------------
 // The optimize worker hands the result panel the gear rows the candidate lists
 // left out (ui/view.mjs withheldItems), each with its kind, and the panel counts

@@ -1140,6 +1140,24 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
     /** Every stat-bearing row the candidate lists hold back by default: {item, kind, why}. */
     withheldItems: () => items.filter((it) => it.aptitudes.length || it.isAugment)
       .map((it) => ({ item: it, ...withheld(it) })).filter((x) => x.kind),
+    /**
+     * `bench optimize`'s `withheld:` line, or null when nothing is held back
+     * and every store was read: the gear rows the candidate lists hold back,
+     * by kind - and, with the level files or the bytecode unread, that no
+     * OTHER row could be shown to be unobtainable, since a dev/test row is
+     * held back whatever was read (the UI's result panel says the same).
+     */
+    withheldLine: () => {
+      const src = sources();
+      const gone = items.filter((it) => it.aptitudes.length && !it.isAugment).map((it) => ({ item: it, ...withheld(it) })).filter((x) => x.kind);
+      const unread = !src.prefabs.read || !src.code.read ? (src.prefabs.why ?? src.code.why) : null;
+      if (!gone.length) return unread ? `withheld: nothing - ${unread}, so no row could be shown to be unobtainable` : null;
+      const n = (k) => gone.filter((x) => x.kind === k).length;
+      const parts = [n('unreleased') ? `${n('unreleased')} nothing in this install hands out` : '',
+        n('dev') ? `${n('dev')} whose id reads like a dev/test row` : '', n('nameless') ? `${n('nameless')} with no name (or a placeholder for one) that nothing names` : ''].filter(Boolean);
+      return `withheld: ${gone.length} stat-bearing row${gone.length === 1 ? '' : 's'} - ${parts.join(', ')} (--include-all offers them; \`bench audit\` says how that was read)`
+        + (unread ? `; ${unread}, so no other row could be shown to be unobtainable` : '');
+    },
 
     combatSlots: () => slots.filter((s) => s.combat),
 
