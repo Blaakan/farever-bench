@@ -23593,8 +23593,9 @@ if (on) try {
     drift.acceptedStampOf(other).levelsRecipe === PREFAB_RECIPE + 1 && (PREFAB_RECIPE >= 2 ? drift.acceptedStampOf(fp).levelsRecipe === PREFAB_RECIPE : !('levelsRecipe' in drift.acceptedStampOf(fp))));
   const stamp = { at: '2026-11-24T00:00:00.000Z', cdbSha: fp.cdbSha, bootSha: fp.bootSha, levelsSha: drift.levelsShaOf(fp.prefabs), levelsRecipe: PREFAB_RECIPE, tree: 'T', passed: 1 };
   const g = drift.suiteGate({ stamp, tree: 'T', accepted: { at: '2026-11-23', cdbSha: fp.cdbSha, bootSha: fp.bootSha, levelsSha: drift.levelsShaOf(other.prefabs), levelsRecipe: PREFAB_RECIPE + 1 } });
-  ok('the release gate refuses a record of another recipe with that reason - an --accept on the accepted build - and not as a patch',
-    g.ok === false && /record changed shape since the acceptance \(recipe \d+ -> \d+\), not the game/.test(g.reason) && /--accept/.test(g.reason) && !/patch work is not finished/.test(g.reason), g.reason);
+  ok('the release gate refuses a record of another recipe with that reason - the two hashes cannot be compared, an --accept on the accepted build records them again - never as a patch, nor as no patch to them',
+    g.ok === false && /record changed shape since the acceptance \(recipe \d+ -> \d+\), so the two hashes cannot be compared, and whether the level files moved cannot be told from the stamps: run `bench update` on the accepted build and --accept there/.test(g.reason)
+      && !/patch work is not finished/.test(g.reason) && !/not the game|need not run again/.test(g.reason), g.reason);
   const tmp = mkdtempSync(join(tmpdir(), 'bench-recipe-'));
   try {
     drift.syncAcceptedStamp(tmp, other);

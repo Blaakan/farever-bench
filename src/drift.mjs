@@ -3613,11 +3613,14 @@ export function suiteGate({ stamp, tree, accepted }) {
   // ships only the level archives is a patch. Recorded by two recipes, the two
   // hashes differ whatever the game did - the record changed shape, and the
   // stamp that ships must still be the shipped code's, so it is refused with
-  // that reason.
+  // that reason; and whether the game moved them as well, two hashes of two
+  // recipes cannot say (as `bench update` cannot on the same data.cdb and
+  // hlboot.dat): an --accept on the accepted build records them by this
+  // recipe, and the gate then holds the suite's to those.
   if (stamp.levelsSha && accepted.levelsSha && stamp.levelsSha !== accepted.levelsSha) {
     const was = accepted.levelsRecipe ?? 1, now = stamp.levelsRecipe ?? 1;
     if (was !== now) {
-      return { ok: false, reason: `the level-file record changed shape since the acceptance (recipe ${was} -> ${now}), not the game: \`bench update --accept\` on the accepted build records its level files again by this recipe, and the suite need not run again` };
+      return { ok: false, reason: `the level-file record changed shape since the acceptance (recipe ${was} -> ${now}), so the two hashes cannot be compared, and whether the level files moved cannot be told from the stamps: run \`bench update\` on the accepted build and --accept there to record its level files by this recipe - the gate then holds the suite's level files to those` };
     }
     return { ok: false, reason: `the suite passed on level files ${String(stamp.levelsSha).slice(0, 12)} and the model is accepted on level files ${String(accepted.levelsSha).slice(0, 12)} (${String(accepted.at).slice(0, 10)}) - the patch work is not finished: \`bench update\`, then --accept, then the suite again` };
   }
