@@ -22431,6 +22431,43 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: an older live build in a cache refreshed after the install ----------
+// "appinfo.vdf lists an older live build" was read as "its cache is behind the
+// install" whatever the cache's age: a public branch rolled back to the build
+// before looks the same while Steam has not yet queued the downgrade, and that
+// build was recorded as live without --preview - and released.
+group('drift: an older live build in an appinfo.vdf refreshed after the install is no cache behind it - the public branch may have gone back, and the build is accepted only with --preview, as not known to be live');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-rollback-'));
+  try {
+    const LIVE = { branch: 'public', buildid: '26297974', previewBuild: null };
+    const g = (install, o = {}) => drift.acceptGate({ report: [], install, ...o });
+    // The app manifest says the install was updated at 1795190571.
+    const cacheAt = (name, lastUpdated) => {
+      const f = steamFixture(join(dir, name), { ...LIVE, publicBuild: 26111592 });
+      const apps = steamApps();
+      apps[1].lastUpdated = lastUpdated;
+      apps[1].kv.appinfo.depots.branches.public.buildid = 26111592;
+      delete apps[1].kv.appinfo.depots.branches['public-test-branch'];
+      writeFileSync(join(f.root, 'appcache', 'appinfo.vdf'), steamAppInfo(apps, { version: 29 }));
+      return drift.installIdentity(f.game);
+    };
+    const after = cacheAt('refreshed-after', 1795190571 + 86400);
+    const a = g(after);
+    ok('refreshed a day after the install and still listing an older live build, the cache is no basis: refused, saying the public branch may have gone back',
+      after.verdict === 'unknown' && a.ok === false && a.basis === undefined
+        && /appinfo\.vdf was refreshed .*, after this install \(.*\), and still lists an older live build \(26111592\) - the public branch may have gone back to it/.test(a.reason) && /--preview/.test(a.reason), a.reason);
+    ok('...with --preview it is recorded as a build not known to be live, never as live', g(after, { preview: true }).ok === true && g(after, { preview: true }).recorded === 'unknown');
+    ok('...and the report says so, as a warning, and never that --accept records it as live', drift.installLines(after).some(([lv, t]) => lv === 'warn' && /may have gone back to it.*only with --preview/.test(t))
+      && !drift.installLines(after).some(([, t]) => /--accept records it as the live build/.test(t)));
+    const before = cacheAt('refreshed-before', 1795190571 - 60);
+    ok('refreshed before the install, the same older build is a cache behind it: live on the manifest, as before', g(before).ok === true && g(before).recorded === 'live'
+      && /its cache is behind the install$/.test(g(before).basis ?? '') && !drift.installLines(before).some(([, t]) => /may have gone back/.test(t)), g(before).basis);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: a changed formula is re-read before it is accepted ------------------
 // staleCitations looked at where a citation's function was, never at whether
 // its body was still the one read: a body CHANGED at its own findex never

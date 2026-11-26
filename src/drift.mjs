@@ -3561,10 +3561,28 @@ export function readUnderMarks(gameDir, read, { identity = (o) => installIdentit
 // before. Any other verdict needs --preview, and is then recorded as what it
 // is - and tools/release.mjs refuses to release an acceptance that is not
 // live.
+//
+// "An older live build" is a cache behind the install only when appinfo.vdf's
+// entry for the app was refreshed BEFORE the install was (the app manifest's
+// LastUpdated): one refreshed after it knew of the install and still lists the
+// older build - the public branch went back to it, or this build is not the
+// branch's - and that is no basis (rolledBack says so, and --preview is
+// needed). With either time unknown, it cannot be told, and is no basis either.
+const rolledBack = (install) => {
+  const s = install?.steam;
+  const inst = s?.installed;
+  if (install?.source !== 'steam' || !inst || inst.branch !== 'public' || inst.updatePending || install.verdict !== 'unknown' || !s.live?.buildid) return null;
+  const refreshed = Date.parse(s.appinfoUpdated ?? ''), installed = Date.parse(inst.lastUpdated ?? '');
+  if (refreshed < installed) return null;
+  return Number.isFinite(refreshed) && Number.isFinite(installed)
+    ? `appinfo.vdf was refreshed ${s.appinfoUpdated}, after this install (${inst.lastUpdated}), and still lists an older live build (${s.live.buildid}) - the public branch may have gone back to it, so this build is not taken for the live one`
+    : `appinfo.vdf lists an older live build (${s.live.buildid}), and ${!Number.isFinite(refreshed) ? 'when it was refreshed' : 'when this install was made'} is not known - whether its cache is behind the install or the public branch went back cannot be told`;
+};
 const manifestBasis = (install) => {
   const s = install?.steam;
   const inst = s?.installed;
   if (install?.source !== 'steam' || !inst || inst.branch !== 'public' || inst.updatePending || install.verdict !== 'unknown') return null;
+  if (rolledBack(install)) return null;
   const appinfo = s.live?.buildid ? `lists an older live build (${s.live.buildid}): its cache is behind the install`
     : !s.files?.appinfo ? 'was not found'
       : s.appinfoUpdated ? 'lists no public branch'
@@ -3594,11 +3612,13 @@ export function branchVerdict(install, { preview = false } = {}) {
   if (preview) {
     return { ok: true, recorded: v, note: `recorded as ${v === 'preview' ? 'a preview' : v === 'live-behind' ? 'a build behind the live one' : 'a build not known to be live'} (--preview): tools/release.mjs refuses to release it` };
   }
+  const back = rolledBack(install);
   const reason = v === 'preview'
     ? `this install is a preview: ${install.why}. A build that is not the live one is accepted only with --preview, recorded as one, and never released`
     : v === 'live-behind'
       ? `Steam lists a newer live build than this install holds: ${install.why} - let Steam update it, or pass --preview to record this build as one that is not the live one`
-      : `which build this is cannot be told as the live one: ${install.why} - --preview records it as a build not known to be live, and never released`;
+      : back ? `which build this is cannot be told as the live one: ${back} - --preview records it as a build not known to be live, and never released`
+        : `which build this is cannot be told as the live one: ${install.why} - --preview records it as a build not known to be live, and never released`;
   return { ok: false, reason };
 }
 
@@ -3612,6 +3632,9 @@ export function installLines(identity, { meta = null, levelsSha = null, gameDir 
   // Where the app manifest alone says live (branchVerdict), --accept takes it as such.
   const basis = manifestBasis(id);
   if (basis) lines.push(['dim', `           --accept records it as the live build, on ${basis} (appinfo.vdf only reports which build is live)`]);
+  // ...and where appinfo.vdf, refreshed after the install, says otherwise.
+  const back = rolledBack(id);
+  if (back) lines.push(['warn', `           ${back}: --accept takes it only with --preview, as a build not known to be live`]);
   const where = [
     id.installedAt ? `${id.source === 'custody' ? 'copied' : 'installed'} ${id.installedAt}` : null,
     id.manifest ? `manifest ${id.manifest}` : null,
