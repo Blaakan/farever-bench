@@ -77,7 +77,7 @@ import {
 import {
   installIdentity, readUnderMarks, installLines, acceptedLines, steamRecordOf, levelsShaOf,
   describeSteamRecord, acceptedSteamRecord,
-  loadWorklog, saveWorklog, worklogPath, changedBodies, rereadOf, findChangedBodies, recordReread, buildOf,
+  loadWorklog, saveWorklog, worklogPath, changedBodies, rereadOf, findChangedBodies, rereadRefusal, recordReread, buildOf,
   recordAcceptance, owedItems, owedCounts, settleItem, voidItem, requiredStd, captureBlocked, acceptedRowsArchive, premiseUnknownLine, writeAcceptance,
   rereadListing, reviewRereads,
 } from '../src/drift.mjs';
@@ -3800,10 +3800,9 @@ const commands = {
       if (names.length !== args.repeated.reread.length) die('--reread needs a function: its qualified name, or a citation of it as written (name@findex).');
       const { found, missing } = findChangedBodies(bodies, names);
       if (missing.length) {
-        const bare = (s) => String(s ?? '').replace(/\$/g, '');
-        const cited = (n) => cites.report.some((c) => c.qualified === n || `${c.name}@${c.cached}` === n
-          || (c.qualified && (bare(c.qualified) === bare(n) || bare(c.qualified).endsWith(`.${bare(n)}`))));
-        die(`Nothing recorded. ${missing.map((n) => (cited(n) ? `${n}: its body is the one the fingerprint recorded - nothing changed to re-read` : `${n}: no changed function is cited under that name`)).join('; ')}.`
+        // Said by what the report says of each function the name can mean
+        // (rereadRefusal): ambiguous, unchanged, never recorded, a stub.
+        die(`Nothing recorded. ${missing.map((n) => rereadRefusal(n, { bodies, report: cites.report })).join('; ')}.`
           + `\n${bodies.length} changed function${bodies.length === 1 ? ' is' : 's are'} cited: ${bodies.slice(0, 12).map((b) => b.qualified).join(', ')}${bodies.length > 12 ? ', ...' : ''}`);
       }
       const build = buildOf(cdb.meta, identity);
@@ -6742,8 +6741,9 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    records the new build once addressed, and is refused while
                    a citation is stale (--with-stale-citations defers them,
                    on the record: every later run lists the ones still
-                   owed), on a build Steam does not list as the live one
-                   (--preview accepts a test-branch preview, recorded as one;
+                   owed), on a build that is not the live branch's - Steam's
+                   app manifest decides, and appinfo.vdf only reports which
+                   build is live (--preview accepts a test-branch preview, recorded as one;
                    tools/release.mjs never releases it), and while a cited
                    function's body CHANGED with no re-read on the record:
                    --reread <function> --note "<what was read, and the
@@ -6758,7 +6758,9 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    "..." (repeatable) settles a model item on its note, and an
                    in-game or SHEET one only with --evidence <a bench verify
                    --json output of this build that judges it: its own line
-                   met against the bar, a SHEET inside its tolerance>; a
+                   met against the bar, a SHEET inside its tolerance>, which
+                   stands for a live acceptance only when its window lies in
+                   the launch game.log describes, on the public branch; a
                    server-only rule settles only on a reference session's
                    record of this build that lists it among the rules it
                    exercised - no command writes one yet, and a verify
@@ -7435,7 +7437,9 @@ async function main(argv) {
   }
   const submitFlags = cmd === 'submit' ? [] : SUBMIT_ONLY.filter((flag) => args.flags[flag] != null && !ALSO_READ[flag]?.includes(cmd));
   if (submitFlags.length) {
-    die(`--${submitFlags[0]} is read by \`bench submit\` only, and \`bench ${cmd}\` would ignore it`
+    // Who reads it: submit, and whatever command the table says reads it too.
+    const readers = ['submit', ...(ALSO_READ[submitFlags[0]] ?? [])].map((c) => `\`bench ${c}\``).join(' and ');
+    die(`--${submitFlags[0]} is read by ${readers} only, and \`bench ${cmd}\` would ignore it`
       + (cmd === 'verify' && submitFlags[0] === 'log' ? ' - bench verify reads a combat log with --capture <file>.'
         : cmd === 'import' && submitFlags[0] === 'summary' ? ' - bench import reads a Wink timeline with the summary beside it.' : '.'));
   }

@@ -3245,8 +3245,9 @@ export function captureLine(chain) {
     parts.push(`hlx-boot (${dll.file}) cannot be read as a DLL (${dll.unreadable}), so whether it can boot this build is not known`);
     warn = true;
   }
-  // Where hlx-boot is, when it is not installed: gone, or renamed aside.
-  const notInstalled = dll && !dll.installed ? `hlx-boot is not installed now - renamed aside as ${dll.file} (${day(dll.mtime)})` : 'hlx-boot is not installed now (no libhl64.dll)';
+  // Where hlx-boot is, when it is not installed: gone, or renamed aside. The
+  // date is the file's own - when it was written, not when it was renamed.
+  const notInstalled = dll && !dll.installed ? `hlx-boot is not installed now - renamed aside as ${dll.file} (file dated ${day(dll.mtime)})` : 'hlx-boot is not installed now (no libhl64.dll)';
   // What an unfinished launch still says: how far it got, and on which boot.
   const stopped = (l) => (l.complete ? '' : `; its last launch (${day(l.mtime)}${l.bootParse?.ok ? `, a boot of ${l.bootParse.functions} functions` : ''}) stopped before "boot complete" `
     + (l.loaded.some((x) => x.ok) ? `with ${l.loaded.filter((x) => x.ok).length} mod${l.loaded.filter((x) => x.ok).length === 1 ? '' : 's'} loaded` : 'with no mod loaded'));
@@ -3968,16 +3969,45 @@ export function rereadOf(rereads, body) {
 }
 
 // The functions a request names: a qualified name, a citation as written
-// (name@findex), or a bare name that only one changed function ends with.
+// (name@findex), or a bare name that only one changed function ends with. A
+// bare name several end with is `ambiguous` (and missing): { name,
+// candidates }.
 export function findChangedBodies(bodies, names) {
-  const found = [], missing = [];
+  const found = [], missing = [], ambiguous = [];
   for (const n of names) {
     const want = String(n).trim();
-    const hit = bodies.find((b) => b.qualified === want || b.keys.includes(want))
-      ?? (() => { const m = bodies.filter((b) => b.qualified.replace(/\$/g, '').endsWith(`.${want.replace(/\$/g, '')}`)); return m.length === 1 ? m[0] : null; })();
-    if (hit) { if (!found.includes(hit)) found.push(hit); } else missing.push(want);
+    const tail = bodies.filter((b) => b.qualified.replace(/\$/g, '').endsWith(`.${want.replace(/\$/g, '')}`));
+    const hit = bodies.find((b) => b.qualified === want || b.keys.includes(want)) ?? (tail.length === 1 ? tail[0] : null);
+    if (hit) { if (!found.includes(hit)) found.push(hit); continue; }
+    missing.push(want);
+    if (tail.length > 1) ambiguous.push({ name: want, candidates: tail.map((b) => b.qualified) });
   }
-  return { found, missing };
+  return { found, missing, ambiguous };
+}
+
+// Why a name given to --reread records nothing, judged by what the citation
+// report says of every cited function it can mean: several changed ones (say
+// which), a body the fingerprint recorded and that is the same (nothing
+// changed), one it never recorded (nothing to compare it with - it is not a
+// CHANGED body, which is all --reread records), a stub (no body to read),
+// several cited functions (say which, and what each is), or none at all.
+export function rereadRefusal(name, { bodies = [], report = [] } = {}) {
+  const want = String(name).trim();
+  const bare = (s) => String(s ?? '').replace(/\$/g, '');
+  const amb = findChangedBodies(bodies, [want]).ambiguous[0];
+  if (amb) return `${want}: ${amb.candidates.length} changed functions end with that name (${amb.candidates.join(', ')}) - give the qualified name of the one that was re-read`;
+  const hits = (report ?? []).filter((c) => c.qualified === want || `${c.name}@${c.cached}` === want
+    || (c.qualified && (bare(c.qualified) === bare(want) || bare(c.qualified).endsWith(`.${bare(want)}`))));
+  const byFn = new Map();
+  for (const c of hits) if (c.qualified && !byFn.has(c.qualified)) byFn.set(c.qualified, c);
+  if (!byFn.size) return `${want}: no changed function is cited under that name`;
+  const what = (c) => (c.state === 'STUB' || c.body === 'STRIPPED' ? 'a server-only stub, with no body to re-read'
+    : c.body === 'SAME' ? 'its body is the one the fingerprint recorded - nothing changed to re-read'
+      : c.body === 'UNHASHED' ? 'its body was never recorded (the fingerprint holds no shape of it), so there is nothing to compare it with - it is not a CHANGED body, which is all --reread records'
+        : c.state === 'MISSING' ? 'no function of that name is on this build'
+          : `its body reads ${c.body ?? 'nothing'} - not CHANGED`);
+  if (byFn.size > 1) return `${want}: ${byFn.size} cited functions end with that name - ${[...byFn.values()].map((c) => `${c.qualified} (${what(c)})`).join('; ')}`;
+  return `${want}: ${what([...byFn.values()][0])}`;
 }
 
 // Record a re-read in the ledger (in memory; the caller saves). One per

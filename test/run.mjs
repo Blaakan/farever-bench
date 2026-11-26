@@ -19108,6 +19108,21 @@ if (on) try {
     && bench('-V').stdout.trim() === bench('--version').stdout.trim() && /^\d+\.\d+\.\d+/.test(bench('-V').stdout.trim()));
 } catch (e) { crashed(e); }
 
+// --- a flag two commands read is refused elsewhere naming both -------------------
+// --note became bench update's too (the note a re-read or a settlement is
+// recorded with), and every other command still refused it as "read by
+// `bench submit` only".
+group('a flag bench submit shares with another command is refused elsewhere naming every command that reads it');
+if (on) try {
+  const bench = (...a) => spawnSync(process.execPath,
+    [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
+  const v = bench('verify', '--note', 'hello');
+  ok('--note given to bench verify is refused as read by bench submit and bench update, the two that read it', v.status !== 0
+    && /^--note is read by `bench submit` and `bench update` only, and `bench verify` would ignore it/m.test(v.stderr), v.stderr.trim());
+  const s = bench('sheet', '--class', 'Mage', '--send');
+  ok('...and a flag bench submit alone reads still names it alone', s.status !== 0 && /^--send is read by `bench submit` only, and `bench sheet` would ignore it/m.test(s.stderr), s.stderr.trim());
+} catch (e) { crashed(e); }
+
 // --- the patch-day smoke gate ------------------------------------------------------
 // tools/smoke.mjs runs every command a patch-day agent leans on, each in a
 // folder of its own behind a network guard, and fails what a new build breaks
@@ -22519,6 +22534,48 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: why a --reread name records nothing ---------------------------------
+// A name two changed functions share (ten do on the November preview: start,
+// onInflictDamage, getSourceSkill...) was dropped as unfound and then called
+// unchanged - "its body is the one the fingerprint recorded" - of two bodies
+// that both changed; so was a body the fingerprint never recorded.
+group('drift: a --reread name that records nothing says why - several changed functions share it, its body is the one recorded, it was never recorded, it is a stub - and the help says what --accept refuses, as the gate does');
+if (on) try {
+  const fn = (findex, ops) => ({ findex, type: 0, regs: [0], ops: ops.map((op) => ({ op, args: [0, 0] })) });
+  const code = { types: [{ kind: 0, kindName: 'void' }], fnNames: new Map([[10, 'ent.GameObject.canReceiveStatus'], [11, 'ent.Unit.canReceiveStatus']]),
+    byFindex: new Map([[10, fn(10, ['Mov', 'Ret'])], [11, fn(11, ['Mov', 'Mov', 'Ret'])]]), ints: [], floats: [], strings: [], globals: [] };
+  const known = {
+    'GameObject.canReceiveStatus@10': { findex: 10, qualified: 'ent.GameObject.canReceiveStatus', ops: 5, shape: 'was-a' },
+    'Unit.canReceiveStatus@11': { findex: 11, qualified: 'ent.Unit.canReceiveStatus', ops: 6, shape: 'was-b' },
+  };
+  const report = [
+    { name: 'GameObject.canReceiveStatus', cached: 10, state: 'OK', qualified: 'ent.GameObject.canReceiveStatus', body: 'CHANGED', ops: 2, opsWas: 5, at: ['src/statuses.mjs:1'] },
+    { name: 'Unit.canReceiveStatus', cached: 11, state: 'OK', qualified: 'ent.Unit.canReceiveStatus', body: 'CHANGED', ops: 3, opsWas: 6, at: ['src/statuses.mjs:2'] },
+    { name: 'same', cached: 5, state: 'OK', qualified: 'a.B.same', body: 'SAME', ops: 3 },
+    { name: 'fresh', cached: 6, state: 'OK', qualified: 'a.B.fresh', body: 'UNHASHED', ops: 3 },
+    { name: 'gone', cached: 7, state: 'STUB', qualified: 'ent.Unit.applyDamage', body: 'STRIPPED', ops: 3, stub: { thrown: '!isServer' } },
+    { name: 'start', cached: 8, state: 'OK', qualified: 'a.C.start', body: 'SAME', ops: 3 },
+    { name: 'start', cached: 9, state: 'OK', qualified: 'a.D.start', body: 'UNHASHED', ops: 3 },
+  ];
+  const bodies = drift.changedBodies(report, code, known);
+  const both = drift.findChangedBodies(bodies, ['canReceiveStatus']);
+  ok('a bare name two changed functions end with is found by neither, and is said to be ambiguous, with both', both.found.length === 0
+    && JSON.stringify(both.ambiguous) === JSON.stringify([{ name: 'canReceiveStatus', candidates: ['ent.GameObject.canReceiveStatus', 'ent.Unit.canReceiveStatus'] }]), JSON.stringify(both));
+  const why = (n) => drift.rereadRefusal(n, { bodies, report });
+  ok('...and the refusal names them, never calling the two bodies unchanged', /^canReceiveStatus: 2 changed functions end with that name \(ent\.GameObject\.canReceiveStatus, ent\.Unit\.canReceiveStatus\) - give the qualified name/.test(why('canReceiveStatus'))
+    && !/nothing changed/.test(why('canReceiveStatus')), why('canReceiveStatus'));
+  ok('a body the fingerprint recorded and that is the same is unchanged; one it never recorded is said to be so, not unchanged; a stub has no body; a name nothing cites is not cited',
+    /^a\.B\.same: its body is the one the fingerprint recorded - nothing changed to re-read$/.test(why('a.B.same')) && /^fresh: its body was never recorded/.test(why('fresh'))
+      && !/nothing changed/.test(why('fresh')) && /^applyDamage: a server-only stub/.test(why('applyDamage')) && /^nothing: no changed function is cited under that name$/.test(why('nothing')),
+    [why('a.B.same'), why('fresh'), why('applyDamage'), why('nothing')].join(' | '));
+  ok('a name several cited functions share says what each is', /^start: 2 cited functions end with that name - a\.C\.start \(its body is the one the fingerprint recorded.*\); a\.D\.start \(its body was never recorded/.test(why('start')), why('start'));
+  // What --accept refuses, as the help says it.
+  const help = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), '--help'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 }).stdout.replace(/\s+/g, ' ');
+  ok('the help says --accept is refused on a build that is not the live branch\'s, the app manifest deciding - not on what Steam\'s cache lists as live',
+    /refused while a citation is stale .* on a build that is not the live branch's - Steam's app manifest decides, and appinfo\.vdf only reports which build is live/.test(help)
+      && !/on a build Steam does not list as the live one/.test(help));
+} catch (e) { crashed(e); }
+
 // --- drift: what an acceptance leaves owed ---------------------------------------
 // --accept recorded none of the work list: the next report diffed against the
 // new fingerprint, and the patch's in-game and SHEET items never came back
@@ -24207,7 +24264,7 @@ if (on) try {
     ok('with no libhl64.dll, the newest copy renamed aside is the one judged, and every copy is listed with its date',
       c.loaderDll === false && c.bootDll?.file === 'libhl64.dll.off-build-1' && c.bootDll.installed === false
         && c.parked.map((p) => p.file).join() === 'libhl64.dll.off-build-1,libhl64.dll.pre-august', JSON.stringify(c.parked));
-    ok('...and the line says it is renamed aside, not that it is not there', /renamed aside as libhl64\.dll\.off-build-1 \(2026-10-08\)/.test(cl.text)
+    ok('...and the line says it is renamed aside, not that it is not there', /renamed aside as libhl64\.dll\.off-build-1 \(file dated 2026-10-08\)/.test(cl.text)
       && !/no libhl64\.dll/.test(cl.text) && /cannot boot this build/.test(cl.text), cl.text);
 
     const none = install({ log: STOPPED });
