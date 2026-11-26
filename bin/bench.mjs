@@ -5672,8 +5672,12 @@ const commands = {
             // priced inside it by the one reader of its own (`ccOwn`), not by
             // a window the fight held: said apart, not counted as outside.
             // For a reader that asks for one type, a control of that type.
-            x.own = !!engine.plan.ownCrowdControlOf(String(x.id).split('#')[0],
+            const ownAt = engine.plan.ownCrowdControlOf(String(x.id).split('#')[0],
               { rank, runes: new Set(ev.rotation?.runes ?? []), type: r.ccType ?? null });
+            x.own = !!ownAt;
+            // ...and which steps of it, where only some of its hits land inside
+            // it (Blazing Beam's Blast, by the data's step id): null where all do.
+            x.ownSteps = ownAt instanceof Set ? [...ownAt] : null;
           }
           stateMixes.push({ kind: 'control', id: r.id, name: r.name, ccType: r.ccType, statuses: sts, lines });
         }
@@ -6270,9 +6274,13 @@ f.dim('SKILL'.padEnd(38) + 'STATUS'.padEnd(9) + 'MODEL'.padStart(8) + 'LIVE'.pad
                   + `  on average over that fight, from cold - a window whose hits stood at another count (several cold starts, a long press) reads the difference.\n`
               : m.kind === 'control'
                 ? `  ${m.name} pays only on a target ${m.ccType ? `under a ${m.ccType}` : 'under crowd control'}, and each line it rides is a mix of hits inside one and outside -\n`
-                  + `  model / window: ${m.lines.map((x) => `${x.name} ${x.own ? 'own' : `${+x.under.toFixed(1)} of ${+x.hits.toFixed(1)}`} / `
+                  + `  model / window: ${m.lines.map((x) => `${x.name} ${x.own ? `own${x.ownSteps ? ` (${x.ownSteps.join(', ')})` : ''}` : `${+x.under.toFixed(1)} of ${+x.hits.toFixed(1)}`} / `
                     + (x.window ? `${x.window.under} of ${x.window.hits}` : '-')).join(', ')}\n`
-                  + `  (the model's presses and swings priced inside a control another of its casts landed - 'own': its hits land inside its own;\n`
+                  + `  (the model's presses and swings priced inside a control another of its casts landed - 'own': its hits land inside its own`
+                  + (m.lines.some((x) => x.own && x.ownSteps)
+                    ? `,\n  'own (a step)': only that step's hits do, and the line's other hits stand at whatever control another cast left, not counted here`
+                    : '')
+                  + `;\n`
                   + `  the window's rows on a target wearing ${m.statuses.join(', ') || 'one'}).\n`
                 : `  ${m.name} is priced at ${m.mean.toFixed(1)} of its ${m.cap} stacks, the mean over the model's fight: a hit landed at another count is off by the difference.\n`)).join('')
         : '')

@@ -25360,12 +25360,13 @@ if (on) try {
 // beside Blazing Beam, whose rank-3 Blast lands the slow, where the fight
 // prices each of its presses at the slow standing then. The Warrior's mix
 // above holds Domination alone, which asks for no type, so nothing held this.
-// Held here is only WHICH lines are 'own'. For the beam only the Blast's hits
-// land inside its own slow; its ticks before it stand at whatever other Slow
-// the fight holds then, or none, and 'own' prints no count of them - the
-// ledger's "its hits land inside its own" says more than holds for a control
-// one step of the line lands (open: the count of the line's other hits beside
-// 'own').
+// Held here is WHICH lines are 'own', and of which steps. For the beam only the
+// Blast's hits land inside its own slow; its ticks before it stand at whatever
+// other Slow the fight holds then, or none. The ledger's "its hits land inside
+// its own" said more than holds for a control one step of the line lands, so
+// such a line is printed 'own (Blast)' - the data's step id, the reader's
+// answer - and the legend says only that step's hits do and the line's others
+// are not counted there (open: their count beside it).
 group('verify: a rider that asks for one crowd-control type says \'own\' only of a line that lands that type itself');
 if (on) try {
   const { bootFacts } = await import('../src/capture.mjs');
@@ -25426,10 +25427,22 @@ if (on) try {
   ok('...and a line whose own control is of another type is not: it carries the fight\'s count of the Slow at its hits',
     line(other[0])?.own === false && line(other[0]).hits > 0 && Number.isFinite(line(other[0]).under) && line(other[0]).under <= line(other[0]).hits,
     JSON.stringify(line(other[0])));
-  const printed = bench().stdout.split('\n').find((x) => /^ {2}model \/ window: /.test(x)) ?? '';
+  // Which of its hits: the steps whose Slow the reader says the line's own
+  // hits land inside, or every hit ('*', no step named).
+  const slowOwn = owns(typed[0]).filter((c) => (c.types ?? []).includes('Slow')).map((c) => c.own);
+  const steps = slowOwn.includes('*') ? null : [...new Set(slowOwn)];
+  ok('...and names the steps of it whose hits land inside its own slow: the Blast alone, by the data\'s step id; a line that is not \'own\' names none',
+    JSON.stringify(line(typed[0])?.ownSteps ?? null) === JSON.stringify(steps) && Array.isArray(steps) && steps.length > 0
+      && (line(other[0])?.ownSteps ?? null) === null,
+    JSON.stringify({ want: steps, got: [line(typed[0])?.ownSteps, line(other[0])?.ownSteps] }));
+  const text = bench().stdout;
+  const printed = text.split('\n').find((x) => /^ {2}model \/ window: /.test(x)) ?? '';
   const a = line(typed[0]), b = line(other[0]);
-  ok('...as the ledger prints them', !!a && !!b && printed.includes(`${a.name} own /`) && !printed.includes(`${b.name} own`)
+  ok('...as the ledger prints them', !!a && !!b && printed.includes(`${a.name} own${steps ? ` (${steps.join(', ')})` : ''} /`) && !printed.includes(`${b.name} own`)
     && printed.includes(`${b.name} ${+b.under.toFixed(1)} of ${+b.hits.toFixed(1)}`), printed);
+  ok('...and the legend says that only that step\'s hits land inside it, and the line\'s other hits are not counted there',
+    !steps || /'own': its hits land inside its own,\n {2}'own \(a step\)': only that step's hits do, and the line's other hits stand at whatever control another cast left, not counted here;\n/.test(text),
+    text.split('\n').filter((x) => /'own/.test(x)).join(' | '));
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
