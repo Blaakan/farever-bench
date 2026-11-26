@@ -3504,25 +3504,32 @@ export function describeSteamRecord(s) {
 
 // What says the install did not move under a run: Steam's build, manifest,
 // state flags and pending state, and the size and time of every file a hash
-// of the fingerprint is read from - hlboot.dat (bootSha), res.light.pak
-// (data.cdb) and the other archives the level files are read from (res.pak,
-// res.map.pak, res.levels.pak: sources.mjs prefabRecord), which a patch to
-// the levels alone moves. Taken before the first of them is read and again
-// before anything is written: a report made while Steam rewrites the folder
-// describes no build.
-export const MARKED_FILES = ['hlboot.dat', 'res.light.pak', 'res.pak', 'res.map.pak', 'res.levels.pak'];
+// of the fingerprint is read from - hlboot.dat (bootSha) and every archive
+// in the folder: res.light.pak holds data.cdb, and the level files are read
+// from every *.pak there (sources.mjs readPrefabRows), which a patch to the
+// levels alone moves. The archives are found as that reader finds them, never
+// from a list typed here (the game's loader opens res<N>.pak for as long as
+// one exists, and a patch can ship one more), and the list of their names is
+// a mark of its own (`paks`), so an archive appearing or vanishing is a move.
+// Taken before the first of them is read and again before anything is
+// written: a report made while Steam rewrites the folder describes no build.
 export function installMarks(gameDir, identity = null) {
   const stat = (f) => {
     try { const s = statSync(join(gameDir, f)); return `${s.size}:${Math.round(s.mtimeMs)}`; } catch { return null; }
   };
+  let paks = null;
+  try { paks = readdirSync(gameDir).filter((n) => /\.pak$/i.test(n) && statSync(join(gameDir, n)).isFile()).sort(); } catch { paks = null; }
   const inst = identity?.steam?.installed ?? null;
   return {
     build: inst?.buildid ?? null, manifest: inst?.manifest ?? null, flags: inst?.stateFlags ?? null, pending: !!inst?.updatePending,
-    ...Object.fromEntries(MARKED_FILES.map((f) => [f, stat(f)])),
+    paks: paks ? paks.join('|') : null, 'hlboot.dat': stat('hlboot.dat'),
+    ...Object.fromEntries((paks ?? []).map((f) => [f, stat(f)])),
   };
 }
+// The marks that differ - one only `after` has (an archive that appeared) too.
 export function installMoved(before, after) {
-  return Object.keys(before ?? {}).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after?.[k]));
+  const keys = [...new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])];
+  return keys.filter((k) => JSON.stringify(before?.[k]) !== JSON.stringify(after?.[k]));
 }
 
 // THE INSTALL READ UNDER ITS MARKS: `read()` is called only once the install

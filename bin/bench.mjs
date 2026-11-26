@@ -3699,7 +3699,7 @@ const commands = {
     const bodies = code ? changedBodies(cites.report, code, known) : [];
     const gate = acceptGate({ report: cites.report, codeError, withStale, install: identity, preview, bodies, rereads: worklog.rereads });
     // The gate once more just before anything is written, with what moved in
-    // the install since the report began: Steam's state and the two files.
+    // the install since the report began: Steam's state, hlboot.dat and every archive.
     const finalGate = () => acceptGate({
       report: cites.report, codeError, withStale, install: identity, preview, bodies, rereads: worklog.rereads,
       moved: movedSince(cdb.meta),

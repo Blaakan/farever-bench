@@ -22036,8 +22036,9 @@ if (on) try {
     ok('every reason that holds is given at once', both.ok === false && /preview/.test(both.reason) && /m@2/.test(both.reason), both.reason);
     ok('a caller that passes no install is judged on its citations alone, as before', drift.acceptGate({ report: [] }).ok === true && drift.acceptGate({ report: [] }).recorded === undefined);
 
-    // What moved: Steam's state and the two files every hash is of.
+    // What moved: Steam's state, hlboot.dat and the archives every hash is of.
     writeFileSync(join(preview.game, 'res.levels.pak'), 'levels');
+    writeFileSync(join(preview.game, 'res.light.pak'), 'data');
     const marks = drift.installMarks(preview.game, p);
     utimesSync(join(preview.game, 'hlboot.dat'), new Date('2026-11-24T00:00:00Z'), new Date('2026-11-24T00:00:00Z'));
     ok('the install\'s marks see a rewritten hlboot.dat', drift.installMoved(marks, drift.installMarks(preview.game, p)).join() === 'hlboot.dat'
@@ -22045,7 +22046,7 @@ if (on) try {
     const marks2 = drift.installMarks(preview.game, p);
     writeFileSync(join(preview.game, 'res.levels.pak'), 'levels, patched');
     ok('...and a rewritten level archive - every file a hash of the fingerprint is read from is marked', drift.installMoved(marks2, drift.installMarks(preview.game, p)).join() === 'res.levels.pak'
-      && ['hlboot.dat', 'res.light.pak', 'res.pak', 'res.map.pak', 'res.levels.pak'].every((f) => f in marks2));
+      && ['hlboot.dat', 'res.light.pak', 'res.levels.pak'].every((f) => f in marks2) && marks2.paks === 'res.levels.pak|res.light.pak');
     // The window an --accept is refused for opens before the first read
     // (readUnderMarks, which bench update reads data.cdb through): a file Steam
     // rewrites WHILE the report reads it is seen, and so is one rewritten after
@@ -22210,6 +22211,37 @@ if (on) try {
     check.status === 1 && (here.verdict === 'live' ? !/not the live one/.test(check.stderr) : /not the live one/.test(check.stderr)), check.stderr.trim());
   } finally {
     rmSync(box, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: the install's marks are every archive the folder holds ------------
+// The marks were a typed list of five files, while the level reader opens
+// every *.pak in the folder and the game's loader opens res<N>.pak for as long
+// as one exists: a patch that ships another archive left it unmarked, and one
+// rewritten or added while the report ran was not seen.
+group('drift: the install is marked by hlboot.dat and every archive in its folder, and by their names - an archive the typed list did not know, rewritten, added or gone while the report runs, is a move');
+if (on) try {
+  const g = mkdtempSync(join(tmpdir(), 'bench-marks-'));
+  try {
+    for (const f of ['hlboot.dat', 'res.light.pak', 'res.pak', 'res.map.pak', 'res.levels.pak', 'res1.pak']) writeFileSync(join(g, f), 'x');
+    const at = (f, day) => utimesSync(join(g, f), new Date(day), new Date(day));
+    const m0 = drift.installMarks(g, null);
+    ok('every *.pak in the folder is marked, the one no list named among them, and the list of their names', 'res1.pak' in m0 && m0.paks === 'res.levels.pak|res.light.pak|res.map.pak|res.pak|res1.pak'
+      && typeof m0['hlboot.dat'] === 'string', Object.keys(m0).join());
+    writeFileSync(join(g, 'res1.pak'), 'rewritten by Steam while the report read it');
+    ok('a fifth archive rewritten while the report runs is a move', drift.installMoved(m0, drift.installMarks(g, null)).join() === 'res1.pak');
+    const m1 = drift.installMarks(g, null);
+    writeFileSync(join(g, 'res2.pak'), 'an archive that appeared mid-run');
+    at('res2.pak', '2026-12-01T00:00:00Z');
+    ok('...an archive that appears is a move, named', drift.installMoved(m1, drift.installMarks(g, null)).sort().join() === 'paks,res2.pak');
+    const m2 = drift.installMarks(g, null);
+    rmSync(join(g, 'res.pak'));
+    ok('...and so is one that is gone', drift.installMoved(m2, drift.installMarks(g, null)).sort().join() === 'paks,res.pak');
+    const m3 = drift.installMarks(g, null);
+    ok('...while a folder nothing touched has not moved, and a file that is no archive is no mark', (() => { writeFileSync(join(g, 'notes.txt'), 'not an archive'); return drift.installMoved(m3, drift.installMarks(g, null)).length === 0; })()
+      && !('notes.txt' in drift.installMarks(g, null)));
+  } finally {
+    rmSync(g, { recursive: true, force: true });
   }
 } catch (e) { crashed(e); }
 
