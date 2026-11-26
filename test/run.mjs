@@ -23754,6 +23754,37 @@ if (on) try {
   rmSync(tmp, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
+// --- drift: the classes the model cites are the model's -------------------------
+// src/drift.mjs cites how the client writes game.log's branch and realm lines
+// ($Main, steam.$Api, lib.$Network): the provenance of a reading, no formula.
+// Counted with the model's, they put the lib and steam packages in the code
+// record, and every change to those classes' methods would have come back as
+// a code-class-changed model item from the next acceptance on.
+group('drift: the classes the code record keeps are those the model cites - what the patch-day pipeline cites of the client\'s machinery, and nothing else does, enrols no package');
+if (on) try {
+  const code = { fnNames: new Map([
+    [1, 'ent.Unit.applyDamage'], [2, 'ent.Unit.addStatus'], [3, 'ent.GameObject.getDamageRatio'],
+    [4, '$Main.get_steamBetaName'], [5, '$Main.getServerBranch'], [6, 'steam.$Api.getCurrentBetaName'], [7, 'steam.$Api.init'],
+    [8, 'lib.$Network.setRealmId'], [9, 'lib.$Network.connect'], [10, 'lib.Pool.take'],
+  ]) };
+  const rec = (qualified) => ({ findex: 1, qualified, ops: 3, shape: 'x' });
+  const resolved = {
+    'applyDamage@1': rec('ent.Unit.applyDamage'), '$Main.get_steamBetaName@4': rec('$Main.get_steamBetaName'), 'steam.$Api.getCurrentBetaName@6': rec('steam.$Api.getCurrentBetaName'),
+    'lib.$Network.setRealmId@8': rec('lib.$Network.setRealmId'), 'Pool.take@10': rec('lib.Pool.take'),
+  };
+  const site = (name, cached, files) => ({ name, cached, in: files });
+  const report = [site('applyDamage', 1, ['src/damage.mjs']), site('$Main.get_steamBetaName', 4, ['src/drift.mjs']), site('steam.$Api.getCurrentBetaName', 6, ['src/drift.mjs']),
+    site('lib.$Network.setRealmId', 8, ['src/drift.mjs']), site('Pool.take', 10, ['src/drift.mjs', 'src/engine.mjs'])];
+  const all = drift.classesOf(code, resolved);
+  const model = drift.classesOf(code, drift.modelCitations(resolved, report));
+  ok('premise: counted whole, the pipeline\'s own citations enrol their packages and classes', all.packages.includes('steam') && all.packages.includes('lib') && '$Main' in all.methods,
+    JSON.stringify(all.packages));
+  ok('what src/drift.mjs alone cites of the client\'s machinery enrols no package and no class; a citation the model makes too keeps its own',
+    !model.packages.includes('steam') && !('$Main' in model.methods) && !('lib.$Network' in model.methods) && !('steam.$Api' in model.classes)
+      && model.packages.join() === 'ent,lib' && 'lib.Pool' in model.methods && 'ent.Unit' in model.methods, JSON.stringify(model));
+  ok('...and every citation stays in the record the gate reads', Object.keys(resolved).length === 5 && Object.keys(drift.modelCitations(resolved, report)).join() === 'applyDamage@1,Pool.take@10');
+} catch (e) { crashed(e); }
+
 // --- drift: an acceptance keeps the rows it replaces --------------------------------
 // Each --accept overwrote .cache/accepted-rows.json.gz, and with it the only copy
 // of the previous build's rows: build 25959898 has no custody copy, so once its

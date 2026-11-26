@@ -361,7 +361,8 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
   const prefabs = prefabRecord(cdb);
   if (prefabs) out.prefabs = prefabs;
   if (code && srcDir) {
-    out.citations = resolveCitations(code, srcDir, { known, deferred: prev?.staleCitations ?? null }).resolved;
+    const cited = resolveCitations(code, srcDir, { known, deferred: prev?.staleCitations ?? null });
+    out.citations = cited.resolved;
     // A STUB carries its annotation forward: when this tool first saw the
     // body gone, and the last accepted build that still recorded one. That
     // record is what lets --accept pass with a citation nobody can re-read,
@@ -378,9 +379,24 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
         bodyLast: bodyOps !== undefined ? { at: prev?.at ?? null, ops: bodyOps } : null,
       };
     }
-    out.code = classesOf(code, out.citations);
+    out.code = classesOf(code, modelCitations(out.citations, cited.report));
   }
   return out;
+}
+
+// THE CITATIONS THE MODEL STANDS ON, for classesOf: every one but those that
+// this file states and nothing else does. src/drift.mjs is the patch-day
+// pipeline, and what it cites is the client's own machinery - how game.log's
+// branch and realm lines are written (readClientLog) - the provenance of a
+// reading, not a formula. Counted, they made $Main, lib.$Network and
+// steam.$Api classes the model cites and put the lib and steam packages in
+// the record, so every change to their method sets would have come back as a
+// code-class-changed model item. They are still citations: the gate resolves
+// them, and the fingerprint records them.
+const PIPELINE_SOURCE = 'src/drift.mjs';
+export function modelCitations(resolved, report) {
+  const own = new Set((report ?? []).filter((c) => Array.isArray(c.in) && c.in.length && c.in.every((f) => f === PIPELINE_SOURCE)).map((c) => `${c.name}@${c.cached}`));
+  return Object.fromEntries(Object.entries(resolved ?? {}).filter(([k]) => !own.has(k)));
 }
 
 // The stored side of a diff taken --against an older copy of the data. Such a
