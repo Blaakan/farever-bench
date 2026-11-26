@@ -13712,6 +13712,27 @@ if (on) try {
     /whose give-back cannot come out either way/.test(backs?.why ?? ''));
 } catch (e) { crashed(e); }
 
+// That last sentence covers a give-back behind a crit of the cast, and no
+// other: one on a magic crit is rolled whatever the sheet's crit chance (its
+// chance is each hit's own, and a forced crit makes it certain at a sheet
+// chance of 0), and a status's rider at a chance of 0 is rolled as well. And
+// one shape is rolled by neither the timelines nor the rolled fights - a
+// passive's own cooldown a critical swing shortens, taken off at the crit
+// chance on every swing - which the entry names, by its passive's name in the
+// data, so its opening does not read as covering it.
+group('the audit says the played-once rule is a crit of the cast\'s, and names the swing crit relief nothing rolls');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const backs = eng.audit.find((a) => /^a cooldown handed back at a chance is rolled over/.test(a.what));
+  const why = backs?.why ?? '';
+  ok('the played-once rule is said of a give-back that rides a crit of the cast', /cannot come out either way because it rides a crit of the cast \(`critGated`\)/.test(why), why.slice(0, 200));
+  ok('...a magic crit\'s is rolled whatever the crit chance, and a status\'s at a chance of 0 too',
+    /handed back on a magic crit is played over the timelines whatever the sheet's crit chance/.test(why) && /a status hands back at a chance of 0/.test(why));
+  const relief = eng.cdb.byId('skill').get('GA_Demon_Passive')?.texts?.name;
+  ok('the swing crit relief is named as rolled by neither, by its passive\'s name in the data',
+    /NOT ROLLED, by the timelines or by the rolled fights/.test(why) && /`gateRelief\.perCrit`/.test(why) && !!relief && why.includes(relief), String(relief));
+} catch (e) { crashed(e); }
+
 // --- ...and how many, on the command line ------------------------------------
 // How many timelines a give-back is rolled over is the user's to set, and a
 // result has to say what it was played at: --give-back-fights, saved with the

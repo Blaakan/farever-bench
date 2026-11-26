@@ -7450,8 +7450,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'in each K-th of the unit, each timeline alone a run of independent rolls (sim.mjs `giveBackDie`), ' +
            'off streams seeded by what the give-back is and the fight\'s seed, so two builds compared at one ' +
            'count are dealt the same rolls. A build that holds none is played once, as before, and so is one ' +
-           'whose give-back cannot come out either way: one behind a crit fires at its chance x the crit ' +
-           'chance, never at a crit chance of 0 and every time at 1 behind a chance of 1. MEASURED on build 26790459 against ' +
+           'whose give-back cannot come out either way because it rides a crit of the cast (`critGated`): it ' +
+           'fires at its chance x the crit chance, never at a crit chance of 0 and every time at 1 behind a ' +
+           'chance of 1. One ' +
+           'handed back on a magic crit is played over the timelines whatever the sheet\'s crit chance, because ' +
+           'its chance is each hit\'s own (a forced crit makes it certain at a sheet crit chance of 0), and so is ' +
+           'one a status hands back at a chance of 0; neither moves a number, they cost the timelines. NOT ' +
+           'ROLLED, by the timelines or by the rolled fights: a passive\'s own cooldown a critical swing ' +
+           'shortens (`gateRelief.perCrit`, Resilience of the Unkillable Demon King) is taken off at the ' +
+           'swing\'s crit chance on every swing in both, a fraction each time, so --fights <n> cannot show what ' +
+           'that costs. MEASURED on build 26790459 against ' +
            'the bench\'s own 200 rolled fights, on the default search builds of the merged October wave ' +
            '(named boss, rank 3, 200 s, 8 timelines): at 60 frames a second the Mage read 905.3 and reads ' +
            '880.8 (rolled 879.5), the Priest 1,092.4 and 1,062.8 (1,059.4), the Warrior 1,551.9 and 1,436.8 ' +

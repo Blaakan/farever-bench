@@ -5696,10 +5696,12 @@ function runFight(spec) {
   // timelines (the die stratifies them, `giveBackDie`), and what they cost
   // is a play of the fight each - both measured in the audit's entry.
   // A give-back is such a roll only where it can come out either way: one
-  // behind a crit is rolled at its chance x the fight's crit chance (the `q`
-  // the cast's hook fires it at), so at a crit chance of 0 it never fires,
-  // and at 1 behind a chance of 1 it fires every time - the timelines would
-  // be copies of the one fight, and it is played once.
+  // behind a crit of the cast (`critGated`) is rolled at its chance x the
+  // fight's crit chance (the `q` the cast's hook fires it at), so at a crit
+  // chance of 0 it never fires, and at 1 behind a chance of 1 it fires every
+  // time - the timelines would be copies of the one fight, and it is played
+  // once. One on a magic crit stays rolled: its chance is each hit's own
+  // (`pLocal`), which a forced crit makes 1 at a sheet crit chance of 0.
   const rolledFights = Math.max(1, fights | 0);
   const rand = rolledFights > 1 ? rng(seed) : null;
   const backChance = (mu) => mu.chance * (mu.critGated ? critChance : 1);
