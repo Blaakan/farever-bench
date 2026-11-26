@@ -112,6 +112,18 @@ export const SKILL_ALIAS = /\b(?:var|final)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*S
 // skill applied it in 360 rows of 360 (the weapon passive's applications and
 // this one's are one id in the log).
 export const SELF_TARGETS = new Set(['owner', 'ownerHero', 'skill.owner', 'hit.source', 'this.owner', 'dmg.source', 'ctx.source', 'self']);
+// A status call ON THE OWNER, in both spellings the scripts write it: the
+// script's own function with the owner first - `addStatus(owner, X)`, the
+// owner by any name above - or the owner's own method, `owner.addStatus(X)`
+// or `ownerHero?.addStatus(X)` (Spear_Goo_Combo and
+// Daggers_DuplicatePoison_ComboAttack lay their statuses that way, and every
+// script asks `owner.getStatusCount(X)` beside `getStatusCount(owner, X)`).
+// A regex source for the call up to its status argument; whatever follows
+// that argument is the caller's to read. (The method's later arguments are
+// not the function's: `owner.addStatus(Skill.Stun, 1, ...)` in
+// Bow_BigGame_Skill1_Status.)
+const SELF_ALT = [...SELF_TARGETS].map((t) => t.replace(/\./g, '\\.')).join('|');
+export const selfCall = (fn) => String.raw`(?:(?<![\w.])${fn}\s*\(\s*(?:${SELF_ALT})\s*,|(?<![\w.])(?:${SELF_ALT})\s*\??\.\s*${fn}\s*\()\s*`;
 // The thing you just hit. Everything NOT in this set and not in SELF_TARGETS
 // is a third party - an ally, a party member, a summoned pet, usually bound to
 // a lambda parameter - and a Buff handed to one of those is not YOUR buff.
@@ -11226,13 +11238,18 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * READ BY WHAT IT SAYS, NOT HOW IT IS SPELLED: the counter by its id or the
    * script's own name for it, the spend with its count written or not
    * (SkillScript.consumeStatus@7108 ops 0-1 take a count left out as 1), the
-   * hand-over as an `if` or a `? :`, and the loop's bound as `vars.X`,
-   * `round(vars.X)`, `Math.round(vars.X)`, a literal or a local set to one of
-   * those (`loopsAround`). A parent that does not lay a counter its sub-skill
-   * spends is not this shape and returns nothing (Expulse's recast spends a
-   * charge another skill lays); one that does and is written in a way this
-   * does not follow returns `{ skill, counter, uses: null, unread }` - said by
-   * `resolve`, never counted as one in silence.
+   * hand-over as an `if` or a `? :`, the stack laid and the hand-over asked
+   * on the owner by any of its names or through its own method
+   * (`addStatus(ownerHero, Counter)`, `owner.addStatus(Counter)`:
+   * `selfCall`), and the loop's bound as `vars.X`, `round(vars.X)`,
+   * `Math.round(vars.X)`, a literal or a local set to one of those
+   * (`loopsAround`). A parent that neither lays a counter its sub-skill
+   * spends nor hands its key over on one is not this shape and returns
+   * nothing (Expulse's recast spends a charge another skill lays, and its
+   * parent hands over on a status of its own); one that does and is written
+   * in a way this does not follow - the hand-over on the counter read and no
+   * call that lays it, among them - returns `{ skill, counter, uses: null,
+   * unread }` - said by `resolve`, never counted as one in silence.
    */
   function recastUsesOf(parentId, rank = 1, runes = null) {
     const s = skills.get(parentId);
@@ -11257,9 +11274,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const sb = liveScript(skills.get(sub)?.script ?? '');
       // The parent hands its key over to the sub-skill while a status of its
       // owner stands: `return Skill.<sub>`, or `return <test> ? Skill.<sub> :
-      // ...`, beside `hasStatus(owner, <it>)`.
+      // ...`, beside `hasStatus(owner, <it>)` (or `owner.hasStatus(<it>)`,
+      // the owner by any of its names).
       const handsOver = (id) => new RegExp(`\\breturn\\s+(?:[^;{}?]*\\?\\s*)?${namesIn(body, sub)}\\b`).test(body)
-        && new RegExp(`hasStatus\\s*\\(\\s*owner\\s*,\\s*${namesIn(body, id)}\\s*\\)`).test(body);
+        && new RegExp(`${selfCall('hasStatus')}${namesIn(body, id)}\\s*\\)`).test(body);
       // The counter a use spends, and how many stacks it spends.
       let counter = null, each = null;
       for (const cm of sb.matchAll(/consumeStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*(?:,\s*((?:[^()]|\([^()]*\))*?)\s*)?\)/g)) {
@@ -11273,7 +11291,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // prices as one whatever its spend: Snow Dance hands Crescent_Dance_
       // Skill1_Recast_1 over on one Recast1_Proc that the recast removes.)
       if (!counter) {
-        for (const am of body.matchAll(/addStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*[,)]/g)) {
+        for (const am of body.matchAll(new RegExp(`${selfCall('addStatus')}(?:Skill\\.)?(\\w+)\\s*[,)]`, 'g'))) {
           const id = idIn(body, am[1]);
           const lp = loopsAround(body, am.index, varsOf(parentId, rank, runes));
           if (skills.get(id)?.props?.status && (lp.unread || lp.count > 1) && handsOver(id)
@@ -11282,13 +11300,19 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
       if (!counter) continue;
       const nm = namesIn(body, counter);
-      // The parent lays it on its owner when pressed. One that does not is
-      // not this shape.
-      const sites = [...body.matchAll(new RegExp(`addStatus\\s*\\(\\s*owner\\s*,\\s*${nm}\\s*([,)])`, 'g'))];
-      if (!sites.length) continue;
+      const unread = (why) => out.push({ skill: sub, counter, uses: null, throwStep: null, unread: why });
+      // The parent lays it on its owner when pressed, the owner by any of its
+      // names or through its own method. One that neither lays it nor hands
+      // its key over on it is not this shape; one that hands over on it and
+      // lays it in no call read here is, and that is said - a press priced at
+      // one use in silence was how `owner.addStatus(Counter)` read.
+      const sites = [...body.matchAll(new RegExp(`${selfCall('addStatus')}${nm}\\s*([,)])`, 'g'))];
+      if (!sites.length) {
+        if (handsOver(counter)) unread('a press lays it in a shape this reader does not follow');
+        continue;
+      }
       const [site] = sites;
       // From here the row is this shape, and what is not read is said.
-      const unread = (why) => out.push({ skill: sub, counter, uses: null, throwStep: null, unread: why });
       if (each == null) { unread(`what a use spends of it is written in a shape this reader does not follow (consumeStatus(owner, ${counter}), one stack)`); continue; }
       if (each !== '1') { unread(`each use spends ${each} stacks of it, a count this reader does not take`); continue; }
       if (!handsOver(counter)) { unread('the hand-over of the key to it is written in a shape this reader does not follow'); continue; }

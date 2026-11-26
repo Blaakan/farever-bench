@@ -3326,8 +3326,14 @@ if (on) try {
   const LOOP = /for\s*\(\s*(\w+)\s+in\s+0\s*\.\.\.\s*round\s*\(\s*vars\.(\w+)\s*\)\s*\)\s*\{/;
   const SPEND = /consumeStatus\s*\(\s*owner\s*,\s*([^,()]+?)\s*\)/;
   const HAND = /if\s*\(\s*recast\(\)\s*\)\s*\{\s*return\s+(Skill\.\w+)\s*;\s*\}\s*return\s+null\s*;/;
-  ok('premise: the shipped loop, spend and hand-over are the spellings rewritten below',
-    LOOP.test(prow.script) && SPEND.test(base.cdb.byId('skill').get(subId).script) && HAND.test(prow.script));
+  // (The stack is laid on the owner by the script's function; the game's
+  // scripts also lay a status of their own through the owner's method -
+  // `owner.addStatus(X)` - and name the owner `ownerHero`.)
+  const LAY = /addStatus\s*\(\s*owner\s*,\s*(\w+)\s*\)\s*;/;
+  const ONPROC = /function\s+onProc\s*\(\s*\w*\s*\)\s*\{/;
+  ok('premise: the shipped loop, spend, hand-over and stack are the spellings rewritten below',
+    LOOP.test(prow.script) && SPEND.test(base.cdb.byId('skill').get(subId).script) && HAND.test(prow.script)
+      && LAY.test(prow.script) && ONPROC.test(prow.script));
   const respell = (edits) => {
     const e = createEngine({ quiet: true });
     for (const [id, f] of Object.entries(edits)) {
@@ -3363,6 +3369,8 @@ if (on) try {
     'a note between the hooks': { [PARENT]: (s) => s.replace(/function\s+onHit\s*\(/, (h) => `// one roll on each fang that lands, from rank 3, where it lands\n// (a note, as the game's own scripts carry them)\n${h}`) },
     'the spend\'s count of one written out': { [subId]: (s) => s.replace(SPEND, 'consumeStatus(owner, $1, 1)') },
     'the hand-over as a `? :`': { [PARENT]: (s) => s.replace(HAND, 'return recast() ? $1 : null;') },
+    'the stack laid through the owner\'s own method': { [PARENT]: (s) => s.replace(LAY, 'owner.addStatus($1);') },
+    'the stack laid on ownerHero': { [PARENT]: (s) => s.replace(LAY, 'addStatus(ownerHero, $1);') },
   };
   for (const [name, edits] of Object.entries(same)) {
     const r = respell(edits);
@@ -3380,6 +3388,7 @@ if (on) try {
     'a spend of two stacks a use': { [subId]: (s) => s.replace(SPEND, 'consumeStatus(owner, $1, 2)') },
     'a spend through a call this does not read': { [subId]: (s) => s.replace(SPEND, 'spendOne(owner, $1)') },
     'a hand-over this does not follow': { [PARENT]: (s) => 'var SHOOTS = [Skill.' + subId + '];\n' + s.replace(HAND, 'if (recast()) {\n\t\treturn SHOOTS[0];\n\t}\n\treturn null;') },
+    'the stack laid on a local the script binds to the owner': { [PARENT]: (s) => s.replace(ONPROC, (h) => `${h}\n\tvar me = owner;`).replace(LAY, 'addStatus(me, $1);') },
   };
   for (const [name, edits] of Object.entries(notRead)) {
     const r = respell(edits);
