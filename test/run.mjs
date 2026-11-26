@@ -23391,9 +23391,9 @@ if (on) try {
 
   // Combat gear worn in a slot ("^") that an open merchant sells now and no
   // open merchant sold before: in-game, one item per merchant by name -
-  // never for an offer priced in a premium currency ("!"). Sold before is
-  // any price but a premium one: "^", or "^?" (a currency nobody could
-  // budget still sold the piece).
+  // never for an offer priced in a premium currency ("!"). Sold before is an
+  // offer a plan could pay for then: "^" - or "^?" while the stored premium
+  // read named nothing (the premium group holds the rest).
   const openKey = (A, k) => /^(Release|\(none\))$/.test(A.gates[k] ?? '');
   const worn = (v) => /^[0-9a-f]{12}\^\??(\||$)/.test(v);
   const buyableNow = new Set(Object.entries(real.merchants).filter(([k]) => openKey(real, k))
@@ -23891,8 +23891,8 @@ if (on) try {
 // restructures the cash shop loses that read, and with it the one mark that
 // keeps money out of a plan. So the stored record's premium currency stays
 // premium, a read that names nothing holds every buy item back, and gear is a
-// buy item only in currencies earned on both sides - a new or changed one is
-// model work first.
+// buy item only in currencies a plan may spend now - a new or changed one is
+// model work, named in the buy item as the step that comes first.
 group('drift: the premium currency stays premium when the read that marks it is lost, and gear is a buy item only in currencies a plan may spend');
 if (on) try {
   const { acquisitionPrintOf, acquisitionRecord, acquisitionPrint, readCodeLiterals } = await import('../src/sources.mjs');
@@ -23950,13 +23950,18 @@ if (on) try {
     const d3 = diffOf(real, nw);
     ok('gear for a new currency with no wallet: no buy item, and the currency is model work', buys(d3).length === 0
       && d3.work.some((w) => w.kind === 'acquisition-currency-added' && w.id === noWallet && w.needs === 'model'), `${noWallet}: ${JSON.stringify(kinds(d3))}`);
-    // ...and one that gains a wallet: earned now, not before - model first.
+    // ...and one that gains a wallet: earned now, not before. The gear is
+    // payable now and was not then, so it is a buy item - and the currency's
+    // own item (model) is the step that comes first, each text naming the other.
     const walleted = copy(nw);
     walleted.currencies[noWallet] = 'earned';
     walleted.merchants['element:SynthArmourer'][piece] = `aaaaaaaaaaaa^|${noWallet}`;
     const d3b = diffOf(nw, walleted);
-    ok('...and gear for a currency earned now and not before: no buy item, the currency is model work', buys(d3b).length === 0
-      && d3b.work.some((w) => w.kind === 'acquisition-currency-changed' && w.id === noWallet && w.needs === 'model'), JSON.stringify(kinds(d3b)));
+    ok('...and gear for a currency earned now and not before: one buy item naming the currency\'s own model item as the step that comes first, and that item names the gear',
+      buys(d3b).length === 1 && buys(d3b)[0].requires?.some((r) => r.kind === 'acquisition-currency-changed' && r.id === noWallet)
+        && buys(d3b)[0].why.includes(`its own item comes first (acquisition-currency-changed ${noWallet})`)
+        && d3b.work.some((w) => w.kind === 'acquisition-currency-changed' && w.id === noWallet && w.needs === 'model' && /gear is on sale in it: Synthetic armourer/.test(w.why)),
+      JSON.stringify(d3b.work.map((w) => [w.kind, w.id, w.why.slice(0, 160)])));
     // The control: gear for a currency earned on both sides.
     const d4 = diffOf(real, selling(real, `aaaaaaaaaaaa^|${E}`));
     ok('the control: gear for a currency earned on both sides is one in-game buy item', buys(d4).length === 1 && buys(d4)[0].kind === 'acquisition-gear-buyable',
@@ -24010,6 +24015,69 @@ if (on) try {
         JSON.stringify(rec.currencies.map((c) => [c.id, c.earned, c.premium, c.spendable])));
     }
   }
+} catch (e) { crashed(e); }
+
+// GEAR ON SALE FOR A NEW CURRENCY - the update's purchase system may well pay in
+// one: buyability is decided on the new side (open, worn, every currency of the
+// price spendable now), the currency's own model item is named as the step that
+// comes first (and names the gear), and an offer counts as sold before only when
+// a plan could pay for it then. Synthetic prints, so it holds on any install.
+group('drift: gear sold for a currency new on this build is an in-game buy item that names the currency\'s own item as its first step, and sold before means payable then');
+if (on) try {
+  const { diffAcquisition } = drift;
+  const base = {
+    v: 3, read: { levels: true, code: true }, premiumRead: true, server: 'live', shapes: {}, offerColumns: {},
+    merchants: { 'element:SynthSmith': { Synth_Sword: 'aaaaaaaaaaaa^|Gold' } }, gates: { 'element:SynthSmith': 'Release' },
+    names: { 'element:SynthSmith': 'Synthetic smith' }, currencies: { Gold: 'earned', ShopCurrency: 'premium' },
+    items: { 'live|-|any|loot,shop': 'Synth_Axe Synth_Mace Synth_Sword' },
+  };
+  const copy = (p) => JSON.parse(JSON.stringify(p));
+  // A new open merchant selling two worn pieces no open merchant sold, at `value`.
+  const vendor = (p, value, currencies = {}) => {
+    const n = copy(p);
+    n.merchants['element:SynthGearVendor'] = { Synth_Axe: value, Synth_Mace: value };
+    n.gates['element:SynthGearVendor'] = 'Release';
+    n.names['element:SynthGearVendor'] = 'Synthetic gear vendor';
+    Object.assign(n.currencies, currencies);
+    return n;
+  };
+  const buys = (d) => d.work.filter((w) => w.kind === 'acquisition-gear-buyable');
+  const said = (d) => JSON.stringify(d.work.map((w) => [w.needs, w.kind, w.id, w.requires ?? null]));
+  // In a currency new on this build, with a wallet (earned) and spendable.
+  const marked = vendor(base, 'bbbbbbbbbbbb^|GearMark', { GearMark: 'earned' });
+  const d1 = diffAcquisition(base, marked);
+  const b1 = buys(d1)[0], c1 = d1.work.find((w) => w.kind === 'acquisition-currency-added' && w.id === 'GearMark');
+  ok('gear for a currency new on this build, earned and spendable: ONE in-game buy item, naming the currency\'s own item as the step that comes first',
+    buys(d1).length === 1 && b1.needs === 'in-game' && b1.id === 'Synthetic gear vendor' && /now sells 2 pieces of combat gear \(Synth_Axe, Synth_Mace\) for GearMark/.test(b1.why)
+      && b1.why.includes('its own item comes first (acquisition-currency-added GearMark)') && JSON.stringify(b1.requires) === '[{"kind":"acquisition-currency-added","id":"GearMark"}]', said(d1));
+  ok('...and the currency\'s own item is model work that says gear is on sale in it, and that the buy waits on it',
+    c1?.needs === 'model' && /gear is on sale in it: Synthetic gear vendor sells 2 pieces of combat gear for it \(acquisition-gear-buyable Synthetic gear vendor\), which waits on this/.test(c1.why), c1?.why);
+  // The update after an --accept recorded it: sold before - no buy item again.
+  ok('...and on the update after an --accept recorded it, no buy item: it was payable then', buys(diffAcquisition(marked, marked)).length === 0);
+  // The control: an earned currency on both sides - a buy item with no first step.
+  const gold = diffAcquisition(base, vendor(base, 'cccccccccccc^|Gold'));
+  ok('the control: gear for a currency earned on both sides is one buy item with no first step', buys(gold).length === 1 && !buys(gold)[0].requires
+    && !/comes first/.test(buys(gold)[0].why), said(gold));
+  // SOLD BEFORE is payable then. A price no plan could pay ("^?": a currency
+  // with no wallet) did not sell the piece to a plan; one that becomes
+  // payable is new. But while the stored premium read named nothing, every
+  // offer was "?" - payable or not - and a read regained makes nothing new.
+  const unpayable = vendor(base, 'dddddddddddd^?|Token', { Token: 'other' });
+  const payable = vendor(base, 'dddddddddddd^|Token', { Token: 'earned' });
+  const d4 = diffAcquisition(unpayable, payable);
+  ok('gear that was on sale for a currency nobody could budget, and is payable now: a buy item, its currency\'s item first',
+    buys(d4).length === 1 && buys(d4)[0].requires?.[0]?.kind === 'acquisition-currency-changed' && buys(d4)[0].requires[0].id === 'Token', said(d4));
+  const readless = copy(unpayable);
+  readless.premiumRead = false;
+  readless.merchants['element:SynthSmith'].Synth_Sword = 'aaaaaaaaaaaa^?|Gold';
+  readless.currencies = { Gold: 'other', Token: 'other' };
+  const d5 = diffAcquisition(readless, payable);
+  ok('...but not when the stored premium read named nothing: what open merchants sold then is not new', buys(d5).length === 0, said(d5));
+  // The premium currency stays premium: gear priced in it is never a buy
+  // item, whatever this side marks it.
+  const cash = vendor(base, 'eeeeeeeeeeee^|ShopCurrency', { ShopCurrency: 'earned', NewCash: 'premium' });
+  ok('gear priced in the stored record\'s premium currency is never a buy item, whatever this side calls it', buys(diffAcquisition(base, cash)).length === 0,
+    said(diffAcquisition(base, cash)));
 } catch (e) { crashed(e); }
 
 // --- drift: the capture line reads evidence -------------------------------------

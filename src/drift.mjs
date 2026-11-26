@@ -1669,9 +1669,12 @@ export function diffPrefabs(oldRec, newRec) {
 //   lines did not                              sell price, a row level or a
 //                                              gate moved under it
 //   combat gear worn in a slot that an open    in-game: buy one, log its
-//   merchant sells now and no open merchant    snap_gear (the level a bought
-//   sold before                                piece arrives at is read, not
-//                                              yet seen)
+//   merchant sells now, paid in currencies     snap_gear (the level a bought
+//   spendable now, and that no open merchant   piece arrives at is read, not
+//   sold before at a price a plan could pay    yet seen) - a currency new as
+//                                              earned is its own model item,
+//                                              named as the step that comes
+//                                              first
 //   stat-bearing rows whose state, floor or    model when the state, floor or
 //   source kinds moved, grouped by the move     ceiling moved; a note when only
 //                                              the kinds did
@@ -1945,26 +1948,30 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
     // nothing new, and a gate that opens does. Only an offer of a piece worn
     // in a slot counts (sources.mjs acquisitionPrint's "^": snap_gear shows
     // it at the level and rarity it arrived at - an augment is socketed, and
-    // snap_socket names it with neither), and only one a planner may pay
-    // for: never one marked "!" (premium: bought with money) or "?" (a
+    // snap_socket names it with neither), and only one a planner may pay for
+    // NOW: never one marked "!" (premium: bought with money) or "?" (a
     // currency with no wallet in the data, or any while the premium read
-    // names nothing), and only in currencies earned on BOTH sides - a new or
-    // changed currency is model work first (the currency items above). None
-    // at all while the premium read names no currency.
+    // names nothing) - "^" alone is open, worn, and paid only in currencies
+    // spendable on this side. A currency the stored record did not have as
+    // earned (a new one, or one that gained a wallet) is its own model item
+    // above, and the buy item names it as the step that comes first. None at
+    // all while the premium read names no currency.
     const isOpen = (A, k) => /^(Release|\(none\))$/.test(A.gates?.[k] ?? '');
     // An offer in the print: "<hash><marks>|<currencies>".
     const offerOf = (v) => {
       const [h, paid = ''] = String(v).split('|');
       return { marks: h.slice(12), paid: paid ? paid.split('+') : [] };
     };
-    const worn = (v) => offerOf(v).marks === '^';
-    const earnedBoth = (v) => offerOf(v).paid.every((c) => oldA.currencies?.[c] === 'earned' && newA.currencies?.[c] === 'earned');
+    // ...and never in a currency the stored record had as premium: it stays
+    // premium (premiumLost above), whatever this side marks it.
+    const worn = (v) => offerOf(v).marks === '^' && !offerOf(v).paid.some((c) => premiumLost.includes(c) || oldA.currencies?.[c] === 'premium');
     // What was sold before: every offer of a worn piece an open merchant made
-    // that was not premium-priced - "^", and "^?" too. A price nobody could
-    // budget then (a currency with no wallet, or every one while the stored
-    // premium read named nothing) still sold the piece, so a read regained,
-    // or a wallet gained, makes none of it new.
-    const soldBefore = (v) => /^\^\??$/.test(offerOf(v).marks);
+    // that a planner could pay for THEN - "^". And "^?" only when the stored
+    // premium read named nothing: that marked every offer "?", spendable or
+    // not, so what open merchants sold then they sold all the same, and a read
+    // regained makes none of it new. Otherwise "^?" was a price nobody could
+    // budget (a currency with no wallet), and gear that becomes payable is new.
+    const soldBefore = (v) => offerOf(v).marks === '^' || (offerOf(v).marks === '^?' && oldA.premiumRead === false);
     const before = new Set();
     for (const [k, offers] of Object.entries(oldA.merchants ?? {})) {
       if (isOpen(oldA, k)) for (const [id, v] of Object.entries(offers)) if (soldBefore(v)) before.add(id.replace(/#\d+$/, ''));
@@ -1972,17 +1979,32 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
     const buyable = new Map();
     for (const k of newA.premiumRead === false ? [] : Object.keys(newA.merchants ?? {})) {
       if (!isOpen(newA, k)) continue;
-      const fresh = Object.entries(newA.merchants[k]).filter(([, v]) => worn(v) && earnedBoth(v))
-        .map(([id]) => id.replace(/#\d+$/, '')).filter((id) => gear.has(id) && !before.has(id));
+      const fresh = Object.entries(newA.merchants[k]).filter(([id, v]) => worn(v) && gear.has(id.replace(/#\d+$/, '')) && !before.has(id.replace(/#\d+$/, '')));
       if (!fresh.length) continue;
       const who = newA.names?.[k] ?? k;
-      const g = buyable.get(who) ?? buyable.set(who, { keys: [], ids: new Set() }).get(who);
+      const g = buyable.get(who) ?? buyable.set(who, { keys: [], ids: new Set(), first: new Set() }).get(who);
       g.keys.push(k);
-      for (const id of fresh) g.ids.add(id);
+      for (const [id, v] of fresh) {
+        g.ids.add(id.replace(/#\d+$/, ''));
+        // A currency not earned on the stored side: its item comes first.
+        for (const c of offerOf(v).paid) if (oldA.currencies?.[c] !== 'earned') g.first.add(c);
+      }
     }
+    // The currency items a buy waits on, by currency: the one above that says
+    // offers ask for it now (new, or changed to earned).
+    const currencyItem = (c) => out.work.find((w) => (w.kind === 'acquisition-currency-added' || w.kind === 'acquisition-currency-changed') && w.id === c);
     for (const [who, g] of buyable) {
-      work('acquisition-gear-buyable', who, 'in-game', `${who} (${g.keys.join(', ')}) now sells ${g.ids.size} piece${g.ids.size === 1 ? '' : 's'} of combat gear (${list([...g.ids].sort())}): `
-        + 'buy one and log its snap_gear - the level and rarity a bought piece arrives at are read off the client\'s copy of the purchase (ent.Element.getBuyTransaction: the row\'s level when it has one, and for a row with none whatever level the server gives it), and no log has shown one yet. `bench shops` prints the price and the level');
+      const first = [...g.first].sort();
+      const requires = first.map((c) => ({ kind: currencyItem(c)?.kind ?? 'acquisition-currency-added', id: c }));
+      work('acquisition-gear-buyable', who, 'in-game', `${who} (${g.keys.join(', ')}) now sells ${g.ids.size} piece${g.ids.size === 1 ? '' : 's'} of combat gear (${list([...g.ids].sort())})`
+        + (first.length ? ` for ${first.join(', ')}, which offers did not ask for as an earned currency before - its own item comes first (${requires.map((r) => `${r.kind} ${r.id}`).join(', ')}): read what earns it` : '')
+        + ': buy one and log its snap_gear - the level and rarity a bought piece arrives at are read off the client\'s copy of the purchase (ent.Element.getBuyTransaction: the row\'s level when it has one, and for a row with none whatever level the server gives it), and no log has shown one yet. `bench shops` prints the price and the level');
+      if (requires.length) out.work[out.work.length - 1].requires = requires;
+      // ...and the currency's own item says what waits on it.
+      for (const c of first) {
+        const ci = currencyItem(c);
+        if (ci) ci.why += ` - and gear is on sale in it: ${who} sells ${g.ids.size} piece${g.ids.size === 1 ? '' : 's'} of combat gear for it (acquisition-gear-buyable ${who}), which waits on this`;
+      }
     }
   }
   // Stat-bearing rows, grouped by WHERE they moved TO: one cause moves many
