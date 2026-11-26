@@ -3727,6 +3727,52 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- a pinned listing names each method call ----------------------------------
+// The bytecode pins below read a function through `namedListing`, which names
+// each method call as drift.mjs's protoNameOf names it - the naming the
+// patch-day gate hashes a body with - and not by the slot the disassembly
+// prints, which moves every patch. A call on a virtual receiver takes its slot
+// among the virtual's fields, not a class's methods: a listing that left it as
+// `.protoN(` would turn a pin red on the first patch that adds such a call to
+// a pinned function, with nothing the pin guards changed. Held on a body built
+// here, so it holds whatever the install's build.
+group('a pinned listing names a method call as the patch-day gate does, on a virtual receiver as on a class');
+if (on) try {
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const types = [
+    { kind: 0, kindName: 'void' },
+    { kind: 3, kindName: 'i32' },
+    { kind: 11, kindName: 'obj', name: 'x.Base', super: -1, fields: [], protos: [{ name: 'reset', pindex: 0, findex: 1 }, { name: 'hurt', pindex: 1, findex: 2 }] },
+    { kind: 11, kindName: 'obj', name: 'x.Child', super: 2, fields: [], protos: [{ name: 'heal', pindex: 2, findex: 3 }] },
+    { kind: 15, kindName: 'virtual', fields: [{ name: 'cond' }, { name: 'onHit' }] },
+    { kind: 19, kindName: 'null', type: 3 },
+    { kind: 10, kindName: 'fun', args: [3], ret: 0 },
+  ];
+  // this.reset(), a parent's slot; r2.heal() through null<x.Child>; r1.onHit(r3),
+  // the virtual's second field; and r1 at a slot the virtual has no field for.
+  const fn = { findex: 4, type: 6, regs: [3, 4, 5, 1], ops: [
+    { op: 'CallThis', args: [3, 0], extra: [] },
+    { op: 'CallMethod', args: [3, 2], extra: [2] },
+    { op: 'CallMethod', args: [3, 1], extra: [1, 3] },
+    { op: 'CallMethod', args: [3, 5], extra: [1] },
+    { op: 'Ret', args: [0] },
+  ] };
+  const fnNames = new Map([[4, 'x.Child.run']]);
+  const code = { types, functions: [fn], fnNames, byFindex: new Map([[4, fn]]), natives: [], debugFiles: [],
+    ints: [], floats: [], strings: [], globals: [], constants: [], nameOf: (i) => fnNames.get(i) ?? null };
+  const printed = disasm(code, 4);
+  ok('the disassembly prints each call by its slot', /= this\.proto0\(\)/.test(printed) && /= r1\.proto1\(r3\)/.test(printed), printed);
+  const text = namedListing(code, disasm, 'x.Child.run');
+  const at = (i) => text.split('\n').find((l) => new RegExp(`^\\s*${i}: `).test(l)) ?? '';
+  ok('a call through a parent\'s slot, and one through a nullable receiver, are named by the class chain',
+    /= this\.reset\(\)/.test(at(0)) && /= r2\.heal\(\)/.test(at(1)), text);
+  ok('a call on a virtual receiver is named by the virtual\'s field', /= r1\.onHit\(r3\)/.test(at(2)), at(2));
+  ok('...and a slot nothing names is left as it was printed', /= r1\.proto5\(\)/.test(at(3)), at(3));
+  ok('each is the name the patch-day gate gives it',
+    drift.protoNameOf(code, 3, 0) === 'reset' && drift.protoNameOf(code, 5, 2) === 'heal'
+      && drift.protoNameOf(code, 4, 1) === 'onHit' && drift.protoNameOf(code, 4, 5) === 'p5');
+} catch (e) { crashed(e); }
+
 // --- the pricing reads, pinned where they were read --------------------------
 // Five rules in damage.mjs were re-read on build 25782799 and are scored with
 // no in-game measurement behind them yet. Each rests on a handful of ops in
@@ -13211,21 +13257,15 @@ if (on) try {
 // a parent class gains a method - the owner hook addResource raises sat at 58
 // on build 24452851, 66 on 25632706, 67 on 25959898 and 74 on 26790459, the
 // call the same each time (the body op for op on 25632706 and 26790459) - so a
-// pin on the number fails on every patch while the read it vouches for holds. The slot is named through the receiver's class chain,
-// as drift.mjs names it; one it cannot name is left as it was printed.
+// pin on the number fails on every patch while the read it vouches for holds.
+// The slot is named by drift.mjs's own protoNameOf, the naming the patch-day
+// gate hashes a body with: through the receiver's class chain, or by a
+// virtual receiver's field. One it cannot name is left as it was printed.
 function namedListing(code, disasm, name) {
   const findex = [...code.fnNames].find(([, n]) => n === name)?.[0];
   const f = code.byFindex.get(findex);
   if (!f) return '';
-  const slotName = (o) => {
-    let t = code.types[o.op === 'CallThis' ? f.regs[0] : f.regs[o.extra[0]]];
-    while (t && (t.kind === 14 || t.kind === 19 || t.kind === 22)) t = code.types[t.type];
-    for (; t; t = t.super >= 0 ? code.types[t.super] : null) {
-      const p = (t.protos ?? []).find((x) => x.pindex === o.args[1]);
-      if (p) return p.name;
-    }
-    return null;
-  };
+  const slotName = (o) => drift.protoNameOf(code, o.op === 'CallThis' ? f.regs[0] : f.regs[o.extra[0]], o.args[1], null);
   return disasm(code, findex).replace(/^(\s*(\d+): [^\n]*?)\.proto(\d+)\(/gm, (m, head, i, slot) => {
     const o = f.ops[Number(i)];
     const n = (o?.op === 'CallMethod' || o?.op === 'CallThis') && o.args[1] === Number(slot) ? slotName(o) : null;

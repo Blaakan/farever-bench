@@ -650,19 +650,21 @@ function fieldNameOf(code, tIdx, fieldIdx) {
   return `f${fieldIdx}`;
 }
 
-// Virtual-method slot -> name, through the receiver's class chain. The slot
-// is the proto's pindex and it moves whenever a parent class gains a method:
-// GameObject's went 131->136 and 143->149 across the October 2026 patch under
-// functions that did not change a line.
-function protoNameOf(code, tIdx, slot) {
+// Virtual-method slot -> name, through the receiver's class chain; on a
+// virtual receiver the slot is one of its fields. The slot is the proto's
+// pindex and it moves whenever a parent class gains a method: GameObject's
+// went 131->136 and 143->149 across the October 2026 patch under functions
+// that did not change a line. A slot nothing names is `unnamed` (p<slot>).
+// The suite's pinned listings name their calls with this same function.
+export function protoNameOf(code, tIdx, slot, unnamed = `p${slot}`) {
   const t = objType(code, tIdx);
-  if (!t) return `p${slot}`;
-  if (t.kind === 15) return t.fields?.[slot]?.name ?? `p${slot}`;
+  if (!t) return unnamed;
+  if (t.kind === 15) return t.fields?.[slot]?.name ?? unnamed;
   for (let cur = t; cur; cur = cur.super >= 0 ? code.types[cur.super] : null) {
     const p = (cur.protos ?? []).find((x) => x.pindex === slot);
     if (p) return p.name;
   }
-  return `p${slot}`;
+  return unnamed;
 }
 
 // The server-only stubs a function calls. A cited body can be intact and its
