@@ -3448,17 +3448,29 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // taking its mean. `damage` above stays the EXPECTED value, which is what
     // every deterministic path reads; this is the extra information a die needs.
     //
-    // Everything on this cast shares one crit chance and one crit multiplier -
-    // the category bonuses are keyed on `prof`, not on the effect - so the whole
-    // cast decomposes as `fixed + base x (1 + p(cd-1))`, and rolling k crits out
-    // of n independent hits gives `fixed + base x (1 + (k/n)(cd-1))`. The mean of
-    // that over the binomial is exactly `damage`, which is the property that
-    // lets --fights report a spread without moving the answer.
+    // Where every hit of the cast shares one crit chance and one crit
+    // multiplier, the whole cast decomposes as `fixed + base x (1 + p(cd-1))`,
+    // and rolling k crits out of n independent hits gives `fixed + base x
+    // (1 + (k/n)(cd-1))`. The mean of that over the binomial is exactly
+    // `damage`, which is the property that lets --fights report a spread
+    // without moving the answer.
+    //
+    // They do not always share it: a script's crit chance can ride one
+    // affinity or one step (`critAddBy`, a rider's `stepId`), and each hit
+    // rolls at its own (criticalRoll@6320: critChance >= random, the hit's own
+    // critChance). Twin Claws on the default Mage of build 26954612 is such a
+    // cast - one hit at 28.5%, the other at 41.5-43.5% - and read at the last
+    // hit's chance the rolled fights dealt it 2-3% under its priced mean, 3
+    // dps of the build's 878. So each chance is kept apart as well (`parts`,
+    // only where there is more than one), and `rollCrit` rolls each at its own;
+    // `p` and `cd` stay the last hit's, which is what every deterministic
+    // reader of them has always read.
     const critRoll = {
       p: 0, cd: 1, hits: 0,
       base: 0, basePhysical: 0, baseMagic: 0,
       fixed: 0, fixedPhysical: 0, fixedMagic: 0,
     };
+    const critParts = new Map();
     // What this cast puts into a resource pool. `Mage_RayOfSpark` returns
     // 0.18 * MaxSpark, so the amount needs the sheet exactly the way damage
     // does - which is why it is computed here rather than at plan time.
@@ -3896,6 +3908,15 @@ export function buildCombat(cdb, ctx, assume = {}) {
               if (aff.root === 'Physical') critRoll.basePhysical += base / dmgMod;
               else if (aff.root === 'Magic') critRoll.baseMagic += base / dmgMod;
             }
+            const partKey = `${critRoll.p}/${critRoll.cd}`;
+            let part = critParts.get(partKey);
+            if (!part) critParts.set(partKey, (part = { p: critRoll.p, cd: critRoll.cd, hits: 0, base: 0, basePhysical: 0, baseMagic: 0 }));
+            part.hits += e.hits ?? 1;
+            part.base += base;
+            if (dmgMod > 0) {
+              if (aff.root === 'Physical') part.basePhysical += base / dmgMod;
+              else if (aff.root === 'Magic') part.baseMagic += base / dmgMod;
+            }
           } else {
             critRoll.fixed += whole;
             if (dmgMod > 0) {
@@ -3960,7 +3981,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
       damage, heal, shield, singleTargetDamage, gains,
       hits: hitCount, hitsPhysical: hitCountPhysical, hitsMagic: hitCountMagic,
       critPhysical, critMagic, totalPhysical, totalMagic, magicCrits, magicCritHits,
-      critRoll: critRoll.hits > 0 ? critRoll : null,
+      // (`partsP`: the `p` the parts were kept beside, so a roll can tell a
+      // reader that raised `p` afterwards - a register's forced crit.)
+      critRoll: critRoll.hits > 0
+        ? (critParts.size > 1 ? { ...critRoll, parts: [...critParts.values()], partsP: critRoll.p } : critRoll) : null,
       // The dmgMult bracket's sum on this cast's damage, 0 when its effects
       // do not share one (see where it is summed).
       riders: riderSum ?? 0,
@@ -3981,9 +4005,39 @@ export function buildCombat(cdb, ctx, assume = {}) {
    *
    * One roll per hit, at the cast's own crit chance. The mean over the binomial
    * is the deterministic value, so nothing about the default answer moves.
+   * A cast whose hits crit at different chances (`critRoll.parts`) rolls each
+   * at its own, and a chance a reader raised after pricing the way a forced
+   * crit does (p' = r + (1 - r) p, a register's blend) raises each part's.
    */
   function rollCrit(out, rand) {
     const c = out.critRoll;
+    const raised = c?.parts && c.p !== c.partsP
+      ? (c.partsP < 1 && c.p > c.partsP ? (c.p - c.partsP) / (1 - c.partsP) : null) : 0;
+    if (c?.parts && raised !== null && c.hits > 0) {
+      const sum = (f) => c.parts.reduce((s, q) => s + q[f], 0);
+      const sB = sum('base') > 0 ? c.base / sum('base') : 0;
+      const sP = sum('basePhysical') > 0 ? c.basePhysical / sum('basePhysical') : 0;
+      const sM = sum('baseMagic') > 0 ? c.baseMagic / sum('baseMagic') : 0;
+      let damage = c.fixed, critPhysical = 0, critMagic = 0, totalPhysical = c.fixedPhysical, totalMagic = c.fixedMagic;
+      for (const q of c.parts) {
+        const p = raised + (1 - raised) * q.p;
+        let k = 0;
+        for (let i = 0; i < q.hits; i++) if (rand() < p) k++;
+        const share = k / q.hits;
+        const mult = 1 + share * (q.cd - 1);
+        damage += q.base * sB * mult;
+        critPhysical += q.basePhysical * sP * share * q.cd;
+        critMagic += q.baseMagic * sM * share * q.cd;
+        totalPhysical += q.basePhysical * sP * mult;
+        totalMagic += q.baseMagic * sM * mult;
+      }
+      return {
+        ...out,
+        damage,
+        singleTargetDamage: out.damage > 0 ? out.singleTargetDamage * (damage / out.damage) : out.singleTargetDamage,
+        critPhysical, critMagic, totalPhysical, totalMagic,
+      };
+    }
     if (!c || !(c.hits > 0) || !(c.cd > 1) || !(c.p > 0)) return out;
     let k = 0;
     for (let i = 0; i < c.hits; i++) if (rand() < c.p) k++;
@@ -7457,7 +7511,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       const s = skills.get(skillId);
       return s ? runeDamage(s, rank, runes, profile(skillId, rank, runes)?.vars ?? s.vars ?? {}, flags) : [];
     },
-    castOutput, throughput, survivability, affinityOf, weaponPowerFor, primaryAtbFor,
+    castOutput, rollCrit, throughput, survivability, affinityOf, weaponPowerFor, primaryAtbFor,
     primaryBudgetFor, attributeBudgets, itemBudgets, audit,
     // The one pricing of a scaling entry, and the data-derived numbers in it,
     // for the readers that walk raw rows (ui/api.mjs) and for the suite.

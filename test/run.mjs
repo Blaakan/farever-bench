@@ -18720,6 +18720,57 @@ if (on) try {
     `${rolled.dps.toFixed(2)} rolled vs ${det.dps.toFixed(2)} deterministic`);
 } catch (e) { crashed(e); }
 
+// The same identity where a cast's hits crit at different chances: a script's
+// crit chance can ride one affinity (`critAddBy`), and each hit rolls at its
+// own (criticalRoll@6320). Read at one chance for the whole cast, the rolled
+// fights dealt such a cast under its priced mean - Twin Claws 2-3% on the
+// default Mage, 3 dps the timelines could not close at any count. The cast is
+// found by property: one with two damage hits whose chances part under a
+// chance on Physical hits alone.
+group('a cast whose hits crit at different chances is rolled hit by hit at its own');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const target = eng.combat.foe('boss', 25);
+  const sheet = eng.evaluate(emptyLoadout(eng.cat, 'Mage', 25), { target, rank: 3 }).sheet;
+  const opts = { ...eng.opts, targets: 1 };
+  const xr = { critAddBy: { Physical: 0.3 } };
+  let id = null, out = null;
+  for (const sid of eng.cdb.byId('skill').keys()) {
+    const prof = eng.combat.profile(sid, 3);
+    if (!((prof?.effects ?? []).filter((e) => e.kind === 'Damage').length >= 2)) continue;
+    let o;
+    try { o = eng.combat.castOutput(prof, sheet, target, opts, undefined, undefined, xr); } catch { continue; }
+    if (new Set((o.critRoll?.parts ?? []).map((q) => q.p)).size > 1) { id = sid; out = o; break; }
+  }
+  ok('a cast holds hits at two crit chances under a chance on its Physical hits', !!out, String(id));
+  if (out) {
+    const c = out.critRoll;
+    near(`${id}: its parts, each at its own chance, sum back to the priced damage`,
+      c.fixed + c.parts.reduce((s, q) => s + q.base * (1 + q.p * (q.cd - 1)), 0), out.damage, out.damage * 1e-9);
+    ok(`${id}: ...and hold every crittable hit`, c.parts.reduce((s, q) => s + q.hits, 0) === c.hits, `${c.hits}`);
+    const draw = (o, n, seed) => {
+      let s = seed;
+      const rand = () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 0x100000000; };
+      let m = 0, m2 = 0;
+      for (let i = 0; i < n; i++) { const d = eng.combat.rollCrit(o, rand).damage; m += d; m2 += d * d; }
+      m /= n;
+      return { mean: m, se: Math.sqrt(Math.max(0, m2 / n - m * m) / n) };
+    };
+    const r = draw(out, 40000, 12345);
+    ok(`${id}: the rolled mean over 40,000 draws is the priced damage`, Math.abs(r.mean - out.damage) <= 4 * r.se,
+      `${r.mean.toFixed(3)} +/- ${r.se.toFixed(3)} against ${out.damage.toFixed(3)} (${((r.mean / out.damage - 1) * 100).toFixed(2)}%)`);
+    // A register's forced crit raises the chance after pricing - p' = r + (1-r)p
+    // on the whole cast - and blends the damage the same way; the parts follow.
+    const reg = 0.5, forced = c.fixed + c.base * c.cd;
+    const blended = { ...out, damage: out.damage * (1 - reg) + forced * reg, critRoll: { ...c, p: reg + (1 - reg) * c.p } };
+    const rb = draw(blended, 40000, 777);
+    ok(`${id}: ...and so is it under a register's forced crit at a half`, Math.abs(rb.mean - blended.damage) <= 4 * rb.se,
+      `${rb.mean.toFixed(3)} +/- ${rb.se.toFixed(3)} against ${blended.damage.toFixed(3)}`);
+    const plain = eng.combat.castOutput(eng.combat.profile(id, 3), sheet, target, opts);
+    ok(`${id}: where its hits share one chance it keeps no parts`, !plain.critRoll?.parts, JSON.stringify(plain.critRoll?.parts ?? null).slice(0, 120));
+  }
+} catch (e) { crashed(e); }
+
 // --- the rotation search ----------------------------------------------------
 // What is searched is a POLICY, not a sequence: an ordered list of
 // (skill, condition) that a player could follow, and that transfers across
