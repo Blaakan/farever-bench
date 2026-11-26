@@ -19638,8 +19638,8 @@ function steamFixture(root, o = {}) {
   }
   return { root, game };
 }
-function toolRun(tool, args, env = {}) {
-  return spawnSync(process.execPath, [fileURLToPath(new URL(`../tools/${tool}`, import.meta.url)), ...args],
+function toolRun(tool, args, env = {}, nodeArgs = []) {
+  return spawnSync(process.execPath, [...nodeArgs, fileURLToPath(new URL(`../tools/${tool}`, import.meta.url)), ...args],
     { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', ...env }, timeout: 300_000 });
 }
 
@@ -20058,6 +20058,136 @@ if (on) try {
     const notGame = toolRun('custody.mjs', ['--game', to, '--to', join(dir, 'x')]);
     ok('...and a --buildid that contradicts Steam, or a folder that is no install, is refused', contradicted.status === 1 && /contradicts Steam/.test(contradicted.stderr)
       && notGame.status !== 0 && /Not a Farever install/.test(notGame.stderr) && !existsSync(join(dir, 'contra')), `${contradicted.stderr} | ${notGame.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a review of custody's .partial folder found, and two paths that had
+// no test. A whole copy whose rename was refused for half a minute - Windows
+// will not rename a folder while a file in it is open - kept its .partial
+// name, as it should, but the next run called it unfinished and said to
+// remove it: it needs only its name. The faults are planted by a file node
+// preloads into custody's process (--require): it replaces fs.renameSync or
+// fs.openSync and syncs the ES module exports, so custody's own imports
+// reach it. A rename refused for good moves the clock 10 s at each try, so
+// half a minute passes in three.
+group('tools/custody.mjs: a rename refused while a file is open is tried again, given up after half a minute and never made over a folder that appeared; a whole copy left as .partial is said to need only its name, and a copy that stopped at a file to be moved aside');
+if (on) try {
+  const fsx = await import('node:fs');
+  const { isGameDir } = await import('../src/lib/game.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-partial-'));
+  const sha = (p) => submitHash('sha256').update(readFileSync(p)).digest('hex');
+  try {
+    const { game } = steamFixture(join(dir, 'Steam'));
+    writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+    writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+    writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+    const before = treeState(game);
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const custody = (to, pre, ...args) => toolRun('custody.mjs', ['--game', game, '--to', to, ...args], {}, pre ? ['--require', pre] : []);
+    const preload = (file, lines) => {
+      writeFileSync(join(dir, file), [...lines, "require('node:module').syncBuiltinESMExports();", ''].join('\n'));
+      return join(dir, file);
+    };
+    // The .partial's rename refused with EPERM: the first two times
+    // (`held`), every time (`stuck`), or once, after the build's folder was
+    // made by someone else (`appears`). Each try is written to stderr.
+    const refusing = (mode) => preload(`rename-${mode}.cjs`, [
+      "const fs = require('node:fs');",
+      `const mode = ${JSON.stringify(mode)};`,
+      'const real = fs.renameSync;',
+      'const clock = Date.now;',
+      'let skew = 0;',
+      'let n = 0;',
+      'Date.now = () => clock() + skew;',
+      'fs.renameSync = (from, to) => {',
+      "  if (!String(from).endsWith('.partial')) return real(from, to);",
+      '  n++;',
+      "  process.stderr.write(`rename try ${n} at ${clock()}\\n`);",
+      "  if (mode === 'held' && n > 2) return real(from, to);",
+      "  if (mode === 'appears' && n === 1) fs.mkdirSync(to);",
+      "  if (mode === 'stuck') skew += 10000;",
+      "  throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM', syscall: 'rename' });",
+      '};',
+    ]);
+    const tries = (r) => [...r.stderr.matchAll(/^rename try \d+ at (\d+)$/gm)].map((m) => Number(m[1]));
+
+    const heldTo = join(dir, 'held');
+    const held = custody(heldTo, refusing('held'));
+    const heldAt = tries(held);
+    ok('a rename refused while a file in the folder is open is tried again, after a wait, and the copy takes its name', held.status === 0
+      && heldAt.length === 3 && heldAt[2] - heldAt[0] >= 250 && readdirSync(heldTo).join() === name && existsSync(join(heldTo, name, 'custody.json')),
+      `${held.status}: ${held.stdout} ${held.stderr}`);
+    const appearsTo = join(dir, 'appears');
+    const appears = custody(appearsTo, refusing('appears'));
+    ok('...never over a folder that appeared meanwhile: that folder is left empty, and the copy keeps .partial and says why', appears.status === 1
+      && tries(appears).length === 1 && appears.stderr.includes(`could not take the name ${name}: ${join(appearsTo, name)} appeared while the copy was made`)
+      && readdirSync(join(appearsTo, name)).length === 0 && existsSync(join(appearsTo, `${name}.partial`, 'custody.json')), `${appears.status}: ${appears.stderr}`);
+    const stuckTo = join(dir, 'stuck');
+    const part = join(stuckTo, `${name}.partial`);
+    const stuck = custody(stuckTo, refusing('stuck'));
+    const record = existsSync(join(part, 'custody.json')) ? JSON.parse(readFileSync(join(part, 'custody.json'), 'utf8')) : null;
+    ok('...and given up once half a minute has passed: the copy keeps .partial, recorded whole and checked, and the run says how to finish', stuck.status === 1
+      && tries(stuck).length >= 2 && stuck.stderr.includes(`${part} is whole and passed every check, but could not take the name ${name}: EPERM`)
+      && /give it that name by hand/.test(stuck.stderr) && readdirSync(stuckTo).join() === `${name}.partial` && record?.problems.length === 0
+      && record.list.length === 5 && record.list.every((e) => sha(join(part, e.path)) === e.sha256), `${stuck.status}: ${stuck.stderr}`);
+
+    const kept = treeState(stuckTo);
+    const next = custody(stuckTo);
+    const nextDry = custody(stuckTo, null, '--dry-run');
+    ok('the next run, dry run or not, says that copy is whole and checked and needs only its name - not that it never finished, nor to remove it - and writes nothing',
+      [next, nextDry].every((r) => r.status === 1 && r.stderr.includes(`${part} is a copy of build 26790459 (manifest 6270502200469543451) that is whole and passed every check`)
+        && r.stderr.includes(`rename it ${name} by hand`) && !/never finished|remove it/.test(r.stderr)) && treeState(stuckTo) === kept,
+      `${next.status}: ${next.stderr} | ${nextDry.status}: ${nextDry.stderr}`);
+    // Not whole: a file it lists cut short, or a record torn by a run killed
+    // while writing it. A whole one under another date is told its own name.
+    const variant = (to, folder, change) => {
+      const at = join(dir, to, folder);
+      fsx.cpSync(part, at, { recursive: true });
+      change(at);
+      return custody(join(dir, to));
+    };
+    const short = variant('short', `${name}.partial`, (at) => writeFileSync(join(at, 'res.pak'), 'cut'));
+    const torn = variant('torn', `${name}.partial`, (at) => writeFileSync(join(at, 'custody.json'), readFileSync(join(at, 'custody.json'), 'utf8').slice(0, 200)));
+    const otherName = '26790459_2026-11-21_manifest-6270502200469543451';
+    const otherDay = variant('other-day', `${otherName}.partial`, (at) => writeFileSync(join(at, 'custody.json'),
+      JSON.stringify({ ...JSON.parse(readFileSync(join(at, 'custody.json'), 'utf8')), date: '2026-11-21' })));
+    ok('a .partial with a listed file cut short, or a torn custody.json, never finished; a whole one under another date is told to take its own name',
+      [short, torn].every((r) => r.status === 1 && /that never finished/.test(r.stderr) && /move it aside or remove it/.test(r.stderr) && !/whole and passed/.test(r.stderr))
+        && otherDay.status === 1 && otherDay.stderr.includes('that is whole and passed every check') && otherDay.stderr.includes(`rename it ${otherName} by hand`),
+      [short.stderr, torn.stderr, otherDay.stderr].join(' | '));
+    fsx.renameSync(part, join(stuckTo, name));
+    const named = custody(stuckTo);
+    ok('...and once given its name by hand it is the build held: FAREVER_DIR can point at it, and the next run says it exists', named.status === 1
+      && /exists - custody never writes into or over a folder/.test(named.stderr) && isGameDir(join(stuckTo, name)), named.stderr);
+
+    // The copy stops at a file it cannot open - held by another program.
+    const busy = preload('open-busy.cjs', [
+      "const fs = require('node:fs');",
+      "const { basename } = require('node:path');",
+      'const real = fs.openSync;',
+      'fs.openSync = (path, ...rest) => {',
+      "  if (basename(String(path)) === 'res.pak' && !String(path).includes('.partial')) {",
+      "    throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${path}'`), { code: 'EBUSY', syscall: 'open', path: String(path) });",
+      '  }',
+      '  return real(path, ...rest);',
+      '};',
+    ]);
+    const stopTo = join(dir, 'stopped');
+    const stopPart = join(stopTo, `${name}.partial`);
+    const stopped = custody(stopTo, busy);
+    const copied = existsSync(stopPart) ? readdirSync(stopPart) : [];
+    ok('a copy that stops at a file it cannot open keeps .partial, with what was copied before it byte for byte and no custody.json, and says so', stopped.status === 1
+      && stopped.stderr.includes('the copy stopped at res.pak: EBUSY')
+      && stopped.stderr.includes(`${stopPart} holds what was copied before it, and no custody.json - it keeps the .partial name`)
+      && readdirSync(stopTo).join() === `${name}.partial` && ['Farever.exe', 'hlboot.dat'].every((f) => copied.includes(f))
+      && !copied.includes('res.pak') && !copied.includes('custody.json') && copied.every((f) => sha(join(stopPart, f)) === sha(join(game, f)))
+      && treeState(game) === before, `${stopped.status}: ${stopped.stderr} [${copied}]`);
+    const afterStop = custody(stopTo);
+    ok('...and the next run says it never finished, to be looked at and moved aside', afterStop.status === 1
+      && afterStop.stderr.includes(`${stopPart} is a copy of build 26790459 (manifest 6270502200469543451) that never finished`)
+      && /move it aside or remove it/.test(afterStop.stderr), afterStop.stderr);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

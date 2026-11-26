@@ -34,8 +34,9 @@
 // would be copied and left out, with sizes, and writes nothing.
 //
 // Refused, with nothing written: a target that exists, or the same build and
-// manifest already held under another date; a copy of that build and
-// manifest that never finished (a <name>.partial folder, under any date); a
+// manifest already held under another date; a <name>.partial folder of that
+// build and manifest, under any date - a copy that never finished, or a
+// whole one that never took its name, which the run says needs only that; a
 // source Steam is not done with (an update queued, running or paused, a
 // branch switch); a source whose build or manifest cannot be told - unless
 // --buildid and --manifest say it, for a download_depot folder (no app
@@ -55,10 +56,13 @@
 // whole. That rename is the one move made, of the folder custody made
 // itself; nothing is ever deleted or changed. A copy that fails keeps its
 // .partial name, says why, and exits 1, and the next run will not start
-// beside it.
+// beside it. One stopped after its custody.json was written - the rename
+// refused for half a minute, or the run killed just before it - is whole and
+// checked: the next run says so, and that it needs only its name, given by
+// hand.
 // ---------------------------------------------------------------------------
 
-import { existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { findGame, isGameDir } from '../src/lib/game.mjs';
 import { steamState } from '../src/lib/steam.mjs';
@@ -97,6 +101,30 @@ function renameFolder(from, to) {
     }
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
   }
+}
+
+// Whether a <name>.partial folder holds a whole copy that passed every
+// check: its custody.json names it (`own`, the name without .partial),
+// records no problem, and lists files that are all there at their sizes. A
+// run stopped after the record was written - its rename refused, or killed
+// just before it - leaves one; it needs nothing but its name. A record that
+// does not parse (a run killed while writing it) or names a problem is not.
+function wholeAndChecked(folder, own) {
+  let rec;
+  try {
+    rec = JSON.parse(readFileSync(join(folder, 'custody.json'), 'utf8'));
+  } catch {
+    return false;
+  }
+  if (rec?.tool !== 'tools/custody.mjs' || `${rec.buildid}_${rec.date}_manifest-${rec.manifest}` !== own) return false;
+  if (!Array.isArray(rec.problems) || rec.problems.length || !Array.isArray(rec.list) || !rec.list.length || rec.files !== rec.list.length) return false;
+  return rec.list.every((e) => {
+    try {
+      return statSync(join(folder, ...String(e.path).split('/'))).size === e.size;
+    } catch {
+      return false;
+    }
+  });
 }
 
 // --- what is not the game's ------------------------------------------------------
@@ -219,9 +247,18 @@ if (existsSync(root)) {
   if (held.length) refuse(`build ${buildid} (manifest ${manifest}) is already held in ${held.map((n) => join(root, n)).join(', ')}`);
   const unfinished = names.filter((n) => n.endsWith(PARTIAL) && thisBuild(n.slice(0, -PARTIAL.length)));
   if (unfinished.length) {
-    refuse(`${unfinished.map((n) => join(root, n)).join(', ')} ${unfinished.length > 1 ? 'are copies' : 'is a copy'} of build ${buildid} `
-      + `(manifest ${manifest}) that never finished - stopped half way, or failed a check (its custody.json, when there is one, says which). `
-      + 'custody never writes into or over a folder: look at it, then move it aside or remove it before trying again');
+    // Each said for what it is: a whole, checked copy is not to be removed -
+    // it may be the only one of a build Steam will not serve again.
+    const each = unfinished.map((n) => {
+      const at = join(root, n);
+      const own = n.slice(0, -PARTIAL.length);
+      return wholeAndChecked(at, own)
+        ? `${at} is a copy of build ${buildid} (manifest ${manifest}) that is whole and passed every check - its custody.json says so, and every `
+          + `file it lists is there at its size - but never took its name. It needs only that: rename it ${own} by hand`
+        : `${at} is a copy of build ${buildid} (manifest ${manifest}) that never finished - stopped half way, or failed a check (its custody.json, `
+          + 'when there is one, says which). Look at it, then move it aside or remove it before trying again';
+    });
+    refuse(`${each.join('.\n  ')}.\n  custody never writes into or over a folder: this run did not start, and nothing was written`);
   }
 }
 
