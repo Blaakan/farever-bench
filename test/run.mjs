@@ -21459,6 +21459,56 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: a kind of column key or sheet prop nobody has seen is recorded -----
+// The record kept a column's keys and a sheet's props by a list of the ones
+// the data carried: a currency on a merchant's line, the loader's enumStr
+// written into a column, a new sheet prop each gave no item at all - even
+// between two version-2 records, the steady state after the next --accept.
+group('drift: every key a column or a sheet\'s props carry is recorded but the editor\'s - a kind nobody has seen is model work on a sheet the readers or the search read and a note elsewhere, and a record written by the old list is not read as missing it');
+if (on) try {
+  const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
+  const data = ({ cost = {}, level = {}, elementProps = {}, odd = {}, oddProps = {}, tag = '' } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0')], lines: [] },
+      { name: 'unit', columns: [col('id', '0')], lines: [] },
+      { name: 'item', columns: [col('id', '0'), col('level', '3', level)], lines: [] },
+      { name: 'element', columns: [col('id', '0'), col('props', '17')], lines: [], props: { dataFiles: 'Level/*.prefab', hide: true, ...elementProps } },
+      { name: 'element@props', columns: [col('shop', '8')] },
+      { name: 'element@props@shop', columns: [col('item', '6:item'), col('cost', '8', cost)] },
+      { name: 'oddSheet', columns: [col('id', '0'), col('mood', '3', odd)], lines: [], props: { ...oddProps } },
+    ], customTypes: [],
+  }, { cdbSha: `keys-${tag}`, bootSha: null });
+  const older = data({ tag: 'old' });
+  const route = (newer, fpOld = buildFingerprint(older)) => workList(diffFingerprints(fpOld, buildFingerprint(newer)), newer, { oldCdb: older });
+  const it = (w, id) => w.find((x) => x.id === id);
+  const w = route(data({ cost: { currency: 'ShopCurrency' }, level: { enumStr: 'Low,High' }, elementProps: { purchasable: true, hide: false, displayIcon: 'gfx' }, odd: { currency: 'Gold', documentation: 'how it feels' }, oddProps: { formulas: '{}' }, tag: 'new' }));
+  ok('a merchant\'s line column gaining a key nobody has seen (a currency) is model work, said as such',
+    it(w, 'element@props@shop.cost')?.needs === 'model' && /currency none -> ShopCurrency - a kind of column key nothing here knows/.test(it(w, 'element@props@shop.cost').why), JSON.stringify(it(w, 'element@props@shop.cost')));
+  ok('...as is a column the readers read gaining one (the loader\'s enumStr written into the data)',
+    it(w, 'item.level')?.needs === 'model' && /enumStr none -> Low,High - a kind of column key nothing here knows, on a column the readers read/.test(it(w, 'item.level').why), JSON.stringify(it(w, 'item.level')));
+  ok('...and a sheet the search reads gaining a prop nobody has seen',
+    it(w, 'element purchasable')?.needs === 'model' && /purchasable none -> true - a kind of sheet prop nothing here knows/.test(it(w, 'element purchasable').why), JSON.stringify(it(w, 'element purchasable')));
+  ok('on a sheet nothing reads, the same are notes that say what moved',
+    it(w, 'oddSheet.mood')?.needs === 'none' && /currency none -> Gold/.test(it(w, 'oddSheet.mood').why) && it(w, 'oddSheet formulas')?.needs === 'none', JSON.stringify([it(w, 'oddSheet.mood'), it(w, 'oddSheet formulas')]));
+  ok('the editor\'s own keys - a column\'s documentation, a sheet hidden or shown, its icon - are no item',
+    !w.some((x) => /\b(documentation|hide|displayIcon)\b/.test(`${x.id} ${x.why}`)), JSON.stringify(w.map((x) => x.id)));
+  // A record written by the old list (no `everyKey`, the listed keys only)
+  // against one that records every key: a key the old record never held is
+  // not called new.
+  const withCurrency = data({ cost: { currency: 'ShopCurrency' }, tag: 'cur' });
+  const fp = buildFingerprint(withCurrency);
+  const { everyKey, ...oldList } = fp.schema;
+  const stored = { ...fp, schema: { ...oldList, attrs: { ...oldList.attrs, 'element@props@shop': { ...oldList.attrs['element@props@shop'], cost: {} } } } };
+  ok('a record written by the old list is compared on the listed keys alone: a key it never recorded is not called new',
+    everyKey === true && !Object.keys(diffFingerprints(stored, fp).schema.sheets).length, JSON.stringify(diffFingerprints(stored, fp).schema.sheets));
+  // On this install the data carries no key beyond the listed ones: the
+  // record is what the old list wrote, so nothing stored moves.
+  const real = drift.schemaOf(cdb);
+  const listed = new Set(['opt', 'kind', 'scope', 'shared', 'structRef', 'defaultValue', 'type']), listedProps = new Set(['dataFiles', 'isProps', 'hasIndex', 'hasGroup']);
+  const extra = [...Object.values(real.attrs).flatMap((cols) => Object.values(cols).flatMap((a) => Object.keys(a))), ...Object.values(real.props).flatMap((p) => Object.keys(p))].filter((k) => !listed.has(k) && !listedProps.has(k));
+  ok('on this install the record holds the keys the old list held and no other', !extra.length, JSON.stringify([...new Set(extra)]));
+} catch (e) { crashed(e); }
+
 // --- drift: what the stored schema record could not compare is work ---------
 // The fingerprint the live build will be diffed against records the schema at
 // version 1: the sheets the bench reads, typeStr alone. Read again from the

@@ -250,8 +250,19 @@ const coreOf = (cdb, sheetName, row) => {
 // the props that say where its rows live (`dataFiles`) and what it is
 // (`isProps`, `hasIndex`, `hasGroup`); and of data.cdb itself, a hash per
 // top-level key besides sheets and customTypes (`root`).
+//
+// Those are the keys the data carries today, not the ones it may: a record
+// that kept only them was blind to a key nobody had seen - a currency on a
+// merchant's line, the loader's own `enumStr` written into the data, a sheet
+// prop such as `formulas`. So every key a column or a sheet's props carry is
+// recorded, but the editor's own (COLUMN_SKIP: and a column's name and
+// typeStr, kept above; PROPS_SKIP), and a record says so (`everyKey`). Two
+// such records compare every key; one written before is compared on the
+// keys listed here alone, so a key it never recorded is not called new.
 const COLUMN_ATTRS = ['opt', 'kind', 'scope', 'shared', 'structRef', 'defaultValue'];
 const SHEET_PROPS = ['dataFiles', 'isProps', 'hasIndex', 'hasGroup'];
+const COLUMN_SKIP = ['name', 'typeStr', 'documentation', 'display', 'editor'];
+const PROPS_SKIP = ['editor', 'displayIcon', 'displayColumn', 'hide', 'separatorTitles'];
 const attrValue = (v) => (v && typeof v === 'object' ? JSON.stringify(v) : v);
 function borrowedDef(cdb, structRef) {
   const at = String(structRef).lastIndexOf('@');
@@ -265,7 +276,8 @@ export function schemaOf(cdb) {
     for (const c of s.columns ?? []) {
       cols[c.name] = String(c.typeStr ?? '');
       const a = {};
-      for (const k of COLUMN_ATTRS) {
+      for (const k of Object.keys(c)) {
+        if (COLUMN_SKIP.includes(k) || k === 'type') continue;
         const v = c[k];
         if (v == null || ((k === 'opt' || k === 'shared') && v === false)) continue;
         a[k] = attrValue(v);
@@ -279,7 +291,7 @@ export function schemaOf(cdb) {
     sheets[name] = cols;
     if (Object.keys(at).length) attrs[name] = at;
     const p = {};
-    for (const k of SHEET_PROPS) if (s.props?.[k] != null && s.props[k] !== false) p[k] = attrValue(s.props[k]);
+    for (const k of Object.keys(s.props ?? {})) if (!PROPS_SKIP.includes(k) && s.props[k] != null && s.props[k] !== false) p[k] = attrValue(s.props[k]);
     if (Object.keys(p).length) props[name] = p;
   }
   const customTypes = {};
@@ -289,7 +301,7 @@ export function schemaOf(cdb) {
   }
   const root = {};
   for (const k of Object.keys(cdb.raw ?? {}).sort()) if (k !== 'sheets' && k !== 'customTypes') root[k] = h(JSON.stringify(cdb.raw[k]));
-  return { version: 2, sheets, attrs, props, customTypes, root };
+  return { version: 2, everyKey: true, sheets, attrs, props, customTypes, root };
 }
 
 // The hook names a script declares: `function onInflictDamage(hit)` and the
@@ -2372,9 +2384,12 @@ export function diffSchema(oldSchema, newSchema) {
   const covered = (name) => whole || SHEETS.includes(name.split('@')[0]) || name in (oldSchema.sheets ?? {});
   const sheets = {};
   const a = oldSchema.sheets ?? {}, b = newSchema.sheets ?? {};
-  // Attributes are compared where both sides recorded them (version 2).
+  // Attributes are compared where both sides recorded them (version 2): every
+  // key, where both recorded every key (`everyKey`), else the listed ones.
   const attrsBoth = !!oldSchema.attrs && !!newSchema.attrs;
   const aa = oldSchema.attrs ?? {}, ba = newSchema.attrs ?? {};
+  const every = !!oldSchema.everyKey && !!newSchema.everyKey;
+  const keysOf = (listed, x, y) => (every ? [...new Set([...listed, ...Object.keys(x), ...Object.keys(y)])] : listed);
   let unrecorded = 0;
   // WHAT THE STORED RECORD COULD NOT COMPARE (`uncompared`): the sheets it
   // never held - those sources.mjs reads first (sourcesOfSchema, on this
@@ -2409,7 +2424,7 @@ export function diffSchema(oldSchema, newSchema) {
       if (now?.structRef && now.type != null && (!attrsBoth || (aa[name]?.[col]?.structRef && aa[name][col].type == null))) borrowed.push({ col: `${name}.${col}`, via: now.structRef });
       if (!attrsBoth) continue;
       const x = aa[name]?.[col] ?? {}, y = ba[name]?.[col] ?? {};
-      for (const k of [...COLUMN_ATTRS, 'type']) {
+      for (const k of keysOf([...COLUMN_ATTRS, 'type'], x, y)) {
         if ((x[k] ?? null) === (y[k] ?? null)) continue;
         // A borrowed type, compared like the column's own - where both sides
         // could read it: a copy that keeps only the sheets the bench reads
@@ -2426,7 +2441,7 @@ export function diffSchema(oldSchema, newSchema) {
     const props = [];
     if (attrsBoth) {
       const px = oldSchema.props?.[name] ?? {}, py = newSchema.props?.[name] ?? {};
-      for (const k of SHEET_PROPS) if ((px[k] ?? null) !== (py[k] ?? null)) props.push({ key: k, from: px[k] ?? null, to: py[k] ?? null });
+      for (const k of keysOf(SHEET_PROPS, px, py)) if ((px[k] ?? null) !== (py[k] ?? null)) props.push({ key: k, from: px[k] ?? null, to: py[k] ?? null });
     }
     if (added.length || removed.length || changed.length || props.length) {
       sheets[name] = { added, removed, changed, ...(props.length ? { props } : {}), ...(removed.length ? { removedTypes: typesOf(name, removed) } : {}) };
@@ -4502,8 +4517,11 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     }
     for (const p of d.props ?? []) {
       const where = p.key === 'dataFiles';
-      schemaItem('schema-sheet-changed', `${sheet} ${p.key}`, where && (r.read || namesItemsAny(sheet) || fromSources.has(top)) ? 'model' : 'none',
-        `${p.key} ${p.from ?? 'none'} -> ${p.to ?? 'none'}${where ? ' - where the sheet\'s rows live moved (the level files hold rows of sheets that say so)' : ''}${r.read ? '' : ` (${onSheet(sheet)})`}`);
+      // A prop of a kind no record held before: model work on a sheet the
+      // readers or the search read, a note elsewhere.
+      const unseen = !SHEET_PROPS.includes(p.key);
+      schemaItem('schema-sheet-changed', `${sheet} ${p.key}`, (where && (r.read || namesItemsAny(sheet) || fromSources.has(top))) || (unseen && (r.read || fromSources.has(top))) ? 'model' : 'none',
+        `${p.key} ${p.from ?? 'none'} -> ${p.to ?? 'none'}${where ? ' - where the sheet\'s rows live moved (the level files hold rows of sheets that say so)' : ''}${unseen ? ' - a kind of sheet prop nothing here knows: read what it says of the sheet\'s rows' : ''}${r.read ? '' : ` (${onSheet(sheet)})`}`);
     }
     for (const c of d.changed) {
       // A borrowed type that moved is reported once, where it is defined,
@@ -4529,8 +4547,11 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
             : `${c.attr === 'structRef' ? `it borrows another definition now (${c.from ?? 'its own'} -> ${c.to ?? 'its own'})` : `column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}`} - ${readsWhat(how, sheet)}: read what its values are now`);
           continue;
         }
-        schemaItem(kind, `${sheet}.${c.col}`, 'none',
-          `${c.attr && c.attr !== 'type' ? `${c.attr} ${c.from ?? 'none'} -> ${c.to ?? 'none'}` : c.casesAdded ? [c.casesAdded.length ? `gained ${c.casesAdded.join(', ')}` : '', c.casesRemoved.length ? `lost ${c.casesRemoved.join(', ')}` : ''].filter(Boolean).join('; ') || 'cases moved' : `column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}`} ${colSaid(sheet, c.col)}`);
+        // A kind of column key nothing here knows, on a sheet the search
+        // reads: model work - it may be a price's currency, a limit, a gate.
+        const unseen = c.attr && c.attr !== 'type' && !COLUMN_ATTRS.includes(c.attr);
+        schemaItem(kind, `${sheet}.${c.col}`, unseen && fromSources.has(top) ? 'model' : 'none',
+          `${c.attr && c.attr !== 'type' ? `${c.attr} ${c.from ?? 'none'} -> ${c.to ?? 'none'}` : c.casesAdded ? [c.casesAdded.length ? `gained ${c.casesAdded.join(', ')}` : '', c.casesRemoved.length ? `lost ${c.casesRemoved.join(', ')}` : ''].filter(Boolean).join('; ') || 'cases moved' : `column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}`}${unseen ? ' - a kind of column key nothing here knows' : ''} ${colSaid(sheet, c.col)}${unseen && fromSources.has(top) ? ': read what it says of the rows before trusting what the search makes of them' : ''}`);
         continue;
       }
       const borrowed = c.attr === 'type' ? ` (borrowed from ${c.via ?? 'another column'})` : '';
@@ -4551,6 +4572,11 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
           why = `kind ${c.from ?? 'none'} -> ${c.to ?? 'none'}`;
         } else if (c.attr === 'defaultValue') {
           why = `defaultValue ${c.from ?? 'none'} -> ${c.to ?? 'none'} - what the editor writes into a new row; the readers read what each row holds`;
+        } else if (!COLUMN_ATTRS.includes(c.attr)) {
+          // A kind of column key nothing here knows, on a column the readers
+          // read: what it says of the rows is unread.
+          needs = 'model';
+          why = `${c.attr} ${c.from ?? 'none'} -> ${c.to ?? 'none'} - a kind of column key nothing here knows, on a column the readers read: read what it says of the rows before trusting what they make of them`;
         } else {
           why = `${c.attr} ${c.from ?? 'none'} -> ${c.to ?? 'none'}`;
         }
