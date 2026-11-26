@@ -1421,7 +1421,7 @@ export function neverRecordedBodies(citations, code) {
 // --with-stale-citations writes its own: every function it takes in never
 // recorded (--with-unread-citations), with the body it was taken in at and
 // the date, and every one an earlier acceptance took in that is still cited,
-// by its name or as the list holds it, and not re-read since (acceptedUnread
+// by its name or by a citation of it whose name went, and not re-read since (acceptedUnread
 // `open`), with its first date and its citations as written now. The
 // acceptance hashes their
 // bodies like any other; this list is what says nothing on the record
@@ -1438,17 +1438,23 @@ export function unreadRecord(taken = [], carried = [], { at = null } = {}) {
 }
 
 // What became of the functions an earlier --accept --with-unread-citations
-// took in: each against today's report (`state`), by the function (a
-// re-anchor rewrites the number, never the name) -
+// took in: each against today's report (`state`), by the function -
 //   CITED      still cited by its name: every citation of it as written,
 //              where they sit, whether one is printed, and its body as the
 //              last acceptance recorded it, SAME, or CHANGED since;
-//   MISSING    its name resolves nowhere now, and a citation the list holds
-//              (`keys`, as written) still stands: a patch renamed or removed
-//              the function, and the sentence went with it unread;
+//   MISSING    its name resolves nowhere now, and a citation of it still
+//              stands: a patch renamed or removed the function, and the
+//              sentence went with it unread;
 //   ELSEWHERE  ...or that citation resolves to another function now (`now`);
-//   GONE       cited nowhere, by its name or as the list holds it: the next
-//              --accept drops it from the list.
+//   GONE       cited nowhere: the next --accept drops it from the list.
+// Its name gone, a citation of it is one the list holds (`keys`, as written
+// at the acceptance) - or one written since the table was recorded (the
+// table holds no record of it as written) under a spelling that names this
+// function: what a --reanchor --write after the acceptance made of one the
+// list holds, since a re-anchor rewrites the number and at most the
+// spelling, to another name of the same function. A citation of another
+// function written since under such a spelling is taken for one too: that
+// keeps a function owed that may not be, and never drops one that is.
 // Any but GONE stays owed a re-read (`open`) on every build: nothing on the
 // record says it was read - until a re-read is recorded for the body it has
 // NOW (`rereads`: the ledger's entries, { qualified, shapeNow, ... }; the one
@@ -1464,10 +1470,15 @@ export function unreadRecord(taken = [], carried = [], { at = null } = {}) {
 export function acceptedUnread(stored, report, code = null, { rereads = [] } = {}) {
   const list = Array.isArray(stored?.unreadCitations) ? stored.unreadCitations : [];
   if (!list.length) return [];
+  const table = stored?.citations ?? {};
+  const bare = (s) => String(s ?? '').replace(/\$/g, '');
   return list.map((d) => {
     const cites = (report ?? []).filter((c) => c.qualified === d.qualified && c.state !== 'MISSING');
-    // Its name found nowhere: what the citations the list holds resolve to now.
-    const lost = cites.length ? [] : (report ?? []).filter((c) => (d.keys ?? []).includes(`${c.name}@${c.cached}`));
+    // Its name found nowhere: what the citations of it resolve to now - the
+    // ones the list holds, and the ones written since under a name of it.
+    const names = (c) => c.name !== 'fn' && (bare(d.qualified) === bare(c.name) || bare(d.qualified).endsWith(`.${bare(c.name)}`));
+    const lost = cites.length ? [] : (report ?? []).filter((c) => (d.keys ?? []).includes(`${c.name}@${c.cached}`)
+      || (!table[`${c.name}@${c.cached}`] && names(c)));
     const live = cites.length ? cites : lost;
     const at = [];
     for (const c of live) for (const a of c.at ?? c.in ?? []) if (!at.includes(a)) at.push(a);

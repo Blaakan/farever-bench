@@ -21417,6 +21417,92 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// The list holds each citation as written at the acceptance, and a
+// --reanchor --write before the next acceptance rewrites its number - and, a
+// second time over a name two functions share, its spelling. Found by the
+// number the list holds and nothing else, a function whose name a later
+// patch then took away was GONE: "cited nowhere any more", and the next
+// --accept dropped it while its sentence still stood.
+group('drift: a function taken in unread stays owed when a re-anchor rewrote its citation after the acceptance and a later patch took its name away');
+if (on) try {
+  const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+  const mk = (fns) => {
+    const functions = fns.map(([findex], i) => ({ findex, type: 2, regs: [1], ops: [{ op: 'Int', args: [0, i] }, { op: 'Ret', args: [0] }] }));
+    return { version: 6, strings: [], ints: [3, 7, 11], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map(fns), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  const THREE = ['x.Unit.guarded', 'x.Unit.computeDamage', 'x.Other.computeDamage'];
+  const build = (base, names = THREE) => mk(names.map((n, i) => [base + i, n]));
+  const TWO = THREE.slice(0, 2);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-reanchored-'));
+  const src = join(dir, 'x.mjs');
+  const text = () => readFileSync(src, 'utf8').trim();
+  const AT = '2026-11-24T00:00:00.000Z';
+  // An --accept --with-unread-citations on `code`: the table, and the list.
+  const acceptOn = (code, known) => {
+    const r = drift.resolveCitations(code, dir, { known });
+    return { at: AT, citations: r.resolved, unreadCitations: drift.unreadRecord(drift.neverRecordedBodies(drift.unreadCitations(r.report), code), [], { at: AT }) };
+  };
+  const reanchor = (code, known) => drift.applyReanchor(drift.planReanchor(code, dir, { known }));
+  try {
+    // Accepted on A; computeDamage cited after it; re-anchored and accepted
+    // on B2 with the function taken in unread; re-anchored on B3, no acceptance.
+    writeFileSync(src, '// guarded@100\n');
+    const tableA = drift.resolveCitations(build(100, TWO), dir).resolved;
+    writeFileSync(src, '// guarded@100 computeDamage@101\n');
+    reanchor(build(900, TWO), tableA);
+    const fp = acceptOn(build(900, TWO), tableA);
+    reanchor(build(950, TWO), fp.citations);
+    ok('premise: the list holds computeDamage@901, and the re-anchor on the next build rewrote it to @951 while the function still had its name',
+      JSON.stringify(fp.unreadCitations.map((d) => [d.qualified, d.keys])) === '[["x.Unit.computeDamage",["computeDamage@901"]]]' && text() === '// guarded@950 computeDamage@951'
+        && drift.acceptedUnread(fp, drift.resolveCitations(build(950, TWO), dir, { known: fp.citations }).report, build(950, TWO))[0]?.state === 'CITED', text());
+    // B4: a patch renames it - still no acceptance.
+    const renamed = build(980, ['x.Unit.guarded', 'x.Unit.computeDamageV2']);
+    const r4 = drift.resolveCitations(renamed, dir, { known: fp.citations }).report;
+    const lost = drift.acceptedUnread(fp, r4, renamed);
+    ok('renamed after the re-anchor, it is MISSING and still owed, under the citation as the re-anchor wrote it - no gap, and the next acceptance keeps it so',
+      lost.length === 1 && lost[0].state === 'MISSING' && lost[0].open === true && lost[0].keys.join() === 'computeDamage@951' && lost[0].at.length === 1 && /x\.mjs:1$/.test(lost[0].at[0])
+        && !drift.fingerprintGaps(fp, fp, { report: r4 }).includes('unreadCitations') && JSON.stringify(drift.unreadRecord([], lost).map((d) => [d.qualified, d.keys, d.since])) === `[["x.Unit.computeDamage",["computeDamage@951"],"${AT}"]]`,
+      JSON.stringify(lost));
+    // ...or another class takes its name.
+    const taken = build(980, ['x.Unit.guarded', 'x.Other.computeDamage']);
+    const away = drift.acceptedUnread(fp, drift.resolveCitations(taken, dir, { known: fp.citations }).report, taken);
+    ok('...and its name given to another class after the re-anchor, it is ELSEWHERE, naming that function, and still owed',
+      away.length === 1 && away[0].state === 'ELSEWHERE' && away[0].open === true && away[0].now?.join() === 'x.Other.computeDamage' && away[0].keys.join() === 'computeDamage@951', JSON.stringify(away));
+
+    // A name two functions share: Other's computeDamage cited and accepted on
+    // A, Unit's cited after it and taken in unread on C2; two re-anchors
+    // since, the second of which qualifies both spellings; then Unit's renamed.
+    writeFileSync(src, '// guarded@100 computeDamage@102\n');
+    const tA = drift.resolveCitations(build(100), dir).resolved;
+    reanchor(build(900), tA);
+    writeFileSync(src, `${text()} computeDamage@901\n`);
+    const fpC = acceptOn(build(900), tA);
+    reanchor(build(950), fpC.citations);
+    reanchor(build(970), fpC.citations);
+    ok('premise: taken in as computeDamage@901, and the second re-anchor gave both citations the spelling that names one function',
+      JSON.stringify(fpC.unreadCitations.map((d) => [d.qualified, d.keys])) === '[["x.Unit.computeDamage",["computeDamage@901"]]]'
+        && text() === '// guarded@970 Other.computeDamage@972 Unit.computeDamage@971', text());
+    const c4 = build(990, ['x.Unit.guarded', 'x.Unit.computeDamageV2', 'x.Other.computeDamage']);
+    const spelled = drift.acceptedUnread(fpC, drift.resolveCitations(c4, dir, { known: fpC.citations }).report, c4);
+    ok('renamed after its spelling was rewritten, it is MISSING and owed under the new spelling - and the citation of the other function is not taken for it',
+      spelled.length === 1 && spelled[0].state === 'MISSING' && spelled[0].open === true && spelled[0].keys.join() === 'Unit.computeDamage@971', JSON.stringify(spelled));
+    // A citation the table recorded as another function's, under the same
+    // spelling, is that function's - never one of the function gone.
+    writeFileSync(src, '// computeDamage@902 computeDamage@951\n');
+    const kept = mk([[950, 'x.Unit.guarded'], [902, 'x.Other.computeDamage'], [951, 'x.Unit.computeDamageV2']]);
+    const mine = drift.acceptedUnread(fpC, drift.resolveCitations(kept, dir, { known: fpC.citations }).report, kept);
+    ok('a citation the table recorded as the other function\'s, spelled the same, is never taken for the one gone: only the one written since is',
+      mine.length === 1 && mine[0].state === 'ELSEWHERE' && mine[0].keys.join() === 'computeDamage@951' && mine[0].now?.join() === 'x.Other.computeDamage', JSON.stringify(mine));
+    // Only a sentence rewritten is GONE.
+    writeFileSync(src, '// guarded@990 Other.computeDamage@992\n');
+    const gone = drift.acceptedUnread(fpC, drift.resolveCitations(c4, dir, { known: fpC.citations }).report, c4);
+    ok('...and once its sentence is rewritten it is GONE, and only then dropped', gone[0]?.state === 'GONE' && gone[0].open === false && drift.unreadRecord([], gone).length === 0, JSON.stringify(gone));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // Only `bench update` knew of the list. A re-anchor of one of its citations
 // on a body that reads SAME was an edit like any other, and the stamp - all a
 // download carries of the acceptance - said nothing of it, so a released copy
