@@ -22858,6 +22858,54 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: a premise the bytecode holds, on an install it cannot be read on ---
+// With the bytecode unreadable (a new HLB version - the install this suite
+// last ran on is one) the fingerprint records no citations and no classes, and
+// every server-only and code-class item read as "raised on rows that have
+// moved since", and was refused a --settle or a --void for having moved.
+// Nothing was known to have moved.
+group('drift: on an install whose bytecode cannot be read, what an item stands on in the bytecode is unchecked - never called moved - and the item is neither settled nor voided until the reader parses the build');
+if (on) try {
+  const fp = {
+    at: '2026-12-01T00:00:00.000Z', cdbSha: 'c', bootSha: 'b', core: { skill: { S: 'c1' }, unit: { U: 'u1' } }, scripts: { S: 's1' }, code: { classes: { 'ent.Foo': '3:abc' } },
+    citations: { 'applyDamage@4914': { findex: 4914, qualified: 'ent.Unit.applyDamage', ops: 3, shape: 'x', stub: { thrown: '!isServer' } } },
+  };
+  const report = [{ name: 'applyDamage', cached: 4914, state: 'STUB', qualified: 'ent.Unit.applyDamage', stub: { thrown: '!isServer' }, at: ['src/damage.mjs:18'] }];
+  const log = { acceptances: [], items: {}, rereads: [] };
+  drift.recordAcceptance(log, { report, fp, at: fp.at, build: { cdbSha: 'c', bootSha: 'b' }, work: [
+    { kind: 'code-class-changed', id: 'ent.Foo', needs: 'model', why: 'methods moved' },
+    { kind: 'script-changed', id: 'S', needs: 'in-game', why: 'its script changed' },
+    { kind: 'unit-changed', id: 'U', needs: 'model', why: 'a stat moved' },
+  ] });
+  // The same build read again, its bytecode now unreadable: no citations, no classes.
+  const { citations, code, ...unread } = fp;
+  const o = drift.owedItems(log, unread);
+  const it = (k) => o.items.find((x) => x.key === k);
+  ok('read where the bytecode cannot be, a code-class item and a server-only rule are open, their bytecode premises unchecked - nothing is called moved',
+    o.counts.moved === 0 && it('code-class-changed:ent.Foo').state === 'open' && it('code-class-changed:ent.Foo').unchecked?.[0]?.join('.') === 'code.classes.ent.Foo'
+      && it('server-only:ent.Unit.applyDamage').state === 'open' && it('server-only:ent.Unit.applyDamage').unchecked?.[0]?.join('.') === 'citation.ent.Unit.applyDamage'
+      && !it('script-changed:S').unchecked, JSON.stringify(o.items.map((x) => [x.key, x.state, x.unchecked, x.moved])));
+  const refusal = (fn) => { try { fn(); return null; } catch (x) { return x.message; } };
+  const settle = refusal(() => drift.settleItem(log, 'code-class-changed:ent.Foo', { note: 'read it', fp: unread }));
+  const voided = refusal(() => drift.voidItem(log, 'code-class-changed:ent.Foo', { note: 'needs nothing', fp: unread }));
+  ok('...a --settle or a --void of one is refused because the bytecode cannot be read, not because anything moved, and nothing is recorded',
+    /stands on the bytecode \(code\.classes\.ent\.Foo\), and this install's cannot be read/.test(settle ?? '') && /cannot be read/.test(voided ?? '')
+      && !/has moved since/.test(`${settle}${voided}`) && !log.items['code-class-changed:ent.Foo'].settled && !log.items['code-class-changed:ent.Foo'].voided, `${settle} | ${voided}`);
+  ok('...while an item standing on the data alone is settled there as before', refusal(() => drift.settleItem(log, 'unit-changed:U', { note: 'read: priced as before', fp: unread })) === null);
+  // What the install can still judge, it judges.
+  const moved = JSON.parse(JSON.stringify(unread));
+  moved.core.skill.S = 'c2';
+  moved.bootSha = 'b2';
+  const m = drift.owedItems(log, moved);
+  ok('a data premise that moved there is still moved, and so is the boot a server-only rule is owed on - a file\'s own hash, read without the bytecode',
+    m.items.find((x) => x.key === 'script-changed:S').state === 'moved' && JSON.stringify(m.items.find((x) => x.key === 'server-only:ent.Unit.applyDamage').moved) === '[["build","bootSha"]]');
+  // ...and with the bytecode read, a class that moved is moved.
+  const read = JSON.parse(JSON.stringify(fp));
+  read.code.classes['ent.Foo'] = '4:def';
+  ok('with the bytecode read, a class whose methods moved reads moved, as before', drift.owedItems(log, read).items.find((x) => x.key === 'code-class-changed:ent.Foo').state === 'moved'
+    && !drift.owedItems(log, read).items.some((x) => x.unchecked));
+} catch (e) { crashed(e); }
+
 // --- drift: an acceptance's three files are written as one, the ledger first ----
 // --accept wrote model/fingerprint.json first and the ledger after it: a
 // worklog.json another program held (EPERM on Windows), a full disk, left the

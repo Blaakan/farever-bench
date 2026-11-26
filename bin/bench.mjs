@@ -4097,6 +4097,14 @@ const commands = {
         for (const x of moved.slice(0, 12)) console.log(f.dim(`    [${x.needs}] ${x.key}  (raised ${String(x.raised).slice(0, 10)}; moved: ${x.moved.map((p) => p.join('.')).join(', ')})`));
         if (moved.length > 12) console.log(f.dim(`    ...and ${moved.length - 12} more (all in --json)`));
       }
+      // Standing on the bytecode, which this install's cannot be read: not
+      // known to have moved (premiseUnchecked).
+      const unchecked = owed.items.filter((x) => x.unchecked?.length);
+      if (unchecked.length) {
+        const kinds = new Map();
+        for (const x of unchecked) kinds.set(x.kind, (kinds.get(x.kind) ?? 0) + 1);
+        console.log(f.warn(`  ${unchecked.length} of them stand on the bytecode, which cannot be read on this install${codeError ? ` (${codeError})` : ''}: what they were raised on is unchecked, not moved (${[...kinds].map(([k, n]) => `${k} ${n}`).join(', ')}) - none of them is settled or voided until the reader parses this build`));
+      }
       // Voided as needing nothing: not owed, and listed for the owner's
       // review, by the note that voided them.
       const voided = owed.items.filter((x) => x.state === 'voided');

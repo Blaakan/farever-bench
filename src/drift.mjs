@@ -4219,10 +4219,30 @@ export function premiseUnknownLine(items) {
   return `${open.length} with premise: unknown (${[...kinds].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ')}) - this version has no premise for their kind or their table, so nothing marks them stale when what they were raised on moves: each stays owed until settled`;
 }
 
-// The premise paths whose hash is not the one recorded, on a fingerprint.
-export function premiseMoved(entry, fp) {
-  return (entry?.premise ?? []).filter((p) => premiseAt(p.at, fp) !== p.hash).map((p) => p.at);
+// The premise paths a fingerprint cannot judge: a cited function's
+// (`citation`) and a class's (`code`) when it holds no record of the bytecode
+// - buildFingerprint records neither when the reader cannot parse hlboot.dat
+// (a new HLB version: the case this pipeline is built to survive). Such a
+// path is UNCHECKED, never moved - nothing is known to have moved - and an
+// item standing on one is neither settled nor voided until the bytecode is
+// read. The boot's own hash (build.bootSha) is the file's sha256, and is
+// judged whatever the reader makes of the file.
+export function premiseUnchecked(entry, fp) {
+  if (!fp) return [];
+  return (entry?.premise ?? []).filter((p) => (p.at?.[0] === 'citation' && !fp.citations) || (p.at?.[0] === 'code' && !fp.code)).map((p) => p.at);
 }
+
+// The premise paths whose hash is not the one recorded, on a fingerprint -
+// of those it can judge (premiseUnchecked).
+export function premiseMoved(entry, fp) {
+  const unchecked = new Set(premiseUnchecked(entry, fp).map((p) => JSON.stringify(p)));
+  return (entry?.premise ?? []).filter((p) => !unchecked.has(JSON.stringify(p.at)) && premiseAt(p.at, fp) !== p.hash).map((p) => p.at);
+}
+// An item standing on what the fingerprint cannot judge is refused a record.
+const uncheckedRefusal = (key, entry, fp) => {
+  const u = premiseUnchecked(entry, fp);
+  return u.length ? `${key}: it stands on the bytecode (${u.map((p) => p.join('.')).join(', ')}), and this install's cannot be read - whether what it was raised on moved cannot be told, so nothing is recorded of it until the reader parses this build` : null;
+};
 
 // The cited rules nothing offline can check: a function the client ships as
 // a server-only stub, and one that has its body and calls such a stub. One
@@ -4508,11 +4528,13 @@ export function owedItems(log, fp) {
   const here = fp ? buildOfFingerprint(fp) : null;
   const items = Object.entries(log?.items ?? {}).map(([key, e]) => {
     const moved = fp ? premiseMoved(e, fp) : [];
+    // What this fingerprint cannot judge (no bytecode read): unchecked, not moved.
+    const unchecked = premiseUnchecked(e, fp);
     const off = live && e.settled && onEvidence(e) && settledBranch(e.settled) !== 'public'
       ? { branch: settledBranch(e.settled), realm: e.settled.client?.realm ?? null, ...(e.settled.client?.unplaced ? { unplaced: e.settled.client.unplaced } : {}) } : null;
     const elsewhere = here && e.kind === 'server-only' && e.settled && !sameBuild(e.settled.build, here) ? (e.settled.build ?? {}) : null;
     const state = moved.length ? 'moved' : e.settled && !off && !elsewhere ? 'settled' : e.voided ? 'voided' : 'open';
-    return { key, ...e, state, moved, ...(off ? { offBranch: off } : {}), ...(elsewhere ? { settledElsewhere: elsewhere } : {}) };
+    return { key, ...e, state, moved, ...(unchecked.length ? { unchecked } : {}), ...(off ? { offBranch: off } : {}), ...(elsewhere ? { settledElsewhere: elsewhere } : {}) };
   });
   // Settled, or voided as needing nothing (listed for review), is not owed.
   const open = items.filter((x) => x.state !== 'settled' && x.state !== 'voided');
@@ -4642,6 +4664,8 @@ export function voidItem(log, key, { note, fp, build = null, at = new Date().toI
   if (e.settled) throw new Error(`${key}: settled already, ${String(e.settled.at).slice(0, 10)} (${e.settled.note})`);
   if (e.voided) throw new Error(`${key}: voided already, ${String(e.voided.at).slice(0, 10)} (${e.voided.note})`);
   if (e.kind === 'server-only') throw new Error(`${key}: a server-only rule is owed by what the client lacks, not by the routing - it is settled only on evidence that judges it, never voided`);
+  const unreadable = uncheckedRefusal(key, e, fp);
+  if (unreadable) throw new Error(unreadable);
   const moved = premiseMoved(e, fp);
   if (moved.length) throw new Error(`${key}: what it was raised on has moved since (${moved.map((p) => p.join('.')).join(', ')}) - the next --accept carries it onto the rows as they are then; void it there`);
   if (!note || !String(note).trim()) throw new Error(`${key}: a void is recorded with a note - why the item needs nothing`);
@@ -4678,6 +4702,8 @@ export function settleItem(log, key, { note, evidence = null, fp, build = null, 
   }
   if (e.settled) throw new Error(`${key}: settled already, ${String(e.settled.at).slice(0, 10)} (${e.settled.note})`);
   if (e.voided) throw new Error(`${key}: voided ${String(e.voided.at).slice(0, 10)} as needing nothing (${e.voided.note}) - it is owed nothing to settle`);
+  const unreadable = uncheckedRefusal(key, e, fp);
+  if (unreadable) throw new Error(unreadable);
   const moved = premiseMoved(e, fp);
   if (moved.length) throw new Error(`${key}: what it was raised on has moved since (${moved.map((p) => p.join('.')).join(', ')}) - a check made now is of rows it was not raised on; the drift lists the change, and the next --accept carries it onto the rows as they are then, with its need kept`);
   if (!note || !String(note).trim()) throw new Error(`${key}: a settlement is recorded with a note - what was checked, and the verdict`);
