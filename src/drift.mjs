@@ -3295,6 +3295,106 @@ function readingDelta(a, b) {
   return out;
 }
 
+// WHAT THE READER ABOVE TAKES OFF A UNIT'S ROW: the stat lines readingOf
+// compares (each school's armour intent - Armor, MagicArmor - and
+// Resilience), the flags its immunity is read from (damage.mjs
+// CC_IMMUNE_FLAGS, noStunMask, invulnerableMask; rowCensus reads the same
+// five), and its type, level and heroic table. A path of these that moved
+// while no priced target's reading did is one the reader read on both sides.
+const READING_STATS = ['Armor', 'MagicArmor', 'Resilience'];
+const READER_FLAGS = ['Elite', 'Boss', 'Miniboss', 'NoStun', 'Invulnerable'];
+const READER_PATHS = /^(type|lvl|maxLvl|props\.heroicLootTable)$/;
+
+// WHAT THE GAME READS OFF A UNIT A HIT LANDS ON IS MORE THAN THAT: the
+// DamageTakenModifier attribute (ent.Unit.computeDamage, through
+// getDamageTakenRatio), the flat reductions an affinity names
+// (ent.GameObject.getAffinityDamageReduction reads `affinity.reductions` off
+// the target - MagicReduction; the reader takes them as 0), a dodge
+// (getDodgeChance) and a block (getBlockDamageReduction), a flag such as
+// NoHit, a shield, and whatever a skill or a script of the target does to a
+// hit. So a priced target's moved path the reader does not read is a
+// re-measure unless it is KNOWN not to touch a hit on it: texts and visuals
+// (rowPaths never lists them), or a stat line of an attribute the model
+// states is no input of one - the target's health pool (Vitality, the stat
+// its health is built from, MaxHealth and HealthRegen: the bench prices a
+// hit and a stated health, never a time to kill), what it aggroes and how
+// much threat it takes, and how it moves (and every attribute the data
+// flags MoveSpeed). On the September 2026 build the client read none of them
+// where a hit is resolved: Vitality by its index nowhere, the aggro ones in
+// ent.Foe's targeting, the speeds in getBaseMoveSpeed.
+const TARGET_INERT = [
+  [['Vitality', 'MaxHealth', 'HealthRegen'], 'its health pool, which the bench does not price (a hit and a stated health, never a time to kill)'],
+  [['AggroRange', 'AggroReleaseRange', 'AggroFacingRange', 'AggroFacingRangeAmplitude', 'AggroFacingSpacingCooldown', 'AggroHeight', 'Threat', 'AggroFactor'], 'whom it aggroes and the threat it takes'],
+  [['MoveSpeedFactor', 'GlideGravityFactor'], 'how it moves'],
+];
+export const TARGET_INERT_ATTRIBUTES = TARGET_INERT.flatMap(([ids]) => ids);
+// The two functions of the client that resolve a hit on the unit it lands
+// on, by name (their numbers move every build), and the accessors a unit's
+// attribute is read through, by its index into the attribute sheet
+// (ent.GameObject.atbVal indexes `attribute.all`).
+const HIT_FUNCTIONS = ['ent.Unit.computeDamage', 'ent.GameObject.getAffinityDamageReduction'];
+const ATTRIBUTE_ACCESSOR = /^ent\.(GameObject|Unit)\.(atb\w*|get\w*Atb\w*)$/;
+// Which attributes the bytecode's HIT_FUNCTIONS - and every function either
+// calls - read off a unit by a constant index: Map attribute -> the
+// functions that read it. Null when neither function is in the build (a
+// rename: nothing can be held to them).
+export function hitReads(code, attributeIds = []) {
+  if (!code?.fnNames || !code.byFindex) return null;
+  const roots = [...code.fnNames].filter(([, n]) => HIT_FUNCTIONS.includes(n));
+  if (!roots.length) return null;
+  const reads = new Map(), seen = new Set();
+  const scan = (findex, depth) => {
+    if (seen.has(findex)) return;
+    seen.add(findex);
+    const f = code.byFindex.get(findex);
+    const name = code.fnNames.get(findex) ?? `fn@${findex}`;
+    const ints = new Map();
+    for (const o of f?.ops ?? []) {
+      if (o.op === 'Int') { ints.set(o.args[0], code.ints?.[o.args[1]]); continue; }
+      const callee = /^Call[0-4]$/.test(o.op) || o.op === 'CallN' ? o.args[1] : o.op === 'StaticClosure' ? o.args[1] : null;
+      if (callee != null && ATTRIBUTE_ACCESSOR.test(code.fnNames.get(callee) ?? '')) {
+        const at = (o.op === 'CallN' ? o.extra : o.args.slice(2))?.[1];
+        const v = ints.get(at);
+        if (typeof v === 'number') {
+          const id = attributeIds[v] ?? `attribute #${v}`;
+          (reads.get(id) ?? reads.set(id, new Set()).get(id)).add(name);
+        }
+      } else if (callee != null && depth === 0) scan(callee, 1);
+      if (o.args?.[0] != null && !/^(J|Set|Ret|NullCheck)/.test(o.op)) ints.delete(o.args[0]);
+    }
+  };
+  for (const [findex] of roots) scan(findex, 0);
+  return { found: roots.map(([, n]) => n), reads };
+}
+// The attributes known inert on this build, each with why: the stated ones
+// and the data's MoveSpeed, less any the build reads - an attribute an
+// affinity names as a resistance or a reduction (the reduction reads it off
+// the target), and, with the bytecode in hand, one a HIT_FUNCTION reads.
+// `held` says what the claims were held to.
+export function targetInert(cdb, code = undefined) {
+  const inert = new Map();
+  for (const [ids, why] of TARGET_INERT) for (const a of ids) inert.set(a, why);
+  let ids = [];
+  try { ids = cdb.lines('attribute').map((a) => a.id); } catch { /* no attribute sheet: no index to read */ }
+  try {
+    const bit = cdb.enumValues('attribute', 'flags').indexOf('MoveSpeed');
+    if (bit >= 0) for (const a of cdb.lines('attribute')) if ((a.flags ?? 0) & (1 << bit)) inert.set(a.id, 'how it moves (the data flags it MoveSpeed)');
+  } catch { /* no flags column */ }
+  const read = new Map();
+  try {
+    for (const af of cdb.lines('affinity')) for (const col of ['resistances', 'reductions']) for (const e of af[col] ?? []) if (e?.atb) read.set(e.atb, `affinity ${af.id}.${col}`);
+  } catch { /* no affinity sheet */ }
+  const hit = code ? hitReads(code, ids) : null;
+  for (const [a, fns] of hit?.reads ?? []) read.set(a, [...fns].join(', '));
+  const vetoed = [];
+  for (const [a, by] of read) if (inert.delete(a)) vetoed.push(`${a} (read by ${by})`);
+  const held = code === undefined ? null
+    : !code ? 'not held to this build\'s hit functions: its bytecode could not be read'
+      : !hit ? `not held to this build's hit functions: neither ${HIT_FUNCTIONS.join(' nor ')} is in its bytecode`
+        : `held to this build's bytecode: ${hit.found.join(' and ')} read none of them`;
+  return { inert, held, vetoed };
+}
+
 // The same census read off the rows, for when a side's reader cannot be
 // built: an archetype - a unit with no lvl that others inherit and nothing
 // summons (damage.mjs isArchetypeBase) - is crowd-control immune when more
@@ -3473,7 +3573,7 @@ export function uncomparedSchema(diff, cdb) {
 //   oldCdb   the old rows, when there are any - then a changed row says WHAT
 //            changed in it, and a flag flip is no longer sent to a SHEET
 //            check that cannot see a flag
-export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null } = {}) {
+export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null, bytecode = undefined } = {}) {
   const items = [];
   const src = srcDir ? sourceText(srcDir, { lib: false }) : null;
   const stated = roots ? sourceText(roots) : src;
@@ -3704,9 +3804,10 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // (one item on the archetype, never one per heir), or a reading that moved
   // with no row under it changed. The old side is the old rows laid over this
   // install's other sheets (the kept rows are the sheets the bench reads).
-  // `byReader` false: a side's reader could not be built (`why`), and only
-  // the census is read, off the rows (rowCensus); the paths that moved decide
-  // the rest. Null without old rows: nothing can be compared.
+  // `byReader` false: a side's reader could not be built (`why`, which the
+  // target-reader-failed item and each target's item say), and only the
+  // census is read, off the rows (rowCensus); the paths that moved decide the
+  // rest. Null without old rows: nothing can be compared.
   const unitDiff = diff.sheets?.unit ?? null;
   const cosmeticUnits = new Set(unitDiff?.cosmeticOnly ?? []);
   const unitMoved = new Set([...(unitDiff?.changed ?? []), ...(unitDiff?.added ?? [])].filter((x) => !cosmeticUnits.has(x)));
@@ -3718,7 +3819,11 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     if (!reach || !oldCdb?.raw?.sheets || !cdb?.raw?.sheets) return null;
     const nowUnits = newRows('unit'), wasUnits = oldRows('unit');
     if (!nowUnits || !wasUnits) return null;
+    // `why` says on which side the reader could not be built, and what it
+    // threw: the work list says it (target-reader-failed) and every target
+    // routed without it says so.
     let was = null, now = null, why = null;
+    const first = (e) => String(e?.message ?? e).split('\n')[0];
     try {
       const over = new Set(oldCdb.raw.sheets.map((s) => s.name));
       const wasCdb = new Cdb({
@@ -3726,8 +3831,11 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         customTypes: oldCdb.raw.customTypes ?? cdb.raw.customTypes ?? [],
       }, { ...(cdb.meta ?? {}), cdbSha: oldCdb.meta?.cdbSha ? `${oldCdb.meta.cdbSha}+${cdb.meta?.cdbSha ?? ''}` : null });
       was = buildCombat(wasCdb, buildContext(wasCdb), {});
-      now = buildCombat(cdb, buildContext(cdb), {});
-    } catch (e) { was = now = null; why = String(e?.message ?? e).split('\n')[0]; }
+    } catch (e) { why = `on the old rows (laid over this install's other sheets): ${first(e)}`; }
+    if (!why) {
+      try { now = buildCombat(cdb, buildContext(cdb), {}); } catch (e) { why = `on this build's rows: ${first(e)}`; }
+    }
+    if (why) was = now = null;
     const ids = new Set(targets().direct.keys());
     for (const c of [was, now]) {
       if (!c) continue;
@@ -3817,7 +3925,8 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // by path - its Armor, MagicArmor and Resilience stat lines (a line paired
   // by position may be any of them), its flags (crowd-control immunity,
   // NoHit), its parents, its level and its heroic table - and its type, when
-  // it moves to or from Critter, the type that refuses every status.
+  // it moves to or from Critter, the type that refuses every status. Any
+  // other path is re-measured too unless it is known inert (pathClass).
   const MITIGATION = /^(stats\[attribute=(Armor|MagicArmor|Resilience)\]|stats\[\d+\]|stats( \(order\))?$|inherit|flags|lvl|maxLvl|props\.heroicLootTable)/;
   const typeOn = (rows, id, seen = new Set()) => {
     const r = rows?.get(id);
@@ -3829,6 +3938,38 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   };
   const critterMoved = (id) => !!oldRows('unit') && (typeOn(oldRows('unit'), id) === 'Critter') !== (typeOn(newRows('unit'), id) === 'Critter');
   const classesInheriting = (id) => [...(newRows('unit')?.values() ?? [])].filter((u) => reach.isClass(u.id) && reach.ancestors(u.id).includes(id)).map((u) => u.id);
+  // WHAT A MOVED PATH OF A PRICED TARGET'S ROW IS TO A HIT ON IT: `read` - a
+  // path the bench's target reader takes (READING_STATS lines, READER_FLAGS,
+  // READER_PATHS); `inert` - a stat line of an attribute known not to touch a
+  // hit (targetInert, held to this build's data and bytecode); `unread` -
+  // anything else: another stat, a flag the reader does not name, its skills,
+  // its script, its props, what it inherits. A stat line paired by position
+  // is any attribute either side holds there.
+  let inertMemo = null;
+  const knownInert = () => (inertMemo ??= targetInert(cdb, bytecode));
+  const statAttrs = (id, path) => {
+    const named = /^stats\[attribute=([^\]\s,]+)/.exec(path);
+    if (named) return [named[1]];
+    const rows = [oldRows('unit')?.get(id), newRows('unit')?.get(id)].filter(Boolean);
+    const at = /^stats\[(\d+)\]/.exec(path);
+    if (at) return rows.map((r) => r.stats?.[+at[1]]?.attribute).filter(Boolean);
+    if (/^stats( \(order\))?$/.test(path)) return rows.flatMap((r) => (r.stats ?? []).map((s) => s?.attribute)).filter(Boolean);
+    return null;
+  };
+  const pathClass = (id, p) => {
+    const attrs = statAttrs(id, p.path);
+    if (attrs) {
+      if (!attrs.length || !attrs.every((a) => READING_STATS.includes(a) || knownInert().inert.has(a))) return 'unread';
+      return attrs.some((a) => READING_STATS.includes(a)) ? 'read' : 'inert';
+    }
+    if (p.path === 'flags' && (p.gained || p.lost)) return [...p.gained, ...p.lost].every((n) => READER_FLAGS.includes(n)) ? 'read' : 'unread';
+    return READER_PATHS.test(p.path) ? 'read' : 'unread';
+  };
+  // A new row's paths: each of its columns as if it arrived alone.
+  const addedPaths = (id) => {
+    const n = newRows('unit')?.get(id);
+    return n ? rowPaths({}, coreOf(cdb, 'unit', n), { cap: Infinity }).filter((x) => x.path !== 'id') : null;
+  };
   // The routing one row earns, beyond what its sheet says. A unit's third
   // element is its role, which the report orders the in-game list by.
   const route = (sheet, id, added) => {
@@ -3872,7 +4013,8 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   const targetRoute = (id, added, all) => {
     {
       const t = targetOf(id);
-      const pathList = (ps) => [...new Set(ps.map((x) => x.path.replace(/^([A-Za-z0-9_]+(\[[^\]]*\])?).*$/, '$1')))].join(', ');
+      const topsOf = (ps) => [...new Set(ps.map((x) => x.path.replace(/^([A-Za-z0-9_]+(\[[^\]]*\])?).*$/, '$1')))];
+      const pathList = (ps) => topsOf(ps).join(', ');
       const mv = moves();
       // A row that carries a moved reading: in-game, saying what the reader
       // reads otherwise now and of which target.
@@ -3898,15 +4040,38 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         counted.length ? `one of the heirs ${listed(counted)} ${counted.length === 1 ? 'takes its' : 'take their'} immunity from as a census, which flipped - said once, on ${counted.length === 1 ? 'that item' : 'those items'}` : '',
         heirOf.length ? `${added ? 'a new heir' : 'an heir'} of ${listed(heirOf)}, a priced target whose reading moved with it - said once, on ${heirOf.length === 1 ? 'its' : 'their'} own item` : '',
       ].filter(Boolean).join('; ');
+      // An unread path is re-measured on every priced target it reaches -
+      // the target itself, or the targets built on this row - whatever the
+      // reader says: the reader not reading it is no evidence the game does
+      // not. A note only when every path is read (and no reading moved) or
+      // known inert, which the note says, with what the claim was held to.
+      const head = `unit ${id}${unitName(id)}: `;
+      const paths = all ?? (added ? addedPaths(id) : null);
+      const cls = paths?.map((x) => ({ x, c: pathClass(id, x) })) ?? null;
+      const unread = cls?.filter((e) => e.c === 'unread').map((e) => e.x) ?? null;
+      const inertAttrs = [...new Set((cls ?? []).filter((e) => e.c !== 'unread').flatMap((e) => statAttrs(id, e.x.path) ?? []))].filter((a) => knownInert().inert.has(a));
+      const inertSaid = inertAttrs.length
+        ? `; ${inertAttrs.join(', ')} ${inertAttrs.length === 1 ? 'is' : 'are'} no input of a hit on it: ${[...new Set(inertAttrs.map((a) => knownInert().inert.get(a)))].join('; ')}${knownInert().held ? ` - ${knownInert().held}` : ''}`
+        : '';
+      const failed = mv && !mv.byReader && mv.why ? `; routed by its paths - the bench's target reader could not be built ${mv.why}` : '';
+      const whom = t ? (targets().direct.has(id) ? [id] : targets().base.get(id) ?? []) : [];
+      const remeasure = (ps) => ['in-game', `${head}${t} - ${ps.length ? `${pathList(ps)} moved on a target the model prices; the bench's target reader (damage.mjs) does not read ${topsOf(ps).length === 1 ? 'it' : 'them'} and the game may` : 'what moved cannot be told'} - re-measure ${whom.length === 1 ? whom[0] : listed(whom)} on this build${said ? `; ${said}` : ''}${failed}`, 'target'];
       if (mv?.byReader) {
         // The reader read every priced target on both sides, and none built
-        // on this row reads otherwise for it: true by construction.
-        if (t) return ['none', `unit ${id}${unitName(id)}: ${t} - ${added ? 'a new row' : all ? `moved ${pathList(all)}` : 'it moved'}; ${under.length ? said : `no priced target's reading changed${said ? ` (${said})` : ''}`}`, 'target'];
+        // on this row reads otherwise for it: true by construction - of what
+        // the reader reads.
+        if (t) {
+          if (!unread || unread.length) return remeasure(unread ?? []);
+          const read = cls.filter((e) => e.c === 'read').map((e) => e.x);
+          const byReader = read.length ? `the bench's target reader (damage.mjs) reads ${pathList(read)}, and no priced target's reading by it moved` : 'nothing the bench\'s target reader (damage.mjs) reads moved';
+          return ['none', `${head}${t} - ${added ? 'a new row' : `moved ${pathList(paths)}`}; ${under.length ? said : `${byReader}${said ? ` (${said})` : ''}`}${inertSaid}`, 'target'];
+        }
       } else if (t) {
         if (all && !all.some((x) => MITIGATION.test(x.path)) && !critterMoved(id)) {
-          return ['none', `unit ${id}${unitName(id)}: ${t} - and nothing its mitigation is read from moved (${pathList(all)} only)${said ? `; ${said}` : ''}`, 'target'];
+          if (unread.length) return remeasure(unread);
+          return ['none', `${head}${t} - and nothing its mitigation is read from moved (${pathList(all)} only)${said ? `; ${said}` : ''}${inertSaid}${failed}`, 'target'];
         }
-        return ['in-game', `unit ${id}${unitName(id)}: ${t} - its mitigation is read from this row${added ? '' : ' and it moved'}: re-measure it on this build`, 'target'];
+        return ['in-game', `${head}${t} - its mitigation is read from this row${added ? '' : ' and it moved'}: re-measure it on this build${failed}`, 'target'];
       }
       // Not "a foe": the training dummies and the ally dummy land here too.
       return ['none', `unit ${id}${unitName(id)}: not a target the model prices - none is it or inherits from it, and nothing a player owns summons it (\`--target ${id}\` reads its row as it stands)${said ? `; ${said}` : ''}`, 'unpriced'];
@@ -4025,6 +4190,15 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         ? { kind: `${sheet}-removed`, id, needs: 'model', why: `a row the model cites no longer exists - ${at.join(', ')}` }
         : { kind: `${sheet}-removed`, id, needs: 'none', why: stated ? 'gone, and nothing in the source or the living docs names it' : 'a row the model may cite no longer exists' });
     }
+  }
+  // THE TARGET READER FAILED: when it could not be built on a side, no
+  // priced target's reading was compared, and every target was routed by its
+  // paths and the rows' census - said once, as model work (the reader is the
+  // model's), naming the targets so routed; each of their items says so too.
+  if (movesMemo && !movesMemo.byReader && movesMemo.why) {
+    const routed = items.filter((x) => /^unit-/.test(x.kind) && x.role === 'target').map((x) => x.id);
+    items.push({ kind: 'target-reader-failed', id: 'buildCombat', needs: 'model', targets: routed,
+      why: `the bench's target reader (damage.mjs buildCombat) could not be built ${movesMemo.why} - no priced target's reading was compared, and ${routed.length ? `the ${routed.length} priced target${routed.length === 1 ? '' : 's'} with a changed row (${listed(routed)}) ${routed.length === 1 ? 'was' : 'were'}` : 'every priced target was'} routed by ${routed.length === 1 ? 'its' : 'their'} paths and the rows' own census instead; make the reader read this build, then run bench update again` });
   }
   // THE LEVEL CAP ROSE. Gear worn from above the old cap was a note on the
   // build it arrived on, and nothing else ever raises it: an update that

@@ -4173,7 +4173,9 @@ const commands = {
       if (kinds.length > 12) console.log(f.dim(`  ...and ${kinds.length - 12} more kinds`));
     }
 
-    const work = workList(diff, cdb, { srcDir, roots, oldCdb });
+    // The bytecode holds a priced target's known-inert attributes to the
+    // functions that resolve a hit on it (null: it could not be read).
+    const work = workList(diff, cdb, { srcDir, roots, oldCdb, bytecode: code });
     const needsGame = work.filter((w) => w.needs === 'in-game');
     const needsSheet = work.filter((w) => w.needs === 'sheet');
     const needsModel = work.filter((w) => w.needs === 'model');
@@ -4189,6 +4191,8 @@ const commands = {
     if (!oldCdb) {
       console.log(f.dim(`  a changed row is named, not described: the fingerprint keeps hashes. --against <an older data.cdb> (or the rows a previous --accept kept on this machine) lets each item say what changed; --row <sheet>:<id> prints one row in full.`));
     }
+    const readerFailed = work.find((w) => w.kind === 'target-reader-failed');
+    if (readerFailed) console.log(f.warn(`  ${readerFailed.why}`));
     const show = (list, cap = 25) => {
       for (const w of list.slice(0, cap)) console.log(`  [${w.needs}] ${w.kind.padEnd(22)} ${w.id}\n${f.dim('           ' + w.why)}`);
       if (list.length > cap) console.log(f.dim(`  ...and ${list.length - cap} more (all in --json)`));
@@ -4204,8 +4208,9 @@ const commands = {
     // is a whole kind of thing the readers cannot see yet. The level files'
     // items next: as few, and each one moves what the search offers.
     // (What the stored schema record could not compare leads them all: it
-    // says which of the rest this report cannot hold.)
-    const lead = (w) => (w.kind === 'schema-uncompared' ? -1 : w.kind.startsWith('schema-') ? 0 : /^prefabs?-/.test(w.kind) ? 1 : 2);
+    // says which of the rest this report cannot hold. So does a target
+    // reader that could not be built: no priced target was routed by it.)
+    const lead = (w) => (w.kind === 'schema-uncompared' || w.kind === 'target-reader-failed' ? -1 : w.kind.startsWith('schema-') ? 0 : /^prefabs?-/.test(w.kind) ? 1 : 2);
     const modelOrdered = [...needsModel].sort((a, b) => lead(a) - lead(b));
     // The in-game bucket: the targets every session is measured on first,
     // then what a player summons, then the rest.

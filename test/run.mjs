@@ -23160,11 +23160,13 @@ if (on) try {
       JSON.stringify(w.find((x) => x.id === 'Golem_Zap')));
     ok('a target the model prices whose armour moved is re-measured, first in the in-game bucket',
       u('Dummy')?.needs === 'in-game' && u('Dummy').role === 'target' && /a target the model prices \(src\/ names it\) - its mitigation is read from this row and it moved/.test(u('Dummy').why), JSON.stringify(u('Dummy')));
-    ok('a unit a target inherits from, where only a stat its mitigation is not read from moved, is a note that says what moved',
-      u('BaseMob')?.needs === 'none' && /inherited by 2 targets the model prices, among them Dummy, Queen/.test(u('BaseMob').why) && /stats\[attribute=Vitality\] only\)$/.test(u('BaseMob').why),
+    ok('a unit a target inherits from, where only a stat known to touch no hit moved, is a note that says what moved and why it touches none',
+      u('BaseMob')?.needs === 'none' && /inherited by 2 targets the model prices, among them Dummy, Queen/.test(u('BaseMob').why)
+        && /\(stats\[attribute=Vitality\] only\); Vitality is no input of a hit on it: its health pool/.test(u('BaseMob').why),
       JSON.stringify(u('BaseMob')));
-    ok('a heroic boss is a target, and one whose script alone moved is a note',
-      u('Queen')?.needs === 'none' && /a heroic boss/.test(u('Queen').why) && /\(script only\)$/.test(u('Queen').why), JSON.stringify(u('Queen')));
+    ok('a heroic boss is a target, and one whose script alone moved is re-measured: the bench\'s target reader does not read a script, and the game may',
+      u('Queen')?.needs === 'in-game' && u('Queen').role === 'target' && /a heroic boss/.test(u('Queen').why)
+        && /script moved on a target the model prices; the bench's target reader \(damage\.mjs\) does not read it and the game may - re-measure Queen on this build/.test(u('Queen').why), JSON.stringify(u('Queen')));
     ok('a foe nothing prices and nothing a player owns summons is a note: not a target the model prices',
       u('Grunt')?.needs === 'none' && u('Grunt').role === 'unpriced' && /not a target the model prices - none is it or inherits from it, and nothing a player owns summons it/.test(u('Grunt').why), JSON.stringify(u('Grunt')));
     // The same armour change on the base every target inherits: in-game.
@@ -23348,7 +23350,162 @@ if (on) try {
         && flagged.every((u) => r(u.id)?.needs === 'none' || (r(u.id)?.role === 'target' && /the reading the model prices moved/.test(r(u.id).why)))
         && flagged.filter((u) => r(u.id)?.needs === 'none').length > flagged.length / 2, JSON.stringify([r(archetype), r(flagged[0]?.id)]));
     ok(`...and ${bossId} changing to type ${otherType} moves nothing the reader reads: a note that says so`,
-      r(bossId)?.needs === 'none' && /no priced target's reading changed/.test(r(bossId).why), JSON.stringify(r(bossId)));
+      r(bossId)?.needs === 'none' && /the bench's target reader \(damage\.mjs\) reads type, and no priced target's reading by it moved/.test(r(bossId).why), JSON.stringify(r(bossId)));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: what the target reader does not read is re-measured ---------------
+// A priced target whose row moved in a path the reader does not read was a
+// note, "no priced target's reading changed" - true of the reader, not of the
+// game: the Dummy gaining a DamageTakenModifier line (computeDamage takes it
+// off the unit a hit lands on), a dodge, the NoHit flag, a skill and a script,
+// or BlockMitigation moving on what it is built on, each left the in-game
+// bucket as it was. A note is right only when every path is one the reader
+// read or one known to touch no hit - and that claim is held to the data (an
+// affinity's resistances and reductions) and to the bytecode's hit functions.
+group('drift: a priced target\'s moved path the bench\'s target reader does not read is re-measured - another stat, a flag it does not name, a skill or a script - and a note only when every path is read or known to touch no hit, held to the data and the bytecode');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const UNIT_FLAGS = 'Elite,Boss,Miniboss,NoStun,Invulnerable,NoHit';
+  const NOHIT = 1 << 5;
+  const ATTRS = ['Vitality', 'Armor', 'MagicArmor', 'Resilience', 'DamageTakenModifier', 'DodgeChance', 'BlockMitigation', 'RunSpeed', 'MagicReduction'];
+  const world = ({ dummy = {}, dummyStats = [], baseStats = [], reductions = [{ atb: 'MagicReduction' }], tag = '' } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('script', '1'), col('steps', '8')], lines: [{ id: 'Hit' }, { id: 'Shield_Self' }] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('type', '6:unitType'), col('flags', `10:${UNIT_FLAGS}`), col('lvl', '3'), col('script', '1')], lines: [
+        { id: 'BaseMob', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }, { attribute: 'BlockMitigation', value: 80 }, ...baseStats] },
+        { id: 'Dummy', inherit: [{ ref: 'BaseMob' }], type: 'Environment', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.4 } }, { attribute: 'Vitality', value: 1 }, ...dummyStats], ...dummy },
+        { id: 'Grunt', inherit: [{ ref: 'BaseMob' }], skills: [{ skill: 'Hit' }], lvl: 10 },
+      ] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+      { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17')] },
+      { name: 'attribute', columns: [col('id', '0'), col('flags', '10:Display,MoveSpeed')], lines: ATTRS.map((id) => ({ id, flags: id === 'RunSpeed' ? 2 : 0 })) },
+      { name: 'affinity', columns: [col('id', '0'), col('resistances', '8'), col('reductions', '8')], lines: [{ id: 'Magic', resistances: [{ atb: 'MagicArmor' }], reductions }] },
+      { name: 'affinity@resistances', columns: [col('atb', '6:attribute')] },
+      { name: 'affinity@reductions', columns: [col('atb', '6:attribute')] },
+    ], customTypes: [],
+  }, { cdbSha: `unread-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-unread-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' } };\n");
+    const older = world({ tag: 'old' });
+    const route = (newer, older2 = older, opts = {}) => workList(diffFingerprints(buildFingerprint(older2), buildFingerprint(newer)), newer, { oldCdb: older2, srcDir: sdir, ...opts });
+    const item = (w, id) => w.find((x) => x.id === id && /^unit-/.test(x.kind));
+    // `from`'s rows with one edit to its units.
+    const edited = (fn, tag, from = older) => {
+      const raw = structuredClone(from.raw);
+      fn((id) => raw.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === id));
+      return new Cdb(raw, { cdbSha: `unread-${tag}`, bootSha: null });
+    };
+    const unread = /moved on a target the model prices; the bench's target reader \(damage\.mjs\) does not read (it|them) and the game may - re-measure Dummy on this build/;
+    // Rows only: these fixtures carry none of what the reader is built from.
+    const dtm = route(world({ dummyStats: [{ attribute: 'DamageTakenModifier', value: 0.25 }], tag: 'dtm' }));
+    ok('rows only: the Dummy gaining a DamageTakenModifier line is re-measured, saying the reader does not read it',
+      item(dtm, 'Dummy')?.needs === 'in-game' && item(dtm, 'Dummy').role === 'target' && /stats\[attribute=DamageTakenModifier\] moved on a target/.test(item(dtm, 'Dummy').why) && unread.test(item(dtm, 'Dummy').why),
+      JSON.stringify(item(dtm, 'Dummy')));
+    const dodge = item(route(world({ dummyStats: [{ attribute: 'DodgeChance', value: 0.3 }], tag: 'dodge' })), 'Dummy');
+    ok('rows only: ...and so is a DodgeChance line', dodge?.needs === 'in-game' && unread.test(dodge.why), JSON.stringify(dodge));
+    const kit = item(route(world({ dummy: { skills: [{ skill: 'Shield_Self' }], script: 'function onEnterCombat() { useSkillById("Shield_Self"); }' }, tag: 'kit' })), 'Dummy');
+    ok('rows only: ...and a skill and a script it gained', kit?.needs === 'in-game' && /skills, script moved on a target/.test(kit.why) && unread.test(kit.why), JSON.stringify(kit));
+    const noHit = item(route(world({ dummy: { flags: NOHIT }, tag: 'nohit' })), 'Dummy');
+    ok('rows only: ...and a flag (NoHit)', noHit?.needs === 'in-game', JSON.stringify(noHit));
+    const blockMoved = route(edited((row) => { row('BaseMob').stats.find((x) => x.attribute === 'BlockMitigation').value = 90; }, 'block'));
+    ok('rows only: BlockMitigation moving on what the Dummy is built on is re-measured on that row, naming the Dummy',
+      item(blockMoved, 'BaseMob')?.needs === 'in-game' && /stats\[attribute=BlockMitigation\] moved on a target the model prices; the bench's target reader \(damage\.mjs\) does not read it and the game may - re-measure Dummy on this build/.test(item(blockMoved, 'BaseMob').why),
+      JSON.stringify(item(blockMoved, 'BaseMob')));
+    const vit = route(edited((row) => {
+      row('Dummy').stats.find((x) => x.attribute === 'Vitality').value = 3;
+      row('Dummy').stats.push({ attribute: 'RunSpeed', value: 2 });
+    }, 'vit'));
+    ok('rows only: Vitality and a speed the data flags MoveSpeed are a note, each said to touch no hit and why - and not held to a bytecode nobody gave',
+      item(vit, 'Dummy')?.needs === 'none' && /Vitality, RunSpeed are no input of a hit on it: its health pool, which the bench does not price \(a hit and a stated health, never a time to kill\); how it moves \(the data flags it MoveSpeed\)/.test(item(vit, 'Dummy').why)
+        && !/held to/.test(item(vit, 'Dummy').why), JSON.stringify(item(vit, 'Dummy')));
+    // The reader could not be built on these rows: said once, as model work, and on each target.
+    const failed = dtm.filter((x) => x.kind === 'target-reader-failed');
+    ok('rows only: a target reader that could not be built is ONE model item naming the targets routed by their paths, and each says so',
+      failed.length === 1 && failed[0].needs === 'model' && /the bench's target reader \(damage\.mjs buildCombat\) could not be built on the old rows/.test(failed[0].why)
+        && /the 1 priced target with a changed row \(Dummy\) was routed by its paths/.test(failed[0].why) && /routed by its paths - the bench's target reader could not be built on the old rows/.test(item(dtm, 'Dummy').why)
+        && item(vit, 'Dummy') && /routed by its paths - the bench's target reader could not be built/.test(item(vit, 'Dummy').why), JSON.stringify(failed));
+    // Held to the data: an affinity that reduces by Vitality reads it off the target.
+    // The Dummy's Vitality line moving, and nothing else, on a world whose
+    // affinity reduces by `reductions`: [old, new].
+    const vitOnly = (reductions, tag) => {
+      const from = world({ reductions, tag: `${tag}-old` });
+      return [from, edited((row) => { row('Dummy').stats.find((x) => x.attribute === 'Vitality').value = 3; }, tag, from)];
+    };
+    const routeVit = (reductions, tag, opts) => { const [from, to] = vitOnly(reductions, tag); return item(route(to, from, opts), 'Dummy'); };
+    const byAffinity = routeVit([{ atb: 'Vitality' }], 'aff');
+    ok('held to the data: when an affinity names Vitality among its reductions, a Vitality line is re-measured',
+      byAffinity?.needs === 'in-game' && unread.test(byAffinity.why), JSON.stringify(byAffinity));
+    // Held to the bytecode: computeDamage reading an attribute by its index
+    // (through the unit's atbVal) takes it out of the inert set.
+    const vIndex = ATTRS.indexOf('Vitality'), dIndex = ATTRS.indexOf('DamageTakenModifier');
+    const codeReading = (index) => ({
+      ints: [index],
+      fnNames: new Map([[1, 'ent.Unit.computeDamage'], [2, 'ent.GameObject.getDamageTakenRatio'], [3, 'ent.GameObject.atbVal']]),
+      byFindex: new Map([
+        [1, { findex: 1, ops: [{ op: 'Call1', args: [2, 2, 0] }, { op: 'Ret', args: [0] }] }],
+        [2, { findex: 2, ops: [{ op: 'Int', args: [1, 0] }, { op: 'Null', args: [2] }, { op: 'Call3', args: [3, 3, 0, 1, 2] }, { op: 'Ret', args: [3] }] }],
+      ]),
+    });
+    const hr = drift.hitReads(codeReading(dIndex), ATTRS);
+    ok('hitReads: an attribute a hit function\'s callee reads by its index is named, with the function that reads it',
+      JSON.stringify(hr?.found) === '["ent.Unit.computeDamage"]' && [...(hr?.reads?.keys() ?? [])].join() === 'DamageTakenModifier' && hr.reads.get('DamageTakenModifier').has('ent.GameObject.getDamageTakenRatio'), JSON.stringify(hr && [...hr.reads]));
+    const vitReadByCode = routeVit([], 'code-v', { bytecode: codeReading(vIndex) });
+    ok('held to the bytecode: when computeDamage reads Vitality off the unit, a Vitality line is re-measured',
+      vitReadByCode?.needs === 'in-game' && unread.test(vitReadByCode.why), JSON.stringify(vitReadByCode));
+    const vitHeld = routeVit([], 'code-d', { bytecode: codeReading(dIndex) });
+    ok('...and when it reads another attribute, the note says the claim was held to this build\'s bytecode',
+      vitHeld?.needs === 'none' && /held to this build's bytecode: ent\.Unit\.computeDamage read none of them/.test(vitHeld.why), JSON.stringify(vitHeld));
+    const vitBlind = routeVit([], 'code-n', { bytecode: null });
+    ok('...and when the bytecode could not be read, the note says it was not held to it',
+      vitBlind?.needs === 'none' && /not held to this build's hit functions: its bytecode could not be read/.test(vitBlind.why), JSON.stringify(vitBlind));
+
+    // The install's rows, through the reader on both sides.
+    const { buildCombat } = await import('../src/damage.mjs');
+    const reader = buildCombat(cdb, buildContext(cdb), {});
+    const dummyId = reader.namedTargets.dummy?.unit, bossId = reader.namedTargets.boss?.unit;
+    const units = cdb.byId('unit');
+    const base = dummyId ? (units.get(dummyId)?.inherit ?? []).find((i) => i?.ref && !i.textOnly)?.ref ?? null : null;
+    const noHitBit = cdb.enumValues('unit', 'flags').indexOf('NoHit');
+    const skillId = cdb.lines('skill').find((k) => k.id && !/^(test|TODO_)/i.test(k.id))?.id;
+    ok('premise: the install has a training dummy built on a unit, a named boss, a NoHit flag and a skill', !!(dummyId && base && bossId && bossId !== dummyId && noHitBit >= 0 && skillId),
+      JSON.stringify({ dummyId, base, bossId, noHitBit, skillId }));
+    const mutate = (fn, tag) => {
+      const raw = structuredClone(cdb.raw);
+      const rows = raw.sheets.find((s) => s.name === 'unit').lines;
+      fn((id) => rows.find((u) => u.id === id));
+      const m = new Cdb(raw, { ...cdb.meta, cdbSha: `unread-${tag}` });
+      return workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(m)), m, { oldCdb: cdb, srcDir: fileURLToPath(new URL('../src', import.meta.url)) });
+    };
+    const realUnread = (whom) => new RegExp(`moved on a target the model prices; the bench's target reader \\(damage\\.mjs\\) does not read (it|them) and the game may - re-measure ${whom} on this build`);
+    const a = mutate((row) => {
+      row(dummyId).stats.push({ attribute: 'DamageTakenModifier', value: 0.25, levelScaling: [], flags: 0 });
+      row(bossId).flags = (row(bossId).flags ?? 0) | (1 << noHitBit);
+      const vit = (row(base).stats ??= []).find((s) => s.attribute === 'Vitality' && s.heroic == null);
+      if (vit) vit.value = (vit.value ?? 0) + 3;
+      else row(base).stats.push({ attribute: 'Vitality', value: 3, levelScaling: [], flags: 0 });
+    }, 'a');
+    const ra = (id) => item(a, id);
+    ok(`the install's rows: ${dummyId} gaining a DamageTakenModifier line is re-measured - the reader read it on both sides and reads no such line`,
+      ra(dummyId)?.needs === 'in-game' && realUnread(dummyId).test(ra(dummyId).why) && !a.some((x) => x.kind === 'target-reader-failed'), JSON.stringify(ra(dummyId)));
+    ok(`...${bossId} gaining NoHit, a flag the reader does not name, is re-measured`,
+      ra(bossId)?.needs === 'in-game' && /flags moved on a target the model prices/.test(ra(bossId).why) && realUnread(bossId).test(ra(bossId).why), JSON.stringify(ra(bossId)));
+    ok(`...and ${base} gaining a Vitality line is a note: Vitality touches no hit, and the reader saw nothing move`,
+      ra(base)?.needs === 'none' && /moved stats\[attribute=Vitality\]; nothing the bench's target reader \(damage\.mjs\) reads moved; Vitality is no input of a hit on it: its health pool/.test(ra(base).why), JSON.stringify(ra(base)));
+    const b = mutate((row) => {
+      row(dummyId).skills = [...(row(dummyId).skills ?? []), { skill: skillId, phaseBlacklist: [], flags: 0 }];
+      row(dummyId).script = `function onEnterCombat() { useSkillById("${skillId}"); }`;
+      (row(base).stats ??= []).push({ attribute: 'DodgeChance', value: 0.3, levelScaling: [], flags: 0 });
+    }, 'b');
+    ok(`the install's rows: ${dummyId} gaining a skill and a script is re-measured`,
+      item(b, dummyId)?.needs === 'in-game' && /skills\[skill=[^\]]+\], script moved on a target/.test(item(b, dummyId).why), JSON.stringify(item(b, dummyId)));
+    ok(`...and ${base} gaining a DodgeChance line is re-measured on that row, naming the priced targets built on it`,
+      item(b, base)?.needs === 'in-game' && /stats\[attribute=DodgeChance\] moved on a target the model prices; the bench's target reader \(damage\.mjs\) does not read it and the game may - re-measure /.test(item(b, base).why)
+        && new RegExp(`re-measure [^;]*\\b${dummyId}\\b|and \\d+ more on this build`).test(item(b, base).why), JSON.stringify(item(b, base)));
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }
