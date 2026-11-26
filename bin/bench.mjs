@@ -641,13 +641,23 @@ function sourceCell(cat, item, opts = {}) {
 // says what can be obtained and how.
 function acquisitionLines(ad, cdb) {
   const label = 'acquisition'.padEnd(12);
-  // Said on every run, diffed or not: this build's level files parsed with a
-  // release status no rule judges.
-  const flagged = (ad?.work ?? []).filter((x) => x.kind === 'acquisition-gate-unjudged');
+  // Said on every run, diffed or not: a side the reader failed on, and this
+  // build's level files parsed with a release status no rule judges.
+  const flagged = (ad?.work ?? []).filter((x) => x.kind === 'acquisition-reader-failed' || x.kind === 'acquisition-gate-unjudged');
   if (!ad || ad.unknown) {
-    let rec = null;
-    try { rec = acquisitionRecord(cdb); } catch { /* data with no item sheet */ }
-    if (!rec) return;
+    let rec = null, failed = null;
+    try { rec = acquisitionRecord(cdb); } catch (e) { failed = e.message; }
+    if (!rec) {
+      // The reader cannot read this data (sources.mjs acquisitionPrintOf's
+      // {v, error}, routed as work): said, never a silent nothing. Data with
+      // no item sheet has nothing to say.
+      const w = flagged.find((x) => x.kind === 'acquisition-reader-failed');
+      if (w || (failed && cdb.sheets?.has?.('item'))) {
+        console.log(f.warn(`  ${label} ! ${[ad?.why && !/could not read this data/.test(ad.why) ? `not diffed (${ad.why})` : '',
+          w?.why ?? `the acquisition reader failed on this data (${failed}) - nothing about how items are obtained was compared`].filter(Boolean).join('; ')}`));
+      }
+      return;
+    }
     const unreviewed = rec.shapes.filter((s) => !s.reviewed);
     const paid = rec.currencies.filter((c) => c.offers);
     const premium = rec.currencies.filter((c) => c.premium).map((c) => c.name ?? c.id);

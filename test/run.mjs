@@ -24001,6 +24001,54 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// The acquisition reader can fail on data it was not written for (sources.mjs
+// acquisitionPrintOf gives {v, error}), and `bench update` builds no engine,
+// so nothing else in it would fail: the failure is one model item, and the
+// acquisition line says it - never a silent nothing. Here one loot table's
+// lines are stored as an object, in a copy of this install's data.
+group('when the acquisition reader fails on a side, bench update says so on its acquisition line and routes it as model work');
+if (on) try {
+  const { diffAcquisition } = drift;
+  const { acquisitionPrintOf } = await import('../src/sources.mjs');
+  const print = { v: 3, read: { levels: true, code: true }, premiumRead: true, server: 'live', shapes: {}, offerColumns: {}, merchants: {}, gates: {}, names: {}, currencies: {}, items: {} };
+  const failedNow = diffAcquisition(print, { v: 3, error: 'object is not iterable' });
+  const failedStored = diffAcquisition({ v: 3, error: 'synthetic' }, print);
+  const firstDay = diffAcquisition(null, { v: 3, error: 'object is not iterable' });
+  const item = (d) => d.work.filter((w) => w.kind === 'acquisition-reader-failed');
+  ok('the reader failed on this data: one model item naming the side and the error, saying nothing was compared',
+    item(failedNow).length === 1 && item(failedNow)[0].needs === 'model' && /failed on this data \(object is not iterable\) - nothing about how items are obtained was compared/.test(item(failedNow)[0].why),
+    JSON.stringify(failedNow.work));
+  ok('...on the stored side too, and with no record stored at all', item(failedStored).length === 1 && /failed on the stored side \(synthetic\)/.test(item(failedStored)[0].why)
+    && item(firstDay).length === 1 && /failed on this data/.test(item(firstDay)[0].why), JSON.stringify([failedStored.work, firstDay.work]));
+  // End to end: an install folder holding this install's data with one loot
+  // table's lines as an object, against the committed fingerprint.
+  const lt = cdb.raw.sheets.find((s) => s.name === 'lootTable');
+  const victim = lt?.lines.find((t) => Array.isArray(t.loot) && t.loot.length);
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  ok('premise: this data has a loot table with lines, and a committed fingerprint to diff against', !!victim && existsSync(join(repoRoot, 'model', 'fingerprint.json')));
+  if (victim && existsSync(join(repoRoot, 'model', 'fingerprint.json'))) {
+    const raw = { ...cdb.raw, sheets: cdb.raw.sheets.map((s) => (s === lt ? { ...s, lines: s.lines.map((t) => (t === victim ? { ...t, loot: Object.fromEntries(t.loot.map((l, i) => [`l${i}`, l])) } : t)) } : s)) };
+    const broken = new Cdb(raw, { game: null, cdbSha: 'broken-loot', bootSha: null });
+    ok('premise: the reader fails on that data', !!acquisitionPrintOf(broken)?.error, JSON.stringify(acquisitionPrintOf(broken)).slice(0, 200));
+    const dir = mkdtempSync(join(tmpdir(), 'bench-acq-failed-'));
+    try {
+      const game = join(dir, 'Farever');
+      mkdirSync(game);
+      writeFileSync(join(game, 'Farever.exe'), 'not the game');
+      writeFileSync(join(game, 'hlboot.dat'), 'not the bytecode');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(raw)]]));
+      const u = spawnSync(process.execPath, [join(repoRoot, 'bin', 'bench.mjs'), 'update', '--game', game],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const said = String(u.stdout).split('\n').filter((l) => /^ {2}acquisition /.test(l));
+      ok('bench update on data the reader fails on: the acquisition line says the reader failed on this data, and that nothing was compared',
+        u.status === 0 && said.length === 1 && /! .*the acquisition reader failed on this data \(.*not iterable.*\) - nothing about how items are obtained was compared/.test(said[0]),
+        `exit ${u.status}: ${said.join(' | ').slice(0, 400)} ${String(u.stderr).slice(-300)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+} catch (e) { crashed(e); }
+
 // --- the premium currency, whatever happens to the read that marks it ----------
 // A currency is premium because the cash shop's code names it (sources.mjs
 // readCodeLiterals, by the classes' names): a patch that renames or

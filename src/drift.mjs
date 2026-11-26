@@ -1681,6 +1681,7 @@ export function diffPrefabs(oldRec, newRec) {
 //   this side's level files parsed, with a     model: read the game's status
 //   release status no rule judges              check for the case - until then
 //                                              only their shapes compare
+//   a side the reader failed on                model: nothing was compared
 // `prefabs` is the level files' own diff (diffPrefabs): a merchant added,
 // removed or with another list is already its work item, and is a note here
 // - model work here only when that record cannot say. Unknown when either
@@ -1747,9 +1748,22 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
         + 'read the game\'s status check ($HData.checkStatus) for that case, and teach sources.mjs STATUS_OPEN it',
     });
   };
+  // A side the reader FAILED on (sources.mjs acquisitionPrintOf's {v, error}):
+  // nothing of how items are obtained was compared - one model item, never a
+  // silent "unknown".
+  const routeFailed = () => {
+    const failed = [[newA, 'this data'], [oldA, 'the stored side']].filter(([A]) => A?.error);
+    if (!failed.length) return;
+    out.work.push({
+      kind: 'acquisition-reader-failed', id: 'the acquisition reader', needs: 'model',
+      why: `the acquisition reader failed on ${failed.map(([A, side]) => `${side} (${A.error})`).join(' and on ')} - nothing about how items are obtained was compared: `
+        + 'make sources.mjs acquisitionRecord read it',
+    });
+  };
   const unknown = (why) => {
     for (const k of unreviewedNow()) routeUnreviewed(k, `not diffed: ${why}${!oldA ? ' - it may be new on this build' : ''}`);
     routeGate();
+    routeFailed();
     return { ...out, unknown: true, why, rows: { compared: false, why } };
   };
   if (!oldA || !newA) return unknown(!oldA ? 'the stored fingerprint records none' : 'this data gives none');
