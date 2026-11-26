@@ -27353,6 +27353,35 @@ if (on) try {
   ok('an uncounted window is every swing inside it', hitsOf(timed, 'Bonus') > arms * 5, String(hitsOf(timed, 'Bonus')));
 } catch (e) { crashed(e); }
 
+// The stacks of one status a row's Status steps lay in one press, by the
+// game's rule for a step whose event comes again within the press. A press
+// clears every step's start (BaseSkill.start@6324 op 17 reaches
+// BaseSkill.reset@6327 - through Skill.reset@9988 on a hero's skill - whose
+// op 26 resets each step, SkillStep.reset@6162), and a step that has started
+// plays again only if it may repeat (BaseSkill.canStartEventStep@6393 op 7,
+// SkillStep.canStart@6166 ops 4-11). SkillStep.canRepeat@6221 decides that
+// with a switch on the step's event (op 3) of three branches: on Refresh or
+// Pickup it always may (ops 24-27), on Hit or ProjectileHit it may unless its
+// canRepeat is false (ops 11-23), and on any other event only when its
+// canRepeat is true (ops 4-10). Each play lays props.status.stacks, or 1
+// (fn@50895 ops 35-41, the closure SkillStep.applyStatus@6172 makes to call
+// addStatus). So a step that may not repeat lays once a press, and one on Hit
+// or ProjectileHit that may lays once a hit (`hitsAPress`; Hit comes on every
+// hit, BaseSkill.onHit@6410 op 100). One that may repeat on any other event
+// plays as often as that event comes, which the row does not say: it is
+// listed in `unread`, and the count is NaN, not a guess.
+function stacksAPress(steps, status, onName, hitsAPress) {
+  const event = (st) => onName[st.on];
+  const perHit = (st) => event(st) === 'Hit' || event(st) === 'ProjectileHit';
+  const repeats = (st) => event(st) === 'Refresh' || event(st) === 'Pickup'
+    || (perHit(st) ? st.props?.canRepeat !== false : st.props?.canRepeat === true);
+  const laying = (steps ?? []).filter((st) => st.props?.status?.ref === status);
+  const unread = laying.filter((st) => repeats(st) && !perHit(st));
+  const perPress = unread.length ? NaN
+    : laying.reduce((n, st) => n + (repeats(st) ? hitsAPress : 1) * (st.props?.status?.stacks ?? 1), 0);
+  return { laying, unread, perPress };
+}
+
 // --- a counter the build fills is full ------------------------------------------
 // Cascade's Axe rolls only at full stacks of Cascade, written out by hand -
 // `status.stacks >= status.getMaxStacks()` - and was refused for a question
@@ -27391,16 +27420,8 @@ if (on) try {
   // either, a finisher's own hits roll at the stack it lays). The n is the
   // ROW's, not the fight's own count of Cascade: the stacks the finisher's
   // Status steps lay a press, by the game's rule for a step whose event comes
-  // again within the press. A press clears every step's start
-  // (BaseSkill.start@6324 op 17 reaches BaseSkill.reset@6327 - through
-  // Skill.reset@9988 on a hero's skill - whose op 26 resets each step,
-  // SkillStep.reset@6162), Hit comes on every hit (BaseSkill.onHit@6410 op
-  // 100), and a step that has started plays again only if it may repeat
-  // (BaseSkill.canStartEventStep@6393 op 7, SkillStep.canStart@6166 ops 4-11):
-  // on Hit or ProjectileHit unless its canRepeat is false
-  // (SkillStep.canRepeat@6221 ops 3 and 11-23). Each play lays
-  // props.status.stacks, or 1 (fn@50895 ops 35-41, the closure
-  // SkillStep.applyStatus@6172 makes to call addStatus). Cascade's step is on Hit with
+  // again within the press (`stacksAPress`, which follows all three branches
+  // of SkillStep.canRepeat's switch). Cascade's step is on Hit with
   // canRepeat false: one stack a press however many hits the press lands (the
   // 2026-10-13 capture: of 199 presses, 149 laid one stack, none laid two, and
   // 49 of the rest refreshed it at the cap). A count filed once a hit doubled
@@ -27409,9 +27430,7 @@ if (on) try {
   const fin = ev.throughput.lines.filter((x) => x.kind === 'filler').find((x) => eng.plan.typeOf(x.id) === 'AttackCombo');
   const presses = ev.throughput.elapsed / fin.interval;
   const onName = eng.cdb.enumValues('skill@steps', 'on');
-  const laying = (skills.get('DA_Water_Combo').steps ?? []).filter((st) => st.props?.status?.ref === cascade?.status);
-  const repeats = (st) => ['Hit', 'ProjectileHit'].includes(onName[st.on]) && st.props?.canRepeat !== false;
-  const perPress = laying.reduce((n, st) => n + (repeats(st) ? fin.hits / presses : 1) * (st.props?.status?.stacks ?? 1), 0);
+  const { laying, perPress } = stacksAPress(skills.get('DA_Water_Combo').steps, cascade?.status, onName, fin.hits / presses);
   ok('premise: Cascade is laid by a Status step on Hit that cannot repeat, so once a press',
     laying.length === 1 && onName[laying[0].on] === 'Hit' && laying[0].props?.canRepeat === false, JSON.stringify(laying));
   const nFin = presses * perPress;
@@ -27567,16 +27586,17 @@ if (on) try {
   // every hit short of the ramp to the fifth finisher, about cap / n of the
   // fight for n finishers. Counted per swing instead of per hit, it would sit
   // a finisher's second hit in every chain round lower than that band. The n
-  // is the presses times the stacks the finisher's row lays a press - once a
-  // press for a step that cannot repeat, once a hit for one on Hit or
-  // ProjectileHit that can (SkillStep.canRepeat@6221) - as in "a counter the
-  // build fills itself", never the fight's own count.)
+  // is the presses times the stacks the finisher's row lays a press
+  // (`stacksAPress`: once a press for a step that cannot repeat, once a hit
+  // for one on Hit or ProjectileHit that can, and no count at all for one
+  // that can on any other event, whose event the row does not count) - as in
+  // "a counter the build fills itself", never the fight's own count.)
   const cascade = (ev.throughput.stackBuffs ?? []).find((s) => /getStatus\(Skill\.(\w+)\)/.exec(own.script)?.[1] === s.status);
   const granter = [...skills.values()].find((s) => (s.props?.rankPassives ?? []).some((r) => (r.passives ?? []).some((p) => p.ref === own.id)));
   const onName = eng.cdb.enumValues('skill@steps', 'on');
-  const repeats = (st) => ['Hit', 'ProjectileHit'].includes(onName[st.on]) && st.props?.canRepeat !== false;
-  const perPress = (granter?.steps ?? []).filter((st) => st.props?.status?.ref === cascade?.status)
-    .reduce((n, st) => n + (repeats(st) ? fin.hits / presses : 1) * (st.props?.status?.stacks ?? 1), 0);
+  const { unread, perPress } = stacksAPress(granter?.steps, cascade?.status, onName, fin.hits / presses);
+  ok('premise: every step that lays Cascade lays once a press, or once a hit on Hit or ProjectileHit',
+    !!granter && unread.length === 0, unread.map((st) => `${st.id ?? '(no id)'} may repeat on ${onName[st.on]}`).join('; ') || granter?.id);
   const nFin = presses * perPress;
   const ratio = line(own.id).hits / (a.chance * fillers.reduce((s, x) => s + x.hits, 0));
   ok('the row that rolls for itself is counted on every hit of every swing it names, at its counter\'s cap',
