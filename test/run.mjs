@@ -11618,7 +11618,9 @@ if (on) try {
 // the finisher's feed dropped it (the Book 19% under, said nowhere), the
 // timer's two statements the other way round dropped the timer ("one every
 // nulls of combat"), and the recast's count written `owner.getStatusCount`
-// dropped the bank whole. A rewrite that keeps the rule reads the same; one
+// dropped the bank whole - as did its loop's turn written as a `wait`, its
+// spend's count of one left out or its shot played with a null target, with
+// no line at all. A rewrite that keeps the rule reads the same; one
 // that changes it is refused by name - the recast priced at one - never a
 // bank with a source silently gone. Each on an engine of its own, the
 // rewrite checked to have taken.
@@ -11651,6 +11653,16 @@ if (on) try {
     'the timer leaving combat by an early return': { [RISE]: (s) => s.replace(/if \(owner\.isInCombat\) \{\s*chargeTimer \+= dt;([\s\S]*?\})\s*\} else \{\s*chargeTimer = 0;\s*\}/,
       'if (!owner.isInCombat) {\n\t\tchargeTimer = 0;\n\t\treturn;\n\t}\n\tchargeTimer += dt;$1') },
     'the recast counting its charges as owner.getStatusCount': { [REC]: (s) => s.replace(/getStatusCount\(owner, (Skill\.Book_WaterOrbs_Orb_Charge)\)/, 'owner.getStatusCount($1)') },
+    // (The recast's loop by what it says: a `wait` for the `delay`, the
+    // spend's count of one left out, the shot played with its target written
+    // null, the two statements the other way round, the count in the loop's
+    // own header - each read in one text shape before, and the bank gone
+    // with nothing said.)
+    'the recast\'s turn a wait': { [REC]: (s) => s.replace(/\bdelay\s*\(/, 'wait(') },
+    'the recast\'s spend with its count of one left out': { [REC]: (s) => s.replace(/(consumeStatus\s*\(\s*owner\s*,\s*Skill\.Book_WaterOrbs_Orb_Charge)\s*,\s*1\s*\)/, '$1)') },
+    'the recast\'s shot played with a null target': { [REC]: (s) => s.replace(/playStep\s*\(\s*Steps\.(\w+)\s*\)/, 'playStep(Steps.$1, null)') },
+    'the recast\'s shot played before its spend': { [REC]: (s) => s.replace(/(consumeStatus\s*\([^;]*\);)(\s*)(playStep\s*\([^;]*\);)/, '$3$2$1') },
+    'the recast\'s count written in its loop\'s header': { [REC]: (s) => s.replace(/for\s*\(\s*(\w+)\s+in\s+0\s*\.\.\.\s*\w+\s*\)/, 'for ($1 in 0...getStatusCount(owner, Skill.Book_WaterOrbs_Orb_Charge))') },
   };
   for (const [what, rw] of Object.entries(same)) {
     const r = read(rw);
@@ -11665,6 +11677,20 @@ if (on) try {
   for (const [what, [rw, who]] of Object.entries(other)) {
     const r = read(rw);
     ok(`${what}: no bank, and the recast's line names ${who}'s unread Tide`, !r.sb && r.said.some((w) => /priced at ONE/.test(w) && w.includes(`${who}'s script adds`))
+      && !unread.test(r.text), JSON.stringify({ sb: r.sb ?? null, said: r.said }));
+  }
+  // The recast's loop changed, or written where this does not read it: no
+  // bank, and the ONE line names the recast's throws and what of them is not
+  // read - never the bank and its sentence gone in silence.
+  const loopNotRead = {
+    'two charges spent a turn': [{ [REC]: (s) => s.replace(/(consumeStatus\s*\(\s*owner\s*,\s*Skill\.Book_WaterOrbs_Orb_Charge)\s*,\s*1\s*\)/, '$1, 2)') }, 'spends it with `2`'],
+    'a second shot played a turn': [{ [REC]: (s) => s.replace(/(playStep\s*\(\s*Steps\.\w+\s*\)\s*;)/, '$1\n\t\t\t\t$1') }, 'a turn is 3 statements'],
+    'the turn written without a delay or a wait': [{ [REC]: (s) => s.replace(/delay\s*\([^{}]*?\(\)\s*->\s*\{([^{}]*)\}\s*\)\s*;/, '$1') }, 'not one `delay` or `wait`'],
+  };
+  for (const [what, [rw, detail]] of Object.entries(loopNotRead)) {
+    const r = read(rw);
+    ok(`${what}: no bank, and the recast's line names its throws as not read`, !r.sb
+      && r.said.some((w) => /priced at ONE/.test(w) && /the recast's throws .* are written in a shape this reader does not follow/.test(w) && w.includes(detail))
       && !unread.test(r.text), JSON.stringify({ sb: r.sb ?? null, said: r.said }));
   }
   // A source the script no longer has: the bank goes on with the other, and

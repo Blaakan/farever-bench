@@ -6142,6 +6142,67 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // nowhere, behind a parent that was never pressed. It stays at ONE - the
     // object X spawns with nothing banked - only when X is in the build, and
     // the sentence names every number it leaves out.
+    // THE RECAST'S LOOP IS READ BY WHAT IT SAYS: one turn for each charge it
+    // holds - the bound `getStatusCount(<owner>, X)`, or a local set to that
+    // before the loop and not set again - and each turn one `delay` or `wait`
+    // (each takes a time and the function it runs; Void Fangs' press throws
+    // its fangs from a `wait`, three a press in the 2026-10-13 capture) around
+    // two statements in either order: one X spent, `consumeStatus(<owner>,
+    // X)` with its count of one written or left out (consumeStatus@7108 ops
+    // 0-1), and one step played, its target and position written or left out
+    // (SkillScript.playStep@7059). The owner by any of its names. A recast
+    // that spends a charge in a loop read any other way is said by the same
+    // ONE assumption, the loop named among what it lacks - read in one text
+    // shape, `wait`, a spend's count left out or `playStep(Steps.Shoot,
+    // null)` dropped the bank and the sentence both, in silence.
+    // Takes the recast's script stripped of comments and whitespace (`rb`)
+    // and as written (`live`, for its own names of a row). Returns `{ name,
+    // step }` - the charge as the script names it and the step a turn plays -
+    // or `{ name, unread }` saying what is not read, or null where the recast
+    // spends no status at all (not this shape).
+    const recastLoopOf = (rb, live) => {
+      const SELF = `(?:${SELF_ALT})`;
+      const spent = [...rb.matchAll(new RegExp(`${selfCall('consumeStatus')}(?:Skill\\.)?(\\w+)`, 'g'))]
+        .map((m) => m[1]).find((n) => skills.get(aliasOf(live, n))?.props?.status) ?? null;
+      if (!spent) return null;
+      const COUNT = new RegExp(`^getStatusCount\\(${SELF},(?:Skill\\.)?(\\w+)\\)$`);
+      const SPEND = new RegExp(`^consumeStatus\\(${SELF},(?:Skill\\.)?(\\w+)(?:,([^;]*))?\\)$`);
+      const SPEND_OWN = new RegExp(`^${SELF}\\??\\.consumeStatus\\((?:Skill\\.)?(\\w+)(?:,([^;]*))?\\)$`);
+      const PLAY = /^playStep\(Steps\.(\w+)(?:,[^;]*)?\)$/;
+      const close = (open) => {
+        let d = 0, k = open;
+        for (; k < rb.length; k++) { if ('({['.includes(rb[k])) d++; else if (')}]'.includes(rb[k]) && --d === 0) break; }
+        return k;
+      };
+      let first = null;
+      const miss = (name, why) => { first ??= { name, unread: why }; };
+      for (const m of rb.matchAll(/for\(\w+?in0\.\.\./g)) {
+        const hc = close(m.index + 3);
+        let bound = rb.slice(m.index + m[0].length, hc);
+        if (/^[A-Za-z_]\w*$/.test(bound)) {
+          // (a local's last declaration before the loop, if nothing sets it again)
+          const decl = [...rb.slice(0, m.index).matchAll(new RegExp(`(?<![\\w.])var${bound}(?::\\w+)?=([^;]+);`, 'g'))].pop();
+          bound = decl && !new RegExp(`(?<![\\w.])${bound}(?:[-+*/%]?=(?!=)|\\+\\+|--)`).test(rb.slice(decl.index + decl[0].length, m.index)) ? decl[1] : '';
+        }
+        const name = COUNT.exec(bound)?.[1];
+        if (!name || rb[hc + 1] !== '{') continue;
+        const turn = /^(?:delay|wait)\([^{};]*?,(?:\(\)->|function\(\))\{(.*)\}\);?$/.exec(rb.slice(hc + 2, close(hc + 1)));
+        if (!turn) { miss(name, 'a turn is not one `delay` or `wait` around the throw'); continue; }
+        const stmts = splitTop(turn[1], ';').filter(Boolean);
+        const sp = stmts.map((x) => SPEND.exec(x) ?? SPEND_OWN.exec(x));
+        const si = sp.findIndex(Boolean), pi = stmts.findIndex((x) => PLAY.test(x));
+        if (stmts.length !== 2 || si < 0 || pi < 0) { miss(name, `a turn is ${stmts.length} statement${stmts.length === 1 ? '' : 's'}, not one spend and one step played`); continue; }
+        if (aliasOf(live, sp[si][1]) !== aliasOf(live, name)) { miss(name, `a turn spends \`${sp[si][1]}\`, not the charge it counts`); continue; }
+        const own = !SPEND.test(stmts[si]);
+        if (sp[si][2] != null && (own || sp[si][2] !== '1')) {
+          miss(name, own ? `a turn spends it through the owner's own method with \`${sp[si][2]}\`, an argument this reader does not read as a count`
+            : `a turn spends it with \`${sp[si][2]}\`, a count this reader does not take`);
+          continue;
+        }
+        return { name, step: PLAY.exec(stmts[pi])[1] };
+      }
+      return first ?? { name: spent, unread: 'no loop over its count of the charge it spends is one this reader reads' };
+    };
     let sphereBank = null;
     for (let i = triggered.length - 1; i >= 0; i--) {
       const t = triggered[i];
@@ -6150,26 +6211,28 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // and the game writes both - Expulse's own haveWaterOrbs the first, its
       // recast's getOrbCount the second - so the readers below see one
       // spelling (put in before the whitespace goes, while `return owner.`
-      // still has its space).
+      // still has its space), the owner by any of its names.
       const strip = (id) => inlineReturnHelpers(liveScript(skills.get(id)?.script ?? '')
-        .replace(/(?<![\w.?])owner\s*\.\s*getStatusCount\s*\(/g, 'getStatusCount(owner,').replace(/\s+/g, ''));
-      const fm = /var(\w+)=getStatusCount\(owner,(?:Skill\.)?(\w+)\);for\(\w+?in0\.\.\.\1\)\{delay\([^{}]*\(\)->\{consumeStatus\(owner,(?:Skill\.)?\2,1\);playStep\(Steps\.(\w+)\);\}\);\}/.exec(strip(t.prof.id));
-      if (!fm) continue;
+        .replace(new RegExp(`(?<![\\w.?])(${SELF_ALT})\\s*\\??\\.\\s*getStatusCount\\s*\\(`, 'g'), 'getStatusCount($1,').replace(/\s+/g, ''));
+      const loop = recastLoopOf(strip(t.prof.id), liveScript(skills.get(t.prof.id)?.script ?? ''));
+      if (!loop) continue;
       const pb = strip(t.rule.parent);
-      const src = /owner\.getSkill\(Skill\.(\w+)\)/.exec(pb)?.[1] ?? null;
+      const src = new RegExp(`(?<![\\w.])(?:${SELF_ALT})\\??\\.getSkill\\(Skill\\.(\\w+)\\)`).exec(pb)?.[1] ?? null;
       const most = Number(/if\(\w+>=(\d+)\)\{break;\}/.exec(pb)?.[1]);
       const srcRow = src ? skills.get(src) : null;
       const objStep = (srcRow?.steps ?? []).find((x) => (stepTypeNames[x.type ?? -1] ?? '') === 'SkillObject');
       // The charge by the script's own name for it (`var Charge = Skill.X;`,
       // the style Aquatic Embrace keeps its Orb in): the row it names, and
       // never the local printed as a game noun.
-      const charge = aliasOf(liveScript(skills.get(t.prof.id)?.script ?? ''), fm[2]);
-      const chargeName = skills.get(charge)?.texts?.name ?? (skills.get(charge) ? charge : `\`${fm[2]}\``);
+      const charge = aliasOf(liveScript(skills.get(t.prof.id)?.script ?? ''), loop.name);
+      const chargeName = skills.get(charge)?.texts?.name ?? (skills.get(charge) ? charge : `\`${loop.name}\``);
       const parentName = skills.get(t.rule.parent)?.texts?.name ?? t.rule.parent;
       const srcName = srcRow?.texts?.name ?? src;
       const held = !!src && active.some((a) => (a.via ?? a.prof.id) === src);
       if (!src || !objStep) continue;
-      if (!held) {
+      // (Where the throws are not read, "nothing to throw" is not read either:
+      // the line below says what it lacks, this among it.)
+      if (!held && !loop.unread) {
         triggered.splice(i, 1);
         unmodelled.push({
           id: t.prof.id, name: t.prof.name, kind: 'off in this build',
@@ -6256,7 +6319,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const ret = (prow?.steps ?? []).find((x) => x.id && x.props?.status?.ref === charge);
       const tideCap = tideId ? maxStacksOf(tideId, rank) : NaN;
       if (spawn && spawn[4] === objStep.id && skills.get(tideId) && Number.isFinite(tideCap) && Number.isFinite(most) && most > 0
-        && ret && pb.includes(`playStep(Steps.${ret.id}`) && Number(objStep.duration) > 0 && !unread.length) {
+        && ret && pb.includes(`playStep(Steps.${ret.id}`) && Number(objStep.duration) > 0 && !unread.length && !loop.unread) {
         const tideName = skills.get(tideId).texts?.name ?? tideId;
         const finName = fin ? (skills.get(fin.prof.id)?.texts?.name ?? fin.prof.id) : null;
         // A SPHERE WALKED THROUGH IS NOT THERE TO GATHER ("Walking through a
@@ -6342,7 +6405,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // the line names every part of the bank this reader did not read - one
       // for each test the bank above is built behind.)
       const missed = [...unread];
-      if (!skills.get(charge)) missed.push(`the charge ${t.prof.name} counts and spends (\`${fm[2]}\`) is not a row this reader resolves`);
+      if (loop.unread) {
+        missed.push(`the recast's throws - a loop with one turn for each ${chargeName} it holds, each spending one and playing one `
+          + `step - are written in a shape this reader does not follow: ${loop.unread}`);
+        if (!held) missed.push(`${srcName} is not in this build`);
+      }
+      if (!skills.get(charge)) missed.push(`the charge ${t.prof.name} counts and spends (\`${loop.name}\`) is not a row this reader resolves`);
       if (!spawn) {
         missed.push(`${srcName}'s spawn - one object for each stack of its counter it spends, and a literal more - is written in a shape `
           + 'this reader does not follow');
@@ -6355,7 +6423,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!(Number(objStep.duration) > 0)) missed.push(`${srcName}'s object step states no duration`);
       unmodelled.push({
         id: t.prof.id, name: t.prof.name, kind: 'assumption',
-        why: `${t.prof.name} (the recast) throws one projectile for every ${chargeName} it holds and is priced at ONE per `
+        why: `${t.prof.name} (the recast) ${loop.unread ? 'spends the' : 'throws one projectile for every'} ${chargeName} it holds and is priced at ONE per `
           + `${parentName}. ${parentName} gets them by pulling in what ${srcName} left on the ground`
           + (Number.isFinite(most) && most > 0 ? ` - ${most} at most` : '')
           + (Number(objStep.duration) > 0 ? `, each lying there ${Number(objStep.duration)}s` : '')
