@@ -23732,6 +23732,53 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A stamp that holds no record of the level files - the committed one, of an
+// acceptance made before they were recorded, is such a stamp - was read as one
+// they match: a download on the accepted build's data.cdb and hlboot.dat said
+// "The same build", and would have gone on saying it after a patch that
+// shipped only the level archives.
+group('drift: a stamp that holds no record of the level files leaves them uncompared, and a download on its data.cdb and hlboot.dat never says "The same build"');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const here = buildFingerprint(cdb);
+  const levelsHere = drift.installLevelsSha(cdb);
+  const bare = (fp, extra = {}) => { const o = { ...JSON.parse(JSON.stringify(fp)), ...extra }; delete o.prefabs; return o; };
+  const parent = mkdtempSync(join(tmpdir(), 'bench-stamp-nolevels-'));
+  try {
+    const box = (name, fp, sha = levelsHere) => { const d = join(parent, name); drift.syncAcceptedStamp(d, fp); return acceptedBuild(d, cdb.meta, sha); };
+    const acc = box('same', bare(here));
+    ok('premise: this install\'s level files are read, and the stamp holds none', /^[0-9a-f]{64}$/.test(levelsHere ?? '') && !('levelsSha' in (drift.loadAcceptedStamp(join(parent, 'same')) ?? { levelsSha: 1 })));
+    ok('on the same data.cdb and hlboot.dat the level files are not known to match: levelsSame null, said to be unrecorded, and the build not said to differ',
+      acc?.levelsSame === null && acc.levelsUncompared === 'unrecorded' && acc.same === true
+        && JSON.stringify(drift.acceptedDiffers(acc)) === JSON.stringify({ differ: [], uncompared: ['the level files'] }), JSON.stringify(acc));
+    const moved = box('moved', bare(here, { cdbSha: 'another-build' }));
+    ok('...and on another data.cdb, data.cdb differs and the level files are uncompared - never said to differ',
+      moved?.levelsUncompared === 'unrecorded' && JSON.stringify(drift.acceptedDiffers(moved)) === JSON.stringify({ differ: ['data.cdb'], uncompared: ['the level files'] }), JSON.stringify(moved));
+    const unasked = box('unasked', bare(here), null);
+    ok('...while level files the caller did not read are not asked: no difference, and nothing said of them',
+      unasked?.levelsSame === true && !('levelsUncompared' in unasked) && unasked.same === true, JSON.stringify(unasked));
+    ok('...and a stamp of another recipe is uncompared for that reason', box('recipe', { ...here, prefabs: { ...here.prefabs, recipe: 1 } })?.levelsUncompared === 'recipe');
+    // As a download says it: the stamp alone.
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    const update = () => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    drift.syncAcceptedStamp(dir, bare(here));
+    const a = update();
+    ok('a copy that carries only such a stamp, on its data.cdb and hlboot.dat, says a patch to the level files alone cannot be told - not "The same build"',
+      a.status === 0 && /The same data\.cdb and hlboot\.dat - and level files the stamp holds no record of, so a patch that ships only the level archives cannot be told from here/.test(a.stdout)
+        && !/The same build/.test(a.stdout), `exit ${a.status}: ${String(a.stdout).slice(0, 700)}${String(a.stderr).slice(0, 300)}`);
+    drift.syncAcceptedStamp(dir, bare(here, { cdbSha: 'another-build' }));
+    const b = update();
+    ok('...and on another data.cdb, names data.cdb as what differs and the level files as not recorded, not compared',
+      b.status === 0 && /NOT the same build \(data\.cdb differs; the level files not recorded by the stamp, not compared\): the game was patched after this copy was released/.test(b.stdout)
+        && !/another recipe|the level files differ/.test(b.stdout), `exit ${b.status}: ${String(b.stdout).slice(0, 700)}${String(b.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- release: what a bump writes into the changelog ----------------------------
 // A patch|minor|major bump inserted its section above the first `## `
 // heading - the hand-written `## [Unreleased]` one - and stranded that

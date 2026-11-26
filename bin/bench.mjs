@@ -3754,12 +3754,15 @@ const commands = {
           + `  levels ${String(stamp.levelsSha ?? '').slice(0, 12) || 'n/a'}`);
         console.log(`  this install:                       cdb ${cdb.meta.cdbSha.slice(0, 12)}  boot ${cdb.meta.bootSha?.slice(0, 12) ?? 'n/a'}`
           + `  levels ${levelsHere?.slice(0, 12) ?? 'n/a'}`);
+        // Level files not compared: the stamp holds no record of them, or
+        // one of another recipe (acceptedBuild levelsUncompared).
+        const unrecorded = acc?.levelsUncompared === 'unrecorded';
         console.log(acc?.same && acc.levelsSame === null
-          ? f.warn('  The same data.cdb and hlboot.dat - and level files this copy reads by another recipe than the stamp recorded them by, so a patch that ships only the level archives cannot be told from here.')
+          ? f.warn(`  The same data.cdb and hlboot.dat - and level files ${unrecorded ? 'the stamp holds no record of' : 'this copy reads by another recipe than the stamp recorded them by'}, so a patch that ships only the level archives cannot be told from here.`)
           : acc?.same
             ? '  The same build: every number is computed on the data the model was accepted on.'
             : f.warn(`  NOT the same build (${parts.differ.join(', ')} differ${parts.differ.length === 1 && parts.differ[0] !== 'the level files' ? 's' : ''}`
-              + `${parts.uncompared.length ? `; ${parts.uncompared.join(', ')} recorded by another recipe, not compared` : ''}): the game was patched after this copy was released. What changed can only be listed from a clone of the repository (it holds the fingerprint) - or wait for a release accepted on the new build.`));
+              + `${parts.uncompared.length ? `; ${parts.uncompared.join(', ')} ${unrecorded ? 'not recorded by the stamp' : 'recorded by another recipe'}, not compared` : ''}): the game was patched after this copy was released. What changed can only be listed from a clone of the repository (it holds the fingerprint) - or wait for a release accepted on the new build.`));
         // What that acceptance left owed travels with the stamp, the list
         // itself with the fingerprint.
         const reread = Number(stamp.owed?.reread) || 0;

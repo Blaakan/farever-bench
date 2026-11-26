@@ -3456,13 +3456,15 @@ export function loadAcceptedStamp(repoRoot) {
 //
 // The level files are asked where the caller has read them (`levelsSha`, the
 // install's `levelsShaOf(prefabRecord(cdb))`: about 0.6 s, so `bench update`
-// and the suite pay it and the header of every command does not); unread on
-// either side, they are not taken for a difference. Recorded by another
-// recipe than this code reads them by, the two hashes say nothing either way:
-// `levelsSame` is null - not known - and that is no difference either, while
-// the caller that asked can say a patch to them alone cannot be told. And
-// what the acceptance left owed, as the stamp counts it (`owed`, null for
-// nothing: stampOf).
+// and the suite pay it and the header of every command does not); not read
+// here, they are not asked, and not taken for a difference. Read here and
+// not on the accepted side - the acceptance holds no record of them, or one
+// written by another recipe than this code reads them by - the two say
+// nothing either way: `levelsSame` is null - not known - and that is no
+// difference either, while the caller that asked can say a patch to them
+// alone cannot be told, and why (`levelsUncompared`: 'unrecorded' or
+// 'recipe'). And what the acceptance left owed, as the stamp counts it
+// (`owed`, null for nothing: stampOf).
 export function acceptedBuild(repoRoot, meta, levelsSha = null) {
   const fp = loadAcceptedStamp(repoRoot) ?? loadFingerprint(repoRoot);
   if (!fp) return null;
@@ -3471,14 +3473,16 @@ export function acceptedBuild(repoRoot, meta, levelsSha = null) {
   const bootSame = fp.bootSha == null || meta?.bootSha == null || fp.bootSha === meta.bootSha;
   const stored = fp.levelsSha ?? levelsShaOf(fp.prefabs);
   const recipe = fp.levelsRecipe ?? (fp.prefabs ? recipeOf(fp.prefabs) : 1);
-  const levelsSame = stored == null || levelsSha == null ? true : recipe !== PREFAB_RECIPE ? null : stored === levelsSha;
-  return { at: fp.at, cdbSame, bootSame, levelsSame, same: cdbSame && bootSame && levelsSame !== false, owed };
+  const uncompared = levelsSha == null ? null : stored == null ? 'unrecorded' : recipe !== PREFAB_RECIPE ? 'recipe' : null;
+  const levelsSame = levelsSha == null ? true : uncompared ? null : stored === levelsSha;
+  return { at: fp.at, cdbSame, bootSame, levelsSame, ...(uncompared ? { levelsUncompared: uncompared } : {}), same: cdbSame && bootSame && levelsSame !== false, owed };
 }
 
 // ...and part by part, for a sentence that names them: the files known to
 // differ (`differ`), and those not compared (`uncompared`: the level files
-// recorded by another recipe, levelsSame null) - which are never said to
-// differ, nor to be the same.
+// the acceptance holds no record of, or one of another recipe - levelsSame
+// null, levelsUncompared says which) - which are never said to differ, nor
+// to be the same.
 export function acceptedDiffers(acc) {
   if (!acc) return { differ: [], uncompared: [] };
   return {
