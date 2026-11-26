@@ -63,7 +63,7 @@ import { readDump, toLoadout, listCharacters, fromSnapshot } from '../src/invent
 import { requireGame, requireBoot } from '../src/lib/game.mjs';
 import { readHlb } from '../src/lib/hl.mjs';
 import { steamState } from '../src/lib/steam.mjs';
-import { acquisitionRecord, acquisitionPrint, referenceSheets } from '../src/sources.mjs';
+import { acquisitionRecord, acquisitionPrint, acquisitionPrintOf, referenceSheets } from '../src/sources.mjs';
 import { loadCdb, Cdb } from '../src/cdb.mjs';
 import {
   buildFingerprint, diffFingerprints, resolveCitations, workList, loadFingerprint, fingerprintPath,
@@ -656,10 +656,11 @@ function acquisitionLines(ad, cdb) {
     // --acquisition-from first: it stands in for the record alone, and the
     // rest of the report stays the stored fingerprint's; --against replaces
     // the stored data side, so its report is another one.
+    // A kept copy is read by this reader, whatever version saved what.
     const remedy = /records none/.test(ad?.why ?? '')
-      ? ' (`--acquisition-from <the bench shops --json saved on the previous build>` diffs it, the rest of this report unchanged; '
+      ? ' (`--acquisition-from <a kept copy of the previous build, or the bench shops --json saved on it>` diffs it, the rest of this report unchanged; '
         + '`--against <a kept copy of the previous build>` diffs it too, but replaces the stored data side as well - an extra run, never instead)'
-      : /another version/.test(ad?.why ?? '') ? ' (a record saved by this version - `bench shops --json` on that build - diffs it)' : '';
+      : /another version/.test(ad?.why ?? '') ? ' (`--acquisition-from <a kept copy of that build>` reads it with this version; a record this version saved on it - `bench shops --json` - diffs it too)' : '';
     console.log(f.dim(`  ${label} ${ad?.why ?? 'not diffed'}${remedy} - recorded on --accept, diffed from then on. This install: `
       + `${rec.shapes.length} ways rows name an item or a loot table${unreviewed.length ? '' : ' (every one reviewed)'}, `
       + `${rec.merchants.length} merchants, ${rec.offers.length} offers (${rec.offers.filter((o) => o.open).length} open on "${rec.branch.server}"), `
@@ -3898,19 +3899,45 @@ const commands = {
       const raw = loadAcceptedRows(repoRoot, committed.cdbSha);
       if (raw) oldCdb = new Cdb(raw, { game: acceptedRowsPath(repoRoot), cdbSha: raw.cdbSha, bootSha: null });
     }
-    // --acquisition-from <file>: the record `bench shops --json <file>` saved
-    // on the build before this one stands in for a stored fingerprint that
-    // holds no record of how items are obtained - the first update after the
-    // record existed, which would otherwise diff nothing of it. A record
-    // another version of the reader wrote is not diffed (diffAcquisition).
+    // --acquisition-from <folder | file>: how items were obtained on the build
+    // before this one stands in for a stored fingerprint that holds no record
+    // of it - the first update after the record existed, which would otherwise
+    // diff nothing of it. Everything else stays the stored fingerprint's.
+    //   a KEPT COPY of that build (its install folder, tools/custody.mjs): its
+    //     record is built here, by THIS reader, from the copy's own data, level
+    //     files and bytecode - so no change to the reader between keeping the
+    //     copy and the update stands between it and the diff;
+    //   the record `bench shops --json <file>` saved on it: diffed only by the
+    //     reader version that wrote it (diffAcquisition).
     if (args.flags['acquisition-from'] != null) {
       const file = args.flags['acquisition-from'];
-      if (typeof file !== 'string') throw new Error('--acquisition-from needs a file: a record `bench shops --json <file>` saved on the build before this one');
+      if (typeof file !== 'string') {
+        throw new Error('--acquisition-from needs a kept copy of the build before this one (its install folder) or the record `bench shops --json <file>` saved on it');
+      }
       if (!existsSync(file)) throw new Error(`--acquisition-from: ${file} does not exist`);
       if (!stored) throw new Error('--acquisition-from stands in for one part of a stored fingerprint, and there is no stored fingerprint');
       if (stored.acquisition) {
         throw new Error(`--acquisition-from stands in for a record of how items are obtained that the stored side lacks, and ${args.flags.against ? `the --against copy (${args.flags.against})` : 'the committed fingerprint'} has one - it is what is diffed`);
       }
+      if (statSync(file).isDirectory()) {
+        let kept;
+        try { kept = loadCdb({ game: file, quiet: true }); } catch (e) {
+          throw new Error(`--acquisition-from: ${file} is not a copy of an install the bench can read (${String(e.message).split('\n')[0]})`);
+        }
+        // Its build: the custody record beside the game files, else the name
+        // tools/custody.mjs gives the folder (<buildid>_<date>_manifest-<manifest>).
+        let build = null;
+        try { build = JSON.parse(readFileSync(join(file, 'custody.json'), 'utf8')).buildid ?? null; } catch { /* no custody record */ }
+        build ??= /^(\d+)_\d{4}-\d{2}-\d{2}_manifest-/.exec(basename(resolvePath(file)))?.[1] ?? null;
+        // {v, error} when the reader cannot read the copy: diffAcquisition
+        // routes that as work, and says nothing was compared.
+        const print = acquisitionPrintOf(kept);
+        if (!print) throw new Error(`--acquisition-from: ${file} holds no item sheet to read`);
+        stored = { ...stored, acquisition: { ...print, baseline: `the kept copy ${file}${build ? ` (build ${build})` : ''}, read by this reader` } };
+      }
+    }
+    if (args.flags['acquisition-from'] != null && !statSync(args.flags['acquisition-from']).isDirectory()) {
+      const file = args.flags['acquisition-from'];
       let saved;
       try { saved = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new Error(`--acquisition-from: ${file} is not JSON (${e.message})`); }
       if (!Array.isArray(saved?.offers) || !Array.isArray(saved?.shapes) || !Array.isArray(saved?.currencies)) {
@@ -6701,10 +6728,12 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    against the fingerprint), and then says what changed
                    inside each row; --row <sheet>:<id> prints one row's
                    changes in full, a skill's script among them;
-                   --acquisition-from <file> diffs how items are obtained
-                   against a record \`bench shops --json\` saved on the
-                   previous build (with no --branch), where the stored side
-                   holds none
+                   --acquisition-from <dir or file> diffs how items are
+                   obtained, where the stored side holds no record of it,
+                   against a kept copy of the previous build (an install
+                   folder, read by this reader) or a record
+                   \`bench shops --json\` saved on it (with no --branch); the
+                   rest of the report stays the stored side's
   bench audit      every assumption and gap in the model
   bench import     what a character sheet or a combat log says, as the bench
                    reads it: kept, dropped and why (--check for an

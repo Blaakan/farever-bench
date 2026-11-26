@@ -23957,6 +23957,50 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A record saved with `bench shops --json` is diffed only by the reader version
+// that wrote it, and once Steam has replaced a build it cannot be saved again.
+// A KEPT COPY of the build can be read by any version: `--acquisition-from
+// <its install folder>` builds the record there and then, with this reader.
+// Here the copy is a folder holding this install's data alone, named the way
+// tools/custody.mjs names one.
+group('bench update --acquisition-from <a kept copy of the previous build> builds that build\'s record with this reader, where a record another version saved is not diffed');
+if (on) try {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
+  ok('premise: the committed fingerprint records no acquisition', !!committedFp && !committedFp.acquisition);
+  if (committedFp && !committedFp.acquisition) {
+    const { acquisitionRecord } = await import('../src/sources.mjs');
+    const dir = mkdtempSync(join(tmpdir(), 'bench-acq-kept-'));
+    try {
+      const kept = join(dir, '26000001_2026-11-20_manifest-1');
+      mkdirSync(kept);
+      writeFileSync(join(kept, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(cdb.raw)]]));
+      const update = (...a) => spawnSync(process.execPath, [join(repoRoot, 'bin', 'bench.mjs'), 'update', ...a],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const acqLines = (r) => String(r.stdout).split('\n').filter((l) => /^ {2}acquisition /.test(l));
+      const u = update('--acquisition-from', kept);
+      ok('bench update --acquisition-from <a kept copy>: its record is built by this reader, and the acquisition line says it diffed from that copy and its build',
+        u.status === 0 && acqLines(u).some((l) => l.includes(`diffed from the kept copy ${kept} (build 26000001), read by this reader (--acquisition-from)`)),
+        `exit ${u.status}: ${acqLines(u).join(' | ').slice(0, 400)} ${String(u.stderr).slice(0, 300)}`);
+      // The same build's record saved by another version of the reader: not
+      // diffed - and the line names the kept copy as what would diff it.
+      const file = join(dir, 'shops-older.json');
+      writeFileSync(file, JSON.stringify({ ...acquisitionRecord(cdb), v: 2 }));
+      const older = update('--acquisition-from', file);
+      ok('...where a record another version of the reader saved is not diffed, and the line names a kept copy as what would diff it',
+        older.status === 0 && acqLines(older).some((l) => /another version of the reader \(v2, now v\d+\)/.test(l) && l.includes('`--acquisition-from <a kept copy of that build>` reads it with this version')),
+        `exit ${older.status}: ${acqLines(older).join(' | ').slice(0, 400)} ${String(older.stderr).slice(0, 300)}`);
+      // A folder that holds no install is refused, saying so.
+      const empty = join(dir, 'not-an-install');
+      mkdirSync(empty);
+      const bad = update('--acquisition-from', empty);
+      ok('...and a folder that is no copy of an install is refused, saying so', bad.status !== 0 && /is not a copy of an install the bench can read/.test(bad.stderr), String(bad.stderr).trim().slice(0, 300));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+} catch (e) { crashed(e); }
+
 // --- the premium currency, whatever happens to the read that marks it ----------
 // A currency is premium because the cash shop's code names it (sources.mjs
 // readCodeLiterals, by the classes' names): a patch that renames or
