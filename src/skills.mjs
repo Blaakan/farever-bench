@@ -6228,8 +6228,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // THE RECAST'S LOOP IS READ BY WHAT IT SAYS: one turn for each charge it
     // holds - the bound `getStatusCount(<owner>, X)`, or a local set to that
     // before the loop and not set again - and each turn one `delay` or `wait`
-    // (each takes a time and the function it runs; Void Fangs' press throws
-    // its fangs from a `wait`, three a press in the 2026-10-13 capture) around
+    // (each takes a time and the function it runs; Void Fangs' press lays a
+    // fang and a stack in each turn of a `wait`, and the 2026-10-13 capture
+    // has the three shots a press those stacks hand over) around
     // two statements in either order: one X spent, `consumeStatus(<owner>,
     // X)` with its count of one written or left out (consumeStatus@7108 ops
     // 0-1), and one step played, its target and position written or left out
