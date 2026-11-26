@@ -23787,8 +23787,9 @@ if (on) try {
       === 'stats[attribute=Armor].specScaling.armorReduction 0.3 -> 0.4; stats (order) attribute=Vitality attribute=Armor -> attribute=Armor attribute=Vitality');
   ok('the same entries in another order are said to be reordered, never "nothing changed"',
     drift.rowPaths({ skills: [{ skill: 'A' }, { skill: 'B' }] }, { skills: [{ skill: 'B' }, { skill: 'A' }] }).map((x) => x.path).join() === 'skills (order)');
-  ok('two entries under one name, or an entry with none, fall back to position',
-    drift.describePaths(drift.rowPaths({ s: [{ attribute: 'Armor', heroic: true, v: 1 }, { attribute: 'Armor', v: 2 }] }, { s: [{ attribute: 'Armor', heroic: true, v: 1 }, { attribute: 'Armor', v: 3 }] })) === 's[1].v 2 -> 3'
+  ok('two entries under one name go by the yes/no column that tells them apart (a mode); with nothing but a number to tell them apart, or an entry with no name, a list falls back to position',
+    drift.describePaths(drift.rowPaths({ s: [{ attribute: 'Armor', heroic: true, v: 1 }, { attribute: 'Armor', v: 2 }] }, { s: [{ attribute: 'Armor', heroic: true, v: 1 }, { attribute: 'Armor', v: 3 }] })) === 's[attribute=Armor,heroic=none].v 2 -> 3'
+      && drift.describePaths(drift.rowPaths({ s: [{ attribute: 'Armor', v: 1 }, { attribute: 'Armor', v: 2 }] }, { s: [{ attribute: 'Armor', v: 1 }, { attribute: 'Armor', v: 3 }] })) === 's[1].v 2 -> 3'
       && drift.describePaths(drift.rowPaths({ s: [{ v: 1 }] }, { s: [{ v: 2 }] })) === 's[0].v 1 -> 2');
   // An added or a removed row, printed whole by the decode the paths use.
   const col = (name, typeStr) => ({ name, typeStr });
@@ -23822,6 +23823,68 @@ if (on) try {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a stat line per mode is paired by its attribute and its mode -------
+// The preview build split two bosses' Vitality into a Normal and a Heroic line.
+// The attribute repeated, so their stat lists were paired by position, and
+// --row said "stats[1].attribute Armor -> Vitality ... specScaling REMOVED" of
+// an armour that never moved, while SpecialEnergyRegen 5 -> 1 was said of no
+// line at all. The game keeps a stat line for a mode when its `heroic` is
+// unset or that mode's, then keys it by attribute (damage.mjs mergedStats).
+group('drift: a stat line repeated per mode is paired by its attribute and its mode - --row says what moved, never that an armour line became another stat - and a number never pairs two lines');
+if (on) try {
+  const was = { stats: [
+    { attribute: 'Vitality', multiplier: 10 }, { attribute: 'Armor', specScaling: { armorReduction: 0.4 } },
+    { attribute: 'MagicArmor', specScaling: { magicReduction: 0.4 } }, { attribute: 'SpecialEnergyRegen', value: 5 },
+  ] };
+  const now = { stats: [
+    { attribute: 'Vitality', heroic: false, multiplier: 12.5 }, { attribute: 'Vitality', heroic: true, multiplier: 30 },
+    { attribute: 'FoePower', heroic: true, multiplier: 1.5 }, { attribute: 'Armor', specScaling: { armorReduction: 0.4 } },
+    { attribute: 'MagicArmor', specScaling: { magicReduction: 0.4 } }, { attribute: 'SpecialEnergyRegen', value: 1 },
+  ] };
+  const said = drift.rowLines('unit', drift.rowPaths(was, now, { cap: Infinity }));
+  ok('a Vitality line split into a Normal and a Heroic one, a FoePower line added and SpecialEnergyRegen 5 -> 1 are said as exactly that, and no armour line is said to move',
+    said.join('\n') === [
+      'stats[attribute=Vitality,heroic=none] REMOVED (was {"attribute":"Vitality","multiplier":10})',
+      'stats[attribute=SpecialEnergyRegen].value 5 -> 1',
+      'stats[attribute=Vitality,heroic=false] ADDED {"attribute":"Vitality","heroic":false,"multiplier":12.5}',
+      'stats[attribute=Vitality,heroic=true] ADDED {"attribute":"Vitality","heroic":true,"multiplier":30}',
+      'stats[attribute=FoePower] ADDED {"attribute":"FoePower","heroic":true,"multiplier":1.5}',
+    ].join('\n'), said.join('\n'));
+  const heroicMoved = drift.rowPaths(now, { stats: now.stats.map((s) => (s.attribute === 'Vitality' && s.heroic ? { ...s, multiplier: 35 } : s)) });
+  ok('with a line per mode on both sides, the mode whose line moved is the one said',
+    drift.describePaths(heroicMoved) === 'stats[attribute=Vitality,heroic=true].multiplier 30 -> 35', drift.describePaths(heroicMoved));
+  const bands = drift.rowPaths({ loot: [{ item: 'Gold', minLvl: 1, itemMax: 7 }, { item: 'Gold', minLvl: 13, itemMax: 80 }] },
+    { loot: [{ item: 'Gold', minLvl: 1, itemMax: 9 }, { item: 'Gold', minLvl: 13, itemMax: 80 }] });
+  ok('two loot lines of one item told apart only by numbers are walked by position: a moved count reads as a moved count',
+    drift.describePaths(bands) === 'loot[0].itemMax 7 -> 9', drift.describePaths(bands));
+  const col = (name, typeStr) => ({ name, typeStr });
+  const listed = drift.rowListing(new Cdb({ sheets: [{ name: 'unit', columns: [col('id', '0'), col('stats', '8')], lines: [{ id: 'Boss', ...now }] }], customTypes: [] }, { cdbSha: 'per-mode', bootSha: null }), 'unit', 'Boss');
+  ok('--row prints a row with a line per mode by those names', listed?.includes('stats[attribute=Vitality,heroic=true].multiplier 30') && listed.includes('stats[attribute=Armor].specScaling.armorReduction 0.4'), JSON.stringify(listed));
+  // The routing reads the attribute off such a path: a priced target whose
+  // Vitality split per mode, and nothing else, is a note that says Vitality
+  // touches no hit; a FoePower line arriving beside it is re-measured.
+  const world = (stats, tag) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Hit' }] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8')], lines: [{ id: 'Boss', skills: [{ skill: 'Hit' }], stats }] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+    ], customTypes: [],
+  }, { cdbSha: `per-mode-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-per-mode-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { boss: { unit: 'Boss' } };\n");
+    const route = (a, b) => workList(diffFingerprints(buildFingerprint(a), buildFingerprint(b)), b, { oldCdb: a, srcDir: sdir }).find((x) => x.id === 'Boss');
+    const split = route(world(was.stats, 'a'), world([...now.stats.filter((s) => s.attribute !== 'FoePower' && s.attribute !== 'SpecialEnergyRegen'), was.stats[3]], 'b'));
+    ok('a priced target whose Vitality split per mode, and nothing else, is a note: Vitality touches no hit on it',
+      split?.needs === 'none' && /Vitality is no input of a hit on it/.test(split.why) && !/stats\[\d/.test(split.why), JSON.stringify(split));
+    const power = route(world(was.stats, 'a'), world(now.stats, 'c'));
+    ok('...and one that gained a FoePower line beside it is re-measured, the line named',
+      power?.needs === 'in-game' && /stats\[attribute=SpecialEnergyRegen\], stats\[attribute=FoePower\] moved on a target the model prices/.test(power.why), JSON.stringify(power));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
   }
 } catch (e) { crashed(e); }
 

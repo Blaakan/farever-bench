@@ -2742,9 +2742,18 @@ export function literalsOf(text) {
 // like everything else and, unflagged, become candidates the optimiser offers.
 export const DEV_ROW = /^test$|(^|_)test(r|_delete)?$|_Test$|^TODO_|^infusion_test/i;
 
-// The names a list's entries go by, when every entry on both sides has one
-// and no two on one side share it: the first of these columns an entry holds,
-// as `column=value`. Null otherwise - the list is then walked by position.
+// The names a list's entries go by, when every entry on both sides has one:
+// the first of these columns an entry holds, as `column=value`. Where a name
+// repeats on either side, the entries that share it go by one more column -
+// the first that tells them apart on both sides, a yes/no column first (a
+// mode, as `heroic` is: the game keeps a unit's stat line for a mode when its
+// `heroic` is unset or that mode's, then keys it by attribute - damage.mjs
+// mergedStats), then a word, each in name order - written
+// `column=value,column=value` (`none` where it is unset). Never a number: a
+// number is what a patch moves (a loot line's level band, an affix's value),
+// and pairing on it reads a moved value as a line out and a line in. Null
+// when an entry has no name, or nothing tells repeated ones apart - the list
+// is then walked by position.
 const IDENTITY_COLS = ['id', 'ref', 'skill', 'item', 'lootTable', 'attribute'];
 function identities(xs, ys) {
   if (!xs.length && !ys.length) return null;
@@ -2755,8 +2764,21 @@ function identities(xs, ys) {
   };
   const ix = xs.map(idOf), iy = ys.map(idOf);
   if ([...ix, ...iy].some((k) => k == null)) return null;
-  if (new Set(ix).size !== ix.length || new Set(iy).size !== iy.length) return null;
-  return { ix, iy };
+  const repeated = (ks) => ks.filter((k, i) => ks.indexOf(k) !== i);
+  const dup = new Set([...repeated(ix), ...repeated(iy)]);
+  if (!dup.size) return { ix, iy };
+  const shared = [...xs.filter((_, i) => dup.has(ix[i])), ...ys.filter((_, i) => dup.has(iy[i]))];
+  const kinds = (c) => new Set(shared.map((e) => e[c]).filter((v) => v != null).map((v) => typeof v));
+  const rank = (c) => (kinds(c).has('boolean') ? 0 : 1);
+  const cols = [...new Set(shared.flatMap((e) => Object.keys(e)))]
+    .filter((c) => !IDENTITY_COLS.includes(c) && kinds(c).size === 1 && (kinds(c).has('boolean') || kinds(c).has('string')))
+    .sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0));
+  for (const c of cols) {
+    const by = (ks, es) => ks.map((k, i) => (dup.has(k) ? `${k},${c}=${es[i][c] ?? 'none'}` : k));
+    const jx = by(ix, xs), jy = by(iy, ys);
+    if (!repeated(jx).length && !repeated(jy).length) return { ix: jx, iy: jy };
+  }
+  return null;
 }
 
 // What changed INSIDE a row, as JSON paths with the old and the new value -
@@ -3885,7 +3907,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     const STAT_OF = { physS: 'Armor', physLevelMultiplier: 'Armor', physFlat: 'Armor', magS: 'MagicArmor', magLevelMultiplier: 'MagicArmor', magFlat: 'MagicArmor', resilience: 'Resilience' };
     const authors = (a, d) => {
       const p = pathsOf('unit', a, Infinity) ?? [];
-      return !!p.length && d.every((x) => STAT_OF[x.field] && p.some((q) => q.path.startsWith(`stats[attribute=${STAT_OF[x.field]}]`) || /^stats(\[\d+\]| \(order\)|$)/.test(q.path)));
+      return !!p.length && d.every((x) => STAT_OF[x.field] && p.some((q) => new RegExp(`^stats\\[attribute=${STAT_OF[x.field]}[\\],]`).test(q.path) || /^stats(\[\d+\]| \(order\)|$)/.test(q.path)));
     };
     const explains = (a, t, d) => {
       const r = restored(a);
@@ -3927,7 +3949,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // NoHit), its parents, its level and its heroic table - and its type, when
   // it moves to or from Critter, the type that refuses every status. Any
   // other path is re-measured too unless it is known inert (pathClass).
-  const MITIGATION = /^(stats\[attribute=(Armor|MagicArmor|Resilience)\]|stats\[\d+\]|stats( \(order\))?$|inherit|flags|lvl|maxLvl|props\.heroicLootTable)/;
+  const MITIGATION = /^(stats\[attribute=(Armor|MagicArmor|Resilience)[\],]|stats\[\d+\]|stats( \(order\))?$|inherit|flags|lvl|maxLvl|props\.heroicLootTable)/;
   const typeOn = (rows, id, seen = new Set()) => {
     const r = rows?.get(id);
     if (!r || seen.has(id)) return null;
