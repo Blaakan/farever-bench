@@ -5851,7 +5851,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'UltProc)` and converts in the call that fills it, so the rest of that press lands under the proc - the ' +
            'fight keeps no more than a fraction of one expected hit), arms the press for the status\'s life, blocks ' +
            'the Signature slot meanwhile (its lookahead too) - the slot read off the override as each build writes ' +
-           'it (to 25959898 `slot`, an input row named for the skill type; from 26790459 `target.type`, a structRef ' +
+           'it (on 25959898 `slot`, an input row named for the skill type; on 26790459, the first build read that ' +
+           'writes it, `target.type`, a structRef ' +
            'into skill@type and an index, which st.skill.Status.getSkillTypeOverride@16749 matches and ' +
            'ent.GameObject.getActiveSkillByType@4805 presses in the slot\'s stead), and one it cannot name is listed ' +
            'as not modelled and blocks nothing - and prices each use like any weapon skill\'s press: ' +

@@ -12098,9 +12098,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const stopsOnUse = new RegExp(`skillId\\s*==\\s*Skill\\.${ov.skill}\\b[\\s\\S]{0,40}?stop\\s*\\(`).test(hookBody(liveScript(row.script ?? ''), 'onSkillProc'));
     return { proc: procId, procName: row.texts?.name ?? procId, window: d > 0 ? d : Infinity, ...overrideSlot(ov), stopsOnUse };
   }
-  // THE SLOT AN OVERRIDE TAKES, in the shape each build writes it. Through
+  // THE SLOT AN OVERRIDE TAKES, in the shape each build writes it. On
   // 25959898 `slot` names an `input` row whose id is the skill type pressed
-  // there (SignatureSkill). From 26790459 it is `target.type`, {ref, index}:
+  // there (SignatureSkill). On 26790459 (the first build read that writes
+  // it; which build first did is not known) it is `target.type`, {ref, index}:
   // `ref` a structRef into skill@type (read off the column, not assumed), and
   // st.skill.Status.getSkillTypeOverride@16749 matches it and `index` (ops
   // 35-58) while ent.GameObject.getActiveSkillByType@4805 presses the
