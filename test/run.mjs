@@ -20248,13 +20248,17 @@ if (on) try {
 
 // tools/lanes.mjs makes the working copies patch work is done in, and checks
 // a merged copy for conflict markers. The lanes groups make their own
-// repositories, and run git on them with a config of their own: a machine
-// that signs every commit, or runs a hook on one, must not decide whether
-// they pass.
+// repositories. Every git they start - their own (laneGit), and the tool's
+// clone, status and ls-files (laneTool) - reads no global or system config,
+// and their own runs with signing and hooks off over a repository's too: a
+// machine that signs every commit, runs a hook on a commit or a checkout, or
+// ignores files everywhere must not decide whether they pass.
+function laneConfig() { return { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }; }
 function laneGit(cwd, ...args) {
   return spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', '-c', 'core.autocrlf=false',
-    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', ...args], { cwd, encoding: 'utf8' });
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', ...args], { cwd, encoding: 'utf8', env: { ...process.env, ...laneConfig() } });
 }
+function laneTool(args, env = {}) { return toolRun('lanes.mjs', args, { ...env, ...laneConfig() }); }
 
 group('tools/lanes.mjs: clone copies the objects and the two machine-local files a copy needs, and markers finds every conflict line in what git tracks');
 if (on) try {
@@ -20299,7 +20303,7 @@ if (on) try {
     const committed = git(src, 'commit', '-q', '-m', 'base');
     writeFileSync(join(src, 'a.mjs'), 'export const a = 2; // not committed\n');
     const lane = join(dir, 'lane');
-    const c = toolRun('lanes.mjs', ['clone', src, lane], { FAREVER_DIR: '' });
+    const c = laneTool(['clone', src, lane], { FAREVER_DIR: '' });
     ok('clone holds the source\'s last commit, not what is uncommitted in it, and says so', committed.status === 0 && c.status === 0
       && readFileSync(join(lane, 'a.mjs'), 'utf8').replace(/\r\n/g, '\n') === 'export const a = 1;\n' && /1 uncommitted path/.test(c.stdout),
       `${c.status}: ${c.stdout} ${c.stderr}`);
@@ -20318,25 +20322,88 @@ if (on) try {
       `${objects.length} objects`);
     const otherGame = steamFixture(join(dir, 'Steam2')).game;
     const lane2 = join(dir, 'lane2');
-    const c2 = toolRun('lanes.mjs', ['clone', src, lane2, '--game', otherGame], { FAREVER_DIR: '' });
-    const full = toolRun('lanes.mjs', ['clone', src, lane]);
-    const notRepo = toolRun('lanes.mjs', ['clone', join(dir, 'Steam'), join(dir, 'lane3')]);
+    const c2 = laneTool(['clone', src, lane2, '--game', otherGame], { FAREVER_DIR: '' });
+    const full = laneTool(['clone', src, lane]);
+    const notRepo = laneTool(['clone', join(dir, 'Steam'), join(dir, 'lane3')]);
     ok('--game names the install written instead; a folder that is not empty, or a source that is no work tree, is refused', c2.status === 0
       && readFileSync(join(lane2, '.cache', 'game-path.txt'), 'utf8') === `${otherGame}\n` && full.status === 1 && /is not empty/.test(full.stderr)
       && notRepo.status === 1 && /not a git work tree/.test(notRepo.stderr) && !existsSync(join(dir, 'lane3')), `${c2.stderr} | ${full.stderr} | ${notRepo.stderr}`);
 
-    const clean = toolRun('lanes.mjs', ['markers', lane]);
+    const clean = laneTool(['markers', lane]);
     ok('markers: a clean copy passes, and a heading underlined with three = is no marker', clean.status === 0
       && /no conflict marker in the 3 text files/.test(clean.stdout), clean.stdout + clean.stderr);
     writeFileSync(join(lane, 'a.mjs'), ['<<<<<<< ours', 'export const a = 1;', '||||||| base', 'export const a = 0;', '=======', 'export const a = 3;', '>>>>>>> theirs', ''].join('\r\n'));
     writeFileSync(join(lane, '.cache', 'ignored.mjs'), '<<<<<<< ours\n=======\n>>>>>>> theirs\n');
-    const marked = toolRun('lanes.mjs', ['markers', lane]);
+    const marked = laneTool(['markers', lane]);
     ok('...every marker line of a tracked file, CRLF or LF, by path and line, exit 1 - and a file git ignores is not read', marked.status === 1
       && JSON.stringify(marked.stdout.trim().split(/\r?\n/)) === JSON.stringify(['a.mjs:1: <<<<<<< ours', 'a.mjs:3: ||||||| base', 'a.mjs:5: =======', 'a.mjs:7: >>>>>>> theirs'])
       && /4 conflict marker line\(s\) in 1 file/.test(marked.stderr), marked.stdout + marked.stderr);
-    const noGit = toolRun('lanes.mjs', ['markers', join(dir, 'Steam')]);
+    const noGit = laneTool(['markers', join(dir, 'Steam')]);
     ok('...and a folder that is no git work tree is exit 2', noGit.status === 2, `${noGit.status} ${noGit.stderr}`);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a review of the lanes groups found: only their own git was kept from
+// the machine's config, so a machine's post-checkout hook failed the tool's
+// clone, and its excludes file could hide a new file from markers. The
+// machine's config is stood in for by a file git is pointed at as both the
+// global and the system one (GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM, which
+// git reads from 2.32 on): its hooks say no on a commit and on a checkout,
+// it signs every commit with a gpg that is not there, and it ignores every
+// .mjs. Set for this block only, and put back as it was.
+group('tools/lanes.mjs: no git the lanes groups start - their own, or the tool\'s clone, status and ls-files - reads the machine\'s global or system config: its hooks, signing and excludes file decide nothing');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-config-'));
+  const was = { GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM };
+  try {
+    const slashed = (p) => p.split('\\').join('/');
+    mkdirSync(join(dir, 'hooks'));
+    for (const hook of ['pre-commit', 'post-checkout']) {
+      writeFileSync(join(dir, 'hooks', hook), `#!/bin/sh\necho the machine ${hook} hook said no >&2\nexit 1\n`, { mode: 0o755 });
+    }
+    writeFileSync(join(dir, 'ignore'), '*.mjs\n');
+    const machine = join(dir, 'machine.gitconfig');
+    writeFileSync(machine, ['[core]', `\thooksPath = ${slashed(join(dir, 'hooks'))}`, `\texcludesFile = ${slashed(join(dir, 'ignore'))}`,
+      '[commit]', '\tgpgsign = true', '[gpg]', '\tformat = openpgp', `\tprogram = ${slashed(join(dir, 'no-such-gpg'))}`, ''].join('\n'));
+    process.env.GIT_CONFIG_GLOBAL = machine;
+    process.env.GIT_CONFIG_SYSTEM = machine;
+    const plain = join(dir, 'plain');
+    mkdirSync(plain);
+    writeFileSync(join(plain, 'a.mjs'), 'export const a = 1;\n');
+    const asMachine = (...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', ...args], { cwd: plain, encoding: 'utf8' });
+    asMachine('init', '-q');
+    const hidden = asMachine('check-ignore', '-q', 'a.mjs');
+    const refused = asMachine('commit', '-q', '--allow-empty', '-m', 'x');
+    ok('premise: git as the machine has it ignores a.mjs and cannot commit', hidden.status === 0 && refused.status !== 0
+      && /hook said no|gpg/i.test(refused.stderr), `${hidden.status} | ${refused.status} ${refused.stderr}`);
+    const src = join(dir, 'source');
+    mkdirSync(src);
+    writeFileSync(join(src, 'a.mjs'), 'export const a = 1;\n');
+    laneGit(src, 'init', '-q');
+    laneGit(src, 'add', '-A');
+    const made = laneGit(src, 'commit', '-q', '-m', 'base');
+    const tracked = laneGit(src, 'ls-files').stdout.trim();
+    ok('the groups\' own git takes a.mjs in and commits it', made.status === 0 && tracked === 'a.mjs', `${made.status} ${made.stderr} | ${tracked}`);
+    const machineClone = toolRun('lanes.mjs', ['clone', src, join(dir, 'machine-lane')], { FAREVER_DIR: '' });
+    const lane = join(dir, 'lane');
+    const cloned = laneTool(['clone', src, lane], { FAREVER_DIR: '' });
+    if (existsSync(lane)) writeFileSync(join(lane, 'new.mjs'), '<<<<<<< ours\nexport const a = 1;\n=======\nexport const a = 2;\n>>>>>>> theirs\n');
+    const machineMarkers = toolRun('lanes.mjs', ['markers', lane]);
+    const markers = laneTool(['markers', lane]);
+    ok('premise: the tool, run with git as the machine has it, fails its clone on the checkout hook, and its markers never reads a new .mjs',
+      machineClone.status === 1 && /post-checkout hook said no/.test(machineClone.stderr) && machineMarkers.status === 0,
+      `${machineClone.status} ${machineClone.stderr} | ${machineMarkers.status} ${machineMarkers.stdout}`);
+    ok('the groups\' runs of the tool clone, and markers finds each marker line of the new .mjs', cloned.status === 0
+      && readFileSync(join(lane, 'a.mjs'), 'utf8') === 'export const a = 1;\n' && markers.status === 1
+      && JSON.stringify(markers.stdout.trim().split(/\r?\n/)) === JSON.stringify(['new.mjs:1: <<<<<<< ours', 'new.mjs:3: =======', 'new.mjs:5: >>>>>>> theirs']),
+      `${cloned.status} ${cloned.stderr} | ${markers.status} ${markers.stdout} ${markers.stderr}`);
+  } finally {
+    for (const [k, v] of Object.entries(was)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 } catch (e) { crashed(e); }
@@ -20374,7 +20441,7 @@ if (on) try {
     writeFileSync(join(m, 'new.mjs'), '<<<<<<< ours\nexport const a = 1;\n=======\nexport const a = 2;\n>>>>>>> theirs\n');
     mkdirSync(join(m, 'ignored'));
     writeFileSync(join(m, 'ignored', 'scratch.mjs'), '<<<<<<< ours\n=======\n>>>>>>> theirs\n');
-    const marked = toolRun('lanes.mjs', ['markers', m]);
+    const marked = laneTool(['markers', m]);
     const at = (name) => marked.stdout.split(/\r?\n/).filter((l) => l.startsWith(`${name}:`)).map((l) => l.split(':')[1]).join();
     ok('markers: each marker line of an unmerged path once, and a new file git would take in is read - an ignored one is not', marked.status === 1
       && at('f.txt') === '2,4,6,8' && at('new.mjs') === '1,3,5' && !marked.stdout.includes('scratch.mjs')
@@ -20392,7 +20459,7 @@ if (on) try {
     git(outer, 'init', '-q');
     writeFileSync(join(outer, '.gitignore'), 'lanes/\n*.mjs\n');
     const { root, game } = steamFixture(join(dir, 'Steam'));
-    const clone = (to) => toolRun('lanes.mjs', ['clone', src, to], { FAREVER_DIR: '' });
+    const clone = (to) => laneTool(['clone', src, to], { FAREVER_DIR: '' });
     const inTree = clone(join(outer, 'work', 'lane'));
     const inSource = clone(join(src, 'lane'));
     const inGame = clone(join(game, 'lane'));
