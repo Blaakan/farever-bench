@@ -6549,9 +6549,13 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'at the Blast\'s own millisecond, a Blast that killed the target), and every one of the 20 holds ' +
            '15.03 - together they hold 15.000 to 15.107, which puts var1 between 0.056 and 0.091 - the 9 ' +
            'among them excluding 15.29; it stood through none of the other 20, and every one of those holds ' +
-           '15.29 - together 15.143 to 15.386, excluding 15.03. THE FIGHT DOES NOT PRICE THAT DEBUFF: no ' +
-           'reader takes a target status\'s own dmgMult line behind an affinity guard, so every Magic hit ' +
-           'landed on a target under it is short by its var1 in that sum. A Slow applied ' +
+           '15.29 - together 15.143 to 15.386, excluding 15.03. THE FIGHT DOES NOT PRICE THAT DEBUFF: the ' +
+           'reader of what a cast puts on the target (skills.mjs statusesOf) takes such a line only with no ' +
+           'guard or one on its instigator, and leaves this one to the plan\'s modifier reader, which reads ' +
+           'it (skills.mjs talentModifiers: +var1 to the dmgMult of the Magic hits its wearer takes, on the ' +
+           'target); but of the lines that reader finds on a row the fight plays rather than on a talent, ' +
+           'the fight keeps only a cooldown line (engine.mjs modSources), so every Magic hit landed on a ' +
+           'target under it is short by its var1 in that sum. A Slow applied ' +
            'by something the fight does not play (Power of the Tides erupting at a totem) is not held. ' +
            'WHAT SETTLES IT: Radiance at weapon rank 3 on the Dummy - a Pyroclasm pressed inside the ' +
            '6 seconds after a Blazing Beam\'s final blast against one pressed outside them, each on a ' +

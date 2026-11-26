@@ -14513,6 +14513,21 @@ if (on) try {
     : '...and, the fight not pricing it (the var moved, the same number), says so',
   priced ? !/DOES NOT PRICE THAT DEBUFF/.test(entry?.why ?? '') : /THE FIGHT DOES NOT PRICE THAT DEBUFF/.test(entry?.why ?? ''),
   `${asIs.dps} / ${moved.dps}`);
+  // ...and the reason it gives is the code's: the status reader leaves the
+  // guarded line, the plan's modifier reader takes it - the Magic line, on the
+  // target, at the var - and the fight drops it on the way in. Asked of the
+  // readers themselves, so the sentence cannot point the next fix at a reader
+  // that does not exist, or keep a reason a reader has outgrown.
+  const tm = eng.plan.talentModifiers('Staff_Craft_S1', 3, { asTalent: false })
+    .filter((m) => m.onTarget && m.field === 'dmgMult' && m.scope === 'magic');
+  const leftOnTarget = !(eng.plan.statusesOf('Staff_Craft_S1', { rank: 3 }).onTarget ?? []).some((x) => x.status === debuff);
+  const why = entry?.why ?? '';
+  ok('...and, not pricing it, gives the readers\' own reason: the status reader leaves the guarded line, talentModifiers reads it as the Magic line on the target at the var, and the fight keeps only a cooldown line of a played row\'s',
+    priced || (leftOnTarget && tm.length === 1 && Math.abs(tm[0].amount - v) < 1e-12
+      && /statusesOf\) takes such a line only with no\s+guard or one on its instigator/.test(why)
+      && /talentModifiers: \+var1 to the dmgMult of the Magic hits its wearer takes, on the\s+target/.test(why)
+      && /keeps only a cooldown line \(engine\.mjs modSources\)/.test(why)),
+    `${JSON.stringify({ tm, leftOnTarget })} | ${why.slice(why.indexOf('THE FIGHT DOES NOT'), why.indexOf('THE FIGHT DOES NOT') + 700)}`);
 } catch (e) { crashed(e); }
 
 // --- what the Blast's price does to the fight's order ---------------------------
