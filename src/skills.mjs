@@ -9560,16 +9560,21 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * Which of a row's own hits are priced with the target already under the
    * control that row applies: '*' for every hit, a Set of step ids, or null.
    * `opts.type` asks it of the controls of ONE status type alone, for a rider
-   * that asks for that type (`hasStatusType(StatusType.Slow)`): a stun the
-   * row lands does not answer it, and a slow it lands does. A type is the
-   * status row's own, as the fight's windows read it (sim.mjs `ccOver`).
+   * that asks for that type (`getStatusTypeCount(StatusType.Slow) > 0`): a
+   * stun the row lands does not answer it, and a slow it lands does. A
+   * status answers for each of its types and for every type above one of
+   * them, the parents walked (`typeCovers`): the game's count of a type,
+   * GameObject.getStatusTypeCount, asks Status.isType of each status, and
+   * isType walks each type's parent chain. (The fight's windows still read a
+   * type by its own name - sim.mjs `ccOver` - which differs from this only
+   * for a type that declares a parent; Hemorage, under Bleed, is the one.)
    * See `crowdControlOf` for what each route is worth and why.
    */
   function ownCrowdControlOf(skillId, opts = {}) {
     const steps = new Set();
     for (const c of crowdControlOf(skillId, opts)) {
       if (c.unpriced || c.own == null) continue;
-      if (opts.type != null && !(c.types ?? []).includes(opts.type)) continue;
+      if (opts.type != null && !typeCovers(opts.type, c.types)) continue;
       // `opts.lands` is the TARGET's say: a control it refuses (a stun, on a
       // unit that carries NoStun) is applied and does not stand.
       if (opts.lands && !opts.lands(c)) continue;

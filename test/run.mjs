@@ -14372,7 +14372,8 @@ if (on) try {
 // the same dmgMult as the rider: 1.38 / 1.08 of the bare ratio at this data's
 // 0.08, inside all 9 and inside each of the 20 beams it stood through, where
 // the 20 it stood through none of sit at the rider's alone. The fight does not
-// price that debuff; the group after this one holds the Slow entry to saying so.
+// price that debuff; the Slow entry's own group, two below, holds the entry to
+// saying so.
 group('a rider that asks for one crowd-control type rides the hit that lands that type: Pyroclasm on Blazing Beam\'s Blast');
 if (on) try {
   const eng = createEngine({ quiet: true });
@@ -14468,6 +14469,72 @@ if (on) try {
     beamOf(as)?.casts === 1 && beamOf(ah)?.casts === 1 && slowRow.at < end, `${beamOf(as)?.casts} / ${beamOf(ah)?.casts}`);
   near('the beam pressed alone takes Pyroclasm\'s var on the Blast that lands its slow, and not on its ticks',
     beamOf(as).perCast.damage / beamOf(ah).perCast.damage - 1, S * dmg(blast) / dmg(beamP), 1e-9);
+} catch (e) { crashed(e); }
+
+// --- a control typed under the type a rider asks for ---------------------------------
+// Pyroclasm asks for a Slow through GameObject.getStatusTypeCount, which counts
+// the statuses Status.isType says are of that type - and isType walks each of a
+// status's types up its parent chain, the walk a Bleed guard takes to cover
+// Hemorage (`typeCovers`). So a control typed under Slow answers a Slow rider in
+// game, and the typed reader asks the same walk. Hemorage is the only type that
+// declares a parent today, so the data shows nothing of it: held on a fixture -
+// a type under Slow that the data does not have, and Blazing Beam's slow
+// re-typed to it - so a patch that adds one keeps the beam's Blast paid, where
+// the untyped reader keeps listing the control.
+group('a reader that asks for one crowd-control type takes a control typed under that type, the parents walked as the game\'s type test walks them');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const beam = eng.cdb.byId('skill').get('Staff_Craft_S2');
+  const bm = /function\s+onHit\s*\([^)]*\)\s*\{\s*if\s*\(\s*rank\s*>=\s*(\d+)\s*&&\s*\w+\.stepId\s*==\s*Steps\.(\w+)\s*\)\s*\{\s*addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)/.exec(beam?.script ?? '');
+  ok('(Blazing Beam lands a status from its onHit behind a rank and one named step)', !!bm, beam?.script);
+  const rank = Number(bm[1]), step = bm[2], slowId = bm[3];
+  const CHILD = 'BenchTypeUnderSlow';
+  const slowTyped = (eng.cdb.byId('skill').get(slowId)?.props?.status?.types ?? []).map((t) => t.type);
+  ok('(the data has a Slow type and none of the fixture\'s name, and the beam\'s status is typed Slow)',
+    eng.cdb.byId('statusType').has('Slow') && !eng.cdb.byId('statusType').has(CHILD) && slowTyped.includes('Slow'),
+    JSON.stringify(slowTyped));
+  // A fresh engine per fixture: the control reader keeps what it read.
+  const fixture = (retype) => {
+    const e = createEngine({ quiet: true });
+    const types = e.cdb.byId('statusType');
+    types.set(CHILD, { ...types.get('Slow'), id: CHILD, parent: 'Slow' });
+    if (retype) {
+      const st = e.cdb.byId('skill').get(slowId);
+      st.props.status.types = st.props.status.types.map((t) => (t.type === 'Slow' ? { ...t, type: CHILD } : t));
+    }
+    return { e, own: (type) => e.plan.ownCrowdControlOf('Staff_Craft_S2', { rank, type }) };
+  };
+  const show = (x) => (x instanceof Set ? [...x] : x);
+  const isStep = (x) => x instanceof Set && x.size === 1 && x.has(step);
+  const under = fixture(true);
+  ok('(re-typed under Slow, the beam\'s slow is still a control the untyped reader lists, on the same step)',
+    under.e.plan.crowdControlOf('Staff_Craft_S2', { rank }).some((c) => c.status === slowId && c.types.includes(CHILD) && c.own === step)
+      && isStep(under.own(null)),
+    JSON.stringify(under.e.plan.crowdControlOf('Staff_Craft_S2', { rank })));
+  ok('a reader that asks for a Slow takes the beam\'s Blast where its slow is typed under Slow',
+    isStep(under.own('Slow')), JSON.stringify(show(under.own('Slow'))));
+  ok('...as does one that asks for the type itself, and one that asks for a Stun takes nothing',
+    isStep(under.own(CHILD)) && under.own('Stun') === null, JSON.stringify([show(under.own(CHILD)), show(under.own('Stun'))]));
+  const plain = fixture(false);
+  ok('the walk goes up and not down: a status typed Slow answers a Slow reader and not one that asks for a type under Slow',
+    isStep(plain.own('Slow')) && plain.own(CHILD) === null, JSON.stringify([show(plain.own('Slow')), show(plain.own(CHILD))]));
+  // Priced: Pyroclasm's Slow rider on the Blast, the reader handed in as the
+  // fight hands it (engine.mjs `ccOwn`, the type passed through).
+  const e = under.e;
+  const sheet = new Map([['Strength', 100], ['Dexterity', 100], ['Intellect', 100], ['Faith', 100],
+    ['CritDamage', 150], ['CritChance', 0], ['DamageModifier', 100]]);
+  const dummy = e.combat.foe('dummy', 25);
+  const pyroRd = e.combat.profile('Staff_Craft_S1', rank).runeDamage
+    .filter((rd) => rd.ownerWide && rd.gate === 'cc' && rd.ccType === 'Slow')
+    .map((rd) => ({ ...rd, from: 'Staff_Craft_S1' }));
+  ok('(Pyroclasm carries one owner-wide rider that asks for a Slow)', pyroRd.length === 1, JSON.stringify(pyroRd));
+  const beamP = e.combat.profile('Staff_Craft_S2', rank);
+  const blast = { ...beamP, effects: beamP.effects.filter((x) => x.stepId === step) };
+  const dmg = (extra = {}) => e.combat.castOutput(blast, sheet, dummy,
+    { targets: 1, assume: e.opts.assume, attackerLevel: 25, gates: { cc: 0, 'cc:Slow': 0 }, ...extra }).damage;
+  near('...so the Blast takes the rider whole where its slow is typed under Slow',
+    dmg({ ownerRiders: pyroRd, ccOwn: (id, type) => e.plan.ownCrowdControlOf(String(id).split('#')[0], { rank, type }) }) / dmg(),
+    1 + pyroRd[0].amount, 1e-9);
 } catch (e) { crashed(e); }
 
 // --- Pyroclasm's own debuff, in the Slow entry ----------------------------------
