@@ -3782,6 +3782,8 @@ const commands = {
         const on = `${String(s.at).slice(0, 10)}${s.evidence ? ` on ${evidence.file} (recorded by its sha256 ${s.evidence.sha256.slice(0, 12)})` : ''}: ${s.note}`;
         if (s.provisional) console.log(f.warn(`PROVISIONAL ${key}  ${on} - ${s.why}: on the record, and still owed`));
         else console.log(`SETTLED    ${key}  ${f.dim(on)}`);
+        // Settled for a preview on evidence game.log cannot place on a branch.
+        if (s.client?.unplaced) console.log(f.warn(`           ${s.client.unplaced}: which branch it was made on is not known, so it is recorded with none - not evidence for a live acceptance, which reopens it`));
       }
       const left = owedItems(worklog, current).counts;
       console.log(f.dim(`\nRecorded in ${worklogPath(repoRoot)}. ${left.open} item${left.open === 1 ? '' : 's'} still owed (in-game ${left['in-game']}, SHEET ${left.sheet}, model ${left.model}, server-only ${left.server}).`));
@@ -4055,10 +4057,13 @@ const commands = {
       // is open until the live acceptance reopens it.
       const off = new Map();
       for (const x of owed.items.filter((y) => y.offBranch)) {
-        const w = `${x.offBranch.branch ?? 'an unrecorded branch\'s'}${x.offBranch.realm ? ` (realm ${x.offBranch.realm})` : ''}`;
+        // Evidence game.log cannot place on a branch (settleItem): recorded
+        // before the launch it describes, or with nothing to place it by.
+        const w = x.offBranch.unplaced ? 'evidence game.log cannot place on a branch (recorded before the launch it describes, or with nothing to place it by)'
+          : `${x.offBranch.branch ?? 'an unrecorded branch\'s'}${x.offBranch.realm ? ` (realm ${x.offBranch.realm})` : ''} evidence`;
         off.set(w, (off.get(w) ?? 0) + 1);
       }
-      for (const [w, n] of off) console.log(f.warn(`           ${n} settled on ${w} evidence - reopened: not evidence for the live build (counted open above; the live --accept reopens ${n === 1 ? 'it' : 'them'} on the record)`));
+      for (const [w, n] of off) console.log(f.warn(`           ${n} settled on ${w} - reopened: not evidence for the live build (counted open above; the live --accept reopens ${n === 1 ? 'it' : 'them'} on the record)`));
       // A server-only rule is owed per build: one settled on another build
       // than this install is owed on this one (owedItems).
       const elsewhere = new Map();
@@ -4162,9 +4167,13 @@ const commands = {
       // A live acceptance stands on no evidence made off the public branch.
       if (sum.reopened.length) {
         const by = new Map();
-        for (const r of sum.reopened) { const w = `${r.branch ?? 'an unrecorded branch'}${r.realm ? ` (realm ${r.realm})` : ''}`; by.set(w, [...(by.get(w) ?? []), r.key]); }
+        for (const r of sum.reopened) {
+          const w = r.unplaced ? 'evidence game.log cannot place on a branch (recorded before the launch it describes, or with nothing to place it by)'
+            : `${r.branch ?? 'an unrecorded branch'}${r.realm ? ` (realm ${r.realm})` : ''} evidence`;
+          by.set(w, [...(by.get(w) ?? []), r.key]);
+        }
         for (const [w, keys] of by) {
-          console.log(f.warn(`  REOPENED ${keys.length} settlement${keys.length === 1 ? '' : 's'} made on ${w} evidence - not evidence for the live build, owed again: ${keys.slice(0, 6).join(', ')}${keys.length > 6 ? ', ...' : ''} (each kept under reopened, with why)`));
+          console.log(f.warn(`  REOPENED ${keys.length} settlement${keys.length === 1 ? '' : 's'} made on ${w} - not evidence for the live build, owed again: ${keys.slice(0, 6).join(', ')}${keys.length > 6 ? ', ...' : ''} (each kept under reopened, with why)`));
         }
       }
       if (sum.dropped.length) {
