@@ -80,7 +80,7 @@
 import { createHash } from 'node:crypto';
 import {
   readFileSync, readdirSync, existsSync, statSync, writeFileSync, mkdirSync,
-  openSync, readSync, closeSync, fstatSync,
+  openSync, readSync, closeSync, fstatSync, renameSync, rmSync,
 } from 'node:fs';
 import { join, basename, dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
@@ -3857,6 +3857,13 @@ export function loadWorklog(repoRoot) {
 // more re-read is a one-line diff in a pull request, and a thousand items
 // cost no indentation.
 export function saveWorklog(repoRoot, log) {
+  const text = worklogText(log);
+  const p = worklogPath(repoRoot);
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, text);
+  return p;
+}
+export function worklogText(log) {
   if (log?.error) throw new Error(`model/worklog.json was not read (${log.error}) - nothing is written over it`);
   const { error, about, acceptances = [], items = {}, rereads = [], ...rest } = log;
   const list = (name, entries, last) => {
@@ -3871,10 +3878,51 @@ export function saveWorklog(repoRoot, log) {
     ...(keys.length ? [' "items": {', ...keys.map((k, i) => `  ${JSON.stringify(k)}: ${JSON.stringify(items[k])}${i < keys.length - 1 ? ',' : ''}`), ' },'] : [' "items": {},']),
     ...list('rereads', rereads, true),
     '}', ''];
-  const p = worklogPath(repoRoot);
-  mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, lines.join('\n'));
-  return p;
+  return lines.join('\n');
+}
+
+// THE THREE FILES AN ACCEPTANCE COMMITS, written as one. The fingerprint was
+// written first, and a throw after it (worklog.json held by another program,
+// a full disk) left a new fingerprint beside the old ledger and stamp: the
+// next run read "No drift" and "OWED nothing", and the acceptance's whole
+// work list was gone. Now each file is written whole beside itself first
+// (<name>.<pid>.tmp), and only once all three are does each take its place -
+// the ledger first, then the fingerprint, then the stamp - so that whatever
+// stops it, the work list is never lost: before the ledger moves nothing has
+// changed, and after it the next report still diffs against the old
+// fingerprint and reads the new ledger back. Throws with `written` (what took
+// its place) and `kept` (what did not), and leaves no temporary file.
+export function writeAcceptance(repoRoot, { fp, log }) {
+  const files = [
+    [worklogPath(repoRoot), worklogText(log)],
+    [fingerprintPath(repoRoot), JSON.stringify(fp, null, 1)],
+    [acceptedStampPath(repoRoot), JSON.stringify(stampOf(fp, log), null, 1) + '\n'],
+  ];
+  const rel = (p) => `model/${basename(p)}`;
+  const tmp = (p) => `${p}.${process.pid}.tmp`;
+  const written = [];
+  const fail = (e, what) => {
+    for (const [p] of files) { try { rmSync(tmp(p), { force: true }); } catch { /* best effort */ } }
+    const kept = files.map(([p]) => rel(p)).filter((p) => !written.includes(p));
+    const state = written.length === 1
+      ? 'the ledger holds this acceptance\'s work, and the next report still diffs against the fingerprint before it'
+      : 'the ledger and the fingerprint are this acceptance\'s, and the stamp still names the build before it';
+    const err = new Error(`${what} (${e.message}) - ${written.length
+      ? `${written.join(' and ')} ${written.length === 1 ? 'was' : 'were'} written, ${kept.join(' and ')} ${kept.length === 1 ? 'was' : 'were'} not: ${state}; run --accept again once the cause is gone, or restore what was written with git (git checkout -- ${written.join(' ')})`
+      : 'nothing was written'}`);
+    err.written = written;
+    err.kept = kept;
+    throw err;
+  };
+  try {
+    mkdirSync(join(repoRoot, 'model'), { recursive: true });
+    for (const [p, text] of files) writeFileSync(tmp(p), text);
+  } catch (e) { fail(e, 'the acceptance could not be written'); }
+  for (const [p] of files) {
+    try { renameSync(tmp(p), p); } catch (e) { fail(e, `${rel(p)} could not take its place`); }
+    written.push(rel(p));
+  }
+  return written;
 }
 
 // The cited functions whose body is not the one the fingerprint recorded, one

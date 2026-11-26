@@ -22826,6 +22826,59 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: an acceptance's three files are written as one, the ledger first ----
+// --accept wrote model/fingerprint.json first and the ledger after it: a
+// worklog.json another program held (EPERM on Windows), a full disk, left the
+// new fingerprint beside the old ledger and stamp, and the next run read "No
+// drift" and "OWED nothing" - the acceptance's whole work list gone, the loss
+// the ledger exists to stop.
+group('drift: an acceptance writes its ledger, fingerprint and stamp as one, the ledger first - a write that fails leaves the work list, says what was written, and leaves no temporary file');
+if (on) try {
+  const root = mkdtempSync(join(tmpdir(), 'bench-acceptwrite-'));
+  try {
+    const model = join(root, 'model');
+    const OLD = { 'worklog.json': 'OLD ledger', 'fingerprint.json': 'OLD fingerprint', 'accepted-build.json': 'OLD stamp' };
+    const reset = () => {
+      rmSync(model, { recursive: true, force: true });
+      mkdirSync(model, { recursive: true });
+      for (const [n, t] of Object.entries(OLD)) writeFileSync(join(model, n), t);
+    };
+    // A file that cannot be replaced: a folder in its place (refused on every
+    // system, as a file another program holds is on Windows).
+    const block = (n) => { rmSync(join(model, n), { force: true }); mkdirSync(join(model, n, 'held'), { recursive: true }); };
+    const read = (n) => { try { return readFileSync(join(model, n), 'utf8'); } catch { return null; } };
+    const temps = () => readdirSync(model).filter((n) => /\.tmp$/.test(n));
+    const fp = { at: '2026-12-05T00:00:00.000Z', cdbSha: 'cdbN', bootSha: 'bootN', steam: { build: '26800000', branch: 'public', verdict: 'live' }, core: { unit: { U: 'u1' } }, sheets: { unit: { U: 'r' } } };
+    const log = { acceptances: [], items: {}, rereads: [] };
+    drift.recordAcceptance(log, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }], fp, at: fp.at, build: { cdbSha: 'cdbN', bootSha: 'bootN' } });
+    const write = () => { try { return { done: drift.writeAcceptance(root, { fp, log }) }; } catch (e) { return { e }; } };
+
+    reset();
+    block('worklog.json');
+    const a = write();
+    ok('when the ledger cannot take its place, nothing is written - the fingerprint and the stamp are the old ones - it says so, and leaves no temporary file',
+      a.e?.written?.length === 0 && /nothing was written/.test(a.e.message) && read('fingerprint.json') === OLD['fingerprint.json'] && read('accepted-build.json') === OLD['accepted-build.json']
+        && temps().length === 0, `${a.e?.message} / ${temps().join()}`);
+    reset();
+    block('fingerprint.json');
+    const b = write();
+    const ledger = drift.loadWorklog(root);
+    ok('when the fingerprint cannot, the ledger already holds the acceptance\'s work and the stamp is the old one - it names what was written, how to restore it, and leaves no temporary file',
+      JSON.stringify(b.e?.written) === '["model/worklog.json"]' && JSON.stringify(b.e.kept) === '["model/fingerprint.json","model/accepted-build.json"]'
+        && !!ledger.items['unit-changed:U'] && ledger.acceptances.at(-1)?.at === fp.at && read('accepted-build.json') === OLD['accepted-build.json']
+        && /git checkout -- model\/worklog\.json/.test(b.e.message) && /the next report still diffs against the fingerprint before it/.test(b.e.message) && temps().length === 0,
+      `${b.e?.message} / ${temps().join()}`);
+    reset();
+    const c = write();
+    ok('...and with nothing in the way the three are written, the stamp saying what the fingerprint and the ledger say',
+      JSON.stringify(c.done) === '["model/worklog.json","model/fingerprint.json","model/accepted-build.json"]' && JSON.parse(read('fingerprint.json')).cdbSha === 'cdbN'
+        && read('accepted-build.json') === JSON.stringify(drift.acceptedStampOf(fp, log), null, 1) + '\n' && read('worklog.json') === drift.worklogText(log) && temps().length === 0,
+      JSON.stringify(c.done ?? c.e?.message));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: evidence from a test branch, and a live acceptance -------------------
 // A capture is the game of the branch the client ran: on public-test-branch
 // the client plays the server's beta branch ($Main.getServerBranch), with its

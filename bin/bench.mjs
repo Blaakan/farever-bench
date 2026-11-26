@@ -78,7 +78,7 @@ import {
   installIdentity, readUnderMarks, installLines, acceptedLines, steamRecordOf, levelsShaOf,
   describeSteamRecord, acceptedSteamRecord,
   loadWorklog, saveWorklog, worklogPath, changedBodies, rereadOf, findChangedBodies, recordReread, buildOf,
-  recordAcceptance, owedItems, owedCounts, settleItem, voidItem, requiredStd, captureBlocked, acceptedRowsArchive, premiseUnknownLine,
+  recordAcceptance, owedItems, owedCounts, settleItem, voidItem, requiredStd, captureBlocked, acceptedRowsArchive, premiseUnknownLine, writeAcceptance,
   rereadListing, reviewRereads,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
@@ -3919,14 +3919,18 @@ const commands = {
       }
       if (last.stale.length) current.staleCitations = last.stale;
       current.steam = acceptedSteamRecord(current.steam, last);
-      mkdirSync(join(repoRoot, 'model'), { recursive: true });
-      writeFileSync(fingerprintPath(repoRoot), JSON.stringify(current, null, 1));
       // A baseline has no drift to owe work on - but the server-only rules it
-      // cites are owed on it like on any other build.
+      // cites are owed on it like on any other build. Computed first, and the
+      // three files written as one, the ledger first (writeAcceptance).
       const sum = recordAcceptance(worklog, { work: [], report: cites.report, fp: current, at: current.at, build: buildOf(cdb.meta, identity) });
-      saveWorklog(repoRoot, worklog);
-      syncAcceptedStamp(repoRoot, current, worklog);
-      saveAcceptedRows(repoRoot, cdb);
+      try {
+        writeAcceptance(repoRoot, { fp: current, log: worklog });
+      } catch (e) {
+        console.log(f.warn(`No fingerprint existed, and the baseline ${e.written?.length ? 'was not completed' : 'was not recorded'}: ${e.message}.`));
+        process.exitCode = 1;
+        return;
+      }
+      try { saveAcceptedRows(repoRoot, cdb); } catch (e) { console.log(f.warn(`  the accepted rows could not be kept on this machine (${e.message}) - the next report cannot say what changed inside a row`)); }
       console.log(`No fingerprint existed. Recorded the current build as the baseline:`);
       console.log(`  cdb ${current.cdbSha.slice(0, 12)}  boot ${current.bootSha?.slice(0, 12)}  - ${describeSteamRecord(current.steam)}${last.note ? f.dim(`; ${last.note}`) : ''}`);
       console.log(`  ${Object.keys(current.sheets).length} sheets, ${Object.keys(current.scripts).length} scripts, ${Object.keys(current.citations ?? {}).length} citations; ${owedCounts(worklog)?.server ?? 0} server-only rules owed an in-game check (model/worklog.json)${sum.settledKept ? `, ${sum.settledKept} earlier item${sum.settledKept === 1 ? '' : 's'} settled and kept` : ''}`);
@@ -4137,8 +4141,11 @@ const commands = {
       }
       if (last.stale.length) current.staleCitations = last.stale;
       current.steam = acceptedSteamRecord(current.steam, last);
-      writeFileSync(fingerprintPath(repoRoot), JSON.stringify(current, null, 1));
-      const kept = saveAcceptedRows(repoRoot, cdb);
+      // Everything the acceptance records is computed first, in memory, and
+      // the three files are written as one (writeAcceptance): the ledger takes
+      // its place before the fingerprint, so nothing that stops the write can
+      // leave a new fingerprint beside the old ledger - "No drift" and the
+      // acceptance's work list gone.
       // The re-reads this acceptance stands on are dated with it; any other
       // recorded since (a function that changed again before it) is closed
       // with it, unused. The ledger keeps them all for the record.
@@ -4146,8 +4153,17 @@ const commands = {
       for (const r of worklog.rereads) if (!r.accepted) { r.accepted = current.at; r.used = usedReads.has(r); }
       // The work it leaves owed, with what earlier acceptances left and still holds.
       const sum = recordAcceptance(worklog, { work, report: cites.report, fp: current, at: current.at, build: buildOf(cdb.meta, identity) });
-      saveWorklog(repoRoot, worklog);
-      syncAcceptedStamp(repoRoot, current, worklog);
+      try {
+        writeAcceptance(repoRoot, { fp: current, log: worklog });
+      } catch (e) {
+        console.log(f.warn(`\n${e.written?.length ? 'The acceptance was not completed' : 'Not accepted'}: ${e.message}.`));
+        process.exitCode = 1;
+        return;
+      }
+      // The rows are this machine's cache, never committed: one that cannot be
+      // kept leaves the acceptance standing, and is said.
+      let kept = null;
+      try { kept = saveAcceptedRows(repoRoot, cdb); } catch (e) { console.log(f.warn(`\n  the accepted rows could not be kept on this machine (${e.message}) - the next report cannot say what changed inside a row`)); }
       const left = owedItems(worklog, current).counts;
       const stubbed = Object.values(current.citations ?? {}).filter((r) => r.stub).length;
       console.log(f.bold(`\nAccepted: ${what}`)
@@ -4189,7 +4205,7 @@ const commands = {
       console.log(f.dim(`  recorded ${Object.keys(current.citations ?? {}).length} citations with their body shapes, ${stubbed} of them annotated as server-only stubs`
         + (last.stale.length ? `, and ${last.stale.length} accepted STALE (--with-stale-citations): ${last.stale.map((x) => x.key).join(', ')}` : '')));
       const prevRows = committed?.cdbSha && committed.cdbSha !== cdb.meta.cdbSha ? acceptedRowsArchive(repoRoot, committed.cdbSha) : null;
-      console.log(f.dim(`  the accepted rows are kept in ${kept} (this working tree on this machine only, never committed) so the next report can say what changed inside a row`
+      if (kept) console.log(f.dim(`  the accepted rows are kept in ${kept} (this working tree on this machine only, never committed) so the next report can say what changed inside a row`
         + (prevRows && existsSync(prevRows) ? `; the rows of the build accepted before are kept beside it, in ${prevRows}` : '')
         + ' - an acceptance made in another working tree leaves them there: copy the .cache/accepted-rows* files into the tree you keep (tools/lanes.mjs clone does), or run --accept there'));
       // The suite stamp a release needs can only be written by a run on this
