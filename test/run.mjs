@@ -14602,8 +14602,10 @@ if (on) try {
 // (sim.mjs, `density`), priced before anything is up: a hit there takes
 // Pyroclasm's Slow rider at the share of the fight the Slows cover, so against
 // a target that takes the slow every press ranks higher than against one that
-// refuses it, by the same factor - but Blazing Beam's Blast lands its own slow
-// and takes the rider whole, so the beam is lifted more than any other press.
+// refuses it, by the same factor - save a press whose own hits land inside a
+// Slow of its own, which take the rider whole: Blazing Beam's Blast lands its
+// own slow, so the beam is lifted more than Pyroclasm. Which presses those are
+// is asked of the controls the data gives each, not of today's kit.
 // Where that lifts it above Pyroclasm - as on the data the rotation's entry
 // names - Pyroclasm, its cast bar charged whole, lands fewer casts and the bar
 // reads less than with Pyroclasm ranked first. The order is
@@ -14641,12 +14643,24 @@ if (on) try {
   const beam = 'Staff_Craft_S2', pyro = 'Staff_Craft_S1';
   const d = (r, id) => r.seen?.find((x) => x.id === id)?.density;
   const lift = (id) => d(soft, id) / d(hard, id);
-  const others = (soft.seen ?? []).filter((x) => x.id !== beam && x.density > 0).map((x) => x.id);
-  ok('(where the slow lands every press but the beam ranks higher by one factor: the share of the fight the Slows cover)',
+  // A press whose own hits land inside a Slow of its own: one of its own
+  // controls (crowdControlOf, `own`) of a type that is Slow or lies under it -
+  // the game's type test walks the parents. Read here off the control list
+  // and the type rows, not through the typed reader the fight asks.
+  const statusTypes = eng.cdb.byId('statusType');
+  const isSlow = (t) => {
+    for (let cur = t, n = 0; cur != null && n < 8; n++) { if (cur === 'Slow') return true; cur = statusTypes.get(cur)?.parent ?? null; }
+    return false;
+  };
+  const runes = new Set(eng.plan.resolve(l, 3).runes ?? []);
+  const ownSlow = (id) => eng.plan.crowdControlOf(String(id).split('#')[0], { rank: 3, runes })
+    .some((c) => !c.unpriced && c.own != null && (c.types ?? []).some(isSlow));
+  const others = (soft.seen ?? []).filter((x) => x.density > 0 && !ownSlow(x.id)).map((x) => x.id);
+  ok('(where the slow lands every press that lands no Slow of its own ranks higher by one factor: the share of the fight the Slows cover)',
     others.includes(pyro) && lift(pyro) > 1 + 1e-6 && others.every((id) => Math.abs(lift(id) - lift(pyro)) < 1e-9),
     others.map((id) => `${id} x${lift(id)}`).join(', '));
-  ok('the beam is ranked on its Blast priced under the slow it lands: lifted more than any other press where the slow lands',
-    lift(beam) > lift(pyro) * (1 + 1e-6), `beam x${lift(beam)}, ${nameOf(pyro)} x${lift(pyro)}`);
+  ok('the beam is ranked on its Blast priced under the slow it lands: lifted more than Pyroclasm where the slow lands',
+    ownSlow(beam) && lift(beam) > lift(pyro) * (1 + 1e-6), `beam x${lift(beam)} (own Slow ${ownSlow(beam)}), ${nameOf(pyro)} x${lift(pyro)}`);
   const entry = eng.audit.find((a) => /^the rotation is /.test(a.what));
   const rankedFirst = (r) => (r.seen ?? []).map((x) => x.id).filter((id) => id === beam || id === pyro).map(nameOf).join(' > ');
   ok('the rotation\'s audit entry names the case, with what would settle it and the build its figures were taken on',
