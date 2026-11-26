@@ -29037,7 +29037,10 @@ if (on) try {
 // rule. A way out's alternatives turned round used to read `!(dmg.isFirstHit)`
 // as the first hit, and a block's guard taken as a span of text reached back
 // across a `;` into a way out in front of it: the changed rule priced as the
-// old one, with nothing said.
+// old one, with nothing said. So was a roll or a critical hit added to the
+// guard or to its helper, and a rank test was skipped at a rank it fails;
+// the hitting skill by its path, or the difference asked of a helper, read
+// as no rule at all.
 group('a step played for a skill different from the last one is read off every condition over its play, and a changed rule is said, never priced as the shipped one');
 if (on) try {
   const eng = createEngine({ quiet: true });
@@ -29051,13 +29054,13 @@ if (on) try {
     const item = cat.items.find((x) => x.moveSet && (x.skills ?? []).includes(s.id) && (x.slots ?? []).includes('Slot_Weapon1'));
     const cls = item && cat.classes.find((c) => cat.usableBy(item, c.aptitude));
     if (!item || !cls) { ok(`${name}: a main hand carries it`, false, `${item?.id} ${cls?.unit}`); continue; }
-    const fightOf = (script) => {
+    const fightOf = (script, rank = 3) => {
       const e2 = createEngine({ quiet: true });
       if (script != null) e2.cdb.byId('skill').get(s.id).script = script;
       const l2 = emptyLoadout(e2.cat, cls.unit, 25);
       l2.gear.Slot_Weapon1 = { item: item.id, rarity: 'Legendary', stars: 5 };
       e2.plan.pruneSelection(l2);
-      const t2 = e2.evaluate(l2, { target: e2.combat.foe('dummy', 25), rank: 3 }).throughput;
+      const t2 = e2.evaluate(l2, { target: e2.combat.foe('dummy', 25), rank }).throughput;
       return {
         read: e2.plan.lastFiredOf(s.id),
         lines: t2.lines.filter((x) => String(x.id) === `${s.id}#${step}`).map((x) => ({ hits: x.hits, damage: x.total.damage })),
@@ -29094,11 +29097,23 @@ if (on) try {
     const exit = (alts) => src.replace(block[0], `if (${alts.join(' || ')}) return;\n\t${block[2]}`);
     const inBlock = (ts) => src.replace(block[0], `if (${ts.join(' && ')}) {\n\t\t${block[2]}\n\t}`);
     const rest = terms.filter((t) => t !== fh);
+    // (The hitting skill's path, where the hook binds it to a local - `var s =
+    // dmg.skill;` - and the hit itself, the first hit's own receiver.)
+    const path = new RegExp(`\\bvar\\s+${who}\\s*=\\s*([\\w.]+)\\s*;`).exec(src)?.[1] ?? null;
+    const hit = fh.split('.')[0];
     // Spellings that keep the rule: priced exactly as shipped, nothing said.
     const kept = {
       'the first hit an if of its own around the block (nested ifs)': src.replace(block[0], `if (${fh}) {\n\t\tif (${rest.join(' && ')}) {\n\t\t\t${block[2]}\n\t\t}\n\t}`),
       'a way out on any hit but the first, in front of the block': src.replace(block[0], `if (!${fh}) return;\n\tif (${rest.join(' && ')}) {\n\t\t${block[2]}\n\t}`),
       'the whole guard a way out, the first hit turned round in it': exit(terms.map(negate)),
+      // (The hitting skill by its path where it is compared and remembered,
+      // and the difference asked of a helper the guard hands it to: read in
+      // one name and in the guard alone, both lost the line to "no trigger
+      // rate can be derived from the data".)
+      'the hitting skill read off the hit where it is compared and remembered': path
+        ? src.replace(cmp[0], cmp[0].replace(`${who}.kind`, `${path}.kind`)).replace(new RegExp(A), `${m.memory} = ${path}.kind;`) : src,
+      'the difference asked of a helper the guard hands the hitting skill to': src.replace(cmp[0], `isNew(${who})`)
+        + `\nfunction isNew(x) {\n\treturn ${m.memory} != x.kind;\n}\n`,
     };
     for (const [how, script] of Object.entries(kept)) {
       const got = script !== src ? fightOf(script) : null;
@@ -29117,6 +29132,13 @@ if (on) try {
       'the helper left as it is in a way out (every skill but its own)': [exit(terms.map((t) => (t === call ? t : negate(t)))), helper],
       'a test of the hitting skill under a ! written in the guard': [inBlock(terms.map((t) => (t === call ? `!(${who}.isWeaponSkill())` : t))), 'isWeaponSkill'],
       'what the helper returns turned round': [src.replace(ret[0], `${ret[1]}!(${ret[2]});`), helper],
+      // (A condition that names neither an event nor a helper - a roll, a
+      // critical hit - used to be skipped, and the changed rule priced as the
+      // shipped one; so was one inside the helper.)
+      'a roll added to the guard': [inBlock([...terms, 'checkProba(0.5)']), 'checkProba(0.5)'],
+      'a critical-hit gate added to the guard': [inBlock([...terms, `${hit}.critical`]), `${hit}.critical`],
+      'a roll added to what the helper returns': [src.replace(ret[0], `${ret[1]}(${ret[2]}) && checkProba(0.5);`), 'checkProba(0.5)'],
+      'a roll as a way out of the helper': [src.replace(ret[0], `${ret[1].replace(/return\s+$/, 'if (checkProba(0.5)) return false;\n\treturn ')}${ret[2]};`), 'checkProba(0.5)'],
     };
     for (const [how, [script, term]] of Object.entries(changed)) {
       const got = script !== src ? fightOf(script) : null;
@@ -29124,6 +29146,28 @@ if (on) try {
         !!got && !got.read && got.lines.length === 0 && got.told.length === 1
           && got.told[0].includes(term) && /not read/.test(got.told[0]),
         JSON.stringify(got ?? 'the spelling could not be written from this script'));
+    }
+    // A bare rank test in the guard is read at the rank: the shipped line where
+    // it holds, and where it fails no line, one entry naming the gate. Skipped
+    // as a condition that names no event, it priced the step at rank 1.
+    {
+      const gate = inBlock([...terms, 'rank >= 2']);
+      const at3 = fightOf(gate), at1 = fightOf(gate, 1), shipped1 = fightOf(null, 1);
+      ok(`${name}: a rank test added to the guard is read at the rank - the shipped line at rank 3, at rank 1 none and the gate named`,
+        at3.lines.length === 1 && at3.told.length === 0 && Math.abs(at3.lines[0].hits - shipped.lines[0].hits) < 1e-9
+          && Math.abs(at3.lines[0].damage - shipped.lines[0].damage) < 1e-6
+          && shipped1.lines.length === 1 && at1.lines.length === 0 && at1.told.length === 1
+          && /^\[gated off\]/.test(at1.told[0]) && at1.told[0].includes('rank >= 2'),
+        JSON.stringify({ at3, at1, shipped1: shipped1.lines }));
+    }
+    // A helper that asks for the difference and more is a memory this reader
+    // does not follow: refused by the step reader as the memory it is, and
+    // never "no trigger rate can be derived from the data".
+    {
+      const more = fightOf(src.replace(cmp[0], `fresh(${who})`) + `\nfunction fresh(x) {\n\treturn x.kind != ${m.memory} && x.kind != null;\n}\n`);
+      ok(`${name}: a helper that tests the memory and more is refused as a memory, and the row never says "no trigger rate"`,
+        !more.read && more.lines.length === 0 && more.told.some((w) => /a memory the script sets as it goes/.test(w))
+          && !more.told.some((w) => /no trigger rate/.test(w)), JSON.stringify(more));
     }
   }
 } catch (e) { crashed(e); }

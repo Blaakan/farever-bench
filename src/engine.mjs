@@ -3337,8 +3337,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
             const landsRank = lands ? Number(/\brank\s*>=\s*(\d+)/.exec(onHit)?.[1] ?? 0) : 0;
             return `${s.texts?.name ?? s.id}${carrier ? ` (${carrier})` : ''}. READ: the script keeps, in a variable of its own that starts `
               + `empty, the kind of the last skill that played its ${m.step} step, and plays the step on `
-              + `${m.firstHit ? 'the first hit of ' : ''}${m.events.join(' or ') || 'a skill'} whose kind is not that one - so the `
-              + 'first such cast of a fight always plays it, and the same skill twice running plays it once. '
+              + `${m.firstHit ? 'the first hit of ' : ''}${m.events.join(' or ') || 'a skill'} whose kind is not that one`
+              + (m.ranks ? `, where ${m.ranks.map((r) => `\`${r}\``).join(' and ')} (none at a rank that fails it)` : '')
+              + ' - so the first such cast of a fight always plays it, and the same skill twice running plays it once. '
               + (step?.range != null ? `The step is an area of range ${step.range} played with no target, around the hero. ` : '')
               + 'PRICED: the fight keeps that memory for the rider (sim.mjs `distinct`) - a weapon skill, a '
               + 'weapon sub-skill\'s use or a finisher that lands a hit plays the step unless its row is the one '
