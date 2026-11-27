@@ -3035,25 +3035,43 @@ function skillReach(cdb) {
   // bonus against that unit, not one it brings; any other row that names a
   // unit (an item that hands out a pet) is taken at its word; and (`tips`)
   // the skills its tooltip refers to.
+  //
+  // A STATUS TYPE IS NOT A SKILL OF THE SAME NAME. Six ids are both on the
+  // preview build (Stun, Powerless, Slow, Root, Silence, Bleed), and a row
+  // names the status type by them: a column the schema types as a reference
+  // to the statusType sheet (a status's `types`, an affix's target), and in a
+  // script `StatusType.X` or the argument of a status-type test -
+  // `dmg.isStatusType(Bleed)`, which damage.mjs reads as the status type. Read
+  // as the skill, Bloodletting's guard and every Bleed-typed status placed the
+  // Bleed row - damage scaled first on the hit target's MaxHealth - on a
+  // player's kit.
+  const statusTypeCols = new Set();
+  for (const [name, s] of cdb.sheets ?? []) for (const c of s.columns ?? []) if (String(c.typeStr) === '6:statusType') statusTypeCols.add(`${name}.${c.name}`);
+  const statusTypeToken = (text, at) => /StatusType\.\s*$/.test(text.slice(Math.max(0, at - 12), at)) || /StatusType\w*\s*\(\s*$/.test(text.slice(Math.max(0, at - 40), at));
   const refsCache = new Map();
-  const refsOf = (row) => {
+  const refsOf = (row, sheet = null) => {
     if (refsCache.has(row)) return refsCache.get(row);
     const sk = new Set(), un = new Set(), tips = new Set();
     const isSkill = !!row?.id && skills.get(row.id) === row;
-    const walk = (v, k) => {
+    // `at`: the schema's sheet for the object that holds key `k` (null where
+    // the schema has none).
+    const walk = (v, k, at) => {
       if (typeof v === 'string') {
         if (k === 'script') {
-          for (const m of v.matchAll(TOKEN)) if (skills.has(m[0])) sk.add(m[0]);
+          for (const m of v.matchAll(TOKEN)) if (skills.has(m[0]) && !statusTypeToken(v, m.index)) sk.add(m[0]);
           return;
         }
-        if (skills.has(v)) sk.add(v);
+        if (skills.has(v) && !(at && statusTypeCols.has(`${at}.${k}`))) sk.add(v);
         if (k === 'unit' && !isSkill && units.has(v)) un.add(v);
         return;
       }
-      if (Array.isArray(v)) { for (const x of v) walk(x, k); return; }
-      if (v && typeof v === 'object') for (const kk of Object.keys(v)) { if (kk !== 'texts') walk(v[kk], kk); }
+      if (Array.isArray(v)) { for (const x of v) walk(x, k, at); return; }
+      if (v && typeof v === 'object') {
+        const sub = !k ? at : at && cdb.sheets?.has?.(`${at}@${k}`) ? `${at}@${k}` : null;
+        for (const kk of Object.keys(v)) { if (kk !== 'texts') walk(v[kk], kk, sub); }
+      }
     };
-    walk(row, '');
+    walk(row, '', sheet ?? (isSkill ? 'skill' : row?.id && units.get(row.id) === row ? 'unit' : null));
     for (const u of summonsOf(row)) if (units.has(u)) un.add(u);
     for (const c of tipCols) { const t = row?.texts?.refs?.[c]; if (typeof t === 'string' && skills.has(t)) tips.add(t); }
     const out = { sk, un, tips };
@@ -3124,7 +3142,7 @@ function skillReach(cdb) {
     if (name.includes('@') || name === 'skill' || name === 'unit' || !skillRef(name)) continue;
     const into = name === 'item' || name === 'itemType' ? kitRoots : otherRoots;
     for (const row of s.lines ?? []) {
-      const { sk, un } = refsOf(row);
+      const { sk, un } = refsOf(row, name);
       const root = `${name} ${row.id ?? '?'}`;
       if (sk.size) into.push({ ids: [...sk], root });
       for (const u of un) {
@@ -3361,9 +3379,15 @@ const READER_PATHS = /^(type|lvl|maxLvl|props\.heroicLootTable)$/;
 // its health is built from, MaxHealth and HealthRegen: the bench prices a
 // hit and a stated health, never a time to kill), what it aggroes and how
 // much threat it takes, and how it moves (and every attribute the data
-// flags MoveSpeed). On the September 2026 build the client read none of them
-// where a hit is resolved: Vitality by its index nowhere, the aggro ones in
-// ent.Foe's targeting, the speeds in getBaseMoveSpeed.
+// flags MoveSpeed). On the September 2026 build ent.Unit.computeDamage and
+// ent.GameObject.getAffinityDamageReduction read none of them, and the rest
+// of the client read them elsewhere: Vitality by its index nowhere, the aggro
+// ones in ent.Foe's targeting, the speeds in getBaseMoveSpeed. But a hit can
+// take the target's HEALTH all the same: a Damage row whose first scaling
+// entry is MaxHealth takes every entry off the hit target's sheet
+// ($HSkill.getStepEffectVal; damage.mjs amountOf), and MaxHealth is built
+// from Vitality (attribute.scaling) - so the health pool is held inert only
+// while no such row is one a player deals (targetInert, `dealtBy`).
 const TARGET_INERT = [
   [['Vitality', 'MaxHealth', 'HealthRegen'], 'its health pool, which the bench does not price (a hit and a stated health, never a time to kill)'],
   [['AggroRange', 'AggroReleaseRange', 'AggroFacingRange', 'AggroFacingRangeAmplitude', 'AggroFacingSpacingCooldown', 'AggroHeight', 'Threat', 'AggroFactor'], 'whom it aggroes and the threat it takes'],
@@ -3411,9 +3435,16 @@ export function hitReads(code, attributeIds = []) {
 // The attributes known inert on this build, each with why: the stated ones
 // and the data's MoveSpeed, less any the build reads - an attribute an
 // affinity names as a resistance or a reduction (the reduction reads it off
-// the target), and, with the bytecode in hand, one a HIT_FUNCTION reads.
-// `held` says what the claims were held to.
-export function targetInert(cdb, code = undefined) {
+// the target); one a Damage row a player deals takes off the hit target -
+// scaled first on MaxHealth, every scaling entry and what each is built from
+// (attribute.scaling) - where `dealtBy(skillId)` says who deals a row (the
+// chain to a player's kit, or null; left out, every such row counts); and,
+// with the bytecode in hand, one a HIT_FUNCTION reads. `held` says what the
+// claims were held to: the bytecode only when an attribute read was
+// recognised in the hit functions at all (an accessor renamed would read as
+// "none of them"). `gate` says the health pool was held to the rows.
+// `vetoedBy`: the stated attribute -> what reads it.
+export function targetInert(cdb, code = undefined, { dealtBy = undefined } = {}) {
   const inert = new Map();
   for (const [ids, why] of TARGET_INERT) for (const a of ids) inert.set(a, why);
   let ids = [];
@@ -3426,15 +3457,40 @@ export function targetInert(cdb, code = undefined) {
   try {
     for (const af of cdb.lines('affinity')) for (const col of ['resistances', 'reductions']) for (const e of af[col] ?? []) if (e?.atb) read.set(e.atb, `affinity ${af.id}.${col}`);
   } catch { /* no affinity sheet */ }
+  const builtFrom = new Map();
+  try { for (const a of cdb.lines('attribute')) builtFrom.set(a.id, (a.scaling ?? []).map((s) => s?.attribute).filter(Boolean)); } catch { /* no attribute sheet */ }
+  const withSources = (atbs) => {
+    const out = new Set(), stack = [...atbs];
+    while (stack.length) { const a = stack.pop(); if (out.has(a)) continue; out.add(a); stack.push(...(builtFrom.get(a) ?? [])); }
+    return out;
+  };
+  let targetSourced = 0;
+  try {
+    const kinds = cdb.enumValues('skill@steps@effects', 'effect');
+    for (const s of cdb.lines('skill')) {
+      const effs = (s.steps ?? []).flatMap((st) => st?.effects ?? []).filter((e) => kinds[e?.effect] === 'Damage' && e.scaling?.[0]?.atb === 'MaxHealth');
+      if (!effs.length) continue;
+      targetSourced++;
+      const by = dealtBy ? dealtBy(s.id) : 'who deals it is not told here';
+      if (!by) continue;
+      for (const a of withSources(effs.flatMap((e) => e.scaling.map((x) => x?.atb).filter(Boolean)))) {
+        if (!read.has(a)) read.set(a, `${s.id}, a Damage row scaled first on MaxHealth, whose hit takes ${a} off the target's sheet ($HSkill.getStepEffectVal${a === 'MaxHealth' ? '' : `; MaxHealth is built from it, attribute.scaling`}) - dealt by a player: ${by}`);
+      }
+    }
+  } catch { /* no skill sheet, or no effect kinds to tell a Damage row by */ }
   const hit = code ? hitReads(code, ids) : null;
   for (const [a, fns] of hit?.reads ?? []) read.set(a, [...fns].join(', '));
-  const vetoed = [];
-  for (const [a, by] of read) if (inert.delete(a)) vetoed.push(`${a} (read by ${by})`);
+  const vetoed = [], vetoedBy = new Map();
+  for (const [a, by] of read) if (inert.delete(a)) { vetoed.push(`${a} (read by ${by})`); vetoedBy.set(a, by); }
   const held = code === undefined ? null
     : !code ? 'not held to this build\'s hit functions: its bytecode could not be read'
       : !hit ? `not held to this build's hit functions: neither ${HIT_FUNCTIONS.join(' nor ')} is in its bytecode`
-        : `held to this build's bytecode: ${hit.found.join(' and ')} read none of them`;
-  return { inert, held, vetoed };
+        : !hit.reads.size ? `not held to this build's hit functions: ${hit.found.join(' and ')} ${hit.found.length === 1 ? 'is' : 'are'} in its bytecode, but no read of an attribute was recognised in ${hit.found.length === 1 ? 'it' : 'them'} (an accessor named otherwise reads as none)`
+          : `held to this build's bytecode: ${hit.found.join(' and ')} read none of them`;
+  const gate = [...withSources(['MaxHealth'])].some((a) => inert.has(a))
+    ? `no Damage row a player deals is scaled first on MaxHealth${targetSourced ? ` (${targetSourced} such row${targetSourced === 1 ? ' is' : 's are'} dealt by no player)` : ''}, the one shape whose hit takes the target's health ($HSkill.getStepEffectVal)`
+    : null;
+  return { inert, held, vetoed, vetoedBy, gate, healthPool: withSources(['MaxHealth']) };
 }
 
 // The same census read off the rows, for when a side's reader cannot be
@@ -4053,7 +4109,10 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     return !!ref && held.length > 0 && held.every((i) => i.textOnly === true);
   };
   let inertMemo = null;
-  const knownInert = () => (inertMemo ??= targetInert(cdb, bytecode));
+  // Who deals a skill row, for the health pool's gate: the chain to a
+  // player's kit, by the same reach that routes the row's own changes.
+  const dealtBy = reach ? (sid) => { const p = reach.place(sid); return p.side === 'kit' ? p.host : null; } : undefined;
+  const knownInert = () => (inertMemo ??= targetInert(cdb, bytecode, { dealtBy }));
   const statAttrs = (id, path) => {
     const named = /^stats\[attribute=([^\]\s,]+)/.exec(path);
     if (named) return [named[1]];
@@ -4144,7 +4203,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         const handed = 'the stats, flags and type a parent hands down, not its skills or its script';
         if (!part.length) return `the bench's target reader (damage.mjs) does not read ${pron(none)} and the game may`;
         if (!none.length) return `the bench's target reader (damage.mjs) reads ${pron(part)} only in part - ${handed} - and the game may read the rest`;
-        return `the bench's target reader (damage.mjs) does not read ${pathList(none)}, and reads ${pathList(part)} only in part - ${handed} - and the game may read the rest`;
+        return `the bench's target reader (damage.mjs) reads ${pathList(part)} only in part - ${handed} - and the rest not at all, and the game may read them`;
       };
       const mv = moves();
       // Each moved path of the row, as a hit on the target takes it
@@ -4191,13 +4250,18 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       // known inert, which the note says, with what the claim was held to.
       const head = `unit ${id}${unitName(id)}: `;
       const inertAttrs = [...new Set((cls ?? []).filter((e) => e.c === 'read' || e.c === 'inert').flatMap((e) => statAttrs(id, e.x.path) ?? []))].filter((a) => knownInert().inert.has(a));
+      const gateSaid = knownInert().gate && inertAttrs.some((a) => knownInert().healthPool?.has(a)) ? ` - ${knownInert().gate}` : '';
       const inertSaid = (inertAttrs.length
-        ? `; ${inertAttrs.join(', ')} ${inertAttrs.length === 1 ? 'is' : 'are'} no input of a hit on it: ${[...new Set(inertAttrs.map((a) => knownInert().inert.get(a)))].join('; ')}${knownInert().held ? ` - ${knownInert().held}` : ''}`
+        ? `; ${inertAttrs.join(', ')} ${inertAttrs.length === 1 ? 'is' : 'are'} no input of a hit on it: ${[...new Set(inertAttrs.map((a) => knownInert().inert.get(a)))].join('; ')}${gateSaid}${knownInert().held ? ` - ${knownInert().held}` : ''}`
         : '')
         + (cls?.some((e) => e.c === 'order') ? '; the order of its stat lines moved, which the game does not read: it keeps one line per attribute in each mode and takes each by its attribute (damage.mjs mergedStats, as DataCache.initUnits\' closure does, which refuses a second)' : '')
         + (cls?.some((e) => e.c === 'texts') ? `; ${pathList(cls.filter((e) => e.c === 'texts').map((e) => e.x))} moved, which is a text-only parent's alone: it hands down names and descriptions, never a number (DataCache.initUnits' closure jumps past its numeric merge, as damage.mjs mergedStats does)` : '');
       const whom = t ? (targets().direct.has(id) ? [id] : targets().base.get(id) ?? []) : [];
-      const remeasure = (ps) => ['in-game', `${head}${t} - ${ps.length ? `${pathList(ps)} moved on a target the model prices; ${notReadSaid(ps)}` : 'what moved cannot be told'} - re-measure ${whom.length === 1 ? whom[0] : listed(whom)} on this build${said ? `; ${said}` : ''}${failed}`, 'target'];
+      // An attribute the model states is no input of a hit, which this
+      // build's data or bytecode reads where one lands, says what reads it.
+      const vetoSaid = (ps) => [...new Set(ps.flatMap((x) => statAttrs(id, x.path) ?? []))].filter((a) => knownInert().vetoedBy?.has(a))
+        .map((a) => `; ${a} is read where a hit lands on this build: ${knownInert().vetoedBy.get(a)}`).join('');
+      const remeasure = (ps) => ['in-game', `${head}${t} - ${ps.length ? `${pathList(ps)} moved on a target the model prices; ${notReadSaid(ps)}` : 'what moved cannot be told'} - re-measure ${whom.length === 1 ? whom[0] : listed(whom)} on this build${said ? `; ${said}` : ''}${failed}${vetoSaid(ps)}`, 'target'];
       if (mv?.byReader) {
         // The reader read every priced target on both sides, and none built
         // on this row reads otherwise for it: true by construction - of what

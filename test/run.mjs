@@ -23841,6 +23841,100 @@ if (on) try {
       && !new RegExp(`inherit\\[ref=${parent}\\] moved on a target the model prices; the bench's target reader \\(damage\\.mjs\\) does not read it`).test(n.why), JSON.stringify(n));
 } catch (e) { crashed(e); }
 
+// --- drift: the health pool is no input of a hit only while no player's hit takes it
+// "MaxHealth is no input of a hit on it ... held to this build's bytecode"
+// was printed on a build whose own rows say otherwise: a Damage row scaled
+// first on MaxHealth takes every scaling entry off the HIT TARGET's sheet
+// ($HSkill.getStepEffectVal, damage.mjs amountOf), and MaxHealth is built
+// from Vitality (attribute.scaling). And "held" was said of hit functions in
+// which no attribute read was recognised at all - an accessor renamed.
+group('drift: a target\'s health pool is known inert only while no Damage row a player deals is scaled first on MaxHealth, held to the rows and what MaxHealth is built from - and "held to the bytecode" only where a read of an attribute was recognised');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  // Rend, a Damage row scaled first on MaxHealth; the class's tree holds it,
+  // or holds Hit only - whose script and status may name Rend, which is a
+  // status type's id too.
+  const world = ({ root = 'Hit', vit = 1, hit = {}, tag = '' } = {}) => new Cdb({ sheets: [
+    { name: 'skill', columns: [col('id', '0'), col('steps', '8'), col('script', '1'), col('props', '17')], lines: [{ id: 'Hit', ...hit }, { id: 'Rend', steps: [{ effects: [{ effect: 0, scaling: [{ atb: 'MaxHealth', ratio: 0.1 }] }] }] }] },
+    { name: 'skill@steps', columns: [col('effects', '8')] },
+    { name: 'skill@steps@effects', columns: [col('effect', '5:Damage,Heal,Shield'), col('scaling', '8')] },
+    { name: 'skill@props', columns: [col('status', '17')] },
+    { name: 'skill@props@status', columns: [col('types', '8')] },
+    { name: 'skill@props@status@types', columns: [col('type', '6:statusType')] },
+    { name: 'statusType', columns: [col('id', '0')], lines: [{ id: 'Rend' }] },
+    { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('flags', '10:Elite,Boss,Miniboss,NoStun,Invulnerable'), col('lvl', '3'), col('talentTrees', '8')], lines: [
+      { id: 'Hero', skills: [{ skill: 'Hit' }], talentTrees: [{ root }] },
+      { id: 'BaseMob', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }] },
+      { id: 'Dummy', inherit: [{ ref: 'BaseMob' }], stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.4 } }, { attribute: 'Vitality', value: vit }] },
+    ] },
+    { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+    { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+    { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17')] },
+    { name: 'unit@talentTrees', columns: [col('root', '6:skill')] },
+    { name: 'attribute', columns: [col('id', '0'), col('flags', '10:Display,MoveSpeed'), col('scaling', '8')], lines: [{ id: 'Armor' }, { id: 'Vitality' }, { id: 'MaxHealth', scaling: [{ attribute: 'Vitality', scale: 3 }] }] },
+    { name: 'attribute@scaling', columns: [col('attribute', '6:attribute'), col('scale', '4')] },
+  ], customTypes: [] }, { cdbSha: `health-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-health-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' } };\n");
+    const dummy = (root, tag, opts = {}, hit = {}) => {
+      const older = world({ root, hit, tag: `${tag}-old` }), newer = world({ root, hit, vit: 3, tag });
+      return workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir, ...opts }).find((x) => x.id === 'Dummy' && /^unit-/.test(x.kind));
+    };
+    const dealt = dummy('Rend', 'dealt');
+    ok('rows only: when a class\'s tree holds a Damage row scaled first on MaxHealth, the Dummy\'s Vitality moving is re-measured, saying what takes it and from whom',
+      dealt?.needs === 'in-game' && /Vitality is read where a hit lands on this build: Rend, a Damage row scaled first on MaxHealth, whose hit takes Vitality off the target's sheet \(\$HSkill\.getStepEffectVal; MaxHealth is built from it, attribute\.scaling\) - dealt by a player: Hero talent tree/.test(dealt.why),
+      JSON.stringify(dealt));
+    const notDealt = dummy('Hit', 'not-dealt');
+    ok('rows only: ...and when no player deals it, Vitality is a note that says the rows were looked at - one such row, dealt by no player',
+      notDealt?.needs === 'none' && /Vitality is no input of a hit on it: its health pool[^;]* - no Damage row a player deals is scaled first on MaxHealth \(1 such row is dealt by no player\), the one shape whose hit takes the target's health \(\$HSkill\.getStepEffectVal\)/.test(notDealt.why),
+      JSON.stringify(notDealt));
+    // The player's skill names Rend only as the status type of that name: a
+    // status-type test in its script, a status's `types` (typed statusType),
+    // StatusType.Rend. That deals nothing; `Skill.Rend` does.
+    const asType = { script: 'function onInflictDamageEval(dmg) { if (dmg.isStatusType(Rend) || dmg.target.hasStatusType(StatusType.Rend)) dmg.dmgMult += 1; }', props: { status: { types: [{ type: 'Rend' }] } } };
+    const typed = dummy('Hit', 'as-type', {}, asType);
+    ok('rows only: a player\'s row that names Rend only as the status type of that name deals nothing - Vitality stays a note',
+      typed?.needs === 'none' && /no Damage row a player deals is scaled first on MaxHealth/.test(typed.why), JSON.stringify(typed));
+    const asSkill = dummy('Hit', 'as-skill', {}, { script: 'function onHit(hit) { addStatus(hit.target, Skill.Rend); }' });
+    ok('rows only: ...and one whose script names Skill.Rend deals it: Vitality is re-measured', asSkill?.needs === 'in-game' && /Rend, a Damage row scaled first on MaxHealth/.test(asSkill.why), JSON.stringify(asSkill));
+    // Hit functions in which no attribute read is recognised: an accessor the
+    // bench does not know by name reads Vitality.
+    const renamed = {
+      ints: [1],
+      fnNames: new Map([[1, 'ent.Unit.computeDamage'], [3, 'ent.GameObject.statVal']]),
+      byFindex: new Map([[1, { findex: 1, ops: [{ op: 'Int', args: [1, 0] }, { op: 'Call2', args: [2, 3, 0, 1] }, { op: 'Ret', args: [2] }] }]]),
+    };
+    const blind = dummy('Hit', 'renamed', { bytecode: renamed });
+    ok('rows only: hit functions in which no read of an attribute is recognised hold nothing - the note says not held, never "held to this build\'s bytecode"',
+      blind?.needs === 'none' && /not held to this build's hit functions: ent\.Unit\.computeDamage is in its bytecode, but no read of an attribute was recognised in it/.test(blind.why)
+        && !/held to this build's bytecode/.test(blind.why), JSON.stringify(blind));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+  // The install: the rows of this shape, and where the work list's reach places them.
+  const kinds = cdb.enumValues('skill@steps@effects', 'effect');
+  const shaped = cdb.lines('skill').filter((s) => (s.steps ?? []).some((st) => (st.effects ?? []).some((e) => kinds[e.effect] === 'Damage' && e.scaling?.[0]?.atb === 'MaxHealth'))).map((s) => s.id);
+  const inert = drift.targetInert(cdb, undefined, { dealtBy: () => null });
+  const all = drift.targetInert(cdb);
+  ok(`the install: ${shaped.length} Damage rows are scaled first on MaxHealth, MaxHealth is built from Vitality, and with none of them dealt both stay inert - with every one dealt, neither does`,
+    shaped.length > 0 && inert.healthPool.has('Vitality') && inert.inert.has('Vitality') && inert.inert.has('MaxHealth') && !all.inert.has('Vitality') && !all.inert.has('MaxHealth'),
+    JSON.stringify({ shaped, pool: [...inert.healthPool] }));
+  // Through the work list's own reach: a Vitality line moving on a priced target.
+  const { buildCombat } = await import('../src/damage.mjs');
+  const dummyId = buildCombat(cdb, buildContext(cdb), {}).namedTargets.dummy?.unit;
+  const raw = structuredClone(cdb.raw);
+  const drow = raw.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === dummyId);
+  (drow.stats ??= []).push({ attribute: 'MaxHealth', value: 500, levelScaling: [], flags: 0 });
+  const m = new Cdb(raw, { ...cdb.meta, cdbSha: 'health-install' });
+  const it = workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(m)), m, { oldCdb: cdb, srcDir: fileURLToPath(new URL('../src', import.meta.url)) })
+    .find((x) => x.id === dummyId && /^unit-/.test(x.kind));
+  const dealtHere = /MaxHealth is read where a hit lands on this build: (\w+), a Damage row scaled first on MaxHealth/.exec(it?.why ?? '')?.[1];
+  ok(`the install's rows: ${dummyId} gaining a MaxHealth line says which way the rows go - a note naming the ${shaped.length} rows no player deals, or a re-measure naming the one a player does`,
+    (it?.needs === 'none' && new RegExp(`MaxHealth is no input of a hit on it: [^;]* - no Damage row a player deals is scaled first on MaxHealth \\(${shaped.length} such rows are dealt by no player\\)`).test(it.why))
+      || (it?.needs === 'in-game' && shaped.includes(dealtHere)), JSON.stringify(it));
+} catch (e) { crashed(e); }
+
 // --- drift: a moved reading is carried by the row whose change moved it ------
 // A priced target's moved reading was pinned on the nearest changed row it
 // inherits from, whatever that change was: a new unit built on the Dummy -
