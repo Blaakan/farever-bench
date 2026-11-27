@@ -3864,18 +3864,23 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     // `why` says on which side the reader could not be built, and what it
     // threw: the work list says it (target-reader-failed) and every target
     // routed without it says so.
-    let was = null, now = null, why = null;
+    // `failedOn` says which, for what to do about it: 'new' (this build's
+    // rows - the reader must learn them), 'old-laid' (the old rows, laid over
+    // sheets of this install they may not fit - an --against install brings
+    // its own), 'old' (the old build's own rows).
+    let was = null, now = null, why = null, failedOn = null;
     const first = (e) => String(e?.message ?? e).split('\n')[0];
+    const over = new Set(oldCdb.raw.sheets.map((s) => s.name));
+    const laid = cdb.raw.sheets.some((s) => !over.has(s.name));
     try {
-      const over = new Set(oldCdb.raw.sheets.map((s) => s.name));
       const wasCdb = new Cdb({
         ...cdb.raw, sheets: [...cdb.raw.sheets.filter((s) => !over.has(s.name)), ...oldCdb.raw.sheets],
         customTypes: oldCdb.raw.customTypes ?? cdb.raw.customTypes ?? [],
       }, { ...(cdb.meta ?? {}), cdbSha: oldCdb.meta?.cdbSha ? `${oldCdb.meta.cdbSha}+${cdb.meta?.cdbSha ?? ''}` : null });
       was = buildCombat(wasCdb, buildContext(wasCdb), {});
-    } catch (e) { why = `on the old rows (laid over this install's other sheets): ${first(e)}`; }
+    } catch (e) { why = `on the old rows${laid ? ' (laid over this install\'s other sheets)' : ''}: ${first(e)}`; failedOn = laid ? 'old-laid' : 'old'; }
     if (!why) {
-      try { now = buildCombat(cdb, buildContext(cdb), {}); } catch (e) { why = `on this build's rows: ${first(e)}`; }
+      try { now = buildCombat(cdb, buildContext(cdb), {}); } catch (e) { why = `on this build's rows: ${first(e)}`; failedOn = 'new'; }
     }
     if (why) was = now = null;
     const ids = new Set(targets().direct.keys());
@@ -3983,7 +3988,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       // that only joined the heroic bosses read as it did.)
       if (d.some((x) => x.field !== HEROIC_JOINED)) for (const a of anc) if (a !== by) push(under, a, { target: t, by });
     }
-    return (movesMemo = { byReader: !!(was && now), why, moved, carriers, extra, censusHeirs, under, heirMoves, left });
+    return (movesMemo = { byReader: !!(was && now), why, failedOn, moved, carriers, extra, censusHeirs, under, heirMoves, left });
   };
   const listed = (xs, n = 4) => `${xs.slice(0, n).join(', ')}${xs.length > n ? `, and ${xs.length - n} more` : ''}`;
   const deltaText = (d) => d.map((x) => x.text).join(', ');
@@ -4100,6 +4105,10 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       const paths = all ?? (added ? addedPaths(id) : null);
       const cls = paths?.map((x) => ({ x, c: pathClass(id, x) })) ?? null;
       const unread = cls?.filter((e) => e.c === 'unread').map((e) => e.x) ?? null;
+      // Without the reader every target's item says so - one routed by its
+      // paths, and one carried as a new row or by the rows' own census.
+      const failed = mv && !mv.byReader && mv.why ? `; routed by its paths - the bench's target reader could not be built ${mv.why}` : '';
+      const failedCarried = mv && !mv.byReader && mv.why ? `; routed without the reader's reading - the bench's target reader could not be built ${mv.why}` : '';
       // A row that carries a moved reading: in-game, saying what the reader
       // reads otherwise now and of which target - and, on the target's own
       // row, what else moved that the reader does not read.
@@ -4113,7 +4122,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         if (own) parts.push(`${own.delta[0].field === 'new' ? own.delta[0].text : movedText(own.delta)}${own.heirs.length ? ` - its immunity is a census of its heirs, and ${own.heirs.length} of them changed (${listed(own.heirs)})` : ''}${alsoUnread}`);
         if (others.length) parts.push(`${others.length === 1 ? 'a target built on it reads otherwise' : `${others.length} targets built on it read otherwise`} - ${others.slice(0, 4).map((e) => `${e.target}${unitName(e.target)}: ${deltaText(e.delta)}`).join('; ')}${others.length > 4 ? `; and ${others.length - 4} more` : ''}`);
         const whom = [...(own ? [id] : []), ...others.map((e) => e.target)];
-        return ['in-game', `unit ${id}${unitName(id)}: ${t ?? 'a target the model prices'} - ${parts.join('; and ')}: re-measure ${whom.length === 1 ? whom[0] : listed(whom)} on this build`, 'target'];
+        return ['in-game', `unit ${id}${unitName(id)}: ${t ?? 'a target the model prices'} - ${parts.join('; and ')}: re-measure ${whom.length === 1 ? whom[0] : listed(whom)} on this build${failedCarried}`, 'target'];
       }
       const under = mv?.under.get(id) ?? [];
       // ...a moved reading this row's change did not make: read again with
@@ -4137,8 +4146,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       const inertSaid = inertAttrs.length
         ? `; ${inertAttrs.join(', ')} ${inertAttrs.length === 1 ? 'is' : 'are'} no input of a hit on it: ${[...new Set(inertAttrs.map((a) => knownInert().inert.get(a)))].join('; ')}${knownInert().held ? ` - ${knownInert().held}` : ''}`
         : '';
-      const failed = mv && !mv.byReader && mv.why ? `; routed by its paths - the bench's target reader could not be built ${mv.why}` : '';
-      const whom = t ? (targets().direct.has(id) ? [id] : targets().base.get(id) ?? []) : [];
+      const whom = t ?(targets().direct.has(id) ? [id] : targets().base.get(id) ?? []) : [];
       const remeasure = (ps) => ['in-game', `${head}${t} - ${ps.length ? `${pathList(ps)} moved on a target the model prices; the bench's target reader (damage.mjs) does not read ${topsOf(ps).length === 1 ? 'it' : 'them'} and the game may` : 'what moved cannot be told'} - re-measure ${whom.length === 1 ? whom[0] : listed(whom)} on this build${said ? `; ${said}` : ''}${failed}`, 'target'];
       if (mv?.byReader) {
         // The reader read every priced target on both sides, and none built
@@ -4278,15 +4286,6 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         : { kind: `${sheet}-removed`, id, needs: 'none', why: stated ? 'gone, and nothing in the source or the living docs names it' : 'a row the model may cite no longer exists' });
     }
   }
-  // THE TARGET READER FAILED: when it could not be built on a side, no
-  // priced target's reading was compared, and every target was routed by its
-  // paths and the rows' census - said once, as model work (the reader is the
-  // model's), naming the targets so routed; each of their items says so too.
-  if (movesMemo && !movesMemo.byReader && movesMemo.why) {
-    const routed = items.filter((x) => /^unit-/.test(x.kind) && x.role === 'target').map((x) => x.id);
-    items.push({ kind: 'target-reader-failed', id: 'buildCombat', needs: 'model', targets: routed,
-      why: `the bench's target reader (damage.mjs buildCombat) could not be built ${movesMemo.why} - no priced target's reading was compared, and ${routed.length ? `the ${routed.length} priced target${routed.length === 1 ? '' : 's'} with a changed row (${listed(routed)}) ${routed.length === 1 ? 'was' : 'were'}` : 'every priced target was'} routed by ${routed.length === 1 ? 'its' : 'their'} paths and the rows' own census instead; make the reader read this build, then run bench update again` });
-  }
   // THE LEVEL CAP ROSE. Gear worn from above the old cap was a note on the
   // build it arrived on, and nothing else ever raises it: an update that
   // lifts MaxLevel and leaves those rows alone names the constant and no
@@ -4363,6 +4362,23 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       const gone = items.find((x) => x.kind === 'unit-removed' && x.id === h);
       if (gone) gone.why += `; an heir of ${listed(ts)}, a priced target whose reading moved with it - said once, on ${ts.length === 1 ? 'its' : 'their'} own item`;
     }
+  }
+  // THE TARGET READER FAILED: when it could not be built on a side, no
+  // priced target's reading was compared, and every target was routed by its
+  // paths and the rows' census - said once, as model work (the reader is the
+  // model's), naming the targets so routed; each of their items says so too.
+  // After every pass that builds it: a removed heir alone builds it there.
+  // What to do depends on the side that failed.
+  if (movesMemo && !movesMemo.byReader && movesMemo.why) {
+    const routed = items.filter((x) => /^unit-/.test(x.kind) && x.role === 'target').map((x) => x.id);
+    const advice = movesMemo.failedOn === 'old-laid'
+      ? 'the old rows may not fit this install\'s other sheets: compare with --against a kept install of the old build, which brings its own'
+      : movesMemo.failedOn === 'old' ? 'the reader cannot read the old build\'s rows: compare with --against a kept install it can read'
+        : 'make the reader read this build, then run bench update again';
+    items.push({ kind: 'target-reader-failed', id: 'buildCombat', needs: 'model', targets: routed,
+      why: `the bench's target reader (damage.mjs buildCombat) could not be built ${movesMemo.why} - no priced target's reading was compared, and ${routed.length
+        ? `the ${routed.length} priced target${routed.length === 1 ? '' : 's'} with a changed row (${listed(routed)}) ${routed.length === 1 ? 'was' : 'were'} routed by ${routed.length === 1 ? 'its' : 'their'} paths and the rows' own census instead`
+        : 'no priced target has a changed row: what moved under them was read off the rows\' own census instead'}; ${advice}` });
   }
 
   // A talent whose skill row is new too is one thing to read: it is said on

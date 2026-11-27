@@ -23662,6 +23662,71 @@ if (on) try {
     gone?.needs === 'none' && /it was one of the reader's heroic bosses on the old rows and is none on these - the model prices it in Heroic no more/.test(gone.why), JSON.stringify(gone));
 } catch (e) { crashed(e); }
 
+// --- drift: a target reader that could not be built is said every time ------
+// The item was pushed before the pass that builds the reader for a removed
+// heir, so a failure with nothing but an heir gone was silent; it named new
+// priced targets as routed by their paths while their own items said
+// nothing of it; and it told the owner to make the reader read this build
+// when only the old rows had failed.
+group('drift: a target reader that could not be built is one model item whatever unit moved - an heir gone alone too - every target it names says so, and what to do follows the side that failed');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (extra, tag) => new Cdb({ sheets: [
+    { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Hit' }] },
+    { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('flags', '10:Elite,Boss,Miniboss,NoStun,Invulnerable'), col('lvl', '3'), col('props', '17')], lines: [
+      { id: 'BaseMob', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }] },
+      { id: 'Dummy', inherit: [{ ref: 'BaseMob' }], stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.4 } }] },
+      ...extra,
+    ] },
+    { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+    { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+    { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17')] },
+  ], customTypes: [] }, { cdbSha: `failed-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-failed-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' } };\n");
+    const grunt = { id: 'Grunt', inherit: [{ ref: 'BaseMob' }], skills: [{ skill: 'Hit' }], lvl: 3 };
+    const older = world([grunt], 'old');
+    const route = (newer) => workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir });
+    const gone = route(world([], 'gone'));
+    const f1 = gone.filter((x) => x.kind === 'target-reader-failed');
+    ok('rows only: an heir removed and nothing else - the reader could not be built, and that is ONE model item, saying no priced target has a changed row',
+      f1.length === 1 && f1[0].needs === 'model' && /no priced target has a changed row/.test(f1[0].why), JSON.stringify(gone));
+    // A new priced target (a heroic boss: a heroic loot table) is routed as new, and says the reader was not there.
+    const arrived = route(world([grunt, { id: 'Ogre', inherit: [{ ref: 'BaseMob' }], skills: [{ skill: 'Hit' }], lvl: 9, props: { heroicLootTable: 'Ogre_HM' } }], 'new'));
+    const f2 = arrived.find((x) => x.kind === 'target-reader-failed');
+    const own = (id) => arrived.find((x) => x.id === id && /^unit-/.test(x.kind));
+    ok('rows only: a new priced target the failed item names says on its own item that the reader could not be built',
+      f2?.targets?.includes('Ogre') && own('Ogre')?.needs === 'in-game' && /the bench's target reader could not be built on the old rows/.test(own('Ogre').why), JSON.stringify([f2, own('Ogre')]));
+    ok('...and so does every target it names', !!f2 && f2.targets.every((id) => /the bench's target reader could not be built/.test(own(id)?.why ?? '')), JSON.stringify(f2?.targets));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+  // The install's rows: they build; old rows whose unit.flags lost a case the
+  // reader reads by name (Invulnerable) do not.
+  const srcDir = fileURLToPath(new URL('../src', import.meta.url));
+  const oldRows = (keep) => {
+    const raw = structuredClone(cdb.raw);
+    raw.sheets = raw.sheets.filter((s) => keep(s.name));
+    const flags = raw.sheets.find((s) => s.name === 'unit').columns.find((c) => c.name === 'flags');
+    flags.typeStr = String(flags.typeStr).replace(/\bInvulnerable\b/, 'Invulnerable_Old');
+    return new Cdb(raw, { ...cdb.meta, cdbSha: 'failed-old-rows' });
+  };
+  const raw = structuredClone(cdb.raw);
+  raw.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === 'Dummy')?.stats?.push({ attribute: 'DamageTakenModifier', value: 0.25, levelScaling: [], flags: 0 });
+  const newer = new Cdb(raw, { ...cdb.meta, cdbSha: 'failed-new-rows' });
+  const failedAgainst = (older) => workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir }).find((x) => x.kind === 'target-reader-failed');
+  const whole = failedAgainst(oldRows(() => true));
+  ok('the install\'s rows: when the old build\'s own rows are what the reader cannot read, the item says so and points at --against, never at this build',
+    /could not be built on the old rows: unit\.flags no longer has a "Invulnerable" case/.test(whole?.why ?? '') && /the reader cannot read the old build's rows: compare with --against a kept install it can read/.test(whole.why)
+      && !/make the reader read this build/.test(whole.why), JSON.stringify(whole));
+  // (The sheets the accepted rows keep, as `bench update` diffs against them.)
+  const laid = failedAgainst(oldRows((name) => drift.SHEETS.includes(name.split('@')[0])));
+  ok('...and when the old rows were laid over this install\'s other sheets, it says that and names --against a kept install of the old build',
+    /could not be built on the old rows \(laid over this install's other sheets\)/.test(laid?.why ?? '') && /compare with --against a kept install of the old build, which brings its own/.test(laid.why)
+      && !/make the reader read this build/.test(laid.why), JSON.stringify(laid));
+} catch (e) { crashed(e); }
+
 // --- drift: a moved reading is carried by the row whose change moved it ------
 // A priced target's moved reading was pinned on the nearest changed row it
 // inherits from, whatever that change was: a new unit built on the Dummy -
