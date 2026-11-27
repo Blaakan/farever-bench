@@ -29563,6 +29563,59 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// The first-hit test is the HIT's: `isFirstHit` asked of the hook's own
+// parameter, the hit an event is asked of too. Asked of anything else - the
+// script's own row (`skill`) or the hitting skill - it is not that test, and it
+// was read as one on any receiver: the rule priced as shipped, nothing said.
+group('a first-hit test asked of anything but the hit the hook is handed is named, never priced as the hit\'s own');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat, plan } = eng;
+  const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id)?.firstHit);
+  ok('premise: a row of the sheet has the shape, behind the hit\'s first-hit test', read.length >= 1, read.map((s) => s.id).join(', '));
+  for (const s of read) {
+    const name = s.texts?.name ?? s.id;
+    const m = plan.lastFiredOf(s.id);
+    const item = cat.items.find((x) => x.moveSet && (x.skills ?? []).includes(s.id) && (x.slots ?? []).includes('Slot_Weapon1'));
+    const cls = item && cat.classes.find((c) => cat.usableBy(item, c.aptitude));
+    if (!item || !cls) { ok(`${name}: a main hand carries it`, false, `${item?.id} ${cls?.unit}`); continue; }
+    const fightOf = (script) => {
+      const e2 = createEngine({ quiet: true });
+      e2.cdb.byId('skill').get(s.id).script = script;
+      const l2 = emptyLoadout(e2.cat, cls.unit, 25);
+      l2.gear.Slot_Weapon1 = { item: item.id, rarity: 'Legendary', stars: 5 };
+      e2.plan.pruneSelection(l2);
+      const t2 = e2.evaluate(l2, { target: e2.combat.foe('dummy', 25), rank: 3 }).throughput;
+      return {
+        lines: t2.lines.filter((x) => String(x.id) === `${s.id}#${m.step}`).map((x) => ({ hits: x.hits, damage: x.total.damage })),
+        told: (t2.unmodelled ?? []).filter((u) => u.id === s.id || u.id === `${s.id}#${m.step}`).map((u) => `[${u.kind}] ${u.why}`),
+      };
+    };
+    const src = String(s.script);
+    const shipped = fightOf(src);
+    const cmp = new RegExp(`\\b${m.memory}\\s*!=\\s*(\\w+)\\.kind\\b|\\b(\\w+)\\.kind\\s*!=\\s*${m.memory}\\b`).exec(src);
+    const who = cmp ? (cmp[1] ?? cmp[2]) : null;
+    const fh = /\b(\w+)\.isFirstHit\b/.exec(src);
+    const hit = fh && new RegExp(`function\\s+\\w+\\s*\\(\\s*${fh[1]}\\b`).test(src) ? fh[1] : null;
+    const G = hit && new RegExp(`\\n([ \\t]*)(if\\s*\\([^\\n]*?)\\b${hit}\\.isFirstHit\\s*&&\\s*`).exec(src);
+    ok(`${name}: premise - the guard asks the first hit of the hook's own parameter, beside the hitting skill, and the fight prices the step`,
+      !!(who && hit && G) && who !== hit && shipped.lines.length === 1 && shipped.told.length === 0, JSON.stringify({ who, hit, shipped }));
+    if (!(who && hit && G) || shipped.lines.length !== 1) continue;
+    // The hit's own test written as a way out in front of the guard: the same.
+    {
+      const got = fightOf(src.replace(G[0], `\n${G[1]}if (!${hit}.isFirstHit) return;\n${G[1]}${G[2]}`));
+      ok(`${name}: the hit's first-hit test as a way out in front of the guard is the same rule - priced as shipped, nothing said`,
+        got.lines.length === 1 && got.told.length === 0 && Math.abs(got.lines[0].hits - shipped.lines[0].hits) < 1e-9
+          && Math.abs(got.lines[0].damage - shipped.lines[0].damage) < 1e-6, JSON.stringify({ got, shipped: shipped.lines }));
+    }
+    for (const [how, term] of [['the script\'s own row', 'skill.isFirstHit'], ['the hitting skill', `${who}.isFirstHit`]]) {
+      const got = fightOf(src.replace(`${hit}.isFirstHit`, term));
+      ok(`${name}: the first-hit test asked of ${how}, \`${term}\`, is a rule this does not read - nothing of the step priced, and the condition named`,
+        got.lines.length === 0 && got.told.length === 1 && got.told[0].includes(`\`${term}\``) && /not read/.test(got.told[0]), JSON.stringify(got));
+    }
+  }
+} catch (e) { crashed(e); }
+
 // A memory compared BESIDE a play - in a block of its own in the same hook,
 // set at the hook's own level, or in a helper called as a statement - is not
 // a condition over it: the step reads as it does without the memory. The step

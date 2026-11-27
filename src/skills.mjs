@@ -1086,7 +1086,10 @@ function lastFiredRider(script) {
     }
     if (!terms.some(differs)) continue;
     // What else a condition over the play may be, and be read: a term that
-    // IS `<x>.isFirstHit`; a null test of the hitting skill (`s != null`), or
+    // IS the hit's first-hit test, `<hit>.isFirstHit` of the hook's own
+    // parameter (`dmg.isFirstHit`; asked of anything else - `skill`, the
+    // script's own row, or the hitting skill - it is not that test, and was
+    // read as it); a null test of the hitting skill (`s != null`), or
     // `!s.isPassive()` (a press is not a passive, as in a helper above); a
     // bare rank test, which the reader pricing it asks at its rank
     // (`ranks`); and a term whose every alternative IS an event of the
@@ -1123,7 +1126,7 @@ function lastFiredRider(script) {
     for (const t of terms) {
       if (differs(t)) continue;
       if (new RegExp(`(?<![\\w.])${mem}\\b`).test(t)) { unread ??= behind(t); continue; }
-      if (/^\w+\.isFirstHit$/.test(t)) { firstHit = true; continue; }
+      if (hit && t === `${hit}.isFirstHit`) { firstHit = true; continue; }
       if (/\bisFirstHit\b/.test(t)) { unread ??= behind(t); continue; }
       if (nullTest(t) || notPassive(t)) continue;
       if (BARE_RANK.test(t)) { ranks.push(t); continue; }
