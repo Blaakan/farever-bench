@@ -54,8 +54,9 @@ const ACTIVE_TYPES = new Set([
 // exactly SIX `ClassSkill` rows, at levels 3, 5, 10, 15, 20 and 30 - so at the
 // level-25 cap you have learned five and you slot four.
 //
-// That count is not in the data. It was told to us, the same way the 16 talent
-// points were, and it is deliberately a named constant with an override rather
+// That count is not in the data. It was told to us, as the 16 talent points
+// once were (those are the client's rule now, read from its bytecode -
+// talents.mjs), and it is deliberately a named constant with an override rather
 // than a number buried in an expression: `--class-skills`. Getting it wrong is
 // not subtle - handing the Warrior all five gave it a free cooldown, and the
 // class-skill bar is where a class's whole identity sits.
@@ -664,12 +665,88 @@ const cmpOk = (a, op, b) => (op === '>=' ? a >= b : op === '<=' ? a <= b
 // build may simply not have taken. A build without it was being handed 22 dps
 // for a node whose own text says "while ::ref2_name:: is active".
 //
-// Four talents across three classes have this shape and every one of them
-// depends on another node of the SAME tree: Hold the Line on Rage Shield,
-// Atrophic Poison and Crippling Poison on Lethal Poison, Potent Fortitude on
-// the Priest's Shield prayer. So it is answerable - the loadout says what it
-// has - and it is answered rather than refused.
-const STATUS_DEP = /\b\w+(?:\.\w+)*\.kind\s*==\s*(?:Skill\.)?([A-Za-z0-9_]+)/g;
+// Talents of three classes have this shape and each depends on another node
+// of the SAME tree: Hold the Line on Rage Shield, Atrophic Poison on Lethal
+// Poison, Potent Fortitude on the Priest's Shield prayer. So it is answerable
+// - the loadout says what it has - and it is answered rather than refused.
+//
+// AS THE EXPRESSION THE GUARD IS. Crippling Poison's guard is
+// `s.status.kind == Skill.Rogue_Talent_LethalPoison_Status ||
+// s.status.isType(StatusType.Poison_Dose)`: any poison dose fires it, so it
+// does not wait on Lethal Poison, and reading every `.kind ==` in a guard as
+// required called it dead without the root. So a condition is read as `&&`,
+// `||`, `!` and brackets over atoms (`conditionVerdict`): an atom
+// `<x>.kind == X` is false where the build cannot put X up (`!=`: true), and
+// every other atom is not known - so a guard is dead only where it is false
+// whatever the atoms nobody can answer turn out to be.
+const KIND_ATOM = /^\s*[A-Za-z_]\w*(?:\.\w+)*\.kind\s*(==|!=)\s*(?:Skill\.)?([A-Za-z0-9_]+)\s*$/;
+
+// One condition's verdict: `{value: true | false | null, dep}` - null where
+// it is not known, `dep` the status that decided it. `statusOf` resolves a
+// name to a status row (null for anything else: `Steps.Area`, `Unit.Summon_Bee`
+// and a skill nothing applies are not statuses here); `isDead(id)` says the
+// build cannot put it up. A shape the reader does not take - text left over,
+// a bracket left open - is not known.
+export function conditionVerdict(text, statusOf, isDead) {
+  const s = String(text);
+  const UNKNOWN = { value: null, dep: null };
+  let i = 0, broken = false;
+  const skip = () => { while (i < s.length && /\s/.test(s[i])) i++; };
+  const atom = () => {
+    const from = i;
+    for (let d = 0; i < s.length; i++) {
+      const c = s[i];
+      if (c === '(' || c === '[' || c === '{') d++;
+      else if (c === ')' || c === ']' || c === '}') { if (d === 0) break; d--; }
+      else if (d === 0 && (s.startsWith('&&', i) || s.startsWith('||', i))) break;
+    }
+    const m = KIND_ATOM.exec(s.slice(from, i));
+    const id = m ? statusOf(m[2]) : null;
+    return id && isDead(id) ? { value: m[1] === '!=', dep: id } : UNKNOWN;
+  };
+  let or;
+  const unary = () => {
+    skip();
+    if (s[i] === '!' && s[i + 1] !== '=') {
+      i++;
+      const r = unary();
+      return r.value == null ? UNKNOWN : { value: !r.value, dep: r.dep };
+    }
+    if (s[i] === '(') {
+      const at = i++;
+      const r = or();
+      skip();
+      if (s[i] !== ')') { broken = true; return UNKNOWN; }
+      i++;
+      skip();
+      // A bracket that only opens a longer operand (`(a).kind == X`) is one.
+      if (i < s.length && !s.startsWith('&&', i) && !s.startsWith('||', i) && s[i] !== ')') { i = at; return atom(); }
+      return r;
+    }
+    return atom();
+  };
+  const and = () => {
+    let acc = unary();
+    for (skip(); s.startsWith('&&', i); skip()) {
+      i += 2;
+      const r = unary();
+      acc = acc.value === false ? acc : r.value === false ? r : acc.value === true && r.value === true ? acc : UNKNOWN;
+    }
+    return acc;
+  };
+  or = () => {
+    let acc = and();
+    for (skip(); s.startsWith('||', i); skip()) {
+      i += 2;
+      const r = and();
+      acc = acc.value === true ? acc : r.value === true ? r : acc.value === false && r.value === false ? acc : UNKNOWN;
+    }
+    return acc;
+  };
+  const out = or();
+  skip();
+  return broken || i < s.length ? UNKNOWN : out;
+}
 
 /**
  * Everything in `scope` that decides whether the call fires, split into what
@@ -2636,20 +2713,40 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   })();
 
   /**
-   * The statuses a guard says must already be up (or must just have landed) for
-   * the call it guards to fire, resolved through the script's own aliases.
+   * The status a guard waits on that this build cannot put up, where that
+   * makes the call it guards dead - or null. `guard` is what `enclosingBlock`
+   * keeps of the text before the call: the header of every block around it
+   * and the statements before it, so each `if (...)` / `while (...)` left in
+   * it is one the call stands under - or an early exit (`if (...) return;`),
+   * which the call stands under the negation of. Each is read as the
+   * expression it is (`conditionVerdict`), the script's own aliases resolved:
+   * dead where one is certainly false (an early exit's, certainly true). A
+   * `.kind ==` anywhere else - an assignment, a ternary - is not judged.
    *
    * `Steps.X` and `Unit.X` are excluded by construction: only a name that
    * resolves to a real skill row is a status, and `Steps.Area` is not one.
    */
-  function statusDepsOf(guard, alias) {
-    const out = [];
-    STATUS_DEP.lastIndex = 0;
-    for (let m; (m = STATUS_DEP.exec(guard));) {
-      const id = skills.has(m[1]) ? m[1] : alias?.get(m[1]);
-      if (id && skills.has(id) && !out.includes(id)) out.push(id);
+  function deadGuardDep(guard, alias, opts) {
+    const statusOf = (name) => {
+      const id = skills.has(name) ? name : alias?.get(name);
+      return id && skills.has(id) ? id : null;
+    };
+    const isDead = (id) => canApply(id, opts) === false;
+    for (const m of String(guard).matchAll(/\b(?:if|while)\s*\(/g)) {
+      const open = m.index + m[0].length - 1;
+      let close = -1;
+      for (let d = 0, k = open; k < guard.length; k++) {
+        if (guard[k] === '(') d++;
+        else if (guard[k] === ')' && --d === 0) { close = k; break; }
+      }
+      if (close < 0) continue;
+      const after = guard.slice(close + 1).trimStart();
+      // A do-while's tail, or an empty statement: nothing stands under it.
+      if (after.startsWith(';')) continue;
+      const v = conditionVerdict(guard.slice(open + 1, close), statusOf, isDead);
+      if (v.value === EARLY_EXIT.test(after)) return v.dep;
     }
-    return out;
+    return null;
   }
 
   /**
@@ -11002,8 +11099,58 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
       return trig;
     };
+    // ...AND A STEP ONLY A SCRIPT PLAYS, PLAYED ONLY BEHIND A STATUS THIS
+    // BUILD CANNOT PUT UP, applies nothing. Each `playStep(Steps.<it>)` is
+    // asked what Path 2 asks of an addStatus call (`deadDep`, below): is
+    // its guard false for want of a status every applier of which is a
+    // talent the allocation does not hold - read as the expression it is, so
+    // a guard that names two statuses with `||` waits on neither alone
+    // (`deadGuardDep`). Divine Aura is the case: its Aura step (on
+    // Code) carries its +5 to both masteries, and its script plays it only on
+    // `s.status.kind == Skill.Priest_Talent_Ascendancy_Status`, a status the
+    // Ascendancy root alone applies - a build without the root held a buff it
+    // cannot have. Returns that status, or null where any site can play the
+    // step, where another row or a step chain could, or where the caller said
+    // nothing of the build.
+    const deadPlay = (st) => {
+      if (!st.id || !s?.script || (!talents && !runes)) return null;
+      const on = stepOnNames[st.on ?? -1] ?? null;
+      if (typeOf(s.id) !== 'Talent' && on !== 'Code' && on !== 'Trigger') return null;
+      if ((s.steps ?? []).some((o) => (o.props?.startSteps ?? []).some((e) => (e?.step ?? e) === st.id))) return null;
+      const body = liveScript(s.script);
+      if (/\bplay\w*Step\w*\s*\(\s*(?!Steps\.)[\w.]+\s*[,)]/.test(body)) return null;
+      const sites = [...body.matchAll(new RegExp('\\bplayStep\\s*\\(\\s*Steps\\.' + st.id + '\\b', 'g'))];
+      if (!sites.length) return null;
+      const alias = new Map();
+      SKILL_ALIAS.lastIndex = 0;
+      for (let m; (m = SKILL_ALIAS.exec(body));) alias.set(m[1], m[2]);
+      let dead = null;
+      for (const m of sites) {
+        const dep = deadGuardDep(enclosingBlock(body.slice(0, m.index)), alias, { talents, runes, own: skillId });
+        if (!dep) return null;
+        dead ??= dep;
+      }
+      const named = new RegExp('\\bSteps\\.' + st.id + '\\b');
+      for (const o of cdb.lines('skill')) {
+        if (o.id !== s.id && o.script?.includes(s.id) && named.test(liveScript(o.script))) return null;
+      }
+      return dead;
+    };
     for (const st of s?.steps ?? []) {
       if (!stepLives(st)) continue;
+      {
+        const dead = deadPlay(st);
+        if (dead) {
+          for (const id of [st.props?.status?.ref, ...(st.effects ?? []).map((e) => e.status)].filter(Boolean)) {
+            unmetDeps.push({
+              from: skillId, status: id, needs: dead, stepId: st.id,
+              name: skills.get(id)?.texts?.name ?? id,
+              needsName: skills.get(dead)?.texts?.name ?? dead,
+            });
+          }
+          continue;
+        }
+      }
       const ref = st.props?.status?.ref;
       if (ref) {
         const on = stepOnNames[st.on ?? -1] ?? null;
@@ -11145,11 +11292,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // handler that runs when a named status lands is dead in a build that
         // never applies that status, and `Warrior_Talent_HoldTheLine` was being
         // credited its whole payload for a Rage Shield it may not have taken.
-        // Only a status the loadout can definitively rule out kills the branch.
-        let deadDep = null;
-        for (const dep of statusDepsOf(guard, alias)) {
-          if (canApply(dep, { talents, runes, own: skillId }) === false) { deadDep = dep; break; }
-        }
+        // Only a status the loadout can definitively rule out kills the
+        // branch, and only where the guard is false without it - an
+        // alternative behind `||` keeps it alive (`deadGuardDep`).
+        const deadDep = deadGuardDep(guard, alias, { talents, runes, own: skillId });
         if (deadDep) {
           unmetDeps.push({
             from: skillId, status: resolved, needs: deadDep,

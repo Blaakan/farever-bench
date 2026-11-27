@@ -109,6 +109,7 @@ import { isGameDir } from './lib/game.mjs';
 import { Cdb } from './cdb.mjs';
 import { buildContext } from './model.mjs';
 import { buildCombat } from './damage.mjs';
+import { talentTreeReader, talentRules, TALENT_CONSTANTS } from './talents.mjs';
 
 // Every top-level sheet the bench reads anywhere - the model in src/, the
 // commands in bin/ and tools/, and the UI server in ui/. A sheet not listed
@@ -377,6 +378,49 @@ export function columnTypesOf(code) {
   return t?.constructs?.length ? t.constructs.map((c) => c.name) : null;
 }
 
+// The talent TREES of every class that has one: per tree, in the data's
+// order, its root, its nodes, and the release gate of each node that carries
+// one (props.talent.feature), by status name. `talentsOf` keys a node by its
+// skill alone and cannot say which tree holds it - and keeps its shape, so a
+// stored record still compares - so a tree arriving whole, a node moving from
+// one tree to another, and a gate opening (what makes a tree's nodes
+// reachable at all) are recorded here.
+export function talentTreesOf(cdb) {
+  let reader;
+  try { reader = talentTreeReader(cdb); } catch { return null; }
+  const out = {};
+  for (const u of cdb.lines('unit')) {
+    if (!(u.talentTrees ?? []).length) continue;
+    out[u.id] = reader.treeFor(u.id).trees.map((t) => {
+      const gates = {};
+      for (const n of t.nodes) {
+        const g = reader.gateOf(n.skill);
+        if (g.value != null) gates[n.skill] = g.status ?? `#${g.value}`;
+      }
+      return { root: t.root, nodes: t.nodes.map((n) => n.skill).sort(), gates };
+    });
+  }
+  return out;
+}
+
+// The talent trees a build added, as this install has them: those the tree
+// record says arrived, and - against a stored fingerprint older than that
+// record - every tree whose ROOT is itself a talent the stored talents do not
+// hold. The work list and the report both ask it.
+export function talentTreesAdded(diff, cdb) {
+  let reader = null;
+  try { reader = talentTreeReader(cdb); } catch { return []; }
+  const units = new Set([...Object.keys(diff.talentTrees ?? {}), ...(diff.talentTreesUnknown ? Object.keys(diff.talents ?? {}) : [])]);
+  const out = [];
+  for (const unit of units) {
+    for (const t of reader.treeFor(unit).trees) {
+      if ((diff.talentTrees?.[unit]?.added ?? []).includes(t.root)
+        || (diff.talentTreesUnknown && (diff.talents?.[unit]?.added ?? []).includes(t.root))) out.push({ unit, tree: t });
+    }
+  }
+  return out;
+}
+
 // A qualified function name is package.Class.method; a dollar marks the
 // class's static side and is punctuation, not identity.
 const classOfFn = (qualified) => String(qualified).split('.').slice(0, -1).join('.');
@@ -408,7 +452,30 @@ export function classesOf(code, resolved) {
     classes[cls] = `${names.length}:${h(names.join(' ')).slice(0, 6)}`;
     if (cited.has(cls)) methods[cls] = names.join(' ');
   }
-  return { packages: [...packages].sort(), classes, methods };
+  // A class cited only for bodies this client leaves EMPTY - one op, `ret` -
+  // is cited for what the client does not do: st.Equipment is, for
+  // refreshAllItemSkills (where an item's skills reach the hero, on the
+  // server). No formula stands on such a class, so a method it gains or loses
+  // is a note (workList); each body is still watched by its own citation,
+  // which says when one ships. Recorded only where there is one, by class,
+  // the functions' names.
+  const emptyBody = (r) => {
+    const ops = code.byFindex?.get?.(r.findex)?.ops;
+    return !!ops && ops.length === 1 && ops[0]?.op === 'Ret';
+  };
+  const citedFns = new Map();   // class -> { full: a cited body that is not empty, empty: names }
+  for (const r of Object.values(resolved)) {
+    if (!r?.qualified) continue;
+    const cls = classOfFn(r.qualified);
+    if (!citedFns.has(cls)) citedFns.set(cls, { full: false, empty: new Set() });
+    if (Number.isInteger(r.findex) && emptyBody(r)) citedFns.get(cls).empty.add(String(r.qualified).split('.').pop());
+    else citedFns.get(cls).full = true;
+  }
+  const emptyCited = {};
+  for (const [cls, c] of [...citedFns].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    if (methods[cls] != null && !c.full && c.empty.size) emptyCited[cls] = [...c.empty].sort().join(' ');
+  }
+  return { packages: [...packages].sort(), classes, methods, ...(Object.keys(emptyCited).length ? { emptyCited } : {}) };
 }
 
 // The sheets whose changed rows the work list sends to a SHEET check. That
@@ -484,6 +551,7 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
     scripts,
     hooks,
     talents: talentsOf(cdb),
+    talentTrees: talentTreesOf(cdb),
     others,
     schema: schemaOf(cdb),
   };
@@ -2462,7 +2530,7 @@ export function deferredCitations(stored, report) {
 // and the re-reads on record: acceptedUnread).
 export function fingerprintGaps(stored, current, { report = null, code = null, rereads = [] } = {}) {
   const gaps = [];
-  for (const k of ['core', 'numeric', 'hooks', 'talents', 'others', 'schema', 'code']) {
+  for (const k of ['core', 'numeric', 'hooks', 'talents', 'talentTrees', 'others', 'schema', 'code']) {
     if (!stored?.[k] && current?.[k]) gaps.push(k);
   }
   // Rows hashed by an older recipe (HASH_VERSION): the next diff would have to
@@ -2838,6 +2906,8 @@ function diffCode(oldCode, newCode) {
   for (const cls of Object.keys(b)) {
     if (!(cls in a) || a[cls] === b[cls]) continue;
     const entry = { cls, from: Number(a[cls].split(':')[0]), to: Number(b[cls].split(':')[0]), cited: cls in (newCode.methods ?? {}) };
+    // Cited only for bodies this client leaves empty (classesOf), by name.
+    if (newCode.emptyCited?.[cls]) entry.emptyCited = newCode.emptyCited[cls].split(' ');
     const om = oldCode.methods?.[cls], nm = newCode.methods?.[cls];
     if (om != null && nm != null) {
       const o = new Set(om.split(' ')), n = new Set(nm.split(' '));
@@ -3409,6 +3479,27 @@ export function diffFingerprints(oldFp, newFp) {
       if (d.added.length || d.removed.length || d.changed.length) talents[unit] = d;
     }
   }
+  // Talent trees, by class: a tree that arrived or left (named by its root),
+  // a node that moved from one tree to another, and the release gate of a
+  // node both sides hold - a new node's gate is said with its tree.
+  const talentTrees = {};
+  if (oldFp.talentTrees && newFp.talentTrees) {
+    for (const unit of new Set([...Object.keys(oldFp.talentTrees), ...Object.keys(newFp.talentTrees)])) {
+      const ta = oldFp.talentTrees[unit] ?? [], tb = newFp.talentTrees[unit] ?? [];
+      const ra = new Set(ta.map((t) => t.root)), rb = new Set(tb.map((t) => t.root));
+      const where = (trees) => new Map(trees.flatMap((t) => t.nodes.map((n) => [n, t.root])));
+      const gatesOf = (trees) => Object.assign({}, ...trees.map((t) => t.gates ?? {}));
+      const wa = where(ta), wb = where(tb), ga = gatesOf(ta), gb = gatesOf(tb);
+      const d = {
+        added: [...rb].filter((r) => !ra.has(r)),
+        removed: [...ra].filter((r) => !rb.has(r)),
+        moved: [...wb].filter(([n, r]) => wa.has(n) && wa.get(n) !== r).map(([n, r]) => ({ skill: n, from: wa.get(n), to: r })),
+        gates: [...wb.keys()].filter((n) => wa.has(n) && (ga[n] ?? null) !== (gb[n] ?? null))
+          .map((n) => ({ skill: n, from: ga[n] ?? null, to: gb[n] ?? null })),
+      };
+      if (d.added.length || d.removed.length || d.moved.length || d.gates.length) talentTrees[unit] = d;
+    }
+  }
   // Sheets nobody reads, changed anyway - and, from the same two lists, the
   // top-level sheets that arrived or left (a sheet the bench reads is in
   // `sheets` above; every other one is in `others` on both sides, so a sheet
@@ -3452,6 +3543,8 @@ export function diffFingerprints(oldFp, newFp) {
     // An empty `talents` from a fingerprint that never held them is not "no
     // talent moved". The report has to be able to tell.
     talentsUnknown: !(oldFp.talents && newFp.talents),
+    talentTrees,
+    talentTreesUnknown: !(oldFp.talentTrees && newFp.talentTrees),
     othersChanged: others ?? [],
     othersUnknown: others === null,
     othersAdded,
@@ -5152,6 +5245,20 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         }
       }
     }
+    // A constant the talent rule reads (talents.mjs TALENT_CONSTANTS) is no
+    // SHEET check of its own: the rule reads it at run time, so the value is
+    // absorbed with no code, and what the rule does with it is the client's,
+    // watched by its citations. MaxLevel is no part of the rule and keeps its
+    // routing - the sheet moves with it - and says the talent points a
+    // default run spends move too.
+    if (sheet === 'constant' && Object.hasOwn(TALENT_CONSTANTS, id)) {
+      let t = null;
+      try { t = talentRules(cdb); } catch { /* the rule cannot be read from this data */ }
+      const said = `${id === 'MaxLevel' ? 'the talent points follow it' : 'the talent rule reads it at run time'}: ${TALENT_CONSTANTS[id]}`
+        + (t ? ` - on this build ${t.pointsAtCap} points at the cap (level ${t.maxLevel}), unlocked at level ${t.unlockLevel}, tier thresholds ${t.thresholds.join('/')}` : '')
+        + ' - nothing in code to change; the rule itself is watched by its citations (src/talents.mjs)';
+      return id === 'MaxLevel' ? [needs, `${why}; and ${said}`] : ['none', said];
+    }
     if (sheet === 'constant' && src && !named(id)) {
       const token = added ? clusterOf(id) : null;
       if (token) return ['model', `a constant of a system nothing reads ("${token}" arrived across several sheets) - no formula of the model consumes it yet; read the system`];
@@ -5331,18 +5438,92 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // talents twice). One placed in a tree from a row that already existed
   // keeps an item of its own.
   const newSkillItem = new Map(items.filter((w) => (w.kind === 'script-added' || w.kind === 'skill-added') && w.needs !== 'none').map((w) => [w.id, w]));
+  // Talents, read against the trees as this build has them (talents.mjs, the
+  // client's rule): a node no point can reach - its own release gate or its
+  // tree's root's shut - is a note until the gate opens, since the client
+  // refuses every point there and there is nothing to price; the opening is a
+  // work item of its own (the tree record, below). Unless an item hands the
+  // node over with no point - the sigils of build 26790459 grant three tier-4
+  // nodes of each shut tree: whether the server honours such a grant is not
+  // on the client (talents.mjs `grantedBy`), so it is settled in game, and
+  // the node stays model work meanwhile.
+  let trees = null;
+  try { trees = talentTreeReader(cdb); } catch { /* no trees to read */ }
+  const treeOf = (unit, skill) => trees?.treeFor(unit).trees.find((t) => t.nodes.some((n) => n.skill === skill)) ?? null;
+  const shutBy = (t, skill) => (trees?.gateOf(skill).open === false ? trees.gateOf(skill).why
+    : t?.gate.open === false ? `its tree's root ${t.root} cannot be taken: ${t.gate.why}` : null);
   for (const [unit, d] of Object.entries(diff.talents ?? {})) {
+    const several = (trees?.treeFor(unit).trees.length ?? 0) > 1;
     for (const s of d.added) {
+      const t = treeOf(unit, s);
+      const shut = shutBy(t, s);
+      const by = shut ? (trees?.grantedBy(s) ?? []) : [];
+      const named = by.length ? trees.treeNamed(unit, s) : [];
+      const item = (shut && by.length
+        ? {
+          kind: 'talent-added', id: `${unit}:${s}`, needs: 'model',
+          why: `a new talent in the ${unit} tree ${t.name} that no point can reach on this build (${shut}) - but ${by.join(', ')} `
+            + `hand${by.length === 1 ? 's' : ''} it over with no point. Whether the server honours a grant into a shut tree is settled only in game`
+            + (named.length ? `, and its effect may need what only its tree brings (${named.join(', ')})` : '')
+            + `; the search keeps ${by.length === 1 ? 'that item' : 'those items'} out until then (--include-all or a pin puts ${by.length === 1 ? 'it' : 'them'} back) - read it, and price it for the day the grant is settled`,
+        }
+        : shut
+          ? { kind: 'talent-added', id: `${unit}:${s}`, needs: 'none', why: `a new talent in the ${unit} tree ${t.name} that no character can take on this build (${shut}) - nothing to price until its gate opens` }
+          : { kind: 'talent-added', id: `${unit}:${s}`, needs: 'model', why: `a new talent in the ${unit} tree${several && t ? ` ${t.name}` : ''} - read it, price it, and a dummy session if it is damage-bearing` });
+      // Said on the skill's own item where its row is new too: one thing to
+      // read (the preview build listed each of its 88 new talents twice).
       const own = newSkillItem.get(s);
       if (own) {
-        own.why += ` - and a new talent in the ${unit} tree: read it, price it, and a dummy session if it is damage-bearing`;
+        own.why += ` - and ${item.why}`;
         own.talentOf = [...(own.talentOf ?? []), unit];
         continue;
       }
-      items.push({ kind: 'talent-added', id: `${unit}:${s}`, needs: 'model', why: `a new talent in the ${unit} tree - read it, price it, and a dummy session if it is damage-bearing` });
+      items.push(item);
     }
     for (const s of d.removed) items.push({ kind: 'talent-removed', id: `${unit}:${s}`, needs: 'model', why: `a talent the ${unit} tree no longer offers - any build pinning it is illegal now` });
-    for (const c of d.changed) items.push({ kind: 'talent-moved', id: `${unit}:${c.skill}`, needs: 'model', why: `tier:branch:max ${c.from} -> ${c.to} - the tier thresholds and the point budget the optimiser searches moved with it` });
+    for (const c of d.changed) items.push({ kind: 'talent-moved', id: `${unit}:${c.skill}`, needs: 'model', why: `tier:branch:max ${c.from} -> ${c.to} - the tier thresholds and the points the node holds, which the talent rule reads from the data: re-price it` });
+  }
+  // Talent trees: one that arrived or left, a node that moved between two, a
+  // release gate that moved. Against a stored fingerprint older than the tree
+  // record, a tree whose ROOT is itself a new talent arrived with this build.
+  for (const { unit, tree: t } of talentTreesAdded(diff, cdb)) {
+    const open = t.gate.open;
+    const handed = t.nodes.filter((n) => n.skill !== t.root && (trees?.grantedBy(n.skill) ?? []).length);
+    items.push({
+      kind: 'talent-tree-added', id: `${unit}:${t.root}`, needs: open === false ? 'none' : 'model',
+      why: `a new talent tree for ${unit}: ${t.name} (root ${t.root}, ${t.nodes.length} nodes) - `
+        + (open === false ? `shut on this build (${t.gate.why}): no point can open it, so `
+          + (handed.length ? `nothing in it needs pricing until its gate opens but the ${handed.length} node${handed.length === 1 ? '' : 's'} an item hands over with no point (${handed.map((n) => n.skill).join(', ')}: their own work items)`
+            : 'nothing in it needs pricing until its gate opens')
+          + ', and the fingerprint records the gate so the opening is a work item'
+          : open === null ? `its gate is not judged (${t.gate.why}): the search takes none of it until the status is read`
+            : 'open on this build. Its points come from the one pool every tree shares (level - UnlockLevel_Talents + 1), and the talent rule reads any number of trees with no code (src/talents.mjs): price its nodes, the talent-added items'),
+    });
+  }
+  for (const [unit, d] of Object.entries(diff.talentTrees ?? {})) {
+    for (const root of d.removed) {
+      items.push({ kind: 'talent-tree-removed', id: `${unit}:${root}`, needs: 'model', why: `the ${unit} tree rooted at ${root} is gone - a build holding its nodes is refused now` });
+    }
+    for (const m of d.moved) {
+      items.push({ kind: 'talent-tree-moved', id: `${unit}:${m.skill}`, needs: 'model', why: `moved from the tree rooted at ${m.from} to the one rooted at ${m.to} - its tier counts the points of its new tree now, and opens with that tree's root: re-price it` });
+    }
+    for (const g of d.gates) {
+      const was = g.from == null ? true : releaseStatusOpens(g.from), now = g.to == null ? true : releaseStatusOpens(g.to);
+      const t = treeOf(unit, g.skill);
+      const whole = t?.root === g.skill ? ` - and with it the whole ${t.name} tree, ${t.nodes.length} nodes` : '';
+      const said = `release gate ${g.from ?? 'none'} -> ${g.to ?? 'none'}`;
+      // Beta opens only where the server's branch is not "live"
+      // ($HData.checkStatus, sources.mjs STATUS_OPEN): shut for the build
+      // Steam ships, open on a beta realm.
+      const beta = g.to === 'Beta' ? ' (Beta opens only where the server branch is not "live": shut for the build Steam ships, open on a beta realm)' : '';
+      items.push(now === true && was !== true
+        ? { kind: 'talent-gate-changed', id: `${unit}:${g.skill}`, needs: 'model', why: `${said}: the client takes it now${whole} - price what it opens, and a dummy session if it is damage-bearing` }
+        : now === false && was === false
+          ? { kind: 'talent-gate-changed', id: `${unit}:${g.skill}`, needs: 'none', why: `${said}: shut before and after${whole}${beta} - nothing to price until it opens` }
+          : now === false
+            ? { kind: 'talent-gate-changed', id: `${unit}:${g.skill}`, needs: 'none', why: `${said}: the client refuses it now${whole}${beta}, and the search no longer offers it` }
+            : { kind: 'talent-gate-changed', id: `${unit}:${g.skill}`, needs: now === null ? 'model' : 'none', why: now === null ? `${said}: a status the client's checkStatus was not read for - read it; the search takes none of it meanwhile` : `${said}: open before and after` });
+    }
   }
   // A sheet outside SHEETS that can name an item or a loot table is walked by
   // sources.mjs for its sources (referenceSheets): what its change moved in
@@ -6025,17 +6206,22 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // New code. A class the model cites that grew or lost a method is a place
   // where a formula may have gained a branch; a class that arrived in a
   // package the model cites is a system to look at. Neither is priced by
-  // anything yet, so the first is model work and the second a note.
+  // anything yet, so the first is model work and the second a note - and so
+  // is the first, where the class is cited only for bodies this client leaves
+  // empty (classesOf `emptyCited`): no formula stands on it, and each of those
+  // bodies is watched by its own citation.
   const cd = diff.code;
   if (cd && !cd.unknown) {
     for (const c of cd.changed) {
       if (!c.cited) continue;
       items.push({
-        kind: 'code-class-changed', id: c.cls, needs: 'model',
+        kind: 'code-class-changed', id: c.cls, needs: c.emptyCited?.length ? 'none' : 'model',
         why: `a class the model cites: ${c.from} -> ${c.to} methods`
           + (c.methodsAdded?.length ? `, gained ${c.methodsAdded.join(', ')}` : '')
           + (c.methodsRemoved?.length ? `, lost ${c.methodsRemoved.join(', ')}` : '')
-          + ' - read the new ones before trusting the formulas around them',
+          + (c.emptyCited?.length
+            ? ` - cited only for ${c.emptyCited.join(', ')}, whose body this client leaves empty (one op, ret): no formula stands on the class, and that body is watched by its own citation`
+            : ' - read the new ones before trusting the formulas around them'),
       });
     }
     for (const cls of cd.added) items.push({ kind: 'code-class-added', id: cls, needs: 'none', why: 'a class that did not exist on the accepted build, in a package the model cites - nothing reads it' });

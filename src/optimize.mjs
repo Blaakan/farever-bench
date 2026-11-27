@@ -291,16 +291,28 @@ export function optimize(engine, spec) {
   }
 
   const augCandidates = new Map();
+  // The sigils `augOptions` left out of a socket it searched, each with the
+  // sentence that says why (`sigilWithheld`, below) - for the report.
+  const withheldSigils = [];
   function augOptions(type) {
     let l = augCandidates.get(type);
     if (!l) {
       l = cat.augmentCandidates(type, { exclude: spec.exclude, includeUnreleased: spec.includeUnreleased ?? null })
         // A sigil grants a talent, and a talent belongs to exactly one class.
-        // All twelve fit the socket; only this class's three are legal to wear
-        // meaningfully, and offering the rest let the search pin a Warrior
-        // talent into a Priest tree.
+        // Every sigil fits the socket - one for each tier-4 node of every
+        // tree: on build 26790459, 24 sigils, 6 a class, 3 a tree - and only
+        // this class's grant it a node; offering the rest let the search pin
+        // a Warrior talent into a Priest tree.
         .filter((a) => type !== 'AugmentDemonSigil'
           || (a.skills ?? []).some((s) => treeNodes.has(s)))
+        // ...and of this class's, one whose node no character could hold by
+        // a point is left out, with why (`sigilWithheld`).
+        .filter((a) => {
+          if (type !== 'AugmentDemonSigil') return true;
+          const why = sigilWithheld(a.id);
+          if (why) withheldSigils.push({ id: a.id, name: a.name ?? a.id, why });
+          return !why;
+        })
         .map((a) => a.id);
       l.push(null); // leaving a socket empty is a legitimate choice
       augCandidates.set(type, l);
@@ -316,13 +328,66 @@ export function optimize(engine, spec) {
   // whole tier-4 node that the gear search could not see. So the tree is
   // allocated as part of the build and re-allocated whenever what feeds it -
   // the sigils - changes.
-  const treeNodes = new Set(engine.talents.treeFor(spec.loadout.class).nodes.map((n) => n.skill));
+  const talentTree = engine.talents.treeFor(spec.loadout.class);
+  const treeNodes = new Set(talentTree.nodes.map((n) => n.skill));
+
+  // A SIGIL INTO A TREE THE CLIENT SHUTS. A sigil hands its tier-4 node over
+  // with no point, and the node's tree may be one no point can open on this
+  // build: its root's release gate (props.talent.feature) fails
+  // $HData.checkStatus@23008 (talents.mjs, THE RULE). Whether the server
+  // honours a grant into such a tree is not on the client - an item's skills
+  // reach the hero in st.Equipment.refreshAllItemSkills@10520, empty there -
+  // and the node may need what only its tree brings: Divine Aura plays its
+  // aura on a status only the Ascendancy tree applies, and the default Priest
+  // plan of build 26790459 wore it, priced at +5 to both masteries. So a
+  // sigil is offered by default only when every node it grants of this
+  // class's trees passes both gates, its own and its tree root's, and a gate
+  // this reader cannot judge counts as shut, as the walk counts it.
+  // --include-all (the run's setting on the catalog, or the spec's
+  // includeUnreleased) offers the others in every socket; a pin of a socket
+  // holds one there, and so does a held tree that holds the node it grants.
+  const includeAll = spec.includeUnreleased ?? cat.includesUnreleased?.() ?? false;
+  const withheldWhy = new Map();
+  function sigilWithheld(augId) {
+    if (includeAll) return null;
+    if (withheldWhy.has(augId)) return withheldWhy.get(augId);
+    const item = cat.itemById.get(augId);
+    const label = item?.name && item.name !== augId ? `${item.name} (${augId})` : augId;
+    let why = null;
+    for (const sk of (item?.skills ?? []).filter((s) => treeNodes.has(s))) {
+      const n = talentTree.byId.get(sk);
+      const t = talentTree.trees[n.tree];
+      const own = engine.talents.gateOf(sk);
+      const shut = own.open === false ? `whose own release gate this build shuts (props.talent.feature ${own.status})`
+        : own.open !== true ? `whose own release gate is not judged (${own.why})`
+          : t.gate.open === false ? `whose root this build shuts (props.talent.feature ${t.gate.status})`
+            : t.gate.open !== true ? `whose root's release gate is not judged (${t.gate.why})` : null;
+      if (!shut) continue;
+      const named = engine.talents.treeNamed(spec.loadout.class, sk);
+      why = `${label} withheld: it grants ${n.name}, a node of the ${t.name} tree, ${shut}. Whether the server `
+        + 'honours that grant is not in the client (st.Equipment.refreshAllItemSkills, where an item\'s skills reach the hero, is empty there)'
+        + (named.length ? `, and ${n.name} names what only that tree brings: ${named.join(', ')}` : '')
+        + '. --include-all, or a pin of the socket, offers it';
+      break;
+    }
+    withheldWhy.set(augId, why);
+    return why;
+  }
+  const heldSigilSockets = new Set(spec.pinnedTalents
+    ? Object.entries(spec.loadout.augments ?? {}).filter(([key, augId]) => augId && key.endsWith('/AugmentDemonSigil')
+      && (cat.itemById.get(augId)?.skills ?? []).some((sk) => treeNodes.has(sk) && (spec.loadout.talents ?? {})[sk] != null))
+      .map(([key]) => key)
+    : []);
+  const sigilAdmitted = (augId, key) => !sigilWithheld(augId) || pinnedAug.has(key) || heldSigilSockets.has(key);
 
   /** The tier-4 talents this build's sigils hand over for free. */
   function grantedTalents(loadout) {
     const granted = new Set();
     for (const [key, augId] of Object.entries(loadout.augments ?? {})) {
       if (!key.endsWith('/AugmentDemonSigil') || !augId) continue;
+      // Only a sigil the search may offer, or one a pin holds, counts: a
+      // withheld one in a seed is taken off by `pruneAugments`.
+      if (!sigilAdmitted(augId, key)) continue;
       for (const sk of cat.itemById.get(augId)?.skills ?? []) {
         // A sigil grants a talent, and a talent belongs to exactly one class.
         // Without this check a Warrior sigil lands on a Priest and inserts a
@@ -371,13 +436,17 @@ export function optimize(engine, spec) {
    * greedy had already committed them elsewhere.
    *
    * Every candidate is checked against the real rules before it is scored, so
-   * nothing here can produce an allocation a character could not have.
+   * nothing here can produce an allocation a character could not have - the
+   * client's rule, tree by tree (talents.mjs illegalAllocation) - and, as the
+   * walk does, no point lands in a node whose release gate this reader cannot
+   * judge.
    */
   function refineTalents(loadout, granted) {
     if (spec.pinnedTalents) return false;
     const tree = engine.talents.treeFor(loadout.class);
     const points = engine.talents.pointsAt(loadout.level, spec.talentPoints ?? null);
     if (!points) return false;
+    const offered = tree.nodes.filter((n) => engine.talents.gateOf(n.skill).open === true);
     let best = scoreOf(loadout);
     let moved = false;
     for (let round = 0; round < 6; round++) {
@@ -385,7 +454,7 @@ export function optimize(engine, spec) {
       const ranks = { ...(loadout.talents ?? {}) };
       const held = Object.keys(ranks).filter((id) => !granted.has(id));
       for (const from of held) {
-        for (const node of tree.nodes) {
+        for (const node of offered) {
           if (granted.has(node.skill)) continue;
           if (node.skill === from) continue;
           const trial = { ...ranks };
@@ -453,8 +522,10 @@ export function optimize(engine, spec) {
       // a free talent, so "how many talents did this build get for free" breaks
       // the tie, and the output says the pick is not scoreable rather than
       // presenting it as a considered choice.
+      // Only the talents of a sigil the search may offer, or a pin holds: a
+      // node a withheld one grants is no free talent here (`sigilWithheld`).
       const grants = Object.entries(loadout.augments ?? {})
-        .filter(([k, v2]) => v2 && k.endsWith('/AugmentDemonSigil'))
+        .filter(([k, v2]) => v2 && k.endsWith('/AugmentDemonSigil') && sigilAdmitted(v2, k))
         .reduce((n, [, v2]) => n + (cat.itemById.get(v2)?.skills ?? []).filter((s) => treeNodes.has(s)).length, 0);
       // Fourth rung, same argument: a set rank whose scripted effect this model
       // does not score is still never worse than not having it. Where six
@@ -762,6 +833,9 @@ export function optimize(engine, spec) {
     const live = new Set(socketsOf(cat, l).map((s) => s.key));
     for (const k of Object.keys(l.augments)) {
       if (!live.has(k) && !pinnedAug.has(k)) delete l.augments[k];
+      // ...and a sigil the search withholds, out of a seed: the search never
+      // offers it, so it does not stand in a socket it searches either.
+      else if (l.augments[k] && k.endsWith('/AugmentDemonSigil') && !sigilAdmitted(l.augments[k], k)) delete l.augments[k];
     }
     engine.plan.pruneSelection(l);
   }
@@ -998,7 +1072,7 @@ export function optimize(engine, spec) {
       }
 
       // Sigils are augments, and a sigil changes which tier-4 node is already
-      // yours - which changes what the remaining 16 points should buy. So the
+      // yours - which changes what the remaining points should buy. So the
       // tree is re-allocated after the augment pass, not before it.
       //
       // KEPT ONLY IF IT WINS. The in-pass allocation is the cheap heuristic
@@ -1151,7 +1225,7 @@ export function optimize(engine, spec) {
     else {
       // Put the heuristic allocation back - and re-derive its DESCRIPTOR too,
       // not just its ranks. Leaving `talentAlloc` null here handed the printer
-      // a build with sixteen points spent and nothing to say about them.
+      // a build with every point spent and nothing to say about them.
       winner.loadout.talents = heuristicRanks;
       winner.talentAlloc = allocateTalents(winner.loadout);
       winner.loadout.talents = heuristicRanks;
@@ -1169,7 +1243,7 @@ export function optimize(engine, spec) {
 
   // ...and the gear has to be allowed to answer. Coordinate ascent may not stop
   // on the pass that moved something big: the tree has just been re-cut against
-  // the real objective, and the sixteen points it holds decide what the ratings
+  // the real objective, and the points it holds decide what the ratings
   // on your gear are worth. So the loop is re-entered from the build that came
   // out - one more ascent from a good starting point, not another restart - and
   // kept only if it improves.
@@ -1291,6 +1365,12 @@ export function optimize(engine, spec) {
       : null),
     talentCoverage: engine.talents.coverage(winner.loadout.class, winner.loadout.talents ?? {},
       { granted: grantedTalents(winner.loadout) }),
+    // What a DemonSigil socket the search filled could hold: the sigils it
+    // offered, and the ones it withheld, each with its sentence. Null when it
+    // searched no such socket (none existed, or every one was pinned).
+    sigils: augCandidates.has('AugmentDemonSigil')
+      ? { offered: augCandidates.get('AugmentDemonSigil').filter(Boolean), withheld: withheldSigils.slice(), includeAll }
+      : null,
     evaluations: counter,
     // ...of which the scores fewer timelines could not tell apart, priced
     // again over more (SEARCH_GIVE_BACK_FIGHTS): how many at each count

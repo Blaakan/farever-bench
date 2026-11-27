@@ -76,7 +76,7 @@ import {
   acceptedRowsPath, saveAcceptedRows, loadAcceptedRows,
   deferredCitations, rowLines, fingerprintAgainst,
   levelsOfRecord,
-  installLevelsSha, alignHashes, rowListing,
+  installLevelsSha, alignHashes, rowListing, talentTreesAdded,
   explainChanged, describeBodyDiff, saveAcceptedBodies, loadAcceptedBodies, bodyListing, listingDiff,
   LISTING_VERSION, acceptedBodyOf, recordedBody, describeCallees, fnTarget, uncomparedSchema,
 } from '../src/drift.mjs';
@@ -225,6 +225,18 @@ function sigilGranted(engine, loadout) {
   return granted;
 }
 
+// --talent-points <n>: the points a run spends in place of the ones the level
+// gives (talents.mjs pointsAt - the client's level - UnlockLevel_Talents + 1),
+// or null when it is not given. Every check of a tree this command makes is
+// held to the same budget: the search's, a --talent pin's, a held tree's.
+function talentPointsFlag(args) {
+  const v = args.flags['talent-points'];
+  if (v == null || v === true) return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) die('--talent-points needs a number');
+  return n;
+}
+
 // The commands whose search chooses a talent tree when none is held (both
 // run optimize() with the pins applyPins returns). sheet and rank price the
 // loadout's tree as it stands.
@@ -287,7 +299,7 @@ function mergeImportedPins(engine, saved, args, { pinnedGear, pinnedAug, pinnedI
     holdsTree(loadout) {
       const bad = engine.talents.illegalAllocation(loadout.class, loadout.talents ?? {}, {
         level: loadout.level,
-        points: engine.talents.pointsAt(loadout.level, null),
+        points: engine.talents.pointsAt(loadout.level, talentPointsFlag(args)),
         granted: sigilGranted(engine, loadout),
       });
       if (!bad) return true;
@@ -538,7 +550,7 @@ function applyPins(engine, loadout, args, { stars, rarityRoll, saved = null }) {
     // node with no points under it.
     const bad = engine.talents.illegalAllocation(loadout.class, loadout.talents, {
       level: loadout.level,
-      points: engine.talents.pointsAt(loadout.level, null),
+      points: engine.talents.pointsAt(loadout.level, talentPointsFlag(args)),
       granted: sigilGranted(engine, loadout),
     });
     if (bad) die(`--talent: ${bad}`);
@@ -1477,11 +1489,7 @@ function commonSetup(args) {
       engine.opts.infusionStat = savedSearch.stat;
     }
   }
-  let talentPoints = null;
-  if (args.flags[`talent-points`] != null && args.flags[`talent-points`] !== true) {
-    talentPoints = Number(args.flags[`talent-points`]);
-    if (!Number.isFinite(talentPoints) || talentPoints < 0) die(`--talent-points needs a number`);
-  }
+  const talentPoints = talentPointsFlag(args);
   const rarityCap = typeof args.flags[`rarity-cap`] === 'string'
     ? resolve(args.flags[`rarity-cap`], engine.cat.cdb.lines('rarity').map((r) => r.id), 'rarity')
     : null;
@@ -1732,7 +1740,8 @@ function compareAcrossProfiles(s, args, profileIds) {
  *
  * Both weapon slots are PINNED in every cell. What is searched is everything
  * that hangs off them: the two main-hand skills, the two arsenal skills, four
- * class skills out of five, the runes on each, and the sixteen talent points.
+ * class skills out of five, the runes on each, and the talent points the level
+ * gives.
  */
 function sweepWeaponPairs(s, args, top) {
   const target = s.engine.combat.foe(s.targetName, s.level, s.targetLevel);
@@ -2593,6 +2602,10 @@ const commands = {
     }
     console.log(f.bold('AUGMENTS'));
     console.log(f.augmentBlock(s.engine, res.loadout, { pinnedAug: pins.pinnedAug }) + '\n');
+    // A sigil the search would not offer, one line each, and why (optimize.mjs
+    // `sigilWithheld`): a filter you cannot see is a filter you cannot check.
+    for (const w of res.sigils?.withheld ?? []) console.log(f.dim(`  ${w.why}`));
+    if (res.sigils?.withheld?.length) console.log('');
     if (res.talentAlloc) {
       console.log(f.bold('TALENTS'));
       console.log(f.talentBlock(s.engine, res.loadout, res.talentAlloc, res.talentCoverage,
@@ -2643,6 +2656,10 @@ const commands = {
         },
         // What the infusion search was allowed to do, so --build reproduces it.
         infusionSearch: { offered: res.infusion.offered, stat: res.infusion.statPolicy },
+        // ...and the sigils it withheld from a socket it searched, with why,
+        // and the talent trees it did not enter for their root's release gate.
+        withheldSigils: res.sigils?.withheld ?? [],
+        talentTreesNotEntered: res.talentAlloc?.notEntered ?? [],
         build: res.loadout,
         // The sets the build wears and each piece's bonus line, as the engine
         // attached them: {sets: [{id, name, pieces, slots, rank, title,
@@ -2990,7 +3007,8 @@ const commands = {
     for (const c of classes) {
       const tree = T.treeFor(c.unit);
       const readable = tree.nodes.filter((n) => T.readableValue(n.skill).readable);
-      console.log(f.bold(c.unit + " - " + tree.nodes.length + " nodes, " + readable.length +
+      console.log(f.bold(c.unit + " - " + (tree.trees.length > 1 ? tree.trees.length + " trees, " : "")
+        + tree.nodes.length + " nodes, " + readable.length +
         " this model can read, " + T.pointsAt(s.level) + " points at level " + s.level));
       // Which nodes are the PREREQUISITE for another one. A node that reads as
       // nothing on its own is not necessarily a dead point: Rage Shield's whole
@@ -3009,38 +3027,76 @@ const commands = {
           n.waitsOn = owner.name;
         }
       }
-      console.log(f.table(["  TIER", "BRANCH", "TALENT", "READS AS", "WHAT"],
-        tree.nodes.map((n) => {
-          const v = T.readableValue(n.skill);
-          const wanted = neededBy.get(n.skill);
-          return ["  " + n.tier, n.branch, n.name,
-            v.readable ? f.bold(v.kind) : f.dim("nothing"),
-            (n.waitsOn ? f.dim(`only while ${n.waitsOn} is up; `) : '')
-            + (wanted ? f.dim(`${wanted.join(' and ')} need${wanted.length > 1 ? '' : 's'} it; `) : '')
-            + (v.affixes.length ? f.affixSummary(v.affixes)
-              : v.buffs.length ? v.buffs.map((x) => x.name + " x" + x.stacks).join(", ")
-                : v.effects.length ? v.effects.map((x) => x.kind).join(", ")
-                  // A node read off its SCRIPT declares none of the three, and
-                  // the column must not say "nothing" beside what it reads as.
-                  : f.dim(v.readable ? "its script - no affix, effect or Status step in the row"
-                    : "no affix, no effect, no status"))];
-        })));
+      // One table per tree: the tiers, the branches and the way in are each
+      // tree's own. A tree whose root sits behind a release gate the client
+      // refuses cannot be opened on this build, and says so above its table.
+      for (const t of tree.trees) {
+        if (tree.trees.length > 1 || t.gate.open !== true) {
+          console.log("  " + f.bold(t.name + " tree") + f.dim(" - root " + t.root + ", " + t.nodes.length + " nodes")
+            + (t.gate.open === false ? "  " + f.warn("shut on this build - " + t.gate.why)
+              : t.gate.open === null ? "  " + f.warn("not judged - " + t.gate.why + "; the search takes none of it") : ""));
+        }
+        console.log(f.table(["  TIER", "BRANCH", "TALENT", "READS AS", "WHAT"],
+          t.nodes.map((n) => {
+            const v = T.readableValue(n.skill);
+            const wanted = neededBy.get(n.skill);
+            // A node's own gate, where it is not its tree's (that one is said above).
+            const g = n.skill === t.root ? null : T.gateOf(n.skill);
+            return ["  " + n.tier, n.branch, n.name,
+              v.readable ? f.bold(v.kind) : f.dim("nothing"),
+              (g && g.open !== true ? f.warn(`${g.open === false ? 'shut' : 'not judged'} on this build (${g.status ?? 'its release gate'}); `) : '')
+              + (n.waitsOn ? f.dim(`only while ${n.waitsOn} is up; `) : '')
+              + (wanted ? f.dim(`${wanted.join(' and ')} need${wanted.length > 1 ? '' : 's'} it; `) : '')
+              + (v.affixes.length ? f.affixSummary(v.affixes)
+                : v.buffs.length ? v.buffs.map((x) => x.name + " x" + x.stacks).join(", ")
+                  : v.effects.length ? v.effects.map((x) => x.kind).join(", ")
+                    // A node read off its SCRIPT declares none of the three, and
+                    // the column must not say "nothing" beside what it reads as.
+                    : f.dim(v.readable ? "its script - no affix, effect or Status step in the row"
+                      : "no affix, no effect, no status"))];
+          })));
+      }
       console.log("");
     }
 
-    console.log(f.bold("RULES") + f.dim("   every one of them out of the data"));
+    // The rule is the client's (talents.mjs, "THE RULE"), and every number
+    // in it is the data's: counted here, at print time. What only a build
+    // with several trees, or with a release gate on a node, can show is said
+    // only where the data has it - on a one-tree build "more than one may be
+    // open" is no rule anyone can see, and build 25632706's client refused it.
+    // The sigil's line is the one that is not the client's: what it does is
+    // what the game showed, and part of it an assumption, and it says so.
+    const all = s.engine.cat.classes.flatMap((c) => T.treeFor(c.unit).nodes);
+    const caps = [...new Set(all.map((n) => T.maxPointsOf(n.skill)))].sort((a, b) => a - b);
+    const most = caps[caps.length - 1];
+    const severalTrees = s.engine.cat.classes.some((c) => T.treeFor(c.unit).trees.length > 1);
+    const gated = all.filter((n) => T.gateOf(n.skill).value != null).length;
+    console.log(f.bold("RULES") + f.dim("   the client's own, every number in them out of the data\n"
+      + "        (the DemonSigil line is not: it is what the game showed)"));
     console.log([
-      "  tier thresholds  " + T.thresholds.map((v, i) => "t" + i + "=" + v).join("  "),
-      "                   points needed AT LOWER TIERS in that branch, root included",
+      "  points           level - UnlockLevel_Talents + 1: " + T.pointsAt(s.level) + " at level " + s.level
+        + (Math.floor(s.level) === Math.floor(T.maxLevel) ? ", the cap" : ", " + T.pointsAtCap + " at the cap, " + T.maxLevel),
+      ...(severalTrees ? ["                   one pool, whatever tree they go in"] : []),
       "  unlock level     " + T.unlockLevel,
-      "  points at cap    " + T.defaultPointsAtCap + "   (observed - no constant declares the rate)",
-      "  points per node  1 or 2 - props.talent.maxPoints, and it is 2 on 48 of 88",
-      "  DemonSigil       grants one tier-4 talent outright: costs no point, and does",
-      "                   not count toward its branch thresholds",
+      "  tier thresholds  " + T.thresholds.map((v, i) => "t" + i + "=" + v).join("  "),
+      "                   points needed AT LOWER TIERS in that branch of the node's own",
+      "                   tree, root included",
+      ...(severalTrees
+        ? ["  trees            a tree opens with a point in its root, and more than one may",
+          "                   be open at once"]
+        : ["  tree             it opens with a point in its root"]),
+      ...(gated
+        ? ["  release gate     a node whose props.talent.feature the client's checkStatus",
+          "                   refuses cannot be taken (" + gated + " of " + all.length + " carry one)"]
+        : []),
+      "  points per node  " + caps.join(" or ") + " - props.talent.maxPoints, and it is " + most + " on "
+        + all.filter((n) => T.maxPointsOf(n.skill) === most).length + " of " + all.length,
+      "  DemonSigil       grants one tier-4 talent outright and costs no point - seen in",
+      "                   game, not read from the client; that it counts toward no branch",
+      "                   threshold is an assumption (no tier sits above 4 for it to open)",
     ].join("\n"));
 
     console.log("\n" + f.warn("WHY THIS IS MOSTLY STRUCTURE"));
-    const all = s.engine.cat.classes.flatMap((c) => T.treeFor(c.unit).nodes);
     const rd = all.filter((n) => T.readableValue(n.skill).readable);
     // Counted at print time, like the rune figures below. The sentence this
     // replaced carried a hand count ("72 of them DO ship an hscript body")
@@ -3095,7 +3151,7 @@ const commands = {
    * fast, comparable, and wearing no armour. This is the expensive sibling:
    * both weapon slots pinned per cell and EVERYTHING else searched for real -
    * every armour slot, the offhand, every enchant and gem socket, the arsenal
-   * skills, the sixteen talent points and the runes - so each pair gets the
+   * skills, the talent points the level gives and the runes - so each pair gets the
    * layout a player would actually wear with it. (A main, B arsenal) and
    * (B main, A arsenal) are different builds with different rotations, and
    * both are here.
@@ -3327,6 +3383,8 @@ const commands = {
       }) + '\n');
       console.log(f.bold('AUGMENTS'));
       console.log(f.augmentBlock(s.engine, k.res.loadout, { pinnedAug: new Set() }) + '\n');
+      for (const w of k.res.sigils?.withheld ?? []) console.log(f.dim(`  ${w.why}`));
+      if (k.res.sigils?.withheld?.length) console.log('');
       if (k.res.talentAlloc) {
         console.log(f.bold('TALENTS'));
         console.log(f.talentBlock(s.engine, k.res.loadout, k.res.talentAlloc, k.res.talentCoverage) + '\n');
@@ -4910,6 +4968,21 @@ const commands = {
     }
     for (const [u, d] of Object.entries(diff.talents ?? {})) {
       console.log(`  ${('talents '.padEnd(12))} ${u}: +${d.added.length} -${d.removed.length} ~${d.changed.length} moved`);
+    }
+    // The trees, beside the talents: one a build adds is news whatever the
+    // work list makes of it, and a tree no character can open yet routes to
+    // a note there.
+    for (const { unit, tree: t } of talentTreesAdded(diff, cdb)) {
+      console.log(`  ${'trees'.padEnd(12)} ${unit}: a new tree, ${t.name} (root ${t.root}, ${t.nodes.length} nodes) - `
+        + (t.gate.open === false ? `shut on this build (props.talent.feature ${t.gate.status})` : t.gate.open === null ? 'its release gate not judged' : 'open on this build'));
+    }
+    for (const [u, d] of Object.entries(diff.talentTrees ?? {})) {
+      if (d.removed.length || d.moved.length || d.gates.length) {
+        console.log(`  ${'trees'.padEnd(12)} ${u}: -${d.removed.length} removed, ${d.moved.length} node${d.moved.length === 1 ? '' : 's'} moved between trees, ${d.gates.length} release gate${d.gates.length === 1 ? '' : 's'} moved`);
+      }
+    }
+    if (diff.talentTreesUnknown) {
+      console.log(f.dim(`  ${'trees'.padEnd(12)} the talent trees are not in the stored fingerprint - recorded on --accept; until then a tree is new when its root is a new talent`));
     }
     if (diff.othersUnknown) {
       console.log(f.dim(`  ${'unread'.padEnd(12)} sheets nothing reads are not in the stored fingerprint - recorded on --accept`));
@@ -8010,7 +8083,6 @@ Common flags
                           allocation is checked against the real rules, so a
                           combination a character could not have is refused
   --talent-points <n>     talent points to spend  (default: the full allowance)
-  --talent-points <n>     points to spend in the tree (default: the full 16)
   --rarity-cap <r>        highest rarity a roll may reach (default: derived
                           per slot - see )
   --no-rarity-roll        pin every weapon to the rarity the CDB authors it at

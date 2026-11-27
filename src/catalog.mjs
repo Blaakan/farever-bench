@@ -281,6 +281,9 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
   // that list candidates cannot disagree about it.
   let includeUnreleasedMode = false;
   function setIncludeUnreleased(v) { includeUnreleasedMode = !!v; }
+  // ...and read back, by a search that withholds more than rows (optimize.mjs:
+  // a sigil whose node sits in a tree the client shuts).
+  const includesUnreleased = () => includeUnreleasedMode;
   let sourcesMemo = null;
   // `levelFiles` (buildCatalog's third argument): level files to judge in
   // place of the install's - a merchant a patch might add (buildSources).
@@ -1133,7 +1136,7 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
     canInfuse, whyNotInfusable, factionOrigin, infusionRank,
     infusionBonusPool, infusionBonus, infusionBonusActive, infusionSource,
     // Where things come from - see sources.mjs.
-    release, minInstanceLevel, maxInstanceLevel, sources, setIncludeUnreleased, withheld, sourceLabel,
+    release, minInstanceLevel, maxInstanceLevel, sources, setIncludeUnreleased, withheld, sourceLabel, includesUnreleased,
     /** Every stat-bearing row nothing in this install hands out, with why. */
     unreleasedItems: () => items.filter((it) => it.aptitudes.length || it.isAugment)
       .map((it) => ({ item: it, ...release(it) })).filter((x) => x.state === 'unreleased'),
