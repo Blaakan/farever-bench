@@ -6748,6 +6748,12 @@ function runFight(spec) {
     // the audit's entry on the give-backs names, so it is an upper estimate.
     giveBack: backs > 1 ? {
       fights: backs, sd: sd((x) => x.damage) / elapsed, se: sd((x) => x.damage) / elapsed / Math.sqrt(backs),
+      // (the same of the healing and the shielding, for a search on those)
+      seHeal: sd((x) => x.heal) / elapsed / Math.sqrt(backs), seShield: sd((x) => x.shield) / elapsed / Math.sqrt(backs),
+      // ...and each timeline's own, a second: two builds played at one count
+      // are dealt the same rolls timeline by timeline (`giveBackDie`), so a
+      // search can ask the error of their DIFFERENCE of the pairs.
+      series: totals.map((x) => ({ damage: x.damage / elapsed, heal: x.heal / elapsed, shield: x.shield / elapsed })),
       rolled: [...new Set([
         ...backsHeld.map((mu) => mu.host),
         ...backRiders.flatMap((d) => d.cooldownRiders.filter((r) => r.chance < 1).map((r) => r.from ?? d.status)),

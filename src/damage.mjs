@@ -7513,8 +7513,23 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'them: 0.21% printed on the Warrior at 512 against 0.13% measured. WHAT IT COSTS: a play of the ' +
            'fight a timeline, 1.4 to 1.9 ms on the Mage, Priest and Warrior builds and 12 to 21 ms on the ' +
            'Rogues at --lookahead 0, so one evaluation at 512 takes 0.7 to 1.1 s on the first (4 to 8 ' +
-           'times one fight) and 6.5 to 11.0 s on the Rogues (33 to 52 times); a search prices every ' +
-           'candidate over them. --fights <n> rolls every die for real.' },
+           'times one fight) and 6.5 to 11.0 s on the Rogues (33 to 52 times). THE SEARCH prices its ' +
+           'candidates over 8 timelines, two that 8 cannot tell apart (within four errors of their ' +
+           'difference, paired timeline by timeline) over 64 and then 512 (optimize.mjs ' +
+           'SEARCH_GIVE_BACK_FIGHTS), and its finalists over 512: the UI\'s 60 s Mage search took 1,997 s ' +
+           'and 55,730 evaluations, 11,483 of them priced again over 64 and 7,740 over 512, where pricing ' +
+           'every one over 512 would take about 6.7 hours (0.44 s an evaluation, 512 plays of 0.8 ms); it ' +
+           'lands the build the search through 8 and 512 alone lands, and on ' +
+           'finding 37\'s Warrior bar the fill pricing every one over 512 keeps. THE FINAL RANKING (finding ' +
+           '37): the 18 finalists of a Mage class search are two builds, which 4,000 rolled fights put 2.6 ' +
+           'apart (1,469.8 against 1,467.2, three of their errors); one timeline and 8 rank them the wrong ' +
+           'way round, by 28.6 and 13.1, and 64 and 512 the right way. Averaging the fight over its ' +
+           'lengths (190 to 210 s, finding 37\'s phases) is not more accurate: on the main- and off-hand ' +
+           'upgrade grids of the Mage, Warrior and Priest search builds the 200 s fight over 512 timelines ' +
+           'reads 0.04%, 0.13% and 0.04% off 4,000 rolled 200 s fights (root mean square) and the mean of ' +
+           'five lengths 0.20%, 0.53% and 0.12%, because the figure moves with the length; and no upgrade ' +
+           'step on those grids inverts at any count. So the figure and the ranking are one 200 s fight ' +
+           'over the timelines. --fights <n> rolls every die for real.' },
   ];
   // Whose figures the RATE entry quotes, said as the audit is built: they are
   // a count by tools/rate-ledger.mjs, recorded with the tree and install it was

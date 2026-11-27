@@ -13987,6 +13987,93 @@ if (on) try {
   ok('...and so does every envelope the UI writes', writers >= 1 && withCount === writers, `${withCount} of ${writers}`);
 } catch (e) { crashed(e); }
 
+// --- ...and what the search prices its candidates over -----------------------
+// The search prices each candidate over its own, smaller count of timelines
+// (optimize.mjs SEARCH_GIVE_BACK_FIGHTS) and a comparison that count cannot
+// settle over SETTLE_STEP times as many, and so on up to the engine's, so it
+// lands where pricing every candidate over the engine's count lands. The
+// case is the bar of finding 37: a Warrior on Wild
+// Whirlwind (GS_Nova, which hands itself time back on its crits) and Domination
+// (GA_Craft), whose fourth class slot one timeline decided by where its presses
+// fell. Only the class bar is free.
+group('the search prices what its own count of timelines cannot tell apart over the engine\'s, and keeps the bar pricing every fill there keeps');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const { SEARCH_GIVE_BACK_FIGHTS, SETTLE_STEP } = await import('../src/optimize.mjs');
+  ok('(the search prices a candidate over fewer timelines than the engine plays)', SEARCH_GIVE_BACK_FIGHTS < GIVE_BACK_FIGHTS, `${SEARCH_GIVE_BACK_FIGHTS} / ${GIVE_BACK_FIGHTS}`);
+  const eng = createEngine({ quiet: true, assume: { fps: 60 }, fight: { seconds: 200, lookahead: 8 } });
+  const target = eng.combat.foe('boss', 28);
+  const ALL = ['Warrior_Charge', 'Warrior_IgnorePain', 'Warrior_SurgingForce', 'Warrior_Berserk', 'Warrior_BattleShout'];
+  const make = (bar) => {
+    const l = emptyLoadout(eng.cat, 'Warrior', 28);
+    l.gear.Slot_Weapon1 = { item: 'GS_Nova', rarity: 'Legendary', stars: 5 };
+    l.gear.Slot_Weapon2 = { item: 'GA_Craft', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    l.skills.Slot_Weapon1 = ['GS_Nova_Skill1', 'GS_Nova_Skill2'];
+    l.skills.Slot_Weapon2 = ['GA_Craft_Skill2', 'GA_Craft_Passive'];
+    l.skills['class/ClassSkill'] = bar;
+    l.runes = { Warrior_Berserk: 'Warrior_Berserk_M1', Warrior_BattleShout: 'Warrior_BattleShout_M1', Warrior_SurgingForce: 'Warrior_SurgingForce_M3', Warrior_Rage_Strike: 'Warrior_RageStrike_M1', Warrior_Charge: 'Warrior_Charge_M1' };
+    l.talents = {
+      Warrior_Talent_InfusedWound: 1, Warrior_Hemorrhage: 1, Warrior_Talent_Sever: 1, Warrior_RashSoul: 1, Warrior_Talent_Zealous_Rage: 2, Warrior_Talent_Bruise: 1,
+      Warrior_Talent_Bloodletting: 2, Warrior_Talent_SurgeOfViolence: 1, Warrior_Talent_FightingSpirit: 1, Warrior_Talent_Infinite_Rage: 1, Warrior_Talent_Heavy_Handed: 2,
+      Warrior_Talent_SeasonedSoldier: 1, Warrior_ExposedEssence: 2,
+    };
+    return l;
+  };
+  const search = (searchGiveBackFights) => {
+    const L = make(ALL.slice(0, 4));
+    return optimize(eng, {
+      loadout: L, goal: 'dps', target, rank: 3, restarts: 1, searchGiveBackFights,
+      pinnedGear: new Set(eng.cat.combatSlots().map((s) => s.id)), pinnedAug: new Set(eng.socketsOf(L).map((s) => s.key)),
+      pinnedSkills: new Set(eng.plan.pools(L).map((p) => p.key).filter((k) => k !== 'class/ClassSkill')),
+      pinnedRunes: new Set(eng.talents.runePools(L).map((p) => p.skill)), pinnedTalents: true,
+      pinnedInfusion: new Set(eng.cat.combatSlots().map((s) => s.id)), infusions: [],
+    });
+  };
+  const left = (r) => ALL.find((id) => !r.loadout.skills['class/ClassSkill'].includes(id));
+  const quick = search(SEARCH_GIVE_BACK_FIGHTS), every = search(GIVE_BACK_FIGHTS);
+  ok('the search prices its candidates over its own count, and settles over the engine\'s what that cannot tell apart',
+    quick.timelines?.search === SEARCH_GIVE_BACK_FIGHTS && quick.timelines?.full === GIVE_BACK_FIGHTS && quick.timelines.settled > 0, JSON.stringify(quick.timelines));
+  // ...climbing through the counts between, SETTLE_STEP times as many a step.
+  const steps = [];
+  for (let k = SEARCH_GIVE_BACK_FIGHTS * SETTLE_STEP; k < GIVE_BACK_FIGHTS; k *= SETTLE_STEP) steps.push(k);
+  steps.push(GIVE_BACK_FIGHTS);
+  ok('...priced again only at the counts between, a step at a time',
+    Object.keys(quick.timelines?.raised ?? {}).every((k) => steps.includes(Number(k))) && steps.length > 1 && quick.timelines.raised[steps[0]] > 0,
+    `${JSON.stringify(quick.timelines?.raised)} of ${steps.join(', ')}`);
+  ok('...and keeps the bar, at the figure, that pricing every fill over the engine\'s count keeps',
+    left(quick) === left(every) && quick.score === every.score, `leaves out ${left(quick)} at ${quick.score} / ${left(every)} at ${every.score}`);
+  // THE FINAL RANKING is at the engine's count whatever settled on the way: a
+  // search with nothing left to choose compares nothing, so nothing on the way
+  // prices its one build over more than its own count, and the restart is
+  // still ranked - and its score kept - at the engine's, the figure the build
+  // prints.
+  {
+    const L = make(ALL.slice(0, 4));
+    const still = optimize(eng, {
+      loadout: L, goal: 'dps', target, rank: 3, restarts: 1, searchGiveBackFights: SEARCH_GIVE_BACK_FIGHTS,
+      pinnedGear: new Set(eng.cat.combatSlots().map((s) => s.id)), pinnedAug: new Set(eng.socketsOf(L).map((s) => s.key)),
+      pinnedSkills: new Set(eng.plan.pools(L).map((p) => p.key)),
+      pinnedRunes: new Set(eng.talents.runePools(L).map((p) => p.skill)), pinnedTalents: true,
+      pinnedInfusion: new Set(eng.cat.combatSlots().map((s) => s.id)), infusions: [],
+    });
+    ok('...and the final ranking is made over the engine\'s count: a search with nothing to choose keeps, for its one restart, the figure its build prints',
+      still.trace.length >= 1 && still.trace.every((t) => t.score === still.score) && still.scoreBeforeTalents === still.score
+        && still.timelines?.raised?.[GIVE_BACK_FIGHTS] >= 1,
+      `${JSON.stringify(still.trace.map((t) => t.score))} / ${still.scoreBeforeTalents} / ${still.score}; ${JSON.stringify(still.timelines)}`);
+  }
+  // ...where its own count alone would not have: priced over it, fill by
+  // fill, the best is another.
+  const price = (bar, giveBackFights) => eng.evaluate(make(bar), { target, rank: 3, goal: 'dps', giveBackFights }).throughput.dps;
+  const fills = ALL.map((out) => ALL.filter((id) => id !== out));
+  const bestAt = (K) => {
+    const xs = fills.map((bar) => price(bar, K));
+    return ALL[xs.indexOf(Math.max(...xs))];
+  };
+  ok(`(over ${SEARCH_GIVE_BACK_FIGHTS} timelines alone the best fill leaves out another skill)`, bestAt(SEARCH_GIVE_BACK_FIGHTS) !== left(every),
+    `${bestAt(SEARCH_GIVE_BACK_FIGHTS)} / ${left(every)}`);
+} catch (e) { crashed(e); }
+
 // --- ...and named on the fight line, with an engine or without ---------------
 // The sheet's fight line names each give-back the timelines rolled by its
 // skill's name, which it asks the engine for. A caller that prints a bare

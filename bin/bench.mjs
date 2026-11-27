@@ -2290,7 +2290,14 @@ const commands = {
     if (verbose) {
       console.log(f.dim(`${res.evaluations} distinct loadouts evaluated in ${((Date.now() - t0) / 1000).toFixed(1)}s ` +
         `over ${res.trace.length} seeds (${restarts} random, ${res.trace.length - restarts} themed by rating) - ` +
-        `best from ${typeof won === 'number' ? `restart ${won}` : `the ${won} set`}`));
+        `best from ${typeof won === 'number' ? `restart ${won}` : `the ${won} set`}` +
+        // ...and how many of them were priced again over more timelines, up
+        // to the engine's count, where fewer could not tell two apart
+        // (optimize.mjs SEARCH_GIVE_BACK_FIGHTS).
+        (Object.keys(res.timelines?.raised ?? {}).length
+          ? `; priced over ${res.timelines.search} timelines, and again over more where those could not tell two apart: `
+            + Object.entries(res.timelines.raised).map(([k, n]) => `${n} over ${k}`).join(', ')
+          : '')));
     }
     console.log('');
     console.log(f.gearBlock(s.engine, res.loadout, {
@@ -6655,8 +6662,10 @@ Common flags
                           evaluation of such a build takes 4 to 8 times as
                           long as at 1 (0.7 to 1.1 s: Mage, Priest, Warrior)
                           and a Rogue's 33 to 52 times (6.5 to 11 s), at
-                          --lookahead 0, and a search prices every candidate
-                          over them
+                          --lookahead 0. A search prices its candidates over
+                          8, two that 8 cannot tell apart over 64 and then
+                          512, and its finalists over 512: the UI's 60 s Mage
+                          search took 2,000 s, where all at 8 took 200 s
   --rotation-file <json>  play an AUTHORED rotation instead of the derived
                           order and the lookahead: the file bench rotation
                           --json writes, or a bare ["Skill_A", ...] priority

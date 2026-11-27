@@ -214,7 +214,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
   }
 
   /** Full evaluation: stat sheet, throughput, survivability, rotation lines. */
-  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth } = {}) {
+  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null } = {}) {
     checkTargetHealth(targetHealth);
     const cls = classOf(cat, loadout);
     const tgt = target ?? combat.foe('reference', loadout.level);
@@ -342,6 +342,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // A REPLAY prices the fight at the capture window's own length, so the
       // per-minute columns are commensurable with the recorded ones.
       ...(fight > 0 ? { fight } : {}),
+      // ...and the search prices its candidates over its own count of the
+      // timelines a give-back is rolled over (optimize.mjs, SEARCH_GIVE_BACK_FIGHTS).
+      ...(giveBackFights > 0 ? { giveBackFights } : {}),
       ...(chainFeeds ? { chainFeeds } : {}),
       // A fight in which the base-attack chain is never swung: what a
       // recorded window of isolated presses was (`bench verify` asks for it
@@ -2433,12 +2436,39 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       sps: ev.throughput.sps,
       ehp: ev.survivability.ehp,
     });
+    // ...and the standard error of each where the fight is the mean of its
+    // timelines (sim.mjs `giveBack`; 0 where it was played once, and for the
+    // effective HP, which no timeline moves) - what the search asks of two
+    // scores before it trusts their order (optimize.mjs, SETTLE_SE).
+    const errors = (ev) => {
+      const gb = ev.throughput.giveBack;
+      return { dps: gb?.se ?? 0, hps: gb?.seHeal ?? 0, sps: gb?.seShield ?? 0, ehp: 0 };
+    };
+    // ...and each metric timeline by timeline (sim.mjs `giveBack.series`),
+    // scaled to the metric's own figure, so that two scores dealt the same
+    // rolls can be held to the error of their difference; null where the
+    // fight was played once.
+    const FIELD = { dps: 'damage', hps: 'heal', sps: 'shield' };
+    const perTimeline = (ev) => {
+      const series = ev.throughput.giveBack?.series;
+      if (!series || series.length < 2) return null;
+      const m = metrics(ev);
+      const out = {};
+      for (const [k, f] of Object.entries(FIELD)) {
+        const mean = series.reduce((s, x) => s + x[f], 0) / series.length;
+        out[k] = series.map((x) => (mean > 0 ? x[f] * (m[k] / mean) : m[k]));
+      }
+      out.ehp = series.map(() => m.ehp);
+      return out;
+    };
     const w = weights && Object.keys(weights).length ? weights : null;
     if (!w && goal !== 'mixed') {
       return {
         metrics,
         score: (loadout) => metrics(evaluate(loadout, { target, rank, mix, goal, targetHealth }))[goal] ?? 0,
         scoreFrom: (ev) => metrics(ev)[goal] ?? 0,
+        seFrom: (ev) => errors(ev)[goal] ?? 0,
+        seriesFrom: (ev) => perTimeline(ev)?.[goal] ?? null,
       };
     }
     const blend = w ?? { dps: 1, ehp: 0.25 };
@@ -2457,6 +2487,21 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // its everything-counts criterion for these - see sim.mjs `goalWeights`.
       score: (loadout) => norm(metrics(evaluate(loadout, { target, rank, mix, goal: 'mixed', targetHealth }))),
       scoreFrom: (ev) => norm(metrics(ev)),
+      // The blend's error is at most the sum of its parts' (each weighed and
+      // normalised as the score is), whatever they share.
+      seFrom: (ev) => {
+        const e = errors(ev);
+        let s = 0;
+        for (const [k, wk] of Object.entries(blend)) {
+          const base = refM?.[k];
+          s += Math.abs(wk) * ((e[k] ?? 0) / (base && base > 0 ? base : 1));
+        }
+        return s;
+      },
+      seriesFrom: (ev) => {
+        const p = perTimeline(ev);
+        return p ? p.dps.map((_, i) => norm({ dps: p.dps[i], hps: p.hps[i], sps: p.sps[i], ehp: p.ehp[i] })) : null;
+      },
     };
   }
 
