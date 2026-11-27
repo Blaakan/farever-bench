@@ -24189,6 +24189,42 @@ if (on) try {
   ok('...and every citation stays in the record the gate reads', Object.keys(resolved).length === 5 && Object.keys(drift.modelCitations(resolved, report)).join() === 'applyDamage@1,Pool.take@10');
 } catch (e) { crashed(e); }
 
+// --- drift: what the pipeline leaves out of the code record, it names -----------
+// The citations left out were found by the file they sit in: any citation
+// whose every site was src/drift.mjs. Other work cites in that file too - a
+// talent rule, an acquisition reader - and a formula cited there alone would
+// have left the code record without a word, a later change to its class no
+// longer model work. They are named now: readClientLog's, and no other.
+group('drift: the citations left out of the code record are readClientLog\'s by name - a rule cited in src/drift.mjs alone under any other name enrols its class, and the names are exactly those its reading cites');
+if (on) try {
+  const code = { fnNames: new Map([
+    [1, 'ent.Unit.applyDamage'], [4, '$Main.get_steamBetaName'], [5, '$Main.getServerBranch'], [6, 'steam.$Api.getCurrentBetaName'],
+    [8, 'lib.$Network.setRealmId'], [11, 'ent.Hero.getTotalTalentPoints'], [12, 'ent.Hero.checkTalentsValidity'],
+  ]) };
+  const rec = (qualified, findex) => ({ findex, qualified, ops: 3, shape: 'x' });
+  const site = (name, cached, files) => ({ name, cached, in: files });
+  // readClientLog's, cited in src/drift.mjs alone; a talent rule cited there
+  // alone as well; one of readClientLog's names the model cites elsewhere too.
+  const resolved = { 'applyDamage@1': rec('ent.Unit.applyDamage', 1), '$Main.get_steamBetaName@4': rec('$Main.get_steamBetaName', 4), 'steam.$Api.getCurrentBetaName@6': rec('steam.$Api.getCurrentBetaName', 6),
+    'lib.$Network.setRealmId@8': rec('lib.$Network.setRealmId', 8), 'Hero.getTotalTalentPoints@11': rec('ent.Hero.getTotalTalentPoints', 11) };
+  const report = [site('applyDamage', 1, ['src/damage.mjs']), site('$Main.get_steamBetaName', 4, ['src/drift.mjs']), site('steam.$Api.getCurrentBetaName', 6, ['src/drift.mjs']),
+    site('lib.$Network.setRealmId', 8, ['src/drift.mjs']), site('Hero.getTotalTalentPoints', 11, ['src/drift.mjs'])];
+  const kept = drift.modelCitations(resolved, report);
+  const model = drift.classesOf(code, kept);
+  ok('a rule src/drift.mjs alone cites under a name that is not readClientLog\'s stays in the code record, its class enrolled; readClientLog\'s are still left out',
+    'Hero.getTotalTalentPoints@11' in kept && 'ent.Hero' in model.methods && !('$Main' in model.methods) && !('lib.$Network' in model.methods) && !model.packages.includes('steam'),
+    JSON.stringify({ kept: Object.keys(kept), packages: model.packages, classes: Object.keys(model.methods) }));
+  const elsewhere = drift.modelCitations({ ...resolved, '$Main.getServerBranch@5': rec('$Main.getServerBranch', 5) }, [...report, site('$Main.getServerBranch', 5, ['src/drift.mjs', 'src/loot.mjs'])]);
+  ok('...and one of its names the model cites elsewhere too keeps its own', '$Main.getServerBranch@5' in elsewhere && '$Main' in drift.classesOf(code, elsewhere).methods, Object.keys(elsewhere).join());
+  // The names are what readClientLog's comment cites, no more and no fewer.
+  const text = readFileSync(new URL('../src/drift.mjs', import.meta.url), 'utf8');
+  const block = text.slice(text.indexOf('// What the game wrote at its last launch.'), text.indexOf('export const CLIENT_LOG_CITES'));
+  const cited = [...new Set([...block.matchAll(/([A-Za-z_$][\w$]*(?:\.[\w$]+)*)@\d+/g)].map((m) => m[1]))].sort();
+  ok('the names left out are exactly the ones readClientLog\'s reading cites, and the list cannot be changed at run time',
+    block.length > 0 && cited.length > 0 && JSON.stringify(cited) === JSON.stringify([...drift.CLIENT_LOG_CITES].sort()) && Object.isFrozen(drift.CLIENT_LOG_CITES),
+    `${cited.join()} / ${drift.CLIENT_LOG_CITES?.join()}`);
+} catch (e) { crashed(e); }
+
 // --- drift: an acceptance keeps the rows it replaces --------------------------------
 // Each --accept overwrote .cache/accepted-rows.json.gz, and with it the only copy
 // of the previous build's rows: build 25959898 has no custody copy, so once its

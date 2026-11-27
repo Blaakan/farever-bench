@@ -384,18 +384,23 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
   return out;
 }
 
-// THE CITATIONS THE MODEL STANDS ON, for classesOf: every one but those that
-// this file states and nothing else does. src/drift.mjs is the patch-day
-// pipeline, and what it cites is the client's own machinery - how game.log's
-// branch and realm lines are written (readClientLog) - the provenance of a
-// reading, not a formula. Counted, they made $Main, lib.$Network and
-// steam.$Api classes the model cites and put the lib and steam packages in
-// the record, so every change to their method sets would have come back as a
-// code-class-changed model item. They are still citations: the gate resolves
-// them, and the fingerprint records them.
+// THE CITATIONS THE MODEL STANDS ON, for classesOf: every one but the
+// patch-day pipeline's own reading of the client's machinery - how game.log's
+// branch and realm lines are written (readClientLog, CLIENT_LOG_CITES) - the
+// provenance of a reading, not a formula. Counted, they made $Main,
+// lib.$Network and steam.$Api classes the model cites and put the lib and
+// steam packages in the record, so every change to their method sets would
+// have come back as a code-class-changed model item. They are still
+// citations: the gate resolves them, and the fingerprint records them. Left
+// out by name, and only where src/drift.mjs alone cites them - never by the
+// file they sit in: other work cites in this file too (a talent rule, an
+// acquisition reader), and a citation it adds is the model's like any other,
+// as is one of these that the model cites elsewhere.
 const PIPELINE_SOURCE = 'src/drift.mjs';
 export function modelCitations(resolved, report) {
-  const own = new Set((report ?? []).filter((c) => Array.isArray(c.in) && c.in.length && c.in.every((f) => f === PIPELINE_SOURCE)).map((c) => `${c.name}@${c.cached}`));
+  const provenance = new Set(CLIENT_LOG_CITES);
+  const own = new Set((report ?? []).filter((c) => provenance.has(c.name) && Array.isArray(c.in) && c.in.length && c.in.every((f) => f === PIPELINE_SOURCE))
+    .map((c) => `${c.name}@${c.cached}`));
   return Object.fromEntries(Object.entries(resolved ?? {}).filter(([k]) => !own.has(k)));
 }
 
@@ -3390,6 +3395,12 @@ const short12 = (sha) => (sha ? String(sha).slice(0, 12) : 'n/a');
 // module writes ("[dd/mm/yy hh:mm:ss]", its time of day), the stamps between
 // the first and the last agreeing with those clocks to two seconds. Otherwise
 // `started` is null and `noStart` says why: nothing is placed in that launch.
+//
+// THE CITATIONS ABOVE, by the name each is written under: the provenance of
+// this reading, which modelCitations keeps out of the code record. A citation
+// added to this reading is added here too; one left off is counted as the
+// model's - more work, never less.
+export const CLIENT_LOG_CITES = Object.freeze(['$Main.get_steamBetaName', 'steam.$Api.getCurrentBetaName', '$String.__add__', '$Main.get_branchName', '$Main.getServerBranch', 'lib.$Network.setRealmId']);
 const CLIENT_LOG_HEAD = 4 * 1024 * 1024;
 const CLIENT_STAMP = /^\[GAME\][ \t]+(\d+(?:\.\d+)?)[ \t]/gm;
 const CLIENT_CLOCK = /^\[GAME\][ \t]+(\d+(?:\.\d+)?)[ \t].*\[MPMAN\] \[(\d\d)\/(\d\d)\/(\d\d) (\d\d):(\d\d):(\d\d)\]/gm;
