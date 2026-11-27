@@ -6279,16 +6279,21 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // two statements in either order: one X spent, `consumeStatus(<owner>,
     // X)` with its count of one written or left out (consumeStatus@7108 ops
     // 0-1), and one step played, its target and position written or left out
-    // (SkillScript.playStep@7059). The owner by any of its names. A recast
-    // that spends a charge in a loop read any other way is said by the same
-    // ONE assumption, the loop named among what it lacks - read in one text
-    // shape, `wait`, a spend's count left out or `playStep(Steps.Shoot,
-    // null)` dropped the bank and the sentence both, in silence.
+    // (SkillScript.playStep@7059). The owner by any of its names. A spend
+    // through the owner's own method, `owner.consumeStatus(X)`, is not that
+    // function, and what it spends is not read, with a count or without one.
+    // A recast that spends a charge in a loop read any other way is said by
+    // the same ONE assumption, the loop named among what it lacks, and a
+    // statement of a turn that is neither the spend nor the step by its text
+    // - read in one text shape, `wait`, a spend's count left out or
+    // `playStep(Steps.Shoot, null)` dropped the bank and the sentence both, in
+    // silence.
     // Takes the recast's script stripped of comments and whitespace (`rb`)
     // and as written (`live`, for its own names of a row). Returns `{ name,
     // step }` - the charge as the script names it and the step a turn plays -
     // or `{ name, unread }` saying what is not read, or null where the recast
-    // spends no status at all (not this shape).
+    // spends no status through `consumeStatus` on the owner (the parent then
+    // says whether the row is this shape: see below).
     const recastLoopOf = (rb, live) => {
       const SELF = `(?:${SELF_ALT})`;
       const spent = [...rb.matchAll(new RegExp(`${selfCall('consumeStatus')}(?:Skill\\.)?(\\w+)`, 'g'))]
@@ -6320,12 +6325,26 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const stmts = splitTop(turn[1], ';').filter(Boolean);
         const sp = stmts.map((x) => SPEND.exec(x) ?? SPEND_OWN.exec(x));
         const si = sp.findIndex(Boolean), pi = stmts.findIndex((x) => PLAY.test(x));
-        if (stmts.length !== 2 || si < 0 || pi < 0) { miss(name, `a turn is ${stmts.length} statement${stmts.length === 1 ? '' : 's'}, not one spend and one step played`); continue; }
+        if (stmts.length !== 2) { miss(name, `a turn is ${stmts.length} statement${stmts.length === 1 ? '' : 's'}, not one spend and one step played`); continue; }
+        // (Two statements, and not one spend and one step played: the one
+        // this does not read is named by its text - a spend or a shot through
+        // a helper of the script's own is not "a turn is 2 statements".)
+        if (si < 0 || pi < 0) {
+          const odd = stmts.filter((x, k) => !sp[k] && !PLAY.test(x)).map((x) => `\`${x}\``);
+          miss(name, !odd.length ? (si < 0 ? 'both of a turn\'s statements play a step, and neither spends one'
+            : 'both of a turn\'s statements spend, and neither plays a step')
+            : odd.length === 2 ? `this reader reads neither of a turn's two statements, ${odd.join(' and ')}, as a spend or a step played`
+              : si < 0 ? `a turn plays its step beside ${odd[0]}, which this reader does not read as a spend`
+                : `a turn spends \`${sp[si][1]}\` beside ${odd[0]}, which this reader does not read as a step played`);
+          continue;
+        }
         if (aliasOf(live, sp[si][1]) !== aliasOf(live, name)) { miss(name, `a turn spends \`${sp[si][1]}\`, not the charge it counts`); continue; }
         const own = !SPEND.test(stmts[si]);
-        if (sp[si][2] != null && (own || sp[si][2] !== '1')) {
-          miss(name, own ? `a turn spends it through the owner's own method with \`${sp[si][2]}\`, an argument this reader does not read as a count`
-            : `a turn spends it with \`${sp[si][2]}\`, a count this reader does not take`);
+        if (own || (sp[si][2] != null && sp[si][2] !== '1')) {
+          miss(name, !own ? `a turn spends it with \`${sp[si][2]}\`, a count this reader does not take`
+            : sp[si][2] != null ? `a turn spends it through the owner's own method with \`${sp[si][2]}\`, an argument this reader does not read as a count`
+              : 'a turn spends it through the owner\'s own method with no count, and what that spends is not read (the script\'s own '
+                + 'consumeStatus takes a count left out as one, SkillScript.consumeStatus@7108 ops 0-1; the method is not that function)');
           continue;
         }
         return { name, step: PLAY.exec(stmts[pi])[1] };
@@ -6343,22 +6362,33 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // still has its space), the owner by any of its names.
       const strip = (id) => inlineReturnHelpers(liveScript(skills.get(id)?.script ?? '')
         .replace(new RegExp(`(?<![\\w.?])(${SELF_ALT})\\s*\\??\\.\\s*getStatusCount\\s*\\(`, 'g'), 'getStatusCount($1,').replace(/\s+/g, ''));
-      const loop = recastLoopOf(strip(t.prof.id), liveScript(skills.get(t.prof.id)?.script ?? ''));
-      if (!loop) continue;
+      const recLive = liveScript(skills.get(t.prof.id)?.script ?? '');
+      let loop = recastLoopOf(strip(t.prof.id), recLive);
       const pb = strip(t.rule.parent);
       const src = new RegExp(`(?<![\\w.])(?:${SELF_ALT})\\??\\.getSkill\\(Skill\\.(\\w+)\\)`).exec(pb)?.[1] ?? null;
       const most = Number(/if\(\w+>=(\d+)\)\{break;\}/.exec(pb)?.[1]);
       const srcRow = src ? skills.get(src) : null;
       const objStep = (srcRow?.steps ?? []).find((x) => (stepTypeNames[x.type ?? -1] ?? '') === 'SkillObject');
+      // The shape is the PARENT's: one that gathers another skill's objects
+      // into charges. A recast that spends no status through `consumeStatus`
+      // on the owner is then said by the ONE assumption below, the spend named
+      // as not read - spent another way (`removeStatus`, a call of its own),
+      // its bank and the sentence both went, the recast priced at one in
+      // silence. The charge is the one it counts, where it counts a status.
+      if (!src || !objStep) continue;
+      if (!loop) {
+        const counted = [...strip(t.prof.id).matchAll(new RegExp(`getStatusCount\\((?:${SELF_ALT}),(?:Skill\\.)?(\\w+)\\)`, 'g'))]
+          .map((m) => m[1]).find((n) => skills.get(aliasOf(recLive, n))?.props?.status) ?? null;
+        loop = { name: counted, spends: false, unread: 'it spends no status through `consumeStatus` on the owner, the one spend of a charge this reader reads' };
+      }
       // The charge by the script's own name for it (`var Charge = Skill.X;`,
       // the style Aquatic Embrace keeps its Orb in): the row it names, and
       // never the local printed as a game noun.
-      const charge = aliasOf(liveScript(skills.get(t.prof.id)?.script ?? ''), loop.name);
-      const chargeName = skills.get(charge)?.texts?.name ?? (skills.get(charge) ? charge : `\`${loop.name}\``);
+      const charge = loop.name == null ? null : aliasOf(recLive, loop.name);
+      const chargeName = charge == null ? 'charge' : skills.get(charge)?.texts?.name ?? (skills.get(charge) ? charge : `\`${loop.name}\``);
       const parentName = skills.get(t.rule.parent)?.texts?.name ?? t.rule.parent;
       const srcName = srcRow?.texts?.name ?? src;
       const held = !!src && active.some((a) => (a.via ?? a.prof.id) === src);
-      if (!src || !objStep) continue;
       // (Where the throws are not read, "nothing to throw" is not read either:
       // the line below says what it lacks, this among it.)
       if (!held && !loop.unread) {
@@ -6445,7 +6475,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         unread.push(`${finWord}'s script adds ${tideWord} where this reader does not read it (it reads one add on every first hit)`);
       }
       const prow = skills.get(t.rule.parent);
-      const ret = (prow?.steps ?? []).find((x) => x.id && x.props?.status?.ref === charge);
+      const ret = charge == null ? null : (prow?.steps ?? []).find((x) => x.id && x.props?.status?.ref === charge);
       const tideCap = tideId ? maxStacksOf(tideId, rank) : NaN;
       if (spawn && spawn[4] === objStep.id && skills.get(tideId) && Number.isFinite(tideCap) && Number.isFinite(most) && most > 0
         && ret && pb.includes(`playStep(Steps.${ret.id}`) && Number(objStep.duration) > 0 && !unread.length && !loop.unread) {
@@ -6539,7 +6569,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           + `step - are written in a shape this reader does not follow: ${loop.unread}`);
         if (!held) missed.push(`${srcName} is not in this build`);
       }
-      if (!skills.get(charge)) missed.push(`the charge ${t.prof.name} counts and spends (\`${loop.name}\`) is not a row this reader resolves`);
+      if (charge == null) missed.push(`${t.prof.name} counts no status this reader reads as its charge`);
+      else if (!skills.get(charge)) missed.push(`the charge ${t.prof.name} counts and spends (\`${loop.name}\`) is not a row this reader resolves`);
       if (!spawn) {
         missed.push(`${srcName}'s spawn - one object for each stack of its counter it spends, and a literal more - is written in a shape `
           + 'this reader does not follow');
@@ -6547,13 +6578,16 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       else if (!skills.get(tideId)) missed.push(`the counter ${srcName} spends (\`${spawn[2]}\`) is not a row this reader resolves`);
       else if (!Number.isFinite(tideCap)) missed.push(`${tideWord}'s cap is not read`);
       if (!(Number.isFinite(most) && most > 0)) missed.push(`${parentName}'s gather stops at no literal count this reader reads (\`if (<i> >= <n>) break;\`)`);
-      if (!ret) missed.push(`${parentName} has no step that hands you ${chargeName} (a Status step of it) for each object it pulls in`);
+      if (!ret) { if (charge != null) missed.push(`${parentName} has no step that hands you ${chargeName} (a Status step of it) for each object it pulls in`); }
       else if (!pb.includes(`playStep(Steps.${ret.id}`)) missed.push(`${parentName}'s script does not play its ${ret.id} step, the one that hands you ${chargeName}`);
       if (!(Number(objStep.duration) > 0)) missed.push(`${srcName}'s object step states no duration`);
       unmodelled.push({
         id: t.prof.id, name: t.prof.name, kind: 'assumption',
-        why: `${t.prof.name} (the recast) ${loop.unread ? 'spends the' : 'throws one projectile for every'} ${chargeName} it holds and is priced at ONE per `
-          + `${parentName}. ${parentName} gets them by pulling in what ${srcName} left on the ground`
+        why: `${t.prof.name} (the recast) `
+          + (!loop.unread ? `throws one projectile for every ${chargeName} it holds and is priced at ONE per ${parentName}`
+            : loop.spends === false ? `is priced at ONE per ${parentName}, whatever ${chargeName} it holds`
+              : `spends the ${chargeName} it holds and is priced at ONE per ${parentName}`)
+          + `. ${parentName} gets them by pulling in what ${srcName} left on the ground`
           + (Number.isFinite(most) && most > 0 ? ` - ${most} at most` : '')
           + (Number(objStep.duration) > 0 ? `, each lying there ${Number(objStep.duration)}s` : '')
           + ' - and how many that is at each press is a count this fight '

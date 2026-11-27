@@ -11723,6 +11723,62 @@ if (on) try {
       && !handBack.said.some((w) => /does not keep/.test(w)) && !unread.test(handBack.text), JSON.stringify({ sb: handBack.sb ?? null, said: handBack.said }));
 } catch (e) { crashed(e); }
 
+// The recast's spend or shot in a spelling the loop's reader does not take is
+// named by what it is, on the same ONE line: a recast that spends no status
+// through consumeStatus (`removeStatus`) lost the bank and the line both in
+// silence, the recast priced at one; a spend or a shot through a helper of the
+// script's own was said as "a turn is 2 statements, not one spend and one step
+// played", which the turn is; and the owner's own method with no count was
+// read as a spend of one, a default nothing read gives that method (the
+// script's own consumeStatus takes a count left out as one,
+// SkillScript.consumeStatus@7108 ops 0-1).
+group('Expulse\'s recast spending or throwing in a spelling not read names that spelling on the ONE line, never a bank or a silence');
+if (on) try {
+  const REC = 'Book_WaterOrbs_Skill2_Recast';
+  const read = (rw = {}) => {
+    const e = createEngine({ quiet: true });
+    for (const [id, f] of Object.entries(rw)) {
+      const r = e.cdb.byId('skill').get(id);
+      const after = f(r.script);
+      if (after === r.script) throw new Error(`fixture: the rewrite of ${id} did not apply`);
+      r.script = after;
+    }
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const ev = e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 });
+    const said = (rot.unmodelled ?? []).filter((u) => u.id === REC).map((u) => u.why);
+    return { sb: rot.sphereBank, said, text: [...said, ev.throughput.lines.find((x) => x.id === REC)?.why ?? ''].join(' | '), dps: ev.throughput.dps };
+  };
+  const unread = /\b(?:nulls?|NaN|undefined)\b/;
+  const base = read();
+  const SPEND = /consumeStatus\s*\(\s*owner\s*,\s*(Skill\.Book_WaterOrbs_Orb_Charge)\s*,\s*1\s*\)\s*;/;
+  const SHOT = /playStep\s*\(\s*Steps\.(\w+)\s*\)\s*;/;
+  ok('premise: the bank is built, and the recast spends its charge with consumeStatus on owner and plays one step a turn',
+    !!base.sb && SPEND.test(createEngine({ quiet: true }).cdb.byId('skill').get(REC)?.script ?? '')
+      && SHOT.test(createEngine({ quiet: true }).cdb.byId('skill').get(REC)?.script ?? ''), JSON.stringify(base.sb && { every: base.sb.every }));
+  // The function's form on another of the owner's names is the same spend.
+  {
+    const r = read({ [REC]: (s) => s.replace(SPEND, 'consumeStatus(ownerHero, $1, 1);') });
+    ok('the spend on ownerHero, the function\'s own form: the bank reads the same, at the same dps',
+      r.sb?.every === base.sb?.every && r.sb?.combo?.amount === base.sb?.combo?.amount && Math.abs(r.dps - base.dps) < 1e-9 && !unread.test(r.text),
+      JSON.stringify({ sb: r.sb && { every: r.sb.every }, dps: [r.dps, base.dps] }));
+  }
+  const named = {
+    'the spend written as removeStatus (no consumeStatus at all)': [{ [REC]: (s) => s.replace(SPEND, 'removeStatus(owner, $1, 1);') }, 'spends no status through `consumeStatus`'],
+    'the spend through a helper of the script\'s own': [{ [REC]: (s) => `${s.replace(SPEND, 'spendOne();')}\nfunction spendOne() {\n\tconsumeStatus(owner, Skill.Book_WaterOrbs_Orb_Charge, 1);\n}\n` }, '`spendOne()`, which this reader does not read as a spend'],
+    'the shot through a helper of the script\'s own': [{ [REC]: (s) => `${s.replace(SHOT, 'shootOne();')}\nfunction shootOne() {\n\tplayStep(Steps.Shoot);\n}\n` }, '`shootOne()`, which this reader does not read as a step played'],
+    'the spend through the owner\'s own method, with no count': [{ [REC]: (s) => s.replace(SPEND, 'owner.consumeStatus($1);') }, 'through the owner\'s own method with no count'],
+  };
+  for (const [what, [rw, detail]] of Object.entries(named)) {
+    const r = read(rw);
+    ok(`${what}: no bank, and the recast's ONE line names it - never "a turn is 2 statements"`, !r.sb
+      && r.said.some((w) => /priced at ONE/.test(w) && /the recast's throws .* are written in a shape this reader does not follow/.test(w) && w.includes(detail))
+      && !r.said.some((w) => /a turn is 2 statements/.test(w)) && !unread.test(r.text), JSON.stringify({ sb: r.sb ?? null, said: r.said }));
+  }
+} catch (e) { crashed(e); }
+
 // --- the recast is a press of its own ------------------------------------------
 // Expulse's recast enters the Skill state like any use, and the fight billed it
 // nothing. On the 2026-10-13 rows (build 25782799, whose row authored 0.35 s)
