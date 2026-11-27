@@ -13016,6 +13016,60 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- the bar's gate handed to a function of the Finisher's own --------------------
+// Combo Ruler's test written in a function of the script's own - `if
+// (ruled())` beside `function ruled() { return hasMastery(...); }`, the move
+// build 25959898 made for Expulse's count - was no condition at all to the
+// gate reader: the sixth point under every rune, and nothing said. A
+// function whose whole body is one `return` is put back where it is called;
+// one that cannot be counts nothing and is named by its call.
+group('the Combo Point bar\'s gate handed to a function of the script\'s own is read put back, and one that cannot be is named by its call');
+if (on) try {
+  const FIN = 'Rogue_Sig_Finisher';
+  const CHECK = /function checkComboPoints\(\) \{[\s\S]*?\n\}\n/;
+  const ref = createEngine({ quiet: true });
+  const runes = (ref.cdb.byId('skill').get(FIN)?.mastery ?? []).map((m) => m.id);
+  const bars = (e) => [null, [], ...runes.map((r) => [r])].map((r) => e.plan.comboPointCapOf(r && new Set(r)));
+  const want = JSON.stringify(bars(ref));
+  const bare0 = ref.plan.comboPointCapOf(new Set());
+  const ruler = runes.find((r) => ref.plan.comboPointCapOf(new Set([r])) > bare0);
+  ok('premise: one rune raises the bar, and checkComboPoints puts the State on', !!ruler && CHECK.test(ref.cdb.byId('skill').get(FIN).script), want);
+  const handed = (ruled, check) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(FIN);
+    const before = row.script;
+    row.script = before.replace(CHECK, `${ruled}\n\n${check}`.replace(/RULER/g, ruler));
+    ok('(the fixture handed the rune test to ruled())', row.script !== before && /\bruled\(\)/.test(row.script));
+    return e;
+  };
+  const OPEN = 'function checkComboPoints() {\n\tif (ruled()) {\n\t\tif (!hasStatus(owner, comboPoint)) {\n\t\t\taddStatus(owner, comboPoint);\n\t\t}\n\t} else {\n\t\tif (hasStatus(owner, comboPoint)) {\n\t\t\tremoveStatus(owner, comboPoint);\n\t\t}\n\t}\n}\n';
+  const WAY_OUT = 'function checkComboPoints() {\n\tif (!ruled()) {\n\t\tremoveStatus(owner, comboPoint);\n\t\treturn;\n\t}\n\tif (!hasStatus(owner, comboPoint)) addStatus(owner, comboPoint);\n}\n';
+  const ONE_RETURN = 'function ruled() {\n\treturn hasMastery(Mastery.RULER);\n}';
+  const TWO_STATEMENTS = 'function ruled() {\n\tvar on = hasMastery(Mastery.RULER);\n\treturn on;\n}';
+  const rogueOf = (e, rune) => {
+    const l = emptyLoadout(e.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    l.runes = { [FIN]: rune };
+    return l;
+  };
+  const barSaid = (e, rune) => e.plan.resolve(rogueOf(e, rune), 3).unmodelled.filter((u) => u.id === FIN && /bar/.test(u.why ?? ''));
+  for (const [what, check] of [['the State behind it', OPEN], ['a braced way out on its absence', WAY_OUT]]) {
+    const e = handed(ONE_RETURN, check);
+    ok(`a function that returns the rune test, ${what}: the bar under every rune is as on the row`, JSON.stringify(bars(e)) === want,
+      `${JSON.stringify(bars(e))} against ${want}`);
+    const said = runes.flatMap((r) => barSaid(e, r));
+    ok(`...and nothing is said of the bar (${what})`, !said.length, JSON.stringify(said.map((u) => u.why)));
+  }
+  for (const [what, check] of [['the State behind it', OPEN], ['a braced way out on its absence', WAY_OUT]]) {
+    const e = handed(TWO_STATEMENTS, check);
+    ok(`a function that cannot be put back, ${what}: no sixth point under any rune`, bars(e).slice(1).every((b) => b === bare0), JSON.stringify(bars(e)));
+    const said = barSaid(e, ruler);
+    ok(`...and a build with the rune is told the bar is priced without it, by the call (${what})`,
+      said.length === 1 && /ruled\(\)/.test(said[0].why), JSON.stringify(said.map((u) => u.why)));
+  }
+} catch (e) { crashed(e); }
+
 // Finality's critical lane was keyed on the literal rune id and amount
 // ('Rogue_Finisher_M1', 1), not on what Rogue_ComboPoints' tryGetComboPoint
 // asks hasGlobalMastery for.
@@ -13521,6 +13575,53 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- a feeder's rank test handed to a function of its own ---------------------------
+// Scorching Embers feeds Flame Bomb from rank 3. With that test written in a
+// function of the script's own (`if( ranked() && checkProba(vars.chance) )`),
+// the feeder read it as no test at all and fed the counter at rank 1. A
+// function whose whole body is one `return` is put back where it is called;
+// one that cannot be feeds nothing and is named by its call.
+group('a counter\'s feeder whose rank test is handed to a function of its own is read put back, and one that cannot be is named: Scorching Embers');
+if (on) try {
+  const FEED = 'Staff_Craft_C';
+  const GUARD = /if\(\s*rank >= 3 && checkProba\(vars\.chance\)\s*\)/;
+  const handed = (fn) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(FEED);
+    const before = row.script;
+    row.script = before.replace(GUARD, 'if( ranked() && checkProba(vars.chance) )') + `\n${fn}\n`;
+    ok('(the fixture handed the rank test to ranked())', /ranked\(\) &&/.test(row.script) && GUARD.test(before));
+    return e;
+  };
+  const fedAt = (e, rank) => e.plan.magicCountersOf(e.cdb.lines('skill').map((s) => s.id), { rank })[0];
+  const feeds = (e, rank) => JSON.stringify((fedAt(e, rank)?.feeders ?? []).filter((f) => f.id === FEED));
+  const mage = (e) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Staff_Craft', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const ref = createEngine({ quiet: true });
+  ok('premise: Scorching Embers feeds the counter at rank 3 and not below', feeds(ref, 1) === '[]' && feeds(ref, 3) !== '[]',
+    `${feeds(ref, 1)} | ${feeds(ref, 3)}`);
+  {
+    const e = handed('function ranked() {\n\treturn rank >= 3;\n}');
+    ok('a function that returns the rank test: the feeder at every rank is as on the row, and nothing is named',
+      [1, 2, 3].every((r) => feeds(e, r) === feeds(ref, r) && !fedAt(e, r)?.misses), JSON.stringify([1, 2, 3].map((r) => fedAt(e, r))));
+    const dps = (x) => x.evaluate(mage(x), { target: x.combat.foe('boss', 25), rank: 1 }).throughput.dps;
+    const a = dps(ref), b = dps(e);
+    ok('...and the fight at rank 1 prices the same', Math.abs(a - b) < 1e-9, `${a} / ${b}`);
+  }
+  {
+    const e = handed('function ranked() {\n\tif (rank < 3) return false;\n\treturn true;\n}');
+    ok('a function that cannot be put back: the feeder feeds nothing at any rank', [1, 2, 3].every((r) => feeds(e, r) === '[]'),
+      JSON.stringify([1, 2, 3].map((r) => fedAt(e, r)?.feeders)));
+    const said = e.plan.resolve(mage(e), 3).unmodelled.filter((u) => u.id === FEED);
+    ok('...and is named under the feeder, by the call', said.length === 1 && /ranked\(\)/.test(said[0].why) && /not in the number/.test(said[0].why),
+      JSON.stringify(said.map((u) => u.why)));
+  }
+} catch (e) { crashed(e); }
+
 // --- the Mage chain is Chaincast's, and High Voltage only rides it -----------
 // On build 25782799 the whole chain economy vanished behind ONE token: the
 // crit register's consumer was respelled `skill.baseSkill.isFinalAttack()` ->
@@ -14019,6 +14120,121 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- a roll handed to a function of the script's own ------------------------------
+// The game writes one-return functions in these very scripts (the Finisher's
+// getCp, Expulse's getOrbCount). A roll written in one - `if (lucky())`
+// beside `function lucky() { return checkProba(vars.chance); }` - left no
+// roll in front of the call, and every reader that did not put such a
+// function back priced it at 100%: Nimble Fingers on every swing, a bee for
+// every damage instance, a Flame Bomb stack on every fireball, Cosmic
+// Singularity's twin never handed out. Put back, it is the roll it returns;
+// one that cannot be put back is refused and named by its call.
+group('a roll handed to a function of the script\'s own reads as the roll it returns, and one that cannot be put back is named by its call');
+if (on) try {
+  const NF = 'Mage_Talent_NimbleFingers', MB = 'GM_MassGrab_Passive', SE = 'Staff_Craft_C', ME = 'Mage_MysticEmpowerment';
+  const ONE = (arg) => `function lucky() {\n\treturn checkProba(${arg});\n}`;
+  const TWO = (arg) => `function lucky() {\n\tvar p = ${arg};\n\treturn checkProba(p);\n}`;
+  const SITES = {
+    [NF]: ['if (checkProba(vars.chance)) {', 'if (lucky()) {', 'vars.chance'],
+    [MB]: ['if (checkProba(vars.chance)) {', 'if (lucky()) {', 'vars.chance'],
+    [SE]: ['rank >= 3 && checkProba(vars.chance)', 'rank >= 3 && lucky()', 'vars.chance'],
+    [ME]: ['if (checkProba(0.5))', 'if (lucky())', '0.5'],
+  };
+  const handed = (id, fn) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(id);
+    const [from, to, arg] = SITES[id];
+    const before = row.script;
+    row.script = before.replace(from, to) + `\n${fn(arg)}\n`;
+    ok(`(the fixture handed ${id}'s roll to lucky())`, before.includes(from) && row.script.includes(to));
+    return e;
+  };
+  const ref = createEngine({ quiet: true });
+  const at = (e, l) => e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps;
+  // Nimble Fingers: the time off every weapon skill.
+  {
+    const mage = (e) => {
+      const l = emptyLoadout(e.cat, 'Mage', 25);
+      l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+      l.talents = { Mage_Talent_Chaincast: 1, [NF]: 2 };
+      e.plan.pruneSelection(l);
+      return l;
+    };
+    const want = JSON.stringify([1, 2].map((r) => ref.plan.allWeaponSkillCdOf(NF, r)));
+    const one = handed(NF, ONE);
+    ok('Nimble Fingers\' roll in a one-return function reads as on the row, at each point',
+      JSON.stringify([1, 2].map((r) => one.plan.allWeaponSkillCdOf(NF, r))) === want && JSON.parse(want)[0][0]?.chance < 1,
+      `${JSON.stringify([1, 2].map((r) => one.plan.allWeaponSkillCdOf(NF, r)))} against ${want}`);
+    ok('...the tree labels it at that roll', JSON.stringify(one.plan.cooldownGiftsOf(NF, 2)) === JSON.stringify(ref.plan.cooldownGiftsOf(NF, 2)),
+      JSON.stringify(one.plan.cooldownGiftsOf(NF, 2)));
+    const a = at(ref, mage(ref)), b = at(one, mage(one));
+    ok('...and a Mage holding it prices the same fight', Math.abs(a - b) < 1e-9, `${a} / ${b}`);
+    const two = handed(NF, TWO);
+    const [s] = two.plan.allWeaponSkillCdOf(NF, 2);
+    ok('Nimble Fingers\' roll in a function that cannot be put back is not read as certain, and is named by its call',
+      s?.chance == null && s?.unread === 'lucky()', JSON.stringify(s));
+    const rot = two.plan.resolve(mage(two), 3);
+    ok('...the fight prices no time for it and names the call',
+      !(rot.cdMutations ?? []).some((mu) => mu.host === NF) && (rot.unmodelled ?? []).some((u) => u.id === NF && /lucky\(\)/.test(u.why)),
+      JSON.stringify((rot.unmodelled ?? []).filter((u) => u.id === NF)));
+    ok('...and the tree claims no time at 100%', !two.plan.cooldownGiftsOf(NF, 2).length, JSON.stringify(two.plan.cooldownGiftsOf(NF, 2)));
+  }
+  // Mad Buzz: the bee summoned at the feed's roll.
+  {
+    const priest = (e) => {
+      const l = emptyLoadout(e.cat, 'Priest', 25);
+      l.gear.Slot_Weapon1 = { item: 'GM_MassGrab', rarity: 'Legendary', stars: 5 };
+      e.plan.pruneSelection(l);
+      return l;
+    };
+    const feed = (e) => {
+      const r = e.evaluate(priest(e), { target: e.combat.foe('boss', 25), rank: 3 });
+      return { trigger: (r.rotation.summons ?? []).find((x) => x.from === MB)?.trigger ?? null, dps: r.throughput.dps,
+        said: [...(r.rotation.unmodelled ?? []), ...(r.throughput.unmodelled ?? [])].filter((u) => String(u.id).startsWith('GM_MassGrab')) };
+    };
+    const want = feed(ref);
+    ok('premise: Mad Buzz feeds its bee at a roll below 1', want.trigger?.chance > 0 && want.trigger.chance < 1, JSON.stringify(want.trigger));
+    const one = feed(handed(MB, ONE));
+    ok('Mad Buzz\'s roll in a one-return function: the bee at the same roll, and the same fight',
+      one.trigger?.chance === want.trigger.chance && Math.abs(one.dps - want.dps) < 1e-9, `${JSON.stringify(one.trigger)} ${one.dps} / ${want.dps}`);
+    const two = feed(handed(MB, TWO));
+    ok('...in a function that cannot be put back: no bee is priced, and the call is named',
+      !(two.trigger?.chance >= 1) && !two.trigger && two.said.some((u) => /lucky\(\)/.test(u.why)),
+      JSON.stringify({ trigger: two.trigger, said: two.said.map((u) => u.why) }));
+  }
+  // Scorching Embers: Flame Bomb's stack at the feeder's roll.
+  {
+    const fed = (e) => (e.plan.magicCountersOf(e.cdb.lines('skill').map((x) => x.id), { rank: 3 })[0] ?? null);
+    const want = fed(ref)?.feeders.find((f) => f.id === SE);
+    ok('premise: Scorching Embers feeds Flame Bomb at a roll below 1', want?.chance > 0 && want.chance < 1, JSON.stringify(want));
+    const one = fed(handed(SE, ONE));
+    ok('Scorching Embers\' roll in a one-return function: the same feeder, at the same roll',
+      one?.feeders.find((f) => f.id === SE)?.chance === want.chance && !one.misses, JSON.stringify({ feeders: one?.feeders, misses: one?.misses }));
+    const two = fed(handed(SE, TWO));
+    ok('...in a function that cannot be put back: no stack is counted, and the call is named',
+      !two?.feeders.some((f) => f.id === SE) && (two?.misses ?? []).some((x) => x.id === SE && /lucky\(\)/.test(x.why)),
+      JSON.stringify({ feeders: two?.feeders, misses: two?.misses }));
+  }
+  // Mystic Empowerment: Cosmic Singularity's twin at the swap's roll.
+  {
+    const M2 = `${ME}_M2`;
+    const swapOf = (e) => (e.plan.statusesOf(ME, { rank: 3, runes: new Set([M2]) }).applied ?? []).find((a) => a.status === `${ME}_Status`)?.site?.swap ?? null;
+    const selfOf = (e) => JSON.stringify((e.plan.statusesOf(ME, { rank: 3, runes: new Set([M2]) }).self ?? [])
+      .map((a) => [a.status, (a.affixes ?? []).map((f) => [f.target?.attribute, f.val])]));
+    const want = swapOf(ref);
+    ok('premise: with Cosmic Singularity the status swaps for its twin at a roll below 1', want?.p > 0 && want.p < 1, JSON.stringify(want));
+    const one = handed(ME, ONE);
+    ok('the swap\'s roll in a one-return function: the same swap, and the same blend worn',
+      JSON.stringify(swapOf(one)) === JSON.stringify(want) && selfOf(one) === selfOf(ref), `${JSON.stringify(swapOf(one))} ${selfOf(one)}`);
+    const two = handed(ME, TWO);
+    const st = two.plan.statusesOf(ME, { rank: 3, runes: new Set([M2]) });
+    ok('...in a function that cannot be put back: neither row is worn on every cast, and the call is named',
+      swapOf(two)?.p == null && swapOf(two)?.unread === 'lucky()' && !(st.self ?? []).some((a) => a.status === `${ME}_Status`)
+        && (st.unreadable ?? []).some((u) => u.status === `${ME}_Status` && /lucky\(\)/.test(u.why)),
+      JSON.stringify({ swap: swapOf(two), unreadable: (st.unreadable ?? []).map((u) => u.why) }));
+  }
+} catch (e) { crashed(e); }
+
 // --- a refused status says its roll or its count by the text ---------------------
 // A status behind a roll the reader cannot read, or a first-hit test it
 // cannot count, was refused "only while checkProba() holds" (or
@@ -14478,6 +14694,70 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- time off every weapon skill, in every closure spelling -------------------------
+// Nimble Fingers hands its time to every weapon skill through a closure, and
+// the reader took one spelling of it, `(s) -> reduceCooldown(s.kind,
+// vars.time)`: written `s -> ...` - the spelling the sheet already uses for
+// the same call - the talent dropped out of the fight without a word. The
+// walk is read as the press's is; a walk that hands cooldown back in a way
+// this does not read is named.
+group('time off every weapon skill reads the same in every closure spelling, and a walk not read is named: Nimble Fingers');
+if (on) try {
+  const NF = 'Mage_Talent_NimbleFingers';
+  const WALK = '(s) -> reduceCooldown(s.kind, vars.time)';
+  const ref = createEngine({ quiet: true });
+  const want = JSON.stringify([1, 2].map((r) => ref.plan.allWeaponSkillCdOf(NF, r)));
+  ok('premise: the row writes the walk one way, and it is read', ref.cdb.byId('skill').get(NF).script.includes(`forAllWeaponSkills(owner, ${WALK})`)
+    && JSON.parse(want)[1].length === 1, want);
+  const respelled = (to) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(NF);
+    const before = row.script;
+    row.script = before.replace(`forAllWeaponSkills(owner, ${WALK})`, to);
+    ok('(the fixture respelled the walk)', row.script !== before);
+    return e;
+  };
+  const mage = (e) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    l.talents = { Mage_Talent_Chaincast: 1, [NF]: 2 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const dps = (e) => e.evaluate(mage(e), { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps;
+  const refDps = dps(ref);
+  for (const [what, to] of [
+    ['a bare parameter, s -> e', 'forAllWeaponSkills(owner, s -> reduceCooldown(s.kind, vars.time))'],
+    ['a braced arrow, (s) -> { e; }', 'forAllWeaponSkills(owner, (s) -> { reduceCooldown(s.kind, vars.time); })'],
+    ['a function, function(s) { e; }', 'forAllWeaponSkills(owner, function(s) { reduceCooldown(s.kind, vars.time); })'],
+    ['the owner\'s own walk with the weapon-skill test', 'owner.doAllSkills(s -> if (s.isWeaponSkill()) reduceCooldown(s.kind, vars.time))'],
+  ]) {
+    const e = respelled(to);
+    const got = JSON.stringify([1, 2].map((r) => e.plan.allWeaponSkillCdOf(NF, r)));
+    ok(`${what}: the time, the event and the roll read as on the row`, got === want, `${got} against ${want}`);
+    ok(`${what}: the tree labels it as on the row`, JSON.stringify(e.plan.cooldownGiftsOf(NF, 2)) === JSON.stringify(ref.plan.cooldownGiftsOf(NF, 2)),
+      JSON.stringify(e.plan.cooldownGiftsOf(NF, 2)));
+    if (what.startsWith('a bare')) {
+      const d = dps(e);
+      ok(`${what}: and a Mage holding it prices the same fight`, Math.abs(d - refDps) < 1e-9, `${d} / ${refDps}`);
+    }
+  }
+  // NOT the same rule: a closure that hands cooldown back some other way, or
+  // a walk of every skill and status - no time priced, and the clause named.
+  for (const [what, to, word] of [
+    ['a closure that rolls for each skill', 'forAllWeaponSkills(owner, s -> if (checkProba(0.5)) reduceCooldown(s.kind, vars.time))', /rolls for each skill/],
+    ['a walk of every skill and status', 'owner.doAllSkills(s -> reduceCooldown(s.kind, vars.time))', /every skill and status/],
+  ]) {
+    const e = respelled(to);
+    const [s] = e.plan.allWeaponSkillCdOf(NF, 2);
+    ok(`${what}: no time is read`, s?.chance == null && !!s?.unread, JSON.stringify(s));
+    const rot = e.plan.resolve(mage(e), 3);
+    const said = (rot.unmodelled ?? []).filter((u) => u.id === NF);
+    ok(`...the fight prices none, and names the clause (${what})`, !(rot.cdMutations ?? []).some((mu) => mu.host === NF)
+      && said.length === 1 && word.test(said[0].why) && !/every weapon skill's cooldown at once/.test(said[0].why), JSON.stringify(said.map((u) => u.why)));
+  }
+} catch (e) { crashed(e); }
+
 // --- a press's rune test read whole -----------------------------------------------
 // The press and the conduit refund read the rune by guardOf over
 // enclosingBlock, which loses an `if` that closed before the call with its
@@ -14565,6 +14845,53 @@ if (on) try {
       JSON.stringify(said.map((u) => u.why)));
     const col = e.talents.runesFor(CR).find((r) => r.id === M2)?.scripted ?? [];
     ok('...and the rune column gives Rekindle no refund', !col.some((x) => /conduit trigger/.test(x)), JSON.stringify(col));
+  }
+} catch (e) { crashed(e); }
+
+// --- a press's rune test handed to a function of its own ----------------------------
+// Alignment's test written in a function of Chrono Reset's own (`if
+// (aligned())` beside `function aligned() { return hasMastery(...); }`) was
+// no test to the press reader: 1 s off every other class skill on every
+// press, under every rune, and nothing said. Put back, it reads as on the
+// row, Rekindle's refund with it; a function that cannot be put back prices
+// the clause under no build and names it by its call under each.
+group('a press\'s rune test handed to a function of the script\'s own is read put back, and one that cannot be is named by its call: Alignment and Rekindle');
+if (on) try {
+  const CR = 'Mage_ChronoReset', M2 = `${CR}_M2`, M3 = `${CR}_M3`;
+  const builds = [new Set(), new Set([M3]), new Set([M2])];
+  const ref = createEngine({ quiet: true });
+  const press = (e) => JSON.stringify(builds.map((r) => e.plan.pressCooldownsOf(CR, 3, r)));
+  const conduit = (e) => JSON.stringify(builds.map((r) => e.plan.conduitCooldownOf(CR, 3, r)));
+  const ALIGN = `if (hasMastery(${M3})) {`, KINDLE = `if (hasMastery(${M2}))\n\t\treduceCooldown(kind, vars.time);`;
+  const row0 = ref.cdb.byId('skill').get(CR).script;
+  ok('premise: the row tests Alignment in front of the class clause and Rekindle in front of the refund',
+    row0.includes(ALIGN) && row0.includes(KINDLE) && ref.plan.pressCooldownsOf(CR, 3, new Set([M3])).some((x) => x.of === 'class'));
+  const handed = (one) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(CR);
+    const before = row.script;
+    const fn = (name, rune) => (one ? `function ${name}() {\n\treturn hasMastery(${rune});\n}`
+      : `function ${name}() {\n\tvar on = hasMastery(${rune});\n\treturn on;\n}`);
+    row.script = before.replace(ALIGN, 'if (aligned()) {').replace(KINDLE, 'if (kindled())\n\t\treduceCooldown(kind, vars.time);')
+      + `\n${fn('aligned', M3)}\n\n${fn('kindled', M2)}\n`;
+    ok('(the fixture handed both rune tests to functions of the script\'s own)', /if \(aligned\(\)\) \{/.test(row.script) && /if \(kindled\(\)\)/.test(row.script));
+    return e;
+  };
+  {
+    const e = handed(true);
+    ok('one-return functions: the press and the conduit refund read as on the row, with no rune, Alignment and Rekindle',
+      press(e) === press(ref) && conduit(e) === conduit(ref), `${press(e)} | ${conduit(e)}`);
+    const missed = builds.flatMap((r) => e.plan.pressCooldownMissesOf(CR, 3, r));
+    ok('...and nothing is named as not read', !missed.length, JSON.stringify(missed));
+  }
+  {
+    const e = handed(false);
+    ok('functions that cannot be put back: no class skill\'s cooldown is reduced under any build',
+      builds.every((r) => !e.plan.pressCooldownsOf(CR, 3, r).some((x) => x.of === 'class')), press(e));
+    ok('...and the clause is named under every build, by the call',
+      builds.every((r) => e.plan.pressCooldownMissesOf(CR, 3, r).some((x) => x.of === 'class' && x.why.includes('aligned()'))),
+      JSON.stringify(builds.map((r) => e.plan.pressCooldownMissesOf(CR, 3, r))));
+    ok('...and no refund is read on a conduit trigger, with or without Rekindle', builds.every((r) => e.plan.conduitCooldownOf(CR, 3, r) == null), conduit(e));
   }
 } catch (e) { crashed(e); }
 
