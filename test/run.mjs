@@ -20453,6 +20453,115 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// What a third review found: Steam can queue the next build while the copy
+// is made - the case custody is for - and every file still be copied, read
+// back and unchanged in the install. The one check that failed was Steam's
+// state, read again after; the copy was said to have failed a check and to be
+// removed when the update was called off, and passed over in silence once the
+// install had moved on. The faults are planted as in the groups above: a file
+// node preloads into custody's process moves the app manifest's
+// TargetBuildID when the copy is first read back, and touches no file of the
+// install.
+group('tools/custody.mjs: a copy kept from its name only because Steam queued an update during it is said to need only its name - by the run that made it, by the next run of its build and, once the install moves on, in a note - and a .partial of another build whose record cannot be told is noted too');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-queued-'));
+  const sha = (p) => submitHash('sha256').update(readFileSync(p)).digest('hex');
+  try {
+    const fill = (game) => {
+      writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+      writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+      return game;
+    };
+    const steam = join(dir, 'Steam');
+    const game = fill(steamFixture(steam).game);
+    const acf = join(steam, 'steamapps', 'appmanifest_3672400.acf');
+    const before = treeState(game);
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const to = join(dir, 'custody');
+    const at = join(to, `${name}.partial`);
+    const queue = join(dir, 'queue.cjs');
+    writeFileSync(queue, [
+      "const fs = require('node:fs');",
+      `const acf = ${JSON.stringify(acf)};`,
+      'const real = fs.openSync;',
+      'let queued = false;',
+      'fs.openSync = (path, flags, ...rest) => {',
+      "  if (!queued && String(path).includes('.partial') && (flags ?? 'r') === 'r') {",
+      '    queued = true;',
+      "    fs.writeFileSync(acf, fs.readFileSync(acf, 'utf8').replace(/(\"TargetBuildID\"\\s+)\"\\d+\"/, '$1\"26800000\"'));",
+      '  }',
+      '  return real(path, flags, ...rest);',
+      '};',
+      "require('node:module').syncBuiltinESMExports();",
+      '',
+    ].join('\n'));
+    const made = toolRun('custody.mjs', ['--game', game, '--to', to], {}, ['--require', queue]);
+    const record = existsSync(join(at, 'custody.json')) ? JSON.parse(readFileSync(join(at, 'custody.json'), 'utf8')) : null;
+    const problem = "Steam's state moved during the copy: build 26790459, manifest 6270502200469543451, Steam's target build is 26800000, the installed one 26790459";
+    ok('premise: Steam queued build 26800000 as the copy was read back, and only that check failed - every file copied and recorded as the install holds it, the install untouched',
+      /"TargetBuildID"\s+"26800000"/.test(readFileSync(acf, 'utf8')) && record?.problems.length === 1 && record.problems[0] === problem && record.list.length === 5
+        && record.list.every((e) => sha(join(at, e.path)) === e.sha256 && sha(join(game, e.path)) === e.sha256) && treeState(game) === before,
+      `${made.status}: ${made.stderr} ${JSON.stringify(record?.problems)}`);
+    ok('the run that made it keeps .partial and says the one failed check is Steam\'s, the files having passed theirs, and that the copy needs only its name - never to remove it',
+      made.status === 1 && made.stderr.includes(`custody: ${at} was written, and 1 check(s) failed - it keeps the .partial name`) && made.stderr.includes(`  - ${problem}\n`)
+        && made.stderr.includes('  It failed no other check: each file was read back against its hash and was unchanged in the install while it was copied, so it holds build 26790459 '
+          + `as Steam had installed it. It needs only its name: rename it ${name} by hand. Once Steam is done, each custody run that reads --to says so too.`)
+        && !/remove it/.test(made.stderr) && readdirSync(to).join() === `${name}.partial`, made.stderr);
+
+    // The update called off: the install still holds the build.
+    writeFileSync(acf, readFileSync(acf, 'utf8').replace(/("TargetBuildID"\s+)"\d+"/, '$1"26790459"'));
+    const kept = treeState(to);
+    const again = [toolRun('custody.mjs', ['--game', game, '--to', to]), toolRun('custody.mjs', ['--game', game, '--to', to, '--dry-run'])];
+    const movedSaid = `${at} is a copy of build 26790459 (manifest 6270502200469543451) whose files passed every check - its custody.json says so, and every file it lists is there `
+      + `at its size - but which was kept from its name only because ${problem}. Each file was read back against its hash and was unchanged in the install while it was `
+      + `copied: it holds build 26790459 as Steam had installed it. It needs only its name: rename it ${name} by hand`;
+    ok('...the update called off, the next run of its build, dry run or not, says so too, and that a fresh copy can be made once it is moved aside - not that it failed, nor to remove it - and writes nothing',
+      again.every((r) => r.status === 1 && r.stderr.includes(`${movedSaid}, or move it aside for a fresh copy of this build.\n`) && !/remove it|failed a check|never finished/.test(r.stderr))
+        && treeState(to) === kept, again.map((r) => r.stderr).join(' | '));
+
+    // Beside it, copies of it under other days: one with a listed file cut
+    // after its checks, one whose record lost bytes in its middle.
+    const beside = (day, edit) => {
+      const p = join(to, `26790459_2026-11-${day}_manifest-6270502200469543451.partial`);
+      fsx.cpSync(at, p, { recursive: true });
+      edit(p, JSON.parse(readFileSync(join(p, 'custody.json'), 'utf8')));
+      return p;
+    };
+    const changed = beside('19', (p, r) => {
+      writeFileSync(join(p, 'custody.json'), JSON.stringify({ ...r, date: '2026-11-19' }));
+      writeFileSync(join(p, 'res.pak'), 'cut');
+    });
+    const lost = beside('18', (p) => {
+      const b = readFileSync(join(p, 'custody.json'));
+      writeFileSync(join(p, 'custody.json'), Buffer.concat([b.subarray(0, 300), Buffer.alloc(3), b.subarray(303)]));
+    });
+    // The install moves on to build 26954612.
+    fill(steamFixture(steam, { buildid: '26954612', manifest: '1111111111111111111' }).game);
+    const folders = [at, changed, lost];
+    const was = folders.map(treeState);
+    const dry = toolRun('custody.mjs', ['--game', game, '--to', to, '--dry-run']);
+    const run = toolRun('custody.mjs', ['--game', game, '--to', to]);
+    const notes = (r) => r.stderr.split(/\r?\n/).filter((l) => l.startsWith('custody: note: ')).sort();
+    const expected = [
+      `custody: note: ${movedSaid}.`,
+      `custody: note: ${changed} is a copy of build 26790459 (manifest 6270502200469543451) that finished and passed every check of its files - its custody.json says so - `
+        + `but res.pak is no longer as recorded (3 bytes, recorded ${record?.list.find((e) => e.path === 'res.pak')?.size}): it was changed after. Look at it before anything else.`,
+      `custody: note: ${lost} is a copy of build 26790459 (manifest 6270502200469543451) whose custody.json does not read as JSON, so what it holds cannot be told. `
+        + 'Look at it before anything else.',
+    ].sort();
+    const noted = (r) => JSON.stringify(notes(r)) === JSON.stringify(expected);
+    ok('once the install has moved on, the next build\'s dry run names it in a note as needing only its name - and the one changed after its checks, and the one whose record cannot be told',
+      dry.status === 0 && noted(dry) && !/remove it|failed a check/.test(dry.stderr), `${dry.status}: ${dry.stderr}`);
+    ok('...and so does the run that copies the next build; no .partial is changed or renamed', run.status === 0
+      && run.stdout.includes(`${join(to, '26954612_2026-11-20_manifest-1111111111111111111')} holds build 26954612`) && noted(run) && folders.every((f, i) => treeState(f) === was[i]),
+      `${run.status}: ${run.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // What a review of where custody may write found: a junction (or a link, or
 // a subst drive) spelled the install or a repository by another path; Steam's
 // own folder, and the steamapps folder above a download_depot copy, were

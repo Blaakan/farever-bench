@@ -37,8 +37,9 @@
 // manifest already held under another date; a <name>.partial folder of that
 // build and manifest, under any date, said for what its custody.json and its
 // files show - a whole one that never took its name, which needs only that;
-// one changed after its checks; one that failed a check; one that never
-// finished; one whose record is not custody's of it; a
+// one kept from its name only by Steam's state moving during it, which needs
+// only that too; one changed after its checks; one that failed a check; one
+// that never finished; one whose record is not custody's of it; a
 // source Steam is not done with (an update queued, running or paused, a
 // branch switch); a source whose build or manifest cannot be told - unless
 // --buildid and --manifest say it, for a download_depot folder (no app
@@ -62,10 +63,14 @@
 // beside it. One stopped after its custody.json was written - the rename
 // refused for half a minute, or the run killed just before it - is whole and
 // checked: the next run says so, and that it needs only its name, given by
-// hand. One of another build, left before Steam moved the install on, is
+// hand. So is one whose only failed check is Steam's state moving during the
+// copy - Steam queued the next build, say - since every file was read back
+// and unchanged in the install while it was copied; the run that made it says
+// so too. One of another build, left before Steam moved the install on, is
 // named in a note by every run that reads --to - a dry run too, and one
-// refused for what --to holds - when it is whole, or was changed after its
-// checks.
+// refused for what --to holds - when it may hold its build whole: whole,
+// kept from its name by Steam, changed after its checks, or with a record
+// that cannot be told.
 // ---------------------------------------------------------------------------
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -109,6 +114,13 @@ function renameFolder(from, to) {
   }
 }
 
+// The one check that is not of the copy: Steam's state read again after it.
+// A copy that failed only this one holds the files Steam had installed - each
+// read back against its hash, and unchanged in the install while it was
+// copied - so it is said to need only its name.
+const STEAM_MOVED = "Steam's state moved during the copy";
+const steamMoved = (problem) => String(problem).startsWith(STEAM_MOVED);
+
 // Whether a custody.json that does not parse was cut short - the start of a
 // record, as a write stopped part way leaves it - rather than damaged: some
 // ending closes it into an object. An empty one was cut before its first byte.
@@ -146,8 +158,10 @@ function cutShort(text) {
 // record names this folder, records no problem, and every file it lists is
 // there at its size - a run stopped after the record was written, its rename
 // refused or killed just before it, left a copy that needs nothing but its
-// name. `changed`: so recorded, but a listed file is gone or another size -
-// changed after it was checked. `failed`: the record lists the checks that
+// name. `moved`: so recorded, but for the one problem that Steam's state
+// moved during the copy - its files passed every check, and it too needs
+// only its name. `changed`: either, but a listed file is gone or another size
+// - changed after it was checked. `failed`: the record lists the checks that
 // failed. `unfinished`: no record, or one cut short - a run stopped half way,
 // or killed while writing it. `untold`: a record that cannot be read, does
 // not read as JSON, or is not custody's record of this folder. A record saved
@@ -170,7 +184,8 @@ function partialRecord(folder, own) {
   if (rec?.tool !== 'tools/custody.mjs') return { state: 'untold', why: rec?.tool ? `was made by ${rec.tool}` : 'names no tool that made it' };
   const recorded = `${rec.buildid}_${rec.date}_manifest-${rec.manifest}`;
   if (recorded !== own) return { state: 'untold', why: `records ${recorded}, not this folder` };
-  if (Array.isArray(rec.problems) && rec.problems.length) return { state: 'failed', problems: rec.problems.map(String) };
+  const moved = Array.isArray(rec.problems) && rec.problems.length && rec.problems.every(steamMoved) ? rec.problems.map(String) : null;
+  if (Array.isArray(rec.problems) && rec.problems.length && !moved) return { state: 'failed', problems: rec.problems.map(String) };
   if (!Array.isArray(rec.problems) || !Array.isArray(rec.list) || !rec.list.length || rec.files !== rec.list.length
     || !rec.list.every((e) => typeof e?.path === 'string' && Number.isInteger(e.size))) {
     return { state: 'untold', why: 'does not record its checks and files as custody writes them' };
@@ -184,21 +199,29 @@ function partialRecord(folder, own) {
       off.push({ path: e.path, how: err.code === 'ENOENT' ? 'gone' : `cannot be read: ${err.code ?? err.message}` });
     }
   }
-  return off.length ? { state: 'changed', off } : { state: 'whole' };
+  if (off.length) return { state: 'changed', off, moved };
+  return moved ? { state: 'moved', moved } : { state: 'whole' };
 }
 
 // A <name>.partial folder said for what it holds, and what to do with it.
-// `here`: it is of the build this run copies, which the install still holds.
-function partialSaid(at, own, r, build, man, here) {
+// `here`: it is of the build this run copies, which the install still holds,
+// and this run refuses for it. `note`: said in a note, with nothing refused
+// for it.
+function partialSaid(at, own, r, build, man, { here = false, note = false } = {}) {
   const is = `${at} is a copy of build ${build} (manifest ${man})`;
   const aside = 'Look at it, then move it aside or remove it before trying again';
   if (r.state === 'whole') {
     return `${is} that is whole and passed every check - its custody.json says so, and every file it lists is there at its size - but never took its name. `
       + `It needs only that: rename it ${own} by hand`;
   }
+  if (r.state === 'moved') {
+    return `${is} whose files passed every check - its custody.json says so, and every file it lists is there at its size - but which was kept from its name `
+      + `only because ${r.moved[0]}. Each file was read back against its hash and was unchanged in the install while it was copied: it holds build ${build} `
+      + `as Steam had installed it. It needs only its name: rename it ${own} by hand${here ? ', or move it aside for a fresh copy of this build' : ''}`;
+  }
   if (r.state === 'changed') {
     const [first, ...more] = r.off;
-    return `${is} that finished and passed every check - its custody.json says so - but ${first.path} is no longer as recorded (${first.how})`
+    return `${is} that finished and passed every check${r.moved ? ' of its files' : ''} - its custody.json says so - but ${first.path} is no longer as recorded (${first.how})`
       + `${more.length ? `, nor ${more.length === 1 ? 'is 1 more' : `are ${more.length} more`} of the files it lists` : ''}: it was changed after. `
       + `Look at it before anything else${here ? '; a fresh copy of this build can be made once it is moved aside' : ''}`;
   }
@@ -208,7 +231,8 @@ function partialSaid(at, own, r, build, man, here) {
       + `${n > 1 ? `, and ${n - 1} more` : ''}. ${aside}`;
   }
   if (r.state === 'unfinished') return `${is} that never finished - stopped half way: ${r.why}. ${aside}`;
-  return `${is} whose custody.json ${r.why}, so what it holds cannot be told. Look at it, then move it aside before trying again`;
+  return `${is} whose custody.json ${r.why}, so what it holds cannot be told. `
+    + `${note ? 'Look at it before anything else' : 'Look at it, then move it aside before trying again'}`;
 }
 
 // --- what is not the game's ------------------------------------------------------
@@ -334,18 +358,20 @@ const partial = `${target}${PARTIAL}`;
 if (existsSync(root)) {
   const names = readdirSync(root);
   const thisBuild = (n) => n.startsWith(`${buildid}_`) && n.endsWith(`_manifest-${manifest}`);
-  // A finished copy of another build left as .partial - its rename refused,
-  // or the run killed after its record was written, before Steam moved the
-  // install on - is said by every run that reads --to, a dry run too, and one
-  // refused for what --to holds: it may be the only one of a build Steam will
-  // not serve again, and nothing else looks for it. A half or failed copy of
-  // another build is not said.
+  // A copy of another build left as .partial that may hold its build whole -
+  // its rename refused, its run killed after its record was written, or kept
+  // from its name by Steam moving during it, before Steam moved the install
+  // on - is said by every run that reads --to, a dry run too, and one refused
+  // for what --to holds: it may be the only one of a build Steam will not
+  // serve again, and nothing else looks for it. So is one whose record cannot
+  // be told. A half or failed copy of another build is not said.
   for (const n of names) {
     const own = n.endsWith(PARTIAL) ? n.slice(0, -PARTIAL.length) : null;
     const [, build, , man] = own?.match(/^(\d+)_(\d{4}-\d{2}-\d{2})_manifest-(\d+)$/) ?? [];
     if (!build || thisBuild(own)) continue;
     const r = partialRecord(join(root, n), own);
-    if (r.state === 'whole' || r.state === 'changed') console.error(`custody: note: ${partialSaid(join(root, n), own, r, build, man, false)}.`);
+    if (r.state === 'failed' || r.state === 'unfinished') continue;
+    console.error(`custody: note: ${partialSaid(join(root, n), own, r, build, man, { note: true })}.`);
   }
   if (existsSync(target)) refuse(`${target} exists - custody never writes into or over a folder`);
   const held = names.filter((n) => n !== name && thisBuild(n));
@@ -357,7 +383,7 @@ if (existsSync(root)) {
     // either may be the only one of a build Steam will not serve again.
     const each = unfinished.map((n) => {
       const own = n.slice(0, -PARTIAL.length);
-      return partialSaid(join(root, n), own, partialRecord(join(root, n), own), buildid, manifest, true);
+      return partialSaid(join(root, n), own, partialRecord(join(root, n), own), buildid, manifest, { here: true });
     });
     refuse(`${each.join('.\n  ')}.\n  custody never writes into or over a folder: this run did not start, and nothing was written`);
   }
@@ -453,7 +479,7 @@ try {
 }
 const after = steamState(game, { steamRoot: opts.steam });
 if (inst && (after.installed?.buildid !== inst.buildid || after.installed?.manifest !== inst.manifest || after.installed?.updatePending)) {
-  problems.push(`Steam's state moved during the copy: build ${after.installed?.buildid ?? '?'}, manifest ${after.installed?.manifest ?? '?'}`
+  problems.push(`${STEAM_MOVED}: build ${after.installed?.buildid ?? '?'}, manifest ${after.installed?.manifest ?? '?'}`
     + (after.installed?.updatePending ? `, ${after.installed.pendingWhy.join('; ')}` : ''));
 }
 
@@ -480,6 +506,10 @@ try {
 if (problems.length) {
   console.error(`\ncustody: ${partial} was written, and ${problems.length} check(s) failed - ${unfinishedWhy}:`);
   for (const p of problems) console.error(`  - ${p}`);
+  if (problems.every(steamMoved)) {
+    console.error(`  It failed no other check: each file was read back against its hash and was unchanged in the install while it was copied, `
+      + `so it holds build ${buildid} as Steam had installed it. It needs only its name: rename it ${name} by hand. Once Steam is done, each custody run that reads --to says so too.`);
+  }
   process.exit(1);
 }
 
