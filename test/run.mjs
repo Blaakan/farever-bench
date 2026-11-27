@@ -23126,7 +23126,7 @@ if (on) try {
 // by the acceptance of <date>" while ACCEPTED named the build before it, with
 // nothing to say that acceptance never completed; an --accept run again kept
 // it on the record.
-group('drift: an acceptance that did not complete is said to be one - its restore advice deletes what it created and checks out what was there, every report says so until --accept runs again, and that run leaves it off the record');
+group('drift: an acceptance that did not complete is said to be one - its restore advice deletes what it created and checks out what was there, every report says so until --accept runs again, and that run leaves it off the record where its fingerprint never took its place');
 if (on) try {
   const root = mkdtempSync(join(tmpdir(), 'bench-partial-'));
   try {
@@ -23169,7 +23169,7 @@ if (on) try {
     const sum = drift.recordAcceptance(again, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }], fp: { ...fp, at: at2 }, at: at2, build: { cdbSha: 'cdbN', bootSha: 'bootN', steamBuild: '26800000' }, inForce: OLD.at });
     const kept = JSON.parse(JSON.stringify(ledger));
     drift.recordAcceptance(kept, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }], fp: { ...fp, at: at2 }, at: at2, build: { cdbSha: 'cdbN', bootSha: 'bootN', steamBuild: '26800000' } });
-    ok('an --accept run again leaves the one that did not complete off the record, and dates no item by it - one told of no acceptance in force keeps the list as it is',
+    ok('an --accept run again leaves the one whose fingerprint never took its place off the record, and dates no item by it - one told of no acceptance in force keeps the list as it is',
       JSON.stringify(again.acceptances.map((x) => x.at)) === JSON.stringify([at2]) && JSON.stringify(sum.incomplete) === JSON.stringify([fp.at])
         && again.items['unit-changed:U'].raised === at2 && !again.items['unit-changed:U'].first
         && JSON.stringify(kept.acceptances.map((x) => x.at)) === JSON.stringify([fp.at, at2]), JSON.stringify({ a: again.acceptances, s: sum.incomplete, i: again.items['unit-changed:U'] }));
@@ -23200,6 +23200,32 @@ if (on) try {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+} catch (e) { crashed(e); }
+
+// --- drift: an acceptance whose stamp alone did not land -------------------------
+// The comment, the group title and the commit that made --accept leave an
+// incomplete acceptance off the record said so of both ways one stops. Where
+// only the stamp failed, the fingerprint is that acceptance's and in force:
+// the run again keeps it, and the items it raised keep naming it - an
+// acceptance the record lists.
+group('drift: an acceptance whose stamp alone did not take its place stays on the record when --accept runs again - its fingerprint was the one in force, and the items it raised name an acceptance the record lists');
+if (on) try {
+  const OLD = '2026-10-17T11:10:55.474Z', A2 = '2026-12-05T00:00:00.000Z', A3 = '2026-12-05T00:01:00.000Z';
+  const build = { cdbSha: 'cdbN', bootSha: 'bootN', steamBuild: '26800000' };
+  const fp = { at: A2, cdbSha: 'cdbN', bootSha: 'bootN', steam: { build: '26800000', branch: 'public', verdict: 'live' }, core: { unit: { U: 'u1' } }, sheets: { unit: { U: 'r' } } };
+  const log = { acceptances: [{ at: OLD, cdbSha: 'cdbO', bootSha: 'bootO' }], items: {}, rereads: [] };
+  drift.recordAcceptance(log, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }], fp, at: A2, build, inForce: OLD });
+  // The ledger and the fingerprint landed; the stamp still names OLD.
+  const said = drift.incompleteAcceptance(log, fp, { at: OLD });
+  ok('premise: the report says the acceptance of A2 did not complete, its stamp still naming the one before', said?.at === A2 && /model\/accepted-build\.json still names the acceptance of 2026-10-17T11:10:55\.474Z/.test(said.text), said?.text);
+  // --accept again on "No drift": no work, the committed fingerprint's date in force.
+  const sum = drift.recordAcceptance(log, { work: [], fp: { ...fp, at: A3 }, at: A3, build, inForce: fp.at });
+  const listed = log.acceptances.map((a) => a.at);
+  ok('the run again keeps it on the record beside the new one, and drops nothing as incomplete',
+    JSON.stringify(listed) === JSON.stringify([OLD, A2, A3]) && sum.incomplete.length === 0, JSON.stringify({ listed, incomplete: sum.incomplete }));
+  ok('...its item is carried, still raised by it - every item names an acceptance the record lists - and nothing is said to be incomplete once the stamp names the new one',
+    log.items['unit-changed:U']?.raised === A2 && Object.values(log.items).every((e) => listed.includes(e.raised))
+      && drift.incompleteAcceptance(log, { ...fp, at: A3 }, drift.acceptedStampOf({ ...fp, at: A3 }, log)) === null, JSON.stringify(log.items));
 } catch (e) { crashed(e); }
 
 // --- drift: evidence from a test branch, and a live acceptance -------------------

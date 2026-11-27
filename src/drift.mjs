@@ -4018,9 +4018,12 @@ export function writeAcceptance(repoRoot, { fp, log }) {
 // fingerprint's (the ledger alone was written), or it is the fingerprint's and
 // the stamp names an earlier one (the stamp was not). Either way the ledger's
 // items are that acceptance's while the model, or every command's header, is
-// still the one before it - and the report says so, until --accept runs again
-// (recordAcceptance then drops it from `acceptances`, `inForce`). `fp` is the
-// committed fingerprint, `stamp` the committed stamp. { at, text } or null.
+// still the one before it - and the report says so, until --accept runs again.
+// That run leaves off `acceptances` one whose fingerprint never took its
+// place (recordAcceptance `inForce`); one whose stamp alone did not stays
+// there - its fingerprint is the one in force, and its items are what it
+// raised. `fp` is the committed fingerprint, `stamp` the committed stamp.
+// { at, text } or null.
 export function incompleteAcceptance(log, fp, stamp = null) {
   const last = (log?.acceptances ?? []).at(-1);
   if (!last?.at || !fp?.at) return null;
@@ -4603,7 +4606,9 @@ function mergeInto(target, targetKey, olds, skip = []) {
 
 // `inForce`: the date of the acceptance the committed fingerprint records.
 // One the ledger lists after it never completed (incompleteAcceptance): it is
-// left off the record, and dates no item's `first`.
+// left off the record, and dates no item's `first`. One whose stamp alone did
+// not take its place is that very acceptance - its fingerprint is in force -
+// and stays on the record, with the items it raised.
 export function recordAcceptance(log, { work = [], report = [], fp, at, build = null, inForce = null } = {}) {
   const old = log.items ?? {};
   const next = {};
