@@ -182,9 +182,10 @@ function cutShort(text) {
 // it (Steam's state moving too, or not) - its files passed every check, and
 // it is to be kept as it is. `changed`: any of these, but a listed file is
 // gone or another size - changed after it was checked. `failed`: the record
-// lists a check of its files that failed. `unfinished`: no record, or one cut short - a run stopped half way,
-// or killed while writing it. `untold`: a record that cannot be read, does
-// not read as JSON, or is not custody's record of this folder. A record saved
+// lists a check of its files that failed. `unfinished`: no record, or one cut
+// short - a run stopped half way, or killed while writing it. `untold`: a
+// record that cannot be read, does not read as JSON, or is not custody's
+// record of this folder. A record saved
 // again with a byte-order mark - as a Windows editor or PowerShell's
 // Set-Content -Encoding utf8 writes it - is read as it was written.
 function partialRecord(folder, own) {
@@ -333,8 +334,8 @@ const root = resolve(opts.to);
 // that is, or lies under, a link (a junction) to what is not there - a folder
 // since removed, a disk unplugged - nor one on a drive that is not there. It
 // is walked up to the first part of it that is there, a link counted whether
-// its target is there or not: making the folder through such a link would
-// stop on node's own error, or make its removed target again.
+// its target is there or not: making the folder through such a link, or on
+// such a drive, would stop on node's own error.
 const linkOf = (at) => {
   try {
     return lstatSync(at);
