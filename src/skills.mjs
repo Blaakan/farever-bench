@@ -11464,9 +11464,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // neither is gated on the other or on anything this does not read. The spend
   // takes one stack, written or not (consumeStatus@7108 ops 0-1: a count left
   // out is 1), on the owner by any of its names (`recastUsesOf` reads the
-  // counter off the same spend); the throw fires one of the parent's hovering projectiles (its
-  // third argument is fireProjectiles@6423's `max`, ops 0-1: all of them when
-  // left out). True when the sub-skill's script holds that use.
+  // counter off the same spend); the throw fires one of the parent's
+  // hovering projectiles (its third argument is fireProjectiles@6423's
+  // `max`, ops 0-1: all of them when left out). True when the sub-skill's
+  // script holds that use.
   function subUseOf(sb, parentId, counter) {
     // (`var s : Dynamic = ...` binds `s`: a type written on the local is
     // skipped, as `loopsAround` skips it on a bound.)
