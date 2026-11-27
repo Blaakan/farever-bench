@@ -27518,14 +27518,19 @@ if (on) try {
   const count = (steps, status) => stacksAPress(steps, status, onName, 3, typeName);
   const moved = (row, status, on, canRepeat) => row.steps.map((st) => (st.props?.status?.ref === status
     ? { ...st, on: onName.indexOf(on), props: { ...st.props, canRepeat } } : st));
+  // A play lays its step's props.status.stacks, or 1 (as `stacksAPress`
+  // says), so each count below is the plays times what one play of the
+  // row's laying steps lays, read from the row: not one stack a play.
+  const aPlay = (row, status) => (row?.steps ?? []).filter((st) => status != null && st.props?.status?.ref === status)
+    .reduce((n, st) => n + (st.props.status.stacks ?? 1), 0);
   const fin = skills.get('DA_Water_Combo'), cascade = 'DA_Water_Combo_Status';
-  const real = count(fin.steps, cascade);
+  const real = count(fin.steps, cascade), k = aPlay(fin, cascade);
   ok('premise: the finisher throws nothing and lays Cascade from one step, on Hit, that cannot repeat',
     !fin.steps.some((st) => typeName[st.type] === 'Projectile') && real.laying.length === 1
       && onName[real.laying[0].on] === 'Hit' && real.laying[0].props?.canRepeat === false, JSON.stringify(real.laying));
-  ok('...so it is counted once a press', real.perPress === 1 && !real.unread.length, String(real.perPress));
+  ok('...so it is counted once a press', k > 0 && real.perPress === k && !real.unread.length, `${real.perPress} (${k} a play)`);
   const onHit = [undefined, true, false].map((rep) => count(moved(fin, cascade, 'Hit', rep), cascade).perPress);
-  ok('on Hit it is counted once a hit, unless its canRepeat is false', onHit.join() === '3,3,1', onHit.join());
+  ok('on Hit it is counted once a hit, unless its canRepeat is false', k > 0 && onHit.join() === [3 * k, 3 * k, k].join(), `${onHit.join()} (${k} a play)`);
   const counted = [];
   for (const on of onName.filter((e) => e !== 'Hit')) for (const rep of [undefined, false, true]) {
     const c = count(moved(fin, cascade, on, rep), cascade);
@@ -27537,9 +27542,9 @@ if (on) try {
   // capture saw that status laid once a hit.
   const embers = skills.get('Staff_Craft_C');
   const own = (embers?.steps ?? []).find((st) => onName[st.on] === 'ProjectileHit' && st.props?.status?.ref)?.props.status.ref;
-  const thrown = [undefined, false].map((rep) => count(moved(embers, own, 'ProjectileHit', rep), own).perPress);
+  const thrown = [undefined, false].map((rep) => count(moved(embers, own, 'ProjectileHit', rep), own).perPress), ek = aPlay(embers, own);
   ok('in a row that throws, a step on ProjectileHit is counted once a hit, or once a press when its canRepeat is false',
-    !!own && embers.steps.some((st) => typeName[st.type] === 'Projectile') && thrown.join() === '3,1', `${own}: ${thrown.join()}`);
+    !!own && embers.steps.some((st) => typeName[st.type] === 'Projectile') && ek > 0 && thrown.join() === [3 * ek, ek].join(), `${own}: ${thrown.join()} (${ek} a play)`);
   const bare = count(embers.steps.filter((st) => typeName[st.type] !== 'Projectile'), own);
   ok('...and in that row without its Projectile step, it is named and not counted', Number.isNaN(bare.perPress) && bare.unread.length === 1, String(bare.perPress));
 } catch (e) { crashed(e); }
