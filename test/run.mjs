@@ -27763,9 +27763,15 @@ if (on) try {
       + `the rule gates on ${a?.capOf ?? 'no status'}; the fight counts ${(ev.throughput.stackBuffs ?? []).map((s) => s.status).join(', ') || 'none'}`);
   const granter = [...skills.values()].find((s) => (s.props?.rankPassives ?? []).some((r) => (r.passives ?? []).some((p) => p.ref === own.id)));
   const onName = eng.cdb.enumValues('skill@steps', 'on');
-  const { unread, perPress } = stacksAPress(granter?.steps, cascade?.status, onName, fin.hits / presses, eng.cdb.enumValues('skill@steps', 'type'));
-  ok('premise: every step that lays Cascade is on Hit, or on ProjectileHit in a row that throws, so it lays once a press or once a hit',
-    !!granter && unread.length === 0, unread.map((st) => `${st.id ?? '(no id)'} is on ${onName[st.on]}, and the row does not say how often a press fires it`).join('; ') || granter?.id);
+  const { laying, unread, perPress } = stacksAPress(granter?.steps, cascade?.status, onName, fin.hits / presses, eng.cdb.enumValues('skill@steps', 'type'));
+  // (A row that lays no Cascade leaves no step unread either: the laying
+  // steps are asked for by count, or the band below fails on 0 a press alone.)
+  ok('premise: the row that hands over the Axe lays Cascade, and every step that lays it is on Hit, or on ProjectileHit in a row that throws, so it lays once a press or once a hit',
+    !!granter && laying.length > 0 && unread.length === 0,
+    !granter ? 'no row hands over Cascade\'s Axe'
+      : !cascade ? `the fight counts no status the Axe asks about, so none of ${granter.id}'s steps is looked at`
+      : !laying.length ? `${granter.id} has no step that lays ${cascade.status}`
+      : unread.map((st) => `${st.id ?? '(no id)'} is on ${onName[st.on]}, and the row does not say how often a press fires it`).join('; ') || granter.id);
   const nFin = presses * perPress;
   const ratio = line(own.id).hits / (a.chance * fillers.reduce((s, x) => s + x.hits, 0));
   ok('the row that rolls for itself is counted on every hit of every swing it names, at its counter\'s cap',
