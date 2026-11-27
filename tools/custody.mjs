@@ -38,8 +38,9 @@
 // build and manifest, under any date, said for what its custody.json and its
 // files show - a whole one that never took its name, which needs only that;
 // one kept from its name only by Steam's state moving during it, which needs
-// only that too; one changed after its checks; one that failed a check; one
-// that never finished; one whose record is not custody's of it; a
+// only that too; one only src/cdb.mjs cannot load, which is to be kept; one
+// changed after its checks; one that failed a check; one that never
+// finished; one whose record is not custody's of it; a
 // source Steam is not done with (an update queued, running or paused, a
 // branch switch); a source whose build or manifest cannot be told - unless
 // --buildid and --manifest say it, for a download_depot folder (no app
@@ -66,11 +67,17 @@
 // hand. So is one whose only failed check is Steam's state moving during the
 // copy - Steam queued the next build, say - since every file was read back
 // and unchanged in the install while it was copied; the run that made it says
-// so too. One of another build, left before Steam moved the install on, is
-// named in a note by every run that reads --to - a dry run too, and one
-// refused for what --to holds - when it may hold its build whole: whole,
-// kept from its name by Steam, changed after its checks, or with a record
-// that cannot be told; so is one of this build when the run is refused for a
+// so too. One whose only failed check is that src/cdb.mjs cannot load it -
+// Steam's state moving too, or not - holds its build as Steam had installed
+// it all the same, perhaps in a shape the bench does not read yet: the run
+// that made it and every run after say to keep it and never delete it, and it
+// keeps its .partial name, since FAREVER_DIR on it fails until the bench
+// reads that build. One of another build, left before Steam moved the install
+// on, is named in a note by every run that reads --to - a dry run too, and
+// one refused for what --to holds - when it may hold its build whole: whole,
+// kept from its name by Steam, one only src/cdb.mjs cannot load, changed
+// after its checks, or with a record that cannot be told; so is one of this
+// build when the run is refused for a
 // folder that already has its name. Beside a folder that already has a name
 // of its build, a whole one is never said to need only its name: renaming it
 // there would put it inside that folder, or be refused.
@@ -123,6 +130,13 @@ function renameFolder(from, to) {
 // copied - so it is said to need only its name.
 const STEAM_MOVED = "Steam's state moved during the copy";
 const steamMoved = (problem) => String(problem).startsWith(STEAM_MOVED);
+// The one check of the bench's reader, not of the copy: src/cdb.mjs loading
+// it. A copy that failed only this one (and Steam's, or not) holds its build
+// as Steam had installed it too, perhaps in a shape the bench does not read
+// yet: it is to be kept, never deleted, and it keeps its .partial name, since
+// FAREVER_DIR on it fails until the bench reads that build.
+const CDB_UNLOADED = 'src/cdb.mjs cannot load the copy';
+const cdbUnloaded = (problem) => String(problem).startsWith(`${CDB_UNLOADED}: `);
 
 // Whether a custody.json that does not parse was cut short - the start of a
 // record, as a write stopped part way leaves it - rather than damaged: some
@@ -163,9 +177,11 @@ function cutShort(text) {
 // refused or killed just before it, left a copy that needs nothing but its
 // name. `moved`: so recorded, but for the one problem that Steam's state
 // moved during the copy - its files passed every check, and it too needs
-// only its name. `changed`: either, but a listed file is gone or another size
-// - changed after it was checked. `failed`: the record lists the checks that
-// failed. `unfinished`: no record, or one cut short - a run stopped half way,
+// only its name. `unloaded`: so recorded, but for src/cdb.mjs failing to load
+// it (Steam's state moving too, or not) - its files passed every check, and
+// it is to be kept as it is. `changed`: any of these, but a listed file is
+// gone or another size - changed after it was checked. `failed`: the record
+// lists a check of its files that failed. `unfinished`: no record, or one cut short - a run stopped half way,
 // or killed while writing it. `untold`: a record that cannot be read, does
 // not read as JSON, or is not custody's record of this folder. A record saved
 // again with a byte-order mark - as a Windows editor or PowerShell's
@@ -187,8 +203,10 @@ function partialRecord(folder, own) {
   if (rec?.tool !== 'tools/custody.mjs') return { state: 'untold', why: rec?.tool ? `was made by ${rec.tool}` : 'names no tool that made it' };
   const recorded = `${rec.buildid}_${rec.date}_manifest-${rec.manifest}`;
   if (recorded !== own) return { state: 'untold', why: `records ${recorded}, not this folder` };
-  const moved = Array.isArray(rec.problems) && rec.problems.length && rec.problems.every(steamMoved) ? rec.problems.map(String) : null;
-  if (Array.isArray(rec.problems) && rec.problems.length && !moved) return { state: 'failed', problems: rec.problems.map(String) };
+  const problems = Array.isArray(rec.problems) ? rec.problems.map(String) : [];
+  const moved = problems.filter(steamMoved);
+  const unloaded = problems.filter(cdbUnloaded);
+  if (problems.length > moved.length + unloaded.length) return { state: 'failed', problems };
   if (!Array.isArray(rec.problems) || !Array.isArray(rec.list) || !rec.list.length || rec.files !== rec.list.length
     || !rec.list.every((e) => typeof e?.path === 'string' && Number.isInteger(e.size))) {
     return { state: 'untold', why: 'does not record its checks and files as custody writes them' };
@@ -202,8 +220,10 @@ function partialRecord(folder, own) {
       off.push({ path: e.path, how: err.code === 'ENOENT' ? 'gone' : `cannot be read: ${err.code ?? err.message}` });
     }
   }
-  if (off.length) return { state: 'changed', off, moved };
-  return moved ? { state: 'moved', moved } : { state: 'whole' };
+  const why = { moved: moved.length ? moved : null, unloaded: unloaded.length ? unloaded[0].slice(CDB_UNLOADED.length + 2) : null };
+  if (off.length) return { state: 'changed', off, ...why };
+  if (why.unloaded) return { state: 'unloaded', ...why };
+  return why.moved ? { state: 'moved', moved: why.moved } : { state: 'whole' };
 }
 
 // A <name>.partial folder said for what it holds, and what to do with it.
@@ -228,9 +248,18 @@ function partialSaid(at, own, r, build, man, { here = false, named = [], note = 
       + `as Steam had installed it${beside ? `, and ${beside}` : `. It needs only its name: rename it ${own} by hand`
         + `${here ? ', or move it aside for a fresh copy of this build' : ''}`}`;
   }
+  if (r.state === 'unloaded') {
+    // Never told to take its name, beside a folder of its build or not:
+    // FAREVER_DIR on it fails until the bench reads its build.
+    return `${is} whose files passed every check - its custody.json says so, and every file it lists is there at its size - but which src/cdb.mjs cannot load `
+      + `(${r.unloaded})${r.moved ? `, and ${r.moved[0]}` : ''}. Each file was read back against its hash and was unchanged in the install while it was copied: `
+      + `it holds build ${build} as Steam had installed it, perhaps in a shape the bench does not read yet. Keep it, and never delete it: it keeps its .partial name `
+      + `only because FAREVER_DIR on it fails until the bench reads build ${build}`
+      + `${here ? '; a fresh copy of this build fails the same check until then, and can be made once it is moved aside' : ''}`;
+  }
   if (r.state === 'changed') {
     const [first, ...more] = r.off;
-    return `${is} that finished and passed every check${r.moved ? ' of its files' : ''} - its custody.json says so - but ${first.path} is no longer as recorded (${first.how})`
+    return `${is} that finished and passed every check${r.moved || r.unloaded ? ' of its files' : ''} - its custody.json says so - but ${first.path} is no longer as recorded (${first.how})`
       + `${more.length ? `, nor ${more.length === 1 ? 'is 1 more' : `are ${more.length} more`} of the files it lists` : ''}: it was changed after. `
       + `${beside ? `${beside[0].toUpperCase()}${beside.slice(1)}` : `Look at it before anything else${here ? '; a fresh copy of this build can be made once it is moved aside' : ''}`}`;
   }
@@ -374,9 +403,10 @@ if (existsSync(root)) {
   // name by Steam moving during it, before Steam moved the install on - is
   // said by every run that reads --to, a dry run too, and one refused for
   // what --to holds: it may be the only one of a build Steam will not serve
-  // again, and nothing else looks for it. So is one whose record cannot be
-  // told. A half or failed copy is not said, nor one of this build when the
-  // run is refused for it below.
+  // again, and nothing else looks for it. So is one only src/cdb.mjs cannot
+  // load, and one whose record cannot be told. A half copy, or one that failed
+  // a check of its files, is not said, nor one of this build when the run is
+  // refused for it below.
   for (const n of names) {
     const own = n.endsWith(PARTIAL) ? n.slice(0, -PARTIAL.length) : null;
     const [, build, , man] = own?.match(/^(\d+)_(\d{4}-\d{2}-\d{2})_manifest-(\d+)$/) ?? [];
@@ -487,7 +517,7 @@ try {
   cdbSha = meta.cdbSha;
   bootSha = meta.bootSha;
 } catch (e) {
-  problems.push(`src/cdb.mjs cannot load the copy: ${String(e?.message ?? e).split('\n')[0]}`);
+  problems.push(`${CDB_UNLOADED}: ${String(e?.message ?? e).split('\n')[0]}`);
 }
 const after = steamState(game, { steamRoot: opts.steam });
 if (inst && (after.installed?.buildid !== inst.buildid || after.installed?.manifest !== inst.manifest || after.installed?.updatePending)) {
@@ -521,6 +551,11 @@ if (problems.length) {
   if (problems.every(steamMoved)) {
     console.error(`  It failed no other check: each file was read back against its hash and was unchanged in the install while it was copied, `
       + `so it holds build ${buildid} as Steam had installed it. It needs only its name: rename it ${name} by hand. Once Steam is done, each custody run that reads --to says so too.`);
+  } else if (problems.every((p) => steamMoved(p) || cdbUnloaded(p))) {
+    console.error(`  It failed no check of its files: each file was read back against its hash and was unchanged in the install while it was copied, `
+      + `so it holds build ${buildid} as Steam had installed it, perhaps in a shape the bench does not read yet. Keep it, and never delete it: it keeps the `
+      + `${PARTIAL} name only because FAREVER_DIR on it fails until the bench reads build ${buildid}. `
+      + `${problems.some(steamMoved) ? 'Once Steam is done, each' : 'Each'} custody run that reads --to says so too.`);
   }
   process.exit(1);
 }

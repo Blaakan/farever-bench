@@ -19999,7 +19999,8 @@ if (on) try {
     // A copy stopped half way passes isGameDir and loadCdb as soon as its
     // first files are in, so it never stands under the build's name: one that
     // fails a check (here, a data.cdb src/cdb.mjs cannot read) keeps its
-    // .partial name, and the next run will not start beside it.
+    // .partial name, and the next run will not start beside it. Its files
+    // all passed theirs, so it is said to be kept, not removed.
     const bad = steamFixture(join(dir, 'Bad'));
     writeFileSync(join(bad.game, 'libhl.dll'), 'MZ libhl');
     writeFileSync(join(bad.game, 'res.light.pak'), tinyPak([['data.cdb', 'not the CastleDB']]));
@@ -20013,10 +20014,10 @@ if (on) try {
     const partBefore = treeState(badTo);
     const retry = toolRun('custody.mjs', ['--game', bad.game, '--to', badTo]);
     const retryDry = toolRun('custody.mjs', ['--game', bad.game, '--to', badTo, '--dry-run']);
-    ok('...and a run that finds <name>.partial does not start, nor does a dry run: each names it, and nothing is written', [retry, retryDry].every((r) => r.status === 1
-      && r.stderr.includes(`${part} is a copy of build 26790459 (manifest 6270502200469543451) that failed a check when it was made - its custody.json lists it: `
-        + 'src/cdb.mjs cannot load the copy') && /move it aside or remove it/.test(r.stderr) && !/never finished/.test(r.stderr)) && treeState(badTo) === partBefore,
-      `${retry.status}: ${retry.stderr} | ${retryDry.status}: ${retryDry.stderr}`);
+    ok('...and a run that finds <name>.partial does not start, nor does a dry run: each names it, to be kept, and nothing is written', [retry, retryDry].every((r) => r.status === 1
+      && r.stderr.includes(`${part} is a copy of build 26790459 (manifest 6270502200469543451) whose files passed every check - its custody.json says so, and every file it lists `
+        + 'is there at its size - but which src/cdb.mjs cannot load (') && /Keep it, and never delete it/.test(r.stderr) && !/never finished|remove it|failed a check/.test(r.stderr))
+      && treeState(badTo) === partBefore, `${retry.status}: ${retry.stderr} | ${retryDry.status}: ${retryDry.stderr}`);
     // A run killed half way leaves a .partial with no custody.json in it.
     const killedTo = join(dir, 'killed');
     const otherDate = join(dir, 'killed-other-date');
@@ -20555,6 +20556,122 @@ if (on) try {
     const noted = (r) => JSON.stringify(notes(r)) === JSON.stringify(expected);
     ok('once the install has moved on, the next build\'s dry run names it in a note as needing only its name - and the one changed after its checks, and the one whose record cannot be told',
       dry.status === 0 && noted(dry) && !/remove it|failed a check/.test(dry.stderr), `${dry.status}: ${dry.stderr}`);
+    ok('...and so does the run that copies the next build; no .partial is changed or renamed', run.status === 0
+      && run.stdout.includes(`${join(to, '26954612_2026-11-20_manifest-1111111111111111111')} holds build 26954612`) && noted(run) && folders.every((f, i) => treeState(f) === was[i]),
+      `${run.status}: ${run.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a fourth review found: a copy whose every file was copied, read back
+// against its hash and unchanged in the install, and which only src/cdb.mjs
+// could not load - a build whose data.cdb is in a shape the bench does not
+// read yet, which is what a patch day brings - was said to have failed a
+// check and to be moved aside or removed, and once the install moved on no
+// run named it. That check is of the bench's reader, not of the copy. Steam
+// queueing an update as well is planted as in the group above.
+group('tools/custody.mjs: a copy only src/cdb.mjs cannot load - Steam\'s state moving too, or not - is said to be kept and never deleted, by the run that made it, by the next run of its build and, once the install moves on, in a note, and is never told to take its name');
+if (on) try {
+  const fsx = await import('node:fs');
+  const { isGameDir } = await import('../src/lib/game.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-unloaded-'));
+  const sha = (p) => submitHash('sha256').update(readFileSync(p)).digest('hex');
+  try {
+    // An install whose data.cdb src/cdb.mjs cannot read.
+    const fill = (game, cdb = 'not the CastleDB') => {
+      writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', cdb]]));
+      writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+      return game;
+    };
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const is = (at) => `${at} is a copy of build 26790459 (manifest 6270502200469543451) `;
+    const record = (at) => (existsSync(join(at, 'custody.json')) ? JSON.parse(readFileSync(join(at, 'custody.json'), 'utf8')) : null);
+    const notes = (r) => r.stderr.split(/\r?\n/).filter((l) => l.startsWith('custody: note: ')).sort();
+    const CDB = 'src/cdb.mjs cannot load the copy: ';
+    const said = (at, why, moved) => `${is(at)}whose files passed every check - its custody.json says so, and every file it lists is there at its size - but which src/cdb.mjs `
+      + `cannot load (${why})${moved ? `, and ${moved}` : ''}. Each file was read back against its hash and was unchanged in the install while it was copied: it holds build `
+      + '26790459 as Steam had installed it, perhaps in a shape the bench does not read yet. Keep it, and never delete it: it keeps its .partial name only because FAREVER_DIR '
+      + 'on it fails until the bench reads build 26790459';
+    const fresh = '; a fresh copy of this build fails the same check until then, and can be made once it is moved aside.\n';
+    const kept = 'Keep it, and never delete it: it keeps the .partial name only because FAREVER_DIR on it fails until the bench reads build 26790459. ';
+
+    const steam = join(dir, 'Steam');
+    const game = fill(steamFixture(steam).game);
+    const before = treeState(game);
+    const to = join(dir, 'custody');
+    const at = join(to, `${name}.partial`);
+    const made = toolRun('custody.mjs', ['--game', game, '--to', to]);
+    const rec = record(at);
+    const why = rec?.problems.length === 1 && rec.problems[0].startsWith(CDB) ? rec.problems[0].slice(CDB.length) : null;
+    ok('premise: only src/cdb.mjs failed - every file copied, read back and recorded as the install holds it, isGameDir takes the folder, the install untouched',
+      why !== null && rec.list.length === 5 && rec.list.every((e) => sha(join(at, e.path)) === e.sha256 && sha(join(game, e.path)) === e.sha256) && isGameDir(at)
+        && treeState(game) === before, `${made.status}: ${made.stderr} ${JSON.stringify(rec?.problems)}`);
+    ok('the run that made it keeps .partial and says its files failed no check, and to keep it and never delete it - not to remove it, nor to rename it', made.status === 1
+      && made.stderr.includes(`custody: ${at} was written, and 1 check(s) failed - it keeps the .partial name`) && made.stderr.includes(`  - ${CDB}${why}\n`)
+      && made.stderr.includes('  It failed no check of its files: each file was read back against its hash and was unchanged in the install while it was copied, so it holds '
+        + `build 26790459 as Steam had installed it, perhaps in a shape the bench does not read yet. ${kept}Each custody run that reads --to says so too.\n`)
+      && !/remove it|rename it/.test(made.stderr) && readdirSync(to).join() === `${name}.partial`, made.stderr);
+    const held = treeState(to);
+    const again = [toolRun('custody.mjs', ['--game', game, '--to', to]), toolRun('custody.mjs', ['--game', game, '--to', to, '--dry-run'])];
+    ok('the next run of its build, dry run or not, says so too - in its refusal and in no note as well - and that a fresh copy fails the same check until the bench reads it; not that it failed a check, nor to remove or rename it; and writes nothing',
+      again.every((r) => r.status === 1 && r.stderr.includes(`custody: ${said(at, why)}${fresh}`) && !r.stderr.includes('custody: note: ')
+        && !/remove it|rename it|failed a check|never finished/.test(r.stderr)) && treeState(to) === held, again.map((r) => r.stderr).join(' | '));
+
+    // As well, Steam queues build 26800000 as the copy is read back.
+    const steam2 = join(dir, 'Steam2');
+    const game2 = fill(steamFixture(steam2).game);
+    const acf = join(steam2, 'steamapps', 'appmanifest_3672400.acf');
+    const queue = join(dir, 'queue.cjs');
+    writeFileSync(queue, [
+      "const fs = require('node:fs');",
+      `const acf = ${JSON.stringify(acf)};`,
+      'const real = fs.openSync;',
+      'let queued = false;',
+      'fs.openSync = (path, flags, ...rest) => {',
+      "  if (!queued && String(path).includes('.partial') && (flags ?? 'r') === 'r') {",
+      '    queued = true;',
+      "    fs.writeFileSync(acf, fs.readFileSync(acf, 'utf8').replace(/(\"TargetBuildID\"\\s+)\"\\d+\"/, '$1\"26800000\"'));",
+      '  }',
+      '  return real(path, flags, ...rest);',
+      '};',
+      "require('node:module').syncBuiltinESMExports();",
+      '',
+    ].join('\n'));
+    const to2 = join(dir, 'custody2');
+    const at2 = join(to2, `${name}.partial`);
+    const made2 = toolRun('custody.mjs', ['--game', game2, '--to', to2], {}, ['--require', queue]);
+    const problem = "Steam's state moved during the copy: build 26790459, manifest 6270502200469543451, Steam's target build is 26800000, the installed one 26790459";
+    ok('with Steam queueing an update too, the run that made it lists both, says its files failed no check and to keep it, and that once Steam is done each run says so',
+      made2.status === 1 && JSON.stringify(record(at2)?.problems) === JSON.stringify([`${CDB}${why}`, problem])
+        && made2.stderr.includes(`custody: ${at2} was written, and 2 check(s) failed - it keeps the .partial name`) && made2.stderr.includes('  It failed no check of its files: ')
+        && made2.stderr.includes(`${kept}Once Steam is done, each custody run that reads --to says so too.\n`) && !/remove it|rename it/.test(made2.stderr), made2.stderr);
+    writeFileSync(acf, readFileSync(acf, 'utf8').replace(/("TargetBuildID"\s+)"\d+"/, '$1"26790459"'));
+    const again2 = toolRun('custody.mjs', ['--game', game2, '--to', to2, '--dry-run']);
+    ok('...and, the update called off, the next run of its build names both and says to keep it', again2.status === 1 && again2.stderr.includes(`custody: ${said(at2, why, problem)}${fresh}`)
+      && !/remove it|rename it|failed a check/.test(again2.stderr), again2.stderr);
+
+    // Beside the first, a copy of it under another day with a listed file
+    // cut after its checks. Then the install moves on to build 26954612,
+    // which src/cdb.mjs reads.
+    const changed = join(to, '26790459_2026-11-19_manifest-6270502200469543451.partial');
+    fsx.cpSync(at, changed, { recursive: true });
+    writeFileSync(join(changed, 'custody.json'), JSON.stringify({ ...record(at), date: '2026-11-19' }));
+    writeFileSync(join(changed, 'res.pak'), 'cut');
+    fill(steamFixture(steam, { buildid: '26954612', manifest: '1111111111111111111' }).game, '{"sheets":[]}');
+    const folders = [at, changed];
+    const was = folders.map(treeState);
+    const dry = toolRun('custody.mjs', ['--game', game, '--to', to, '--dry-run']);
+    const run = toolRun('custody.mjs', ['--game', game, '--to', to]);
+    const expected = [
+      `custody: note: ${said(at, why)}.`,
+      `custody: note: ${is(changed)}that finished and passed every check of its files - its custody.json says so - but res.pak is no longer as recorded `
+        + `(3 bytes, recorded ${rec?.list.find((e) => e.path === 'res.pak')?.size}): it was changed after. Look at it before anything else.`,
+    ].sort();
+    const noted = (r) => JSON.stringify(notes(r)) === JSON.stringify(expected) && !/remove it|rename it|failed a check/.test(r.stderr);
+    ok('once the install has moved on, the next build\'s dry run names it in a note, to be kept - and the copy of it changed after its checks - and nothing else',
+      dry.status === 0 && noted(dry), `${dry.status}: ${dry.stderr}`);
     ok('...and so does the run that copies the next build; no .partial is changed or renamed', run.status === 0
       && run.stdout.includes(`${join(to, '26954612_2026-11-20_manifest-1111111111111111111')} holds build 26954612`) && noted(run) && folders.every((f, i) => treeState(f) === was[i]),
       `${run.status}: ${run.stderr}`);
