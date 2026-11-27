@@ -14557,18 +14557,35 @@ if (on) try {
   const debuff = put[2];
   const recv = /function\s+onReceiveDamageEval\s*\(\s*(\w+)\s*\)\s*\{\s*if\s*\(\s*\1\.isMagic\s*\)\s*\{?\s*\1\.dmgMult\s*\+=\s*vars\.(\w+)\s*;/
     .exec(live(debuff));
-  const v = Number(skills.get(debuff)?.vars?.[recv?.[2]]);
+  // The var at the rank the fight below plays, 3: a status reads its vars at
+  // its instigator's rank (Status.get_rank), where every props.rankOverride
+  // entry that rank clears restates them, in authored order, a later one
+  // winning (updateSkillInf's applyVars) - read off the row here, not off the
+  // model, so a patch that restates the var at a rank moves only what it should.
+  const RANK = 3;
+  let v = Number(skills.get(debuff)?.vars?.[recv?.[2]]);
+  for (const ov of skills.get(debuff)?.props?.rankOverride ?? []) {
+    if ((ov.minRank ?? 0) <= RANK && ov.vars?.[recv?.[2]] != null) v = Number(ov.vars[recv[2]]);
+  }
   ok('...whose onReceiveDamageEval adds a var to the dmgMult of every Magic hit its wearer takes', !!recv && v > 0,
-    `${live(debuff)} ${JSON.stringify(skills.get(debuff)?.vars ?? null)}`);
+    `${live(debuff)} ${JSON.stringify(skills.get(debuff)?.vars ?? null)} ${JSON.stringify(skills.get(debuff)?.props?.rankOverride ?? null)}`);
   // THE FIGHT: Radiance at weapon rank 3 on the dummy, the var as the data
-  // writes it and moved far.
+  // writes it and moved far - in the row and in every rank override that
+  // restates it, so the rank the fight plays reads the moved var.
   const fight = (moveTo) => {
     const e = createEngine({ quiet: true });
-    if (moveTo != null) { const r = e.cdb.byId('skill').get(debuff); r.vars = { ...r.vars, [recv[2]]: moveTo }; }
+    if (moveTo != null) {
+      const r = e.cdb.byId('skill').get(debuff), k = recv[2];
+      r.vars = { ...r.vars, [k]: moveTo };
+      if (r.props?.rankOverride) {
+        r.props = { ...r.props, rankOverride: r.props.rankOverride
+          .map((ov) => (ov.vars?.[k] != null ? { ...ov, vars: { ...ov.vars, [k]: moveTo } } : ov)) };
+      }
+    }
     const l = emptyLoadout(e.cat, 'Mage', 25);
     l.gear.Slot_Weapon1 = { item: 'Staff_Craft', rarity: 'Legendary', stars: 5 };
     e.plan.pruneSelection(l);
-    return e.evaluate(l, { target: e.combat.foe('dummy', 25), rank: 3 }).throughput;
+    return e.evaluate(l, { target: e.combat.foe('dummy', 25), rank: RANK }).throughput;
   };
   const asIs = fight(null), moved = fight(v + 5);
   ok('(Pyroclasm is pressed in that fight)', (asIs.lines.find((x) => x.id === 'Staff_Craft_S1')?.casts ?? 0) > 0);
@@ -14582,14 +14599,14 @@ if (on) try {
   `${asIs.dps} / ${moved.dps}`);
   // ...and the reason it gives is the code's: the status reader leaves the
   // guarded line, the plan's modifier reader takes it - the Magic line, on the
-  // target, at the var - and the fight drops it on the way in. Asked of the
-  // readers themselves, so the sentence cannot point the next fix at a reader
-  // that does not exist, or keep a reason a reader has outgrown.
-  const tm = eng.plan.talentModifiers('Staff_Craft_S1', 3, { asTalent: false })
+  // target, at the var the rank reads - and the fight drops it on the way in.
+  // Asked of the readers themselves, so the sentence cannot point the next fix
+  // at a reader that does not exist, or keep a reason a reader has outgrown.
+  const tm = eng.plan.talentModifiers('Staff_Craft_S1', RANK, { asTalent: false })
     .filter((m) => m.onTarget && m.field === 'dmgMult' && m.scope === 'magic');
-  const leftOnTarget = !(eng.plan.statusesOf('Staff_Craft_S1', { rank: 3 }).onTarget ?? []).some((x) => x.status === debuff);
+  const leftOnTarget = !(eng.plan.statusesOf('Staff_Craft_S1', { rank: RANK }).onTarget ?? []).some((x) => x.status === debuff);
   const why = entry?.why ?? '';
-  ok('...and, not pricing it, gives the readers\' own reason: the status reader leaves the guarded line, talentModifiers reads it as the Magic line on the target at the var, and the fight keeps only a cooldown line of a played row\'s',
+  ok('...and, not pricing it, gives the readers\' own reason: the status reader leaves the guarded line, talentModifiers reads it as the Magic line on the target at the var of the fight\'s rank, and the fight keeps only a cooldown line of a played row\'s',
     priced || (leftOnTarget && tm.length === 1 && Math.abs(tm[0].amount - v) < 1e-12
       && /statusesOf\) takes such a line only with no\s+guard or one on its instigator/.test(why)
       && /talentModifiers: \+var1 to the dmgMult of the Magic hits its wearer takes, on the\s+target/.test(why)
