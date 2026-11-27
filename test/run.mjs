@@ -20092,7 +20092,9 @@ if (on) try {
     };
     // The .partial's rename refused with EPERM: the first two times
     // (`held`), every time (`stuck`), or once, after the build's folder was
-    // made by someone else (`appears`). Each try is written to stderr.
+    // made by someone else (`appears`). Each try is written to stderr with
+    // the real clock and the planted one (from the first try), and so is the
+    // planted clock when the run exits.
     const refusing = (mode) => preload(`rename-${mode}.cjs`, [
       "const fs = require('node:fs');",
       `const mode = ${JSON.stringify(mode)};`,
@@ -20100,18 +20102,22 @@ if (on) try {
       'const clock = Date.now;',
       'let skew = 0;',
       'let n = 0;',
+      'let first = null;',
       'Date.now = () => clock() + skew;',
+      "process.on('exit', () => { if (first !== null) fs.writeSync(2, `planted clock at exit +${Date.now() - first}\\n`); });",
       'fs.renameSync = (from, to) => {',
       "  if (!String(from).endsWith('.partial')) return real(from, to);",
       '  n++;',
-      "  process.stderr.write(`rename try ${n} at ${clock()}\\n`);",
+      '  first ??= Date.now();',
+      "  process.stderr.write(`rename try ${n} at ${clock()}, planted +${Date.now() - first}\\n`);",
       "  if (mode === 'held' && n > 2) return real(from, to);",
       "  if (mode === 'appears' && n === 1) fs.mkdirSync(to);",
       "  if (mode === 'stuck') skew += 10000;",
       "  throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM', syscall: 'rename' });",
       '};',
     ]);
-    const tries = (r) => [...r.stderr.matchAll(/^rename try \d+ at (\d+)$/gm)].map((m) => Number(m[1]));
+    const tries = (r, clock = 1) => [...r.stderr.matchAll(/^rename try \d+ at (\d+), planted \+(\d+)$/gm)].map((m) => Number(m[clock]));
+    const plantedAtExit = (r) => Number(r.stderr.match(/^planted clock at exit \+(\d+)$/m)?.[1] ?? NaN);
 
     const heldTo = join(dir, 'held');
     const held = custody(heldTo, refusing('held'));
@@ -20128,8 +20134,13 @@ if (on) try {
     const part = join(stuckTo, `${name}.partial`);
     const stuck = custody(stuckTo, refusing('stuck'));
     const record = existsSync(join(part, 'custody.json')) ? JSON.parse(readFileSync(join(part, 'custody.json'), 'utf8')) : null;
-    ok('...and given up once half a minute has passed: the copy keeps .partial, recorded whole and checked, and the run says how to finish', stuck.status === 1
-      && tries(stuck).length >= 2 && stuck.stderr.includes(`${part} is whole and passed every check, but could not take the name ${name}: EPERM`)
+    // Half a minute by the planted clock, which moves 10 s at each try: tries
+    // at +0, +10 and +20 s, none past +30, and given up at the third - past
+    // +30 s and before a fourth try's +40.
+    const stuckAt = tries(stuck, 2);
+    const gaveUp = plantedAtExit(stuck);
+    ok('...and given up once half a minute has passed, and no later: the copy keeps .partial, recorded whole and checked, and the run says how to finish', stuck.status === 1
+      && stuckAt.length === 3 && stuckAt.every((t) => t < 30_000) && gaveUp >= 30_000 && gaveUp < 40_000 && stuck.stderr.includes(`${part} is whole and passed every check, but could not take the name ${name}: EPERM`)
       && /give it that name by hand/.test(stuck.stderr) && readdirSync(stuckTo).join() === `${name}.partial` && record?.problems.length === 0
       && record.list.length === 5 && record.list.every((e) => sha(join(part, e.path)) === e.sha256), `${stuck.status}: ${stuck.stderr}`);
 
