@@ -196,6 +196,18 @@ and judged by `bench update`.
 
 ### Added
 
+- **The bytecode of build 26954612 (HLB v7) is read**: the 20-byte block
+  after the version, a name for each parameter of an enum constructor, and
+  the index that opens each function's debug info. `bench update` runs on
+  it.
+- **A hit that names no skill gets one.** On build 26954612 a hit's own row
+  carries no skill: the client's `DamageInfo.unserialize` never reads it.
+  The capture reader names the hit from what the game sent at the same
+  instant: the next unpressed skill to end, for a swing; or a step, a
+  projectile or the client's own hit on the same target, from bench-probe
+  v12 and v13. A hit with none of these is named by the cast it fell in.
+  Each hit says which signal named it. A hit whose row names its skill
+  passes through unchanged.
 - `--incomplete` on `bench submit`, read with `--send` only.
 - `complete`, `missing` and `refusal` (`kind`, `headline`, `reasons`) in
   `/api/submit/preview`'s answer; `complete` and `missing` in a bundle's
@@ -214,6 +226,12 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **An area hits the same target again only after its wait.** Since build
+  26790459 the data writes the wait as `{ cd, perArea }` instead of a
+  number, and the bench compared the object as a number. So no area was
+  thinned: Smite counted its fifteen ticks on one target, and the Katana's
+  tornado counted twenty a cast. The wait is read as `AreaStep.canHitTarget`
+  reads it.
 - A Wink summary given alone was said to file its rows under the skill that
   started each hit; the first real one filed them under the ids that dealt
   them - a status's own, a pet's own skill - and the note, the report's
