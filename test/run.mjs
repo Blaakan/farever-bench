@@ -13054,6 +13054,65 @@ if (on) try {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 } catch (e) { crashed(e); }
 
+// A REFUSAL IS NOT PRINTED AFTER THE REPORT THAT POINTS PAST IT. The
+// import's report is printed with the class bar it settles, pointing at the
+// ledger's class skills line - or, with --json, at the pool's entry in the
+// JSON. --replay refused a window it cannot play (two of them, or one with
+// no opening) only after that report, so the report pointed at a line or an
+// entry that never followed, and with --json stdout was empty.
+group('verify --replay refuses a window it cannot play before the import\'s report, so nothing points at a class skills line or JSON entry that never follows');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const rogue = emptyLoadout(eng.cat, 'Rogue', 25);
+  const pool = eng.plan.pools(rogue).find((p) => p.kind === 'class');
+  const dflt = pool ? eng.plan.defaultSelection(rogue)[pool.key] : [];
+  const off = pool ? pool.options.find((id) => !dflt.includes(id)) : null;
+  const hit = eng.cdb.lines('skill').find((s) => s.script && /^Rogue_/.test(s.id) && eng.plan.typeOf(s.id) === 'SignatureSkill')?.id ?? null;
+  ok('premise: a Rogue class skill the default bar leaves off, and a signature to hit with', !!pool && !!off && !!hit, JSON.stringify({ off, hit }));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-replay-refused-'));
+  try {
+    const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+    const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 180_000 });
+    const apt = eng.cat.classes.find((c) => c.unit === 'Rogue').aptitude;
+    const gear = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet']
+      .map((slot) => [slot, eng.cat.candidates(slot, { aptitude: apt, charLevel: 25 })[0]]).filter(([, c]) => c);
+    const sheet = join(dir, 'sheet.json');
+    writeFileSync(sheet, JSON.stringify({ format: 'farever-character-sheet', version: 1, character: { name: 'Tester', class: 'Rogue', level: 25 },
+      gear: Object.fromEntries(gear.map(([slot, c]) => [slot, { item: c.item.id, rarity: c.rarity }])) }));
+    const t0 = 1_700_000_000_000;
+    const probe = join(dir, 'probe.csv');
+    writeFileSync(probe, ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      `${t0},snap,Tester,,,,,,,level=25;key=k1`,
+      ...gear.map(([, g]) => `${t0},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+      `${t0 + 500},press,Tester,T:Dummy#3,${off},,,,,kind=${off}`,
+      `${t0 + 1200},inflict,Tester,Dummy#3,${hit},300,0,,,affinity=Physical;hits=1;tlvl=1`, ''].join('\n'));
+    const base = ['--character', 'Tester', '--class', 'Rogue', '--capture', probe, '--target', 'Dummy', '--import', sheet];
+    const two = ['--window', `${t0}..${t0 + 2000}`, '--window', `${t0 + 2500}..${t0 + 5000}`];
+    const POINTER = /class skills line|entry in the JSON's pools/;
+    const said = (r) => `${r.stdout}${r.stderr}`;
+    const tail = (r) => said(r).trim().split('\n').slice(-3).join(' | ');
+    // The same windows as a ledger: the report points at what follows it.
+    const ledger = run(...base, ...two);
+    ok('premise: the two windows as a ledger - the report points at the class skills line, which follows',
+      ledger.status === 0 && ledger.stdout.includes('(the class skills line below)') && /^class skills: /m.test(ledger.stdout), tail(ledger));
+    const ledgerJson = run(...base, ...two, '--json');
+    let lj = null; try { lj = JSON.parse(ledgerJson.stdout); } catch { lj = null; }
+    ok('premise: ...and with --json at the pool\'s entry in the JSON, which is there',
+      ledgerJson.status === 0 && ledgerJson.stderr.includes(`(the ${pool.key} entry in the JSON's pools)`) && lj?.pools?.find((p) => p.key === pool.key)?.how === 'pressed', tail(ledgerJson));
+    for (const [what, a, refusal] of [
+      ['two windows', two, /--replay plays ONE recorded press sequence as one fight/],
+      ['--until alone', ['--until', String(t0 + 5000)], /--replay needs where the fight starts/],
+      ['--window ..<to>', ['--window', `..${t0 + 5000}`], /--replay needs where the fight starts/],
+    ]) {
+      for (const json of [[], ['--json']]) {
+        const r = run(...base, ...a, '--replay', ...json);
+        ok(`--replay over ${what}${json.length ? ', with --json' : ''}: refused before the report, nothing pointing at what never follows`,
+          r.status === 1 && refusal.test(r.stderr) && r.stdout === '' && !POINTER.test(said(r)) && !/Read as a character sheet/.test(said(r)), tail(r));
+      }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); }
+
 // --- the Finisher's runes, where the fight prices them -------------------------------
 // The Finisher's script names three masteries: Combo Ruler's keeps a State
 // of one more point of bar up, Killing Spree's pays a point back at the step

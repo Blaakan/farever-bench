@@ -4920,6 +4920,26 @@ const commands = {
     const buildSnap = imported ? null : snap;
     if (imported && args.flags.snapshot != null && snap && !asked.windows) asked.windows = [{ from: snap.ts, to: snap.until ?? null, snapshot: snap.index }];
     // --- end of where the build comes from ---------------------------------------
+    // A WINDOW --replay CANNOT PLAY is refused as soon as the windows are
+    // settled - here: one left unasked is a single window, opened below by a
+    // snapshot or a session - and before anything is read or said: an
+    // imported sheet's report is printed with the class bar it settles, and
+    // a refusal after it left that report pointing at a class skills line,
+    // or a JSON entry, that never followed. The replay itself is below. It
+    // plays ONE recorded press sequence as one fight...
+    if (args.flags.replay && asked.windows?.length > 1) {
+      die('--replay plays ONE recorded press sequence as one fight; give it one window (--since / --until), not several.');
+    }
+    // ...and a fight has a first second. A press is replayed at its offset
+    // from where the window opens, so a window with no opening (--until
+    // alone, --window ..<to>) has no clock to put the presses on: the
+    // offsets came out as epoch seconds, the fight as fifty-seven years, and
+    // the command never returned. Taking the origin from the rows instead
+    // would replay the log's first sitting against a ledger of every row up
+    // to --until, which is two different windows; so it is asked for.
+    if (args.flags.replay && asked.windows && asked.windows[0].from == null) {
+      die('--replay needs where the fight starts: give --since or --window <from>..');
+    }
     // Falling back is fine; falling back QUIETLY is not. A capture that holds
     // snapshots for this character which none of them can be used is a probe
     // problem, and the run must not read as though no snapshot was ever taken.
@@ -5467,20 +5487,8 @@ const commands = {
     // that a recorded press was possible, that is counted and reported, not
     // silently absorbed: a divergence is a finding about the model's
     // cooldown/resource state, which is exactly what this mode exists to
-    // expose.
-    if (args.flags.replay && windows.length > 1) {
-      die('--replay plays ONE recorded press sequence as one fight; give it one window (--since / --until), not several.');
-    }
-    // ...and a fight has a first second. A press is replayed at its offset
-    // from where the window opens, so a window with no opening (--until
-    // alone, --window ..<to>) has no clock to put the presses on: the
-    // offsets came out as epoch seconds, the fight as fifty-seven years, and
-    // the command never returned. Taking the origin from the rows instead
-    // would replay the log's first sitting against a ledger of every row up
-    // to --until, which is two different windows; so it is asked for.
-    if (args.flags.replay && asked.windows && windows[0].from == null) {
-      die('--replay needs where the fight starts: give --since or --window <from>..');
-    }
+    // expose. (A window it cannot play - several, or one with no opening -
+    // was refused where the build was settled, above.)
     if (args.flags.replay && pressed.size) {
       const presses = [];
       // ...and where the recorded sitting OPENS: the character's first skill
