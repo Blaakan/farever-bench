@@ -11848,6 +11848,56 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// What the ONE line quotes of a turn is the script's own text: the reader
+// takes the recast with its whitespace gone and its one-line helpers written
+// in, and quoted that - `varshot=playStep(Steps.Shoot)` for `var shot =
+// playStep(Steps.Shoot)` - and said the spend by a bare id the script does not
+// write. The statement is quoted as written, its spacing collapsed, and the
+// spend said by the charge's name.
+group('a turn the recast\'s reader does not read is quoted as the script writes it, and what it spends said by the charge\'s name');
+if (on) try {
+  const e0 = createEngine({ quiet: true });
+  const REC = 'Book_WaterOrbs_Skill2_Recast';
+  const recSrc = String(e0.cdb.byId('skill').get(REC)?.script ?? '');
+  const SPEND = /consumeStatus\s*\(\s*owner\s*,\s*Skill\.(\w+)\s*,\s*1\s*\)\s*;/;
+  const SHOT = /playStep\s*\(\s*Steps\.(\w+)\s*\)\s*;/;
+  const chargeId = SPEND.exec(recSrc)?.[1] ?? null;
+  const charge = e0.cdb.byId('skill').get(chargeId)?.texts?.name ?? null;
+  const other = e0.cdb.lines('skill').find((r) => r.props?.status && r.id !== chargeId && r.texts?.name && !/::/.test(r.texts.name) && r.texts.name !== charge);
+  const read = (f) => {
+    const e = createEngine({ quiet: true });
+    const r = e.cdb.byId('skill').get(REC);
+    const after = f(r.script);
+    if (after === r.script) throw new Error('fixture: the rewrite did not apply');
+    r.script = after;
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    return { sb: rot.sphereBank ?? null, said: (rot.unmodelled ?? []).filter((u) => u.id === REC).map((u) => u.why) };
+  };
+  ok('premise: the recast spends a named charge with consumeStatus on owner and plays one step a turn, and another named status is in the data',
+    !!(chargeId && charge && !/::/.test(charge) && SHOT.test(recSrc) && other), JSON.stringify({ chargeId, charge, other: other?.id ?? null }));
+  const cases = {
+    'the shot kept in a local': [(s) => s.replace(SHOT, 'var shot = playStep(Steps.$1);'),
+      (shot) => `a turn spends ${charge} beside \`var shot = playStep(Steps.${shot})\`, which this reader does not read as a step played`],
+    'the spend through a helper handed two arguments': [(s) => `${s.replace(SPEND, 'spendOne(1, 2);')}\nfunction spendOne(a, b) {\n\tconsumeStatus(owner, Skill.${chargeId}, 1);\n}\n`,
+      () => 'a turn plays its step beside `spendOne(1, 2)`, which this reader does not read as a spend'],
+    'the spend with a count written with spaces': [(s) => s.replace(SPEND, `consumeStatus(owner, Skill.${chargeId}, 1 + 1);`),
+      () => 'a turn spends it with `1 + 1`, a count this reader does not take'],
+    'a spend of another status than the one it counts': [(s) => s.replace(SPEND, `consumeStatus(owner, Skill.${other?.id}, 1);`),
+      () => `a turn spends ${other?.texts?.name}, not ${charge}, the charge it counts`],
+  };
+  for (const [what, [rw, line]] of Object.entries(cases)) {
+    const r = read(rw);
+    const want = line(SHOT.exec(recSrc)?.[1]);
+    ok(`${what}: no bank, and the ONE line says "${want}" - the script's own text, never its stripped form or a bare id`,
+      !r.sb && r.said.some((w) => /priced at ONE/.test(w) && w.includes(want))
+        && !r.said.some((w) => w.includes(`\`${chargeId}\``) || /`[^`]*(?:\bvar[a-z]\w*=|\d[+*-]\d)[^`]*`/.test(w)),
+      JSON.stringify({ sb: !!r.sb, said: r.said }));
+  }
+} catch (e) { crashed(e); }
+
 // The sphere bank's shape is a parent that GATHERS another skill's objects:
 // it asks for them on the skill it gets, `owner.getSkill(Skill.X)?.
 // getSkillObjects()`, or on a local bound to it, as Expulse writes it. Any

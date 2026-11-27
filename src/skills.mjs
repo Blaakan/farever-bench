@@ -6285,7 +6285,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // A recast that spends a charge in a loop read any other way is said by
     // the same ONE assumption, the loop named among what it lacks, and a
     // statement of a turn that is neither the spend nor the step by its text
-    // - read in one text shape, `wait`, a spend's count left out or
+    // as the script writes it - read in one text shape, `wait`, a spend's count left out or
     // `playStep(Steps.Shoot, null)` dropped the bank and the sentence both, in
     // silence.
     // Takes the recast's script stripped of comments and whitespace (`rb`)
@@ -6303,14 +6303,36 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const SPEND = new RegExp(`^consumeStatus\\(${SELF},(?:Skill\\.)?(\\w+)(?:,([^;]*))?\\)$`);
       const SPEND_OWN = new RegExp(`^${SELF}\\??\\.consumeStatus\\((?:Skill\\.)?(\\w+)(?:,([^;]*))?\\)$`);
       const PLAY = /^playStep\(Steps\.(\w+)(?:,[^;]*)?\)$/;
-      const close = (open) => {
+      const close = (open, text = rb) => {
         let d = 0, k = open;
-        for (; k < rb.length; k++) { if ('({['.includes(rb[k])) d++; else if (')}]'.includes(rb[k]) && --d === 0) break; }
+        for (; k < text.length; k++) { if ('({['.includes(text[k])) d++; else if (')}]'.includes(text[k]) && --d === 0) break; }
         return k;
+      };
+      // A turn's statements as the script writes them, for a sentence: `rb`
+      // has its whitespace gone and its one-line helpers written in, so the
+      // same loop's turn is split again in `live`, its spacing collapsed to
+      // one space (null where the two do not line up). A row the script names
+      // is said by its name - its id where it has none or the name is only a
+      // placeholder for another row's (`::ref_name::`), the script's own word
+      // where it names no row.
+      const liveFors = [...live.matchAll(/\bfor\s*\(\s*\w+\s+in\s+0\s*\.\.\./g)];
+      const writtenTurn = (j) => {
+        const f = liveFors[j];
+        if (!f) return null;
+        const hc = close(live.indexOf('(', f.index), live);
+        const ob = /^\s*\{/.exec(live.slice(hc + 1));
+        const lam = ob && /^\s*(?:delay|wait)\s*\([^{};]*?,\s*(?:\(\s*\)\s*->|function\s*\(\s*\))\s*\{/.exec(live.slice(hc + 1 + ob[0].length));
+        if (!lam) return null;
+        const lo = hc + ob[0].length + lam[0].length;
+        return splitTop(live.slice(lo + 1, close(lo, live)), ';').map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+      };
+      const nameOf = (n) => {
+        const id = aliasOf(live, n), nm = skills.get(id)?.texts?.name;
+        return nm && !/::\w+::/.test(nm) ? nm : skills.get(id) ? id : `\`${n}\``;
       };
       let first = null;
       const miss = (name, why) => { first ??= { name, unread: why }; };
-      for (const m of rb.matchAll(/for\(\w+?in0\.\.\./g)) {
+      for (const [j, m] of [...rb.matchAll(/for\(\w+?in0\.\.\./g)].entries()) {
         const hc = close(m.index + 3);
         let bound = rb.slice(m.index + m[0].length, hc);
         if (/^[A-Za-z_]\w*$/.test(bound)) {
@@ -6326,23 +6348,36 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const sp = stmts.map((x) => SPEND.exec(x) ?? SPEND_OWN.exec(x));
         const si = sp.findIndex(Boolean), pi = stmts.findIndex((x) => PLAY.test(x));
         if (stmts.length !== 2) { miss(name, `a turn is ${stmts.length} statement${stmts.length === 1 ? '' : 's'}, not one spend and one step played`); continue; }
+        const wt = writtenTurn(j);
+        const written = (k) => (wt?.length === stmts.length ? wt[k] : stmts[k]);
         // (Two statements, and not one spend and one step played: the one
         // this does not read is named by its text - a spend or a shot through
         // a helper of the script's own is not "a turn is 2 statements".)
         if (si < 0 || pi < 0) {
-          const odd = stmts.filter((x, k) => !sp[k] && !PLAY.test(x)).map((x) => `\`${x}\``);
+          const odd = stmts.map((x, k) => k).filter((k) => !sp[k] && !PLAY.test(stmts[k])).map((k) => `\`${written(k)}\``);
           miss(name, !odd.length ? (si < 0 ? 'both of a turn\'s statements play a step, and neither spends one'
             : 'both of a turn\'s statements spend, and neither plays a step')
             : odd.length === 2 ? `this reader reads neither of a turn's two statements, ${odd.join(' and ')}, as a spend or a step played`
               : si < 0 ? `a turn plays its step beside ${odd[0]}, which this reader does not read as a spend`
-                : `a turn spends \`${sp[si][1]}\` beside ${odd[0]}, which this reader does not read as a step played`);
+                : `a turn spends ${nameOf(sp[si][1])} beside ${odd[0]}, which this reader does not read as a step played`);
           continue;
         }
-        if (aliasOf(live, sp[si][1]) !== aliasOf(live, name)) { miss(name, `a turn spends \`${sp[si][1]}\`, not the charge it counts`); continue; }
+        if (aliasOf(live, sp[si][1]) !== aliasOf(live, name)) {
+          const a = nameOf(sp[si][1]), b = nameOf(name);
+          miss(name, a !== b ? `a turn spends ${a}, not ${b}, the charge it counts`
+            : `a turn spends \`${written(si)}\`, not the charge it counts`);
+          continue;
+        }
         const own = !SPEND.test(stmts[si]);
+        // (The count as the script writes it: the spend's arguments after
+        // the status, in the statement as written.)
+        const countAs = () => {
+          const w = written(si);
+          return splitTop(w.slice(w.indexOf('(') + 1, w.lastIndexOf(')')), ',').slice(own ? 1 : 2).map((x) => x.trim()).join(', ');
+        };
         if (own || (sp[si][2] != null && sp[si][2] !== '1')) {
-          miss(name, !own ? `a turn spends it with \`${sp[si][2]}\`, a count this reader does not take`
-            : sp[si][2] != null ? `a turn spends it through the owner's own method with \`${sp[si][2]}\`, an argument this reader does not read as a count`
+          miss(name, !own ? `a turn spends it with \`${countAs()}\`, a count this reader does not take`
+            : sp[si][2] != null ? `a turn spends it through the owner's own method with \`${countAs()}\`, an argument this reader does not read as a count`
               : 'a turn spends it through the owner\'s own method with no count, and what that spends is not read (the script\'s own '
                 + 'consumeStatus takes a count left out as one, SkillScript.consumeStatus@7108 ops 0-1; the method is not that function)');
           continue;
