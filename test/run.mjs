@@ -10838,7 +10838,7 @@ if (on) try {
   for (const p of procs) {
     const pr = rows.get(p.proc);
     // (Both ultimates take the Signature slot on every build kept: written
-    // `slot` to 25959898, `target.type` on 26790459.)
+    // `slot` on 25959898, `target.type` on 26790459.)
     ok(`${rows.get(p.from).texts.name}: the status a full counter puts up is read - its life, its slot, its stop on the use`,
       !!pr && p.window === (Number(pr.duration) > 0 ? Number(pr.duration) : Infinity)
         && p.slot === 'SignatureSkill' && !p.slotUnread && pr.props.status.skillOverride[0].skill === p.skill && p.stopsOnUse === true,
@@ -10996,7 +10996,7 @@ if (on) try {
 } catch (e) { crashed(e); }
 
 // THE SLOT AN ARMED ULTIMATE TAKES IS READ IN EITHER SHAPE THE DATA WRITES IT,
-// AND SAID WHEN IT IS NEITHER. To 25959898 the override names `slot`, an input
+// AND SAID WHEN IT IS NEITHER. On 25959898 the override names `slot`, an input
 // row named for the skill type; 26790459 writes `target.type` - a structRef
 // into skill@type and an index, which st.skill.Status.getSkillTypeOverride@16749
 // matches. The reader took `slot` alone, read null on 26790459, and the fight
@@ -11028,7 +11028,7 @@ if (on) try {
     flag: read({ flags: 1, target: { type: { ref: sig, index: 0 } } }),
   };
   const brief = JSON.stringify(Object.fromEntries(Object.entries(sh).map(([k, v]) => [k, v && { slot: v.slot, slotUnread: v.slotUnread, flagsUnread: v.flagsUnread }])));
-  ok('the slot is read from `slot` (to 25959898) and from `target.type` {ref, index 0} (26790459) alike',
+  ok('the slot is read from `slot` (on 25959898) and from `target.type` {ref, index 0} (26790459) alike',
     sh.slot?.slot === 'SignatureSkill' && sh.type?.slot === 'SignatureSkill' && !sh.slot.slotUnread && !sh.type.slotUnread, brief);
   ok('...and a slot the fight cannot name - a target.skill, a later index, an input that is no skill type - is said, never guessed',
     ['skill', 'later', 'input'].every((k) => sh[k] && sh[k].slot === null && !!sh[k].slotUnread), brief);
