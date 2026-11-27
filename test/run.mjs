@@ -254,7 +254,7 @@ function shapeOf(src, first, last) {
 }
 
 group('the suite: every block is guarded and nothing asserts outside one');
-if (on) try {
+if (on) await (async () => { try {
   const src = readFileSync(fileURLToPath(import.meta.url), 'utf8').split(/\r?\n/);
   const first = src.findIndex((l) => /^group\(/.test(l));
   const last = src.findIndex((l) => l.startsWith('// --- summary'));
@@ -285,7 +285,7 @@ if (on) try {
   const at = src.findIndex((l) => l.includes('/* thrown from src/, on this line */')) + 1;
   ok('a throw is reported with the line of the suite it happened at, and where it was raised',
     new RegExp(`^CRASH at line ${at}: \\w*Error: .* \\(raised at .*model\\.mjs:\\d+`).test(said ?? ''), `${said} (line ${at})`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the run itself, from outside ----------------------------------------------
 // What a run SAYS when it goes wrong cannot be asked from inside the run that
@@ -297,7 +297,7 @@ if (on) try {
 // arrive after the file has been read to its end (a green summary first, the
 // last title in the file named, and in a full run the stamp already written).
 group('the suite: a fault drill for the run itself');
-if (on) try {
+if (on) await (async () => { try {
   const drill = process.env.SUITE_DRILL ?? '';
   if (drill === 'silent') {
     // asserts nothing
@@ -313,10 +313,10 @@ if (on) try {
   } else {
     ok('no drill was asked for', drill === '', drill);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('the suite: a run that counted nothing, or that dies late, is not green');
-if (on) try {
+if (on) await (async () => { try {
   const self = fileURLToPath(import.meta.url);
   const DRILL = 'the suite: a fault drill for the run itself';
   const run = (args, drill = '') => spawnSync(process.execPath, [self, ...args], { encoding: 'utf8', env: { ...process.env, SUITE_DRILL: drill } });
@@ -363,11 +363,11 @@ if (on) try {
   ok('the summary and the stamp are inside the beforeExit handler, in that order', handler > tail && summary > handler && stamp > summary
     && src[src.length - 1 - (src[src.length - 1] === '' ? 1 : 0)] === '});', `${tail} ${handler} ${summary} ${stamp}`);
   ok('...and nothing after the last group awaits a turn of the loop in place of it', !src.slice(tail).some((l) => /await new Promise|setImmediate/.test(l)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the curve -------------------------------------------------------------
 group('budget curve');
-if (on) try {
+if (on) await (async () => { try {
   near('level 1 returns start', budget(1, 30, 540, K.earlyMaxLevel), 30);
   near('level EarlyMaxLevel returns end', budget(K.earlyMaxLevel, 30, 540, K.earlyMaxLevel), 540);
   ok('monotonic in level', budget(10, 30, 540, K.earlyMaxLevel) < budget(11, 30, 540, K.earlyMaxLevel));
@@ -375,11 +375,11 @@ if (on) try {
     budget(25, 30, 540, K.earlyMaxLevel) ** 2,
     budget(24, 30, 540, K.earlyMaxLevel) * budget(26, 30, 540, K.earlyMaxLevel), 1e-6);
   near('degenerate row contributes nothing', budget(25, 0, 0, K.earlyMaxLevel), 0);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- rating conversion -----------------------------------------------------
 group('rating -> percent');
-if (on) try {
+if (on) await (async () => { try {
   // Every Rating operator in the sheet, at several levels: a full budget must
   // yield exactly `target` percentage points, which is the property that makes
   // rating linear at a fixed level.
@@ -413,11 +413,11 @@ if (on) try {
   // Depreciation per level: (max/min)^(1/(EarlyMaxLevel-1)).
   const step = Math.pow(crit.op.args.max / crit.op.args.min, 1 / (K.earlyMaxLevel - 1));
   near('a rating point loses ~3.8% of its value per level', 1 - 1 / step, 0.0380, 5e-4);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- mitigation ------------------------------------------------------------
 group('armor and mitigation');
-if (on) try {
+if (on) await (async () => { try {
   for (const L of [1, 10, 25, 50]) {
     for (const red of [0.25, 0.3, 0.35, 0.4]) {
       const r = resistForReduction(L, red, K.resistFormula);
@@ -433,7 +433,7 @@ if (on) try {
     damageReduction({ resist: 1000, penetrationPct: 500, attackerLevel: 25, formula: K.resistFormula }) === 0);
   ok('mitigation is never negative',
     damageReduction({ resist: 0, penetrationPct: 0, attackerLevel: 25, formula: K.resistFormula }) >= 0);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // armorIgnore and penetration are TWO multiplies on the pool, not one sum.
 // getAffinityDamageReduction@4582 reduces the resist pool at ops 133-147
@@ -441,7 +441,7 @@ if (on) try {
 // model folded the first into the second, computing (1 - a - b) where the game
 // computes (1 - a)(1 - b) - exact when either is zero, which is why no
 // calibrated build ever caught it, and 2-3% high whenever both are live.
-if (on) try {
+if (on) await (async () => { try {
   const [a, b] = K.resistFormula;
   const at = (resist, ignoreRatio, penetrationPct, L = 25) =>
     damageReduction({ resist, ignoreRatio, penetrationPct, attackerLevel: L, formula: K.resistFormula });
@@ -473,14 +473,14 @@ if (on) try {
     at(2000, 2, 500), 0, 1e-12);
   near('omitting ignore is exactly the old one-lever behaviour',
     at(1500, 0, 35), expect(1500, 0, 35), 1e-12);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The authored Armor columns are dead at runtime, but three of the four
 // classes still agree with their props.armorReduction - so a disagreement in
 // the OTHER direction (a class whose authored numbers start matching, or a new
 // class that does not) is worth noticing.
 group('authored armor vs props.armorReduction');
-if (on) try {
+if (on) await (async () => { try {
   for (const apt of cdb.lines('aptitude')) {
     const red = apt.props?.armorReduction;
     const row = (apt.atbScaling ?? []).find((e) => e.endAtb === 'Armor');
@@ -495,11 +495,11 @@ if (on) try {
         `authored ${row.start}, props imply ${implied.toFixed(1)}`);
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- data-shape invariants -------------------------------------------------
 group('data shape');
-if (on) try {
+if (on) await (async () => { try {
   // Every custom-type value in the attribute sheet must decode. An unknown
   // case is a new mechanic, and silently treating it as Flat is how a tool
   // starts lying after a patch.
@@ -554,11 +554,11 @@ if (on) try {
   // The one conversion the budget model needs.
   near('MaxHealth per Vitality is 3',
     ctx.attrTable.byId.get('MaxHealth').scaling.find((s) => s.from === 'Vitality').scale, 3);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the sheet -------------------------------------------------------------
 group('computed sheet');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   const naked = emptyLoadout(cat, 'Priest', 25);
   const ev = engine.evaluate(naked);
@@ -622,7 +622,7 @@ if (on) try {
     e1 - e0, K.gearUpgradeILevelBonus / 10, 1e-9);
   near('flawless adds Item_FlawlessILevelBonus/10 effective levels',
     cat.effectiveLevel(item, { charLevel: 25, stars: 0, flawless: true }) - e0, K.flawlessILevelBonus / 10, 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- checked against the game ----------------------------------------------
 // The only readings this project has from the running game, and therefore the
@@ -637,7 +637,7 @@ if (on) try {
 // every aptitude pays and they sum; each aptitude's share is rounded on its own
 // before summing; and the arsenal factor is 0.4 with a CEILING.
 group('checked against the game: Spear_Eruption');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   const spear = cat.itemById.get('Spear_Eruption');
   ok('the item is still in the data', !!spear, 'Spear_Eruption');
@@ -758,11 +758,11 @@ if (on) try {
     near(`${slotId}: Corrupted Gift gives +${want} CritChanceRating`, mods.flat.get('CritChanceRating'), want, 1e-9);
     near(`${slotId}: and -${want} FervorRating`, mods.flat.get('FervorRating'), -want, 1e-9);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- every aptitude pays ---------------------------------------------------
 group('multi-aptitude items');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   const multi = cat.items.find((i) => !i.isAugment && i.slots.length
     && i.aptitudes.length > 1 && cat.usableBy(i, 'Cleric')
@@ -897,7 +897,7 @@ if (on) try {
     ok('...and all four ratings, not one', ratingsOf(got).length === 4,
       [...got.entries()].map(([k, v]) => k + '=' + v).join(' '));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 function ratingsOf(sheet) {
   return ['CritChanceRating', 'FervorRating', 'ArmorPenetrationRating', 'SpellPenetrationRating']
@@ -906,7 +906,7 @@ function ratingsOf(sheet) {
 
 // --- rarity ----------------------------------------------------------------
 group('drop rarity');
-if (on) try {
+if (on) await (async () => { try {
   const it = cat.itemById.get('Chest_RManfish_Cle');
   ok('a Rare item exists to test with', it && it.rarity === 'Rare');
   // THE ROLL IS A WEAPON'S. This block used to make its point on the chest
@@ -966,7 +966,7 @@ if (on) try {
   const starter = cat.itemById.get('Sword_Start');
   ok('a PreventUpgrade weapon cannot be upgraded', starter && cat.maxStars(starter, 'Legendary') === 0,
     starter ? String(cat.maxStars(starter, 'Legendary')) : 'Sword_Start missing');
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the level a piece is priced at, and what the tool says of it ------------
 // The catalog raises an unpinned weapon AND an unpinned piece of worn armour
@@ -981,7 +981,7 @@ if (on) try {
 // priced at 150 - is read now (world loot's band, the next group) and priced at
 // 17; what is still inferred in it is an assumption, not a verified sentence.
 group('the level a piece is priced at is what the audit, the help and bench items say');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const flat = createEngine({ quiet: true, assume: { dropsScale: false } });
   const L = 25;
@@ -1062,7 +1062,7 @@ if (on) try {
     const authored = bench('items', '--class', 'Mage', '--slot', 'legs', '--drops', 'authored');
     ok('...and under --drops authored the row\'s own, alone', new RegExp(`\\s${legs.level}\\s`).test(rowOf(authored)) && !/\(row/.test(rowOf(authored)), rowOf(authored));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- world loot makes a row only within a band of its level -------------------
 // ent.Hero.generateWorldLootItem@7947 keeps a WorldLoot row (Recipes aside)
@@ -1078,7 +1078,7 @@ if (on) try {
 // restates the rule would pass on any band; these hold it to the read numbers
 // and to the logged 17.
 group('a world-loot roll makes a row only within a band of its level, and a jewel is priced to that band\'s top');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const flat = createEngine({ quiet: true, assume: { dropsScale: false } });
   const cat = eng.cat;
@@ -1155,7 +1155,7 @@ if (on) try {
   // inference from signatures, and the entry says so.
   ok('...and the caller is said to be inferred from the signatures, not read', /taken for its caller from the signatures alone/.test(entry?.why ?? '')
     && !/resolveLootItem@\d+, the caller, is/.test(entry.why));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // ...and where the CAP is the read that is missing. A build may keep
 // generateWorldLootItem only as a server stub (26790459: three ops, a throw),
@@ -1164,7 +1164,7 @@ if (on) try {
 // Held on a copy of this install's data with no bytecode to read the cap
 // from, on every build - and on the install itself where its cap is unread.
 group('a world-loot row whose top cannot be read keeps its row as a jewel and rides your level as armour');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const cat = eng.cat;
   const worldLoot = (c) => eng.cdb.lines('item').filter((i) => i.level != null && !c.isCrafted(i.id)
@@ -1192,13 +1192,13 @@ if (on) try {
     ok('with the cap unread on this install, the same holds here', here.length > 0 && here.every(fallsBack(cat)), off(cat, here));
   }
   rmSync(empty, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- hit counts, areas and the fight ---------------------------------------
 // Everything in this group used to read as exactly one hit on exactly one
 // target, which is why the tool's dps sat at a third of what a meter shows.
 group('hit counts and areas');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
 
   // A step that loops fires once per tick, over its own duration.
@@ -1242,11 +1242,11 @@ if (on) try {
   near('an arsenal weapon does not raise WeaponPower',
     engine.combat.weaponPowerFor(cat, withArsenal, cls),
     engine.combat.weaponPowerFor(cat, base, cls), 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the fight -------------------------------------------------------------
 group('the fight simulation');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   const rogue = emptyLoadout(cat, 'Rogue', 25);
   rogue.gear.Slot_Weapon1 = { item: 'Daggers_Start', rarity: 'Rare', stars: 0 };
@@ -1288,7 +1288,7 @@ if (on) try {
     `${flat.dps.toFixed(1)} expected vs ${rolled.dps.toFixed(1)} rolled`);
   ok('and reports a spread rather than pretending there is none',
     rolled.dpsSd > 0, String(rolled.dpsSd));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- dependency order ------------------------------------------------------
 // The two things a priority list cannot do, on synthetic rotations where the
@@ -1296,7 +1296,7 @@ if (on) try {
 // with a human-authored APL and explicitly does no search; nobody authors those
 // for this game, so a bounded rollout stands in for one.
 group('rotation dependency order');
-if (on) try {
+if (on) await (async () => { try {
   const AMP = {
     status: 'Amp', duration: 4, stacks: 1,
     affixes: [{ target: { attribute: 'DamageTakenModifier' }, ref: 'TAttribute_ARatio', val: 1 }],
@@ -1370,11 +1370,11 @@ if (on) try {
       Math.abs(run(rotation, 8).dps - run(rotation, 0).dps) < 1e-6,
       `${run(rotation, 0).dps.toFixed(3)} vs ${run(rotation, 8).dps.toFixed(3)}`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- live state ------------------------------------------------------------
 group('the fight holds state');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   const build = {
     class: 'Priest', level: 25, augments: {}, skills: {}, runes: {}, talents: {},
@@ -1406,11 +1406,11 @@ if (on) try {
     .throughput.dps;
   ok('and stripping the target\'s armour raises the damage that follows it',
     withDebuff > without, `${without.toFixed(2)} blind vs ${withDebuff.toFixed(2)} live`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- damage over time ------------------------------------------------------
 group('statuses that tick');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   const l = emptyLoadout(cat, 'Priest', 25);
   l.gear.Slot_Weapon1 = { item: 'Sword_Swarm', rarity: 'Rare', stars: 0 };
@@ -1476,11 +1476,11 @@ if (on) try {
   ok('an op-0 dynVal status stays refused',
     !waterCombo.self.length || waterCombo.self.every((x) => !x.affixes.some((a) => a.mod?.dynVal)),
     JSON.stringify(waterCombo.self.map((x) => x.status)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the optimiser ---------------------------------------------------------
 group('optimiser');
-if (on) try {
+if (on) await (async () => { try {
   // The search's mechanics - slots filled, pins kept, handedness, the goal
   // reaching it, determinism - and none of them reads how close the figure is
   // to the rolled fights, so its fight is pinned to one timeline
@@ -1623,11 +1623,11 @@ if (on) try {
   const f = runOnce({ exclude: /^GM_/ });
   ok('excluded ids never appear',
     !Object.values(f.loadout.gear).some((g) => /^GM_/.test(g.item)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- skill selection -------------------------------------------------------
 group('skill selection');
-if (on) try {
+if (on) await (async () => { try {
   // (Which skills a pool offers and the search fills: one timeline, as in the
   // optimiser's group - no check here reads the averaging.)
   const engine = createEngine({ fight: { giveBackFights: 1 } });
@@ -1715,11 +1715,11 @@ if (on) try {
   ok('a weapon swap discards the old weapon\'s skill picks',
     (swapped.skills.Slot_Weapon2 ?? []).every((id) => other.skills.includes(id)),
     JSON.stringify(swapped.skills.Slot_Weapon2));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- triggered skills ------------------------------------------------------
 group('triggered skills and self-buffs');
-if (on) try {
+if (on) await (async () => { try {
   // Six class searches, held to what the rotation is made of (a resource-gated
   // skill scored, a prayer triggered, the clock never overbooked, one chain
   // weapon, the talent header's arithmetic) and not to how close a figure is
@@ -1821,7 +1821,7 @@ if (on) try {
         `${r.talentAlloc.spent} spent, ${held} held, ${r.talentAlloc.unspent} unspent of ${r.talentAlloc.budget}`);
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a prayer is made ready by its own event, and Judgment releases it -----------
 // The rule this replaces fired one prayer per finisher, in turn, and named a
@@ -1831,7 +1831,7 @@ if (on) try {
 // ready one. Measured in the pre-patch capture: 2,052 of one Priest's 2,060
 // Smite casts sit within 1.5s after a Judgment press.
 group('a prayer is made ready by its own event, and Judgment releases it');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const code = readHlb(findBoot([]));
@@ -1925,7 +1925,7 @@ if (on) try {
   ok('...and fires once per release that followed one, not once per release',
     n(both, 'ByMain') > 0 && n(both, 'ByMain') <= n(both, 'Main') && n(both, 'ByMain') < n(both, 'Release'),
     `${n(both, 'ByMain')} for ${n(both, 'Main')} Main, ${n(both, 'Release')} Release`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a status handed out at a count of ready prayers --------------------------------
 // Spirited Disciple is `if (prayers == vars.var1) addStatus(owner, ...)` with
@@ -1933,7 +1933,7 @@ if (on) try {
 // comparison it was put up on every Judgment press, and printed beside it as
 // a rune that declares only a description.
 group('a status handed out at a count of ready prayers is put up on the presses that meet it');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const code = readHlb(findBoot([]));
@@ -2024,14 +2024,14 @@ if (on) try {
   const swingsUp = (r) => { const x = r.lines.find((y) => y.id === 'Swing'); return x.total.damage - (x.casts || x.hits); };
   ok('a press that finds one rider ready of the two it needs puts nothing up', swingsUp(run(false)) === 0, String(swingsUp(run(false))));
   ok('a press that finds both does', swingsUp(run(true)) > 0, String(swingsUp(run(true))));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- Sunlight is worn when something puts it up, and spent when it fires ------------
 // "The status is up when the event lands" paid Sunlight on every finisher and
 // Purging Strikes on every swing - as if every Priest held Solar Devotion and
 // never stopped healing - and left Solar Devotion itself worth nothing.
 group('Sunlight is worn when something puts it up, and spent when it fires');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const sun = skills.get('Priest_Talent_Sunlight_Status');
@@ -2084,7 +2084,7 @@ if (on) try {
   ok('...and not at all without Sunlight to open it',
     hits(priest({ Priest_Talent_PurgingStrikes: 1 }), PURGE) === 0);
   ok('each rule says when the status is worn', /worn only after/.test(rule(plain, SUN).why) && /worn only after/.test(rule(plain, PURGE).why));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- "a skill lands on an ally" is a hit, of a skill, on the hero ----------------------
 // The window was opened by any press that healed, shielded or put a status on
@@ -2093,7 +2093,7 @@ if (on) try {
 // row's hit, which is no skill. What does open it is a step that hits its own
 // caster - with or without an effect on it.
 group('a window opened by a skill landing on an ally opens on a hit, not on a buff');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const code = readHlb(findBoot([]));
@@ -2233,7 +2233,7 @@ if (on) try {
   // so the read is carried (`lasts`) and not credited: one landing.
   ok('one whose area loops is still one landing per press', n(held, 'Worn') === n(once, 'Worn'),
     `${n(held, 'Worn')} against ${n(once, 'Worn')}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the skill that keeps a status is priced by keeping it ---------------------------
 // Solar Devotion declares nothing: its whole effect is the `!hasSkill(...)` in
@@ -2241,7 +2241,7 @@ if (on) try {
 // sigil it came through the granted-skill pass and was printed under "nothing
 // declared" on the page that priced it.
 group('a skill priced through the status it keeps is not listed as declaring nothing');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const keeper = eng.combat.profile('Priest_Talent_Sunlight_Status', 1).swingPlay?.keptBy;
@@ -2274,11 +2274,11 @@ if (on) try {
     bySigil.rotation.triggered.find((t) => t.prof.id === 'Priest_Talent_Sunlight_Status#Damage').rule.why));
   ok('with no Sunlight to keep it is still named, because then it does nothing', listed(alone).length === 1,
     JSON.stringify(listed(alone)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- targets ---------------------------------------------------------------
 group('reference targets');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   const build = emptyLoadout(cat, 'Warrior', 25);
   const wpn = cat.candidates('Slot_Weapon1', { aptitude: 'Fighter', charLevel: 25 })
@@ -2456,7 +2456,7 @@ if (on) try {
   ok('50% penetration is worth more against a boss than against the constant',
     gain('boss') > gain('reference') * 1.5,
     `${(gain('boss') * 100).toFixed(1)}% vs ${(gain('reference') * 100).toFixed(1)}%`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- one row or a sum: what the game was seen to do ------------------------------
 // A unit's armour is ONE row - the nearest it resolves - or it is the SUM of
@@ -2482,7 +2482,7 @@ if (on) try {
 // points and stacks, which is why this is read by its median and its count
 // and not row by row.
 group('the armour law against the capture: a nearer row replaces a farther one');
-if (on) try {
+if (on) await (async () => { try {
   const SOFT = 'ImpDemon_Rift';
   const PAIRS = [
     [1, 'DS_Bladeleaf_Passive', 'Magic', 'Demon_Rift_Claws', 41, 22.46, 29, 21.07],
@@ -2600,18 +2600,18 @@ if (on) try {
         PAIRS.filter((p) => (p.ratio > 1) === (predicted(p) > 1)).length === softer);
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- reporting -------------------------------------------------------------
 group('honesty');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   ok('the model reports its assumptions', engine.audit.length >= 4, `${engine.audit.length}`);
   ok('every unverified assumption says why',
     engine.audit.every((a) => a.what && a.why));
   ok('both data hashes travel with the result',
     !!engine.meta.cdbSha && engine.meta.cdbSha.length === 64);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 
 // --- rarity ceilings -------------------------------------------------------
@@ -2621,7 +2621,7 @@ if (on) try {
 // the highest rarity AUTHORED on a stat-bearing row the install hands out,
 // which was Rare everywhere until build 25782799 authored an Epic tier.
 group('rarity ceilings');
-if (on) try {
+if (on) await (async () => { try {
   const weaponSlots = cat.combatSlots().filter((s) => cat.isWeaponSlot(s.id));
   const gearSlots = cat.combatSlots().filter((s) => !cat.isWeaponSlot(s.id));
   ok('the weapon slots are the three weapon slots', weaponSlots.length === 3,
@@ -2684,7 +2684,7 @@ if (on) try {
         cat.rarityOrder.get(ceil) ?? 0, cat.rarityOrder.get(authored) ?? 0),
       `${g.rarity} on a ${ceil}-capped slot`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- `bench rarity`: which columns speak of rarity ---------------------------
 // The closing paragraph was typed by hand - "no column anywhere declares a
@@ -2693,7 +2693,7 @@ if (on) try {
 // and ceiling. It is computed from the schema now, so what is pinned is that
 // it agrees with a walk of the schema made here.
 group('bench rarity lists the rarity columns the schema has');
-if (on) try {
+if (on) await (async () => { try {
   const run = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'rarity'], { encoding: 'utf8' });
   ok('the command runs', run.status === 0, (run.stderr || '').trim().split('\n').slice(-2).join(' | '));
   const said = run.stdout.replace(/\s+/g, ' ');
@@ -2723,7 +2723,7 @@ if (on) try {
       /\.rarity\b/.test(text) && /\.minRarity = /.test(text) && /\.maxRarity = /.test(text), fn ? `fn@${fn.findex}` : 'not found');
     ok('...and the sentence cites that function at its findex on this build', !!fn && said.includes(`st.skill.GainItem.onStartStep@${fn.findex}`));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 
 // --- the texts.refs trap ---------------------------------------------------
@@ -2734,7 +2734,7 @@ if (on) try {
 // times, and would take "readable" from 24 to 59 - a big, wrong, flattering
 // number. This asserts the tool keeps refusing it.
 group('talent links');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   const T = engine.talents;
   const sk = cdb.byId('skill');
@@ -2808,7 +2808,7 @@ if (on) try {
   }
   ok('no node is readable through a status its text only mentions', through.length === 0, through.slice(0, 4).join('; '));
   ok('...and some nodes still read as nothing', readable > 0 && readable < total, `${readable} of ${total}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 
 // --- talent ranks ----------------------------------------------------------
@@ -2819,7 +2819,7 @@ if (on) try {
 // can have - the same error as the castHoldStep charge levels, in a second
 // place. These tests exist because that shipped once.
 group('talent ranks');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   const T = engine.talents;
   const sk = cdb.byId('skill');
@@ -2903,7 +2903,7 @@ if (on) try {
   ok('a rank-2 talent contributes its rank-2 row, not the sum',
     Math.abs(cdr - Math.max(...rows)) < 1e-9,
     `sheet says ${cdr}, rows are ${JSON.stringify(rows)}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 
 // --- tier thresholds, confirmed in game ------------------------------------
@@ -2917,7 +2917,7 @@ if (on) try {
 // root counts toward every branch. An earlier reading shifted it by one; these
 // tests exist so that cannot come back.
 group('tier thresholds');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   const T = engine.talents;
   const sk = cdb.byId('skill');
@@ -2985,7 +2985,7 @@ if (on) try {
     ok(`${cls}: with ranks and the real thresholds, the budget is fully used`,
       a.unspent === 0, `${a.spent} of ${a.budget}`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- against a real character sheet ----------------------------------------
 // A level-25 Warrior with no equipment, no talents and nothing slotted, read
@@ -2993,7 +2993,7 @@ if (on) try {
 // project has and the first that covers the WHOLE sheet rather than one item,
 // so it pins the level curve, the rounding rule and every derived stat at once.
 group('checked against the game: naked level-25 Warrior');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const ev = eng.evaluate(emptyLoadout(eng.cat, 'Warrior', 25),
     { target: eng.combat.foe('boss', 25), rank: 3 });
@@ -3024,11 +3024,11 @@ if (on) try {
   // Two skill tooltips from the same character.
   near('Raging Smash is 1.6 x Strength', 1.6 * ev.sheet.get('Strength'), 54.4, 0.05);
   near('Surging Force is 0.6 x Vitality', 0.6 * ev.sheet.get('Vitality'), 22.8, 0.05);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the class-skill bar ---------------------------------------------------
 group('class skills are chosen, not given');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const T = eng.cdb.enumValues('skill', 'type');
   // Every class declares six, at the same six levels.
@@ -3061,7 +3061,7 @@ if (on) try {
   const bladeleaf = eng.plan.statusesOf('DS_Bladeleaf_Combo', { rank: 3, runes: new Set(), talents: new Set() });
   ok('a dmgMult inside a branch is refused',
     !bladeleaf.self.flatMap((b) => b.affixes).some((a) => a.target?.attribute === 'DamageModifier'));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- scoped talent modifiers ------------------------------------------------
 // Most of the "increased damage" talents are one line of script with a guard,
@@ -3070,7 +3070,7 @@ if (on) try {
 // much as the readings - defaulting an unrecognised guard to "unconditional"
 // took the Priest from 249 to 380 dps.
 group('scoped talent modifiers');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const mod = (id, rank = 1) => eng.plan.talentModifiers(id, rank);
   const one = (id, rank = 1) => mod(id, rank)[0] ?? null;
@@ -3133,7 +3133,7 @@ if (on) try {
     }
   }
   ok('no talent reads as a large unconditional global bonus', globals.length === 0, globals.join(', '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a weapon sub-skill is a weapon skill ------------------------------------
 // BaseSkill.isWeaponSkill is `type == 7 || type == 8` on build 25782799 -
@@ -3145,7 +3145,7 @@ if (on) try {
 // and the two predicates are pinned side by side so they cannot be confused
 // again.
 group('a weapon sub-skill is a weapon skill');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const T = eng.cdb.enumValues('skill', 'type');
   // The predicates, read off the bytecode by the constants they compare.
@@ -3240,7 +3240,7 @@ if (on) try {
     `${count(asSub, 'Proc')} procs over ${count(asSub, 'Press')} presses`);
   ok('...which a follow-up of another type is not', count(asOther, 'Proc') === count(asOther, 'Press'),
     `${count(asOther, 'Proc')} procs over ${count(asOther, 'Press')} presses`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a weapon sub-skill's use: its Spark, the chain, the throws it makes ----
 // A recast is started like any press (the client's tryUseSkill sends the
@@ -3251,7 +3251,7 @@ if (on) try {
 // throwing one fang - and the fight played none of those uses and priced one
 // fang a press.
 group('a weapon sub-skill\'s use pays its Spark or takes the chain');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { disasm } = await import('../src/lib/hl.mjs');
   const code = readHlb(requireBoot([]));
@@ -3358,7 +3358,7 @@ if (on) try {
     ok('an armed chain is taken by the use, free, with its volley', fires(r) === want3,
       `${fires(r)} fires over ${presses(r)} presses, ${want3} expected`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // THE SAME COUNT IN ANOTHER SPELLING IS THE SAME COUNT. The reader of a
 // recast's uses took the loop's bound only as `round(vars.X)` written in the
@@ -3368,7 +3368,7 @@ if (on) try {
 // rule; the second set changes it, or writes it where this does not read, and
 // is said. Each on an engine of its own, the rewrite checked to have taken.
 group('a recast\'s uses are read through any spelling of the same count, and a count not read is said');
-if (on) try {
+if (on) await (async () => { try {
   const PARENT = 'Daggers_Demondash_Skill2';
   const base = createEngine({ quiet: true });
   const prow = base.cdb.byId('skill').get(PARENT);
@@ -3460,7 +3460,7 @@ if (on) try {
   ok('a recast that spends a charge its parent never lays is not this shape, and that is why',
     !!spent && !new RegExp(`addStatus\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?${spent}\\b`).test(ex.script)
       && base.plan.recastUsesOf('Book_WaterOrbs_Skill2', 3).length === 0, JSON.stringify({ exSub, spent }));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The use's spend is read on the owner by any of its names, as the lay and the
 // hand-over are: `consumeStatus(ownerHero, Counter)` - the spelling this
@@ -3472,7 +3472,7 @@ if (on) try {
 // asked of it too - is said: read as no recast at all, it priced the press at
 // one fang in silence, and beside a lay read, at the lays read.
 group('a recast\'s use spends on the owner by any of its names, and a lay or a spend not read is said by its call');
-if (on) try {
+if (on) await (async () => { try {
   const PARENT = 'Daggers_Demondash_Skill2';
   const base = createEngine({ quiet: true });
   const prow = base.cdb.byId('skill').get(PARENT);
@@ -3529,7 +3529,7 @@ if (on) try {
         && r.said.length === 1 && r.said[0].why.includes(r.of[0].unread) && /how many it hands over is not read/.test(r.why),
       JSON.stringify({ of: r.of, plays: r.ru?.plays, said: r.said.map((u) => u.why), why: r.why }));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A call of the parent's that adds or sets the counter is one whose STATUS is
 // the counter - the second argument of the script's function, the first of the
@@ -3537,7 +3537,7 @@ if (on) try {
 // its arguments does not lay it: taken for a lay not read, it priced the press
 // at one throw under the reason that the script calls it "on it".
 group('an add call that only reads a recast\'s counter in its arguments lays another status, and the press reads as shipped');
-if (on) try {
+if (on) await (async () => { try {
   const PARENT = 'Daggers_Demondash_Skill2';
   const base = createEngine({ quiet: true });
   const prow = base.cdb.byId('skill').get(PARENT);
@@ -3589,7 +3589,7 @@ if (on) try {
       r.of.length === 1 && r.of[0].uses == null && String(r.of[0].unread).includes(`\`${call}\``) && r.said.length === 1,
       JSON.stringify({ of: r.of, said: r.said }));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A FANG'S SPLASH ROLLS ONCE A FANG. Void Fangs' rank-3 splash is played from
 // onHit behind `<hit>.stepId == Steps.<the step a use throws>`: one roll of
@@ -3599,7 +3599,7 @@ if (on) try {
 // press - nine rolls a press of three. Where the shots are not read the press
 // is priced at the one throw it plays, and carries that throw's roll.
 group('a fang\'s splash rolls once for each fang a press is priced at');
-if (on) try {
+if (on) await (async () => { try {
   const PARENT = 'Daggers_Demondash_Skill2';
   const base = createEngine({ quiet: true });
   const row = base.cdb.byId('skill').get(PARENT);
@@ -3638,7 +3638,7 @@ if (on) try {
   ok('a press whose uses are not read is priced at the one throw it plays', uncounted.shot === null && uncounted.uses === null && uncounted.fangs === 1,
     JSON.stringify(uncounted));
   near('...and rolls that throw\'s splash once', uncounted.rolls, chance, 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // THE FANG A PRESS LAYS IS READ IN EITHER ORDER BESIDE ITS STACK, AND WITH ANY
 // ARGUMENT LIST. Void Fangs' loop plays the fang and lays a stack each time
@@ -3651,7 +3651,7 @@ if (on) try {
 // steps is not read as throwing either, and says so; and the Shoot's binding
 // is read with a type written on it.
 group('a fang a press lays is read in either order beside its stack and with any argument list, and its splash rolls once a fang');
-if (on) try {
+if (on) await (async () => { try {
   const PARENT = 'Daggers_Demondash_Skill2';
   const base = createEngine({ quiet: true });
   const row = base.cdb.byId('skill').get(PARENT);
@@ -3696,7 +3696,7 @@ if (on) try {
   const typed = run(subId, (s) => s.replace(/var\s+(\w+)\s*=\s*owner\s*\.\s*getSkill/, 'var $1 : Dynamic = owner.getSkill'));
   ok('the Shoot\'s binding with a type written on it: the same shots, and nothing said',
     typed.shot === shipped.shot && typed.said.length === 0, JSON.stringify(typed));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A STEP PLAYED ON EACH PLAY OF ANOTHER IS COUNTED BY THE LOOPS AROUND BOTH,
 // IN ANY SPELLING. Mad bombing (MChuck_MadBombing) plays its Area in a loop of
@@ -3708,7 +3708,7 @@ if (on) try {
 // another way. A count the reader does not read refuses the step whole, the
 // loop named - never one, and never priced at another site of it instead.
 group('a step played on each play of another is counted by the loops around both, in any spelling, or refused by name');
-if (on) try {
+if (on) await (async () => { try {
   const MB = 'MChuck_MadBombing', MO = 'Book_Frozenground_Combo_Mortars';
   const ridersOf = (id, rank, edit) => {
     const e = createEngine({ quiet: true });
@@ -3751,7 +3751,7 @@ if (on) try {
     const r = ridersOf(MO, rank);
     ok(`the mortars at rank ${rank}: ${want} a cast`, want > 1 && perCastOf(r, own?.[2]) === want, JSON.stringify(r.riders.map((x) => [x.step.stepId, x.rule.perCast])));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // Each of those uses is a skill of its own, and it holds the hero: on the
 // 2026-10-13 rows a throw of Void Fangs' Shoot holds 0.32 s, thrown back to
@@ -3759,7 +3759,7 @@ if (on) try {
 // held swing chain waited for every throw to end. The fight bills that time
 // on the press: (plays - 1) x max(hold, cooldown x Cooldown Reduction) + hold.
 group('a press\'s recast uses hold the hero, thrown back to back at the recast\'s own cooldown');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   // The row: all of Void Fangs' damage is its throws' (so the press itself
   // lands nothing), and the Shoot's span is shorter than its cooldown - the
@@ -3802,7 +3802,7 @@ if (on) try {
     `${swings(bare)} swings bare, ${swings(three)} with ${pressCount} presses of three throws`);
   ok('...and the press line says so', /holds you 0\.3s and the next waits out its 0\.5s cooldown, 1\.3s of yours a press/.test(three.lines.find((x) => x.id === 'Press').why ?? ''),
     three.lines.find((x) => x.id === 'Press').why);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A throw's cooldown is latched when that throw starts (Skill.onTriggerCD@9634
 // op 0, getEffectiveCooldown@9605: the row's cooldown times the owner's
@@ -3813,7 +3813,7 @@ if (on) try {
 // multiplier the cooldown (0.25 s) falls under the hold, 1 + 2 x 0.3 + 0.3 =
 // 1.9 s. The status goes up after the first press and stays.
 group('a press\'s throws are spaced at the Cooldown Reduction each throw\'s cooldown starts at');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
   const buff = { status: 'Haste', name: 'Haste', duration: 1000, affixes: [], trigger: { on: 'cast', chance: 1 } };
   const play = (cooldownFactor) => simulate({
@@ -3844,7 +3844,7 @@ if (on) try {
   const m = press(most).casts;
   ok('premise: that status too is up from the second press on', m > press(rest).casts, `${m} / ${press(rest).casts}`);
   near('...and every press after the first holds 2.1 s', perPress(most), (2.3 + 2.1 * (m - 1)) / m, 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a weapon sub-skill's use is a use ----------------------------------------
 // Skill.tryConsumeCharge@9631 raises onPreSkillProc and onSkillProc on every
@@ -3858,7 +3858,7 @@ if (on) try {
 // projectiles. Each on a schedule the test controls, against a follow-up of
 // another type, and the shots off the one row that has them.
 group('a weapon sub-skill\'s use spends a waiting register and banks a stack');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
   const none = { self: [], target: [] };
   // A CLASS skill parent spends no weapon-skill register itself, so only its
@@ -4028,7 +4028,7 @@ if (on) try {
   ok('...and the line says how long a shot holds you', new RegExp(`holds you ${+sh3.hold.toFixed(2)}s`).test(vf(withShots).why ?? ''), vf(withShots).why);
   const stacks = (r) => Number(/([0-9.]+) stacks of Tide Rising/.exec(line(r, 'Fists_WaterUppercut_S1')?.why ?? '')?.[1]);
   ok('...and each shot banks a Tide Rising stack', stacks(withShots) > stacks(without), `${stacks(without)} -> ${stacks(withShots)}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A RECAST'S USE IS READ BY WHAT IT DOES. Void Fangs' Shoot spends one stack
 // and throws one fang; build 25959898 writes the spend first and 26790459 the
@@ -4039,7 +4039,7 @@ if (on) try {
 // the one throw it plays, its line says how many it lays, and the rest are
 // listed as not modelled. Each spelling on an engine of its own.
 group('a recast\'s use is read by what it does, in either order, and a use not read is said');
-if (on) try {
+if (on) await (async () => { try {
   const PARENT = 'Daggers_Demondash_Skill2';
   const base = createEngine({ quiet: true });
   const subId = base.cdb.byId('skill').get(PARENT).props.subskills[0].skill;
@@ -4092,7 +4092,7 @@ if (on) try {
   const many = run(put(`${spend}\n\t\t${fire.replace(/,\s*1\s*,/, ', 2,')}`));
   ok('a use that throws two of the parent\'s projectiles is not read as one fang a use',
     !many.shot && many.said.length === 1, JSON.stringify({ shot: many.shot, said: many.said.map((u) => u.why) }));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- pool dots -------------------------------------------------------------
 // Hemorrhage is the node the whole Warrior tree is built around, and the model
@@ -4100,7 +4100,7 @@ if (on) try {
 // addStatus, computed by a script". True of the shape, false of the number -
 // `vars.damage` is 0.35 and sits in the row.
 group('pool dots');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const N = { rank: 3, runes: new Set(), talents: new Set() };
   const dotOf = (id) => eng.plan.statusesOf(id, N).dots.find((d) => d.pool);
@@ -4152,7 +4152,7 @@ if (on) try {
     'the bleed cannot exceed the fight');
   // A talent the tree is built around must not read as "nothing readable".
   ok('the tree reports it as readable', eng.talents.readableValue('Warrior_Hemorrhage', 1).readable);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the bytecode reader ----------------------------------------------------
 // hlboot.dat is where the composition rules live that data.cdb does not
@@ -4162,7 +4162,7 @@ if (on) try {
 // cited and the two findexes MODEL.md has always cited resolving to their
 // names, is the whole validation.
 group('the bytecode reader');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const code = readHlb(findBoot([]));
@@ -4205,7 +4205,7 @@ if (on) try {
     }
     ok('v6 assigns carry the op where their local\'s scope ends', locals > 1000 && bad === 0, `${bad} of ${locals} out of range`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a pinned listing names each method call ----------------------------------
 // The bytecode pins below read a function through `namedListing`, which names
@@ -4217,7 +4217,7 @@ if (on) try {
 // a pinned function, with nothing the pin guards changed. Held on a body built
 // here, so it holds whatever the install's build.
 group('a pinned listing names a method call as the patch-day gate does, on a virtual receiver as on a class');
-if (on) try {
+if (on) await (async () => { try {
   const { disasm } = await import('../src/lib/hl.mjs');
   const types = [
     { kind: 0, kindName: 'void' },
@@ -4251,7 +4251,7 @@ if (on) try {
   ok('each is the name the patch-day gate gives it',
     drift.protoNameOf(code, 3, 0) === 'reset' && drift.protoNameOf(code, 5, 2) === 'heal'
       && drift.protoNameOf(code, 4, 1) === 'onHit' && drift.protoNameOf(code, 4, 5) === 'p5');
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the pricing reads, pinned where they were read --------------------------
 // Five rules in damage.mjs were re-read on build 25782799 and are scored with
@@ -4262,7 +4262,7 @@ if (on) try {
 // the model was read from, so the next such edit fails here rather than in a
 // damage number nobody can trace back.
 group('the pricing reads, pinned in the bytecode');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm, typeName } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const code = readHlb(findBoot([]));
@@ -4365,7 +4365,7 @@ if (on) try {
   const iIgnore = red.indexOf('.ignoreResistance'), iPool = red.indexOf('.resistances'), iFlat = red.indexOf('.reductions');
   ok('getAffinityDamageReduction reads hit.ignoreResistance ahead of the pool, and the flat reductions after',
     iIgnore > 0 && iIgnore < iPool && iPool < iFlat, `${iIgnore} / ${iPool} / ${iFlat}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- checked against the game: Cheese Moon ---------------------------------
 // A second in-game reading (2026-08-01), on a real Rare 3-star Axe_Boomerang
@@ -4385,7 +4385,7 @@ if (on) try {
 // What is pinned below is the rule as READ on this build, each number derived
 // from the rows it comes from; nobody has measured a swing on it yet.
 group('checked against the game: Cheese Moon');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   // The naked sheet, to the decimal: Vit 38, Str 34, Dex/Faith/Int 28,
   // crit 5.8%, crit bonus 151.2%.
@@ -4548,7 +4548,7 @@ if (on) try {
   const tCritMult = 1 + Math.min(1, ev.sheet.get('CritChance') / 100)
     * (ev.sheet.get('CritDamage') / 100 - 1);
   near('Tear reads the measured 75', tOut.damage / tCritMult, 74.6, 1.2);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a step a weapon skill's script plays is priced like the skill -----------
 // Brutal Frenzy's second strike is the case. Build 25782799 moved it - 0.3 x
@@ -4562,7 +4562,7 @@ if (on) try {
 // row's, so it takes the same channel (getStepEffectItemScaling@21779 asks
 // BaseSkill.isWeaponBased@6164 of the SKILL, not of the step).
 group('a script-played step of a weapon skill is priced like the skill');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const fRow = eng.cdb.byId('skill').get('GA_Craft_FinalCombo');
   const onCode = eng.cdb.enumValues('skill@steps', 'on').indexOf('Code');
@@ -4607,7 +4607,7 @@ if (on) try {
   // lines' TOTALS: a triggered line's perCast is its resting price.)
   near('in the fight it is priced on the finisher\'s channel: the two ratios, exactly',
     (rid.total.damage / rid.hits) / (fin.total.damage / fin.hits), ratioOf(played) / ratioOf(castStep), 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- WeaponPower: what the row flag does, and what clearing it would do ------
 // Build 25782799 changed no WeaponPower number in the data. It flagged the
@@ -4617,7 +4617,7 @@ if (on) try {
 // does: the same data with the bit cleared must price the accepted build's
 // whole mean again, with nothing else moving.
 group('WeaponPower is priced by its row flag and the item ratio');
-if (on) try {
+if (on) await (async () => { try {
   const { buildCombat } = await import('../src/damage.mjs');
   const eng = createEngine({ quiet: true });
   const S = eng.combat.scaling;
@@ -4778,7 +4778,7 @@ if (on) try {
   }
   ok('every item-scaled attribute a skill scales on has its own budget curve',
     [...mixedOn].every((a) => curves.get(a) > 0), [...mixedOn].filter((a) => !(curves.get(a) > 0)).join(', '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the base-attack rule, held to a block that was in two states ------------------
 // The audit entry printed the staff as agreement on a block mean: "28.8
@@ -4793,7 +4793,7 @@ if (on) try {
 // what the two states are and how the fight counts the status - is held
 // here; the rows are the capture's.
 group('a base attack under a rolled buff: two states, and the audit holds the rule to each');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skillRows = cdb.byId('skill');
   const apt = eng.cat.classes.find((c) => c.unit === 'Mage').aptitude;
@@ -4867,7 +4867,7 @@ if (on) try {
       && /7 applications in 76 finisher rows/.test(entry.why) && /52 in 276/.test(entry.why));
     ok('...and no longer prints the block\'s range as agreement', !/28\.8 against 27\.5-28\.9 over 42/.test(entry.why));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- AllAttributes -----------------------------------------------------------
 // The patch added an attribute that nothing grants and that 19 Infusion
@@ -4876,7 +4876,7 @@ if (on) try {
 // ratio x the MEAN of every attribute flagged MainAttribute. Read off the
 // sheet it is 0, which priced every one of those effects at nothing.
 group('AllAttributes is the mean of the main attributes, not a stat');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const mains = eng.ctx.attrTable.attrs.filter((a) => a.flags.has('MainAttribute')).map((a) => a.id);
   ok('the model expands it to the rows the FLAG names', mains.length > 0
@@ -4979,7 +4979,7 @@ if (on) try {
   ok('...and the audit says five, the new one by name', ruleOf(five).what.includes(display(fifth.id))
     && mains.every((id) => ruleOf(five).what.includes(display(id)))
     && !ruleOf(eng.combat).what.includes(display(fifth.id)), ruleOf(five).what);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- pool feed scoping -----------------------------------------------------
 // WHICH damage feeds a pool is the hook's business: `onInflictDamage` is
@@ -4989,7 +4989,7 @@ if (on) try {
 // physical) were collected and never consumed, so it was simultaneously fed
 // the wrong slice. These pin both readings and the per-type multipliers.
 group('pool feed scoping');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const N = { rank: 3, runes: new Set(), talents: new Set() };
   const dotOf = (id) => eng.plan.statusesOf(id, N).dots.find((d) => d.pool);
@@ -5044,7 +5044,7 @@ if (on) try {
   const boneBl = lineOf(withBl, 'Axe_Boomerang_Skill1_Status')?.perCast.damage ?? 0;
   ok('Bloodletting covers the plain Bleed too', boneBl > bone0 * 1.05,
     `${bone0.toFixed(0)} -> ${boneBl.toFixed(0)}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the pool ledger -------------------------------------------------------
 // A pool dot pays out over its own tick schedule, DurationBased-style: each
@@ -5052,7 +5052,7 @@ if (on) try {
 // catches un-ticked is dropped - a damage meter never saw it. Crediting the
 // whole bank read a 3-second fight four ticks rich.
 group('the pool ledger');
-if (on) try {
+if (on) await (async () => { try {
   const prof = (id, cooldown, occ, extra = {}) => ({
     id, name: id, cooldown, occupancy: occ, charges: 1, isCombo: false, type: 'ClassSkill',
     costs: [], ...extra,
@@ -5123,14 +5123,14 @@ if (on) try {
     ok('...and the number is its own share, not the rotation\'s',
       total > 350 && total < 550, String(total));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the fight plays for the goal ------------------------------------------
 // The derived player used to maximise dps+hps+sps whatever the caller asked,
 // so a dps query on a Priest spent GCDs on heals - and the best-of-two pick
 // could keep the branch that healed more and damaged less.
 group('the fight plays for the goal');
-if (on) try {
+if (on) await (async () => { try {
   const prof = (id, cooldown, occ) => ({
     id, name: id, cooldown, occupancy: occ, charges: 1, isCombo: false, type: 'ClassSkill', costs: [],
   });
@@ -5154,7 +5154,7 @@ if (on) try {
   ok('with no goal, everything still counts', all.hps > 0, String(all.hps));
   const hps = simulate({ rotation, cast, dotOutput, fight: 120, goal: 'hps' });
   ok('an hps fight heals more than the blend', hps.hps >= all.hps, `${all.hps.toFixed(1)} -> ${hps.hps.toFixed(1)}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- live resource gain factor ---------------------------------------------
 // `attribute.gainAtb` is a multiplier on INCOME and it is a live stat:
@@ -5163,7 +5163,7 @@ if (on) try {
 // doubling never applied - and the shortfall sat exactly inside the +20%
 // window where a Rage spender is worth most.
 group('live resource gain factor');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const st = eng.cdb.byId('skill').get('Warrior_BerserkStatus');
   const aff = (st?.affixes ?? []).find((a) => a.target?.attribute === 'RageGainFactor');
@@ -5198,14 +5198,14 @@ if (on) try {
   const live = run((atb, state) => state.key.includes('Berserk') ? 2 : 1);
   ok('income earned inside the window doubles',
     live.dps > flat.dps, `${flat.dps.toFixed(1)} -> ${live.dps.toFixed(1)}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the idle wake ---------------------------------------------------------
 // A cast blocked only by its POOL comes back when income does. The idle branch
 // used to wake only for cooldown timers, so a build with no filler slept to
 // the bell on a full bank of Rage income: 0 casts where the income funds ~6.
 group('the idle wake');
-if (on) try {
+if (on) await (async () => { try {
   const prof = (id, cooldown, occ, extra = {}) => ({
     id, name: id, cooldown, occupancy: occ, charges: 1, isCombo: false, type: 'ClassSkill',
     costs: [], ...extra,
@@ -5228,7 +5228,7 @@ if (on) try {
   const total = r.dps * 200;
   ok('a fillerless build wakes for pool income', total >= 500 && total <= 700,
     `${total.toFixed(0)} damage = ${(total / 100).toFixed(1)} casts`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a cooldown-gated proc -------------------------------------------------
 // Dominion's passive fires its bonus hit on the FIRST combo finisher each
@@ -5236,7 +5236,7 @@ if (on) try {
 // row - which is also the shape of the weapon-upgrade star procs. The gate
 // rides the trigger machinery: between fires, events pass through untouched.
 group('a cooldown-gated proc');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
   l.gear.Slot_Weapon1 = { item: 'Axe_Boomerang', rarity: 'Rare', stars: 3 };
@@ -5263,7 +5263,7 @@ if (on) try {
   ok('a block-fed passive is refused as "foe is passive", not "no rate"',
     ev2.throughput.unmodelled.some((u) => u.id === 'Shield_Firebreath_Passive' && u.kind === 'foe is passive'),
     JSON.stringify(ev2.throughput.unmodelled.filter((u) => /Firebreath/.test(u.id)).map((u) => u.kind)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what else rides a passive's cooldown ---------------------------------------
 // Resilience of the Unkillable Demon King (Worldsplitter's passive) is the
@@ -5275,7 +5275,7 @@ if (on) try {
 // passive's status came back 5.5-7.5s after the finisher that spent it - not
 // 30 - and the finisher that found it up logged 299 against 230.
 group('a cooldown-gated passive: what rides its gate');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const build = (withPassive) => {
     const l = emptyLoadout(eng.cat, 'Warrior', 25);
@@ -5331,7 +5331,7 @@ if (on) try {
   ok('the base attacks take none of it',
     Math.abs(with3.ev.throughput.lines.find((x) => x.id === 'GA_Base_Attack').total.damage
       / bare.ev.throughput.lines.find((x) => x.id === 'GA_Base_Attack').total.damage - 1) < 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the free node travels with the sigil ----------------------------------
 // The augment hill-climb swaps sigil variants, and the accepted build must
@@ -5339,7 +5339,7 @@ if (on) try {
 // a seventeen-point allocation holding Surge of Violence next to an Infused
 // Wounds sigil because acceptance updated the augment and not the grant.
 group('the free node travels with the sigil');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
   l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Legendary', stars: 5 };
@@ -5363,7 +5363,7 @@ if (on) try {
   ok('the allocation is legal against the ACTUAL sigil - granted outright, no threshold',
     eng.talents.illegalAllocation('Warrior', res.loadout.talents, { level: 25, points: 16, granted }) === null,
     String(eng.talents.illegalAllocation('Warrior', res.loadout.talents, { level: 25, points: 16, granted })));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- cooldown mutations ----------------------------------------------------
 // "Reset Bonethrow when Tear crits" is worth more than most damage riders on
@@ -5372,7 +5372,7 @@ if (on) try {
 // proc gets, and the fight fires them with deterministic thinning: a
 // 30%-per-combo reset lands once every ~3.3 combos, never "30% of a reset".
 group('cooldown mutations');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
   l.gear.Slot_Weapon1 = { item: 'Axe_Boomerang', rarity: 'Rare', stars: 3 };
@@ -5397,7 +5397,7 @@ if (on) try {
     !(rot2.cdMutations ?? []).some((x) => x.target === 'GA_Craft_Skill2')
     && rot2.unmodelled.some((u) => u.id === 'GA_Craft_Skill1' && /onKill/.test(u.why)),
     JSON.stringify(rot2.unmodelled.filter((u) => u.id === 'GA_Craft_Skill1').map((u) => u.why)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a cooldown clause is rolled as often as the event raises its hook -------
 // Chaos Bolts' `onDamage` rolls vars.chance to reset Summon: Vile Imps, and
@@ -5407,7 +5407,7 @@ if (on) try {
 // beside 32 / 25 / 9 / 3 of 69 finishers - twelve finishers with two or more,
 // which one roll a finisher cannot give (the audit has the counts).
 group('a cooldown clause is rolled as often as the event raises its hook: per bolt, per hit, per cast');
-if (on) try {
+if (on) await (async () => { try {
   const { hookCount } = await import('../src/skills.mjs');
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
@@ -5534,7 +5534,7 @@ if (on) try {
   const swingsOf = (t) => t.lines.find((x) => x.id === 'Staff_SummonDemon_Skill2#pets')?.hits ?? 0;
   ok('...and the Imps come back on more of them than one roll a finisher gives', swingsOf(tp) > swingsOf(once1),
     `${swingsOf(tp).toFixed(1)} Imp swings against ${swingsOf(once1).toFixed(1)} (${impsOf(tp)} presses against ${impsOf(once1)})`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- how often a clause rolls, by the guard's structure -----------------------
 // The count is the first-hit test standing as a term of the conjunction in
@@ -5545,7 +5545,7 @@ if (on) try {
 // every damage instance (+2.7% on the Iron Fins Warrior), and with the swing
 // test moved there too it was dropped without a line.
 group('how often a clause rolls is read off the guard\'s structure, and a test handed to a function of the script\'s own is read as what it returns');
-if (on) try {
+if (on) await (async () => { try {
   const { hookCount } = await import('../src/skills.mjs');
   ok('a first-hit test in only one alternative of an || is not a cast\'s (Zeal: every hit of a base attack stacks)',
     hookCount('onInflictHit', 'hit.isFirstHit && !hit.isFinalCombo && hit.isWeaponSkill || hit.isBaseAttack') === 'hit');
@@ -5627,7 +5627,7 @@ if (on) try {
     const many = swing('function swing(d) {\n\tvar s = d.isBaseAttack;\n\treturn s;\n}');
     ok('...and one this reader does not follow leaves it unread, by the function\'s name', many?.unread === 'swing', JSON.stringify(many));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the first-hit test by what it holds, wherever the hook keeps it -----------
 // A first-hit test kept in a local the hook writes once is what it holds; one
@@ -5638,7 +5638,7 @@ if (on) try {
 // leaves on some paths only - is a count this reader does not have: named,
 // and not rolled per hit in its place.
 group('a first-hit test held in a local, compared with true or braced as a way out counts once a cast, and one not read is named: Groundswell Strike');
-if (on) try {
+if (on) await (async () => { try {
   const { hookCount, enclosingBlock } = await import('../src/skills.mjs');
   const D = 'function onInflictDamage(dmg) {\n\t';
   for (const [what, pre, want] of [
@@ -5713,7 +5713,7 @@ if (on) try {
     ok('a status behind a first-hit test not read is held with it, not rolled per hit', !!t?.unread && /first hit written `first`/.test(t.why ?? ''),
       JSON.stringify(t));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a reset one hop away, and the instant cast that comes with it ----------
 // Build 25782799 moved Deadeye Focus's reset out of the passive and into the
@@ -5724,7 +5724,7 @@ if (on) try {
 // from rank 3 before consuming itself. The reader walked owned rows only, so
 // the reset left the fight without a line (15 Aimed Shots at every rank).
 group('a reset that lives in a status, and the instant cast it comes with');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const passive = row('Bow_Craft_Passive'), status = row('Bow_Craft_Passive_Status'), shot = row('Bow_Craft_Skill1');
@@ -5861,7 +5861,7 @@ if (on) try {
       && vm(veilRank).instant.consumed === true && vm(veilRank).instant.rider === null,
     JSON.stringify(vm(veilRank)));
   ok('...and below the rank its script asks for there is no reset at all', vm(veilRank - 1) === null);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the cast bar's own modifier -------------------------------------------------
 // SkillStep.get_duration@5998 multiplies a Cast step by the caster's
@@ -5870,7 +5870,7 @@ if (on) try {
 // while nothing hands the attribute out: this group holds both halves, and the
 // first build whose rows grant it fails here, by name, so it is priced then.
 group('a cast bar lasts what its row authors while nothing grants Spell Cast Time reduction');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const code = readHlb(findBoot([]));
@@ -5892,7 +5892,7 @@ if (on) try {
   ok('nothing on this build grants Spell Cast Time reduction - price it the day this fails', named.length === 0, named.slice(0, 12).join(', '));
   const audit = eng.audit.find((a) => /a cast bar lasts what its row authors/.test(a.what));
   ok('...and the audit says so', audit?.severity === 'verified' && /get_duration@\d+/.test(audit.why) && /no row of any sheet/i.test(audit.why));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- "this skill", said with less --------------------------------------------
 // A script names its own row three ways - `skill.kind`, a bare `kind`, and an
@@ -5901,7 +5901,7 @@ if (on) try {
 // `resetCooldown()`), Blinding Light's two-target refund and Shiv's reset on
 // every finisher were neither read nor named.
 group('a skill that names itself by `kind`, or by nothing, is read like any other');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const live = (id) => String(row(id).script ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
@@ -6035,7 +6035,7 @@ if (on) try {
     ok(`${s.id}: ...so it is pressed more often than its cooldown alone allows`,
       !!line && line.casts > ev.throughput.elapsed / s.cooldown + 1, `${line?.casts} casts on a ${s.cooldown}s cooldown`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a refusal says what is true of the row ---------------------------------
 // Two sentences about these kits were false after build 25782799. Deceiver
@@ -6044,7 +6044,7 @@ if (on) try {
 // Castigate's Splash moved to onProjectileEnd and read "an event this fight
 // does not produce" about the end of the bolts the fight casts.
 group('a refusal says what is true of the row');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const boss = eng.combat.foe('boss', 25);
@@ -6190,7 +6190,7 @@ if (on) try {
     !everyOne.line && everyOne.said.length === 1 && /every projectile/.test(everyOne.said[0].why)
       && !/does not produce/.test(everyOne.said[0].why),
     JSON.stringify({ line: everyOne.line?.hits ?? null, said: everyOne.said.map((u) => u.why) }));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a guarded self-buff is refused ----------------------------------------
 // Ram Veil's +5 CritChance / +5 Fervor lands only when a max-stacked
@@ -6198,7 +6198,7 @@ if (on) try {
 // entry used to ship without the guard, so the buff was credited on every
 // cast at ~100% uptime. Refused and named instead.
 group('a guarded self-buff is refused');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const st = eng.plan.statusesOf('Mace_Benediction_Skill1', { rank: 3 });
   ok('Ram Veil\'s buff is not a self entry', !st.self.some((b) => b.status === 'Mace_Benediction_Skill1_Status'),
@@ -6214,7 +6214,7 @@ if (on) try {
   ok('the refusal reaches the coverage report',
     ev.throughput.unmodelled.some((u) => u.kind === 'buff refused' && u.id === 'Mace_Benediction_Skill1_Status'),
     JSON.stringify(ev.throughput.unmodelled.filter((u) => u.kind === 'buff refused')));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the base-attack chain -------------------------------------------------
 // The chain is the weapon's OWN swing rows, then its finisher. On build
@@ -6232,7 +6232,7 @@ if (on) try {
 // never padded, no finisher after a finisher). So the plan no longer says it
 // on the weapon as an assumption, and the audit entry is verified.
 group('the base-attack chain');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const T = eng.cdb.enumValues('skill', 'type');
   const typeOf = (id) => T[eng.cdb.byId('skill').get(id)?.type ?? -1] ?? null;
@@ -6366,11 +6366,11 @@ if (on) try {
     const idx = links.slice(0, -1).map((id) => order.indexOf(tp(id)));
     return idx.every((v, i) => v >= 0 && (i === 0 || v >= idx[i - 1]));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- guards the script states, beyond the event ----------------------------
 group('script guards');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const none = { runes: new Set(), talents: new Set() };
   const has = (id, rank) => new Set(eng.plan.statusesOf(id, { rank, ...none }).all);
@@ -6422,7 +6422,7 @@ if (on) try {
     axeRule?.chance === eng.cdb.byId('skill').get('DA_Water_Combo_PassiveRank3').vars.chance
       && /fully stacked/.test(axeRule.why) && /assumed/.test(axeRule.why),
     JSON.stringify(axeRule ?? r3.unmodelled.find((x) => x.id === 'DA_Water_Combo_PassiveRank3') ?? null));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- whose guard is it ------------------------------------------------------
 // A condition guards the statement it is written in front of. Two readings of
@@ -6440,7 +6440,7 @@ if (on) try {
 // it). And the `rank >= 3` inside the first condition is one alternative of an
 // `||`, on ANOTHER skill's rank, and vetoed the whole block below rank 3.
 group('a guard belongs to the statement it stands in front of');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const none = { runes: new Set(), talents: new Set() };
   const row = (id) => eng.cdb.byId('skill').get(id);
@@ -6496,7 +6496,7 @@ if (on) try {
   const cc = (rank) => eng.plan.crowdControlOf('Fists_LightMonk_Skill2', { rank, ...none }).map((c) => c.status);
   ok('...and the stun is read from that rank and not below it',
     cc(stunRank).includes('Stun') && !cc(stunRank - 1).includes('Stun'), `${cc(stunRank - 1)} / ${cc(stunRank)}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- rank and runes are two systems -----------------------------------------
 // Confirmed in game: a weapon levels with kills and each of its skills -
@@ -6512,7 +6512,7 @@ if (on) try {
 // over getInfusionStacks@7796). An InfusionPassive row's `minRank` is answered
 // with that number and never with --rank.
 group('mastery rank and runes');
-if (on) try {
+if (on) await (async () => { try {
   const T = cdb.enumValues('skill', 'type');
   const RANKED = new Set(['WeaponSkill', 'AttackCombo', 'WeaponPassive', 'Talent']);
   const RUNED = new Set(['ClassSkill', 'SignatureSkill']);
@@ -6601,7 +6601,7 @@ if (on) try {
   ok('a talent node holds at most two points, not three',
     caps.length > 50 && Math.max(...caps) === 2, `max ${Math.max(...caps)}`);
   ok('...and the weapon rank ceiling is higher than it', K.weaponSkillMaxRank > Math.max(...caps));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a step can ask what is in the main hand --------------------------------
 // Build 25782799 added a step condition, `cond.weapons.isRanged`, and gave the
@@ -6616,7 +6616,7 @@ if (on) try {
 // The exec-step picker asks the same question on this build
 // (BaseSkill.getExecStep@6139 op 28), and so does the cast's span.
 group('a step can ask what is in the main hand');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skillRows = eng.cdb.lines('skill');
   const row = (id) => eng.cdb.byId('skill').get(id);
@@ -6788,13 +6788,13 @@ if (on) try {
     JSON.stringify(fields) === JSON.stringify(KNOWN), fields.join(','));
   ok('...and checkStaticConds reads the weapon through the moveSet\'s range',
     /isRanged/.test(listing) && /\.range\b/.test(listing) && /heroic/.test(listing));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- how a modifier composes ------------------------------------------------
 // The `affix` sheet states this and nothing read it, so two code paths had
 // drifted into meaning different things by the same row.
 group('affix stacking');
-if (on) try {
+if (on) await (async () => { try {
   const A = ctx.affix;
   ok('the four attribute affix refs are the ones the model knows',
     ['TAttribute_Flat', 'TAttribute_ARatio', 'TAttribute_MRatio', 'TAttribute_MRatioMin']
@@ -6829,11 +6829,11 @@ if (on) try {
   near('a flat affix scales directly', A.scaleValue('TAttribute_Flat', 20, 0.4), 8);
   near('a multiplier blends toward 1', A.scaleValue('TAttribute_MRatio', 0.6, 0.4), 0.84);
   near('...and at full weight is itself', A.scaleValue('TAttribute_MRatio', 0.6, 1), 0.6);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what the game says a status IS ----------------------------------------
 group('status types');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const flagNames = eng.cdb.enumValues('statusType', 'flags');
   const types = eng.cdb.byId('statusType');
@@ -6860,7 +6860,7 @@ if (on) try {
   }
   ok('the DoT flag and a loop.tick agree on almost every status',
     flagged > 20 && agree / flagged > 0.9, `${agree} of ${flagged}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- whose sheet a status tick reads ----------------------------------------
 // A status's hits run in the status's own SkillContext, and build 25782799
@@ -6871,7 +6871,7 @@ if (on) try {
 // that is not DoT-typed rolls the player's crit. Read, not measured: the old
 // rule stays reachable as `tickSource: 'carrier'`, and these pin both.
 group('a status tick is priced off whoever applied it');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const old = createEngine({ quiet: true, assume: { tickSource: 'carrier' } });
   ok('the default is this build\'s read', eng.opts.assume.tickSource === 'instigator', String(eng.opts.assume.tickSource));
@@ -7142,7 +7142,7 @@ if (on) try {
     near('a Raw pool is the same number under both rules', h1.hem, h0.hem, 1e-9);
     ok('...and its line is the ledger\'s sentence alone', h1.hemWhy.length > 0 && !/each tick is then/.test(h1.hemWhy), h1.hemWhy);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a talent that depends on another talent --------------------------------
 // Four nodes across three trees do nothing at all unless a second node is
@@ -7151,7 +7151,7 @@ if (on) try {
 // identity, so it evaluated to "unconditional" and Hold the Line was credited
 // +6% damage and -6% damage taken whether or not Rage Shield was allocated.
 group('a talent that needs another talent');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const HTL = 'Warrior_Talent_HoldTheLine';
   const SHIELD = 'Warrior_Talent_RageShield';
@@ -7182,7 +7182,7 @@ if (on) try {
     { have: new Set(['Priest_Talent_PotentFortitude']) });
   ok('a dependency on something that is not a talent node stays unknown, not refused',
     pf.buffs.length > 0, JSON.stringify(pf.needs));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the Rogue tree after its rework -----------------------------------------
 // Build 25782799 rebuilt the tree around a dose-gated Lethal Poison and
@@ -7190,7 +7190,7 @@ if (on) try {
 // script; what is pinned here is the read (against the row, so a retune moves
 // both sides) and the arithmetic the fight then does with it.
 group('the Rogue tree is read off its scripts');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skill = (id) => eng.cdb.byId('skill').get(id);
   const ROOT = 'Rogue_Talent_LethalPoison';
@@ -7666,7 +7666,7 @@ if (on) try {
     const walk = eng.talents.suggest('Rogue', { level: 25 });
     ok('...so the heuristic walk does not spend a point on it', !('Rogue_Talent_RegeneratingMiasmas' in walk.ranks), JSON.stringify(walk.ranks));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a set's status on the foe, to the readers of its type --------------------
 // An attached set puts a status on the foe that no rotation knows of: the plan
@@ -7682,7 +7682,7 @@ if (on) try {
 // 14.7 dps of the default Rogue optimum, and a talent that moved no number and
 // said nothing where the set's poison was the only one.
 group('a status a set puts on the foe is one of its type to every reader of that type');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, cdb, combat, plan } = eng;
   const { buildInfusionPlan } = await import('../src/infusion.mjs');
@@ -7835,7 +7835,7 @@ if (on) try {
       entries.some((e) => e.why.includes(setDot.name) && /getStatusesCount@\d+/.test(e.why) && /isStatusType@\d+/.test(e.why) && /NOT MEASURED/.test(e.why)),
       entries.filter((e) => e.why.includes(setDot.name)).map((e) => e.what).join(' | '));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- Nibsham's Liberators, and four things its kit taught the fight ------------
 // The 2026-10-13 capture walked a Rogue holding this weapon through seventeen
@@ -7851,7 +7851,7 @@ if (on) try {
 //   a tick             reads what the TARGET wears when it lands, not when the
 //                      status was applied.
 group('a mark the chain lays, a status behind a use count, a debuff that lives with a dot, and the target at the tick');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const PLUNGE = 'Daggers_Demondash_Skill1', COMBO = 'Daggers_Demondash_Combo', MARK = 'Daggers_Demondash_Mark';
@@ -8054,7 +8054,7 @@ if (on) try {
     ok('the status ticks ten times', ln?.hits === 10, String(ln?.hits));
     near('each tick is priced against what the target wears when it lands', ln.total.damage, 10 * (10 - inside) + 15 * inside, 1e-9);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // Gash counts every status of the owner's on the target, and the 2026-10-13
 // rows counted a Stun among them; since the fight holds the owner's controls
@@ -8062,7 +8062,7 @@ if (on) try {
 // (ticks at 2, 4, 6, 1 plus a half per other status of the owner's); T stuns
 // from its press at 0.5 for `d` seconds.
 group('Gash counts the owner\'s controls standing on the target');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
   const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
   const stun = (d, status = 'Stun') => [{ status, types: ['Stun', 'Debuff'], duration: d, at: null, atInstant: null }];
@@ -8104,7 +8104,7 @@ if (on) try {
     (eT.throughput.crowdControl?.seconds ?? 0) > 0 && !(eR.throughput.crowdControl?.seconds > 0), JSON.stringify([eT.throughput.crowdControl?.seconds, eR.throughput.crowdControl?.seconds]));
   ok('...and a Gash tick is worth more on the target that takes it', line(eT).total.damage / line(eT).hits > line(eR).total.damage / line(eR).hits,
     `${line(eT).total.damage / line(eT).hits} / ${line(eR).total.damage / line(eR).hits}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A debuff a cast's script lands at a chance - a roll, or a critical one of
 // the cast's own hits - was put up on every cast (`setUp` read no chance), or
@@ -8113,7 +8113,7 @@ if (on) try {
 // the next press, priced before its own application, finds D standing with
 // the chance the last one landed - the one before it has run out.
 group('a debuff a cast lands at a chance stands at that chance, a critical hit of its own included');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id) => ({ id, name: id, cooldown: 1, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
   const D = (trigger) => ({ from: 'S', status: 'D', name: 'D', stacks: 1, duration: 1.5, types: ['Debuff'], to: 'Target', affixes: [], trigger });
   const run = (trigger, { hits = 1, fights = 1, critChance = 0 } = {}) => {
@@ -8201,7 +8201,7 @@ if (on) try {
   };
   const wDet = worthOf(null), wRolled = worthOf({ count: 16000 });
   near('...and the deterministic fight prices it at what 16,000 rolled fights land', wDet / wRolled, 1, 0.06);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- an infusion fed by a debuff landed at a chance ---------------------------
 // An infusion's rider on the statuses you land (Hive Venom: its hook is
@@ -8216,7 +8216,7 @@ if (on) try {
 // derives by hand: a press at 0, 4 ... 36, and V (6 s, a tick every 2 s, cap
 // 5, one damage a stack) at 80 when every press lands a status.
 group('an infusion fed by a debuff landed at a chance hears it as before the roll: once a press, never behind a crit of the cast\'s own');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown, type = 'ClassSkill') => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [] });
   const venom = {
     status: 'V', name: 'V', from: 'Set', fromName: 'Set', to: 'Target', on: 'status-apply', chance: 1, source: 'infusion',
@@ -8256,7 +8256,7 @@ if (on) try {
   ok('a debuff behind a crit of the cast\'s own two hits stands at 1 - 0.8^2, to the twentieth',
     crit.seen.length > 3 && crit.seen.slice(2).every((x) => Math.abs(x - 0.35) < 1e-9), crit.seen.join());
   ok('...and the infusion rider hears none of it, as when the reader refused it', !crit.v && crit.r.events['status-apply'] === 0, JSON.stringify(crit.r.events));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- ...at the two edges of its chance --------------------------------------
 // The count is keyed on what the debuff is, not on where its chance lands: a
@@ -8264,7 +8264,7 @@ if (on) try {
 // rider still hears none of it; a debuff at a chance of nothing never lands,
 // and is not heard. Both read on the schedule of the group above.
 group('an infusion fed by a debuff landed at a chance hears none behind a crit even at a crit chance of 1, and none at a chance of nothing');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown, type = 'ClassSkill') => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [] });
   const venom = {
     status: 'V', name: 'V', from: 'Set', fromName: 'Set', to: 'Target', on: 'status-apply', chance: 1, source: 'infusion',
@@ -8290,7 +8290,7 @@ if (on) try {
   const never = run({ on: 'cast', chance: 0, per: 'cast' });
   ok('(a debuff at a chance of nothing never stands)', never.seen.length > 3 && never.seen.every((x) => x === 0), never.seen.join());
   ok('...and the infusion rider hears none of it', !never.v && never.r.events['status-apply'] === 0, JSON.stringify(never.r.events));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- cooldown a talent hands to a skill the fight may not cast ---------------
 // What seconds off a cooldown are worth is the casts they buy. Prosecutor
@@ -8300,7 +8300,7 @@ if (on) try {
 // in one build and nothing in the next. It has to say which, and the
 // build-free walk must not put points where the fight scores none.
 group('cooldown handed to a skill the fight may not cast');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skill = (id) => eng.cdb.byId('skill').get(id);
   const P = 'Priest_Talent_Prosecutor';
@@ -8420,7 +8420,7 @@ if (on) try {
   ok('...while the Rogue\'s walk still takes the gift whose target is a hit',
     'Rogue_Talent_VenomousFinisher' in eng.talents.suggest('Rogue', { level: 25 }).ranks);
   ok('the tree still says what the node declares', /off Judgment/.test(eng.talents.readableValue(P, 2).kind), eng.talents.readableValue(P, 2).kind);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a releaser is pressed for what its releases are worth to the goal --------
 // Judgment deals nothing itself. Kept in the fight for the mere fact that a
@@ -8428,7 +8428,7 @@ if (on) try {
 // cooldown of a dps fight: the swings it cost were real, what it released
 // counted for nothing. One prayer at a time, whichever the class offers.
 group('a releaser is pressed for what its releases are worth to the goal');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const J = 'Priest_Sig_DivineIntervention';
   const base = emptyLoadout(eng.cat, 'Priest', 25);
@@ -8462,7 +8462,7 @@ if (on) try {
     }
   }
   ok('both kinds of prayer exist, or this group pins only one case', pressed > 0 && left > 0, `${pressed} pressed, ${left} left`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 // ...and no rune brings the press back for a status that can never land. A
 // rune of the releaser hangs a status on its press; one of them hands it out
 // only at a COUNT of ready prayers ("when you activate 3 Prayers all at once").
@@ -8470,7 +8470,7 @@ if (on) try {
 // cooldown of a build that can ready one prayer: sixteen presses for a status
 // never up and a release the goal does not count. The block above asked the
 // bar with no rune; this one asks every rune, each prayer alone, both goals.
-if (on) try {
+if (on) await (async () => { try {
   // By hand first: a releaser `Rel` that deals nothing, prayers that only
   // heal, a dps goal. What decides the press is whether the count its status
   // waits for can be reached by what this fight makes ready.
@@ -8566,7 +8566,7 @@ if (on) try {
   // general rule, and the audit holds it with what it costs.
   ok('the audit says a press is kept for any status that lands, what that costs, and that one that cannot land is dropped',
     eng.audit.some((a) => /^the rotation is /.test(a.what) && /THE GENERAL CASE/.test(a.why) && /can never land/.test(a.why) && /one rule for every cast/.test(a.why)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a releaser kept for a release that lands on its caster ---------------------
 // One reason kept Judgment in a dps fight whose only prayer heals: the prayer
@@ -8578,7 +8578,7 @@ if (on) try {
 // press and without it, the better kept and said. Asked of every main hand
 // the class holds, with whichever prayers deal nothing.
 group('a releaser kept for a release that lands on its caster is pressed only where that pays');
-if (on) try {
+if (on) await (async () => { try {
   for (const lookahead of [0, 8]) {
     const eng = createEngine({ quiet: true, fight: { lookahead } });
     const { cat, plan } = eng;
@@ -8646,14 +8646,14 @@ if (on) try {
     ok(`[lookahead ${lookahead}] the audit says the releaser is played with and without`, eng.audit.some((a) => /^the rotation is /.test(a.what)
       && /a releaser that is in it for nothing but\s+a release that lands on its caster/.test(a.why)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- an amount a script injects --------------------------------------------
 // A `dynVal` effect declares no amount; the number arrives at runtime. Three of
 // the fourteen sites in the sheet hand it something the data does carry, and
 // two of those are Warrior runes that read as blanks without this.
 group('script-injected amounts');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   // Both halves of a profile: the steps the cast plays, and the ones its own
   // script plays. Three of the four injections below sit on an `on: Code` step,
@@ -8683,7 +8683,7 @@ if (on) try {
     heal(eff('Warrior_BerserkStatus', ['Warrior_Berserk_M2']))?.hasDynVal === true);
   ok('an injection behind a script-tracked cooldown is refused',
     heal(eff('Axe_Boomerang_Skill_Passive'))?.hasDynVal === true);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- MaxHealth scalings: whose health --------------------------------------
 // A row whose FIRST scaling entry is MaxHealth reads the HIT TARGET's sheet
@@ -8694,7 +8694,7 @@ if (on) try {
 // the claim that every such row was foe damage, and Spark Shield, Rage Shield
 // and the trinket heals priced at a silent zero.
 group('a heal or shield scaled on MaxHealth reads the caster');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const effectNames = cdb.enumValues('skill@steps@effects', 'effect');
   const zero = { name: 'zero', level: 25, armor: 0, magicArmor: 0 };
@@ -8783,7 +8783,7 @@ if (on) try {
   const line = sps.lines.find((x) => x.id === 'Mage_ShieldOfSpark_Status');
   ok('a Mage playing for shields casts Spark Shield for more than nothing',
     sps.sps > 0 && !!line && line.perCast.shield > 0, `sps ${sps.sps}, line ${line?.perCast?.shield}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what a status tick is divided by, scaled through, and multiplied by ------
 // Four rules the 2026-10-13 Rogue capture settled, each against a read:
@@ -8798,7 +8798,7 @@ if (on) try {
 //   the bracket   what a status on the TARGET adds to the hits it receives is
 //                 one more member of the attacker's rider bracket.
 group('a status tick: what divides it, what scales it, what multiplies it');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const stepTypes = eng.cdb.enumValues('skill@steps', 'type');
@@ -8993,7 +8993,7 @@ if (on) try {
         tickOf({ [PT]: 2, [ITK]: 2 }) / plain, 1 + x + per * 1, 1e-9);
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- which looping areas are instantiated ---------------------------------------
 // An instantiated area lands a hit at spawn and counts its expected ticks by
@@ -9003,7 +9003,7 @@ if (on) try {
 // Embers read 11/10 and 9/8 of their tick (2026-10-13: 49.2 and 109.0 priced
 // against 44 and 95 logged).
 group('a looping area is instantiated by the constructor\'s rule, and only then lands at spawn');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const STEP = eng.cdb.enumValues('skill@steps', 'type');
   const FOLLOW = eng.cdb.enumValues('skill@steps@props@area', 'follow');
@@ -9087,14 +9087,14 @@ if (on) try {
     }
   }
   ok('every such step of the sheet agrees with the rule', checked >= 5 && wrong.length === 0, `${checked} checked; ${wrong.slice(0, 5).join('; ')}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // WHAT THE AUDIT SAYS THE RULE MOVED, held to the rows. The entry named four
 // rows as losing a tick and one of them (Cinder Coat) never had the spawn hit:
 // its area says skipFirstTick. And it did not name the row the rule moved the
 // other way. Each row is found by what its steps say, and the sentence is
 // asked for it by the name the row carries.
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const STEP = eng.cdb.enumValues('skill@steps', 'type');
   const FOLLOW = eng.cdb.enumValues('skill@steps@props@area', 'follow');
@@ -9143,11 +9143,11 @@ if (on) try {
     ok('...and the audit names it as the row that gains one, and as unmeasured', gains.includes(s.texts.name)
       && new RegExp(n + ' events to ' + (n + 1)).test(gains) && /That one is unmeasured/.test(why), gains);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a slotted rune's vars ------------------------------------------------------
 group('a slotted rune restates the row\'s vars before any step reads them');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const code = readHlb(requireBoot([]));
   const { disasm } = await import('../src/lib/hl.mjs');
@@ -9187,7 +9187,7 @@ if (on) try {
       && e.ticks !== Math.floor(was / st.props.loop.tick + 1e-9) + 1, `${e.ticks} events`);
     near('...paying the declared total at each of them over the expected ticks', e.hits, n / Math.round(v / st.props.loop.tick), 1e-9);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- which hits are "an attack" -------------------------------------------------
 // Zealous Fighter writes its crit chance on `hit.isBaseAttack ||
@@ -9196,7 +9196,7 @@ if (on) try {
 // The bench keyed a swing-played status step on its swing's category
 // (2026-10-13: Purging Strikes crit 30 times in 302 beside swings at 82 in 538).
 group('a swing-played status step is an attack only where the step says so');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const code = readHlb(requireBoot([]));
   const { disasm } = await import('../src/lib/hl.mjs');
@@ -9259,7 +9259,7 @@ if (on) try {
       `${critMean(ev, swing.id)} -> ${critMean(ev2, swing.id)}`);
     near('...and leaves the critical hit of the status\'s step where it was', critMean(ev2, struck.id), critMean(ev, struck.id), 1e-6);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a roll on another status's hits ---------------------------------------------
 // Swarm Lord rolls its poison on each hit of Hive Swarm (`dmg.skillId ==
@@ -9267,7 +9267,7 @@ if (on) try {
 // clock", a Priest who only swung was poisoning and one who only cast was not
 // (2026-10-13: 132 swings and no poison row; 29 swarm hits and 10 poison rows).
 group('a status rolled on another status\'s hits is applied by those hits');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const host = eng.cdb.lines('skill').find((s) => eng.plan.typeOf(s.id) === 'WeaponPassive'
     && /function\s+onInflictDamage\s*\(\s*(\w+)\s*\)\s*\{\s*if\s*\(\s*\1\.skillId\s*==\s*Skill\.(\w+)\s*\)\s*\{\s*if\s*\(\s*checkProba\(vars\.(\w+)\)/.test(String(s.script ?? '')));
@@ -9323,7 +9323,7 @@ if (on) try {
   // At a certain roll every hit re-applies it: it stands the ten seconds
   // through and ticks on its own two-second clock.
   ok('...and at a certain roll it is kept up for the whole life of the first', n(all, 'Second') >= 4 && n(all, 'Second') <= 6, String(n(all, 'Second')));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a lane the caster stands in --------------------------------------------------
 // Faithful Winds deals nothing and carries no stat a fight uses; its area
@@ -9331,7 +9331,7 @@ if (on) try {
 // 2026-10-13, a Priest at a dummy: fifteen casts, Sunlight refreshed every tick
 // and gone 6.0 s after the last, and all 65 finishers inside it struck.
 group('a press whose only worth is landing on its caster joins the rotation for the rider that waits for one');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const winds = eng.cdb.byId('skill').get('Priest_FaithfulWinds');
   const lane = winds.steps.find((st) => st.id === 'Allies');
@@ -9403,7 +9403,7 @@ if (on) try {
     `${n(long, 'Worn')} against ${n(short, 'Worn')}`);
   ok('a counted window is armed once a press either way',
     n(run({ landsOnCaster: { step: 'A', lasts: 10 } }, { charges: 1 }), 'Worn') === n(run({ landsOnCaster: { step: 'A', lasts: 0 } }, { charges: 1 }), 'Worn'));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- where a lander is pressed, and whether ----------------------------------------
 // The priority order ranks a press by what the press deals. What a press that
@@ -9434,7 +9434,7 @@ if (on) try {
 //   A Lane that deals nothing, pressed beside it, opens nothing that was shut
 //   and takes five seconds of the chain: 35 finishers, 2025.
 group('a press that lands on its caster is played as ranked, last in the order and left out, and the best is kept');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type: 'ClassSkill', ...extra });
   const E = (prof, extra = {}) => ({ prof, source: 'class', applies: { self: [], target: [] }, ...extra });
   const filler = [
@@ -9549,14 +9549,14 @@ if (on) try {
         && /LAST in the order/.test(entry.why) && /WITHOUT it/.test(entry.why) && /not a rule of the game/.test(entry.why));
     ok(`[lookahead ${lookahead}] ...and what it does not cover, with what would settle it`, /NOT COVERED/.test(entry?.why ?? '') && /WHAT WOULD SETTLE THAT ONE/.test(entry.why));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The same on the rows. A Priest, by property: the class skill whose own cast
 // keeps landing on its caster (a lane), the rune that gives that skill a hit on
 // enemies and nothing else, the talent that keeps Sunlight from being spent,
 // and a main hand one of whose skills lands on its caster at least as often as
 // Sunlight lasts.
-if (on) try {
+if (on) await (async () => { try {
   for (const lookahead of [0, 8]) {
     const eng = createEngine({ quiet: true, fight: { lookahead } });
     const skills = eng.cdb.byId('skill');
@@ -9650,11 +9650,11 @@ if (on) try {
         `${runed.throughput.dps.toFixed(3)} against ${slotted.throughput.dps.toFixed(3)}`);
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- Inner Demon's clock ------------------------------------------------------------
 group('a passive\'s own cooldown opens ready and takes Cooldown Reduction');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type: 'WeaponSkill', ...extra });
   const rotation = {
     active: [{ prof: P('Skill', 4), source: 'Slot_Weapon1', applies: { self: [], target: [] } }],
@@ -9671,7 +9671,7 @@ if (on) try {
   ok('at no Cooldown Reduction a 20 s clock gives no second one inside 19 s', fires(1, 19) === 1, String(fires(1, 19)));
   ok('...and one more once it has run', fires(1, 30) === 2, String(fires(1, 30)));
   ok('at half the cooldown the second comes inside the same 19 s', fires(0.5, 19) === 2, String(fires(0.5, 19)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a proc that rides a bleed tick ----------------------------------------
 // `dmg.isStatusType(Hemorage)` says which damage EVENT this is, the way
@@ -9679,7 +9679,7 @@ if (on) try {
 // own ticks, and reading it as a base-attack proc would have given it a rate
 // several times too fast.
 group('a proc on a bleed tick');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
   l.talents = { Warrior_Hemorrhage: 1, Warrior_Talent_CrackingBlood: 1 };
@@ -9701,7 +9701,7 @@ if (on) try {
     if (/\w+\.isStatusType\s*\(\s*(?:StatusType\.)?(?:Bleed|Hemorage)\s*\)/.test(body.slice(0, at))) shaped++;
   }
   ok('only the two known skills roll against a bleed tick', shaped === 2, String(shaped));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the tree the gear is fitted to -----------------------------------------
 // The allocation heuristic ranks a point by the size of the numbers on it, and
@@ -9709,7 +9709,7 @@ if (on) try {
 // Priest tree and almost none of the Warrior's. Hemorrhage, the root the whole
 // class is built around, weighed exactly zero.
 group('the talent heuristic sees the whole tree');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const weigh = (id, rank = 1) => {
     const v = eng.talents.readableValue(id, rank);
@@ -9724,7 +9724,7 @@ if (on) try {
   ok('a Warrior allocation spends every point on something readable',
     alloc.spent === alloc.budget && alloc.blind.length === 0,
     `${alloc.spent}/${alloc.budget}, blind ${alloc.blind.join(',')}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a point that bought nothing is handed back -----------------------------------
 // `bench talents` says the optimiser does not spend points on nodes it cannot
@@ -9738,7 +9738,7 @@ if (on) try {
 // left of unreadable nodes is a point a tier stands on (tagged) or one the
 // fight scores through a reader of its own.
 group('the search hands back a talent point that bought nothing, and tags the ones a tier stands on');
-if (on) try {
+if (on) await (async () => { try {
   // The bookkeeping below needs a search that stands a tier on an unreadable
   // point somewhere, and which builds do is the search's to say: on the
   // authored clock (--fps 0) one does, at the default 60 frames a second the
@@ -9896,7 +9896,7 @@ if (on) try {
     ok('bench talents says what a gate point is and that an unkept one is taken back', /GATE POINT/.test(page) && /does not reach is taken back/.test(page)
       && /unspent\s+points are reported/.test(page), page.split('\n').filter((x) => /GATE|taken back|unspent/.test(x)).join(' | '));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the talent table says what the fight prices ---------------------------------
 // `bench talents` and the optimiser's TALENTS block printed "nothing readable"
@@ -9905,7 +9905,7 @@ if (on) try {
 // beside nodes the fight pays nothing for (Spark Flask's "+15 Spark" lands on
 // a flask use). The second also fed the allocation tiebreak.
 group('the talent table says what the fight prices');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const T = eng.talents;
   const skills = eng.cdb.byId('skill');
@@ -10004,7 +10004,7 @@ if (on) try {
   // A gain the fight DOES pay still reads as one.
   const soldier = T.readableValue('Warrior_Talent_SeasonedSoldier', 1);
   ok('a gain on an event the fight raises is still a value', soldier.readable && soldier.gains.length > 0, soldier.kind);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- stat profiles ----------------------------------------------------------
 // A profile stands in place of the armour so a weapon or a rotation can be
@@ -10012,7 +10012,7 @@ if (on) try {
 // exactly `budget(level, start, end)`, which is the same curve the gear layer
 // uses, and the atbRatio sums asserted above are what make that a FULL SET.
 group('stat profiles');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const P = eng.profiles;
   const b = P.budgetsFor('Warrior', 25);
@@ -10099,7 +10099,7 @@ if (on) try {
   ok('each point of penetration is worth more than the last',
     step(0) < step(20) && step(20) < step(40) && step(40) < step(60),
     [0, 20, 40, 60].map((p) => step(p).toFixed(4)).join(' < '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a buff window prices only itself ---------------------------------------
 // The fight re-prices a cast while a buff is up. It used to build that sheet
@@ -10110,7 +10110,7 @@ if (on) try {
 // it put `Ignore Pain` - zero damage, a DamageTakenModifier and nothing else -
 // at the top of the priority list.
 group('a buff window prices only itself');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true, fight: { seconds: 200, targets: 1, lookahead: 0 } });
   const target = eng.combat.foe('boss', 25);
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
@@ -10139,7 +10139,7 @@ if (on) try {
   ok('...and costs about what the clock and the dropped chain say it should',
     (b - a) / b > 0.001 && (b - a) / b < 0.045,
     `${(((b - a) / b) * 100).toFixed(2)}% for 0.5s + a chain restart every 50s of a 200s fight`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what you socket raises the host's gear level ---------------------------
 // `Gear.getILevel@9760` is three lines, and the third - adding every socketed
@@ -10147,7 +10147,7 @@ if (on) try {
 // iLevel 10, so it is worth a whole effective level of stats on top of the
 // affixes it swaps. Reported from play before the code was read.
 group('a socketed gift raises the gear level');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const censer = eng.cat.itemById.get('Staff_Censer');
   const at = (socketed) => eng.cat.effectiveLevel(censer, {
@@ -10183,7 +10183,7 @@ if (on) try {
   ok('...and the affix it DOES mention still lands on top',
     gifted.get('CritChanceRating') > plain.get('CritChanceRating') + 40 - 1e-9,
     `${plain.get('CritChanceRating')} -> ${gifted.get('CritChanceRating')}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the pool feed is not a subtotal ----------------------------------------
 // The line used to read "35% of 11697 physical critical damage" beside a damage
@@ -10191,7 +10191,7 @@ if (on) try {
 // and fail. Two things separate the feed from the damage above it, and a third
 // separates the feed from the pool's own total.
 group('the pool feed says what it is');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true, fight: { seconds: 75, lookahead: 8 } });
   const target = eng.combat.foe('boss', 25);
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
@@ -10223,7 +10223,7 @@ if (on) try {
       line.perCast.damage >= (fed - dropped) * 0.35 - 1,
       `${line.perCast.damage.toFixed(0)} vs ${((fed - dropped) * 0.35).toFixed(0)}`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the conduit gauge ------------------------------------------------------
 // A conduit fires when Spark is SPENT from above the gauge threshold, and every
@@ -10231,7 +10231,7 @@ if (on) try {
 // trigger rate can be derived from the data" - it was derivable, it just needed
 // the Spark pool simulated rather than a rate invented.
 group('the conduit gauge');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const target = eng.combat.foe('boss', 25);
   const l = emptyLoadout(eng.cat, 'Mage', 25);
@@ -10305,7 +10305,7 @@ if (on) try {
       ev2.throughput.unmodelled.some((u) => u.id === 'Mage_Conduit_Power_Status'),
       JSON.stringify(ev2.throughput.unmodelled.map((u) => u.id)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a proc that refuses to re-apply itself ---------------------------------
 // `!owner.hasStatus(X)` where X is the very status the call applies is not a
@@ -10313,7 +10313,7 @@ if (on) try {
 // buff, which makes the uptime an alternating renewal process rather than a
 // refresh. Read as unreadable, all four trinket Stones scored exactly zero.
 group('a proc that blocks its own renewal');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const target = eng.combat.foe('boss', 25);
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
@@ -10365,7 +10365,7 @@ if (on) try {
     ok('...which the fight counts from cold', (ev2.throughput.stackBuffs ?? []).some((s) => s.status === 'Enchant_Zealot_Status' && s.cap === 5 && s.mean < 5),
       JSON.stringify(ev2.throughput.stackBuffs ?? null));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a stack on the hero is counted --------------------------------------------------
 // A self buff with a duration and nothing on a cooldown behind it, that a
@@ -10378,7 +10378,7 @@ if (on) try {
 // of 9.32 over 81 hits, which one stack a damage instance gives exactly), and
 // Brutal Frenzy 0, 1, 2 at the first three finishers, then 3.
 group('a stack on the hero is counted, from cold, at the count the fight holds');
-if (on) try {
+if (on) await (async () => { try {
   // By hand: three links, each priced at the count standing when it swings
   // (the cap sits in the sheet; the fight's state carries what is missing).
   const link = (id, isCombo) => ({ prof: { id, name: id, cooldown: 0, occupancy: 0.5, charges: 1, isCombo, isFiller: true, type: isCombo ? 'AttackCombo' : 'Attack', costs: [] }, source: 't', applies: { self: [], target: [] } });
@@ -10530,7 +10530,7 @@ if (on) try {
     }
     ok('no infusion status is counted, whichever set is worn', worn > 0 && !counted.length, `${worn} sets worn; counted ${counted.join(', ')}`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A stack the fight files once a cast (`per: 'cast'`) is one a PRESS, however
 // many hits the press lands. How often a row's Status step plays in a press
@@ -10548,7 +10548,7 @@ if (on) try {
 // a press and a hit cannot be told apart - and so did the only check of it on
 // the rows (Brutal Frenzy's finisher lands one).
 group('a stack the fight files once a cast is one a press, however many hits the press lands');
-if (on) try {
+if (on) await (async () => { try {
   const link = (id, isCombo) => ({ prof: { id, name: id, cooldown: 0, occupancy: 0.5, charges: 1, isCombo, isFiller: true, type: isCombo ? 'AttackCombo' : 'Attack', costs: [] }, source: 't', applies: { self: [], target: [] } });
   const sb = { status: 'S', from: 'C', name: 'S', cap: 3, duration: 10, on: 'cast', per: 'cast', chance: 1, affixes: [] };
   const priced = [];
@@ -10566,7 +10566,7 @@ if (on) try {
     priced.slice(0, 10).join() === '0,0,0,1,1,1,2,2,2,3', priced.slice(0, 12).join());
   const presses = r.lines.find((x) => x.id === 'C')?.hits / 2;
   near('...one application a press', r.stackBuffs[0].applications, presses, 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a counted stack's mean, between two decisions ---------------------------------
 // The mean count the fight held a counted stack at (`stackBuffs`) is what it
@@ -10578,7 +10578,7 @@ if (on) try {
 // two seconds in thirty, and was reported held all thirty. A lapse is no
 // decision of the fight's, so each run of the count is banked to its own end.
 group('a counted stack\'s mean is the count the fight held between its decisions, a lapse inside a gap included');
-if (on) try {
+if (on) await (async () => { try {
   const press = (id, cooldown, occupancy) => ({ prof: { id, name: id, cooldown, occupancy, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] }, source: 't', applies: { self: [], target: [] } });
   const link = (id, isCombo) => ({ prof: { id, name: id, cooldown: 0, occupancy: 0.5, charges: 1, isCombo, isFiller: true, type: isCombo ? 'AttackCombo' : 'Attack', costs: [] }, source: 't', applies: { self: [], target: [] } });
   // A stack the press P lays, two seconds long.
@@ -10616,7 +10616,7 @@ if (on) try {
     && chan.lines.some((x) => x.id === 'A' && x.hits > 0), chan.lines.map((x) => `${x.id}:${x.casts || x.hits}`).join(' '));
   near('a stack that runs out inside a channel is held for its own two seconds of each',
     chan.stackBuffs[0].mean, casts(chan) * 2 / 60, 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a name written as a template --------------------------------------------------
 // On build 26790459 (the first build read that writes them; which build first
@@ -10628,7 +10628,7 @@ if (on) try {
 // (`ref1` is texts.refs.ref) not being the bench's. skills.mjs skillNameOf is
 // the client's rule, and what it cannot fill is no name - never the token.
 group('a name the data writes as a template is printed as the game fills it, never as the template');
-if (on) try {
+if (on) await (async () => { try {
   const { skillNameOf, refKeyOf } = await import('../src/skills.mjs');
   const TOKEN = /::[A-Za-z0-9_%#-]+::/;
   // The rule, on rows of its own.
@@ -10735,7 +10735,7 @@ if (on) try {
     JSON.stringify(frenzy ?? null));
   ok('a counted stack is named, and never by its granter\'s name alone - linked or written out; a name of its own that is not its granter\'s stands',
     stackRaw.length === 0, stackRaw.join(' | '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // ONE REF, AS THE CLIENT. A row with no name is shown by the name the row its
 // texts.refs.ref names WRITES ($HText.skill ops 37-53), and else by its
@@ -10744,7 +10744,7 @@ if (on) try {
 // own first reference (ops 125-151). So the client never reads the ref of
 // the ref, and skillNameOf, which went on down the chain, now stops there.
 group('a row with no name is named by what its refs.ref row writes, and the reader goes no further, as the client');
-if (on) try {
+if (on) await (async () => { try {
   const { skillNameOf } = await import('../src/skills.mjs');
   const rows = new Map(Object.entries({
     A: { id: 'A', texts: { name: 'Plain' } },
@@ -10760,7 +10760,7 @@ if (on) try {
   ok('one ref down: the name that row writes, a template in it filled', said.P === 'Plain' && said.R === 'Plain' && said.M === 'Plain', JSON.stringify(said));
   ok('two refs down - a ref row with no name, or one written \'\' - is no name, not the name further down', said.O === null && said.Q === null, JSON.stringify(said));
   ok('...and a row whose refs.ref is itself is no name', said.S === null, JSON.stringify(said));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // THE UI'S OWN READERS name a skill the same way. ui/api.mjs resolves a
 // `[Skill]` link (resolveTerm, fillLinks), fills a description's `::name::`
@@ -10769,7 +10769,7 @@ if (on) try {
 // row came back as its template ("::ref2_name::" for Benediction's proc),
 // and an infusion's cooldown status read "::ref_name:: is on cooldown".
 group('the UI\'s text readers print a skill name the data writes as a template as the game fills it, never as the template');
-if (on) try {
+if (on) await (async () => { try {
   const { resolveTerm, fillLinks, fillDesc } = await import('../ui/api.mjs');
   const { skillNameOf } = await import('../src/skills.mjs');
   const TOKEN = /::[A-Za-z0-9_%#-]+::/;
@@ -10796,7 +10796,7 @@ if (on) try {
   const descRaw = naming.map((s) => ({ s, out: fillDesc(cdb, s.texts.desc, { skillRow: s }) })).filter(({ out }) => NAME_TOKEN.test(out));
   ok(`...and fills it with that row's name, never the template (${naming.length})`, descRaw.length === 0,
     descRaw.slice(0, 3).map(({ s, out }) => `${s.id}: ${out.slice(0, 80)}`).join(' | '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a roll on every damage instance -----------------------------------------------
 // The Finger of Sukuna'Maatata rolls its curse in onInflictDamage with no test
@@ -10805,7 +10805,7 @@ if (on) try {
 // where the 2026-10-13 Rogue's rotations logged 25.4, on 5.8 damage rows a
 // second of which 2.4 are swings and finishers.
 group('a damaging status rolled on every damage instance is rolled on every damage instance');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '');
@@ -10901,7 +10901,7 @@ if (on) try {
   const rolled = fightOf([B, X], { fights: 400, fight: 200, seed: 7 });
   const expect = 3 * 200 / (3 + 4 / 3);
   ok('rolled, it lands as often as that renewal process does on average', Math.abs(ticksOf(rolled, 'X') / expect - 1) < 0.08, `${ticksOf(rolled, 'X').toFixed(1)} against ${expect.toFixed(1)}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- one timeline is not the rolled mean, and --fights says so -------------
 // `--help` said `--fights 1` "folds them in at their expected rate, which is
@@ -10916,7 +10916,7 @@ if (on) try {
 // way is the build's and the frame's: the merged tree's searched Warrior read
 // +7.7% over its rolled mean at --fps 60 and -4.7% under it at 62, on the PTR).
 group('one timeline is not the rolled mean, and --fights says so');
-if (on) try {
+if (on) await (async () => { try {
   const P = { id: 'Swing', name: 'Swing', cooldown: 0, occupancy: 0.5, charges: 1, isCombo: false, type: 'Attack', isFiller: true };
   const R = { status: 'R', name: 'R', on: 'attack', chance: 0.25, duration: 3, tick: 1, from: 'Swing' };
   const fightOf = (more = {}) => simulate({
@@ -10937,7 +10937,7 @@ if (on) try {
     !claimsMean || apart < 4, `one timeline ${det.dps.toFixed(3)} against 400 rolled ${rolled.dps.toFixed(3)} (${apart.toFixed(1)} se): ${entry}`);
   ok('...and where it is not, it says the one timeline can read over or under it, and how to get the mean', claimsMean
     || (/over or under|above or below/i.test(entry) && /--fights \d+/.test(entry)), entry);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the stack counter ------------------------------------------------------
 // `getStackFactor@21771` runs as the last line of `getStepEffectVal@21774` and
@@ -10946,7 +10946,7 @@ if (on) try {
 // tracked whether a status was up and never how many, so five stacks of Lethal
 // Poison were priced as one.
 group('the stack counter');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const cap = (id, rank = 1, ranks = null) => eng.plan.maxStacksOf(id, rank, ranks);
 
@@ -11040,7 +11040,7 @@ if (on) try {
     ok('...so none of them is ALSO multiplied by a stack count',
       uncapped.every((d) => d.uncappedStacks !== true), JSON.stringify(uncapped.map((d) => d.status)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a status applied by a COUNT of doses ------------------------------------
 // Build 25782799 rebuilt the Rogue's Lethal Poison as a gate: each skill
@@ -11049,7 +11049,7 @@ if (on) try {
 // The fight plays that directly, so it is pinned on a hand-built fight where
 // every count can be worked out on paper.
 group('a status applied by a count of doses');
-if (on) try {
+if (on) await (async () => { try {
   const prof = (id, type, cooldown, extra = {}) => ({
     id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type,
     costs: [], ...extra,
@@ -11264,7 +11264,7 @@ if (on) try {
     ok('...and the finisher, which the scope does not name, never does',
       !riders.some(([id, xr]) => id === 'Combo' && xr.critAdd));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the audit quotes the rows the capture holds ---------------------------------
 // The verified entry on Lethal Poison said "the status went on 229 times" and
@@ -11276,7 +11276,7 @@ if (on) try {
 // the nearest dose row is in the same millisecond for 97, one away for 141,
 // two for 8. The conclusion stood on 24; the entry now says 24.
 group('the Lethal Poison audit entry quotes the applications the capture holds');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const lp = engine.audit.find((a) => /Lethal Poison is applied by a COUNT of doses/.test(a.what));
   ok('the entry is there, and verified', lp?.severity === 'verified');
@@ -11287,14 +11287,14 @@ if (on) try {
   ok('...with as many Physical rows as re-applications', new RegExp(`all ${again} Physical rows`).test(lp?.why ?? ''));
   ok('the distance to a dose row is said as measured: within 2 ms, the same millisecond for some', /246 of them within 2 ms of a dose row \(97 in the\s+same millisecond\)/.test(lp?.why ?? '')
     && !/246 of them in the millisecond/.test(lp.why));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what a rotation line is allowed to say ---------------------------------
 // `buff.X.up` cannot say "will the window still be open when this lands", and
 // `rage>=n` cannot say "press the generator before the bar caps". Both are
 // ordinary rotation decisions and neither was expressible.
 group('new APL atoms');
-if (on) try {
+if (on) await (async () => { try {
   // The evaluator, against a hand-built fight state - which is the only way to
   // assert the SEMANTICS rather than assert that some search happened to like
   // a condition.
@@ -11350,11 +11350,11 @@ if (on) try {
   ok('buff.S.down & buff.S.remains>=1 is refused as contradictory',
     contradictory(conjoin([{ kind: 'buff', id: 'S', want: false },
       { kind: 'remains', on: 'buff', id: 'S', min: 1 }])));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the same list, scored twice --------------------------------------------
 group('the search remembers what it has played');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true, fight: { seconds: 200, targets: 1, lookahead: 0 } });
   const target = eng.combat.foe('boss', 25);
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
@@ -11395,7 +11395,7 @@ if (on) try {
   });
   near('the same seed still re-derives the same score', again.score, got.score, 1e-9);
   ok('...and takes the same number of fights to do it', real2 === real, `${real2} vs ${real}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a permanent aura survives its skill's refusal ---------------------------
 // Bloodrage Aura declares two things: a heal played only from `on: Code` on a
@@ -11407,7 +11407,7 @@ if (on) try {
 // (The amounts are a balance knob - 3 and 5 on the accepted build, 2 and 3 on
 // 25782799 - so everything below is read off the rows.)
 group('a refused payload does not take its aura with it');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
 
   // The amounts, straight off the status row, so a patch that retunes them
@@ -11459,7 +11459,7 @@ if (on) try {
   ok('the heal is still refused', !!row, JSON.stringify(row ?? null));
   ok('...and the refusal names what it kept',
     /CritChance it grants IS scored/.test(row?.why ?? ''), row?.why ?? '(none)');
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a stack counter has a rate, and it was always in the data ---------------
 // "Nothing in the data says how many hits arm it" was false. `GS_Nova_Passive`
@@ -11467,7 +11467,7 @@ if (on) try {
 // 100 from rank 2 - so the rate is `events / 100`, and the only thing missing
 // was a fight that counted its own events.
 group('a stack counter arms its follow-up at a readable rate');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const all = eng.cdb.lines('skill').map((s) => s.id);
   const found = eng.plan.stackProcsOf(all, { rank: 3 });
@@ -11522,7 +11522,7 @@ if (on) try {
     ev.throughput.lines.reduce((s, x) => s + (x.total?.damage ?? 0), 0),
     ev.throughput.dps * ev.throughput.fight, 1e-6);
   ok('there are enough events in a 200s fight to fire it', hits > 100, String(hits));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- one counter, however the loadout comes by its host ----------------------
 // The list of what a loadout grants names an arsenal weapon's slotted skills
@@ -11533,7 +11533,7 @@ if (on) try {
 // pairs, Anger Release 2,520 twice). Asked of every row the reader finds, not
 // of the two it finds today.
 group('a stack counter is one counter, however many routes lead to its host');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const procs = eng.plan.stackProcsOf(eng.cdb.lines('skill').map((s) => s.id), { rank: 3 });
   ok('the sheet holds stack counters to ask about', procs.length > 0);
@@ -11578,7 +11578,7 @@ if (on) try {
     }
     ok(`${name}: some main hand lets it fire from the arsenal, so the above was asked`, fired > 0, `${mains.length} tried`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- an ultimate a counter arms is a press of the fight --------------------------
 // Anger Release and Hidden Power were priced after the fight off the count
@@ -11588,7 +11588,7 @@ if (on) try {
 // ultimate to the Signature slot and whose onSkillProc stops it on the use, so
 // the fight now presses it inside that window, a use of a weapon skill.
 group('an ultimate a counter arms is pressed in the fight, inside the window its status opens');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const rows = eng.cdb.byId('skill');
   const procs = eng.plan.stackProcsOf(eng.cdb.lines('skill').map((s) => s.id), { rank: 3 });
@@ -11750,7 +11750,7 @@ if (on) try {
   ok('Hidden Power\'s presses lay the Luon Mark: the mark counts them among its applications',
     String(mark?.source ?? '').split('+').includes('Staff_Censer_Ultimate') && ct.lines.find((x) => x.id === 'Staff_Censer_Ultimate')?.casts > 0
       && Math.abs(laid - Math.round(byAppliers)) <= 1, `${mark?.source}: ${laid} laid, ${byAppliers} presses of its appliers`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // THE SLOT A STATUS PUTS A SKILL ON, read once and said in the data's own
 // shape. Where build 25959898 writes skillOverride's `slot`, 26790459 (the
@@ -11761,7 +11761,7 @@ if (on) try {
 // set. skills.mjs overrideTargetOf is the one reader of that shape, and the
 // sentence says the slot it reads.
 group('a slot a status puts a skill on is said in the data\'s own shape, never as undefined');
-if (on) try {
+if (on) await (async () => { try {
   const { overrideTargetOf, skillNameOf } = await import('../src/skills.mjs');
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
@@ -11793,7 +11793,7 @@ if (on) try {
     && a.why.includes(` arms it on ${phrase(overrideTargetOf(eng.cdb, o))} `)));
   ok('...and each names the slot its override does, as the reader reads it', named.length === armed.length,
     armed.filter((a) => !named.includes(a)).map((a) => a.why.slice(a.why.indexOf(' arms it on '), a.why.indexOf(' arms it on ') + 60)).join(' | '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // THE SLOT AN ARMED ULTIMATE TAKES IS READ IN EITHER SHAPE THE DATA WRITES IT,
 // AND SAID WHEN IT IS NEITHER. On 25959898 the override names `slot`, an input
@@ -11804,7 +11804,7 @@ if (on) try {
 // on the default Priest, the line dropped its slot clause, and nothing said
 // why. Each override rewritten in memory on an engine of its own.
 group('the slot an armed ultimate takes is read in either shape the data writes it, and said when it is neither');
-if (on) try {
+if (on) await (async () => { try {
   const T = createEngine({ quiet: true }).cdb.enumValues('skill', 'type');
   const sig = T.indexOf('SignatureSkill');
   ok('premise: SignatureSkill is a skill type', sig >= 0, JSON.stringify(T));
@@ -11851,7 +11851,7 @@ if (on) try {
     !asShipped.gap && /in the Signature slot, which presses nothing else meanwhile/.test(asShipped.why), JSON.stringify({ gap: asShipped.gap?.why, why: asShipped.why.slice(0, 400) }));
   const none = fightWith({ flags: 0, target: { type: { ref: T.indexOf('Skill'), index: 0 } } });
   ok('...and a slot of a type the bar holds none of is said too', /is no skill your bar presses/.test(none.gap?.why ?? ''), none.gap?.why ?? 'no gap');
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a cast armed by ground pickups is priced on a stated share ----------------
 // The timed counter's rate is the rate of the DROPS: the passive plays its step
@@ -11862,7 +11862,7 @@ if (on) try {
 // default), the build says what rides on it in its short form, and the audit
 // lists the rows. Asked of every row the reader finds with the shape.
 group('a cast armed by walking into a passive\'s drops is priced on a stated share of them');
-if (on) try {
+if (on) await (async () => { try {
   const { skillsBlock } = await import('../src/format.mjs');
   const { DEFAULT_ASSUME } = await import('../src/engine.mjs');
   const stripAnsi = (s) => String(s).replace(/\x1b\[[0-9;]*m/g, '');
@@ -11959,7 +11959,7 @@ if (on) try {
   ok('...and so is the flag with no number', bare.status === 1 && /--pickups needs 0\.\.1/.test(bare.stderr + bare.stdout), (bare.stderr + bare.stdout).slice(-200));
   const halfRun = stripAnsi(sheetOf(['--pickups', '0.5']).stdout ?? '');
   ok('--pickups 0.5 reaches the fight: the build says 50% of the drops', /priced on an input: [^\n]*50% of the/.test(halfRun), halfRun.split('\n').find((l) => /priced on an input/.test(l)) ?? halfRun.slice(-200));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a refusal inside an accounted skill is still a refusal ------------------
 // The unscored list is per-SKILL, so a clause refused inside a skill the model
@@ -11968,7 +11968,7 @@ if (on) try {
 // finisher is scored every cycle and its rank-3 `reduceWeaponsCooldown(1.5)` is
 // gated on `hasStatusMaxStacked`, correctly refused, and previously silent.
 group('a clause refused inside a scored skill is reported');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const build = (rank) => {
     const l = emptyLoadout(eng.cat, 'Warrior', 25);
@@ -12025,7 +12025,7 @@ if (on) try {
     JSON.stringify(rdOf(new Set(['Warrior_RageStrike_M3']))));
   ok('...and without the rune there is no rider at all',
     rdOf(new Set()).length === 0, JSON.stringify(rdOf(new Set())));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a step played once per status you have out ------------------------------
 // Heat Emission, build 25782799: the Burst is the skill's own `on: Code` step,
@@ -12036,7 +12036,7 @@ if (on) try {
 // count - and one of those Flamies is in the data: the weapon's passive keeps
 // it on its wielder for good.
 group('a step played once per status you have out is priced at the one the build keeps');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   // onProc is raised by the use itself: tryConsumeCharge calls the pressed
@@ -12141,7 +12141,7 @@ if (on) try {
     said3.some((u) => u.kind === 'assumption' && /priced at ONE/.test(u.why) && u.why.includes(keeper) && /floor/.test(u.why))
       && !said3.some((u) => u.kind === 'no rate'),
     said3.map((u) => `[${u.kind}] ${u.why}`).join(' | ') || '(nothing said)');
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a cast that spends a bank on top of a spin it always plays ---------------
 // Flower Spiral (Thornlace's main skill) plays one spin whatever it holds and
@@ -12151,7 +12151,7 @@ if (on) try {
 // getStatusCount() holds" (both branches play it), AdditionalArea the same
 // (true only as "once per petal").
 group('a cast that spends a bank plays its own spin once and one more per charge');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const spiral = row('Crescent_FlowerSpiral_Skill_1');
@@ -12205,7 +12205,7 @@ if (on) try {
     dmgFx.length === 1 && JSON.stringify(dmgFx[0].scaling.map((sc) => [sc.atb, sc.ratio]))
       === JSON.stringify(spiral.steps.find((st) => st.id === started).effects[0].scaling.map((sc) => [sc.atb, sc.ratio])),
     JSON.stringify(dmgFx.map((e) => e.scaling)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a step played on a swing OR on another skill's hits ----------------------
 // Nectar-infused Blade's whole onInflictDamage sits behind
@@ -12216,7 +12216,7 @@ if (on) try {
 // execute clause is `hit.dmgMult *= (1 + vars.var1)`, a spelling no reader
 // took, so that was silent as well.
 group('a step played on a swing or on a named skill\'s hits is priced on both');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const blade = row('Crescent_FlowerSpiral_Passive');
@@ -12305,7 +12305,7 @@ if (on) try {
   ok('...and inside the window it is named as not priced', low.length === 1 && low[0].kind === 'rider not read' && /not price/.test(low[0].why),
     low.map((u) => `[${u.kind}] ${u.why}`).join(' | ') || '(nothing said)');
   ok('...and below its rank nothing is said', at(exRank - 1).said.length === 0);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a cast whose worth is the follow-up it enables ---------------------------
 // Expulse (Book of Mi'Mizan) deals nothing itself; its recast throws one orb
@@ -12313,7 +12313,7 @@ if (on) try {
 // spheres. The parent was dropped for emitting nothing, so the recast never
 // fired and the weapon's second skill was worth zero with no line saying so.
 group('a cast whose only worth is its follow-up is pressed, and the count it leaves out is said');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const expulse = row('Book_WaterOrbs_Skill2');
@@ -12366,7 +12366,7 @@ if (on) try {
     !alone.throughput.lines.some((x) => x.id === recastId)
       && saidAlone.some((u) => u.kind === 'off in this build' && u.why.includes(row(srcId).texts.name)),
     saidAlone.map((u) => `[${u.kind}] ${u.why}`).join(' | ') || '(nothing said)');
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- Expulse throws what Abyssal Rise left --------------------------------------
 // Three banks with a lifetime between them, read off the two scripts and kept
@@ -12378,7 +12378,7 @@ if (on) try {
 // four other players' books: 53 of 56 Expulses pressed within 2 s of a Rise
 // gathered exactly min(8, the Tide it consumed + 1).
 group('Expulse throws what Abyssal Rise left: the fight keeps Tide, spheres and charges');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const build = () => {
@@ -12480,7 +12480,7 @@ if (on) try {
   const m = /^([0-9.]+) orbs a recast on average: Abyssal Rise spawned ([0-9.]+) spheres a press/.exec(rc?.why ?? '');
   ok('...and the line names the orbs and the spheres behind them', !!m && Math.abs(Number(m[1]) - rc.hits / exp.casts) < 0.06,
     rc?.why ?? '(no why)');
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // THE BANK'S TIDE HAS TWO SOURCES, Abyssal Rise's combat timer and the
 // finisher's first hit, and each was read in one spelling: a statement beside
@@ -12494,7 +12494,7 @@ if (on) try {
 // bank with a source silently gone. Each on an engine of its own, the
 // rewrite checked to have taken.
 group('the sphere bank reads every source of Tide or refuses by name, whatever a patch rewrites');
-if (on) try {
+if (on) await (async () => { try {
   const RISE = 'Book_WaterOrbs_Skill1', FIN = 'Book_WaterOrbs_Combo', REC = 'Book_WaterOrbs_Skill2_Recast';
   const read = (rw = {}) => {
     const e = createEngine({ quiet: true });
@@ -12590,7 +12590,7 @@ if (on) try {
   ok('the hand-back written where the reader does not read it: no bank, and the recast\'s line names that step',
     !handBack.sb && handBack.said.some((w) => /priced at ONE/.test(w) && w.includes(`does not play its ${retId} step`))
       && !handBack.said.some((w) => /does not keep/.test(w)) && !unread.test(handBack.text), JSON.stringify({ sb: handBack.sb ?? null, said: handBack.said }));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The recast's spend or shot in a spelling the loop's reader does not take is
 // named by what it is, on the same ONE line: a recast that spends no status
@@ -12602,7 +12602,7 @@ if (on) try {
 // script's own consumeStatus takes a count left out as one,
 // SkillScript.consumeStatus@7108 ops 0-1).
 group('Expulse\'s recast spending or throwing in a spelling not read names that spelling on the ONE line, never a bank or a silence');
-if (on) try {
+if (on) await (async () => { try {
   const REC = 'Book_WaterOrbs_Skill2_Recast';
   const read = (rw = {}) => {
     const e = createEngine({ quiet: true });
@@ -12646,7 +12646,7 @@ if (on) try {
       && r.said.some((w) => /priced at ONE/.test(w) && /the recast's throws .* are written in a shape this reader does not follow/.test(w) && w.includes(detail))
       && !r.said.some((w) => /a turn is 2 statements/.test(w)) && !unread.test(r.text), JSON.stringify({ sb: r.sb ?? null, said: r.said }));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What the ONE line quotes of a turn is the script's own text: the reader
 // takes the recast with its whitespace gone and its one-line helpers written
@@ -12655,7 +12655,7 @@ if (on) try {
 // write. The statement is quoted as written, its spacing collapsed, and the
 // spend said by the charge's name.
 group('a turn the recast\'s reader does not read is quoted as the script writes it, and what it spends said by the charge\'s name');
-if (on) try {
+if (on) await (async () => { try {
   const e0 = createEngine({ quiet: true });
   const REC = 'Book_WaterOrbs_Skill2_Recast';
   const recSrc = String(e0.cdb.byId('skill').get(REC)?.script ?? '');
@@ -12696,7 +12696,7 @@ if (on) try {
         && !r.said.some((w) => w.includes(`\`${chargeId}\``) || /`[^`]*(?:\bvar[a-z]\w*=|\d[+*-]\d)[^`]*`/.test(w)),
       JSON.stringify({ sb: !!r.sb, said: r.said }));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The sphere bank's shape is a parent that GATHERS another skill's objects:
 // it asks for them on the skill it gets, `owner.getSkill(Skill.X)?.
@@ -12706,7 +12706,7 @@ if (on) try {
 // its parent, which "gets them by pulling in what Abyssal Rise left on the
 // ground" - a gather its parent never makes.
 group('a sphere bank\'s gather is the parent asking for the objects of the skill it gets, and a getSkill for anything else says nothing of one');
-if (on) try {
+if (on) await (async () => { try {
   const e0 = createEngine({ quiet: true });
   const PAR = 'Book_WaterOrbs_Skill2';
   const parSrc = String(e0.cdb.byId('skill').get(PAR)?.script ?? '');
@@ -12759,7 +12759,7 @@ if (on) try {
       JSON.stringify(got) === JSON.stringify(shipped) && !got.some((w) => /pulling in|ONE per/.test(w)), JSON.stringify({ got, shipped }));
   }
   ok('premise: three parents of a follow-up or more are carried by a main hand', runs >= 3, String(runs));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the recast is a press of its own ------------------------------------------
 // Expulse's recast enters the Skill state like any use, and the fight billed it
@@ -12768,7 +12768,7 @@ if (on) try {
 // half a frame. It is billed on the Expulse it fires off, when there is
 // something to throw, at its own occupancy: this build's 0.5 s and the frames.
 group('Expulse\'s recast holds the hero, billed on the press it fires off');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const l = emptyLoadout(eng.cat, 'Mage', 25);
   l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
@@ -12807,7 +12807,7 @@ if (on) try {
   ok('premise: one Expulse, and it throws', exp(held)?.casts === 1 && held.lines.find((x) => x.id === 'Recast')?.hits === 3);
   near('an Expulse that throws holds its own time and its recast\'s', exp(held).share * exp(held).interval, 0.8, 1e-9);
   near('...and with no recast hold, its own alone', exp(free).share * exp(free).interval, 0.5, 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the spheres played without a Rise lie in the bank too ------------------------
 // Abyssal Rise's object step carries a global id, and a script that plays that
@@ -12816,7 +12816,7 @@ if (on) try {
 // gather. Two rows do: Aquatic Embrace's rank-3 roll on its own use, and the
 // recast's onProjectileEnd where each orb ends. Both were left out.
 group('the spheres played without a Rise lie in the bank too: the finisher\'s roll and where each orb ends');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const build = () => {
     const l = emptyLoadout(eng.cat, 'Mage', 25);
@@ -12867,13 +12867,13 @@ if (on) try {
   ok('an Expulse back inside six seconds gathers what the last recast\'s orbs left', line(land, 'Exp')?.casts > 1
     && line(land, 'Recast')?.hits === 3 * line(land, 'Exp').casts && line(noLand, 'Exp')?.casts === 1 && line(noLand, 'Recast')?.hits === 3,
     JSON.stringify([line(land, 'Exp')?.casts, line(land, 'Recast')?.hits, line(noLand, 'Exp')?.casts, line(noLand, 'Recast')?.hits]));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The finisher's sphere is read by its guard - its own uses, the rank and the
 // roll, in whatever order - and one this does not read is said: read one way
 // round, Aquatic Embrace's sphere left the bank without a word.
 group('the finisher\'s sphere is read whatever order its guard is written in, and one not read is named: Aquatic Embrace');
-if (on) try {
+if (on) await (async () => { try {
   const FIN = 'Book_WaterOrbs_Combo';
   const respelled = (edit) => {
     const e = createEngine({ quiet: true });
@@ -12911,7 +12911,7 @@ if (on) try {
     ok('behind a test this does not read the sphere is not banked, and the build is told', !sphere(e) && said.length === 1 && /hasStatus/.test(said[0].why),
       JSON.stringify(said.map((u) => u.why)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the finisher's sphere behind a test handed to a function of its own ------
 // Aquatic Embrace's rank test or roll written in a function of the script's
@@ -12919,7 +12919,7 @@ if (on) try {
 // the roll as certain. A function whose whole body is one `return` is put back
 // where it is called; one that cannot be banks nothing and is named by its call.
 group('the finisher\'s sphere behind a test handed to a function of its own is read put back, and one that cannot be is named by its call: Aquatic Embrace');
-if (on) try {
+if (on) await (async () => { try {
   const FIN = 'Book_WaterOrbs_Combo';
   const GUARD = 'checkProba(vars.chance) && rank >= 3';
   const handed = (cond, fn) => {
@@ -12963,7 +12963,7 @@ if (on) try {
       [1, 3].every((r) => !sphere(e, r)) && s.length === 1 && s[0].why.includes(call),
       JSON.stringify({ got: [1, 3].map((r) => sphere(e, r)), said: s.map((u) => u.why) }));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a press that interrupts nothing takes no control -------------------------
 // ent.GameObject.doUseSkill@4651: ops 0-10 stop the running skill unless the
@@ -12973,7 +12973,7 @@ if (on) try {
 // for every row that carries it, and on a row whose steps alone would say the
 // opposite (so the test fails if the flag is not what decides).
 group('a press flagged NonInterupting takes no control of the hero');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const bit = eng.cdb.enumValues('skill', 'flags').indexOf('NonInterupting');
   ok('the flag is a case of skill.flags on this build', bit >= 0);
@@ -12985,7 +12985,7 @@ if (on) try {
   ok('...carried by a row whose own steps would hold the hero', held.length > 0, flagged.map((s) => s.id).join(', '));
   const takes = flagged.filter((s) => eng.combat.profile(s.id, 3).takesControl !== false);
   ok('...and none of them takes control', flagged.length > 0 && takes.length === 0, takes.map((s) => s.id).join(', '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- every other use takes control --------------------------------------------
 // ent.GameObject.doUseSkill@4651 is the one client function that puts the hero
@@ -12998,7 +12998,7 @@ if (on) try {
 // rest). A prayer is started through BaseSkill.rpcStart, whose client half is
 // BaseSkill.start alone, and never entered the state (1,122 rows).
 group('every use the hero makes holds the Skill state, whatever its steps; a prayer, a conduit and a status never do');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const code = readHlb(findBoot([]));
@@ -13137,14 +13137,14 @@ if (on) try {
   ok('Flower Spiral spends petals in the fight', fl?.bankSpent > 0.5, String(fl?.bankSpent));
   near('...and each press holds its own time and vars.delay a petal', fl.share * fl.interval,
     eng.combat.profile('Crescent_FlowerSpiral_Skill_1', 3).occupancy + spiral.vars.delay * fl.bankSpent, 1e-6);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a refusal names who loses out -------------------------------------------
 // Rampage's entry read "its script resets Shockwave's cooldown from a onKill
 // hook", filed under Rampage - which reads as "Rampage is not scored". Rampage
 // is scored, every cast. What is missing is a cooldown SHOCKWAVE never gets.
 group('a conditional refusal names the beneficiary');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
   l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Epic', stars: 4, level: 25 };
@@ -13156,7 +13156,7 @@ if (on) try {
     row?.why ?? '');
   ok('...and names Shockwave as the one that loses out',
     /Shockwave comes back slower/.test(row?.why ?? ''), row?.why ?? '');
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a cast is priced at PRESS, not at impact --------------------------------
 // The v2 capture measured `GA_Craft_Skill1` fitting +-0.2% against the attacker
@@ -13169,7 +13169,7 @@ if (on) try {
 // not buff the cast that applies the buff. `GA_Craft_FinalCombo` is the case:
 // it deals damage AND puts +4 PhysicalMastery on itself.
 group('a cast is priced at press, so it cannot buff itself');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const id = 'GA_Craft_FinalCombo';
   const st = eng.plan.statusesOf(id, { rank: 3 });
@@ -13203,7 +13203,7 @@ if (on) try {
     ok('a self-buffing cast is not priced under its own buff',
       line.perCast.damage > 0, `${line.perCast.damage.toFixed(1)}`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the damage repartition adds up ------------------------------------------
 // `optimize` now leads with where the damage came from, so the column has to
@@ -13212,7 +13212,7 @@ if (on) try {
 // `interval` is the CYCLE time while the chain only runs for its share of the
 // clock. A reader adding the old column up was right to find it did not close.
 group('damage per ability sums to the overall');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   for (const cls of ['Warrior', 'Rogue', 'Mage', 'Priest']) {
     const l = emptyLoadout(eng.cat, cls, 25);
@@ -13299,7 +13299,7 @@ if (on) try {
     .reduce((s, x) => s + x.total.damage, 0);
   ok('...and leaving it out makes the column short',
     without < t.dps * t.fight - 1, `${without.toFixed(0)} vs ${(t.dps * t.fight).toFixed(0)}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the coverage report may not refuse what the model scores ----------------
 // A refusal whose reason is FALSE is a bug, and the two newest channels each
@@ -13309,7 +13309,7 @@ if (on) try {
 // register started making Rage Strike free and certain. The coverage list is
 // what a player checks the tool against.
 group('a skill the model scores is not in the unscored list');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
   l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Epic', stars: 4, level: 25 };
@@ -13349,7 +13349,7 @@ if (on) try {
 
   // The check must not swallow a genuine refusal along with the stale ones.
   ok('a real refusal is still reported', unscored.size > 0, [...unscored].join(', '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a class passive that is one more mechanic slot ----------------------------
 // "You can choose a third [Conduit]." declares nothing and gives a slot. The
@@ -13358,7 +13358,7 @@ if (on) try {
 // link is found in the data - the unit's list, the constant, the description -
 // and the test finds it the same way, on its own.
 group('a class passive that is one more mechanic slot is not listed as unscored beside the slot it gives');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { skillsBlock } = await import('../src/format.mjs');
   const T = eng.cdb.enumValues('skill', 'type');
@@ -13409,7 +13409,7 @@ if (on) try {
     ok(`${c.unit}: no other bare class passive is taken for a slot`, others.every((id) => !got.some((g) => g.id === id)), others.join(', '));
   }
   ok('a class has such a passive on this build, so the above was asked', found >= 1, String(found));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- cooldown earned off an event, from any source ---------------------------
 // Eight rows in the game call `reduceWeaponsCooldown` and one was credited. The
@@ -13420,7 +13420,7 @@ if (on) try {
 // owner)` failed on a comma. And even once read, the engine only CREDITED the
 // bleed scope - everything else fell to `unreadMods` and scored zero.
 group('cooldown earned off an event, not only off a bleed');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const cd = (id, rank) => eng.plan.talentModifiers(id, rank, { asTalent: false })
     .filter((m) => m.field === 'cooldownPerTick');
@@ -13465,7 +13465,7 @@ if (on) try {
     at(2).interval, 200 / casts, 1e-9);
   ok('at rank 3 the finisher buys it back', at(3).interval < 9 + execOff,
     `${at(2).interval} -> ${at(3).interval}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a next-cast register: free, and a guaranteed crit -----------------------
 // Surge of Violence is the only one in the game, and it needs no talent point -
@@ -13474,7 +13474,7 @@ if (on) try {
 // evalCost, removeStatus in onStop) and a sweep of all 962 scripts matches
 // exactly one row with it.
 group('a next-cast register is spent for a free crit');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const all = eng.cdb.lines('skill').map((s) => s.id);
   const found = eng.plan.empowermentsOf(all, { rank: 3 });
@@ -13537,7 +13537,7 @@ if (on) try {
   for (let i = 0; i < 4; i++) q += (1 - q) * perFinisher;
   ok('...and arming repeatedly approaches 1 without passing it',
     q < 1 && q > 0.68, String(q));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the register the other way round: a mark the finisher spends ------------
 // Thrill of the Hunter (Horns of the Wind): a weapon skill's hit puts a mark on
@@ -13545,7 +13545,7 @@ if (on) try {
 // it. Build 25782799 doubled the amount and made the finisher the only
 // spender; the passive was refused whole - about a fifth of the weapon.
 group('a mark a weapon skill leaves is spent by the next finisher');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const thrill = row('Bow_BigGame_Passive');
@@ -13621,7 +13621,7 @@ if (on) try {
   ok('...and named as not priced where the stated health turns it on',
     critSaid(cRank, cAt * 0.9).some((u) => u.kind === 'rider not read' && /critChance/.test(u.why)),
     critSaid(cRank, cAt * 0.9).map((u) => `[${u.kind}] ${u.why}`).join(' | '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the bank and the mark on ONE finisher -------------------------------------
 // A finisher can spend two registers that come from two different places: a
@@ -13632,7 +13632,7 @@ if (on) try {
 // reader both counts. Pinned on a hand-built fight - the same schedule played
 // four ways - so neither register can replace the other without it showing.
 group('a finisher that spends a bank and a mark takes both in one bracket and says both');
-if (on) try {
+if (on) await (async () => { try {
   const prof = (id, type, cooldown, extra = {}) => ({
     id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type,
     costs: [], ...extra,
@@ -13697,7 +13697,7 @@ if (on) try {
     /stacks of B spent/.test(banked.fin.why ?? '') && !/mark/.test(banked.fin.why ?? '')
       && (marked.fin.why ?? '').includes(`${mark.name}'s mark`) && !/stacks of B/.test(marked.fin.why ?? ''),
     `${banked.fin.why} || ${marked.fin.why}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- Combo Points: a skill different from the last one that paid --------------------
 // The row says "when using a [ComboAttack] or [WeaponSkill] different from the
@@ -13707,7 +13707,7 @@ if (on) try {
 // pressed only at a full bar and priced there, +10.4% a hit over the 182 the
 // capture holds (4.07 points each).
 group('Combo Points pay a skill different from the last one that paid; the Finisher spends what it finds');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const { replaySchedule } = await import('../src/verify.mjs');
@@ -13857,7 +13857,7 @@ if (on) try {
     ok('...and the reader carrying the rule beside the full-bar roll', per.d.trigger.perPoint.chance === skills.get(per.id).vars.chance && per.d.trigger.chance <= 1
       && per.d.trigger.why.includes('for each ' + eng.cdb.byId('attribute').get(per.d.trigger.perPoint.atb).name + ' it consumes'), JSON.stringify(per.d.trigger));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- Urge to Kill: a window on the Finisher's cooldown -------------------------------
 // "Finisher has no cooldown and you generate 1 Combo Point every 1s for 10s".
@@ -13869,7 +13869,7 @@ if (on) try {
 // steps. The rows are found by their shape; the fight's rule is pinned by
 // hand-derived timelines.
 group('Urge to Kill opens a window on the Finisher\'s cooldown: read off its rows, played in the fight, the spend inside it chosen by score');
-if (on) try {
+if (on) await (async () => { try {
   const { disasm } = await import('../src/lib/hl.mjs');
   const { replaySchedule } = await import('../src/verify.mjs');
   const code = readHlb(requireBoot([]));
@@ -14057,7 +14057,7 @@ if (on) try {
     ok('...and the ledger says so, with how to name the bar outright', /class skills: the snapshot does not say what the 4 slots hold; the 1 this window pressed are slotted/.test(text.stdout)
       && /--skills classskills=<a,b,\.\.\.>/.test(text.stdout), (text.stdout || text.stderr).split('\n').slice(0, 14).join(' | '));
   } finally { rmSync(dir, { recursive: true, force: true }); }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // THE BAR IS UNKNOWN OFF A SHEET AND OFF THE DUMP TOO. The fill above was
 // gated on a snapshot build, and a combat log never has one: read with the
@@ -14068,7 +14068,7 @@ if (on) try {
 // --skills read -19.1%. Gated on the bar not being KNOWN instead: named with
 // --skills, or recorded whole by the file.
 group('verify slots the class skill the window pressed wherever the bar is not known: a sheet that does not record it, the modkit dump, a combat log');
-if (on) try {
+if (on) await (async () => { try {
   const { fillFromPresses } = await import('../src/verify.mjs');
   const { listCharacters, readDump, toLoadout } = await import('../src/inventory.mjs');
   const { requireGame } = await import('../src/lib/game.mjs');
@@ -14208,7 +14208,7 @@ if (on) try {
         noPress.stdout.split('\n').filter((x) => /class skills/.test(x)).join(' | ') || noPress.stderr.slice(-300));
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // WHAT THE SHEET SAID OF THE BAR, SAID AGAIN. The fill above left the
 // import's own report as the sheet reader wrote it: "the bench's default
@@ -14219,7 +14219,7 @@ if (on) try {
 // as MISSING", under a class-bar line - a bar moves PER-HIT and RATE of the
 // lines it feeds.
 group('verify says what it did with a class bar the imported sheet left to the default, and what a gap moves');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '').replace(/\s+/g, ' ');
@@ -14314,7 +14314,7 @@ if (on) try {
       /MISSING \(damage from something this build lacks\), as PHANTOM \(from something it holds\s+that the character did not\) or in the PER-HIT and RATE of the lines it feeds/.test(closing(nobar))
         && !/Damage from any of these arrives as MISSING/.test(nobar.stdout), closing(nobar).split('\n').slice(-5).join(' | '));
   } finally { rmSync(dir, { recursive: true, force: true }); }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A BAR THE PRESSES FILL. The lists above said "the model's default the
 // rest" after any press slotted, while the class skills line tests whether a
@@ -14324,7 +14324,7 @@ if (on) try {
 // --json ledger, which prints neither that line nor a table, was pointed at
 // them.
 group('verify\'s lists say the model\'s default fills the class bar only where the presses left it a slot, and count the presses that do not fit');
-if (on) try {
+if (on) await (async () => { try {
   const { listCharacters, readDump, toLoadout } = await import('../src/inventory.mjs');
   const { requireGame } = await import('../src/lib/game.mjs');
   const eng = createEngine({ quiet: true });
@@ -14434,7 +14434,7 @@ if (on) try {
         dj?.build?.from === 'dump' && gap.includes(`slotted (the ${pool.key} entry in the JSON's pools)`) && !/line above the table/.test(gap), gap || dumpJson.stderr.slice(-300));
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A REFUSAL IS NOT PRINTED AFTER THE REPORT THAT POINTS PAST IT. The
 // import's report is printed with the class bar it settles, pointing at the
@@ -14443,7 +14443,7 @@ if (on) try {
 // no opening) only after that report, so the report pointed at a line or an
 // entry that never followed, and with --json stdout was empty.
 group('verify --replay refuses a window it cannot play before the import\'s report, so nothing points at a class skills line or JSON entry that never follows');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const rogue = emptyLoadout(eng.cat, 'Rogue', 25);
   const pool = eng.plan.pools(rogue).find((p) => p.kind === 'class');
@@ -14493,7 +14493,7 @@ if (on) try {
       }
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the window respelled: the rule, not the spelling ------------------------------
 // Urge to Kill's window is two halves on two rows: the status's clock, and
@@ -14503,7 +14503,7 @@ if (on) try {
 // the reading. One the reader does not take is named, under the press and on
 // its line; it used to drop out of the number without a word.
 group('a window respelled with the same rule reads whole, and a half not read is named: Urge to Kill');
-if (on) try {
+if (on) await (async () => { try {
   const rogueOf = (eng) => {
     const l = emptyLoadout(eng.cat, 'Rogue', 25);
     l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Legendary', stars: 5 };
@@ -14571,7 +14571,7 @@ if (on) try {
     const line = eng.evaluate(rogueOf(eng), { target: eng.combat.foe('boss', 25), rank: 3 }).throughput.lines.find((l) => l.id === 'Rogue_UrgeToKill');
     ok(`...and the press's line says that half is not in it (${what})`, new RegExp(`not read \\([^)]*${hook}\\)`).test(line?.why ?? ''), line?.why);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the window's halves one call away ------------------------------------------------
 // The clock was read in onRegUpdate's own text and the answer in
@@ -14582,7 +14582,7 @@ if (on) try {
 // whole; a half there that is not read is named, under the press and on its
 // line.
 group('a window half moved into a function its hook calls reads whole, and one not read there is named: Urge to Kill');
-if (on) try {
+if (on) await (async () => { try {
   const rogueOf = (eng) => {
     const l = emptyLoadout(eng.cat, 'Rogue', 25);
     l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Legendary', stars: 5 };
@@ -14635,7 +14635,7 @@ if (on) try {
     const line = eng.evaluate(rogueOf(eng), { target: eng.combat.foe('boss', 25), rank: 3 }).throughput.lines.find((l) => l.id === 'Rogue_UrgeToKill');
     ok(`...and the press's line says that half is not in it (${what})`, new RegExp(`not read \\([^)]*${hook}\\)`).test(line?.why ?? ''), line?.why);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a hold that never bites, and the line of the play that is kept ------------------
 // A play whose hold never bites is not played again (sim `holdsLike`): it is
@@ -14654,7 +14654,7 @@ if (on) try {
 // Its one press inside the window finds the bar full, so a hold of any size
 // lets it through at once: every hold plays this same fight.
 group('a hold that never bites ties the play before it, the first of equal totals is kept, and the spender\'s line names the hold that was kept');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, more = {}) => ({ id, name: id, cooldown: 1, occupancy: 0.5, charges: 1, isCombo: false, type: 'WeaponSkill', execOffset: 0, costs: [], ...more });
   const U = P('U', { type: 'ClassSkill', cooldown: 100 });
   const F = P('F', { type: 'SignatureSkill', cooldown: 8, costs: [{ atb: 'CP', amount: 5, all: true }], poolRider: { atb: 'CP', per: 0.3, full: 5 } });
@@ -14677,7 +14677,7 @@ if (on) try {
   const says = !s ? null : s.kept === 0 ? 'pressed there whenever it is ready as well'
     : s.kept >= s.full ? 'held there until the pool is full' : `held there until the pool holds ${s.kept}`;
   ok('the spender\'s line names the hold that was kept', !!says && (line?.why ?? '').includes(`${says} (every hold was counted`), `kept ${s?.kept}: ${line?.why}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- ...and where the play that holds nothing slept through a pause ------------------
 // The skip's other half (sim `holdsLike`, `woke`). With nothing to press, the
@@ -14708,7 +14708,7 @@ if (on) try {
 // Whoever closes the gap finds this group failing: point it at another
 // fight where the pause misses a wake, or retire it.
 group('a hold that never bites is played all the same where the play that holds nothing slept through a pause a held play wakes in');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, more = {}) => ({ id, name: id, cooldown: 1, occupancy: 0.5, charges: 1, isCombo: false, type: 'WeaponSkill', execOffset: 0, costs: [], ...more });
   const U = P('U', { type: 'ClassSkill', cooldown: 100 });
   const F = P('F', { type: 'SignatureSkill', cooldown: 8, costs: [{ atb: 'CP', amount: 5, all: true }], poolRider: { atb: 'CP', per: 0.3, full: 5 } });
@@ -14734,7 +14734,7 @@ if (on) try {
     && s.holds.slice(1).every((x) => Math.abs(x * 14 - 510) < 1e-6), JSON.stringify(s));
   ok('...and the first of the best is kept: held for 1, three presses, which the spender\'s line names', s?.kept === 1 && line?.casts === 3
     && Math.abs((line.total?.damage ?? 0) - 510) < 1e-6 && (line.why ?? '').includes('held there until the pool holds 1 (every hold was counted'), `kept ${s?.kept}: ${line?.why}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the Finisher's runes, where the fight prices them -------------------------------
 // The Finisher's script names three masteries: Combo Ruler's keeps a State
@@ -14745,7 +14745,7 @@ if (on) try {
 // "nothing this model can read" beside all three and beside Urge to Kill's
 // Ramp-up, which the fight prices.
 group('the Finisher\'s runes: Killing Spree pays a point back after the spend, the bar is Combo Ruler\'s alone, and the rune column reads what the fight prices');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '').replace(/\s+/g, ' ');
@@ -14804,7 +14804,7 @@ if (on) try {
   ok('...and the window\'s Ramp-up, with its amount, where it printed "nothing this model can read"', !!ramp && !bare?.rampUp && said(utk.id, ramp.id)?.readable
     && new RegExp(`\\+${Math.round(eng.plan.cooldownWindowOf(utk.id, { rank: 3, runes: new Set([ramp.id]) }).rampUp.per * 100)}% `).test(said(utk.id, ramp.id).scripted.join(' ')),
     JSON.stringify(said(utk?.id, ramp?.id)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The bar's gate and the point back, respelled with the same rule: the gate
 // is the guard of the call that puts the State on you, read as any call
@@ -14812,7 +14812,7 @@ if (on) try {
 // A gate it cannot read counts nothing and is named; failing open, a
 // reworded checkComboPoints priced the sixth point under every rune.
 group('the Combo Point bar\'s gate and the point back survive a rewrite with the same rule, or are named as gaps');
-if (on) try {
+if (on) await (async () => { try {
   const FIN = 'Rogue_Sig_Finisher';
   const CHECK = /function checkComboPoints\(\) \{[\s\S]*?\n\}\n/;
   const KS = /if\( hasMastery\(Mastery\.(\w+)\) \) \{\s*(addAtb\(owner, Attribute\.ComboPoint, vars\.\w+\);)\s*\}/;
@@ -14896,7 +14896,7 @@ if (on) try {
       JSON.stringify(said.map((u) => u.why)));
     ok('...and one without it is not', !e.plan.resolve(rogueOf(e, ruler), 3).unmodelled.some((u) => u.id === ks));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the Combo Point bar's gate, read whole -------------------------------------------
 // The gate was read by guardOf over enclosingBlock alone, which loses an `if`
@@ -14907,7 +14907,7 @@ if (on) try {
 // put on without the rune, the rune one alternative of an `||`, a helper
 // reached by no call read) counts nothing and is named.
 group('the Combo Point bar\'s gate is read through a braced way out, an else and its callers, and a gate placed any other way is named');
-if (on) try {
+if (on) await (async () => { try {
   const FIN = 'Rogue_Sig_Finisher';
   const CHECK = /function checkComboPoints\(\) \{[\s\S]*?\n\}\n/;
   const ref = createEngine({ quiet: true });
@@ -14966,7 +14966,7 @@ if (on) try {
     const re = new RegExp(test.source.replace(/RULER/g, ruler));
     ok(`${name}: and a build with the rune is told the bar is priced without it, by the test`, said.length === 1 && re.test(said[0].why), JSON.stringify(said.map((u) => u.why)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the bar's gate handed to a function of the Finisher's own --------------------
 // Combo Ruler's test written in a function of the script's own - `if
@@ -14976,7 +14976,7 @@ if (on) try {
 // function whose whole body is one `return` is put back where it is called;
 // one that cannot be counts nothing and is named by its call.
 group('the Combo Point bar\'s gate handed to a function of the script\'s own is read put back, and one that cannot be is named by its call');
-if (on) try {
+if (on) await (async () => { try {
   const FIN = 'Rogue_Sig_Finisher';
   const CHECK = /function checkComboPoints\(\) \{[\s\S]*?\n\}\n/;
   const ref = createEngine({ quiet: true });
@@ -15029,14 +15029,14 @@ if (on) try {
       bars(typedTwo).slice(1).every((b) => b === bare0) && barSaid(typedTwo, ruler).some((u) => /ruled\(\)/.test(u.why ?? '')),
       JSON.stringify(bars(typedTwo)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // ...and a rune test a function of the script's own writes into a var of the
 // script's own, then tested in front of the call: `check(); if (ruled)`
 // beside `function check() { ruled = hasMastery(M2); }` is the rune test
 // written out, and was read as no test - the sixth point under every rune.
 group('the Combo Point bar\'s gate written into a var of the script\'s own is named by the var, never passed');
-if (on) try {
+if (on) await (async () => { try {
   const FIN = 'Rogue_Sig_Finisher';
   const CHECK = /function checkComboPoints\(\) \{[\s\S]*?\n\}\n/;
   const T = '\t', NL = '\n';
@@ -15084,7 +15084,7 @@ if (on) try {
     const said = runes.flatMap((r) => barSaid(e, r));
     ok('...and nothing is said of the bar', !said.length, JSON.stringify(said.map((u) => u.why)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A function of the script's own that asks live state into a count of its
 // own, called as a statement, gates nothing wherever the statement stands.
@@ -15093,7 +15093,7 @@ if (on) try {
 // a call made for its value: Combo Ruler's sixth point lost, and the bar said
 // to stand behind the call - where one statement lower it read as the row.
 group('the Combo Point bar\'s gate behind a call of the script\'s own written as a statement reads the same first in its function as lower');
-if (on) try {
+if (on) await (async () => { try {
   const FIN = 'Rogue_Sig_Finisher';
   const CHECK = /function checkComboPoints\(\) \{[\s\S]*?\n\}\n/;
   const T = '\t', NL = '\n';
@@ -15134,7 +15134,7 @@ if (on) try {
     const said = runes.flatMap((r) => barSaid(e, r));
     ok(`...and nothing is said of the bar (${what})`, !said.length, JSON.stringify(said.map((u) => u.why)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A function of the script's own that tests the rune, called for its value
 // into a local no test in front of the call asks, gates nothing: `var cap =
@@ -15144,7 +15144,7 @@ if (on) try {
 // local tested in front of the call - by the `if` the State is behind, or by
 // a braced way out - is the test, and is named by the call.
 group('the Combo Point bar\'s gate is named by a function of its own only where its answer is tested in front of the call');
-if (on) try {
+if (on) await (async () => { try {
   const FIN = 'Rogue_Sig_Finisher';
   const CHECK = /function checkComboPoints\(\) \{[\s\S]*?\n\}\n/;
   const T = '\t', NL = '\n';
@@ -15191,13 +15191,13 @@ if (on) try {
     ok(`...and a build with the rune is told the bar is priced without it, by the call (${what})`,
       said.length === 1 && /`maxCp\(\)`/.test(said[0].why), JSON.stringify(said.map((u) => u.why)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // Finality's critical lane was keyed on the literal rune id and amount
 // ('Rogue_Finisher_M1', 1), not on what Rogue_ComboPoints' tryGetComboPoint
 // asks hasGlobalMastery for.
 group('Finality\'s critical lane is the mastery the Combo Points script asks for, by name');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '').replace(/\s+/g, ' ');
@@ -15239,7 +15239,7 @@ if (on) try {
   const gap = gapOf(eng3);
   ok('...and the build that slots the rune names the lane as a gap, under the rune\'s name', gap?.name === rune?.text?.name
     && /critical lane/.test(gap?.why ?? '') && /not in the shape read/.test(gap?.why ?? ''), JSON.stringify(gap));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what the audit says about a rate ------------------------------------------------
 // Per hit the 2026-10-13 Rogue's rotations agreed with the model and in rate
@@ -15247,7 +15247,7 @@ if (on) try {
 // 'verified' heading, another as "a choice of rotation and not a rule of the
 // game", and the rest nowhere.
 group('the audit says what a rate against the capture rests on');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const find = (re) => eng.audit.find((a) => re.test(a.what));
   const swings = find(/presses between swings/);
@@ -15268,7 +15268,7 @@ if (on) try {
   ok('the audit carries the rate against the capture, by cause', !!find(/^RATE against the capture, like for like/));
   const acid = eng.audit.find((a) => /ACIDIC SPLATTER rolls/.test(a.why));
   ok('Acidic Splatter\'s roll is held to its Finishers by the points they found', /2 applications in 7 Finishers at one point/.test(acid?.why ?? '') && !/10 applications for 11 Finishers/.test(acid.why));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the frame ------------------------------------------------------------------
 // The 2026-10-13 rows put a Free state of one frame before every link and
@@ -15277,7 +15277,7 @@ if (on) try {
 // and 8.2% at 60, and nothing priced it. Now every cast that takes control
 // holds the hero 1.5 frames past its span, at a frame rate that is an input.
 group('a cast holds the hero 1.5 frames past its span, at the frame rate stated');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const code = readHlb(findBoot([]));
@@ -15432,7 +15432,7 @@ if (on) try {
   ok('the audit carries the frame as an input with a default', entry?.severity === 'assumption' && /--fps/.test(entry.what) && /default 60/.test(entry.what), entry?.what);
   ok('...the read and the rows behind it, and what is not read', /GameApp\.update@\d+/.test(entry?.why ?? '') && /MEASURED 2026-10-13/.test(entry.why)
     && /NOT READ/.test(entry.why) && !/NOTHING IS PRICED/.test(entry.why));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- why 1.5, and the frame a step's clock adds -------------------------------
 // A skill's clock starts at the time as it stood before the frame's
@@ -15446,7 +15446,7 @@ if (on) try {
 // 1.43 and 1.46 frames past the plain links' 1.5, Staff_Base_Attack (a 0.4 s
 // Start Visuals) 1.29, Staff_Base_Attack3 (a Dash from 0.4) 0.71.
 group('a hold a step\'s clock ends runs a frame later, from no delay, and half a frame from one');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const code = readHlb(findBoot([]));
@@ -15481,7 +15481,7 @@ if (on) try {
     near(`${id}: ${span} s on the authored clock`, c0.combat.profile(id, 3).occupancy, span, 1e-9);
     near(`...and ${frames} frames on top at 60`, c60.combat.profile(id, 3).occupancy, span + frames / 60, 1e-9);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // THE FRAME ENTRY'S TABLE IS HELD TO THE CLOCK IT WAS COUNTED ON. The audit's
 // frame entry quotes a residual over 37 chain-only blocks of the 2026-10-13
@@ -15495,7 +15495,7 @@ if (on) try {
 // engine prices now - a change to the chain's clock leaves the table stale,
 // and fails here until it is counted again.
 group('the frame entry names the frames a link its chain-round table was counted with, and the engine prices them');
-if (on) try {
+if (on) await (async () => { try {
   const c60 = createEngine({ quiet: true }), c0 = createEngine({ quiet: true, assume: { fps: 0 } });
   const entry = c60.audit.find((a) => /^a Free state of one frame sits before every link and press/.test(a.what));
   const said = /every link ([\d.]+) frames past its span, but ((?:\w+ [\d.]+(?:, )?)+) - at 1\.5 a link/.exec(entry?.why ?? '');
@@ -15521,7 +15521,7 @@ if (on) try {
   ok('every link of the four chains is priced at the frames the entry says the table was counted with', off.length === 0,
     off.map((p) => `${p.id}: priced ${p.frames}, said ${named.get(p.id) ?? base}`).join('; '));
   ok('...and the entry names no link the chains do not play', [...named.keys()].every((id) => priced.some((p) => p.id === id)), [...named.keys()].join(', '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a mark that detonates ----------------------------------------------------
 // Void Bomblet (Mirrors of the Nightgoddesses): each of the finisher's two
@@ -15530,7 +15530,7 @@ if (on) try {
 // weapon-skill damage. The status is no row the build owns, so the step had
 // no line and no sentence - Chaotic Distorsion priced at its bare hit.
 group('a mark that detonates is banked per hit and spent by the next Magic weapon skill');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const fin = row('Halos_Demon_Combo');
@@ -15597,7 +15597,7 @@ if (on) try {
   const evNo = eng.evaluate(noDet, { target: boss, rank: 3 });
   ok('with no Magic weapon skill to detonate it, the mark deals nothing',
     !evNo.throughput.lines.some((x) => x.id === `${markId}#${stepId}`));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a counter every Magic hit climbs on the target, popping at its cap -----------
 // Flame Bomb, Radiance's passive: each non-periodic Magic hit of yours puts a
@@ -15608,7 +15608,7 @@ if (on) try {
 // endings at 10 stacks (the pop), a critical Magic row adding 2 (2,304) and a
 // plain one 1 (2,263), a Physical row none (454).
 group('a counter every Magic hit climbs on the target pops at its cap: Flame Bomb');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = eng.cdb.byId('skill').get('Staff_Craft_Passive_Status');
   const all = eng.cdb.lines('skill').map((s) => s.id);
@@ -15652,13 +15652,13 @@ if (on) try {
   ok('in a real build it pops as often as the stacks laid fill it, and the passive is no longer filed as not scored',
     line?.hits > 0 && Math.abs(line.hits - Math.floor(fed / capAt(3) + 1e-9)) < 1e-6
       && !(ev.rotation.unmodelled ?? []).some((u) => u.id === 'Staff_Craft_Passive'), line?.why);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A row that feeds the counter is read by its own guard - the rank and the
 // roll, in whatever order its condition writes them. Read one way round,
 // Scorching Embers' stack dropped out of Flame Bomb without a word.
 group('a counter\'s feeder is read whatever order its guard is written in, and one not read is named: Scorching Embers on Flame Bomb');
-if (on) try {
+if (on) await (async () => { try {
   const FEED = 'Staff_Craft_C';
   const respelled = (to) => {
     const e = createEngine({ quiet: true });
@@ -15736,7 +15736,7 @@ if (on) try {
     ok(`...and named under the feeder (${what})`, said.length === 1 && word.test(said[0].why) && /not in the number/.test(said[0].why),
       JSON.stringify(said.map((u) => u.why)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a feeder's rank test handed to a function of its own ---------------------------
 // Scorching Embers feeds Flame Bomb from rank 3. With that test written in a
@@ -15745,7 +15745,7 @@ if (on) try {
 // function whose whole body is one `return` is put back where it is called;
 // one that cannot be feeds nothing and is named by its call.
 group('a counter\'s feeder whose rank test is handed to a function of its own is read put back, and one that cannot be is named: Scorching Embers');
-if (on) try {
+if (on) await (async () => { try {
   const FEED = 'Staff_Craft_C';
   const GUARD = /if\(\s*rank >= 3 && checkProba\(vars\.chance\)\s*\)/;
   const handed = (fn) => {
@@ -15783,7 +15783,7 @@ if (on) try {
     ok('...and is named under the feeder, by the call', said.length === 1 && /ranked\(\)/.test(said[0].why) && /not in the number/.test(said[0].why),
       JSON.stringify(said.map((u) => u.why)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The rank test handed to a function of its own is a test where its answer
 // is asked in front of the stack: a way out on it that the scope drops with
@@ -15791,7 +15791,7 @@ if (on) try {
 // rank); an answer kept in a local nothing there asks gates nothing, and was
 // named as the gate.
 group('a counter\'s feeder is named by a function of its own where a test in front of the stack asks it, a braced way out too, and only there: Scorching Embers');
-if (on) try {
+if (on) await (async () => { try {
   const FEED = 'Staff_Craft_C';
   const GUARD = /if\(\s*rank >= 3 && checkProba\(vars\.chance\)\s*\) \{/;
   const RANKED = 'function ranked() {\n\tif (rank < 3) return false;\n\treturn true;\n}';
@@ -15830,7 +15830,7 @@ if (on) try {
     const said = e.plan.resolve(mage(e), 3).unmodelled.filter((u) => u.id === FEED);
     ok(`...and is named under the feeder, by the call (${what})`, said.length === 1 && /ranked\(\)/.test(said[0].why), JSON.stringify(said.map((u) => u.why)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the Mage chain is Chaincast's, and High Voltage only rides it -----------
 // On build 25782799 the whole chain economy vanished behind ONE token: the
@@ -15842,7 +15842,7 @@ if (on) try {
 // volleys and her cooldown resets along with a crit. Two things are pinned:
 // the register reads on the live script, and the chain no longer needs it.
 group('the Mage chain belongs to Chaincast');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const all = eng.cdb.lines('skill').map((s) => s.id);
@@ -15982,7 +15982,7 @@ if (on) try {
     nukes([80, 81, 82, 83], 15) === 1, String(nukes([80, 81, 82, 83], 15)));
   ok('...and the window is the register\'s, not a constant',
     nukes([80, 81, 82, 83], 30) === 2, String(nukes([80, 81, 82, 83], 30)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- Flame Bomb is accounted for once -----------------------------------------
 // Two readers of Radiance's passive were written in one round, each with its
@@ -15991,7 +15991,7 @@ if (on) try {
 // conflict. Whatever reads it, a Radiance build carries each line once, and
 // Flame Bomb is one line or one refusal - never two lines, never both.
 group('a Radiance build carries each line once, and Flame Bomb is one line or one refusal');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const staff = eng.cat.itemById.get('Staff_Craft');
   const passive = (staff?.skills ?? []).find((id) => eng.plan.typeOf(id) === 'WeaponPassive');
@@ -16009,7 +16009,7 @@ if (on) try {
     const refused = (ev.throughput.unmodelled ?? []).some((u) => u.id === passive || u.id === bomb);
     ok('...and Flame Bomb is one line or one refusal', (lines === 1 && !refused) || (lines === 0 && refused), `${lines} line(s), refused: ${refused}`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a node owned twice arms one chain, not two -------------------------------
 // A talent held as a point AND handed over by a sigil is in the build's skill
@@ -16019,7 +16019,7 @@ if (on) try {
 // optimiser found that build on its own (it is the 720-dps Mage the
 // regex-only fix produced), so this is not a corner case.
 group('a node owned twice arms one chain, not two');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const ids = ['Mage_Talent_Chaincast', 'Mage_Talent_HighVoltage', 'Mage_SparkMaster'];
   const once = eng.plan.empowermentsOf(ids, { rank: 3 });
@@ -16054,7 +16054,7 @@ if (on) try {
   ok('...and the fight is the same fight: no second chain', wsCasts(b) === wsCasts(a)
     && Math.abs(b.throughput.dps - a.throughput.dps) < 1e-9,
     `${wsCasts(a)} casts, ${a.throughput.dps.toFixed(3)} dps -> ${wsCasts(b)} casts, ${b.throughput.dps.toFixed(3)} dps`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A function's listing with each method call NAMED. The disassembly prints a
 // call by the slot it takes in its receiver's class, and a slot moves whenever
@@ -16084,7 +16084,7 @@ function namedListing(code, disasm, name) {
 // fight playing what it reads. The amounts are the rows' own vars at the
 // node's points; the fight is asked on schedules this test controls.
 group('six Mage talents are priced off their own scripts');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const vars = (id, r) => eng.combat.profile(id, r).vars;
   const SIX = ['Mage_Talent_NimbleFingers', 'Mage_Talent_TemporalCompression', 'Mage_Talent_KineticSurge',
@@ -16218,7 +16218,7 @@ if (on) try {
       boosted > 0.4 * sw.hits && boosted < 0.8 * sw.hits && Math.abs(boosted - Math.round(boosted)) < 1e-6,
       `${boosted.toFixed(2)} of ${sw.hits} swings`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a cooldown handed back on a roll ----------------------------------------------
 // A cooldown a talent or a weapon hands back AT A CHANCE - Nimble Fingers' 15%
@@ -16232,7 +16232,7 @@ if (on) try {
 // and nothing else, over GIVE_BACK_FIGHTS timelines and reports the mean. The
 // rolled fights are the referee.
 group('a cooldown handed back on a roll is priced at what rolled fights land, not at evenly spaced give-backs');
-if (on) try {
+if (on) await (async () => { try {
   const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
   const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [], ...extra });
   const act = (id, cd, type) => ({ prof: P(id, cd, type), source: 't', applies: { self: [], target: [] } });
@@ -16393,7 +16393,7 @@ if (on) try {
     ok(`over 256 timelines against 1,000 rolled fights, the give-backs add under 0.5 points to the gap at 50, 60 and 70 frames a second, in size on average`,
       size < 0.5, `${size.toFixed(2)} points: ${shares.map((x) => `${x.fps} fps ${x.share >= 0 ? '+' : ''}${x.share.toFixed(2)} (with them ${x.d1.dps.toFixed(2)} / ${x.r1.dps.toFixed(2)}, without ${x.d0.dps.toFixed(2)} / ${x.r0.dps.toFixed(2)})`).join('; ')}`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a status applied at a chance is the same roll --------------------------
 // Thinned on a running credit, a status a hook puts up at a chance came evenly
@@ -16406,7 +16406,7 @@ if (on) try {
 // (resolution, as above) against 20,000 rolled fights;
 // at a certainty it is no roll and the build is played once.
 group('a status applied at a chance is rolled over the timelines too, not handed out evenly spaced');
-if (on) try {
+if (on) await (async () => { try {
   const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
   const { throughputBlock } = await import('../src/format.mjs');
   const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [], ...extra });
@@ -16456,7 +16456,7 @@ if (on) try {
     ok('...and the fight line names it', !!name && block.includes(`the applications of ${name} at a chance rolled, the mean of ${GIVE_BACK_FIGHTS} timelines`),
       `${name}: ${block.split('\n').find((x) => /one 200s fight/.test(x))}`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- ...and so is the crit a pool eats --------------------------------------
 // A pool a crit feeds (Hemorrhage) stands on the target while what the crits
@@ -16470,7 +16470,7 @@ if (on) try {
 // rider lifts by half while the pool stands; over 256 timelines (resolution,
 // as above) against 20,000 rolled fights, and at a crit chance of 1 no roll.
 group('a pool a crit feeds is fed on the crits the timelines roll, not the expected share of every hit');
-if (on) try {
+if (on) await (async () => { try {
   const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
   const { throughputBlock } = await import('../src/format.mjs');
   const eng = createEngine({ quiet: true });
@@ -16527,7 +16527,7 @@ if (on) try {
     ok('...and the fight line names it', !!name && block.includes(`the crits that feed ${name}`),
       `${name}: ${block.split('\n').find((x) => /one 200s fight/.test(x))}`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- ...but only a roll that can come out either way -------------------------
 // A give-back behind a crit fires at its chance x the fight's crit chance. At a
@@ -16537,7 +16537,7 @@ if (on) try {
 // is played once. Behind a chance of a half, a crit chance of 1 leaves it a
 // roll; behind a chance of 1, so does a crit chance of a half.
 group('a give-back behind a crit the fight never lands, or always lands, is no roll, and its build is played once');
-if (on) try {
+if (on) await (async () => { try {
   const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
   const P = (id, cooldown, type) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [] });
   // W (6 s, fourteen instances) and C (8 s), pressed in that order, swings between.
@@ -16568,7 +16568,7 @@ if (on) try {
         r.giveBack?.fights === GIVE_BACK_FIGHTS && r.giveBack.sd > 0 && JSON.stringify(r.giveBack.rolled) === '["W"]', JSON.stringify(r.giveBack));
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- ...and the die those timelines are dealt --------------------------------
 // The mean of the timelines is an estimate, and its error has to fall as the
@@ -16581,7 +16581,7 @@ if (on) try {
 // Warrior of build 26790459 its spread from seed to seed stood near 0.9% at 8,
 // 16 and 64 timelines alike. The rolled fights stay the referee of the figure.
 group('the timelines a give-back is rolled over are dealt one roll in each K-th of the unit, each a run of independent rolls');
-if (on) try {
+if (on) await (async () => { try {
   const { giveBackDie, GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
   const deal = (K, n, key = 'k', seed = 0x9e3779b9) => {
     const shared = new Map();
@@ -16683,7 +16683,7 @@ if (on) try {
       gb?.fights === GIVE_BACK_FIGHTS && gb.se < seeds[0].giveBack?.se && gb.se / dflt.dps < 0.0025,
       `${gb?.fights}: ${((gb?.se ?? NaN) / dflt.dps * 100).toFixed(3)}%`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- ...and what the audit says of the two -----------------------------------
 // The spread of the timelines' mean is a standard deviation and not a bound,
@@ -16691,7 +16691,7 @@ if (on) try {
 // still rides it, a give-back at a chance where --give-back-fights is 1, and
 // the entry on the give-backs which builds are still played once.
 group('the audit calls the spread of the timelines\' mean a standard deviation, and says which give-backs still ride the credit');
-if (on) try {
+if (on) await (async () => { try {
   const audit = createEngine({ quiet: true }).audit;
   const credit = audit.find((a) => /^the deterministic fight thins a rolled application/.test(a.what));
   const backs = audit.find((a) => /^a cooldown handed back at a chance is rolled over/.test(a.what));
@@ -16709,7 +16709,7 @@ if (on) try {
       && !/is the user's call/.test(backs?.why ?? ''), backs?.why);
   ok('...and a build whose give-back cannot come out either way is played once',
     /whose give-back cannot come out either way/.test(backs?.why ?? ''));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // That last sentence covers a give-back behind a crit of the cast, and no
 // other: one on a magic crit is rolled whatever the sheet's crit chance (its
@@ -16720,7 +16720,7 @@ if (on) try {
 // chance on every swing - which the entry names, by its passive's name in the
 // data, so its opening does not read as covering it.
 group('the audit says the played-once rule is a crit of the cast\'s, and names the swing crit relief nothing rolls');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const backs = eng.audit.find((a) => /^a cooldown handed back at a chance is rolled over/.test(a.what));
   const why = backs?.why ?? '';
@@ -16730,7 +16730,7 @@ if (on) try {
   const relief = eng.cdb.byId('skill').get('GA_Demon_Passive')?.texts?.name;
   ok('the swing crit relief is named as rolled by neither, by its passive\'s name in the data',
     /NOT ROLLED, by the timelines or by the rolled fights/.test(why) && /`gateRelief\.perCrit`/.test(why) && !!relief && why.includes(relief), String(relief));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- ...and how many, on the command line ------------------------------------
 // How many timelines a give-back is rolled over is the user's to set, and a
@@ -16739,7 +16739,7 @@ if (on) try {
 // the bench played before; the sheet's fight line says how many there were
 // and the error of their mean.
 group('--give-back-fights sets the timelines a give-back is rolled over, the sheet says how many and their error, and a saved build plays them again');
-if (on) try {
+if (on) await (async () => { try {
   const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-give-back-'));
   const bench = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
@@ -16790,7 +16790,7 @@ if (on) try {
     const withCount = src.split('fights: s.fight.count, giveBackFights: s.fight.giveBackFights').length - 1;
     ok('every envelope that records the fights records giveBackFights beside them', writers >= 3 && withCount === writers, `${withCount} of ${writers}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- ...and held by the engine, and saved by the UI --------------------------
 // An engine holds the count it plays a give-back at, given or not, and the
@@ -16798,7 +16798,7 @@ if (on) try {
 // CLI's - so a build saved there is played again at the count its numbers
 // were computed at.
 group('the engine holds how many timelines it rolls a give-back over, and the UI\'s envelope records it beside the fights');
-if (on) try {
+if (on) await (async () => { try {
   const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
   const { buildEnvelope } = await import('../ui/view.mjs');
   const dflt = createEngine({ quiet: true }), one = createEngine({ quiet: true, fight: { giveBackFights: 1 } });
@@ -16818,7 +16818,7 @@ if (on) try {
   const writers = (uiText.match(/^\s*fights: engine\.opts\.fights,/gm) ?? []).length;
   const withCount = (uiText.match(/^\s*fights: engine\.opts\.fights,\s*\n(?:\s*\/\/[^\n]*\n)*\s*giveBackFights: engine\.opts\.giveBackFights,/gm) ?? []).length;
   ok('...and so does every envelope the UI writes', writers >= 1 && withCount === writers, `${withCount} of ${writers}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- ...and what the search prices its candidates over -----------------------
 // The search prices each candidate over its own, smaller count of timelines
@@ -16830,7 +16830,7 @@ if (on) try {
 // (GA_Craft), whose fourth class slot one timeline decided by where its presses
 // fell. Only the class bar is free.
 group('the search prices what its own count of timelines cannot tell apart over the engine\'s, and keeps the bar pricing every fill there keeps');
-if (on) try {
+if (on) await (async () => { try {
   const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
   const { SEARCH_GIVE_BACK_FIGHTS, SETTLE_STEP } = await import('../src/optimize.mjs');
   ok('(the search prices a candidate over fewer timelines than the engine plays)', SEARCH_GIVE_BACK_FIGHTS < GIVE_BACK_FIGHTS, `${SEARCH_GIVE_BACK_FIGHTS} / ${GIVE_BACK_FIGHTS}`);
@@ -16905,7 +16905,7 @@ if (on) try {
   };
   ok(`(over ${SEARCH_GIVE_BACK_FIGHTS} timelines alone the best fill leaves out another skill)`, bestAt(SEARCH_GIVE_BACK_FIGHTS) !== left(every),
     `${bestAt(SEARCH_GIVE_BACK_FIGHTS)} / ${left(every)}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- ...and named on the fight line, with an engine or without ---------------
 // The sheet's fight line names each give-back the timelines rolled by its
@@ -16913,7 +16913,7 @@ if (on) try {
 // fight hands it no engine (the lander group's sheet does), and there the
 // line names the giver by its id rather than throwing.
 group('the fight line names a give-back by its skill\'s name, and by its id where the sheet is printed without an engine');
-if (on) try {
+if (on) await (async () => { try {
   const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
   const { throughputBlock } = await import('../src/format.mjs');
   const P = (id, cooldown, type) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [] });
@@ -16944,7 +16944,7 @@ if (on) try {
   const eng = createEngine({ quiet: true });
   const name = eng.cdb.byId('skill').get(host)?.texts?.name;
   ok('...and with one, by its name in the data', !!name && name !== host && lineOf(eng).includes(`the time ${name} hands back at a chance rolled`), lineOf(eng));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- ...and what is said beside their mean -----------------------------------
 // A fight played over several timelines reports the mean of its lines; what a
@@ -16954,7 +16954,7 @@ if (on) try {
 // is a mean. Each timeline here presses Lane a different number of times,
 // because a swing hands it three seconds at 0.3.
 group('beside the mean of the timelines, the windows landings open are their mean too, and a counter says its count is one');
-if (on) try {
+if (on) await (async () => { try {
   const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
   const P = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type: 'ClassSkill', costs: [], ...extra });
   const swingBack = [{ host: 'T', target: 'Lane', on: 'attack', chance: 0.3, critGated: false, kind: 'reduce', seconds: 3, group: 'g' }];
@@ -16995,7 +16995,7 @@ if (on) try {
     const ult = r.lines.find((x) => x.id === 'Ult');
     ok(`a counter's count says it is the mean of the ${GIVE_BACK_FIGHTS} timelines`, new RegExp(`counted in this fight \\(the mean of its ${GIVE_BACK_FIGHTS} timelines\\)`).test(ult?.why ?? ''), ult?.why);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A NODE'S VARS ARE ITS VARS AT ITS POINTS. Kinetic Surge's chain-cast bracket
 // was read off the bare row - the first point's - and given the weapon rank,
@@ -17006,7 +17006,7 @@ if (on) try {
 // priced and printed at the first point's 50%. The row given that shape in
 // memory before the engine reads it.
 group('a chain-cast bracket is the node\'s var at its points');
-if (on) try {
+if (on) await (async () => { try {
   const KS = 'Mage_Talent_KineticSurge', CC = 'Mage_Talent_Chaincast';
   const orig = Cdb.prototype.sheet;
   let applied = false, ccApplied = false;
@@ -17067,7 +17067,7 @@ if (on) try {
     ok(`...and at ${pts} point${pts > 1 ? 's' : ''} the table prints every ${every(pts)} skills`,
       label.includes(`every ${every(pts)} skills`) && table.includes(`every ${every(pts)} skills`), JSON.stringify({ label, table }));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- A roll is read one way, and one not read is never certain ------------------
 // ScriptBase.checkProba@6819 (build 26790459) is `Math.random() < p`. A patch
@@ -17077,7 +17077,7 @@ if (on) try {
 // reader reads it one way (skills.mjs `rollOf`): Nimble Fingers read such a
 // roll as every swing, Prosecutor's label and Life Current's income as 100%.
 group('a roll respelled with the same rule reads as the same roll, and one the readers cannot read is named, never certain');
-if (on) try {
+if (on) await (async () => { try {
   const NF = 'Mage_Talent_NimbleFingers', P = 'Priest_Talent_Prosecutor', LC = 'Mage_Talent_LifeCurrent';
   const ROLL = /if\s*\(\s*checkProba\s*\(\s*vars\.chance\s*\)\s*\)/;
   const respelled = (to, ids = [NF, P, LC]) => {
@@ -17201,7 +17201,7 @@ if (on) try {
       ra?.trigger?.chance === vars('Warrior_Talent_Rapid_Assault', 1).chance && !ra.trigger.unread
         && /inCombatCount == 0/.test(ra.trigger.why) && /floor/.test(ra.trigger.why), JSON.stringify(ra?.trigger));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a roll handed to a function of the script's own ------------------------------
 // The game writes one-return functions in these very scripts (the Finisher's
@@ -17213,7 +17213,7 @@ if (on) try {
 // Singularity's twin never handed out. Put back, it is the roll it returns;
 // one that cannot be put back is refused and named by its call.
 group('a roll handed to a function of the script\'s own reads as the roll it returns, and one that cannot be put back is named by its call');
-if (on) try {
+if (on) await (async () => { try {
   const NF = 'Mage_Talent_NimbleFingers', MB = 'GM_MassGrab_Passive', SE = 'Staff_Craft_C', ME = 'Mage_MysticEmpowerment';
   const ONE = (arg) => `function lucky() {\n\treturn checkProba(${arg});\n}`;
   const TWO = (arg) => `function lucky() {\n\tvar p = ${arg};\n\treturn checkProba(p);\n}`;
@@ -17327,7 +17327,7 @@ if (on) try {
         && (st.unreadable ?? []).some((u) => u.status === `${ME}_Status` && /lucky\(\)/.test(u.why)),
       JSON.stringify({ swap: swapOf(two), unreadable: (st.unreadable ?? []).map((u) => u.why) }));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A function of the script's own called as a statement hands nothing back,
 // but it can leave a roll behind in a var of the script's own that a test in
@@ -17335,7 +17335,7 @@ if (on) try {
 // checkProba(vars.chance); }` and `roll(); if (won) { ... }` is the roll
 // written out, and was priced at 100% without a word.
 group('a roll written into a var of the script\'s own is named by the var wherever it is written, never certain: Nimble Fingers');
-if (on) try {
+if (on) await (async () => { try {
   const NF = 'Mage_Talent_NimbleFingers';
   const T = '\t', NL = '\n';
   const WALK = `${T}${T}${T}forAllWeaponSkills(owner, (s) -> reduceCooldown(s.kind, vars.time));`;
@@ -17391,7 +17391,7 @@ if (on) try {
     const b = e.evaluate(mage(e), { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps;
     ok('...and the same fight', Math.abs(a - b) < 1e-9, `${a} / ${b}`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A function of the script's own that rolls into state of its own, called as
 // a statement, gates nothing wherever the statement stands. The readers judge
@@ -17400,7 +17400,7 @@ if (on) try {
 // its value there, it refused the roll in front of the walk under its name -
 // and the same call one block lower read as the row.
 group('a rolling call of the script\'s own written as a statement gates nothing first in its hook as one block lower: Nimble Fingers');
-if (on) try {
+if (on) await (async () => { try {
   const NF = 'Mage_Talent_NimbleFingers';
   const T = '\t', NL = '\n';
   const COUNT = ['var procs = 0;', 'function count() {', `${T}if (checkProba(0.5)) procs++;`, '}'];
@@ -17448,7 +17448,7 @@ if (on) try {
     ok('the same call made for its value first in the hook is not read as certain, and is named by its call',
       got.every((x) => x.length === 1 && x[0].chance == null && x[0].unread === 'count()'), JSON.stringify(got));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a refused status says its roll or its count by the text ---------------------
 // A status behind a roll the reader cannot read, or a first-hit test it
@@ -17456,7 +17456,7 @@ if (on) try {
 // isFirstHit()): no test a player finds in the script. It is said by its
 // text, as the trigger's own line says it.
 group('a status behind a roll or a first-hit test the reader cannot read is said by its text, not as checkProba() holding');
-if (on) try {
+if (on) await (async () => { try {
   const Z = 'Enchant_Zealot', W = 'Staff_SummonDemon_Combo';
   const respelled = (id, edit) => {
     const e = createEngine({ quiet: true });
@@ -17485,7 +17485,7 @@ if (on) try {
       && said.every((u) => /behind a roll its script writes as checkProba\(vars\.chance \* 1\)/.test(u.why) && !/\(\) holds/.test(u.why)),
       JSON.stringify(said.map((u) => u.why)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- A roll's way out reads whole however it is written, or is named --------------
 // A roll that takes the way out of its hook gates every call after it the same
@@ -17496,7 +17496,7 @@ if (on) try {
 // that leaves on it - is a chance these readers do not have: refused and
 // named, never 100%. A closure's own `return` leaves the closure, not the hook.
 group('a roll\'s way out reads the same however it is braced, and one that leaves on some paths only is named, never certain');
-if (on) try {
+if (on) await (async () => { try {
   const NF = 'Mage_Talent_NimbleFingers';
   const ROLL = /if\s*\(\s*checkProba\s*\(\s*vars\.chance\s*\)\s*\)/;
   const SWING = '\n\t\tif (ctx.skill.isBaseAttack())';
@@ -17562,7 +17562,7 @@ if (on) try {
       JSON.stringify((rot.unmodelled ?? []).filter((u) => u.id === NF)));
     ok(`...and the tree does not label the time (${what})`, !/every weapon skill/.test(e.talents.readableValue(NF, 2).kind), e.talents.readableValue(NF, 2).kind);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- An `else` is the other side of its own if's roll ------------------------------
 // The `else` a call sits in is the other side of the test of the if it belongs
@@ -17570,7 +17570,7 @@ if (on) try {
 // roll in a block closed before it, or a roll the call stands behind as well,
 // is read as any other.
 group('an else is the other side of its own if\'s roll and no other');
-if (on) try {
+if (on) await (async () => { try {
   const NF = 'Mage_Talent_NimbleFingers';
   const CALL = 'forAllWeaponSkills(owner, (s) -> reduceCooldown(s.kind, vars.time));';
   const ref = createEngine({ quiet: true });
@@ -17607,7 +17607,7 @@ if (on) try {
     const [s] = e.plan.allWeaponSkillCdOf(NF, 2);
     ok('the call in the else of its own if\'s roll is not read as certain', !!s?.unread && s.chance == null, JSON.stringify(s));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- A clause refused on a row the fight uses is said, not dropped with the row ------
 // A row that pays the resource the fight spends is accounted: its own line is
@@ -17615,7 +17615,7 @@ if (on) try {
 // reader refuses - a roll it cannot read, here - is not the row going
 // unscored, and stays named.
 group('a clause refused on a row that pays the resource it spends is still named');
-if (on) try {
+if (on) await (async () => { try {
   const NF = 'Mage_Talent_NimbleFingers';
   const CALL = 'forAllWeaponSkills(owner, (s) -> reduceCooldown(s.kind, vars.time));';
   const e = createEngine({ quiet: true });
@@ -17634,7 +17634,7 @@ if (on) try {
   const r = e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 });
   ok('...and the build is told so', r.throughput.unmodelled.some((u) => u.id === NF && /checkProba\(vars\.chance \* 2\)/.test(u.why)),
     JSON.stringify(r.throughput.unmodelled.filter((u) => u.id === NF)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- A roll read as a floor is said wherever it is priced -------------------------
 // A roll that is one whole alternative of an `||` lands at least that often:
@@ -17644,7 +17644,7 @@ if (on) try {
 // stacks, a sphere bank, a register) does not price it and names it where it
 // can.
 group('a roll read as a floor is said wherever it is priced, and refused where nothing can say it');
-if (on) try {
+if (on) await (async () => { try {
   const FLOOR = 'if (inCombatCount == 0 || checkProba(vars.chance))';
   const respelled = (id, edit) => {
     const e = createEngine({ quiet: true });
@@ -17718,7 +17718,7 @@ if (on) try {
     ok('...and the status it puts up is still said with its floor', /inCombatCount == 0/.test(e.plan.statusesOf(SV, { rank: 1 }).applied.find((a) => a.status === `${SV}_Status`)?.trigger?.why ?? ''),
       JSON.stringify(e.plan.statusesOf(SV, { rank: 1 }).applied.map((a) => a.trigger?.why)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- Chrono Reset, a press whose payload is the other cooldowns ------------------
 // "Fully regenerates your Spark and resets the cooldowns of all your Weapon
@@ -17727,7 +17727,7 @@ if (on) try {
 // second off its own cooldown each time the conduits trigger. It deals
 // nothing, so it was filed under a rune's description and never pressed.
 group('a press that hands the other cooldowns back as it starts is pressed for them: Chrono Reset');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const CR = 'Mage_ChronoReset';
   const vars = (runes) => eng.combat.profile(CR, 3, runes).vars;
@@ -17799,7 +17799,7 @@ if (on) try {
     ok('...and its line says what it handed back and the Spark it fills', /charges back to weapon skills/.test(line?.why ?? '')
       && /Spark/.test(line?.why ?? ''), line?.why);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- Chrono Reset respelled: the rule, not the spelling ----------------------------
 // The press's payload is a closure it hands to forAllWeaponSkills and, behind
@@ -17810,7 +17810,7 @@ if (on) try {
 // 25959898). A respelling that keeps the rule keeps the reading; a clause the
 // reader does not take is named, under the press, and not dropped.
 group('a press respelled the way the sheet writes closures reads the same, and a clause not read is named: Chrono Reset');
-if (on) try {
+if (on) await (async () => { try {
   const CR = 'Mage_ChronoReset';
   const none = new Set(), m3 = new Set([`${CR}_M3`]);
   const ref = createEngine({ quiet: true });
@@ -17907,7 +17907,7 @@ if (on) try {
       && (e.plan.pressCooldownMissesOf?.(CR, 3, none) ?? []).some((x) => x.of === 'weapon' && /roll/.test(x.why)),
       JSON.stringify(e.plan.pressCooldownMissesOf?.(CR, 3, none) ?? null));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- time off every weapon skill, in every closure spelling -------------------------
 // Nimble Fingers hands its time to every weapon skill through a closure, and
@@ -17917,7 +17917,7 @@ if (on) try {
 // walk is read as the press's is; a walk that hands cooldown back in a way
 // this does not read is named.
 group('time off every weapon skill reads the same in every closure spelling, and a walk not read is named: Nimble Fingers');
-if (on) try {
+if (on) await (async () => { try {
   const NF = 'Mage_Talent_NimbleFingers';
   const WALK = '(s) -> reduceCooldown(s.kind, vars.time)';
   const ref = createEngine({ quiet: true });
@@ -17971,7 +17971,7 @@ if (on) try {
     ok(`...the fight prices none, and names the clause (${what})`, !(rot.cdMutations ?? []).some((mu) => mu.host === NF)
       && said.length === 1 && word.test(said[0].why) && !/every weapon skill's cooldown at once/.test(said[0].why), JSON.stringify(said.map((u) => u.why)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A walk this does not read was named before its gate was asked: behind a
 // rank or a talent the build lacks, the line said the talent hands back
@@ -17980,7 +17980,7 @@ if (on) try {
 // does not share out by the point was said to stand "behind a roll" whatever
 // the script wrote - Combat Focus counts the Rage spent and rolls nothing.
 group('a walk of every weapon skill is named only where the build lets it run, and a spend not shared out is said as the script writes it: Nimble Fingers, Combat Focus');
-if (on) try {
+if (on) await (async () => { try {
   const NF = 'Mage_Talent_NimbleFingers', CF = 'Warrior_Talent_Combat_Focus', HELD = 'Mage_Talent_Chaincast', LACKED = 'Mage_Talent_HighVoltage';
   const NF_WALK = 'forAllWeaponSkills(owner, (s) -> reduceCooldown(s.kind, vars.time));';
   const CF_WALK = 'owner.doAllSkills(s -> if (s.isActiveSkill()) reduceCooldown(s.kind, vars.time));';
@@ -18057,7 +18057,7 @@ if (on) try {
     const [s] = e.plan.allWeaponSkillCdOf(CF, 1);
     ok('...behind a roll it writes: the roll is said', s?.chance == null && /roll/.test(s?.said ?? ''), JSON.stringify(s));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // Nimble Fingers' walk written in a function of its own that its hook calls -
 // the way Mad Buzz writes its payload - dropped the talent from the fight
@@ -18065,7 +18065,7 @@ if (on) try {
 // through the call: the roll and the gate in front of the call, and the
 // function's own. A function no hook calls directly is named.
 group('time off every weapon skill is read in a function of its own its hook calls, and one no hook calls directly is named: Nimble Fingers');
-if (on) try {
+if (on) await (async () => { try {
   const NF = 'Mage_Talent_NimbleFingers';
   const T = '\t', NL = '\n';
   const WALK = 'forAllWeaponSkills(owner, (s) -> reduceCooldown(s.kind, vars.time));';
@@ -18113,7 +18113,7 @@ if (on) try {
     ok(`...the fight names it, and claims no event for it (${what})`, said(e).length === 1 && /give\(\)/.test(said(e)[0]) && !/on a swing/.test(said(e)[0]),
       JSON.stringify(said(e)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a press's rune test read whole -----------------------------------------------
 // The press and the conduit refund read the rune by guardOf over
@@ -18125,7 +18125,7 @@ if (on) try {
 // test placed any other way is named under every build, the press's clause
 // and Rekindle's refund alike, and priced in none.
 group('a press\'s rune test is read through a braced way out and an else, and one placed any other way is named: Alignment and Rekindle');
-if (on) try {
+if (on) await (async () => { try {
   const CR = 'Mage_ChronoReset', M2 = `${CR}_M2`, M3 = `${CR}_M3`;
   const builds = [new Set(), new Set([M3]), new Set([M2])];
   const ref = createEngine({ quiet: true });
@@ -18203,7 +18203,7 @@ if (on) try {
     const col = e.talents.runesFor(CR).find((r) => r.id === M2)?.scripted ?? [];
     ok('...and the rune column gives Rekindle no refund', !col.some((x) => /conduit trigger/.test(x)), JSON.stringify(col));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a press's rune test handed to a function of its own ----------------------------
 // Alignment's test written in a function of Chrono Reset's own (`if
@@ -18213,7 +18213,7 @@ if (on) try {
 // row, Rekindle's refund with it; a function that cannot be put back prices
 // the clause under no build and names it by its call under each.
 group('a press\'s rune test handed to a function of the script\'s own is read put back, and one that cannot be is named by its call: Alignment and Rekindle');
-if (on) try {
+if (on) await (async () => { try {
   const CR = 'Mage_ChronoReset', M2 = `${CR}_M2`, M3 = `${CR}_M3`;
   const builds = [new Set(), new Set([M3]), new Set([M2])];
   const ref = createEngine({ quiet: true });
@@ -18250,7 +18250,7 @@ if (on) try {
       JSON.stringify(builds.map((r) => e.plan.pressCooldownMissesOf(CR, 3, r))));
     ok('...and no refund is read on a conduit trigger, with or without Rekindle', builds.every((r) => e.plan.conduitCooldownOf(CR, 3, r) == null), conduit(e));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- Chrono Reset's hand-back walked by the owner's own doAllSkills ---------------
 // The sheet writes "every weapon skill" a second way: the owner's doAllSkills
@@ -18261,7 +18261,7 @@ if (on) try {
 // press, whether the press stays in the fight or not, and never under a
 // reason that is false of it.
 group('a press whose hand-back walks doAllSkills reads the same, and one not read is named: Chrono Reset');
-if (on) try {
+if (on) await (async () => { try {
   const CR = 'Mage_ChronoReset';
   const none = new Set(), m3 = new Set([`${CR}_M3`]);
   const ref = createEngine({ quiet: true });
@@ -18308,7 +18308,7 @@ if (on) try {
       rk.length === 1 && /onStart hands/.test(rk[0].why) && !/declares only a description|everything it does lives/.test(rk[0].why),
       JSON.stringify(rk.map((u) => `[${u.kind}] ${u.why}`)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a hand-back no walk read holds, said as what it is ---------------------------
 // A press's hand-back to the skill a walk hands it (`s.kind`), outside every
@@ -18317,7 +18317,7 @@ if (on) try {
 // as the call on the skill a walk this reader does not take gives it, both
 // where the press is not pressed and where it is scored for another clause.
 group('a press\'s hand-back to a skill no walk read hands it is said as that call: Chrono Reset');
-if (on) try {
+if (on) await (async () => { try {
   const CR = 'Mage_ChronoReset';
   const e = createEngine({ quiet: true });
   const row = e.cdb.byId('skill').get(CR);
@@ -18339,7 +18339,7 @@ if (on) try {
       said.length === 1 && /`resetCooldown\(s\.kind\)`/.test(said[0]) && /a walk this reader does not take/.test(said[0])
         && !/hands resetCooldown a clause/.test(said[0]), JSON.stringify(said));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- The rune column reads what the fight reads, by content ------------------------
 // What a rune adds to a press is the sites read with it that the bare row
@@ -18349,7 +18349,7 @@ if (on) try {
 // position and by one spelling, the column said Alignment resets every
 // weapon skill, and called Rekindle unreadable while the fight priced it.
 group('the rune column says what a rune adds by what it adds, read the way the fight reads it: Alignment and Rekindle');
-if (on) try {
+if (on) await (async () => { try {
   const CR = 'Mage_ChronoReset', M2 = `${CR}_M2`, M3 = `${CR}_M3`;
   const ref = createEngine({ quiet: true });
   const vars = (rune) => ref.combat.profile(CR, 3, new Set([rune])).vars;
@@ -18390,7 +18390,7 @@ if (on) try {
     ok(`...and the column reads Rekindle as the fight does (${what})`,
       rk?.readable && rk.scripted.includes(`${vars(M2).time}s off its own cooldown on each conduit trigger`), JSON.stringify(rk?.scripted));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- Spark Surge, priced when asked and in no default number --------------------
 // Its status banks a share of everything you deal for its duration and pays
@@ -18400,7 +18400,7 @@ if (on) try {
 // skill, which is why no default fight plays it - and a Spark Cube is a
 // consumable, which no default fight uses.
 group('Spark Surge is priced when asked, and in no default number');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const ss = eng.plan.sparkSurgeOf({ class: 'Mage', level: 25 });
@@ -18497,7 +18497,7 @@ if (on) try {
     ok('premise: a press counted with its throws would fill it at another pace', windowsOf(3) !== windowsOf(4), `${windowsOf(3)} / ${windowsOf(4)}`);
     ok('a thrown press fills the gauge once a throw, and not for itself', got === windowsOf(3), `${got} windows, ${windowsOf(3)} expected`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A WINDOW BANKS EVERY DAMAGE INSTANCE OF YOURS BUT THE MARK'S OWN - a magic
 // counter's pops (Flame Bomb) and a register's volleys (Bladeleaf) among
@@ -18506,7 +18506,7 @@ if (on) try {
 // window paid on less than the fight dealt in it. A surge of the bank's shape
 // stated here (a 0.2 share, a point a stack), on schedules this test controls.
 group('a Spark Surge window banks what every source of the fight dealt in it, pops and volleys too');
-if (on) try {
+if (on) await (async () => { try {
   const surgeOf = (duration) => ({ status: 'S', name: 'S', share: 0.2, duration, mark: 'Mark', perStack: 1, unmodifiable: true, proxies: true,
     gauge: null, cube: { item: 'Cube', name: 'Cube', charges: 1, duration }, viaGauge: false, viaCube: true });
   const paid = (r) => r.lines.find((x) => x.id === 'Mark')?.total.damage ?? 0;
@@ -18550,7 +18550,7 @@ if (on) try {
       JSON.stringify(seven.lines.find((x) => x.id === 'Volley')?.why ?? null));
     near('a window banks the volleys inside it too', paid(seven) - paid(run(0)), 0.2 * 10 * 7, 1e-9);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // ASKED FOR, SPARK SURGE IS PRICED OR REFUSED - NEVER THE PLAIN NUMBER UNDER A
 // SENTENCE SAYING IT WAS PRICED. The bank's status was respelled (26790459
@@ -18561,7 +18561,7 @@ if (on) try {
 // cached per engine): the bank's row put in the spelling the reader reads,
 // then respelled away from it, one part at a time.
 group('Spark Surge asked for is priced or refused, never the plain number');
-if (on) try {
+if (on) await (async () => { try {
   const lo = { class: 'Mage', level: 25 };
   const STATUS = 'SparkSurge_Status';
   const installed = createEngine({ quiet: true });
@@ -18651,13 +18651,13 @@ if (on) try {
   const full = entryOf(engineWith(READ));
   ok('...and with everything read, the entry says both are priced when asked', !!full && /are priced when asked/.test(full.what) && !/NOT READ/.test(full.why),
     full?.what);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // THE HELP SAYS EACH SPARK SURGE FLAG IS REFUSED WHERE IT IS NOT READ. Both
 // flags exit with the part not read on an install that does not read the bank
 // (the group above), and the help described them only as played or used.
 group('the help says --spark-surge and --spark-cube are refused, naming the part not read, where the install does not read it');
-if (on) try {
+if (on) await (async () => { try {
   const help = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), '--help'],
     { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' } }).stdout ?? '';
   for (const flag of ['--spark-surge', '--spark-cube']) {
@@ -18665,7 +18665,7 @@ if (on) try {
     ok(`${flag}'s help says it is refused, naming the part not read, where the install does not read it`,
       /\bRefused\b/.test(para) && /\bnot read\b/.test(para) && /\bbank\b/.test(para), para || help.slice(0, 200));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- each orb a recast throws is a first hit of its own ---------------------------
 // Spark Surge's gauge fills on a context's FIRST hit, and the fight counts a
@@ -18677,7 +18677,7 @@ if (on) try {
 // what this holds is the reading that count rests on, and the stub, which a
 // patch that hands the client the body would turn into a read.
 group('each orb a recast throws is a first hit of its own: what the count rests on');
-if (on) try {
+if (on) await (async () => { try {
   const { disasm } = await import('../src/lib/hl.mjs');
   const code = readHlb(requireBoot([]));
   const listing = (name) => disasm(code, [...code.fnNames].find(([, n]) => n === name)?.[0]) ?? '';
@@ -18690,7 +18690,7 @@ if (on) try {
   ok('the recast delays one closure an orb, and a script\'s playStep is BaseSkill.playStep, a server-only stub here',
     /SkillScript\.delay@\d+\(/.test(listing('script.skills.Book_WaterOrbs_Skill2_Recast.onStep'))
       && /BaseSkill\.playStep@\d+\(/.test(listing('script.SkillScript.playStep')) && /Throw/.test(listing('st.skill.BaseSkill.playStep')));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the three riders that were refused --------------------------------------
 // All three fire in game, proven by the 2026-08-02 capture, and shipping without
@@ -18701,7 +18701,7 @@ if (on) try {
 // merged. (Build 25782799 rewrote Domination - one flat amount, rank 3 only,
 // behind `isCrowdControlled` - and the group after this one is its own.)
 group('a skill can carry its own damage rider');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const riders = (id, rank) => eng.combat.profile(id, rank)?.runeDamage ?? [];
 
@@ -18752,7 +18752,7 @@ if (on) try {
     at({ bleeding: 1 }) / at({ bleeding: 0 }), 1.2, 1e-9);
   near('...and no bleed in the build is worth nothing',
     at({}) / at({ bleeding: 0 }), 1, 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- Domination: a rider every hit carries, and a register a stun arms -------
 // Build 25782799 rewrote Judgement's passive into two mechanisms, and reading
@@ -18775,7 +18775,7 @@ if (on) try {
 // Cyclone's rank-3 clause unconditional. The target answers that one now
 // (foe.ccImmune, which the targets code reads from the unit's flags).
 group('Domination rides every hit, and a stun arms its register');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const dom = row('GA_Craft_Passive'), proc = row('GA_Craft_Passive_Proc');
@@ -19148,7 +19148,7 @@ if (on) try {
     (b3.throughput.wsRiders ?? []).length === 2 && b3.throughput.wsRiders.every((w) => w.fires > 0)
       && b3.rotation.wsRiders.some((w) => w.armedBy === 'combo'),
     JSON.stringify(b3.throughput.wsRiders));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- crowd control has one reader --------------------------------------------
 // Three things ask whether a cast controls what it hits: the gate's share of
@@ -19168,7 +19168,7 @@ if (on) try {
 //   * the gate has a direct spelling, `<target>.isUnderAnyCC()`, and Chaotic
 //     Distorsion's +40% behind it was refused as unanswerable.
 group('crowd control has one reader');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const T = eng.cdb.enumValues('skill', 'type');
@@ -19518,7 +19518,7 @@ if (on) try {
     said(bs, 'Halos_Demon_Skill2').map((u) => `[${u.kind}] ${u.why}`).join(' | '));
   ok('...which is not the same as "nothing in this build applies crowd control"',
     !said(bs, 'Halos_Demon_Skill1').some((u) => u.kind === 'off in this build'));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a rider that asks for one type, on the hit that lands that type ------------
 // Pyroclasm's rank-2 +30% asks for a Slow (`getStatusTypeCount(StatusType.Slow)
@@ -19541,7 +19541,7 @@ if (on) try {
 // price that debuff; the group 'the Slow entry names Pyroclasm's own debuff on
 // the target' holds the entry to saying so.
 group('a rider that asks for one crowd-control type rides the hit that lands that type: Pyroclasm on Blazing Beam\'s Blast');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const dummy = eng.combat.foe('dummy', 25);
@@ -19637,7 +19637,7 @@ if (on) try {
     beamOf(as)?.casts === 1 && beamOf(ah)?.casts === 1 && slowRow.at < end, `${beamOf(as)?.casts} / ${beamOf(ah)?.casts}`);
   near('the beam pressed alone takes Pyroclasm\'s var on the Blast that lands its slow, and not on its ticks',
     beamOf(as).perCast.damage / beamOf(ah).perCast.damage - 1, S * dmg(blast) / dmg(beamP), 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a control typed under the type a rider asks for ---------------------------------
 // Pyroclasm asks for a Slow through GameObject.getStatusTypeCount, which counts
@@ -19650,7 +19650,7 @@ if (on) try {
 // re-typed to it - so a patch that adds one keeps the beam's Blast paid, where
 // the untyped reader keeps listing the control.
 group('a reader that asks for one crowd-control type takes a control typed under that type, the parents walked as the game\'s type test walks them');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const beam = eng.cdb.byId('skill').get('Staff_Craft_S2');
   const bm = /function\s+onHit\s*\([^)]*\)\s*\{\s*if\s*\(\s*rank\s*>=\s*(\d+)\s*&&\s*\w+\.stepId\s*==\s*Steps\.(\w+)\s*\)\s*\{\s*addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)/.exec(beam?.script ?? '');
@@ -19703,7 +19703,7 @@ if (on) try {
   near('...so the Blast takes the rider whole where its slow is typed under Slow',
     dmg({ ownerRiders: pyroRd, ccOwn: (id, type) => e.plan.ownCrowdControlOf(String(id).split('#')[0], { rank, type }) }) / dmg(),
     1 + pyroRd[0].amount, 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- ...and the fight counts it the same way ------------------------------------
 // Past a cast's own hits, a rider that asks for a Slow reads the windows the
@@ -19724,7 +19724,7 @@ if (on) try {
 // type above it, so the fights are the ones played as shipped: Radiance hit
 // for hit under the Slow, Clawdius's Uppercut stunning what its eruption slowed.
 group('the fight counts a control typed under a type as one of that type: in its windows, its share, what waits on one and what it says');
-if (on) try {
+if (on) await (async () => { try {
   const CHILD = 'BenchTypeUnderSlow', GRANDCHILD = 'BenchTypeUnderTheTypeUnderSlow', STUNCHILD = 'BenchTypeUnderStun';
   // A type under `parent` that copies the row of `like`; every status the data
   // types `from` re-typed to `to`, and how many were.
@@ -19818,7 +19818,7 @@ if (on) try {
       && JSON.stringify(up2([GRANDCHILD, CHILD])) === JSON.stringify([GRANDCHILD, CHILD, 'Slow'])
       && JSON.stringify(up2([CHILD])) === JSON.stringify([CHILD, 'Slow']),
     JSON.stringify([up2([GRANDCHILD]), up2([GRANDCHILD, CHILD]), up2([CHILD])]));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- Pyroclasm's own debuff, in the Slow entry ----------------------------------
 // Pyroclasm puts a status on what its own hit lands on (from onInflictDamage,
@@ -19831,7 +19831,7 @@ if (on) try {
 // and the Slow entry is held to say what the fight does with it, so the
 // sentence goes when a reader takes the line.
 group('the Slow entry names Pyroclasm\'s own debuff on the target, and says whether the fight prices it as the fight does');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '');
@@ -19896,7 +19896,7 @@ if (on) try {
       && /talentModifiers: \+var1 to the dmgMult of the Magic hits its wearer takes, on the\s+target/.test(why)
       && /keeps only a cooldown line \(engine\.mjs modSources\)/.test(why)),
     `${JSON.stringify({ tm, leftOnTarget })} | ${why.slice(why.indexOf('THE FIGHT DOES NOT'), why.indexOf('THE FIGHT DOES NOT') + 700)}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what the Blast's price does to the fight's order ---------------------------
 // The fight ranks its presses by what each deals per second of its hold
@@ -19916,7 +19916,7 @@ if (on) try {
 // reads more: a patch to either skill moves those with nothing wrong in the
 // model.
 group('the fight ranks Blazing Beam on its Blast priced under the slow it lands, by what each press deals per second of its hold, and the rotation\'s entry says what that order can cost');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true, fight: { lookahead: 0 } });
   const nameOf = (id) => eng.cdb.byId('skill').get(id)?.texts?.name ?? id;
   const l = emptyLoadout(eng.cat, 'Mage', 25);
@@ -19968,7 +19968,7 @@ if (on) try {
     /NOR IS THE ORDER OF\s+TWO PRESSES THAT BOTH PAY/.test(entry?.why ?? '') && entry.why.includes(nameOf(beam)) && entry.why.includes(nameOf(pyro))
       && /an order that weighs what a press delays/.test(entry.why) && /FOUND [\d-]+ on game build \d+'s\s+data, which every figure here is taken on/.test(entry.why),
     `installed data: ${rankedFirst(soft)} where the slow lands, ${rankedFirst(hard)} where it is refused | ${(entry?.why ?? '').slice(-900)}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- crowd control is state of the foe -----------------------------------------
 // The gate's riders ask GameObject.isUnderAnyCC of the hit's target as the hit
@@ -19981,7 +19981,7 @@ if (on) try {
 // whose every hit time is worked out in the comments, then the measured
 // shapes on the kits that carry them.
 group('crowd control is state of the foe: a hit reads what stands at it');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown, occupancy, execOffset, type = 'WeaponSkill') => ({
     id, name: id, cooldown, occupancy, execOffset, charges: 1, isCombo: false, type,
   });
@@ -20262,7 +20262,7 @@ if (on) try {
   ok('...the slow standing from the end of the channel',
     Math.abs((bS.throughput.crowdControl?.windows ?? [])[0]?.from - cc('Staff_Craft_S2', 3)[0].at) < 1e-9,
     JSON.stringify(bS.throughput.crowdControl?.windows));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- each hit of a cast at its own instant ---------------------------------------
 // The press's hits were all read at its exec instant, so a channel whose later
@@ -20271,7 +20271,7 @@ if (on) try {
 // delay, a loop's ticks across it, a CastEnd step at the cast bar's end), and
 // the press is priced at the share of its hits a control stands at.
 group('a cast\'s hits read the control on the foe at their own instants');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown, occupancy, execOffset, extra = {}) => ({
     id, name: id, cooldown, occupancy, execOffset, charges: 1, isCombo: false, type: 'WeaponSkill', ...extra,
   });
@@ -20320,7 +20320,7 @@ if (on) try {
   const spin = eng.combat.profile('DM_Multispin_Skill2', 3);
   ok('Iron Cyclone\'s four hits each at their own step\'s delay', spin.hitTimes.length === 4
     && new Set(spin.hitTimes.map((h) => h.at)).size === 4, JSON.stringify(spin.hitTimes));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A control a rider lands is held on the foe wherever the rider fires: four
 // sites fired riders without holding what they land (a step the fight's own
@@ -20329,7 +20329,7 @@ if (on) try {
 // later. By hand, the reader of the group above: a press at 1.0 hitting at
 // 1.2 writes 1 + 1000 x the chance the foe stands controlled at its hit.
 group('a control a rider lands is held on the foe from every site it fires at, from its own step\'s time');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown, occupancy, execOffset, type = 'WeaponSkill', more = {}) => ({
     id, name: id, cooldown, occupancy, execOffset, charges: 1, isCombo: false, type, ...more,
   });
@@ -20404,7 +20404,7 @@ if (on) try {
   const slow = eng.plan.crowdControlOf('Fists_WaterUppercut_P', { rank: 3 });
   ok('...and the slow it lands rides any hit of the row (its onHit names no step)', slow.length > 0 && slow.every((c) => c.step == null), JSON.stringify(slow));
   ok('a row that is not a script-played step keeps its own answer', eng.plan.ccStepOf('Fists_WaterUppercut_P', { rank: 3 }) === null);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- one chain clock, not two tests ------------------------------------------
 // The game keeps ONE timestamp - the end of the last completed basic (its
@@ -20416,7 +20416,7 @@ if (on) try {
 // window, and did I stand still longer than it. Neither sees a RUN of short
 // casts, and two 0.4s Rage Strikes break the chain in game.
 group('the chain clock is cumulative');
-if (on) try {
+if (on) await (async () => { try {
   const W = 0.6;
   // The rule, in the form sim.mjs now runs it. Two 0.4s casts total 0.8s
   // since the last swing ended, so the chain drops - where "is this ONE cast
@@ -20445,7 +20445,7 @@ if (on) try {
   ok('a chain-only build still swings and still finishes combos',
     ev.throughput.attackRate > 0 && ev.throughput.comboRate > 0,
     `attacks/s ${ev.throughput.attackRate}, combos/s ${ev.throughput.comboRate}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- dmgMult riders sum, they do not compound --------------------------------
 // `computeDamage@4920` (Unit.hx:2000-2031) op 8 runs the hooks, op 14 seeds
@@ -20456,7 +20456,7 @@ if (on) try {
 // under Berserk AND Domination) fits 1 + 0.20 + 0.25 = 1.45 to -0.23%, where
 // 1.20 x 1.25 misses by +3.2%; a 42-hit least-squares agrees, rms 0.26% to 0.66%.
 group('two damage riders make 1.45, not 1.50');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const t = eng.combat.foe('none', 25);
   const prof = eng.combat.profile('Warrior_Rage_Strike', 3);
@@ -20474,7 +20474,7 @@ if (on) try {
   near('...and the two together read 1.45', hit(0.45) / base, 1.45, 1e-9);
   ok('which is not the compounded 1.50',
     Math.abs(hit(0.45) / base - 1.20 * 1.25) > 1e-6, String(hit(0.45) / base));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the arsenal's upgrade effect reaches the wearer --------------------------
 // The harvest read Slot_Weapon1 and Slot_OffhandWeapon, on the reasoning that
@@ -20483,7 +20483,7 @@ if (on) try {
 // only CritChance sources are the naked base, the ratings, and Judgement's
 // upgrade line, the sheet reads 17.3% against 14.26% from base + ratings alone.
 group("the arsenal's upgrade effect is not discounted away");
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const crit = (arsenalStars) => {
     const l = emptyLoadout(eng.cat, 'Warrior', 25);
@@ -20509,7 +20509,7 @@ if (on) try {
     crit(2) - crit(0), 0, 1e-9);
   ok('...and a 1-star one carries no rider at all', Math.abs(crit(1) - crit(0)) < 1e-9,
     String(crit(1) - crit(0)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- ...and its sockets hand out no skill ---------------------------------------
 // The other half of what the arsenal is. st.item.Gear.getSkills@9762 adds the
@@ -20520,7 +20520,7 @@ if (on) try {
 // Rogue's arsenal daggers put not one stack on her in 15,489 damage rows,
 // while Flaming Weapon in her main hand hit 1,531 times.
 group("the arsenal's sockets hand out no skill");
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const code = readHlb(requireBoot());
   const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
@@ -20559,7 +20559,7 @@ if (on) try {
   const bare = (() => { const l = build('Slot_Weapon1'); l.augments = {}; return eng.evaluate(l, { rank: 3, target }).averaged.get('FervorRating'); })();
   ok('so the fight carries its stacks from the main hand', fervor('Slot_Weapon1') > bare, `${fervor('Slot_Weapon1')} vs ${bare}`);
   near('...and nothing from the arsenal', fervor('Slot_Weapon2'), bare, 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a pinned rune fixes ONE slot -------------------------------------------
 // Pinning a rune used to freeze every other rune slot in the build, because the
@@ -20567,7 +20567,7 @@ if (on) try {
 // not what a pin means anywhere else here: pinning a chest does not stop the
 // boots being searched.
 group('a rune pin is per slot, not per build');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
   l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Epic', stars: 4, level: 25 };
@@ -20586,7 +20586,7 @@ if (on) try {
   ok('...and the others were still free to be filled',
     Object.keys(res.loadout.runes ?? {}).every((k) => k !== pools[0].skill),
     JSON.stringify(res.loadout.runes ?? {}));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a skill whose worth is its rune --------------------------------------------
 // The skill step scored a newly slotted skill with whatever its socket held -
@@ -20601,7 +20601,7 @@ if (on) try {
 // enemies, and a main hand one of whose skills lands on its caster at least as
 // often as Sunlight lasts (so the skill's landing buys nothing there).
 group('the skill step judges a newly slotted skill with its best rune');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const sunRow = 'Priest_Talent_Sunlight_Status';
@@ -20684,7 +20684,7 @@ if (on) try {
     });
   })();
   ok('a rune pinned on the unslotted lane is what it is judged with', pinnedOn.loadout.skills[classPool.key].includes(lane) && pinnedOn.loadout.runes[lane] === hitRune.id);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a weapon is generated, gear is authored ---------------------------------
 // The optimizer was offering items the world cannot drop: a level-6 Uncommon
@@ -20703,7 +20703,7 @@ if (on) try {
 // the same one that stopped this same net from claiming a Legendary
 // greatsword's WeaponPower.
 group('a bug net is not a weapon');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const net = eng.cat.itemById.get('Net_Basic');
   ok('the net is the only aptitude-less item that fits a weapon slot',
@@ -20730,10 +20730,10 @@ if (on) try {
     withNet.throughput.dps, empty.throughput.dps, 1e-9);
   near('...and moves no stat on the sheet',
     withNet.sheet.get('CritChance'), empty.sheet.get('CritChance'), 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('only a weapon scales, and only a weapon rolls its rarity');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const cat = eng.cat;
   const type = (id) => cat.itemById.get(id)?.type;
@@ -20773,7 +20773,7 @@ if (on) try {
   ok('...while a weapon still expands across the roll',
     rolled('Slot_Weapon1', 'GA_Craft').length > 1,
     String(rolled('Slot_Weapon1', 'GA_Craft').length));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what the install hands out ---------------------------------------------
 // A row in the item sheet is not a thing a player can own. Build 25782799 ships
@@ -20784,7 +20784,7 @@ if (on) try {
 // prefabs of every archive, every script, and the string literals of
 // hlboot.dat.
 group('what the install hands out');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, cdb } = eng;
   const src = cat.sources();
@@ -20952,7 +20952,7 @@ if (on) try {
   const offered = (lvl) => cat.candidates('Slot_Head', { aptitude: head.aptitudes[0], charLevel: lvl })
     .some((c) => c.item.id === head.id);
   ok('...so it is not offered a level below it, and is at it', !offered(dml - 1) && offered(dml));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- "no level file in this install" means every archive ------------------------
 // The prefab reader used to open three archives it named itself, so the
@@ -20960,7 +20960,7 @@ if (on) try {
 // game directory now, and checks that list against the one the game's own
 // loader opens (fn@22704, Main.hx:208-217).
 group('every archive of the install is searched');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, cdb } = eng;
   const src = cat.sources();
@@ -20991,7 +20991,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a gate is judged by its NAME, or not at all ------------------------------
 // Both gates sources.mjs reads are stored as an index: a release status into
@@ -21002,7 +21002,7 @@ if (on) try {
 // pattern read as live because no case was called Heroic. The data is moved
 // under the reader here, the way a patch would move it.
 group('a gate that cannot be named is not judged');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, cdb } = eng;
   const real = cat.sources();
@@ -21120,7 +21120,7 @@ if (on) try {
     ok('with the level files or the bytecode unread, no gate is judged at all',
       ids.every((id) => real.release(id).state !== 'unreleased'), real.prefabs.why ?? real.code.why);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the level floor is every source's, or nobody's ---------------------------
 // minInstanceLevel hides a piece from a character below it, so it is a way of
@@ -21130,7 +21130,7 @@ if (on) try {
 // that was read. No row is in that position on build 25782799, so one is put
 // there: the same piece, given a second loot line.
 group('a level floor needs every source read');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, cdb } = eng;
   const real = cat.sources();
@@ -21188,7 +21188,7 @@ if (on) try {
     ok('with the level files or the bytecode unread, no piece has a floor',
       cat.items.every((i) => real.release(i.id).floor === null), real.prefabs.why ?? real.code.why);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- infusion: the rules, each read on build 25782799 ------------------------
 //   who can carry one   $HInfusion.canBeInfused@21689: the type chain reaches
@@ -21204,7 +21204,7 @@ if (on) try {
 //                       AND an infusion AND (flags & 2, Prismatic, OR the
 //                       pattern's faction == the piece's faction origin)
 group('infusion: who can carry one, and what its bonus line pays');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, cdb } = eng;
   const K2 = eng.ctx.consts;
@@ -21350,7 +21350,7 @@ if (on) try {
       (odd.sheet.get(paid) ?? 0) - (evalChest({ item: epic.id }).sheet.get(paid) ?? 0), want, 1e-9);
     ok('...and named as one', odd.throughput.unmodelled.some((u) => /priced as stored/.test(u.why)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- infusion: the set, attached at ITS rank ---------------------------------
 // The attach itself is server-side (ent.Hero.refreshInfusions@7739 ends where
@@ -21360,7 +21360,7 @@ if (on) try {
 // the rank is the SET's and not --rank, and nothing the script does goes
 // unnamed.
 group('infusion: the set rank is its own namespace');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, cdb } = eng;
   const caps = cat.infusionCaps;
@@ -21516,13 +21516,13 @@ if (on) try {
       .every((k) => eng.audit.some((a) => a.what.includes(k))));
   ok('...and what the search withholds, with the search that proves it',
     eng.audit.some((a) => /hands out is withheld/.test(a.what) && /prefabs|could not be read/.test(a.why)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- infusion: what is not priced is named, with the reason that applies ------
 // Three places where the list beside the build said less, or something else,
 // than what stopped the row.
 group('infusion: a refusal names the row and its real reason');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, cdb, combat, plan } = eng;
   const { buildInfusionPlan } = await import('../src/infusion.mjs');
@@ -21707,7 +21707,7 @@ if (on) try {
     ok('a summon reached only at the top rank is not named below it',
       !!summoner && !real.read(summoner, top - 1).unpriced.some((u) => /^the summoned /.test(u.text)), summoner ?? 'none');
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- infusion: an infusion the command line cannot place -----------------------
 // `--infusions Bogus` and `--pin chest=X~Infusion_Nope` answered `unknown
@@ -21716,7 +21716,7 @@ if (on) try {
 // twice, the thing typed after the first of them. What was typed comes first
 // and each infusion is listed once, by id and by the name its row gives.
 group('infusion: a name the command line cannot place is refused with what was typed first and the catalogue once');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const ids = [...eng.cat.infusions.keys()];
   const nameOf = (id) => eng.cat.infusions.get(id).name;
@@ -21752,7 +21752,7 @@ if (on) try {
     ok(`"${typed}" still names ${one}`, r.status === 0 && new RegExp(`^Chest\\s.*${nameOf(one).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'm').test(r.stdout),
       (r.stderr || '').trim().split('\n').pop());
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- infusion: the reader of a set passive's script ---------------------------
 // The fight parts of an infusion are read off WHERE a call sits in its script:
@@ -21761,7 +21761,7 @@ if (on) try {
 // local functions and delayed closures; each is a way to lose or invert a
 // condition, and a lost condition is a status priced on the wrong event.
 group('infusion: a guard reads the same however the script writes it');
-if (on) try {
+if (on) await (async () => { try {
   const { sitesOf, atomsOf, scriptAtRank } = await import('../src/infusion.mjs');
   const say = (a) => (a.or ? '(' + a.or.map((c) => c.map(say).join(' && ')).join(' || ') + ')' : (a.neg ? '!' : '') + a.text);
   const condsOf = (script, call) => {
@@ -21802,13 +21802,13 @@ if (on) try {
   const cut = scriptAtRank('function onX(c) { if (rank >= 3) if (c.a) f(); else g(); h(); }', 1);
   ok('a failed rank test blanks the whole statement it guards, nested else included',
     !/\bf\(|\bg\(/.test(cut) && /\bh\(/.test(cut), cut);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the fight raises what a build lands on the foe ---------------------------
 // Four events no weapon kit asked the fight for, and what rides them - on
 // schedules this test controls, so each count is derived by hand below.
 group('the fight raises what a build lands on the foe');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown, type = 'ClassSkill', extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
   const swing = { prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } };
   const dotOf = (status, on, extra = {}) => ({
@@ -21974,7 +21974,7 @@ if (on) try {
   const total = (r) => r.lines.reduce((s, l) => s + (l.total?.damage ?? 0), 0);
   near('the repartition closes on the headline with every one of these in the fight', r5.dps, total(r5) / r5.elapsed, 1e-9);
   near('...and the consumer\'s', r4.dps, total(r4) / r4.elapsed, 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- where the foe's statuses, the riders and the fight's own registers meet ----
 // Three places in the fight where one reader's state is another's input, each
@@ -21985,7 +21985,7 @@ if (on) try {
 // step the fight's state plays by name is fired by that state alone - the
 // event loop that fires every other rider never plays it.
 group('a count-scaled tick counts held doses, a rider\'s fire raises its own foe events, and a linked step waits for its state');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown, type = 'ClassSkill', extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
   const rot = (extra) => ({ active: [], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, ...extra });
   const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
@@ -22073,7 +22073,7 @@ if (on) try {
   ok('the chain plays its finisher between the presses', (line(chained, 'Combo')?.hits ?? 0) > 3 && chained.foeDebuffs[0].consumed >= 2,
     `${line(chained, 'Combo')?.hits} finishers, ${chained.foeDebuffs[0].consumed} spends`);
   near('...and no finisher, swing or press plays the linked step', line(chained, 'Lump')?.hits ?? 0, chained.foeDebuffs[0].consumed, 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a debuff the target refuses does not stand on it --------------------------
 // Which of a build's statuses a target turns away was asked only of a build
@@ -22083,7 +22083,7 @@ if (on) try {
 // the foe counted it. Found by shape: a main hand whose dot counts, an arsenal
 // weapon whose skills set up a status the boss refuses.
 group('a debuff the target refuses does not stand on it, set or no set');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const boss = eng.combat.foe('boss', 25);
   // The same target with the refusal taken away, and nothing else changed.
@@ -22119,7 +22119,7 @@ if (on) try {
     }
   }
   ok('some pair puts a refused status beside the counting dot, so the above was asked', asked > 0);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a window a kind of press opens: one block for a count and for a close ------
 // Two readers hand the fight the same shape - a status your own press puts on
@@ -22130,7 +22130,7 @@ if (on) try {
 // one block for them, and it runs under the press's own riders: a press does
 // not wear what it is about to put up.
 group('a window a kind of press opens holds a count, closes on another press, and opens under the riders of the press');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown, type = 'ClassSkill', extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
   const swing = { prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } };
   const rot = (extra) => ({ active: [], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, ...extra });
@@ -22162,7 +22162,7 @@ if (on) try {
   // ...counted or not: the press that arms a count spends none of it.
   const armed = { prof: P('Echo', 0), source: 't', rule: { kind: 'per-weapon-skill', chance: 1, window: { ...counted, duration: 30 }, why: 'w' } };
   near('...and the press that arms a count spends none of it', hitsOf(run(rot({ active: [opener], filler: [swing], triggered: [armed] })), 'Echo'), 1, 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- infusion: what a set passive DOES is in the fight, at its own rank --------
 // Wave 1 attached the passive beside the engine and refused every scripted
@@ -22170,7 +22170,7 @@ if (on) try {
 // speaks the weapon's rank: each is a part built at the SET's rank and handed
 // to the fight on top of it.
 group('infusion: a set passive fights at its own rank');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, cdb, combat, plan } = eng;
   const { buildInfusionPlan } = await import('../src/infusion.mjs');
@@ -22654,7 +22654,7 @@ if (on) try {
   ok('...and the status-application rider\'s names the tick it expects and the immune target the debuff\'s rests on',
     eng.audit.some((a) => /every OTHER status you land/.test(a.what) && /SpreadEffects/.test(a.why) && /addStacks@\d+/.test(a.why))
       && eng.audit.some((a) => /every crowd control you TRY/.test(a.what) && /even if the target is immune/.test(a.why)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what the set passives' scripts exposed in the readers every row shares ----
 // Run through the ordinary trigger path, the infusion rows showed four faults
@@ -22663,7 +22663,7 @@ if (on) try {
 // foe was stored where nothing reads, and a trailing argument was called a
 // script-computed magnitude whatever call it trailed.
 group('a refusal keeps what the row grants, and says what the script wrote');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, cdb, plan } = eng;
   const skills = cdb.byId('skill');
@@ -22879,7 +22879,7 @@ if (on) try {
     ok('some set passive is refused by the trigger reader while carrying a rank-gated row', refusedWithRows > 0, String(refusedWithRows));
     ok('whatever the trigger reader makes of the payload, the row\'s own stat rows reach the build', lost.length === 0, lost.join(' | '));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- infusion: what other players' rows show, and what they cannot -------------
 // The audit said "no infused character has been captured" over a log that holds
@@ -22891,7 +22891,7 @@ if (on) try {
 // the installed rows (not from a constant in the sentence), and that each
 // entry still names what the rows cannot show.
 group('infusion: the audit says what other players\' rows show of a set, and what they cannot');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const audit = eng.audit;
   const num = (s) => Number(String(s ?? '').replace(/,/g, ''));
@@ -22990,14 +22990,14 @@ if (on) try {
     && Math.round(num(br[9]) * num(br[5])) === num(br[10]) && Math.round(num(br[9]) * num(br[6])) === num(br[11])
     && Math.round(num(br[9]) * num(br[7])) === num(br[13]) && Math.round(num(br[9]) * num(br[8])) === num(br[14])
     && num(br[1]) <= num(br[11]) && num(br[2]) >= num(br[10]) && num(br[4]) * 2 < num(br[13]), br?.[0]);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- infusion: a constant that is loaded is a constant that is said -----------
 // Item_PrismaticChance was read into consts.infusion "so the audit can say
 // what a Prismatic piece is", and nothing printed it. It is a loot roll - never
 // priced - so its one use is that sentence.
 group('infusion: every constant it loads has a reader');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const K = eng.ctx.consts.infusion;
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -23026,14 +23026,14 @@ if (on) try {
       && text.slice(at(read)).split('\n').slice(0, 4).some((l) => /st\.Player\.rollLuck@/.test(l)),
     fn ? `fn@${fn.findex}` : 'not found');
   ok('...and the audit cites it at its findex on this build', !!fn && line.includes(`ent.Hero.makeLootItem@${fn.findex}`));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- infusion: the search ---------------------------------------------------
 // A set pays at caps and nowhere between, so a search that walks one slot at a
 // time cannot see it. The plan is searched as a whole (optimize.mjs
 // `infusionPass`), and what is asserted is the property that makes it a plan.
 group('infusion: the search plans a set');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat } = eng;
   const caps = cat.infusionCaps;
@@ -23147,7 +23147,7 @@ if (on) try {
     ok('a named rating is given only where the piece can roll it',
       named.evaluation.infusions.pieces.filter((p) => p.stat).every((p) => p.stat === 'CritChanceRating' && p.pool.includes(p.stat)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- infusion: which pieces a set takes ---------------------------------------
 // Any n pieces reach a cap, but a piece is paid its bonus line only under an
@@ -23158,7 +23158,7 @@ if (on) try {
 // swapped by hand read 482.7). What is asserted is the property, against every
 // assignment there is: no other way of handing out the same plan lights more.
 group('infusion: a plan lights every line it can');
-if (on) try {
+if (on) await (async () => { try {
   const { assignInfusionSlots } = await import('../src/optimize.mjs');
   // Every way to hand `plan` out over the slots, each set getting exactly its
   // count - the brute force the solver is checked against.
@@ -23318,7 +23318,7 @@ if (on) try {
         && priced.score > unpriced.score,
       JSON.stringify(priced.pieces.map((p) => [p.slot, p.infusion, p.lit, p.value])));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the bake, against the game's own return value ---------------------------
 // `captures/2026-08-02-v2/bench-probe-bakes.csv` is a postfix on
@@ -23327,7 +23327,7 @@ if (on) try {
 // reading - the function's own output - so a disagreement is always ours.
 // These are the three rules that took it from 1,299 exact to all of them.
 group('the bake reproduces the game to the integer');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const bake = (itemId, rarity, iLevel, slotId) => {
     const flat = new Map();
@@ -23381,7 +23381,7 @@ if (on) try {
   const ctxConsts = eng.ctx.consts;
   const red = 1930 / (1930 + ctxConsts.resistFormula[0] + ctxConsts.resistFormula[1] * 25);
   near('armor 1930 mitigates 40.08% at attacker level 25', red * 100, 40.08, 0.005);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a rank override restates vars, not only props ---------------------------
 // `updateSkillInf@21787` (HSkill.hx:368-373) calls BOTH applyProps and
@@ -23389,7 +23389,7 @@ if (on) try {
 // so Domination read its rank-1 0.15 where the game hands it 0.25 from rank 2 -
 // and bench's default rank is the max, where the override is always in scope.
 group('a rank override restates vars too');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const varsAt = (id, rank) => eng.combat.profile(id, rank)?.vars ?? {};
   // The exemplar is the register Domination plants. (Until build 25782799 it
@@ -23431,7 +23431,7 @@ if (on) try {
   ok('every row that restates vars by rank is read at the rank it names', unread.length === 0,
     unread.slice(0, 6).join(', '));
   ok('...and there are about a hundred of them', rows.length > 90, String(rows.length));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- ...and every reader takes the rank's vars, not the row's ----------------
 // profile() folded the overrides; the readers in skills.mjs went on indexing
@@ -23442,7 +23442,7 @@ if (on) try {
 // where it does not. The override also restates `duration`
 // (updateSkillInf@21787 ops 189-203), which nothing read.
 group('a reader takes the vars and the lifetime its rank leaves');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const TYPES = eng.cdb.enumValues('skill', 'type');
@@ -23594,7 +23594,7 @@ if (on) try {
     ok('Spark Flask pays the amount its points restate', gain(fOv.minRank) === fOv.vars.var1
       && gain(fOv.minRank - 1) === flask.vars.var1, `${gain(fOv.minRank - 1)} / ${gain(fOv.minRank)}`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a skill's own affix is owed for owning the skill ------------------------
 // `BaseSkill.permaAffixes@6188` is false for exactly two natures, Status and
@@ -23603,7 +23603,7 @@ if (on) try {
 // `Axe_Boomerang_Combo` - nature Combo, +5 CritChance at rank 2, tooltip "You
 // permanently gain" - was dropped for being filler rather than a passive.
 group("a skill's own affix does not need to be a passive");
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const NATURES = eng.cdb.enumValues('skill', 'nature');
   const outside = eng.cdb.lines('skill')
@@ -23641,7 +23641,7 @@ if (on) try {
   const block = eng.evaluate(l, { target: eng.combat.foe('none', 25), rank: 3 })
     .sheet.get('BlockMitigation');
   ok('a Block ability is still counted exactly once', block <= 110 + 1e-9, String(block));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the arsenal weapon hands out its chosen skills and no Block --------------
 // st.Item.getSkills@8734 asks the piece's equip slot first (ops 5-10): in
@@ -23653,7 +23653,7 @@ if (on) try {
 // sheet, where each of the Mage's snapshots in the 2026-10-13 capture holds
 // one BlockMitigation affix, MagicBlock's 50. Amounts are read off the rows.
 group('the arsenal weapon gives its chosen skills and no Block');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const TYPES = eng.cdb.enumValues('skill', 'type');
@@ -23706,7 +23706,7 @@ if (on) try {
   near('sword, shield in the off hand, an axe in the arsenal: the shield\'s Block', worn.sheet, amount(blockOf('Shield_Craft')), 1e-9);
   ok('...held once, from the off hand', worn.blocks.length === 1 && worn.blocks[0] === `${blockOf('Shield_Craft')}<Slot_OffhandWeapon>`,
     worn.blocks.join(' '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- crit is a die, and --fights throws it ----------------------------------
 // Procs rolled and the ±10% swing band rolled, but crit stayed at its
@@ -23714,7 +23714,7 @@ if (on) try {
 // crit land", reported a spread of essentially zero. That read as a claim about
 // the build and was a fact about the model.
 group('rolling the crit');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true, fight: { seconds: 200, targets: 1 } });
   const target = eng.combat.foe('boss', 25);
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
@@ -23765,7 +23765,7 @@ if (on) try {
   ok('...and the mean is still the deterministic answer',
     Math.abs(rolled.dps / det.dps - 1) < 0.03,
     `${rolled.dps.toFixed(2)} rolled vs ${det.dps.toFixed(2)} deterministic`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The same identity where a cast's hits crit at different chances: a script's
 // crit chance can ride one affinity (`critAddBy`), and each hit rolls at its
@@ -23775,7 +23775,7 @@ if (on) try {
 // found by property: one with two damage hits whose chances part under a
 // chance on Physical hits alone.
 group('a cast whose hits crit at different chances is rolled hit by hit at its own');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const target = eng.combat.foe('boss', 25);
   const sheet = eng.evaluate(emptyLoadout(eng.cat, 'Mage', 25), { target, rank: 3 }).sheet;
@@ -23816,14 +23816,14 @@ if (on) try {
     const plain = eng.combat.castOutput(eng.combat.profile(id, 3), sheet, target, opts);
     ok(`${id}: where its hits share one chance it keeps no parts`, !plain.critRoll?.parts, JSON.stringify(plain.critRoll?.parts ?? null).slice(0, 120));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the rotation search ----------------------------------------------------
 // What is searched is a POLICY, not a sequence: an ordered list of
 // (skill, condition) that a player could follow, and that transfers across
 // builds because its conditions are re-evaluated rather than baked in.
 group('the rotation search');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true, fight: { seconds: 200, targets: 1, lookahead: 0 } });
   const target = eng.combat.foe('boss', 25);
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
@@ -23873,7 +23873,7 @@ if (on) try {
   ok('the search never returns worse than the derived order',
     got.score >= asDerived - 1e-6, `${got.score.toFixed(2)} vs ${asDerived.toFixed(2)}`);
   ok('...and reports how many fights it took', got.evaluations > 50, String(got.evaluations));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the file bench rotation writes is the file --rotation-file reads ----------
 // The help names it ("the file bench rotation --json writes"), the writer puts
@@ -23883,7 +23883,7 @@ if (on) try {
 // under a ROTATION line reading "priority: highest damage per second". The
 // round trip, with the real writer.
 group('the rotation bench rotation --json writes is read back: by --rotation-file, and by sheet --build without being asked');
-if (on) try {
+if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-rotation-file-'));
   const bench = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
     { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 300_000 });
@@ -23945,7 +23945,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a cooldown whose payload is a timed buff is a CAST ---------------------
 // `passive` is the bucket for things that are simply true. A skill you press
@@ -23955,7 +23955,7 @@ if (on) try {
 // of Fervor and Smoke Bomb all read as dead bar slots that way - worth NEGATIVE,
 // because they occupied a slot and did nothing.
 group('a timed self-buff on a cooldown is a cast');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   // The invariant, over every class rather than the one that found it.
   for (const c of cat.classes) {
@@ -23982,7 +23982,7 @@ if (on) try {
   ok('a permanent buff is not promoted into the rotation',
     !(rot.active ?? []).some((a) => !(a.prof.cooldown > 0)
       && (a.applies?.self ?? []).length && (a.applies.self).every((b) => !(b.duration > 0))));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the count-scaled companion rider --------------------------------------
 // Gash's hook lives on the weapon PASSIVE - dmgMult += other-own-statuses x
@@ -23992,7 +23992,7 @@ if (on) try {
 // actually slotted: the arsenal pool makes the passive a CHOICE, and crediting
 // an unslotted passive's hook would price a build the player is not running.
 group('the count-scaled companion rider');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   const withSel = (sel) => {
     const lo = emptyLoadout(cat, 'Rogue', 25);
@@ -24016,7 +24016,7 @@ if (on) try {
   ok('without the passive, no rider is credited',
     !!unslotted && unslotted.perOtherStatus == null,
     JSON.stringify({ from: unslotted?.from, per: unslotted?.perOtherStatus }));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a rune's vars, and the durations it extends ---------------------------
 // `updateSkillInf@21787` runs applyVars per slotted mastery ON TOP of the row's
@@ -24024,7 +24024,7 @@ if (on) try {
 // round, which is why Execution printed its base row's numbers instead of the
 // ones its tooltip shows.
 group('rune vars and duration extension');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
 
   // The tripwire: which rows override a key their base row also defines. If a
@@ -24088,7 +24088,7 @@ if (on) try {
   for (let i = 0; i < 18; i++) dpsOf();
   near('evaluate() is idempotent - a warm engine scores what a cold one did',
     dpsOf(), first, 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the target's health is stated, not guessed ------------------------------
 // Eight script clauses compare the TARGET's healthRatio against a threshold and
@@ -24099,7 +24099,7 @@ if (on) try {
 // read the OWNER's health and those stay refused, because the fight never
 // models your own health over time.
 group('target health is an input, and the owner\'s is still refused');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const M3 = new Set(['Warrior_RageStrike_M3']);
 
@@ -24207,7 +24207,7 @@ if (on) try {
     try { createEngine({ quiet: true, fight: { targetHealth: bad } }); } catch { threw = true; }
     ok(`targetHealth ${bad} is refused at construction`, threw);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a played STEP behind the target's health --------------------------------
 // The clause above is a multiplier; Spark Shot's is a whole extra hit, played
@@ -24221,7 +24221,7 @@ if (on) try {
 // target health is an input, full by default, where the second site is simply
 // true on every finisher from rank 3.
 group('a played step behind a stated-health test plays where the health says');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const spark = eng.cdb.byId('skill').get('Bow_BigGame_Combo');
   const lo = /if\s*\(\s*\w+\.targetUnit\.healthRatio\s*<\s*vars\.(\w+)\s*\)/.exec(spark.script);
@@ -24281,7 +24281,7 @@ if (on) try {
   // banked in a cache.
   ok('asking again at full health gives the full-health answer', extra(run(overRank, 1)).length === 1
     && extra(run(overRank, (under + over) / 2)).length === 0);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- questlog import -------------------------------------------------------
 // questlog.gg stores a build as the game's own `data.cdb` ids, so the importer
@@ -24291,7 +24291,7 @@ if (on) try {
 // and the end-to-end case still proves the emitted syntax is one the real pin
 // parser accepts.
 group('questlog import');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   const rarities = cat.cdb.lines('rarity').map((r) => r.id);
   const usable = (i) => cat.usableBy(i, 'Fighter') && !/^GM_/.test(i.id) && (i.level ?? 0) <= 25;
@@ -24402,20 +24402,20 @@ if (on) try {
   ok('a second argument that is not a build link is refused', stray.status !== 0);
   ok('...and the message names what was not understood',
     /wibble/.test(stray.stderr + stray.stdout));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // `--character` names the character a capture recorded and only `verify`
 // reads it. `bench sheet --class Warrior --character Emsai` used to exit 0 with
 // every slot empty and not a word about the flag it had ignored.
 group('a flag only verify reads is refused everywhere else');
-if (on) try {
+if (on) await (async () => { try {
   const bench = (...a) => spawnSync(process.execPath,
     [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...a], { encoding: 'utf8' });
   const run = bench('sheet', '--class', 'Warrior', '--character', 'Nobody');
   ok('bench sheet --character exits non-zero instead of printing an empty sheet',
     run.status !== 0 && !/SLOT\s+ITEM/.test(run.stdout), `exit ${run.status}`);
   ok('...and says which command reads the flag', /--character/.test(run.stderr) && /bench verify/.test(run.stderr), run.stderr.trim());
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a flag nobody reads is refused ---------------------------------------------
 // The parser stored any `--key`. `bench sheet --class Mage --pin
@@ -24427,7 +24427,7 @@ if (on) try {
 // (src/flags.mjs); this holds the table to the file that reads them and to the
 // help that documents them, both ways, and holds the parser to the table.
 group('a flag the command line does not read is refused, by a table the file and its help are both held to');
-if (on) try {
+if (on) await (async () => { try {
   const { FLAGS, REPEATABLE, nearestFlags } = await import('../src/flags.mjs');
   const src = readFileSync(new URL('../bin/bench.mjs', import.meta.url), 'utf8');
   const bench = (...a) => spawnSync(process.execPath,
@@ -24489,7 +24489,7 @@ if (on) try {
     `${dpsOf(base)} -> ${dpsOf(low)}`);
   ok('-h, --help, -V and --version still answer', bench('-h').stdout === help && bench('-V').status === 0
     && bench('-V').stdout.trim() === bench('--version').stdout.trim() && /^\d+\.\d+\.\d+/.test(bench('-V').stdout.trim()));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- --skills is asked of the tree the same command gives ---------------------
 // --skills and --rune are resolved against what the build offers, and a
@@ -24499,7 +24499,7 @@ if (on) try {
 // conduit under "not taken" and refused its name as "unknown skill for
 // conduits" in one and the same run. The tree is read first now.
 group('--skills names what the same command\'s --talent grants');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const T = eng.talents;
   const bench = (...a) => spawnSync(process.execPath,
@@ -24573,11 +24573,11 @@ if (on) try {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the two level dials ----------------------------------------------------
 group('mitigation uses two levels, not one');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   const K2 = engine.ctx.consts;
   const [a, b] = K2.resistFormula;
@@ -24641,7 +24641,7 @@ if (on) try {
   near('...and magical', dflt.magicReduction, ownRed(bossUnit, 'MagicArmor'), 1e-9);
   near('...which is what the pool actually does at parity, not just what it declares',
     dflt.armor / (dflt.armor + a + b * 25), dflt.physReduction, 0.5 / (a + b * 25));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- where a target stands ---------------------------------------------------
 // The level a pool is built at is half of what a target mitigates, and the
@@ -24659,7 +24659,7 @@ if (on) try {
 //                      and is not the mode (DataCache.initUnits@19817 closure
 //                      ops 85-110)
 group('a target stands where the game stands it');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { combat } = engine;
   const lines = engine.cdb.lines('unit');
@@ -24954,7 +24954,7 @@ if (on) try {
     throws(() => combat.foe('No_Such_Unit', 25), /unknown target "No_Such_Unit".*@heroic/));
   ok('a shortcut takes a mode like any unit',
     combat.foe('dummy@scaled', 25).spawnLevel === 25 && combat.foe('trash@veteran', 10).spawnLevel === maxLevel);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- crowd-control immunity ---------------------------------------------------
 // ent.Foe.isCCImmune@7071 is `inf.flags & 16 || inf.flags & 32 || inf.flags & 8`
@@ -24963,7 +24963,7 @@ if (on) try {
 // that someone else applies (ent.GameObject.canReceiveStatus@4634). The
 // riders that depend on it read `foe.ccImmune`; this pins the flag itself.
 group('crowd-control immunity is the unit\'s flags');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { combat } = engine;
   const lines = engine.cdb.lines('unit');
@@ -25047,7 +25047,7 @@ if (on) try {
   }
   ok('the audit lists the census as an assumption',
     combat.audit.some((x) => x.severity === 'assumption' && /crowd-control immunity/.test(x.what) && /assumed from its heirs/.test(x.why)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a stun is refused more widely than that -----------------------------------
 // isCCImmune is not the whole of "can crowd control land". The function that
@@ -25065,7 +25065,7 @@ if (on) try {
 // So `foe.ccImmune === false` does not mean a stun lands, and `foe.stunImmune`
 // is the flag a rider that pays for a stun standing on the target reads.
 group('a stun is refused on more units than the immune ones');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { combat } = engine;
   const lines = engine.cdb.lines('unit');
@@ -25163,7 +25163,7 @@ if (on) try {
     entry?.why.slice(0, 500));
   ok('...and the immunity entry no longer reads as the whole of crowd control',
     /canReceiveStatus@\d+/.test(combat.audit.find((x) => /crowd-control immunity is read/.test(x.what))?.why ?? ''));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a stun the target refuses is not time spent controlled ---------------------
 // `ccImmune` switches every crowd control off; `stunImmune` is the wider set
@@ -25172,7 +25172,7 @@ if (on) try {
 // Stun). The gate read `ccImmune` alone, so `--target big`, `dungeon` or any
 // NoStun unit went on paying Domination for stuns that never land.
 group('a stun the target refuses is not time spent controlled');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const code = readHlb(findBoot([]));
@@ -25298,7 +25298,7 @@ if (on) try {
   ok('every declared recipient reaches the profile as its name', wrong.length === 0, wrong.slice(0, 5).join(', '));
   const carried = eng.combat.profile('Staff_Censer_Skill1', 1).statusRefs.find((r) => r.ref === 'Stun');
   ok('a status an effect carries goes to what was hit', carried?.target === 'Target', JSON.stringify(carried));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a refused stun, and a reader that asks for one named type ------------------
 // A rider behind `hasStatusType(Slow)` is priced on the share of the fight
@@ -25306,7 +25306,7 @@ if (on) try {
 // every reader of the crowd-control gate. A reader that asks for a Slow was
 // never fed by a stun, so it is not told that one was "part of what feeds it".
 group('a reader that asks for one crowd-control type is not told a refused stun fed it');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const none = { runes: new Set(), talents: new Set() };
   const mains = eng.cat.items.filter((x) => x.moveSet && (x.slots ?? []).includes('Slot_Weapon1'));
@@ -25347,7 +25347,7 @@ if (on) try {
   near('its line is the same against the twin that takes the stun - a stun never fed it', per(onTwin) / per(onBig), 1, 1e-9);
   const told = (onBig.throughput.unmodelled ?? []).filter((u) => u.id === pick.reader.id && /refuses a stun/.test(u.why));
   ok('...so it is not told a refused stun was part of what feeds it', told.length === 0, told.map((u) => u.why).join(' | '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what the audit and `bench targets` say about targets ---------------------
 // The entry these replace listed the September PTR's heroic rows by hand ("ten
@@ -25355,7 +25355,7 @@ if (on) try {
 // prose said "27 units declare one" for as long as nobody recounted. Both are
 // counted off the rows now, and this holds them to the rows.
 group('the audit and the ladder count their targets off the rows');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { combat } = engine;
   const lines = engine.cdb.lines('unit');
@@ -25462,7 +25462,7 @@ if (on) try {
       eq?.what);
     ok('...and `bench targets` names the same row', stubRows.every((id) => text.includes(`inherit ${id}`)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the audit's row counts are the installed sheet's ---------------------------
 // `bench audit` printed censuses of the 2026-08-11 data as facts about build
@@ -25476,7 +25476,7 @@ if (on) try {
 // as unpriced one the fight prices. Each is recounted here off the rows, by
 // its own filter, and the entry is held to the recount.
 group('the audit counts its skill, status and step rows off the installed sheet');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const rows = engine.cdb.lines('skill');
   const STEP = engine.cdb.enumValues('skill@steps', 'type');
@@ -25596,7 +25596,7 @@ if (on) try {
     /Thirteen skills carry/, /all 80 Mono-with-area/, /none of the 100 Status steps/, /139 of the 141/, /Eight script clauses across seven weapons/, /Fifteen sites in the sheet/]
     .filter((re) => re.test(all));
   ok('none of the counts typed in on the 2026-08-11 sheet is still printed', stale.length === 0, stale.map(String).join(' '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a hit that ignores resistance ------------------------------------------
 // `hit.ignoreResistance = true` in a skill's own onDamageEval is the whole of
@@ -25606,7 +25606,7 @@ if (on) try {
 // penetration could touch it. Against the default 0.40 boss that is the
 // difference between x0.6 and x1.0 on those two skills.
 group('a hit that ignores resistance skips the armour pool');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const zero = { name: 'zero', level: 25, armor: 0, magicArmor: 0 };
   const boss = eng.combat.foe('boss', 25);
@@ -25655,7 +25655,7 @@ if (on) try {
   const plain = eng.combat.profile('Sword_Start_Skill1', 3);
   ok('a skill with no such write keeps its armour', plain.ignoresResistance === false
     && eng.combat.castOutput(plain, base, boss, A).damage < eng.combat.castOutput(plain, base, zero, A).damage);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- armour a script takes off one named skill ------------------------------
 // `hit.magicArmorIgnore = 1` behind `rank >= 2 && hit.skillId ==
@@ -25667,7 +25667,7 @@ if (on) try {
 // getAffinityDamageReduction scales the pool by 1 - clamp(field, 0, 1): magic
 // hits by magicArmorIgnore, physical ones by armorIgnore.
 group('armour a script takes off one named skill is priced on that skill');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const rows = eng.cdb.byId('skill');
   const T = eng.cdb.enumValues('skill', 'type');
@@ -25765,7 +25765,7 @@ if (on) try {
     ok(`${own.id}: the rotation carries it from that rank and not before`,
       handed(oRank).length === 2 && handed(oRank - 1).length === 0, JSON.stringify(handed(oRank)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a rider that asks for ONE kind of crowd control -------------------------
 // Riptide's `hit.target.hasStatusType(StatusType.Slow)` and Pyroclasm's
@@ -25775,7 +25775,7 @@ if (on) try {
 // a target that refuses crowd control, and neither was read: Pyroclasm's was
 // "which this reader cannot answer", Riptide's was in no list at all.
 group('a rider that asks for a Slow is priced on the Slow, and only on it');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const dummy = eng.combat.foe('dummy', 25);
@@ -25931,7 +25931,7 @@ if (on) try {
       said(bs, 'Staff_Craft_S1').some((u) => u.kind === 'off in this build' && /applies a Slow/.test(u.why)),
       said(bs, 'Staff_Craft_S1').map((u) => `[${u.kind}] ${u.why}`).join(' | '));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a rider that waits for a status TYPE on the target ----------------------
 // The same question about a type that is no crowd control: Scorch's rank-3
@@ -25940,7 +25940,7 @@ if (on) try {
 // answers, a bleed and a crowd control - so any other type left no gate at
 // all and the rider was paid on every hit, burning target or not.
 group('a rider behind a status type on the target is paid while that type stands, not always');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   // The read: the test asks the object for a status of the type named - any
   // instigator's when the script passes one argument.
@@ -26034,7 +26034,7 @@ if (on) try {
       }
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 // WHOSE hits a cast's own clause rides, and what is said when nothing applies
 // the type. The block above looks at the rider's own line only, so two wrong
 // readings passed it: the clause paid on EVERY line while the type stands
@@ -26042,7 +26042,7 @@ if (on) try {
 // from 96.94 to 99.88, twelve assertions green), and the cast's own "read and
 // off" line gone silent. One comparison answers both: the same weapon with
 // the row that applies the type on its bar, and with that row taken off it.
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { illegalReason } = await import('../src/loadout.mjs');
   const types = new Map(eng.cdb.lines('statusType').map((r) => [r.id, r]));
@@ -26096,7 +26096,7 @@ if (on) try {
     }
   }
   ok('a weapon in the sheet carries such a clause beside the row that applies its type', asked > 0);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a hit dealt when a status ends -------------------------------------------
 // Ram Trap's root carries a damage step its own script plays from onStop at
@@ -26106,7 +26106,7 @@ if (on) try {
 // it; and the root is crowd control, which a Boss, Miniboss or Elite never
 // wears.
 group('a hit dealt when a status ends rides the cast that applied it');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const trap = row('Bow_BigGame_Skill2');
@@ -26164,11 +26164,11 @@ if (on) try {
   ok('...each worth what the one-target hit is', Math.abs(three.end.total.damage / three.end.hits - one.end.total.damage / one.end.hits) < 1e-6,
     `${one.end.total.damage / one.end.hits} vs ${three.end.total.damage / three.end.hits}`);
   ok('...and the line says whose reach it takes', three.end.why.includes(applier) && /every target/.test(three.end.why), three.end.why);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- unit inheritance ------------------------------------------------------
 group('a unit inherits from every parent, not the first');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine();
   const intent = engine.combat.armourIntent;
 
@@ -26268,11 +26268,11 @@ if (on) try {
       return (i.phys === null || (i.phys >= 0 && i.phys < 1))
         && (i.mag === null || (i.mag >= 0 && i.mag < 1));
     }));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the patch-day pipeline -------------------------------------------------
 group('drift: the patch-day pipeline');
-if (on) try {
+if (on) await (async () => { try {
   // CITATIONS ARE A GATE, not documentation. Every citation - in src/, the
   // commands, the tools, the UI server, the living docs and this file's own
   // comments: the roots `bench update` scans, so the gate and the command
@@ -26622,7 +26622,7 @@ if (on) try {
     const kinds = addedItemsByKind(real, cdb2);
     ok('added items group by rarity and type', kinds.length >= 1 && kinds.reduce((n, k) => n + k.ids.length, 0) === 2, JSON.stringify(kinds));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: what a cited function IS ------------------------------------------
 // A findex says where a function sits. It cannot say whether the function under
@@ -26630,7 +26630,7 @@ if (on) try {
 // client shipped 202 server-side bodies as a bare `throw "!isServer"`, five of
 // them cited, every one reported as MOVED and free to re-anchor.
 group('drift: a cited function is opened, not just located');
-if (on) try {
+if (on) await (async () => { try {
   // On the live boot, by name. The op counts are read off the disassembly:
   //   fn ent.Unit.applyDamage: GetGlobal "!isServer" / haxe.$Exception.thrown / Throw   (3 ops)
   //   fn ent.GameObject.addStatus: a default-argument preamble, then the same three
@@ -26804,7 +26804,7 @@ if (on) try {
     done.written.length === 1 && after?.state === 'OK' && after.cached === 905 && after.body === 'CHANGED', JSON.stringify(after));
   ok('...and a second plan has nothing left to rewrite', drift.planReanchor(B2, dir, { known: stored }).edits.length === 0);
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The October wave cited 68 functions after the last --accept, and the build
 // that accepted the table is gone: their bodies were never recorded, and can
@@ -26815,7 +26815,7 @@ if (on) try {
 // earned. A body never recorded is owed a re-read on another build, as a
 // CHANGED one is, and never counts as the same.
 group('drift: a citation written after the last --accept is unread on another build - listed, flagged in a re-anchor, and holding --accept');
-if (on) try {
+if (on) await (async () => { try {
   // Two functions on a synthetic bytecode: `base` moves them, `k` changes a
   // constant in the second one's body.
   const mk = ({ base = 100, k = 7 } = {}) => {
@@ -26860,11 +26860,11 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 // ...and as the command prints it: a sandbox whose stored table holds bodies
 // and lacks one of the citations the source makes, recorded on another boot
 // than this one; and the same table with no body hash in it at all.
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const committed = drift.loadFingerprint(repoRoot);
@@ -26899,7 +26899,7 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The UNREAD list was one line per citation as written, while the refusal, the
 // gate and a re-read all count functions: a function cited under two
@@ -26908,7 +26908,7 @@ if (on) try {
 // another boot and lacking every record of one function the source cites
 // under two spellings or more.
 group('drift: the UNREAD list names each function never recorded once, with every citation of it as written - as the refusal counts them');
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-fn-'));
@@ -26944,7 +26944,7 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // That refusal had no way out. The table was recorded on a build nobody has a
 // copy of any more, so every build after it is "another build", no flag
@@ -26955,7 +26955,7 @@ if (on) try {
 // every later report naming each function as owed a re-read - the same body
 // since is never counted as "same as accepted" - until it is cited nowhere.
 group('drift: a citation never recorded is taken into an acceptance only on the record, and every later report names it until it is cited nowhere');
-if (on) try {
+if (on) await (async () => { try {
   const mk = ({ base = 100, k = 7 } = {}) => {
     const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
     const fn = (findex, ops) => ({ findex, type: 2, regs: [1], ops });
@@ -27028,12 +27028,12 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 // ...and as the command does it, on a copy of the tree whose stored table is
 // this install's own, lacking one citation the source makes and recorded on
 // another boot: the plain --accept is refused and writes nothing, the flag
 // takes it in and writes the list, and every report after names it.
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const parent = mkdtempSync(join(tmpdir(), 'bench-update-taken-'));
@@ -27085,7 +27085,7 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // Nothing could settle that list: an entry stayed owed for as long as its
 // function was cited, every acceptance carried it with its first date, and a
@@ -27094,7 +27094,7 @@ if (on) try {
 // a body it has since moved on from is about another body, and with no
 // bytecode no body is known.
 group('drift: a function taken in unread is settled by a re-read recorded for the body it has now, and the next acceptance drops it');
-if (on) try {
+if (on) await (async () => { try {
   const mk = ({ base = 100, k = 7 } = {}) => {
     const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
     const fn = (findex, ops) => ({ findex, type: 2, regs: [1], ops });
@@ -27135,7 +27135,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The list was read back by the function's name alone, and a MISSING citation
 // carries none: when a patch renamed or removed a function taken in unread,
@@ -27143,7 +27143,7 @@ if (on) try {
 // nowhere any more", the gap asked for a rewrite, and the next acceptance
 // dropped the one record that nobody had read it.
 group('drift: a function taken in unread whose name a patch removes or gives to another stays owed while its sentence stands, and is said to be where its name went');
-if (on) try {
+if (on) await (async () => { try {
   const mk = ({ base = 100, k = 7, names = ['x.Unit.guarded', 'x.Unit.computeDamage'] } = {}) => {
     const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
     const fn = (findex, ops) => ({ findex, type: 2, regs: [1], ops });
@@ -27182,11 +27182,11 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 // ...and as the command prints it: a copy of the tree whose stored fingerprint
 // is this install's own and lists one function taken in unread, cited in a
 // file of the copy by a name no function of this build has.
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-lost-'));
@@ -27209,7 +27209,7 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The list holds each citation as written at the acceptance, and a
 // --reanchor --write before the next acceptance rewrites its number - and, a
@@ -27218,7 +27218,7 @@ if (on) try {
 // patch then took away was GONE: "cited nowhere any more", and the next
 // --accept dropped it while its sentence still stood.
 group('drift: a function taken in unread stays owed when a re-anchor rewrote its citation after the acceptance and a later patch took its name away');
-if (on) try {
+if (on) await (async () => { try {
   const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
   const mk = (fns) => {
     const functions = fns.map(([findex], i) => ({ findex, type: 2, regs: [1], ops: [{ op: 'Int', args: [0, i] }, { op: 'Ret', args: [0] }] }));
@@ -27295,7 +27295,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A sentence rewritten for the function that took the name, under the
 // spelling it had, is the very text a re-anchor writes there, so the entry
@@ -27305,7 +27305,7 @@ if (on) try {
 // under the other function's citation. The entry names the spelling that
 // closes it now, and the report says it.
 group('drift: a function taken in unread whose citation resolves to another function now names the spelling that closes it, and is never said to be still cited');
-if (on) try {
+if (on) await (async () => { try {
   const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
   // A body by the function's name, so one that only moved reads SAME.
   const mk = (fns) => {
@@ -27373,12 +27373,12 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 // ...and as the command prints it: a copy of the tree whose stored fingerprint
 // is this install's own and lists one function taken in unread whose class no
 // build has, cited in a file of the copy by the bare name of a function this
 // build has, at its number.
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const code = readHlb(requireBoot([]));
@@ -27413,7 +27413,7 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A function taken in unread cited under two spellings, one of which a patch
 // leaves resolving nowhere and the other on the function that took the bare
@@ -27421,7 +27421,7 @@ if (on) try {
 // that writing the second under the closing spelling closed the entry - which
 // it does not, while the first still stands.
 group('drift: a function taken in unread with one citation resolving nowhere and one resolving to another function is promised to close only once both are rewritten');
-if (on) try {
+if (on) await (async () => { try {
   const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
   // A body by the function's name, so one that only moved reads SAME.
   const mk = (fns) => {
@@ -27463,12 +27463,12 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 // ...and as the command prints it: a copy of the tree whose stored fingerprint
 // is this install's own and lists one function taken in unread whose class no
 // build has, cited in a file of the copy by the bare name of a function this
 // build has, at its number, and by its own full name.
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const code = readHlb(requireBoot([]));
@@ -27505,7 +27505,7 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A --reanchor --write between the acceptance and the patch leaves a bare
 // citation the table holds no record of. A patch that then takes the
@@ -27516,7 +27516,7 @@ if (on) try {
 // dropped it: an owed re-read gone by a mechanical rewrite of a sentence
 // nobody re-read. Such a citation is now a person's to place.
 group('drift: a re-anchor never rewrites a citation of a function taken in unread that resolves to another function now - a person is asked, and the entry stays owed');
-if (on) try {
+if (on) await (async () => { try {
   const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
   // A body by the function's name, so one that only moved reads SAME.
   const mk = (fns) => {
@@ -27592,12 +27592,12 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 // ...and as the command plans and writes it: a copy of the tree whose stored
 // fingerprint is this install's own and lists one function taken in unread
 // whose class no build has, cited in a file of the copy under the name of a
 // function this build has, at a number it does not have.
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const code = readHlb(requireBoot([]));
@@ -27633,14 +27633,14 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // Only `bench update` knew of the list. A re-anchor of one of its citations
 // on a body that reads SAME was an edit like any other, and the stamp - all a
 // download carries of the acceptance - said nothing of it, so a released copy
 // could not say its model was accepted with formulas owed a re-read.
 group('drift: a re-anchor of a function taken in unread says so, and the stamp counts the list so a copy without the fingerprint can say it');
-if (on) try {
+if (on) await (async () => { try {
   const mk = ({ base = 100, k = 7 } = {}) => {
     const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
     const fn = (findex, ops) => ({ findex, type: 2, regs: [1], ops });
@@ -27677,12 +27677,12 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 // ...and as the command prints them: on a copy of the tree whose stored
 // fingerprint is this install's own and lists one function taken in unread,
 // which a file of the copy cites at a number it does not have; and the same
 // copy with the stamp alone, as a download carries it.
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-reanchor-'));
@@ -27718,14 +27718,14 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: citations as they are written ------------------------------------
 // The scanner only knew `name@N`. Twenty-odd living citations were spelled
 // some other way and were never checked; three of the four "the cited
 // function no longer exists" were about the spelling, not the game.
 group('drift: citations as they are written');
-if (on) try {
+if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-grammar-'));
   writeFileSync(join(dir, 'x.mjs'), [
     '// `ent.Unit.frob`, findex 3000 and `frob` (@3001) and `frob`@3002 and a.B.frob (findex 3003)',
@@ -27953,7 +27953,7 @@ if (on) try {
   ok('...and on an unchanged build its number is taken at its word, the twins reported - not refused on the build that recorded it',
     same?.state === 'OK' && same.twins?.join() === [k2, c1.at.lone].join(), JSON.stringify(same));
   rmSync(cdir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the walk reaches every folder ------------------------------------
 // The citation scanner and the work list read a root's top-level .mjs files
@@ -27962,7 +27962,7 @@ if (on) try {
 // of the work list, without a word. ui/dist, on the other side, holds a
 // packaged copy of the whole tree and must stay out.
 group('drift: the walk reaches every folder of a root, and nothing that is not source');
-if (on) try {
+if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-walk-'));
   const put = (rel, text) => { mkdirSync(join(dir, rel, '..'), { recursive: true }); writeFileSync(join(dir, rel), text); };
   put('top.mjs', '// frob@3000\n');
@@ -27993,11 +27993,11 @@ if (on) try {
   const gone = w.find((x) => x.id === 'Synthetic_Walk_Row');
   ok('a removed row named in a deep folder is model work naming that line',
     gone?.needs === 'model' && gone.why.includes(`${label}/model/deep/reader.mjs:3`), JSON.stringify(gone));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: re-anchoring -----------------------------------------------------
 group('drift: re-anchoring rewrites what moved and nothing else');
-if (on) try {
+if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-reanchor-'));
   const src = join(dir, 'src'), docs = join(dir, 'docs');
   mkdirSync(src); mkdirSync(docs);
@@ -28054,14 +28054,14 @@ if (on) try {
   ok('...so one stale spelling beside a current one is simply rewritten',
     drift.planReanchor({ fnNames: new Map([[6167, 'st.skill.BaseSkill.stop'], [6093, 'z.Z.fine']]) }, [src]).edits.map((x) => x.to).join() === 'stop@6167');
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the accept gate ----------------------------------------------------
 // --accept used to refuse on a SUSPECT pick and nothing else: MOVED citations
 // went into the table with the new findex while the source still stated the
 // old one, MISSING ones were silently dropped.
 group('drift: --accept is a gate, and says what it would record');
-if (on) try {
+if (on) await (async () => { try {
   const rep = (over) => [{ name: 'a', cached: 1, state: 'OK', in: ['src/x.mjs'] }, ...over];
   const g = (over, opts) => drift.acceptGate({ report: rep(over), ...opts });
   ok('a clean report is accepted', g([]).ok === true && g([]).stale.length === 0);
@@ -28120,7 +28120,7 @@ if (on) try {
   ok('bench update --accept --against is refused by the command, with nothing written',
     run.status === 1 && /Not accepted/.test(run.stdout) && (existsSync(fpPath) ? readFileSync(fpPath, 'utf8') : null) === was,
     `exit ${run.status}: ${String(run.stdout).slice(0, 200)}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // An unreadable bytecode was refused and unreadable level files were not: on
 // an install whose level archives the reader cannot open, --accept wrote a
@@ -28129,7 +28129,7 @@ if (on) try {
 // against nothing - a Heroic that opened in between was never listed, and the
 // release gate stopped comparing level files.
 group('drift: --accept is refused while this install\'s level files cannot be read and the accepted build\'s were');
-if (on) try {
+if (on) await (async () => { try {
   const rec = buildFingerprint(cdb).prefabs;
   const lost = { read: false, why: 'res.levels.pak could not be opened (not a PAK archive)' };
   const g = (was, now) => drift.acceptGate({ report: [], levels: { was, now } });
@@ -28166,7 +28166,7 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the work list routes by what a row IS -----------------------------
 // The October 2026 report sent foe skills to "a dummy session on class
@@ -28176,7 +28176,7 @@ if (on) try {
 // one class, one weapon, one infusion pattern with a summon, one faction
 // reward, one boss, one merchant.
 group('drift: the work list routes by what a row is');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr) => ({ name, typeStr });
   const sheet = (name, columns, lines = []) => ({ name, columns, lines });
   const world = ({ flags = '10:NoStack,Equippable,AllowShield', swordFlags = 5, strengthFlags = 1, bonus = 30 } = {}) => new Cdb({
@@ -28576,11 +28576,11 @@ if (on) try {
       diffFingerprints(drift.fingerprintAgainst(w0, { at: 'accepted' }, 'x'), now).code.unknown === true
         && diffFingerprints(drift.fingerprintAgainst(w0, null, 'x'), now).code.unknown === true);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: what --accept will record ------------------------------------------
 group('drift: the fingerprint records what the next patch needs');
-if (on) try {
+if (on) await (async () => { try {
   const code = readHlb(requireBoot([]));
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const roots = citationRoots(repoRoot);
@@ -28659,7 +28659,7 @@ if (on) try {
       && keptSheets.every((n) => SHEETS.includes(n.split('@')[0])) && [...cdb.sheets.keys()].some((n) => !back.sheets.has(n)),
     `${anyRarity}: ${JSON.stringify(drift.rowDiff(back, cdb, 'rarity', anyRarity))}; kept ${keptSheets.filter((n) => !SHEETS.includes(n.split('@')[0])).join(',')}`);
   rmSync(tmp, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the level files are in the fingerprint ----------------------------
 // Build 25959898 put the Heroic of two dungeons to Release in the level files,
@@ -28668,7 +28668,7 @@ if (on) try {
 // level files, nor of the enum their gates are written in. The record is held
 // against the reader's own read of this install, then moved by hand.
 group('drift: the fingerprint records the level files, and a gate that moves there is a work item');
-if (on) try {
+if (on) await (async () => { try {
   const { readPrefabRows, readCodeLiterals, releaseStatusOpens } = await import('../src/sources.mjs');
   const fp = buildFingerprint(cdb);
   const rec = fp.prefabs;
@@ -28821,12 +28821,12 @@ if (on) try {
   ok('under --against a bare data.cdb is diffed against the committed record of the level files, and the report says whose it is',
     ag.prefabs === fp.prefabs && ag.prefabsSince === '2026-10-17T00:00:00.000Z' && diffFingerprints(ag, fp).prefabs.since === ag.prefabsSince
       && /accepted build's level files of 2026-10-17/.test(workList(diffFingerprints({ ...ag, prefabs: before.prefabs }, fp), cdb, {}).find((x) => x.kind === 'prefab-gate-moved')?.why ?? ''));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 // ...and what `bench update` prints of it, run as a command: a sandbox holding
 // src/ and bin/ and a fingerprint whose record of the level files is this
 // install's with one Heroic set back to a shut status - the record the build
 // before the hotfix left - and then no record at all, under --against.
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const { releaseStatusOpens } = await import('../src/sources.mjs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -28865,7 +28865,7 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A Heroic declared shut where none was declared read "nothing the search
 // offers changes: shut before and after" - while the reader withholds what
@@ -28875,7 +28875,7 @@ if (on) try {
 // dungeons, so a dungeon renamed read as a Heroic declared where none was.
 // Each side's record now keeps its own links (prefabRecord `heroic`).
 group('drift: a Heroic declared, dropped or renamed in the level files is judged by each side\'s own links of a boss to its dungeons, as the reader judges it');
-if (on) try {
+if (on) await (async () => { try {
   const { readPrefabRows, readCodeLiterals, releaseStatusOpens, buildSources } = await import('../src/sources.mjs');
   const fp = buildFingerprint(cdb);
   const rec = fp.prefabs;
@@ -28982,7 +28982,7 @@ if (on) try {
     [loneAdded, loneGone].every((x) => /nothing the search offers changes: no unit whose drops the reader gates by a Heroic stands in it, before or after/.test(x?.why ?? ''))
       && /what the search offers may change: .*its bosses cannot be named .*keeps no links of a boss to its dungeons/.test(blind?.why ?? ''),
     `${loneAdded?.why}\n${loneGone?.why}\n${blind?.why}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // ...and where the record of the build before keeps no links at all, the old
 // side was still judged on this install's: a shut Heroic renamed with its
@@ -28991,7 +28991,7 @@ if (on) try {
 // sides. What a boss is now is known; what it was is only what this install's
 // links make of it, and the search MAY change.
 group('drift: a Heroic judged on a record that keeps no links says what its bosses are now, and that the search may change - never that it changes');
-if (on) try {
+if (on) await (async () => { try {
   const { releaseStatusOpens } = await import('../src/sources.mjs');
   const fp = buildFingerprint(cdb);
   const rec = fp.prefabs;
@@ -29026,7 +29026,7 @@ if (on) try {
   ok('...and a Heroic opened against such a record says the same, never that the status check opens it for its bosses',
     new RegExp(`what the search offers may change: .*${esc(bossName)}: open now - what it drops on Heroic is offered at the level cap; by this install's links it was shut before`).test(opened?.why ?? '')
       && !never.test(opened.why), opened?.why);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // ...but a record keeps no links for another reason too: a status the reader
 // has no rule for, anywhere in the level files, keeps them from being judged
@@ -29035,7 +29035,7 @@ if (on) try {
 // against it changes the search for certain - and the record lacks links
 // because nothing was judged, not because it is older.
 group('drift: a Heroic gate moving against a side whose level files were not judged says what changes for certain, and blames no older record');
-if (on) try {
+if (on) await (async () => { try {
   const { releaseStatusOpens } = await import('../src/sources.mjs');
   const fp = buildFingerprint(cdb);
   const rec = fp.prefabs;
@@ -29074,7 +29074,7 @@ if (on) try {
   ok('...and one on a dungeon no such unit stands in changes nothing, said without links it does not have',
     /nothing the search offers changes: no unit whose drops the reader gates by a Heroic stands in it now, and before, a status the reader had no rule for kept the level files from being judged/.test(loneAdded?.why ?? '')
       && !blames.test(loneAdded.why) && !/before or after/.test(loneAdded.why), loneAdded?.why);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The levels line named each gate that moved and only counted the merchants'
 // lists and the levels, whose items sort after the schema's in the work list
@@ -29083,7 +29083,7 @@ if (on) try {
 // printed anywhere. Run as a command, on a sandbox whose stored fingerprint is this
 // install's with 25 schema columns, one merchant's list and one level set back.
 group('drift: bench update names every merchant\'s list and level that moved in the level files, whatever the work list cuts off');
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const parent = mkdtempSync(join(tmpdir(), 'bench-update-names-'));
@@ -29116,7 +29116,7 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A merchant's list that moved was said to be "each a source the search
 // counts" whatever the merchant's own gate: the thirteen "Major Update Preview
@@ -29125,7 +29125,7 @@ if (on) try {
 // dead), and the work list called all 444 of them sources beside the item
 // that said the same row was shut.
 group('drift: a merchant\'s list that moves in the level files is judged by the merchant\'s own release gate');
-if (on) try {
+if (on) await (async () => { try {
   const { releaseStatusOpens, buildSources } = await import('../src/sources.mjs');
   const fp = buildFingerprint(cdb);
   const rec = fp.prefabs;
@@ -29170,13 +29170,13 @@ if (on) try {
     /a shop line is a source the search counts, where a level places the merchant/.test(oc?.why ?? '')
       && /has no rule for: a single one stops the whole level-file read/.test(uc?.why ?? '') && !/is a source the search counts/.test(uc.why),
     `${oc?.why}\n${uc?.why}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A merchant removed while ANOTHER row of the level files then stated a status
 // the reader has no rule for was said to have had "its status" unjudged - of a
 // merchant whose own row stated an open status, or none at all.
 group('drift: a merchant removed is said to have had its own status unjudged only where that status is the one the reader has no rule for');
-if (on) try {
+if (on) await (async () => { try {
   const { releaseStatusOpens } = await import('../src/sources.mjs');
   const fp = buildFingerprint(cdb);
   const rec = fp.prefabs;
@@ -29198,7 +29198,7 @@ if (on) try {
       && !/its status was|its releaseStatus was/.test(a), a);
   ok('...and its own, when that is the one, is named as its own',
     /its releaseStatus was Synthetic_Status, a status the reader had no rule for, so nothing in the level files was judged then/.test(b), b);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The accepted build's level files were never recorded (the fingerprint
 // predates the record) and that build is gone, so they can never be read on
@@ -29208,7 +29208,7 @@ if (on) try {
 // it is - a warning on the levels line, and an item every report lists until
 // an acceptance records this build's - with the one way to see across it.
 group('drift: level files the stored fingerprint never recorded are said, on another build, to be what this report cannot list');
-if (on) try {
+if (on) await (async () => { try {
   const fp = buildFingerprint(cdb);
   const kinds = (w) => w.filter((x) => x.kind === 'prefabs-unrecorded');
   const never = kinds(workList(diffFingerprints({ ...fp, prefabs: undefined, cdbSha: 'another-build' }, fp), cdb, {}));
@@ -29244,7 +29244,7 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The record wrote a template that holds a row into the bucket of the level
 // placing it, one hop up - and a hop through a template that holds no row
@@ -29254,7 +29254,7 @@ if (on) try {
 // this install's own read: one of its templates, whose rows name a loot table
 // and which levels place directly, nested in a wrapper that holds no row.
 group('drift: the level record follows a template through any chain of templates, as the reader places it');
-if (on) try {
+if (on) await (async () => { try {
   const { readPrefabRows, readCodeLiterals, prefabRecord, buildSources } = await import('../src/sources.mjs');
   const game = cdb.meta.game;
   const named = readCodeLiterals(game, { lootTable: new Set(cdb.byId('lootTable').keys()), item: new Set(cdb.byId('item').keys()) }).paks;
@@ -29299,14 +29299,14 @@ if (on) try {
       return drift.levelsShaOf(a) !== drift.levelsShaOf(b);
     } finally { p.placedBy.set(t, direct.get(t)); }
   })());
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the capture line reads evidence -------------------------------------
 // It used to read the fourth byte of the loader's .hl and conclude: on the
 // first October 2026 launch a v4 loader and probe loaded on the v6 boot, and
 // the line said they could not run.
 group('drift: the capture line is composed from what the install recorded');
-if (on) try {
+if (on) await (async () => { try {
   const T0 = new Date('2026-10-08T09:21:26.000Z');
   const HOUR = 3600e3;
   const NEW_LOG = [
@@ -29402,7 +29402,7 @@ if (on) try {
   const bare = mkdtempSync(join(tmpdir(), 'bench-capture-'));
   ok('an install with no hlx/ says the in-game half is not deployed', captureChain(bare, 6).present === false && drift.captureLine(captureChain(bare, 6)).level === 'dim');
   rmSync(bare, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a build is recorded over several launches --------------------------
 // The capture line counted what follows the LAST session row, and a log holds
@@ -29414,7 +29414,7 @@ if (on) try {
 // the same file. Every session recorded on this boot is counted now, walked
 // back from the last row until one names another file.
 group('drift: the capture line counts every session recorded on this boot, back to the first that names another');
-if (on) try {
+if (on) await (async () => { try {
   const T0 = new Date('2026-10-08T09:21:26.000Z');
   const LOG = [
     "[hlx-boot] reflection_init_constructor_table: parsed 'X\\hlboot.dat' and scanned in 47ms - 48047/48047 function(s) scanned (0 faulted)",
@@ -29496,7 +29496,7 @@ if (on) try {
   } finally {
     for (const dir of made) rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: what ships, and the release gate -------------------------------------
 // model/ was in neither the zip nor the exe, so `acceptedBuild` answered null
@@ -29505,7 +29505,7 @@ if (on) try {
 // a runner that owns no game: the suite was skipped there, out loud, and the
 // release went on.
 group('drift: the accepted build ships, and a release needs a suite that passed on this tree');
-if (on) try {
+if (on) await (async () => { try {
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const tmp = mkdtempSync(join(tmpdir(), 'bench-stamp-'));
   ok('with neither a stamp nor a fingerprint there is no accepted build', acceptedBuild(tmp, { cdbSha: 'a', bootSha: 'b' }) === null);
@@ -29569,7 +29569,7 @@ if (on) try {
   const run = spawnSync(process.execPath, [join(repoRoot, 'tools', 'release.mjs'), '--check'], { encoding: 'utf8' });
   ok('tools/release.mjs --check answers what the gate answers for this tree, and says why',
     (run.status === 0) === here.ok && run.stderr.includes(here.reason.slice(0, 40)), `exit ${run.status}, gate ${here.ok}: ${String(run.stderr).slice(0, 300)}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The tree hash left ui/web out, and the suite drives the Send dialog's code
 // there (ui/lib/check-exchange.mjs reads ui/web/components/exchange.js): a
@@ -29581,7 +29581,7 @@ if (on) try {
 // which only the exe's packaging list ships) are not in it: the suite runs
 // none of them.
 group('drift: the suite stamp\'s tree holds every .mjs, .cjs, .js and .html file the zip ships, the page the suite drives among them, and the exe\'s packaging list');
-if (on) try {
+if (on) await (async () => { try {
   const { statSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const tree = (files) => {
@@ -29614,7 +29614,7 @@ if (on) try {
   const missed = code.filter((p) => tree({ ...base, [probe(p)]: 'a\n' }) === tree({ ...base, [probe(p)]: 'b\n' }));
   ok(`every shipped entry that holds a .mjs, .cjs, .js or .html file is in the tree (${code.length}: ${code.join(', ')})`,
     code.length >= 5 && code.includes('ui/web') && missed.length === 0, `not in it: ${missed.join(', ')}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The fingerprint records the level files (a release gate, a merchant's list,
 // each level's hash - sources.mjs prefabRecord), and the stamp, the release
@@ -29623,7 +29623,7 @@ if (on) try {
 // nothing else. And tools/hook-coverage.mjs judged a hook read against six
 // files named in it, which the reader added since (infusion.mjs) was not.
 group('drift: the stamp and the release gate follow the level files, and hook coverage follows the modules that read the scripts');
-if (on) try {
+if (on) await (async () => { try {
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const tmp = mkdtempSync(join(tmpdir(), 'bench-levels-'));
   // A record of the recipe this code writes (sources.mjs PREFAB_RECIPE): one
@@ -29689,7 +29689,7 @@ if (on) try {
   ok('tools/hook-coverage.mjs judges a hook read against those modules, and names them',
     hc.status === 0 && new RegExp(`named in a script reader:\\s+${named}\\b`).test(hc.stdout) && hc.stdout.includes('src/infusion.mjs'),
     `exit ${hc.status}: ${String(hc.stdout).split('\n').filter((x) => /named|readers/.test(x)).join(' | ')}${hc.stderr}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A stamp that holds no hash of the level files - the committed accepted
 // stamp holds none, and neither does a suite stamp written where the
@@ -29698,7 +29698,7 @@ if (on) try {
 // certainty a download no longer states. It stays open, and says what it
 // compared.
 group('drift: the release gate says which of the accepted build\'s files the suite\'s stamp was compared with, and never "the accepted game build" alone when one was not');
-if (on) try {
+if (on) await (async () => { try {
   const accepted = { at: '2026-10-17', cdbSha: 'aaa', bootSha: 'bbb', levelsSha: 'lll' };
   const stamp = { at: '2026-11-27T01:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', levelsSha: 'lll', tree: 'T1', passed: 10 };
   const gate = (s, a) => drift.suiteGate({ stamp: { ...stamp, ...s }, tree: 'T1', accepted: { ...accepted, ...a } });
@@ -29719,7 +29719,7 @@ if (on) try {
   const bootOnly = gate({ bootSha: null }, {});
   ok('...and hlboot.dat alone uncompared, the level files compared',
     bootOnly.ok === true && new RegExp(`^${head}'s data\\.cdb and level files; hlboot\\.dat was not compared \\(the suite's stamp holds no hash of it\\), so a patch that ships only a new hlboot\\.dat cannot be told here$`).test(bootOnly.reason), bootOnly.reason);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The level files' hash is taken over the record prefabRecord writes, not over
 // the archives: a change to what it writes moved the hash on an install that
@@ -29729,7 +29729,7 @@ if (on) try {
 // says which recipe wrote it now (sources.mjs PREFAB_RECIPE), and a record of
 // another recipe is a gap to record again, with that reason.
 group('drift: a level-file record another recipe wrote is a gap to record again, never a patch');
-if (on) try {
+if (on) await (async () => { try {
   const { PREFAB_RECIPE } = await import('../src/sources.mjs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const fp = buildFingerprint(cdb);
@@ -29805,7 +29805,7 @@ if (on) try {
   if (committed?.prefabs?.read && committed.cdbSha === cdb.meta.cdbSha && committed.bootSha === cdb.meta.bootSha && drift.recipeOf(committed.prefabs) === PREFAB_RECIPE) {
     ok('on the accepted build the committed record of the level files is the one this code reads', drift.levelsShaOf(committed.prefabs) === drift.installLevelsSha(cdb));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A record of another recipe is not diffed, and on the same data.cdb and
 // hlboot.dat that made the whole diff "the same": `bench update` said "No
@@ -29816,7 +29816,7 @@ if (on) try {
 // own with its level record written by recipe 1 and one level's hash moved;
 // on the same fingerprint as written now; and on a download's stamp alone.
 group('drift: a level-file record of another recipe on the same data.cdb and hlboot.dat is said to leave the level files uncompared, never "No drift" alone');
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const parent = mkdtempSync(join(tmpdir(), 'bench-update-recipe-'));
@@ -29854,7 +29854,7 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // Not knowing whether the level files match (levelsSame null: a record of
 // another recipe) is not their differing. A sentence that names what differs
@@ -29862,7 +29862,7 @@ if (on) try {
 // an install whose data.cdb moved and whose stamp is of another recipe was
 // told its level files differ too, which nobody knows.
 group('drift: what differs from the accepted build is named part by part, and level files of another recipe are said to be uncompared, never to differ');
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const here = buildFingerprint(cdb);
@@ -29892,7 +29892,7 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A stamp that holds no record of the level files - the committed one, of an
 // acceptance made before they were recorded, is such a stamp - was read as one
@@ -29900,7 +29900,7 @@ if (on) try {
 // "The same build", and would have gone on saying it after a patch that
 // shipped only the level archives.
 group('drift: a stamp that holds no record of the level files leaves them uncompared, and a download on its data.cdb and hlboot.dat never says "The same build"');
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const here = buildFingerprint(cdb);
@@ -29939,7 +29939,7 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The other way round: the stamp holds a record of the level files and this
 // install's cannot be read. installLevelsSha gave null for "not asked" and
@@ -29948,7 +29948,7 @@ if (on) try {
 // said "The same build" - and would have after a patch that shipped only
 // them.
 group('drift: a download whose install\'s level files cannot be read says so, and never "The same build"');
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const here = buildFingerprint(cdb);
@@ -30001,7 +30001,7 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- release: what a bump writes into the changelog ----------------------------
 // A patch|minor|major bump inserted its section above the first `## `
@@ -30013,7 +30013,7 @@ if (on) try {
 // and the warning goes into the entry). Nothing outside the sandbox is read
 // or written, no git state either.
 group('release: a bump releases the changelog\'s Unreleased section, and none releases what is already written');
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync, statSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const src = readFileSync(join(repoRoot, 'tools', 'release.mjs'), 'utf8');
@@ -30105,11 +30105,11 @@ if (on) try {
   } finally {
     for (const p of made) rmSync(p, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- reading the capture ---------------------------------------------------
 group('capture: the probe log');
-if (on) try {
+if (on) await (async () => { try {
   // Targets carry an instance suffix and sources do not, so the same function
   // has to be safe on both columns.
   ok('a target archetype drops its instance uid',
@@ -30218,7 +30218,7 @@ if (on) try {
 
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- which log, and which build ---------------------------------------------
 // A log is evidence about the build it was recorded on, and only that one.
@@ -30228,7 +30228,7 @@ if (on) try {
 // file (or saying plainly that there is none yet), telling which build a
 // window belongs to, and reading the level its targets stood at.
 group('capture: which log, and which build');
-if (on) try {
+if (on) await (async () => { try {
   const {
     captureEra, parseSession, resolveCapture, listCaptures, bootFacts, streamCapture, CAPTURE_LOG,
   } = await import('../src/capture.mjs');
@@ -30374,7 +30374,7 @@ if (on) try {
 
   rmSync(dir, { recursive: true, force: true });
   rmSync(game, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the tools that read a capture say which build it is of -----------------
 // `bench verify` opens every ledger with the build its window was recorded on;
@@ -30382,7 +30382,7 @@ if (on) try {
 // said nothing of it, so a capture of the old build was weighed against the
 // new build's rows and scripts without a word.
 group('capture: the timing audit and the hook coverage say which build their capture is of');
-if (on) try {
+if (on) await (async () => { try {
   const { bootFacts } = await import('../src/capture.mjs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const game = cdb.meta.game;
@@ -30412,7 +30412,7 @@ if (on) try {
     ok(`${tool}: a capture that is not there is said so the way verify says it`, c.status === 2 && /no capture at .*nope\.csv/.test(c.stderr), `exit ${c.status}: ${c.stderr}`);
   }
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A combat log names its build by the hash of the hlboot.dat it was written on
 // (its session row's `build`), never by a file on this machine, and `bench
@@ -30424,7 +30424,7 @@ if (on) try {
 // carries a log's session row - a file nothing writes: its hash path waits
 // for the day the audit reads a combat log.
 group('capture: the timing audit and the hook coverage hold a session row that names its build by hash to the installed hlboot.dat - a combat log\'s, and the audit\'s in a probe-shaped file');
-if (on) try {
+if (on) await (async () => { try {
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const game = cdb.meta.game;
   const sha = String(cdb.meta.bootSha ?? '');
@@ -30448,7 +30448,7 @@ if (on) try {
   ok('hook-coverage.mjs: a combat log whose header names the installed hlboot.dat is said to be this build\'s',
     b.status === 0 && said.test(b.stdout) && !/not hashed here/.test(b.stdout), `exit ${b.status}: ${String(b.stdout).slice(0, 400)}${b.stderr}`);
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- whose figures the RATE entry quotes -----------------------------------------
 // The audit's RATE entry quoted the Rogue's rate against the 2026-10-13 rows
@@ -30461,7 +30461,7 @@ if (on) try {
 // (The count itself - sixteen processes over the player's own capture - is
 // not run here; this holds its pieces and the record it leaves.)
 group('capture: the RATE entry says whose count it quotes, and the record names the tree and install it was counted on');
-if (on) try {
+if (on) await (async () => { try {
   const rr = await import('../src/rate-record.mjs');
   const tool = await import('../tools/rate-ledger.mjs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -30540,7 +30540,7 @@ if (on) try {
   let bad = null;
   try { tool.parseRow('skill-A=3'); } catch (e) { bad = e.message; }
   ok('...and a --row that is not <sheet>:<id>.<column>=<value> is refused', /expected <sheet>:<id>\.<column>=<value>/.test(bad ?? ''), bad);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The record quoted verify's sentence for the rows' build word for word -
 // "and the installed one is 14797138 bytes written 2026-10-15" - and the
@@ -30549,7 +30549,7 @@ if (on) try {
 // install of an earlier build, on every install after a patch. It is the counting
 // machine's, on the day of the count, and is said as that.
 group('capture: the RATE entry tells the rows\' build as the count judged it, never as a fact about the install in hand');
-if (on) try {
+if (on) await (async () => { try {
   const rr = await import('../src/rate-record.mjs');
   const figures = { model: 530.11, capture: 505.688, delta: 0.04829, perHit: -0.03784, count: 0.08952, steps: { max: 0.12243, min: -0.05497 } };
   const entry = { what: 'RATE against the capture, like for like: it reads +4.8% a second', why: 'the model\'s 530.1 against 505.7, step by step from +12.2% to -5.5%, -3.8% in size and +9.0% in number.' };
@@ -30576,7 +30576,7 @@ if (on) try {
   // And the audit as it prints, from the record the repository ships.
   const rate = createEngine({ quiet: true }).audit.find((a) => rr.RATE_ENTRY.test(a.what));
   ok('the audit\'s RATE entry, from the committed record, says nothing of what is installed now', !!rate && !/the installed one is/.test(rate.why), rate?.why.slice(rate.why.indexOf(rr.PROVENANCE)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what the importers carry ------------------------------------------------
 // A gear instance is more than its row: a weapon rolled a rarity, a piece may
@@ -30584,7 +30584,7 @@ if (on) try {
 // a rolled bonus stat and the Prismatic flag. The dump, the snapshot and a
 // questlog link each have to hand those over or say they could not.
 group('infusion and rolled rarity survive the importers');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat } = eng;
   const { toLoadout } = await import('../src/inventory.mjs');
@@ -30757,11 +30757,11 @@ if (on) try {
     ok('bench slots says which slots can carry an infusion', slotsOut.status === 0 && /INFUSION/.test(slotsOut.stdout)
       && /of \d+ rows/.test(slotsOut.stdout));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the model against the record ------------------------------------------
 group('verify: the model against the record');
-if (on) try {
+if (on) await (async () => { try {
   // A capture group as capture.mjs reports one, and a sim line as sim.mjs
   // emits one. Kept literal rather than built from the real files, because the
   // point of these is the JOIN - a test that needs a 400 MB log to run is a
@@ -30843,7 +30843,7 @@ if (on) try {
       captureGroups: [grp('A', 1, 1), grp('Other', 9, 9)],
       only: new Set(['A']),
     }).totals.missing === 0);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what a ledger is evidence OF --------------------------------------------
 // `bench verify` used to answer two questions with one flag and a third not
@@ -30853,7 +30853,7 @@ if (on) try {
 // 2026-10 build, 0 / 0 before) then read every skill low, and the patch wore
 // the costume of a formula error.
 group('verify: a ledger says which build and which target it is about');
-if (on) try {
+if (on) await (async () => { try {
   const { eraWarning, modelTarget, TARGET_HISTORY } = await import('../src/verify.mjs');
   const { bootFacts } = await import('../src/capture.mjs');
   const { dirname } = await import('node:path');
@@ -31016,7 +31016,7 @@ if (on) try {
 
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a level is not a difficulty -----------------------------------------------
 // Veteran and Heroic both make every foe at MaxLevel (ent.FoeGenerator.
@@ -31028,7 +31028,7 @@ if (on) try {
 // model-high by the ratio of the two - on a ledger whose closing paragraph
 // calls a per-hit disagreement "a formula error and nothing else".
 group('verify: a window at MaxLevel does not say Veteran from Heroic');
-if (on) try {
+if (on) await (async () => { try {
   const { modelTarget } = await import('../src/verify.mjs');
   const { bootFacts } = await import('../src/capture.mjs');
   const { dirname } = await import('node:path');
@@ -31191,7 +31191,7 @@ if (on) try {
     }
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- one piece of a capture ---------------------------------------------------
 // A capture recorded for a purpose is a run of labelled blocks, and a ledger
@@ -31201,7 +31201,7 @@ if (on) try {
 // hold the model to ONE block: the window, the build it is priced with, the
 // other players in it, and the two halves of a crit.
 group('verify: a window is given, and the build it is priced with');
-if (on) try {
+if (on) await (async () => { try {
   const { parseWindows, chooseSnapshot } = await import('../src/verify.mjs');
   const { buildDiff, snapshotAt, isPlayerHandle } = await import('../src/capture.mjs');
 
@@ -31347,7 +31347,7 @@ if (on) try {
     ok('the snapshot pass counts the press rows it walked past', s.pressRows === 1, String(s.pressRows));
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the two halves of a crit ---------------------------------------------------
 // A window of three presses is two crits and a miss, and its mean says more
@@ -31356,7 +31356,7 @@ if (on) try {
 // row, and the join compares like with like. And a hero's hit is logged as the
 // CEILING of the formula's float, which the join allows for.
 group('verify: ordinary and critical hits are compared apart');
-if (on) try {
+if (on) await (async () => { try {
   const { INTEGER_STREAM } = await import('../src/verify.mjs');
   const grp = (key, hits, total, extra = {}) => ({
     key, hits, total, mean: total / hits, critRate: 0, p05: null, p50: null, p95: null,
@@ -31451,7 +31451,7 @@ if (on) try {
     const rolled = createEngine({ quiet: true, fight: { count: 3 } }).evaluate(l, { rank: 3, target: engine.combat.foe('none', 25) });
     ok('a fight that ROLLS its crits hands over no decomposition', rolled.throughput.lines.every((x) => !x.split));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- one skill id, two hits -------------------------------------------------------
 // A status's tick and the step its re-application plays are logged under the
@@ -31460,7 +31460,7 @@ if (on) try {
 // first). Folded into one row, the per-hit is the mix of how many of each
 // landed in the window.
 group('verify: a skill the capture logs under two affinities is compared affinity by affinity');
-if (on) try {
+if (on) await (async () => { try {
   const sub = (key, hits, total) => ({
     key, hits, total, mean: total / hits, critRate: 0, p05: null, p50: null, p95: null, meanGapMs: null, integrality: 0.2,
     nonCrit: { hits, mean: total / hits, min: total / hits, max: total / hits }, crit: null,
@@ -31553,7 +31553,7 @@ if (on) try {
       `${tick?.affinity} / ${blast?.affinity}`);
     ok('...each with both halves of its die, the crit being a hook\'s', !!blast.split && !!tick.split && blast.split.ncHits > 0);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a window that never swung ----------------------------------------------------
 // A block of isolated presses holds no base attack, and a model that fills the
@@ -31563,7 +31563,7 @@ if (on) try {
 // Rampage at full charge priced 962 against a logged 853 with the chain
 // played, and 852.5 with it held.
 group('verify: a window that never swung holds the chain');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const l = emptyLoadout(cat, 'Warrior', 25);
   l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Epic', stars: 3, level: 25 };
@@ -31594,7 +31594,7 @@ if (on) try {
     spPlayed.ncDamage / spPlayed.ncHits > 1.05 * want, `${spPlayed.ncDamage / spPlayed.ncHits} vs ${want}`);
   ok('...which is Brutal Frenzy, the finisher\'s own status: up with the chain, down without it',
     frenzyPlayed === 1 && frenzyHeld === 0, `${frenzyPlayed} / ${frenzyHeld}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what the held chain prices down, and says ---------------------------------------
 // The rule's test is who a status is FROM: with the chain held, every timed
@@ -31606,7 +31606,7 @@ if (on) try {
 // lone-press blocks (the Stone 29% of the Priest's, Power at three stacks on
 // every damage row of the Mage's). So the rule says what it took down.
 group('verify: the held chain names every status it priced down');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const target = engine.combat.foe('none', 25);
   const skillRows = cdb.byId('skill');
@@ -31740,7 +31740,7 @@ if (on) try {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a stacking crit trinket: priced at its row, and listed as not seen -------------
 // The Raclette Pan's passive puts a stack of its status on the wearer with
@@ -31764,7 +31764,7 @@ if (on) try {
 // method on the same cuts - so nothing contradicts the read beyond doubt, and
 // the entry says so with both.
 group('a stacking crit trinket is priced at its row, and the audit holds the rows against it');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const apt = engine.cat.classes.find((c) => c.unit === 'Warrior').aptitude;
   const main = engine.cat.candidates('Slot_Weapon1', { aptitude: apt, charLevel: 25 })[0];
@@ -31853,7 +31853,7 @@ if (on) try {
     const cd = 1.54;
     near('the cost the entry states is the arithmetic of its own numbers', (1 + 0.217 * (cd - 1)) / (1 + 0.167 * (cd - 1)), 1.025, 1e-3);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what a per-hit disagreement can be ------------------------------------------------
 // The closing paragraph of a ledger said "a disagreement there is a formula
@@ -31864,7 +31864,7 @@ if (on) try {
 // mixes; where the model knows the build holds one - a use rider some pressed
 // skill can spend, a buff priced at its mean stack count - the ledger names it.
 group('verify: a per-hit disagreement is a formula or a state, and the ledger names the states the build is known to hold');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const target = engine.combat.foe('none', 25);
   const skillRows = cdb.byId('skill');
@@ -31975,7 +31975,7 @@ if (on) try {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what PER-HIT is, and what has none -------------------------------------------------
 // The ledger the help gives (`verify --character <Name> --target Dummy`) still
@@ -31992,7 +31992,7 @@ if (on) try {
 //   and the die - PER-HIT is the model's crit-weighted mean against the mean
 //   of whichever hits the window holds.
 group('verify: a pool prints no per-hit figure, a perk that pays from one side is named with its flag, and PER-HIT is said to be a mean');
-if (on) try {
+if (on) await (async () => { try {
   // The join, on literal lines: a pool fed by other hits is held to its
   // SHARE and stays out of the per-hit count however far its tick is.
   {
@@ -32140,11 +32140,11 @@ if (on) try {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the ledger, end to end ----------------------------------------------------------
 group('verify: the command, pointed at one piece of a capture');
-if (on) try {
+if (on) await (async () => { try {
   const { bootFacts } = await import('../src/capture.mjs');
   const { dirname } = await import('node:path');
   const game = dirname(requireBoot());
@@ -32254,7 +32254,7 @@ if (on) try {
   const two2 = bench('--window', `${t0 + 1000}..${t0 + 2500}`, '--window', `${t0 + 20_000}..${t0 + 22_000}`, '--replay');
   ok('a replay of two windows is refused: it is one fight', two2.status !== 0 && /--replay plays ONE/.test(two2.stderr + two2.stdout), tail(two2));
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a window that is several stretches of play -------------------------------------
 // The ledger with no window flag reads a snapshot's whole span. On the
@@ -32265,7 +32265,7 @@ if (on) try {
 // - and nothing said so. Nor that the next snapshot, the same build written
 // at the next login, held 178 more rows the ledger did not read.
 group('verify: a window that was not played as one fight says so, and names the same build written again');
-if (on) try {
+if (on) await (async () => { try {
   const { stretches, bootFacts } = await import('../src/capture.mjs');
   const { dirname } = await import('node:path');
   const dir = mkdtempSync(join(tmpdir(), 'bench-verify-span-'));
@@ -32398,7 +32398,7 @@ if (on) try {
   ok('two stretches that both press, the buff in one of the two, are counted and not called mixed',
     pressing?.span?.stretches === 2 && pressing.span.silent === 0 && pressing.span.partial.length === 0 && pressing.span.mixed === false, JSON.stringify(pressing?.span));
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The model's one fight presses a self-buff whenever it is ready; a window
 // recorded block by block may hold it at a fraction of its hits. The
@@ -32406,7 +32406,7 @@ if (on) try {
 // attacks' hits where the fight holds it about 15% of the time, and nothing in
 // the ledger said so (RGE review, issue 4).
 group('verify: each pressed self-buff, and each control a rider is paid on, is named with the window\'s share beside the model\'s');
-if (on) try {
+if (on) await (async () => { try {
   const { statusHits, bootFacts } = await import('../src/capture.mjs');
   const { dirname } = await import('node:path');
   const dir = mkdtempSync(join(tmpdir(), 'bench-verify-selfbuff-'));
@@ -32571,7 +32571,7 @@ if (on) try {
       JSON.stringify({ stepped, legend: text2.split('\n').filter((x) => /'own/.test(x)) }));
   }
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A status a script lengthens as it stands (extendStatusDuration: Mystic
 // Continuum adds half a second to Mystic Empowerment each time a weapon skill
@@ -32582,7 +32582,7 @@ if (on) try {
 // combat log's initial[] - what stood when its recording opened - was counted
 // as an application the window made.
 group('verify: a self-buff stands in the window until the row that ends it, past a clock a script lengthened, and a combat log\'s initial[] is not an application');
-if (on) try {
+if (on) await (async () => { try {
   const { statusHits } = await import('../src/capture.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-verify-selfbuff-life-'));
   const HEADER = 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra';
@@ -32620,7 +32620,7 @@ if (on) try {
     c.hits === 7 && shout.hits === 7 && shout.applications === 0, JSON.stringify(c.statuses));
   ok('...while a status the log applies is one', combo.applications === 1 && combo.hits === 2, JSON.stringify(combo));
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The model's side of the same line: the share of the fight a pressed
 // self-buff stood was its row's life a press, while the fight itself held it
@@ -32628,7 +32628,7 @@ if (on) try {
 // Mystic Continuum): 15.0% of the fight beside the 2026-10-13 Mage's window,
 // where her fight held Mystic Empowerment 18 s a press.
 group('verify: a pressed self-buff the fight lengthens is reported for the life the fight held');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown, type) => ({ id, name: id, cooldown, occupancy: 0.5, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [] });
   const fightOf = (extendOn) => {
     const buff = { status: 'Emp', name: 'Emp', from: 'E', duration: 10, affixes: [], ...(extendOn ? { extendOn } : {}) };
@@ -32679,7 +32679,7 @@ if (on) try {
     near('a self-buff pressed again inside a life the fight lengthened past the press is reported to where the press set the fight\'s clock: 0-10, 12-16, 18-22 and 24-28 s of 30',
       s2?.seconds ?? NaN, 22, 1e-9);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A self-buff whose script swaps its status for a twin on a roll (`var status
 // = Skill.A; if (hasMastery(M)) { if (checkProba(p)) status = Skill.B; } ...
@@ -32689,7 +32689,7 @@ if (on) try {
 // the first id alone, so every hit under the twin stood outside the buff and
 // the line printed about half the share - and the warning that blames the mix.
 group('verify: a self-buff its script swaps for a twin on a roll is followed in the window under both ids, once a hit');
-if (on) try {
+if (on) await (async () => { try {
   const { bootFacts, statusHits } = await import('../src/capture.mjs');
   const { dirname } = await import('node:path');
   // The reader: ids followed as one. In a party both can stand at once (the
@@ -32820,7 +32820,7 @@ if (on) try {
     }
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- 'own' in the control mix, for a rider that asks for one type -------------------
 // The control mix says a line is 'own' where its hits land inside a control of
@@ -32839,7 +32839,7 @@ if (on) try {
 // answer - and the legend says only that step's hits do and the line's others
 // are not counted there (open: their count beside it).
 group('verify: a rider that asks for one crowd-control type says \'own\' only of a line that lands that type itself');
-if (on) try {
+if (on) await (async () => { try {
   const { bootFacts } = await import('../src/capture.mjs');
   const { dirname } = await import('node:path');
   const boot = bootFacts(dirname(requireBoot()));
@@ -32918,7 +32918,7 @@ if (on) try {
     !steps || /'own': its hits land inside its own,\n {2}'own \(a step\)': only that step's hits do, and the line's other hits stand at whatever control another cast left, not counted here;\n/.test(text),
     text.split('\n').filter((x) => /'own/.test(x)).join(' | '));
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A cast whose own hits land inside its own control is said apart ('own') in
 // the control mix - asked without the target's say: on a unit that refuses a
@@ -32928,7 +32928,7 @@ if (on) try {
 // `bench sheet` said the stun was refused. Asked here with the foe the fight
 // stood on, the line carries the fight's own count, and the refusal is said.
 group('verify: a cast whose own control the target refuses is not said to land inside it');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
   const ex = (p) => fileURLToPath(new URL(`../docs/examples/${p}`, import.meta.url));
@@ -32962,7 +32962,7 @@ if (on) try {
   const line = text.split('\n').find((x) => /^ {2}model \/ window: /.test(x)) ?? '';
   ok('...and the ledger prints that line\'s count and the refusal, not \'own\'', struck.every((x) => line.includes(`${x.name} ${+x.under.toFixed(1)} of ${+x.hits.toFixed(1)} (its own stun refused by the target) / `)
     && !line.includes(`${x.name} own /`)), line);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a given window with nothing in it ---------------------------------------------
 // --since 1 --until 2 used to print a whole ledger and exit 0: the window
@@ -32971,7 +32971,7 @@ if (on) try {
 // the most evidence", zero capture rows and ten NOT-PRESSED lines of a model
 // that had nothing to be held against.
 group('verify: a given window that holds no row is refused, and one before any snapshot says what it is priced with');
-if (on) try {
+if (on) await (async () => { try {
   const { bootFacts } = await import('../src/capture.mjs');
   const { dirname } = await import('node:path');
   const boot = bootFacts(dirname(requireBoot()));
@@ -33038,7 +33038,7 @@ if (on) try {
   try { jp = JSON.parse(plain.stdout); } catch { jp = null; }
   ok('with no window given the snapshot\'s own span still stands', plain.status === 0 && jp?.window?.fromSnapshot === true && jp.snapshot.how === 'most evidence', tail(plain));
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what a window that pressed nothing was handed --------------------------------
 // A window cut out of a sitting does not open on nothing. The 2026-10-13
@@ -33051,7 +33051,7 @@ if (on) try {
 // half a second after a Rampage press: one hit, no swing, beside four
 // NOT-PRESSED chain lines of 66 to 88 model hits.
 group('verify: a window that pressed nothing, and what was carried into it');
-if (on) try {
+if (on) await (async () => { try {
   const { compare } = await import('../src/verify.mjs');
   const { openingState, aggregate, bootFacts } = await import('../src/capture.mjs');
   const { dirname } = await import('node:path');
@@ -33258,7 +33258,7 @@ if (on) try {
     ok('a window that holds a press files nothing as carried in', three.status === 0 && j3?.nothingPressed === false && j3.totals.carriedIn === 0 && j3.opening === null, tail(three));
   }
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a summon's swings, in the ledger -------------------------------------------
 // The fight prices a pet's damage on a line of its summoner; the game logs
@@ -33266,7 +33266,7 @@ if (on) try {
 // source (2026-10-13: 56 rows of Summon_Imp_Auto under the Mage's name, where
 // the ledger read them MISSING beside a model line it would not compare).
 group('verify: a summon\'s swings are compared under the pet\'s own skill');
-if (on) try {
+if (on) await (async () => { try {
   const split = { ncDamage: 60, ncHits: 6, cDamage: 60, cHits: 4 };
   const lines = [
     { id: 'Caster_Skill', name: 'Caster Skill', hits: 10, total: { damage: 500 }, kind: 'active' },
@@ -33308,7 +33308,7 @@ if (on) try {
   near('...and a critical swing is the ordinary one times CritDamage', (petLine.split.cDamage / petLine.split.cHits) / (petLine.split.ncDamage / petLine.split.ncHits),
     (r.averaged.get('CritDamage') ?? 100) / 100, 1e-9);
   near('...the halves adding up to the line', petLine.split.ncDamage + petLine.split.cDamage, petLine.total.damage, 1e-6 * petLine.total.damage);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a replayed schedule over a held chain ---------------------------------------
 // `--replay` hands the fight the recorded presses as its policy; a window of
@@ -33316,7 +33316,7 @@ if (on) try {
 // the fight slept to the bell and replayed none of them (0 of 4 on the
 // 2026-10-13 Mage's first block).
 group('verify: a recorded schedule wakes a fight that has nothing to swing');
-if (on) try {
+if (on) await (async () => { try {
   const { replaySchedule } = await import('../src/verify.mjs');
   const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type: 'ClassSkill' });
   const rotation = {
@@ -33373,7 +33373,7 @@ if (on) try {
   fightOf(odd.policy);
   ok('a press outside the rotation and one on cooldown are counted, not played',
     odd.tally.unknown === 1 && odd.tally.notReady === 1 && odd.tally.replayed === 2, JSON.stringify(odd.tally));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a press that interrupts, inside a swing ---------------------------------------
 // The fight presses between swings. For a skill that interrupts nothing that
@@ -33383,7 +33383,7 @@ if (on) try {
 // chain links its rotations started - 338 before their hit - and a replay of
 // the same presses landed 560 final combos where the capture landed 411.
 group('a skill that interrupts cuts the swing in progress: read from the row, played under a replay');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const { replaySchedule } = await import('../src/verify.mjs');
@@ -33515,7 +33515,7 @@ if (on) try {
   const fromOpening = play([{ t: 0.6, id: 'Wait' }], 0.65, { opens: 0.3 });
   ok('...standing still until the opening', fromZero.L1 === 1 && fromOpening.L1 === 0, JSON.stringify([fromZero.L1, fromOpening.L1]));
   ok('the opening is the schedule\'s own to say, and zero when the log does not', replaySchedule([{ t: 1, id: 'Cut' }]).policy.opensAt() === 0 && replaySchedule([{ t: 1, id: 'Cut' }], { opens: 0.3 }).policy.opensAt() === 0.3);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a replay through an evaluation that plays the fight twice --------------------
 // engine.mjs closes two loops on a first pass's schedule - a conduit buff's
@@ -33525,7 +33525,7 @@ if (on) try {
 // and every pressed line of a rotation window read MISSING (coverage 54.7%)
 // under "45/48 presses replayed". Both wrappers, through the command.
 group('verify: --replay reports the fight the evaluation returns');
-if (on) try {
+if (on) await (async () => { try {
   const { replaySchedule } = await import('../src/verify.mjs');
   const { bootFacts } = await import('../src/capture.mjs');
   const { dirname } = await import('node:path');
@@ -33677,7 +33677,7 @@ if (on) try {
     ok('...whose pressed line is on both sides of the ledger', row?.status === 'BOTH' && row.modelHits > 0, JSON.stringify(j?.rows?.map((r) => [r.id, r.status])));
   }
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a unit is not one target ------------------------------------------------------
 // `--target Dummy` read every row on any unit called Dummy, and the 2026-10-13
@@ -33687,7 +33687,7 @@ if (on) try {
 // either. The rows are held to the instance being fought, and the ledger
 // carries the rate.
 group('verify: a unit is not one target - rows are held to the instance being fought');
-if (on) try {
+if (on) await (async () => { try {
   const { aggregate } = await import('../src/capture.mjs');
   const { compare } = await import('../src/verify.mjs');
   const HEADER = 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra';
@@ -33805,10 +33805,10 @@ if (on) try {
   ok('with no clock there is no rate, and nothing pretends to one',
     untimed.totals.rate === null && untimed.rows.every((r) => r.rateDelta === null && r.cadenceDelta === null && r.modelInterval === null), JSON.stringify(untimed.totals.rate));
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('verify: the command holds a unit to the instance fought, prints the rate, and replays a window at its own length');
-if (on) try {
+if (on) await (async () => { try {
   const { replaySchedule } = await import('../src/verify.mjs');
   const { bootFacts } = await import('../src/capture.mjs');
   const { dirname } = await import('node:path');
@@ -33933,14 +33933,14 @@ if (on) try {
     ok('the printed replay line says the length that was played', new RegExp('presses replayed over ' + windowLen.toFixed(1).replace(/\.0$/, '').replace('.', '\\.') + 's').test(shown.stdout), tail(shown));
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a mechanic's slots, read from the rows ---------------------------------------
 // Probe v10 could not read the Mage's conduit slots on build 25782799 and the
 // model filled them in turn: two Shard conduits the 2026-10-13 Mage did not
 // slot, 160 hits and a fifth of her damage with no row behind them.
 group('verify: slots the snapshot cannot read are filled from the rows');
-if (on) try {
+if (on) await (async () => { try {
   const { fillFromEvidence } = await import('../src/verify.mjs');
   const { mechanicEvidence } = await import('../src/capture.mjs');
   const options = [{ id: 'Shard', statuses: [] }, { id: 'Power', statuses: ['Power_Status'] }];
@@ -33998,7 +33998,7 @@ if (on) try {
     && !hitting.some((id) => buffing.includes(id)), `${buffing.join(',')} / ${hitting.join(',')}`);
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('the command fills only a pool nothing carried, that allows repeats', /p\.kind !== 'mechanic' \|\| !p\.repeats \|\| built\.loadout\.skills\[p\.key\]\?\.length/.test(src));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- conduits that only buff, and the pool a fight opens with -----------------------
 // The stack count of a conduit's buff follows how often the conduits are
@@ -34008,7 +34008,7 @@ if (on) try {
 // the gauge fires none until Spark comes back (the chain block of that
 // capture opened at 35.8 of 100 and logged no conduit row).
 group('a conduit that only buffs is ramped from the fight\'s own trigger count');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const mage = (fill) => {
     const l = emptyLoadout(eng.cat, 'Mage', 25);
@@ -34090,7 +34090,7 @@ if (on) try {
     ok('the opening pool is the first row of the actor inside the span that says', open?.value === 35.8 && open.ts === 2000, JSON.stringify(open));
     ok('...and nothing when no row says', (await poolAt(file, { source: 'Mage', since: 4000, key: 'spark' })) === null);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- CooldownReduction is the game's multiply, not a divide ------------------
 // GameObject.getCooldownModifier@4600 is `max(0, 1 - atbVal(21))` - the stat
@@ -34099,7 +34099,7 @@ if (on) try {
 // intervals with 48ms of total spread. The old divide-by-(1 + v/100) agreed
 // only at v = 0 and left every cooldown long by v^2/(100^2 - v^2).
 group('CooldownReduction multiplies the cooldown');
-if (on) try {
+if (on) await (async () => { try {
   const fight = (cooldownMult) => simulate({
     rotation: {
       active: [{ prof: { id: 'X', type: 'ClassSkill', cooldown: 20, occupancy: 0.3, charges: 1, costs: [] },
@@ -34115,7 +34115,7 @@ if (on) try {
   // 13.3s and 15 - this line is what separates the two rules.
   ok('at 50 CDR it casts 20 times, not 15', fight(0.5) === 20, String(fight(0.5)));
   ok('at 100 CDR the cooldown is gone, not halved', fight(0) > 100, String(fight(0)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a better item never sims lower ----------------------------------------
 // Both blocks below failed before the arm-hold rule in sim.mjs. A Mage carrying
@@ -34123,7 +34123,7 @@ if (on) try {
 // against 427.39 on an EPIC one - a strictly better item scoring strictly
 // lower, which is the one result a gear bench must never print.
 group('the weapon-upgrade rider is ranked by rarity, not by stars');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine();
   const at = (rarity, stars) => {
     const l = emptyLoadout(eng.cat, 'Mage', 25);
@@ -34145,7 +34145,7 @@ if (on) try {
   // which is what lets the test below compare two rarities at MATCHED cooldown.
   ok('below the star unlock it does not attach at all', cdr('Legendary', 2) === 0,
     String(cdr('Legendary', 2)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- "a chance to attack twice" is a second hit ----------------------------------
 // The sword's upgrade perk replays the swing's executing step
@@ -34156,7 +34156,7 @@ if (on) try {
 // every time - the 2026-10-13 capture's sword swings (Legendary, 7%) logged a
 // mean of 15.25 where the model said 15.03 x 1.07.
 group('a weapon upgrade that attacks twice lands a second hit');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const up = cdb.byId('skill').get('Sword_Upgrade');
   ok('the sword\'s upgrade still replays the executing step on a chance',
@@ -34180,7 +34180,7 @@ if (on) try {
   near('...each worth exactly what a hit was worth without it', on.total.damage / on.hits, off.total.damage / off.hits, 1e-9 * (off.total.damage / off.hits));
   near('...so the line is worth 1 + chance, as before', on.total.damage / off.total.damage, 1 + chance, 1e-9);
   near('...and the decomposition counts the replayed hits too', on.split.ncHits + on.split.cHits, on.hits, 1e-9 * on.hits);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The reported case, as small as it still reproduces: the Mage kit that carries
 // a chain register, a Halos mainhand, and a Censer arsenal whose rider is the
@@ -34194,7 +34194,7 @@ if (on) try {
 // asserting something this estimator cannot currently deliver - see the note on
 // the arm hold in sim.mjs.
 group('the arsenal inversion stays fixed');
-if (on) try {
+if (on) await (async () => { try {
   // On the authored clock (--fps 0), where the case was reproduced and fixed.
   // The frame each cast carries moves every phase of this timeline - the
   // quantisation above, the presses landing elsewhere. Before the step clock
@@ -34278,7 +34278,7 @@ if (on) try {
   // states none) is refused, whatever else the entry's text holds.
   const off = claim ? Number(claim[2]) + 1 : 1.6;
   ok('...and the guard fires on an inversion the entry does not state', !holds(100 - off, 100) && !holds(100, 200), `${off}% under; the audit says ${said}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a summoner is worth its pets ------------------------------------------
 // The Silhouette of Almaz was priced at 1.1 pet hits per fight: the summon
@@ -34286,7 +34286,7 @@ if (on) try {
 // step's authored 12. The spec must read the step, the pets must be material,
 // and the imps' +15% crit rider (always true on the pet line) must price.
 group('the Almaz imps live twelve seconds, not a cast');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine();
   const l = emptyLoadout(eng.cat, 'Mage', 25);
   l.gear.Slot_Weapon1 = { item: 'Staff_SummonDemon', rarity: 'Legendary', stars: 5 };
@@ -34317,7 +34317,7 @@ if (on) try {
   const sh = r.throughput.lines.find((x) => /#shield$/.test(x.id));
   ok('...and the rank-3 shield is on its own line', (sh?.total.shield ?? 0) > 0,
     `${((sh?.total.shield ?? 0) / 200).toFixed(1)} shield/s over ${sh?.hits} fires`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a summon hosted on a status is still a summon --------------------------
 // Pocket Hive's whole reason to exist lives on a STATUS: `Mad Buzz` rolls 20%
@@ -34328,7 +34328,7 @@ if (on) try {
 // by what its script mentions - onReceiveDamage - as "foe is passive". True of
 // half its script; its onInflictDamage half fires on every hit you land.
 group('Pocket Hive summons bees, and the reader finds them on the status');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine();
   const l = emptyLoadout(eng.cat, 'Priest', 25);
   l.gear.Slot_Weapon1 = { item: 'GM_MassGrab', rarity: 'Legendary', stars: 5 };
@@ -34366,7 +34366,7 @@ if (on) try {
   ok('...and Mad Buzz is no longer refused as "foe is passive"',
     !(r.rotation.unmodelled ?? []).some((u) => u.id === 'GM_MassGrab_Passive'),
     (r.rotation.unmodelled ?? []).map((u) => u.id).join(', '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the feed's roll is read as written, or named ----------------------------
 // Mad Buzz feeds the counter behind `checkProba(vars.chance)`. The reader took
@@ -34377,7 +34377,7 @@ if (on) try {
 // helper's - the same roll respelled reads the same, and one it cannot read
 // leaves the summon out and says so.
 group('a counter\'s feed is rolled as its script writes the roll, and one this reader cannot read is named, never certain: Mad Buzz');
-if (on) try {
+if (on) await (async () => { try {
   const MB = 'GM_MassGrab_Passive';
   const ROLL = /checkProba\s*\(\s*vars\.chance\s*\)/;
   const IF_ROLL = /if\s*\(\s*checkProba\s*\(\s*vars\.chance\s*\)\s*\)\s*\{\s*(addStatus\s*\([^;]*;)\s*\}/;
@@ -34421,7 +34421,7 @@ if (on) try {
       && said[0].why.includes(text) && /Mad Buzz feeds Buzzing/.test(said[0].why) && /not in the number/.test(said[0].why),
     JSON.stringify(said.map((u) => u.why)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the headline is the sum of its own lines -------------------------------
 // Pet damage was counted TWICE from the day the first summoner landed: the run
@@ -34429,7 +34429,7 @@ if (on) try {
 // adds again. It needs no game to catch - the repartition simply has to close -
 // and it cost the Silhouette of Almaz 5.6% of a headline nobody could tie out.
 group('the repartition closes on the headline, summons included');
-if (on) try {
+if (on) await (async () => { try {
   for (const [cls, item] of [['Mage', 'Staff_SummonDemon'], ['Priest', 'GM_MassGrab']]) {
     const eng = createEngine();
     const l = emptyLoadout(eng.cat, cls, 25);
@@ -34441,13 +34441,13 @@ if (on) try {
     ok(`${cls}/${item}: the pets are material`, pets > 0, pets.toFixed(1));
     near(`...and the headline equals the sum of every line`, t.dps * t.elapsed, sum, 1e-6);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The same mechanism, the opposite error. Eternal Flower Heart summons the same
 // bee on a 5% weapon-skill roll, and being a payload-less Passive it was
 // reclaimed into the rotation and PRESSED - so its window opened on a GCD.
 group('Eternal Flower Heart summons on a roll, not on a press');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine();
   const l = emptyLoadout(eng.cat, 'Priest', 25);
   l.gear.Slot_Weapon1 = { item: 'GM_MassGrab', rarity: 'Legendary', stars: 5 };
@@ -34462,7 +34462,7 @@ if (on) try {
   ok('...and is not a skill anybody presses',
     !(r.rotation.active ?? []).some((a) => a.prof.id === 'Trinket_Bee'),
     (r.rotation.active ?? []).map((a) => a.prof.id).join(', '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- two onUseSkill readers, held to the compiled twins ------------------------
 // GameObject.doUseSkill@4651 raises onUseSkill on every owner script on every
@@ -34479,7 +34479,7 @@ if (on) try {
 // Status.consume@15836. A patch that moves a twin away from its text fails here
 // before a reader prices the text's version of it.
 group('two onUseSkill readers are held to the compiled twins: Eternal Flower Heart and Bladeleaf');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const code = readHlb(requireBoot([]));
   const fnOf = (name) => code.functions.find((f) => code.nameOf(f.findex) === name);
@@ -34516,7 +34516,7 @@ if (on) try {
   ok('...and played: a line of the fight, off the projectile\'s own row, no longer named as not priced', !gap && vol?.total.damage > 0
     && reg.otherSpend.hits.some((h) => h.affinity === 'Magic' && h.scaling.map((x) => `${x.ratio} x ${x.atb}`).join(' + ') === '0.35 x Strength + 0.35 x Intellect')
     && vol.why.includes(`up to ${capAt3}`), JSON.stringify({ gap: gap?.why ?? null, line: vol?.why ?? null }));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a register's second spender is played: Bladeleaf's volley ------------------
 // Royal Severance's finisher puts a stack of Bladeleaf on you (onFirstHit), up
@@ -34529,7 +34529,7 @@ if (on) try {
 // one other player's Bladeleaf: one projectile row a stack on every consume
 // but one, 43-49 each.
 group('a register\'s second spender is played: Bladeleaf\'s stacks, fired by a Signature press');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, type, occ, extra = {}) => ({ id, name: id, cooldown: 0, occupancy: occ, charges: 1, isCombo: false, type, ...extra });
   const act = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
   const vprof = P('Volley', null, 0, { isStatusTick: true });
@@ -34607,7 +34607,7 @@ if (on) try {
   ok('off the rows: one stack a finisher, the rank-3 roll per hit, the status\'s life', os?.perArm === 1
     && os.perHit === eng.combat.profile('DS_Bladeleaf_Combo', 3).vars.chance && os.duration === row.duration && os.prof?.id === row.id,
     JSON.stringify(os ? { perArm: os.perArm, perHit: os.perHit, duration: os.duration } : null));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A PATCH THAT RESPELLS THE ARMER AND KEEPS ITS RULE READS THE SAME REGISTER.
 // The reader took the FIRST `addStatus(owner, X)` by its literal id, vetoed it
@@ -34622,7 +34622,7 @@ if (on) try {
 // reader does not look is said. Each spelling on an engine of its own, read
 // at ranks 1 and 3.
 group('a register is read through any spelling of its armer: a local, the hooks in either order, the roll in either order or nested');
-if (on) try {
+if (on) await (async () => { try {
   const RS = 'DS_Bladeleaf_Combo', BL = 'DS_Bladeleaf_Combo_Status';
   const holderOf = (e, id) => e.cat.items.find((i) => (i.skills ?? []).includes(id));
   const readAt = (armer, status, cls, edit, priced = false) => {
@@ -34706,7 +34706,7 @@ if (on) try {
     ok('Demonic Bite with its hooks the other way round arms its register at the ranks it did', moved.applied
       && [1, 2, 3].every((k) => moved.at[k] === shipped.at[k]), JSON.stringify({ shipped: shipped.at, moved: moved.at }));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a summon's hit reaches its owner through the proxy hooks ----------------
 // Build 25782799 split "damage I deal" in two. BaseSkill.evalDamage@6124 ops
@@ -34736,7 +34736,7 @@ if (on) try {
 // stubs in this client. One fire per summon damage event is each script's own
 // one-for-one move from onInflictDamage, and is listed in the audit as such.
 group("a summon's hit reaches its owner through the proxy hooks");
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const row = (id) => eng.cdb.byId('skill').get(id);
   const target = eng.combat.foe('boss', 25);
@@ -34906,7 +34906,7 @@ if (on) try {
   ok('the schedule has pets and windows', pets > 10 && opens >= 4, `${pets} pet hits, ${opens} windows`);
   near('the proxy half is every summon hit at the share of the fight the window was open',
     fired(withPets) - fired(without), pets * Math.min(1, opens * 10 / 100), 1e-6);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- which swings a guard names ----------------------------------------------
 // Three predicates, two reaches. isBaseAttack and the accessor isAttack are
@@ -34916,7 +34916,7 @@ if (on) try {
 // isBaseAttack as "not the finisher", which dropped the finisher's share from
 // every proc, refund and applier written that way.
 group('which swings a guard names');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const code = readHlb(findBoot([]));
@@ -35005,7 +35005,7 @@ if (on) try {
       /if\s*\(\s*ctx\.isFinalCombo\s*\)/.test(skills.get('GA_Demon_Passive').script)
         && rule?.kind === 'per-combo' && rule.cooldownGate > 0, JSON.stringify(rule));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a guard that takes the finisher back out, in front of two readers -------------
 // `ctx.isBaseAttack && ... && !ctx.isFinalCombo` is the swings and not the
@@ -35015,7 +35015,7 @@ if (on) try {
 // first hid the negation from the second: the rider came out on the finisher
 // as well. The same rider is per hit by two rules, and says so once.
 group('a rider behind isBaseAttack and not isFinalCombo rides the swings alone, per hit, said once');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const host = eng.cdb.lines('skill').find((s) => eng.plan.typeOf(s.id) === 'Talent'
@@ -35046,7 +35046,7 @@ if (on) try {
   const line = ev.throughput.lines.find((x) => x.id === tr?.prof.id);
   ok('...so its line holds no more plays than its roll on the swings\' hits',
     !!line && line.hits > 0 && line.hits <= tr.rule.chance * swingHits + 1e-6, `${line?.hits} of ${swingHits} swing hits at ${tr?.rule.chance}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a status that plays a step on its wearer's swings --------------------------
 // One shape, three rows that were each worth nothing in a different way:
@@ -35056,7 +35056,7 @@ if (on) try {
 // of swings deep) was refused for "a magnitude computed by a script" - its
 // third argument is a stack count; and both now ride the swings they name.
 group('a status plays a step on its wearer\'s swings');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const target = eng.combat.foe('none', 25);
@@ -35166,7 +35166,7 @@ if (on) try {
     hitsOf(run({ from: 'Passive', on: 'weapon-skill', duration: 8, charges: 3 }, two), 'Bonus'), arms * 5, 1e-9);
   const timed = run({ from: 'Arm', duration: 8 });
   ok('an uncounted window is every swing inside it', hitsOf(timed, 'Bonus') > arms * 5, String(hitsOf(timed, 'Bonus')));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The stacks of one status a row's Status steps lay in one press, by the
 // game's rule for a step whose event comes again within the press. A press
@@ -35224,7 +35224,7 @@ function statusAskedOfOwner(script) {
 // answered assumption; this is the same answer. Since the fight counts
 // Cascade, the answer is its count, not "full from the first second".
 group('a counter the build fills itself is asked of the fight\'s own count');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const axe = skills.get('DA_Water_Combo_PassiveRank3');
@@ -35290,7 +35290,7 @@ if (on) try {
   })(), 3);
   ok('a max-stack guard on a status nothing here applies is still a refusal',
     !naked.triggered.some((t) => t.prof.id === axe.id));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // `stacksAPress` on the finisher's own row with the step that lays Cascade
 // moved to each event under each canRepeat, and on Scorching Embers' row,
@@ -35298,7 +35298,7 @@ if (on) try {
 // nothing in a press; counted once a press there, it would hold up both
 // Cascade checks on a count the game may not make.
 group('a status step is counted in a press only on an event the press is read to fire, whatever its canRepeat');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const onName = eng.cdb.enumValues('skill@steps', 'on'), typeName = eng.cdb.enumValues('skill@steps', 'type');
@@ -35334,7 +35334,7 @@ if (on) try {
     !!own && embers.steps.some((st) => typeName[st.type] === 'Projectile') && ek > 0 && thrown.join() === [3 * ek, ek].join(), `${own}: ${thrown.join()} (${ek} a play)`);
   const bare = count(embers.steps.filter((st) => typeName[st.type] !== 'Projectile'), own);
   ok('...and in that row without its Projectile step, it is named and not counted', Number.isNaN(bare.perPress) && bare.unread.length === 1, String(bare.perPress));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // `stacksAPress` asked of a status its caller did not find - the fight no
 // longer counts Cascade, or a rewritten script hides it from the caller's
@@ -35342,7 +35342,7 @@ if (on) try {
 // lays no status (its dash, its visuals, its two hits), and both Cascade
 // checks named those steps as laying Cascade.
 group('a status its caller did not find is laid by no step, not by every step that lays none');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const onName = eng.cdb.enumValues('skill@steps', 'on'), typeName = eng.cdb.enumValues('skill@steps', 'type');
   const fin = eng.cdb.byId('skill').get('DA_Water_Combo');
@@ -35352,7 +35352,7 @@ if (on) try {
   ok('none of them is taken, and nothing is named or counted',
     asked.every((c) => !c.laying.length && !c.unread.length && c.perPress === 0),
     asked.map((c) => `${c.laying.map((st) => typeName[st.type]).join('+') || 'none'}: ${c.perPress}`).join('; '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The status both Cascade checks look for, found in Cascade's Axe's script
 // (`statusAskedOfOwner`), against the status the rule the fight reads gates
@@ -35364,7 +35364,7 @@ if (on) try {
 // and the checks find nothing either - which also shows the plan reads the
 // script anew on each resolve, so the spellings before it were read.
 group('the status the Cascade checks find in the Axe\'s script is the one the fight gates it on, in each spelling the reader takes');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const axe = skills.get('DA_Water_Combo_PassiveRank3');
@@ -35385,7 +35385,7 @@ if (on) try {
   ok('...and the checks find that status in each', taken.every((r) => r.found === r.gates), say(taken));
   const other = read(`getStatus(owner, Skill.${call[1]})`);
   ok('in a spelling the reader does not take, the rule gates on nothing and the checks find nothing', other.gates == null && other.found == null, say([other]));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A rider that rolls only while its owner's status stands at its cap
 // (`capOf`), asked of the fight's own count. By hand: links of half a second,
@@ -35393,7 +35393,7 @@ if (on) try {
 // rider of chance 1 on every link. The third finisher (the ninth link) lays
 // the third stack before its own hits roll, so the rider plays from there.
 group('a rider gated on its owner\'s stack cap plays where the fight\'s count is at the cap');
-if (on) try {
+if (on) await (async () => { try {
   const link = (id, isCombo) => ({ prof: { id, name: id, cooldown: 0, occupancy: 0.5, charges: 1, isCombo, isFiller: true, type: isCombo ? 'AttackCombo' : 'Attack', costs: [] }, source: 't', applies: { self: [], target: [] } });
   const SB = (o) => ({ status: 'S', from: 'C', name: 'S', cap: 3, duration: 10, on: 'cast', per: 'cast', chance: 1, affixes: [], ...o });
   const run = ({ capOf, sb = SB({}), fight = 30, fights = 1 }) => {
@@ -35422,13 +35422,13 @@ if (on) try {
   const det = run({ capOf: 'S', sb, fight: 200 }).axes;
   const mc = run({ capOf: 'S', sb, fight: 200, fights: 300 }).axes;
   ok('a rolled stack: the rider plays on part of the links, as often as the rolled fights say', det > 0 && det < free.swings * 200 / 30 && Math.abs(det / mc - 1) < 0.03, `${det} / ${mc}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The proc's guard is the whole condition its roll stands in, not the text in
 // front of the roll: with Cascade's Axe rolled first, the cap test after it
 // went unseen and the Axe rolled from a cold start on every finisher.
 group('a proc\'s guard is the whole condition its roll stands in: Cascade\'s Axe rolled first still waits for the cap');
-if (on) try {
+if (on) await (async () => { try {
   const AXE = 'DA_Water_Combo_PassiveRank3';
   const warrior = (e) => {
     const l = emptyLoadout(e.cat, 'Warrior', 25);
@@ -35455,7 +35455,7 @@ if (on) try {
   ok('rolled first, it still waits for the cap, at the same chance, and the fight prices the same',
     got.rule?.capOf === ref.rule.capOf && got.rule.chance === ref.rule.chance && got.rule.kind === ref.rule.kind && Math.abs(got.dps - ref.dps) < 1e-9,
     JSON.stringify({ rule: got.rule && { capOf: got.rule.capOf, kind: got.rule.kind, chance: got.rule.chance }, dps: got.dps, ref: ref.dps }));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a proc's rate is its roll, read as written --------------------------------------
 // A row that is its own rider took its rate from its own `vars.chance`
@@ -35465,7 +35465,7 @@ if (on) try {
 // stands behind, read as every roll in front of a call is (`rollOf`); one it
 // cannot read refuses the rate and is named.
 group('a proc\'s rate is the roll its script writes, and one the reader cannot read is named: Cascade\'s Axe');
-if (on) try {
+if (on) await (async () => { try {
   const AXE = 'DA_Water_Combo_PassiveRank3';
   const ROLL = 'checkProba(vars.chance)';
   const warrior = (e) => {
@@ -35509,7 +35509,7 @@ if (on) try {
       !x.rule && x.said.length === 1 && x.said[0].kind === 'conditional' && x.said[0].why.includes(text),
       JSON.stringify({ rule: x.rule && { chance: x.rule.chance, kind: x.rule.kind }, said: x.said.map((u) => u.why) }));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a proc behind a way out is what the way out lets through --------------------
 // Cascade's Axe with its roll written as a way out (`if (!checkProba(p))
@@ -35520,7 +35520,7 @@ if (on) try {
 // that rolls only on another var of its own is not a proc at that var:
 // Cheesebane rolls `vars.var1` on a dot's damage, which is no base attack.
 group('a proc behind a way out is read at what the way out lets through, and a roll on another var is not the proc: Cascade\'s Axe and Cheesebane');
-if (on) try {
+if (on) await (async () => { try {
   const AXE = 'DA_Water_Combo_PassiveRank3';
   const warrior = (e) => {
     const l = emptyLoadout(e.cat, 'Warrior', 25);
@@ -35585,14 +35585,14 @@ if (on) try {
         JSON.stringify(rule && { kind: rule.kind, chance: rule.chance, why: rule.why }));
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- one hook, one count ------------------------------------------------------------
 // A row that is its own rider (`triggerRule`) was counted once per hit of the
 // swing, and a step a script plays (`scriptedRiders`) once per swing - on the
 // same hook, the same guard shape and the same two-hit finisher.
 group('a rider written in a per-hit hook is counted per hit, whichever reader takes it');
-if (on) try {
+if (on) await (async () => { try {
   const { swingHookPerHit } = await import('../src/skills.mjs');
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
@@ -35804,7 +35804,7 @@ if (on) try {
   ok('...and on every hit of the presses where nothing re-applies it',
     hitsOf(once, 'Host#Hit') === 4 && hitsOf(once, 'Worn#Hit') === 1 + 4 * (pressesOf(once) - 1),
     `${hitsOf(once, 'Host#Hit')} / ${hitsOf(once, 'Worn#Hit')} for ${pressesOf(once)} presses`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- whose scaling a typeless row takes ------------------------------------------------
 // Abyssal Fury's blast and Cascade's Axe are riders of one weapon and neither
@@ -35812,7 +35812,7 @@ if (on) try {
 // up; the second a rank passive, a skill of its own. The game hands the
 // weapon to the first and not to the second.
 group('a weapon\'s status rider takes the weapon mix; a rank passive of the same weapon does not');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const code = readHlb(findBoot([]));
@@ -35859,7 +35859,7 @@ if (on) try {
   near('the rank passive takes nothing but its attributes: the same over them on either copy', fine.axe, plain.axe, 1e-9);
   ok('the audit names the pair and the measurement that would settle it',
     eng.audit.some((a) => /rank passive of the same weapon does not/.test(a.what) && /MEASURE/.test(a.why)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the third argument of addStatus ---------------------------------------------
 // It is a COUNT (script.SkillScript.addStatus@6879: `count`, rounded). A
@@ -35868,7 +35868,7 @@ if (on) try {
 // three-argument call used to be read as the last, so four weapon passives
 // were refused for "a magnitude computed by a script" they never had.
 group('the third argument of addStatus is a count, a switch or an amount');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
@@ -35928,7 +35928,7 @@ if (on) try {
     }
   }
   ok('no refusal that speaks of no amount falls through to the magnitude kind', kindless.length === 0, kindless.slice(0, 6).join(' | '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- who a script hands a status to ------------------------------------------------
 // A status handed to somebody who is not `owner` and not the target of a hit
@@ -35941,7 +35941,7 @@ if (on) try {
 // So the kind is asked of each row's SCRIPT here, not of the reader's own
 // sentence: what the script names decides what the build may be told.
 group('a status a script hands on is filed by who the script names');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cdb, cat, plan } = eng;
   const skills = cdb.byId('skill');
@@ -36164,7 +36164,7 @@ if (on) try {
   ok('...and that the heal a shield\'s wearer is handed is yours, for every shield set on you, by the function and the rows',
     eng.audit.some((a) => a.severity === 'assumption' && /heals you for every shield set on you/.test(a.what)
       && /Status\.setShield@\d+/.test(a.why) && /70 on the hero who/.test(a.why) && /LEFT OUT/.test(a.why)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a shield set on you is an event --------------------------------------------
 // onShield is raised on the scripts of the unit that wears the shield, so what a
@@ -36174,7 +36174,7 @@ if (on) try {
 // hand (a press that shields, at two chances, and one that does not), and on
 // the Book itself.
 group('a shield set on you is an event: what onShield hands you is put up once for each');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
   const run = (shield, chance) => simulate({
     rotation: {
@@ -36214,7 +36214,7 @@ if (on) try {
   const wv = ev.throughput.lines.find((x) => x.id === 'Book_WaterOrbs_Passive_Status');
   ok('the Book\'s holder is healed by Water Veil for each shield the fight sets on her', eng.combat.profile('Book_WaterOrbs_Passive', 3).vars.chance === 1
     && shields > 0 && wv?.hits === lifeTicks * shields && wv.total.heal > 0, JSON.stringify([shields, lifeTicks, wv?.hits]));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what a party status gives the party is in no number, and its press says so -
 // Mystic Empowerment's script hands its status to every hero of the caster's
@@ -36222,7 +36222,7 @@ if (on) try {
 // as hers. What it would give the rest of a party is priced nowhere, and the
 // press's own line says so - its headline in the audit too.
 group('a status handed to the caster\'s whole party says on its press what is not priced');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const st = eng.plan.statusesOf('Mage_MysticEmpowerment', { rank: 3 });
   const b = st.self.find((x) => x.status === 'Mage_MysticEmpowerment_Status');
@@ -36240,7 +36240,7 @@ if (on) try {
     line?.why ?? 'no line');
   ok('...and the audit\'s headline says it is priced on the caster alone',
     eng.audit.some((a) => /hands to the caster's whole party/.test(a.what) && /priced on her alone \(what it gives the rest of a party is not\)/.test(a.what)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- Cooldown Reduction is read when a cooldown starts ----------------------------
 // The fight held one cooldown multiplier, off the sheet it starts from, so the
@@ -36252,7 +36252,7 @@ if (on) try {
 // whose press counts tell the latch from "the rate follows the status" and
 // from "no effect", and by the rows.
 group('Cooldown Reduction is read when a cooldown starts, so a timed status shortens the cooldowns begun under it');
-if (on) try {
+if (on) await (async () => { try {
   // The read.
   {
     const code = readHlb(requireBoot([]));
@@ -36454,7 +36454,7 @@ if (on) try {
     && entry.why.includes(`${carriers.length} timed status rows of the sheet carry Cooldown Reduction`)
     && carriers.every((s) => entry.why.includes(skillNameOf(eng.cdb.byId('skill'), s.id) ?? s.id)), (entry?.why ?? '').slice(-400));
   ok('...and says what is assumed of a press\'s own status', /ASSUMED: a press's OWN status is not up when its own cooldown starts/.test(entry?.why ?? ''));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a status swapped for its twin on a roll: the roll read as written --------
 // Mystic Empowerment's second rune hands out the Physical twin in place of the
@@ -36464,7 +36464,7 @@ if (on) try {
 // local written once is the same roll; one it cannot read refuses the status
 // and names the roll.
 group('a status swapped for its twin is blended at the roll as its script writes it, and one not read is named: Mystic Empowerment');
-if (on) try {
+if (on) await (async () => { try {
   const ID = 'Mage_MysticEmpowerment', M2 = `${ID}_M2`, TWIN = 'Mage_MysticEmpowerment_Status_Physical';
   const DECL = 'var status = Skill.Mage_MysticEmpowerment_Status;';
   const read = (edit) => {
@@ -36500,7 +36500,7 @@ if (on) try {
       x.unreadable.length === 1 && x.unreadable[0].why.includes(text) && x.unreadable[0].why.includes(TWIN),
       JSON.stringify(x.unreadable.map((u) => u.why)));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a status picked by a ternary is the same swap -----------------------------------
 // `var status = <rune> && checkProba(0.5) ? <twin> : <status>;` is Mystic
@@ -36508,7 +36508,7 @@ if (on) try {
 // so the status went to nobody - no entry, nothing refused - and the only
 // line a build with the rune got said the rune "declares only a description".
 group('a status picked by a ternary is read as the swap it writes, under every rune: Mystic Empowerment');
-if (on) try {
+if (on) await (async () => { try {
   const ID = 'Mage_MysticEmpowerment', TWIN = 'Mage_MysticEmpowerment_Status_Physical';
   const BLOCK = /var status = Skill\.Mage_MysticEmpowerment_Status;\s*if \(hasMastery\(Mastery\.Mage_MysticEmpowerment_M2\)\) \{\s*if \(checkProba\(0\.5\)\)\s*status = Skill\.Mage_MysticEmpowerment_Status_Physical;\s*\}/;
   const ref = createEngine({ quiet: true });
@@ -36544,7 +36544,7 @@ if (on) try {
   const a = ref.evaluate(mage(ref, rune2), { target: ref.combat.foe('boss', 25), rank: 3 }).throughput.dps;
   const b = e.evaluate(mage(e, rune2), { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps;
   ok('...and a Mage with the rune prices the same fight', Math.abs(a - b) < 1e-9, `${a} / ${b}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The swap's rune test handed to a function of the script's own was read as
 // no test at all: `if (twinned())` beside `function twinned() { return
@@ -36554,7 +36554,7 @@ if (on) try {
 // every rune, as a test and not as a roll, and neither row is priced on
 // every cast.
 group('a status swap behind a rune test handed to a function of the script\'s own is read put back, and one that cannot be is named: Mystic Empowerment');
-if (on) try {
+if (on) await (async () => { try {
   const ID = 'Mage_MysticEmpowerment', TWIN = 'Mage_MysticEmpowerment_Status_Physical';
   const GATE = 'if (hasMastery(Mastery.Mage_MysticEmpowerment_M2)) {';
   const BLOCK = /var status = Skill\.Mage_MysticEmpowerment_Status;\s*if \(hasMastery\(Mastery\.Mage_MysticEmpowerment_M2\)\) \{\s*if \(checkProba\(0\.5\)\)\s*status = Skill\.Mage_MysticEmpowerment_Status_Physical;\s*\}/;
@@ -36599,7 +36599,7 @@ if (on) try {
         x.unreadable.length === 1 && /`twinned\(\)`/.test(x.unreadable[0]) && x.unreadable[0].includes(TWIN) && !/\broll\b/.test(x.unreadable[0]), JSON.stringify(x.unreadable));
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // ...and the status a site applies outright, behind a rune test handed to a
 // function of the script's own. Blink puts its third rune's status on behind
@@ -36609,7 +36609,7 @@ if (on) try {
 // under every build, said nowhere. Refused instead, under every rune, and
 // named by its call.
 group('a status behind a rune test handed to a function of the script\'s own is read put back, and one that cannot be is refused and named by its call: Blink');
-if (on) try {
+if (on) await (async () => { try {
   const ID = 'Mage_Blink', ST = 'Mage_Blink_Mastery3';
   const GATE = /if \(hasMastery\(Mastery\.Mage_Blink_M3\)\s*\) \{/;
   const ref = createEngine({ quiet: true });
@@ -36646,7 +36646,7 @@ if (on) try {
         JSON.stringify(x));
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a passive whose whole script works on one other skill ------------------------
 // Zeal banks a stack per attack and, at the cap, has the finisher reset Zealous
@@ -36656,7 +36656,7 @@ if (on) try {
 // number: with the one skill it works on off the bar, the slot is worth an
 // empty one, to the last digit, and the build says so.
 group('a passive whose script works on one other skill says it is worth nothing where that skill is not held');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, plan } = eng;
   const skills = eng.cdb.byId('skill');
@@ -36704,7 +36704,7 @@ if (on) try {
   ok('the audit holds the press that deals damage and loses more as open, with what would settle it',
     eng.audit.some((a) => /^the rotation is /.test(a.what) && /THE LARGEST CASE FOUND is a press\s+that DEALS damage/.test(a.why)
       && /keep a press only where the fight\s+with it beats the fight without it/.test(a.why) && /it was not taken here/.test(a.why)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a step played for a skill different from the last one that played it ---------
 // `var last = null; onInflictDamage(dmg) { var s = dmg.skill; if (... &&
@@ -36717,7 +36717,7 @@ if (on) try {
 // fight and the refusal is gone. MEASURED 2026-10-13 on other players'
 // Clawdius: the rule predicts 57 of Bee's 61 logged eruptions.
 group('a step played for a skill different from the last one that played it is priced, and the fight remembers which');
-if (on) try {
+if (on) await (async () => { try {
   // The memory, on a schedule: presses at the seconds `plan` names, a swing
   // otherwise (each takes one second, so the chain Swing, Fin plays its
   // finisher on the second swing of a pair).
@@ -36818,7 +36818,7 @@ if (on) try {
       && /not explained by the rows/.test(entry.why) && /MAIN hand/.test(entry.why) && /not measured/.test(entry.why),
       (entry?.why ?? '').slice(0, 200));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // THE SAME RULE SPELLED ANOTHER WAY IS ONE LINE, PRICED ONCE. Going With the
 // Flow's guard hands the hitting skill to a helper (`isSkillCompatible(s)`):
@@ -36831,7 +36831,7 @@ if (on) try {
 // line's plays and damage, nothing refused. And a memory the reader does not
 // follow is refused by the step reader, not priced as if it were not there.
 group('a step played for a skill different from the last one is one line in any spelling of its rule, priced once');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, plan } = eng;
   const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id));
@@ -36931,7 +36931,7 @@ if (on) try {
         JSON.stringify(sameKind));
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The same rule is read off EVERY condition over the play - nested `if`s, a
 // way out in front of a block - and a rewrite that CHANGES it (the step on
@@ -36945,7 +36945,7 @@ if (on) try {
 // the hitting skill by its path, or the difference asked of a helper, read
 // as no rule at all.
 group('a step played for a skill different from the last one is read off every condition over its play, and a changed rule is said, never priced as the shipped one');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, plan } = eng;
   const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id));
@@ -37073,7 +37073,7 @@ if (on) try {
           && !more.told.some((w) => /no trigger rate/.test(w)), JSON.stringify(more));
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // Two tests of the hitting skill's event over the play admit what BOTH do: one
 // added to the guard - or written as an if of its own around the play, or as a
@@ -37086,7 +37086,7 @@ if (on) try {
 // event term was read as one more alternative: the narrowed rule priced as the
 // shipped one with nothing said, and an AND said as an OR.
 group('a step played for a skill different from the last one, behind two tests of the hitting skill\'s event, is priced as what both admit, or named');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, plan } = eng;
   const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id));
@@ -37166,14 +37166,14 @@ if (on) try {
         JSON.stringify(got));
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The first-hit test is the HIT's: `isFirstHit` asked of the hook's own
 // parameter, the hit an event is asked of too. Asked of anything else - the
 // script's own row (`skill`) or the hitting skill - it is not that test, and it
 // was read as one on any receiver: the rule priced as shipped, nothing said.
 group('a first-hit test asked of anything but the hit the hook is handed is named, never priced as the hit\'s own');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, plan } = eng;
   const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id)?.firstHit);
@@ -37219,7 +37219,7 @@ if (on) try {
         got.lines.length === 0 && got.told.length === 1 && got.told[0].includes(`\`${term}\``) && /not read/.test(got.told[0]), JSON.stringify(got));
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A memory compared BESIDE a play - in a block of its own in the same hook,
 // set at the hook's own level, or in a helper called as a statement - is not
@@ -37230,7 +37230,7 @@ if (on) try {
 // the hitting skill's kind" its guard never asks. A memory compared over the
 // play, in its guard or in a helper that guard calls, still holds it.
 group('a memory compared beside a step\'s play, not over it, leaves the step as it reads without one, and a memory over the play still holds it');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const MEM = /a memory the script sets as it goes/;
   const readOf = (id, script) => {
@@ -37328,7 +37328,7 @@ if (on) try {
         JSON.stringify(got) === JSON.stringify(none) && !got.refused.some((w) => MEM.test(w)), JSON.stringify({ got, none }));
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A memory over the play asked through a local that keeps a helper's answer
 // (`var fresh = isNew(s); if (fresh ...)`), through a second local set from
@@ -37340,7 +37340,7 @@ if (on) try {
 // beside the play, which no condition reads, or a do-while's tail in front of
 // it, is not over it: the whole scope read, it refused the Blast as "behind" it.
 group('a memory over a step\'s play read through a local, a helper\'s helper or a loop\'s header still holds the step, never "no trigger rate", and one beside it that no condition reads does not');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, plan } = eng;
   const MEM = /a memory the script sets as it goes/;
@@ -37446,7 +37446,7 @@ if (on) try {
         JSON.stringify(got));
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a control a press lands only on a target already controlled -----------------
 // Going With the Flow's eruption slows what it hits from weapon rank 2, and Tide
@@ -37458,7 +37458,7 @@ if (on) try {
 // Uppercut hits Bee and Kotori landed on a target under the eruption's slow, and
 // none of the 36 on one that was not.
 group('a control a press lands only on a controlled target: Tide Rising Uppercut stuns what Going With the Flow slowed');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const up = 'Fists_WaterUppercut_S1';
   const at = (r) => eng.plan.crowdControlIfOf(up, { rank: r, runes: new Set() });
@@ -37502,7 +37502,7 @@ if (on) try {
     && (dummy.crowdControl?.byType?.Stun ?? 0) > 0 && /lands only on a target already under a Slow/.test(uLine?.why ?? ''), uLine?.why);
   const boss = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 }).throughput;
   ok('...and a target immune to control holds neither', !(boss.crowdControl?.byType?.Stun > 0) && !(boss.crowdControl?.byType?.Slow > 0));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what a set that counts controls attempted makes of the eruption's slow -------
 // Overwhelming Tides puts its status on the foe for every crowd control its
@@ -37529,7 +37529,7 @@ if (on) try {
 // controls they put on - the set adds it in a wait(0), and 3 of them drew it
 // 38 to 39 ms after.
 group('a set that counts the controls its wearer tries counts each slow Going With the Flow\'s eruption tries');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat } = eng;
   const skills = eng.cdb.byId('skill');
@@ -37577,7 +37577,7 @@ if (on) try {
   near('...and one application of the set\'s status', wetOf(tp).applied - wetOf(bare).applied, fires(tp), 1e-9);
   near('...while the slow itself lands nothing: what lands the more is that status alone',
     tp.events['status-apply'] - bare.events['status-apply'], wetOf(tp).applied - wetOf(bare).applied, 1e-9);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- why the client does not set the eruption's call apart ------------------------
 // The count above rests on the set's script and on the capture, and not on
@@ -37591,7 +37591,7 @@ if (on) try {
 // entry used to say the passive's control goes on "with the call every other
 // control is put on with", which the step-authored ones have none of.
 group('a control a script puts on and one a step authors reach the set through no client call that tells them apart, and the eruption\'s entry says so');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '');
@@ -37630,7 +37630,7 @@ if (on) try {
   ok('...and that the capture\'s Wet followed both kinds: the slows a script put on and the roots a step authors',
     why.includes(nameOf('Halos_Totem_Passive')) && why.includes(nameOf(root?.status)) && why.includes(nameOf('Mage_StaticNova')),
     why.slice(-1600));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The test on the target in both its spellings - the target's own method,
 // and the script's `hasStatusType(target, type)` (SkillScript.hasStatusType
@@ -37639,7 +37639,7 @@ if (on) try {
 // slowed foe left the fight without a word; a control behind a test this
 // does not read is held as one the fight cannot count, with the reason.
 group('a control on a controlled target is read in either spelling of the test, and one not read is held with its reason: Tide Rising Uppercut');
-if (on) try {
+if (on) await (async () => { try {
   const UP = 'Fists_WaterUppercut_S1';
   const respelled = (edit) => {
     const e = createEngine({ quiet: true });
@@ -37676,7 +37676,7 @@ if (on) try {
       !e.plan.crowdControlIfOf(UP, { rank: 3, runes: new Set() }).length && held.length === 1 && /holds, which this reader cannot evaluate/.test(held[0].unpriced ?? ''),
       JSON.stringify(held));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a heal that is a share of one named row's hits -------------------------------
 // `if (dmg.skillId == Skill.S) { setDynVal(1, dmg.amount * vars.v); if (...owner
@@ -37688,7 +37688,7 @@ if (on) try {
 // Found by shape, and held by what the share must do: follow that row's damage
 // hit for hit, move nothing else, and vanish with the row.
 group('a heal a script sizes as a share of one named row\'s damage is paid on that row\'s line');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, plan } = eng;
   const skills = eng.cdb.byId('skill');
@@ -37817,7 +37817,7 @@ if (on) try {
     && (s.steps ?? []).some((st) => (st.effects ?? []).some((e) => kinds[e.effect] === 'Heal' && e.dynVal != null)));
   ok('...and counts the rows of the shape off the sheet, naming those this reader leaves', new RegExp(`${shaped.length} rows of the sheet write a heal that way`).test(entry?.why ?? '')
     && /NOT READ BY THIS READER/.test(entry.why), `${shaped.length}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a rider's guard is the blocks that enclose it ---------------------------------
 // runeDamage built a rider's guard from everything its function wrote before
@@ -37826,7 +37826,7 @@ if (on) try {
 // amount only when it was a bare var. Three riders on three weapons, each
 // refused for a question the bench answers.
 group('a rider\'s guard is the blocks that enclose it');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const riders = (id, rank) => eng.combat.profile(id, rank).runeDamage;
@@ -37890,7 +37890,7 @@ if (on) try {
   const st = eng.plan.statusesOf('Spear_Eruption_Combo', { rank: 3 });
   ok('...so the buff is credited', st.self.some((b) => b.status === 'Spear_Eruption_Combo_Status')
     && !st.unreadable.some((u) => u.status === 'Spear_Eruption_Combo_Status'), JSON.stringify(st.unreadable.map((u) => u.why)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a braceless `if` guards its one statement ------------------------------------------
 // `if (rank >= 3 && dmg.critical) reduceCooldown(...);` followed by a playStep
@@ -37898,7 +37898,7 @@ if (on) try {
 // in the guard of the second: Nectar-infused Blade's extra hit was priced on
 // critical strikes only, and its slow refused "only while critical() holds".
 group('a braceless if guards its own statement and nothing after it');
-if (on) try {
+if (on) await (async () => { try {
   const { enclosingBlock } = await import('../src/skills.mjs');
   const before = (text) => enclosingBlock(text.slice(0, text.indexOf('CALL(')));
   ok('a braceless if that has ended is not in the guard of what follows',
@@ -37940,7 +37940,7 @@ if (on) try {
     .filter((t) => t.prof.id === `${row.id}#${step}` && t.rule.kind === 'per-parent-cast')
     .reduce((s, t) => s + (ev.throughput.lines.find((x) => x.id === t.rule.parent)?.hits ?? 0), 0);
   near('...it lands with every hit of every attack, and of the skill its guard also names', hits, swingHits + armHits, 1);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a braceless `if` under another braceless `if` ----------------------------------
 // The one shape on which two readings of the rule above differed, and which
@@ -37948,7 +37948,7 @@ if (on) try {
 // everything after it at any depth; anything else has ended, both headers
 // with it.
 group('a braceless if nested under another: a way out stays, a finished statement goes');
-if (on) try {
+if (on) await (async () => { try {
   const { enclosingBlock } = await import('../src/skills.mjs');
   const before = (text) => enclosingBlock(text.slice(0, text.indexOf('CALL(')));
   const ended = before('function f(d) { if (outer) if (inner) other(d); CALL(d); }');
@@ -37959,14 +37959,14 @@ if (on) try {
   ok('...and a pair that has not ended guards the call it stands in front of', /outer/.test(open) && /inner/.test(open), open);
   const braced = before('function f(d) { if (keep) { if (outer) if (inner) other(d); CALL(d); } }');
   ok('...inside a block that is still open, whose own condition stays', /keep/.test(braced) && !/outer|inner/.test(braced), braced);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a recast is a second press -----------------------------------------------------
 // isCooldownBlocked@9600 lets a press through its cooldown while the script's
 // checkForceRecast() says yes. Two melee skills say it for a few seconds
 // after a press, once - and were priced at one press per cooldown.
 group('a recast is a second press');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const code = readHlb(findBoot([]));
@@ -38055,7 +38055,7 @@ if (on) try {
   ok('...and the cooldown restarts at the second, so the first presses do not outnumber the plain ones',
     casts(twice, 'Spin') <= casts(plain, 'Spin') && casts(twice, 'Spin') >= casts(plain, 'Spin') - 2,
     `${casts(plain, 'Spin')} -> ${casts(twice, 'Spin')}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a rider that is not a bare var is named ---------------------------------------
 // `<field> += vars.X;` was the only shape either gap look could see, so a
@@ -38063,7 +38063,7 @@ if (on) try {
 // was neither priced nor named. The ones nothing prices are named now; the
 // ones something prices must not be.
 group('a rider that is not a bare var is named, unless something reads it');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const gaps = (id, rank = 3) => eng.plan.scriptGapsOf(id, rank);
   const names = (id, re) => gaps(id).some((g) => re.test(String(g.amount)) || re.test(g.why ?? ''));
@@ -38090,7 +38090,7 @@ if (on) try {
   ok('...and one that leaves its sentence to the engine is an armour write, with its guard on it',
     all.filter((g) => typeof g.why !== 'string').every((g) => /^(?:ignoreResistance|armorIgnore|magicArmorIgnore)$/.test(g.field) && typeof g.guard === 'string'),
     all.filter((g) => typeof g.why !== 'string').map((g) => `${g.id}: ${g.field}`).join(', '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- one clause, two nets, two readers ---------------------------------------------
 // Two nets name what no reader takes - every armour write the profile does
@@ -38100,7 +38100,7 @@ if (on) try {
 // named skill's hits, and the count of one status type on the target. A
 // clause is named once, and never while something prices it.
 group('a clause two nets could name is named once, and not while a reader prices it');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const rows = eng.cdb.lines('skill').filter((s) => s.script && eng.plan.typeOf(s.id) !== 'Talent');
   const ARMOUR = /\b\w+\.(armorIgnore|magicArmorIgnore)\s*(?:\+=|=)\s*\d/;
@@ -38140,7 +38140,7 @@ if (on) try {
   ok('...which is priced there, so the net does not name it',
     typed.every((s) => !eng.plan.scriptGapsOf(s.id, 1).some((g) => g.field === 'dmgMult' && /\*/.test(String(g.amount)))),
     typed.map((s) => `${s.id}: ${JSON.stringify(eng.plan.scriptGapsOf(s.id, 1).map((g) => g.amount))}`).join(' ; '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a literal the step-scoped reader prices is not named a gap ------------------
 // The gap nets name every eval-time write no reader takes. A literal assigned
@@ -38149,7 +38149,7 @@ if (on) try {
 // net nor the non-bare net may print it as unpriced beside the line that
 // prices it. A write of the same family that no reader takes is still named.
 group('a literal the step-scoped reader prices is not named by the gap nets');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cdb, plan, combat } = eng;
   const flat = (s) => String(s ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ').replace(/\s+/g, ' ');
@@ -38176,7 +38176,7 @@ if (on) try {
   ok('a count-scaled rider no reader takes is still named',
     unread.some((s) => plan.scriptGapsOf(s.id, 3, { runes: new Set() }).some((g) => g.field === 'dmgMult')),
     unread.map((s) => s.id).join(', ').slice(0, 200));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a passive on its own cooldown clock ---------------------------------------
 // Queen's Decree spends its own cooldown on the next skill that can deal
@@ -38185,7 +38185,7 @@ if (on) try {
 // not keep a passive's cooldown as a clock"); it is a use rider now, and
 // everything below is the row, the bytecode or a relationship between them.
 group('a passive on its own cooldown clock: who spends it, what it adds to, what it plays while it runs');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const SPEND = /function\s+onUseSkill[\s\S]*?canDo(Magic|Physical)Damage[\s\S]*?\.(magicDmgMult|physicalDmgMult)\s*\+=\s*vars\.(\w+)\s*;\s*consumeCooldown\s*\(/;
   const PLAY = /if\s*\(rank\s*>=\s*(\d+)\)\s*\{\s*if\s*\([^{]*\bisInCooldown\(\)\)\s*\{\s*playStep\(Steps\.(\w+)/;
@@ -38329,7 +38329,7 @@ if (on) try {
       ok('a build with no skill that can spend it says so', false, `the Warrior build has a spender: ${u?.spenders.join(', ')}`);
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- one missile of a dump is not on the cast's context ------------------------
 // One bolt of every Demonic Discharge is logged with its hits counter at 1 -
@@ -38338,7 +38338,7 @@ if (on) try {
 // and one at 31, three presses running). That it is the last one shot, and
 // why, is inferred; the audit says which part is which.
 group('a dump that spends a use rider leaves one missile out');
-if (on) try {
+if (on) await (async () => { try {
   const P = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type: 'WeaponSkill', ...extra });
   const rot = (useRiders) => ({
     active: [{ prof: P('Dump', 10), source: 'Slot_Weapon1', applies: { self: [], target: [] } }],
@@ -38375,14 +38375,14 @@ if (on) try {
   ok('with the chain held the dump still wakes when the timer banks a charge', (heldDump.lines.find((x) => x.id === 'Dump')?.casts ?? 0) >= 3,
     String(heldDump.lines.find((x) => x.id === 'Dump')?.casts));
   void spent;
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What is READ of that bolt, and what the audit may say of the rest. The
 // counter a row logs as hits= is its hit's context's own: taken from hit.ctx
 // when the damage result is built, and raised by onHit on the context the hit
 // carries. A sentence that puts the bolt "after the cast has stopped" is not
 // one the rows allow (bracketed bolts land after skill_end too).
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const code = readHlb(requireBoot([]));
   const { disasm } = await import('../src/lib/hl.mjs');
@@ -38432,7 +38432,7 @@ if (on) try {
     /checkStop/.test(why.slice(cut)) && /which is not read/.test(why.slice(cut)));
   ok('...and no longer says the bolt lands after the cast has stopped', !/lands after the cast has stopped/.test(why)
     && /not after the cast/.test(why));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a bank the actives fill and one press spends ---------------------------
 // Tide Rising Uppercut was worth NOTHING - not refused, not named, absent from
@@ -38441,7 +38441,7 @@ if (on) try {
 // so a weapon skill worth six times its base hit at the cap priced at its base
 // hit with no sentence saying so. Silence is worse than a refusal.
 group('Tide Rising Uppercut spends the bank its actives fill');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine();
   const l = emptyLoadout(eng.cat, 'Rogue', 25);
   l.gear.Slot_Weapon1 = { item: 'Fists_WaterUppecut', rarity: 'Legendary', stars: 5 };
@@ -38468,7 +38468,7 @@ if (on) try {
   // The tolerance is the PRINTING: stacks carry one decimal and the factor
   // two, so half a display step in the count is 0.025 in the product.
   near('...consistently with the count it names', Number(m[2]), 1 + 0.5 * Number(m[1]), 0.03);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // THE BANK IS SIMULATED, NOT CLOSED-FORM, and this is the case that proves it
 // has to be: what binds is the longest GAP between presses, not their rate,
@@ -38483,7 +38483,7 @@ if (on) try {
 // the same presses, spaced two ways - and the kit is only asked for what is
 // true of it on any schedule.
 group('the stack bank is spacing-sensitive, not rate-sensitive');
-if (on) try {
+if (on) await (async () => { try {
   const stacksAt = (rank) => {
     const eng = createEngine();
     const l = emptyLoadout(eng.cat, 'Rogue', 25);
@@ -38537,7 +38537,7 @@ if (on) try {
     String(banked(staggered)));
   ok('...bunched, with a gap longer than the window between pairs, it never passes the pair',
     banked(bunched) > 0 && banked(bunched) <= 2, String(banked(bunched)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a script is not its defensive half --------------------------------------
 // "It fires when you block or when you are hit, and the simulated foe never
@@ -38550,7 +38550,7 @@ if (on) try {
 // two of its three hooks fire on every hit you land. The old sentence told a
 // player the zero belonged to the fight model when half of it belonged here.
 group('a half-offensive script is reported as half, not as wholly defensive');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine();
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
   l.gear.Slot_OffhandWeapon = { item: 'Shield_OrbitWater', rarity: 'Legendary', stars: 5 };
@@ -38574,12 +38574,12 @@ if (on) try {
   ok('...without claiming when they fire',
     /is further than this reader follows/.test(u?.why ?? '')
       && !/fire on every hit/.test(u?.why ?? ''), u?.why ?? '');
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The other side of it: a script with ONLY a defensive hook keeps the sentence,
 // which was always right about those. Infused Tusk's emergency shield is real in
 // game and correctly worth zero against a foe that never swings.
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine();
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
   l.gear.Slot_Trinket = { item: 'InfusedTusk', rarity: 'Legendary', stars: 5 };
@@ -38588,7 +38588,7 @@ if (on) try {
   const u = (r.rotation.unmodelled ?? []).find((x) => x.id === 'InfusedTusk');
   ok('a defensive-ONLY script still reads "foe is passive"', u?.kind === 'foe is passive',
     JSON.stringify(u ? { id: u.id, kind: u.kind } : null));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a wrong number is worse than a missing one -----------------------------
 // `ONE_SKILL` had no trailing anchor, so it matched the PREFIX of a longer
@@ -38597,7 +38597,7 @@ if (on) try {
 // `dmg.dmgMult += vars.damage * dmg.target.getStatusCount(...)` was booked at a
 // flat +5% against a count that reaches seven, and Ramp-up's the same way.
 group('a count-scaled rider is named, not booked at its first term');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine();
   // The legitimately flat riders must survive the anchor untouched. (Deadeye
   // Focus's status was the third sample; on build 25782799 its add sits behind
@@ -38623,8 +38623,8 @@ if (on) try {
   // refused mod used to make the node `readable` and print "+5% damage" beside
   // a talent the sheet was calling "rider not read". The sheet side is pinned
   // in the build below.
-} catch (e) { crashed(e); }
-if (on) try {
+} catch (e) { crashed(e); } })();
+if (on) await (async () => { try {
   const eng = createEngine();
   const l = emptyLoadout(eng.cat, 'Rogue', 25);
   l.talents = { Rogue_Talent_VenomousFinisher: 1 };
@@ -38641,7 +38641,7 @@ if (on) try {
   ok('...and is not named as a rider nobody read',
     !(r.throughput.unmodelled ?? []).some((x) => x.id === 'Rogue_Talent_VenomousFinisher'),
     JSON.stringify((r.throughput.unmodelled ?? []).map((x) => x.id)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a skill whose damage is in another row is not silent --------------------
 // A row with `steps: []` whose whole payload is `startSkill(Skill.<other row>)`
@@ -38652,7 +38652,7 @@ if (on) try {
 // in the group above. The shape is still in the sheet, so the exemplar is
 // found by the shape: on this build it is Power of the Tides.
 group('a skill that starts another row for its damage says so');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine();
   const rows = eng.cdb.byId('skill');
   const dealsDamage = (id) => (eng.combat.profile(id, 3)?.effects ?? [])
@@ -38704,7 +38704,7 @@ if (on) try {
     ok(`${name}: ...and the gap reader names the same row`, gap?.amount === x.other && (!loop || gap.fan?.of === loop[2]),
       JSON.stringify(gap ?? null));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- combat logs ---------------------------------------------------------------
 // A combat log some other tool wrote - this repo's farever-combat-log, or the
@@ -38782,7 +38782,7 @@ function combatLogFixture({ T0 = Date.UTC(2026, 9, 18, 12, 0, 0), wink = false, 
 }
 
 group('combat log reader: the dialects, the header and the guards');
-if (on) try {
+if (on) await (async () => { try {
   const dummyName = cdb.row('unit', 'Dummy').texts?.name ?? 'Dummy';
   const fx = combatLogFixture({ dummyName });
   const wfx = combatLogFixture({ dummyName, wink: true });
@@ -38891,10 +38891,10 @@ if (on) try {
   ok('so is a log of more events than any fight holds', /more than 2,000,000 events/.test(said ?? ''), said);
   said = refusal(() => readCombatLog({ name: 'big.jsonl', data: Buffer.alloc(MAX_LOG_BYTES + 1, 0x20) }));
   ok('...and plain text past the same 64 MB', /larger than 64 MB/.test(said ?? ''), said);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('combat log reader: the rows the capture readers take');
-if (on) try {
+if (on) await (async () => { try {
   const { parseSession, isPlayerHandle, parseExtra: px } = await import('../src/capture.mjs');
   const fx = combatLogFixture();
   const log = readCombatLog({ name: 'fight.jsonl', data: fx.text });
@@ -39006,10 +39006,10 @@ if (on) try {
     holeRows.find((r) => r.skill === 'GA_Craft_FinalCombo')?.source === 'Tester' && holes.problems.some((p) => /written as a number/.test(p)),
     holes.problems.join(' | '));
   ok('the reader\'s sentences say all of it', logReportLines(holes).filter((l) => l.startsWith('Problem: ')).length === holes.problems.length);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('combat log reader: streamCapture, the capture readers and captureEra');
-if (on) try {
+if (on) await (async () => { try {
   const {
     streamCapture, sessions, captureEra, mechanicEvidence, openingState, combatLogOf, parseSession,
   } = await import('../src/capture.mjs');
@@ -39106,10 +39106,10 @@ if (on) try {
   ok('a probe CSV beside them still reads as a CSV', csvReceipt.header.startsWith('ts_ms,') && csvRows.length === 1 && csvRows[0].extra === 'affinity=Physical'
     && combatLogOf(csv) === null);
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('combat log reader: the copy a submission sends keeps no name');
-if (on) try {
+if (on) await (async () => { try {
   const dummyName = cdb.row('unit', 'Dummy').texts?.name ?? 'Dummy';
   const wfx = combatLogFixture({ dummyName, wink: true });
   const log = readCombatLog({
@@ -39238,10 +39238,10 @@ if (on) try {
   ok('the report names the source, the party and Wink\'s limits',
     report[0].includes('Wink DPS Meter fight timeline, with its summary fight.json') && report.some((l) => /party fight/.test(l))
       && report.some((l) => /skill STARTED/.test(l)), report.join('\n'));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('combat log reader: the documented example and its schema');
-if (on) try {
+if (on) await (async () => { try {
   const docs = (p) => fileURLToPath(new URL(`../docs/${p}`, import.meta.url));
   const log = readCombatLog({ name: 'combat-log.jsonl', data: readFileSync(docs('examples/combat-log.jsonl')) });
   ok('docs/examples/combat-log.jsonl reads with no problem', log.problems.length === 0 && log.dialect === 'farever-combat-log' && log.stats.myDamageEvents > 0,
@@ -39264,7 +39264,7 @@ if (on) try {
       && JSON.stringify(schema.$defs?.event?.required) === JSON.stringify(['time', 'kind']));
   const md = readFileSync(docs('COMBAT-LOG.md'), 'utf8');
   ok('the spec states the reader\'s own guards', md.includes(`${MAX_LOG_BYTES / 1024 / 1024} MB`) && md.includes(MAX_LOG_EVENTS.toLocaleString('en-US')));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- submission public manifest -------------------------------------------------
 // What of a fight may be seen by anybody is decided by
@@ -39274,7 +39274,7 @@ if (on) try {
 // wrong value is named by its field, and the zip reader reads a directory
 // and nothing else.
 group('combat log reader: presses declared, skill starts as state rows, a gauge on a press, players by class, and the report names the character');
-if (on) try {
+if (on) await (async () => { try {
   const { parseExtra: px, isPlayerHandle: isPlayer } = await import('../src/capture.mjs');
   // PRESSES. A log of the held base-attack chain alone writes no press and no
   // skill_use: whether it records presses is then the exporter's to say.
@@ -39386,10 +39386,10 @@ if (on) try {
     ev.push({ seq: 35, time: 9.1, kind: '__proto__', source: '812' }); h.count = ev.length;
   } }).text });
   ok('an event kind "__proto__" is counted like any other', Object.prototype.hasOwnProperty.call(proto.stats.byKind, '__proto__') && proto.stats.byKind.__proto__ === 1);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('submission public manifest: only the allowlisted fields, held strictly');
-if (on) try {
+if (on) await (async () => { try {
   const MARK = ['MARK-note', 'MARK-file-name', 'MARK-character', 'MARK-importer-note', 'MARK-encounter-name', 'MARK-activity', 'MARK-missing'];
   // A full manifest as the bench writes one, carrying everything that must
   // stay private: the note, a file name, a character name, importer notes.
@@ -39454,9 +39454,9 @@ if (on) try {
   const empty = subpub.publicManifest(null);
   ok('a manifest of nothing gives a subset of nulls that the check refuses, not a throw', paths(empty).length === paths(pub).length
     && subpub.checkPublicManifest(empty).some((p) => p.startsWith('id ')) && subpub.checkPublicManifest(empty).some((p) => p.startsWith('sheet.class ')));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
-if (on) try {
+if (on) await (async () => { try {
   const good = () => ({
     format: 'farever-bench-submission', version: 1, id: '0123456789abcdef0123456789abcdef', createdAt: '2026-10-19', complete: true,
     bench: { version: '0.6.0' }, install: { steamBuild: '25959898' }, sheet: { class: 'Warrior', level: 25 },
@@ -39498,10 +39498,10 @@ if (on) try {
   ok('more damage events than events is named', named(set(good(), 'log.damageEvents', 1835)) === 'log.damageEvents is more than log.events');
   ok('nulls are "not known" where the schema allows them', subpub.checkPublicManifest(set(set(set(set(set(set(good(), 'log.duration', null),
     'log.startedAt', null), 'install.steamBuild', null), 'log.encounter.bossKind', null), 'log.encounter.difficulty', -1), 'complete', null)).length === 0);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('submission public manifest: the title, the table, the widest values, and no upload protocol');
-if (on) try {
+if (on) await (async () => { try {
   const pub = {
     format: 'farever-bench-submission', version: 1, id: '0123456789abcdef0123456789abcdef', createdAt: '2026-10-19', complete: true,
     bench: { version: '0.6.0' }, install: { steamBuild: '25959898' }, sheet: { class: 'Warrior', level: 25 },
@@ -39545,9 +39545,9 @@ if (on) try {
     'checkPublicManifest', 'difficultyIndex', 'issueRows', 'issueTitle', 'publicManifest', 'readZipDirectory', 'zipEntryProblem'];
   ok('its exports are that vocabulary, and no upload protocol', Object.keys(subpub).sort().join() === [...exportsWanted].sort().join(),
     Object.keys(subpub).sort().join());
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
-if (on) try {
+if (on) await (async () => { try {
   const pub = {
     format: 'farever-bench-submission', version: 1, id: '0123456789abcdef0123456789abcdef', createdAt: '2026-10-19', complete: true,
     bench: { version: '0.6.0' }, install: { steamBuild: '25959898' }, sheet: { class: 'Warrior', level: 25 },
@@ -39585,10 +39585,10 @@ if (on) try {
   let titled = null;
   try { subpub.issueTitle({ ...pub, sheet: { class: 'Warrior', level: 25, name: 'MARK-character' } }); } catch (e) { titled = e; }
   ok('...and so is the title of one', titled instanceof subpub.SubmissionError);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('submission public manifest: the zip is read from its directory alone');
-if (on) try {
+if (on) await (async () => { try {
   // A stored zip, or one entry deflated; laid out as every writer lays one
   // out: local headers and data, the central directory, the end record.
   const zipOf = (entries, { comment = '' } = {}) => {
@@ -39654,7 +39654,7 @@ if (on) try {
   // tools/inbox.mjs): it imports nothing, and reaches nothing.
   const text = readFileSync(fileURLToPath(new URL('../src/submission-public.mjs', import.meta.url)), 'utf8');
   ok('src/submission-public.mjs imports nothing and calls nothing over the network', !/^\s*import\b/m.test(text) && !/\brequire\(|\bfetch\(|\bprocess\./.test(text));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- character sheet import (src/charsheet.mjs) ------------------------------
 // Key order means nothing in a loadout, so two are compared by canonical text.
@@ -39754,7 +39754,7 @@ function sheetFull() { return JSON.parse(readFileSync(fileURLToPath(new URL('../
 function sheetMinimal() { return JSON.parse(readFileSync(fileURLToPath(new URL('../docs/examples/sheet-minimal.json', import.meta.url)), 'utf8')); }
 
 group('character sheet import: the four dialects, and every sentence it refuses with');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { readSheet, detectSheetDialect, SheetError, toSheet } = sheetLib;
   const full = sheetFull();
@@ -39849,9 +39849,9 @@ if (on) try {
   ok('the four dialects are the four the module names', sheetCanon(sheetLib.SHEET_DIALECTS) === sheetCanon(['farever-character-sheet', 'bench-envelope', 'bench-loadout', 'modkit-inventory'])
     && sheetLib.SHEET_FORMAT === 'farever-character-sheet' && sheetLib.SHEET_VERSION === 1);
   ok('the reference exporter\'s own output is a sheet of the documented format', detectSheetDialect(toSheet(engine, v1.loadout)) === 'farever-character-sheet');
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { readSheet, SheetError } = sheetLib;
   const full = sheetFull();
@@ -39931,10 +39931,10 @@ if (on) try {
     .every((f) => rmg.dropped.some((d) => d.field === f)), JSON.stringify(rmg.dropped.map((d) => d.field)));
   const gx = sheetAccepted(engine, rmg);
   ok('...and what is left is still a build the bench accepts', gx.same && gx.illegal === null, JSON.stringify(gx));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('character sheet import: what is dropped, and the sentence that says why');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { readSheet } = sheetLib;
   const base = (gear, more = {}) => ({ format: 'farever-character-sheet', version: 1, character: { class: 'Rogue', level: 25 }, gear, ...more });
@@ -40141,10 +40141,10 @@ if (on) try {
   // THE GUARANTEE, on every fixture above.
   const broken = fixtures.map((r, i) => ({ i, ...sheetAccepted(engine, r) })).filter((x) => !x.same || x.illegal);
   ok(`every one of the ${fixtures.length} fixtures above reads to a build sanitizeLoadout leaves as is and the game accepts`, fixtures.length > 20 && broken.length === 0, JSON.stringify(broken));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('character sheet import: pins, the round trip, and the report');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { readSheet, toSheet, reportLines } = sheetLib;
   const schema = JSON.parse(readFileSync(fileURLToPath(new URL('../docs/schema/character-sheet.v1.json', import.meta.url)), 'utf8'));
@@ -40212,10 +40212,10 @@ if (on) try {
   ok('...every gap and every unknown key', rr.gaps.every((x) => lines.some((l) => l.includes(x))) && lines.some((l) => /^Unknown key, named and not read: mood\.$/.test(l)));
   ok('...and an item level the game reported that the bench reads differently', lines.some((l) => /^Item level of Slot_Chest \(Chest_EKobold_AssWiz\): 999 in game, 310 as the bench reads the same piece\.$/.test(l)), lines.join(' | '));
   ok('...while matching ones are summed up in one line', reportLines(readSheet(engine, sheetFull())).includes('Item levels: all 3 the game reported match the bench\'s.'));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('character sheet import: the documented examples and the schema');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { readSheet } = sheetLib;
   const doc = (p) => fileURLToPath(new URL(`../docs/${p}`, import.meta.url));
@@ -40274,10 +40274,10 @@ if (on) try {
   nullStars.gear.Slot_Chest.upgrade = null;
   ok('the schema takes upgrade null - recorded as none - and the reader prices it at 0 stars', sheetSchemaProblems(schema, nullStars).length === 0
     && readSheet(engine, nullStars).loadout.gear.Slot_Chest.stars === 0);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('character sheet import: open rather than empty, pins that follow their values, and the main hand');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { readSheet, toSheet, reportLines } = sheetLib;
   const { cat, plan } = engine;
@@ -40419,7 +40419,7 @@ if (on) try {
   // THE GUARANTEE, on every result above.
   const broken = results.map((r, i) => ({ i, ...sheetAccepted(engine, r) })).filter((x) => !x.same || x.illegal);
   ok(`every one of the ${results.length} results above is a build sanitizeLoadout leaves as is and the game accepts`, results.length > 12 && broken.length === 0, JSON.stringify(broken));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- submission bundle ----------------------------------------------------------
 // What `bench submit` and the UI's "Send a fight" pack and send
@@ -40430,7 +40430,7 @@ if (on) try {
 // here - no test reaches the network. The fixtures are the documented
 // examples and the combat-log reader's own, built from ids.
 group('character sheet import: gaps compared by meaning, a stated build written as stated, and keys spelled __proto__');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { readSheet, recordedSheet, pinnedSheet, openKeys, reportItems, reportLines, resolveClass, benchVersion } = sheetLib;
   // GAPS BY MEANING. The order a file writes its keys in is not the order of
@@ -40567,7 +40567,7 @@ if (on) try {
   ok('resolveClass reads a unit or an aptitude id in any case, and nothing else', resolveClass(engine.cat, 'assassin')?.unit === 'Rogue'
     && resolveClass(engine.cat, 'warrior')?.unit === 'Warrior' && resolveClass(engine.cat, 'Paladin') === null && resolveClass(engine.cat, 7) === null);
   ok('benchVersion is package.json\'s', benchVersion() === JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')).version);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 function submitDocs(p) { return readFileSync(fileURLToPath(new URL(`../docs/${p}`, import.meta.url))); }
 function submitFixed(extra) { return { id: '0123456789abcdef0123456789abcdef', deleteToken: 'fedcba9876543210fedcba9876543210', now: Date.UTC(2026, 9, 19, 12, 0, 0), ...extra }; }
@@ -40683,7 +40683,7 @@ function evidenceSummary({ dmg = null, heal = null, reverse = false } = {}) {
 function evidenceKey(c) { return c.item ?? c.node ?? c.infusion ?? `${c.pool} ${c.skill}`; }
 
 group('fight evidence: what a fight proves of its build - the first Priest summary, the example timeline, ids that prove nothing, a status an ally can give, the class, and one order');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { fightEvidence } = await import('../src/evidence.mjs');
   const read = (data, name = 'fight.json') => readCombatLog({ name, data });
@@ -40818,10 +40818,10 @@ if (on) try {
     ev.every((e, i) => i === 0 || KINDS.indexOf(ev[i - 1].kind) < KINDS.indexOf(e.kind) || (ev[i - 1].kind === e.kind && keyOf(ev[i - 1]) < keyOf(e)))
       && ev.every((e) => e.anyOf.map(evidenceKey).every((k, i, a) => i === 0 || a[i - 1] < k))
       && ev.every((e) => e.via.join() === [...e.via.filter(strongAlone).sort(), ...e.via.filter((id) => !strongAlone(id)).sort()].join()), ev.map(keyOf).join(' / '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('submission bundle: the documented examples, packed and read back');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const sheetIn = submitDocs('examples/sheet-warrior.json');
   const logIn = submitDocs('examples/combat-log.jsonl');
@@ -40947,7 +40947,7 @@ if (on) try {
       + 'Give the character sheet your in-game exporter wrote, or a modkit inventory dump.'
       && backAgain?.status === 400 && backAgain.message.startsWith('The build was not exported from the game. This sheet was written by farever-bench, '
         + 'not by an exporter in the game - send the file the exporter wrote.'), JSON.stringify([minimal, backAgain]));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- only what the game exported, held to its fight ---------------------------------
 // The two refusals nothing overrides, and the soft rule beside them
@@ -40959,7 +40959,7 @@ if (on) try {
 // first fight anybody sent - a Priest's two pieces beside Wink's summary of a
 // party fight - rebuilt from ids (evidenceSummary).
 group('submission bundle: only an exported build, held to its fight - the build the game did not export, a sheet that does not match its log, complete or incomplete, and the first Priest fight rebuilt');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const logText = submitDocs('examples/combat-log.jsonl').toString('utf8');
   const warrior = () => JSON.parse(submitDocs('examples/sheet-warrior.json').toString('utf8'));
@@ -41327,10 +41327,10 @@ if (on) try {
   asSent.source = { exporter: 'farever-bench', exporterVersion: '0.6.0' };
   ok('...and as it was sent, written by the bench, it is refused: the build was not exported from the game',
     caught(() => party(asSent))?.notExported?.kind === 'farever-bench');
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('submission bundle: no name reaches the zip, the form\'s title or its address, unless the player keeps their own');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const dummyName = cdb.row('unit', 'Dummy').texts?.name ?? 'Dummy';
   const wfx = combatLogFixture({ dummyName, wink: true });
@@ -41390,10 +41390,10 @@ if (on) try {
   const r2 = submitRefusal(() => submitLib.buildSubmission(engine, parts({ log: { name: 'f.json.timeline', data: clash.text } })));
   ok('...and so is a log whose healer is named like a word the log writes, in the log reader\'s sentence',
     r2?.status === 400 && r2.message.startsWith('The combat log f.json.timeline cannot be sent: someone in this fight is, or could be, named "client-observed"'), JSON.stringify(r2));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('submission bundle: the caps, the note, a summary alone, Wink\'s "Boss" and the Steam build');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const sheet = { name: 'sheet-warrior.json', data: submitDocs('examples/sheet-warrior.json') };
   const logIn = { name: 'combat-log.jsonl', data: submitDocs('examples/combat-log.jsonl') };
@@ -41472,10 +41472,10 @@ if (on) try {
   }
   const here = submitSteamBuildId(engine.meta.game);
   ok('...and on this install it is a build number, or null where no app manifest stands above the folder', here === null || /^\d+$/.test(here), String(here));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('submission bundle: the upload link, read in every form pCloud writes it, and FAREVER_BENCH_UPLOAD_LINK');
-if (on) try {
+if (on) await (async () => { try {
   const read = (v) => { try { return submitLib.parseUploadLink(v); } catch (e) { return { status: e.status, message: e.message }; } };
   const owner = read(submitLib.UPLOAD_LINK);
   ok('the project\'s link is in pCloud\'s EU region - its API host eapi.pcloud.com - and is already canonical',
@@ -41530,10 +41530,10 @@ if (on) try {
   ok('...set to anything else, a 400 that names FAREVER_BENCH_UPLOAD_LINK and what it was given',
     badEnv.every(([v, r]) => r?.status === 400 && r.message.startsWith(`FAREVER_BENCH_UPLOAD_LINK is ${JSON.stringify(v)}: it `)), JSON.stringify(badEnv));
   ok('...and this suite runs with it off, so nothing it starts reaches pCloud', process.env.FAREVER_BENCH_UPLOAD_LINK === 'none' && submitLib.uploadLink() === null);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('submission bundle: sending, asking for a deletion and the receipt, against a pCloud stand-in on 127.0.0.1');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const sub = submitLib.buildSubmission(engine, {
     sheet: { name: 's.json', data: submitDocs('examples/sheet-warrior.json') }, log: { name: 'l.jsonl', data: submitDocs('examples/combat-log.jsonl') },
@@ -41757,7 +41757,7 @@ if (on) try {
   } finally {
     await stub.close();
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- --import on every command, and `bench import` -----------------------------
 // A character sheet (src/charsheet.mjs) is a BUILD SOURCE beside --build: it
@@ -41770,7 +41770,7 @@ if (on) try {
 // sigil's free talent node no longer kills a command (applyPins checked every
 // tree against no grant at all).
 group('cli import: --import is a build source on every command, held as recorded and merged with what is typed');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { readSheet } = sheetLib;
   const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
@@ -41922,14 +41922,14 @@ if (on) try {
     && /--import .*capture\.csv is 65 MB, and no character sheet, saved build or one fight's combat log is near that/.test(huge.stderr)
     && /bench verify --capture/.test(huge.stderr), tail(huge));
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // `bench import <file>` is the exporter author's check: it reads a sheet in
 // any shape or a combat log in any dialect, told apart by the file, says what
 // was kept and dropped, and with --check exits 1 on anything dropped, not
 // understood or unreadable (a sheet) or any problem (a log).
 group('cli import: bench import says what a sheet or a combat log holds, and --check fails what an exporter got wrong');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { readSheet } = sheetLib;
   const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
@@ -42146,7 +42146,7 @@ if (on) try {
       && dropped !== null && dropped !== '' && mismatch === dropped, `${r.status} ${JSON.stringify([mismatch, dropped])} ${tail(r)}`);
   }
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A COMMAND THAT PRICES NOTHING NAMES NO FRAME RATE. The header's "priced at
 // 60 frames a second" (format.mjs header, the frame every cast is priced at)
@@ -42155,7 +42155,7 @@ if (on) try {
 // "prices nothing" under a header saying it priced at 60, and import took
 // --fps 144 without a word and still said 60.
 group('bench import and bench submit price nothing: their header names no frame rate, and --fps is refused by both');
-if (on) try {
+if (on) await (async () => { try {
   const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
   const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
   const ex = (name) => fileURLToPath(new URL(`../docs/examples/${name}`, import.meta.url));
@@ -42172,7 +42172,7 @@ if (on) try {
   ok('...the way bench submit does', subFps.status !== 0 && /--fps is not read by `bench submit`/.test(subFps.stderr), subFps.stderr.trim());
   const sheet = bench('sheet', '--import', ex('sheet-warrior.json'), '--fps', '144');
   ok('...while a command that prices still names the rate it priced at', sheet.status === 0 && /priced at 144 frames a second/.test(sheet.stdout), head(sheet));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // THE COMMAND THAT PRICES WHAT THE FILE HOLDS. bench import refused --fps
 // before it knew what it had been given, and always sent the player to bench
@@ -42180,7 +42180,7 @@ if (on) try {
 // build"). A log's fight is priced at a rate by bench verify, and a Wink
 // summary given alone holds no fight at all.
 group('bench import --fps names the command that prices what the file holds: a sheet\'s build, a log\'s fight, and a summary holds none');
-if (on) try {
+if (on) await (async () => { try {
   const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
   const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
   const ex = (name) => fileURLToPath(new URL(`../docs/examples/${name}`, import.meta.url));
@@ -42213,7 +42213,7 @@ if (on) try {
     ok('premise: without --fps both read, the summary as a summary', plain.status === 0 && bench('import', lone).status === 0
       && /Its timeline is beside it/.test(plain.stdout), (plain.stderr || plain.stdout).trim().split('\n').slice(-2).join(' | '));
   } finally { rmSync(dir, { recursive: true, force: true }); }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A DUMP IS READ WITH ITS CLASS NAMED. The refusal above named `bench sheet
 // --import <file> --fps <n>` for every sheet, and for a modkit inventory dump
@@ -42222,7 +42222,7 @@ if (on) try {
 // read needed; the refusal did not. Read with no --class, the dump is not
 // read at all, and the refusal is its own sentence asking for one.
 group('bench import --fps on a modkit dump names a command that reads it: the --class it was read with and a typed --level, and with no --class the dump asks for one');
-if (on) try {
+if (on) await (async () => { try {
   const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
   const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
   const eng = createEngine({ quiet: true });
@@ -42247,7 +42247,7 @@ if (on) try {
     ok('...and that command reads the dump and prices it at the rate', named.status === 0 && /priced at 144 frames a second/.test(named.stdout),
       (named.stderr || named.stdout).trim().split('\n').slice(-2).join(' | '));
   } finally { rmSync(dir, { recursive: true, force: true }); }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // THE --class A READ NEEDED, BY THE READ. The refusal above carried --class
 // for a modkit dump only, judged by the file's shape, and was said before the
@@ -42257,7 +42257,7 @@ if (on) try {
 // --class the same way); and a dump written before a character loaded was
 // told a command "prices the build" that then refuses it as describing none.
 group('bench import --fps on a sheet that names no class names the --class it was read with, and a file that does not read says why first');
-if (on) try {
+if (on) await (async () => { try {
   const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
   const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
   const warrior = fileURLToPath(new URL('../docs/examples/sheet-warrior.json', import.meta.url));
@@ -42301,14 +42301,14 @@ if (on) try {
         && r.stderr.includes(`${empty}: this modkit inventory dump ("0") lists nothing equipped`) && !/--fps is not read|prices the build/.test(r.stderr), r.stderr.trim());
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A LISTING NAMES NO FRAME RATE EITHER. bench classes, slots, items, rarity,
 // targets, talents, profiles and audit build an engine and play no fight -
 // they list the data, what a level holds and what the model assumes - and
 // under --fps 144 their header still said "priced at 144 frames a second".
 group('a command that plays no fight names no frame rate in its header: the listings and the audit');
-if (on) try {
+if (on) await (async () => { try {
   const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
   const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
   const PRICED = /priced at [\d.]+ frames a second|priced on the authored clock/;
@@ -42321,7 +42321,7 @@ if (on) try {
   }
   const priced = bench('sheet', '--class', 'Mage', '--fps', '144');
   ok('...while one that plays a fight names the rate it priced at', priced.status === 0 && /priced at 144 frames a second/.test(head(priced)), head(priced));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- verify reads a combat log ---------------------------------------------------
 // A combat log another program wrote (src/combatlog.mjs, through capture.mjs
@@ -42333,7 +42333,7 @@ if (on) try {
 // writes no press (presses=0 on its session row) does not read as "nothing was
 // pressed", and a log naming the installed hlboot.dat by hash is on this build.
 group('cli verify reads a combat log: its own span, its character, the difficulty it names, and the imported sheet');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { toSheet } = sheetLib;
   const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
@@ -42472,7 +42472,7 @@ if (on) try {
     && infoNone.stdout.includes('a farever-combat-log file, naming no build (no bootSha256, steamBuild or game version in its header), so no reader can place it on a build')
     && !/bench verify/.test(infoNone.stdout), tail(infoNone));
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // THE FRAME A COMBAT LOG WAS PLAYED AT is not in it: combatlog.mjs writes a
 // skill's start as the Skill state and nothing as the Free state before it,
@@ -42483,7 +42483,7 @@ if (on) try {
 // --build of an envelope, which commonSetup prices at) was printed, and
 // recorded in --json, as "the default".
 group('cli verify reads a combat log: the frame it was played at is not in it, and the rate priced says where it came from - --fps, a saved build, or the default');
-if (on) try {
+if (on) await (async () => { try {
   const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
   const ex = (p) => fileURLToPath(new URL(`../docs/examples/${p}`, import.meta.url));
   const LOG = ex('combat-log.jsonl');
@@ -42541,7 +42541,7 @@ if (on) try {
       /bench verify prices a bench-probe window at the frame its own rows show; a combat log records none, so give --fps there/.test(fpsHelp)
         && !/prices a window at the frame its capture ran at/.test(help), fpsHelp);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What the review of the combat-log path through verify found, held: a modkit
 // dump given by --import beside a log of its own character was refused for
@@ -42552,7 +42552,7 @@ if (on) try {
 // affinity - was said by `bench import` alone, never by the ledger built on
 // those rows.
 group('cli verify reads a combat log: a modkit dump takes the log\'s class, a header that cannot be right is not followed, and what the reader said is said');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
   const LOG = fileURLToPath(new URL('../docs/examples/combat-log.jsonl', import.meta.url));
@@ -42666,7 +42666,7 @@ if (on) try {
     && wj.combatLog.notes.some((n) => /Wink writes no target level and no affinity/.test(n)) && !wj.combatLog.notes.some((n) => /difficulty is unknown/.test(n)),
   JSON.stringify(wj?.combatLog?.notes));
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // Where a combat log leaves the fight to the model, said by the ledger: a log
 // that records no press of its character played the model's own rotation in
@@ -42676,7 +42676,7 @@ if (on) try {
 // probe's 386.9); and a Mage's log that carries no Spark opened the model's
 // fight on a full gauge without a word.
 group('cli verify reads a combat log: no press recorded, a --replay opening from presses alone, and a gauge the log does not carry, each said');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
   const LOG = fileURLToPath(new URL('../docs/examples/combat-log.jsonl', import.meta.url));
@@ -42749,7 +42749,7 @@ if (on) try {
     && JSON.stringify(sparked.combatLog.pools) === '["spark"]', JSON.stringify({ ps: sparked?.poolStart, c: sparked?.combatLog }));
   ok('...where a Warrior, who fights on no gauge verify opens a fight at, gets no gauge line', q?.combatLog?.gaugeNote === null);
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A combat log's initial[] is what stood when its recording opened; the
 // windows over a whole log, or cut from its start, open exactly there, and
@@ -42758,7 +42758,7 @@ if (on) try {
 // beside a timeline is found by one helper for every reader, and a captureEra
 // sentence names the file that named the build.
 group('capture: a combat log\'s initial[] stands when a window opens on it, the summary beside a timeline is a file or nothing, and the build is named by the file that names it');
-if (on) try {
+if (on) await (async () => { try {
   const { openingState, combatLogOf, winkCompanion, isInitialRow, captureEra, parseSession, streamCapture } = await import('../src/capture.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-capture-initial-'));
   const fx = combatLogFixture({ mutate: (h) => { delete h.initial[0].time; } });
@@ -42821,7 +42821,7 @@ if (on) try {
   `${infoPair.stdout} | ${infoAlone.stdout}`);
   ok('premise: parseSession reads the build a session row names', parseSession({ ts: 1, extra: 'probe=x;build=y;presses=1' }).build === 'y');
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A party member of a class the log never names - a Priest's hits, with no
 // name and no class in the header or a summary - read as a monster's
@@ -42829,7 +42829,7 @@ if (on) try {
 // the game's classes from a caller with an engine at hand (bench verify),
 // and every reader after it in the run reads those same rows.
 group('capture: a combat log read with the game\'s classes names a party member of any class as a player, for every reader after it');
-if (on) try {
+if (on) await (async () => { try {
   const { combatLogOf } = await import('../src/capture.mjs');
   const engine = createEngine({ quiet: true });
   const dir = mkdtempSync(join(tmpdir(), 'bench-capture-herokinds-'));
@@ -42848,7 +42848,7 @@ if (on) try {
   ok('read from the log alone, the Priest is a unit of its kind; read with the game\'s classes, a player', alone === 'Priest#78' && known === 'player78', `${alone} / ${known}`);
   ok('...and a reader after it with no engine at hand (streamCapture\'s) takes those same rows', after === 'player78', String(after));
   rmSync(dir, { recursive: true, force: true });
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what reaches the network ----------------------------------------------------
 // The bench reaches the network in two cases, each one the user asked for in
@@ -42862,7 +42862,7 @@ if (on) try {
 // so does a call of src/submit.mjs's two senders from anywhere but `bench
 // submit` and the UI's send and delete routes.
 group('network call sites: only the questlog link and a fight sent to the project reach the network, and the UI server only listens');
-if (on) try {
+if (on) await (async () => { try {
   const root = fileURLToPath(new URL('..', import.meta.url));
   const files = [];
   const walk = (rel) => {
@@ -43026,7 +43026,7 @@ if (on) try {
   ok('sendSubmission and deleteSubmission are called only by bench submit and the UI\'s send and delete routes', sendWrong.length === 0, sendWrong.join('; '));
   ok('premise: src/submit.mjs, where it exists, defines both senders', !existsSync(join(root, 'src/submit.mjs'))
     || ['sendSubmission', 'deleteSubmission'].every((fn) => new RegExp(`export\\s+async\\s+function\\s+${fn}\\s*\\(`).test(text('src/submit.mjs'))));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- submission bundle: what the review of src/submit.mjs found -------------------
 // sheet.json is a character sheet like any other, so it keeps the presence
@@ -43037,7 +43037,7 @@ if (on) try {
 // zip goes on the route this copy actually offers. Fixtures: the documented
 // examples and the combat-log reader's own, built from ids.
 group('submission bundle: sheet.json records what the import recorded, no free text in the manifest, a lost answer whose deletion can still be asked for');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const logIn = { name: 'combat-log.jsonl', data: submitDocs('examples/combat-log.jsonl') };
   const pinsOf = (r) => sheetCanon(Object.fromEntries(Object.entries(r.pins).map(([k, v]) => [k, Array.isArray(v) ? [...v].sort() : v])));
@@ -43265,10 +43265,10 @@ if (on) try {
   } finally {
     await stub.close();
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('submission bundle: a name inside a value or where a kind goes, a class the log contradicts, a receipt held to its bundle, the editor\'s build, and nothing arrived');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const warriorSheet = { name: 'sheet-warrior.json', data: submitDocs('examples/sheet-warrior.json') };
   // The documented log, changed: its header and events as objects.
@@ -43618,7 +43618,7 @@ if (on) try {
   const manualItems = submitLib.reportItems(t1, { link: null });
   ok('...while with no link the form\'s title is printed, as the one route\'s', manualItems.some((i) => i.kind === 'title' && i.text === `  Title: ${t1.issueTitle}`)
     && !manualItems.some((i) => i.kind === 'private'), JSON.stringify(manualItems.slice(0, 4)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- bench submit, from the command line ----------------------------------------
 // The command around src/submit.mjs: a dry run that prints what the zip
@@ -43651,7 +43651,7 @@ function cliSubmitExample(name) { return fileURLToPath(new URL(`../docs/examples
 function cliSubmitLast(text) { return String(text).trim().split(/\r?\n/).pop(); }
 
 group('cli submit: a dry run says what the zip holds and where it would go, and sends and writes nothing');
-if (on) try {
+if (on) await (async () => { try {
   const ex = cliSubmitExample;
   const dir = mkdtempSync(join(tmpdir(), 'fb-cli-submit-'));
   const aside = mkdtempSync(join(tmpdir(), 'fb-cli-submit-aside-'));
@@ -43783,10 +43783,10 @@ if (on) try {
     rmSync(dir, { recursive: true, force: true });
     rmSync(aside, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('cli submit: --zip writes the bundle under its fixed names, from an exported sheet and from a Wink pair, and saves no build the bench made and no sheet that does not match its log');
-if (on) try {
+if (on) await (async () => { try {
   const ex = cliSubmitExample;
   const dir = mkdtempSync(join(tmpdir(), 'fb-cli-submit-'));
   try {
@@ -43854,10 +43854,10 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('cli submit: --send to a pCloud stand-in on 127.0.0.1 saves the receipt first, a lost answer keeps it, --receipt sends the same bundle again, --delete asks for its deletion');
-if (on) try {
+if (on) await (async () => { try {
   const ex = cliSubmitExample;
   const dir = mkdtempSync(join(tmpdir(), 'fb-cli-submit-'));
   let mode = 'ok';
@@ -44016,7 +44016,7 @@ if (on) try {
     await stub.close();
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What the review of `bench submit` found, held: the build typed by flags
 // went as a whole character of defaults (a build the bench made is not sent
@@ -44028,7 +44028,7 @@ if (on) try {
 // beside a timeline was said read when it was not. The stand-in below keeps
 // every upload, as pCloud does.
 group('cli submit: a build the bench made is not sent, a receipt rebuilds only its own bundle, --zip writes over nothing it must not, and a refusal says whether anything arrived');
-if (on) try {
+if (on) await (async () => { try {
   const ex = cliSubmitExample;
   const dir = mkdtempSync(join(tmpdir(), 'fb-cli-submit-'));
   let mode = 'ok';
@@ -44258,7 +44258,7 @@ if (on) try {
     await stub.close();
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- tools/inbox.mjs: the maintainer's reading of the project's pCloud folder ---
 // What arrives in the folder - zips, copies pCloud renamed, requests for a
@@ -44271,7 +44271,7 @@ if (on) try {
 // sees it, in the tool's own process: a preloaded module (--require) that
 // patches that one function, and nothing else.
 group('tools/inbox.mjs: a copy of the pCloud folder read as data - what to keep, drop, look at and delete - and nothing changed');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const INBOX = fileURLToPath(new URL('../tools/inbox.mjs', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'fb-inbox-'));
@@ -44562,7 +44562,7 @@ if (on) try {
     rmSync(dir, { recursive: true, force: true });
     rmSync(aside, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the Send a fight dialog's own steps ------------------------------------------
 // What the page does with /api/submit/*'s answers is exchange.js's alone,
@@ -44570,14 +44570,14 @@ if (on) try {
 // routes answered in its own process - no server, no network. Run here as
 // it runs standalone: every check it prints passes.
 group('the Send a fight dialog: a deletion asked from its list, a send on its way, a send nobody answered, Save .zip of a bundle let go of, a receipt saved too soon');
-if (on) try {
+if (on) await (async () => { try {
   const r = spawnSync(process.execPath, [fileURLToPath(new URL('../ui/lib/check-exchange.mjs', import.meta.url))], { encoding: 'utf8', timeout: 120_000 });
   const lines = String(r.stdout ?? '').split(/\r?\n/);
   const passed = lines.filter((l) => l.startsWith('PASS  '));
   const failed = lines.filter((l) => l.startsWith('FAIL  '));
   ok(`ui/lib/check-exchange.mjs: exit 0, every check passed (${passed.length})`, r.status === 0 && passed.length >= 8 && failed.length === 0
     && lines.includes('all checks passed'), failed.join(' | ') || `${r.status}: ${String(r.stderr ?? '').slice(0, 400)}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the upload service Send was first written for --------------------------------
 // Until 2026-10-20 Send was written against a service of the project's own,
@@ -44586,7 +44586,7 @@ if (on) try {
 // into the code, the tests or the UI. The words are put together here, so
 // that this file does not hold them whole.
 group('the upload service Send was first written for is gone: nothing under src/, bin/, tools/, test/ or ui/ names its variable, its address or its folder');
-if (on) try {
+if (on) await (async () => { try {
   const root = fileURLToPath(new URL('..', import.meta.url));
   const words = [['FAREVER_BENCH_', 'RELAY'], ['RELAY', '_URL'], ['relay', '/']].map((p) => p.join(''));
   const found = [];
@@ -44608,7 +44608,7 @@ if (on) try {
   for (const d of ['src', 'bin', 'tools', 'test', 'ui']) walk(d);
   ok(`no file under src/, bin/, tools/, test/ or ui/ names ${words.join(', ')} (${scanned} files read)`, scanned > 40 && found.length === 0,
     `${found.length} found: ${found.slice(0, 20).join('; ')}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- summary ---------------------------------------------------------------
 if (LIST) process.exit(0);
