@@ -4020,7 +4020,9 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // READER_PATHS); `inert` - a stat line of an attribute known not to touch a
   // hit (targetInert, held to this build's data and bytecode); `unread` -
   // anything else: another stat, a flag the reader does not name, its skills,
-  // its script, its props, what it inherits. A stat line paired by position
+  // its script, its props, what it inherits (which the reader reads only in
+  // part - the stats, flags and type a parent hands down, said so in the
+  // item - and a text-only parent not at all: `texts`, below). A stat line paired by position
   // is any attribute either side holds there. And `order` - the stat lines
   // in another order, and nothing else of them, on rows that hold one line
   // per attribute in each mode: the game keeps a unit's lines for a mode
@@ -4032,6 +4034,24 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     const at = (row?.stats ?? []).filter((s) => s?.heroic == null || s.heroic === heroic).map((s) => s?.attribute);
     return new Set(at).size === at.length;
   });
+  // `texts` - a text-only parent that came or went, or parents that changed
+  // places only around text-only ones: a text-only parent hands down names
+  // and descriptions, never a number (DataCache.initUnits' closure jumps past
+  // its numeric merge - damage.mjs mergedStats, mergedFlags and mergedType
+  // skip it), so nothing of a hit moved with it.
+  const textParent = (id, path) => {
+    const rows = [oldRows('unit')?.get(id), newRows('unit')?.get(id)];
+    if (path === 'inherit (order)') {
+      const numeric = (r) => JSON.stringify((r?.inherit ?? []).filter((i) => !i?.textOnly).map((i) => i?.ref));
+      return !!(rows[0] && rows[1]) && numeric(rows[0]) === numeric(rows[1]);
+    }
+    const key = /^inherit\[((?:ref=)[^\]]*)\]$/.exec(path)?.[1];
+    if (!key) return false;
+    if (/(^|,)textOnly=true(,|$)/.test(key)) return true;
+    const ref = /^ref=([^,]+)$/.exec(key)?.[1];
+    const held = rows.flatMap((r) => (r?.inherit ?? []).filter((i) => i?.ref === ref));
+    return !!ref && held.length > 0 && held.every((i) => i.textOnly === true);
+  };
   let inertMemo = null;
   const knownInert = () => (inertMemo ??= targetInert(cdb, bytecode));
   const statAttrs = (id, path) => {
@@ -4048,6 +4068,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       const rows = [oldRows('unit')?.get(id), newRows('unit')?.get(id)];
       if (rows.every((r) => r && onePerMode(r))) return 'order';
     }
+    if (/^inherit(\[| \()/.test(p.path) && textParent(id, p.path)) return 'texts';
     const attrs = statAttrs(id, p.path);
     if (attrs) {
       if (!attrs.length || !attrs.every((a) => READING_STATS.includes(a) || knownInert().inert.has(a))) return 'unread';
@@ -4113,6 +4134,18 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       // (A list's order is said as that: `stats (order)`, not `stats`.)
       const topsOf = (ps) => [...new Set(ps.map((x) => x.path.replace(/^([A-Za-z0-9_]+(\[[^\]]*\])?)(.*)$/, (m, top, _k, rest) => (rest === ' (order)' ? m : top))))];
       const pathList = (ps) => topsOf(ps).join(', ');
+      // What the reader makes of paths it does not read whole: none of them,
+      // or - what a unit inherits - the stats, flags and type a parent hands
+      // down (damage.mjs mergedStats, mergedFlags, mergedType), not its
+      // skills or its script.
+      const notReadSaid = (ps) => {
+        const part = ps.filter((x) => /^inherit(\[|$| \()/.test(x.path)), none = ps.filter((x) => !/^inherit(\[|$| \()/.test(x.path));
+        const pron = (xs) => (topsOf(xs).length === 1 ? 'it' : 'them');
+        const handed = 'the stats, flags and type a parent hands down, not its skills or its script';
+        if (!part.length) return `the bench's target reader (damage.mjs) does not read ${pron(none)} and the game may`;
+        if (!none.length) return `the bench's target reader (damage.mjs) reads ${pron(part)} only in part - ${handed} - and the game may read the rest`;
+        return `the bench's target reader (damage.mjs) does not read ${pathList(none)}, and reads ${pathList(part)} only in part - ${handed} - and the game may read the rest`;
+      };
       const mv = moves();
       // Each moved path of the row, as a hit on the target takes it
       // (pathClass): what the reader reads, what is known to touch no hit,
@@ -4133,7 +4166,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         const others = carried.filter((e) => e.how !== 'own');
         const parts = [];
         const alsoUnread = own && own.delta[0].field !== 'new' && unread?.length
-          ? ` - and ${listed(topsOf(unread), 6)} moved, which the bench's target reader (damage.mjs) does not read and the game may` : '';
+          ? ` - and ${listed(topsOf(unread), 6)} moved: ${notReadSaid(unread)}` : '';
         if (own) parts.push(`${own.delta[0].field === 'new' ? own.delta[0].text : movedText(own.delta)}${own.heirs.length ? ` - its immunity is a census of its heirs, and ${own.heirs.length} of them changed (${listed(own.heirs)})` : ''}${alsoUnread}`);
         if (others.length) parts.push(`${others.length === 1 ? 'a target built on it reads otherwise' : `${others.length} targets built on it read otherwise`} - ${others.slice(0, 4).map((e) => `${e.target}${unitName(e.target)}: ${deltaText(e.delta)}`).join('; ')}${others.length > 4 ? `; and ${others.length - 4} more` : ''}`);
         const whom = [...(own ? [id] : []), ...others.map((e) => e.target)];
@@ -4161,9 +4194,10 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       const inertSaid = (inertAttrs.length
         ? `; ${inertAttrs.join(', ')} ${inertAttrs.length === 1 ? 'is' : 'are'} no input of a hit on it: ${[...new Set(inertAttrs.map((a) => knownInert().inert.get(a)))].join('; ')}${knownInert().held ? ` - ${knownInert().held}` : ''}`
         : '')
-        + (cls?.some((e) => e.c === 'order') ? '; the order of its stat lines moved, which the game does not read: it keeps one line per attribute in each mode and takes each by its attribute (damage.mjs mergedStats, as DataCache.initUnits\' closure does, which refuses a second)' : '');
+        + (cls?.some((e) => e.c === 'order') ? '; the order of its stat lines moved, which the game does not read: it keeps one line per attribute in each mode and takes each by its attribute (damage.mjs mergedStats, as DataCache.initUnits\' closure does, which refuses a second)' : '')
+        + (cls?.some((e) => e.c === 'texts') ? `; ${pathList(cls.filter((e) => e.c === 'texts').map((e) => e.x))} moved, which is a text-only parent's alone: it hands down names and descriptions, never a number (DataCache.initUnits' closure jumps past its numeric merge, as damage.mjs mergedStats does)` : '');
       const whom = t ? (targets().direct.has(id) ? [id] : targets().base.get(id) ?? []) : [];
-      const remeasure = (ps) => ['in-game', `${head}${t} - ${ps.length ? `${pathList(ps)} moved on a target the model prices; the bench's target reader (damage.mjs) does not read ${topsOf(ps).length === 1 ? 'it' : 'them'} and the game may` : 'what moved cannot be told'} - re-measure ${whom.length === 1 ? whom[0] : listed(whom)} on this build${said ? `; ${said}` : ''}${failed}`, 'target'];
+      const remeasure = (ps) => ['in-game', `${head}${t} - ${ps.length ? `${pathList(ps)} moved on a target the model prices; ${notReadSaid(ps)}` : 'what moved cannot be told'} - re-measure ${whom.length === 1 ? whom[0] : listed(whom)} on this build${said ? `; ${said}` : ''}${failed}`, 'target'];
       if (mv?.byReader) {
         // The reader read every priced target on both sides, and none built
         // on this row reads otherwise for it: true by construction - of what
@@ -4177,7 +4211,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
           return ['none', `${head}${t} - ${added ? 'a new row' : `moved ${pathList(paths)}`}; ${under.length ? said : `${byReader}${said ? ` (${said})` : ''}`}${inertSaid}`, 'target'];
         }
       } else if (t) {
-        if (all && !all.some((x) => MITIGATION.test(x.path) && pathClass(id, x) !== 'order') && !critterMoved(id)) {
+        if (all && !all.some((x) => MITIGATION.test(x.path) && !['order', 'texts'].includes(pathClass(id, x))) && !critterMoved(id)) {
           if (unread.length) return remeasure(unread);
           return ['none', `${head}${t} - and nothing its mitigation is read from moved (${pathList(all)} only)${said ? `; ${said}` : ''}${inertSaid}${failed}`, 'target'];
         }

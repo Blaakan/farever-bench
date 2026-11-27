@@ -23783,6 +23783,64 @@ if (on) try {
       && !/reads stats|no input of a hit/.test(r(dummyId).why), JSON.stringify(r(dummyId)));
 } catch (e) { crashed(e); }
 
+// --- drift: what a unit inherits is read in part, and a text-only parent not at all
+// Every inherit path went in-game as one "the bench's target reader does not
+// read" - yet the reader merges the stats, flags and type of every parent
+// that is not text-only (damage.mjs mergedStats, mergedFlags, mergedType, as
+// DataCache.initUnits' closure does), and a text-only parent hands down
+// names and descriptions alone: the Dummy gaining one went in-game.
+group('drift: a text-only parent coming or going on a priced target is a note - it hands down no number - and a parent that hands down numbers is re-measured, saying the reader reads what it inherits only in part');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (inherit, tag) => new Cdb({ sheets: [
+    { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Hit' }] },
+    { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('flags', '10:Elite,Boss,Miniboss,NoStun,Invulnerable'), col('lvl', '3')], lines: [
+      { id: 'BaseMob', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }] },
+      { id: 'Grunt', inherit: [{ ref: 'BaseMob' }], skills: [{ skill: 'Hit' }], lvl: 3 },
+      { id: 'Dummy', inherit, stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.4 } }] },
+    ] },
+    { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+    { name: 'unit@inherit', columns: [col('ref', '6:unit'), col('textOnly', '2')] },
+    { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17')] },
+  ], customTypes: [] }, { cdbSha: `inherit-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-inherit-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' } };\n");
+    const older = world([{ ref: 'BaseMob' }], 'old');
+    const dummy = (newer) => workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir })
+      .find((x) => x.id === 'Dummy' && /^unit-/.test(x.kind));
+    const text = dummy(world([{ ref: 'BaseMob' }, { ref: 'Grunt', textOnly: true }], 'text'));
+    ok('rows only: the Dummy gaining a text-only parent is a note that says such a parent hands down no number',
+      text?.needs === 'none' && /inherit\[ref=Grunt\] moved, which is a text-only parent's alone: it hands down names and descriptions, never a number/.test(text.why), JSON.stringify(text));
+    const real = dummy(world([{ ref: 'BaseMob' }, { ref: 'Grunt' }], 'real'));
+    ok('rows only: ...and gaining one that hands down numbers is re-measured', real?.needs === 'in-game', JSON.stringify(real));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+  // The install's rows, through the reader on both sides.
+  const { buildCombat } = await import('../src/damage.mjs');
+  const reader = buildCombat(cdb, buildContext(cdb), {});
+  const dummyId = reader.namedTargets.dummy?.unit;
+  const units = cdb.byId('unit');
+  const parent = [...units.values()].find((u) => u.id !== dummyId && u.skills?.length && u.lvl && !(units.get(dummyId)?.inherit ?? []).some((i) => i?.ref === u.id))?.id ?? null;
+  ok('premise: the install has a training dummy, and a unit with a kit it does not inherit', !!(dummyId && parent), JSON.stringify({ dummyId, parent }));
+  const srcDir = fileURLToPath(new URL('../src', import.meta.url));
+  const gaining = (textOnly, tag) => {
+    const raw = structuredClone(cdb.raw);
+    const row = raw.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === dummyId);
+    row.inherit = [...(row.inherit ?? []), { ref: parent, ...(textOnly ? { textOnly: true } : {}) }];
+    const m = new Cdb(raw, { ...cdb.meta, cdbSha: `inherit-${tag}` });
+    return workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(m)), m, { oldCdb: cdb, srcDir }).find((x) => x.id === dummyId && /^unit-/.test(x.kind));
+  };
+  const t = gaining(true, 'text');
+  ok(`the install's rows: ${dummyId} gaining ${parent} as a text-only parent is a note - nothing the reader reads moved, and such a parent hands down no number`,
+    t?.needs === 'none' && /nothing the bench's target reader \(damage\.mjs\) reads moved/.test(t.why) && /which is a text-only parent's alone/.test(t.why), JSON.stringify(t));
+  const n = gaining(false, 'numbers');
+  ok(`...and gaining it as a parent that hands down numbers is re-measured, saying the reader reads what it inherits only in part - never that it does not read it`,
+    n?.needs === 'in-game' && /reads it only in part - the stats, flags and type a parent hands down, not its skills or its script - and the game may read the rest/.test(n.why)
+      && !new RegExp(`inherit\\[ref=${parent}\\] moved on a target the model prices; the bench's target reader \\(damage\\.mjs\\) does not read it`).test(n.why), JSON.stringify(n));
+} catch (e) { crashed(e); }
+
 // --- drift: a moved reading is carried by the row whose change moved it ------
 // A priced target's moved reading was pinned on the nearest changed row it
 // inherits from, whatever that change was: a new unit built on the Dummy -
