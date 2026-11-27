@@ -28882,6 +28882,82 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- a proc behind a way out is what the way out lets through --------------------
+// Cascade's Axe with its roll written as a way out (`if (!checkProba(p))
+// return;`, the rest running p of the time) read the rate, but the proc was
+// classed by the text cut at the way out: its count's cap and its swing test
+// came after it, so it rolled from a cold start on every swing and nothing
+// was said. The proc is read at what the way out lets through. And a row
+// that rolls only on another var of its own is not a proc at that var:
+// Cheesebane rolls `vars.var1` on a dot's damage, which is no base attack.
+group('a proc behind a way out is read at what the way out lets through, and a roll on another var is not the proc: Cascade\'s Axe and Cheesebane');
+if (on) try {
+  const AXE = 'DA_Water_Combo_PassiveRank3';
+  const warrior = (e) => {
+    const l = emptyLoadout(e.cat, 'Warrior', 25);
+    l.gear.Slot_Weapon1 = { item: 'DA_Water', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const read = (script) => {
+    const e = createEngine({ quiet: true });
+    if (script) e.cdb.byId('skill').get(AXE).script = script;
+    const rot = e.plan.resolve(warrior(e), 3);
+    return { rule: rot.triggered.find((t) => t.prof.id === AXE)?.rule ?? null, said: rot.unmodelled.filter((u) => u.id === AXE),
+      dps: e.evaluate(warrior(e), { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps };
+  };
+  const ref = read(null);
+  const row0 = createEngine({ quiet: true }).cdb.byId('skill').get(AXE).script;
+  ok('premise: the Axe rolls behind its counter\'s cap and its swing test', !!ref.rule?.capOf && ref.rule.chance > 0 && ref.rule.chance < 1
+    && /hit\.isBaseAttack/.test(row0) && /status\.stacks >= status\.getMaxStacks\(\) && checkProba\(vars\.chance\)/.test(row0), JSON.stringify(ref.rule));
+  const STATUS = 'var status = owner.getStatus(Skill.DA_Water_Combo_Status);';
+  const CAP = 'if(status != null && status.stacks >= status.getMaxStacks()) {\n\t\t\tplayStep(Steps.Axe);\n\t\t}';
+  for (const [what, script] of [
+    ['first in the hook', `function onInflictHit(hit) {\n\tif (!checkProba(vars.chance)) return;\n\tif(hit.isBaseAttack) {\n\t\t${STATUS}\n\t\t${CAP}\n\t}\n}\n`],
+    ['past the count it reads', `function onInflictHit(hit) {\n\tif(hit.isBaseAttack) {\n\t\t${STATUS}\n\t\tif (!checkProba(vars.chance)) return;\n\t\t${CAP}\n\t}\n}\n`],
+    ['braced', `function onInflictHit(hit) {\n\tif (!checkProba(vars.chance)) {\n\t\treturn;\n\t}\n\tif(hit.isBaseAttack) {\n\t\t${STATUS}\n\t\t${CAP}\n\t}\n}\n`],
+  ]) {
+    const x = read(script);
+    ok(`the Axe's roll as a way out ${what}: the same rate, event and cap, and the same fight`,
+      x.rule?.kind === ref.rule.kind && x.rule.chance === ref.rule.chance && x.rule.capOf === ref.rule.capOf && !x.said.length
+        && Math.abs(x.dps - ref.dps) < 1e-9,
+      JSON.stringify({ rule: x.rule && { kind: x.rule.kind, chance: x.rule.chance, capOf: x.rule.capOf }, said: x.said.map((u) => u.why), dps: [x.dps, ref.dps] }));
+  }
+  {
+    const x = read('function onInflictHit(hit) {\n\tif (!checkProba(vars.chance)) return;\n\tvar n = hit.hitCount;\n}\n');
+    ok('a way out in front of nothing this reader places: no rate, and the way out is named',
+      !x.rule && x.said.length === 1 && /way out/.test(x.said[0].why), JSON.stringify({ rule: x.rule, said: x.said.map((u) => u.why) }));
+  }
+  // Cheesebane: its own var.chance and a roll on another var of its own.
+  {
+    const CB = 'Daggers_DuplicatePoison_ComboAttack';
+    const e = createEngine({ quiet: true });
+    const src = e.cdb.byId('skill').get(CB).script;
+    ok('premise: Cheesebane carries vars.chance and rolls only on another var, on a dot\'s damage',
+      typeof e.combat.profile(CB, 3).vars.chance === 'number' && !/checkProba\s*\(\s*vars\.chance/.test(src)
+        && /checkProba\s*\(\s*vars\.(?!chance\b)\w+\s*\)[^;{]*isDoT/.test(src), src.slice(0, 200));
+    const owned = new Set(e.cdb.lines('skill').map((x) => x.id));
+    for (const rank of [1, 2, 3]) {
+      const rule = e.plan.triggerRule(CB, e.combat.profile(CB, rank), {}, { rank, runes: new Set(), talents: new Set([CB]), owned });
+      ok(`Cheesebane at rank ${rank} is not a usable proc at the other var's roll`, !!rule && !/^per-/.test(rule.kind),
+        JSON.stringify(rule && { kind: rule.kind, chance: rule.chance, why: rule.why }));
+    }
+    // ...nor with that var rolled through a local written from it.
+    const held = createEngine({ quiet: true });
+    const ROLL = /checkProba\(\s*vars\.((?!chance\b)\w+)\s*\)/;
+    const v = ROLL.exec(src)?.[1];
+    held.cdb.byId('skill').get(CB).script = src.replace(ROLL, 'checkProba(p)')
+      .replace(/function onInflictDamage\(dmg\) \{/, `function onInflictDamage(dmg) {\n\tvar p = vars.${v};`);
+    const respelled = held.cdb.byId('skill').get(CB).script;
+    ok('(the fixture rolled Cheesebane\'s other var through a local)', !!v && new RegExp(`var p = vars\\.${v};[\\s\\S]*checkProba\\(p\\)`).test(respelled));
+    for (const rank of [1, 3]) {
+      const rule = held.plan.triggerRule(CB, held.combat.profile(CB, rank), {}, { rank, runes: new Set(), talents: new Set([CB]), owned });
+      ok(`Cheesebane at rank ${rank}, the other var held in a local: not a usable proc at its roll`, !!rule && !/^per-/.test(rule.kind),
+        JSON.stringify(rule && { kind: rule.kind, chance: rule.chance, why: rule.why }));
+    }
+  }
+} catch (e) { crashed(e); }
+
 // --- one hook, one count ------------------------------------------------------------
 // A row that is its own rider (`triggerRule`) was counted once per hit of the
 // swing, and a step a script plays (`scriptedRiders`) once per swing - on the

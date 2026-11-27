@@ -8305,9 +8305,24 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // different handler entirely calls `getStatusCount`, and reading the file
       // as one guard would refuse a rate the roll does not actually depend on.
       // (The roll the row writes on its own var, else the first roll it
-      // writes at all: a number or a local is read below as what it is.)
+      // writes on anything but another var of its own: a number or a local
+      // is read below as what it is, and one it cannot read is named. A roll
+      // on another var, written out or through a local written from it, is
+      // not the row's chance: Cheesebane's `checkProba(vars.var1)` rolls on a
+      // dot's damage, and taken as the proc it was a base-attack rate the
+      // script never writes. With no other roll the file is read whole, as
+      // before.)
       let at = full.search(/checkProba\s*\(\s*vars\.chance/);
-      if (at < 0) at = full.search(/\bcheckProba\s*\(/);
+      if (at < 0) {
+        for (const m of full.matchAll(/\bcheckProba\s*\(/g)) {
+          const close = closeAt(full, m.index + m[0].length - 1);
+          const arg = close > 0 ? full.slice(m.index + m[0].length, close).trim() : '';
+          const held = /^[A-Za-z_]\w*$/.test(arg) ? new RegExp(String.raw`\b(?:var|final)\s+${arg}\s*=\s*(vars\.\w+)\s*;`).exec(full)?.[1] : null;
+          if (/^vars\.(?!chance$)\w+$/.test(held ?? arg)) continue;
+          at = m.index;
+          break;
+        }
+      }
       // ...the WHOLE condition the roll stands in, not the text before it: a
       // term after the roll is as much a test of the proc as one in front of
       // it. Cut there, Cascade's Axe with its roll written first rolled from
@@ -8319,7 +8334,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const close = closeAt(full, m.index + m[0].length - 1);
         if (close > at) { rollEnd = close + 1; rollIf = m.index; }
       }
-      const script = at >= 0 ? enclosingBlock(full.slice(0, rollEnd)) : full;
+      let script = at >= 0 ? enclosingBlock(full.slice(0, rollEnd)) : full;
       // THE RATE is that roll, read as every roll in front of a call is
       // (`rollOf`) where what it gates starts: in the `if` it is a test of,
       // or past that `if` where it is a way out (`if (!checkProba(p))
@@ -8332,16 +8347,37 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // said with what else lets the proc through.
       // (Said once the guard has been asked: a proc the build switches off
       // is not one with a rate this cannot read.)
+      // A WAY OUT lets the rest of its hook through, and the proc is what it
+      // lets through: the rate, the swing test and the count the proc waits
+      // for are all read at the first step it plays or status it puts on past
+      // the way out, in the same hook, or the first call there to a function
+      // of its own that does - cut at the way out, Cascade's Axe behind `if
+      // (!checkProba(vars.chance)) return;` lost its cap and its finisher and
+      // rolled from a cold start on every swing. One with no such call after
+      // it refuses the rate, named.
       let rate = chance, rateFloor = null, rateRefused = null;
       if (at >= 0) {
-        let pos = rollIf < 0 ? -1 : rollEnd;
+        let pos = rollIf < 0 ? -1 : rollEnd, unplaced = false;
         if (pos >= 0) {
           const thenEnd = stmtEnd(full, rollEnd);
           const leaves = thenEnd >= 0 && endsLeaving(full.slice(rollEnd, thenEnd)) && !/^\s*else\b/.test(full.slice(thenEnd));
-          if (leaves) pos = thenEnd;
+          if (leaves) {
+            const PAYS = String.raw`play\w*Step\w*|addStatus|enforceStatus|setStatus`;
+            const paying = [...full.matchAll(/\bfunction\s+(\w+)\s*\(/g)].map((x) => x[1])
+              .filter((n) => !/^on[A-Z]/.test(n) && new RegExp(String.raw`\b(?:${PAYS})\s*\(`).test(hookBody(full, n)));
+            const PAY = new RegExp(String.raw`\b(?:${PAYS})\s*\(`
+              + (paying.length ? String.raw`|(?<![\w.])(?<!function\s+)(?:${paying.join('|')})\s*\(` : ''), 'g');
+            PAY.lastIndex = thenEnd;
+            const pay = PAY.exec(full);
+            if (pay && hookAt(full, pay.index) === hookAt(full, at)) {
+              pos = pay.index;
+              script = enclosingBlock(full.slice(0, pos));
+            } else unplaced = true;
+          }
         }
-        const roll = pos < 0 ? { unread: `a roll that is no test of an \`if\` (${full.slice(at, at + 40).replace(/\s+/g, ' ')} ...)` }
-          : rollOf(enclosingBlock(full.slice(0, pos)), prof?.vars ?? s?.vars, hookUpTo(full, pos));
+        const roll = unplaced ? { unread: `a way out (${full.slice(rollIf, rollIf + 48).replace(/\s+/g, ' ')} ...) in front of no step or status this reader places` }
+          : pos < 0 ? { unread: `a roll that is no test of an \`if\` (${full.slice(at, at + 40).replace(/\s+/g, ' ')} ...)` }
+          : rollOf(enclosingBlock(full.slice(0, pos)), prof?.vars ?? s?.vars, hookUpTo(full, pos), full);
         if (roll.unread) {
           rateRefused = {
             kind: 'conditional',
@@ -13367,7 +13403,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     doseGateOf, hitHooksOf, scriptedRiders, stepIsDead, cooldownGiftsOf, pressCooldownsOf, pressCooldownMissesOf, conduitCooldownOf,
     empowermentsOf, empowermentIds, empowermentLabel, scriptGapsOf, stackProcsOf, markProcsOf, detonationsOf, magicCountersOf,
     slotOpeners, cooldownWindowOf, comboPointGainsOf,
-    ccStepOf,
+    ccStepOf, triggerRule,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
     lastFiredOf: (id) => lastFiredRider(skills.get(id)?.script),
     mechanicTypes: MECHANIC_TYPES,
