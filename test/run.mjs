@@ -20071,8 +20071,8 @@ if (on) try {
 // remove it: it needs only its name. The faults are planted by a file node
 // preloads into custody's process (--require): it replaces fs.renameSync or
 // fs.openSync and syncs the ES module exports, so custody's own imports
-// reach it. A rename refused for good moves the clock 10 s at each try, so
-// half a minute passes in three.
+// reach it. A rename refused for good moves every clock 10 s at each try, so
+// half a minute passes in three, whichever clock custody reads.
 group('tools/custody.mjs: a rename refused while a file is open is tried again, given up after half a minute and never made over a folder that appeared; a whole copy left as .partial is said to need only its name, and a copy that stopped at a file to be moved aside');
 if (on) try {
   const fsx = await import('node:fs');
@@ -20095,16 +20095,34 @@ if (on) try {
     // (`held`), every time (`stuck`), or once, after the build's folder was
     // made by someone else (`appears`). Each try is written to stderr with
     // the real clock and the planted one (from the first try), and so is the
-    // planted clock when the run exits.
+    // planted clock when the run exits. Every clock custody could time its
+    // half minute by - Date.now and new Date(), performance.now,
+    // process.hrtime and its bigint, process.uptime - is moved alike.
     const refusing = (mode) => preload(`rename-${mode}.cjs`, [
       "const fs = require('node:fs');",
+      "const { performance } = require('node:perf_hooks');",
       `const mode = ${JSON.stringify(mode)};`,
       'const real = fs.renameSync;',
       'const clock = Date.now;',
       'let skew = 0;',
       'let n = 0;',
       'let first = null;',
-      'Date.now = () => clock() + skew;',
+      'const RealDate = Date;',
+      'globalThis.Date = class extends RealDate {',
+      '  constructor(...a) { super(...(a.length ? a : [clock() + skew])); }',
+      '  static now() { return clock() + skew; }',
+      '};',
+      'const perf = performance.now.bind(performance);',
+      'performance.now = () => perf() + skew;',
+      'const hrBig = process.hrtime.bigint;',
+      'const hrAt = () => hrBig() + BigInt(skew) * 1000000n;',
+      'process.hrtime = (prev) => {',
+      '  const ns = hrAt() - (prev ? BigInt(prev[0]) * 1000000000n + BigInt(prev[1]) : 0n);',
+      '  return [Number(ns / 1000000000n), Number(ns % 1000000000n)];',
+      '};',
+      'process.hrtime.bigint = hrAt;',
+      'const uptime = process.uptime;',
+      'process.uptime = () => uptime() + skew / 1000;',
       "process.on('exit', () => { if (first !== null) fs.writeSync(2, `planted clock at exit +${Date.now() - first}\\n`); });",
       'fs.renameSync = (from, to) => {',
       "  if (!String(from).endsWith('.partial')) return real(from, to);",
