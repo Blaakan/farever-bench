@@ -7029,7 +7029,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // and so is a closure, a gate or a spend it does not read (`said`).
           if (site.unread) {
             if (weaponTargets.length && !unmodelled.some((u) => u.id === hostId && u.roll === site.unread)) {
-              const when = site.on === 'spend' ? ` on a ${site.atb ?? 'resource'} spend`
+              // (A walk in a function no hook calls directly has no event
+              // this reads: `on` null, and none is said.)
+              const when = site.on == null ? '' : site.on === 'spend' ? ` on a ${site.atb ?? 'resource'} spend`
                 : site.on === 'attack-or-combo' ? ' on a swing or combo finisher' : site.on === 'combo' ? ' on a combo finisher' : ' on a swing';
               sayClause({
                 id: hostId, name: hostName, kind: 'conditional', roll: site.unread,
@@ -9111,18 +9113,21 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * says why the spellings are one closure): `s -> e`, `(s) -> e`, `(s) ->
    * { e; }` and `function(s) { e; }`, the seconds a var or a number, a test
    * in it that asks nothing of the skill gating it like one in front of the
-   * walk, and the owner's own `doAllSkills` with an `isWeaponSkill()` test
-   * the same walk. The rune and rank tests in front of it are read as the
-   * press's are (`lostBuildGates`, `gateHelpersOf`: a way out, an `else`, a
-   * function of the script's own), before anything is said of the walk: a
-   * site the build switches off is not returned, read or not. A site on one
-   * of the two hooks this does NOT read - a closure handing cooldown back any
-   * other way (rolling for each skill, a charge, every skill but this one), a
-   * walk of every skill and status, a guard or a roll it cannot answer, a
-   * spend it cannot share out by the point (another roll, the points added up
-   * from spend to spend, no roll at all) - is returned with `unread` and no
-   * chance (`said` the clause where it is not a roll, `walk` the call where
-   * its closure is not read): the fight names it and prices nothing for it.
+   * walk, the owner's own `doAllSkills` with an `isWeaponSkill()` test the
+   * same walk, and one written in a function of the script's own that the
+   * hook calls (one hop, `raisedFrom`) read from that call and from the
+   * function. The rune and rank tests in front of it are read as the press's
+   * are (`lostGatesVia`, `gateHelpersOf`: a way out, an `else`, a function of
+   * the script's own), before anything is said of the walk: a site the build
+   * switches off is not returned, read or not. A site on one of the two hooks
+   * this does NOT read - a closure handing cooldown back any other way
+   * (rolling for each skill, a charge, every skill but this one), a walk of
+   * every skill and status, a guard or a roll it cannot answer, a spend it
+   * cannot share out by the point (another roll, the points added up from
+   * spend to spend, no roll at all) - is returned with `unread` and no chance
+   * (`said` the clause where it is not a roll, `walk` the call where its
+   * closure is not read), and so is a walk in a function no hook calls
+   * directly (`on` null): the fight names it and prices nothing for it.
    * Unread, the bare `s ->` dropped Nimble Fingers without a word.
    */
   function allWeaponSkillCdOf(hostId, rank = 1, runes = null, talents = null) {
@@ -9152,10 +9157,26 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // (A walk that hands no cooldown back - Shadow Blades' `s ->
       // s.script.onShadowBladeThrown(..)` - is not this reader's.)
       const handsBack = /\b(?:reset|reduce)Cooldown\s*\(/.test(args);
-      const hook = hookAt(body, m.index);
+      // THE HOOK it runs from, through one function of the script's own
+      // (`raisedFrom`, as the press reads its walk): `if (checkProba(..))
+      // give();` in onSkillProc beside `function give() { forAllWeaponSkills(
+      // ..); }` is the walk behind that roll, its event, gate and roll read
+      // from the call to give() and from give() itself. A function no hook
+      // calls directly - two hops away, or handed on by name - is a way in
+      // this does not follow, and is named.
+      const from = raisedFrom(body, m.index);
+      const hook = from.hook;
+      if (hook == null) {
+        const fn = hookAt(body, m.index);
+        if (fn && handsBack) {
+          out.push({ seconds: null, chance: null, perPoint: null, atb: null, on: null, unread: `${fn}()`, walk: callName,
+            said: `it walks them in ${fn}(), which no hook calls directly - a way in this reader does not follow` });
+        }
+        continue;
+      }
       if (hook !== 'onSkillProc' && hook !== 'onOwnerConsumeResource') continue;
-      const scope = enclosingBlock(body.slice(0, m.index));
-      const upTo = hookUpTo(body, m.index);
+      const scope = (from.callAt != null ? enclosingBlock(body.slice(0, from.callAt)) + ' ' : '') + enclosingBlock(body.slice(0, m.index));
+      const upTo = (from.callAt != null ? hookUpTo(body, from.callAt) + ' ' : '') + hookUpTo(body, m.index);
       // THE EVENT: a swing or a finisher, or a spend of a resource.
       let on = 'spend', atb = null, pv = null, amountP = null;
       if (hook === 'onSkillProc') {
@@ -9172,7 +9193,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // THE GATE, read as the press's is - before anything is said of the
       // walk: one the build switches off hands nothing back, read or not. A
       // rank test that does (`rankVeto`) does so whatever else is unread.
-      const lost = lostBuildGates(upTo, body);
+      const lost = lostGatesVia(body, from, m.index);
       const own = r.guard ? lostBuildGates(r.guard, body) : { extra: '', unread: null };
       const hs = gateHelpersOf(scope, body), hg = r.guard ? gateHelpersOf(r.guard, body) : { text: '', unread: null };
       const g = guardOf(hs.text + lost.extra + own.extra + (r.guard ? ' ' + hg.text : ''), { rank, runes, talents });

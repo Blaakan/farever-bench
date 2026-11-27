@@ -15226,6 +15226,62 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// Nimble Fingers' walk written in a function of its own that its hook calls -
+// the way Mad Buzz writes its payload - dropped the talent from the fight
+// without a word, where the press reads the same walk one function away. Read
+// through the call: the roll and the gate in front of the call, and the
+// function's own. A function no hook calls directly is named.
+group('time off every weapon skill is read in a function of its own its hook calls, and one no hook calls directly is named: Nimble Fingers');
+if (on) try {
+  const NF = 'Mage_Talent_NimbleFingers';
+  const T = '\t', NL = '\n';
+  const WALK = 'forAllWeaponSkills(owner, (s) -> reduceCooldown(s.kind, vars.time));';
+  const ref = createEngine({ quiet: true });
+  const sites = (e) => JSON.stringify([1, 2].map((r) => e.plan.allWeaponSkillCdOf(NF, r)));
+  const want = sites(ref);
+  ok('premise: Nimble Fingers hands its time back at a roll below 1, behind the swing test', JSON.parse(want).every((x) => x[0]?.chance > 0 && x[0].chance < 1)
+    && /if \(ctx\.skill\.isBaseAttack\(\)\) \{\s*if \(checkProba\(vars\.chance\)\) \{/.test(ref.cdb.byId('skill').get(NF).script), want);
+  const written = (lines) => {
+    const e = createEngine({ quiet: true });
+    e.cdb.byId('skill').get(NF).script = lines.join(NL);
+    return e;
+  };
+  const HOOK = (call) => ['function onSkillProc(ctx) {', `${T}if (ctx.skill.isBaseAttack()) {`, `${T}${T}if (checkProba(vars.chance)) {`, `${T}${T}${T}${call}`, `${T}${T}}`, `${T}}`, '}'];
+  const mage = (e) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    l.talents = { Mage_Talent_Chaincast: 1, [NF]: 2 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const dpsOf = (e) => e.evaluate(mage(e), { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps;
+  const said = (e) => (e.plan.resolve(mage(e), 3).unmodelled ?? []).filter((u) => u.id === NF).map((u) => u.why);
+  {
+    const e = written(['function give() {', `${T}${WALK}`, '}', ...HOOK('give();')]);
+    ok('the walk in a function the hook calls behind the roll: the time, the event and the roll read as on the row', sites(e) === want, `${sites(e)} against ${want}`);
+    ok('...the tree labels it as on the row', JSON.stringify(e.plan.cooldownGiftsOf(NF, 2)) === JSON.stringify(ref.plan.cooldownGiftsOf(NF, 2)),
+      JSON.stringify(e.plan.cooldownGiftsOf(NF, 2)));
+    const a = dpsOf(ref), b = dpsOf(e);
+    ok('...a Mage holding it prices the same fight, and nothing is said', Math.abs(a - b) < 1e-9 && !said(e).length, `${a} / ${b} ${JSON.stringify(said(e))}`);
+  }
+  {
+    const e = written(['function give() {', `${T}if (rank >= 5) ${WALK}`, '}', ...HOOK('give();')]);
+    ok('...behind a rank test in the function this talent does not reach: nothing at any point, nothing said',
+      [1, 2].every((r) => !e.plan.allWeaponSkillCdOf(NF, r).length) && !said(e).length, sites(e));
+  }
+  for (const [what, lines] of [
+    ['two calls away', ['function give() {', `${T}${WALK}`, '}', 'function relay() {', `${T}give();`, '}', ...HOOK('relay();')]],
+    ['handed on by name', ['function give() {', `${T}${WALK}`, '}', ...HOOK('var f = give;')]],
+  ]) {
+    const e = written(lines);
+    const got = [1, 2].map((r) => e.plan.allWeaponSkillCdOf(NF, r));
+    ok(`the walk in a function the hook reaches ${what}: not priced, and named by the function`,
+      got.every((x) => x.length === 1 && x[0].chance == null && x[0].unread === 'give()'), JSON.stringify(got));
+    ok(`...the fight names it, and claims no event for it (${what})`, said(e).length === 1 && /give\(\)/.test(said(e)[0]) && !/on a swing/.test(said(e)[0]),
+      JSON.stringify(said(e)));
+  }
+} catch (e) { crashed(e); }
+
 // --- a press's rune test read whole -----------------------------------------------
 // The press and the conduit refund read the rune by guardOf over
 // enclosingBlock, which loses an `if` that closed before the call with its
