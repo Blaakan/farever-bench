@@ -238,7 +238,11 @@ const BONUS_RATINGS = [...new Set((cdb.byId('aptitude').get('InfusionBonus')?.at
 // and its runes are priced (the pins job took 90.7 s of it before, the
 // includeUnreleased one 52 s before and 108-117 s after) - and by the Warrior
 // one with every other weapon excluded, which took 94 s of it before.
-const JOB_LIMIT_MS = 300000;
+// A fight is now the mean of 512 timelines, and a search prices in stages up
+// to them: on 2026-11-27 (build 26790459, beside a full suite run) the three
+// UI jobs took 1,714 s, 1,728 s and 1,851 s. The guard is three times the
+// slowest, and the CLI's own search of the same envelope gets it too.
+const JOB_LIMIT_MS = 5400000;
 async function runJob(body, limitMs = JOB_LIMIT_MS) {
   const { status, data: start } = await api('/api/optimize/start', body);
   if (status !== 200) return { start, status, events: [], done: null, elapsed: 0 };
@@ -2886,7 +2890,7 @@ try {
       const outFile = join(SCRATCH, 'check-api-envelope-cli.json');
       const again = await new Promise((resolve) => {
         execFile(process.execPath, [join(ROOT, 'bin', 'bench.mjs'), 'optimize', '--build', envFile, '--json', outFile, '--restarts', '1'],
-          { timeout: 240000 }, (err, stdout, stderr) => resolve({ code: err ? (err.code ?? 1) : 0, stderr }));
+          { timeout: JOB_LIMIT_MS }, (err, stdout, stderr) => resolve({ code: err ? (err.code ?? 1) : 0, stderr }));
       });
       let cli = null;
       try { cli = JSON.parse(readFileSync(outFile, 'utf8')); } catch { /* reported below */ }
