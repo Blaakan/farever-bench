@@ -16005,8 +16005,28 @@ if (on) try {
           .find((s) => s.key === 'prefab element.props.shop[].bundle[].item -> item')?.readAs === 'mention');
       }
     }
+  } else if (!real.prefabs.read) {
+    ok('with the level files unread, no merchant is read', real.offers().length === 0, real.prefabs.why);
   } else {
-    ok('with the level files or the bytecode unread, no merchant is read', real.offers().length === 0, real.prefabs.why ?? real.code.why);
+    // The level files read and the bytecode not (build 26954612's hlboot.dat
+    // is a version the reader refuses): a merchant's lines are read from the
+    // level files alone - shopLines is the client's rule as this reader holds
+    // it, not a read of the install's bytecode - and the bytecode is said
+    // unread. Every offer is a line of a merchant row the level files hold,
+    // and every row with a plain item line (an item, no table) makes one.
+    const asRead = readPrefabRows(cdb.meta.game, { named: real.code.paks });
+    const items = cdb.byId('item');
+    const at = (o) => `${o.sheet}:${o.id}@${o.file}`;
+    const shopRows = new Map(asRead.rows.filter((r) => cdb.sheets.has(r.sheet) && (Array.isArray(r.row.props?.shop) || Array.isArray(r.row.props?.shopList)))
+      .map((r) => [`${r.sheet}:${r.row.id}@${r.file}`, r]));
+    const offers = real.offers();
+    const offering = new Set(offers.map(at));
+    const plain = (r) => (r.row.props.shop ?? []).some((l) => typeof l?.item === 'string' && items.has(l.item) && l.lootTable == null);
+    const silent = [...shopRows].filter(([k, r]) => plain(r) && !offering.has(k)).map(([k]) => k);
+    ok('with the bytecode unread and the level files read, the merchants are read from the level files: every offer is a line of a merchant row they hold, and every row with a plain item line makes one',
+      real.code.read === false && !!real.code.why && offers.length > 0 && offers.every((o) => o.where === 'prefab' && shopRows.has(at(o)))
+        && [...shopRows.values()].some(plain) && !silent.length,
+      `${real.code.why}; ${offers.length} offers, ${shopRows.size} rows with a shop list, ${offers.filter((o) => !shopRows.has(at(o))).length} offers of no such row, rows with a plain item line making none: ${silent.slice(0, 5).join(', ')}`);
   }
 } catch (e) { crashed(e); }
 
@@ -16442,7 +16462,8 @@ if (on) try {
 // "read, nothing in them" - no merchant, chest or gate - and the acquisition
 // diff called every merchant of the build before it gone. Here an install of
 // this data and one level file placing one Release-gated merchant, written as
-// HBSON and in a container nothing reads.
+// HBSON and in a container nothing reads (neither HBSON nor JSON text: the
+// next group holds the JSON one).
 group('a level file in a container the reader does not parse leaves the level files unread with that reason, and bench update routes it as model work - never "read, nothing in them"');
 if (on) try {
   const eng = createEngine({ quiet: true });
@@ -16488,7 +16509,7 @@ if (on) try {
         readHb.read === true && readHb.files === 1 && readHb.rows.some((r) => r.sheet === 'element' && r.row.id === 'SynthMerchantA'), JSON.stringify({ ...readHb, rows: readHb.rows.length, placedBy: null }));
       ok('in a container the reader does not parse, the level files are NOT read: the reason counts the files and names the first, and every archive is still listed as searched',
         readOdd.read === false && readOdd.rows.length === 0 && readOdd.files === 0
-          && readOdd.why === `1 of 1 level files is in a container this reader does not parse - not HBSON (${file} in res.levels.pak begins "PFB2....")`
+          && readOdd.why === `1 of 1 level files is in a container this reader does not parse - neither HBSON nor JSON text (${file} in res.levels.pak begins "PFB2....")`
           && readOdd.paks.join() === readHb.paks.join() && readOdd.paks.includes('res.levels.pak'),
         JSON.stringify({ read: readOdd.read, why: readOdd.why, files: readOdd.files, paks: readOdd.paks }));
       const recHb = acquisitionRecord(cdbOf(hb, 'hbson')), recOdd = acquisitionRecord(cdbOf(odd, 'other'));
@@ -16530,6 +16551,86 @@ if (on) try {
         update.status === 0 && said.some((l) => (/^ {4}! /.test(l) || /^ {2}acquisition /.test(l)) && l.includes(`this build's level files could not be read (${readOdd.why})`))
           && listed.length === 1 && listed[0].needs === 'model',
         `exit ${update.status}: ${said.filter((l) => /level files could not/.test(l)).join(' | ').slice(0, 400)} ${JSON.stringify(listed)} ${String(update.stderr).slice(-300)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+} catch (e) { crashed(e); }
+
+// The client reads a level file by its first byte (hrt.prefab.Resource.
+// loadData, Resource.hx:41-42, read in the bytecode of builds 24452851 and
+// 25632706): "H" is HBSON, anything else JSON text - and build 26954612 ships
+// every level file as JSON text. One tree either way, so the same file in
+// either container must read the same: its rows, how items are obtained
+// through it, and the level files' own record.
+group('a level file in JSON text is read by the client\'s own rule, into the same rows, acquisition record and level-file record as the same file in HBSON');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cdb } = eng;
+  const { readPrefabRows, acquisitionRecord, acquisitionPrint, prefabRecord } = await import('../src/sources.mjs');
+  const tp = cdb.sheets.get('types@props');
+  const names = /^5:(.*)$/.exec(tp?.columns.find((c) => c.name === 'releaseStatus')?.typeStr ?? '')?.[1].split(',') ?? [];
+  const X = cdb.lines('item').find((i) => (i.aptitudes ?? []).length && typeof i.id === 'string')?.id;
+  ok('premise: this data states a Release case and has a stat-bearing row to sell', names.includes('Release') && !!X, `${names.join(',')} ${X}`);
+  if (names.includes('Release') && X) {
+    const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); return b; };
+    const hbsonOf = (root) => {
+      const str = (s) => { const b = Buffer.from(s, 'utf8'); return Buffer.concat([u32((0x80 << 24) | b.length), b]); };
+      const val = (v) => (v === null ? Buffer.from([0x06]) : typeof v === 'number' ? Buffer.concat([Buffer.from([0x02]), (() => { const b = Buffer.alloc(4); b.writeInt32LE(v); return b; })()])
+        : typeof v === 'string' ? Buffer.concat([Buffer.from([0x0a]), str(v)])
+          : Array.isArray(v) ? Buffer.concat([Buffer.from([0x0d]), u32(v.length), ...v.map(val)])
+            : Buffer.concat([Buffer.from([0x09]), u32(Object.keys(v).length), ...Object.entries(v).flatMap(([k, x]) => [str(k), val(x)])]));
+      return Buffer.concat([Buffer.from('HBSON'), Buffer.from([1]), val(root)]);
+    };
+    // A merchant placed in a level, from a template the level instantiates
+    // (`source`), and a gated chest-like row: what the readers follow.
+    const root = { type: 'prefab', children: [
+      { type: 'object', name: 'SynthMerchantA', props: { $cdbtype: 'element', id: 'SynthMerchantA', texts: { name: 'Synthetic merchant' },
+        props: { releaseStatus: names.indexOf('Release'), shop: [{ item: X, cost: [{ kind: 'Gold', amount: 1000 }], level: 12 }, { item: X, cost: [{ kind: 'Gold', amount: 3 }] }] } } },
+      { type: 'reference', name: 'Placed', source: 'Synthetic/Template.prefab', children: [] },
+    ] };
+    const file = 'Level/World/Synthetic.dat/gameplayData/L0_+0_+0.prefab';
+    const dir = mkdtempSync(join(tmpdir(), 'bench-level-json-'));
+    try {
+      const install = (name, bytes) => {
+        const game = join(dir, name);
+        mkdirSync(game);
+        writeFileSync(join(game, 'Farever.exe'), 'not the game');
+        writeFileSync(join(game, 'hlboot.dat'), 'not the bytecode');
+        writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(cdb.raw)]]));
+        writeFileSync(join(game, 'res.levels.pak'), tinyPak([[file, bytes]]));
+        return game;
+      };
+      const hb = install('hbson', hbsonOf(root));
+      // As the editor writes it: indented text, which starts with "{".
+      const js = install('json', Buffer.from(JSON.stringify(root, null, '\t')));
+      const cdbOf = (game, tag) => new Cdb(cdb.raw, { game, cdbSha: `${cdb.meta.cdbSha}-json-${tag}`, bootSha: null });
+      const readHb = readPrefabRows(hb), readJs = readPrefabRows(js);
+      const rowsOf = (p) => JSON.stringify(p.rows.map((r) => [r.sheet, r.row, r.pak, r.file, r.level, r.instanceOf]));
+      const placedOf = (p) => JSON.stringify([...p.placedBy].map(([k, s]) => [k, [...s].sort()]));
+      ok('premise: written as HBSON, the level file is read, with its merchant row and the template it places',
+        readHb.read === true && readHb.files === 1 && readHb.rows.some((r) => r.row.id === 'SynthMerchantA') && readHb.placedBy.has('Synthetic/Template.prefab'), rowsOf(readHb).slice(0, 300));
+      ok('written as JSON text, it is read too: one file, the same rows, the same placements, every archive searched',
+        readJs.read === true && readJs.why === null && readJs.files === 1 && rowsOf(readJs) === rowsOf(readHb) && placedOf(readJs) === placedOf(readHb) && readJs.paks.join() === readHb.paks.join(),
+        JSON.stringify({ read: readJs.read, why: readJs.why, files: readJs.files, rows: rowsOf(readJs).slice(0, 300) }));
+      const recHb = acquisitionRecord(cdbOf(hb, 'hbson')), recJs = acquisitionRecord(cdbOf(js, 'json'));
+      const printHb = acquisitionPrint(recHb), printJs = acquisitionPrint(recJs);
+      ok('the acquisition record holds its merchant and both its lines either way, and the two prints are the same',
+        recJs.read.levels === true && recJs.merchants.some((m) => m.key === 'element:SynthMerchantA') && recJs.offers.filter((o) => o.merchant === 'element:SynthMerchantA').length === 2
+          && JSON.stringify(printJs) === JSON.stringify(printHb), JSON.stringify({ read: { ...recJs.read, premium: null }, merchants: recJs.merchants.map((m) => `${m.key} ${m.offers}`) }));
+      const d = drift.diffAcquisition(printHb, printJs);
+      ok('...so the diff from the HBSON build to the JSON one moves nothing in how items are obtained',
+        d.levels === true && d.parsed === true && d.work.every((w) => w.kind === 'acquisition-premium-unread'), JSON.stringify(d.work.map((w) => `${w.kind} ${w.id}`)));
+      const fpHb = prefabRecord(cdbOf(hb, 'hbson')), fpJs = prefabRecord(cdbOf(js, 'json'));
+      ok('...and the level files\' own record (gates, shop lists, per-level hashes) is the same either way',
+        fpJs?.read !== false && Object.keys(fpJs?.shops ?? {}).includes('element:SynthMerchantA') && JSON.stringify(fpJs) === JSON.stringify(fpHb), JSON.stringify(fpJs).slice(0, 300));
+      const shops = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'shops', '--all', '--game', js],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const lines = String(shops.stdout).split('\n');
+      ok('bench shops on the JSON install lists the merchant and its 1000 Gold offer, and warns of no unread level files',
+        shops.status === 0 && lines.some((l) => /^MERCHANTS\s+1\b/.test(l)) && lines.some((l) => l.startsWith(`${X} `) && /\s1000 Gold\b/.test(l))
+          && !lines.some((l) => /container this reader does not parse|level files were not read/.test(l)),
+        `exit ${shops.status}: ${lines.filter((l) => /MERCHANTS|GEAR ON OFFER|Gold|container/.test(l)).join(' | ').slice(0, 500)} ${String(shops.stderr).slice(-300)}`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

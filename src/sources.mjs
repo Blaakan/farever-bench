@@ -72,9 +72,26 @@ import { readHlb } from './lib/hl.mjs';
 //     exists). One of those missing from the directory is a partial install -
 //     Steam still downloading - and a partial read is no read.
 
-// One read per install per process: ~4,600 prefabs, ~6 MB, well under 100 ms,
-// but an engine is built ninety times by the test suite.
+// One read per install per process: 4,500 to 5,500 prefabs, 6 MB of HBSON or
+// 15 MB of JSON text, well under 100 ms of parsing, but an engine is built
+// ninety times by the test suite.
 const prefabCache = new Map();
+
+// THE CONTAINER a level file ships in, by the client's own rule
+// (hrt.prefab.Resource.loadData, hrt/prefab/Resource.hx:41-42, read in the
+// bytecode of builds 24452851 and 25632706): a file whose first byte is "H"
+// is HBSON (src/lib/hbson.mjs), any other is JSON text - one tree either way,
+// HBSON being that JSON in binary. Build 26954612 ships every level file as
+// JSON text. A file that is neither returns undefined: not parsed.
+function prefabRoot(buf) {
+  if (buf[0] === 0x48) return readHBSON(buf).root;
+  try {
+    const root = JSON.parse(buf.toString('utf8'));
+    return root && typeof root === 'object' ? root : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Every `$cdbtype` row the install's prefabs hold.
@@ -120,10 +137,10 @@ export function readPrefabRows(game, { named = null } = {}) {
   // cannot be opened is named, because the sentence that depends on it is
   // "no level file in this install".
   let at = null;
-  // A level file in a container this reader does not parse is a level file
-  // NOT READ, and a store with one is no read (the rule above): skipped in
-  // silence, it read as "read, nothing in it" - no merchant, chest or gate.
-  // Counted, and the first one kept to name.
+  // A level file in a container this reader does not parse (prefabRoot) is a
+  // level file NOT READ, and a store with one is no read (the rule above):
+  // skipped in silence, it read as "read, nothing in it" - no merchant, chest
+  // or gate. Counted, and the first one kept to name.
   let prefabFiles = 0, foreign = 0, foreignAt = null;
   try {
     for (const name of present) {
@@ -135,12 +152,12 @@ export function readPrefabRows(game, { named = null } = {}) {
           prefabFiles++;
           at = `${f.path} in ${name} could not be parsed`;
           const buf = pak.read(f);
-          if (buf.length < 6 || buf.toString('latin1', 0, 5) !== 'HBSON') {
+          const root = prefabRoot(buf);
+          if (root === undefined) {
             foreign++;
             foreignAt ??= `${f.path} in ${name} begins "${buf.toString('latin1', 0, 8).replace(/[^\x20-\x7e]/g, '.')}"`;
             continue;
           }
-          const root = readHBSON(buf).root;
           out.files++;
           const dat = /^(.*?\.dat)\//.exec(f.path);
           const level = dat ? dat[1] : null;
@@ -170,7 +187,7 @@ export function readPrefabRows(game, { named = null } = {}) {
     if (foreign) {
       // Every archive stays listed: the archives were searched, the files in
       // them could not all be read.
-      out.why = `${foreign} of ${prefabFiles} level files ${foreign === 1 ? 'is' : 'are'} in a container this reader does not parse - not HBSON (${foreignAt})`;
+      out.why = `${foreign} of ${prefabFiles} level files ${foreign === 1 ? 'is' : 'are'} in a container this reader does not parse - neither HBSON nor JSON text (${foreignAt})`;
       out.files = 0;
       out.rows = [];
       out.placedBy = new Map();
