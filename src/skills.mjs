@@ -11689,13 +11689,18 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // reaches it is a press laying it where this reader does not look:
       // said, never the press priced on the lays read, or as no recast at
       // all (`var me = owner;` with the lay and the hand-over on `me` was a
-      // press of one fang, in silence).
+      // press of one fang, in silence). It is the call's STATUS: the second
+      // argument of the script's function, `addStatus(<target>, <it>, ..)`,
+      // the first of the method, `<x>.addStatus(<it>, ..)`. A call that adds
+      // something else and only reads it - `addStatus(owner, Mark,
+      // getStatusCount(owner, Counter))` - does not lay it.
       const NAMED = new RegExp(`(?<![\\w.])${nm}\\b`);
       const other = [...body.matchAll(/(?<![\w.])(?:[A-Za-z_][\w.]*\s*\??\.\s*)?(?:addStatus|enforceStatus|setStatus)\s*\(/g)].map((a) => {
         let d = 0, k = a.index + a[0].length - 1;
         for (; k < body.length; k++) { if (body[k] === '(') d++; else if (body[k] === ')' && --d === 0) break; }
-        return { at: a.index, text: body.slice(a.index, k + 1).replace(/\s+/g, ' '), args: body.slice(a.index + a[0].length, k) };
-      }).find((a) => NAMED.test(a.args) && !sites.some((st) => st.index === a.at) && !rankVeto(enclosingBlock(body.slice(0, a.at)), rank));
+        const args = splitTop(body.slice(a.index + a[0].length, k), ',');
+        return { at: a.index, text: body.slice(a.index, k + 1).replace(/\s+/g, ' '), status: args[/\.\s*\w+\s*\($/.test(a[0]) ? 0 : 1] ?? '' };
+      }).find((a) => NAMED.test(a.status) && !sites.some((st) => st.index === a.at) && !rankVeto(enclosingBlock(body.slice(0, a.at)), rank));
       if (other) { unread(`its script calls \`${other.text}\` on it, which this reader does not read as a press laying it`); continue; }
       if (!sites.length) {
         if (handsOver(counter)) unread('a press lays it in a shape this reader does not follow');

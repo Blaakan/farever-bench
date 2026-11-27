@@ -3477,6 +3477,66 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A call of the parent's that adds or sets the counter is one whose STATUS is
+// the counter - the second argument of the script's function, the first of the
+// method. One that adds another status and only reads the counter's count in
+// its arguments does not lay it: taken for a lay not read, it priced the press
+// at one throw under the reason that the script calls it "on it".
+group('an add call that only reads a recast\'s counter in its arguments lays another status, and the press reads as shipped');
+if (on) try {
+  const PARENT = 'Daggers_Demondash_Skill2';
+  const base = createEngine({ quiet: true });
+  const prow = base.cdb.byId('skill').get(PARENT);
+  const subId = prow.props.subskills[0].skill;
+  const ru0 = base.plan.recastUsesOf(PARENT, 3);
+  const counter = ru0[0]?.counter;
+  const LAY = /addStatus\s*\(\s*owner\s*,\s*(\w+)\s*\)\s*;/;
+  const lay = LAY.exec(prow.script ?? '');
+  const another = base.cdb.lines('skill').find((r) => r.props?.status && r.id !== counter)?.id;
+  ok('premise: as shipped, a press lays its counter on the owner and hands over a use per stack, and another status is in the data',
+    ru0.length === 1 && ru0[0].uses > 1 && !!lay && !!another, JSON.stringify({ ru0, lay: lay?.[0] ?? null, another }));
+  const respell = (f) => {
+    const e = createEngine({ quiet: true });
+    const r = e.cdb.byId('skill').get(PARENT);
+    const s = f(r.script);
+    if (s === r.script) throw new Error('the rewrite did not take');
+    r.script = s;
+    const l = emptyLoadout(e.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const vf = e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.lines.find((x) => x.id === PARENT);
+    return {
+      of: e.plan.recastUsesOf(PARENT, 3), shot: (rot.shots ?? []).find((s) => s.parent === PARENT)?.perPress ?? null,
+      said: (rot.unmodelled ?? []).filter((u) => u.id === subId && u.kind === 'recast not priced').map((u) => u.why),
+      perCast: vf ? vf.hits / vf.casts : NaN, dmg: vf ? vf.total.damage : NaN,
+    };
+  };
+  const shipped = respell((s) => s.replace(LAY, (m) => `${m}\n`));
+  const after = (call) => (s) => s.replace(LAY, (m) => `${m}\n\t\t\t${call}`);
+  const c = lay?.[1];
+  const same = {
+    [`addStatus(owner, Skill.${another}, getStatusCount(owner, ${c}))`]: after(`addStatus(owner, Skill.${another}, getStatusCount(owner, ${c}));`),
+    [`owner.addStatus(Skill.${another}, owner.getStatusCount(${c}))`]: after(`owner.addStatus(Skill.${another}, owner.getStatusCount(${c}));`),
+    [`setStatus(owner, Skill.${another}, getStatusCount(owner, ${c}))`]: after(`setStatus(owner, Skill.${another}, getStatusCount(owner, ${c}));`),
+  };
+  for (const [call, f] of Object.entries(same)) {
+    const r = respell(f);
+    ok(`a press that also calls ${call}: the same uses, shots and damage as shipped, and nothing said`,
+      r.of.length === 1 && r.of[0].uses === ru0[0].uses && !r.of[0].unread && r.shot === shipped.shot && r.said.length === 0
+        && Math.abs(r.perCast - shipped.perCast) < 1e-9 && Math.abs(r.dmg - shipped.dmg) <= 1e-9 * shipped.dmg,
+      JSON.stringify({ of: r.of, said: r.said, perCast: [r.perCast, shipped.perCast], dmg: [r.dmg, shipped.dmg] }));
+  }
+  // ...and a call whose status IS the counter, in either form, is still said.
+  const named = [`setStatus(owner, ${c}, 0)`, `ownerHero.setStatus(${c}, 0)`];
+  for (const call of named) {
+    const r = respell(after(`${call};`));
+    ok(`a press that also calls ${call}: the uses are not counted, and the call is named`,
+      r.of.length === 1 && r.of[0].uses == null && String(r.of[0].unread).includes(`\`${call}\``) && r.said.length === 1,
+      JSON.stringify({ of: r.of, said: r.said }));
+  }
+} catch (e) { crashed(e); }
+
 // A FANG'S SPLASH ROLLS ONCE A FANG. Void Fangs' rank-3 splash is played from
 // onHit behind `<hit>.stepId == Steps.<the step a use throws>`: one roll of
 // vars.chance on each fang that lands. A press is worth its shots of the one
