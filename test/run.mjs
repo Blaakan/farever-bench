@@ -30491,6 +30491,53 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// ...and the status a site applies outright, behind a rune test handed to a
+// function of the script's own. Blink puts its third rune's status on behind
+// `if (hasMastery(Mastery.Mage_Blink_M3))`: respelled `if (blinky())` beside a
+// one-return `blinky()` it is the test written out (put back, typed or not);
+// beside one that cannot be put back it was read as no test - the status worn
+// under every build, said nowhere. Refused instead, under every rune, and
+// named by its call.
+group('a status behind a rune test handed to a function of the script\'s own is read put back, and one that cannot be is refused and named by its call: Blink');
+if (on) try {
+  const ID = 'Mage_Blink', ST = 'Mage_Blink_Mastery3';
+  const GATE = /if \(hasMastery\(Mastery\.Mage_Blink_M3\)\s*\) \{/;
+  const ref = createEngine({ quiet: true });
+  const runes = (ref.cdb.byId('skill').get(ID)?.mastery ?? []).map((m) => m.id);
+  const M3 = runes.find((r) => /_M3$/.test(r));
+  ok('premise: Blink applies its third rune\'s status behind that rune\'s test', !!M3 && GATE.test(ref.cdb.byId('skill').get(ID).script), String(M3));
+  const handed = (fn) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(ID);
+    const before = row.script;
+    row.script = `${before.replace(GATE, 'if (blinky()) {')}\n${fn}\n`;
+    ok('(the fixture handed the rune test to blinky())', row.script !== `${before}\n${fn}\n` && /\bblinky\(\)/.test(row.script));
+    return e;
+  };
+  const seen = (e, rune) => {
+    const st = e.plan.statusesOf(ID, { rank: 3, runes: new Set(rune ? [rune] : []) });
+    return { applied: (st.applied ?? []).map((a) => a.status).filter((s) => s === ST), unreadable: (st.unreadable ?? []).filter((u) => u.status === ST).map((u) => u.why) };
+  };
+  const asIs = (rune) => JSON.stringify(seen(ref, rune));
+  ok('premise: as written, worn with the third rune only', JSON.parse(asIs(M3)).applied.length === 1 && !JSON.parse(asIs(null)).applied.length, `${asIs(M3)} / ${asIs(null)}`);
+  const ONE = 'function blinky() {\n\treturn hasMastery(Mastery.Mage_Blink_M3);\n}';
+  const TWO = 'function blinky() {\n\tvar on = hasMastery(Mastery.Mage_Blink_M3);\n\treturn on;\n}';
+  for (const [what, fn] of [['a one-return function', ONE], ['the same, with a return type', ONE.replace('blinky() {', 'blinky() : Bool {')]]) {
+    const e = handed(fn);
+    for (const rune of [null, ...runes]) {
+      ok(`${what}: with ${rune ?? 'no rune'} the status is worn as on the row`, JSON.stringify(seen(e, rune)) === asIs(rune), `${JSON.stringify(seen(e, rune))} against ${asIs(rune)}`);
+    }
+  }
+  for (const [what, fn] of [['a function that cannot be put back', TWO], ['the same, with a return type', TWO.replace('blinky() {', 'blinky() : Bool {')]]) {
+    const e = handed(fn);
+    for (const rune of [null, ...runes]) {
+      const x = seen(e, rune);
+      ok(`${what}, with ${rune ?? 'no rune'}: never worn, and refused by the call`, !x.applied.length && x.unreadable.length === 1 && /`blinky\(\)`/.test(x.unreadable[0]),
+        JSON.stringify(x));
+    }
+  }
+} catch (e) { crashed(e); }
+
 // --- a passive whose whole script works on one other skill ------------------------
 // Zeal banks a stack per attack and, at the cap, has the finisher reset Zealous
 // Spins's cooldown and raise its damage. The default Warrior search slots it

@@ -10006,6 +10006,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // reads a `checkProba(vars.x)` against (see `varsOf`).
     const sAt = s ? { ...s, vars: varsOf(skillId, rank, runes) } : s;
     const found = new Map(); // statusId -> { to, trigger, appliedDuration, scriptMagnitude, site }
+    // A site whose test is handed to a function this reader cannot put back:
+    // refused under its call, never applied (see the site guard below).
+    const refusedByHelper = [];
     // Statuses this skill would apply if the build had the thing that arms it.
     // Reported rather than silently dropped: "Hold the Line does nothing here"
     // is a fact about the allocation, and the reason belongs next to it.
@@ -10213,8 +10216,19 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (!g.fires) continue;
         // (A rune or rank test handed to a function of the script's own
         // switches the site off as written in place: `if (ruled())` beside
-        // `function ruled() { return hasMastery(...); }`.)
-        if (!guardOf(inlineGuardHelpers(guard, live).text, { rank, runes, talents }).fires) continue;
+        // `function ruled() { return hasMastery(...); }`. One that cannot be
+        // put back - `function ruled() { var on = hasMastery(M3); return on; }`
+        // - is not read as no test at all: this site applies nothing, and the
+        // status is refused under its call (`gateHelpersOf`), as the swap below
+        // names its own. Read as no test, Blink's third-rune status was worn
+        // under every build.)
+        const helped = gateHelpersOf(guard, live, hookUpTo(live, m.index));
+        if (!guardOf(helped.text, { rank, runes, talents }).fires) continue;
+        if (helped.unread) {
+          refusedByHelper.push({ status: resolved,
+            why: `its script applies it only behind a test it writes as \`${helped.unread}\`, a function of its own this reader does not follow` });
+          continue;
+        }
         // ...and so does the OTHER half of that guard: what it fires ON. A
         // handler that runs when a named status lands is dead in a build that
         // never applies that status, and `Warrior_Talent_HoldTheLine` was being
@@ -10624,6 +10638,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     }
 
     const self = [], onTarget = [], unreadable = [], dots = [];
+    for (const r of refusedByHelper) {
+      if (found.has(r.status) || unreadable.some((u) => u.status === r.status)) continue;
+      unreadable.push({ from: skillId, status: r.status, name: skills.get(r.status)?.texts?.name ?? r.status, kind: 'conditional', why: r.why });
+    }
     // What the game itself says these statuses ARE, whatever the model made of
     // them: the ones typed as ticking, and the ones typed as crowd control.
     const flaggedDot = [], flaggedCC = [], missingTick = [];
