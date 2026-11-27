@@ -295,9 +295,17 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // that ride that step or any hit of the row, its own delay after the
     // fire; any other `host#...` rider at the fire, as it always was; a
     // whole row fired as a rider at its row's own step times from the fire.
+    // Each is also a control attempted for a set that counts them
+    // (`castEvents` below), as a press's control is: the set's onTryAddStatus
+    // asks only isCrowdControl of the status, and nothing in the client sets
+    // a passive's call apart from a press's - a script's addStatus and
+    // addStatusDuration both end in GameObject.addStatus, a server-only stub,
+    // and a control a step authors has no client call at all. The capture
+    // shows the set counting both kinds (Wet after each of 18 slows Power of
+    // the Tides' area put on from its script's onDamage, and after each of 10
+    // roots Static Nova's step put on) - Going With the Flow's eruption slow.
     const riders = new Set(rot.triggered ?? []);
     const ccAll = [...rot.active, ...rot.filler, ...(rot.triggered ?? [])]
-      .filter((e) => !e.ccUncounted)
       .map((e) => {
         const cc = plan.crowdControlOf(e.via ?? String(e.prof.id).split('#')[0], { rank, runes: ccRunes });
         if (!riders.has(e) || !String(e.prof.id).includes('#')) return { prof: e.prof, cc };
@@ -318,7 +326,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         prof: { id: sp.skill, name: cdb.byId('skill').get(sp.skill)?.texts?.name ?? sp.skill, cooldown: 0 },
         cc: plan.crowdControlOf(sp.from, { rank, runes: ccRunes }).filter((c) => sp.onHit.includes(c.status)),
       })))
-      .filter((e) => e.cc.length);
+      .filter((e) => e.cc.length)
+      // ...each control with every type it counts as, its parents walked
+      // (`statusTypesUp`), as the game's count of a type walks them. All that
+      // reads the fight's controls below asks a type by its name - the share
+      // per type, the windows on the foe and what waits on one there, and the
+      // sentences that say whether anything applies one - so a control typed
+      // under Slow is a Slow to each of them.
+      .map((e) => ({ ...e, cc: e.cc.map((c) => ({ ...c, types: statusTypesUp(c.types) })) }));
     const ccAppliers = ccAll.map((e) => ({ prof: e.prof, cc: e.cc.filter(ccPriced) }))
       .filter((e) => e.cc.length);
     const ccUnpriced = ccAll.flatMap((e) => e.cc.filter((c) => !ccPriced(c) && ccLands(c)).map((c) => ({ prof: e.prof, cc: c })));
@@ -330,7 +345,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // a slowed target), by press id: the fight asks what stands at the hit.
     const ccIf = new Map(rot.active
       .map((e) => [e.prof.id, plan.crowdControlIfOf(e.via ?? String(e.prof.id).split('#')[0], { rank, runes: ccRunes })
-        .map((c) => ({ ...c, lands: ccLands(c) }))])
+        .map((c) => ({ ...c, types: statusTypesUp(c.types), lands: ccLands(c) }))])
       .filter(([, list]) => list.length));
     const evalOpts = {
       ...opts,
@@ -521,13 +536,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // no rune: its lines enter the fight beside the rotation (see the
       // fight view below), and the weapon's rank has no business answering
       // for them. The target's say (`lands`) is the same for both: a stun it
-      // refuses does not stand, whoever applied it.
-      ccOwn: (id) => {
+      // refuses does not stand, whoever applied it. `type`, when given, is the
+      // one status type a rider asks for (`cc:Slow`).
+      ccOwn: (id, type = null) => {
         const row = String(id).split('#')[0];
         const setRank = infusion.fight.rankOf.get(row);
         return plan.ownCrowdControlOf(row, setRank != null
-          ? { rank: setRank, runes: new Set(), lands: ccLands }
-          : { rank, runes: ccRunes, lands: ccLands });
+          ? { rank: setRank, runes: new Set(), lands: ccLands, type }
+          : { rank, runes: ccRunes, lands: ccLands, type });
       },
       // THE CONTROLS THE FIGHT CARRIES ON THE FOE: what each entry lands on
       // this target, with its seconds and its types - `ccAppliers`, the same
@@ -2569,7 +2585,19 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'prayers, in a build that can ready one): that one is dropped and said. WHAT WOULD SETTLE THE ' +
            'REST is one rule for every cast - which attributes count toward which goal (the survivability ' +
            'sheet reads the defensive rows; nothing reads MoveSpeedFactor) - not an exception per skill; it ' +
-           'moves every default number that slots such a press, and was not taken here.',
+           'moves every default number that slots such a press, and was not taken here. NOR IS THE ORDER OF ' +
+           'TWO PRESSES THAT BOTH PAY: priority order ranks a press by what it deals per second of its hold - ' +
+           'its whole cast bar, also for a cast a proc made instant - and weighs nothing of what a long ' +
+           'channel holds back from a short cooldown behind it. FOUND 2026-11-24 on game build 26790459\'s ' +
+           'data, which every figure here is taken on (not the accepted build\'s), on Radiance at weapon rank ' +
+           '3, level 25, on the dummy: Blazing Beam\'s Blast priced under the slow it lands lifts the beam (a ' +
+           '3.28 s hold) above Pyroclasm (1.52 s, though a proc made 11 of its 18 casts instant in the ' +
+           'six-piece Overwhelming Tides build below), which then lands fewer casts; against a target that ' +
+           'refuses the slow the beam ranks below it. The staff alone reads 162.2 as played and 164.2 with ' +
+           'Pyroclasm ranked above the beam; with six pieces of Overwhelming Tides it reads 214.9 as played ' +
+           '(218.8 while the Blast was priced without its slow) and 222.8 in that order. The lookahead does not ' +
+           'find it either. WHAT WOULD SETTLE IT is an order that weighs what a press delays; it would move ' +
+           'numbers of every class, and was not taken here.',
     },
     {
       severity: 'assumption',
@@ -3283,8 +3311,16 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
                 ? `. RAISED: ${landsRank ? `from weapon rank ${landsRank} ` : ''}each hit of the step puts ${nameOf(lands)} on what it `
                   + 'hits, as any rider\'s control is raised - a window on the foe where something reads one, a control '
                   + 'attempted and a status landed for the sets that count them (an infusion set that counts controls '
-                  + 'attempted counts each one) - and what is gated on a slowed target sees it: Tide Rising Uppercut\'s '
-                  + 'rank-3 stun (skills.mjs crowdControlIfOf). MEASURED on the same players: a Stun followed 6 of the 7 '
+                  + 'attempted counts each one: its onTryAddStatus asks only isCrowdControl of the status, and nothing '
+                  + 'in the client sets a passive\'s call apart from a press\'s - a script\'s addStatus and '
+                  + 'addStatusDuration both end in GameObject.addStatus, a server-only stub, and a control a step '
+                  + 'authors has no client call at all. MEASURED '
+                  + '2026-10-13 on the three players who wore Overwhelming Tides, none of them with Clawdius: a Wet '
+                  + 'application followed within 5 ms each of the 18 slows the weapon passive Power of the Tides put on '
+                  + 'from the area it starts at its totems, a script\'s onDamage call, as one followed each of the 10 '
+                  + 'roots of Static Drag, which Static Nova\'s step authors) - and what is gated on '
+                  + 'a slowed target sees it: Tide Rising Uppercut\'s '
+                  + 'rank-3 stun (skills.mjs crowdControlIfOf). MEASURED on the same Clawdius players: a Stun followed 6 of the 7 '
                   + 'Uppercut hits Bee and Kotori landed on a target under this slow and none of the 36 on a target that '
                   + 'was not; Nyeth\'s 4 on a slowed target drew none (her weapon rank is not in the rows)'
                 : '')
@@ -3909,9 +3945,31 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     },
   ];
 
+  /**
+   * THE TYPES A STATUS OF THESE TYPES COUNTS AS: each of its own and every
+   * type above them, the statusType rows' `parent` chain walked - each once,
+   * its own first. The game counts a type this way in both of a script's
+   * spellings: `getStatusTypeCount(StatusType.Slow) > 0` (Pyroclasm's rider)
+   * counts the statuses on the unit that Status.isType says are of that type,
+   * `hasStatusType(StatusType.Slow)` (Riptide's, and Tide Rising Uppercut's
+   * stun on a slowed target) asks isType of each until one says yes, and
+   * isType walks each of a status's types up its parent chain - so a control
+   * typed under Slow is a Slow to each of them, at every hit. The rows are
+   * asked at the call: a patch that adds a type is read as it stands.
+   */
+  function statusTypesUp(types) {
+    const rows = cdb.byId('statusType'), out = [];
+    for (const t of types ?? []) {
+      for (let cur = t, hops = 0; cur != null && hops < 8; cur = rows.get(cur)?.parent ?? null, hops++) {
+        if (!out.includes(cur)) out.push(cur);
+      }
+    }
+    return out;
+  }
+
   return {
     cdb, ctx, cat, combat, plan, talents, profiles, opts, audit,
-    baseStatsFor, evaluate, makeScorer, socketsOf: (l) => socketsOf(cat, l),
+    baseStatsFor, evaluate, makeScorer, statusTypesUp, socketsOf: (l) => socketsOf(cat, l),
     meta: cdb.meta,
   };
 }

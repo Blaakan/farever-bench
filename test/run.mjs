@@ -9793,6 +9793,56 @@ if (on) try {
   near('...one application a press', r.stackBuffs[0].applications, presses, 1e-9);
 } catch (e) { crashed(e); }
 
+// --- a counted stack's mean, between two decisions ---------------------------------
+// The mean count the fight held a counted stack at (`stackBuffs`) is what it
+// prices AFTER the fight from a count - a pet's swings, a use rider's step, a
+// proxy window's step, the averaged sheet and survivability - and what verify
+// prints. It was banked at the count read at one decision of the fight across
+// the whole gap to the next, where the whole status goes when its life runs
+// out (the rule above): a press every 30 s laying a two-second stack held it
+// two seconds in thirty, and was reported held all thirty. A lapse is no
+// decision of the fight's, so each run of the count is banked to its own end.
+group('a counted stack\'s mean is the count the fight held between its decisions, a lapse inside a gap included');
+if (on) try {
+  const press = (id, cooldown, occupancy) => ({ prof: { id, name: id, cooldown, occupancy, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] }, source: 't', applies: { self: [], target: [] } });
+  const link = (id, isCombo) => ({ prof: { id, name: id, cooldown: 0, occupancy: 0.5, charges: 1, isCombo, isFiller: true, type: isCombo ? 'AttackCombo' : 'Attack', costs: [] }, source: 't', applies: { self: [], target: [] } });
+  // A stack the press P lays, two seconds long.
+  const SB = (o) => ({ status: 'S', from: 'P', name: 'S', cap: 3, duration: 2, on: 'cast', per: 'cast', chance: 1, affixes: [], ...o });
+  const run = ({ sb, active, filler = [], fight = 60, fights = 1 }) => simulate({
+    rotation: { active, filler, triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+    cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight, fights, stackBuffs: [sb],
+    policy: ({ ready }) => ready[0] ?? -1,
+  });
+  const casts = (r) => r.lines.find((x) => x.id === 'P')?.casts ?? 0;
+  // Nothing played between two presses 30 s apart: two presses, two seconds each.
+  const idle = run({ sb: SB({}), active: [press('P', 30, 0.5)] });
+  ok('(two presses in the minute, and nothing between them)', casts(idle) === 2 && idle.lines.length === 1,
+    idle.lines.map((x) => `${x.id}:${x.casts}`).join(' '));
+  near('a stack a press lays for two seconds, pressed every 30 s with nothing between, is held two seconds in thirty',
+    idle.stackBuffs[0].mean, casts(idle) * 2 / 60, 1e-9);
+  near('...one application a press', idle.stackBuffs[0].applications, casts(idle), 1e-9);
+  // Every ten seconds: six presses.
+  const ten = run({ sb: SB({}), active: [press('P', 10, 0.5)] });
+  near('pressed every ten seconds, two in ten', ten.stackBuffs[0].mean, casts(ten) * 2 / 60, 1e-9);
+  ok('(six presses)', casts(ten) === 6, String(casts(ten)));
+  // At an even chance, one stack: half of each press's two seconds - the
+  // deterministic fight's expectation, and the rolled fights' mean.
+  const half = SB({ cap: 1, chance: 0.5 });
+  near('a stack laid at an even chance is held half of what it would be, deterministically',
+    run({ sb: half, active: [press('P', 10, 0.5)] }).stackBuffs[0].mean, 6 * 0.5 * 2 / 60, 1e-9);
+  near('...and over rolled fights', run({ sb: half, active: [press('P', 10, 0.5)], fights: 300 }).stackBuffs[0].mean,
+    6 * 0.5 * 2 / 60, 0.01);
+  // A chain swinging, and a six-second channel every twelve seconds that lays
+  // the stack: it ends inside the channel, where the fight decides nothing,
+  // and the chain's next swing finds it gone.
+  const chan = run({ sb: SB({}), active: [press('P', 12, 6)], filler: [link('A', false), link('B', false), link('C', true)] });
+  ok('(the channel is pressed, and the chain swings between)', casts(chan) >= 4
+    && chan.lines.some((x) => x.id === 'A' && x.hits > 0), chan.lines.map((x) => `${x.id}:${x.casts || x.hits}`).join(' '));
+  near('a stack that runs out inside a channel is held for its own two seconds of each',
+    chan.stackBuffs[0].mean, casts(chan) * 2 / 60, 1e-9);
+} catch (e) { crashed(e); }
+
 // --- a roll on every damage instance -----------------------------------------------
 // The Finger of Sukuna'Maatata rolls its curse in onInflictDamage with no test
 // of what dealt the damage, and not while the curse stands. The fight put the
@@ -13919,8 +13969,9 @@ if (on) try {
   // the rider on for its own hits either.
   const charge = prof('Warrior_Charge', 3);
   // Whether a cast controls its own target is the plan's answer, handed to
-  // the pricing the way the engine hands it - there is one reader of it.
-  const ccOwn = (id) => eng.plan.ownCrowdControlOf(String(id).split('#')[0], { rank: 3 });
+  // the pricing the way the engine hands it - there is one reader of it, and
+  // a rider that asks for one type asks it of that type.
+  const ccOwn = (id, type) => eng.plan.ownCrowdControlOf(String(id).split('#')[0], { rank: 3, type });
   const owner = { ownerRiders: s3.rotation.ownerRiders, ccOwn };
   near('a stunning cast pays the rider on a stunnable target with no other stun up',
     nc(price(charge, { cc: 0 }, owner)) / nc(price(charge, { cc: 0 })), 1 + dom.vars.var1, 1e-9);
@@ -14250,7 +14301,7 @@ if (on) try {
   const rider = eng.combat.profile('GA_Craft_Passive', 3).runeDamage
     .map((rd) => ({ ...rd, from: 'GA_Craft_Passive', name: dom.texts.name }));
   const C = rider[0].amount;
-  const reader = (rank) => (id) => eng.plan.ownCrowdControlOf(String(id).split('#')[0], { rank });
+  const reader = (rank) => (id, type) => eng.plan.ownCrowdControlOf(String(id).split('#')[0], { rank, type });
   const cyc3 = eng.combat.profile('DM_Multispin_Skill2', 3);
   near('Iron Cyclone takes the owner\'s rider whole with no other control up - all four hits',
     nc(price(cyc3, { cc: 0 }, { ownerRiders: rider, ccOwn: reader(3) })) / nc(price(cyc3, { cc: 0 })), 1 + C, 1e-9);
@@ -14450,6 +14501,456 @@ if (on) try {
     said(bs, 'Halos_Demon_Skill2').map((u) => `[${u.kind}] ${u.why}`).join(' | '));
   ok('...which is not the same as "nothing in this build applies crowd control"',
     !said(bs, 'Halos_Demon_Skill1').some((u) => u.kind === 'off in this build'));
+} catch (e) { crashed(e); }
+
+// --- a rider that asks for one type, on the hit that lands that type ------------
+// Pyroclasm's rank-2 +30% asks for a Slow (`getStatusTypeCount(StatusType.Slow)
+// > 0`) on every hit its owner lands, and Blazing Beam's rank-3 Blast lands one
+// from the beam's own onHit behind `hit.stepId == Steps.Blast` - which runs
+// before the hit's damage (the read above), so the Blast is evaluated on a
+// slowed target. The own-control reader answered for every control a row lands
+// and only the untyped gate asked it, so the typed one never took the Blast:
+// x1.00 where Domination's untyped rider on the same hit is x1.25, and the beam
+// pressed alone took nothing of Pyroclasm. MEASURED 2026-10-13: the Blast
+// stands to the beam's tick above the bare ratio and not above the rider's on
+// 40 of the 40 Blasts that landed the slow for casters who press Pyroclasm -
+// at the rider's, to the game's rounding, on 31, and between the two on the
+// other 9 - and at the bare one on 9 of 9 for a caster who never does and on
+// 2 of 2 that landed no slow. The 9 were each landed under Pyroclasm's own
+// debuff (Staff_Craft_S1_Status), whose onReceiveDamageEval adds its var1 to
+// the same dmgMult as the rider: 1.38 / 1.08 of the bare ratio at this data's
+// 0.08, inside all 9 and inside each of the 20 beams it stood through, where
+// the 20 it stood through none of sit at the rider's alone. The fight does not
+// price that debuff; the group 'the Slow entry names Pyroclasm's own debuff on
+// the target' holds the entry to saying so.
+group('a rider that asks for one crowd-control type rides the hit that lands that type: Pyroclasm on Blazing Beam\'s Blast');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const dummy = eng.combat.foe('dummy', 25);
+  const soft = { ...dummy, ccImmune: false };
+  const hard = { ...dummy, ccImmune: true, ccImmuneWhy: 'stated by this test' };
+  const typed = (rank) => (id, type) => eng.plan.ownCrowdControlOf(String(id).split('#')[0], { rank, type });
+  const beam = row('Staff_Craft_S2');
+  const bm = /function\s+onHit\s*\([^)]*\)\s*\{\s*if\s*\(\s*rank\s*>=\s*(\d+)\s*&&\s*\w+\.stepId\s*==\s*Steps\.(\w+)\s*\)\s*\{\s*addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)/.exec(beam.script);
+  ok('Blazing Beam lands a status from its onHit behind a rank and one named step', !!bm, beam.script);
+  const beamRank = Number(bm[1]), beamStep = bm[2];
+  const slowRow = eng.plan.crowdControlOf('Staff_Craft_S2', { rank: beamRank }).find((c) => c.status === bm[3]);
+  // A Slow as the reader below counts one, its types' parents walked.
+  const slowUp = eng.statusTypesUp(slowRow?.types ?? []);
+  ok('...a Slow, and no Stun', !!slowRow && slowUp.includes('Slow') && !slowUp.includes('Stun'), JSON.stringify(slowRow));
+  // THE READER, BY TYPE.
+  ok('the reader answers by type: the beam\'s Blast for a Slow, nothing for a Stun',
+    typed(beamRank)('Staff_Craft_S2', 'Slow')?.has?.(beamStep) === true && typed(beamRank)('Staff_Craft_S2', 'Stun') === null,
+    JSON.stringify([[...(typed(beamRank)('Staff_Craft_S2', 'Slow') ?? [])], typed(beamRank)('Staff_Craft_S2', 'Stun')]));
+  ok('...Iron Cyclone\'s own stun for a Stun, nothing for a Slow',
+    typed(3)('DM_Multispin_Skill2', 'Stun') === '*' && typed(3)('DM_Multispin_Skill2', 'Slow') === null,
+    JSON.stringify([typed(3)('DM_Multispin_Skill2', 'Stun'), typed(3)('DM_Multispin_Skill2', 'Slow')]));
+  ok('...and asked of no type, every control the row lands, as before',
+    typed(3)('DM_Multispin_Skill2', null) === '*' && typed(beamRank)('Staff_Craft_S2', null)?.has?.(beamStep) === true);
+
+  // PRICED, one hit at a time.
+  const sheet = new Map([['Strength', 100], ['Dexterity', 100], ['Intellect', 100], ['Faith', 100],
+    ['CritDamage', 150], ['CritChance', 0], ['DamageModifier', 100]]);
+  const nc = (o) => (o.critRoll ? o.critRoll.fixed + o.critRoll.base : o.damage);
+  const price = (p, gates, extra = {}) => eng.combat.castOutput(p, sheet, dummy,
+    { targets: 1, assume: eng.opts.assume, attackerLevel: 25, gates, ...extra });
+  const pyroRd = eng.combat.profile('Staff_Craft_S1', beamRank).runeDamage
+    .filter((rd) => rd.ownerWide && rd.gate === 'cc' && rd.ccType === 'Slow')
+    .map((rd) => ({ ...rd, from: 'Staff_Craft_S1', name: row('Staff_Craft_S1').texts.name }));
+  ok('Pyroclasm carries one owner-wide rider that asks for a Slow, at the beam\'s rank', pyroRd.length === 1, JSON.stringify(pyroRd));
+  const S = pyroRd[0].amount;
+  const beamP = eng.combat.profile('Staff_Craft_S2', beamRank);
+  const part = (keep) => ({ ...beamP, effects: beamP.effects.filter((e) => keep(e.stepId)) });
+  const blast = part((s) => s === beamStep), before = part((s) => s !== beamStep);
+  const gates = { cc: 0, 'cc:Slow': 0 };
+  const dmg = (p, extra = {}) => price(p, gates, extra).damage;
+  const slowBy = { ownerRiders: pyroRd, ccOwn: typed(beamRank) };
+  ok('the beam has damage on both sides of that step', dmg(blast) > 0 && dmg(before) > 0, `${dmg(blast)} / ${dmg(before)}`);
+  near('a Slow rider rides the step that lands the slow, whole', dmg(blast, slowBy) / dmg(blast), 1 + S, 1e-9);
+  near('...and nothing before it', dmg(before, slowBy), dmg(before), 1e-9);
+  near('...so the cast moves by exactly that step\'s share of the rider',
+    dmg(beamP, slowBy) - dmg(beamP), dmg(blast, slowBy) - dmg(blast), 1e-6);
+  const domRd = eng.combat.profile('GA_Craft_Passive', 3).runeDamage.filter((rd) => rd.gate === 'cc' && !rd.ccType)
+    .map((rd) => ({ ...rd, from: 'GA_Craft_Passive' }));
+  near('...as the untyped rider rides that hit (Domination)',
+    dmg(blast, { ownerRiders: domRd, ccOwn: typed(beamRank) }) / dmg(blast), 1 + domRd[0].amount, 1e-9);
+  near('nothing on a target that refuses the slow',
+    price(blast, { ...gates, ccImmune: 1 }, slowBy).damage / price(blast, { ...gates, ccImmune: 1 }).damage, 1, 1e-9);
+  const cyc3 = eng.combat.profile('DM_Multispin_Skill2', 3);
+  near('a stun the cast lands on its own hits is not a Slow: Iron Cyclone takes none of it',
+    nc(price(cyc3, gates, { ownerRiders: pyroRd, ccOwn: typed(3) })) / nc(price(cyc3, gates)), 1, 1e-9);
+  near('...and a row of an attached infusion keeps what it had there (`ccShareOnly`)',
+    dmg(blast, { ...slowBy, ccShareOnly: () => true }), dmg(blast), 1e-9);
+
+  // IN THE FIGHT: the beam pressed alone, the fight ending after its Blast.
+  // Nothing else slows the foe, so the line moves by the rider's var on the
+  // Blast's share of the beam and by nothing else.
+  const radiance = () => {
+    const l = emptyLoadout(eng.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Staff_Craft', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    const cls = eng.plan.pools(l).find((p) => p.key === 'class/ClassSkill');
+    const quiet = cls.options.filter((id) => eng.plan.crowdControlOf(id, { rank: beamRank, runes: new Set() }).length === 0);
+    l.skills = { ...l.skills, 'class/ClassSkill': quiet.slice(0, cls.slots), Slot_Weapon1: ['Staff_Craft_S1', 'Staff_Craft_S2'] };
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  const sched = (plan) => {
+    const steps = plan.map((s) => ({ ...s, done: false }));
+    const pick = ({ ready, actives, t }) => {
+      const s = steps.find((x) => !x.done);
+      if (!s || t < s.at - 1e-9) return -1;
+      const i = actives.findIndex((a) => a.prof.id === s.id);
+      if (!ready.includes(i)) return -1;
+      s.done = true;
+      return i;
+    };
+    pick.nextAt = (t) => Math.min(Infinity, ...steps.filter((x) => !x.done && x.at > t).map((x) => x.at));
+    pick.reset = () => { for (const x of steps) x.done = false; };
+    return pick;
+  };
+  const end = slowRow.at + 0.5;
+  const alone = (target) => eng.evaluate(radiance(), {
+    target, rank: beamRank, fight: end, policy: sched([{ id: 'Staff_Craft_S2', at: 0 }]),
+  });
+  const as = alone(soft), ah = alone(hard);
+  const beamOf = (e) => e.throughput.lines.find((x) => x.id === 'Staff_Craft_S2');
+  ok('the beam is pressed once on each target, its Blast inside the fight',
+    beamOf(as)?.casts === 1 && beamOf(ah)?.casts === 1 && slowRow.at < end, `${beamOf(as)?.casts} / ${beamOf(ah)?.casts}`);
+  near('the beam pressed alone takes Pyroclasm\'s var on the Blast that lands its slow, and not on its ticks',
+    beamOf(as).perCast.damage / beamOf(ah).perCast.damage - 1, S * dmg(blast) / dmg(beamP), 1e-9);
+} catch (e) { crashed(e); }
+
+// --- a control typed under the type a rider asks for ---------------------------------
+// Pyroclasm asks for a Slow through GameObject.getStatusTypeCount, which counts
+// the statuses Status.isType says are of that type - and isType walks each of a
+// status's types up its parent chain, the walk a Bleed guard takes to cover
+// Hemorage (`typeCovers`). So a control typed under Slow answers a Slow rider in
+// game, and the typed reader asks the same walk. Hemorage is the only type that
+// declares a parent today, so the data shows nothing of it: held on a fixture -
+// a type under Slow that the data does not have, and Blazing Beam's slow
+// re-typed to it - so a patch that adds one keeps the beam's Blast paid, where
+// the untyped reader keeps listing the control.
+group('a reader that asks for one crowd-control type takes a control typed under that type, the parents walked as the game\'s type test walks them');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const beam = eng.cdb.byId('skill').get('Staff_Craft_S2');
+  const bm = /function\s+onHit\s*\([^)]*\)\s*\{\s*if\s*\(\s*rank\s*>=\s*(\d+)\s*&&\s*\w+\.stepId\s*==\s*Steps\.(\w+)\s*\)\s*\{\s*addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)/.exec(beam?.script ?? '');
+  ok('(Blazing Beam lands a status from its onHit behind a rank and one named step)', !!bm, beam?.script);
+  const rank = Number(bm[1]), step = bm[2], slowId = bm[3];
+  const CHILD = 'BenchTypeUnderSlow';
+  const slowTyped = (eng.cdb.byId('skill').get(slowId)?.props?.status?.types ?? []).map((t) => t.type);
+  ok('(the data has a Slow type and none of the fixture\'s name, and the beam\'s status is typed Slow)',
+    eng.cdb.byId('statusType').has('Slow') && !eng.cdb.byId('statusType').has(CHILD) && slowTyped.includes('Slow'),
+    JSON.stringify(slowTyped));
+  // A fresh engine per fixture: the control reader keeps what it read.
+  const fixture = (retype) => {
+    const e = createEngine({ quiet: true });
+    const types = e.cdb.byId('statusType');
+    types.set(CHILD, { ...types.get('Slow'), id: CHILD, parent: 'Slow' });
+    if (retype) {
+      const st = e.cdb.byId('skill').get(slowId);
+      st.props.status.types = st.props.status.types.map((t) => (t.type === 'Slow' ? { ...t, type: CHILD } : t));
+    }
+    return { e, own: (type) => e.plan.ownCrowdControlOf('Staff_Craft_S2', { rank, type }) };
+  };
+  const show = (x) => (x instanceof Set ? [...x] : x);
+  const isStep = (x) => x instanceof Set && x.size === 1 && x.has(step);
+  const under = fixture(true);
+  ok('(re-typed under Slow, the beam\'s slow is still a control the untyped reader lists, on the same step)',
+    under.e.plan.crowdControlOf('Staff_Craft_S2', { rank }).some((c) => c.status === slowId && c.types.includes(CHILD) && c.own === step)
+      && isStep(under.own(null)),
+    JSON.stringify(under.e.plan.crowdControlOf('Staff_Craft_S2', { rank })));
+  ok('a reader that asks for a Slow takes the beam\'s Blast where its slow is typed under Slow',
+    isStep(under.own('Slow')), JSON.stringify(show(under.own('Slow'))));
+  ok('...as does one that asks for the type itself, and one that asks for a Stun takes nothing',
+    isStep(under.own(CHILD)) && under.own('Stun') === null, JSON.stringify([show(under.own(CHILD)), show(under.own('Stun'))]));
+  const plain = fixture(false);
+  ok('the walk goes up and not down: a status typed Slow answers a Slow reader and not one that asks for a type under Slow',
+    isStep(plain.own('Slow')) && plain.own(CHILD) === null, JSON.stringify([show(plain.own('Slow')), show(plain.own(CHILD))]));
+  // Priced: Pyroclasm's Slow rider on the Blast, the reader handed in as the
+  // fight hands it (engine.mjs `ccOwn`, the type passed through).
+  const e = under.e;
+  const sheet = new Map([['Strength', 100], ['Dexterity', 100], ['Intellect', 100], ['Faith', 100],
+    ['CritDamage', 150], ['CritChance', 0], ['DamageModifier', 100]]);
+  const dummy = e.combat.foe('dummy', 25);
+  const pyroRd = e.combat.profile('Staff_Craft_S1', rank).runeDamage
+    .filter((rd) => rd.ownerWide && rd.gate === 'cc' && rd.ccType === 'Slow')
+    .map((rd) => ({ ...rd, from: 'Staff_Craft_S1' }));
+  ok('(Pyroclasm carries one owner-wide rider that asks for a Slow)', pyroRd.length === 1, JSON.stringify(pyroRd));
+  const beamP = e.combat.profile('Staff_Craft_S2', rank);
+  const blast = { ...beamP, effects: beamP.effects.filter((x) => x.stepId === step) };
+  const dmg = (extra = {}) => e.combat.castOutput(blast, sheet, dummy,
+    { targets: 1, assume: e.opts.assume, attackerLevel: 25, gates: { cc: 0, 'cc:Slow': 0 }, ...extra }).damage;
+  near('...so the Blast takes the rider whole where its slow is typed under Slow',
+    dmg({ ownerRiders: pyroRd, ccOwn: (id, type) => e.plan.ownCrowdControlOf(String(id).split('#')[0], { rank, type }) }) / dmg(),
+    1 + pyroRd[0].amount, 1e-9);
+} catch (e) { crashed(e); }
+
+// --- ...and the fight counts it the same way ------------------------------------
+// Past a cast's own hits, a rider that asks for a Slow reads the windows the
+// fight holds on the foe by a type's name (sim.mjs `ccOver`), and so do the
+// share per type, a control that waits on one (Tide Rising Uppercut's stun on
+// a slowed target) and the sentences that say whether anything applies one.
+// Each is handed every type a control counts as, its parents walked (engine.mjs
+// `statusTypesUp`), as the game's count of a type walks them - and bench
+// verify asks the same walk which statuses a Slow reader's window counts.
+// Held on fixtures like those of 'a reader that asks for one crowd-control
+// type takes a control typed under that type', each new type copying the row
+// of the type it stands under: every status the data types Slow re-typed to a
+// type under Slow; again, to a type under that one - isType walks a type's
+// parents until there is none, so two hops up is a Slow as one is; and every
+// status typed Stun re-typed to a type under Stun, which reaches the stun
+// Tide Rising Uppercut lands only on a slowed target (`crowdControlIfOf`), a
+// control the fight reads apart from the rest. The game counts each as the
+// type above it, so the fights are the ones played as shipped: Radiance hit
+// for hit under the Slow, Clawdius's Uppercut stunning what its eruption slowed.
+group('the fight counts a control typed under a type as one of that type: in its windows, its share, what waits on one and what it says');
+if (on) try {
+  const CHILD = 'BenchTypeUnderSlow', GRANDCHILD = 'BenchTypeUnderTheTypeUnderSlow', STUNCHILD = 'BenchTypeUnderStun';
+  // A type under `parent` that copies the row of `like`; every status the data
+  // types `from` re-typed to `to`, and how many were.
+  const typeUnder = (e, id, parent, like) => {
+    const types = e.cdb.byId('statusType');
+    types.set(id, { ...types.get(like), id, parent });
+  };
+  const retype = (e, from, to) => {
+    let n = 0;
+    for (const s of e.cdb.byId('skill').values()) {
+      const st = s.props?.status;
+      if (!(st?.types ?? []).some((t) => t.type === from)) continue;
+      st.types = st.types.map((t) => (t.type === from ? { ...t, type: to } : t));
+      n++;
+    }
+    return n;
+  };
+  const underSlow = (e) => { typeUnder(e, CHILD, 'Slow', 'Slow'); return retype(e, 'Slow', CHILD); };
+  const twoUnderSlow = (e) => {
+    typeUnder(e, CHILD, 'Slow', 'Slow');
+    typeUnder(e, GRANDCHILD, CHILD, 'Slow');
+    return retype(e, 'Slow', GRANDCHILD);
+  };
+  const underStun = (e) => { typeUnder(e, STUNCHILD, 'Stun', 'Stun'); return retype(e, 'Stun', STUNCHILD); };
+  // A fresh engine per fight: the control reader keeps what it read.
+  const play = (fixture, cls, item) => {
+    const e = createEngine({ quiet: true });
+    const n = fixture ? fixture(e) : 0;
+    const l = emptyLoadout(e.cat, cls, 25);
+    l.gear.Slot_Weapon1 = { item, rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    return { e, n, t: e.evaluate(l, { target: e.combat.foe('dummy', 25), rank: 3 }).throughput };
+  };
+  const slowAt = (t) => Object.fromEntries(Object.entries(t.crowdControl?.hits ?? {}).map(([id, h]) => [id, h.byType?.Slow ?? 0]));
+  const as = play(null, 'Mage', 'Staff_Craft'), under = play(underSlow, 'Mage', 'Staff_Craft');
+  ok('(the data types statuses Slow, the fixture re-types them, and Radiance at rank 3 holds a Slow on the dummy at Pyroclasm\'s hits)',
+    !as.e.cdb.byId('statusType').has(CHILD) && under.n > 0 && (slowAt(as.t).Staff_Craft_S1 ?? 0) > 0,
+    JSON.stringify({ retyped: under.n, slowAt: slowAt(as.t) }));
+  const ws = under.t.crowdControl?.windows ?? [];
+  ok('the fight\'s windows carry the type under Slow, and Slow above it',
+    ws.some((w) => w.types.includes(CHILD)) && ws.filter((w) => w.types.includes(CHILD)).every((w) => w.types.includes('Slow')),
+    JSON.stringify([...new Set(ws.map((w) => w.types.join('+')))]));
+  const a = slowAt(as.t), u = slowAt(under.t);
+  ok('...so every line\'s hits under a Slow are the ones it takes as shipped',
+    Object.keys(a).length > 0 && Object.keys({ ...a, ...u }).every((id) => Math.abs((a[id] ?? 0) - (u[id] ?? 0)) < 1e-9),
+    JSON.stringify({ shipped: a, under: u }));
+  near('...and what Radiance deals is what it deals as shipped', under.t.dps, as.t.dps, 1e-9);
+  const said = (t) => (t.unmodelled ?? []).filter((g) => /applies a Slow/.test(g.why ?? '')).map((g) => g.why);
+  ok('...and nothing says the fight applies no Slow', !said(under.t).length && !said(as.t).length, JSON.stringify(said(under.t)));
+  // Two hops up: every Slow re-typed to a type under the type under Slow. A
+  // walk that stops a hop short leaves the fight holding no Slow at all.
+  const deep = play(twoUnderSlow, 'Mage', 'Staff_Craft');
+  const dws = deep.t.crowdControl?.windows ?? [];
+  ok('two types under Slow, the fight\'s windows carry the type, the type above it and Slow',
+    deep.n === under.n && dws.some((w) => w.types.includes(GRANDCHILD))
+      && dws.filter((w) => w.types.includes(GRANDCHILD)).every((w) => w.types.includes(CHILD) && w.types.includes('Slow')),
+    JSON.stringify({ retyped: [under.n, deep.n], types: [...new Set(dws.map((w) => w.types.join('+')))] }));
+  const d = slowAt(deep.t);
+  ok('...so, two types down, every line\'s hits under a Slow are the ones it takes as shipped',
+    Object.keys({ ...a, ...d }).every((id) => Math.abs((a[id] ?? 0) - (d[id] ?? 0)) < 1e-9),
+    JSON.stringify({ shipped: a, deep: d }));
+  near('...and, two types down, what Radiance deals is what it deals as shipped', deep.t.dps, as.t.dps, 1e-9);
+  ok('...and, two types down, nothing says the fight applies no Slow', !said(deep.t).length, JSON.stringify(said(deep.t)));
+  // What waits on a Slow: Clawdius's Uppercut stuns a target its eruption slowed.
+  const cAs = play(null, 'Rogue', 'Fists_WaterUppecut'), cUnder = play(underSlow, 'Rogue', 'Fists_WaterUppecut');
+  const stun = (t) => t.crowdControl?.byType?.Stun ?? 0;
+  ok('a control that waits on a Slow finds one typed under Slow as it finds the Slow: Clawdius\'s Uppercut stuns as much as shipped',
+    stun(cAs.t) > 0 && Math.abs(stun(cUnder.t) - stun(cAs.t)) < 1e-9, JSON.stringify([stun(cAs.t), stun(cUnder.t)]));
+  const cDeep = play(twoUnderSlow, 'Rogue', 'Fists_WaterUppecut');
+  ok('...and one two types under Slow: Clawdius\'s Uppercut stuns as much as shipped',
+    Math.abs(stun(cDeep.t) - stun(cAs.t)) < 1e-9, JSON.stringify([stun(cAs.t), stun(cDeep.t)]));
+  // ...and the stun it lands there typed under Stun: a control the fight reads
+  // apart (`crowdControlIfOf`), walked as every other, so the share per type
+  // counts it a Stun as the game does.
+  const cStun = play(underStun, 'Rogue', 'Fists_WaterUppecut');
+  const ifs = cStun.e.plan.crowdControlIfOf('Fists_WaterUppercut_S1', { rank: 3, runes: new Set() });
+  ok('(the fixture types under Stun every status typed Stun, the stun the Uppercut lands only on a slowed target among them)',
+    cStun.n > 0 && ifs.length > 0 && ifs.every((c) => c.types.includes(STUNCHILD)),
+    JSON.stringify({ retyped: cStun.n, ifs }));
+  ok('a stun typed under Stun that waits on a Slow is a Stun in the fight\'s share: Clawdius stuns as much as shipped',
+    Math.abs(stun(cStun.t) - stun(cAs.t)) < 1e-9, JSON.stringify([stun(cAs.t), stun(cStun.t)]));
+  // ...and the walk itself, which bench verify asks of a window's statuses.
+  const up = under.e.statusTypesUp;
+  ok('the walk goes up and not down, each type once: the type under Slow is itself and a Slow, Slow is a Slow alone',
+    JSON.stringify(up([CHILD])) === JSON.stringify([CHILD, 'Slow']) && JSON.stringify(up(['Slow'])) === '["Slow"]'
+      && JSON.stringify(up([CHILD, 'Slow'])) === JSON.stringify([CHILD, 'Slow']),
+    JSON.stringify([up([CHILD]), up(['Slow']), up([CHILD, 'Slow'])]));
+  const up2 = deep.e.statusTypesUp;
+  ok('...and up the whole chain: a type two under Slow is itself, the type above it and a Slow, each once',
+    JSON.stringify(up2([GRANDCHILD])) === JSON.stringify([GRANDCHILD, CHILD, 'Slow'])
+      && JSON.stringify(up2([GRANDCHILD, CHILD])) === JSON.stringify([GRANDCHILD, CHILD, 'Slow'])
+      && JSON.stringify(up2([CHILD])) === JSON.stringify([CHILD, 'Slow']),
+    JSON.stringify([up2([GRANDCHILD]), up2([GRANDCHILD, CHILD]), up2([CHILD])]));
+} catch (e) { crashed(e); }
+
+// --- Pyroclasm's own debuff, in the Slow entry ----------------------------------
+// Pyroclasm puts a status on what its own hit lands on (from onInflictDamage,
+// after that hit's damage), whose onReceiveDamageEval adds its var1 to the
+// dmgMult of every Magic hit its wearer takes - the sum Pyroclasm's rider adds
+// to. The capture's Blasts landed under it sit at 1.38 / 1.08 of the bare
+// ratio, not at the rider's (the group 'a rider that asks for one
+// crowd-control type rides the hit that lands that type'). Whether the fight
+// prices it is asked of the fight - the var moved, the number read again -
+// and the Slow entry is held to say what the fight does with it, so the
+// sentence goes when a reader takes the line.
+group('the Slow entry names Pyroclasm\'s own debuff on the target, and says whether the fight prices it as the fight does');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '');
+  const put = /function\s+onInflictDamage\s*\(\s*(\w+)\s*\)\s*\{[\s\S]*?if\s*\(\s*\1\.skill\s*==\s*skill\s*\)\s*\{?\s*addStatus\s*\(\s*\1\.target\s*,\s*Skill\.(\w+)\s*\)/
+    .exec(live('Staff_Craft_S1'));
+  ok('Pyroclasm puts a status on what its own hit lands on, from onInflictDamage', !!put, live('Staff_Craft_S1'));
+  const debuff = put[2];
+  const recv = /function\s+onReceiveDamageEval\s*\(\s*(\w+)\s*\)\s*\{\s*if\s*\(\s*\1\.isMagic\s*\)\s*\{?\s*\1\.dmgMult\s*\+=\s*vars\.(\w+)\s*;/
+    .exec(live(debuff));
+  // The var at the rank the fight below plays, 3: a status reads its vars at
+  // its instigator's rank (Status.get_rank), where every props.rankOverride
+  // entry that rank clears restates them, in authored order, a later one
+  // winning (updateSkillInf's applyVars) - read off the row here, not off the
+  // model, so a patch that restates the var at a rank moves only what it should.
+  const RANK = 3;
+  let v = Number(skills.get(debuff)?.vars?.[recv?.[2]]);
+  for (const ov of skills.get(debuff)?.props?.rankOverride ?? []) {
+    if ((ov.minRank ?? 0) <= RANK && ov.vars?.[recv?.[2]] != null) v = Number(ov.vars[recv[2]]);
+  }
+  ok('...whose onReceiveDamageEval adds a var to the dmgMult of every Magic hit its wearer takes', !!recv && v > 0,
+    `${live(debuff)} ${JSON.stringify(skills.get(debuff)?.vars ?? null)} ${JSON.stringify(skills.get(debuff)?.props?.rankOverride ?? null)}`);
+  // THE FIGHT: Radiance at weapon rank 3 on the dummy, the var as the data
+  // writes it and moved far - in the row and in every rank override that
+  // restates it, so the rank the fight plays reads the moved var.
+  const fight = (moveTo) => {
+    const e = createEngine({ quiet: true });
+    if (moveTo != null) {
+      const r = e.cdb.byId('skill').get(debuff), k = recv[2];
+      r.vars = { ...r.vars, [k]: moveTo };
+      if (r.props?.rankOverride) {
+        r.props = { ...r.props, rankOverride: r.props.rankOverride
+          .map((ov) => (ov.vars?.[k] != null ? { ...ov, vars: { ...ov.vars, [k]: moveTo } } : ov)) };
+      }
+    }
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Staff_Craft', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    return e.evaluate(l, { target: e.combat.foe('dummy', 25), rank: RANK }).throughput;
+  };
+  const asIs = fight(null), moved = fight(v + 5);
+  ok('(Pyroclasm is pressed in that fight)', (asIs.lines.find((x) => x.id === 'Staff_Craft_S1')?.casts ?? 0) > 0);
+  const priced = Math.abs(moved.dps - asIs.dps) > 1e-6;
+  const entry = eng.audit.find((a) => /^a rider that asks for a Slow is paid/.test(a.what));
+  ok('the Slow entry names the debuff and the sum it adds to', !!entry && entry.why.includes(debuff)
+    && entry.why.includes('onReceiveDamageEval') && entry.why.includes('dmgMult'), (entry?.why ?? '').slice(-1200));
+  ok(priced ? '...and, the fight pricing it, does not say it is left out'
+    : '...and, the fight not pricing it (the var moved, the same number), says so',
+  priced ? !/DOES NOT PRICE THAT DEBUFF/.test(entry?.why ?? '') : /THE FIGHT DOES NOT PRICE THAT DEBUFF/.test(entry?.why ?? ''),
+  `${asIs.dps} / ${moved.dps}`);
+  // ...and the reason it gives is the code's: the status reader leaves the
+  // guarded line, the plan's modifier reader takes it - the Magic line, on the
+  // target, at the var the rank reads - and the fight drops it on the way in.
+  // Asked of the readers themselves, so the sentence cannot point the next fix
+  // at a reader that does not exist, or keep a reason a reader has outgrown.
+  const tm = eng.plan.talentModifiers('Staff_Craft_S1', RANK, { asTalent: false })
+    .filter((m) => m.onTarget && m.field === 'dmgMult' && m.scope === 'magic');
+  const leftOnTarget = !(eng.plan.statusesOf('Staff_Craft_S1', { rank: RANK }).onTarget ?? []).some((x) => x.status === debuff);
+  const why = entry?.why ?? '';
+  ok('...and, not pricing it, gives the readers\' own reason: the status reader leaves the guarded line, talentModifiers reads it as the Magic line on the target at the var of the fight\'s rank, and the fight keeps only a cooldown line of a played row\'s',
+    priced || (leftOnTarget && tm.length === 1 && Math.abs(tm[0].amount - v) < 1e-12
+      && /statusesOf\) takes such a line only with no\s+guard or one on its instigator/.test(why)
+      && /talentModifiers: \+var1 to the dmgMult of the Magic hits its wearer takes, on the\s+target/.test(why)
+      && /keeps only a cooldown line \(engine\.mjs modSources\)/.test(why)),
+    `${JSON.stringify({ tm, leftOnTarget })} | ${why.slice(why.indexOf('THE FIGHT DOES NOT'), why.indexOf('THE FIGHT DOES NOT') + 700)}`);
+} catch (e) { crashed(e); }
+
+// --- what the Blast's price does to the fight's order ---------------------------
+// The fight ranks its presses by what each deals per second of its hold
+// (sim.mjs, `density`), priced before anything is up: a hit there takes
+// Pyroclasm's Slow rider at the share of the fight the Slows cover, so against
+// a target that takes the slow every press ranks higher than against one that
+// refuses it, by the same factor - save a press whose own hits land inside a
+// Slow of its own, which take the rider whole: Blazing Beam's Blast lands its
+// own slow, so the beam is lifted more than Pyroclasm. Which presses those are
+// is asked of the controls the data gives each, not of today's kit.
+// Where that lifts it above Pyroclasm - as on the data the rotation's entry
+// names - Pyroclasm, its cast bar charged whole, lands fewer casts and the bar
+// reads less than with Pyroclasm ranked first. The order is
+// a heuristic and the rotation's audit entry names this case of it, with the
+// build its figures were taken on. Held here to the order's rule and to the
+// entry, not to which of the two the installed data ranks first or which order
+// reads more: a patch to either skill moves those with nothing wrong in the
+// model.
+group('the fight ranks Blazing Beam on its Blast priced under the slow it lands, by what each press deals per second of its hold, and the rotation\'s entry says what that order can cost');
+if (on) try {
+  const eng = createEngine({ quiet: true, fight: { lookahead: 0 } });
+  const nameOf = (id) => eng.cdb.byId('skill').get(id)?.texts?.name ?? id;
+  const l = emptyLoadout(eng.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: 'Staff_Craft', rarity: 'Legendary', stars: 5 };
+  eng.plan.pruneSelection(l);
+  const dummy = eng.combat.foe('dummy', 25);
+  const refuses = { ...dummy, ccImmune: true, ccImmuneWhy: 'stated by this test' };
+  // The order the fight ranks its presses in and what it ranks each on, as
+  // its policy is handed them, played first-ready - which is the fight's own
+  // play with no lookahead.
+  const ranked = (target) => {
+    let seen = null;
+    const spy = ({ ready, actives }) => {
+      seen ??= actives.map((a) => ({ id: a.prof.id, density: a.density }));
+      return ready.length ? ready[0] : -1;
+    };
+    return { t: eng.evaluate(l, { target, rank: 3, policy: spy }).throughput, seen };
+  };
+  const soft = ranked(dummy), hard = ranked(refuses);
+  const own = eng.evaluate(l, { target: dummy, rank: 3 }).throughput;
+  near('(first-ready over the order the fight ranks is the fight\'s own play)', soft.t.dps, own.dps, 1e-9);
+  const byDensity = (seen) => !!seen && seen.length > 1 && seen.every((x, i) => i === 0 || seen[i - 1].density >= x.density - 1e-9);
+  ok('the fight ranks its presses by what each deals per second of its hold, highest first, on both targets',
+    byDensity(soft.seen) && byDensity(hard.seen), JSON.stringify([soft.seen, hard.seen]));
+  const beam = 'Staff_Craft_S2', pyro = 'Staff_Craft_S1';
+  const d = (r, id) => r.seen?.find((x) => x.id === id)?.density;
+  const lift = (id) => d(soft, id) / d(hard, id);
+  // A press whose own hits land inside a Slow of its own: one of its own
+  // controls (crowdControlOf, `own`) of a type that is Slow or lies under it -
+  // the game's type test walks the parents. Read here off the control list
+  // and the type rows, not through the typed reader the fight asks.
+  const statusTypes = eng.cdb.byId('statusType');
+  const isSlow = (t) => {
+    for (let cur = t, n = 0; cur != null && n < 8; n++) { if (cur === 'Slow') return true; cur = statusTypes.get(cur)?.parent ?? null; }
+    return false;
+  };
+  const runes = new Set(eng.plan.resolve(l, 3).runes ?? []);
+  const ownSlow = (id) => eng.plan.crowdControlOf(String(id).split('#')[0], { rank: 3, runes })
+    .some((c) => !c.unpriced && c.own != null && (c.types ?? []).some(isSlow));
+  const others = (soft.seen ?? []).filter((x) => x.density > 0 && !ownSlow(x.id)).map((x) => x.id);
+  ok('(where the slow lands every press that lands no Slow of its own ranks higher by one factor: the share of the fight the Slows cover)',
+    others.includes(pyro) && lift(pyro) > 1 + 1e-6 && others.every((id) => Math.abs(lift(id) - lift(pyro)) < 1e-9),
+    others.map((id) => `${id} x${lift(id)}`).join(', '));
+  ok('the beam is ranked on its Blast priced under the slow it lands: lifted more than Pyroclasm where the slow lands',
+    ownSlow(beam) && lift(beam) > lift(pyro) * (1 + 1e-6), `beam x${lift(beam)} (own Slow ${ownSlow(beam)}), ${nameOf(pyro)} x${lift(pyro)}`);
+  const entry = eng.audit.find((a) => /^the rotation is /.test(a.what));
+  const rankedFirst = (r) => (r.seen ?? []).map((x) => x.id).filter((id) => id === beam || id === pyro).map(nameOf).join(' > ');
+  ok('the rotation\'s audit entry names the case, with what would settle it and the build its figures were taken on',
+    /NOR IS THE ORDER OF\s+TWO PRESSES THAT BOTH PAY/.test(entry?.why ?? '') && entry.why.includes(nameOf(beam)) && entry.why.includes(nameOf(pyro))
+      && /an order that weighs what a press delays/.test(entry.why) && /FOUND [\d-]+ on game build \d+'s\s+data, which every figure here is taken on/.test(entry.why),
+    `installed data: ${rankedFirst(soft)} where the slow lands, ${rankedFirst(hard)} where it is refused | ${(entry?.why ?? '').slice(-900)}`);
 } catch (e) { crashed(e); }
 
 // --- crowd control is state of the foe -----------------------------------------
@@ -19611,11 +20112,27 @@ if (on) try {
     big.stunImmune === true && big.ccImmune === false, `${big.stunImmune} / ${big.ccImmune}`);
   // The same target, stunnable - nothing else about it moved.
   const twin = { ...big, stunImmune: false, stunImmuneWhy: 'stated by this test' };
-  const judgement = (target, runes = null) => {
+  const judgement = (target, runes = null, extra = {}) => {
     const l = emptyLoadout(eng.cat, 'Warrior', 25);
     l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Rare', stars: 3, level: 25 };
     if (runes) l.runes = runes;
-    return eng.evaluate(l, { target, rank: 3 });
+    return eng.evaluate(l, { target, rank: 3, ...extra });
+  };
+  // An authored schedule: each id pressed at the first decision at or after
+  // its time, in order.
+  const sched = (plan) => {
+    const steps = plan.map((s) => ({ ...s, done: false }));
+    const pick = ({ ready, actives, t }) => {
+      const s = steps.find((x) => !x.done);
+      if (!s || t < s.at - 1e-9) return -1;
+      const i = actives.findIndex((a) => a.prof.id === s.id);
+      if (!ready.includes(i)) return -1;
+      s.done = true;
+      return i;
+    };
+    pick.nextAt = (t) => Math.min(Infinity, ...steps.filter((x) => !x.done && x.at > t).map((x) => x.at));
+    pick.reset = () => { for (const x of steps) x.done = false; };
+    return pick;
   };
   const per = (e, id) => e.throughput.lines.find((x) => x.id === id)?.perCast.damage;
   const said = (e) => (e.throughput.unmodelled ?? []).filter((u) => u.id === 'GA_Craft_Passive');
@@ -19629,8 +20146,38 @@ if (on) try {
   const onBig = judgement(big), onTwin = judgement(twin);
   // Charge stuns with the cast itself, so on a target that takes the stun its
   // own hit lands inside it and takes the whole clause; refused, none of it.
+  // Asked of ONE press, at the same instant of the same fight on each target:
+  // the order the fight derives ranks presses by what they are worth against
+  // the target, so each target's own fight plays an order of its own (on the
+  // stunnable twin Shockwave comes before Rampage, and Charge may be pressed
+  // once more), and the per-cast means of two schedules average Charge over
+  // different states of the fight - Battle Shout, Brutal Frenzy's count.
+  const once = (target) => judgement(target, null, { fight: 10, policy: sched([{ id: 'Warrior_Charge', at: 0 }]) });
+  const onceBig = once(big), onceTwin = once(twin);
+  ok('(Charge pressed once on each target)', onceBig.throughput.lines.find((x) => x.id === 'Warrior_Charge')?.casts === 1
+    && onceTwin.throughput.lines.find((x) => x.id === 'Warrior_Charge')?.casts === 1,
+    `${onceBig.throughput.lines.find((x) => x.id === 'Warrior_Charge')?.casts} / ${onceTwin.throughput.lines.find((x) => x.id === 'Warrior_Charge')?.casts}`);
   near('Charge, on the target that takes its stun, is worth the clause more than on the one that refuses it',
-    per(onTwin, 'Warrior_Charge') / per(onBig, 'Warrior_Charge'), 1 + dom.amount, 1e-6);
+    per(onceTwin, 'Warrior_Charge') / per(onceBig, 'Warrior_Charge'), 1 + dom.amount, 1e-6);
+  // ...and every Charge of a whole fight, played in ONE order on both targets
+  // (whatever is ready first, in the order the build lists its presses -
+  // `rotation.active`, which the target does not change - not the order either
+  // fight ranks them in), so each press of it meets the same state on both.
+  const order = onTwin.rotation.active.map((a) => a.prof.id);
+  const firstReady = ({ ready, actives }) => {
+    for (const id of order) {
+      const i = actives.findIndex((a) => a.prof.id === id);
+      if (i >= 0 && ready.includes(i)) return i;
+    }
+    return -1;
+  };
+  const playedBig = judgement(big, null, { policy: firstReady }), playedTwin = judgement(twin, null, { policy: firstReady });
+  ok('(one order on both targets: every line pressed as often, Charge more than once)',
+    playedTwin.throughput.lines.every((x) => (x.casts ?? 0) === (playedBig.throughput.lines.find((y) => y.id === x.id)?.casts ?? 0))
+      && playedTwin.throughput.lines.find((x) => x.id === 'Warrior_Charge')?.casts > 1,
+    playedTwin.throughput.lines.map((x) => `${x.id} ${x.casts}/${playedBig.throughput.lines.find((y) => y.id === x.id)?.casts}`).join(', '));
+  near('...and so is every Charge of a whole fight played in that one order on both',
+    per(playedTwin, 'Warrior_Charge') / per(playedBig, 'Warrior_Charge'), 1 + dom.amount, 1e-6);
   ok('...and the build is worth more against the stunnable twin', onTwin.throughput.dps > onBig.throughput.dps * 1.01,
     `${onBig.throughput.dps} / ${onTwin.throughput.dps}`);
   const why = said(onBig).find((u) => u.kind === 'off against this target');
@@ -20256,13 +20803,34 @@ if (on) try {
     finLift > 0.001 && finLift < pyAmount - 0.001, finLift.toFixed(4));
   // ...each on exactly the hits a Slow stood at, by the fight's own count
   // (`crowdControl.hits`: per press or swing, the Slow standing at its hit).
+  // Counted on ONE schedule for both targets: the beam's Blast reads the slow
+  // it lands itself, so the order the fight derives may press the beam more
+  // often where the slow lands than where it is refused, and a lift between
+  // two schedules is not the rider alone. Whatever is ready first, in the
+  // order the build lists its presses (`rotation.active`, the same on both
+  // targets; not the order either fight ranks them in).
+  const order = rs.rotation.active.map((a) => a.prof.id);
+  const firstReady = ({ ready, actives }) => {
+    for (const id of order) {
+      const i = actives.findIndex((a) => a.prof.id === id);
+      if (i >= 0 && ready.includes(i)) return i;
+    }
+    return -1;
+  };
+  const fs = eng.evaluate(rad, { target: soft, rank: top, policy: firstReady });
+  const fh = eng.evaluate(rad, { target: hard, rank: top, policy: firstReady });
+  ok('(one schedule: every line pressed as often on both targets)',
+    fs.throughput.lines.every((x) => (x.casts ?? 0) === (fh.throughput.lines.find((y) => y.id === x.id)?.casts ?? 0)),
+    fs.throughput.lines.map((x) => `${x.id} ${x.casts}/${fh.throughput.lines.find((y) => y.id === x.id)?.casts}`).join(', '));
   const slowedShare = (id) => {
-    const h = rs.throughput.crowdControl?.hits?.[id];
+    const h = fs.throughput.crowdControl?.hits?.[id];
     return h ? (h.byType.Slow ?? 0) / h.hits : NaN;
   };
+  ok('(and on it a Slow stands at some of Pyroclasm\'s presses and not all)',
+    slowedShare('Staff_Craft_S1') > 0 && slowedShare('Staff_Craft_S1') < 1, String(slowedShare('Staff_Craft_S1')));
   near('Pyroclasm\'s lift is its var on the share of its presses a Slow stood at',
-    pyLift, pyAmount * slowedShare('Staff_Craft_S1'), 1e-9);
-  near('...and the finisher\'s on the share of its swings', finLift, pyAmount * slowedShare(fin), 1e-9);
+    per(fs, 'Staff_Craft_S1') / per(fh, 'Staff_Craft_S1') - 1, pyAmount * slowedShare('Staff_Craft_S1'), 1e-9);
+  near('...and the finisher\'s on the share of its swings', per(fs, fin) / per(fh, fin) - 1, pyAmount * slowedShare(fin), 1e-9);
   ok('against a target that refuses crowd control the clause is zero and said so',
     said(rh, 'Staff_Craft_S1').some((u) => u.kind === 'off against this target' && /Slow/.test(u.why)),
     said(rh, 'Staff_Craft_S1').map((u) => `[${u.kind}] ${u.why}`).join(' | '));
@@ -26912,6 +27480,18 @@ if (on) try {
     ok('the ledger names the rider and the lines it rides, the window\'s count off the dummy\'s own rows',
       mix?.name === dom.name && ln?.window?.hits === 4 && ln.window.under === 1 && ln.hits > 0 && ln.under >= 0 && ln.under <= ln.hits,
       JSON.stringify(mix ?? run2.stderr.slice(-300)));
+    // The legend under the mix says what 'own' is, and says what 'own (a
+    // step)' is only where a line of the mix is own of one step alone - as the
+    // ledger has it (`ownSteps`). Domination asks for no type, so an own line
+    // here is own on all its hits and the legend names no step.
+    const text2 = spawnSync(process.execPath,
+      [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log2, '--target', 'Dummy'],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 }).stdout ?? '';
+    const stepped = (mix?.lines ?? []).some((x) => x.own && x.ownSteps);
+    ok('...and its legend says what \'own\' is, and what \'own (a step)\' is only where a line of the mix is own of one step alone',
+      !!mix && (stepped ? /'own': its hits land inside its own,\n {2}'own \(a step\)': /.test(text2)
+        : /'own': its hits land inside its own;\n/.test(text2) && !/'own \(a step\)'/.test(text2)),
+      JSON.stringify({ stepped, legend: text2.split('\n').filter((x) => /'own/.test(x)) }));
   }
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); }
@@ -27163,6 +27743,104 @@ if (on) try {
     }
     rmSync(dir, { recursive: true, force: true });
   }
+} catch (e) { crashed(e); }
+
+// --- 'own' in the control mix, for a rider that asks for one type -------------------
+// The control mix says a line is 'own' where its hits land inside a control of
+// its own (`ownCrowdControlOf`), and prints no count for it. For a rider that
+// asks for ONE type - Pyroclasm's +30% on a target under a Slow - only a
+// control of that type is one: Static Nova's own control is a root, and its
+// line was printed 'own' under Pyroclasm ("its hits land inside its own")
+// beside Blazing Beam, whose rank-3 Blast lands the slow, where the fight
+// prices each of its presses at the slow standing then. The Warrior's mix
+// above holds Domination alone, which asks for no type, so nothing held this.
+// Held here is WHICH lines are 'own', and of which steps. For the beam only the
+// Blast's hits land inside its own slow; its ticks before it stand at whatever
+// other Slow the fight holds then, or none. The ledger's "its hits land inside
+// its own" said more than holds for a control one step of the line lands, so
+// such a line is printed 'own (Blast)' - the data's step id, the reader's
+// answer - and the legend says only that step's hits do and the line's others
+// are not counted there (open: their count beside it).
+group('verify: a rider that asks for one crowd-control type says \'own\' only of a line that lands that type itself');
+if (on) try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const apt = engine.cat.classes.find((c) => c.unit === 'Mage').aptitude;
+  const l = emptyLoadout(engine.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: 'Staff_Craft', rarity: 'Legendary', stars: 0, level: 25 };
+  engine.plan.pruneSelection(l);
+  const rot = engine.plan.resolve(l, 3);
+  const slowRd = (rot.ownerRiders ?? []).find((rd) => rd.gate === 'cc' && rd.ccType === 'Slow');
+  // The presses by the controls the reader says they land on their own hits,
+  // at the rank verify prices at (3); a control is a Slow as verify counts one,
+  // its types' parents walked (`statusTypesUp`), so a patch that types a slow
+  // under Slow keeps the premise.
+  const owns = (id) => engine.plan.crowdControlOf(id, { rank: 3, runes: new Set() }).filter((c) => !c.unpriced && c.own != null);
+  const isSlow = (c) => engine.statusTypesUp(c.types ?? []).includes('Slow');
+  const slows = (id) => owns(id).some(isSlow);
+  const presses = (rot.active ?? []).map((a) => a.prof.id);
+  const typed = presses.filter(slows), other = presses.filter((id) => owns(id).length > 0 && !slows(id));
+  ok('(Radiance at rank 3: a rider on every hit that asks for a Slow, a press that lands a Slow of its own, and one whose own control is another type)',
+    !!slowRd && typed.includes('Staff_Craft_S2') && other.length > 0,
+    JSON.stringify({ rider: slowRd ?? null, typed, other: other.map((id) => [id, owns(id).map((c) => c.types)]) }));
+  // A window that presses each of them, and the reader's own press, four
+  // times, every press followed by one hit on the dummy.
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const pressedIds = [slowRd.from, typed[0], other[0]];
+  const rows = [];
+  for (let i = 0; i < 4; i++) {
+    pressedIds.forEach((id, k) => {
+      const ts = t0 + 1000 + (i * pressedIds.length + k) * 1500;
+      rows.push((ts - 100) + ',press,Tester,T:Dummy#3,' + id + ',,,,,kind=' + id,
+        ts + ',inflict,Tester,Dummy#3,' + id + ',100,0,,,affinity=Magic;hits=1;tlvl=1');
+    });
+  }
+  const armour = ['Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet']
+    .map((slot) => engine.cat.candidates(slot, { aptitude: apt, charLevel: 25 })[0]).filter(Boolean);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-typed-own-'));
+  const log = join(dir, 'radiance.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    t0 + ',session,,,bench-probe,10,,,,probe=v10;boot_bytes=' + boot.bytes + ';boot_mtime_ms=' + Math.floor(boot.mtimeMs / 1000) * 1000,
+    (t0 + 500) + ',snap,Tester,,,,,,,level=25;key=k1',
+    (t0 + 500) + ',snap_gear,Tester,,Staff_Craft,,,,,upgrade=0;rarity=Legendary;level=25',
+    ...armour.map((g) => (t0 + 500) + ',snap_gear,Tester,,' + g.item.id + ',,,,,upgrade=0;rarity=' + g.rarity + ';level=25'),
+    ...rows,
+    '',
+  ].join('\n'));
+  const bench = (...args) => spawnSync(process.execPath,
+    [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Mage', '--capture', log, '--target', 'Dummy', ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
+  const run = bench('--json');
+  let j = null; try { j = JSON.parse(run.stdout); } catch { j = null; }
+  const mix = (j?.stateMixes ?? []).find((m) => m.kind === 'control' && m.ccType === 'Slow');
+  const line = (id) => mix?.lines?.find((x) => x.id === id) ?? null;
+  ok('the ledger names the rider that asks for a Slow, read off the slow the build lands',
+    run.status === 0 && mix?.name === slowRd.name && (mix.statuses ?? []).length > 0, JSON.stringify(mix ?? run.stderr.slice(-300)));
+  ok('a line that lands a Slow of its own is \'own\' under it: Blazing Beam\'s, whose Blast lands it at rank 3',
+    line(typed[0])?.own === true, JSON.stringify(line(typed[0])));
+  ok('...and a line whose own control is of another type is not: it carries the fight\'s count of the Slow at its hits',
+    line(other[0])?.own === false && line(other[0]).hits > 0 && Number.isFinite(line(other[0]).under) && line(other[0]).under <= line(other[0]).hits,
+    JSON.stringify(line(other[0])));
+  // Which of its hits: the steps whose Slow the reader says the line's own
+  // hits land inside, or every hit ('*', no step named).
+  const slowOwn = owns(typed[0]).filter(isSlow).map((c) => c.own);
+  const steps = slowOwn.includes('*') ? null : [...new Set(slowOwn)];
+  ok('...and names the steps of it whose hits land inside its own slow: the Blast alone, by the data\'s step id; a line that is not \'own\' names none',
+    JSON.stringify(line(typed[0])?.ownSteps ?? null) === JSON.stringify(steps) && Array.isArray(steps) && steps.length > 0
+      && (line(other[0])?.ownSteps ?? null) === null,
+    JSON.stringify({ want: steps, got: [line(typed[0])?.ownSteps, line(other[0])?.ownSteps] }));
+  const text = bench().stdout;
+  const printed = text.split('\n').find((x) => /^ {2}model \/ window: /.test(x)) ?? '';
+  const a = line(typed[0]), b = line(other[0]);
+  ok('...as the ledger prints them', !!a && !!b && printed.includes(`${a.name} own${steps ? ` (${steps.join(', ')})` : ''} /`) && !printed.includes(`${b.name} own`)
+    && printed.includes(`${b.name} ${+b.under.toFixed(1)} of ${+b.hits.toFixed(1)}`), printed);
+  ok('...and the legend says that only that step\'s hits land inside it, and the line\'s other hits are not counted there',
+    !steps || /'own': its hits land inside its own,\n {2}'own \(a step\)': only that step's hits do, and the line's other hits stand at whatever control another cast left, not counted here;\n/.test(text),
+    text.split('\n').filter((x) => /'own/.test(x)).join(' | '));
+  rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
 // --- a given window with nothing in it ---------------------------------------------
@@ -30538,6 +31216,134 @@ if (on) try {
     && (dummy.crowdControl?.byType?.Stun ?? 0) > 0 && /lands only on a target already under a Slow/.test(uLine?.why ?? ''), uLine?.why);
   const boss = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 }).throughput;
   ok('...and a target immune to control holds neither', !(boss.crowdControl?.byType?.Stun > 0) && !(boss.crowdControl?.byType?.Slow > 0));
+} catch (e) { crashed(e); }
+
+// --- what a set that counts controls attempted makes of the eruption's slow -------
+// Overwhelming Tides puts its status on the foe for every crowd control its
+// wearer TRIES to apply (`onTryAddStatus(s, target) { if (isCrowdControl(s))
+// ... }`), and Going With the Flow's eruption puts its rank-2 slow on what it
+// hits from the passive's own onHit (SkillScript.addStatus). Nothing in the
+// client sets a passive's call apart from a press's: a script's addStatus and
+// addStatusDuration both end in GameObject.addStatus, a server-only stub, and
+// a control a step authors (Static Nova's root, Charge's stun) has no client
+// call at all; the capture shows the set counting both kinds (below). So each
+// eruption is a control attempted, as a press's control and any other
+// rider's are, and the slow was kept out of that count only while it was not
+// raised at all. That a REFUSED one is counted too (the attempts are raised on
+// a Boss: see "infusion: a set passive fights at its own rank") is not the
+// script's to say - the dispatcher is the server's - and the rows settle it
+// only for a stun a unit flagged NoStun refused (Wet after 4 of 4). A target
+// immune to crowd control as a whole, which the named boss below stands for,
+// is not in them: there the count is assumed (the set's audit entry says how
+// to measure it). MEASURED 2026-10-13 on the three players who wore the set
+// (none with Clawdius): a Wet application followed within 5 ms each of the 18
+// slows the weapon passive Power of the Tides put on from the area it starts
+// at its totems (a script's onDamage call) and each of the 10 roots of Static
+// Drag (which Static Nova's step authors), and within 50 ms each of the 33
+// controls they put on - the set adds it in a wait(0), and 3 of them drew it
+// 38 to 39 ms after.
+group('a set that counts the controls its wearer tries counts each slow Going With the Flow\'s eruption tries');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat } = eng;
+  const skills = eng.cdb.byId('skill');
+  const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '');
+  // THE SET, by its script.
+  const ON_TRY = /function\s+onTryAddStatus\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*\{\s*if\s*\(\s*isCrowdControl\s*\(\s*\1\s*\)\s*\)\s*\{[^}]*addStatus\s*\(\s*\2\s*,\s*Skill\.(\w+)/;
+  const sets = [...cat.infusions.keys()].filter((id) => ON_TRY.test(live(id)));
+  ok('an infusion set puts its status on the foe for every crowd control its wearer tries to apply', sets.length >= 1, sets.join(', '));
+  const set = sets[0], wet = ON_TRY.exec(live(set))?.[3];
+  // THE SLOW, by the reader, and the hook it is put on from: a Slow as the
+  // fight counts one, its types' parents walked (`statusTypesUp`), so a patch
+  // that types the slow under Slow keeps the premise.
+  const host = 'Fists_WaterUppercut_P';
+  const slow = eng.plan.crowdControlOf(host, { rank: 2, runes: new Set() });
+  ok('Going With the Flow\'s eruption puts a crowd-control status, a Slow, on what it hits, from the passive\'s own onHit',
+    slow.length === 1 && eng.statusTypesUp(slow[0].types).includes('Slow') && !slow[0].unpriced
+      && /function\s+onHit\s*\([^)]*\)\s*\{[^}]*addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)/.exec(live(host))?.[1] === slow[0].status,
+    JSON.stringify(slow));
+  // THE FIGHT: Clawdius in a bare Rogue's main hand, the set on its first cap
+  // of pieces, on the named boss (which refuses the slow) - against the same
+  // engine with the slow not read at all.
+  const apt = cat.classes.find((c) => c.unit === 'Rogue').aptitude;
+  const armour = cat.combatSlots().map((s) => s.id).filter((id) => cat.items.some((i) => i.slots.includes(id) && cat.canInfuse(i)));
+  const build = (e) => {
+    const l = emptyLoadout(e.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Fists_WaterUppecut', rarity: 'Legendary', stars: 5 };
+    for (const slot of armour.slice(0, cat.infusionCaps[0])) {
+      const c = e.cat.candidates(slot, { aptitude: apt, charLevel: 25 }).find((x) => e.cat.canInfuse(x.item));
+      if (c) l.gear[slot] = { item: c.item.id, infusion: set };
+    }
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const unread = createEngine({ quiet: true });
+  const read = unread.plan.crowdControlOf;
+  unread.plan.crowdControlOf = (id, o) => (String(id).split('#')[0] === host ? [] : read(id, o));
+  const fight = (e) => e.evaluate(build(e), { target: e.combat.foe('boss', 25), rank: 3 }).throughput;
+  const tp = fight(eng), bare = fight(unread);
+  const fires = (t) => t.lines.find((x) => x.id === `${host}#Eruption`)?.hits ?? 0;
+  const wetOf = (t) => (t.foeDebuffs ?? []).find((d) => d.status === wet);
+  ok('the set is worn, and the eruption plays as often whether its slow is read or not',
+    !!wetOf(tp) && fires(tp) > 10 && Math.abs(fires(tp) - fires(bare)) < 1e-9, `${fires(tp)} / ${fires(bare)}`);
+  near('every eruption is one control attempted, on a target that refuses the slow',
+    tp.events['cc-apply'] - bare.events['cc-apply'], fires(tp), 1e-9);
+  near('...and one application of the set\'s status', wetOf(tp).applied - wetOf(bare).applied, fires(tp), 1e-9);
+  near('...while the slow itself lands nothing: what lands the more is that status alone',
+    tp.events['status-apply'] - bare.events['status-apply'], wetOf(tp).applied - wetOf(bare).applied, 1e-9);
+} catch (e) { crashed(e); }
+
+// --- why the client does not set the eruption's call apart ------------------------
+// The count above rests on the set's script and on the capture, and not on
+// the call the eruption's slow is put on with: a script's addStatus and
+// addStatusDuration both end in GameObject.addStatus, which throws in this
+// client (the dispatch is the server's), so nothing here tells a passive's
+// call from a press's; and a control a step authors - Static Nova's root -
+// is a status on the step, with no client call at all. The capture's Wet
+// followed both kinds: the slows Power of the Tides' area puts on from its
+// script's onDamage, and the roots Static Nova's step authors. The eruption's
+// entry used to say the passive's control goes on "with the call every other
+// control is put on with", which the step-authored ones have none of.
+group('a control a script puts on and one a step authors reach the set through no client call that tells them apart, and the eruption\'s entry says so');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const live = (id) => String(skills.get(id)?.script ?? '').replace(/\/\/[^\n]*/g, '');
+  const nameOf = (id) => skills.get(id)?.texts?.name ?? id;
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const code = readHlb(requireBoot([]));
+  const fnOf = (name) => [...code.fnNames].find(([, n]) => n === name)?.[0];
+  const listing = (name) => (fnOf(name) != null ? disasm(code, fnOf(name)) : '');
+  const calls = (text) => [...text.matchAll(/= ([\w.$]+)@\d+\(/g)].map((m) => m[1]);
+  const go = 'ent.GameObject.addStatus';
+  const scriptCalls = ['script.SkillScript.addStatus', 'script.SkillScript.addStatusDuration'];
+  ok('a script\'s addStatus and addStatusDuration both end in GameObject.addStatus',
+    scriptCalls.every((n) => calls(listing(n)).includes(go)), scriptCalls.map((n) => `${n}: ${calls(listing(n)).join(', ')}`).join(' | '));
+  const stub = listing(go);
+  ok('...which throws in this client and calls nothing else', /\bThrow\b/.test(stub) && calls(stub).length > 0
+    && calls(stub).every((c) => /\$Exception\.thrown$/.test(c)), stub.slice(-500));
+  // A control a step authors: a status ref on one of the row's steps, and a
+  // script that puts nothing on.
+  const stepRefs = (id) => [...JSON.stringify(skills.get(id)?.steps ?? []).matchAll(/"status":\{"ref":"(\w+)"/g)].map((m) => m[1]);
+  const nova = eng.plan.crowdControlOf('Mage_StaticNova', { rank: 3, runes: new Set() });
+  const root = nova.find((c) => stepRefs('Mage_StaticNova').includes(c.status));
+  ok('Static Nova\'s control is a status its step authors, and its script puts no status on', !!root && !/addStatus/.test(live('Mage_StaticNova')),
+    JSON.stringify({ steps: stepRefs('Mage_StaticNova'), cc: nova.map((c) => c.status) }));
+  // A control a script puts on: Power of the Tides' area, from its onDamage -
+  // a Slow as the fight counts one, its types' parents walked.
+  const tide = /function\s+onDamage\s*\(\s*(\w+)\s*\)\s*\{[\s\S]*?addStatus\s*\(\s*\1\.target\s*,\s*Skill\.(\w+)/.exec(live('Halos_Totem_Passive_Aoe'))?.[2];
+  const tideCc = eng.plan.crowdControlOf('Halos_Totem_Passive_Aoe', { rank: 3, runes: new Set() }).find((c) => c.status === tide);
+  ok('Power of the Tides\' area puts its slow on from its script\'s onDamage', !!tideCc && eng.statusTypesUp(tideCc.types ?? []).includes('Slow'),
+    JSON.stringify({ tide, tideCc: tideCc ?? null }));
+  // The entry that prices the eruption gives that reason, not the old one.
+  const entry = eng.audit.find((a) => /a step played for a skill different from the last one that played it/.test(a.what));
+  const why = entry?.why ?? '';
+  ok('the eruption\'s entry says nothing in the client tells the calls apart, and a step\'s control has none',
+    /RAISED: /.test(why) && !/the call every other control is put on with/.test(why)
+      && /a control a step authors has no client call/.test(why) && /addStatusDuration both end in GameObject\.addStatus/.test(why), why.slice(-1600));
+  ok('...and that the capture\'s Wet followed both kinds: the slows a script put on and the roots a step authors',
+    why.includes(nameOf('Halos_Totem_Passive')) && why.includes(nameOf(root?.status)) && why.includes(nameOf('Mage_StaticNova')),
+    why.slice(-1600));
 } catch (e) { crashed(e); }
 
 // --- a heal that is a share of one named row's hits -------------------------------
