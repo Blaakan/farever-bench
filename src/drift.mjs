@@ -3373,8 +3373,33 @@ const short12 = (sha) => (sha ? String(sha).slice(0, 12) : 'n/a');
 // before `started` is of an earlier launch, whose branch this file no longer
 // says (settleItem). Read off the file itself, not the bytecode: null when no
 // line carries such a stamp. `at` is the file's time.
+//
+// ...AND ONLY WHILE THE STAMPS READ AS SECONDS. A client that stamped its
+// lines another way (milliseconds, a frame count) would put `started` days
+// early, and an earlier launch's capture would read as inside this one. So
+// the bound stands only where the stamps read as seconds since the start: the
+// first stamped line under a minute (the client writes it at about 1.4 s),
+// and, where the log carries two of the wall-clock lines the client's [MPMAN]
+// module writes ("[dd/mm/yy hh:mm:ss]", its time of day), the stamps between
+// the first and the last agreeing with those clocks to two seconds. Otherwise
+// `started` is null and `noStart` says why: nothing is placed in that launch.
 const CLIENT_LOG_HEAD = 4 * 1024 * 1024;
 const CLIENT_STAMP = /^\[GAME\][ \t]+(\d+(?:\.\d+)?)[ \t]/gm;
+const CLIENT_CLOCK = /^\[GAME\][ \t]+(\d+(?:\.\d+)?)[ \t].*\[MPMAN\] \[(\d\d)\/(\d\d)\/(\d\d) (\d\d):(\d\d):(\d\d)\]/gm;
+function stampsNotSeconds(text) {
+  const first = Number(/^\[GAME\][ \t]+(\d+(?:\.\d+)?)[ \t]/m.exec(text)?.[1]);
+  if (!Number.isFinite(first)) return null;
+  if (first >= 60) return `its first line is stamped ${first}, and the client stamps that line at about a second and a half - the stamps do not read as seconds since its launch`;
+  const clocks = [...text.matchAll(CLIENT_CLOCK)].map((m) => {
+    const [d, mo, y, h, mi, s] = m.slice(2).map(Number);
+    return mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h < 24 && mi < 60 && s < 60 ? { stamp: Number(m[1]), ms: Date.UTC(2000 + y, mo - 1, d, h, mi, s) } : null;
+  }).filter(Boolean);
+  if (clocks.length < 2) return null;
+  const a = clocks[0], b = clocks.at(-1);
+  const byStamp = b.stamp - a.stamp, byClock = (b.ms - a.ms) / 1000;
+  if (Math.abs(byStamp - byClock) > 2) return `its stamps run ${+byStamp.toFixed(3)} between two of its clock lines ${byClock} s apart - the stamps do not read as seconds since its launch`;
+  return null;
+}
 export function readClientLog(gameDir) {
   const p = join(gameDir, 'game.log');
   let st;
@@ -3391,8 +3416,9 @@ export function readClientLog(gameDir) {
   const branch = logged === 'null' ? 'public' : logged;
   const realm = [...text.matchAll(/\[Network\] Change realmId to: ([A-Za-z0-9_.-]+)/g)].map((m) => m[1]).filter((r) => r !== 'null').pop() ?? null;
   const stamp = [...tail.matchAll(CLIENT_STAMP)].map((m) => Number(m[1])).filter((n) => Number.isFinite(n)).pop();
-  const started = stamp != null ? new Date(st.mtimeMs - stamp * 1000).toISOString() : null;
-  return { at: st.mtime.toISOString(), started, branch, ...(logged === 'null' ? { logged } : {}), realm };
+  const noStart = stamp != null ? stampsNotSeconds(text) : null;
+  const started = stamp != null && !noStart ? new Date(st.mtimeMs - stamp * 1000).toISOString() : null;
+  return { at: st.mtime.toISOString(), started, ...(noStart ? { noStart } : {}), branch, ...(logged === 'null' ? { logged } : {}), realm };
 }
 
 // The record tools/custody.mjs leaves in a copy: which build, branch and
@@ -4414,20 +4440,23 @@ const sameBuild = (a, b) => !!a && !!b && ['cdbSha', 'bootSha', 'steamBuild', 'b
 // ($Main.getServerBranch: public-test-branch plays the server's `beta`, which
 // opens Beta-status content and changes loot), and its server-only rules are
 // that server's. So evidence settles an item for a LIVE acceptance only when
-// it was made on the public branch: game.log's last launch where it said (on
-// the public branch the client logs "null", which readClientLog reads as
-// `public`), the installed branch otherwise; null when neither was read.
-// game.log speaks for its own launch only (placeInLaunch): evidence whose
-// window opens before that launch began is of an earlier one, and its branch
-// is unknown - recorded with the client's line as `said` and why as
-// `unplaced`, never taken for the installed branch either.
+// it was made on the public branch: the branch game.log names for its launch
+// (on the public branch the client logs "null", which readClientLog reads as
+// `public`). game.log speaks for its own launch only (placeInLaunch):
+// evidence whose window opens before that launch began is of an earlier one,
+// and evidence that cannot be placed in it (no game.log, no branch line,
+// stamps that do not read as seconds) is of a launch nothing describes - its
+// branch is unknown, recorded with the client's line as `said` where it gave
+// one and why as `unplaced`, never taken for the installed branch either. The
+// installed branch (`build.branch`) answers only for a settlement recorded
+// with no client at all: a model item's, which no branch decides.
 export const settledBranch = (s) => (s?.client?.unplaced ? null : s?.client?.branch ?? s?.build?.branch ?? null);
 // Settled on evidence (a model item settles on its note, and has none).
 const onEvidence = (e) => e?.kind === 'server-only' || (e?.needs ?? 'model') !== 'model';
 const offBranchWhy = (s) => {
   const b = settledBranch(s);
   if (s?.client?.unplaced) {
-    return `evidence game.log cannot place on a branch: ${s.client.unplaced} - game.log says ${s.client.said ?? 'nothing'} of the launch it describes, and nothing says which branch the client ran when this was recorded, so it is not evidence for a live acceptance`;
+    return `evidence game.log cannot place on a branch: ${s.client.unplaced} - ${s.client.said ? `game.log says ${s.client.said} of the launch it describes, and ` : ''}nothing says which branch the client ran when this was recorded, so it is not evidence for a live acceptance`;
   }
   if (!b) return 'evidence whose branch was not recorded (no game.log said, and the install\'s branch was not read) - not known to be the public branch\'s, so not evidence for a live acceptance';
   return `evidence made on the ${b} branch${s.client?.realm ? ` (realm ${s.client.realm})` : ''}, not on the public one - what the client plays there is that branch's server`
@@ -4445,7 +4474,10 @@ export function placeInLaunch(client, era) {
   const from = era?.from == null || era.from === '' ? NaN : Number(era.from);
   if (!Number.isFinite(from)) return { inside: null, why: 'the evidence does not say when its window opens (its captureEra has no `from`), so it cannot be placed in the launch game.log describes' };
   const start = client?.started ? Date.parse(client.started) : NaN;
-  if (!Number.isFinite(start)) return { inside: null, why: 'game.log carries no stamped line to tell when the launch it describes began, so the evidence cannot be placed in it' };
+  if (!Number.isFinite(start)) {
+    return { inside: null, why: client?.noStart ? `game.log cannot tell when the launch it describes began (${client.noStart}), so the evidence cannot be placed in it`
+      : 'game.log carries no stamped line to tell when the launch it describes began, so the evidence cannot be placed in it' };
+  }
   if (from < start) {
     return { inside: false, why: `its window opens ${isoOf(from)}, before the launch game.log describes began (${isoOf(start)} at the latest) - it was recorded on an earlier launch` };
   }
@@ -4755,12 +4787,14 @@ export function voidItem(log, key, { note, fp, build = null, at = new Date().toI
 //
 // `client` is readClientLog's, and it speaks for the launch game.log
 // describes and no other (placeInLaunch): evidence whose window opens before
-// that launch began - or that cannot be placed in it - is of a branch nothing
-// says. It is refused while the acceptance in force is live, and under a
-// preview it is recorded with no branch (`unplaced`: why; `said`: what
-// game.log says of its own launch), which the live acceptance reopens. The
-// settlement keeps when game.log was written and when its launch began (`at`,
-// `started`), so the claim can be judged again from the record.
+// that launch began - or that cannot be placed in it, or that it places in a
+// launch whose branch it does not name, or with no game.log at all (null) -
+// is of a branch nothing says. It is refused while the acceptance in force is
+// live, and under a preview it is recorded with no branch (`unplaced`: why;
+// `said`: what game.log says of its own launch, where it said), which the
+// live acceptance reopens. The settlement keeps when game.log was written and
+// when its launch began (`at`, `started`), so the claim can be judged again
+// from the record.
 export function settleItem(log, key, { note, evidence = null, fp, build = null, boot = null, at = new Date().toISOString(), client = null, accepted = null } = {}) {
   const e = log?.items?.[key];
   if (!e) {
@@ -4796,10 +4830,15 @@ export function settleItem(log, key, { note, evidence = null, fp, build = null, 
     try { doc = JSON.parse(evidence.text); } catch { throw new Error(`${key}: ${evidence.file} is not JSON - give the file bench verify --json wrote`); }
     const era = doc?.captureEra;
     // game.log's branch is the evidence's only when its window lies in the
-    // launch game.log describes.
-    const place = client?.branch ? placeInLaunch(client, era) : null;
-    if (place && place.inside !== true) Object.assign(settled.client, { branch: null, said: client.branch, unplaced: place.why });
-    if (place?.inside === true && build?.branch && client.branch !== build.branch) {
+    // launch game.log describes and game.log names that launch's branch.
+    // Nothing else stands in for it - not the branch installed now.
+    const place = client ? placeInLaunch(client, era) : null;
+    const unplaced = !client ? 'there is no game.log on this install to say which launch recorded it, or on which branch'
+      : place.inside !== true ? place.why
+        : !client.branch ? 'game.log names no branch for the launch it describes (it holds no "[Main] On Steam branch" line in the shape the client writes)' : null;
+    if (unplaced) {
+      settled.client = { ...(settled.client ?? { branch: null, realm: null, at: null, started: null }), branch: null, ...(client?.branch ? { said: client.branch } : {}), unplaced };
+    } else if (build?.branch && client.branch !== build.branch) {
       throw new Error(`${key}: the client last ran on the ${client.branch} branch${client.logged ? ` (game.log logs '${client.logged}')` : ''}${client.realm ? ` (realm ${client.realm})` : ''}, not on the ${build.branch} branch installed now (game.log) - what it captured on that launch is that branch's game, not evidence about this install`);
     }
     if (accepted?.verdict === 'live' && settledBranch(settled) !== 'public') {

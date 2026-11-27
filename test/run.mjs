@@ -22696,12 +22696,14 @@ if (on) try {
     bar: { id, kind: 'mean', verdict: 'met', hits: 40, delta: 0.004, ci: [-0.003, 0.009] }, ...o });
   const BAR = { perHit: 0.01, confidence: 0.95, provisional: true };
   const verifyJson = (o = {}) => JSON.stringify({
-    character: 'Someone', captureEra: { onThisBuild: true, reason: 'recorded on this build (v10 session row of 2026-11-25 names the installed hlboot.dat)', from: 1, to: 2, boot: bootA, ...o.era },
+    character: 'Someone', captureEra: { onThisBuild: true, reason: 'recorded on this build (v10 session row of 2026-11-25 names the installed hlboot.dat)', from: Date.parse('2026-11-25T10:00:00.000Z'), to: Date.parse('2026-11-25T10:10:00.000Z'), boot: bootA, ...o.era },
     target: { filter: 'Dummy', pricedAs: 'Dummy' }, rows: o.rows ?? [line('U')], pools: o.pools ?? [], foreign: o.foreign ?? [],
     accuracy: o.accuracy === undefined ? { bar: BAR, verdict: 'met', perHit: { delta: 0.004, ci: [-0.003, 0.009], hits: 40 } } : o.accuracy,
     ...(o.sheet !== undefined ? { sheet: o.sheet, sheetReason: o.sheetReason ?? null } : {}), ...(o.pieces !== undefined ? { pieces: o.pieces } : {}), ...(o.exercises ? { exercises: o.exercises } : {}),
   });
-  const settle = (key, o = {}) => refusal(() => drift.settleItem(log, key, { note: 'checked', fp: fpA, boot: bootA, build: buildA, at: '2026-11-25T00:00:00.000Z', ...o }));
+  // game.log of the launch the capture was made on (the public branch).
+  const clientA = { branch: 'public', logged: 'null', realm: 'eu', at: '2026-11-25T11:00:00.000Z', started: '2026-11-25T09:30:00.000Z' };
+  const settle = (key, o = {}) => refusal(() => drift.settleItem(log, key, { note: 'checked', fp: fpA, boot: bootA, build: buildA, client: clientA, at: '2026-11-25T00:00:00.000Z', ...o }));
   const ev = (o) => ({ evidence: { file: 'v.json', text: verifyJson(o) } });
   ok('a model item settles on its note', settle('skill-added:S', { note: 'read in src/skills.mjs - priced like its sibling (test group "skills: ...")' }) === null
     && log.items['skill-added:S'].settled.note.startsWith('read in src/skills.mjs') && drift.owedCounts(log).model === 0);
@@ -23207,6 +23209,80 @@ if (on) try {
     const noStamp = settle(ledger(lv), lv, inside, bare);
     ok('evidence that does not say when its window opens, or a game.log with no stamp, cannot be placed - refused against a live acceptance',
       /does not say when its window opens/.test(noFrom ?? '') && /no stamped line/.test(noStamp ?? ''), `${noFrom} | ${noStamp}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: the launch bound holds on the game.log shapes it does not know ----
+// The bound was applied only when game.log named a branch, and taken from any
+// stamps: a branch line the client rewords (or drops) left the bound unread
+// and the installed branch credited, stamps written in milliseconds put the
+// launch's start days early, and with no game.log at all the installed branch
+// stood for the evidence. Each of those let a capture of an earlier launch, on
+// whatever branch, settle for a live acceptance.
+group('drift: game.log places evidence only in a launch it names the branch of, by stamps that read as seconds - a reworded branch line, stamps in milliseconds or no game.log at all place nothing, refused against a live acceptance and recorded with no branch under a preview');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-logshape-'));
+  try {
+    const END = Date.parse('2026-12-06T18:00:00.000Z');
+    const gameLog = (name, lines) => {
+      const g = join(dir, name);
+      mkdirSync(g, { recursive: true });
+      writeFileSync(join(g, 'game.log'), lines.join('\r\n') + '\r\n');
+      utimesSync(join(g, 'game.log'), new Date(END), new Date(END));
+      return drift.readClientLog(g);
+    };
+    // The launch of 2026-12-06, ten minutes long, as the client writes it: the
+    // [MPMAN] clock lines (its time of day) agree with the stamps.
+    const seconds = gameLog('seconds', ['[GAME] 1.424    [Main] On Steam branch null', '[GAME] 7.142    [Api] [MPMAN] [06/12/26 17:50:07] [INFO] PAD CONNECTED 0',
+      '[GAME] 74.91    [Api] [MPMAN] [06/12/26 17:51:15] [INFO] Connected', '[GAME] 75.04    [Network] Change realmId to: live-eu', '[GAME] 600      [Hero] doUseSkill: X']);
+    // ...its branch line reworded by a client update.
+    const reworded = gameLog('reworded', ['[GAME] 1.406    [Main] Steam branch: (none)', '[GAME] 75.04    [Network] Change realmId to: live-eu', '[GAME] 600      [Hero] doUseSkill: X']);
+    // ...its stamps in milliseconds; and in milliseconds from a first line
+    // under a minute of them, which only its clock lines give away.
+    const millis = gameLog('millis', ['[GAME] 1406     [Main] On Steam branch null', '[GAME] 75040    [Network] Change realmId to: live-eu', '[GAME] 600000   [Hero] doUseSkill: X']);
+    const early = gameLog('early', ['[GAME] 14       [Main] On Steam branch null', '[GAME] 7142     [Api] [MPMAN] [06/12/26 17:50:07] [INFO] PAD CONNECTED 0',
+      '[GAME] 74910    [Api] [MPMAN] [06/12/26 17:51:15] [INFO] Connected', '[GAME] 600000   [Hero] doUseSkill: X']);
+    ok('readClientLog bounds the launch by stamps that read as seconds - its first line under a minute, its clock lines agreeing',
+      seconds.started === new Date(END - 600000).toISOString() && !seconds.noStart && seconds.branch === 'public', JSON.stringify(seconds));
+    ok('...and gives no start, saying why, where they do not: a first line stamped 1406, or stamps that run 67768 between clock lines 68 s apart',
+      millis.started === null && /first line is stamped 1406/.test(millis.noStart ?? '') && early.started === null && /run 67768 between two of its clock lines 68 s apart/.test(early.noStart ?? '')
+        && reworded.started === new Date(END - 600000).toISOString() && reworded.branch === null, JSON.stringify({ millis, early, reworded }));
+
+    const fpOf = (steam, at) => ({ at, cdbSha: 'cdbP', bootSha: 'bootP', steam, sheets: { skill: { S1: 'r1' } }, core: { skill: { S1: 'c1' } }, scripts: { S1: 's1' }, citations: {} });
+    const pv = fpOf({ build: '26790459', branch: 'public-test-branch', verdict: 'preview', live: '26297974' }, '2026-12-01T00:00:00.000Z');
+    const lv = fpOf({ build: '26790459', branch: 'public', verdict: 'live', live: '26790459' }, '2026-12-05T00:00:00.000Z');
+    const buildPub = { cdbSha: 'cdbP', bootSha: 'bootP', steamBuild: '26790459', branch: 'public' };
+    const boot = { bytes: 1234, mtimeMs: 1795000000000 };
+    const line = { id: 'S1', status: 'BOTH', verdict: 'MATCH', liveHits: 40, liveMean: 100, modelMean: 100.4, bar: { id: 'S1', kind: 'mean', verdict: 'met', hits: 40, delta: 0.004, ci: [-0.003, 0.009] } };
+    // A capture on the test branch, five days before the launch each game.log describes.
+    const ptrSession = Date.parse('2026-12-01T20:00:00.000Z');
+    const evidence = { file: 'v.json', text: JSON.stringify({ captureEra: { onThisBuild: true, reason: 'recorded on this build', boot, from: ptrSession, to: ptrSession + 600000 }, rows: [line] }) };
+    const ledger = (fp) => { const l = { acceptances: [], items: {}, rereads: [] }; drift.recordAcceptance(l, { work: [{ kind: 'script-changed', id: 'S1', needs: 'in-game', why: 'its script changed - a dummy session' }], fp, at: fp.at, build: buildPub }); return l; };
+    const settle = (l, fp, client, ev = evidence) => { try { drift.settleItem(l, 'script-changed:S1', { note: 'a dummy session', evidence: ev, fp, build: buildPub, boot, client, accepted: fp.steam, at: '2026-12-06T19:00:00.000Z' }); return null; } catch (x) { return x.message; } };
+    const shapes = { reworded, millis, 'no game.log': null };
+    const refused = Object.fromEntries(Object.entries(shapes).map(([k, c]) => { const l = ledger(lv); const before = JSON.stringify(l); const r = settle(l, lv, c); return [k, { r, written: JSON.stringify(l) !== before }]; }));
+    ok('against a live acceptance, the capture is refused on each - placed before a launch whose branch line game.log does not hold, stamps that do not read as seconds, no game.log - and nothing is written',
+      /acceptance in force is of the live build/.test(refused.reworded.r ?? '') && /before the launch game\.log describes began \(2026-12-06T17:50:00Z at the latest\)/.test(refused.reworded.r ?? '')
+        && /cannot tell when the launch it describes began \(its first line is stamped 1406/.test(refused.millis.r ?? '')
+        && /there is no game\.log on this install/.test(refused['no game.log'].r ?? '') && Object.values(refused).every((x) => !x.written), JSON.stringify(refused));
+    // A capture inside the reworded launch is placed - and still has no branch.
+    const inside = { file: 'v.json', text: JSON.stringify({ captureEra: { onThisBuild: true, reason: 'recorded on this build', boot, from: END - 300000, to: END - 60000 }, rows: [line] }) };
+    const inReworded = settle(ledger(lv), lv, reworded, inside);
+    ok('...a capture inside the launch whose branch game.log does not name is refused too, while one inside a launch it names settles (the control)',
+      /names no branch for the launch it describes/.test(inReworded ?? '') && settle(ledger(lv), lv, seconds, inside) === null, `${inReworded}`);
+    // Under the preview: on the record with no branch, and reopened live.
+    const recorded = Object.fromEntries(Object.entries(shapes).map(([k, c]) => { const l = ledger(pv); return [k, { r: settle(l, pv, c), l }]; }));
+    ok('under a preview acceptance each is recorded with no branch and why - never the branch installed now',
+      Object.values(recorded).every(({ r, l }) => r === null && l.items['script-changed:S1'].settled?.client?.branch === null && !!l.items['script-changed:S1'].settled.client.unplaced
+        && drift.settledBranch(l.items['script-changed:S1'].settled) === null),
+      JSON.stringify(Object.fromEntries(Object.entries(recorded).map(([k, { r, l }]) => [k, r ?? l.items['script-changed:S1'].settled.client]))));
+    const readLive = Object.values(recorded).map(({ l }) => drift.owedItems(l, lv).counts);
+    const reopened = Object.values(recorded).map(({ l }) => drift.recordAcceptance(l, { work: [], fp: lv, at: lv.at, build: buildPub }));
+    ok('...read as open on a live install, and reopened by the live acceptance', readLive.every((c) => c.offBranch === 1 && c.open === 1) && Object.values(recorded).every(({ l }) => !l.items['script-changed:S1'].settled
+      && /game\.log cannot place on a branch/.test(l.items['script-changed:S1'].reopened?.[0]?.why ?? '')) && reopened.every((s) => s.reopened.length === 1 && s.reopened[0].branch === null),
+      JSON.stringify(reopened.map((s) => s.reopened)));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
