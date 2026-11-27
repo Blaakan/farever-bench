@@ -20517,8 +20517,9 @@ if (on) try {
     const movedSaid = `${at} is a copy of build 26790459 (manifest 6270502200469543451) whose files passed every check - its custody.json says so, and every file it lists is there `
       + `at its size - but which was kept from its name only because ${problem}. Each file was read back against its hash and was unchanged in the install while it was `
       + `copied: it holds build 26790459 as Steam had installed it. It needs only its name: rename it ${name} by hand`;
-    ok('...the update called off, the next run of its build, dry run or not, says so too, and that a fresh copy can be made once it is moved aside - not that it failed, nor to remove it - and writes nothing',
-      again.every((r) => r.status === 1 && r.stderr.includes(`${movedSaid}, or move it aside for a fresh copy of this build.\n`) && !/remove it|failed a check|never finished/.test(r.stderr))
+    ok('...the update called off, the next run of its build, dry run or not, says so too, in its refusal and in no note as well, and that a fresh copy can be made once it is moved aside - not that it failed, nor to remove it - and writes nothing',
+      again.every((r) => r.status === 1 && r.stderr.includes(`${movedSaid}, or move it aside for a fresh copy of this build.\n`) && !r.stderr.includes('custody: note: ')
+        && !/remove it|failed a check|never finished/.test(r.stderr))
         && treeState(to) === kept, again.map((r) => r.stderr).join(' | '));
 
     // Beside it, copies of it under other days: one with a listed file cut
