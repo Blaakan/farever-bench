@@ -11848,6 +11848,69 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// The sphere bank's shape is a parent that GATHERS another skill's objects:
+// it asks for them on the skill it gets, `owner.getSkill(Skill.X)?.
+// getSkillObjects()`, or on a local bound to it, as Expulse writes it. Any
+// getSkill of an object-laying skill was taken for one, so a recast whose
+// parent gets that skill for anything else was told it is "priced at ONE per"
+// its parent, which "gets them by pulling in what Abyssal Rise left on the
+// ground" - a gather its parent never makes.
+group('a sphere bank\'s gather is the parent asking for the objects of the skill it gets, and a getSkill for anything else says nothing of one');
+if (on) try {
+  const e0 = createEngine({ quiet: true });
+  const PAR = 'Book_WaterOrbs_Skill2';
+  const parSrc = String(e0.cdb.byId('skill').get(PAR)?.script ?? '');
+  const BIND = /var\s+(\w+)\s*=\s*owner\.getSkill\(\s*Skill\.(\w+)\s*\)\s*;\s*var\s+(\w+)\s*=\s*\1\?\.getSkillObjects\(\)/;
+  const bind = BIND.exec(parSrc);
+  const X = bind?.[2] ?? null;
+  const bankOf = (rw = {}) => {
+    const e = createEngine({ quiet: true });
+    for (const [id, f] of Object.entries(rw)) {
+      const r = e.cdb.byId('skill').get(id);
+      const after = f(r.script);
+      if (after === r.script) throw new Error(`fixture: the rewrite of ${id} did not apply`);
+      r.script = after;
+    }
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    return { sb: rot.sphereBank && { every: rot.sphereBank.every, combo: rot.sphereBank.combo?.amount ?? null }, dps: e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps };
+  };
+  const base = bankOf();
+  ok('premise: Expulse\'s parent gathers through a local bound to the skill it gets, and the bank is built', !!(bind && base.sb), JSON.stringify({ bind: bind?.[0] ?? null, sb: base.sb }));
+  // The same gather asked straight off the getSkill: the same bank.
+  {
+    const r = bind ? bankOf({ [PAR]: (s) => s.replace(BIND, `var $3 = owner.getSkill(Skill.${X})?.getSkillObjects()`) }) : null;
+    ok('Expulse\'s parent asking for the objects straight off the getSkill: the same bank, at the same dps',
+      !!r && JSON.stringify(r.sb) === JSON.stringify(base.sb) && Math.abs(r.dps - base.dps) < 1e-9, JSON.stringify({ r, base }));
+  }
+  // Every other parent of a follow-up that a main hand carries, given a
+  // getSkill of that same skill for something else: nothing said changes.
+  const parents = e0.cdb.lines('skill').filter((s) => (s.props?.subskills ?? []).length && s.id !== PAR);
+  let runs = 0;
+  for (const p of parents) {
+    const item = e0.cat.items.find((x) => x.moveSet && (x.skills ?? []).includes(p.id) && (x.slots ?? []).includes('Slot_Weapon1'));
+    const cls = item && e0.cat.classes.find((c) => e0.cat.usableBy(item, c.aptitude));
+    if (!item || !cls || !X) continue;
+    const subs = (p.props.subskills ?? []).map((x) => x.skill);
+    const saidOf = (script) => {
+      const e = createEngine({ quiet: true });
+      if (script != null) e.cdb.byId('skill').get(p.id).script = script;
+      const l = emptyLoadout(e.cat, cls.unit, 25);
+      l.gear.Slot_Weapon1 = { item: item.id, rarity: 'Legendary', stars: 5 };
+      e.plan.pruneSelection(l);
+      return (e.plan.resolve(l, 3).unmodelled ?? []).filter((u) => subs.includes(u.id)).map((u) => `[${u.kind}] ${u.why}`);
+    };
+    const shipped = saidOf(null);
+    const got = saidOf(`function onLearn() {\n\tvar w = owner.getSkill(Skill.${X});\n\tw.reduceCooldown(0);\n}\n${p.script}`);
+    runs++;
+    ok(`${p.texts?.name ?? p.id}: its parent getting ${X} for something else says what it said, nothing of a gather`,
+      JSON.stringify(got) === JSON.stringify(shipped) && !got.some((w) => /pulling in|ONE per/.test(w)), JSON.stringify({ got, shipped }));
+  }
+  ok('premise: three parents of a follow-up or more are carried by a main hand', runs >= 3, String(runs));
+} catch (e) { crashed(e); }
+
 // --- the recast is a press of its own ------------------------------------------
 // Expulse's recast enters the Skill state like any use, and the fight billed it
 // nothing. On the 2026-10-13 rows (build 25782799, whose row authored 0.35 s)

@@ -6365,7 +6365,18 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const recLive = liveScript(skills.get(t.prof.id)?.script ?? '');
       let loop = recastLoopOf(strip(t.prof.id), recLive);
       const pb = strip(t.rule.parent);
-      const src = new RegExp(`(?<![\\w.])(?:${SELF_ALT})\\??\\.getSkill\\(Skill\\.(\\w+)\\)`).exec(pb)?.[1] ?? null;
+      // (The skill it gathers from: one whose objects it asks for, on the
+      // skill it gets - `owner.getSkill(Skill.X)?.getSkillObjects()` - or on
+      // a local bound to it, as Expulse writes it: `var w1Skill =
+      // owner.getSkill(..); .. w1Skill?.getSkillObjects()`. A getSkill for
+      // anything else is not a gather.)
+      let src = null;
+      for (const g of pb.matchAll(new RegExp(`(?<![\\w.])(?:${SELF_ALT})\\??\\.getSkill\\(Skill\\.(\\w+)\\)`, 'g'))) {
+        const after = pb.slice(g.index + g[0].length);
+        const bound = /(?:^|[;{}])var(\w+)(?::\w+)?=$/.exec(pb.slice(0, g.index))?.[1];
+        if (/^\??\.getSkillObjects\(/.test(after)
+          || (bound && after.startsWith(';') && new RegExp(`(?<![\\w.])${bound}\\??\\.getSkillObjects\\(`).test(after))) { src = g[1]; break; }
+      }
       const most = Number(/if\(\w+>=(\d+)\)\{break;\}/.exec(pb)?.[1]);
       const srcRow = src ? skills.get(src) : null;
       const objStep = (srcRow?.steps ?? []).find((x) => (stepTypeNames[x.type ?? -1] ?? '') === 'SkillObject');
