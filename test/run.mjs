@@ -21652,6 +21652,12 @@ if (on) try {
   }
   ok('premise: a skill of the install whose projectile count damage.mjs prices as that many projectiles', !!probe, JSON.stringify(probe));
   const raw = structuredClone(cdb.raw);
+  // A var name is written only where the column is CastleDB's Dynamic (16),
+  // as the preview build made the count; a build that types it Int (3) holds
+  // no name there, so its copy is given the preview's type.
+  const countCol = raw.sheets.find((s) => s.name === 'skill@steps@props@projectile@generation')?.columns?.find((c) => c.name === 'count');
+  ok('premise: the install has a projectile generation\'s count column', !!countCol, JSON.stringify(countCol ?? null));
+  if (countCol && !/^16(:|$)/.test(String(countCol.typeStr ?? ''))) { countCol.typeStr = '16'; delete countCol.structRef; }
   const row = raw.sheets.find((s) => s.name === 'skill').lines.find((s) => s.id === probe.id);
   row.vars = { ...(row.vars ?? {}), probe_count: probe.n };
   row.steps[probe.step].props.projectile.generation.count = 'probe_count';
