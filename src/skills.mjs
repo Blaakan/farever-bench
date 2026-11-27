@@ -1333,7 +1333,9 @@ function inlineGuardHelpers(scope, body) {
 // `return`): by name, `roll` where its body rolls (checkProba), and `gate`
 // where it tests the build (`HAS_BUILD`), a rank, or live state the guard
 // readers name (`UNREAD_COND`) - itself, or through a function of its own
-// it calls. Such a call in front of a call is a test the reader does not
+// it calls. Such a call in front of a call - one that rolls, made for its
+// value (`markHelperRolls`); one that tests, where a test in front of the
+// call asks its answer (`gateHelpersOf`) - is a test the reader does not
 // follow, and is named. One that asks none of these - Clawdius' and the
 // Combo Points' `isSkillCompatible(s)`, two type tests - asks nothing a
 // guard reader would read written in place either.
