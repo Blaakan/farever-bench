@@ -28820,11 +28820,13 @@ if (on) try {
   const sets = [...cat.infusions.keys()].filter((id) => ON_TRY.test(live(id)));
   ok('an infusion set puts its status on the foe for every crowd control its wearer tries to apply', sets.length >= 1, sets.join(', '));
   const set = sets[0], wet = ON_TRY.exec(live(set))?.[3];
-  // THE SLOW, by the reader, and the hook it is put on from.
+  // THE SLOW, by the reader, and the hook it is put on from: a Slow as the
+  // fight counts one, its types' parents walked (`statusTypesUp`), so a patch
+  // that types the slow under Slow keeps the premise.
   const host = 'Fists_WaterUppercut_P';
   const slow = eng.plan.crowdControlOf(host, { rank: 2, runes: new Set() });
-  ok('Going With the Flow\'s eruption puts a crowd-control status on what it hits, from the passive\'s own onHit',
-    slow.length === 1 && slow[0].types.includes('Slow') && !slow[0].unpriced
+  ok('Going With the Flow\'s eruption puts a crowd-control status, a Slow, on what it hits, from the passive\'s own onHit',
+    slow.length === 1 && eng.statusTypesUp(slow[0].types).includes('Slow') && !slow[0].unpriced
       && /function\s+onHit\s*\([^)]*\)\s*\{[^}]*addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)/.exec(live(host))?.[1] === slow[0].status,
     JSON.stringify(slow));
   // THE FIGHT: Clawdius in a bare Rogue's main hand, the set on its first cap
@@ -28894,10 +28896,11 @@ if (on) try {
   const root = nova.find((c) => stepRefs('Mage_StaticNova').includes(c.status));
   ok('Static Nova\'s control is a status its step authors, and its script puts no status on', !!root && !/addStatus/.test(live('Mage_StaticNova')),
     JSON.stringify({ steps: stepRefs('Mage_StaticNova'), cc: nova.map((c) => c.status) }));
-  // A control a script puts on: Power of the Tides' area, from its onDamage.
+  // A control a script puts on: Power of the Tides' area, from its onDamage -
+  // a Slow as the fight counts one, its types' parents walked.
   const tide = /function\s+onDamage\s*\(\s*(\w+)\s*\)\s*\{[\s\S]*?addStatus\s*\(\s*\1\.target\s*,\s*Skill\.(\w+)/.exec(live('Halos_Totem_Passive_Aoe'))?.[2];
   const tideCc = eng.plan.crowdControlOf('Halos_Totem_Passive_Aoe', { rank: 3, runes: new Set() }).find((c) => c.status === tide);
-  ok('Power of the Tides\' area puts its slow on from its script\'s onDamage', !!tideCc && (tideCc.types ?? []).includes('Slow'),
+  ok('Power of the Tides\' area puts its slow on from its script\'s onDamage', !!tideCc && eng.statusTypesUp(tideCc.types ?? []).includes('Slow'),
     JSON.stringify({ tide, tideCc: tideCc ?? null }));
   // The entry that prices the eruption gives that reason, not the old one.
   const entry = eng.audit.find((a) => /a step played for a skill different from the last one that played it/.test(a.what));
