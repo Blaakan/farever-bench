@@ -30843,8 +30843,8 @@ function steamFixture(root, o = {}) {
   }
   return { root, game };
 }
-function toolRun(tool, args, env = {}) {
-  return spawnSync(process.execPath, [fileURLToPath(new URL(`../tools/${tool}`, import.meta.url)), ...args],
+function toolRun(tool, args, env = {}, nodeArgs = []) {
+  return spawnSync(process.execPath, [...nodeArgs, fileURLToPath(new URL(`../tools/${tool}`, import.meta.url)), ...args],
     { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', ...env }, timeout: 300_000 });
 }
 
@@ -30995,6 +30995,19 @@ if (on) try {
       asJson.status === 0 && parsed?.verdict === 'preview' && asText.status === 0 && /^ {2}verdict {4}preview - /m.test(asText.stdout) && /^ {2}live {7}build 26297974/m.test(asText.stdout)
         && mustBeLive.status === 1 && /the verdict is preview, not live/.test(mustBeLive.stderr) && either.status === 0 && nonsense.status === 2,
       `${asText.stdout} | ${mustBeLive.status} ${mustBeLive.stderr} | ${either.status} | ${nonsense.status}`);
+    // A folder that is no install is a wrong argument. Exit 1 is the verdict
+    // --require did not get, and a script reads it so.
+    const noInstall = join(dir, 'preview', 'steamapps');
+    const nowhere = join(dir, 'nowhere');
+    const wrongGame = toolRun('steam-state.mjs', ['--game', noInstall, '--require', 'live']);
+    const goneGame = toolRun('steam-state.mjs', ['--game', nowhere, '--require', 'live']);
+    const wrongEnv = toolRun('steam-state.mjs', ['--require', 'live'], { FAREVER_DIR: noInstall });
+    const byExe = toolRun('steam-state.mjs', ['--game', join(pg, 'Farever.exe'), '--require', 'preview']);
+    ok('tools/steam-state.mjs: a --game or a FAREVER_DIR that names no install, or nothing, exits 2 naming the folder - never the 1 of a verdict not required - and a file in the install still names it',
+      [wrongGame, goneGame, wrongEnv].every((r) => r.status === 2 && /which is not a Farever install/.test(r.stderr) && r.stdout === '')
+        && wrongGame.stderr.includes(`--game names ${noInstall},`) && goneGame.stderr.includes(`--game names ${nowhere},`)
+        && wrongEnv.stderr.includes(`FAREVER_DIR names ${noInstall},`) && byExe.status === 0 && /^ {2}verdict {4}preview - /m.test(byExe.stdout),
+      [wrongGame, goneGame, wrongEnv, byExe].map((r) => `${r.status}: ${r.stderr}`).join(' | '));
 
     // This machine's own files, read only. Their branches move with every
     // update, so only the shape of what they say is held.
@@ -31178,6 +31191,8 @@ if (on) try {
       JSON.stringify(record));
     ok('...the copy is a folder FAREVER_DIR can point at, no account is named in it, and the install is exactly as it was', isGameDir(target) && treeState(game) === before
       && !readFileSync(join(target, 'custody.json'), 'utf8').includes('76561190000000001'));
+    ok('...made as <name>.partial, which took the build\'s name once whole and checked: nothing but the copy is left in --to', made.stdout.includes(`copying into ${name}.partial`)
+      && readdirSync(to).join() === name && !existsSync(`${target}.partial`), made.stdout);
 
     const held = treeState(to);
     const again = custody('--to', to);
@@ -31186,6 +31201,40 @@ if (on) try {
     mkdirSync(join(dir, 'other', '26790459_2026-11-21_manifest-6270502200469543451'), { recursive: true });
     const elsewhere = custody('--to', join(dir, 'other'));
     ok('...and so is the same build and manifest held under another date', elsewhere.status === 1 && /is already held in/.test(elsewhere.stderr), elsewhere.stderr);
+    // A copy stopped half way passes isGameDir and loadCdb as soon as its
+    // first files are in, so it never stands under the build's name: one that
+    // fails a check (here, a data.cdb src/cdb.mjs cannot read) keeps its
+    // .partial name, and the next run will not start beside it. Its files
+    // all passed theirs, so it is said to be kept, not removed.
+    const bad = steamFixture(join(dir, 'Bad'));
+    writeFileSync(join(bad.game, 'libhl.dll'), 'MZ libhl');
+    writeFileSync(join(bad.game, 'res.light.pak'), tinyPak([['data.cdb', 'not the CastleDB']]));
+    const badTo = join(dir, 'bad-custody');
+    const part = join(badTo, `${name}.partial`);
+    const failed = toolRun('custody.mjs', ['--game', bad.game, '--to', badTo]);
+    const partRecord = existsSync(join(part, 'custody.json')) ? JSON.parse(readFileSync(join(part, 'custody.json'), 'utf8')) : null;
+    ok('a copy that fails a check keeps its .partial name and says so - never the build\'s, though isGameDir takes the folder', failed.status === 1
+      && failed.stderr.includes(`${part} was written, and 1 check(s) failed - it keeps the .partial name`) && /cannot load the copy/.test(failed.stderr)
+      && isGameDir(part) && partRecord?.problems.length === 1 && readdirSync(badTo).join() === `${name}.partial`, `${failed.status}: ${failed.stdout} ${failed.stderr}`);
+    const partBefore = treeState(badTo);
+    const retry = toolRun('custody.mjs', ['--game', bad.game, '--to', badTo]);
+    const retryDry = toolRun('custody.mjs', ['--game', bad.game, '--to', badTo, '--dry-run']);
+    ok('...and a run that finds <name>.partial does not start, nor does a dry run: each names it, to be kept, and nothing is written', [retry, retryDry].every((r) => r.status === 1
+      && r.stderr.includes(`${part} is a copy of build 26790459 (manifest 6270502200469543451) whose files passed every check - its custody.json says so, and every file it lists `
+        + 'is there at its size - but which src/cdb.mjs cannot load (') && /Keep it, and never delete it/.test(r.stderr) && !/never finished|remove it|failed a check/.test(r.stderr))
+      && treeState(badTo) === partBefore, `${retry.status}: ${retry.stderr} | ${retryDry.status}: ${retryDry.stderr}`);
+    // A run killed half way leaves a .partial with no custody.json in it.
+    const killedTo = join(dir, 'killed');
+    const otherDate = join(dir, 'killed-other-date');
+    mkdirSync(join(killedTo, `${name}.partial`), { recursive: true });
+    mkdirSync(join(otherDate, '26790459_2026-11-21_manifest-6270502200469543451.partial'), { recursive: true });
+    const killed = custody('--to', killedTo);
+    const killedOther = custody('--to', otherDate);
+    ok('...a .partial left by a run that was killed, with nothing recorded, stops the next run too, and so does one of the same build under another date',
+      killed.status === 1 && killed.stderr.includes(`${join(killedTo, `${name}.partial`)} is a copy of build 26790459`) && killedOther.status === 1
+        && killedOther.stderr.includes(`${join(otherDate, '26790459_2026-11-21_manifest-6270502200469543451.partial')} is a copy of build 26790459`)
+        && readdirSync(killedTo).join() === `${name}.partial` && readdirSync(join(killedTo, `${name}.partial`)).length === 0 && readdirSync(otherDate).length === 1,
+      `${killed.stderr} | ${killedOther.stderr}`);
     mkdirSync(join(dir, 'repo', '.git'), { recursive: true });
     const inGame = custody('--to', join(game, 'custody'));
     const inLibrary = custody('--to', join(root, 'steamapps', 'custody'));
@@ -31216,6 +31265,763 @@ if (on) try {
     const notGame = toolRun('custody.mjs', ['--game', to, '--to', join(dir, 'x')]);
     ok('...and a --buildid that contradicts Steam, or a folder that is no install, is refused', contradicted.status === 1 && /contradicts Steam/.test(contradicted.stderr)
       && notGame.status !== 0 && /Not a Farever install/.test(notGame.stderr) && !existsSync(join(dir, 'contra')), `${contradicted.stderr} | ${notGame.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a review of custody's .partial folder found, and two paths that had
+// no test. A whole copy whose rename was refused for half a minute - Windows
+// will not rename a folder while a file in it is open - kept its .partial
+// name, as it should, but the next run called it unfinished and said to
+// remove it: it needs only its name. The faults are planted by a file node
+// preloads into custody's process (--require): it replaces fs.renameSync or
+// fs.openSync and syncs the ES module exports, so custody's own imports
+// reach it. A rename refused for good moves every clock 10 s at each try, so
+// half a minute passes in three, whichever clock custody reads - and 6.75 s
+// in a second run, where it passes in five.
+group('tools/custody.mjs: a rename refused while a file is open is tried again, given up after half a minute and never made over a folder that appeared; a whole copy left as .partial is said to need only its name, and a copy that stopped at a file to be moved aside');
+if (on) try {
+  const fsx = await import('node:fs');
+  const { isGameDir } = await import('../src/lib/game.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-partial-'));
+  const sha = (p) => submitHash('sha256').update(readFileSync(p)).digest('hex');
+  try {
+    const { game } = steamFixture(join(dir, 'Steam'));
+    writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+    writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+    writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+    const before = treeState(game);
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const custody = (to, pre, ...args) => toolRun('custody.mjs', ['--game', game, '--to', to, ...args], {}, pre ? ['--require', pre] : []);
+    const preload = (file, lines) => {
+      writeFileSync(join(dir, file), [...lines, "require('node:module').syncBuiltinESMExports();", ''].join('\n'));
+      return join(dir, file);
+    };
+    // The .partial's rename refused with EPERM: the first two times
+    // (`held`), every time (`stuck`, the clocks moved `step` ms at each try),
+    // or once, after the build's folder was made by someone else (`appears`).
+    // Each try is written to stderr with the real clock and the planted one
+    // (from the first try), and so is the planted clock when the run exits.
+    // Every clock custody could time its half minute by - Date.now and new
+    // Date(), performance.now, process.hrtime and its bigint, process.uptime -
+    // is moved alike.
+    const refusing = (mode, step = 10_000) => preload(`rename-${mode}-${step}.cjs`, [
+      "const fs = require('node:fs');",
+      "const { performance } = require('node:perf_hooks');",
+      `const mode = ${JSON.stringify(mode)};`,
+      `const step = ${step};`,
+      'const real = fs.renameSync;',
+      'const clock = Date.now;',
+      'let skew = 0;',
+      'let n = 0;',
+      'let first = null;',
+      'const RealDate = Date;',
+      'globalThis.Date = class extends RealDate {',
+      '  constructor(...a) { super(...(a.length ? a : [clock() + skew])); }',
+      '  static now() { return clock() + skew; }',
+      '};',
+      'const perf = performance.now.bind(performance);',
+      'performance.now = () => perf() + skew;',
+      'const hrBig = process.hrtime.bigint;',
+      'const hrAt = () => hrBig() + BigInt(skew) * 1000000n;',
+      'process.hrtime = (prev) => {',
+      '  const ns = hrAt() - (prev ? BigInt(prev[0]) * 1000000000n + BigInt(prev[1]) : 0n);',
+      '  return [Number(ns / 1000000000n), Number(ns % 1000000000n)];',
+      '};',
+      'process.hrtime.bigint = hrAt;',
+      'const uptime = process.uptime;',
+      'process.uptime = () => uptime() + skew / 1000;',
+      "process.on('exit', () => { if (first !== null) fs.writeSync(2, `planted clock at exit +${Date.now() - first}\\n`); });",
+      'fs.renameSync = (from, to) => {',
+      "  if (!String(from).endsWith('.partial')) return real(from, to);",
+      '  n++;',
+      '  first ??= Date.now();',
+      "  process.stderr.write(`rename try ${n} at ${clock()}, planted +${Date.now() - first}\\n`);",
+      "  if (mode === 'held' && n > 2) return real(from, to);",
+      "  if (mode === 'appears' && n === 1) fs.mkdirSync(to);",
+      "  if (mode === 'stuck') skew += step;",
+      "  throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM', syscall: 'rename' });",
+      '};',
+    ]);
+    const tries = (r, clock = 1) => [...r.stderr.matchAll(/^rename try \d+ at (\d+), planted \+(\d+)$/gm)].map((m) => Number(m[clock]));
+    const plantedAtExit = (r) => Number(r.stderr.match(/^planted clock at exit \+(\d+)$/m)?.[1] ?? NaN);
+
+    const heldTo = join(dir, 'held');
+    const held = custody(heldTo, refusing('held'));
+    const heldAt = tries(held);
+    ok('a rename refused while a file in the folder is open is tried again, after a wait, and the copy takes its name', held.status === 0
+      && heldAt.length === 3 && heldAt[2] - heldAt[0] >= 250 && readdirSync(heldTo).join() === name && existsSync(join(heldTo, name, 'custody.json')),
+      `${held.status}: ${held.stdout} ${held.stderr}`);
+    const appearsTo = join(dir, 'appears');
+    const appears = custody(appearsTo, refusing('appears'));
+    ok('...never over a folder that appeared meanwhile: that folder is left empty, and the copy keeps .partial and says why', appears.status === 1
+      && tries(appears).length === 1 && appears.stderr.includes(`could not take the name ${name}: ${join(appearsTo, name)} appeared while the copy was made`)
+      && readdirSync(join(appearsTo, name)).length === 0 && existsSync(join(appearsTo, `${name}.partial`, 'custody.json')), `${appears.status}: ${appears.stderr}`);
+    const stuckTo = join(dir, 'stuck');
+    const part = join(stuckTo, `${name}.partial`);
+    const stuck = custody(stuckTo, refusing('stuck'));
+    const record = existsSync(join(part, 'custody.json')) ? JSON.parse(readFileSync(join(part, 'custody.json'), 'utf8')) : null;
+    // Half a minute by the planted clock, which moves 10 s at each try: tries
+    // at +0, +10 and +20 s, none past +30, and given up at the third - past
+    // +30 s and before a fourth try's +40. Three tries and half a minute
+    // cannot be told apart there, so a second run moves the clocks 6.75 s at
+    // each try: tries at +0, +6.75, +13.5, +20.25 and +27 s, each later by
+    // the real waits between tries (1.5 s by the fifth), none past +30, and
+    // given up at the fifth. A custody that gives up after a count of tries,
+    // whatever the time, fails one run or the other; so does a budget that
+    // is not half a minute to within about a second and a half (28.5 s to
+    // 30.7 s pass both).
+    const stuckAt = tries(stuck, 2);
+    const gaveUp = plantedAtExit(stuck);
+    const stuck2To = join(dir, 'stuck-6750');
+    const stuck2 = custody(stuck2To, refusing('stuck', 6750));
+    const stuck2At = tries(stuck2, 2);
+    const gaveUp2 = plantedAtExit(stuck2);
+    ok('...and given up once half a minute has passed, and no later - the clocks moved 10 s at each try, or 6.75 s: the copy keeps .partial, recorded whole and checked, and the run says how to finish',
+      stuck.status === 1 && stuckAt.length === 3 && stuckAt.every((t) => t < 30_000) && gaveUp >= 30_000 && gaveUp < 40_000
+      && stuck.stderr.includes(`${part} is whole and passed every check, but could not take the name ${name}: EPERM`)
+      && /give it that name by hand/.test(stuck.stderr) && readdirSync(stuckTo).join() === `${name}.partial` && record?.problems.length === 0
+      && record.list.length === 5 && record.list.every((e) => sha(join(part, e.path)) === e.sha256)
+      && stuck2.status === 1 && stuck2At.length === 5 && stuck2At.every((t) => t < 30_000) && gaveUp2 >= 30_000 && gaveUp2 < 40_000
+      && stuck2.stderr.includes(`${join(stuck2To, `${name}.partial`)} is whole and passed every check, but could not take the name ${name}: EPERM`)
+      && readdirSync(stuck2To).join() === `${name}.partial`, `${stuck.status}: ${stuck.stderr} | ${stuck2.status}: ${stuck2.stderr}`);
+
+    const kept = treeState(stuckTo);
+    const next = custody(stuckTo);
+    const nextDry = custody(stuckTo, null, '--dry-run');
+    ok('the next run, dry run or not, says that copy is whole and checked and needs only its name - not that it never finished, nor to remove it - and writes nothing',
+      [next, nextDry].every((r) => r.status === 1 && r.stderr.includes(`${part} is a copy of build 26790459 (manifest 6270502200469543451) that is whole and passed every check`)
+        && r.stderr.includes(`rename it ${name} by hand`) && !/never finished|remove it/.test(r.stderr)) && treeState(stuckTo) === kept,
+      `${next.status}: ${next.stderr} | ${nextDry.status}: ${nextDry.stderr}`);
+    // Not whole: a file it lists cut short after its checks, or a record torn
+    // by a run killed while writing it. A whole one under another date is
+    // told its own name.
+    const variant = (to, folder, change) => {
+      const at = join(dir, to, folder);
+      fsx.cpSync(part, at, { recursive: true });
+      change(at);
+      return custody(join(dir, to));
+    };
+    const short = variant('short', `${name}.partial`, (at) => writeFileSync(join(at, 'res.pak'), 'cut'));
+    const torn = variant('torn', `${name}.partial`, (at) => writeFileSync(join(at, 'custody.json'), readFileSync(join(at, 'custody.json'), 'utf8').slice(0, 200)));
+    const otherName = '26790459_2026-11-21_manifest-6270502200469543451';
+    const otherDay = variant('other-day', `${otherName}.partial`, (at) => writeFileSync(join(at, 'custody.json'),
+      JSON.stringify({ ...JSON.parse(readFileSync(join(at, 'custody.json'), 'utf8')), date: '2026-11-21' })));
+    ok('a .partial with a listed file cut short after its checks was changed after them, one with a torn custody.json never finished; a whole one under another date is told to take its own name',
+      short.status === 1 && short.stderr.includes(`${join(dir, 'short', `${name}.partial`)} is a copy of build 26790459 (manifest 6270502200469543451) that finished and passed every check - `
+        + `its custody.json says so - but res.pak is no longer as recorded (3 bytes, recorded ${record?.list.find((e) => e.path === 'res.pak')?.size}): it was changed after. Look at it before anything else`)
+        && !/never finished|remove it|whole and passed/.test(short.stderr)
+        && torn.status === 1 && /that never finished - stopped half way: its custody\.json does not read whole\. Look at it, then move it aside or remove it/.test(torn.stderr)
+        && !/(whole|finished) and passed/.test(torn.stderr)
+        && otherDay.status === 1 && otherDay.stderr.includes('that is whole and passed every check') && otherDay.stderr.includes(`rename it ${otherName} by hand`),
+      [short.stderr, torn.stderr, otherDay.stderr].join(' | '));
+    fsx.renameSync(part, join(stuckTo, name));
+    const named = custody(stuckTo);
+    ok('...and once given its name by hand it is the build held: FAREVER_DIR can point at it, and the next run says it exists', named.status === 1
+      && /exists - custody never writes into or over a folder/.test(named.stderr) && isGameDir(join(stuckTo, name)), named.stderr);
+
+    // The copy stops at a file it cannot open - held by another program.
+    const busy = preload('open-busy.cjs', [
+      "const fs = require('node:fs');",
+      "const { basename } = require('node:path');",
+      'const real = fs.openSync;',
+      'fs.openSync = (path, ...rest) => {',
+      "  if (basename(String(path)) === 'res.pak' && !String(path).includes('.partial')) {",
+      "    throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${path}'`), { code: 'EBUSY', syscall: 'open', path: String(path) });",
+      '  }',
+      '  return real(path, ...rest);',
+      '};',
+    ]);
+    const stopTo = join(dir, 'stopped');
+    const stopPart = join(stopTo, `${name}.partial`);
+    const stopped = custody(stopTo, busy);
+    const copied = existsSync(stopPart) ? readdirSync(stopPart) : [];
+    ok('a copy that stops at a file it cannot open keeps .partial, with what was copied before it byte for byte and no custody.json, and says so', stopped.status === 1
+      && stopped.stderr.includes('the copy stopped at res.pak: EBUSY')
+      && stopped.stderr.includes(`${stopPart} holds what was copied before it, and no custody.json - it keeps the .partial name`)
+      && readdirSync(stopTo).join() === `${name}.partial` && ['Farever.exe', 'hlboot.dat'].every((f) => copied.includes(f))
+      && !copied.includes('res.pak') && !copied.includes('custody.json') && copied.every((f) => sha(join(stopPart, f)) === sha(join(game, f)))
+      && treeState(game) === before, `${stopped.status}: ${stopped.stderr} [${copied}]`);
+    const afterStop = custody(stopTo);
+    ok('...and the next run says it never finished, to be looked at and moved aside', afterStop.status === 1
+      && afterStop.stderr.includes(`${stopPart} is a copy of build 26790459 (manifest 6270502200469543451) that never finished`)
+      && /move it aside or remove it/.test(afterStop.stderr), afterStop.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a second review of custody's .partial folder found: a folder whose
+// custody.json records a whole, checked copy, but a listed file of which is
+// no longer at its recorded size, was said never to have finished - its own
+// record says it did. Each .partial of the build being copied is now said
+// for what its record and its files show, and only a whole one is said to
+// need just its name.
+group('tools/custody.mjs: a .partial of the build being copied is said for what its custody.json and its files show - changed after its checks, failed one, or recorded for another folder or by another tool - and only a whole one is said to need just its name');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-said-'));
+  try {
+    const { game } = steamFixture(join(dir, 'Steam'));
+    writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+    writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+    writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const custody = (to, ...args) => toolRun('custody.mjs', ['--game', game, '--to', to, ...args]);
+    // A whole, checked copy, as a run whose rename was refused leaves it.
+    const made = custody(join(dir, 'made'));
+    const whole = join(dir, 'made', `${name}.partial`);
+    if (made.status === 0) fsx.renameSync(join(dir, 'made', name), whole);
+    const rec = existsSync(join(whole, 'custody.json')) ? JSON.parse(readFileSync(join(whole, 'custody.json'), 'utf8')) : null;
+    ok('premise: a whole copy, recorded with no problem and five files, stands as <name>.partial', made.status === 0 && rec?.problems.length === 0 && rec.list.length === 5,
+      `${made.status}: ${made.stderr}`);
+    const size = (f) => rec?.list.find((e) => e.path === f)?.size;
+    // Each variant: the whole .partial copied into a --to of its own, then
+    // changed; the run and the dry run on it, and whether it wrote anything.
+    const variant = (to, change) => {
+      const at = join(dir, to, `${name}.partial`);
+      fsx.cpSync(whole, at, { recursive: true });
+      change(at);
+      const kept = treeState(join(dir, to));
+      const runs = [custody(join(dir, to)), custody(join(dir, to), '--dry-run')];
+      return { at, runs, same: runs.every((r) => r.status === 1 && r.stderr === runs[0].stderr) && treeState(join(dir, to)) === kept };
+    };
+    const record = (at, edit) => writeFileSync(join(at, 'custody.json'), JSON.stringify(edit(JSON.parse(readFileSync(join(at, 'custody.json'), 'utf8')))));
+    const is = (at) => `${at} is a copy of build 26790459 (manifest 6270502200469543451) that `;
+    const said = (v) => v.runs[0].stderr;
+
+    const gone = variant('gone', (at) => rmSync(join(at, 'res.pak')));
+    const two = variant('two', (at) => { writeFileSync(join(at, 'libhl.dll'), 'cut'); rmSync(join(at, 'res.pak')); });
+    ok('a listed file gone after the checks: finished and passed every check, but changed after - looked at first, then moved aside for a fresh copy; neither unfinished nor to be removed',
+      gone.same && said(gone).includes(`${is(gone.at)}finished and passed every check - its custody.json says so - but res.pak is no longer as recorded (gone): it was changed after. `
+        + 'Look at it before anything else; a fresh copy of this build can be made once it is moved aside')
+        && !/never finished|remove it|whole and passed/.test(said(gone)), said(gone));
+    ok('...two of them: the first named with how it differs, the other counted', two.same
+      && said(two).includes(`but libhl.dll is no longer as recorded (3 bytes, recorded ${size('libhl.dll')}), nor is 1 more of the files it lists: it was changed after`), said(two));
+
+    const failed = variant('failed', (at) => record(at, (r) => ({ ...r, problems: ['res.pak: changed in the source during the copy', 'no .pak is in the copy'] })));
+    ok('a record with problems failed its checks, says the first and counts the rest, and is to be moved aside or removed - not said whole, nor never finished',
+      failed.same && said(failed).includes(`${is(failed.at)}failed 2 checks when it was made - its custody.json lists them: res.pak: changed in the source during the copy, `
+        + 'and 1 more. Look at it, then move it aside or remove it before trying again') && !/never finished|(whole|finished) and passed/.test(said(failed)), said(failed));
+
+    const foreign = [
+      variant('other-tool', (at) => record(at, (r) => ({ ...r, tool: 'tools/other.mjs' }))),
+      variant('other-folder', (at) => record(at, (r) => ({ ...r, date: '2026-11-19' }))),
+      variant('no-list', (at) => record(at, (r) => ({ ...r, list: [], files: 0 }))),
+      variant('null', (at) => writeFileSync(join(at, 'custody.json'), 'null')),
+    ];
+    const why = ['was made by tools/other.mjs', 'records 26790459_2026-11-19_manifest-6270502200469543451, not this folder',
+      'does not record its checks and files as custody writes them', 'names no tool that made it'];
+    ok('a record made by another tool, for another folder, without its files, or naming no tool: what the folder holds cannot be told, and it is to be moved aside - never removed, said whole or unfinished',
+      foreign.every((v, i) => v.same && said(v).includes(`${v.at} is a copy of build 26790459 (manifest 6270502200469543451) whose custody.json ${why[i]}, `
+        + 'so what it holds cannot be told. Look at it, then move it aside before trying again') && !/never finished|remove it|(whole|finished) and passed/.test(said(v))),
+      foreign.map(said).join(' | '));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a third review found: a whole, checked copy whose custody.json was
+// saved again with a byte-order mark - as PowerShell 5.1's Set-Content
+// -Encoding utf8 writes one - was said never to have finished, to be moved
+// aside or removed, and the next build's runs passed it over; and any record
+// that did not parse was taken for one a kill had cut short. A mark is now
+// read past, as the bench's other JSON readers do; a record cut short, empty
+// included, never finished; one that does not read as JSON otherwise cannot
+// be told.
+group('tools/custody.mjs: a .partial whose custody.json opens with a byte-order mark is read as it was written - whole, for its build and in a note for the next - and a record that does not read as JSON is taken for one cut short only when it is');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-bom-'));
+  try {
+    const fill = (game) => {
+      writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+      writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+      return game;
+    };
+    const game = fill(steamFixture(join(dir, 'Steam')).game);
+    const next = fill(steamFixture(join(dir, 'Next'), { buildid: '26954612', manifest: '1111111111111111111' }).game);
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const custody = (from, to, ...args) => toolRun('custody.mjs', ['--game', from, '--to', to, ...args]);
+    const made = custody(game, join(dir, 'made'));
+    const whole = join(dir, 'made', `${name}.partial`);
+    if (made.status === 0) fsx.renameSync(join(dir, 'made', name), whole);
+    ok('premise: a whole copy stands as <name>.partial', made.status === 0 && existsSync(join(whole, 'custody.json')), `${made.status}: ${made.stderr}`);
+    const text = existsSync(join(whole, 'custody.json')) ? readFileSync(join(whole, 'custody.json'), 'utf8') : '';
+    // Each variant: the whole .partial copied into a --to of its own, its
+    // custody.json rewritten; the run and the dry run of its build, and the
+    // next build's dry run.
+    const variant = (to, edit) => {
+      const at = join(dir, to, `${name}.partial`);
+      fsx.cpSync(whole, at, { recursive: true });
+      writeFileSync(join(at, 'custody.json'), edit(readFileSync(join(at, 'custody.json'))));
+      const kept = treeState(join(dir, to));
+      const runs = [custody(game, join(dir, to)), custody(game, join(dir, to), '--dry-run')];
+      const nextDry = custody(next, join(dir, to), '--dry-run');
+      return { at, said: runs[0].stderr, nextDry, same: runs.every((r) => r.status === 1 && r.stderr === runs[0].stderr) && treeState(join(dir, to)) === kept };
+    };
+    const is = (at) => `${at} is a copy of build 26790459 (manifest 6270502200469543451) `;
+    const notes = (r) => r.stderr.split(/\r?\n/).filter((l) => l.startsWith('custody: note: '));
+    const wholeSaid = 'that is whole and passed every check - its custody.json says so, and every file it lists is there at its size - but never took its name. '
+      + `It needs only that: rename it ${name} by hand`;
+
+    const bom = variant('bom', (b) => Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), b]));
+    ok('a whole record saved again with a byte-order mark is whole and checked, and needs only its name - not unfinished, nor to be removed - run and dry run alike',
+      bom.same && bom.said.includes(`${is(bom.at)}${wholeSaid}`) && !/never finished|remove it/.test(bom.said), bom.said);
+    ok('...and the next build\'s dry run names it in a note, whole', bom.nextDry.status === 0
+      && JSON.stringify(notes(bom.nextDry)) === JSON.stringify([`custody: note: ${is(bom.at)}${wholeSaid}.`]), bom.nextDry.stderr);
+
+    // Bytes lost in its middle, as a disk can lose them: nothing a write
+    // stopped part way leaves.
+    const lost = variant('lost', (b) => Buffer.concat([b.subarray(0, 300), Buffer.alloc(3), b.subarray(303)]));
+    ok('a record with bytes lost in its middle does not read as JSON: what the folder holds cannot be told, and it is to be moved aside - not said to have never finished, nor to be removed',
+      lost.same && lost.said.includes(`${is(lost.at)}whose custody.json does not read as JSON, so what it holds cannot be told. Look at it, then move it aside before trying again`)
+        && !/never finished|remove it|whole and passed/.test(lost.said), lost.said);
+
+    // Cut short where a write stopped part way can leave it: before its first
+    // byte, after it, in a key, after a colon, in a word, in a number, after a
+    // comma in the record and in its list, before its last brace - and, where
+    // the source's path has a backslash, between the two that write it. Each
+    // under a day of its own, in one --to. The record is the whole one as
+    // custody writes it for a branch with no description, so a word is in it.
+    const full = text ? `${JSON.stringify({ ...JSON.parse(text), branchDescription: null }, null, 2)}\n` : '';
+    const after = (s, k, i = full.indexOf(s)) => (i < 0 ? NaN : i + k);
+    const cuts = [0, 1, after('"tool"', 3), after('"tool":', 7), after('null', 2), after('"bytes": ', 10), after(',\n  "made"', 1),
+      after('},', 2, full.lastIndexOf('},')), after('}', 0, full.lastIndexOf('}')), ...(full.includes('\\\\') ? [after('\\\\', 1)] : [])];
+    const cutAt = cuts.map((n, i) => {
+      const at = join(dir, 'cut', `26790459_2026-11-${10 + i}_manifest-6270502200469543451.partial`);
+      fsx.cpSync(whole, at, { recursive: true });
+      writeFileSync(join(at, 'custody.json'), full.slice(0, n));
+      return at;
+    });
+    const cut = custody(game, join(dir, 'cut'), '--dry-run');
+    ok('a record cut short at any of those points never finished, and each is said so', cuts.every(Number.isInteger) && new Set(cuts).size === cuts.length
+      && cut.status === 1 && cutAt.every((at) => cut.stderr.includes(`${is(at)}that never finished - stopped half way: its custody.json does not read whole. `
+        + 'Look at it, then move it aside or remove it before trying again')), `${JSON.stringify(cuts)} ${cut.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a fourth review found: a custody.json that is there but cannot be read
+// - another program holding it, as a virus scanner or a sync client can - had
+// no test, so a custody that said such a folder never finished, and to remove
+// it, passed. Its record may say it is whole. The fault is planted as in the
+// rename group: a file node preloads into custody's process makes reading a
+// .partial's custody.json throw EBUSY, and touches nothing else.
+group('tools/custody.mjs: a .partial whose custody.json is there but cannot be read is said to hold what cannot be told, to be moved aside - by the run of its build and in a note for the next - and is never said unfinished, nor to be removed');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-unreadable-'));
+  try {
+    const fill = (game) => {
+      writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+      writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+      return game;
+    };
+    const game = fill(steamFixture(join(dir, 'Steam')).game);
+    const next = fill(steamFixture(join(dir, 'Next'), { buildid: '26954612', manifest: '1111111111111111111' }).game);
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const to = join(dir, 'custody');
+    const at = join(to, `${name}.partial`);
+    const made = toolRun('custody.mjs', ['--game', game, '--to', to]);
+    if (made.status === 0) fsx.renameSync(join(to, name), at);
+    ok('premise: a whole copy stands as <name>.partial, its custody.json there', made.status === 0 && existsSync(join(at, 'custody.json')), `${made.status}: ${made.stderr}`);
+    const busy = join(dir, 'busy.cjs');
+    writeFileSync(busy, [
+      "const fs = require('node:fs');",
+      "const { basename, dirname } = require('node:path');",
+      'const real = fs.readFileSync;',
+      'fs.readFileSync = (path, ...rest) => {',
+      "  if (basename(String(path)) === 'custody.json' && dirname(String(path)).endsWith('.partial')) {",
+      "    throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${path}'`), { code: 'EBUSY', syscall: 'open', path: String(path) });",
+      '  }',
+      '  return real(path, ...rest);',
+      '};',
+      "require('node:module').syncBuiltinESMExports();",
+      '',
+    ].join('\n'));
+    const kept = treeState(to);
+    const own = [toolRun('custody.mjs', ['--game', game, '--to', to], {}, ['--require', busy]), toolRun('custody.mjs', ['--game', game, '--to', to, '--dry-run'], {}, ['--require', busy])];
+    const nextDry = toolRun('custody.mjs', ['--game', next, '--to', to, '--dry-run'], {}, ['--require', busy]);
+    const untold = `${at} is a copy of build 26790459 (manifest 6270502200469543451) whose custody.json cannot be read (EBUSY), so what it holds cannot be told. `;
+    ok('the run of its build, dry run or not, says its custody.json cannot be read and what it holds cannot be told, to be moved aside - not that it never finished, nor to remove it - and writes nothing',
+      own.every((r) => r.status === 1 && r.stderr.includes(`custody: ${untold}Look at it, then move it aside before trying again.\n`) && !/never finished|remove it|passed every check/.test(r.stderr))
+        && treeState(to) === kept, own.map((r) => `${r.status}: ${r.stderr}`).join(' | '));
+    ok('...and the next build\'s dry run names it so in a note, and in nothing else', nextDry.status === 0
+      && JSON.stringify(nextDry.stderr.split(/\r?\n/).filter((l) => l.startsWith('custody: note: '))) === JSON.stringify([`custody: note: ${untold}Look at it before anything else.`])
+      && !/never finished|remove it/.test(nextDry.stderr) && treeState(to) === kept, `${nextDry.status}: ${nextDry.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What the second review found when Steam moves the install on: a whole copy
+// of the build before, left as .partial - its rename refused for half a
+// minute, or its run killed after the record was written - was passed over
+// in silence when the next build was copied into the same --to. Nothing else
+// looks for it, and it may be the only one of a build Steam will not serve
+// again.
+group('tools/custody.mjs: a finished copy of another build left as .partial - whole, or changed after its checks - is named in a note by every run that reads --to, dry run and refusal included, and a half or failed one is not called whole');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-other-'));
+  try {
+    const fill = (game) => {
+      writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+      writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+      return game;
+    };
+    const before = fill(steamFixture(join(dir, 'Before')).game);
+    const next = fill(steamFixture(join(dir, 'Next'), { buildid: '26954612', manifest: '1111111111111111111' }).game);
+    const old = '26790459_2026-11-20_manifest-6270502200469543451';
+    const now = '26954612_2026-11-20_manifest-1111111111111111111';
+    const to = join(dir, 'custody');
+    const at = (n) => join(to, `${n}.partial`);
+    // The build before, copied whole; its rename refused, it stays .partial.
+    const made = toolRun('custody.mjs', ['--game', before, '--to', to]);
+    if (made.status === 0) fsx.renameSync(join(to, old), at(old));
+    ok('premise: the build before stands whole as .partial in --to', made.status === 0 && existsSync(join(at(old), 'custody.json')), `${made.status}: ${made.stderr}`);
+    const size = existsSync(join(at(old), 'custody.json'))
+      ? JSON.parse(readFileSync(join(at(old), 'custody.json'), 'utf8')).list.find((e) => e.path === 'res.pak')?.size : null;
+    // Beside it, copies of that build under other days: one changed after
+    // its checks, one that failed one; and a half copy of a third build.
+    const variant = (n, edit, change = () => {}) => {
+      fsx.cpSync(at(old), at(n), { recursive: true });
+      const file = join(at(n), 'custody.json');
+      writeFileSync(file, JSON.stringify(edit(JSON.parse(readFileSync(file, 'utf8')))));
+      change(at(n));
+      return at(n);
+    };
+    const changed = variant('26790459_2026-11-19_manifest-6270502200469543451', (r) => ({ ...r, date: '2026-11-19' }), (p) => writeFileSync(join(p, 'res.pak'), 'cut'));
+    const failed = variant('26790459_2026-11-18_manifest-6270502200469543451', (r) => ({ ...r, date: '2026-11-18', problems: ['no .pak is in the copy'] }));
+    const half = at('26000000_2026-11-01_manifest-5');
+    mkdirSync(half);
+    writeFileSync(join(half, 'hlboot.dat'), 'HLB half');
+    const folders = [at(old), changed, failed, half];
+    const kept = folders.map(treeState);
+
+    const dry = toolRun('custody.mjs', ['--game', next, '--to', to, '--dry-run']);
+    const run = toolRun('custody.mjs', ['--game', next, '--to', to]);
+    const again = toolRun('custody.mjs', ['--game', next, '--to', to]);
+    const notes = (r) => r.stderr.split(/\r?\n/).filter((l) => l.startsWith('custody: note: ')).sort();
+    const expected = [
+      `custody: note: ${at(old)} is a copy of build 26790459 (manifest 6270502200469543451) that is whole and passed every check - its custody.json says so, `
+        + `and every file it lists is there at its size - but never took its name. It needs only that: rename it ${old} by hand.`,
+      `custody: note: ${changed} is a copy of build 26790459 (manifest 6270502200469543451) that finished and passed every check - its custody.json says so - `
+        + `but res.pak is no longer as recorded (3 bytes, recorded ${size}): it was changed after. Look at it before anything else.`,
+    ].sort();
+    const noted = (r) => JSON.stringify(notes(r)) === JSON.stringify(expected);
+    ok('the dry run of the next build names the whole copy of the build before, and the one changed after its checks, in a note each, and nothing else',
+      dry.status === 0 && dry.stdout.includes('dry run: nothing was written.') && noted(dry), `${dry.status}: ${dry.stderr}`);
+    ok('...so does the run that copies the next build, which it then holds, and the run after it, refused because that build is held',
+      run.status === 0 && run.stdout.includes(`${join(to, now)} holds build 26954612`) && noted(run)
+        && again.status === 1 && /exists - custody never writes into or over a folder/.test(again.stderr) && noted(again),
+      `${run.status}: ${run.stderr} | ${again.status}: ${again.stderr}`);
+    ok('...the half copy and the one that failed a check are named in no note, and no run changed or renamed a .partial',
+      [dry, run, again].every((r) => !r.stderr.includes(half) && !r.stderr.includes(failed)) && folders.every((f, i) => treeState(f) === kept[i])
+        && JSON.stringify(readdirSync(to).sort()) === JSON.stringify([...folders.map((f) => f.slice(to.length + 1)), now].sort()),
+      `${readdirSync(to)} | ${dry.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a third review found: Steam can queue the next build while the copy
+// is made - the case custody is for - and every file still be copied, read
+// back and unchanged in the install. The one check that failed was Steam's
+// state, read again after; the copy was said to have failed a check and to be
+// removed when the update was called off, and passed over in silence once the
+// install had moved on. The faults are planted as in the groups above: a file
+// node preloads into custody's process moves the app manifest's
+// TargetBuildID when the copy is first read back, and touches no file of the
+// install.
+group('tools/custody.mjs: a copy kept from its name only because Steam queued an update during it is said to need only its name - by the run that made it, by the next run of its build and, once the install moves on, in a note - and a .partial of another build whose record cannot be told is noted too');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-queued-'));
+  const sha = (p) => submitHash('sha256').update(readFileSync(p)).digest('hex');
+  try {
+    const fill = (game) => {
+      writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+      writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+      return game;
+    };
+    const steam = join(dir, 'Steam');
+    const game = fill(steamFixture(steam).game);
+    const acf = join(steam, 'steamapps', 'appmanifest_3672400.acf');
+    const before = treeState(game);
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const to = join(dir, 'custody');
+    const at = join(to, `${name}.partial`);
+    const queue = join(dir, 'queue.cjs');
+    writeFileSync(queue, [
+      "const fs = require('node:fs');",
+      `const acf = ${JSON.stringify(acf)};`,
+      'const real = fs.openSync;',
+      'let queued = false;',
+      'fs.openSync = (path, flags, ...rest) => {',
+      "  if (!queued && String(path).includes('.partial') && (flags ?? 'r') === 'r') {",
+      '    queued = true;',
+      "    fs.writeFileSync(acf, fs.readFileSync(acf, 'utf8').replace(/(\"TargetBuildID\"\\s+)\"\\d+\"/, '$1\"26800000\"'));",
+      '  }',
+      '  return real(path, flags, ...rest);',
+      '};',
+      "require('node:module').syncBuiltinESMExports();",
+      '',
+    ].join('\n'));
+    const made = toolRun('custody.mjs', ['--game', game, '--to', to], {}, ['--require', queue]);
+    const record = existsSync(join(at, 'custody.json')) ? JSON.parse(readFileSync(join(at, 'custody.json'), 'utf8')) : null;
+    const problem = "Steam's state moved during the copy: build 26790459, manifest 6270502200469543451, Steam's target build is 26800000, the installed one 26790459";
+    ok('premise: Steam queued build 26800000 as the copy was read back, and only that check failed - every file copied and recorded as the install holds it, the install untouched',
+      /"TargetBuildID"\s+"26800000"/.test(readFileSync(acf, 'utf8')) && record?.problems.length === 1 && record.problems[0] === problem && record.list.length === 5
+        && record.list.every((e) => sha(join(at, e.path)) === e.sha256 && sha(join(game, e.path)) === e.sha256) && treeState(game) === before,
+      `${made.status}: ${made.stderr} ${JSON.stringify(record?.problems)}`);
+    ok('the run that made it keeps .partial and says the one failed check is Steam\'s, the files having passed theirs, and that the copy needs only its name - never to remove it',
+      made.status === 1 && made.stderr.includes(`custody: ${at} was written, and 1 check(s) failed - it keeps the .partial name`) && made.stderr.includes(`  - ${problem}\n`)
+        && made.stderr.includes('  It failed no other check: each file was read back against its hash and was unchanged in the install while it was copied, so it holds build 26790459 '
+          + `as Steam had installed it. It needs only its name: rename it ${name} by hand. Once Steam is done, each custody run that reads --to says so too.`)
+        && !/remove it/.test(made.stderr) && readdirSync(to).join() === `${name}.partial`, made.stderr);
+
+    // The update called off: the install still holds the build.
+    writeFileSync(acf, readFileSync(acf, 'utf8').replace(/("TargetBuildID"\s+)"\d+"/, '$1"26790459"'));
+    const kept = treeState(to);
+    const again = [toolRun('custody.mjs', ['--game', game, '--to', to]), toolRun('custody.mjs', ['--game', game, '--to', to, '--dry-run'])];
+    const movedSaid = `${at} is a copy of build 26790459 (manifest 6270502200469543451) whose files passed every check - its custody.json says so, and every file it lists is there `
+      + `at its size - but which was kept from its name only because ${problem}. Each file was read back against its hash and was unchanged in the install while it was `
+      + `copied: it holds build 26790459 as Steam had installed it. It needs only its name: rename it ${name} by hand`;
+    ok('...the update called off, the next run of its build, dry run or not, says so too, in its refusal and in no note as well, and that a fresh copy can be made once it is moved aside - not that it failed, nor to remove it - and writes nothing',
+      again.every((r) => r.status === 1 && r.stderr.includes(`${movedSaid}, or move it aside for a fresh copy of this build.\n`) && !r.stderr.includes('custody: note: ')
+        && !/remove it|failed a check|never finished/.test(r.stderr))
+        && treeState(to) === kept, again.map((r) => r.stderr).join(' | '));
+
+    // Beside it, copies of it under other days: one with a listed file cut
+    // after its checks, one whose record lost bytes in its middle.
+    const beside = (day, edit) => {
+      const p = join(to, `26790459_2026-11-${day}_manifest-6270502200469543451.partial`);
+      fsx.cpSync(at, p, { recursive: true });
+      edit(p, JSON.parse(readFileSync(join(p, 'custody.json'), 'utf8')));
+      return p;
+    };
+    const changed = beside('19', (p, r) => {
+      writeFileSync(join(p, 'custody.json'), JSON.stringify({ ...r, date: '2026-11-19' }));
+      writeFileSync(join(p, 'res.pak'), 'cut');
+    });
+    const lost = beside('18', (p) => {
+      const b = readFileSync(join(p, 'custody.json'));
+      writeFileSync(join(p, 'custody.json'), Buffer.concat([b.subarray(0, 300), Buffer.alloc(3), b.subarray(303)]));
+    });
+    // The install moves on to build 26954612.
+    fill(steamFixture(steam, { buildid: '26954612', manifest: '1111111111111111111' }).game);
+    const folders = [at, changed, lost];
+    const was = folders.map(treeState);
+    const dry = toolRun('custody.mjs', ['--game', game, '--to', to, '--dry-run']);
+    const run = toolRun('custody.mjs', ['--game', game, '--to', to]);
+    const notes = (r) => r.stderr.split(/\r?\n/).filter((l) => l.startsWith('custody: note: ')).sort();
+    const expected = [
+      `custody: note: ${movedSaid}.`,
+      `custody: note: ${changed} is a copy of build 26790459 (manifest 6270502200469543451) that finished and passed every check of its files - its custody.json says so - `
+        + `but res.pak is no longer as recorded (3 bytes, recorded ${record?.list.find((e) => e.path === 'res.pak')?.size}): it was changed after. Look at it before anything else.`,
+      `custody: note: ${lost} is a copy of build 26790459 (manifest 6270502200469543451) whose custody.json does not read as JSON, so what it holds cannot be told. `
+        + 'Look at it before anything else.',
+    ].sort();
+    const noted = (r) => JSON.stringify(notes(r)) === JSON.stringify(expected);
+    ok('once the install has moved on, the next build\'s dry run names it in a note as needing only its name - and the one changed after its checks, and the one whose record cannot be told',
+      dry.status === 0 && noted(dry) && !/remove it|failed a check/.test(dry.stderr), `${dry.status}: ${dry.stderr}`);
+    ok('...and so does the run that copies the next build; no .partial is changed or renamed', run.status === 0
+      && run.stdout.includes(`${join(to, '26954612_2026-11-20_manifest-1111111111111111111')} holds build 26954612`) && noted(run) && folders.every((f, i) => treeState(f) === was[i]),
+      `${run.status}: ${run.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a fourth review found: a copy whose every file was copied, read back
+// against its hash and unchanged in the install, and which only src/cdb.mjs
+// could not load - a build whose data.cdb is in a shape the bench does not
+// read yet, which is what a patch day brings - was said to have failed a
+// check and to be moved aside or removed, and once the install moved on no
+// run named it. That check is of the bench's reader, not of the copy. Steam
+// queueing an update as well is planted as in the group above.
+group('tools/custody.mjs: a copy only src/cdb.mjs cannot load - Steam\'s state moving too, or not - is said to be kept and never deleted, by the run that made it, by the next run of its build and, once the install moves on, in a note, and is never told to take its name');
+if (on) try {
+  const fsx = await import('node:fs');
+  const { isGameDir } = await import('../src/lib/game.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-unloaded-'));
+  const sha = (p) => submitHash('sha256').update(readFileSync(p)).digest('hex');
+  try {
+    // An install whose data.cdb src/cdb.mjs cannot read.
+    const fill = (game, cdb = 'not the CastleDB') => {
+      writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', cdb]]));
+      writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+      return game;
+    };
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const is = (at) => `${at} is a copy of build 26790459 (manifest 6270502200469543451) `;
+    const record = (at) => (existsSync(join(at, 'custody.json')) ? JSON.parse(readFileSync(join(at, 'custody.json'), 'utf8')) : null);
+    const notes = (r) => r.stderr.split(/\r?\n/).filter((l) => l.startsWith('custody: note: ')).sort();
+    const CDB = 'src/cdb.mjs cannot load the copy: ';
+    const said = (at, why, moved) => `${is(at)}whose files passed every check - its custody.json says so, and every file it lists is there at its size - but which src/cdb.mjs `
+      + `cannot load (${why})${moved ? `, and ${moved}` : ''}. Each file was read back against its hash and was unchanged in the install while it was copied: it holds build `
+      + '26790459 as Steam had installed it, perhaps in a shape the bench does not read yet. Keep it, and never delete it: it keeps its .partial name only because FAREVER_DIR '
+      + 'on it fails until the bench reads build 26790459';
+    const fresh = '; a fresh copy of this build fails the same check until then, and can be made once it is moved aside.\n';
+    const kept = 'Keep it, and never delete it: it keeps the .partial name only because FAREVER_DIR on it fails until the bench reads build 26790459. ';
+
+    const steam = join(dir, 'Steam');
+    const game = fill(steamFixture(steam).game);
+    const before = treeState(game);
+    const to = join(dir, 'custody');
+    const at = join(to, `${name}.partial`);
+    const made = toolRun('custody.mjs', ['--game', game, '--to', to]);
+    const rec = record(at);
+    const why = rec?.problems.length === 1 && rec.problems[0].startsWith(CDB) ? rec.problems[0].slice(CDB.length) : null;
+    ok('premise: only src/cdb.mjs failed - every file copied, read back and recorded as the install holds it, isGameDir takes the folder, the install untouched',
+      why !== null && rec.list.length === 5 && rec.list.every((e) => sha(join(at, e.path)) === e.sha256 && sha(join(game, e.path)) === e.sha256) && isGameDir(at)
+        && treeState(game) === before, `${made.status}: ${made.stderr} ${JSON.stringify(rec?.problems)}`);
+    ok('the run that made it keeps .partial and says its files failed no check, and to keep it and never delete it - not to remove it, nor to rename it', made.status === 1
+      && made.stderr.includes(`custody: ${at} was written, and 1 check(s) failed - it keeps the .partial name`) && made.stderr.includes(`  - ${CDB}${why}\n`)
+      && made.stderr.includes('  It failed no check of its files: each file was read back against its hash and was unchanged in the install while it was copied, so it holds '
+        + `build 26790459 as Steam had installed it, perhaps in a shape the bench does not read yet. ${kept}Each custody run that reads --to says so too.\n`)
+      && !/remove it|rename it/.test(made.stderr) && readdirSync(to).join() === `${name}.partial`, made.stderr);
+    const held = treeState(to);
+    const again = [toolRun('custody.mjs', ['--game', game, '--to', to]), toolRun('custody.mjs', ['--game', game, '--to', to, '--dry-run'])];
+    ok('the next run of its build, dry run or not, says so too - in its refusal and in no note as well - and that a fresh copy fails the same check until the bench reads it; not that it failed a check, nor to remove or rename it; and writes nothing',
+      again.every((r) => r.status === 1 && r.stderr.includes(`custody: ${said(at, why)}${fresh}`) && !r.stderr.includes('custody: note: ')
+        && !/remove it|rename it|failed a check|never finished/.test(r.stderr)) && treeState(to) === held, again.map((r) => r.stderr).join(' | '));
+
+    // As well, Steam queues build 26800000 as the copy is read back.
+    const steam2 = join(dir, 'Steam2');
+    const game2 = fill(steamFixture(steam2).game);
+    const acf = join(steam2, 'steamapps', 'appmanifest_3672400.acf');
+    const queue = join(dir, 'queue.cjs');
+    writeFileSync(queue, [
+      "const fs = require('node:fs');",
+      `const acf = ${JSON.stringify(acf)};`,
+      'const real = fs.openSync;',
+      'let queued = false;',
+      'fs.openSync = (path, flags, ...rest) => {',
+      "  if (!queued && String(path).includes('.partial') && (flags ?? 'r') === 'r') {",
+      '    queued = true;',
+      "    fs.writeFileSync(acf, fs.readFileSync(acf, 'utf8').replace(/(\"TargetBuildID\"\\s+)\"\\d+\"/, '$1\"26800000\"'));",
+      '  }',
+      '  return real(path, flags, ...rest);',
+      '};',
+      "require('node:module').syncBuiltinESMExports();",
+      '',
+    ].join('\n'));
+    const to2 = join(dir, 'custody2');
+    const at2 = join(to2, `${name}.partial`);
+    const made2 = toolRun('custody.mjs', ['--game', game2, '--to', to2], {}, ['--require', queue]);
+    const problem = "Steam's state moved during the copy: build 26790459, manifest 6270502200469543451, Steam's target build is 26800000, the installed one 26790459";
+    ok('with Steam queueing an update too, the run that made it lists both, says its files failed no check and to keep it, and that once Steam is done each run says so',
+      made2.status === 1 && JSON.stringify(record(at2)?.problems) === JSON.stringify([`${CDB}${why}`, problem])
+        && made2.stderr.includes(`custody: ${at2} was written, and 2 check(s) failed - it keeps the .partial name`) && made2.stderr.includes('  It failed no check of its files: ')
+        && made2.stderr.includes(`${kept}Once Steam is done, each custody run that reads --to says so too.\n`) && !/remove it|rename it/.test(made2.stderr), made2.stderr);
+    writeFileSync(acf, readFileSync(acf, 'utf8').replace(/("TargetBuildID"\s+)"\d+"/, '$1"26790459"'));
+    const again2 = toolRun('custody.mjs', ['--game', game2, '--to', to2, '--dry-run']);
+    ok('...and, the update called off, the next run of its build names both and says to keep it', again2.status === 1 && again2.stderr.includes(`custody: ${said(at2, why, problem)}${fresh}`)
+      && !/remove it|rename it|failed a check/.test(again2.stderr), again2.stderr);
+
+    // Beside the first, a copy of it under another day with a listed file
+    // cut after its checks. Then the install moves on to build 26954612,
+    // which src/cdb.mjs reads.
+    const changed = join(to, '26790459_2026-11-19_manifest-6270502200469543451.partial');
+    fsx.cpSync(at, changed, { recursive: true });
+    writeFileSync(join(changed, 'custody.json'), JSON.stringify({ ...record(at), date: '2026-11-19' }));
+    writeFileSync(join(changed, 'res.pak'), 'cut');
+    fill(steamFixture(steam, { buildid: '26954612', manifest: '1111111111111111111' }).game, '{"sheets":[]}');
+    const folders = [at, changed];
+    const was = folders.map(treeState);
+    const dry = toolRun('custody.mjs', ['--game', game, '--to', to, '--dry-run']);
+    const run = toolRun('custody.mjs', ['--game', game, '--to', to]);
+    const expected = [
+      `custody: note: ${said(at, why)}.`,
+      `custody: note: ${is(changed)}that finished and passed every check of its files - its custody.json says so - but res.pak is no longer as recorded `
+        + `(3 bytes, recorded ${rec?.list.find((e) => e.path === 'res.pak')?.size}): it was changed after. Look at it before anything else.`,
+    ].sort();
+    const noted = (r) => JSON.stringify(notes(r)) === JSON.stringify(expected) && !/remove it|rename it|failed a check/.test(r.stderr);
+    ok('once the install has moved on, the next build\'s dry run names it in a note, to be kept - and the copy of it changed after its checks - and nothing else',
+      dry.status === 0 && noted(dry), `${dry.status}: ${dry.stderr}`);
+    ok('...and so does the run that copies the next build; no .partial is changed or renamed', run.status === 0
+      && run.stdout.includes(`${join(to, '26954612_2026-11-20_manifest-1111111111111111111')} holds build 26954612`) && noted(run) && folders.every((f, i) => treeState(f) === was[i]),
+      `${run.status}: ${run.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a third review found: a rename that meets a folder made meanwhile
+// leaves that folder beside a whole <name>.partial. A note told the .partial
+// to take the name by hand - which a shell's mv does by putting the copy
+// inside the folder - and the run of its own build, refused because the
+// folder exists, never named the .partial at all. The leftovers are made as
+// in the rename group: the first rename of the .partial makes the folder and
+// is refused.
+group('tools/custody.mjs: a whole .partial beside a folder that already has a name of its build is named with that folder, to look at both before renaming either - by the run of its own build, refused for that folder, and in a note for the next build - and never told to take the name');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-beside-'));
+  try {
+    const fill = (game) => {
+      writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+      writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+      return game;
+    };
+    const game = fill(steamFixture(join(dir, 'Steam')).game);
+    const next = fill(steamFixture(join(dir, 'Next'), { buildid: '26954612', manifest: '1111111111111111111' }).game);
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const appears = join(dir, 'appears.cjs');
+    writeFileSync(appears, [
+      "const fs = require('node:fs');",
+      'const real = fs.renameSync;',
+      'fs.renameSync = (from, to) => {',
+      "  if (!String(from).endsWith('.partial')) return real(from, to);",
+      '  if (!fs.existsSync(to)) fs.mkdirSync(to);',
+      "  throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM', syscall: 'rename' });",
+      '};',
+      "require('node:module').syncBuiltinESMExports();",
+      '',
+    ].join('\n'));
+    const to = join(dir, 'custody');
+    const at = join(to, `${name}.partial`);
+    const left = toolRun('custody.mjs', ['--game', game, '--to', to], {}, ['--require', appears]);
+    ok('premise: the leftovers - the folder that appeared, empty, beside a whole .partial', left.status === 1 && /appeared while the copy was made/.test(left.stderr)
+      && readdirSync(join(to, name)).length === 0 && JSON.parse(readFileSync(join(at, 'custody.json'), 'utf8')).problems.length === 0, `${left.status}: ${left.stderr}`);
+    const said = (p, folders) => `custody: note: ${p} is a copy of build 26790459 (manifest 6270502200469543451) that is whole and passed every check - its custody.json says so, `
+      + `and every file it lists is there at its size - but never took its name, and build 26790459 already has a folder beside it, ${folders}: look at both before renaming either.`;
+    const notes = (r) => r.stderr.split(/\r?\n/).filter((l) => l.startsWith('custody: note: '));
+    const kept = treeState(to);
+    const own = [toolRun('custody.mjs', ['--game', game, '--to', to]), toolRun('custody.mjs', ['--game', game, '--to', to, '--dry-run'])];
+    ok('the run of its build, dry run or not, refused because the folder exists, names the .partial with that folder - not told to take the name - and writes nothing',
+      own.every((r) => r.status === 1 && JSON.stringify(notes(r)) === JSON.stringify([said(at, join(to, name))])
+        && r.stderr.includes(`custody: ${join(to, name)} exists - custody never writes into or over a folder`) && !/rename it|remove it/.test(r.stderr)) && treeState(to) === kept,
+      own.map((r) => r.stderr).join(' | '));
+    const nextDry = toolRun('custody.mjs', ['--game', next, '--to', to, '--dry-run']);
+    ok('...and the next build\'s dry run names it the same way, in a note', nextDry.status === 0 && JSON.stringify(notes(nextDry)) === JSON.stringify([said(at, join(to, name))])
+      && !/rename it/.test(nextDry.stderr), nextDry.stderr);
+
+    // The same build held under another day: renaming the .partial would
+    // make it twice.
+    const held = join(dir, 'held');
+    const heldAt = join(held, `${name}.partial`);
+    const other = join(held, '26790459_2026-11-21_manifest-6270502200469543451');
+    fsx.cpSync(at, heldAt, { recursive: true });
+    mkdirSync(other);
+    const heldRun = toolRun('custody.mjs', ['--game', game, '--to', held]);
+    const heldNext = toolRun('custody.mjs', ['--game', next, '--to', held, '--dry-run']);
+    ok('beside the same build held under another day, the run of its build - refused as held - and the next build\'s dry run name both, and neither says to rename it',
+      heldRun.status === 1 && JSON.stringify(notes(heldRun)) === JSON.stringify([said(heldAt, other)])
+        && heldRun.stderr.includes(`custody: build 26790459 (manifest 6270502200469543451) is already held in ${other}`) && heldNext.status === 0
+        && JSON.stringify(notes(heldNext)) === JSON.stringify([said(heldAt, other)]) && ![heldRun, heldNext].some((r) => /rename it/.test(r.stderr)),
+      `${heldRun.stderr} | ${heldNext.stderr}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -31274,16 +32080,142 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// What a third review found: a --to that names a file passed the check that
+// it exists, and custody stopped on node's own error when it read the folder
+// - a stack trace, not a sentence. One under a file did the same when the
+// copy began, and its dry run said it would copy there.
+group('tools/custody.mjs: a --to that is a file, or lies under one, is refused with exit 2 and a sentence - run and dry run alike - and the file is left as it was');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-file-'));
+  try {
+    const { game } = steamFixture(join(dir, 'Steam'));
+    writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+    writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+    writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+    const file = join(dir, 'custody');
+    writeFileSync(file, 'a file, not a folder\n');
+    const under = join(file, 'builds');
+    const custody = (to, ...args) => toolRun('custody.mjs', ['--game', game, '--to', to, ...args]);
+    const named = [custody(file), custody(file, '--dry-run')];
+    const below = [custody(under), custody(under, '--dry-run')];
+    ok('a --to that is a file: exit 2 and one line that says so, nothing else - run and dry run alike', named.every((r) => r.status === 2
+      && r.stderr === `custody: --to ${file} is a file, not a folder\n` && r.stdout === ''), named.map((r) => `${r.status}: ${r.stdout} ${r.stderr}`).join(' | '));
+    ok('...and one under a file: exit 2, the file named; the file is as it was, and nothing was made beside it', below.every((r) => r.status === 2
+      && r.stderr === `custody: --to ${under} lies under ${file}, a file, not a folder\n` && r.stdout === '')
+      && readFileSync(file, 'utf8') === 'a file, not a folder\n' && JSON.stringify(readdirSync(dir).sort()) === JSON.stringify(['Steam', 'custody']),
+      below.map((r) => `${r.status}: ${r.stdout} ${r.stderr}`).join(' | '));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a fourth review found beside it: a --to that is a junction to a folder
+// since removed - a custody folder linked to a disk that is unplugged - or
+// lies under one, or is on a drive that is not there, passed the walk up to
+// the first part that is there, since that walk followed links. Its dry run
+// said it would copy, and the run stopped on node's own error making the
+// folder. The drive is the first letter from Z: down this machine does not
+// have; off Windows every path is on a root that is there, and that case is
+// not run.
+group('tools/custody.mjs: a --to that is, or lies under, a link to what is not there, or is on a drive that is not there, is refused with exit 2 and a sentence - run and dry run alike - and nothing is made; a link to a folder that is there is taken');
+if (on) try {
+  const fsx = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-link-'));
+  try {
+    const { game } = steamFixture(join(dir, 'Steam'));
+    writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+    writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+    writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const both = (to) => [toolRun('custody.mjs', ['--game', game, '--to', to]), toolRun('custody.mjs', ['--game', game, '--to', to, '--dry-run'])];
+    const shown = (runs) => runs.map((r) => `${r.status}: ${r.stdout} ${r.stderr}`).join(' | ');
+    // A junction made to a folder, and the folder then removed.
+    const gone = join(dir, 'gone');
+    const link = join(dir, 'to-gone');
+    mkdirSync(gone);
+    fsx.symlinkSync(gone, link, 'junction');
+    rmSync(gone, { recursive: true });
+    const names = (r, re) => {
+      const m = r.status === 2 && r.stdout === '' ? r.stderr.match(re) : null;
+      return m !== null && resolve(m[1]) === gone;
+    };
+    const isLink = both(link);
+    ok('a --to that is a junction to a folder since removed: exit 2 and one line naming the link and the folder it points to - run and dry run alike',
+      isLink.every((r) => names(r, new RegExp(`^custody: --to ${esc(link)} is a link to (.+), which is not there\\n$`))), shown(isLink));
+    const under = join(link, 'builds');
+    const isUnder = both(under);
+    ok('...and one under it: exit 2, the link named; the removed folder is not made again, and nothing is made beside the link',
+      isUnder.every((r) => names(r, new RegExp(`^custody: --to ${esc(under)} lies under ${esc(link)}, a link to (.+), which is not there\\n$`))) && !existsSync(gone)
+        && JSON.stringify(readdirSync(dir).sort()) === JSON.stringify(['Steam', 'to-gone']), shown(isUnder));
+    const drive = process.platform === 'win32' ? [...'ZYXWVUTSRQPONMLKJIHG'].find((l) => !existsSync(`${l}:\\`)) : null;
+    const onDrive = drive ? both(`${drive}:\\custody`) : [];
+    ok('a --to on a drive that is not there: exit 2 and one line naming the drive - run and dry run alike', (process.platform !== 'win32' || onDrive.length === 2)
+      && onDrive.every((r) => r.status === 2 && r.stdout === '' && r.stderr === `custody: --to ${drive}:\\custody is on ${drive}:\\, which is not there\n`), `${drive}: ${shown(onDrive)}`);
+    // A junction to a folder that is there.
+    const there = join(dir, 'there');
+    const live = join(dir, 'to-there');
+    mkdirSync(there);
+    fsx.symlinkSync(there, live, 'junction');
+    const through = toolRun('custody.mjs', ['--game', game, '--to', live]);
+    ok('a --to that is a junction to a folder that is there is taken, and the copy lands in that folder', through.status === 0
+      && existsSync(join(there, name, 'custody.json')), `${through.status}: ${through.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // tools/lanes.mjs makes the working copies patch work is done in, and checks
-// a merged copy for conflict markers.
+// a merged copy for conflict markers. The lanes groups make their own
+// repositories. Every git they start - their own (laneGit), and the tool's
+// clone, status and ls-files (laneTool) - reads no global or system config,
+// nor git's default global ignore and attributes files (git/ignore and
+// git/attributes under XDG_CONFIG_HOME, else ~/.config) or the system
+// attributes file, and their own runs with signing and hooks off over a
+// repository's too: a machine that signs every commit, runs a hook on a
+// commit or a checkout, ignores files everywhere or checks text out with CRLF
+// must not decide whether they pass. XDG_CONFIG_HOME names a folder that is
+// not there.
+function laneConfig() {
+  return { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1', XDG_CONFIG_HOME: join(tmpdir(), `bench-lanes-${process.pid}-no-config`) };
+}
+function laneGit(cwd, ...args) {
+  return spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', '-c', 'core.autocrlf=false',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', ...args], { cwd, encoding: 'utf8', env: { ...process.env, ...laneConfig() } });
+}
+function laneTool(args, env = {}) { return toolRun('lanes.mjs', args, { ...env, ...laneConfig() }); }
+
 group('tools/lanes.mjs: clone copies the objects and the two machine-local files a copy needs, and markers finds every conflict line in what git tracks');
 if (on) try {
   const fsx = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-'));
-  const git = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', '-c', 'core.autocrlf=false', ...args],
-    { cwd, encoding: 'utf8' });
+  const git = laneGit;
   try {
     ok('premise: git runs on this machine', git(dir, '--version').status === 0);
+    // The machine's config, stood in for by a repository's own: it signs
+    // every commit with a gpg that is not there, and its pre-commit hook says
+    // no. git on its own cannot commit in it; the groups' git can.
+    const hostile = join(dir, 'hostile');
+    mkdirSync(join(hostile, 'hooks'), { recursive: true });
+    writeFileSync(join(hostile, 'hooks', 'pre-commit'), '#!/bin/sh\necho the hook said no >&2\nexit 1\n', { mode: 0o755 });
+    git(hostile, 'init', '-q');
+    const slashed = (p) => p.split('\\').join('/');
+    for (const [k, v] of [['commit.gpgsign', 'true'], ['gpg.format', 'openpgp'], ['gpg.program', slashed(join(dir, 'no-such-gpg'))],
+      ['core.hooksPath', slashed(join(hostile, 'hooks'))]]) {
+      git(hostile, 'config', k, v);
+    }
+    writeFileSync(join(hostile, 'f.txt'), 'f\n');
+    git(hostile, 'add', 'f.txt');
+    const alone = (...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', ...args], { cwd: hostile, encoding: 'utf8' });
+    const signs = alone('-c', 'core.hooksPath=', 'commit', '-q', '-m', 'signed');
+    const hooked = alone('-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'hooked');
+    ok('premise: git on its own cannot commit there - the signature cannot be made, and the hook says no', signs.status !== 0 && /gpg/i.test(signs.stderr)
+      && hooked.status !== 0 && /the hook said no/.test(hooked.stderr), `${signs.status} ${signs.stderr} | ${hooked.status} ${hooked.stderr}`);
+    const ours = git(hostile, 'commit', '-q', '-m', 'ours');
+    const who = git(hostile, 'log', '-1', '--format=%an <%ae> %G?').stdout.trim();
+    ok('the lanes groups\' git commits there all the same, unsigned and by the fixed name - the machine\'s signing and hooks do not decide whether a group passes',
+      ours.status === 0 && who === 'lanes <lanes@example.invalid> N', `${ours.status} ${ours.stderr} | ${who}`);
     const src = join(dir, 'source');
     mkdirSync(join(src, '.cache'), { recursive: true });
     const { game } = steamFixture(join(dir, 'Steam'));
@@ -31297,7 +32229,7 @@ if (on) try {
     const committed = git(src, 'commit', '-q', '-m', 'base');
     writeFileSync(join(src, 'a.mjs'), 'export const a = 2; // not committed\n');
     const lane = join(dir, 'lane');
-    const c = toolRun('lanes.mjs', ['clone', src, lane], { FAREVER_DIR: '' });
+    const c = laneTool(['clone', src, lane], { FAREVER_DIR: '' });
     ok('clone holds the source\'s last commit, not what is uncommitted in it, and says so', committed.status === 0 && c.status === 0
       && readFileSync(join(lane, 'a.mjs'), 'utf8').replace(/\r\n/g, '\n') === 'export const a = 1;\n' && /1 uncommitted path/.test(c.stdout),
       `${c.status}: ${c.stdout} ${c.stderr}`);
@@ -31316,25 +32248,161 @@ if (on) try {
       `${objects.length} objects`);
     const otherGame = steamFixture(join(dir, 'Steam2')).game;
     const lane2 = join(dir, 'lane2');
-    const c2 = toolRun('lanes.mjs', ['clone', src, lane2, '--game', otherGame], { FAREVER_DIR: '' });
-    const full = toolRun('lanes.mjs', ['clone', src, lane]);
-    const notRepo = toolRun('lanes.mjs', ['clone', join(dir, 'Steam'), join(dir, 'lane3')]);
+    const c2 = laneTool(['clone', src, lane2, '--game', otherGame], { FAREVER_DIR: '' });
+    const full = laneTool(['clone', src, lane]);
+    const notRepo = laneTool(['clone', join(dir, 'Steam'), join(dir, 'lane3')]);
     ok('--game names the install written instead; a folder that is not empty, or a source that is no work tree, is refused', c2.status === 0
       && readFileSync(join(lane2, '.cache', 'game-path.txt'), 'utf8') === `${otherGame}\n` && full.status === 1 && /is not empty/.test(full.stderr)
       && notRepo.status === 1 && /not a git work tree/.test(notRepo.stderr) && !existsSync(join(dir, 'lane3')), `${c2.stderr} | ${full.stderr} | ${notRepo.stderr}`);
 
-    const clean = toolRun('lanes.mjs', ['markers', lane]);
+    const clean = laneTool(['markers', lane]);
     ok('markers: a clean copy passes, and a heading underlined with three = is no marker', clean.status === 0
       && /no conflict marker in the 3 text files/.test(clean.stdout), clean.stdout + clean.stderr);
     writeFileSync(join(lane, 'a.mjs'), ['<<<<<<< ours', 'export const a = 1;', '||||||| base', 'export const a = 0;', '=======', 'export const a = 3;', '>>>>>>> theirs', ''].join('\r\n'));
     writeFileSync(join(lane, '.cache', 'ignored.mjs'), '<<<<<<< ours\n=======\n>>>>>>> theirs\n');
-    const marked = toolRun('lanes.mjs', ['markers', lane]);
+    const marked = laneTool(['markers', lane]);
     ok('...every marker line of a tracked file, CRLF or LF, by path and line, exit 1 - and a file git ignores is not read', marked.status === 1
       && JSON.stringify(marked.stdout.trim().split(/\r?\n/)) === JSON.stringify(['a.mjs:1: <<<<<<< ours', 'a.mjs:3: ||||||| base', 'a.mjs:5: =======', 'a.mjs:7: >>>>>>> theirs'])
       && /4 conflict marker line\(s\) in 1 file/.test(marked.stderr), marked.stdout + marked.stderr);
-    const noGit = toolRun('lanes.mjs', ['markers', join(dir, 'Steam')]);
+    const noGit = laneTool(['markers', join(dir, 'Steam')]);
     ok('...and a folder that is no git work tree is exit 2', noGit.status === 2, `${noGit.status} ${noGit.stderr}`);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a review of the lanes groups found: only their own git was kept from
+// the machine's config, so a machine's post-checkout hook failed the tool's
+// clone, and its excludes file could hide a new file from markers. The
+// machine's config is stood in for by a file git is pointed at as both the
+// global and the system one (GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM, which
+// git reads from 2.32 on): its hooks say no on a commit and on a checkout,
+// it signs every commit with a gpg that is not there, and it ignores every
+// .mjs. Set for this block only, and put back as it was.
+group('tools/lanes.mjs: no git the lanes groups start - their own, or the tool\'s clone, status and ls-files - reads the machine\'s global or system config: its hooks, signing and excludes file decide nothing');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-config-'));
+  const was = { GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM };
+  try {
+    const slashed = (p) => p.split('\\').join('/');
+    mkdirSync(join(dir, 'hooks'));
+    for (const hook of ['pre-commit', 'post-checkout']) {
+      writeFileSync(join(dir, 'hooks', hook), `#!/bin/sh\necho the machine ${hook} hook said no >&2\nexit 1\n`, { mode: 0o755 });
+    }
+    writeFileSync(join(dir, 'ignore'), '*.mjs\n');
+    const machine = join(dir, 'machine.gitconfig');
+    writeFileSync(machine, ['[core]', `\thooksPath = ${slashed(join(dir, 'hooks'))}`, `\texcludesFile = ${slashed(join(dir, 'ignore'))}`,
+      '[commit]', '\tgpgsign = true', '[gpg]', '\tformat = openpgp', `\tprogram = ${slashed(join(dir, 'no-such-gpg'))}`, ''].join('\n'));
+    process.env.GIT_CONFIG_GLOBAL = machine;
+    process.env.GIT_CONFIG_SYSTEM = machine;
+    const plain = join(dir, 'plain');
+    mkdirSync(plain);
+    writeFileSync(join(plain, 'a.mjs'), 'export const a = 1;\n');
+    const asMachine = (...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', ...args], { cwd: plain, encoding: 'utf8' });
+    asMachine('init', '-q');
+    const hidden = asMachine('check-ignore', '-q', 'a.mjs');
+    const refused = asMachine('commit', '-q', '--allow-empty', '-m', 'x');
+    ok('premise: git as the machine has it ignores a.mjs and cannot commit', hidden.status === 0 && refused.status !== 0
+      && /hook said no|gpg/i.test(refused.stderr), `${hidden.status} | ${refused.status} ${refused.stderr}`);
+    const src = join(dir, 'source');
+    mkdirSync(src);
+    writeFileSync(join(src, 'a.mjs'), 'export const a = 1;\n');
+    laneGit(src, 'init', '-q');
+    laneGit(src, 'add', '-A');
+    const made = laneGit(src, 'commit', '-q', '-m', 'base');
+    const tracked = laneGit(src, 'ls-files').stdout.trim();
+    ok('the groups\' own git takes a.mjs in and commits it', made.status === 0 && tracked === 'a.mjs', `${made.status} ${made.stderr} | ${tracked}`);
+    const machineClone = toolRun('lanes.mjs', ['clone', src, join(dir, 'machine-lane')], { FAREVER_DIR: '' });
+    const lane = join(dir, 'lane');
+    const cloned = laneTool(['clone', src, lane], { FAREVER_DIR: '' });
+    if (existsSync(lane)) writeFileSync(join(lane, 'new.mjs'), '<<<<<<< ours\nexport const a = 1;\n=======\nexport const a = 2;\n>>>>>>> theirs\n');
+    const machineMarkers = toolRun('lanes.mjs', ['markers', lane]);
+    const markers = laneTool(['markers', lane]);
+    ok('premise: the tool, run with git as the machine has it, fails its clone on the checkout hook, and its markers never reads a new .mjs',
+      machineClone.status === 1 && /post-checkout hook said no/.test(machineClone.stderr) && machineMarkers.status === 0,
+      `${machineClone.status} ${machineClone.stderr} | ${machineMarkers.status} ${machineMarkers.stdout}`);
+    ok('the groups\' runs of the tool clone, and markers finds each marker line of the new .mjs', cloned.status === 0
+      && readFileSync(join(lane, 'a.mjs'), 'utf8') === 'export const a = 1;\n' && markers.status === 1
+      && JSON.stringify(markers.stdout.trim().split(/\r?\n/)) === JSON.stringify(['new.mjs:1: <<<<<<< ours', 'new.mjs:3: =======', 'new.mjs:5: >>>>>>> theirs']),
+      `${cloned.status} ${cloned.stderr} | ${markers.status} ${markers.stdout} ${markers.stderr}`);
+  } finally {
+    for (const [k, v] of Object.entries(was)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a fourth review found: kept from the machine's config files, the
+// lanes groups' git still read git's default global ignore and attributes
+// files - git/ignore and git/attributes under XDG_CONFIG_HOME, else under
+// ~/.config, which no config file need name - and the system attributes file
+// (Git for Windows ships one that gives *.doc and *.pdf a diff driver). A
+// machine that ignored every .mjs there failed seven lanes assertions, and
+// one that checked text out with CRLF failed one. The machine is stood in for
+// by a folder XDG_CONFIG_HOME names, with empty global and system config
+// files, so nothing names an ignore or attributes file; set for this block
+// only, and put back as it was.
+group('tools/lanes.mjs: no git the lanes groups start - their own, or the tool\'s clone, status and ls-files - reads git\'s default global ignore or attributes file, or the system attributes file: the machine\'s ignores and line endings decide nothing');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-xdg-'));
+  const was = { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM };
+  try {
+    const xdg = join(dir, 'xdg');
+    mkdirSync(join(xdg, 'git'), { recursive: true });
+    writeFileSync(join(xdg, 'git', 'ignore'), '*.mjs\n');
+    writeFileSync(join(xdg, 'git', 'attributes'), '* text eol=crlf\n');
+    const empty = join(dir, 'empty.gitconfig');
+    writeFileSync(empty, '');
+    process.env.XDG_CONFIG_HOME = xdg;
+    process.env.GIT_CONFIG_GLOBAL = empty;
+    process.env.GIT_CONFIG_SYSTEM = empty;
+    const src = join(dir, 'source');
+    mkdirSync(src);
+    writeFileSync(join(src, 'a.mjs'), 'export const a = 1;\n');
+    const asMachine = (...args) => spawnSync('git', args, { cwd: src, encoding: 'utf8' });
+    asMachine('init', '-q');
+    const hidden = asMachine('check-ignore', '-q', 'a.mjs');
+    const eol = asMachine('check-attr', 'eol', '--', 'a.mjs').stdout.trim();
+    ok('premise: git as the machine has it ignores a.mjs and gives it eol crlf', hidden.status === 0 && eol === 'a.mjs: eol: crlf', `${hidden.status} | ${eol}`);
+    laneGit(src, 'add', '-A');
+    const made = laneGit(src, 'commit', '-q', '-m', 'base');
+    const tracked = laneGit(src, 'ls-files').stdout.trim();
+    const attrs = laneGit(src, 'check-attr', '-a', '--', 'a.mjs', 'x.doc', 'x.pdf', 'x.txt');
+    ok('the groups\' own git takes a.mjs in and commits it, and gives no path an attribute - neither the machine\'s nor the system\'s', made.status === 0 && tracked === 'a.mjs'
+      && attrs.status === 0 && attrs.stdout === '', `${made.status} ${made.stderr} | ${tracked} | ${attrs.stdout}`);
+    // The tool's source is committed by git as the machine has it, a.mjs
+    // added past its ignore, so the tool's runs are told apart from the
+    // groups' own git.
+    const toolSrc = join(dir, 'tool-source');
+    mkdirSync(toolSrc);
+    writeFileSync(join(toolSrc, 'a.mjs'), 'export const a = 1;\n');
+    const inToolSrc = (...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', ...args], { cwd: toolSrc, encoding: 'utf8' });
+    inToolSrc('init', '-q');
+    inToolSrc('add', '-f', 'a.mjs');
+    const toolMade = inToolSrc('commit', '-q', '-m', 'base');
+    const machineLane = join(dir, 'machine-lane');
+    const machineClone = toolRun('lanes.mjs', ['clone', toolSrc, machineLane], { FAREVER_DIR: '' });
+    const lane = join(dir, 'lane');
+    const cloned = laneTool(['clone', toolSrc, lane], { FAREVER_DIR: '' });
+    for (const l of [machineLane, lane]) {
+      if (existsSync(l)) writeFileSync(join(l, 'new.mjs'), '<<<<<<< ours\nexport const a = 1;\n=======\nexport const a = 2;\n>>>>>>> theirs\n');
+    }
+    const machineMarkers = toolRun('lanes.mjs', ['markers', machineLane]);
+    const markers = laneTool(['markers', lane]);
+    ok('premise: the tool, run with git as the machine has it, checks a.mjs out with CRLF, and its markers never reads a new .mjs', toolMade.status === 0 && machineClone.status === 0
+      && existsSync(join(machineLane, 'a.mjs')) && readFileSync(join(machineLane, 'a.mjs'), 'utf8') === 'export const a = 1;\r\n' && machineMarkers.status === 0,
+      `${toolMade.status} ${toolMade.stderr} | ${machineClone.status} ${machineClone.stderr} | ${machineMarkers.status} ${machineMarkers.stdout}`);
+    ok('the groups\' runs of the tool clone a.mjs as it was committed, and markers finds each marker line of the new .mjs', cloned.status === 0
+      && readFileSync(join(lane, 'a.mjs'), 'utf8') === 'export const a = 1;\n' && markers.status === 1
+      && JSON.stringify(markers.stdout.trim().split(/\r?\n/)) === JSON.stringify(['new.mjs:1: <<<<<<< ours', 'new.mjs:3: =======', 'new.mjs:5: >>>>>>> theirs']),
+      `${cloned.status} ${cloned.stderr} | ${markers.status} ${markers.stdout} ${markers.stderr}`);
+  } finally {
+    for (const [k, v] of Object.entries(was)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 } catch (e) { crashed(e); }
@@ -31348,8 +32416,7 @@ group('tools/lanes.mjs: markers reads each path of an unresolved merge once, and
 if (on) try {
   const fsx = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-review-'));
-  const git = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', '-c', 'core.autocrlf=false', ...args],
-    { cwd, encoding: 'utf8' });
+  const git = laneGit;
   try {
     ok('premise: git runs on this machine', git(dir, '--version').status === 0);
     // An unresolved diff3 merge: the file stands three times in the index.
@@ -31373,7 +32440,7 @@ if (on) try {
     writeFileSync(join(m, 'new.mjs'), '<<<<<<< ours\nexport const a = 1;\n=======\nexport const a = 2;\n>>>>>>> theirs\n');
     mkdirSync(join(m, 'ignored'));
     writeFileSync(join(m, 'ignored', 'scratch.mjs'), '<<<<<<< ours\n=======\n>>>>>>> theirs\n');
-    const marked = toolRun('lanes.mjs', ['markers', m]);
+    const marked = laneTool(['markers', m]);
     const at = (name) => marked.stdout.split(/\r?\n/).filter((l) => l.startsWith(`${name}:`)).map((l) => l.split(':')[1]).join();
     ok('markers: each marker line of an unmerged path once, and a new file git would take in is read - an ignored one is not', marked.status === 1
       && at('f.txt') === '2,4,6,8' && at('new.mjs') === '1,3,5' && !marked.stdout.includes('scratch.mjs')
@@ -31391,7 +32458,7 @@ if (on) try {
     git(outer, 'init', '-q');
     writeFileSync(join(outer, '.gitignore'), 'lanes/\n*.mjs\n');
     const { root, game } = steamFixture(join(dir, 'Steam'));
-    const clone = (to) => toolRun('lanes.mjs', ['clone', src, to], { FAREVER_DIR: '' });
+    const clone = (to) => laneTool(['clone', src, to], { FAREVER_DIR: '' });
     const inTree = clone(join(outer, 'work', 'lane'));
     const inSource = clone(join(src, 'lane'));
     const inGame = clone(join(game, 'lane'));
@@ -31953,6 +33020,7 @@ if (on) await (async () => { try {
 group('tools/capture-archive.mjs: a session\'s captures copied into <date>_build-<buildid>/ with their sha256s and the Steam state, the install untouched, an unchanged file linked rather than copied again, never inside a repository');
 if (on) try {
   const fsx = await import('node:fs');
+  const { basename } = await import('node:path');
   const dir = mkdtempSync(join(tmpdir(), 'bench-archive-'));
   const sha = (p) => submitHash('sha256').update(readFileSync(p)).digest('hex');
   try {
@@ -31969,17 +33037,37 @@ if (on) try {
     const before = treeState(game);
     const to = join(dir, 'archive');
     const archive = (...args) => toolRun('capture-archive.mjs', ['--game', game, '--to', to, ...args]);
-    const now = new Date();
     const p2 = (n) => String(n).padStart(2, '0');
-    const day = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}`;
+    const today = () => {
+      const now = new Date();
+      return `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}`;
+    };
+    // A run, and the folder it wrote, as the tool's own "->" line names it:
+    // the tool dates the folder when it runs, and a run across midnight is a
+    // day on from a date taken before it. What the folder may be named is
+    // the first of <day>_build-26790459, _2, _3 ... not yet in --to, for the
+    // day the test saw before the run or the day after.
+    const archived = () => {
+      const made = existsSync(to) ? readdirSync(to) : [];
+      const firstFree = (day) => {
+        let name = `${day}_build-26790459`;
+        for (let k = 2; made.includes(name); k++) name = `${day}_build-26790459_${k}`;
+        return join(to, name);
+      };
+      const dayBefore = today();
+      const r = archive();
+      const line = /^ +-> (.+)$/m.exec(r.stdout);
+      return { r, target: line ? line[1].trim() : join(to, 'no "->" line in the output'), may: [firstFree(dayBefore), firstFree(today())] };
+    };
     const filesOf = (d) => treeState(d).split('\n').map((l) => l.split(' ')[0]).filter((f) => f !== 'capture-archive.json');
     const recordOf = (d) => (existsSync(join(d, 'capture-archive.json')) ? JSON.parse(readFileSync(join(d, 'capture-archive.json'), 'utf8')) : null);
 
     const dry = archive('--dry-run');
     ok('--dry-run lists every capture with its size, nothing else, and writes nothing', dry.status === 0 && captured.every((f) => dry.stdout.includes(`  ${f}`))
       && !dry.stdout.includes('hlx-loader.hl') && !dry.stdout.includes('farever-modkit.ini') && !existsSync(to), dry.stdout + dry.stderr);
-    const first = archive();
-    const target = join(to, `${day}_build-26790459`);
+    const a1 = archived();
+    const first = a1.r;
+    const target = a1.target;
     const record = recordOf(target);
     ok('the archive is <today>_build-<the installed build>, holding every capture at its path in the install, byte for byte, and nothing else', first.status === 0
       && existsSync(target) && JSON.stringify(filesOf(target)) === JSON.stringify([...captured].sort()) && captured.every((f) => sha(join(target, f)) === sha(join(game, f))),
@@ -31990,17 +33078,22 @@ if (on) try {
       && !JSON.stringify(record).includes('76561190000000001') && record.problems.length === 0, JSON.stringify(record));
     ok('...and the install is exactly as it was', treeState(game) === before);
 
-    const second = archive();
-    const target2 = join(to, `${day}_build-26790459_2`);
+    const a2 = archived();
+    const second = a2.r;
+    const target2 = a2.target;
     const record2 = recordOf(target2);
     ok('a second archive the same day goes beside the first, never into it, and what the first holds byte for byte is linked to it, not written again',
-      second.status === 0 && record2?.files.length === captured.length && record2.files.every((e) => e.linkedTo === `${day}_build-26790459/${e.path}`
+      second.status === 0 && record2?.files.length === captured.length && record2.files.every((e) => e.linkedTo === `${basename(target)}/${e.path}`
         && sha(join(target2, e.path)) === e.sha256) && filesOf(target).length === captured.length, `${second.stdout} ${second.stderr}`);
     put('hlx/logs/bench-probe.csv', 'rows of a longer session\n');
-    const third = archive();
-    const record3 = recordOf(join(to, `${day}_build-26790459_3`));
+    const a3 = archived();
+    const third = a3.r;
+    const record3 = recordOf(a3.target);
     ok('...while a file that changed since is copied anew', third.status === 0 && record3?.files.find((e) => e.path === 'hlx/logs/bench-probe.csv')?.linkedTo === undefined
       && record3.files.filter((e) => e.linkedTo).length === captured.length - 1, JSON.stringify(record3?.files));
+    ok('each run\'s "->" line names the folder it wrote: <the day it ran>_build-<the installed build> in --to, then _2 and _3 beside it that day - the day before the run or the day after, as the tool dates it',
+      [a1, a2, a3].every((a) => a.may.includes(a.target) && existsSync(join(a.target, 'capture-archive.json'))),
+      [a1, a2, a3].map((a) => `${a.target} - may be ${[...new Set(a.may)].join(' or ')}`).join(' | '));
 
     mkdirSync(join(dir, 'repo', '.git'), { recursive: true });
     const inRepo = toolRun('capture-archive.mjs', ['--game', game, '--to', join(dir, 'repo', 'captures')]);
