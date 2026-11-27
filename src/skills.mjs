@@ -1008,8 +1008,12 @@ function elsesOf(text) {
 // `getCp()` is the count it returns. Any other function that rolls (itself or through one it
 // calls: `helperTestsOf`), called for its value, is a roll this does not
 // read (`markHelperRolls`): where it stands in front of the call the site is
-// refused under its name (`lucky()`), never priced as certain; called as a
-// statement of its own - Mad Buzz's `tryAddStatus();` - it gates nothing.
+// refused under its name (`lucky()`), never priced as certain. Called as a
+// statement of its own - Mad Buzz's `tryAddStatus();` - its value gates
+// nothing, but what it leaves may: a roll it (or any function) writes into a
+// var of the script's own (`scriptVarsOf`: `function roll() { won =
+// checkProba(vars.chance); }`) that a condition in front of the call tests
+// is refused under the var, `won (set from a roll in roll())`.
 function rollOf(scope, vars, upTo = scope, body = null) {
   let text = String(scope);
   let hook = String(upTo);
@@ -1081,6 +1085,25 @@ function rollOf(scope, vars, upTo = scope, body = null) {
   // still in the scope (`enclosingBlock` keeps an `if` an `else` follows),
   // though its test gates nothing the call does.
   if (elsesOf(text).some((e) => !e.open && e.tests.some(rolls))) return refuse('a roll in an if / else that ends before the call');
+  // A ROLL WRITTEN INTO A VAR OF THE SCRIPT'S OWN (`scriptVarsOf`) and tested
+  // in front of the call - an `if` the scope keeps, or one it dropped that
+  // still gates the call (a way out, the `if` whose `else` the call is in) -
+  // is a roll this does not read, named by the var and what writes it.
+  if (body != null) {
+    const { rolled } = scriptVarsOf(body);
+    const fnText = upTo === scope ? fnTail(hook) : hook;
+    const said = (r) => refuse(`${r.v} (set from a roll ${r.by ? `in ${/^on[A-Z]/.test(r.by) ? r.by : `${r.by}()`}` : 'where the script loads'})`);
+    for (const { cond } of ifConds(text)) {
+      const r = scriptVarRead(cond, rolled, fnText);
+      if (r) return said(r);
+    }
+    for (const f of ifs) {
+      const r = scriptVarRead(own.slice(f.open + 1, f.close), rolled, fnText);
+      if (!r) continue;
+      if (enclosingBlock(`${own.slice(0, f.open + 1)}\u0001${own.slice(f.open + 2)}`).includes('\u0001')) return said(r);
+      if (!closedIfOf(own, f).skip) return said(r);
+    }
+  }
   if (!total && !braced.length) return { chance: 1, unread: null };
   const num = (t) => {
     if (/^\d*\.?\d+$/.test(t)) return Number(t);
@@ -1165,15 +1188,17 @@ const hookUpTo = (body, index) =>
 // back first (`inlineGuardHelpers`: `if (!ruled()) return;` is the way out on
 // `!hasMastery(...)` it returns), and a call left to one that tests the
 // build, a rank or live state (`helperTestsOf`) is such a test this does not
-// read: `unread`, by the call (`ruled()`).
+// read: `unread`, by the call (`ruled()`) - as is a var of the script's own
+// written from one (`scriptVarsOf`), by the var (`ruled`).
 const PLAIN_BUILD = /^(?:hasTalent|hasMastery|hasGlobalMastery)\s*\([^()]*\)$/;
 const NOT_BUILD = /^!\s*((?:hasTalent|hasMastery|hasGlobalMastery)\s*\([^()]*\))$/;
 function lostBuildGates(text, body = null) {
-  let src = String(text), gate = null;
+  let src = String(text), gate = null, tested = new Map();
   if (body != null) {
     src = inlineGuardHelpers(src, body).text;
     const gates = [...helperTestsOf(body)].filter(([, x]) => x.gate).map(([n]) => n);
     if (gates.length) gate = new RegExp(`(?<![\\w.])(?<!function\\s+)(${gates.join('|')})\\s*\\(`);
+    tested = scriptVarsOf(body).tested;
   }
   const own = handedOnBlanked(src);
   // (One build test bracketed after a `!` - a function put back - as
@@ -1183,8 +1208,11 @@ function lostBuildGates(text, body = null) {
     const inner = n ? bare(b.slice(n[0].length)) : null;
     return inner && PLAIN_BUILD.test(inner) ? `!${inner}` : b;
   };
-  const names = (t) => { HAS_BUILD.lastIndex = 0; return HAS_BUILD.test(t) || !!gate?.test(t); };
-  const said = (cond, text) => { const h = gate?.exec(cond); return h ? `${h[1]}()` : text; };
+  // (A var of the script's own written from such a test - `scriptVarsOf` -
+  // is one too, named by the var.)
+  const held = (t) => scriptVarRead(t, tested, src);
+  const names = (t) => { HAS_BUILD.lastIndex = 0; return HAS_BUILD.test(t) || !!gate?.test(t) || !!held(t); };
+  const said = (cond, text) => { const h = gate?.exec(cond); return h ? `${h[1]}()` : held(cond)?.v ?? text; };
   let extra = '';
   for (const m of own.matchAll(/\bif\s*\(/g)) {
     const f = { at: m.index, open: m.index + m[0].length - 1 };
@@ -1335,6 +1363,121 @@ function helperTestsOf(body) {
   helperTestsCache.set(src, out);
   return out;
 }
+// The names a function's text (from its `function` on) holds as its own:
+// its parameters, its `var`s, a closure's parameters and a `for (x in ..)`.
+function localsOf(text) {
+  const t = String(text), out = new Set();
+  for (const m of t.matchAll(/\bfunction\s*\w*\s*\(([^)]*)\)/g)) {
+    for (const p of m[1].split(',')) { const n = /^\s*\??([A-Za-z_]\w*)/.exec(p); if (n) out.add(n[1]); }
+  }
+  for (const m of t.matchAll(/\bvar\s+([A-Za-z_]\w*)/g)) out.add(m[1]);
+  for (const m of t.matchAll(/(?:\(\s*([A-Za-z_]\w*)\s*\)|\b([A-Za-z_]\w*))\s*->/g)) out.add(m[1] ?? m[2]);
+  for (const m of t.matchAll(/\bfor\s*\(\s*([A-Za-z_]\w*)\s+in\b/g)) out.add(m[1]);
+  return out;
+}
+// ...and the text of the function a scope ends in, from its `function` on.
+const fnTail = (text) => String(text).slice([...String(text).matchAll(/\bfunction\s+\w+\s*\(/g)].pop()?.index ?? 0);
+// THE SCRIPT'S OWN VARS A ROLL OR A BUILD TEST IS WRITTEN INTO. A var the
+// script declares outside every function, or one a function writes with no
+// `var` of that name of its own (the script keeps such a name for all its
+// functions), is state one function leaves for another: `function roll() {
+// won = checkProba(vars.chance); }` called as `roll(); if (won) { ... }` is
+// the roll written out, and so is `won = checkProba(..)` in onInflictDamage
+// tested by `if (won)` in onSkillProc. By name, the function that writes it
+// beside it (null for the script's top level): `rolled` where a write's right
+// side rolls (checkProba, a function of the script's own that rolls -
+// `helperTestsOf` - or a var already rolled), or the write stands behind a
+// roll in its function (`rollOf`: `if (checkProba(p)) won = true;`);
+// `tested` where a write's right side tests the build, a rank or live state
+// the guard readers name (`HAS_BUILD`, a rank comparison, `UNREAD_COND`), or
+// calls a function of the script's own that does (`helperTestsOf`), or reads
+// a var already so - not one written BEHIND such a test, which is how this
+// install's scripts keep state of their own that no gate reads as the build
+// (Blink's canReblink, set to true behind its second rune's test).
+const scriptVarsCache = new Map();
+function scriptVarsOf(body) {
+  const src = String(body);
+  const hit = scriptVarsCache.get(src);
+  if (hit) return hit;
+  if (scriptVarsCache.size > 4096) scriptVarsCache.clear();
+  const fns = [];
+  for (const m of src.matchAll(/\bfunction\s+(\w+)\s*\([^)]*\)\s*(?::\s*[\w.<>]+\s*)?\{/g)) {
+    const open = m.index + m[0].length - 1, close = closingAt(src, open);
+    fns.push({ name: m[1], at: m.index, end: close < 0 ? src.length : close + 1 });
+  }
+  let top = src;
+  for (const f of fns) top = top.slice(0, f.at) + top.slice(f.at, f.end).replace(/[^\n]/g, ' ') + top.slice(f.end);
+  const declared = new Set([...top.matchAll(/\bvar\s+([A-Za-z_]\w*)/g)].map((m) => m[1]));
+  // Each write of a name the function does not hold as its own (a type
+  // written after it, `var on:Bool = ...`, is the declaration's): the right
+  // side up to the statement's end, and the function's text up to it.
+  const WRITE = /(?<![\w.$])([A-Za-z_]\w*)\s*(?::\s*[\w.<>]+\s*)?([-+*/%]?=(?!=)|\+\+|--)|(?:\+\+|--)\s*([A-Za-z_]\w*)/g;
+  const writes = [];
+  for (const f of [{ name: null, at: 0, end: src.length, text: top }, ...fns.map((x) => ({ ...x, text: src.slice(x.at, x.end) }))]) {
+    const own = f.name == null ? new Set() : localsOf(f.text);
+    for (const m of f.text.matchAll(WRITE)) {
+      const name = m[1] ?? m[3];
+      if (own.has(name) || (f.name != null && /\bvar\s+$/.test(f.text.slice(0, m.index)))) continue;
+      if (f.name == null && !declared.has(name)) continue;
+      let rhs = '';
+      if (m[2] && m[2] !== '++' && m[2] !== '--') {
+        const from = m.index + m[0].length;
+        let i = from;
+        for (let d = 0; i < f.text.length; i++) {
+          const ch = f.text[i];
+          if (ch === '(' || ch === '[' || ch === '{') d++;
+          else if (ch === ')' || ch === ']' || ch === '}') { if (--d < 0) break; }
+          else if ((ch === ';' || ch === ',') && d === 0) break;
+        }
+        rhs = f.text.slice(from, i);
+      }
+      writes.push({ name, by: f.name, rhs, pre: f.name == null ? null : f.text.slice(0, m.index) });
+    }
+  }
+  const tests = helperTestsOf(src);
+  const rolling = [...tests].filter(([, x]) => x.roll).map(([n]) => n);
+  const gating = [...tests].filter(([, x]) => x.gate).map(([n]) => n);
+  const callsOf = (t, names) => names.length > 0 && new RegExp(`(?<![\\w.])(?<!function\\s+)(?:${names.join('|')})\\s*\\(`).test(t);
+  const reads = (t, vs) => [...vs.keys()].some((v) => new RegExp(`(?<![\\w.$])${v}(?!\\w)`).test(t));
+  // Whether a write stands behind a roll in its function (or a var rolled).
+  const behind = new Map();
+  const behindRoll = (w, rolled) => {
+    if (w.pre == null) return false;
+    if (!behind.has(w)) {
+      const marked = markHelperRolls(w.pre, rolling);
+      const r = rollOf(enclosingBlock(marked), null, marked);
+      behind.set(w, { roll: r.unread != null || r.chance !== 1, conds: ifConds(enclosingBlock(w.pre)).map((c) => c.cond).join(' ') });
+    }
+    const b = behind.get(w);
+    return b.roll || reads(b.conds, rolled);
+  };
+  const rolled = new Map(), tested = new Map();
+  for (let more = true, pass = 0; more && pass < 8; pass++) {
+    more = false;
+    for (const w of writes) {
+      if (!rolled.has(w.name) && (/\bcheckProba\s*\(/.test(w.rhs) || callsOf(w.rhs, rolling) || reads(w.rhs, rolled) || behindRoll(w, rolled))) {
+        rolled.set(w.name, w.by); more = true;
+      }
+      if (!tested.has(w.name) && (new RegExp(HAS_BUILD.source).test(w.rhs) || /\brank\s*(?:>=|<=|==|!=|>|<)/.test(w.rhs)
+        || !!unreadCond(w.rhs) || callsOf(w.rhs, gating) || reads(w.rhs, tested))) {
+        tested.set(w.name, w.by); more = true;
+      }
+    }
+  }
+  const out = { rolled, tested };
+  scriptVarsCache.set(src, out);
+  return out;
+}
+// The first of `vars` (a map from `scriptVarsOf`) a condition reads, where
+// the function it is read in (`fnText`) does not hold that name as its own.
+function scriptVarRead(cond, vars, fnText) {
+  if (!vars.size) return null;
+  const own = localsOf(fnText);
+  for (const [v, by] of vars) {
+    if (!own.has(v) && new RegExp(`(?<![\\w.$])${v}(?!\\w)`).test(cond)) return { v, by };
+  }
+  return null;
+}
 // Whether the call `name(...)` spanning `at`..`close` in `t` is a statement
 // of its own - `tryAddStatus();` after a `;`, a brace, an `else` or an
 // if / for / while header - whose value nothing reads.
@@ -1375,16 +1518,28 @@ function markHelperRolls(text, names) {
 // its value: `{ text, unread }`, `unread` that call (`ruled()`) - named by
 // the reader, never read as no condition at all. Read as none, `if (ruled())`
 // beside `function ruled() { var on = hasMastery(M2); return on; }` passed
-// the clause for every build.
+// the clause for every build. Called as a statement, its value gates
+// nothing; a var of the script's own it writes from such a test may, and a
+// condition here that reads one is unread by the var.
 function gateHelpersOf(scope, body) {
   const text = inlineGuardHelpers(scope, body).text;
   const gates = [...helperTestsOf(body)].filter(([, x]) => x.gate).map(([n]) => n);
-  if (!gates.length) return { text, unread: null };
-  const CALL = new RegExp(`(?<![\\w.])(?<!function\\s+)(${gates.join('|')})\\s*\\(`, 'g');
-  for (const m of text.matchAll(CALL)) {
-    const close = closingAt(text, m.index + m[0].length - 1);
-    if (close >= 0 && isStatementCall(text, m.index, close)) continue;
-    return { text, unread: `${m[1]}()` };
+  if (gates.length) {
+    const CALL = new RegExp(`(?<![\\w.])(?<!function\\s+)(${gates.join('|')})\\s*\\(`, 'g');
+    for (const m of text.matchAll(CALL)) {
+      const close = closingAt(text, m.index + m[0].length - 1);
+      if (close >= 0 && isStatementCall(text, m.index, close)) continue;
+      return { text, unread: `${m[1]}()` };
+    }
+  }
+  // ...and a var of the script's own written from such a test
+  // (`scriptVarsOf`), tested in a condition the scope keeps: `check(); if
+  // (ruled)` beside `function check() { ruled = hasMastery(M2); }` is the
+  // rune test written out, unread by the var (`ruled`).
+  const { tested } = scriptVarsOf(body);
+  for (const { cond } of ifConds(text)) {
+    const r = scriptVarRead(cond, tested, fnTail(text));
+    if (r) return { text, unread: r.v };
   }
   return { text, unread: null };
 }

@@ -13122,6 +13122,61 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// ...and a rune test a function of the script's own writes into a var of the
+// script's own, then tested in front of the call: `check(); if (ruled)`
+// beside `function check() { ruled = hasMastery(M2); }` is the rune test
+// written out, and was read as no test - the sixth point under every rune.
+group('the Combo Point bar\'s gate written into a var of the script\'s own is named by the var, never passed');
+if (on) try {
+  const FIN = 'Rogue_Sig_Finisher';
+  const CHECK = /function checkComboPoints\(\) \{[\s\S]*?\n\}\n/;
+  const T = '\t', NL = '\n';
+  const ref = createEngine({ quiet: true });
+  const runes = (ref.cdb.byId('skill').get(FIN)?.mastery ?? []).map((m) => m.id);
+  const bars = (e) => [null, [], ...runes.map((r) => [r])].map((r) => e.plan.comboPointCapOf(r && new Set(r)));
+  const want = JSON.stringify(bars(ref));
+  const bare0 = ref.plan.comboPointCapOf(new Set());
+  const ruler = runes.find((r) => ref.plan.comboPointCapOf(new Set([r])) > bare0);
+  ok('premise: one rune raises the bar, and checkComboPoints puts the State on', !!ruler && CHECK.test(ref.cdb.byId('skill').get(FIN).script), want);
+  const written = (lines) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(FIN);
+    const before = row.script;
+    row.script = before.replace(CHECK, `${lines.join(NL)}${NL}`.replace(/RULER/g, ruler));
+    ok('(the fixture rewrote checkComboPoints)', row.script !== before);
+    return e;
+  };
+  const rogueOf = (e, rune) => {
+    const l = emptyLoadout(e.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    l.runes = { [FIN]: rune };
+    return l;
+  };
+  const barSaid = (e, rune) => e.plan.resolve(rogueOf(e, rune), 3).unmodelled.filter((u) => u.id === FIN && /bar/.test(u.why ?? ''));
+  const ADD = [`${T}if (!hasStatus(owner, comboPoint)) {`, `${T}${T}addStatus(owner, comboPoint);`, `${T}}`];
+  const CHECKER = ['var ruled = false;', 'function check() {', `${T}ruled = hasMastery(Mastery.RULER);`, '}', ''];
+  for (const [what, lines] of [
+    ['tested by the if the State is behind', [...CHECKER, 'function checkComboPoints() {', `${T}var n = 0;`, `${T}check();`, `${T}if (ruled) {`, ...ADD.map((x) => T + x), `${T}}`, '}']],
+    ['tested by a braced way out', [...CHECKER, 'function checkComboPoints() {', `${T}var n = 0;`, `${T}check();`, `${T}if (!ruled) {`, `${T}${T}removeStatus(owner, comboPoint);`, `${T}${T}return;`, `${T}}`, ...ADD, '}']],
+  ]) {
+    const e = written(lines);
+    ok(`a rune test held in a var of the script's own, ${what}: no sixth point under any rune`, bars(e).slice(1).every((b) => b === bare0), JSON.stringify(bars(e)));
+    const said = barSaid(e, ruler);
+    ok(`...and a build with the rune is told the bar is priced without it, by the var (${what})`,
+      said.length === 1 && /`ruled`/.test(said[0].why), JSON.stringify(said.map((u) => u.why)));
+  }
+  // The control: a rune test written into a var no test in front of the
+  // call reads leaves the gate the script writes in place as it reads.
+  {
+    const e = written([...CHECKER, 'function checkComboPoints() {', `${T}var n = 0;`, `${T}check();`, `${T}if (hasMastery(Mastery.RULER)) {`, ...ADD.map((x) => T + x), `${T}}`, '}']);
+    ok('a var written from a rune test that nothing in front of the call reads: the bar under every rune is as on the row', JSON.stringify(bars(e)) === want,
+      `${JSON.stringify(bars(e))} against ${want}`);
+    const said = runes.flatMap((r) => barSaid(e, r));
+    ok('...and nothing is said of the bar', !said.length, JSON.stringify(said.map((u) => u.why)));
+  }
+} catch (e) { crashed(e); }
+
 // Finality's critical lane was keyed on the literal rune id and amount
 // ('Rogue_Finisher_M1', 1), not on what Rogue_ComboPoints' tryGetComboPoint
 // asks hasGlobalMastery for.
@@ -14284,6 +14339,70 @@ if (on) try {
       swapOf(two)?.p == null && swapOf(two)?.unread === 'lucky()' && !(st.self ?? []).some((a) => a.status === `${ME}_Status`)
         && (st.unreadable ?? []).some((u) => u.status === `${ME}_Status` && /lucky\(\)/.test(u.why)),
       JSON.stringify({ swap: swapOf(two), unreadable: (st.unreadable ?? []).map((u) => u.why) }));
+  }
+} catch (e) { crashed(e); }
+
+// A function of the script's own called as a statement hands nothing back,
+// but it can leave a roll behind in a var of the script's own that a test in
+// front of the call then reads: `function roll() { won =
+// checkProba(vars.chance); }` and `roll(); if (won) { ... }` is the roll
+// written out, and was priced at 100% without a word.
+group('a roll written into a var of the script\'s own is named by the var wherever it is written, never certain: Nimble Fingers');
+if (on) try {
+  const NF = 'Mage_Talent_NimbleFingers';
+  const T = '\t', NL = '\n';
+  const WALK = `${T}${T}${T}forAllWeaponSkills(owner, (s) -> reduceCooldown(s.kind, vars.time));`;
+  const ROLL = ['var won = false;', 'function roll() {', `${T}won = checkProba(vars.chance);`, '}'];
+  const HOOK = (pre, cond) => ['function onSkillProc(ctx) {', `${T}if (ctx.skill.isBaseAttack()) {`, ...pre, `${T}${T}if (${cond}) {`, WALK, `${T}${T}}`, `${T}}`, '}'];
+  const written = (lines) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(NF);
+    ok(`(the fixture respelled ${NF})`, /checkProba\(vars\.chance\)/.test(row.script) && /forAllWeaponSkills/.test(row.script), row.script);
+    row.script = lines.join(NL);
+    return e;
+  };
+  const ref = createEngine({ quiet: true });
+  const mage = (e) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    l.talents = { Mage_Talent_Chaincast: 1, [NF]: 2 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const want = JSON.stringify([1, 2].map((r) => ref.plan.allWeaponSkillCdOf(NF, r)));
+  ok('premise: Nimble Fingers hands its time back at a roll below 1', JSON.parse(want).every((x) => x[0]?.chance > 0 && x[0].chance < 1), want);
+  for (const [what, lines, by] of [
+    ['a statement call writes it', [...ROLL, ...HOOK([`${T}${T}roll();`], 'won')], 'roll()'],
+    ['the function writes it behind its roll', ['var won = false;', 'function roll() {', `${T}won = false;`, `${T}if (checkProba(vars.chance)) won = true;`, '}', ...HOOK([`${T}${T}roll();`], 'won')], 'roll()'],
+    ['another hook writes it', ['var won = false;', 'function onInflictDamage(dmg) {', `${T}won = checkProba(vars.chance);`, '}', ...HOOK([], 'won')], 'onInflictDamage'],
+    ['a function writes it with no var of the script\'s', ['function roll() {', `${T}won = checkProba(vars.chance);`, '}', ...HOOK([`${T}${T}roll();`], 'won')], 'roll()'],
+    ['it is tested by a braced way out', [...ROLL, 'function onSkillProc(ctx) {', `${T}if (ctx.skill.isBaseAttack()) {`, `${T}${T}roll();`, `${T}${T}if (!won) {`, `${T}${T}${T}return;`, `${T}${T}}`, WALK, `${T}}`, '}'], 'roll()'],
+  ]) {
+    const e = written(lines);
+    const sites = [1, 2].map((r) => e.plan.allWeaponSkillCdOf(NF, r));
+    ok(`a roll held in a var of the script's own, ${what}: not certain, and named by the var and what writes it`,
+      sites.every((x) => x.length === 1 && x[0].chance == null && x[0].unread === `won (set from a roll in ${by})`), JSON.stringify(sites));
+    ok(`...the tree claims no time for it (${what})`, !e.plan.cooldownGiftsOf(NF, 2).length, JSON.stringify(e.plan.cooldownGiftsOf(NF, 2)));
+    const rot = e.plan.resolve(mage(e), 3);
+    ok(`...and the fight prices no time for it and says the var (${what})`,
+      !(rot.cdMutations ?? []).some((mu) => mu.host === NF) && (rot.unmodelled ?? []).some((u) => u.id === NF && /\bwon \(set from a roll in /.test(u.why)),
+      JSON.stringify((rot.unmodelled ?? []).filter((u) => u.id === NF)));
+  }
+  // The controls: a var the hook holds as its own is the hook's, and a
+  // function that rolls into state no test in front of the call reads
+  // (Mad Buzz's shape) gates nothing.
+  {
+    const e = written([...ROLL, ...HOOK([`${T}${T}roll();`, `${T}${T}var won = true;`], 'won')]);
+    ok('a var of the hook\'s own of the same name is the hook\'s: the walk on every swing, as written',
+      [1, 2].every((r) => e.plan.allWeaponSkillCdOf(NF, r)[0]?.chance === 1), JSON.stringify([1, 2].map((r) => e.plan.allWeaponSkillCdOf(NF, r))));
+  }
+  {
+    const e = written(['var n = 0;', 'function tick() {', `${T}if (checkProba(0.5)) n++;`, '}', ...HOOK([`${T}${T}tick();`], 'checkProba(vars.chance)')]);
+    ok('a function that rolls into state the test in front of the call does not read leaves the row\'s roll as on the row',
+      JSON.stringify([1, 2].map((r) => e.plan.allWeaponSkillCdOf(NF, r))) === want, JSON.stringify([1, 2].map((r) => e.plan.allWeaponSkillCdOf(NF, r))));
+    const a = ref.evaluate(mage(ref), { target: ref.combat.foe('boss', 25), rank: 3 }).throughput.dps;
+    const b = e.evaluate(mage(e), { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps;
+    ok('...and the same fight', Math.abs(a - b) < 1e-9, `${a} / ${b}`);
   }
 } catch (e) { crashed(e); }
 
