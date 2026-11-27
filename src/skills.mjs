@@ -6288,9 +6288,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // A recast that spends a charge in a loop read any other way is said by
     // the same ONE assumption, the loop named among what it lacks, and a
     // statement of a turn that is neither the spend nor the step by its text
-    // as the script writes it - read in one text shape, `wait`, a spend's count left out or
-    // `playStep(Steps.Shoot, null)` dropped the bank and the sentence both, in
-    // silence.
+    // as the script writes it - read in one text shape, `wait`, a spend's
+    // count left out or `playStep(Steps.Shoot, null)` dropped the bank and
+    // the sentence both, in silence.
     // Takes the recast's script stripped of comments and whitespace (`rb`)
     // and as written (`live`, for its own names of a row). Returns `{ name,
     // step }` - the charge as the script names it and the step a turn plays -
