@@ -4230,11 +4230,19 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         const own = carried.find((e) => e.how === 'own');
         const others = carried.filter((e) => e.how !== 'own');
         const parts = [];
-        const alsoUnread = own && own.delta[0].field !== 'new' && unread?.length
-          ? ` - and ${listed(topsOf(unread), 6)} moved: ${notReadSaid(unread)}` : '';
-        if (own) parts.push(`${own.delta[0].field === 'new' ? own.delta[0].text : movedText(own.delta)}${own.heirs.length ? ` - its immunity is a census of its heirs, and ${own.heirs.length} of them changed (${listed(own.heirs)})` : ''}${alsoUnread}`);
+        // What else moved on the row that the reader does not read - whether
+        // or not the row is a target itself - is said, and re-measured on
+        // every priced target the row reaches: a parent's stat line reaches
+        // every heir without a line of that attribute (damage.mjs
+        // mergedStats, DataCache.initUnits), not only the heirs whose
+        // reading moved. (Not on a new row: its paths are the row itself.)
+        const unreadHere = unread?.length && !(own && own.delta[0].field === 'new') ? unread : null;
+        const unreadSaid = unreadHere ? `${listed(topsOf(unreadHere), 6)} moved: ${notReadSaid(unreadHere)}` : '';
+        if (own) parts.push(`${own.delta[0].field === 'new' ? own.delta[0].text : movedText(own.delta)}${own.heirs.length ? ` - its immunity is a census of its heirs, and ${own.heirs.length} of them changed (${listed(own.heirs)})` : ''}${unreadSaid ? ` - and ${unreadSaid}` : ''}`);
         if (others.length) parts.push(`${others.length === 1 ? 'a target built on it reads otherwise' : `${others.length} targets built on it read otherwise`} - ${others.slice(0, 4).map((e) => `${e.target}${unitName(e.target)}: ${deltaText(e.delta)}`).join('; ')}${others.length > 4 ? `; and ${others.length - 4} more` : ''}`);
-        const whom = [...(own ? [id] : []), ...others.map((e) => e.target)];
+        if (!own && unreadSaid) parts.push(unreadSaid);
+        const reach = unreadHere ? [...(targets().direct.has(id) ? [id] : []), ...(targets().base.get(id) ?? [])] : [];
+        const whom = [...new Set([...(own ? [id] : []), ...others.map((e) => e.target), ...reach])];
         return ['in-game', `unit ${id}${unitName(id)}: ${t ?? 'a target the model prices'} - ${parts.join('; and ')}: re-measure ${whom.length === 1 ? whom[0] : listed(whom)} on this build${failedCarried}`, 'target'];
       }
       const under = mv?.under.get(id) ?? [];
@@ -4262,7 +4270,10 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         : '')
         + (cls?.some((e) => e.c === 'order') ? '; the order of its stat lines moved, which the game does not read: it keeps one line per attribute in each mode and takes each by its attribute (damage.mjs mergedStats, as DataCache.initUnits\' closure does, which refuses a second)' : '')
         + (cls?.some((e) => e.c === 'texts') ? `; ${pathList(cls.filter((e) => e.c === 'texts').map((e) => e.x))} moved, which is a text-only parent's alone: it hands down names and descriptions, never a number (DataCache.initUnits' closure jumps past its numeric merge, as damage.mjs mergedStats does)` : '');
-      const whom = t ? (targets().direct.has(id) ? [id] : targets().base.get(id) ?? []) : [];
+      // The row itself when src/ names it, AND every priced target built on
+      // it: an unread line on a named target that others inherit reaches
+      // them too (W_Base's heirs W_Base_Small, _Big and _Elite).
+      const whom = t ? [...new Set([...(targets().direct.has(id) ? [id] : []), ...(targets().base.get(id) ?? [])])] : [];
       // An attribute the model states is no input of a hit, which this
       // build's data or bytecode reads where one lands, says what reads it.
       const vetoSaid = (ps) => [...new Set(ps.flatMap((x) => statAttrs(id, x.path) ?? []))].filter((a) => knownInert().vetoedBy?.has(a))

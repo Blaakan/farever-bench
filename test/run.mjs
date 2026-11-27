@@ -23626,6 +23626,43 @@ if (on) try {
 // moved", while the model prices it in Heroic for the first time: against
 // the September build SpongeBlob and Golcano, which gained their tables on
 // the preview, were notes so.
+// An unread path on a row that priced targets are built on reaches every one
+// of them: the game merges a parent's stat line into each heir that holds no
+// line of that attribute (damage.mjs mergedStats, DataCache.initUnits). Named
+// alone, W_Base's DamageTakenModifier re-measured W_Base and none of the 11
+// priced heirs it reaches (W_Base_Small, _Big, _Elite among them); carried
+// by a flag that moved a reading, BaseMob's was not said at all.
+group('drift: an unread path on a row priced targets are built on is said and re-measured on every priced target the row reaches - itself when named, its heirs too, and beside a reading it carries');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (wbaseStats, baseFlags, baseExtra, tag) => new Cdb({ sheets: [
+    { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Hit' }] },
+    { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('flags', '10:Elite,Boss,Miniboss,NoStun,Invulnerable'), col('lvl', '3')], lines: [
+      { id: 'BaseMob', flags: baseFlags, stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }, ...baseExtra] },
+      { id: 'W_Base', inherit: [{ ref: 'BaseMob' }], stats: wbaseStats },
+      { id: 'W_Base_Small', inherit: [{ ref: 'W_Base' }], skills: [{ skill: 'Hit' }], lvl: 3, stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.2 } }] },
+    ] },
+    { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+    { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+    { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17')] },
+  ], customTypes: [] }, { cdbSha: `heirs-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-heirs-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { wbase: { unit: 'W_Base' }, small: { unit: 'W_Base_Small' } };\n");
+    const route = (older, newer) => workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir });
+    const item = (w, id) => w.find((x) => x.id === id && /^unit-/.test(x.kind));
+    const DTM = [{ attribute: 'DamageTakenModifier', value: 0.25 }];
+    const named = item(route(world([], 0, [], 'a0'), world(DTM, 0, [], 'a1')), 'W_Base');
+    ok('a named target that a named target inherits, gaining a line the reader does not read: both are re-measured',
+      named?.needs === 'in-game' && /DamageTakenModifier/.test(named.why) && /re-measure [^;]*W_Base_Small/.test(named.why) && /re-measure [^;]*\bW_Base\b/.test(named.why),
+      JSON.stringify(named));
+    const carrier = item(route(world([], 0, [], 'b0'), world([], 4, DTM, 'b1')), 'BaseMob');
+    ok('a row that carries a moved reading and gains a line the reader does not read: the line is said, and every priced target built on it re-measured',
+      carrier?.needs === 'in-game' && /DamageTakenModifier/.test(carrier.why) && /re-measure [^;]*W_Base_Small/.test(carrier.why) && /re-measure [^;]*\bW_Base\b/.test(carrier.why),
+      JSON.stringify(carrier));
+  } finally { rmSync(sdir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); }
+
 group('drift: a unit that joins the bench\'s target reader\'s heroic bosses is re-measured as a target priced in Heroic for the first time - its reading is no evidence - and one that leaves them says so');
 if (on) try {
   const { buildCombat } = await import('../src/damage.mjs');
