@@ -4099,8 +4099,10 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         // the reader reads.
         if (t) {
           if (!unread || unread.length) return remeasure(unread ?? []);
-          const read = cls.filter((e) => e.c === 'read').map((e) => e.x);
-          const byReader = read.length ? `the bench's target reader (damage.mjs) reads ${pathList(read)}, and no priced target's reading by it moved` : 'nothing the bench\'s target reader (damage.mjs) reads moved';
+          // (A path the reader reads is named whole: it reads the heroic
+          // table of a unit's props, not its props.)
+          const read = [...new Set(cls.filter((e) => e.c === 'read').map((e) => (READER_PATHS.test(e.x.path) ? e.x.path : topsOf([e.x])[0])))];
+          const byReader = read.length ? `the bench's target reader (damage.mjs) reads ${read.join(', ')}, and no priced target's reading by it moved` : 'nothing the bench\'s target reader (damage.mjs) reads moved';
           return ['none', `${head}${t} - ${added ? 'a new row' : `moved ${pathList(paths)}`}; ${under.length ? said : `${byReader}${said ? ` (${said})` : ''}`}${inertSaid}`, 'target'];
         }
       } else if (t) {

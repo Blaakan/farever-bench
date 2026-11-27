@@ -23576,16 +23576,26 @@ if (on) try {
       ra(bossId)?.needs === 'in-game' && /flags moved on a target the model prices/.test(ra(bossId).why) && realUnread(bossId).test(ra(bossId).why), JSON.stringify(ra(bossId)));
     ok(`...and ${base} gaining a Vitality line is a note: Vitality touches no hit, and the reader saw nothing move`,
       ra(base)?.needs === 'none' && /moved stats\[attribute=Vitality\]; nothing the bench's target reader \(damage\.mjs\) reads moved; Vitality is no input of a hit on it: its health pool/.test(ra(base).why), JSON.stringify(ra(base)));
+    // A heroic boss of the install with a kit of its own (not one of the
+    // above) and a loot table it does not drop in Heroic: the reader reads
+    // whether a boss has one.
+    const heroicId = (reader.heroicBosses ?? []).find((id) => ![dummyId, base, bossId].includes(id) && units.get(id)?.props?.heroicLootTable && units.get(id)?.skills?.length) ?? null;
+    const otherTable = heroicId ? cdb.lines('lootTable').map((t) => t.id).find((t) => t && t !== units.get(heroicId).props.heroicLootTable) ?? null : null;
+    ok('premise: the install has a heroic boss that authors its heroic loot table, and another loot table', !!(heroicId && otherTable), JSON.stringify({ heroicId, otherTable }));
     const b = mutate((row) => {
       row(dummyId).skills = [...(row(dummyId).skills ?? []), { skill: skillId, phaseBlacklist: [], flags: 0 }];
       row(dummyId).script = `function onEnterCombat() { useSkillById("${skillId}"); }`;
       (row(base).stats ??= []).push({ attribute: 'DodgeChance', value: 0.3, levelScaling: [], flags: 0 });
+      if (heroicId) row(heroicId).props.heroicLootTable = otherTable;
     }, 'b');
     ok(`the install's rows: ${dummyId} gaining a skill and a script is re-measured`,
       item(b, dummyId)?.needs === 'in-game' && /skills\[skill=[^\]]+\], script moved on a target/.test(item(b, dummyId).why), JSON.stringify(item(b, dummyId)));
     ok(`...and ${base} gaining a DodgeChance line is re-measured on that row, naming the priced targets built on it`,
       item(b, base)?.needs === 'in-game' && /stats\[attribute=DodgeChance\] moved on a target the model prices; the bench's target reader \(damage\.mjs\) does not read it and the game may - re-measure /.test(item(b, base).why)
         && new RegExp(`re-measure [^;]*\\b${dummyId}\\b|and \\d+ more on this build`).test(item(b, base).why), JSON.stringify(item(b, base)));
+    ok(`...and ${heroicId}'s heroic loot table moving to another is a note naming what the reader read whole - its heroic table, never all its props`,
+      item(b, heroicId)?.needs === 'none' && item(b, heroicId).role === 'target'
+        && /the bench's target reader \(damage\.mjs\) reads props\.heroicLootTable, and no priced target's reading by it moved/.test(item(b, heroicId).why), JSON.stringify(item(b, heroicId)));
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }
