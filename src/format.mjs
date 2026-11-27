@@ -9,6 +9,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { acceptedBuild } from './drift.mjs';
+import { skillNameOf } from './skills.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const useColour = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -44,11 +45,16 @@ export function signedPct(v, digits = 2) {
   return v > 0 ? '+' + s : s;
 }
 
-export function header(engine, version) {
+export function header(engine, version, { priced = true } = {}) {
   const m = engine.meta;
   // ...and the frame rate every cast was priced at, which is the player's
-  // machine and not the install (damage.mjs `frameCost`, --fps).
-  const clock = engine.combat?.clock;
+  // machine and not the install (damage.mjs `frameCost`, --fps). Not on a
+  // command that prices nothing (`bench import`, `bench submit`: they read a
+  // file and pack it; `bench classes`, `slots`, `items`, `rarity`, `targets`,
+  // `talents`, `profiles` and `audit`: they list the data and what the model
+  // assumes - each with an engine that never plays a fight), whose header
+  // would name a rate nothing was priced at.
+  const clock = priced ? engine.combat?.clock : null;
   const lines = [
     `${bold('farever-bench')} ${version}`,
     dim(`cdb ${m.cdbSha.slice(0, 8)}  boot ${m.bootSha ? m.bootSha.slice(0, 8) : '(absent)'}  game ${m.game}`
@@ -390,7 +396,7 @@ export function skillsBlock(engine, loadout, ev, { pinnedSkills = new Set(), ver
   const pools = engine.plan.pools(loadout);
   if (!pools.length) return dim('(nothing equipped that offers a skill choice)');
   const skills = engine.cdb.byId('skill');
-  const name = (id) => skills.get(id)?.texts?.name ?? id;
+  const name = (id) => skillNameOf(skills, id) ?? id;
   const rows = [];
   for (const p of pools) {
     const chosen = loadout.skills?.[p.key] ?? p.options.slice(0, p.slots);

@@ -16,7 +16,7 @@ import { buildContext, baseStats, auditModel } from './model.mjs';
 import { buildCatalog } from './catalog.mjs';
 import { buildCombat } from './damage.mjs';
 import { LANDER_WAYS, GIVE_BACK_FIGHTS } from './sim.mjs';
-import { buildSkillPlan } from './skills.mjs';
+import { buildSkillPlan, skillNameOf } from './skills.mjs';
 import { buildTalentPlan } from './talents.mjs';
 import { buildProfiles } from './profiles.mjs';
 import { evaluate as evaluateLoadout, classOf, socketsOf } from './loadout.mjs';
@@ -1269,18 +1269,29 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       const row = cdb.byId('skill');
       // A status with no name of its own is named by what grants it AND what it
       // gives: Chaos Bolts' rank-3 buff has no texts.name, and "Chaos Bolts is
-      // counted ... of its 1 stack" read as the finisher holding a stack.
+      // counted ... of its 1 stack" read as the finisher holding a stack. The
+      // same goes for a status the game shows under its granter's own name,
+      // however the row comes by it - LINKED (on build 26790459, the first
+      // build read that writes it so, that buff is named `::ref_name::`, a
+      // link to Chaos Bolts, which printed raw) or
+      // WRITTEN out (Brutal Frenzy's stack is "Brutal Frenzy", as are
+      // Cascade's, Fervent Strike's, Swift Strike's and Floral Euphoria's): on
+      // the buff bar the icon tells the status from the skill, and in a
+      // sentence of the ledger nothing does. So a status is named by the name
+      // the game shows (skills.mjs skillNameOf) where that is not its
+      // granter's, and by granter and gift where it is.
       const attrs = cdb.byId('attribute');
       const gives = () => b.affixes.map((a) => {
         const atb = a.target?.attribute;
         const label = attrs.get(atb)?.name ?? atb;
         return ctx.affix.kindOf(a.ref) === 'addRatio' ? `+${+((a.val ?? 0) * 100).toFixed(2)}% ${label}` : `+${+(a.val ?? 0).toFixed(2)} ${label}`;
       }).join(', ');
-      const fromName = row.get(b.from)?.texts?.name;
+      const fromName = skillNameOf(row, b.from);
+      const shown = skillNameOf(row, b.status);
       return {
         status: b.status, from: b.from,
-        name: row.get(b.status)?.texts?.name
-          || (fromName ? `${fromName}${/s$/.test(fromName) ? '\'' : '\'s'} status (${gives()})` : b.status),
+        name: shown && shown !== fromName ? shown
+          : (fromName ? `${fromName}${/s$/.test(fromName) ? '\'' : '\'s'} status (${gives()})` : b.status),
         cap: Math.max(1, b.stacks ?? 1), duration: b.duration, on,
         per: tr.per ?? 'cast', chance: tr.chance ?? 1, affixes: b.affixes,
       };
@@ -2678,7 +2689,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           }
         }
         const rowsOf = (list) => [...new Set(list)];
-        const names = (list) => rowsOf(list).map((s) => s.texts?.name ?? s.id).join(', ');
+        const names = (list) => rowsOf(list).map((s) => skillNameOf(cdb.byId('skill'), s.id) ?? s.id).join(', ');
         return `${sites.target.length} script clauses in ${rowsOf(sites.target).length} rows compare the TARGET's healthRatio against a `
           + `threshold of their row (${names(sites.target)}). None of that is live state this reader has to guess at: which phase of a fight `
           + 'you are asking about is an input, the same standing --targets has. So --target-health states '
@@ -3262,7 +3273,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       let memo = null;
       const rows = () => (memo ??= plan.stackProcsOf([...cdb.byId('skill').keys()], { rank: 3 })
         .filter((sp) => sp.on === 'timer' && sp.drop));
-      const nameOf = (id) => cdb.byId('skill').get(id)?.texts?.name ?? id;
+      const nameOf = (id) => skillNameOf(cdb.byId('skill'), id) ?? id;
       const carrier = (id) => cat.items.find((it) => (it.skills ?? []).includes(id))?.name ?? null;
       return {
         severity: 'assumption',
@@ -3321,13 +3332,13 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     (() => {
       let memo = null;
       const rows = () => (memo ??= cdb.lines('skill').map((s) => ({ s, m: plan.lastFiredOf(s.id) })).filter((x) => x.m));
-      const nameOf = (id) => cdb.byId('skill').get(id)?.texts?.name ?? id;
+      const nameOf = (id) => skillNameOf(cdb.byId('skill'), id) ?? id;
       return {
         severity: 'assumption',
         get what() {
           const r = rows();
           return r.length
-            ? `${r.map((x) => x.s.texts?.name ?? x.s.id).join(', ')}: a step played for a skill different from the last one that played it is priced, and the fight remembers which - measured on other players`
+            ? `${r.map((x) => nameOf(x.s.id)).join(', ')}: a step played for a skill different from the last one that played it is priced, and the fight remembers which - measured on other players`
             : 'no row of this install plays a step for a skill different from the last one that played it';
         },
         get why() {
@@ -3337,7 +3348,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
             const onHit = /function\s+onHit\s*\([^)]*\)\s*\{([\s\S]*?)\n\}/.exec(s.script ?? '')?.[1] ?? '';
             const lands = /addStatus\s*\(\s*\w+\.target\s*,\s*(?:Skill\.)?(\w+)/.exec(onHit)?.[1] ?? null;
             const landsRank = lands ? Number(/\brank\s*>=\s*(\d+)/.exec(onHit)?.[1] ?? 0) : 0;
-            return `${s.texts?.name ?? s.id}${carrier ? ` (${carrier})` : ''}. READ: the script keeps, in a variable of its own that starts `
+            return `${nameOf(s.id)}${carrier ? ` (${carrier})` : ''}. READ: the script keeps, in a variable of its own that starts `
               + `empty, the kind of the last skill that played its ${m.step} step, and plays the step on `
               + `${m.firstHit ? 'the first hit of ' : ''}${m.events.join(' or ') || 'a skill'} whose kind is not that one - so the `
               + 'first such cast of a fight always plays it, and the same skill twice running plays it once. '
@@ -3394,19 +3405,19 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           .filter((x) => x.mods.length);
         return { shaped, priced };
       })());
-      const nameOf = (id) => cdb.byId('skill').get(id)?.texts?.name ?? id;
+      const nameOf = (id) => skillNameOf(cdb.byId('skill'), id) ?? id;
       return {
         severity: 'assumption',
         get what() {
           const { priced } = rows();
-          return `a heal a script sizes as a share of a hit is priced like an authored heal, times HealGivenMultiplier (${priced.map((x) => x.s.texts?.name ?? x.s.id).join(', ') || 'no row today'}) - read, not measured`;
+          return `a heal a script sizes as a share of a hit is priced like an authored heal, times HealGivenMultiplier (${priced.map((x) => nameOf(x.s.id)).join(', ') || 'no row today'}) - read, not measured`;
         },
         get why() {
           const { shaped, priced } = rows();
-          const said = priced.map(({ s, mods }) => mods.map((m) => `${s.texts?.name ?? s.id}: ${Math.round(m.amount * 100)}% at one point, of `
+          const said = priced.map(({ s, mods }) => mods.map((m) => `${nameOf(s.id)}: ${Math.round(m.amount * 100)}% at one point, of `
             + (m.scope === 'one-skill' ? `what ${nameOf(m.skill)} deals, on that row's own line`
               : m.statusType ? `what a ${m.statusType}-typed status of yours deals, on its ticks` : 'the hits its guard names')).join('; ')).join('. ');
-          const rest = shaped.filter((s) => !priced.some((x) => x.s === s)).map((s) => s.texts?.name ?? s.id);
+          const rest = shaped.filter((s) => !priced.some((x) => x.s === s)).map((s) => nameOf(s.id));
           return 'The script writes `setDynVal(n, dmg.amount * vars.x)` and plays a step whose one effect is a heal of '
             + 'that dynVal, so the amount is in no row: it is the damage as it landed - critical strike and the '
             + `target's resistance in - times the var. ${shaped.length} rows of the sheet write a heal that way, and the talent `

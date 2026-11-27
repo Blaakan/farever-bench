@@ -53,6 +53,8 @@
 // amounts as the row authors them and the reason the reader stopped.
 // ---------------------------------------------------------------------------
 
+import { skillNameOf, overrideTargetOf } from './skills.mjs';
+
 // Comments out, whitespace kept, so nothing switched off is read.
 const blank = (s) => s.replace(/[^\n]/g, ' ');
 const stripComments = (src) => String(src ?? '')
@@ -314,7 +316,8 @@ export function buildInfusionPlan(cdb, cat, combat, plan) {
   const natures = cdb.enumValues('skill', 'nature');
   const isStatusRow = (id) => natures[skills.get(id)?.nature ?? -1] === 'Status';
   if (!natures.includes('Status')) throw new Error('skill.nature has no Status case - the game changed shape');
-  const nameOf = (id) => skills.get(id)?.texts?.name ?? null;
+  // The name the game shows (skills.mjs skillNameOf), null where it leaves none.
+  const nameOf = (id) => skillNameOf(skills, id);
   const label = (id) => (nameOf(id) ? `${nameOf(id)} (${id})` : id);
   const NO_RUNES = new Set();
   // How a step comes to run - its `on` column, by name. A Code or Trigger step
@@ -1038,6 +1041,19 @@ export function buildInfusionPlan(cdb, cat, combat, plan) {
     //
     //    Priced only where the counted event is one the fight holds: the
     //    applications of a status this same passive puts on the foe.
+    //
+    //    WHICH SLOT, said: the `slot` column this reader was written against;
+    //    on build 26790459 a `target` instead - its `type` (a skill type, and
+    //    an `index` among the slots of that type) or its `skill` (the slot
+    //    that holds that skill), read by skills.mjs overrideTargetOf, the one
+    //    reader of that shape. A shape it does not read is said so, never
+    //    printed as undefined.
+    const slotOf = (over) => {
+      const at = overrideTargetOf(cdb, over);
+      if (at?.type) return at.index > 0 ? `slot ${at.index + 1} of the ${at.type} slots` : `the ${at.type} slot`;
+      if (at?.skill) return `the slot that holds ${nameOf(at.skill) ?? at.skill}`;
+      return 'a slot its row does not name in a shape this reader reads';
+    };
     for (const s of sites) {
       if (s.call !== 'addStatus' || s.inCond || !isSelf(s.args[0]) || s.args.length > 2) continue;
       const c = ref(s.args[1]);
@@ -1078,7 +1094,7 @@ export function buildInfusionPlan(cdb, cat, combat, plan) {
         + (fd.on.includes('cc-apply') ? plan.crowdControlOf(u, { rank, runes: NO_RUNES }).filter((cc) => !cc.unpriced).length : 0);
       out.eventProcs.push({
         prof: { ...uprof, cooldown: 0, costs: [] }, from: id, source: 'infusion', countsStatus: counted, cap, selfFeeds,
-        why: `one per ${cap} applications of ${fd.name} (the counter ${label(c)} arms it on the ${over.slot} slot for `
+        why: `one per ${cap} applications of ${fd.name} (the counter ${label(c)} arms it on ${slotOf(over)} for `
           + `${lifeAt(arm, rank) || '?'}s; pressing that slot uses this skill, not the one it holds, and does not `
           + 'stop the skill you are in, so it is priced with no clock of its own - at rest, without what is up when it lands)',
       });

@@ -1032,6 +1032,137 @@ function blockAround(body, index) {
   return body.slice(start, end);
 }
 
+// WHICH ROW A `ref<N>_` TOKEN READS. The client picks texts.refs by N: ref,
+// ref2, ref3, ref4 (fn@23369 ops 80-95, inside $HText.makeSkillText@23252),
+// N read by parseIdx fn@23370 as Std.parseInt(N) - 1, and as the first when
+// it does not parse - so `::ref_name::` and `::ref1_damage%::` both read
+// texts.refs.ref, `::ref2_name::` texts.refs.ref2. Any other N names no row,
+// and the token stays as it was (ops 104-105). Read on build 26790459.
+const REF_KEYS = ['ref', 'ref2', 'ref3', 'ref4'];
+export function refKeyOf(digits) {
+  const n = Number.parseInt(digits, 10);
+  return REF_KEYS[Number.isFinite(n) ? n - 1 : 0] ?? null;
+}
+
+/**
+ * The NAME a skill row is shown by - a status, a rune's host, a talent, a
+ * counter - or null where the rule leaves nothing a reader can use.
+ *
+ * The client's rule is $HText.skill@23247, its Name case (ops 19-72, read on
+ * build 26790459): the row's texts.name, filled against the row by
+ * $HText.makeSkillText@23252; else the RAW texts.name of the row its
+ * texts.refs.ref names (ops 37-53); else that of the row's automatic
+ * reference ($HSkill.getSkillRef@21258, ops 54-62); else "#" and the id
+ * (ops 63-71). The automatic reference is a table the client's data cache
+ * builds ($DataCache.initSkills@21115, with its closure fn@21319): a row's
+ * own first reference - texts.refs.ref, ref2 or ref3 where ref names a row
+ * (ops 125-151), else the status a step of it applies (ops 152-180) - or,
+ * with none, the first row that references it so (ops 213-243). So a row
+ * whose texts.refs.ref names a row has that row as its automatic reference
+ * too, and ops 54-62 read the same name again: the rule never goes past one
+ * ref, and neither does this - a row with no name reads the name the row its
+ * texts.refs.ref names WRITES, not that row's own ref. The token a name is
+ * written with is `::ref<N>_name::`
+ * (string 26076, `::(-?)(ref([\d]*)_)?([a-zA-Z]+)([\d]*)(%?)(#?)::`): the row
+ * refKeyOf picks, whose `name` is a link to it (displayVar fn@23375 ops
+ * 141-151, "[" id "]") that the link pass prints as that row's own name.
+ * On build 26790459 151 of the 1,491 skill rows are named that way (and 4
+ * `::sourceItemName::`, the item in hand): Chaos Bolts' rank-3 buff is
+ * `::ref_name::` with texts.refs.ref Staff_SummonDemon_Combo, where build
+ * 25632706 gave it no name at all.
+ *
+ * Where the game itself would print something no reader can use, this says
+ * null instead, and the caller says what it says of an unnamed row (most, the
+ * id): a token it cannot fill (no such row, a cycle, `::sourceItemName::`
+ * with no item in hand), and no name anywhere. The automatic reference is
+ * not built here, so a row with no name and no texts.refs.ref is null - and
+ * so is a name that links a row with neither: 19 statuses on 26790459 are
+ * named `::ref_name::` linking a row with no name (Priest_PenanceStatus to
+ * Priest_Penance), and for 18 of them that row's automatic reference is the
+ * status itself, whose name is the template again; the 19th,
+ * Staff_Magefrost_Skill2_Debuff, would read "Frozen Orb". Three departures
+ * more, each said here so none is silent:
+ *  - a referenced row's name that is itself a template is filled against
+ *    that row, where the client would print it raw;
+ *  - a token that is not a name - a value, `::val1::`, `::ref_damage%::` - is
+ *    not filled: makeSkillText maps EVERY token through fn@23369, which
+ *    displays a value at the context's rank through displayVar fn@23375, or
+ *    at every rank where the context carries a maxRank (ops 130-134 choose,
+ *    135-264 build the ranks, 265-267 the one), and this reads no context.
+ *    Such a name is null (the caller's id), not a guess at the game's
+ *    number. On build 26790459 no name holds one (the suite counts them);
+ *  - a name written as '' is no name here, and the rule goes on (the row
+ *    texts.refs.ref names, or null). The client tests the name for null
+ *    alone ($HText.skill op 24), so in game it shows nothing - a label that
+ *    names nothing is no use to a reader. Three rows on 26790459:
+ *    Scepter_Storm_Skill2_Debuff, Cleodora_SparkAfllux_Start and _End.
+ */
+export function skillNameOf(skills, id, seen = new Set()) {
+  if (typeof id !== 'string' || seen.has(id) || seen.size > 8) return null;
+  const row = skills?.get(id);
+  if (!row) return null;
+  const next = new Set(seen).add(id);
+  const own = writtenNameOf(skills, row, next);
+  if (own !== undefined) return own;
+  const ref = row.texts?.refs?.ref;
+  const to = typeof ref === 'string' && !next.has(ref) ? skills.get(ref) : null;
+  return to ? writtenNameOf(skills, to, new Set(next).add(ref)) ?? null : null;
+}
+
+// The name a row writes, filled against it: undefined where it writes none
+// (or ''), null where what it writes cannot be filled. A `::ref<N>_name::`
+// is the linked row's whole name (skillNameOf), as the link pass prints it.
+function writtenNameOf(skills, row, seen) {
+  const own = row.texts?.name;
+  if (typeof own !== 'string' || !own.trim()) return undefined;
+  if (!own.includes('::')) return own;
+  let unfilled = false;
+  const out = own.replace(/::(-?)(ref(\d*)_)?([a-zA-Z]+)(\d*)(%?)(#?)::/g, (whole, neg, isRef, digits, key, idx) => {
+    const to = isRef && key === 'name' && !idx ? row.texts?.refs?.[refKeyOf(digits)] : null;
+    const name = to ? skillNameOf(skills, to, seen) : null;
+    if (name == null) unfilled = true;
+    return name ?? whole;
+  });
+  return unfilled || out.includes('::') ? null : out;
+}
+
+/**
+ * WHERE A SKILL OVERRIDE PUTS ITS SKILL (a status's
+ * props.status.skillOverride), read in the shape each build writes it - the
+ * one reader of that shape, for every sentence and every fight that names
+ * the slot.
+ *
+ * On build 25959898 `slot` names an `input` row whose id is the skill type
+ * pressed there (SignatureSkill). On 26790459 (the first build read that
+ * writes one; which build first did is not known) it is a `target`: its
+ * `type` - `ref` into the sheet the column's structRef names (read off the
+ * column, never assumed: skill@type) and `index` among the slots of that
+ * type - which st.skill.Status.getSkillTypeOverride@16749 matches against the
+ * type and the index asked (ops 35-58); or its `skill`, the skill whose slot
+ * it takes wherever that sits, which getSkillOverride@16750 matches (ops
+ * 31-34). Read on build 26790459.
+ *
+ * Returns { type, index, skill } - `type` the skill type's name, `index` 0
+ * for the first slot of that type, `skill` the skill whose slot it is, each
+ * null where the override does not name it - or null when it names neither
+ * in a shape this reads.
+ */
+export function overrideTargetOf(cdb, ov) {
+  if (typeof ov?.slot === 'string' && ov.slot) return { type: ov.slot, index: 0, skill: null };
+  const t = ov?.target;
+  const skill = typeof t?.skill === 'string' && t.skill ? t.skill : null;
+  let type = null;
+  if (Number.isInteger(t?.type?.ref)) {
+    try {
+      if (cdb.column('skill@props@status@skillOverride@target@type', 'ref').structRef === 'skill@type') {
+        type = cdb.enumValues('skill', 'type')[t.type.ref] ?? null;
+      }
+    } catch { type = null; }
+  }
+  if (!type && !skill) return null;
+  return { type, index: type && Number.isInteger(t?.type?.index) ? t.type.index : 0, skill };
+}
+
 /**
  * Fill a `texts.desc` template from the numbers beside it.
  *
@@ -1039,27 +1170,38 @@ function blockAround(body, index) {
  * the values are right there in the row's own `vars` - printing the raw
  * template at a reader is asking them to go and look the numbers up themselves.
  * A `%` suffix means "as a percentage", which is how every ratio in the sheet
- * is written. Anything that resolves to nothing is left exactly as it was
- * rather than blanked, so a placeholder this cannot fill stays visible as one.
+ * is written. A `ref<N>_` token reads the row texts.refs names by the client's
+ * own index (refKeyOf: `::ref1_damage%::` is texts.refs.ref's), and a name is
+ * the name that row is shown by (skillNameOf). A name token is never left
+ * raw: where skillNameOf gives no name, `::name::` is the row's own id and
+ * `::ref<N>_name::` the id of the row it links (a token whose N links no row
+ * stays as it was). Any other token that resolves to nothing is left exactly
+ * as it was rather than blanked - as the client leaves it - so a placeholder
+ * this cannot fill stays visible as one.
  */
 function fillTemplate(desc, vars, skill, skills = null) {
   const fmt = (v, pct) => (pct ? `${+(v * 100).toFixed(2)}%` : String(+v.toFixed(3)));
   return String(desc).replace(/\s+/g, ' ').trim()
-    .replace(/::(ref\d?)_([A-Za-z0-9_]+)(%?)::/g, (whole, refKey, key, pct) => {
+    .replace(/::ref(\d*)_([A-Za-z0-9_]+)(%?)::/g, (whole, digits, key, pct) => {
       // `texts.refs` points at ANOTHER skill row, and `::ref2_dur1::` means
       // "dur1, from that row". Following it as a mechanical link would be
       // wrong - the same status is referenced by thirteen different Rogue
       // talents that modify it rather than each granting it - but following it
       // for DISPLAY is exactly what the column is for.
-      const target = skills?.get(skill?.texts?.refs?.[refKey]);
+      const targetId = skill?.texts?.refs?.[refKeyOf(digits)];
+      const target = skills?.get(targetId);
       if (!target) return whole;
-      if (key === 'name') return target.texts?.name ?? whole;
+      if (key === 'name') return skillNameOf(skills, targetId) ?? targetId;
       if (key === 'duration') return typeof target.duration === 'number' ? fmt(target.duration, pct) : whole;
       const v = target.vars?.[key];
       return typeof v === 'number' ? fmt(v, pct) : whole;
     })
     .replace(/::([A-Za-z0-9_]+)(%?)::/g, (whole, key, pct) => {
-      if (key === 'name') return skill?.texts?.name ?? whole;
+      if (key === 'name') {
+        const own = skill?.texts?.name;
+        return (skills && skill?.id ? skillNameOf(skills, skill.id) : typeof own === 'string' && !own.includes('::') ? own : null)
+          ?? skill?.id ?? whole;
+      }
       const v = vars?.[key] ?? skill?.vars?.[key];
       if (typeof v !== 'number') return whole;
       return fmt(v, pct);
@@ -7676,7 +7818,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (bm && typeof per === 'number' && per > 0 && Number.isFinite(cap)) {
         out.push({
           kind: 'combo-bank', feedType: m[1], bank: m[2],
-          bankName: bRow.texts?.name ?? row.texts?.name ?? m[2], per, cap,
+          bankName: skillNameOf(skills, m[2]) ?? skillNameOf(skills, row.id) ?? m[2], per, cap,
           // What the row's own text calls the thing it banks on (its
           // ::ref_name::), for a label - the type itself carries no name.
           feedName: skills.get(row.texts?.refs?.ref ?? '')?.texts?.name ?? null,
@@ -8352,7 +8494,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (deadDep) {
           unmetDeps.push({
             from: skillId, status: resolved, needs: deadDep,
-            name: skills.get(resolved)?.texts?.name ?? resolved,
+            name: skillNameOf(skills, resolved) ?? resolved,
             needsName: skills.get(deadDep)?.texts?.name ?? deadDep,
           });
           continue;
@@ -8504,7 +8646,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (whileApplied && canApply(whileApplied, { talents, runes, own: skillId }) === false) {
           unmetDeps.push({
             from: skillId, status: resolved, needs: whileApplied,
-            name: skills.get(resolved)?.texts?.name ?? resolved,
+            name: skillNameOf(skills, resolved) ?? resolved,
             needsName: skills.get(whileApplied)?.texts?.name ?? whileApplied,
           });
           continue;
@@ -8743,7 +8885,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const types = (st.props?.status?.types ?? []).map((t) => t.type);
       const isBuff = !types.length || types.includes('Buff');
       const kinds = new Set(types.flatMap((t) => [...statusTypeFlags(t)]));
-      const label = { status: statusId, name: st.texts?.name ?? statusId, types };
+      const label = { status: statusId, name: skillNameOf(skills, statusId) ?? statusId, types };
       if (kinds.has('DoT') || kinds.has('HoT')) flaggedDot.push(label);
       // A CC label carries its LIFETIME. The status row's own `duration` if it
       // declares one, else the duration the applying step handed it - which is
@@ -8819,7 +8961,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               }
               : { kind: 'lands on an ally', why: 'its script hands it to an ally or a summon, not to you or to your target' };
         unreadable.push({
-          from: skillId, status: statusId, name: st.texts?.name ?? statusId, to, types, recipient: named, ...filed,
+          from: skillId, status: statusId, name: skillNameOf(skills, statusId) ?? statusId, to, types, recipient: named, ...filed,
         });
         continue;
       }
@@ -8856,7 +8998,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // works out from a rank, a local or another status's stacks.
         const third = site?.third;
         unreadable.push({
-          from: skillId, status: statusId, name: st.texts?.name ?? statusId, to: wearer, types,
+          from: skillId, status: statusId, name: skillNameOf(skills, statusId) ?? statusId, to: wearer, types,
           refusal: third?.is ?? 'amount',
           why: third?.is === 'count'
             ? `its script ${third.call === 'setStatus' ? 'sets its stack count to' : 'applies it with a stack count of'} `
@@ -8874,7 +9016,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           from: skillId,
           fromName: skills.get(skillId)?.texts?.name ?? skillId,
           status: statusId,
-          name: st.texts?.name ?? statusId,
+          name: skillNameOf(skills, statusId) ?? statusId,
           to: wearer,
           // What the game types this status as - `Bleed`, `Hemorage`, `Burn` -
           // which is what a talent's `isStatusType` guard asks about, so a
@@ -9067,7 +9209,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const entry = {
         from: skillId,
         status: statusId,
-        name: st.texts?.name ?? statusId,
+        name: skillNameOf(skills, statusId) ?? statusId,
         // At the cap, which the audit has always said - but the cap now comes
         // off `getMaxStacks@15831` rather than off a bare `?? 1`, so a row
         // declaring the uncapped -1 no longer scales its own affix by MINUS ONE.

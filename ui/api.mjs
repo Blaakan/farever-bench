@@ -21,6 +21,7 @@ import { illegalReason, infusionIllegalReason, infusionSets } from '../src/loado
 import { ratingGiven, affixSummary } from '../src/format.mjs';
 import { acceptedBuild } from '../src/drift.mjs';
 import { readSheet, reportItems, SheetError, benchVersion } from '../src/charsheet.mjs';
+import { skillNameOf } from '../src/skills.mjs';
 import {
   buildSubmission, reportItems as submitItems, problemsOf, uploadLink, receiptText, parseReceipt, pendingReceipt,
   sendRefusal, incompleteRefusal, SHEET_MAX_BYTES, LOG_MAX_BYTES, NOTE_MAX, SEND_TIMEOUT_MS,
@@ -272,10 +273,14 @@ function refRowsOf(cdb, skillRow) {
 //                          $HText.item@21748 ops 18-26, ops 576-583 here)
 //   faction                `texts.name` ($HText.faction@21938 ops 13-17; the
 //                          closure's ops 199-210 return it as it is)
-//   skill                  `texts.name`, else the name of the row its
-//                          `texts.refs.ref` points at ($HText.skill@21936 ops
-//                          19-53; the automatic reference it tries after that,
-//                          $HSkill.getSkillRef@21833, is not ported)
+//   skill                  `texts.name` filled as the game fills it - on
+//                          build 26790459, the first build read that writes
+//                          them, 151 names are a link to another row,
+//                          `::ref_name::` - else the name of the row its
+//                          `texts.refs.ref` points at: src/skills.mjs
+//                          skillNameOf, the CLI's reader of $HText.skill@23247
+//                          (ops 19-72, read on build 26790459); the automatic
+//                          reference it tries after that is not ported
 //
 // The order is not cosmetic. With statusType tried before skill - which is
 // what this did - `[Bleed]` read "Bleed" where the game prints the skill row's
@@ -348,8 +353,7 @@ const LINK_SHEETS = [
     }
     return declined(t?.texts?.name, postfix);
   }],
-  [(cdb, id) => cdb.byId('skill').get(id), (r, postfix, cdb) => r.texts?.name
-    ?? cdb.byId('skill').get(r.texts?.refs?.ref)?.texts?.name],
+  [(cdb, id) => cdb.byId('skill').get(id), (r, postfix, cdb) => skillNameOf(cdb.byId('skill'), r.id)],
   [(cdb, id) => cdb.byId('statusType').get(id), (r, postfix) => declined(r.texts?.name, postfix)],
   [(cdb, id) => cdb.byId('gameBeat').get(id), (r) => r.texts?.name],
   [(cdb, id) => cdb.byId('aptitude').get(id), (r) => r.name],
@@ -516,7 +520,9 @@ export function fillDesc(cdb, desc, {
   if (!desc) return '';
   const refs = refRowsOf(cdb, skillRow);
   const pcts = percentVars(cdb);
-  const name = skillName ?? skillRow?.texts?.name ?? skillRow?.id ?? '';
+  // The row's own name, as the game fills it (skillNameOf: a name written as
+  // `::ref_name::` is the name of the row it links to).
+  const name = skillName ?? (skillRow ? skillNameOf(cdb.byId('skill'), skillRow.id) : null) ?? skillRow?.id ?? '';
   const miss = (token, why) => { notes?.push({ token, why }); return MISS; };
   // Seconds and metres, in the game's own words for them (see `richText`).
   const unit = (id, tag, v) => richText(cdb, id, tag, numText(v))
@@ -554,7 +560,7 @@ export function fillDesc(cdb, desc, {
         // plain terms and a skill id is not a gameTerm.
         let special = null;
         const inf = (infFor ? infFor(row) : null) ?? row ?? {};
-        if (full === 'name') return ref?.texts?.name ?? name;
+        if (full === 'name') return (ref ? skillNameOf(cdb.byId('skill'), ref.id) : null) ?? name;
         // A resolved 0 means "this row has no such column" far more often
         // than it means zero seconds, so it degrades to a miss rather than to
         // a confident "0s".
@@ -930,7 +936,9 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
   const icons = await loadIconService({ benchRoot, game: game ?? eng.meta.game });
 
   const skillRow = (id) => eng.cdb.byId('skill').get(id);
-  const skillName = (id) => skillRow(id)?.texts?.name ?? id;
+  // The name the game shows (skillNameOf: filled where the data writes it as
+  // a template), the id where it leaves none.
+  const skillName = (id) => skillNameOf(eng.cdb.byId('skill'), id) ?? id;
   const skillIcon = (id) => {
     const g = skillRow(id)?.gfx;
     return g?.file ? icons.iconRef(g) : null;
@@ -1120,7 +1128,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       const masteries = (s.mastery ?? []).filter((m) => m.id);
       if (masteries.length < 2) continue;
       runes[s.id] = {
-        skillName: s.texts?.name ?? s.id,
+        skillName: skillName(s.id),
         skillIcon: skillIcon(s.id),
         options: talents.runesFor(s.id).map((o) => {
           const m = masteries.find((x) => x.id === o.id);
@@ -1690,7 +1698,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
 
     const nm = up.texts?.name;
     return {
-      name: (typeof nm === 'object' ? nm?.v : nm) ?? upgradeId,
+      name: (nm && typeof nm === 'object' ? nm.v : null) ?? skillName(upgradeId),
       desc,
       affixes,
       unlockedAt: skillUnlockLevel,
@@ -2353,7 +2361,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
     const unresolved = notes.filter((n) => !seen.has(n.token) && seen.add(n.token));
 
     return {
-      name: row.texts?.name ?? row.id,
+      name: skillName(row.id),
       icon: skillIcon(row.id),
       desc,
       cooldown: prof?.cooldown ?? row.cooldown ?? 0,
