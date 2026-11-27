@@ -70,7 +70,10 @@
 // named in a note by every run that reads --to - a dry run too, and one
 // refused for what --to holds - when it may hold its build whole: whole,
 // kept from its name by Steam, changed after its checks, or with a record
-// that cannot be told.
+// that cannot be told; so is one of this build when the run is refused for a
+// folder that already has its name. Beside a folder that already has a name
+// of its build, a whole one is never said to need only its name: renaming it
+// there would put it inside that folder, or be refused.
 // ---------------------------------------------------------------------------
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -205,25 +208,31 @@ function partialRecord(folder, own) {
 
 // A <name>.partial folder said for what it holds, and what to do with it.
 // `here`: it is of the build this run copies, which the install still holds,
-// and this run refuses for it. `note`: said in a note, with nothing refused
-// for it.
-function partialSaid(at, own, r, build, man, { here = false, note = false } = {}) {
+// and this run refuses for it. `named`: the folders beside it that already
+// have a name of its build - renaming it to one would put it inside that
+// folder or be refused, so it is never said to need only its name. `note`:
+// said in a note, with nothing refused for it.
+function partialSaid(at, own, r, build, man, { here = false, named = [], note = false } = {}) {
   const is = `${at} is a copy of build ${build} (manifest ${man})`;
   const aside = 'Look at it, then move it aside or remove it before trying again';
+  const beside = named.length
+    ? `build ${build} already has a folder beside it, ${named.join(' and ')}: look at ${named.length === 1 ? 'both before renaming either' : 'all of them before renaming any'}`
+    : null;
   if (r.state === 'whole') {
-    return `${is} that is whole and passed every check - its custody.json says so, and every file it lists is there at its size - but never took its name. `
-      + `It needs only that: rename it ${own} by hand`;
+    return `${is} that is whole and passed every check - its custody.json says so, and every file it lists is there at its size - but never took its name`
+      + `${beside ? `, and ${beside}` : `. It needs only that: rename it ${own} by hand`}`;
   }
   if (r.state === 'moved') {
     return `${is} whose files passed every check - its custody.json says so, and every file it lists is there at its size - but which was kept from its name `
       + `only because ${r.moved[0]}. Each file was read back against its hash and was unchanged in the install while it was copied: it holds build ${build} `
-      + `as Steam had installed it. It needs only its name: rename it ${own} by hand${here ? ', or move it aside for a fresh copy of this build' : ''}`;
+      + `as Steam had installed it${beside ? `, and ${beside}` : `. It needs only its name: rename it ${own} by hand`
+        + `${here ? ', or move it aside for a fresh copy of this build' : ''}`}`;
   }
   if (r.state === 'changed') {
     const [first, ...more] = r.off;
     return `${is} that finished and passed every check${r.moved ? ' of its files' : ''} - its custody.json says so - but ${first.path} is no longer as recorded (${first.how})`
       + `${more.length ? `, nor ${more.length === 1 ? 'is 1 more' : `are ${more.length} more`} of the files it lists` : ''}: it was changed after. `
-      + `Look at it before anything else${here ? '; a fresh copy of this build can be made once it is moved aside' : ''}`;
+      + `${beside ? `${beside[0].toUpperCase()}${beside.slice(1)}` : `Look at it before anything else${here ? '; a fresh copy of this build can be made once it is moved aside' : ''}`}`;
   }
   if (r.state === 'failed') {
     const n = r.problems.length;
@@ -232,7 +241,7 @@ function partialSaid(at, own, r, build, man, { here = false, note = false } = {}
   }
   if (r.state === 'unfinished') return `${is} that never finished - stopped half way: ${r.why}. ${aside}`;
   return `${is} whose custody.json ${r.why}, so what it holds cannot be told. `
-    + `${note ? 'Look at it before anything else' : 'Look at it, then move it aside before trying again'}`;
+    + `${beside ? `${beside[0].toUpperCase()}${beside.slice(1)}` : note ? 'Look at it before anything else' : 'Look at it, then move it aside before trying again'}`;
 }
 
 // --- what is not the game's ------------------------------------------------------
@@ -358,23 +367,26 @@ const partial = `${target}${PARTIAL}`;
 if (existsSync(root)) {
   const names = readdirSync(root);
   const thisBuild = (n) => n.startsWith(`${buildid}_`) && n.endsWith(`_manifest-${manifest}`);
-  // A copy of another build left as .partial that may hold its build whole -
-  // its rename refused, its run killed after its record was written, or kept
-  // from its name by Steam moving during it, before Steam moved the install
-  // on - is said by every run that reads --to, a dry run too, and one refused
-  // for what --to holds: it may be the only one of a build Steam will not
-  // serve again, and nothing else looks for it. So is one whose record cannot
-  // be told. A half or failed copy of another build is not said.
+  const held = names.filter((n) => n !== name && thisBuild(n));
+  const refused = existsSync(target) || held.length > 0;
+  // A copy left as .partial that may hold its build whole - its rename
+  // refused, its run killed after its record was written, or kept from its
+  // name by Steam moving during it, before Steam moved the install on - is
+  // said by every run that reads --to, a dry run too, and one refused for
+  // what --to holds: it may be the only one of a build Steam will not serve
+  // again, and nothing else looks for it. So is one whose record cannot be
+  // told. A half or failed copy is not said, nor one of this build when the
+  // run is refused for it below.
   for (const n of names) {
     const own = n.endsWith(PARTIAL) ? n.slice(0, -PARTIAL.length) : null;
     const [, build, , man] = own?.match(/^(\d+)_(\d{4}-\d{2}-\d{2})_manifest-(\d+)$/) ?? [];
-    if (!build || thisBuild(own)) continue;
+    if (!build || (thisBuild(own) && !refused)) continue;
     const r = partialRecord(join(root, n), own);
     if (r.state === 'failed' || r.state === 'unfinished') continue;
-    console.error(`custody: note: ${partialSaid(join(root, n), own, r, build, man, { note: true })}.`);
+    const named = names.filter((m) => m.startsWith(`${build}_`) && m.endsWith(`_manifest-${man}`)).map((m) => join(root, m));
+    console.error(`custody: note: ${partialSaid(join(root, n), own, r, build, man, { named, note: true })}.`);
   }
   if (existsSync(target)) refuse(`${target} exists - custody never writes into or over a folder`);
-  const held = names.filter((n) => n !== name && thisBuild(n));
   if (held.length) refuse(`build ${buildid} (manifest ${manifest}) is already held in ${held.map((n) => join(root, n)).join(', ')}`);
   const unfinished = names.filter((n) => n.endsWith(PARTIAL) && thisBuild(n.slice(0, -PARTIAL.length)));
   if (unfinished.length) {

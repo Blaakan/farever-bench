@@ -20562,6 +20562,76 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// What a third review found: a rename that meets a folder made meanwhile
+// leaves that folder beside a whole <name>.partial. A note told the .partial
+// to take the name by hand - which a shell's mv does by putting the copy
+// inside the folder - and the run of its own build, refused because the
+// folder exists, never named the .partial at all. The leftovers are made as
+// in the rename group: the first rename of the .partial makes the folder and
+// is refused.
+group('tools/custody.mjs: a whole .partial beside a folder that already has a name of its build is named with that folder, to look at both before renaming either - by the run of its own build, refused for that folder, and in a note for the next build - and never told to take the name');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-beside-'));
+  try {
+    const fill = (game) => {
+      writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+      writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+      return game;
+    };
+    const game = fill(steamFixture(join(dir, 'Steam')).game);
+    const next = fill(steamFixture(join(dir, 'Next'), { buildid: '26954612', manifest: '1111111111111111111' }).game);
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const appears = join(dir, 'appears.cjs');
+    writeFileSync(appears, [
+      "const fs = require('node:fs');",
+      'const real = fs.renameSync;',
+      'fs.renameSync = (from, to) => {',
+      "  if (!String(from).endsWith('.partial')) return real(from, to);",
+      '  if (!fs.existsSync(to)) fs.mkdirSync(to);',
+      "  throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM', syscall: 'rename' });",
+      '};',
+      "require('node:module').syncBuiltinESMExports();",
+      '',
+    ].join('\n'));
+    const to = join(dir, 'custody');
+    const at = join(to, `${name}.partial`);
+    const left = toolRun('custody.mjs', ['--game', game, '--to', to], {}, ['--require', appears]);
+    ok('premise: the leftovers - the folder that appeared, empty, beside a whole .partial', left.status === 1 && /appeared while the copy was made/.test(left.stderr)
+      && readdirSync(join(to, name)).length === 0 && JSON.parse(readFileSync(join(at, 'custody.json'), 'utf8')).problems.length === 0, `${left.status}: ${left.stderr}`);
+    const said = (p, folders) => `custody: note: ${p} is a copy of build 26790459 (manifest 6270502200469543451) that is whole and passed every check - its custody.json says so, `
+      + `and every file it lists is there at its size - but never took its name, and build 26790459 already has a folder beside it, ${folders}: look at both before renaming either.`;
+    const notes = (r) => r.stderr.split(/\r?\n/).filter((l) => l.startsWith('custody: note: '));
+    const kept = treeState(to);
+    const own = [toolRun('custody.mjs', ['--game', game, '--to', to]), toolRun('custody.mjs', ['--game', game, '--to', to, '--dry-run'])];
+    ok('the run of its build, dry run or not, refused because the folder exists, names the .partial with that folder - not told to take the name - and writes nothing',
+      own.every((r) => r.status === 1 && JSON.stringify(notes(r)) === JSON.stringify([said(at, join(to, name))])
+        && r.stderr.includes(`custody: ${join(to, name)} exists - custody never writes into or over a folder`) && !/rename it|remove it/.test(r.stderr)) && treeState(to) === kept,
+      own.map((r) => r.stderr).join(' | '));
+    const nextDry = toolRun('custody.mjs', ['--game', next, '--to', to, '--dry-run']);
+    ok('...and the next build\'s dry run names it the same way, in a note', nextDry.status === 0 && JSON.stringify(notes(nextDry)) === JSON.stringify([said(at, join(to, name))])
+      && !/rename it/.test(nextDry.stderr), nextDry.stderr);
+
+    // The same build held under another day: renaming the .partial would
+    // make it twice.
+    const held = join(dir, 'held');
+    const heldAt = join(held, `${name}.partial`);
+    const other = join(held, '26790459_2026-11-21_manifest-6270502200469543451');
+    fsx.cpSync(at, heldAt, { recursive: true });
+    mkdirSync(other);
+    const heldRun = toolRun('custody.mjs', ['--game', game, '--to', held]);
+    const heldNext = toolRun('custody.mjs', ['--game', next, '--to', held, '--dry-run']);
+    ok('beside the same build held under another day, the run of its build - refused as held - and the next build\'s dry run name both, and neither says to rename it',
+      heldRun.status === 1 && JSON.stringify(notes(heldRun)) === JSON.stringify([said(heldAt, other)])
+        && heldRun.stderr.includes(`custody: build 26790459 (manifest 6270502200469543451) is already held in ${other}`) && heldNext.status === 0
+        && JSON.stringify(notes(heldNext)) === JSON.stringify([said(heldAt, other)]) && ![heldRun, heldNext].some((r) => /rename it/.test(r.stderr)),
+      `${heldRun.stderr} | ${heldNext.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // What a review of where custody may write found: a junction (or a link, or
 // a subst drive) spelled the install or a repository by another path; Steam's
 // own folder, and the steamapps folder above a download_depot copy, were
