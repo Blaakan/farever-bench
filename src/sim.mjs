@@ -2735,12 +2735,30 @@ function runFight(spec) {
     // window's hits it stood at in the capture (a fight that presses Battle
     // Shout on cooldown holds it about 15% of 200 s; a window recorded block
     // by block may hold it at 6% of its hits). Reported, never priced.
+    // A life ends where the fight's own clock for that status stands
+    // (`upUntil`: the latest expiry a buff of it holds in `upSelf`), which a
+    // press sets and a weapon skill's charge coming back while it stands
+    // (`extendOn`, below) moves on: Mystic Continuum's half second a charge
+    // held the 2026-10-13 Mage's Mystic Empowerment 18 s a press in her
+    // fight, and the span, cut at the row's 15 s, said 15.
     const selfSpans = new Map();
-    const selfSpan = (b, at, until) => {
+    const upUntil = (status) => {
+      let end = -Infinity;
+      for (const [x, exp] of upSelf) if (x.status === status && exp > end) end = exp;
+      return end;
+    };
+    const selfSpan = (b, at) => {
+      const until = upUntil(b.status);
       const s = selfSpans.get(b.status);
-      if (!s) { selfSpans.set(b.status, { status: b.status, name: b.name ?? b.status, from: b.from ?? null, start: at, until, seconds: 0, casts: 1 }); return; }
+      if (!s) {
+        // (A twin its script swaps in on a roll is this buff too, under its
+        // own id: `twins`, skills.mjs, which a capture is read for as well.)
+        selfSpans.set(b.status, { status: b.status, name: b.name ?? b.status, from: b.from ?? null, ...(b.twins?.length ? { twins: b.twins } : {}),
+          start: at, until, seconds: 0, casts: 1 });
+        return;
+      }
       s.casts++;
-      if (s.until > at) { s.until = Math.max(s.until, until); return; }
+      if (s.until > at) { s.until = until; return; }
       s.seconds += Math.max(0, Math.min(s.until, fight) - Math.min(s.start, fight));
       s.start = at; s.until = until;
     };
@@ -2755,7 +2773,7 @@ function runFight(spec) {
         if (!timedIds.has(b.status) || !readyAllows(b, ready)) continue;
         upSelf.set(b, at + lifeOf(b));
         stateDirty = true;
-        selfSpan(b, at, at + lifeOf(b));
+        selfSpan(b, at);
       }
       for (const d of applies?.target ?? []) {
         if (!readyAllows(d, ready)) continue;
@@ -4255,6 +4273,9 @@ function runFight(spec) {
               if (b.extendOn?.on === 'weapon-skill-charge' && exp > st.nextCharge) {
                 upSelf.set(b, exp + b.extendOn.amount);
                 chargeExtends.set(b.status, (chargeExtends.get(b.status) ?? 0) + 1);
+                // ...and the life the report holds is the one the fight now holds.
+                const sp = selfSpans.get(b.status);
+                if (sp) sp.until = upUntil(b.status);
               }
             }
           }
@@ -5450,7 +5471,7 @@ function runFight(spec) {
       }),
       // Each pressed self-buff's seconds up inside the fight (`selfSpans`).
       selfBuffs: [...selfSpans.values()].map((s) => ({
-        status: s.status, name: s.name, from: s.from, casts: s.casts,
+        status: s.status, name: s.name, from: s.from, ...(s.twins ? { twins: s.twins } : {}), casts: s.casts,
         seconds: s.seconds + Math.max(0, Math.min(s.until, fight) - Math.min(s.start, fight)),
       })),
       applyCounts: applyCounters.map((c) => c.count),
@@ -6505,7 +6526,7 @@ function runFight(spec) {
       const by = new Map();
       for (const x of totals) {
         for (const s of x.selfBuffs ?? []) {
-          const e = by.get(s.status) ?? { status: s.status, name: s.name, from: s.from, seconds: 0, casts: 0 };
+          const e = by.get(s.status) ?? { status: s.status, name: s.name, from: s.from, ...(s.twins ? { twins: s.twins } : {}), seconds: 0, casts: 0 };
           e.seconds += s.seconds / totals.length;
           e.casts += s.casts / totals.length;
           by.set(s.status, e);

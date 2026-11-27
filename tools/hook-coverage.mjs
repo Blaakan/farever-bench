@@ -120,8 +120,9 @@ for (const g of agg.groups) {
 
 const pc = (x) => (total ? `${((100 * x) / total).toFixed(1)}%` : '-');
 
-// Which build the rows that matched were recorded on, dated by those rows.
-const era = captureEra({ sessionRows: agg.sessionRows, from: agg.firstTs, to: agg.lastTs, boot: bootFacts(game) });
+// Which build the rows that matched were recorded on, dated by those rows - a
+// combat log's by the hlboot.dat hash its header names, held to this one's.
+const era = captureEra({ sessionRows: agg.sessionRows, from: agg.firstTs, to: agg.lastTs, boot: bootFacts(game), bootSha: cdb.meta.bootSha });
 
 console.log(`${capture}`);
 if (era.onThisBuild === true) console.log(`capture: ${era.reason}`);

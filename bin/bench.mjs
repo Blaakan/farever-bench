@@ -5937,21 +5937,26 @@ const commands = {
     // (capture.mjs `statusHits`) beside the share of the model's fight it
     // stood: a buff the fight holds far longer than the window did prices
     // every line it rides above the rows by that mix, before any formula.
+    // A buff its script swaps for a twin on a roll (`twins`: Mystic
+    // Empowerment with Cosmic Singularity) stood at a hit under either id,
+    // and is counted once there, as one buff.
     let selfBuffFacts = [];
     {
       const held = (ev.throughput?.selfBuffs ?? []).filter((b) => b.seconds > 0);
       if (held.length) {
         let got = null;
         try {
-          got = await statusHits(capturePath, { source: character, target: wantArchetype, windows, statuses: held.map((b) => b.status) });
+          got = await statusHits(capturePath, { source: character, target: wantArchetype, windows,
+            groups: Object.fromEntries(held.map((b) => [b.status, [b.status, ...(b.twins ?? [])]])) });
         } catch { got = null; }
         const nameOf = (id) => engine.cdb.byId('skill').get(id)?.texts?.name ?? id;
         if (got?.hits > 0) {
           selfBuffFacts = held.map((b) => ({
             status: b.status, name: nameOf(b.status) === b.status ? (b.name ?? b.status) : nameOf(b.status),
+            ...(b.twins?.length ? { twins: b.twins } : {}),
             from: b.from, fromName: b.from ? nameOf(b.from) : null,
-            hits: got.statuses[b.status]?.hits ?? 0, of: got.hits, applications: got.statuses[b.status]?.applications ?? 0,
-            capture: (got.statuses[b.status]?.hits ?? 0) / got.hits, model: b.uptime,
+            hits: got.groups[b.status]?.hits ?? 0, of: got.hits, applications: got.groups[b.status]?.applications ?? 0,
+            capture: (got.groups[b.status]?.hits ?? 0) / got.hits, model: b.uptime,
           }));
         }
       }
