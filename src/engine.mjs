@@ -1247,8 +1247,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // gives: Chaos Bolts' rank-3 buff has no texts.name, and "Chaos Bolts is
       // counted ... of its 1 stack" read as the finisher holding a stack. The
       // same goes for a status the game shows under its granter's own name,
-      // however the row comes by it - LINKED (since build 26790459 that buff
-      // is named `::ref_name::`, a link to Chaos Bolts, which printed raw) or
+      // however the row comes by it - LINKED (on build 26790459, the first
+      // build read that writes it so, that buff is named `::ref_name::`, a
+      // link to Chaos Bolts, which printed raw) or
       // WRITTEN out (Brutal Frenzy's stack is "Brutal Frenzy", as are
       // Cascade's, Fervent Strike's, Swift Strike's and Floral Euphoria's): on
       // the buff bar the icon tells the status from the skill, and in a

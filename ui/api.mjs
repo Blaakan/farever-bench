@@ -273,13 +273,14 @@ function refRowsOf(cdb, skillRow) {
 //                          $HText.item@21748 ops 18-26, ops 576-583 here)
 //   faction                `texts.name` ($HText.faction@21938 ops 13-17; the
 //                          closure's ops 199-210 return it as it is)
-//   skill                  `texts.name` filled as the game fills it - since
-//                          build 26790459 151 names are a link to another
-//                          row, `::ref_name::` - else the name of the row its
+//   skill                  `texts.name` filled as the game fills it - on
+//                          build 26790459, the first build read that writes
+//                          them, 151 names are a link to another row,
+//                          `::ref_name::` - else the name of the row its
 //                          `texts.refs.ref` points at: src/skills.mjs
 //                          skillNameOf, the CLI's reader of $HText.skill@23247
-//                          (ops 19-72) on this build; the automatic reference
-//                          it tries after that is not ported
+//                          (ops 19-72, read on build 26790459); the automatic
+//                          reference it tries after that is not ported
 //
 // The order is not cosmetic. With statusType tried before skill - which is
 // what this did - `[Bleed]` read "Bleed" where the game prints the skill row's

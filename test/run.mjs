@@ -9633,8 +9633,9 @@ if (on) try {
     const r3 = (em.throughput.stackBuffs ?? []).find((s) => s.status === 'Staff_SummonDemon_Combo_R3_Buff');
     const fin = eng.cdb.byId('skill').get('Staff_SummonDemon_Combo').texts.name;
     // Nameless by the game's own rule: no name (25632706), or one the game
-    // fills with its granter's (`::ref_name::`, a link to the finisher, since
-    // 26790459) - either way the ledger names it by granter and gift.
+    // fills with its granter's (`::ref_name::`, a link to the finisher, on
+    // 26790459, the first build read that writes it so) - either way the
+    // ledger names it by granter and gift.
     const { skillNameOf } = await import('../src/skills.mjs');
     const shown = skillNameOf(eng.cdb.byId('skill'), 'Staff_SummonDemon_Combo_R3_Buff');
     ok('a nameless status is named by its granter and what it gives',
@@ -9674,7 +9675,8 @@ if (on) try {
 } catch (e) { crashed(e); }
 
 // --- a name written as a template --------------------------------------------------
-// Since build 26790459 151 skill rows are NAMED `::ref_name::` (or ref2, ref3):
+// On build 26790459 (the first build read that writes them; which build first
+// did is not known) 151 skill rows are NAMED `::ref_name::` (or ref2, ref3):
 // a link to another row, which the client fills ($HText.skill@23247). The
 // bench read texts.name raw, and printed `::ref_name::` as a counted stack in
 // verify, a line of the DAMAGE table, a talent's status and eight names of the
@@ -10805,12 +10807,13 @@ if (on) try {
 } catch (e) { crashed(e); }
 
 // THE SLOT A STATUS PUTS A SKILL ON, read once and said in the data's own
-// shape. Build 26790459 replaced skillOverride's `slot` with a `target` - a
-// type of skill (`ref` into skill@type) or the skill a slot holds - and the
-// infusion reader's sentence printed "arms it on the undefined slot" in the
-// audit and on the line of every build wearing the set. skills.mjs
-// overrideTargetOf is the one reader of that shape, and the sentence says
-// the slot it reads.
+// shape. Where build 25959898 writes skillOverride's `slot`, 26790459 (the
+// first build read that writes one; which build first did is not known)
+// writes a `target` - a type of skill (`ref` into skill@type) or the skill a
+// slot holds - and the infusion reader's sentence printed "arms it on the
+// undefined slot" in the audit and on the line of every build wearing the
+// set. skills.mjs overrideTargetOf is the one reader of that shape, and the
+// sentence says the slot it reads.
 group('a slot a status puts a skill on is said in the data\'s own shape, never as undefined');
 if (on) try {
   const { overrideTargetOf, skillNameOf } = await import('../src/skills.mjs');

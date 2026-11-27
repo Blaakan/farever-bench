@@ -1132,8 +1132,9 @@ function writtenNameOf(skills, row, seen) {
  * one reader of that shape, for every sentence and every fight that names
  * the slot.
  *
- * Through build 25959898 `slot` names an `input` row whose id is the skill
- * type pressed there (SignatureSkill). From 26790459 it is a `target`: its
+ * On build 25959898 `slot` names an `input` row whose id is the skill type
+ * pressed there (SignatureSkill). On 26790459 (the first build read that
+ * writes one; which build first did is not known) it is a `target`: its
  * `type` - `ref` into the sheet the column's structRef names (read off the
  * column, never assumed: skill@type) and `index` among the slots of that
  * type - which st.skill.Status.getSkillTypeOverride@16749 matches against the
