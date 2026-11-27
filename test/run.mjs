@@ -15762,17 +15762,20 @@ if (on) try {
     const scat = buildCatalog(synth, eng.ctx, { levelFiles: unread });
     const gone = scat.withheldItems().filter((x) => !x.item.isAugment);
     const line = typeof scat.withheldLine === 'function' ? scat.withheldLine() : null;
+    // ...and the bytecode's own reason too, on an install whose bytecode is
+    // unread as well (each store is named: see the next group).
+    const codeToo = scat.sources().code.read ? '' : `, and ${scat.sources().code.why}`;
     ok('premise: with the level files unread, the dev/test row is held back all the same', scat.sources().prefabs.read === false && gone.some((x) => x.item.id === `${proto.id}_Test` && x.kind === 'dev'),
       gone.map((x) => `${x.item.id}:${x.kind}`).join(' '));
     ok('the withheld line counts it, and says no other row could be shown to be unobtainable, and why',
       !!line && line.startsWith(`withheld: ${gone.length} stat-bearing row${gone.length === 1 ? '' : 's'} - `) && line.includes('whose id reads like a dev/test row')
-        && line.endsWith('; res.pak is not in the synthetic install, so no other row could be shown to be unobtainable'), line);
+        && line.endsWith(`; res.pak is not in the synthetic install${codeToo}, so no other row could be shown to be unobtainable`), line);
     // With nothing held back, the line still says why nothing is.
     const plain = buildCatalog(cdb, eng.ctx, { levelFiles: unread });
     const plainLine = typeof plain.withheldLine === 'function' ? plain.withheldLine() : null;
     ok('...and with nothing held back, that no row could be shown to be unobtainable',
       plain.withheldItems().some((x) => !x.item.isAugment) ? plainLine?.endsWith('so no other row could be shown to be unobtainable')
-        : plainLine === 'withheld: nothing - res.pak is not in the synthetic install, so no row could be shown to be unobtainable', plainLine);
+        : plainLine === `withheld: nothing - res.pak is not in the synthetic install${codeToo}, so no row could be shown to be unobtainable`, plainLine);
   }
   // The command prints the catalog's line, on this install as it stands.
   const full = fileURLToPath(new URL('../docs/examples/sheet-full.json', import.meta.url));
@@ -15782,6 +15785,29 @@ if (on) try {
   const expected = typeof eng.cat.withheldLine === 'function' ? eng.cat.withheldLine() : undefined;
   ok('bench optimize prints that line, as the catalog words it for this install', r.status === 0 && printed === expected,
     `exit ${r.status}: ${printed} | expected ${expected} ${String(r.stderr).slice(-200)}`);
+} catch (e) { crashed(e); }
+
+// With the level files AND the bytecode unread, the line used to name the
+// level files' reason alone - an install whose bytecode this reader cannot
+// parse said nothing of it there. Here both are unread: the level files
+// through the catalog's seam, the bytecode by a folder that holds none.
+group('bench optimize\'s withheld line names every store that was not read, each by its own reason');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cdb } = eng;
+  const unread = { read: false, why: 'res.pak is not in the synthetic install', paks: [], files: 0, rows: [], placedBy: new Map() };
+  const dir = mkdtempSync(join(tmpdir(), 'bench-withheld-both-'));
+  try {
+    const nowhere = Object.create(cdb, { meta: { value: { ...cdb.meta, game: dir, cdbSha: `${cdb.meta.cdbSha}-both-unread` } } });
+    const both = buildCatalog(nowhere, eng.ctx, { levelFiles: unread });
+    const src = both.sources();
+    ok('premise: neither the level files nor the bytecode were read', src.prefabs.read === false && src.code.read === false && !!src.code.why, `${src.prefabs.why} | ${src.code.why}`);
+    const line = both.withheldLine();
+    ok('the line names both, the level files\' reason and then the bytecode\'s, before saying no row could be shown to be unobtainable',
+      typeof line === 'string' && line.includes(`res.pak is not in the synthetic install, and ${src.code.why}, so no `) && /so no (other )?row could be shown to be unobtainable$/.test(line), line);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 } catch (e) { crashed(e); }
 
 // --- what the UI's optimize result says of them --------------------------------
@@ -16407,6 +16433,106 @@ if (on) try {
       broken.read === false && broken.rows.length === 0 && /res\.broken\.pak could not be opened/.test(broken.why), broken.why ?? '');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- a level file the reader cannot parse is a level file not read --------------
+// The reader used to skip a .prefab that was not HBSON and still call the store
+// read: on a build whose level files are all in another container it said
+// "read, nothing in them" - no merchant, chest or gate - and the acquisition
+// diff called every merchant of the build before it gone. Here an install of
+// this data and one level file placing one Release-gated merchant, written as
+// HBSON and in a container nothing reads.
+group('a level file in a container the reader does not parse leaves the level files unread with that reason, and bench update routes it as model work - never "read, nothing in them"');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cdb } = eng;
+  const { readPrefabRows, acquisitionRecord, acquisitionPrint } = await import('../src/sources.mjs');
+  const tp = cdb.sheets.get('types@props');
+  const names = /^5:(.*)$/.exec(tp?.columns.find((c) => c.name === 'releaseStatus')?.typeStr ?? '')?.[1].split(',') ?? [];
+  const X = cdb.lines('item').find((i) => (i.aptitudes ?? []).length && typeof i.id === 'string')?.id;
+  ok('premise: this data states a Release case and has a stat-bearing row to sell', names.includes('Release') && !!X, `${names.join(',')} ${X}`);
+  if (names.includes('Release') && X) {
+    // The container the level files ship in (src/lib/hbson.mjs), written with
+    // uncached strings and i32 numbers only.
+    const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); return b; };
+    const hbsonOf = (root) => {
+      const str = (s) => { const b = Buffer.from(s, 'utf8'); return Buffer.concat([u32((0x80 << 24) | b.length), b]); };
+      const val = (v) => (v === null ? Buffer.from([0x06]) : typeof v === 'number' ? Buffer.concat([Buffer.from([0x02]), (() => { const b = Buffer.alloc(4); b.writeInt32LE(v); return b; })()])
+        : typeof v === 'string' ? Buffer.concat([Buffer.from([0x0a]), str(v)])
+          : Array.isArray(v) ? Buffer.concat([Buffer.from([0x0d]), u32(v.length), ...v.map(val)])
+            : Buffer.concat([Buffer.from([0x09]), u32(Object.keys(v).length), ...Object.entries(v).flatMap(([k, x]) => [str(k), val(x)])]));
+      return Buffer.concat([Buffer.from('HBSON'), Buffer.from([1]), val(root)]);
+    };
+    const root = { type: 'prefab', children: [{ type: 'object', name: 'SynthMerchantA', props: { $cdbtype: 'element', id: 'SynthMerchantA', texts: { name: 'Synthetic merchant' },
+      props: { releaseStatus: names.indexOf('Release'), shop: [{ item: X, cost: [{ kind: 'Gold', amount: 1000 }] }] } } }] };
+    const file = 'Level/World/Synthetic.dat/gameplayData/L0_+0_+0.prefab';
+    const dir = mkdtempSync(join(tmpdir(), 'bench-level-container-'));
+    try {
+      const install = (name, bytes) => {
+        const game = join(dir, name);
+        mkdirSync(game);
+        writeFileSync(join(game, 'Farever.exe'), 'not the game');
+        writeFileSync(join(game, 'hlboot.dat'), 'not the bytecode');
+        writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(cdb.raw)]]));
+        writeFileSync(join(game, 'res.levels.pak'), tinyPak([[file, bytes]]));
+        return game;
+      };
+      const hb = install('hbson', hbsonOf(root));
+      // Not HBSON, and nothing else the reader parses: a container a patch may
+      // ship that nobody has seen.
+      const odd = install('other', Buffer.concat([Buffer.from('PFB2'), Buffer.from([0, 1, 2, 3]), Buffer.from(JSON.stringify(root))]));
+      const cdbOf = (game, tag) => new Cdb(cdb.raw, { game, cdbSha: `${cdb.meta.cdbSha}-container-${tag}`, bootSha: null });
+      const readHb = readPrefabRows(hb), readOdd = readPrefabRows(odd);
+      ok('premise: written as HBSON, the level file is read and its merchant row is in it',
+        readHb.read === true && readHb.files === 1 && readHb.rows.some((r) => r.sheet === 'element' && r.row.id === 'SynthMerchantA'), JSON.stringify({ ...readHb, rows: readHb.rows.length, placedBy: null }));
+      ok('in a container the reader does not parse, the level files are NOT read: the reason counts the files and names the first, and every archive is still listed as searched',
+        readOdd.read === false && readOdd.rows.length === 0 && readOdd.files === 0
+          && readOdd.why === `1 of 1 level files is in a container this reader does not parse - not HBSON (${file} in res.levels.pak begins "PFB2....")`
+          && readOdd.paks.join() === readHb.paks.join() && readOdd.paks.includes('res.levels.pak'),
+        JSON.stringify({ read: readOdd.read, why: readOdd.why, files: readOdd.files, paks: readOdd.paks }));
+      const recHb = acquisitionRecord(cdbOf(hb, 'hbson')), recOdd = acquisitionRecord(cdbOf(odd, 'other'));
+      ok('premise: the HBSON install\'s record holds the merchant', recHb.read.levels === true && recHb.merchants.some((m) => m.key === 'element:SynthMerchantA'),
+        JSON.stringify({ read: { ...recHb.read, premium: null }, merchants: recHb.merchants.map((m) => m.key) }));
+      ok('the record says the level files were neither read nor parsed, with the reason, and names no folder of the install in what a print keeps',
+        recOdd.read.levels === false && recOdd.read.parsed === false && recOdd.read.levelsWhy === readOdd.why && recOdd.read.levelsUnread === readOdd.why
+          && recOdd.merchants.length === 0 && acquisitionPrint(recOdd).read.levelsUnread === readOdd.why && !acquisitionPrint(recOdd).read.levelsUnread.includes(dir),
+        JSON.stringify({ ...recOdd.read, premium: null }));
+      ok('...and a print of a store read, or of data with no install, carries no such reason',
+        !('levelsUnread' in acquisitionPrint(recHb).read) && !('levelsUnread' in acquisitionPrint(acquisitionRecord(new Cdb(cdb.raw, { game: null, cdbSha: `${cdb.meta.cdbSha}-container-none`, bootSha: null }))).read),
+        JSON.stringify([acquisitionPrint(recHb).read]));
+      // The diff, from the build that read its level files to the one that
+      // cannot: no merchant is gone, and the unread files are one model item.
+      const d = drift.diffAcquisition(acquisitionPrint(recHb), acquisitionPrint(recOdd));
+      const unreadItems = (x) => x.work.filter((w) => w.kind === 'acquisition-levels-unread');
+      ok('diffed from the build that read its level files, no merchant reads as gone, no offer, shape or currency of the level files moves',
+        !d.work.some((w) => /^acquisition-(merchant|offers|currency|gear)-/.test(w.kind)) && d.levels === false && d.parsed === false
+          && !d.shapes.removed.some((k) => /^prefab /.test(k)), JSON.stringify(d.work.map((w) => `${w.kind} ${w.id}`)));
+      ok('...and the level files this build could not read are one model item, with the reason, and say what to make read them',
+        unreadItems(d).length === 1 && unreadItems(d)[0].needs === 'model' && unreadItems(d)[0].why.includes(readOdd.why)
+          && /make sources\.mjs readPrefabRows read them/.test(unreadItems(d)[0].why), JSON.stringify(unreadItems(d)));
+      ok('...also with no record stored (the first update), and the not-compared reason says why this side read none',
+        unreadItems(drift.diffAcquisition(null, acquisitionPrint(recOdd))).length === 1 && d.rows.why.includes(`this side read no level files (${readOdd.why})`), d.rows.why);
+      ok('...and none when the level files\' own record already routes it (prefabs-unread: the stored side read them)',
+        unreadItems(drift.diffAcquisition(acquisitionPrint(recHb), acquisitionPrint(recOdd), { prefabs: { unknown: true, unread: { was: true, now: false } } })).length === 0);
+      // The commands, on the install that cannot be read.
+      const bench = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...a],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const shops = bench('shops', '--game', odd);
+      ok('bench shops warns that the level files were not read, with the reason, and that what they hold is not in the record',
+        shops.status === 0 && String(shops.stdout).split('\n').some((l) => l.includes(`${readOdd.why} - what that store holds is not in this record`)),
+        `exit ${shops.status}: ${String(shops.stdout).split('\n').filter((l) => /container|MERCHANTS/.test(l)).join(' | ')} ${String(shops.stderr).slice(-300)}`);
+      const report = join(dir, 'update.json');
+      const update = bench('update', '--game', odd, '--json', report);
+      const said = String(update.stdout).split('\n');
+      const listed = existsSync(report) ? (JSON.parse(readFileSync(report, 'utf8')).work ?? []).filter((w) => w.kind === 'acquisition-levels-unread') : [];
+      ok('bench update says it on its acquisition line, and its work list holds the model item',
+        update.status === 0 && said.some((l) => (/^ {4}! /.test(l) || /^ {2}acquisition /.test(l)) && l.includes(`this build's level files could not be read (${readOdd.why})`))
+          && listed.length === 1 && listed[0].needs === 'model',
+        `exit ${update.status}: ${said.filter((l) => /level files could not/.test(l)).join(' | ').slice(0, 400)} ${JSON.stringify(listed)} ${String(update.stderr).slice(-300)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 } catch (e) { crashed(e); }
 

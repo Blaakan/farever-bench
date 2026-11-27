@@ -641,9 +641,10 @@ function sourceCell(cat, item, opts = {}) {
 // says what can be obtained and how.
 function acquisitionLines(ad, cdb) {
   const label = 'acquisition'.padEnd(12);
-  // Said on every run, diffed or not: a side the reader failed on, and this
-  // build's level files parsed with a release status no rule judges.
-  const flagged = (ad?.work ?? []).filter((x) => x.kind === 'acquisition-reader-failed' || x.kind === 'acquisition-gate-unjudged');
+  // Said on every run, diffed or not: a side the reader failed on, this
+  // build's level files parsed with a release status no rule judges, and
+  // this build's level files there and not parsed at all.
+  const flagged = (ad?.work ?? []).filter((x) => ['acquisition-reader-failed', 'acquisition-gate-unjudged', 'acquisition-levels-unread'].includes(x.kind));
   if (!ad || ad.unknown) {
     let rec = null, failed = null;
     try { rec = acquisitionRecord(cdb); } catch (e) { failed = e.message; }

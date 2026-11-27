@@ -1150,7 +1150,8 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
     withheldLine: () => {
       const src = sources();
       const gone = items.filter((it) => it.aptitudes.length && !it.isAugment).map((it) => ({ item: it, ...withheld(it) })).filter((x) => x.kind);
-      const unread = !src.prefabs.read || !src.code.read ? (src.prefabs.why ?? src.code.why) : null;
+      // Each store unread, by its own reason - both, when both are.
+      const unread = [!src.prefabs.read ? src.prefabs.why : null, !src.code.read ? src.code.why : null].filter(Boolean).join(', and ') || null;
       if (!gone.length) return unread ? `withheld: nothing - ${unread}, so no row could be shown to be unobtainable` : null;
       const n = (k) => gone.filter((x) => x.kind === k).length;
       const parts = [n('unreleased') ? `${n('unreleased')} nothing in this install hands out` : '',

@@ -1681,6 +1681,10 @@ export function diffPrefabs(oldRec, newRec) {
 //   this side's level files parsed, with a     model: read the game's status
 //   release status no rule judges              check for the case - until then
 //                                              only their shapes compare
+//   this side's level files there and NOT      model: nothing in them is
+//   parsed (a container the reader does not    compared - unless the level
+//   parse, a partial install, an archive       files' own item (prefabs-unread)
+//   that will not open)                        already says it
 //   a side the reader failed on                model: nothing was compared
 // `prefabs` is the level files' own diff (diffPrefabs): a merchant added,
 // removed or with another list is already its work item, and is a note here
@@ -1748,6 +1752,21 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
         + 'read the game\'s status check ($HData.checkStatus) for that case, and teach sources.mjs STATUS_OPEN it',
     });
   };
+  // THIS side's level files there and not parsed (sources.mjs readPrefabRows:
+  // a container it does not parse, a partial install, an archive that will
+  // not open - the print's `levelsUnread`): one model item, whatever the
+  // stored side holds, since a print that read nothing in them diffs as
+  // "nothing moved" there. Not when the level files' own record already
+  // routes it (workList's prefabs-unread: they were read on the stored side).
+  const routeLevelsUnread = () => {
+    if (!newA || newA.error || parsedOf(newA) || !newA.read?.levelsUnread) return;
+    if (prefabs?.unread?.was && !prefabs.unread.now) return;
+    out.work.push({
+      kind: 'acquisition-levels-unread', id: 'the level files', needs: 'model',
+      why: `this build's level files could not be read (${newA.read.levelsUnread}): none of their merchants, offers or gear is in the record, and no merchant, offer, gate or chest in them is compared - `
+        + 'make sources.mjs readPrefabRows read them',
+    });
+  };
   // A side the reader FAILED on (sources.mjs acquisitionPrintOf's {v, error}):
   // nothing of how items are obtained was compared - one model item, never a
   // silent "unknown".
@@ -1763,6 +1782,7 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
   const unknown = (why) => {
     for (const k of unreviewedNow()) routeUnreviewed(k, `not diffed: ${why}${!oldA ? ' - it may be new on this build' : ''}`);
     routeGate();
+    routeLevelsUnread();
     routeFailed();
     return { ...out, unknown: true, why, rows: { compared: false, why } };
   };
@@ -1781,12 +1801,13 @@ export function diffAcquisition(oldA, newA, { prefabs = null, rowsChanged = null
   out.levels = !!(oldA.read?.levels && newA.read?.levels);
   out.parsed = parsedOf(oldA) && parsedOf(newA);
   const codeBoth = !!(oldA.read?.code && newA.read?.code);
-  const levelsWhy = (A, side) => (!parsedOf(A) ? `${side} read no level files`
+  const levelsWhy = (A, side) => (!parsedOf(A) ? `${side} read no level files${A.read?.levelsUnread ? ` (${A.read.levelsUnread})` : ''}`
     : !A.read?.levels ? `${side === 'this side' ? 'this side\'s' : 'the stored side\'s'} level files state a release status the reader has no rule for (${A.read?.gate ?? 'the record does not say which'})` : '');
   const unreadBy = [levelsWhy(oldA, 'the stored side'), levelsWhy(newA, 'this side'),
     !oldA.read?.code ? 'the stored side read no bytecode' : '', !newA.read?.code ? 'this side read no bytecode' : ''].filter(Boolean);
   out.rows = { compared: out.levels && codeBoth, why: unreadBy.length ? unreadBy.join(', ') : null };
   routeGate();
+  routeLevelsUnread();
   const inScope = (key) => (/^code /.test(key) ? codeBoth : /^prefab /.test(key) ? out.parsed : true);
   const same = (x, y) => (x && typeof x === 'object' ? JSON.stringify(x) === JSON.stringify(y) : x === y);
   const map = (a = {}, b = {}, keep = () => true) => ({

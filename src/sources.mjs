@@ -120,6 +120,11 @@ export function readPrefabRows(game, { named = null } = {}) {
   // cannot be opened is named, because the sentence that depends on it is
   // "no level file in this install".
   let at = null;
+  // A level file in a container this reader does not parse is a level file
+  // NOT READ, and a store with one is no read (the rule above): skipped in
+  // silence, it read as "read, nothing in it" - no merchant, chest or gate.
+  // Counted, and the first one kept to name.
+  let prefabFiles = 0, foreign = 0, foreignAt = null;
   try {
     for (const name of present) {
       at = `${name} could not be opened`;
@@ -127,9 +132,14 @@ export function readPrefabRows(game, { named = null } = {}) {
       try {
         for (const f of pak.files) {
           if (!f.path.endsWith('.prefab')) continue;
+          prefabFiles++;
           at = `${f.path} in ${name} could not be parsed`;
           const buf = pak.read(f);
-          if (buf.length < 6 || buf.toString('latin1', 0, 5) !== 'HBSON') continue;
+          if (buf.length < 6 || buf.toString('latin1', 0, 5) !== 'HBSON') {
+            foreign++;
+            foreignAt ??= `${f.path} in ${name} begins "${buf.toString('latin1', 0, 8).replace(/[^\x20-\x7e]/g, '.')}"`;
+            continue;
+          }
           const root = readHBSON(buf).root;
           out.files++;
           const dat = /^(.*?\.dat)\//.exec(f.path);
@@ -157,7 +167,14 @@ export function readPrefabRows(game, { named = null } = {}) {
         pak.close();
       }
     }
-    out.read = true;
+    if (foreign) {
+      // Every archive stays listed: the archives were searched, the files in
+      // them could not all be read.
+      out.why = `${foreign} of ${prefabFiles} level files ${foreign === 1 ? 'is' : 'are'} in a container this reader does not parse - not HBSON (${foreignAt})`;
+      out.files = 0;
+      out.rows = [];
+      out.placedBy = new Map();
+    } else out.read = true;
   } catch (e) {
     out.why = `${at ?? 'the archives could not be read'} (${e.message})`;
     out.files = 0;
@@ -1711,13 +1728,15 @@ export const isDevRow = (id) => !/^TODO_/.test(String(id)) && DEV_ROW.test(Strin
  * @param code       a bytecode read in place of the install's (buildSources)
  * @returns {read, branch, shapes[], offerColumns, merchants[], offers[],
  *           currencies[], items}
- *   read        {levels, levelsWhy, parsed, gate, code, codeWhy, premium
- *               {named[], by[], why}} - the level files have three states:
+ *   read        {levels, levelsWhy, parsed, gate, levelsUnread, code, codeWhy,
+ *               premium {named[], by[], why}} - the level files have three states:
  *               not parsed (`parsed` false), parsed with a release status in
  *               them no rule judges (`levels` false, `gate` that status
  *               {sheet, column, value, name}: their shapes are in `shapes`,
  *               and no merchant, offer or row obtained through them is), and
- *               read (`levels` true); `premium` is the read that marks a
+ *               read (`levels` true); `levelsUnread` is the reason when the
+ *               install's archives are there and its level files could not
+ *               be parsed (null otherwise); `premium` is the read that marks a
  *               currency premium, and why it named nothing when it did not
  *   shapes      {key, store, sheet, path, target, readAs, reviewed, refs, ids}
  *   merchants   {key, id, name, npc, file, placed, gate, offers, open}
@@ -1861,6 +1880,13 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null, code:
     read: {
       levels: src.prefabs.read, levelsWhy: src.prefabs.read ? null : src.prefabs.why, code: src.code.read, codeWhy: src.code.read ? null : src.code.why,
       parsed: !!src.prefabs.parsed, gate: src.prefabs.read ? null : src.prefabs.unjudged ?? null,
+      // The install's archives are there and its level files could not be
+      // parsed (a container this reader does not parse, a partial install, an
+      // archive that will not open): the reader's failure on this install,
+      // not data with no install to read. The print keeps it, and a print is
+      // committed by --accept: the install's folder is not named in it.
+      levelsUnread: !src.prefabs.parsed && (src.prefabs.paks ?? []).length
+        ? (cdb.meta?.game ? String(src.prefabs.why).split(cdb.meta.game).join('the install folder') : src.prefabs.why) : null,
       premium: premiumRead,
     },
     branch: {
@@ -1961,6 +1987,9 @@ export function acquisitionPrint(rec) {
     read: {
       levels: rec.read.levels, code: rec.read.code,
       ...(!rec.read.levels && rec.read.parsed ? { parsed: true, gate: g ? `${g.sheet}.${g.column} ${g.value}${g.name != null ? ` "${g.name}"` : ''}` : null } : {}),
+      // ...and the install's level files there and NOT parsed, with why: the
+      // diff routes it (drift.mjs diffAcquisition). Carried in that state only.
+      ...(rec.read.levelsUnread ? { levelsUnread: rec.read.levelsUnread } : {}),
     },
     // Whether the premium read named a currency (null: a record that does
     // not say) - with none named, no currency is spendable.
