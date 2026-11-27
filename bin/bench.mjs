@@ -3865,11 +3865,19 @@ const commands = {
         const taken = `  UNREAD   ${d.qualified}: taken into the acceptance of ${String(d.since).slice(0, 10)} unread (--with-unread-citations)`;
         const where = `${d.at.slice(0, 4).join(', ')}${d.at.length > 4 ? ', ...' : ''}`;
         if (d.state === 'ELSEWHERE' && d.close?.length) {
-          console.log(f.warn(`${taken}, and a citation under a name of it (${d.keys.join(', ')}) resolves to another function now (${d.now.join(', ')}) - re-read the sentence at ${where}: `
-            + (d.close.length === 1 && d.now.length === 1
-              ? `if it is about ${d.now[0]}, write it as ${d.close[0]} (a spelling that names that function alone) and this entry closes`
-              : `if they are about the functions there now, write each under the spelling that names its function alone (${d.close.join(', ')}) and this entry closes`)
-            + `; if ${d.close.length === 1 && d.now.length === 1 ? 'it is' : 'one is'} about ${d.qualified}, rewrite it for where that went`));
+          // A citation of it that resolves nowhere now is still one of it: the
+          // entry closes only once that one is rewritten too (`missing`).
+          const missing = d.missing ?? [];
+          const there = d.keys.filter((k) => !missing.includes(k));
+          const one = d.close.length === 1 && d.now.length === 1;
+          console.log(f.warn(`${taken}, and a citation under a name of it (${there.join(', ')}) resolves to another function now (${d.now.join(', ')})`
+            + (missing.length ? `, and ${missing.length === 1 ? 'another' : 'others'} (${missing.join(', ')}) ${missing.length === 1 ? 'resolves' : 'resolve'} nowhere now` : '')
+            + ` - re-read the sentence at ${where}: `
+            + (one
+              ? `if it is about ${d.now[0]}, write it as ${d.close[0]} (a spelling that names that function alone)`
+              : `if they are about the functions there now, write each under the spelling that names its function alone (${d.close.join(', ')})`)
+            + (missing.length ? `, and this entry closes once ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} rewritten too, for where ${d.qualified} went` : ' and this entry closes')
+            + `; if ${one ? 'it is' : 'one is'} about ${d.qualified}, rewrite it for where that went`));
           continue;
         }
         if (d.state === 'MISSING' || d.state === 'ELSEWHERE') {

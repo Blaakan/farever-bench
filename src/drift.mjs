@@ -1462,7 +1462,10 @@ export function unreadRecord(taken = [], carried = [], { at = null } = {}) {
 // function now, the spelling that names that function alone and is no name
 // of this one, at its number now (`close`; the full name where no shorter
 // spelling does, or no bytecode is given): a sentence about the function
-// there now, written so, is no citation of this one, and the entry closes.
+// there now, written so, is no citation of this one - and the entry closes
+// once no citation of it is left, so it also names those of its citations
+// that resolve nowhere now (`missing`, as written): each is still a citation
+// of it until it is rewritten for where the function went.
 // Any but GONE stays owed a re-read (`open`) on every build: nothing on the
 // record says it was read - until a re-read is recorded for the body it has
 // NOW (`rereads`: the ledger's entries, { qualified, shapeNow, ... }; the one
@@ -1516,7 +1519,8 @@ export function acceptedUnread(stored, report, code = null, { rereads = [] } = {
       keys: live.map((c) => `${c.name}@${c.cached}`), at, printed: live.some((c) => c.printed),
       body: cites.some((c) => c.body === 'CHANGED') ? 'CHANGED' : cites[0]?.body ?? null, ops: cites[0]?.ops ?? null,
       ...(state === 'ELSEWHERE' ? { now: [...new Set(lost.filter((c) => c.qualified).map((c) => c.qualified))],
-        close: [...new Set(lost.filter((c) => c.qualified && c.qualified !== d.qualified).map((c) => `${apart(c.qualified)}@${c.now ?? c.cached}`))] } : {}),
+        close: [...new Set(lost.filter((c) => c.qualified && c.qualified !== d.qualified).map((c) => `${apart(c.qualified)}@${c.now ?? c.cached}`))],
+        missing: lost.filter((c) => c.state === 'MISSING').map((c) => `${c.name}@${c.cached}`) } : {}),
       settled, open: live.length > 0 && !settled,
       ...(code && findex != null ? { findex, shapeWas: d.shape ?? null, shapeNow, opsWas: null, opsNow: cites[0]?.ops ?? null } : {}),
     };
