@@ -7455,11 +7455,20 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'rolled fights deal 73.9 and 1,077.2, +1.7% at any count of timelines. So such an application is ' +
            'rolled over the same timelines, and a build that holds one is played over them (sim.mjs "THE ' +
            'APPLICATIONS LANDED ON A ROLL"; the fight line names the status): on 256 timelines Gash reads ' +
-           '75.7 and the build 1,082.2, +0.5%. The timelines are dealt every roll one ' +
+           '75.7 and the build 1,082.2, +0.5%. A POOL A CRIT FEEDS (Hemorrhage, 35% of every physical ' +
+           'critical hit; Virulent Contamination) is fed by the crits that land, and it stands on the target ' +
+           'while what they fed is owed; fed the expected crit share of every hit it stood there nearly ' +
+           'always, and what counts the statuses on the target counted it: on the same build the Ipheion ' +
+           'Rogue\'s Virulent Contamination stood under 97% of its poisons\' ticks on 256 timelines and 57% ' +
+           'over 2,000 rolled fights, Intent to Kill read +4% a status on each tick, and the build 606.3 where ' +
+           'the rolled fights average 603.1 (+0.5% at any count). So on a timeline the crit share a pool eats ' +
+           'is rolled where the rolled fights roll it, the hit\'s damage left at its expectation, and a build ' +
+           'that holds such a pool is played over the timelines (sim.mjs "THE POOLS A CRIT FEEDS"): 603.1, ' +
+           'and the Rogue above 1,077.8 against 1,077.2. The timelines are dealt every roll one ' +
            'in each K-th of the unit, each timeline alone a run of independent rolls (sim.mjs `giveBackDie`), ' +
            'off streams seeded by what the give-back is and the fight\'s seed, so two builds compared at one ' +
-           'count are dealt the same rolls. A build that holds none, and no status applied at a chance, is ' +
-           'played once, as before, and so is one ' +
+           'count are dealt the same rolls. A build that holds none, no status applied at a chance and no ' +
+           'pool a crit feeds, is played once, as before, and so is one ' +
            'whose give-back cannot come out either way because it rides a crit of the cast (`critGated`): it ' +
            'fires at its chance x the crit chance, never at a crit chance of 0 and every time at 1 behind a ' +
            'chance of 1. One ' +
@@ -7469,7 +7478,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'ROLLED, by the timelines or by the rolled fights: a passive\'s own cooldown a critical swing ' +
            'shortens (`gateRelief.perCrit`, Resilience of the Unkillable Demon King) is taken off at the ' +
            'swing\'s crit chance on every swing in both, a fraction each time, so --fights <n> cannot show what ' +
-           'that costs. MEASURED on build 26790459 against ' +
+           'that costs; and a crit a register forces (Domination\'s) feeds a pool a crit feeds only the crit ' +
+           'share the hit had before it, in both (not measured). MEASURED on build 26790459 against ' +
            'the bench\'s own 200 rolled fights, on the default search builds of the merged October wave ' +
            '(named boss, rank 3, 200 s, 8 timelines): at 60 frames a second the Mage read 905.3 and reads ' +
            '880.8 (rolled 879.5), the Priest 1,092.4 and 1,062.8 (1,059.4), the Warrior 1,551.9 and 1,436.8 ' +

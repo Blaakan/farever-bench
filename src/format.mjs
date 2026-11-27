@@ -639,15 +639,18 @@ export function throughputBlock(engine, ev, { goal, authored = null }) {
   // each giver by its skill's name - or by its id where there is no engine
   // to ask, as a caller that prints a bare fight passes none. So is one that
   // holds a status applied at a chance (sim.mjs, "THE APPLICATIONS LANDED ON
-  // A ROLL"), each status named the same way.
+  // A ROLL"), each status named the same way, and one that holds a pool a
+  // crit feeds (sim.mjs, "THE POOLS A CRIT FEEDS"), each pool so.
   const nameOf = (id) => engine?.cdb?.byId('skill')?.get(id)?.texts?.name ?? id;
   const andList = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}` : xs[0]);
   const givers = [...new Set((t.giveBack?.rolled ?? []).map(nameOf))];
   const applied = [...new Set((t.giveBack?.applied ?? []).map(nameOf))];
-  const rolledWhat = [
+  const critFed = [...new Set((t.giveBack?.critFed ?? []).map(nameOf))];
+  const rolledWhat = andList([
     givers.length ? `the time ${andList(givers)} hand${givers.length === 1 ? 's' : ''} back` : null,
     applied.length ? `the applications of ${andList(applied)}` : null,
-  ].filter(Boolean).join(' and ');
+    critFed.length ? `the crits that feed ${andList(critFed)}` : null,
+  ].filter(Boolean));
   const spread = t.fights > 1 && t.dpsSd > 0
     ? dim(`mean of ${t.fights} fights, sd ${num(t.dpsSd, 1)} (${pct(t.dpsSd / Math.max(t.dps, 1e-9), 1)})`)
     : dim(`one ${t.fight}s fight, procs at their expected rate`

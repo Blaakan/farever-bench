@@ -1196,9 +1196,10 @@ function commonSetup(args) {
     seconds: numFlag('fight', 200),
     count: numFlag('fights', 1, { integer: true }),
     // With one fight, the timelines a cooldown handed back, or a status
-    // applied, at a chance is rolled over (sim.mjs "THE COOLDOWNS HANDED BACK
-    // ON A ROLL", "THE APPLICATIONS LANDED ON A ROLL"); 1 hands it out evenly
-    // spaced on a running credit. Kebab on the command line and
+    // applied, at a chance is rolled over, and the crits a pool eats (sim.mjs
+    // "THE COOLDOWNS HANDED BACK ON A ROLL", "THE APPLICATIONS LANDED ON A
+    // ROLL", "THE POOLS A CRIT FEEDS"); 1 hands it out evenly spaced on a
+    // running credit. Kebab on the command line and
     // camelCase in the envelope, so the saved value is the fallback, as
     // targetHealth's is below.
     giveBackFights: numFlag('give-back-fights',
@@ -3220,7 +3221,8 @@ const commands = {
 
     // --- is that edge real? -------------------------------------------------
     // The search runs deterministic - procs folded in at their expected rate,
-    // and a cooldown handed back or a status applied at a chance rolled over
+    // and a cooldown handed back or a status applied at a chance, and the
+    // crits a pool eats, rolled over
     // --give-back-fights timelines and averaged, which is close to the rolled
     // mean and not it
     // to the decimal. A rotation tuned on that figure still has to beat
@@ -6632,14 +6634,16 @@ Common flags
   --fights <n>            roll the procs for real n times and report the mean
                           and the spread; 1 (the default) folds them in at
                           their expected rate, except a cooldown handed back
-                          and a status applied at a chance, which are rolled
-                          over --give-back-fights timelines and averaged.
+                          and a status applied at a chance, and the crits a
+                          pool eats, which are rolled over --give-back-fights
+                          timelines and averaged.
                           Neither is the rolled mean to the decimal;
                           --fights 200 says how far off it is
   --give-back-fights <n>  with --fights 1, how many timelines a build holding
                           a cooldown handed back at a chance (Nimble Fingers,
-                          Prosecutor, Wild Whirlwind) or a status applied at
-                          one (Gash) is played over, those rolls rolled and
+                          Prosecutor, Wild Whirlwind), a status applied at
+                          one (Gash) or a pool a crit feeds (Hemorrhage) is
+                          played over, those rolls rolled and
                           everything else at its rate
                           (default 8; the fight line gives the error of their
                           mean). 1 hands the time out evenly spaced, as the

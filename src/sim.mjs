@@ -23,15 +23,17 @@
 // DETERMINISTIC BY DEFAULT. Procs are folded in at their expected rate, which
 // is the mean of the distribution - so the default answer is close to the
 // average without paying for repeated rolls, and not it to the decimal (where
-// the presses fall moves it, the audit's entry on the ONE timeline). Two kinds
-// of roll cannot be folded in: a cooldown handed back at a chance, which
-// handed out evenly spaced reads off the mean by up to 8%, and a status
-// applied at a chance, which evenly spaced holds up through the gaps a roll
-// leaves. A build that holds either is played over `giveBackFights`
-// timelines, only those rolls rolled, on a seeded die (so it still re-derives
-// exactly), and its figure is their mean with their error beside it ("THE
-// COOLDOWNS HANDED BACK ON A ROLL", "THE APPLICATIONS LANDED ON A ROLL"); it
-// costs a play of the fight a timeline. `fights > 1` rolls every die for real with
+// the presses fall moves it, the audit's entry on the ONE timeline). Three
+// kinds of roll cannot be folded in: a cooldown handed back at a chance, which
+// handed out evenly spaced reads off the mean by up to 8%, a status applied
+// at a chance, which evenly spaced holds up through the gaps a roll leaves,
+// and a pool a crit feeds, which fed the expected crit share of every hit
+// stands on the target nearly always. A build that holds any is played over
+// `giveBackFights` timelines, only those rolls rolled, on a seeded die (so it
+// still re-derives exactly), and its figure is their mean with their error
+// beside it ("THE COOLDOWNS HANDED BACK ON A ROLL", "THE APPLICATIONS LANDED
+// ON A ROLL", "THE POOLS A CRIT FEEDS"); it costs a play of the fight a
+// timeline. `fights > 1` rolls every die for real with
 // a seeded PRNG and reports the mean and the spread, which is the honest way
 // to show how much of a build's damage is luck.
 // ---------------------------------------------------------------------------
@@ -199,8 +201,9 @@ function splitOf(s, damage, rolls) {
  *   fights,            // how many to roll; 1 = deterministic, procs at their
  *                      // expected rate (but see giveBackFights)
  *   giveBackFights,    // with fights = 1, the timelines a cooldown handed
- *                      // back on a roll, and a status applied on one, are
- *                      // rolled over, everything else at its rate (default
+ *                      // back on a roll, a status applied on one and the
+ *                      // crits a pool eats are rolled over, everything else
+ *                      // at its rate (default
  *                      // 1: on a running credit; the engine passes
  *                      // GIVE_BACK_FIGHTS)
  *   seed,
@@ -424,16 +427,17 @@ export function simulate(spec) {
 export const LANDER_WAYS = 8;
 
 // How many timelines the engine's fight plays a build in when it holds a
-// cooldown the game hands back on a roll, or a status it applies on one
-// (`giveBackFights`, --give-back-fights, and "THE COOLDOWNS HANDED BACK ON A
-// ROLL" and "THE APPLICATIONS LANDED ON A ROLL" in `runFight`). A budget of
+// cooldown the game hands back on a roll, a status it applies on one, or a
+// pool a crit feeds (`giveBackFights`, --give-back-fights, and "THE COOLDOWNS
+// HANDED BACK ON A ROLL", "THE APPLICATIONS LANDED ON A ROLL" and "THE POOLS
+// A CRIT FEEDS" in `runFight`). A budget of
 // fights, not a number of the game's: what it buys is the error of their
 // mean, which the fight reports beside it (`giveBack.se`), and what it costs
 // is a play of the fight each - the audit's entry on it has both, measured.
 export const GIVE_BACK_FIGHTS = 8;
 
-// The die those timelines roll the give-backs and the applications on, and
-// nothing else. Each
+// The die those timelines roll the give-backs, the applications and the crits
+// a pool eats on, and nothing else. Each
 // timeline alone is a run of independent uniform rolls, as the game's are; the
 // K of them are stratified roll by roll (Latin hypercube): the i-th roll of a
 // give-back (`key`: what it is - a group of mutations that one roll serves is
@@ -1324,6 +1328,12 @@ function runFight(spec) {
         ? Math.max(1, Math.round((Number.isFinite(d.duration) ? d.duration : fight) / d.tick))
         : 1,
     }));
+  // The pools a crit feeds where the crit can come out either way: a physical
+  // one at a crit chance strictly between 0 and 1, and one a magic crit feeds
+  // at each hit's own chance (see "THE POOLS A CRIT FEEDS" in `runFight`).
+  const critFed = poolDots
+    .filter((p) => p.pool.crit && ((critChance > 0 && critChance < 1) || !p.pool.physical))
+    .map((p) => p.status);
   const dots = (rotation.dots ?? []).filter((d) => !d.pool).map((d) => ({
     ...d, out: dotOutput(d, bare), damage: 0, heal: 0, ticks: 0, credit: 0,
   })).filter((d) => d.out.damage || d.out.heal);
@@ -1942,8 +1952,19 @@ function runFight(spec) {
     // The pricing cache in damage.mjs is keyed on state, so the roll has to
     // happen here rather than inside `cast` - a cached roll is the same roll
     // every time, which is how a die stops being one.
+    //
+    // On a timeline the share of a hit that crit is rolled there too, on the
+    // timelines' die, and only where a pool a crit feeds eats it (`critFed`,
+    // "THE POOLS A CRIT FEEDS" in `runFight`): the hit's damage stays at its
+    // expectation, and the crit share rolled is all a pool reads of it.
     const hit = rand && rollCrit
-      ? (prof, st, xr) => rollCrit(cast(prof, st, xr), rand) : cast;
+      ? (prof, st, xr) => rollCrit(cast(prof, st, xr), rand)
+      : back && rollCrit && critFed.length ? (prof, st, xr) => {
+        const o = cast(prof, st, xr);
+        if (!o?.critRoll) return o;
+        const r = rollCrit(o, () => back('crit-feed'));
+        return { ...o, critPhysical: r.critPhysical, critMagic: r.critMagic };
+      } : cast;
     // An authored order that keeps its own place - a recorded press sequence
     // has a cursor - starts over with every fight (`policy.reset`). One
     // evaluation plays the fight more than once: each roll here, and a whole
@@ -3209,7 +3230,11 @@ function runFight(spec) {
         // the EXPECTED crit share of every swing - a continuous smear where
         // the game feeds one event per actual crit - and resetting on the
         // smear stalls the clock forever. Discrete live, discrete in the sim:
-        // reset. Smeared in the sim: expiry-anchored, as before.
+        // reset. Smeared in the sim: expiry-anchored, as before. (Rolled fights
+        // and the timelines feed it on the crits that land, discrete as live,
+        // and keep the expiry-anchored clock all the same, so the two stand on
+        // one rule; that the restart would be the live one there is not
+        // measured.)
         if (p.pool.crit) {
           if (p.expires <= at) p.nextTick = at + p.tick;
         } else {
@@ -5732,7 +5757,25 @@ function runFight(spec) {
   // 1,077.2, +1.7% at any count of timelines. So such an application is rolled
   // on the timelines' die as well, and a build that holds one is played over
   // them: on 256 timelines Gash reads 75.7 and the build 1,082.2 (+0.5%). What
-  // is left there is not the spacing (the audit's entry on the timelines).
+  // is left there was the next shape.
+  //
+  // THE POOLS A CRIT FEEDS. A pool whose guard is a critical hit (Hemorrhage,
+  // 35% of every physical one; Virulent Contamination) is fed by the crits
+  // that land, one feed a crit, and it stands on the target only while what
+  // they fed is owed. Played once, the fight feeds it the EXPECTED crit share
+  // of every hit, so a pool the crits keep up a little over half the time
+  // stands there nearly always - and a rider that counts the statuses on the
+  // target counts it, and a rider on its ticks rolls on ticks it would not
+  // have. On build 26954612 the Ipheion Rogue's Virulent Contamination stood
+  // under 97% of its poisons' ticks on 256 timelines and 57% over 2,000 rolled
+  // fights, Intent to Kill's +4% a status read on each tick, and the build
+  // 606.3 where they average 603.1 (+0.5% at any count of timelines). So on a
+  // timeline the crit share of each hit is rolled where rolled fights roll it
+  // (`hit` in `runOne`), and only for the pools (`critFed`): 603.1 there, the
+  // Rogue whose search the audit quotes 1,077.8 against 1,077.2, and the
+  // Warrior's Hemorrhage within its error of the rolled fights' (it read 0.5%
+  // under them, the build 0.13%). A build that holds such a pool is played over
+  // the timelines.
   const rolledFights = Math.max(1, fights | 0);
   const rand = rolledFights > 1 ? rng(seed) : null;
   const backChance = (mu) => mu.chance * (mu.critGated ? critChance : 1);
@@ -5745,7 +5788,7 @@ function runFight(spec) {
   const appChance = (x) => (x.perPoint ? x.perPoint.chance : x.chance ?? 1);
   const backApplied = [...new Set([...dotChannels.map((w) => (appChance(w) > 0 && appChance(w) < 1 ? w.d.status : null)),
     ...dots.map((d) => (appChance(d) > 0 && appChance(d) < 1 ? d.status : null))].filter(Boolean))];
-  const backs = !rand && giveBackFights > 1 && (backsHeld.length || backRiders.length || backApplied.length) ? Math.floor(giveBackFights) : 1;
+  const backs = !rand && giveBackFights > 1 && (backsHeld.length || backRiders.length || backApplied.length || critFed.length) ? Math.floor(giveBackFights) : 1;
   const rolls = rand ? rolledFights : backs;
   // How many of them rolled every die: what a line's crit halves ask.
   const fightsRolled = rand ? rolls : 1;
@@ -6704,6 +6747,8 @@ function runFight(spec) {
       ])],
       // ...and the statuses whose applications at a chance they rolled.
       applied: backApplied,
+      // ...and the pools whose feeds they rolled on the crits that land.
+      critFed,
     } : null,
     busy,
     idle,

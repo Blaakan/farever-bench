@@ -13611,6 +13611,77 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- ...and so is the crit a pool eats --------------------------------------
+// A pool a crit feeds (Hemorrhage) stands on the target while what the crits
+// that landed fed it is owed. Fed the expected crit share of every hit, as a
+// fight played once feeds it, it stood there after every cast, and a rider
+// that counts the statuses on the target counted it (the Ipheion Rogue's
+// Virulent Contamination: under 97% of its poisons' ticks on the timelines,
+// 57% over rolled fights, +0.5% on the build). Rolled where the rolled fights
+// roll it, on the timelines' die, it reads what they read. The case: a cast
+// every 6 s that crits at 20%, a 3 s pool half its crits feed, and a poison a
+// rider lifts by half while the pool stands; over 32 times the engine's
+// timelines against 20,000 rolled fights, and at a crit chance of 1 no roll.
+group('a pool a crit feeds is fed on the crits the timelines roll, not the expected share of every hit');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const { throughputBlock } = await import('../src/format.mjs');
+  const eng = createEngine({ quiet: true });
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [], ...extra });
+  const act = (id, cd, type) => ({ prof: P(id, cd, type), source: 't', applies: { self: [], target: [] } });
+  const pool = {
+    from: 'W', fromName: 'W', status: 'Pool', name: 'Pool', to: 'Target', types: ['Bleed'], tick: 1, duration: 3,
+    stacks: -1, stacking: 'DurationBased', pool: { fraction: 0.5, own: false, crit: true, physical: true, magic: false, excludesDot: true },
+    trigger: { on: 'cast', chance: 1 }, on: 'cast', chance: 1,
+  };
+  const poison = { status: 'Po', name: 'Po', from: 'S', fromName: 'S', to: 'Target', isDoT: true, types: ['Poison'], prof: P('Po', 0, 'Passive'), on: 'attack', chance: 1, duration: 10, tick: 1, stacks: 1 };
+  const fight = (p, extra = {}) => {
+    const crit = { p, cd: 2, hits: 1, base: 100, fixed: 0, basePhysical: 100, fixedPhysical: 0, baseMagic: 0, fixedMagic: 0 };
+    return simulate({
+      rotation: {
+        active: [act('W', 6, 'WeaponSkill'), act('C', 8, 'ClassSkill')],
+        filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+        triggered: [], passive: [], dots: [pool, poison], unmodelled: [], runes: [], rank: 3, cdMutations: [],
+        dotRiders: [{ amount: 0.5, statusType: 'Poison', statuses: ['Pool'] }],
+      },
+      cast: (prof) => (prof.id === 'W'
+        ? { damage: 100 * (1 + p), heal: 0, shield: 0, hits: 1, hitsPhysical: 1, critRoll: crit, critPhysical: 100 * p * 2, critMagic: 0, totalPhysical: 100 * (1 + p), totalMagic: 0 }
+        : { damage: prof.id === 'C' ? 70 : 10, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: (d) => ({ damage: d.status === 'Po' ? 10 : 0, heal: 0 }),
+      statusHitScale: { parts: (d, add = 0) => ({ mult: 1 + add, p: 0, cd: 2 }) },
+      rollCrit: eng.combat.rollCrit, critChance: p, fight: 200, ...extra,
+    });
+  };
+  const off = (x, ref) => `${(x.dps / ref.dps - 1) * 100 >= 0 ? '+' : ''}${((x.dps / ref.dps - 1) * 100).toFixed(2)}% (${x.dps.toFixed(3)} against ${ref.dps.toFixed(3)})`;
+  const KS = 32 * GIVE_BACK_FIGHTS;
+  const rolled = fight(0.2, { fights: 20000 }), credit = fight(0.2, { giveBackFights: 1 }), timelines = fight(0.2, { giveBackFights: KS });
+  ok('(fed the expected crit share of every cast, the pool reads more than 2% over 20,000 rolled fights)', credit.dps / rolled.dps - 1 > 0.02, off(credit, rolled));
+  ok('...and within 0.5% of them over the timelines', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005, off(timelines, rolled));
+  ok('...which say they rolled the crits that feed the pool, and nothing else', timelines.fights === 1 && timelines.giveBack?.fights === KS
+    && JSON.stringify(timelines.giveBack.critFed) === '["Pool"]' && JSON.stringify(timelines.giveBack.applied) === '[]'
+    && JSON.stringify(timelines.giveBack.rolled) === '[]', JSON.stringify(timelines.giveBack));
+  {
+    const asked = fight(1, { giveBackFights: GIVE_BACK_FIGHTS }), once = fight(1, { giveBackFights: 1 });
+    ok('at a crit chance of 1 the pool is fed every time, and the build is played once', asked.giveBack === null && asked.dps === once.dps, `${asked.dps} / ${once.dps}`);
+  }
+  {
+    // The engine's own: a Warrior on Hemorrhage plays the crits that feed it
+    // over the engine's timelines, and names it on the fight line.
+    const l = emptyLoadout(eng.cat, 'Warrior', 25);
+    l.gear.Slot_Weapon1 = { item: 'Axe_Boomerang', stars: 0 };
+    l.talents = { Warrior_Hemorrhage: 1 };
+    eng.plan.pruneSelection(l);
+    const ev = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 });
+    const hem = eng.plan.statusesOf('Warrior_Hemorrhage', { rank: 3, runes: new Set(), talents: new Set() }).dots.find((d) => d.pool)?.status;
+    const name = eng.cdb.byId('skill').get(hem)?.texts?.name;
+    ok('a Warrior on Hemorrhage plays the crits that feed it over the engine\'s timelines',
+      !!hem && ev.throughput.giveBack?.fights === GIVE_BACK_FIGHTS && (ev.throughput.giveBack.critFed ?? []).includes(hem), `${hem}: ${JSON.stringify(ev.throughput.giveBack)}`);
+    const block = throughputBlock(eng, ev, { goal: 'dps' }).replace(/\x1b\[[0-9;]*m/g, '');
+    ok('...and the fight line names it', !!name && block.includes(`the crits that feed ${name}`),
+      `${name}: ${block.split('\n').find((x) => /one 200s fight/.test(x))}`);
+  }
+} catch (e) { crashed(e); }
+
 // --- ...but only a roll that can come out either way -------------------------
 // A give-back behind a crit fires at its chance x the fight's crit chance. At a
 // crit chance of 0 it never fires, and at 1, behind a chance of 1, it fires
