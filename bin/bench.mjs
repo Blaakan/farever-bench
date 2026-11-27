@@ -4861,7 +4861,7 @@ const commands = {
       const where = levelsUnseen ? 'this data.cdb and hlboot.dat' : 'this build';
       if (gaps.length) {
         console.log(f.dim(`The stored fingerprint is not what this version would write for ${where} (${gaps.join(', ')}) - --accept rewrites it on ${levelsUnseen ? 'them' : 'this same build'}`
-          + (gate.ok ? '.' : `, once its gate is open: it would be refused now (${gate.reason}).`)));
+          + (gate.ok ? '.' : `. Its gate is shut now: ${gate.reason}.`)));
       }
       printOwed();
       writeJson({ clusters: [], itemsAdded: [], work: [], gaps });

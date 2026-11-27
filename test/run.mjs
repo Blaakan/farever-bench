@@ -29087,7 +29087,7 @@ if (on) await (async () => { try {
       { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
     const refusal = (r) => String(r.stdout).split('\n').find((l) => /^Not accepted:/.test(l)) ?? '';
     const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const a = update('--accept', '--with-stale-citations');
+    const a = update('--accept', '--preview', '--with-stale-citations');
     // The never-recorded line of its function, which names the citation as written.
     const neverLine = new RegExp(`^\\s+UNREAD\\s+${esc(q)} \\((?:[^)]*, )?${esc(cited)}(?: -> @\\d+)?(?:, |\\)): never recorded by an --accept`);
     const listed = String(a.stdout).split('\n').find((l) => neverLine.test(l)) ?? '';
@@ -29097,7 +29097,7 @@ if (on) await (async () => { try {
     ok('...and the report and the refusal say what the record knows of it, never that nothing compared it',
       /the table holds no body for it, so nothing on the record says which body the sentence was read against/.test(listed)
         && /nothing on the record says which body/.test(refusal(a)) && !/nothing compared/.test(listed + refusal(a)), `${listed}\n${refusal(a)}`);
-    const b = update('--accept', '--with-stale-citations', '--with-unread-citations');
+    const b = update('--accept', '--preview', '--with-stale-citations', '--with-unread-citations');
     const fp = JSON.parse(readFileSync(join(dir, 'model', 'fingerprint.json'), 'utf8'));
     ok('--with-unread-citations takes it in: accepted, its body hashed, and the fingerprint lists it with the date',
       b.status === 0 && /^Accepted: /m.test(b.stdout) && /on the record as taken in UNREAD/.test(b.stdout) && fp.bootSha === cdb.meta.bootSha
@@ -29109,7 +29109,7 @@ if (on) await (async () => { try {
       c.status === 0 && new RegExp(`^\\s+UNREAD\\s+${esc(q)}: taken into the acceptance of ${esc(String(fp.at).slice(0, 10))} unread`, 'm').test(c.stdout)
         && !String(c.stdout).split('\n').some((l) => neverLine.test(l)) && /the same as the body an acceptance took in unread/.test(bodies),
       `${bodies}\n${String(c.stdout).split('\n').filter((l) => /UNREAD/.test(l)).join('\n').slice(0, 500)}`);
-    const d = update('--accept', '--with-stale-citations');
+    const d = update('--accept', '--preview', '--with-stale-citations');
     ok('...and an --accept after it is not refused for it a second time, and keeps it on the list',
       d.status === 0 && !/Not accepted/.test(d.stdout) && JSON.parse(readFileSync(join(dir, 'model', 'fingerprint.json'), 'utf8')).unreadCitations?.some((x) => x.qualified === q),
       `exit ${d.status}: ${String(d.stdout).split('\n').filter((l) => /accept|Accepted|Nothing/.test(l)).join(' | ').slice(0, 400)}`);
@@ -30800,7 +30800,7 @@ if (on) try {
     // own report names them, and one --reread run records them all.
     const report = join(box, 'drift.json');
     bench('--json', report);
-    const changedFns = [...new Set(JSON.parse(readFileSync(report, 'utf8')).citations.filter((c) => c.body === 'CHANGED' && c.state !== 'STUB').map((c) => c.qualified))];
+    const changedFns = [...new Set(JSON.parse(readFileSync(report, 'utf8')).citations.filter((c) => (c.body === 'CHANGED' || c.unrecorded) && c.state !== 'STUB' && c.qualified).map((c) => c.qualified))];
     if (changedFns.length) {
       const unread = bench('--accept', '--preview', '--with-stale-citations');
       ok(`${changedFns.length} cited functions changed: --accept is refused until each has a re-read on the record, and says how to record one`,
@@ -36428,22 +36428,24 @@ if (on) await (async () => { try {
   const stamp = { at: '2026-11-27T01:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', levelsSha: 'lll', tree: 'T1', passed: 10 };
   const gate = (s, a) => drift.suiteGate({ stamp: { ...stamp, ...s }, tree: 'T1', accepted: { ...accepted, ...a } });
   const head = 'test/run.mjs passed \\(10 checks, 2026-11-27\\) on this tree and on the accepted game build';
+  // (Where the acceptance records no Steam build, the gate says so last.)
+  const end = '(?: \\(its Steam build and branch are not recorded\\))?$';
   const all = gate({}, {});
-  ok('every hash on both sides: the accepted game build, and nothing more', all.ok === true && new RegExp(`^${head}$`).test(all.reason), all.reason);
+  ok('every hash on both sides: the accepted game build, and nothing more', all.ok === true && new RegExp(`^${head}${end}`).test(all.reason), all.reason);
   const noAcc = gate({}, { levelsSha: undefined });
   ok('an accepted stamp with no record of the level files: open, and said to be compared on data.cdb and hlboot.dat only, and why',
-    noAcc.ok === true && new RegExp(`^${head}'s data\\.cdb and hlboot\\.dat; the level files were not compared \\(the accepted stamp holds no record of them\\), so a patch that ships only the level archives cannot be told here$`).test(noAcc.reason), noAcc.reason);
+    noAcc.ok === true && new RegExp(`^${head}'s data\\.cdb and hlboot\\.dat; the level files were not compared \\(the accepted stamp holds no record of them\\), so a patch that ships only the level archives cannot be told here${end}`).test(noAcc.reason), noAcc.reason);
   const noSuite = gate({ levelsSha: null }, {});
   ok('...and the same for a suite stamp with none, saying why it may hold none',
-    noSuite.ok === true && new RegExp(`^${head}'s data\\.cdb and hlboot\\.dat; the level files were not compared \\(the suite's stamp holds no record of them: it was written where the install's level files could not be read, or before stamps recorded them\\), so a patch that ships only the level archives cannot be told here$`).test(noSuite.reason), noSuite.reason);
+    noSuite.ok === true && new RegExp(`^${head}'s data\\.cdb and hlboot\\.dat; the level files were not compared \\(the suite's stamp holds no record of them: it was written where the install's level files could not be read, or before stamps recorded them\\), so a patch that ships only the level archives cannot be told here${end}`).test(noSuite.reason), noSuite.reason);
   const neither = gate({ levelsSha: undefined }, { levelsSha: null });
-  ok('...or neither', neither.ok === true && /; the level files were not compared \(neither stamp holds a record of them\), so a patch that ships only the level archives cannot be told here$/.test(neither.reason), neither.reason);
+  ok('...or neither', neither.ok === true && /; the level files were not compared \(neither stamp holds a record of them\), so a patch that ships only the level archives cannot be told here(?: \(its Steam build and branch are not recorded\))?$/.test(neither.reason), neither.reason);
   const noBoot = gate({}, { bootSha: null, levelsSha: null });
   ok('an accepted stamp with no hash of hlboot.dat either: data.cdb alone, both named',
-    noBoot.ok === true && new RegExp(`^${head}'s data\\.cdb; hlboot\\.dat was not compared \\(the accepted stamp holds no hash of it\\), and the level files were not compared \\(the accepted stamp holds no record of them\\), so a patch that ships only a new hlboot\\.dat or the level archives cannot be told here$`).test(noBoot.reason), noBoot.reason);
+    noBoot.ok === true && new RegExp(`^${head}'s data\\.cdb; hlboot\\.dat was not compared \\(the accepted stamp holds no hash of it\\), and the level files were not compared \\(the accepted stamp holds no record of them\\), so a patch that ships only a new hlboot\\.dat or the level archives cannot be told here${end}`).test(noBoot.reason), noBoot.reason);
   const bootOnly = gate({ bootSha: null }, {});
   ok('...and hlboot.dat alone uncompared, the level files compared',
-    bootOnly.ok === true && new RegExp(`^${head}'s data\\.cdb and level files; hlboot\\.dat was not compared \\(the suite's stamp holds no hash of it\\), so a patch that ships only a new hlboot\\.dat cannot be told here$`).test(bootOnly.reason), bootOnly.reason);
+    bootOnly.ok === true && new RegExp(`^${head}'s data\\.cdb and level files; hlboot\\.dat was not compared \\(the suite's stamp holds no hash of it\\), so a patch that ships only a new hlboot\\.dat cannot be told here${end}`).test(bootOnly.reason), bootOnly.reason);
 } catch (e) { crashed(e); } })();
 
 // The level files' hash is taken over the record prefabRecord writes, not over
