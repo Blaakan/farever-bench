@@ -29499,6 +29499,124 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A memory over the play asked through a local that keeps a helper's answer
+// (`var fresh = isNew(s); if (fresh ...)`), through a second local set from
+// it, through a helper the guard's helper calls, or in the header of a loop
+// around the play, is a memory over the play as much as a helper in the guard
+// is. Followed only through the helpers a condition names, it was missed:
+// Power-driven Current's Blast priced on every weapon skill, Going With the
+// Flow's Eruption told "no trigger rate". And a local that compares the memory
+// beside the play, which no condition reads, or a do-while's tail in front of
+// it, is not over it: the whole scope read, it refused the Blast as "behind" it.
+group('a memory over a step\'s play read through a local, a helper\'s helper or a loop\'s header still holds the step, never "no trigger rate", and one beside it that no condition reads does not');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat, plan } = eng;
+  const MEM = /a memory the script sets as it goes/;
+  const readOf = (id, script) => {
+    const e2 = createEngine({ quiet: true });
+    if (script != null) e2.cdb.byId('skill').get(id).script = script;
+    const { riders, refused } = e2.plan.scriptedRiders(id, e2.combat.profile(id, 3), { rank: 3, runes: new Set() });
+    return {
+      riders: riders.map((r) => ({ step: r.step.stepId, kind: r.rule.kind, chance: r.rule.chance, perCast: r.rule.perCast ?? null, why: r.rule.why })),
+      refused: refused.map((r) => `${r.step} ${r.kind ?? '-'}: ${r.why}`),
+    };
+  };
+  const PDC = 'Scepter_Storm_Passive';
+  const row = eng.cdb.byId('skill').get(PDC);
+  const name = row?.texts?.name ?? PDC;
+  const src = String(row?.script ?? '');
+  const PLAY = /playStep\s*\(\s*Steps\.Blast\b[^;]*;/;
+  const OUTER = /if\s*\(\s*hit\.isWeaponSkill\b[^{]*\{/;
+  const END = /\n\}\s*$/;
+  const shipped = readOf(PDC, null);
+  const blast = (r) => JSON.stringify(r.riders.filter((x) => x.step === 'Blast'));
+  ok(`premise: ${name}'s Blast is played inside its weapon-skill block and priced as a rider`,
+    PLAY.test(src) && OUTER.test(src) && END.test(src)
+      && shipped.riders.filter((x) => x.step === 'Blast').length === 1 && !shipped.refused.length, JSON.stringify(shipped));
+  const decl = (s) => `var lastKind = null;\nfunction isNew(sk) {\n\treturn lastKind != sk.kind;\n}\n${s}`;
+  const setAtEnd = (s) => s.replace(END, '\n\tlastKind = hit.skill.kind;\n}\n');
+  const over = {
+    'through a local an if around the play tests':
+      decl(setAtEnd(src.replace(PLAY, (m) => `var fresh = isNew(hit.skill);\n\t\t\tif (fresh) {\n\t\t\t\t${m}\n\t\t\t}`))),
+    'through a local at the hook\'s head, read by a second local an if around the play tests':
+      decl(setAtEnd(src.replace(OUTER, (m) => `var fresh = isNew(hit.skill);\n\tvar go = fresh && hit.skill != null;\n\t${m}`)
+        .replace(PLAY, (m) => `if (go) {\n\t\t\t\t${m}\n\t\t\t}`))),
+    'through a helper the helper in the guard of an if around the play calls':
+      decl(`function fresh(sk) {\n\treturn isNew(sk);\n}\n${setAtEnd(src.replace(PLAY, (m) => `if (fresh(hit.skill)) {\n\t\t\t\t${m}\n\t\t\t}`))}`),
+    'through a local a loop around the play counts to':
+      decl(setAtEnd(src.replace(PLAY, (m) => `var n = lastKind != hit.skill.kind ? 1 : 0;\n\t\t\tfor (i in 0...n) {\n\t\t\t\t${m}\n\t\t\t}`))),
+    'through a helper\'s helper a loop around the play counts to':
+      decl(`function count(sk) {\n\treturn isNew(sk) ? 1 : 0;\n}\n${setAtEnd(src.replace(PLAY, (m) => `for (i in 0...count(hit.skill)) {\n\t\t\t\t${m}\n\t\t\t}`))}`),
+    'in the header of a while around the play':
+      decl(src.replace(PLAY, (m) => `while (lastKind != hit.skill.kind) {\n\t\t\t\t${m}\n\t\t\t\tlastKind = hit.skill.kind;\n\t\t\t}`)),
+  };
+  for (const [how, script] of Object.entries(over)) {
+    const got = PLAY.test(src) && END.test(src) ? readOf(PDC, script) : null;
+    ok(`${name}: a memory asked ${how} still holds the Blast - no rider, refused as the memory`,
+      !!got && !got.riders.some((x) => x.step === 'Blast') && got.refused.some((w) => /^Blast /.test(w) && MEM.test(w)), JSON.stringify(got));
+  }
+  // ...and beside the play, read by no condition over it: the shipped rider.
+  const beside = {
+    'a local keeping the memory\'s helper, tested only in a block of its own in front of the play\'s block':
+      decl(src.replace(OUTER, (m) => `var fresh = isNew(hit.skill);\n\tif (fresh) {\n\t\tlastKind = hit.skill.kind;\n\t}\n\t${m}`)),
+    'a local comparing the memory in front of the play\'s block, which no condition reads':
+      decl(setAtEnd(src.replace(OUTER, (m) => `var changed = lastKind != hit.skill.kind;\n\t${m}`))),
+    'the tail of a do-while in front of the play\'s block':
+      decl(src.replace(OUTER, (m) => `do {\n\t\tlastKind = hit.skill.kind;\n\t} while (lastKind != hit.skill.kind);\n\t${m}`)),
+  };
+  for (const [how, script] of Object.entries(beside)) {
+    const got = OUTER.test(src) ? readOf(PDC, script) : null;
+    ok(`${name}: the memory in ${how} leaves the Blast the shipped rider, and nothing refused as a memory`,
+      !!got && blast(got) === blast(shipped) && !got.refused.some((w) => MEM.test(w)), JSON.stringify(got));
+  }
+  // Going With the Flow, the row the memory's own reader reads: the
+  // difference asked through a helper whose answer a local in front of the
+  // guard keeps, or through a helper's helper, is refused as the memory.
+  const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id));
+  ok('premise: a row of the sheet has the memory\'s shape', read.length >= 1, read.map((s) => s.id).join(', '));
+  for (const s of read) {
+    const nm = s.texts?.name ?? s.id;
+    const m = plan.lastFiredOf(s.id);
+    const item = cat.items.find((x) => x.moveSet && (x.skills ?? []).includes(s.id) && (x.slots ?? []).includes('Slot_Weapon1'));
+    const cls = item && cat.classes.find((c) => cat.usableBy(item, c.aptitude));
+    if (!item || !cls) { ok(`${nm}: a main hand carries it`, false, `${item?.id} ${cls?.unit}`); continue; }
+    const fightOf = (script) => {
+      const e2 = createEngine({ quiet: true });
+      e2.cdb.byId('skill').get(s.id).script = script;
+      const l2 = emptyLoadout(e2.cat, cls.unit, 25);
+      l2.gear.Slot_Weapon1 = { item: item.id, rarity: 'Legendary', stars: 5 };
+      e2.plan.pruneSelection(l2);
+      const t2 = e2.evaluate(l2, { target: e2.combat.foe('dummy', 25), rank: 3 }).throughput;
+      return {
+        read: e2.plan.lastFiredOf(s.id),
+        lines: t2.lines.filter((x) => String(x.id) === `${s.id}#${m.step}`).map((x) => ({ hits: x.hits, damage: x.total.damage })),
+        told: (t2.unmodelled ?? []).filter((u) => u.id === s.id || u.id === `${s.id}#${m.step}`).map((u) => `[${u.kind}] ${u.why}`),
+      };
+    };
+    const text = String(s.script);
+    const cmp = new RegExp(`\\b${m.memory}\\s*!=\\s*(\\w+)\\.kind\\b|\\b(\\w+)\\.kind\\s*!=\\s*${m.memory}\\b`).exec(text);
+    const who = cmp ? (cmp[1] ?? cmp[2]) : null;
+    const guard = cmp && /\n([ \t]*)if\s*\([^\n]*$/.exec(text.slice(0, cmp.index));
+    ok(`${nm}: premise - the guard of an if compares the memory`, !!(cmp && guard), JSON.stringify(cmp?.[0] ?? null));
+    if (!(cmp && guard)) continue;
+    const at = cmp.index - guard[0].length + 1;
+    const rest = text.slice(cmp.index + cmp[0].length);
+    const helper = `\nfunction isNew(x) {\n\treturn ${m.memory} != x.kind;\n}\n`;
+    for (const [how, script] of Object.entries({
+      'a helper whose answer a local in front of the guard keeps':
+        `${text.slice(0, at)}${guard[1]}var fresh = isNew(${who});\n${text.slice(at, cmp.index)}fresh${rest}${helper}`,
+      'a helper the guard\'s helper calls':
+        `${text.slice(0, cmp.index)}isFresh(${who})${rest}${helper}function isFresh(x) {\n\treturn isNew(x);\n}\n`,
+    })) {
+      const got = fightOf(script);
+      ok(`${nm}: the difference asked through ${how} is refused as a memory, and the row never says "no trigger rate"`,
+        !got.read && got.lines.length === 0 && got.told.some((w) => MEM.test(w)) && !got.told.some((w) => /no trigger rate/.test(w)),
+        JSON.stringify(got));
+    }
+  }
+} catch (e) { crashed(e); }
+
 // --- a control a press lands only on a target already controlled -----------------
 // Going With the Flow's eruption slows what it hits from weapon rank 2, and Tide
 // Rising Uppercut's rank-3 onDamage stuns a target that carries a Slow. The slow

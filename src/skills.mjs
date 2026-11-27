@@ -6941,16 +6941,41 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // guard, or in the body of a helper the guard calls, `isNew(s) { return
     // lastSkillProc != s.kind; }`. Read in the guard alone through one name,
     // either left the step to "no trigger rate can be derived from the data".
-    // A helper is followed only where a condition over the play calls it:
-    // the scope also holds the hook's own header and the statements beside
-    // the play, and a name taken from those - the hook itself - brought in
-    // every block of it, so a memory compared beside the play refused the
-    // play as "behind" it.)
+    // A memory holds the play where a condition over the play reads it: an
+    // `if` around the play or a way out in front of it, or the header of a
+    // loop around it (`for (i in 0...n)`, `while (..)`; a `while (..);` that
+    // ends at its own semicolon, a do-while's tail, runs nothing after it).
+    // Each is read through what it reads: a local it names, by what that
+    // local is set to (`var fresh = isNew(s); if (fresh)`, and a local set
+    // from that one), and a helper it calls, by its body and the helpers that
+    // body calls. A helper called as a statement, the hook's own header and a
+    // local no condition reads are beside the play: the scope holds them too,
+    // and read whole it brought in every block of the hook through the
+    // header's name and refused the play as "behind" a memory compared beside
+    // it; followed only through a helper a condition names, a helper's answer
+    // kept in a local, or a helper's helper, left the step to "no trigger
+    // rate" or priced it as if the memory were not there.)
     const kindMemory = (scope) => {
-      let text = scope;
-      for (const [, name] of ifConds(scope).map((c) => c.cond).join('\n').matchAll(/(?<![\w.])([a-z]\w*)\s*\(/g)) {
-        if (new RegExp(`function\\s+${name}\\s*\\(`).test(body)) text += `\n${hookBody(body, name)}`;
+      const over = scope.replace(/\bwhile\s*\([^;{}]*\)\s*;/g, ';').replace(/\b(?:for|while)(?=\s*\()/g, 'if').replace(/\.\.\./g, ' ... ');
+      const read = ifConds(over).map((c) => c.cond);
+      const sets = [...scope.matchAll(/(?<![\w.])(?:var\s+)?(\w+)\s*(?::\s*\w+\s*)?=(?!=)([^;]*);/g)];
+      const taken = new Set();
+      for (let grew = true; grew;) {
+        grew = false;
+        for (const d of sets) {
+          if (taken.has(d) || !read.some((c) => new RegExp(`(?<![\\w.])${d[1]}\\b`).test(c))) continue;
+          taken.add(d); read.push(d[2]); grew = true;
+        }
       }
+      const followed = new Set();
+      for (let i = 0; i < read.length; i++) {
+        for (const [, name] of read[i].matchAll(/(?<![\w.])([a-z]\w*)\s*\(/g)) {
+          if (followed.has(name) || !new RegExp(`function\\s+${name}\\s*\\(`).test(body)) continue;
+          followed.add(name);
+          read.push(hookBody(body, name));
+        }
+      }
+      const text = read.join('\n');
       return memories.find((v) => new RegExp(`(?<![\\w.])${v}\\s*[!=]=\\s*[\\w.]+\\.kind\\b|\\b[\\w.]+\\.kind\\s*[!=]=\\s*${v}\\b`).test(text)) ?? null;
     };
 
