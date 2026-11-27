@@ -3964,7 +3964,11 @@ export function worklogText(log) {
 // stops it, the work list is never lost: before the ledger moves nothing has
 // changed, and after it the next report still diffs against the old
 // fingerprint and reads the new ledger back. Throws with `written` (what took
-// its place) and `kept` (what did not), and leaves no temporary file.
+// its place) and `kept` (what did not), and leaves no temporary file. What
+// puts a written file back depends on whether it was there before: git for
+// one that was (its committed version), deleting it for one this acceptance
+// created - the first ledger is one, and git knows nothing of it. Every later
+// report says the acceptance did not complete (incompleteAcceptance).
 export function writeAcceptance(repoRoot, { fp, log }) {
   const files = [
     [worklogPath(repoRoot), worklogText(log)],
@@ -3973,6 +3977,7 @@ export function writeAcceptance(repoRoot, { fp, log }) {
   ];
   const rel = (p) => `model/${basename(p)}`;
   const tmp = (p) => `${p}.${process.pid}.tmp`;
+  const there = new Map(files.map(([p]) => [rel(p), existsSync(p)]));
   const written = [];
   const fail = (e, what) => {
     for (const [p] of files) { try { rmSync(tmp(p), { force: true }); } catch { /* best effort */ } }
@@ -3980,8 +3985,11 @@ export function writeAcceptance(repoRoot, { fp, log }) {
     const state = written.length === 1
       ? 'the ledger holds this acceptance\'s work, and the next report still diffs against the fingerprint before it'
       : 'the ledger and the fingerprint are this acceptance\'s, and the stamp still names the build before it';
+    const back = written.map((r) => (there.get(r)
+      ? `git checkout -- ${r} (it was there before: that puts back its committed version, where git ls-files model/ lists it)`
+      : `delete ${r} (this acceptance created it, and git holds no version of it)`));
     const err = new Error(`${what} (${e.message}) - ${written.length
-      ? `${written.join(' and ')} ${written.length === 1 ? 'was' : 'were'} written, ${kept.join(' and ')} ${kept.length === 1 ? 'was' : 'were'} not: ${state}; run --accept again once the cause is gone, or restore what was written with git (git checkout -- ${written.join(' ')})`
+      ? `${written.join(' and ')} ${written.length === 1 ? 'was' : 'were'} written, ${kept.join(' and ')} ${kept.length === 1 ? 'was' : 'were'} not: ${state}; run --accept again once the cause is gone, or put back what was written: ${back.join('; ')}`
       : 'nothing was written'}`);
     err.written = written;
     err.kept = kept;
@@ -3996,6 +4004,27 @@ export function writeAcceptance(repoRoot, { fp, log }) {
     written.push(rel(p));
   }
   return written;
+}
+
+// AN ACCEPTANCE THAT DID NOT COMPLETE: writeAcceptance stopped after the
+// ledger took its place. The ledger's last acceptance is then later than the
+// fingerprint's (the ledger alone was written), or it is the fingerprint's and
+// the stamp names an earlier one (the stamp was not). Either way the ledger's
+// items are that acceptance's while the model, or every command's header, is
+// still the one before it - and the report says so, until --accept runs again
+// (recordAcceptance then drops it from `acceptances`, `inForce`). `fp` is the
+// committed fingerprint, `stamp` the committed stamp. { at, text } or null.
+export function incompleteAcceptance(log, fp, stamp = null) {
+  const last = (log?.acceptances ?? []).at(-1);
+  if (!last?.at || !fp?.at) return null;
+  const what = `the acceptance of ${last.at}${last.steamBuild ? ` (build ${last.steamBuild})` : ''} did not complete`;
+  if (last.at > fp.at) {
+    return { at: last.at, text: `${what}: model/worklog.json is its, and model/fingerprint.json is still the one accepted ${fp.at}, which this report diffs against - the items are what that acceptance left owed; run --accept again, which writes the three files as one` };
+  }
+  if (last.at === fp.at && stamp?.at && stamp.at !== fp.at) {
+    return { at: last.at, text: `${what}: model/worklog.json and model/fingerprint.json are its, and model/accepted-build.json still names the acceptance of ${stamp.at}, which every command's header reads; run --accept again, which writes the three files as one` };
+  }
+  return null;
 }
 
 // The cited functions whose body is not the one the fingerprint recorded, one
@@ -4511,8 +4540,9 @@ export function placeInLaunch(client, era) {
 
 // Merge earlier open items into a fresh entry (in place). Returns, per item,
 // whether it brought anything beyond its date - a stronger need, a reason the
-// fresh item does not state, another key.
-function mergeInto(target, targetKey, olds) {
+// fresh item does not state, another key. `skip`: acceptances off the record
+// (recordAcceptance `inForce`), which date no item's first raising.
+function mergeInto(target, targetKey, olds, skip = []) {
   const own = { needs: target.needs, why: target.why, paths: JSON.stringify(target.paths ?? []) };
   const same = (a, b) => a.key === b.key && a.needs === b.needs && a.why === b.why && JSON.stringify(a.paths ?? []) === JSON.stringify(b.paths ?? []);
   return olds.map(([k, e]) => {
@@ -4520,7 +4550,7 @@ function mergeInto(target, targetKey, olds) {
     const was = target.needs;
     target.needs = strongerNeed(target.needs, e.needs);
     if (target.needs !== was) brought = true;
-    const firstOld = e.first ?? e.raised;
+    const firstOld = e.first ?? (skip.includes(e.raised) ? null : e.raised);
     if (firstOld && firstOld < (target.first ?? target.raised)) target.first = firstOld;
     const owed = target.owed ?? [];
     for (const o of [...(e.owed ?? []), { key: k, needs: e.needs, why: e.why, paths: e.paths ?? [], raised: e.raised }]) {
@@ -4537,11 +4567,15 @@ function mergeInto(target, targetKey, olds) {
   });
 }
 
-export function recordAcceptance(log, { work = [], report = [], fp, at, build = null } = {}) {
+// `inForce`: the date of the acceptance the committed fingerprint records.
+// One the ledger lists after it never completed (incompleteAcceptance): it is
+// left off the record, and dates no item's `first`.
+export function recordAcceptance(log, { work = [], report = [], fp, at, build = null, inForce = null } = {}) {
   const old = log.items ?? {};
   const next = {};
+  const incomplete = typeof inForce === 'string' ? (log.acceptances ?? []).filter((a) => a.at > inForce && a.at !== at).map((a) => a.at) : [];
   // Each acceptance once, with its build: the items name it by its date.
-  log.acceptances = [...(log.acceptances ?? []).filter((a) => a.at !== at), { at, ...(build ?? {}), verdict: fp?.steam?.verdict ?? null }];
+  log.acceptances = [...(log.acceptances ?? []).filter((a) => a.at !== at && !incomplete.includes(a.at)), { at, ...(build ?? {}), verdict: fp?.steam?.verdict ?? null }];
   const fresh = [...work.filter((w) => w.needs && w.needs !== 'none'), ...serverOnlyItems(report)];
   // The notes: what the drift raised as needing nothing, by key and by the
   // rows each stands on.
@@ -4550,7 +4584,7 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
     notes.set(ITEM_KEY(w), w);
     for (const p of premiseOf(w, fp)) if (!notePaths.has(JSON.stringify(p.at))) notePaths.set(JSON.stringify(p.at), w);
   }
-  const sum = { raised: 0, replaced: 0, merged: 0, carried: 0, settledKept: 0, voidedKept: 0, repremised: 0, dropped: [], merges: [], notesKept: [], reopened: [] };
+  const sum = { raised: 0, replaced: 0, merged: 0, carried: 0, settledKept: 0, voidedKept: 0, repremised: 0, dropped: [], merges: [], notesKept: [], reopened: [], incomplete };
   const isOpen = (e) => !e.settled && !e.voided;
   const freshKeys = new Set(), freshPaths = new Map(), into = new Map();
   for (const w of fresh) {
@@ -4560,7 +4594,7 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
     const keep = holds && !!was.settled && sameBuild(was.settled.build, build);
     next[k] = keep
       ? { ...ledgerEntry(w, fp, { at: was.raised, first: was.first ?? null }), settled: was.settled }
-      : ledgerEntry(w, fp, { at, first: was ? (was.first ?? was.raised) : null });
+      : ledgerEntry(w, fp, { at, first: was ? (was.first ?? (incomplete.includes(was.raised) ? null : was.raised)) : null });
     // A provisional record on this very build stays on the record with it.
     if (!keep && holds && was.provisional && sameBuild(was.provisional.build, build)) next[k].provisional = was.provisional;
     freshKeys.add(k);
@@ -4601,7 +4635,7 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
   }
   for (const [k, olds] of into) {
     const own = next[k].needs;
-    for (const b of mergeInto(next[k], k, olds)) if (b) sum.merged++; else sum.replaced++;
+    for (const b of mergeInto(next[k], k, olds, incomplete)) if (b) sum.merged++; else sum.replaced++;
     if (next[k].needs !== own) sum.merges.push({ key: k, kept: next[k].needs, from: olds.filter(([, e]) => e.needs === next[k].needs).map(([ok]) => ok), first: next[k].first ?? next[k].raised });
   }
   // A LIVE acceptance stands on no evidence made off the public branch

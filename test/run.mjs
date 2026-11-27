@@ -23092,6 +23092,89 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: an acceptance that did not complete --------------------------------
+// A write stopped after the ledger told the owner to `git checkout --
+// model/worklog.json` - on the first acceptance, the likeliest, git knows no
+// such file and the command fails. And the next report said OWED "left open
+// by the acceptance of <date>" while ACCEPTED named the build before it, with
+// nothing to say that acceptance never completed; an --accept run again kept
+// it on the record.
+group('drift: an acceptance that did not complete is said to be one - its restore advice deletes what it created and checks out what was there, every report says so until --accept runs again, and that run leaves it off the record');
+if (on) try {
+  const root = mkdtempSync(join(tmpdir(), 'bench-partial-'));
+  try {
+    const model = join(root, 'model');
+    const OLD = { at: '2026-10-17T11:10:55.474Z', cdbSha: 'cdbO', bootSha: 'bootO' };
+    const fp = { at: '2026-12-05T00:00:00.000Z', cdbSha: 'cdbN', bootSha: 'bootN', steam: { build: '26800000', branch: 'public', verdict: 'live' }, core: { unit: { U: 'u1' } }, sheets: { unit: { U: 'r' } } };
+    const log = { acceptances: [], items: {}, rereads: [] };
+    drift.recordAcceptance(log, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }], fp, at: fp.at, build: { cdbSha: 'cdbN', bootSha: 'bootN', steamBuild: '26800000' } });
+    const write = () => { try { return { done: drift.writeAcceptance(root, { fp, log }) }; } catch (e) { return { e }; } };
+    // The first acceptance a tree makes with the ledger: the fingerprint and
+    // the stamp are committed, there is no worklog.json, and the fingerprint
+    // cannot be replaced (a folder in its place).
+    const reset = () => {
+      rmSync(model, { recursive: true, force: true });
+      mkdirSync(model, { recursive: true });
+      writeFileSync(join(model, 'fingerprint.json'), JSON.stringify(OLD));
+      writeFileSync(join(model, 'accepted-build.json'), JSON.stringify(OLD));
+    };
+    const block = (n) => { rmSync(join(model, n), { force: true }); mkdirSync(join(model, n, 'held'), { recursive: true }); };
+    reset();
+    block('fingerprint.json');
+    const a = write();
+    ok('a write stopped after a ledger this acceptance created says to delete it - not to check out from git a file git holds no version of',
+      JSON.stringify(a.e?.written) === '["model/worklog.json"]' && /delete model\/worklog\.json \(this acceptance created it, and git holds no version of it\)/.test(a.e.message)
+        && !/git checkout -- model\/worklog\.json/.test(a.e.message), a.e?.message);
+    // What every report reads then: the ledger, the committed fingerprint, the stamp.
+    const ledger = drift.loadWorklog(root);
+    const first = drift.incompleteAcceptance(ledger, OLD, OLD);
+    ok('...and the reports after it say that acceptance did not complete, that the fingerprint is still the one before it, and to run --accept again',
+      first?.at === fp.at && /^the acceptance of 2026-12-05T00:00:00\.000Z \(build 26800000\) did not complete: model\/worklog\.json is its, and model\/fingerprint\.json is still the one accepted 2026-10-17T11:10:55\.474Z/.test(first.text)
+        && /run --accept again/.test(first.text), first?.text);
+    // The stamp alone could not take its place.
+    const second = drift.incompleteAcceptance(ledger, fp, OLD);
+    ok('...as they do when the fingerprint took its place and the stamp did not, naming the acceptance the stamp still names; and nothing is said of three that agree',
+      /model\/worklog\.json and model\/fingerprint\.json are its, and model\/accepted-build\.json still names the acceptance of 2026-10-17T11:10:55\.474Z/.test(second?.text ?? '')
+        && drift.incompleteAcceptance(ledger, fp, drift.acceptedStampOf(fp, ledger)) === null && drift.incompleteAcceptance({ acceptances: [] }, OLD, OLD) === null, second?.text);
+    // --accept again, on the same build a minute later.
+    const again = JSON.parse(JSON.stringify(ledger));
+    const at2 = '2026-12-05T00:01:00.000Z';
+    const sum = drift.recordAcceptance(again, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }], fp: { ...fp, at: at2 }, at: at2, build: { cdbSha: 'cdbN', bootSha: 'bootN', steamBuild: '26800000' }, inForce: OLD.at });
+    const kept = JSON.parse(JSON.stringify(ledger));
+    drift.recordAcceptance(kept, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }], fp: { ...fp, at: at2 }, at: at2, build: { cdbSha: 'cdbN', bootSha: 'bootN', steamBuild: '26800000' } });
+    ok('an --accept run again leaves the one that did not complete off the record, and dates no item by it - one told of no acceptance in force keeps the list as it is',
+      JSON.stringify(again.acceptances.map((x) => x.at)) === JSON.stringify([at2]) && JSON.stringify(sum.incomplete) === JSON.stringify([fp.at])
+        && again.items['unit-changed:U'].raised === at2 && !again.items['unit-changed:U'].first
+        && JSON.stringify(kept.acceptances.map((x) => x.at)) === JSON.stringify([fp.at, at2]), JSON.stringify({ a: again.acceptances, s: sum.incomplete, i: again.items['unit-changed:U'] }));
+
+    // bench update says it in its OWED block, from a copy of the tree whose
+    // ledger is ahead of its committed fingerprint: no bytecode is needed.
+    const { cpSync } = await import('node:fs');
+    const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+    const box = mkdtempSync(join(tmpdir(), 'bench-partial-box-'));
+    try {
+      for (const d of ['src', 'bin', 'model']) cpSync(join(repoRoot, d), join(box, d), { recursive: true });
+      cpSync(join(repoRoot, 'package.json'), join(box, 'package.json'));
+      const committed = drift.loadFingerprint(box);
+      const ahead = { acceptances: [], items: {}, rereads: [] };
+      const later = new Date(Date.parse(committed.at) + 86400000).toISOString();
+      drift.recordAcceptance(ahead, { work: [{ kind: 'unit-changed', id: 'NoSuchUnit', needs: 'in-game', why: 'stats moved' }], fp: { ...committed, at: later }, at: later, build: { cdbSha: committed.cdbSha, bootSha: committed.bootSha } });
+      drift.saveWorklog(box, ahead);
+      const run = spawnSync(process.execPath, [join(box, 'bin', 'bench.mjs'), 'update'], { encoding: 'utf8', timeout: 600_000,
+        env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', FAREVER_DIR: cdb.meta.game } });
+      const lines = run.stdout.split('\n');
+      const at = lines.findIndex((l) => /^OWED /.test(l));
+      ok('bench update says so in its OWED block, under the line that names the acceptance', run.status === 0 && at >= 0
+        && new RegExp(`^ {11}the acceptance of ${later.replace(/[.]/g, '\\.')} did not complete: model/worklog\\.json is its`).test(lines[at + 1] ?? ''),
+        `exit ${run.status}: ${lines.slice(Math.max(at, 0), at + 2).join(' | ')}${run.stderr.slice(0, 300)}`);
+    } finally {
+      rmSync(box, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: evidence from a test branch, and a live acceptance -------------------
 // A capture is the game of the branch the client ran: on public-test-branch
 // the client plays the server's beta branch ($Main.getServerBranch), with its

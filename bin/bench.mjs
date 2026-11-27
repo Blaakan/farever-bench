@@ -79,7 +79,7 @@ import {
   describeSteamRecord, acceptedSteamRecord,
   loadWorklog, saveWorklog, worklogPath, changedBodies, rereadOf, findChangedBodies, rereadRefusal, recordReread, buildOf,
   recordAcceptance, owedItems, owedCounts, settleItem, voidItem, requiredStd, captureBlocked, acceptedRowsArchive, premiseUnknownLine, premiseUncheckedLine, writeAcceptance,
-  rereadListing, reviewRereads,
+  rereadListing, reviewRereads, incompleteAcceptance,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -4038,6 +4038,9 @@ const commands = {
     // every run - each item judged against this install: still open, settled,
     // or raised on rows that have moved since.
     const owed = owedItems(worklog, current);
+    // An acceptance whose write stopped after the ledger (writeAcceptance):
+    // the ledger is ahead of the fingerprint or the stamp.
+    const partial = worklog.error ? null : incompleteAcceptance(worklog, committed, loadAcceptedStamp(repoRoot));
     const printOwed = () => {
       const c = owed.counts;
       if (worklog.error) {
@@ -4046,6 +4049,7 @@ const commands = {
       }
       if (!owed.items.length) {
         console.log(f.dim(`\nOWED       nothing: ${worklog.rereads.length || existsSync(worklogPath(repoRoot)) ? 'the ledger holds no work item' : 'there is no model/worklog.json yet - the next --accept writes the work it leaves owed there'}`));
+        if (partial) console.log(f.warn(`           ${partial.text}`));
         return;
       }
       // Which acceptances raised them, and on which build each was made.
@@ -4056,6 +4060,7 @@ const commands = {
       console.log('');
       console.log((c.open ? f.warn : f.dim)(f.bold(`OWED       ${c.open} item${c.open === 1 ? '' : 's'} left open by the acceptance${when.length > 1 ? 's' : ''} of ${when.join(', ')} (model/worklog.json)`))
         + f.dim(`: ${c['in-game']} need an in-game log, ${c.sheet} a SHEET check, ${c.model} a model re-read, ${c.server} server-only rules only an in-game measurement on the build checks; ${c.settled} settled${c.voided ? `, ${c.voided} voided` : ''}`));
+      if (partial) console.log(f.warn(`           ${partial.text}`));
       // This install is live: a settlement made on another branch's evidence
       // is open until the live acceptance reopens it.
       const off = new Map();
@@ -4155,8 +4160,10 @@ const commands = {
       // with it, unused. The ledger keeps them all for the record.
       const usedReads = new Set(bodies.map((b) => rereadOf(worklog.rereads, b)).filter(Boolean));
       for (const r of worklog.rereads) if (!r.accepted) { r.accepted = current.at; r.used = usedReads.has(r); }
-      // The work it leaves owed, with what earlier acceptances left and still holds.
-      const sum = recordAcceptance(worklog, { work, report: cites.report, fp: current, at: current.at, build: buildOf(cdb.meta, identity) });
+      // The work it leaves owed, with what earlier acceptances left and still
+      // holds - and none that did not complete (later than the committed
+      // fingerprint's: incompleteAcceptance).
+      const sum = recordAcceptance(worklog, { work, report: cites.report, fp: current, at: current.at, build: buildOf(cdb.meta, identity), inForce: committed?.at ?? null });
       try {
         writeAcceptance(repoRoot, { fp: current, log: worklog });
       } catch (e) {
@@ -4204,6 +4211,9 @@ const commands = {
       if (sum.dropped.length) {
         console.log(f.dim(`  dropped ${sum.dropped.length} earlier item${sum.dropped.length === 1 ? '' : 's'}: ${sum.dropped.slice(0, 6).map((d) => `${d.key} (${d.why})`).join(', ')}${sum.dropped.length > 6 ? ', ...' : ''}`));
       }
+      if (sum.incomplete.length) {
+        console.log(f.dim(`  the acceptance${sum.incomplete.length === 1 ? '' : 's'} of ${sum.incomplete.join(', ')}, which did not complete, ${sum.incomplete.length === 1 ? 'is' : 'are'} left off the record, and the items ${sum.incomplete.length === 1 ? 'it' : 'they'} wrote are judged again by this one`));
+      }
       console.log((current.steam.verdict === 'live' ? f.dim : f.warn)(`  recorded as ${describeSteamRecord(current.steam).replace(/ when accepted/, '')}`
         + (last.note ? ` - ${last.note}` : '')));
       console.log(f.dim(`  recorded ${Object.keys(current.citations ?? {}).length} citations with their body shapes, ${stubbed} of them annotated as server-only stubs`
@@ -4230,6 +4240,9 @@ const commands = {
       writeJson({ clusters: [], itemsAdded: [], work: [], gaps });
       if (args.flags.accept) {
         if (gaps.length) accept(`the fingerprint is rewritten for this build (${gaps.join(', ')}).`);
+        // The fingerprint took its place and the stamp did not: accepted
+        // again, the three written as one.
+        else if (partial) accept(`the acceptance of ${partial.at}, which did not complete, is made again on this build.`);
         else console.log(f.dim('\nNothing to accept: the fingerprint already records everything this version tracks for this build.'));
       }
       return;
