@@ -43,6 +43,7 @@
 // branch switch); a source whose build or manifest cannot be told - unless
 // --buildid and --manifest say it, for a download_depot folder (no app
 // manifest stands above one; a value that contradicts Steam's is refused); a
+// --to that is a file or lies under one (exit 2); a
 // --to inside the install, inside any steamapps folder above it, inside
 // Steam's own folder or inside a git work tree - where the path really is, a
 // junction or a link followed; too little free space.
@@ -230,6 +231,14 @@ if (!isGameDir(game)) refuse(`${game} is not a Farever install (no hlboot.dat an
 const root = resolve(opts.to);
 
 // --- where the copy may go -------------------------------------------------------
+// A --to that is a file, or lies under one, can hold no folder.
+for (let at = root; ; at = dirname(at)) {
+  if (existsSync(at)) {
+    if (!statSync(at).isDirectory()) refuse(at === root ? `--to ${root} is a file, not a folder` : `--to ${root} lies under ${at}, a file, not a folder`, 2);
+    break;
+  }
+  if (dirname(at) === at) break;
+}
 if (isInside(root, game)) refuse(`--to ${root} is inside the install ${game} - the copy would land in what it copies`);
 for (const steamapps of steamappsAbove(game)) {
   if (isInside(root, steamapps)) refuse(`--to ${root} is inside the Steam library's ${steamapps} - Steam manages that folder`);

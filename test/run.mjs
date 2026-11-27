@@ -20405,6 +20405,35 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// What a third review found: a --to that names a file passed the check that
+// it exists, and custody stopped on node's own error when it read the folder
+// - a stack trace, not a sentence. One under a file did the same when the
+// copy began, and its dry run said it would copy there.
+group('tools/custody.mjs: a --to that is a file, or lies under one, is refused with exit 2 and a sentence - run and dry run alike - and the file is left as it was');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-file-'));
+  try {
+    const { game } = steamFixture(join(dir, 'Steam'));
+    writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+    writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+    writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+    const file = join(dir, 'custody');
+    writeFileSync(file, 'a file, not a folder\n');
+    const under = join(file, 'builds');
+    const custody = (to, ...args) => toolRun('custody.mjs', ['--game', game, '--to', to, ...args]);
+    const named = [custody(file), custody(file, '--dry-run')];
+    const below = [custody(under), custody(under, '--dry-run')];
+    ok('a --to that is a file: exit 2 and one line that says so, nothing else - run and dry run alike', named.every((r) => r.status === 2
+      && r.stderr === `custody: --to ${file} is a file, not a folder\n` && r.stdout === ''), named.map((r) => `${r.status}: ${r.stdout} ${r.stderr}`).join(' | '));
+    ok('...and one under a file: exit 2, the file named; the file is as it was, and nothing was made beside it', below.every((r) => r.status === 2
+      && r.stderr === `custody: --to ${under} lies under ${file}, a file, not a folder\n` && r.stdout === '')
+      && readFileSync(file, 'utf8') === 'a file, not a folder\n' && JSON.stringify(readdirSync(dir).sort()) === JSON.stringify(['Steam', 'custody']),
+      below.map((r) => `${r.status}: ${r.stdout} ${r.stderr}`).join(' | '));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // tools/lanes.mjs makes the working copies patch work is done in, and checks
 // a merged copy for conflict markers. The lanes groups make their own
 // repositories. Every git they start - their own (laneGit), and the tool's
