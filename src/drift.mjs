@@ -3364,6 +3364,11 @@ function readingDelta(a, b) {
 const READING_STATS = ['Armor', 'MagicArmor', 'Resilience'];
 const READER_FLAGS = ['Elite', 'Boss', 'Miniboss', 'NoStun', 'Invulnerable'];
 const READER_PATHS = /^(type|lvl|maxLvl|props\.heroicLootTable)$/;
+// Copies of what damage.mjs reads, so the suite holds them to it: each flag
+// flipped and each stat line moved on a priced target of the install must
+// move what the reader reads off it - a flag it stopped reading would leave a
+// flip of it a note that no reading moved.
+export const TARGET_READER_STATS = READING_STATS, TARGET_READER_FLAGS = READER_FLAGS;
 
 // WHAT THE GAME READS OFF A UNIT A HIT LANDS ON IS MORE THAN THAT: the
 // DamageTakenModifier attribute (ent.Unit.computeDamage, through

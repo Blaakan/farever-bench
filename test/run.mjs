@@ -23935,6 +23935,41 @@ if (on) try {
       || (it?.needs === 'in-game' && shaped.includes(dealtHere)), JSON.stringify(it));
 } catch (e) { crashed(e); }
 
+// --- drift: the reader's flags and stats, as the work list lists them, are the reader's
+// Which moved paths of a priced target count as read is decided by two hand
+// copies in drift.mjs - of damage.mjs's CC_IMMUNE_FLAGS, noStunMask and
+// invulnerableMask, and of what armourIntent and foe() take - which nothing
+// held. A flag the reader stopped reading would still count as read, and a
+// flip of it be a note that no reading moved.
+group('drift: every flag and stat line the work list counts as read by the bench\'s target reader moves what the reader reads off a priced target of the install');
+if (on) try {
+  const { buildCombat } = await import('../src/damage.mjs');
+  const reader = buildCombat(cdb, buildContext(cdb), {});
+  const dummyId = reader.namedTargets.dummy?.unit;
+  const look = (c) => {
+    const f = c.foe(dummyId, 1), n = c.armourIntent(dummyId, false);
+    return JSON.stringify({ cc: f.ccImmune, stun: f.stunImmune, resilience: f.resilience, physS: n.physS, magS: n.magS });
+  };
+  const before = look(reader);
+  ok('premise: the install\'s training dummy is neither crowd-control immune nor refuses a stun, and the work list names flags and stats as read',
+    !reader.foe(dummyId, 1).ccImmune && !reader.foe(dummyId, 1).stunImmune && drift.TARGET_READER_FLAGS?.length > 0 && drift.TARGET_READER_STATS?.length > 0, before);
+  const flagNames = cdb.enumValues('unit', 'flags');
+  const after = (edit, tag) => {
+    const raw = structuredClone(cdb.raw);
+    edit(raw.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === dummyId));
+    const m = new Cdb(raw, { ...cdb.meta, cdbSha: `reader-lists-${tag}` });
+    return look(buildCombat(m, buildContext(m), {}));
+  };
+  const deaf = drift.TARGET_READER_FLAGS.filter((name) => {
+    const bit = flagNames.indexOf(name);
+    return bit < 0 || after((u) => { u.flags = (u.flags ?? 0) | (1 << bit); }, name) === before;
+  });
+  ok(`each flag the work list counts as read (${drift.TARGET_READER_FLAGS.join(', ')}), set on ${dummyId}, moves what the reader reads off it`, deaf.length === 0, deaf.join(', '));
+  const line = (a) => (a === 'Resilience' ? { attribute: a, value: 37, levelScaling: [], flags: 0 } : { attribute: a, specScaling: { armorReduction: 0.77 }, levelScaling: [], flags: 0 });
+  const unmoved = drift.TARGET_READER_STATS.filter((a) => after((u) => { u.stats = [...(u.stats ?? []).filter((s) => s.attribute !== a), line(a)]; }, a) === before);
+  ok(`...and each stat it counts as read (${drift.TARGET_READER_STATS.join(', ')}), a line of it moved on ${dummyId}, does too`, unmoved.length === 0, unmoved.join(', '));
+} catch (e) { crashed(e); }
+
 // --- drift: a moved reading is carried by the row whose change moved it ------
 // A priced target's moved reading was pinned on the nearest changed row it
 // inherits from, whatever that change was: a new unit built on the Dummy -
