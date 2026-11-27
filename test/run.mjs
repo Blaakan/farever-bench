@@ -2745,7 +2745,7 @@ if (on) await (async () => { try {
     capped.map((r) => r.rarity).join(','));
 
   // And the optimiser must respect it end to end.
-  const engine = createEngine();
+  const engine = createEngine({ fight: { giveBackFights: 1 } }); // what is held is the ceiling, not the fight: one timeline, as written
   const target = engine.combat.foe('reference', 25);
   const res = optimize(engine, {
     loadout: emptyLoadout(cat, 'Priest', 25), goal: 'dps', target, rank: 3,
@@ -5415,7 +5415,7 @@ if (on) await (async () => { try {
 // Wounds sigil because acceptance updated the augment and not the grant.
 group('the free node travels with the sigil');
 if (on) await (async () => { try {
-  const eng = createEngine({ quiet: true });
+  const eng = createEngine({ quiet: true, fight: { giveBackFights: 1 } });
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
   l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Legendary', stars: 5 };
   l.gear.Slot_Weapon2 = { item: 'Spear_Goo', rarity: 'Legendary', stars: 5 };
@@ -9818,7 +9818,7 @@ if (on) await (async () => { try {
   // point somewhere, and which builds do is the search's to say: on the
   // authored clock (--fps 0) one does, at the default 60 frames a second the
   // searched builds stand none. The clock is not what this group holds.
-  const eng = createEngine({ quiet: true, assume: { fps: 0 } });
+  const eng = createEngine({ quiet: true, assume: { fps: 0 }, fight: { giveBackFights: 1 } });
   const T = eng.talents;
   const target = eng.combat.foe('boss', 25);
   const { talentBlock } = await import('../src/format.mjs');
@@ -20643,7 +20643,7 @@ if (on) await (async () => { try {
 // boots being searched.
 group('a rune pin is per slot, not per build');
 if (on) await (async () => { try {
-  const eng = createEngine({ quiet: true });
+  const eng = createEngine({ quiet: true, fight: { giveBackFights: 1 } });
   const l = emptyLoadout(eng.cat, 'Warrior', 25);
   l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Epic', stars: 4, level: 25 };
   eng.plan.pruneSelection(l);
@@ -20677,7 +20677,7 @@ if (on) await (async () => { try {
 // often as Sunlight lasts (so the skill's landing buys nothing there).
 group('the skill step judges a newly slotted skill with its best rune');
 if (on) await (async () => { try {
-  const eng = createEngine({ quiet: true });
+  const eng = createEngine({ quiet: true, fight: { giveBackFights: 1 } });
   const skills = eng.cdb.byId('skill');
   const sunRow = 'Priest_Talent_Sunlight_Status';
   const sunLife = skills.get(sunRow).duration;
@@ -22246,7 +22246,7 @@ if (on) await (async () => { try {
 // to the fight on top of it.
 group('infusion: a set passive fights at its own rank');
 if (on) await (async () => { try {
-  const eng = createEngine({ quiet: true });
+  const eng = createEngine({ quiet: true, fight: { giveBackFights: 1 } });
   const { cat, cdb, combat, plan } = eng;
   const { buildInfusionPlan } = await import('../src/infusion.mjs');
   const ip = buildInfusionPlan(cdb, cat, combat, plan);
@@ -23109,7 +23109,7 @@ if (on) await (async () => { try {
 // `infusionPass`), and what is asserted is the property that makes it a plan.
 group('infusion: the search plans a set');
 if (on) await (async () => { try {
-  const eng = createEngine({ quiet: true });
+  const eng = createEngine({ quiet: true, fight: { giveBackFights: 1 } });
   const { cat } = eng;
   const caps = cat.infusionCaps;
   const target = eng.combat.foe('reference', 25);
@@ -23328,7 +23328,7 @@ if (on) await (async () => { try {
   //    different factions and the rest in a third; one infusion of each of the
   //    first two is offered. Whichever set is handed its pieces first, the
   //    other's only match is the first piece it would fill up with.
-  const eng = createEngine({ quiet: true });
+  const eng = createEngine({ quiet: true, fight: { giveBackFights: 1 } });
   const { cat } = eng;
   const target = eng.combat.foe('reference', 25);
   const slots = cat.combatSlots().map((s) => s.id)
@@ -23967,7 +23967,7 @@ if (on) await (async () => { try {
   try {
     const file = join(dir, 'rot.json');
     const kit = ['--class', 'Warrior', '--profile', 'armorpen', '--pin', 'weapon1=GA_Craft', '--pin', 'weapon2=GA_Demon'];
-    const wrote = bench('rotation', ...kit, '--rounds', '1', '--restarts', '1', '--kit-restarts', '1', '--json', file);
+    const wrote = bench('rotation', ...kit, '--give-back-fights', '1', '--rounds', '1', '--restarts', '1', '--kit-restarts', '1', '--json', file);
     ok('bench rotation --json writes its file', wrote.status === 0 && existsSync(file), (wrote.stderr || '').trim().split('\n').pop());
     const env = JSON.parse(readFileSync(file, 'utf8'));
     ok('...an envelope: the kit under `build`, the rotation under `rotation`, what it scored under `metrics`',
@@ -41910,7 +41910,7 @@ if (on) await (async () => { try {
   // and the talent tree stay held. The file holds a Demon sigil and a tree
   // with four tier-4 nodes, so this run is also the sigil build optimizing.
   const out = join(dir, 'typed.json');
-  const typed = bench('optimize', '--import', full, '--pin', 'chest=Chest_EKobold_FigAss', '--restarts', '1', '--json', out);
+  const typed = bench('optimize', '--give-back-fights', '1', '--import', full, '--pin', 'chest=Chest_EKobold_FigAss', '--restarts', '1', '--json', out);
   ok('a sigil build imports and optimizes, with a typed --pin beside it', typed.status === 0, tail(typed));
   const j = existsSync(out) ? JSON.parse(readFileSync(out, 'utf8')) : null;
   const want = readSheet(engine, readFileSync(full));
@@ -41942,8 +41942,8 @@ if (on) await (async () => { try {
   // The rank the file records is the default --rank, and a typed one wins.
   const twos = { ...sheetFull(), weaponSkillRanks: Object.fromEntries(Object.keys(sheetFull().weaponSkillRanks).map((k) => [k, 2])) };
   const ranked = file('rank2.json', twos);
-  const r2 = bench('optimize', '--import', ranked, '--restarts', '1', '--json', join(dir, 'r2.json'));
-  const r1 = bench('optimize', '--import', ranked, '--restarts', '1', '--rank', '1', '--json', join(dir, 'r1.json'));
+  const r2 = bench('optimize', '--give-back-fights', '1', '--import', ranked, '--restarts', '1', '--json', join(dir, 'r2.json'));
+  const r1 = bench('optimize', '--give-back-fights', '1', '--import', ranked, '--restarts', '1', '--rank', '1', '--json', join(dir, 'r1.json'));
   const rankOf = (p) => (existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')).rank : null);
   ok('the weapon-skill rank a sheet records is the run\'s rank', r2.status === 0 && rankOf(join(dir, 'r2.json')) === 2, tail(r2));
   ok('...and a typed --rank wins over it', r1.status === 0 && rankOf(join(dir, 'r1.json')) === 1, tail(r1));
@@ -41976,7 +41976,7 @@ if (on) await (async () => { try {
   ok('a recorded tree the build cannot hold: sheet says it is priced as recorded', low.status === 0
     && /talents .*sheet-full\.json recorded are priced as recorded, although this build cannot hold them as they are: talents unlock at level 10/.test(low.stderr)
     && !/are not held/.test(low.stderr), tail(low));
-  const lowOpt = bench('optimize', '--import', full, '--level', '1', '--restarts', '1');
+  const lowOpt = bench('optimize', '--give-back-fights', '1', '--import', full, '--level', '1', '--restarts', '1');
   ok('...and optimize says the search chooses the tree', lowOpt.status === 0
     && /recorded are not held - this build cannot hold them as they are \(talents unlock at level 10\); the search chooses the tree/.test(lowOpt.stderr), tail(lowOpt));
 
@@ -42585,7 +42585,7 @@ if (on) await (async () => { try {
     // its rate set apart from the default (60) both ways.
     const saveAt = (fps) => {
       const p = join(dir, `warrior-${fps}.json`);
-      const r = bench('optimize', '--import', ex('sheet-warrior.json'), ...(fps == null ? [] : ['--fps', String(fps)]), '--restarts', '1', '--lookahead', '0', '--json', p);
+      const r = bench('optimize', '--give-back-fights', '1', '--import', ex('sheet-warrior.json'), ...(fps == null ? [] : ['--fps', String(fps)]), '--restarts', '1', '--lookahead', '0', '--json', p);
       let env = null; try { env = JSON.parse(readFileSync(p, 'utf8')); } catch { env = null; }
       return { p, r, env };
     };
