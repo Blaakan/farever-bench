@@ -23897,6 +23897,36 @@ if (on) try {
     `exit ${hc.status}: ${String(hc.stdout).split('\n').filter((x) => /named|readers/.test(x)).join(' | ')}${hc.stderr}`);
 } catch (e) { crashed(e); }
 
+// A stamp that holds no hash of the level files - the committed accepted
+// stamp holds none, and neither does a suite stamp written where the
+// install's level files could not be read - leaves them uncompared, and the
+// gate passed saying the suite passed "on the accepted game build": the very
+// certainty a download no longer states. It stays open, and says what it
+// compared.
+group('drift: the release gate says which of the accepted build\'s files the suite\'s stamp was compared with, and never "the accepted game build" alone when one was not');
+if (on) try {
+  const accepted = { at: '2026-10-17', cdbSha: 'aaa', bootSha: 'bbb', levelsSha: 'lll' };
+  const stamp = { at: '2026-11-27T01:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', levelsSha: 'lll', tree: 'T1', passed: 10 };
+  const gate = (s, a) => drift.suiteGate({ stamp: { ...stamp, ...s }, tree: 'T1', accepted: { ...accepted, ...a } });
+  const head = 'test/run.mjs passed \\(10 checks, 2026-11-27\\) on this tree and on the accepted game build';
+  const all = gate({}, {});
+  ok('every hash on both sides: the accepted game build, and nothing more', all.ok === true && new RegExp(`^${head}$`).test(all.reason), all.reason);
+  const noAcc = gate({}, { levelsSha: undefined });
+  ok('an accepted stamp with no record of the level files: open, and said to be compared on data.cdb and hlboot.dat only, and why',
+    noAcc.ok === true && new RegExp(`^${head}'s data\\.cdb and hlboot\\.dat; the level files were not compared \\(the accepted stamp holds no record of them\\), so a patch that ships only the level archives cannot be told here$`).test(noAcc.reason), noAcc.reason);
+  const noSuite = gate({ levelsSha: null }, {});
+  ok('...and the same for a suite stamp with none, saying why it may hold none',
+    noSuite.ok === true && new RegExp(`^${head}'s data\\.cdb and hlboot\\.dat; the level files were not compared \\(the suite's stamp holds no record of them: it was written where the install's level files could not be read, or before stamps recorded them\\), so a patch that ships only the level archives cannot be told here$`).test(noSuite.reason), noSuite.reason);
+  const neither = gate({ levelsSha: undefined }, { levelsSha: null });
+  ok('...or neither', neither.ok === true && /; the level files were not compared \(neither stamp holds a record of them\), so a patch that ships only the level archives cannot be told here$/.test(neither.reason), neither.reason);
+  const noBoot = gate({}, { bootSha: null, levelsSha: null });
+  ok('an accepted stamp with no hash of hlboot.dat either: data.cdb alone, both named',
+    noBoot.ok === true && new RegExp(`^${head}'s data\\.cdb; hlboot\\.dat was not compared \\(the accepted stamp holds no hash of it\\), and the level files were not compared \\(the accepted stamp holds no record of them\\), so a patch that ships only a new hlboot\\.dat or the level archives cannot be told here$`).test(noBoot.reason), noBoot.reason);
+  const bootOnly = gate({ bootSha: null }, {});
+  ok('...and hlboot.dat alone uncompared, the level files compared',
+    bootOnly.ok === true && new RegExp(`^${head}'s data\\.cdb and level files; hlboot\\.dat was not compared \\(the suite's stamp holds no hash of it\\), so a patch that ships only a new hlboot\\.dat cannot be told here$`).test(bootOnly.reason), bootOnly.reason);
+} catch (e) { crashed(e); }
+
 // The level files' hash is taken over the record prefabRecord writes, not over
 // the archives: a change to what it writes moved the hash on an install that
 // had not moved, `bench update` reported "cdb same, boot same, level files

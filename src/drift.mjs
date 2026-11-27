@@ -3688,7 +3688,8 @@ export function writeSuiteStamp(repoRoot, { cdbSha, bootSha, levelsSha = null, l
 
 // May this tree be released without running the suite here? Three things
 // have to line up: there is a stamp, it describes THIS tree, and the game
-// build it passed on is the build the model is accepted on.
+// build it passed on is the build the model is accepted on - as far as both
+// stamps hold hashes to compare, which the reason says.
 export function suiteGate({ stamp, tree, accepted }) {
   if (!stamp) return { ok: false, reason: 'no model/suite-pass.json - nothing says test/run.mjs ever passed on this tree; run it to the end on a machine that owns the game and commit the stamp it writes' };
   if (stamp.tree !== tree) return { ok: false, reason: `the suite passed on another tree (stamp ${stamp.tree}, this tree ${tree}) - something under src/, bin/, tools/, test/, the UI server, its page (ui/web) or ui/package.json changed since; run test/run.mjs again and commit the stamp` };
@@ -3711,5 +3712,22 @@ export function suiteGate({ stamp, tree, accepted }) {
     }
     return { ok: false, reason: `the suite passed on level files ${String(stamp.levelsSha).slice(0, 12)} and the model is accepted on level files ${String(accepted.levelsSha).slice(0, 12)} (${String(accepted.at).slice(0, 10)}) - the patch work is not finished: \`bench update\`, then --accept, then the suite again` };
   }
-  return { ok: true, reason: `test/run.mjs passed (${stamp.passed ?? '?'} checks, ${String(stamp.at).slice(0, 10)}) on this tree and on the accepted game build` };
+  // A side that holds no hash of hlboot.dat or of the level files leaves
+  // them uncompared. That holds nothing back - a stamp written before the
+  // level files were recorded holds none, and no copy of the accepted build is
+  // left to record them on - but the reason says what was compared, never
+  // "the accepted game build" alone: a patch that ships only those files
+  // cannot be told from the stamps.
+  const unc = [];
+  if (!stamp.bootSha || !accepted.bootSha) {
+    unc.push({ what: 'hlboot.dat was', why: !stamp.bootSha && !accepted.bootSha ? 'neither stamp holds a hash of it' : !accepted.bootSha ? 'the accepted stamp holds no hash of it' : 'the suite\'s stamp holds no hash of it', ships: 'a new hlboot.dat' });
+  }
+  if (!stamp.levelsSha || !accepted.levelsSha) {
+    unc.push({ what: 'the level files were', why: !stamp.levelsSha && !accepted.levelsSha ? 'neither stamp holds a record of them' : !accepted.levelsSha ? 'the accepted stamp holds no record of them'
+      : 'the suite\'s stamp holds no record of them: it was written where the install\'s level files could not be read, or before stamps recorded them', ships: 'the level archives' });
+  }
+  const passed = `test/run.mjs passed (${stamp.passed ?? '?'} checks, ${String(stamp.at).slice(0, 10)}) on this tree and on the accepted game build`;
+  if (!unc.length) return { ok: true, reason: passed };
+  const compared = ['data.cdb', ...(stamp.bootSha && accepted.bootSha ? ['hlboot.dat'] : []), ...(stamp.levelsSha && accepted.levelsSha ? ['level files'] : [])];
+  return { ok: true, reason: `${passed}'s ${compared.join(' and ')}; ${unc.map((u) => `${u.what} not compared (${u.why})`).join(', and ')}, so a patch that ships only ${unc.map((u) => u.ships).join(' or ')} cannot be told here` };
 }
