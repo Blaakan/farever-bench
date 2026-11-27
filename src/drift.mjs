@@ -5653,7 +5653,7 @@ export function suiteGate({ stamp, tree, accepted, installed = null }) {
       : 'the suite\'s stamp holds no record of them: it was written where the install\'s level files could not be read, or before stamps recorded them', ships: 'the level archives' });
   }
   const passed = `test/run.mjs passed (${stamp.passed ?? '?'} checks, ${String(stamp.at).slice(0, 10)}) on this tree and on the accepted game build`;
-  const steamSaid = accepted.steam ? ` (${describeSteamRecord(accepted.steam)})` : '';
+  const steamSaid = accepted.steam ? ` (${describeSteamRecord(accepted.steam)})` : ' (its Steam build and branch are not recorded)';
   if (!unc.length) return { ok: true, reason: passed + steamSaid };
   const compared = ['data.cdb', ...(stamp.bootSha && accepted.bootSha ? ['hlboot.dat'] : []), ...(stamp.levelsSha && accepted.levelsSha ? ['level files'] : [])];
   return { ok: true, reason: `${passed}'s ${compared.join(' and ')}; ${unc.map((u) => `${u.what} not compared (${u.why})`).join(', and ')}, so a patch that ships only ${unc.map((u) => u.ships).join(' or ')} cannot be told here${steamSaid}` };
