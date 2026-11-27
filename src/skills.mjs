@@ -1479,20 +1479,30 @@ function scriptVarRead(cond, vars, fnText) {
   return null;
 }
 // Whether the call `name(...)` spanning `at`..`close` in `t` is a statement
-// of its own - `tryAddStatus();` after a `;`, a brace, an `else` or an
-// if / for / while header - whose value nothing reads.
+// of its own whose value nothing reads: `tryAddStatus();` after a `;`, a
+// brace, or the head of a block - which `enclosingBlock` hands over with its
+// `{` dropped, so the first statement of a hook follows `function
+// onInflictDamage(dmg)` itself: an if / for / while / catch header, a
+// function's (named or not, a return type written after it or not), a
+// closure's `->` with its body on the lines below, an `else`, `do` or `try`,
+// or a `case` / `default` label (not a ternary's `:`).
 function isStatementCall(t, at, close) {
   if (!/^\s*;/.test(t.slice(close + 1))) return false;
   let j = at - 1;
   while (j >= 0 && /\s/.test(t[j])) j--;
-  if (j < 0 || ';{}'.includes(t[j]) || /\belse$/.test(t.slice(0, j + 1))) return true;
+  const head = t.slice(0, j + 1);
+  if (j < 0 || ';{}'.includes(t[j]) || /\b(?:else|do|try)$/.test(head)) return true;
+  if (/->$/.test(head) && /\n/.test(t.slice(j + 1, at))) return true;
+  if (/(?:\bcase\b[^;{}?]*|\bdefault\s*):$/.test(head)) return true;
+  const typed = /\)\s*:\s*[\w.<>]+$/.exec(head);
+  if (typed) j = typed.index;
   if (t[j] !== ')') return false;
   let o = j;
   for (let d = 0; o >= 0; o--) {
     if (t[o] === ')') d++;
     else if (t[o] === '(' && --d === 0) break;
   }
-  return o > 0 && /\b(?:if|for|while)\s*$/.test(t.slice(0, o));
+  return o > 0 && /\b(?:if|for|while|catch|function(?:\s+\w+)?)\s*$/.test(t.slice(0, o));
 }
 // Each call to one of `names` (functions of the script's own that roll:
 // `helperTestsOf`) made for its value, marked as a roll this does not read:
