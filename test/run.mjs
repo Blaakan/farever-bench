@@ -13120,6 +13120,15 @@ if (on) try {
     ok(`...and a build with the rune is told the bar is priced without it, by the call (${what})`,
       said.length === 1 && /ruled\(\)/.test(said[0].why), JSON.stringify(said.map((u) => u.why)));
   }
+  {
+    const typedOne = handed(ONE_RETURN.replace('ruled() {', 'ruled() : Bool {'), OPEN);
+    ok('a typed one-return function (`function ruled() : Bool`): the bar under every rune is as on the row', JSON.stringify(bars(typedOne)) === want,
+      `${JSON.stringify(bars(typedOne))} against ${want}`);
+    const typedTwo = handed(TWO_STATEMENTS.replace('ruled() {', 'ruled() : Bool {'), OPEN);
+    ok('...and a typed function that cannot be put back: no sixth point under any rune, and the call is named',
+      bars(typedTwo).slice(1).every((b) => b === bare0) && barSaid(typedTwo, ruler).some((u) => /ruled\(\)/.test(u.why ?? '')),
+      JSON.stringify(bars(typedTwo)));
+  }
 } catch (e) { crashed(e); }
 
 // ...and a rune test a function of the script's own writes into a var of the
@@ -14439,6 +14448,14 @@ if (on) try {
       !(rot.cdMutations ?? []).some((mu) => mu.host === NF) && (rot.unmodelled ?? []).some((u) => u.id === NF && /lucky\(\)/.test(u.why)),
       JSON.stringify((rot.unmodelled ?? []).filter((u) => u.id === NF)));
     ok('...and the tree claims no time at 100%', !two.plan.cooldownGiftsOf(NF, 2).length, JSON.stringify(two.plan.cooldownGiftsOf(NF, 2)));
+    // A return type is how the game writes its test functions (8 on this install, Mage_Blink's
+    // canBlinkBack() among them): it is read the same, put back or named.
+    const typed = (fn) => (arg) => fn(arg).replace('lucky() {', 'lucky() : Bool {');
+    const oneT = handed(NF, typed(ONE));
+    ok('Nimble Fingers\' roll in a one-return function written with a return type reads as on the row',
+      JSON.stringify([1, 2].map((r) => oneT.plan.allWeaponSkillCdOf(NF, r))) === want, JSON.stringify([1, 2].map((r) => oneT.plan.allWeaponSkillCdOf(NF, r))));
+    const [sT] = handed(NF, typed(TWO)).plan.allWeaponSkillCdOf(NF, 2);
+    ok('...and a typed function that cannot be put back is named by its call, never certain', sT?.chance == null && sT?.unread === 'lucky()', JSON.stringify(sT));
   }
   // Mad Buzz: the bee summoned at the feed's roll.
   {
@@ -14462,6 +14479,9 @@ if (on) try {
     ok('...in a function that cannot be put back: no bee is priced, and the call is named',
       !(two.trigger?.chance >= 1) && !two.trigger && two.said.some((u) => /lucky\(\)/.test(u.why)),
       JSON.stringify({ trigger: two.trigger, said: two.said.map((u) => u.why) }));
+    const oneT = feed(handed(MB, (arg) => ONE(arg).replace('lucky() {', 'lucky() : Bool {')));
+    ok('...a typed one-return function reads the bee at the same roll, and the same fight',
+      oneT.trigger?.chance === want.trigger.chance && Math.abs(oneT.dps - want.dps) < 1e-9, `${JSON.stringify(oneT.trigger)} ${oneT.dps} / ${want.dps}`);
   }
   // Scorching Embers: Flame Bomb's stack at the feeder's roll.
   {

@@ -1301,7 +1301,7 @@ const rollSaid = (chance, floor = null) => (chance < 1 ? `, ${Math.round(chance 
 function inlineGuardHelpers(scope, body) {
   const src = String(body);
   const helpers = new Map();
-  for (const m of src.matchAll(/\bfunction\s+(\w+)\s*\(\s*(\w*)\s*(,?)[^)]*\)\s*\{/g)) {
+  for (const m of src.matchAll(/\bfunction\s+(\w+)\s*\(\s*(\w*)\s*(,?)[^)]*\)\s*(?::\s*[\w.<>]+\s*)?\{/g)) {
     if (/^on[A-Z]/.test(m[1])) continue;
     const open = m.index + m[0].length - 1;
     let d = 0, close = -1;
@@ -1346,7 +1346,7 @@ function helperTestsOf(body) {
   if (hit) return hit;
   if (helperTestsCache.size > 4096) helperTestsCache.clear();
   const fns = new Map();
-  for (const m of src.matchAll(/\bfunction\s+(\w+)\s*\([^)]*\)\s*\{/g)) {
+  for (const m of src.matchAll(/\bfunction\s+(\w+)\s*\([^)]*\)\s*(?::\s*[\w.<>]+\s*)?\{/g)) {
     if (/^on[A-Z]/.test(m[1])) continue;
     const open = m.index + m[0].length - 1, close = closingAt(src, open);
     fns.set(m[1], src.slice(open + 1, close < 0 ? src.length : close));
@@ -1878,7 +1878,7 @@ function lastFiredRider(script) {
 // the owner's own, `onProxyDamageEval` its summons' - and a reader that takes
 // the whole script as one bag cannot tell the two apart.
 function hookBody(body, hook) {
-  const m = new RegExp(`function\\s+${hook}\\s*\\([^)]*\\)\\s*\\{`).exec(body);
+  const m = new RegExp(`function\\s+${hook}\\s*\\([^)]*\\)\\s*(?::\\s*[\\w.<>]+\\s*)?\\{`).exec(body);
   if (!m) return '';
   let depth = 1;
   let i = m.index + m[0].length;
@@ -2083,7 +2083,7 @@ function comboPointCap(cdb, runes = null, sources = null, misses = null) {
         // (A function's own header is not a test: the Finisher's is
         // `function checkComboPoints()`, a name the unread list holds.)
         const clean = (s) => s
-          .replace(/\bfunction\s+\w+\s*\([^)]*\)/g, ' ')
+          .replace(/\bfunction\s+\w+\s*\([^)]*\)(?:\s*:\s*[\w.<>]+)?/g, ' ')
           .replace(new RegExp(`!\\s*hasStatus\\s*\\(\\s*(?:owner|ownerHero)\\s*,\\s*(?:Skill\\.)?(?:${names})\\s*\\)`, 'g'), ' ');
         const g = buildGateOf(src, site.index, { runes }, clean);
         if (!g.fires) continue;
