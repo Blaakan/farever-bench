@@ -4083,8 +4083,9 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // anything else: another stat, a flag the reader does not name, its skills,
   // its script, its props, what it inherits (which the reader reads only in
   // part - the stats, flags and type a parent hands down, said so in the
-  // item - and a text-only parent not at all: `texts`, below). A stat line paired by position
-  // is any attribute either side holds there. And `order` - the stat lines
+  // item - and a text-only parent not at all: `texts`, below). A stat line
+  // paired by position is any attribute either side holds there. And
+  // `order` - the stat lines
   // in another order, and nothing else of them, on rows that hold one line
   // per attribute in each mode: the game keeps a unit's lines for a mode
   // (`heroic` unset or that mode's), one per attribute - DataCache.initUnits'
