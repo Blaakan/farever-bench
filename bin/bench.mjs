@@ -3853,9 +3853,22 @@ const commands = {
       // body is on the record now, and that is all - listed on every build
       // for as long as it is cited.
       // A patch that renamed or removed the function leaves the sentence
-      // standing: still owed, and said where its name went.
+      // standing: still owed, and said where its name went. A citation under
+      // a name of it that resolves to another function now may be the
+      // sentence re-anchored there or one rewritten for that function - the
+      // same text: said as both, with the spelling that closes the entry
+      // when it is the second (acceptedUnread `close`).
       for (const d of takenUnread.filter((x) => x.open)) {
         const taken = `  UNREAD   ${d.qualified}: taken into the acceptance of ${String(d.since).slice(0, 10)} unread (--with-unread-citations)`;
+        const where = `${d.at.slice(0, 4).join(', ')}${d.at.length > 4 ? ', ...' : ''}`;
+        if (d.state === 'ELSEWHERE' && d.close?.length) {
+          console.log(f.warn(`${taken}, and a citation under a name of it (${d.keys.join(', ')}) resolves to another function now (${d.now.join(', ')}) - re-read the sentence at ${where}: `
+            + (d.close.length === 1 && d.now.length === 1
+              ? `if it is about ${d.now[0]}, write it as ${d.close[0]} (a spelling that names that function alone) and this entry closes`
+              : `if they are about the functions there now, write each under the spelling that names its function alone (${d.close.join(', ')}) and this entry closes`)
+            + `; if ${d.close.length === 1 && d.now.length === 1 ? 'it is' : 'one is'} about ${d.qualified}, rewrite it for where that went`));
+          continue;
+        }
         if (d.state === 'MISSING' || d.state === 'ELSEWHERE') {
           console.log(f.warn(`${taken}, and ${d.state === 'MISSING' ? 'its name resolves nowhere now' : `its citation resolves to another function now (${d.now.join(', ') || 'an unnamed one'})`}`
             + ` while the sentence still cites it as ${d.keys.join(', ')} - re-read where it went, at ${d.at.slice(0, 4).join(', ')}`));

@@ -21503,6 +21503,124 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A sentence rewritten for the function that took the name, under the
+// spelling it had, is the very text a re-anchor writes there, so the entry
+// stays owed (above) - and the report said "the sentence still cites it",
+// false for that rewrite, and named no way out: re-reads settle nothing on
+// a function whose name is gone, and the next --accept carried the entry on
+// under the other function's citation. The entry names the spelling that
+// closes it now, and the report says it.
+group('drift: a function taken in unread whose citation resolves to another function now names the spelling that closes it, and is never said to be still cited');
+if (on) try {
+  const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+  // A body by the function's name, so one that only moved reads SAME.
+  const mk = (fns) => {
+    const functions = fns.map(([findex, nm]) => ({ findex, type: 2, regs: [1], ops: [{ op: 'Int', args: [0, nm.length % 3] }, { op: 'Ret', args: [0] }] }));
+    return { version: 6, strings: [], ints: [3, 7, 11], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map(fns), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-close-'));
+  const src = join(dir, 'x.mjs');
+  const text = () => readFileSync(src, 'utf8').trim();
+  const AT = '2026-11-24T00:00:00.000Z';
+  const acceptOn = (code, known) => {
+    const r = drift.resolveCitations(code, dir, { known });
+    return { at: AT, citations: r.resolved, unreadCitations: drift.unreadRecord(drift.neverRecordedBodies(drift.unreadCitations(r.report), code), [], { at: AT }) };
+  };
+  const reanchor = (code, known) => drift.applyReanchor(drift.planReanchor(code, dir, { known }));
+  const seen = (fp, code, given = code) => drift.acceptedUnread(fp, drift.resolveCitations(code, dir, { known: fp.citations }).report, given);
+  try {
+    // Accepted on A; computeDamage cited after it and taken in unread on B;
+    // the patch to C removes Unit's and adds Fight's, and the owner rewrites
+    // the sentence for Fight's under the bare spelling.
+    writeFileSync(src, '// guarded@100\n');
+    const tableA = drift.resolveCitations(mk([[100, 'x.Unit.guarded']]), dir).resolved;
+    writeFileSync(src, '// guarded@900 computeDamage@901\n');
+    const fp = acceptOn(mk([[900, 'x.Unit.guarded'], [901, 'x.Unit.computeDamage']]), tableA);
+    ok('premise: the list holds computeDamage@901', JSON.stringify(fp.unreadCitations.map((d) => [d.qualified, d.keys])) === '[["x.Unit.computeDamage",["computeDamage@901"]]]', JSON.stringify(fp.unreadCitations));
+    const C = mk([[950, 'x.Unit.guarded'], [960, 'x.Fight.computeDamage']]);
+    writeFileSync(src, '// guarded@950 computeDamage@960\n');
+    const bareC = seen(fp, C);
+    ok('rewritten under the bare spelling for the function that took the name, it stays ELSEWHERE and owed, and names the spelling that names that function alone at its number',
+      bareC.length === 1 && bareC[0].state === 'ELSEWHERE' && bareC[0].open === true && bareC[0].now?.join() === 'x.Fight.computeDamage'
+        && JSON.stringify(bareC[0].close) === '["Fight.computeDamage@960"]', JSON.stringify(bareC));
+    ok('...and without the bytecode, the full name', JSON.stringify(seen(fp, C, null)[0]?.close) === '["x.Fight.computeDamage@960"]', JSON.stringify(seen(fp, C, null)));
+    writeFileSync(src, '// guarded@950 Fight.computeDamage@960\n');
+    const closed = seen(fp, C);
+    ok('...and written under that spelling it is GONE, and dropped', closed[0]?.state === 'GONE' && closed[0].open === false && drift.unreadRecord([], closed).length === 0, JSON.stringify(closed));
+    // With an --accept between: carried under the bare citation, then re-anchored.
+    writeFileSync(src, '// guarded@950 computeDamage@960\n');
+    const fp2 = { at: AT, citations: drift.resolveCitations(C, dir, { known: fp.citations }).resolved, unreadCitations: drift.unreadRecord([], seen(fp, C), { at: AT }) };
+    const D = mk([[970, 'x.Unit.guarded'], [980, 'x.Fight.computeDamage']]);
+    reanchor(D, fp2.citations);
+    const carried = seen(fp2, D);
+    ok('carried by an --accept and re-anchored, it is still ELSEWHERE and owed, and the closing spelling follows the number',
+      JSON.stringify(fp2.unreadCitations.map((d) => [d.qualified, d.keys])) === '[["x.Unit.computeDamage",["computeDamage@960"]]]' && text() === '// guarded@970 computeDamage@980'
+        && carried[0]?.state === 'ELSEWHERE' && carried[0].open === true && JSON.stringify(carried[0].close) === '["Fight.computeDamage@980"]', `${text()} ${JSON.stringify(carried)}`);
+    writeFileSync(src, '// guarded@970 Fight.computeDamage@980\n');
+    const closed2 = seen(fp2, D);
+    ok('...and written under that spelling it is GONE', closed2[0]?.state === 'GONE' && closed2[0].open === false, JSON.stringify(closed2));
+    // Nobody rewrote it: re-anchored before the patch (the spelling kept, the
+    // table holding Unit's record), then moved by the patch-day re-anchor onto
+    // Other's, which holds the name now - a body that reads SAME, no flag.
+    const THREE = ['x.Unit.guarded', 'x.Unit.computeDamage', 'x.Other.computeDamage'];
+    const build = (base) => mk(THREE.map((n, i) => [base + i, n]));
+    writeFileSync(src, '// guarded@100 Other.computeDamage@102\n');
+    const tA = drift.resolveCitations(build(100), dir).resolved;
+    writeFileSync(src, '// guarded@900 Other.computeDamage@902 computeDamage@901\n');
+    const fp3 = acceptOn(build(900), tA);
+    reanchor(build(950), fp3.citations);
+    const E = mk([[980, 'x.Unit.guarded'], [982, 'x.Other.computeDamage']]);
+    reanchor(E, fp3.citations);
+    const moved = seen(fp3, E);
+    ok('re-anchored onto the function that took the name with nobody reading it, it stays ELSEWHERE and owed - a sentence re-anchored and one rewritten are the same text',
+      text() === '// guarded@980 Other.computeDamage@982 computeDamage@982' && moved[0]?.state === 'ELSEWHERE' && moved[0].open === true
+        && JSON.stringify(moved[0].close) === '["Other.computeDamage@982"]' && drift.unreadRecord([], moved).length === 1, `${text()} ${JSON.stringify(moved)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+// ...and as the command prints it: a copy of the tree whose stored fingerprint
+// is this install's own and lists one function taken in unread whose class no
+// build has, cited in a file of the copy by the bare name of a function this
+// build has, at its number.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const code = readHlb(requireBoot([]));
+  const [fi, q] = [...code.fnNames].find(([n, name]) => n >= 1000 && n <= 999999 && /^[A-Za-z_]\w*(\.[A-Za-z_]\w*){2,}$/.test(name) && name.split('.').pop() !== 'fn') ?? [];
+  const m = String(q).split('.').pop();
+  const gone = `x.NoSuchClassOnAnyBuild.${m}`;
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-close-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const file = join(dir, 'src', 'zz-elsewhere-citation.mjs');
+    writeFileSync(file, `// The formula was read from ${m}@${fi} (a sandbox citation).\n`);
+    const here = buildFingerprint(cdb, { code, srcDir: citationRoots(dir) });
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...here, unreadCitations: [{ qualified: gone, keys: [`${m}@${fi}`], shape: '000000000000', since: String(here.at) }] }, null, 1) + '\n');
+    const update = () => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const a = update();
+    const mine = String(a.stdout).split('\n').filter((l) => l.includes(gone));
+    const line = new RegExp(`^\\s+UNREAD\\s+${esc(gone)}: taken into the acceptance of .* unread \\(--with-unread-citations\\), and a citation under a name of it \\(${esc(`${m}@${fi}`)}\\) resolves to another function now \\(${esc(q)}\\) - `
+      + `re-read the sentence at src/zz-elsewhere-citation\\.mjs:1: if it is about ${esc(q)}, write it as (\\S+@${fi}) \\(a spelling that names that function alone\\) and this entry closes; if it is about ${esc(gone)}, rewrite it for where that went$`);
+    const spelled = mine.map((l) => line.exec(l)?.[1]).find(Boolean);
+    ok('premise: a function of this build to cite', fi != null, String(q));
+    ok('bench update names the spelling that closes it, and never says the sentence still cites the function gone',
+      a.status === 0 && !!spelled && !mine.some((l) => /still cites it/.test(l)), `exit ${a.status}: ${mine.join('\n').slice(0, 700)}${String(a.stderr).slice(0, 300)}`);
+    writeFileSync(file, `// The formula was read from ${spelled} (a sandbox citation).\n`);
+    const b = update();
+    const after = String(b.stdout).split('\n').filter((l) => l.includes(gone));
+    ok('...and once the sentence is written so, it is owed nothing: cited nowhere any more, and the next --accept drops it',
+      b.status === 0 && after.length === 1 && /^\s+UNREAD\s+1 function taken in unread is cited nowhere any more \(/.test(after[0]), `exit ${b.status}: ${after.join('\n').slice(0, 700)}${String(b.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // Only `bench update` knew of the list. A re-anchor of one of its citations
 // on a body that reads SAME was an edit like any other, and the stamp - all a
 // download carries of the acceptance - said nothing of it, so a released copy

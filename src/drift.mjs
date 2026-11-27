@@ -1454,7 +1454,15 @@ export function unreadRecord(taken = [], carried = [], { at = null } = {}) {
 // list holds, since a re-anchor rewrites the number and at most the
 // spelling, to another name of the same function. A citation of another
 // function written since under such a spelling is taken for one too: that
-// keeps a function owed that may not be, and never drops one that is.
+// keeps a function owed that may not be, and never drops one that is - a
+// sentence rewritten for the function that holds the name now, under the
+// spelling it had, is the same text at the same place as what a re-anchor
+// writes, and nothing in the source tells the two apart. So an ELSEWHERE
+// entry also names, for each citation of it that resolves to another
+// function now, the spelling that names that function alone and is no name
+// of this one, at its number now (`close`; the full name where no shorter
+// spelling does, or no bytecode is given): a sentence about the function
+// there now, written so, is no citation of this one, and the entry closes.
 // Any but GONE stays owed a re-read (`open`) on every build: nothing on the
 // record says it was read - until a re-read is recorded for the body it has
 // NOW (`rereads`: the ledger's entries, { qualified, shapeNow, ... }; the one
@@ -1476,9 +1484,26 @@ export function acceptedUnread(stored, report, code = null, { rereads = [] } = {
     const cites = (report ?? []).filter((c) => c.qualified === d.qualified && c.state !== 'MISSING');
     // Its name found nowhere: what the citations of it resolve to now - the
     // ones the list holds, and the ones written since under a name of it.
-    const names = (c) => c.name !== 'fn' && (bare(d.qualified) === bare(c.name) || bare(d.qualified).endsWith(`.${bare(c.name)}`));
+    const nameOf = (s) => bare(d.qualified) === bare(s) || bare(d.qualified).endsWith(`.${bare(s)}`);
+    const names = (c) => c.name !== 'fn' && nameOf(c.name);
     const lost = cites.length ? [] : (report ?? []).filter((c) => (d.keys ?? []).includes(`${c.name}@${c.cached}`)
       || (!table[`${c.name}@${c.cached}`] && names(c)));
+    // The shortest spelling of another function that is no name of this one
+    // and that a citation resolves to that function alone (as
+    // resolveCitations finds its candidates: the exact name, else every name
+    // it is a dot-suffix of).
+    const apart = (q) => {
+      const all = code?.fnNames ? [...code.fnNames.values()] : [];
+      const segs = String(q).split('.');
+      for (let k = 1; k < segs.length; k++) {
+        const s = segs.slice(-k).join('.');
+        if (nameOf(s)) continue;
+        const exact = all.filter((x) => bare(x) === bare(s));
+        const cand = exact.length ? exact : all.filter((x) => bare(x).endsWith(`.${bare(s)}`));
+        if (cand.length === 1 && cand[0] === q) return s;
+      }
+      return q;
+    };
     const live = cites.length ? cites : lost;
     const at = [];
     for (const c of live) for (const a of c.at ?? c.in ?? []) if (!at.includes(a)) at.push(a);
@@ -1490,7 +1515,8 @@ export function acceptedUnread(stored, report, code = null, { rereads = [] } = {
       qualified: d.qualified, since: d.since ?? stored.at ?? null, shape: d.shape ?? null, state,
       keys: live.map((c) => `${c.name}@${c.cached}`), at, printed: live.some((c) => c.printed),
       body: cites.some((c) => c.body === 'CHANGED') ? 'CHANGED' : cites[0]?.body ?? null, ops: cites[0]?.ops ?? null,
-      ...(state === 'ELSEWHERE' ? { now: [...new Set(lost.filter((c) => c.qualified).map((c) => c.qualified))] } : {}),
+      ...(state === 'ELSEWHERE' ? { now: [...new Set(lost.filter((c) => c.qualified).map((c) => c.qualified))],
+        close: [...new Set(lost.filter((c) => c.qualified && c.qualified !== d.qualified).map((c) => `${apart(c.qualified)}@${c.now ?? c.cached}`))] } : {}),
       settled, open: live.length > 0 && !settled,
       ...(code && findex != null ? { findex, shapeWas: d.shape ?? null, shapeNow, opsWas: null, opsNow: cites[0]?.ops ?? null } : {}),
     };
