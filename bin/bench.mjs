@@ -4922,11 +4922,14 @@ const commands = {
     // --- end of where the build comes from ---------------------------------------
     // A WINDOW --replay CANNOT PLAY is refused as soon as the windows are
     // settled - here: one left unasked is a single window, opened below by a
-    // snapshot or a session - and before the window's rows are read or
-    // anything is said: an imported sheet's report is printed with the class
-    // bar it settles, and a refusal after it left that report pointing at a
-    // class skills line, or a JSON entry, that never followed. The replay
-    // itself is below. It plays ONE recorded press sequence as one fight...
+    // snapshot or a session - and before the ledger reads the window (its
+    // sessions, frame, hits and presses) and before the import's report is
+    // printed: that report is printed with the class bar it settles, and a
+    // refusal after it left the report pointing at a class skills line, or a
+    // JSON entry, that never followed. (The capture's rows are read above,
+    // for its snapshots or a log's span, and a note may already be on
+    // stderr.) The replay itself is below. It plays ONE recorded press
+    // sequence as one fight...
     if (args.flags.replay && asked.windows?.length > 1) {
       die('--replay plays ONE recorded press sequence as one fight; give it one window (--since / --until), not several.');
     }
