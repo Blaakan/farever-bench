@@ -14,8 +14,129 @@ both before anything leaves: it sends no build of its own, refuses a sheet
 that does not match its fight, and says what a fight leaves out - which the
 player may upload anyway, marked incomplete.
 
+The fight is also closer to the game. Every chance it rolls is rolled over
+512 timelines of the same fight, and the number printed is their mean. A
+control is now state of the foe, read by each hit as it lands. The Mage's
+and the Rogue's kits are played as their scripts write them. Where the
+reader cannot follow a script, the line says so instead of pricing it as
+certain. A patch to the level files (merchants, Heroic gates) is now seen
+and judged by `bench update`.
+
 ### Changed
 
+- **A fight is the mean of 512 timelines.** Each chance the game rolls
+  during a fight, where the roll changes what comes next, is rolled over
+  512 seeded timelines of the one fight, each roll dealt once in each
+  512th of the die:
+  - a cooldown handed back on a roll or on a crit;
+  - a status applied at a chance (Gash);
+  - a pool a crit feeds;
+  - a cast whose hits crit at different chances, rolled hit by hit.
+
+  The printed number is the timelines' mean, and the windows a landing
+  opens on the hero are their mean too. 512 is the count at which every
+  build measured reads within 0.5% of 20,000 rolled fights on every seed.
+  On build 26790459 the default Warrior read within 0.22% on 8 seeds out
+  of 8, and the Mage within 0.05%. One timeline at the expected rates had
+  read the Warrior 8% high, and handing cooldowns back evenly spaced had
+  read it 7.7% high.
+
+  The sheet prints the error of the mean. `--give-back-fights` sets the
+  count and is saved with a build, and the envelope the UI saves records
+  it. The help and `bench audit` say what it costs.
+- **A search prices in stages.** Its candidates are priced over 8
+  timelines. Two that 8 cannot tell apart are priced again over 64, then
+  over 512. The final ranking is at 512. The search says how many builds
+  it priced again.
+- **Crowd control is state of the foe.** A hit reads the control standing
+  on the target at its own instant. A control typed under a type counts as
+  that type everywhere: a slow typed under Slow is a Slow, and a stun
+  typed under Stun is a Stun. That holds in the fight's windows, its
+  share, what waits on a control, and verify's statuses. Type parents are
+  walked the way the game walks them when it counts a type.
+
+  A rider that asks for one type of control takes the hit that lands that
+  type itself: Blazing Beam's Blast takes Pyroclasm's +30%. A stun the
+  target refuses is not said to hold a cast's hits, and the refusal is
+  named. A control a press lands only on a controlled target is played:
+  Tide Rising's Uppercut stuns what Going With the Flow slowed.
+- **Holds follow the frame.** A cast holds the hero 1.5 frames past its
+  span, at the frame rate stated. A hold that a step's clock ends runs one
+  frame later when it has no delay, and half a frame later when it has
+  one. Every use the hero makes holds the Skill state, whatever its steps.
+  A prayer, a conduit and a status never do.
+- **Recasts and throws.** A press's recast uses hold the hero and are
+  thrown back to back at the recast's own cooldown. Each throw is spaced
+  at the Cooldown Reduction its cooldown starts at. Each orb a recast
+  throws is a first hit of its own. A weapon sub-skill's use pays its
+  Spark or takes the chain, and it spends a waiting register and banks a
+  stack.
+- **The Rogue's Finisher is played as its rows write it:**
+  - Urge to Kill opens a window on the Finisher's cooldown, and the spend
+    inside it is chosen by score;
+  - Killing Spree pays a point back after the spend;
+  - the Combo Point bar is Combo Ruler's alone;
+  - Finality's critical lane is the mastery the Combo Points script asks
+    for, by name.
+- **The Mage's kit is played as its scripts write it:**
+  - Expulse throws what Abyssal Rise left, so the fight keeps Tide,
+    spheres and charges, including spheres played without a Rise;
+  - Flame Bomb pops at its cap;
+  - Chrono Reset is pressed for the cooldowns it hands back;
+  - six talents are priced off their own scripts;
+  - Spark Surge is priced only when asked for, and never in a default
+    number. Where this install's bank cannot be read, `--spark-surge` and
+    `--spark-cube` are refused, and the refusal names the part that was
+    not read.
+- **A roll the reader cannot read is named, never priced as certain.**
+  This covers a roll, a rune test or a rank test handed to a function of
+  the script's own, written into a var, braced as a way out, or picked by
+  a ternary. It is read where the function can be put back. Where it
+  cannot, it is named by its call. The same holds for Going With the
+  Flow's rule, Void Fangs' stacks and fangs, Expulse's recast, Bladeleaf's
+  register, Urge to Kill's window and the Combo Point bar's gate: a
+  spelling the reader does not follow names itself on the line it would
+  have priced.
+- **A world-loot roll makes a row only within a band of its level**, and a
+  jewel is priced to that band's top.
+- **`bench update` reads the level files.** The fingerprint records each
+  merchant's list and level and each Heroic gate. `bench update` names
+  every one that moved, and judges a Heroic gate by each side's own links
+  from a boss to its dungeons. Level files recorded by another recipe, or
+  that cannot be read, are said to be uncompared: a patch to them alone
+  cannot be told. They are never reported as "no drift". `--accept` is
+  refused while this install's level files cannot be read and the
+  accepted build's could be.
+- **A formula taken in unread stays owed.** `--with-unread-citations`
+  writes the list of functions it took in unread into the fingerprint.
+  Every later report names each one, with where its name went, until a
+  re-read on the record settles it.
+- **The release gate** says which files of the accepted build the suite's
+  stamp was compared with. The stamp's tree now holds the page the suite
+  drives and the exe's packaging list.
+- **Verify:**
+  - it names each pressed self-buff, and each control a rider is paid on,
+    with the window's share beside the model's;
+  - it slots the class skill a window pressed wherever the bar is not
+    known;
+  - it says where its frame rate came from;
+  - it refuses a window `--replay` cannot play before the import's
+    report.
+
+  A status stands in a capture until the row that ends it, and a combat
+  log's `initial[]` is not an application.
+- **Names are filled as the game fills them.** The CLI and the UI print a
+  name the data writes as a template through one reader of the client's
+  rule: a link, a description's name, a rune's host, a tooltip.
+- **Faster where it changes nothing.** These are each read once instead of
+  over and over:
+  - what is live in a script, once per text;
+  - the sheet's empowerments, once per rank and runes;
+  - the worn pieces, once per evaluation.
+
+  A hold that never bites is not played again. The UI server lets a
+  finished search go once its end is read, and keeps at most four that
+  nobody read.
 - **Send takes only a build exported from the game**: a character sheet
   whose `source.exporter` names an exporter other than `farever-bench`, or
   a modkit inventory dump. The build in the editor, a build typed with
@@ -112,6 +233,15 @@ player may upload anyway, marked incomplete.
 - A piece's instance `level` is not asked for: the format reads `0`,
   `null` and absent alike, so a missing level cannot be told from the
   row's own.
+- **A search takes far longer.** An evaluation of the UI's default build
+  costs about 0.44 s at 512 timelines, against 16 ms at 8. Pricing in
+  stages keeps a search from costing that on every candidate. Even so,
+  the UI's default search took 1,997 s on the machine it was measured on
+  (55,730 evaluations: 11,483 raised to 64 and 7,740 to 512).
+  `--give-back-fights` trades accuracy for time.
+- **Radiant Verdict (Priest) reads 3.7% below the rolled fights at every
+  count of timelines**: 494.65 a hit against 512.09, on the same casts and
+  hits. That is 0.05% of the build. The rule behind the gap was not found.
 
 ## [0.6.0] - 2026-10-20
 

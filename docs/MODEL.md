@@ -1657,6 +1657,47 @@ running tick is the attacker's script hooks - Berserk is
 `hit.dmgMult += vars.damage` in `onInflictDamageEval`, which is the mechanism
 behind the measured tick jump in [§12](#12-checked-against-the-game).
 
+### A fight is the mean of its timelines
+
+Most of a fight's chances only scale a hit. A crit, for one, is priced at its
+expected value, and that is exact for a hit's own damage. Some chances change
+what happens next:
+- a cooldown handed back on a roll or on a crit. Prosecutor writes it as
+  `checkProba` on a crit, in front of `reduceCooldown`; Nimble Fingers
+  writes it as `checkProba` in front of `forAllWeaponSkills`;
+- a status applied at a chance (Gash);
+- a pool a crit feeds;
+- a cast whose hits crit at different chances.
+
+Handing those out at their expected rate, evenly spaced, is not the mean of
+the fights the game plays: the rest of the fight bends around each roll. One
+timeline at the expected rates read the default Warrior 8% above the mean of
+20,000 rolled fights, and handing the cooldowns back evenly spaced read it
+7.7% above.
+
+So each such roll is rolled over K seeded timelines of the one fight. The die
+is stratified: at every roll index, each timeline is dealt a value in its own
+K-th of [0, 1). Each timeline alone is still uniform and independent. The
+printed number is the timelines' mean, and the sheet prints its error.
+Timelines are keyed by the roll's host and index, so two builds see the same
+rolls where they roll the same things. A difference between them is then the
+build's, not the die's.
+
+K is 512 (`GIVE_BACK_FIGHTS`). It is the count at which every build measured
+reads within 0.5% of 20,000 rolled fights on every seed. On build 26790459 at
+256 timelines, the default Warrior's 8 seeds read within 0.34% of 1,434.78.
+At 512 they read within 0.22%, and the Mage within 0.05%. At 8, the Warrior
+still moved about 1.2% from seed to seed.
+
+A build that rolls nothing of this kind is played once, since copies of one
+timeline would only cost time. A cooldown handed back behind a crit the fight
+never lands, or always lands at a chance of 1, is no roll. `--give-back-fights`
+sets K and is saved with a build. It costs about 0.8 ms a timeline on the UI's
+default build: 16 ms an evaluation at 8, 0.44 s at 512.
+
+One line is not settled: Radiant Verdict (Priest) reads 3.7% below the rolled
+fights at every K, on the same casts and hits. That is 0.05% of the build.
+
 ### Choosing the order
 
 SimulationCraft's answer to dependency order is an **Action Priority List**: a
@@ -2046,7 +2087,21 @@ build it found before: on build 25959898 the default Warrior search settles at
 still prices 846.3.
 
 A slot has 2–27 candidates, a build has ~15 slots and up to ~10 sockets, and
-convergence takes 3–9 passes. Around 20,000 distinct loadouts and a few seconds.
+convergence takes 3–9 passes. A search prices tens of thousands of distinct
+loadouts (55,730 for the UI's default).
+
+Pricing every candidate at 512 timelines
+([above](#a-fight-is-the-mean-of-its-timelines)) would take that search about
+6.7 hours, so a search prices in stages. A candidate is priced over 8
+timelines. When two candidates are closer than 8 timelines can tell apart
+(their paired error), both are priced again over 64, then over 512. The final
+ranking of the finalists is always at 512. The UI's default search raised
+11,483 candidates to 64 and 7,740 to 512, and took 1,997 s. Its staging was
+measured against pricing every finalist at 512: at 8 timelines the Mage's 18
+finalists misordered 65 of 65 significant pairs, and at 64 and 512 none.
+Running the final ranking over several fight lengths was measured too, and
+gave nothing more: at 512 timelines, one 200 s fight is already within
+0.04–0.13% of 20,000 rolled fights.
 
 Gear is optimised before augments in every pass, because gear decides which
 sockets exist. Coordinate ascent finds a *local* optimum and the interactions
