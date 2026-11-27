@@ -23897,6 +23897,64 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// The other way round: the stamp holds a record of the level files and this
+// install's cannot be read. installLevelsSha gave null for "not asked" and
+// for "asked and unreadable" alike, and acceptedBuild took it for the first,
+// so a download whose level archives are in a layout the reader has not seen
+// said "The same build" - and would have after a patch that shipped only
+// them.
+group('drift: a download whose install\'s level files cannot be read says so, and never "The same build"');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const here = buildFingerprint(cdb);
+  const read = drift.installLevels(cdb);
+  const parent = mkdtempSync(join(tmpdir(), 'bench-stamp-levels-unread-'));
+  try {
+    const bareCdb = join(parent, 'data.cdb');
+    writeFileSync(bareCdb, '{}');
+    const unreadable = drift.installLevels({ meta: { game: bareCdb }, sheets: new Map() });
+    ok('premise: this install\'s level files are read, and the hash is the one installLevelsSha gives',
+      /^[0-9a-f]{64}$/.test(read.sha ?? '') && read.why === null && drift.installLevelsSha(cdb) === read.sha, JSON.stringify(read));
+    ok('level files that cannot be read give no hash, and why - and a copy with no install folder gives neither',
+      unreadable.sha === null && /carries no level files/.test(unreadable.why ?? '') && JSON.stringify(drift.installLevels({ meta: {}, sheets: new Map() })) === '{"sha":null,"why":null}', JSON.stringify(unreadable));
+    const box = (name, fp, sha, opts) => { const d = join(parent, name); drift.syncAcceptedStamp(d, fp); return acceptedBuild(d, cdb.meta, sha, opts); };
+    const acc = box('same', here, null, { levelsUnread: 'res.levels.pak could not be opened' });
+    ok('asked and unreadable, against a stamp that holds them: levelsSame null, said to be unread with the reason, and the build not said to differ',
+      'levelsSha' in (drift.loadAcceptedStamp(join(parent, 'same')) ?? {}) && acc?.levelsSame === null && acc.levelsUncompared === 'unread' && acc.levelsUnread === 'res.levels.pak could not be opened' && acc.same === true
+        && JSON.stringify(drift.acceptedDiffers(acc)) === JSON.stringify({ differ: [], uncompared: ['the level files'] }), JSON.stringify(acc));
+    const moved = box('moved', { ...here, cdbSha: 'another-build' }, null, { levelsUnread: 'x' });
+    ok('...and on another data.cdb, data.cdb differs and the level files are uncompared',
+      moved?.same === false && moved.levelsUncompared === 'unread' && JSON.stringify(drift.acceptedDiffers(moved)) === JSON.stringify({ differ: ['data.cdb'], uncompared: ['the level files'] }), JSON.stringify(moved));
+    const unasked = box('unasked', here, null);
+    ok('...while level files the caller did not ask about are still no difference, and nothing is said of them; and a hash read wins over a reason',
+      unasked?.levelsSame === true && !('levelsUncompared' in unasked) && box('read', here, read.sha, { levelsUnread: 'x' })?.levelsSame === true, JSON.stringify(unasked));
+    // As a download says it: the stamp alone, on a copy of this install whose
+    // level archives are not archives.
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    const inst = join(parent, 'install');
+    mkdirSync(inst);
+    for (const f of ['Farever.exe', 'hlboot.dat', 'res.light.pak']) cpSync(join(cdb.meta.game, f), join(inst, f));
+    for (const f of ['res.pak', 'res.map.pak', 'res.levels.pak']) writeFileSync(join(inst, f), 'not a PAK archive\n');
+    const update = () => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', inst],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_DIR: inst } });
+    drift.syncAcceptedStamp(dir, here);
+    const a = update();
+    ok('a copy that carries such a stamp, on its data.cdb and hlboot.dat, says this install\'s level files could not be read and a patch to them alone cannot be told - not "The same build"',
+      a.status === 0 && /this install: .* levels unreadable/.test(a.stdout)
+        && /The same data\.cdb and hlboot\.dat - but this install's level files could not be read here \(.+\), so a patch that ships only the level archives cannot be told from here/.test(a.stdout)
+        && !/The same build/.test(a.stdout), `exit ${a.status}: ${String(a.stdout).slice(0, 900)}${String(a.stderr).slice(0, 300)}`);
+    drift.syncAcceptedStamp(dir, { ...here, cdbSha: 'another-build' });
+    const b = update();
+    ok('...and on another data.cdb, names data.cdb as what differs and the level files as unreadable here, not compared',
+      b.status === 0 && /NOT the same build \(data\.cdb differs; the level files unreadable here \(.+\), not compared\): the game was patched after this copy was released/.test(b.stdout)
+        && !/the level files differ|not recorded by the stamp|another recipe/.test(b.stdout), `exit ${b.status}: ${String(b.stdout).slice(0, 900)}${String(b.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- release: what a bump writes into the changelog ----------------------------
 // A patch|minor|major bump inserted its section above the first `## `
 // heading - the hand-written `## [Unreleased]` one - and stranded that

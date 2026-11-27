@@ -3438,7 +3438,20 @@ export function recipeOf(record) {
 
 // ...of an install's own level files, read now (null where they cannot be).
 export function installLevelsSha(cdb) {
-  try { return levelsShaOf(prefabRecord(cdb)); } catch { return null; }
+  return installLevels(cdb).sha;
+}
+
+// ...and why not, where they cannot be (`why`: prefabRecord's reason, or
+// what the read threw) - null for a copy that has no level files to ask of
+// (no install folder, no sheets: prefabRecord null).
+export function installLevels(cdb) {
+  try {
+    const rec = prefabRecord(cdb);
+    if (!rec) return { sha: null, why: null };
+    return rec.read ? { sha: levelsShaOf(rec), why: null } : { sha: null, why: rec.why ?? 'no reason given' };
+  } catch (e) {
+    return { sha: null, why: e?.message ?? String(e) };
+  }
 }
 
 // What the stamp says of a fingerprint: the date, the two hashes and, where
@@ -3482,16 +3495,18 @@ export function loadAcceptedStamp(repoRoot) {
 //
 // The level files are asked where the caller has read them (`levelsSha`, the
 // install's `levelsShaOf(prefabRecord(cdb))`: about 0.6 s, so `bench update`
-// and the suite pay it and the header of every command does not); not read
-// here, they are not asked, and not taken for a difference. Read here and
-// not on the accepted side - the acceptance holds no record of them, or one
-// written by another recipe than this code reads them by - the two say
-// nothing either way: `levelsSame` is null - not known - and that is no
-// difference either, while the caller that asked can say a patch to them
-// alone cannot be told, and why (`levelsUncompared`: 'unrecorded' or
-// 'recipe'). And what the acceptance left owed, as the stamp counts it
-// (`owed`, null for nothing: stampOf).
-export function acceptedBuild(repoRoot, meta, levelsSha = null) {
+// and the suite pay it and the header of every command does not); not asked,
+// they are not taken for a difference. Read here and not on the accepted
+// side - the acceptance holds no record of them, or one written by another
+// recipe than this code reads them by - the two say nothing either way:
+// `levelsSame` is null - not known - and that is no difference either, while
+// the caller that asked can say a patch to them alone cannot be told, and why
+// (`levelsUncompared`: 'unrecorded' or 'recipe'). So it is when the caller
+// asked and this install's could not be read (`levelsUnread`: why, as
+// installLevels gives it): 'unread', and the reason travels with it. And what
+// the acceptance left owed, as the stamp counts it (`owed`, null for nothing:
+// stampOf).
+export function acceptedBuild(repoRoot, meta, levelsSha = null, { levelsUnread = null } = {}) {
   const fp = loadAcceptedStamp(repoRoot) ?? loadFingerprint(repoRoot);
   if (!fp) return null;
   const owed = fp.owed ?? (Array.isArray(fp.unreadCitations) && fp.unreadCitations.length ? { reread: fp.unreadCitations.length } : null);
@@ -3499,16 +3514,17 @@ export function acceptedBuild(repoRoot, meta, levelsSha = null) {
   const bootSame = fp.bootSha == null || meta?.bootSha == null || fp.bootSha === meta.bootSha;
   const stored = fp.levelsSha ?? levelsShaOf(fp.prefabs);
   const recipe = fp.levelsRecipe ?? (fp.prefabs ? recipeOf(fp.prefabs) : 1);
-  const uncompared = levelsSha == null ? null : stored == null ? 'unrecorded' : recipe !== PREFAB_RECIPE ? 'recipe' : null;
-  const levelsSame = levelsSha == null ? true : uncompared ? null : stored === levelsSha;
-  return { at: fp.at, cdbSame, bootSame, levelsSame, ...(uncompared ? { levelsUncompared: uncompared } : {}), same: cdbSame && bootSame && levelsSame !== false, owed };
+  const unread = levelsSha == null && levelsUnread ? String(levelsUnread) : null;
+  const uncompared = unread ? 'unread' : levelsSha == null ? null : stored == null ? 'unrecorded' : recipe !== PREFAB_RECIPE ? 'recipe' : null;
+  const levelsSame = uncompared ? null : levelsSha == null ? true : stored === levelsSha;
+  return { at: fp.at, cdbSame, bootSame, levelsSame, ...(uncompared ? { levelsUncompared: uncompared } : {}), ...(unread ? { levelsUnread: unread } : {}), same: cdbSame && bootSame && levelsSame !== false, owed };
 }
 
 // ...and part by part, for a sentence that names them: the files known to
 // differ (`differ`), and those not compared (`uncompared`: the level files
-// the acceptance holds no record of, or one of another recipe - levelsSame
-// null, levelsUncompared says which) - which are never said to differ, nor
-// to be the same.
+// the acceptance holds no record of, or one of another recipe, or this
+// install's could not be read - levelsSame null, levelsUncompared says which)
+// - which are never said to differ, nor to be the same.
 export function acceptedDiffers(acc) {
   if (!acc) return { differ: [], uncompared: [] };
   return {

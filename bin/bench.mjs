@@ -71,7 +71,7 @@ import {
   acceptedBuild, acceptedStampPath, loadAcceptedStamp, syncAcceptedStamp,
   acceptedRowsPath, saveAcceptedRows, loadAcceptedRows,
   deferredCitations, rowLines, fingerprintAgainst,
-  installLevelsSha,
+  installLevels,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3745,24 +3745,26 @@ const commands = {
       // fingerprint: it can say whether the game moved, and nothing more.
       const stamp = loadAcceptedStamp(repoRoot);
       if (stamp) {
-        // (The level files too, which this command can afford to read.)
-        const levelsHere = installLevelsSha(cdb);
-        const acc = acceptedBuild(repoRoot, cdb.meta, levelsHere);
+        // (The level files too, which this command can afford to read - and
+        // when they cannot be read, it asked all the same and says so.)
+        const levelsHere = installLevels(cdb);
+        const acc = acceptedBuild(repoRoot, cdb.meta, levelsHere.sha, { levelsUnread: levelsHere.why });
         const parts = acceptedDiffers(acc);
         console.log(`This copy carries no model/fingerprint.json - a download ships the accepted build's hashes only (${acceptedStampPath(repoRoot)}).`);
         console.log(`  the model was accepted on ${String(stamp.at).slice(0, 10)}: cdb ${String(stamp.cdbSha).slice(0, 12)}  boot ${String(stamp.bootSha ?? '').slice(0, 12) || 'n/a'}`
           + `  levels ${String(stamp.levelsSha ?? '').slice(0, 12) || 'n/a'}`);
         console.log(`  this install:                       cdb ${cdb.meta.cdbSha.slice(0, 12)}  boot ${cdb.meta.bootSha?.slice(0, 12) ?? 'n/a'}`
-          + `  levels ${levelsHere?.slice(0, 12) ?? 'n/a'}`);
+          + `  levels ${levelsHere.sha?.slice(0, 12) ?? (levelsHere.why ? 'unreadable' : 'n/a')}`);
         // Level files not compared: the stamp holds no record of them, or
-        // one of another recipe (acceptedBuild levelsUncompared).
-        const unrecorded = acc?.levelsUncompared === 'unrecorded';
+        // one of another recipe, or this install's could not be read
+        // (acceptedBuild levelsUncompared).
+        const unrecorded = acc?.levelsUncompared === 'unrecorded', unread = acc?.levelsUncompared === 'unread';
         console.log(acc?.same && acc.levelsSame === null
-          ? f.warn(`  The same data.cdb and hlboot.dat - and level files ${unrecorded ? 'the stamp holds no record of' : 'this copy reads by another recipe than the stamp recorded them by'}, so a patch that ships only the level archives cannot be told from here.`)
+          ? f.warn(`  The same data.cdb and hlboot.dat - ${unread ? `but this install's level files could not be read here (${acc.levelsUnread})` : `and level files ${unrecorded ? 'the stamp holds no record of' : 'this copy reads by another recipe than the stamp recorded them by'}`}, so a patch that ships only the level archives cannot be told from here.`)
           : acc?.same
             ? '  The same build: every number is computed on the data the model was accepted on.'
             : f.warn(`  NOT the same build (${parts.differ.join(', ')} differ${parts.differ.length === 1 && parts.differ[0] !== 'the level files' ? 's' : ''}`
-              + `${parts.uncompared.length ? `; ${parts.uncompared.join(', ')} ${unrecorded ? 'not recorded by the stamp' : 'recorded by another recipe'}, not compared` : ''}): the game was patched after this copy was released. What changed can only be listed from a clone of the repository (it holds the fingerprint) - or wait for a release accepted on the new build.`));
+              + `${parts.uncompared.length ? `; ${parts.uncompared.join(', ')} ${unrecorded ? 'not recorded by the stamp' : unread ? `unreadable here (${acc.levelsUnread})` : 'recorded by another recipe'}, not compared` : ''}): the game was patched after this copy was released. What changed can only be listed from a clone of the repository (it holds the fingerprint) - or wait for a release accepted on the new build.`));
         // What that acceptance left owed travels with the stamp, the list
         // itself with the fingerprint.
         const reread = Number(stamp.owed?.reread) || 0;
