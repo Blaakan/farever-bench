@@ -11548,6 +11548,58 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- the finisher's sphere behind a test handed to a function of its own ------
+// Aquatic Embrace's rank test or roll written in a function of the script's
+// own was no test to the sphere reader: the rank read as passed at every rank,
+// the roll as certain. A function whose whole body is one `return` is put back
+// where it is called; one that cannot be banks nothing and is named by its call.
+group('the finisher\'s sphere behind a test handed to a function of its own is read put back, and one that cannot be is named by its call: Aquatic Embrace');
+if (on) try {
+  const FIN = 'Book_WaterOrbs_Combo';
+  const GUARD = 'checkProba(vars.chance) && rank >= 3';
+  const handed = (cond, fn) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(FIN);
+    const before = row.script;
+    row.script = before.replace(GUARD, cond) + `\n${fn}\n`;
+    ok('(the fixture handed a test of Aquatic Embrace to a function of its own)', before.includes(GUARD) && row.script.includes(cond));
+    return e;
+  };
+  const mage = (e) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const sphere = (e, rank) => e.plan.resolve(mage(e), rank).sphereBank?.comboSphere ?? null;
+  const said = (e, rank) => e.plan.resolve(mage(e), rank).unmodelled.filter((u) => u.id === FIN && /sphere/.test(u.why));
+  const dps = (e) => e.evaluate(mage(e), { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps;
+  const ref = createEngine({ quiet: true });
+  const want = [1, 3].map((r) => JSON.stringify(sphere(ref, r))), refDps = dps(ref);
+  ok('premise: the finisher lays a sphere at rank 3 on a roll below 1, and none below rank 3',
+    want[0] === 'null' && JSON.parse(want[1])?.chance > 0 && JSON.parse(want[1]).chance < 1, want.join(' | '));
+  for (const [what, cond, fn] of [
+    ['the rank test', 'checkProba(vars.chance) && ranked()', 'function ranked() {\n\treturn rank >= 3;\n}'],
+    ['the roll', 'lucky() && rank >= 3', 'function lucky() {\n\treturn checkProba(vars.chance);\n}'],
+  ]) {
+    const e = handed(cond, fn);
+    const got = [1, 3].map((r) => JSON.stringify(sphere(e, r))), d = dps(e);
+    ok(`${what} in a one-return function: the sphere at each rank as on the row, the same fight, and nothing said`,
+      got.join(' | ') === want.join(' | ') && Math.abs(d - refDps) < 1e-9 && !said(e, 3).length,
+      JSON.stringify({ got, d, refDps, said: said(e, 3).map((u) => u.why) }));
+  }
+  for (const [what, cond, fn, call] of [
+    ['the rank test', 'checkProba(vars.chance) && ranked()', 'function ranked() {\n\tif (rank < 3) return false;\n\treturn true;\n}', 'ranked()'],
+    ['the roll', 'lucky() && rank >= 3', 'function lucky() {\n\tvar p = vars.chance;\n\treturn checkProba(p);\n}', 'lucky()'],
+  ]) {
+    const e = handed(cond, fn);
+    const s = said(e, 3);
+    ok(`${what} in a function that cannot be put back: no sphere is banked at any rank, and the build is told by the call`,
+      [1, 3].every((r) => !sphere(e, r)) && s.length === 1 && s[0].why.includes(call),
+      JSON.stringify({ got: [1, 3].map((r) => sphere(e, r)), said: s.map((u) => u.why) }));
+  }
+} catch (e) { crashed(e); }
+
 // --- a press that interrupts nothing takes no control -------------------------
 // ent.GameObject.doUseSkill@4651: ops 0-10 stop the running skill unless the
 // pressed row is flagged NonInterupting, and since build 25959898 ops 20-32
