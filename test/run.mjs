@@ -29172,6 +29172,99 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// Two tests of the hitting skill's event over the play admit what BOTH do: one
+// added to the guard - or written as an if of its own around the play, or as a
+// way out in front of it - narrows the rule to it, priced as the helper that
+// returns it alone is, and an `||` of the helper's own events beside the helper
+// keeps the rule. Two that neither holds all of the other's, an event the
+// helper does not admit, and an event asked of anything but the hitting skill
+// (the script's own row, `skill`) are named - and so is the hit's own field
+// beside the skill's method, which nothing read says is the same test. Each
+// event term was read as one more alternative: the narrowed rule priced as the
+// shipped one with nothing said, and an AND said as an OR.
+group('a step played for a skill different from the last one, behind two tests of the hitting skill\'s event, is priced as what both admit, or named');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat, plan } = eng;
+  const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id));
+  ok('premise: a row of the sheet has the shape', read.length >= 1, read.map((s) => s.id).join(', '));
+  for (const s of read) {
+    const name = s.texts?.name ?? s.id;
+    const m = plan.lastFiredOf(s.id);
+    const item = cat.items.find((x) => x.moveSet && (x.skills ?? []).includes(s.id) && (x.slots ?? []).includes('Slot_Weapon1'));
+    const cls = item && cat.classes.find((c) => cat.usableBy(item, c.aptitude));
+    if (!item || !cls) { ok(`${name}: a main hand carries it`, false, `${item?.id} ${cls?.unit}`); continue; }
+    const fightOf = (script) => {
+      const e2 = createEngine({ quiet: true });
+      e2.cdb.byId('skill').get(s.id).script = script;
+      const l2 = emptyLoadout(e2.cat, cls.unit, 25);
+      l2.gear.Slot_Weapon1 = { item: item.id, rarity: 'Legendary', stars: 5 };
+      e2.plan.pruneSelection(l2);
+      const t2 = e2.evaluate(l2, { target: e2.combat.foe('dummy', 25), rank: 3 }).throughput;
+      return {
+        lines: t2.lines.filter((x) => String(x.id) === `${s.id}#${m.step}`).map((x) => ({ hits: x.hits, damage: x.total.damage })),
+        told: (t2.unmodelled ?? []).filter((u) => u.id === s.id || u.id === `${s.id}#${m.step}`).map((u) => `[${u.kind}] ${u.why}`),
+      };
+    };
+    const src = String(s.script);
+    const shipped = fightOf(src);
+    const cmp = new RegExp(`\\b${m.memory}\\s*!=\\s*(\\w+)\\.kind\\b|\\b(\\w+)\\.kind\\s*!=\\s*${m.memory}\\b`).exec(src);
+    const who = cmp ? (cmp[1] ?? cmp[2]) : null;
+    const block = who && new RegExp(`if\\s*\\(([^{};]*?)\\)\\s*\\{(\\s*playStep\\s*\\(\\s*Steps\\.${m.step}\\b[^}]*)\\}`).exec(src);
+    const call = block && /\b([a-z]\w*)\s*\(\s*\w+\s*\)\s*$/.exec(block[1].trim());
+    const ret = call && new RegExp(`(function\\s+${call[1]}\\s*\\([^)]*\\)\\s*\\{[^}]*?\\breturn\\s+)([^;]*\\bis\\w+\\s*\\([^;]*);`).exec(src);
+    const evs = ret ? [...ret[2].matchAll(/\.(is\w+)\s*\(\s*\)/g)].map((x) => x[1]) : [];
+    const hit = block ? /\b(\w+)\.isFirstHit\b/.exec(block[1])?.[1] ?? null : null;
+    ok(`${name}: premise - the shipped play sits in a block whose guard asks for the first hit and ends in a helper that returns two events or more, and the fight prices it`,
+      !!(block && ret && hit) && evs.length >= 2 && shipped.lines.length === 1 && shipped.told.length === 0, JSON.stringify({ block: block?.[1], ret: ret?.[2], shipped }));
+    if (!(block && ret && hit) || evs.length < 2 || shipped.lines.length !== 1) continue;
+    const same = (a, b) => a.lines.length === 1 && b.lines.length === 1 && a.told.length === 0 && b.told.length === 0
+      && Math.abs(a.lines[0].hits - b.lines[0].hits) < 1e-9 && Math.abs(a.lines[0].damage - b.lines[0].damage) < 1e-6;
+    const guard = (more) => src.replace(block[0], `if (${block[1]} && ${more}) {${block[2]}}`);
+    const helperReturns = (r) => src.replace(ret[0], `${ret[1]}${r};`);
+    for (const ev of evs) {
+      const test = `${who}.${ev}()`;
+      // What the rule is when it admits that event alone, written in its helper.
+      const alone = fightOf(helperReturns(test));
+      ok(`${name}: premise - its helper returning ${test} alone is priced, and not as the shipped rule`,
+        alone.lines.length === 1 && alone.told.length === 0 && !same(alone, shipped), JSON.stringify({ alone, shipped: shipped.lines }));
+      const spellings = {
+        [`${test} added to the guard`]: guard(test),
+        [`an if of ${test} of its own around the play`]: src.replace(block[0], `if (${block[1]}) {\n\t\tif (${test}) {${block[2]}}\n\t}`),
+        [`a way out on !${test} in front of the block`]: src.replace(block[0], `if (!${test}) return;\n\tif (${block[1]}) {${block[2]}}`),
+        [`its helper returning (${evs.map((e) => `${who}.${e}()`).join(' || ')}) && ${test}`]: helperReturns(`(${evs.map((e) => `${who}.${e}()`).join(' || ')}) && ${test}`),
+      };
+      for (const [how, script] of Object.entries(spellings)) {
+        const got = script !== src ? fightOf(script) : null;
+        ok(`${name}: ${how} narrows the rule to it - priced as its helper returning it alone is, nothing said`,
+          !!got && same(got, alone), JSON.stringify({ got, alone: alone.lines }));
+      }
+    }
+    // The helper's own events written beside it, ANDed: the same rule.
+    {
+      const got = fightOf(guard(`(${evs.map((e) => `${who}.${e}()`).join(' || ')})`));
+      ok(`${name}: the helper's own events as an || added to the guard keep the rule - priced as shipped, nothing said`,
+        same(got, shipped), JSON.stringify({ got, shipped: shipped.lines }));
+    }
+    // What both admit is not read: named, nothing of the step priced.
+    const pair = `${who}.${evs[0]}() && ${who}.${evs[1]}()`;
+    const other = ['isWeaponSkill', 'isFinalAttack', 'isBaseAttack', 'isClassSkill'].find((e) => !evs.includes(e));
+    const named = {
+      [`its helper returning ${pair} (two events that do not nest)`]: [helperReturns(pair), `${who}.${evs[1]}()`],
+      [`${who}.${other}() added to the guard (an event its helper does not admit)`]: [guard(`${who}.${other}()`), `${who}.${other}()`],
+      [`skill.${evs[0]}() added to the guard (an event of the script's own row, not the hitting skill)`]: [guard(`skill.${evs[0]}()`), `skill.${evs[0]}()`],
+      [`its helper returning skill.${evs[0]}() || ${who}.${evs[1]}() (an event of something it is not handed)`]: [helperReturns(`skill.${evs[0]}() || ${who}.${evs[1]}()`), `skill.${evs[0]}()`],
+      [`the hit's own ${hit}.${evs[0]} added to the guard (a field of the hit, not read as the skill's method)`]: [guard(`${hit}.${evs[0]}`), `${hit}.${evs[0]}`],
+    };
+    for (const [how, [script, term]] of Object.entries(named)) {
+      const got = script !== src ? fightOf(script) : null;
+      ok(`${name}: ${how} is a rule this does not read - nothing of the step priced, and the condition named`,
+        !!got && got.lines.length === 0 && got.told.length === 1 && got.told[0].includes(term) && /not read/.test(got.told[0]),
+        JSON.stringify(got));
+    }
+  }
+} catch (e) { crashed(e); }
+
 // A memory compared BESIDE a play - in a block of its own in the same hook,
 // set at the hook's own level, or in a helper called as a statement - is not
 // a condition over it: the step reads as it does without the memory. The step

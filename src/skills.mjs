@@ -958,7 +958,26 @@ function lastFiredRider(script) {
     const flip = { '==': '!=', '!=': '==', '<': '>=', '>=': '<', '>': '<=', '<=': '>' };
     return eq ? `${eq[1]} ${flip[eq[2]]} ${eq[3]}` : `!(${t})`;
   };
-  const isEvent = (a) => /^\w+\.is\w+(?:\s*\(\s*\))?$/.test(a) && EVENT_NAME.test(a);
+  // An event test, `<x>.isWeaponSkill()` or `<x>.isWeaponSkill`, by what it
+  // is asked of: the hitting skill or the hit (the hook's own parameter,
+  // `dmg.isWeaponSkill`) in the guard, what a helper is handed in its body
+  // (`of`, which says which of those a receiver is, or null). The test it is
+  // reads as `<that>.<method>`: a skill's method and a field of the hit are
+  // not read as one test, nor isFinalAttack and isFinalCombo, whatever the
+  // sentence calls them. An event asked of anything else - `skill`, the
+  // script's own row - is not a test of the hitting skill, and was read as
+  // one.
+  const eventOf = (a, of) => {
+    const e = /^(\w+)\.(is\w+)(?:\s*\(\s*\))?$/.exec(a);
+    const who = e && EVENT_NAME.test(a) ? of(e[1]) : null;
+    return who ? `${who}.${e[2]}` : null;
+  };
+  // ANDed event tests admit what BOTH do: of two sets where one holds all of
+  // the other's, the narrower ((A || B) && A is A); where neither does, what
+  // both admit is not read (null) - whether one skill can pass two of these
+  // tests is not read - and the term that ANDs it is named.
+  const within = (x, y) => [...x].every((e) => y.has(e));
+  const both = (x, y) => (x == null ? y : within(y, x) ? y : within(x, y) ? x : null);
   // A helper the script declares, handed one thing: its name, what it is
   // handed, and the name its own body calls that.
   const helperOf = (a) => {
@@ -1009,16 +1028,23 @@ function lastFiredRider(script) {
       return differsTerm(neg ? `!(${e})` : e);
     };
     // What a helper handed the hitting skill admits: the events its
-    // `return`s name, each term of one being exactly `<x>.isEvent()` or an
-    // `||` of those (a `return false` admits nothing), less what a way out of
-    // it turns away - read where each alternative of that way out is a null
-    // test of what it is handed or `<it>.isPassive()` (a press is not a
-    // passive: the reading infusion.mjs makes of `!ctx.skill.isPassive()`).
-    // An event it names any other way, any other condition in it - a roll, a
-    // test of its own - or a test of the memory is a rule this does not read.
+    // `return`s name, each term of one being exactly `<it>.isEvent()` of what
+    // it is handed or an `||` of those, the terms of one `&&` admitting what
+    // both do (`both`; two that do not nest are named), and the `return`s
+    // alternatives of each other (a `return false` admits nothing), less what
+    // a way out of it turns away - read where each alternative of that way
+    // out is a null test of what it is handed or `<it>.isPassive()` (a press
+    // is not a passive: the reading infusion.mjs makes of
+    // `!ctx.skill.isPassive()`). An event it names any other way or of
+    // anything else, any other condition in it - a roll, a test of its own -
+    // or a test of the memory is a rule this does not read. (Each event term
+    // was taken as one more alternative: `return s.isWeaponSkill() &&
+    // s.isFinalAttack();` priced as either.)
     const helperRead = (h) => {
       const hb = hookBody(body, h.name);
-      const alts = [];
+      const alts = new Set();
+      const of = (w) => (w === h.param ? 'skill' : null);
+      let seen = 0;
       let bad = new RegExp(`(?<![\\w.])${mem}\\b`).test(hb) ? `behind a test of ${mem} in ${h.name}, which this reader does not read` : null;
       const IF = /\bif\s*\(/g;
       for (let m; (m = IF.exec(hb));) {
@@ -1031,15 +1057,20 @@ function lastFiredRider(script) {
       }
       for (const [, r] of hb.matchAll(/\breturn\s+([^;]+);/g)) {
         if (bare(r) === 'false') continue;
+        let admits = null;
         for (const t of splitTop(r, '&&').map((x) => bare(x))) {
-          const a = splitTop(t, '||').map((x) => bare(x));
-          if (a.every(isEvent)) alts.push(...a);
+          const a = splitTop(t, '||').map((x) => eventOf(bare(x), of));
+          if (!a.every(Boolean)) { bad ??= `behind \`${t}\` in ${h.name}, a condition this reader does not read`; continue; }
+          seen += a.length;
+          const m = both(admits, new Set(a));
+          if (m) admits = m;
           else bad ??= `behind \`${t}\` in ${h.name}, a condition this reader does not read`;
         }
+        for (const e of admits ?? []) alts.add(e);
       }
       const named = (hb.match(new RegExp(EVENT_NAME.source, 'g')) ?? []).length;
-      if (!bad && named !== alts.length) bad = `behind a test of the hitting skill in ${h.name} outside what it returns, which this reader does not read`;
-      return { alts, bad };
+      if (!bad && named !== seen) bad = `behind a test of the hitting skill in ${h.name} outside what it returns, which this reader does not read`;
+      return { alts: [...alts], bad };
     };
     // EVERY condition over the play, wherever it is written: the `if`s it
     // sits in, nested or not, and each way out in front of it, turned round
@@ -1058,20 +1089,29 @@ function lastFiredRider(script) {
     // IS `<x>.isFirstHit`; a null test of the hitting skill (`s != null`), or
     // `!s.isPassive()` (a press is not a passive, as in a helper above); a
     // bare rank test, which the reader pricing it asks at its rank
-    // (`ranks`); and a term whose every alternative IS an event or a helper
-    // the script declares, handed the hitting skill. ANY OTHER TERM - a roll,
-    // a critical hit, an event or the first hit named any other way, a test
-    // of the memory - is another rule: named, never read as this one (a term
-    // that named neither an event nor a helper used to be skipped, and
+    // (`ranks`); and a term whose every alternative IS an event of the
+    // hitting skill or the hit, or a helper the script declares, handed the
+    // hitting skill - the events it admits, and of two such terms (ANDed:
+    // every term over the play must hold) what both admit, by `both`: the
+    // narrower where one holds all of the other's, and where neither does
+    // the second named. ANY OTHER TERM - a roll, a critical hit, an event or
+    // the first hit named any other way or of anything else, a test of the
+    // memory - is another rule: named, never read as this one (a term that
+    // named neither an event nor a helper used to be skipped, and
     // `checkProba(vars.var1)` or `dmg.critical` in the guard was priced as the
-    // shipped rule). So is a branch or a loop around the play.
+    // shipped rule; an event term ANDed with the helper was read as one more
+    // alternative, and `&& s.isFinalAttack()` priced as the shipped rule).
+    // So is a branch or a loop around the play.
     // (`unread` is said as written: "behind `<term>`, a condition this
     // reader does not read".)
     const behind = (t) => `behind \`${t}\`, a condition this reader does not read`;
     let unread = /\b(?:else|switch|for|while|do)\b/.test(scope.slice(scope.lastIndexOf('function ')))
       ? 'inside an else, a switch or a loop, which this reader does not read' : null;
     let firstHit = false;
-    const said = [], ranks = [];
+    const ranks = [];
+    let admits = null;
+    const hit = /^function\s+\w+\s*\(\s*(\w+)/.exec(fn)?.[1] ?? null;
+    const of = (w) => (isHitting(w) ? 'skill' : w === hit ? 'hit' : null);
     const nullTest = (t) => {
       const n = /^([\w.]+)\s*!=\s*null$/.exec(t) ?? /^null\s*!=\s*([\w.]+)$/.exec(t);
       return !!n && isHitting(n[1]);
@@ -1089,15 +1129,20 @@ function lastFiredRider(script) {
       if (BARE_RANK.test(t)) { ranks.push(t); continue; }
       const alts = splitTop(t, '||').map((x) => bare(x));
       const helper = (a) => { const h = helperOf(a); return h && isHitting(h.arg) ? h : null; };
-      if (!alts.every((a) => isEvent(a) || helper(a))) { unread ??= behind(t); continue; }
+      if (!alts.every((a) => eventOf(a, of) || helper(a))) { unread ??= behind(t); continue; }
+      const set = new Set();
       for (const a of alts) {
-        if (isEvent(a)) { said.push(a); continue; }
+        const e = eventOf(a, of);
+        if (e) { set.add(e); continue; }
         const h = helperRead(helper(a));
         if (h.bad) unread ??= h.bad;
-        said.push(...h.alts);
+        for (const x of h.alts) set.add(x);
       }
+      const m = both(admits, set);
+      if (m) admits = m;
+      else unread ??= behind(t);
     }
-    const text = said.join(' ');
+    const text = [...(admits ?? [])].join(' ');
     const events = [
       /\bisWeaponSkill\b/.test(text) ? 'a weapon skill' : null,
       /\bisFinalAttack\b|\bisFinalCombo\b/.test(text) ? 'a finisher' : null,
