@@ -9758,14 +9758,17 @@ if (on) try {
 } catch (e) { crashed(e); }
 
 // A stack the fight files once a cast (`per: 'cast'`) is one a PRESS, however
-// many hits the press lands. The game lays a Status step's status once a press
-// only when the step cannot repeat: one on Hit or ProjectileHit with no
-// canRepeat plays again on every hit (SkillStep.canRepeat@6221, and the rule
-// as "a counter the build fills itself" reads it). Cascade's step is on Hit
+// many hits the press lands. How often a row's Status step plays in a press
+// is `stacksAPress`'s rule: a step on Hit, or on ProjectileHit in a row that
+// throws, plays once a press when it cannot repeat and once a hit when it can
+// (SkillStep.canRepeat@6221 says only whether a step may play again); how
+// often any other event comes in a press, the row does not say, and the rule
+// gives no count. Cascade's step is on Hit
 // with canRepeat false, and the 2026-10-13 capture saw 134 two-hit presses lay
 // one stack each and none lay two; Scorching Embers' step is on ProjectileHit
 // with none, and the same capture saw its status (cap 8) laid once a hit - +4
-// on 109 four-hit presses, +3 on 8 three-hit, +2 on 8 two-hit, +1 on 6 one-hit.
+// on 109 four-hit presses, +3 on 8 three-hit, +2 on 8 two-hit, +1 on 6 one-hit
+// (the count that rule takes for ProjectileHit in a row that throws).
 // The group above holds the once-a-cast count on a finisher of one hit, where
 // a press and a hit cannot be told apart - and so did the only check of it on
 // the rows (Brutal Frenzy's finisher lands one).
