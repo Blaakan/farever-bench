@@ -23072,7 +23072,7 @@ if (on) try {
 // new fingerprint beside the old ledger and stamp, and the next run read "No
 // drift" and "OWED nothing" - the acceptance's whole work list gone, the loss
 // the ledger exists to stop.
-group('drift: an acceptance writes its ledger, fingerprint and stamp as one, the ledger first - a write that fails leaves the work list, says what was written, and leaves no temporary file');
+group('drift: an acceptance writes its ledger, fingerprint and stamp as one, the ledger first - a write that fails puts back what it replaced, says so, and leaves no temporary file');
 if (on) try {
   const root = mkdtempSync(join(tmpdir(), 'bench-acceptwrite-'));
   try {
@@ -23102,11 +23102,10 @@ if (on) try {
     reset();
     block('fingerprint.json');
     const b = write();
-    const ledger = drift.loadWorklog(root);
-    ok('when the fingerprint cannot, the ledger already holds the acceptance\'s work and the stamp is the old one - it names what was written, how to restore it, and leaves no temporary file',
-      JSON.stringify(b.e?.written) === '["model/worklog.json"]' && JSON.stringify(b.e.kept) === '["model/fingerprint.json","model/accepted-build.json"]'
-        && !!ledger.items['unit-changed:U'] && ledger.acceptances.at(-1)?.at === fp.at && read('accepted-build.json') === OLD['accepted-build.json']
-        && /git checkout -- model\/worklog\.json/.test(b.e.message) && /the next report still diffs against the fingerprint before it/.test(b.e.message) && temps().length === 0,
+    ok('when the fingerprint cannot, the ledger that had taken its place is put back as it was and the stamp is the old one - nothing is changed, it says so, and leaves no temporary file',
+      JSON.stringify(b.e?.written) === '[]' && JSON.stringify(b.e.restored) === '["model/worklog.json"]' && JSON.stringify(b.e.kept) === '["model/worklog.json","model/fingerprint.json","model/accepted-build.json"]'
+        && read('worklog.json') === OLD['worklog.json'] && read('accepted-build.json') === OLD['accepted-build.json']
+        && /nothing is changed: model\/worklog\.json had taken its place and was put back as it was; run --accept again/.test(b.e.message) && !/git checkout/.test(b.e.message) && temps().length === 0,
       `${b.e?.message} / ${temps().join()}`);
     reset();
     const c = write();
@@ -23119,6 +23118,78 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: a write that stops puts back what it replaced ------------------------
+// A write stopped after the ledger said to put a file that was there back
+// with `git checkout`: that is its last COMMITTED version, and a ledger holds
+// work recorded since (a settlement, a re-read, an earlier acceptance) until
+// it is committed - all of it lost by following the advice, the stamp left as
+// it was. The write now puts back what it replaced from the bytes it held,
+// and only a file that cannot be put back is left, with a copy of what it held.
+group('drift: an acceptance whose write stops puts back what it replaced, with the work recorded since the last commit - and a file it cannot put back is left with a copy of what it held, never sent to git for its committed version');
+if (on) try {
+  const root = mkdtempSync(join(tmpdir(), 'bench-acceptundo-'));
+  try {
+    const { renameSync } = await import('node:fs');
+    const model = join(root, 'model');
+    // A ledger with work recorded since its last commit: an acceptance and a
+    // settlement git has never seen.
+    const work = { acceptances: [{ at: '2026-12-01T00:00:00.000Z' }], items: { 'unit-changed:V': { kind: 'unit-changed', id: 'V', needs: 'in-game', raised: '2026-12-01T00:00:00.000Z', settled: { at: '2026-12-02T00:00:00.000Z', note: 'a dummy session, not committed yet' } } }, rereads: [] };
+    const OLD = { 'worklog.json': drift.worklogText(work), 'fingerprint.json': '{"at":"2026-12-01T00:00:00.000Z"}', 'accepted-build.json': '{"at":"2026-12-01T00:00:00.000Z"}\n' };
+    const reset = () => {
+      rmSync(model, { recursive: true, force: true });
+      mkdirSync(model, { recursive: true });
+      for (const [n, t] of Object.entries(OLD)) writeFileSync(join(model, n), t);
+    };
+    const block = (n) => { rmSync(join(model, n), { force: true }); mkdirSync(join(model, n, 'held'), { recursive: true }); };
+    const read = (n) => { try { return readFileSync(join(model, n), 'utf8'); } catch { return null; } };
+    const left = () => readdirSync(model).filter((n) => /\.(tmp|bak)$/.test(n));
+    const fp = { at: '2026-12-05T00:00:00.000Z', cdbSha: 'cdbN', bootSha: 'bootN', steam: { build: '26800000', branch: 'public', verdict: 'live' }, core: { unit: { U: 'u1' } }, sheets: { unit: { U: 'r' } } };
+    const log = JSON.parse(JSON.stringify(work));
+    drift.recordAcceptance(log, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }], fp, at: fp.at, build: { cdbSha: 'cdbN', bootSha: 'bootN' } });
+    // node:fs, but the second rename onto `name` (the putting back) fails, and
+    // so does writing a copy when `noCopy`.
+    const io = (name, { noCopy = false } = {}) => {
+      let n = 0;
+      return { readFileSync, rmSync,
+        renameSync: (a, b) => { if (b === join(model, name) && ++n === 2) throw new Error('EBUSY: resource busy or locked'); return renameSync(a, b); },
+        writeFileSync: (p, t) => { if (noCopy && /\.bak$/.test(p)) throw new Error('ENOSPC: no space left on device'); return writeFileSync(p, t); } };
+    };
+    const write = (o) => { try { return { done: drift.writeAcceptance(root, { fp, log, ...(o ? { io: o } : {}) }) }; } catch (e) { return { e }; } };
+
+    reset();
+    block('accepted-build.json');
+    const a = write();
+    ok('when the stamp cannot take its place, the fingerprint and the ledger are put back as they were, the uncommitted work in it kept - nothing is changed, and nothing is left beside them',
+      JSON.stringify(a.e?.written) === '[]' && JSON.stringify(a.e.restored) === '["model/worklog.json","model/fingerprint.json"]'
+        && read('worklog.json') === OLD['worklog.json'] && read('fingerprint.json') === OLD['fingerprint.json'] && left().length === 0
+        && /nothing is changed: model\/worklog\.json and model\/fingerprint\.json had taken their places and were put back as they were/.test(a.e.message) && !/git checkout/.test(a.e.message),
+      `${a.e?.message} / ${left().join()}`);
+    reset();
+    block('fingerprint.json');
+    const b = write(io('worklog.json'));
+    const pid = process.pid;
+    ok('a ledger that cannot be put back is left as this acceptance\'s, with a copy of what it held beside it, and the advice is to copy that back - never git checkout',
+      JSON.stringify(b.e?.written) === '["model/worklog.json"]' && read(`worklog.json.${pid}.bak`) === OLD['worklog.json'] && /not committed yet/.test(read(`worklog.json.${pid}.bak`) ?? '')
+        && new RegExp(`model/worklog\\.json could not be put back \\(EBUSY.*the ledger holds this acceptance's work, and the next report still diffs against the fingerprint before it; .*copy model/worklog\\.json\\.${pid}\\.bak over model/worklog\\.json \\(what it held before this acceptance\\), then delete the copy`).test(b.e.message)
+        && !/git checkout/.test(b.e.message) && !left().some((n) => /\.tmp$/.test(n)), b.e?.message);
+    reset();
+    block('fingerprint.json');
+    const c = write(io('worklog.json', { noCopy: true }));
+    ok('...and where no copy can be saved either, it says git checkout puts back only the last committed version, and that the work recorded since is lost',
+      JSON.stringify(c.e?.written) === '["model/worklog.json"]' && /git checkout -- model\/worklog\.json puts back only its last committed version: what was recorded in it since that commit \(git status model\/\) is lost/.test(c.e.message)
+        && !/that puts back its committed version/.test(c.e.message), c.e?.message);
+    reset();
+    block('accepted-build.json');
+    const d = write(io('fingerprint.json'));
+    ok('the putting back stops at a fingerprint it cannot put back, so the ledger stays this acceptance\'s beside it - never a new fingerprint beside the old ledger - and both are said, each with its copy',
+      JSON.stringify(d.e?.written) === '["model/worklog.json","model/fingerprint.json"]' && JSON.parse(read('fingerprint.json') ?? '{}').cdbSha === 'cdbN' && !!drift.loadWorklog(root).items['unit-changed:U']
+        && /the ledger and the fingerprint are this acceptance's, and the stamp still names the build before it/.test(d.e.message)
+        && read(`worklog.json.${pid}.bak`) === OLD['worklog.json'] && read(`fingerprint.json.${pid}.bak`) === OLD['fingerprint.json'], d.e?.message);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: an acceptance that did not complete --------------------------------
 // A write stopped after the ledger told the owner to `git checkout --
 // model/worklog.json` - on the first acceptance, the likeliest, git knows no
@@ -23126,7 +23197,7 @@ if (on) try {
 // by the acceptance of <date>" while ACCEPTED named the build before it, with
 // nothing to say that acceptance never completed; an --accept run again kept
 // it on the record.
-group('drift: an acceptance that did not complete is said to be one - its restore advice deletes what it created and checks out what was there, every report says so until --accept runs again, and that run leaves it off the record where its fingerprint never took its place');
+group('drift: an acceptance that did not complete is said to be one - its restore advice deletes what it created, every report says so until --accept runs again, and that run leaves it off the record where its fingerprint never took its place');
 if (on) try {
   const root = mkdtempSync(join(tmpdir(), 'bench-partial-'));
   try {
@@ -23135,10 +23206,13 @@ if (on) try {
     const fp = { at: '2026-12-05T00:00:00.000Z', cdbSha: 'cdbN', bootSha: 'bootN', steam: { build: '26800000', branch: 'public', verdict: 'live' }, core: { unit: { U: 'u1' } }, sheets: { unit: { U: 'r' } } };
     const log = { acceptances: [], items: {}, rereads: [] };
     drift.recordAcceptance(log, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }], fp, at: fp.at, build: { cdbSha: 'cdbN', bootSha: 'bootN', steamBuild: '26800000' } });
-    const write = () => { try { return { done: drift.writeAcceptance(root, { fp, log }) }; } catch (e) { return { e }; } };
+    const write = (io) => { try { return { done: drift.writeAcceptance(root, { fp, log, ...(io ? { io } : {}) }) }; } catch (e) { return { e }; } };
     // The first acceptance a tree makes with the ledger: the fingerprint and
     // the stamp are committed, there is no worklog.json, and the fingerprint
-    // cannot be replaced (a folder in its place).
+    // cannot be replaced (a folder in its place) - nor the ledger it created
+    // deleted again (another program holds it).
+    const { renameSync } = await import('node:fs');
+    const held = { readFileSync, writeFileSync, renameSync, rmSync: (p, o) => { if (p === join(model, 'worklog.json')) throw new Error('EBUSY: resource busy or locked'); return rmSync(p, o); } };
     const reset = () => {
       rmSync(model, { recursive: true, force: true });
       mkdirSync(model, { recursive: true });
@@ -23148,7 +23222,7 @@ if (on) try {
     const block = (n) => { rmSync(join(model, n), { force: true }); mkdirSync(join(model, n, 'held'), { recursive: true }); };
     reset();
     block('fingerprint.json');
-    const a = write();
+    const a = write(held);
     ok('a write stopped after a ledger this acceptance created says to delete it - not to check out from git a file git holds no version of',
       JSON.stringify(a.e?.written) === '["model/worklog.json"]' && /delete model\/worklog\.json \(this acceptance created it, and git holds no version of it\)/.test(a.e.message)
         && !/git checkout -- model\/worklog\.json/.test(a.e.message), a.e?.message);

@@ -3970,13 +3970,23 @@ export function worklogText(log) {
 // the ledger first, then the fingerprint, then the stamp - so that whatever
 // stops it, the work list is never lost: before the ledger moves nothing has
 // changed, and after it the next report still diffs against the old
-// fingerprint and reads the new ledger back. Throws with `written` (what took
-// its place) and `kept` (what did not), and leaves no temporary file. What
-// puts a written file back depends on whether it was there before: git for
-// one that was (its committed version), deleting it for one this acceptance
-// created - the first ledger is one, and git knows nothing of it. Every later
-// report says the acceptance did not complete (incompleteAcceptance).
-export function writeAcceptance(repoRoot, { fp, log }) {
+// fingerprint and reads the new ledger back. And what took its place is put
+// back: each file's bytes are read before anything moves, and a write that
+// stops restores, the last first, every file it had replaced (and deletes one
+// it created), so a failure leaves the three as they were - work recorded in
+// the ledger since the last commit included, which `git checkout` would have
+// thrown away. Throws with `written` (what is still this acceptance's),
+// `kept` (what is not) and `restored`, and leaves no temporary file. Only a
+// file that cannot be put back stays written - the restoring stops there, so
+// what stays is still the ledger first - and for each the error says how to
+// put it back: what one that was there held is saved beside it
+// (<name>.<pid>.bak) to copy over it, one this acceptance created is to be
+// deleted, and where no copy can be saved it says that `git checkout` puts
+// back only the last committed version, and what that loses. Every later
+// report then says the acceptance did not complete (incompleteAcceptance).
+// `io` is node:fs's functions (a test replaces one to make a restore fail).
+const ACCEPT_IO = { readFileSync, writeFileSync, renameSync, rmSync };
+export function writeAcceptance(repoRoot, { fp, log, io = ACCEPT_IO }) {
   const files = [
     [worklogPath(repoRoot), worklogText(log)],
     [fingerprintPath(repoRoot), JSON.stringify(fp, null, 1)],
@@ -3984,37 +3994,72 @@ export function writeAcceptance(repoRoot, { fp, log }) {
   ];
   const rel = (p) => `model/${basename(p)}`;
   const tmp = (p) => `${p}.${process.pid}.tmp`;
-  const there = new Map(files.map(([p]) => [rel(p), existsSync(p)]));
-  const written = [];
+  const done = [], restored = [];
+  let before = new Map();
   const fail = (e, what) => {
-    for (const [p] of files) { try { rmSync(tmp(p), { force: true }); } catch { /* best effort */ } }
+    for (const [p] of files) { try { io.rmSync(tmp(p), { force: true }); } catch { /* best effort */ } }
+    // Put back what took its place, the last first.
+    let stuck = null;
+    while (done.length) {
+      const p = done.at(-1), was = before.get(p);
+      try {
+        if (was == null) io.rmSync(p, { force: true });
+        else { io.writeFileSync(tmp(p), was); io.renameSync(tmp(p), p); }
+      } catch (e2) {
+        try { io.rmSync(tmp(p), { force: true }); } catch { /* best effort */ }
+        stuck = { p, e: e2 };
+        break;
+      }
+      done.pop();
+      restored.unshift(rel(p));
+    }
+    const written = done.map(rel);
     const kept = files.map(([p]) => rel(p)).filter((p) => !written.includes(p));
-    const state = written.length === 1
-      ? 'the ledger holds this acceptance\'s work, and the next report still diffs against the fingerprint before it'
-      : 'the ledger and the fingerprint are this acceptance\'s, and the stamp still names the build before it';
-    const back = written.map((r) => (there.get(r)
-      ? `git checkout -- ${r} (it was there before: that puts back its committed version, where git ls-files model/ lists it)`
-      : `delete ${r} (this acceptance created it, and git holds no version of it)`));
-    const err = new Error(`${what} (${e.message}) - ${written.length
-      ? `${written.join(' and ')} ${written.length === 1 ? 'was' : 'were'} written, ${kept.join(' and ')} ${kept.length === 1 ? 'was' : 'were'} not: ${state}; run --accept again once the cause is gone, or put back what was written: ${back.join('; ')}`
-      : 'nothing was written'}`);
+    const was = (n) => (n === 1 ? 'was' : 'were');
+    let text;
+    if (!written.length) {
+      text = restored.length
+        ? `nothing is changed: ${restored.join(' and ')} had taken ${restored.length === 1 ? 'its place and was' : 'their places and were'} put back as ${restored.length === 1 ? 'it was' : 'they were'}; run --accept again once the cause is gone`
+        : 'nothing was written';
+    } else {
+      const state = written.length === 1
+        ? 'the ledger holds this acceptance\'s work, and the next report still diffs against the fingerprint before it'
+        : 'the ledger and the fingerprint are this acceptance\'s, and the stamp still names the build before it';
+      const back = done.map((p) => {
+        const r = rel(p), old = before.get(p);
+        if (old == null) return `delete ${r} (this acceptance created it, and git holds no version of it)`;
+        const bak = `${p}.${process.pid}.bak`;
+        try { io.writeFileSync(bak, old); } catch {
+          return `git checkout -- ${r} puts back only its last committed version: what was recorded in it since that commit (git status model/) is lost`;
+        }
+        return `copy ${rel(bak)} over ${r} (what it held before this acceptance), then delete the copy`;
+      });
+      text = `${written.join(' and ')} ${was(written.length)} written, ${kept.join(' and ')} ${was(kept.length)} not`
+        + `${restored.length ? ` (${restored.join(' and ')} put back)` : ''}, and ${rel(stuck.p)} could not be put back (${stuck.e.message}): ${state}; `
+        + `run --accept again once the cause is gone, or put back what was written: ${back.join('; ')}`;
+    }
+    const err = new Error(`${what} (${e.message}) - ${text}`);
     err.written = written;
     err.kept = kept;
+    err.restored = restored;
     throw err;
   };
   try {
     mkdirSync(join(repoRoot, 'model'), { recursive: true });
-    for (const [p, text] of files) writeFileSync(tmp(p), text);
+    // What each file holds now (null: none is there), to put back.
+    before = new Map(files.map(([p]) => [p, existsSync(p) && statSync(p).isFile() ? io.readFileSync(p) : null]));
+    for (const [p, text] of files) io.writeFileSync(tmp(p), text);
   } catch (e) { fail(e, 'the acceptance could not be written'); }
   for (const [p] of files) {
-    try { renameSync(tmp(p), p); } catch (e) { fail(e, `${rel(p)} could not take its place`); }
-    written.push(rel(p));
+    try { io.renameSync(tmp(p), p); } catch (e) { fail(e, `${rel(p)} could not take its place`); }
+    done.push(p);
   }
-  return written;
+  return done.map(rel);
 }
 
 // AN ACCEPTANCE THAT DID NOT COMPLETE: writeAcceptance stopped after the
-// ledger took its place. The ledger's last acceptance is then later than the
+// ledger took its place and could not put it back, or was stopped between its
+// renames. The ledger's last acceptance is then later than the
 // fingerprint's (the ledger alone was written), or it is the fingerprint's and
 // the stamp names an earlier one (the stamp was not). Either way the ledger's
 // items are that acceptance's while the model, or every command's header, is
