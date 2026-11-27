@@ -20073,7 +20073,8 @@ if (on) try {
 // preloads into custody's process (--require): it replaces fs.renameSync or
 // fs.openSync and syncs the ES module exports, so custody's own imports
 // reach it. A rename refused for good moves every clock 10 s at each try, so
-// half a minute passes in three, whichever clock custody reads.
+// half a minute passes in three, whichever clock custody reads - and 6.75 s
+// in a second run, where it passes in five.
 group('tools/custody.mjs: a rename refused while a file is open is tried again, given up after half a minute and never made over a folder that appeared; a whole copy left as .partial is said to need only its name, and a copy that stopped at a file to be moved aside');
 if (on) try {
   const fsx = await import('node:fs');
@@ -20093,16 +20094,18 @@ if (on) try {
       return join(dir, file);
     };
     // The .partial's rename refused with EPERM: the first two times
-    // (`held`), every time (`stuck`), or once, after the build's folder was
-    // made by someone else (`appears`). Each try is written to stderr with
-    // the real clock and the planted one (from the first try), and so is the
-    // planted clock when the run exits. Every clock custody could time its
-    // half minute by - Date.now and new Date(), performance.now,
-    // process.hrtime and its bigint, process.uptime - is moved alike.
-    const refusing = (mode) => preload(`rename-${mode}.cjs`, [
+    // (`held`), every time (`stuck`, the clocks moved `step` ms at each try),
+    // or once, after the build's folder was made by someone else (`appears`).
+    // Each try is written to stderr with the real clock and the planted one
+    // (from the first try), and so is the planted clock when the run exits.
+    // Every clock custody could time its half minute by - Date.now and new
+    // Date(), performance.now, process.hrtime and its bigint, process.uptime -
+    // is moved alike.
+    const refusing = (mode, step = 10_000) => preload(`rename-${mode}-${step}.cjs`, [
       "const fs = require('node:fs');",
       "const { performance } = require('node:perf_hooks');",
       `const mode = ${JSON.stringify(mode)};`,
+      `const step = ${step};`,
       'const real = fs.renameSync;',
       'const clock = Date.now;',
       'let skew = 0;',
@@ -20132,7 +20135,7 @@ if (on) try {
       "  process.stderr.write(`rename try ${n} at ${clock()}, planted +${Date.now() - first}\\n`);",
       "  if (mode === 'held' && n > 2) return real(from, to);",
       "  if (mode === 'appears' && n === 1) fs.mkdirSync(to);",
-      "  if (mode === 'stuck') skew += 10000;",
+      "  if (mode === 'stuck') skew += step;",
       "  throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM', syscall: 'rename' });",
       '};',
     ]);
@@ -20156,13 +20159,28 @@ if (on) try {
     const record = existsSync(join(part, 'custody.json')) ? JSON.parse(readFileSync(join(part, 'custody.json'), 'utf8')) : null;
     // Half a minute by the planted clock, which moves 10 s at each try: tries
     // at +0, +10 and +20 s, none past +30, and given up at the third - past
-    // +30 s and before a fourth try's +40.
+    // +30 s and before a fourth try's +40. Three tries and half a minute
+    // cannot be told apart there, so a second run moves the clocks 6.75 s at
+    // each try: tries at +0, +6.75, +13.5, +20.25 and +27 s, each later by
+    // the real waits between tries (1.5 s by the fifth), none past +30, and
+    // given up at the fifth. A custody that gives up after a count of tries,
+    // whatever the time, fails one run or the other; so does a budget that
+    // is not half a minute to within about a second and a half (28.5 s to
+    // 30.7 s pass both).
     const stuckAt = tries(stuck, 2);
     const gaveUp = plantedAtExit(stuck);
-    ok('...and given up once half a minute has passed, and no later: the copy keeps .partial, recorded whole and checked, and the run says how to finish', stuck.status === 1
-      && stuckAt.length === 3 && stuckAt.every((t) => t < 30_000) && gaveUp >= 30_000 && gaveUp < 40_000 && stuck.stderr.includes(`${part} is whole and passed every check, but could not take the name ${name}: EPERM`)
+    const stuck2To = join(dir, 'stuck-6750');
+    const stuck2 = custody(stuck2To, refusing('stuck', 6750));
+    const stuck2At = tries(stuck2, 2);
+    const gaveUp2 = plantedAtExit(stuck2);
+    ok('...and given up once half a minute has passed, and no later - the clocks moved 10 s at each try, or 6.75 s: the copy keeps .partial, recorded whole and checked, and the run says how to finish',
+      stuck.status === 1 && stuckAt.length === 3 && stuckAt.every((t) => t < 30_000) && gaveUp >= 30_000 && gaveUp < 40_000
+      && stuck.stderr.includes(`${part} is whole and passed every check, but could not take the name ${name}: EPERM`)
       && /give it that name by hand/.test(stuck.stderr) && readdirSync(stuckTo).join() === `${name}.partial` && record?.problems.length === 0
-      && record.list.length === 5 && record.list.every((e) => sha(join(part, e.path)) === e.sha256), `${stuck.status}: ${stuck.stderr}`);
+      && record.list.length === 5 && record.list.every((e) => sha(join(part, e.path)) === e.sha256)
+      && stuck2.status === 1 && stuck2At.length === 5 && stuck2At.every((t) => t < 30_000) && gaveUp2 >= 30_000 && gaveUp2 < 40_000
+      && stuck2.stderr.includes(`${join(stuck2To, `${name}.partial`)} is whole and passed every check, but could not take the name ${name}: EPERM`)
+      && readdirSync(stuck2To).join() === `${name}.partial`, `${stuck.status}: ${stuck.stderr} | ${stuck2.status}: ${stuck2.stderr}`);
 
     const kept = treeState(stuckTo);
     const next = custody(stuckTo);
