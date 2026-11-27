@@ -23,13 +23,15 @@
 // DETERMINISTIC BY DEFAULT. Procs are folded in at their expected rate, which
 // is the mean of the distribution - so the default answer is close to the
 // average without paying for repeated rolls, and not it to the decimal (where
-// the presses fall moves it, the audit's entry on the ONE timeline). One kind
+// the presses fall moves it, the audit's entry on the ONE timeline). Two kinds
 // of roll cannot be folded in: a cooldown handed back at a chance, which
-// handed out evenly spaced reads off the mean by up to 8%. A build that holds
-// one is played over `giveBackFights` timelines, only those rolls rolled, on
-// a seeded die (so it still re-derives exactly), and its figure is their mean
-// with their error beside it ("THE COOLDOWNS HANDED BACK ON A ROLL"); it costs
-// a play of the fight a timeline. `fights > 1` rolls every die for real with
+// handed out evenly spaced reads off the mean by up to 8%, and a status
+// applied at a chance, which evenly spaced holds up through the gaps a roll
+// leaves. A build that holds either is played over `giveBackFights`
+// timelines, only those rolls rolled, on a seeded die (so it still re-derives
+// exactly), and its figure is their mean with their error beside it ("THE
+// COOLDOWNS HANDED BACK ON A ROLL", "THE APPLICATIONS LANDED ON A ROLL"); it
+// costs a play of the fight a timeline. `fights > 1` rolls every die for real with
 // a seeded PRNG and reports the mean and the spread, which is the honest way
 // to show how much of a build's damage is luck.
 // ---------------------------------------------------------------------------
@@ -197,9 +199,10 @@ function splitOf(s, damage, rolls) {
  *   fights,            // how many to roll; 1 = deterministic, procs at their
  *                      // expected rate (but see giveBackFights)
  *   giveBackFights,    // with fights = 1, the timelines a cooldown handed
- *                      // back on a roll is rolled over, everything else at
- *                      // its rate (default 1: on a running credit; the
- *                      // engine passes GIVE_BACK_FIGHTS)
+ *                      // back on a roll, and a status applied on one, are
+ *                      // rolled over, everything else at its rate (default
+ *                      // 1: on a running credit; the engine passes
+ *                      // GIVE_BACK_FIGHTS)
  *   seed,
  * }
  */
@@ -421,18 +424,20 @@ export function simulate(spec) {
 export const LANDER_WAYS = 8;
 
 // How many timelines the engine's fight plays a build in when it holds a
-// cooldown the game hands back on a roll (`giveBackFights`, --give-back-fights,
-// and "THE COOLDOWNS HANDED BACK ON A ROLL" in `runFight`). A budget of
+// cooldown the game hands back on a roll, or a status it applies on one
+// (`giveBackFights`, --give-back-fights, and "THE COOLDOWNS HANDED BACK ON A
+// ROLL" and "THE APPLICATIONS LANDED ON A ROLL" in `runFight`). A budget of
 // fights, not a number of the game's: what it buys is the error of their
 // mean, which the fight reports beside it (`giveBack.se`), and what it costs
 // is a play of the fight each - the audit's entry on it has both, measured.
 export const GIVE_BACK_FIGHTS = 8;
 
-// The die those timelines roll the give-backs on, and nothing else. Each
+// The die those timelines roll the give-backs and the applications on, and
+// nothing else. Each
 // timeline alone is a run of independent uniform rolls, as the game's are; the
 // K of them are stratified roll by roll (Latin hypercube): the i-th roll of a
 // give-back (`key`: what it is - a group of mutations that one roll serves is
-// one key) is read in timeline k as (pi_i(k) + w) / K, where pi_i is a
+// one key; an application is keyed by its status) is read in timeline k as (pi_i(k) + w) / K, where pi_i is a
 // permutation of 0..K-1 the K timelines share and w a uniform of timeline k's
 // own - so the K timelines hold one roll in each K-th of the unit at every
 // roll, and their mean is not also at the mercy of how many fired. Both
@@ -1275,8 +1280,9 @@ function runFight(spec) {
   // it expires REFRESHES rather than stacks, so the overflow is lost. That
   // clamp is the whole difference between a 10-second bleed on a 10-second
   // cooldown (100% of it lands) and the same bleed on a 40-second cooldown.
-  // A proc-applied DoT is rolled for real when the run repeats, and thinned
-  // deterministically when it does not.
+  // A proc-applied DoT is rolled for real when the run repeats, and rolled on
+  // the timelines' die when it does not (thinned deterministically only at
+  // one timeline - see "THE APPLICATIONS LANDED ON A ROLL").
   //
   // The thing that is NOT allowed is scaling the tick by the chance. A status's
   // value is uptime-gated, and uptime SATURATES: `Daggers_DuplicatePoison`
@@ -1284,8 +1290,9 @@ function runFight(spec) {
   // bleed it is up ~94% of the fight, at full strength. Multiplying the tick by
   // 0.2 instead gave 100% uptime at a fifth of the damage and read 4.6x low -
   // and because the optimiser scores every candidate that way, it undervalued
-  // every proc-applied DoT in the search. Thinning the APPLICATIONS converges
-  // to the rolled mean; thinning the magnitude cannot.
+  // every proc-applied DoT in the search. Thinning the APPLICATIONS comes
+  // close to the rolled mean (evenly spaced, still over it: the gaps a roll
+  // leaves are what the timelines add); thinning the magnitude cannot.
   const rolled = Math.max(1, fights | 0) > 1;
   // A POOL dot is a share of the damage that triggered it, and because it is
   // `DurationBased` with unlimited stacks nothing is ever lost - every
@@ -3585,8 +3592,8 @@ function runFight(spec) {
     // after a press or a swing and everything it set off, and after each tick.
     //
     // The deterministic fight lets one application through every 1/p
-    // instances, like every other thinned application; the rolled one rolls
-    // each instance. An applier that refuses to renew its own status
+    // instances, like every other thinned application, and rolls each one on
+    // its timelines; the rolled one rolls each instance. An applier that refuses to renew its own status
     // (`blocked`: `!hasStatus(dmg.target, <it>)`) does not roll while it
     // stands, so nothing accrues then and the count starts over when the
     // status ends - a cycle of the status's life plus 1/p instances, which is
@@ -3608,10 +3615,12 @@ function runFight(spec) {
           if (st && st.expires >= at - 1e-9) { w.credit = 0; continue; }
         }
         let fire = false;
-        if (rand) {
+        if (rand || back) {
+          // Rolled, or on a timeline rolled on the timelines' die.
+          const roll = rand ?? (() => back(`instance:${d.status}`));
           const whole = Math.floor(n);
-          for (let i = 0; i < whole && !fire; i++) fire = rand() < w.chance;
-          if (!fire && n > whole) fire = rand() < w.chance * (n - whole);
+          for (let i = 0; i < whole && !fire; i++) fire = roll() < w.chance;
+          if (!fire && n > whole) fire = roll() < w.chance * (n - whole);
         } else {
           w.credit += w.chance * n;
           if (w.credit >= 1 - 1e-9) { w.credit = d.blocked ? 0 : w.credit - 1; fire = true; }
@@ -3665,10 +3674,17 @@ function runFight(spec) {
         if (p < 1) {
           if (rand) {
             if (rand() >= p) continue;
+          } else if (back) {
+            // On a timeline the roll is rolled, on the timelines' die (see
+            // "THE APPLICATIONS LANDED ON A ROLL" in `runFight`).
+            if (back(`apply:${d.status}`) >= p) continue;
           } else {
             // Deterministic thinning: let one application through every 1/p
-            // events, which reproduces the same mean gap between applications
-            // as the roll does without sampling.
+            // events - the same mean gap between applications as the roll,
+            // but not the same gaps, so a status whose life a roll's gaps
+            // outlast reads up longer than rolled fights hold it (the
+            // timelines roll it instead; this is what --give-back-fights 1
+            // plays).
             entry.credit += p;
             if (entry.credit < 1) continue;
             entry.credit -= 1;
@@ -5687,10 +5703,12 @@ function runFight(spec) {
   // mean.
   // So a deterministic fight (fights = 1) of a build that holds such a
   // give-back is played `giveBackFights` times, each timeline rolling those
-  // give-backs on `giveBackDie` - and nothing else: every other chance stays
-  // at its expected rate, as before - and its figure is their mean, summed
+  // give-backs on `giveBackDie` - and nothing else but the applications
+  // below: every other chance stays at its expected rate, as before - and
+  // its figure is their mean, summed
   // and divided exactly as the rolled fights below are. A build that holds
-  // none is played once. `fights` stays 1 in what it returns, and
+  // none, and no application below, is played once. `fights` stays 1 in
+  // what it returns, and
   // `giveBack` says how many timelines it was, their spread and the error
   // of their mean. The mean is an estimate: its error falls with the
   // timelines (the die stratifies them, `giveBackDie`), and what they cost
@@ -5702,6 +5720,19 @@ function runFight(spec) {
   // time - the timelines would be copies of the one fight, and it is played
   // once. One on a magic crit stays rolled: its chance is each hit's own
   // (`pLocal`), which a forced crit makes 1 at a sheet crit chance of 0.
+  //
+  // THE APPLICATIONS LANDED ON A ROLL. A status a hook puts up at a chance
+  // (`put` and the instance clock: Sharpen Fangs' Gash, 20% of a base attack's
+  // or a finisher's instances; a perPoint roll) is the same roll at every
+  // event, and thinned on a running credit it came evenly spaced too: one
+  // application every 1/p events keeps a 9 s status up through the gaps a roll
+  // leaves, and its stacks at the cap. On the Rogue whose search the audit
+  // quotes (build 26954612, 60 frames a second) Gash read 89.2 a second where
+  // 2,000 rolled fights deal it 73.9, and the build 1,095.1 where they average
+  // 1,077.2, +1.7% at any count of timelines. So such an application is rolled
+  // on the timelines' die as well, and a build that holds one is played over
+  // them: on 256 timelines Gash reads 75.7 and the build 1,082.2 (+0.5%). What
+  // is left there is not the spacing (the audit's entry on the timelines).
   const rolledFights = Math.max(1, fights | 0);
   const rand = rolledFights > 1 ? rng(seed) : null;
   const backChance = (mu) => mu.chance * (mu.critGated ? critChance : 1);
@@ -5709,7 +5740,12 @@ function runFight(spec) {
     && ((backChance(mu) > 0 && backChance(mu) < 1) || mu.on === 'magic-crit' || (mu.on === 'spend' && mu.perPoint < 1));
   const backsHeld = cdMutations.filter(backRolls);
   const backRiders = dots.filter((d) => (d.cooldownRiders ?? []).some((r) => r.chance < 1));
-  const backs = !rand && giveBackFights > 1 && (backsHeld.length || backRiders.length) ? Math.floor(giveBackFights) : 1;
+  // The statuses applied at a chance that can come out either way: a channel's
+  // own chance, or the status's (a cast's, an applier's, a roll per point).
+  const appChance = (x) => (x.perPoint ? x.perPoint.chance : x.chance ?? 1);
+  const backApplied = [...new Set([...dotChannels.map((w) => (appChance(w) > 0 && appChance(w) < 1 ? w.d.status : null)),
+    ...dots.map((d) => (appChance(d) > 0 && appChance(d) < 1 ? d.status : null))].filter(Boolean))];
+  const backs = !rand && giveBackFights > 1 && (backsHeld.length || backRiders.length || backApplied.length) ? Math.floor(giveBackFights) : 1;
   const rolls = rand ? rolledFights : backs;
   // How many of them rolled every die: what a line's crit halves ask.
   const fightsRolled = rand ? rolls : 1;
@@ -6666,6 +6702,8 @@ function runFight(spec) {
         ...backsHeld.map((mu) => mu.host),
         ...backRiders.flatMap((d) => d.cooldownRiders.filter((r) => r.chance < 1).map((r) => r.from ?? d.status)),
       ])],
+      // ...and the statuses whose applications at a chance they rolled.
+      applied: backApplied,
     } : null,
     busy,
     idle,

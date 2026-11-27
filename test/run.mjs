@@ -13548,6 +13548,69 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- a status applied at a chance is the same roll --------------------------
+// Thinned on a running credit, a status a hook puts up at a chance came evenly
+// spaced: one application every 1/p events, which holds a status up through
+// the gaps a roll leaves and reads its line over what rolled fights deal it
+// (the Rogue's Gash, 20% of an instance, read 89.2 a second where 2,000 rolled
+// fights deal it 73.9 on build 26954612). Rolled over the timelines with the
+// give-backs, it reads what they land, and the fight names the status. Two
+// shapes, a swing's own roll and the instance clock, each over 32 times the
+// engine's timelines (resolution, as above) against 20,000 rolled fights;
+// at a certainty it is no roll and the build is played once.
+group('a status applied at a chance is rolled over the timelines too, not handed out evenly spaced');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const { throughputBlock } = await import('../src/format.mjs');
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [], ...extra });
+  const act = (id, cd, type) => ({ prof: P(id, cd, type), source: 't', applies: { self: [], target: [] } });
+  const worth = { W: 100, C: 70, Swing: 10 };
+  const fight = (dots, extra = {}) => simulate({
+    rotation: {
+      active: [act('W', 6, 'WeaponSkill'), act('C', 8, 'ClassSkill')],
+      filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [], passive: [], dots, unmodelled: [], runes: [], rank: 3, cdMutations: [],
+    },
+    cast: (prof) => ({ damage: worth[prof.id] ?? 0, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: (d) => ({ damage: d.status === 'D' ? 10 : 0, heal: 0 }), fight: 200, ...extra,
+  });
+  const D = (o) => ({ status: 'D', name: 'D', from: 'S', fromName: 'S', to: 'Target', isDoT: true, types: ['Bleed'], prof: P('D', 0, 'Passive'), ...o });
+  const off = (x, ref) => `${(x.dps / ref.dps - 1) * 100 >= 0 ? '+' : ''}${((x.dps / ref.dps - 1) * 100).toFixed(2)}% (${x.dps.toFixed(3)} against ${ref.dps.toFixed(3)})`;
+  const KS = 32 * GIVE_BACK_FIGHTS;
+  for (const [what, d] of [
+    ['a 6 s status put up by 20% of the swings, to three stacks', D({ on: 'attack', chance: 0.2, duration: 6, tick: 1, stacks: 3 })],
+    ['a 5 s status put up by 15% of the damage instances', D({ on: 'damage-instance', chance: 0.15, duration: 5, tick: 1, stacks: 1 })],
+  ]) {
+    const rolled = fight([d], { fights: 20000 }), credit = fight([d], { giveBackFights: 1 }), timelines = fight([d], { giveBackFights: KS });
+    ok(`(${what} reads more than 2% over 20,000 rolled fights evenly spaced)`, credit.dps / rolled.dps - 1 > 0.02, off(credit, rolled));
+    ok('...and within 0.5% of them over the timelines', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005, off(timelines, rolled));
+    ok('...which say they rolled the status, and no give-back', timelines.fights === 1 && timelines.giveBack?.fights === KS && timelines.giveBack.sd > 0
+      && JSON.stringify(timelines.giveBack.applied) === '["D"]' && JSON.stringify(timelines.giveBack.rolled) === '[]' && timelines.dpsSd === 0, JSON.stringify(timelines.giveBack));
+  }
+  {
+    const sure = D({ on: 'attack', chance: 1, duration: 6, tick: 1, stacks: 3 });
+    const asked = fight([sure], { giveBackFights: GIVE_BACK_FIGHTS }), once = fight([sure], { giveBackFights: 1 });
+    ok('a status applied every time is played once, as it was', asked.giveBack === null && asked.dps === once.dps, `${asked.dps} / ${once.dps}`);
+  }
+  {
+    // The engine's own: a Rogue on Sharpen Fangs, whose Gash is put up by 20%
+    // of a base attack's or a finisher's instances, plays its timelines and
+    // names Gash on its fight line by its name in the data.
+    const eng = createEngine({ quiet: true });
+    const l = emptyLoadout(eng.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    const ev = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 });
+    const gash = 'Daggers_DuplicatePoison_PassiveStatus';
+    const name = eng.cdb.byId('skill').get(gash)?.texts?.name;
+    ok('the Rogue on Sharpen Fangs plays Gash\'s applications over the engine\'s timelines',
+      ev.throughput.giveBack?.fights === GIVE_BACK_FIGHTS && (ev.throughput.giveBack.applied ?? []).includes(gash), JSON.stringify(ev.throughput.giveBack));
+    const block = throughputBlock(eng, ev, { goal: 'dps' }).replace(/\x1b\[[0-9;]*m/g, '');
+    ok('...and the fight line names it', !!name && block.includes(`the applications of ${name} at a chance rolled, the mean of ${GIVE_BACK_FIGHTS} timelines`),
+      `${name}: ${block.split('\n').find((x) => /one 200s fight/.test(x))}`);
+  }
+} catch (e) { crashed(e); }
+
 // --- ...but only a roll that can come out either way -------------------------
 // A give-back behind a crit fires at its chance x the fight's crit chance. At a
 // crit chance of 0 it never fires, and at 1, behind a chance of 1, it fires

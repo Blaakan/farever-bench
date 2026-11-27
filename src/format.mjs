@@ -637,13 +637,21 @@ export function throughputBlock(engine, ev, { goal, authored = null }) {
   // One fight that holds a cooldown handed back on a roll is the mean of the
   // timelines that rolled it (sim.mjs, "THE COOLDOWNS HANDED BACK ON A ROLL"),
   // each giver by its skill's name - or by its id where there is no engine
-  // to ask, as a caller that prints a bare fight passes none.
-  const givers = [...new Set((t.giveBack?.rolled ?? []).map((id) => engine?.cdb?.byId('skill')?.get(id)?.texts?.name ?? id))];
-  const named = givers.length > 1 ? `${givers.slice(0, -1).join(', ')} and ${givers[givers.length - 1]}` : givers[0];
+  // to ask, as a caller that prints a bare fight passes none. So is one that
+  // holds a status applied at a chance (sim.mjs, "THE APPLICATIONS LANDED ON
+  // A ROLL"), each status named the same way.
+  const nameOf = (id) => engine?.cdb?.byId('skill')?.get(id)?.texts?.name ?? id;
+  const andList = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}` : xs[0]);
+  const givers = [...new Set((t.giveBack?.rolled ?? []).map(nameOf))];
+  const applied = [...new Set((t.giveBack?.applied ?? []).map(nameOf))];
+  const rolledWhat = [
+    givers.length ? `the time ${andList(givers)} hand${givers.length === 1 ? 's' : ''} back` : null,
+    applied.length ? `the applications of ${andList(applied)}` : null,
+  ].filter(Boolean).join(' and ');
   const spread = t.fights > 1 && t.dpsSd > 0
     ? dim(`mean of ${t.fights} fights, sd ${num(t.dpsSd, 1)} (${pct(t.dpsSd / Math.max(t.dps, 1e-9), 1)})`)
     : dim(`one ${t.fight}s fight, procs at their expected rate`
-      + (t.giveBack ? ` - the time ${named} hand${givers.length === 1 ? 's' : ''} back at a chance rolled, the mean of ${t.giveBack.fights} timelines`
+      + (t.giveBack ? ` - ${rolledWhat} at a chance rolled, the mean of ${t.giveBack.fights} timelines`
         // ...and the error of that mean (sim.mjs `giveBack.se`), which
         // --give-back-fights buys down.
         + (t.giveBack.se > 0 ? `, +/- ${pct(t.giveBack.se / Math.max(t.dps, 1e-9), 1)} (one standard error)` : '') : ''));

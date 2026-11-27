@@ -7413,18 +7413,19 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'clean dummy - and one with the Finisher spent inside Urge to Kill\'s window as the fight spends ' +
            'it (whenever it is ready; held for four points on six of the step builds on the authored clock), ' +
            'which no row holds.' },
-    { severity: 'assumption', what: 'the deterministic fight thins a rolled application to whole ones on a credit that starts at zero each fight, so a short fight lands fewer than its rate',
+    { severity: 'assumption', what: 'the deterministic fight thins a rolled application to whole ones on a credit that starts at zero each fight (a status applied at a chance only at --give-back-fights 1), so a short fight lands fewer than its rate',
       why: 'With fights = 1 a proc is priced at its expected rate by a running credit of the chance of each ' +
-           'event, the status applied each time the credit reaches one (sim.mjs `put` and the channels that ' +
-           'feed it; a foe\'s stacks the same way; and a cooldown handed back at a chance where ' +
-           '--give-back-fights is 1 - past 1 such a give-back is rolled over that many timelines instead, ' +
-           'the entry after this one). The credit starts at zero, so a ' +
+           'event, the status applied each time the credit reaches one (a foe\'s stacks; a status applied at ' +
+           'a chance - sim.mjs `put` and the channels that feed it - where --give-back-fights is 1; and a ' +
+           'cooldown handed back at a chance where --give-back-fights is 1 - past 1 those two are rolled ' +
+           'over that many timelines instead, the entry after this one). The credit starts at zero, so a ' +
            'fight hands out the floor of what it expects - on average half an application a channel short, ' +
            'and each one later than the mean. Over a 200 s fight that is one application in the fight; over ' +
            'a 28 s sitting it is not. MEASURED 2026-10-13 (Rogue, the 30 sittings of the ten steps that hold ' +
            'Acidic Splatter, replayed as recorded): off the points each Finisher held, the rule expects 92.2 ' +
            'applications on the fought dummy, the capture logged 94 (on and refresh rows) and the thinning ' +
-           'hands out 80, -13%; the replay\'s ticks read 12.9 against 17.0 per 100 s. NOT CHANGED: a credit ' +
+           'hands out 80, -13%; the replay\'s ticks read 12.9 against 17.0 per 100 s (that was one timeline; ' +
+           'the timelines roll each of those applications now, not on the credit). NOT CHANGED: a credit ' +
            'that started at one half would hand out the nearest count instead of the floor, and would move ' +
            'every rolled line of every class a little; --fights <n> rolls them for real.' },
     { severity: 'assumption', what: `a cooldown handed back at a chance is rolled over ${GIVE_BACK_FIGHTS} timelines of the one fight (--give-back-fights), not handed out evenly spaced - evenly spaced read the default Mage 2.9% over what rolled fights land, the Warrior 7.7%; the mean of ${GIVE_BACK_FIGHTS} is itself an estimate, to about 1.2% on the Warrior (one standard deviation)`,
@@ -7444,12 +7445,21 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'fraction at every event (the chance x the seconds) is no answer either, because what the bunches ' +
            'cost is the fight\'s answer to the spread of the rolls and not to their mean. SO: a deterministic ' +
            `fight of a build that holds one is played over --give-back-fights timelines (${GIVE_BACK_FIGHTS} unless ` +
-           'said), each rolling those give-backs and nothing else (every other chance stays at its expected ' +
-           'rate), and its figure is their mean (sim.mjs "THE COOLDOWNS HANDED BACK ON A ROLL"; the sheet ' +
-           'says so on its fight line, with the error of that mean). The timelines are dealt every roll one ' +
+           'said), each rolling those give-backs and nothing else but the next shape (every other chance ' +
+           'stays at its expected rate), and its figure is their mean (sim.mjs "THE COOLDOWNS HANDED BACK ON ' +
+           'A ROLL"; the sheet says so on its fight line, with the error of that mean). A STATUS APPLIED AT ' +
+           'A CHANCE is the same roll at every event (Sharpen Fangs\' Gash, 20% of a base attack\'s or a ' +
+           'finisher\'s instances), and thinned on the credit it came evenly spaced as well, which holds a ' +
+           'status up through the gaps a roll leaves: on build 26954612 the Rogue search build of the ' +
+           'October wave (level 28, lookahead 0) read Gash 89.2 a second and the build 1,095.1 where 2,000 ' +
+           'rolled fights deal 73.9 and 1,077.2, +1.7% at any count of timelines. So such an application is ' +
+           'rolled over the same timelines, and a build that holds one is played over them (sim.mjs "THE ' +
+           'APPLICATIONS LANDED ON A ROLL"; the fight line names the status): on 256 timelines Gash reads ' +
+           '75.7 and the build 1,082.2, +0.5%. The timelines are dealt every roll one ' +
            'in each K-th of the unit, each timeline alone a run of independent rolls (sim.mjs `giveBackDie`), ' +
            'off streams seeded by what the give-back is and the fight\'s seed, so two builds compared at one ' +
-           'count are dealt the same rolls. A build that holds none is played once, as before, and so is one ' +
+           'count are dealt the same rolls. A build that holds none, and no status applied at a chance, is ' +
+           'played once, as before, and so is one ' +
            'whose give-back cannot come out either way because it rides a crit of the cast (`critGated`): it ' +
            'fires at its chance x the crit chance, never at a crit chance of 0 and every time at 1 behind a ' +
            'chance of 1. One ' +
