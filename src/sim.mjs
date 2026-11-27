@@ -4411,8 +4411,12 @@ function runFight(spec) {
     const surge = sparkSurge && (sparkSurge.viaGauge || sparkSurge.viaCube) ? sparkSurge : null;
     let surgeGauge = 0, surgeUntil = -Infinity, surgeFrom = 0, surgeBank0 = 0;
     const surgeOut = { windows: 0, paid: 0, damage: 0, dropped: 0, upSeconds: 0, gaugePresses: 0, cubes: 0 };
-    // What the fight has dealt so far, every line it books as it goes (the
-    // closed-form lines priced after the bell are not in it: a floor).
+    // What the fight has dealt so far, every line it books as it goes: the
+    // sources the run's own total adds up below (`totals`) but the mark's -
+    // presses, swings, ticks, pool ticks, triggers, summons, detonations,
+    // magic-counter pops (Flame Bomb) and a register's volleys (Bladeleaf).
+    // The game banks every damage instance of yours but the mark's own; the
+    // closed-form lines priced after the bell are not in it (a floor).
     const dealtNow = () => {
       let d = 0;
       for (const a of actives) d += a.damage;
@@ -4425,6 +4429,8 @@ function runFight(spec) {
       for (const g of triggers) d += g.damage;
       for (const s2 of summonState) d += s2.damage;
       for (const s of detoState) d += s.damage;
+      for (const s of mcState) d += s.damage;
+      for (const w of wsRegs) d += w.damage ?? 0;
       return d;
     };
     const surgeOpen = (at) => {
@@ -5683,7 +5689,7 @@ function runFight(spec) {
       sparkSurge: surge ? { ...surgeOut } : null,
       // Each press's recasts: how many were played, how many took a chain.
       recastUses: [...recastUseOf.values()].flat().map((ru) => ({
-        parent: ru.parent, skill: ru.skill, name: ru.name, plays: ru.plays, fires: ru.fires, chains: ru.chains,
+        parent: ru.parent, skill: ru.skill, name: ru.name, uses: ru.uses, plays: ru.plays, fires: ru.fires, chains: ru.chains,
         spark: (ru.prof.costs ?? []).find((c) => c.atb === 'Spark')?.amount ?? 0,
         time: ru.time, hold: Math.max(ru.prof.occupancy ?? 0, holdFloor), cooldown: (ru.prof.cooldown ?? 0) * cooldownMult,
       })),
@@ -6075,8 +6081,10 @@ function runFight(spec) {
         ? (() => {
           const sb = rotation.sphereBank, n = acc.sphereBank, nm = sb.names;
           return `${(n.thrown / n.recasts).toFixed(1)} orbs a recast on average: ${nm.source} spawned `
-            + `${(n.spawned / Math.max(1, n.rises)).toFixed(1)} spheres a press (its ${nm.tide} plus ${sb.plus}; ${nm.tide} is one every `
-            + `${sb.every}s of combat${sb.combo ? ` and ${sb.combo.amount} with each ${nm.finisher}` : ''}, to ${sb.tideCap}`
+            + `${(n.spawned / Math.max(1, n.rises)).toFixed(1)} spheres a press (its ${nm.tide} plus ${sb.plus}; ${nm.tide} is `
+            + ([sb.every > 0 ? `one every ${sb.every}s of combat` : null, sb.combo ? `${sb.combo.amount} with each ${nm.finisher}` : null]
+              .filter(Boolean).join(' and ') || 'added by nothing in this build')
+            + `, to ${sb.tideCap}`
             + `${sb.walked ? `; ${sb.walked} walked through for its shield` : ''}), `
             + `and ${nm.parent} gathered ${(n.gathered / Math.max(1, n.gathers)).toFixed(1)} a press (${sb.most} at most, of those still `
             + `lying from the last ${sb.life}s`
@@ -6215,8 +6223,18 @@ function runFight(spec) {
           return {
             recastUses: ru.fires / rolls,
             why: (shot?.read ? `${shot.read}; ` : '')
-              + `each press is ${ru.plays} use${ru.plays === 1 ? '' : 's'} of its recast, one throw each, and this line is the damage of `
-              + `${ru.plays === 1 ? 'that throw' : `all ${ru.plays}`}: ${+(ru.fires / rolls).toFixed(1)} uses of the recast in the fight`
+              // (A press that lays more uses than it is priced at, or uses its
+              // row does not let the reader count, says so: the rest are
+              // listed as not modelled, not called absent.)
+              + (ru.uses == null
+                ? `each press is priced at ${ru.plays} use${ru.plays === 1 ? '' : 's'} of its recast, and how many it hands over is not `
+                  + `read (see what is not modelled) - one throw each, and this line is the damage of ${ru.plays === 1 ? 'that throw' : `those ${ru.plays}`}`
+                : ru.uses > ru.plays
+                  ? `each press lays ${ru.uses} uses of its recast and is priced at ${ru.plays} - the other ${ru.uses - ru.plays} are not read `
+                    + `(see what is not modelled) - one throw each, and this line is the damage of ${ru.plays === 1 ? 'that throw' : `those ${ru.plays}`}`
+                  : `each press is ${ru.plays} use${ru.plays === 1 ? '' : 's'} of its recast, one throw each, and this line is the damage of `
+                    + `${ru.plays === 1 ? 'that throw' : `all ${ru.plays}`}`)
+              + `: ${+(ru.fires / rolls).toFixed(1)} uses of the recast in the fight`
               + (ru.spark > 0 ? `, each paying ${ru.spark} Spark` + (chains > 0 ? ` or taking the chain (${+chains.toFixed(1)} did)` : '') : '')
               + (ru.plays > 1
                 ? `, thrown back to back from the press: each holds you ${+ru.hold.toFixed(2)}s and the next waits out its `
@@ -6240,7 +6258,8 @@ function runFight(spec) {
                 + (u.drop?.heldWhileArmed ? ' - none while it is armed' : '')
               : `armed by ${u.cap} physical hits of your presses and swings (${Math.round(tl.events / rolls)} counted in this fight, none while it is armed)`)
               + `, from a cold start: armed ${n(tl.arms)} times, each for ${Number.isFinite(u.window) ? `${u.window}s` : 'as long as it waits'} `
-              + `(${u.procName ?? u.proc})${u.slot ? ` in the ${u.slot === 'SignatureSkill' ? 'Signature' : u.slot} slot, which presses nothing else meanwhile` : ''}; `
+              + `(${u.procName ?? u.proc})${u.slot ? ` in the ${u.slot === 'SignatureSkill' ? 'Signature' : u.slot} slot, which presses nothing else meanwhile`
+                : u.slotUnread ? ' in a slot this build\'s data does not name to the fight - priced as taking none (see what is not modelled)' : ''}; `
               + `pressed like any weapon skill - its hits, its time, what its hits lay on the target and what rides a weapon skill's use`
               + (tl.lost > 0 ? `; ${n(tl.lost)} window${tl.lost / rolls === 1 ? '' : 's'} ran out unpressed` : '')
               + (tl.open > 0 ? `; ${tl.open / rolls === 1 ? 'one' : n(tl.open)} still open when the fight ended` : ''),

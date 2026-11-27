@@ -5923,7 +5923,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'press that fills it past the cap: GS_Nova_Passive.onInflictDamage stacks only while `!hasStatus(owner, ' +
            'UltProc)` and converts in the call that fills it, so the rest of that press lands under the proc - the ' +
            'fight keeps no more than a fraction of one expected hit), arms the press for the status\'s life, blocks ' +
-           'the Signature slot meanwhile (its lookahead too), and prices each use like any weapon skill\'s press: ' +
+           'the Signature slot meanwhile (its lookahead too) - the slot read off the override as each build writes ' +
+           'it (on 25959898 `slot`, an input row named for the skill type; on 26790459, the first build read that ' +
+           'writes it, `target.type`, a structRef ' +
+           'into skill@type and an index, which st.skill.Status.getSkillTypeOverride@16749 matches and ' +
+           'ent.GameObject.getActiveSkillByType@4805 presses in the slot\'s stead), and one it cannot name is listed ' +
+           'as not modelled and blocks nothing - and prices each use like any weapon skill\'s press: ' +
            'its hits at the state they land in, its time (Anger Release held 2.025 s, its hit at 1.36 s; Hidden ' +
            'Power held 1.392 s, its hit at 1.40 s), its Spark, the chain, what rides a weapon skill\'s use, and what ' +
            'its hits lay on the target as any press\'s - Hysteria\'s rank-3 Slow on what Anger Release hits ' +
@@ -6438,7 +6443,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '(Rogue, rank 3): 25 presses each laid 3 stacks; 14 recasts each took 3 -> 2 and a fang hit ' +
            'followed inside 0.15 s; no fang hit came without one, and the stacks never thrown ran out at 8 s ' +
            'and dealt nothing. The press was priced at one fang; it is priced at every fang it lays (its ' +
-           'shots, all taken as thrown), banks a Tide Rising stack per shot, and the fight plays that many ' +
+           'shots, all taken as thrown), each with one roll of its rank-3 splash (Daggers_Demondash_Skill2.onHit@46599 ' +
+           'rolls vars.chance once on each hit of the Projectiles step; it had been rolled once for every fang of the ' +
+           'press on each fang), where the recast\'s use is read - one stack spent and one fang thrown, ' +
+           'side by side in either order (build 26790459 writes the throw first) - and a press whose recast ' +
+           'is written in another shape is priced at one fang, its line saying how many it lays and the rest ' +
+           'listed as not modelled; it banks a Tide Rising stack per shot, and the fight plays that many ' +
            'recast uses at the press, each paying its Spark or taking the chain and, ' +
            'unlike a recast played off its parent\'s cast, raising no weapon-skill event of its own (the throw\'s hit is the press\'s) - ' +
            'THROWN BACK TO BACK, an assumption: each throw holds the hero its row\'s span (0.3 s, and the frame every ' +

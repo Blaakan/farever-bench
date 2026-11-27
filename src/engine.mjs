@@ -496,8 +496,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // because Surge of Violence needs no talent point: DemonSigil_War_
       // SurgeOfViolence hands the node over from a Head socket, and bench's own
       // Warrior optimum slots exactly that sigil.
+      // (A talent's vars at its points: Kinetic Surge's bracket, Chaincast's
+      // count.)
       empowerments: plan.empowermentsOf(talents.runableSkillIds(loadout),
-        { rank, runes: new Set(rot.runes ?? []) }),
+        { rank, runes: new Set(rot.runes ?? []), points: loadout.talents ?? {} }),
       // A stack counter that arms a follow-up. Its rate is `events / maxStacks`
       // and the fight counts its own events, so the old refusal - "nothing in
       // the data says how many hits arm it" - was false: the data says 100.
@@ -1792,6 +1794,31 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           + '. --pickups <0..1> prices the share you collect',
       });
     }
+    // ...and an armed ultimate whose slot, or whose swap, is not read here
+    // (skills.mjs `overrideSlot`): the fight presses that slot's own skill
+    // while it is armed as well. A slot is named by its type, and the bar has
+    // to hold exactly one skill of it for the fight's block to be the game's
+    // (ent.GameObject.getSkillByType@4804 ops 28-44 file a ClassSkill row
+    // under Skill and a Block under Secondary, and take the index-th of a
+    // type) - so any other count is said too.
+    for (const sp of stackProcs) {
+      if (!sp.proc) continue;
+      const ult = cdb.byId('skill').get(sp.skill)?.texts?.name ?? sp.skill;
+      const held = sp.slot ? rot.active.filter((x) => x.prof?.type === sp.slot).length : 0;
+      const slotWhy = sp.slotUnread
+        ? `which slot is not read on this build (${sp.slotUnread}) - so the fight presses that slot's own skill meanwhile as well, and the build reads high by those presses`
+        : sp.slot && held !== 1
+          ? `the slot it names, ${sp.slot}, is ${held ? `${held} skills of your bar and the fight blocks all of them - it reads low by the ones the game leaves free` : 'no skill your bar presses, so nothing is blocked while it is armed'}`
+          : null;
+      if (!slotWhy && !sp.flagsUnread?.length) continue;
+      extraGaps.push({
+        id: sp.proc, name: sp.procName ?? sp.proc, source: 'script', kind: 'rider not read',
+        why: [
+          slotWhy ? `${sp.procName ?? sp.proc} hands ${ult} to a slot of your bar while it stands (props.status.skillOverride), and ${slotWhy}` : null,
+          sp.flagsUnread?.length ? `its swap is flagged ${sp.flagsUnread.join(', ')} (charges handed across it), which the fight does not play` : null,
+        ].filter(Boolean).join('; '),
+      });
+    }
     // A talent rider that waits for a status TYPE on the target (`whileTyped`:
     // Finish the Job against a poisoned one) and finds no status of that type
     // anywhere in the fight - the rotation's dots or an attached set's - is
@@ -2320,6 +2347,17 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           : `${name} is read, and ${clauses.length} of its clauses are worth zero here: `
             + clauses.map((c, i) => `(${i + 1}) ${c}`).join('; '),
       });
+    }
+    // Spark Surge ASKED FOR (--spark-surge, --spark-cube) where this install
+    // does not read what the ask needs: the number is the plain one, and the
+    // evaluation says so (`plan.sparkSurgeRefusal`; bench refuses the flag).
+    {
+      const no = plan.sparkSurgeRefusal(loadout, evalOpts.assume ?? {});
+      if (no) {
+        extraGaps.push({
+          id: rot.sparkSurge?.status ?? 'SparkSurge', name: 'Spark Surge', source: 'assumption', kind: 'asked, not read', why: no,
+        });
+      }
     }
     if (extraGaps.length) tp.unmodelled = [...tp.unmodelled, ...extraGaps];
     // The crowd-control share (what a price outside the fight's states takes)
@@ -3062,7 +3100,45 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'whether every finisher of its 10s procs Sunlight (the looping read, which would lift the ' +
            'floor that is left) or only the first (what is priced).',
     },
-    {
+    // (Built from this install's read, as the world-loot entry is: where what
+    // the flags need is not read they are refused, and the entry says so
+    // first - the reading below is then the accepted build's. Each flag is
+    // asked on its own: the gauge not read refuses --spark-surge and leaves
+    // --spark-cube priced, a build with no cube the other way round, and the
+    // entry names the one refused and the one still priced.)
+    ((entry) => {
+      let memo;
+      const read = () => (memo ??= (() => {
+        const lo = { class: null, level: ctx.consts.maxLevel };
+        return {
+          bank: !!plan.sparkSurgeOf(lo),
+          surge: plan.sparkSurgeRefusal(lo, { sparkSurge: true }),
+          cube: plan.sparkSurgeRefusal(lo, { sparkCube: true }),
+          both: plan.sparkSurgeRefusal(lo, { sparkSurge: true, sparkCube: true }),
+        };
+      })());
+      return {
+        severity: entry.severity,
+        get what() {
+          const r = read();
+          if (!r.surge && !r.cube) return entry.what;
+          if (!r.bank) {
+            return 'Spark Surge, and the Spark Cube that grants it, are NOT READ on this build - --spark-surge and --spark-cube are refused, and they are in no default number';
+          }
+          const refused = [r.surge && '--spark-surge', r.cube && '--spark-cube'].filter(Boolean);
+          const priced = !r.surge ? '--spark-surge' : !r.cube ? '--spark-cube' : null;
+          return `Spark Surge, and the Spark Cube that grants it: the bank is read on this build${priced ? ` and ${priced} is priced when asked` : ''}, `
+            + `but ${[r.surge && 'Spark Surge\'s gauge is NOT READ', r.cube && 'there is no Spark Cube'].filter(Boolean).join(' and ')} - `
+            + `${refused.join(' and ')} ${refused.length > 1 ? 'are' : 'is'} refused; neither is in a default number`;
+        },
+        get why() {
+          const r = read();
+          if (!r.surge && !r.cube) return entry.why;
+          const no = r.bank ? [r.surge, r.cube].filter(Boolean).join('; ') : r.both;
+          return `NOT READ ON THIS BUILD: ${no}. What follows is build 25959898's reading. ${entry.why}`;
+        },
+      };
+    })({
       severity: 'assumption',
       what: 'Spark Surge, and the Spark Cube that grants it, are priced when asked (--spark-surge, --spark-cube) and are in no default number',
       why: 'THE BANK, read and measured: its status (SparkSurge_Status, 20 s) banks vars.var1 - 20% - of every ' +
@@ -3103,7 +3179,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'Priest 8) - +13.8%, +16.0%, +17.9% and +12.6% damage: 12-18% by class, the Mage highest. WHAT SETTLES IT: a level-25 ' +
            'character, alone at a dummy - whether its bar shows the Spark Surge gauge at all and fills it, and ' +
            'if so how many first hits it takes and whether GroupSkill1 then puts SparkSurge_Status on it.',
-    },
+    }),
     {
       severity: 'verified',
       what: 'a cast costs only its own authored duration - no global recovery window',
@@ -3301,7 +3377,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
               + `; the row's onHit, when the hero stands in it, removes it and adds one stack of ${sp.counter}`
               + (d.heldWhileArmed ? ' - and does neither while the armed status waits to be spent' : '')
               + `; at ${sp.cap} stacks that counter's own script hands over the status whose skillOverride puts `
-              + `${nameOf(sp.skill)} on the signature slot. So the DROPS are one per ${d.every}s, and a cast is ${sp.cap} of them `
+              + `${nameOf(sp.skill)} on ${sp.slot === 'SignatureSkill' ? 'the signature slot' : sp.slot ? `the ${sp.slot} slot`
+                : 'a slot this build\'s data does not name to the fight'}. So the DROPS are one per ${d.every}s, and a cast is ${sp.cap} of them `
               + 'COLLECTED. ASSUMED: every drop is collected the moment it lands - one cast armed per '
               + `${sp.period}s of combat from a cold start, with no step toward a drop billed; the cast itself is pressed `
               + 'in the fight once armed (its seconds billed, its hits priced at the state they land in, a use of a weapon skill)'
@@ -3350,8 +3427,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
             const landsRank = lands ? Number(/\brank\s*>=\s*(\d+)/.exec(onHit)?.[1] ?? 0) : 0;
             return `${nameOf(s.id)}${carrier ? ` (${carrier})` : ''}. READ: the script keeps, in a variable of its own that starts `
               + `empty, the kind of the last skill that played its ${m.step} step, and plays the step on `
-              + `${m.firstHit ? 'the first hit of ' : ''}${m.events.join(' or ') || 'a skill'} whose kind is not that one - so the `
-              + 'first such cast of a fight always plays it, and the same skill twice running plays it once. '
+              + `${m.firstHit ? 'the first hit of ' : ''}${m.events.join(' or ') || 'a skill'} whose kind is not that one`
+              + (m.ranks ? `, where ${m.ranks.map((r) => `\`${r}\``).join(' and ')} (none at a rank that fails it)` : '')
+              + ' - so the first such cast of a fight always plays it, and the same skill twice running plays it once. '
               + (step?.range != null ? `The step is an area of range ${step.range} played with no target, around the hero. ` : '')
               + 'PRICED: the fight keeps that memory for the rider (sim.mjs `distinct`) - a weapon skill, a '
               + 'weapon sub-skill\'s use or a finisher that lands a hit plays the step unless its row is the one '

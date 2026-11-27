@@ -3289,17 +3289,22 @@ if (on) try {
   const l = emptyLoadout(eng.cat, 'Mage', 25);
   l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
   eng.plan.pruneSelection(l);
-  const rot = eng.plan.resolve(l, { rank: 3 });
+  // (The rank is a number: an object in its place reads as no rank at all,
+  // and the rank-3 rules - two fangs more, the splash - were never asked.)
+  const rot = eng.plan.resolve(l, 3);
   const ru = (rot.recastUses ?? []).find((x) => x.parent === PARENT);
   const own = eng.combat.profile(PARENT, 3).effects.filter((e) => e.kind === 'Damage');
   const priced = rot.active.find((a) => a.prof.id === PARENT).prof.effects.filter((e) => e.kind === 'Damage');
   // (Every fang is priced as one of the press's SHOTS - `shots`, lane KITW's
   // multiplier in the fight - so the profile keeps the one fang it makes, and
-  // the uses played are those shots: three fangs, never nine.)
+  // the uses played are those shots: three fangs, never nine. After the
+  // fang's own effects it carries what its script plays with it - the rank-3
+  // splash - folded in.)
   const shot = (rot.shots ?? []).find((s) => s.parent === PARENT);
+  const scriptSteps = new Set((eng.combat.profile(PARENT, 3).scripted ?? []).map((st) => st.stepId));
   ok('the press is priced for every fang it lays', !!ru && ru.plays === ru.uses && ru.uses > 1 && shot?.perPress === ru.uses
-    && priced.length === own.length && priced.every((e, i) => e.hits === own[i].hits),
-  JSON.stringify({ ru: ru && { uses: ru.uses, plays: ru.plays }, shot: shot?.perPress, own: own.map((e) => e.hits), priced: priced.map((e) => e.hits) }));
+    && priced.length > own.length && own.every((e, i) => priced[i].hits === e.hits) && priced.slice(own.length).every((e) => scriptSteps.has(e.stepId)),
+  JSON.stringify({ ru: ru && { uses: ru.uses, plays: ru.plays }, shot: shot?.perPress, own: own.map((e) => e.hits), priced: priced.map((e) => [e.stepId, e.hits]) }));
   const num = (id) => eng.cdb.byId('constant').get(id)?.v?.float ?? eng.cdb.byId('constant').get(id)?.v?.int;
   const want = Math.round(Math.max(num('Mage_Spark_SpellMinCost'), ru.prof.cooldown * num('Mage_Spark_SpellCDCostRatio')));
   ok('...and each use pays the sub-skill\'s own Spark price', (ru.prof.costs ?? []).some((c) => c.atb === 'Spark' && c.amount === want),
@@ -3355,6 +3360,399 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// THE SAME COUNT IN ANOTHER SPELLING IS THE SAME COUNT. The reader of a
+// recast's uses took the loop's bound only as `round(vars.X)` written in the
+// header, the spend only without its count, the hand-over only as an `if`:
+// a bound set to a local first read as one use a press, and `, 1` or a `? :`
+// as no recast at all - each in silence. Every spelling below keeps the row's
+// rule; the second set changes it, or writes it where this does not read, and
+// is said. Each on an engine of its own, the rewrite checked to have taken.
+group('a recast\'s uses are read through any spelling of the same count, and a count not read is said');
+if (on) try {
+  const PARENT = 'Daggers_Demondash_Skill2';
+  const base = createEngine({ quiet: true });
+  const prow = base.cdb.byId('skill').get(PARENT);
+  const subId = prow.props.subskills[0].skill;
+  const ru0 = base.plan.recastUsesOf(PARENT, 3);
+  const lays = Math.min(Math.round(base.combat.profile(PARENT, 3).vars.var1), base.plan.maxStacksOf(ru0[0]?.counter, 3));
+  ok('premise: as shipped, a press of Void Fangs hands over a use per stack it lays', ru0.length === 1 && ru0[0].uses === lays && lays > 1,
+    JSON.stringify(ru0));
+  const LOOP = /for\s*\(\s*(\w+)\s+in\s+0\s*\.\.\.\s*round\s*\(\s*vars\.(\w+)\s*\)\s*\)\s*\{/;
+  const SPEND = /consumeStatus\s*\(\s*owner\s*,\s*([^,()]+?)\s*\)/;
+  const HAND = /if\s*\(\s*recast\(\)\s*\)\s*\{\s*return\s+(Skill\.\w+)\s*;\s*\}\s*return\s+null\s*;/;
+  // (The stack is laid on the owner by the script's function; the game's
+  // scripts also lay a status of their own through the owner's method -
+  // `owner.addStatus(X)` - and name the owner `ownerHero`.)
+  const LAY = /addStatus\s*\(\s*owner\s*,\s*(\w+)\s*\)\s*;/;
+  const ONPROC = /function\s+onProc\s*\(\s*\w*\s*\)\s*\{/;
+  ok('premise: the shipped loop, spend, hand-over and stack are the spellings rewritten below',
+    LOOP.test(prow.script) && SPEND.test(base.cdb.byId('skill').get(subId).script) && HAND.test(prow.script)
+      && LAY.test(prow.script) && ONPROC.test(prow.script));
+  const respell = (edits) => {
+    const e = createEngine({ quiet: true });
+    for (const [id, f] of Object.entries(edits)) {
+      const r = e.cdb.byId('skill').get(id);
+      const s = f(r.script);
+      if (s === r.script) throw new Error(`the rewrite of ${id} did not take`);
+      r.script = s;
+    }
+    const l = emptyLoadout(e.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const vf = e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.lines.find((x) => x.id === PARENT);
+    return {
+      of: e.plan.recastUsesOf(PARENT, 3),
+      shot: (rot.shots ?? []).find((s) => s.parent === PARENT) ?? null,
+      ru: (rot.recastUses ?? []).find((x) => x.parent === PARENT) ?? null,
+      said: (rot.unmodelled ?? []).filter((u) => u.id === subId && u.kind === 'recast not priced'),
+      perCast: vf ? vf.hits / vf.casts : NaN, dmg: vf ? vf.total.damage : NaN, why: vf?.why ?? '',
+    };
+  };
+  const shipped = respell({});
+  // (The hooks moved, or a note written between them: the same script to the
+  // game. A reader that looks for the loop near the splash's site, rather
+  // than around what it rides, read a third of the splash or three times it.)
+  const HIT = /function\s+onHit\s*\(\s*\w+\s*\)\s*\{[\s\S]*?\r?\n\}\r?\n/;
+  const PROC = /function\s+onProc\s*\(/;
+  const same = {
+    'the bound set to a local first': { [PARENT]: (s) => s.replace(LOOP, (m0, i, v) => `var n = round(vars.${v});\n\tfor (${i} in 0...n) {`) },
+    'Math.round for round': { [PARENT]: (s) => s.replace(LOOP, (m0, i, v) => `for (${i} in 0...Math.round(vars.${v})) {`) },
+    'the range written with spaces': { [PARENT]: (s) => s.replace(LOOP, (m0, i, v) => `for (${i} in 0 ... round(vars.${v})) {`) },
+    'onHit written above onProc': { [PARENT]: (s) => { const h = HIT.exec(s)?.[0]; return h && PROC.test(s) ? s.replace(h, '').replace(PROC, (p) => `${h}\n${p}`) : s; } },
+    'a note between the hooks': { [PARENT]: (s) => s.replace(/function\s+onHit\s*\(/, (h) => `// one roll on each fang that lands, from rank 3, where it lands\n// (a note, as the game's own scripts carry them)\n${h}`) },
+    'the spend\'s count of one written out': { [subId]: (s) => s.replace(SPEND, 'consumeStatus(owner, $1, 1)') },
+    'the hand-over as a `? :`': { [PARENT]: (s) => s.replace(HAND, 'return recast() ? $1 : null;') },
+    'the stack laid through the owner\'s own method': { [PARENT]: (s) => s.replace(LAY, 'owner.addStatus($1);') },
+    'the stack laid on ownerHero': { [PARENT]: (s) => s.replace(LAY, 'addStatus(ownerHero, $1);') },
+  };
+  for (const [name, edits] of Object.entries(same)) {
+    const r = respell(edits);
+    ok(`${name}: the same uses, the same shots, the same damage, and nothing said`,
+      r.of.length === 1 && r.of[0].uses === lays && !r.of[0].unread && r.shot?.perPress === lays && r.ru?.plays === lays && r.said.length === 0
+        && Math.abs(r.perCast - shipped.perCast) < 1e-9 && Math.abs(r.dmg - shipped.dmg) <= 1e-9 * shipped.dmg,
+      JSON.stringify({ of: r.of, shot: r.shot?.perPress ?? null, plays: r.ru?.plays, said: r.said.map((u) => u.why), perCast: [r.perCast, shipped.perCast], dmg: [r.dmg, shipped.dmg] }));
+  }
+  const notRead = {
+    'a bound a helper works out': { [PARENT]: (s) => s.replace(LOOP, (m0, i) => `for (${i} in 0...stacksToLay()) {`)
+      + '\nfunction stacksToLay() {\n\tvar k = round(vars.var1);\n\treturn k;\n}\n' },
+    'a local set again before the loop': { [PARENT]: (s) => s.replace(LOOP, (m0, i, v) => `var n = round(vars.${v});\n\tn += 1;\n\tfor (${i} in 0...n) {`) },
+    'the stacks laid in a do ... while': { [PARENT]: (s) => s.replace(/for\s*\(\s*(\w+)\s+in\s+0\s*\.\.\.\s*round\s*\(\s*vars\.(\w+)\s*\)\s*\)\s*\{([\s\S]*?\}\s*\)\s*;)\s*\}/,
+      (m0, i, v, b) => `var ${i} = 0;\n\tdo {${b}\n\t\t${i}++;\n\t} while (${i} < round(vars.${v}));`) },
+    'a spend of two stacks a use': { [subId]: (s) => s.replace(SPEND, 'consumeStatus(owner, $1, 2)') },
+    'a spend through a call this does not read': { [subId]: (s) => s.replace(SPEND, 'spendOne(owner, $1)') },
+    'a hand-over this does not follow': { [PARENT]: (s) => 'var SHOOTS = [Skill.' + subId + '];\n' + s.replace(HAND, 'if (recast()) {\n\t\treturn SHOOTS[0];\n\t}\n\treturn null;') },
+    'the stack laid on a local the script binds to the owner': { [PARENT]: (s) => s.replace(ONPROC, (h) => `${h}\n\tvar me = owner;`).replace(LAY, 'addStatus(me, $1);') },
+  };
+  for (const [name, edits] of Object.entries(notRead)) {
+    const r = respell(edits);
+    ok(`${name}: the uses are not counted, and that is said - beside a line that does not call the press one use`,
+      r.of.length === 1 && r.of[0].uses == null && typeof r.of[0].unread === 'string' && !r.shot && r.ru?.plays === 1
+        && r.said.length === 1 && r.said[0].why.includes(r.of[0].unread) && /how many it hands over is not read/.test(r.why),
+      JSON.stringify({ of: r.of, plays: r.ru?.plays, said: r.said.map((u) => u.why), why: r.why }));
+  }
+  // Expulse's recast spends a charge its parent never lays - not this shape,
+  // and for that reason (its spend writes the count, `, 1`, which no longer
+  // decides it).
+  const ex = base.cdb.byId('skill').get('Book_WaterOrbs_Skill2');
+  const exSub = (ex?.props?.subskills ?? []).map((x) => x.skill).find((id) => base.plan.typeOf(id) === 'WeaponSubSkill');
+  const spent = /consumeStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)/.exec(base.cdb.byId('skill').get(exSub)?.script ?? '')?.[1];
+  ok('a recast that spends a charge its parent never lays is not this shape, and that is why',
+    !!spent && !new RegExp(`addStatus\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?${spent}\\b`).test(ex.script)
+      && base.plan.recastUsesOf('Book_WaterOrbs_Skill2', 3).length === 0, JSON.stringify({ exSub, spent }));
+} catch (e) { crashed(e); }
+
+// The use's spend is read on the owner by any of its names, as the lay and the
+// hand-over are: `consumeStatus(ownerHero, Counter)` - the spelling this
+// install's Mage_Talent_HighVoltage_Status writes - read as a spend not
+// followed priced a press at one fang. A spend through the owner's own method
+// is not the script's function, and what it spends is not read: said, never
+// taken as one. And a call of the parent's that adds the counter where the
+// lay's reader does not look - on a local bound to the owner, the hand-over
+// asked of it too - is said: read as no recast at all, it priced the press at
+// one fang in silence, and beside a lay read, at the lays read.
+group('a recast\'s use spends on the owner by any of its names, and a lay or a spend not read is said by its call');
+if (on) try {
+  const PARENT = 'Daggers_Demondash_Skill2';
+  const base = createEngine({ quiet: true });
+  const prow = base.cdb.byId('skill').get(PARENT);
+  const subId = prow.props.subskills[0].skill;
+  const ru0 = base.plan.recastUsesOf(PARENT, 3);
+  const lays = Math.min(Math.round(base.combat.profile(PARENT, 3).vars.var1), base.plan.maxStacksOf(ru0[0]?.counter, 3));
+  const SPEND = /consumeStatus\s*\(\s*owner\s*,\s*([^,()]+?)\s*\)/;
+  const LAY = /addStatus\s*\(\s*owner\s*,\s*(\w+)\s*\)\s*;/;
+  const HAS = /hasStatus\s*\(\s*owner\s*,\s*(\w+)\s*\)/;
+  const ONPROC = /function\s+onProc\s*\(\s*\w*\s*\)\s*\{/;
+  ok('premise: as shipped, a press hands over a use per stack it lays, through the spellings rewritten below',
+    ru0.length === 1 && ru0[0].uses === lays && lays > 1 && SPEND.test(base.cdb.byId('skill').get(subId).script)
+      && LAY.test(prow.script) && HAS.test(prow.script) && ONPROC.test(prow.script), JSON.stringify(ru0));
+  const respell = (edits) => {
+    const e = createEngine({ quiet: true });
+    for (const [id, f] of Object.entries(edits)) {
+      const r = e.cdb.byId('skill').get(id);
+      const s = f(r.script);
+      if (s === r.script) throw new Error(`the rewrite of ${id} did not take`);
+      r.script = s;
+    }
+    const l = emptyLoadout(e.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const vf = e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.lines.find((x) => x.id === PARENT);
+    return {
+      of: e.plan.recastUsesOf(PARENT, 3),
+      shot: (rot.shots ?? []).find((s) => s.parent === PARENT) ?? null,
+      ru: (rot.recastUses ?? []).find((x) => x.parent === PARENT) ?? null,
+      said: (rot.unmodelled ?? []).filter((u) => u.id === subId && u.kind === 'recast not priced'),
+      perCast: vf ? vf.hits / vf.casts : NaN, dmg: vf ? vf.total.damage : NaN, why: vf?.why ?? '',
+    };
+  };
+  const shipped = respell({});
+  {
+    const r = respell({ [subId]: (s) => s.replace(SPEND, 'consumeStatus(ownerHero, $1)') });
+    ok('the use\'s spend on ownerHero, the function\'s own form: the same uses, the same shots, the same damage, and nothing said',
+      r.of.length === 1 && r.of[0].uses === lays && !r.of[0].unread && r.shot?.perPress === lays && r.ru?.plays === lays && r.said.length === 0
+        && Math.abs(r.perCast - shipped.perCast) < 1e-9 && Math.abs(r.dmg - shipped.dmg) <= 1e-9 * shipped.dmg,
+      JSON.stringify({ of: r.of, said: r.said.map((u) => u.why), perCast: [r.perCast, shipped.perCast], dmg: [r.dmg, shipped.dmg] }));
+  }
+  const notRead = {
+    'the use\'s spend through the owner\'s own method, with no count': [{ [subId]: (s) => s.replace(SPEND, 'owner.consumeStatus($1)') }, 'through the owner\'s own method'],
+    'the stack laid and the hand-over asked on a local the script binds to the owner': [{ [PARENT]: (s) => s.replace(ONPROC, (h) => `var me = owner;\n${h}`)
+      .replace(LAY, 'addStatus(me, $1);').replace(HAS, 'hasStatus(me, $1)') }, '`addStatus(me, '],
+    'a stack laid on the owner and another on a local bound to it': [{ [PARENT]: (s) => s.replace(ONPROC, (h) => `var me = owner;\n${h}`)
+      .replace(LAY, (m0, c) => `${m0}\n\t\t\taddStatus(me, ${c});`) }, '`addStatus(me, '],
+  };
+  for (const [name, [edits, detail]] of Object.entries(notRead)) {
+    const r = respell(edits);
+    ok(`${name}: the uses are not counted, and that is said by the call - beside a line that does not call the press one use`,
+      r.of.length === 1 && r.of[0].uses == null && typeof r.of[0].unread === 'string' && r.of[0].unread.includes(detail) && !r.shot && r.ru?.plays === 1
+        && r.said.length === 1 && r.said[0].why.includes(r.of[0].unread) && /how many it hands over is not read/.test(r.why),
+      JSON.stringify({ of: r.of, plays: r.ru?.plays, said: r.said.map((u) => u.why), why: r.why }));
+  }
+} catch (e) { crashed(e); }
+
+// A call of the parent's that adds or sets the counter is one whose STATUS is
+// the counter - the second argument of the script's function, the first of the
+// method. One that adds another status and only reads the counter's count in
+// its arguments does not lay it: taken for a lay not read, it priced the press
+// at one throw under the reason that the script calls it "on it".
+group('an add call that only reads a recast\'s counter in its arguments lays another status, and the press reads as shipped');
+if (on) try {
+  const PARENT = 'Daggers_Demondash_Skill2';
+  const base = createEngine({ quiet: true });
+  const prow = base.cdb.byId('skill').get(PARENT);
+  const subId = prow.props.subskills[0].skill;
+  const ru0 = base.plan.recastUsesOf(PARENT, 3);
+  const counter = ru0[0]?.counter;
+  const LAY = /addStatus\s*\(\s*owner\s*,\s*(\w+)\s*\)\s*;/;
+  const lay = LAY.exec(prow.script ?? '');
+  const another = base.cdb.lines('skill').find((r) => r.props?.status && r.id !== counter)?.id;
+  ok('premise: as shipped, a press lays its counter on the owner and hands over a use per stack, and another status is in the data',
+    ru0.length === 1 && ru0[0].uses > 1 && !!lay && !!another, JSON.stringify({ ru0, lay: lay?.[0] ?? null, another }));
+  const respell = (f) => {
+    const e = createEngine({ quiet: true });
+    const r = e.cdb.byId('skill').get(PARENT);
+    const s = f(r.script);
+    if (s === r.script) throw new Error('the rewrite did not take');
+    r.script = s;
+    const l = emptyLoadout(e.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const vf = e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.lines.find((x) => x.id === PARENT);
+    return {
+      of: e.plan.recastUsesOf(PARENT, 3), shot: (rot.shots ?? []).find((s) => s.parent === PARENT)?.perPress ?? null,
+      said: (rot.unmodelled ?? []).filter((u) => u.id === subId && u.kind === 'recast not priced').map((u) => u.why),
+      perCast: vf ? vf.hits / vf.casts : NaN, dmg: vf ? vf.total.damage : NaN,
+    };
+  };
+  const shipped = respell((s) => s.replace(LAY, (m) => `${m}\n`));
+  const after = (call) => (s) => s.replace(LAY, (m) => `${m}\n\t\t\t${call}`);
+  const c = lay?.[1];
+  const same = {
+    [`addStatus(owner, Skill.${another}, getStatusCount(owner, ${c}))`]: after(`addStatus(owner, Skill.${another}, getStatusCount(owner, ${c}));`),
+    [`owner.addStatus(Skill.${another}, owner.getStatusCount(${c}))`]: after(`owner.addStatus(Skill.${another}, owner.getStatusCount(${c}));`),
+    [`setStatus(owner, Skill.${another}, getStatusCount(owner, ${c}))`]: after(`setStatus(owner, Skill.${another}, getStatusCount(owner, ${c}));`),
+  };
+  for (const [call, f] of Object.entries(same)) {
+    const r = respell(f);
+    ok(`a press that also calls ${call}: the same uses, shots and damage as shipped, and nothing said`,
+      r.of.length === 1 && r.of[0].uses === ru0[0].uses && !r.of[0].unread && r.shot === shipped.shot && r.said.length === 0
+        && Math.abs(r.perCast - shipped.perCast) < 1e-9 && Math.abs(r.dmg - shipped.dmg) <= 1e-9 * shipped.dmg,
+      JSON.stringify({ of: r.of, said: r.said, perCast: [r.perCast, shipped.perCast], dmg: [r.dmg, shipped.dmg] }));
+  }
+  // ...and a call whose status IS the counter, in either form, is still said.
+  const named = [`setStatus(owner, ${c}, 0)`, `ownerHero.setStatus(${c}, 0)`];
+  for (const call of named) {
+    const r = respell(after(`${call};`));
+    ok(`a press that also calls ${call}: the uses are not counted, and the call is named`,
+      r.of.length === 1 && r.of[0].uses == null && String(r.of[0].unread).includes(`\`${call}\``) && r.said.length === 1,
+      JSON.stringify({ of: r.of, said: r.said }));
+  }
+} catch (e) { crashed(e); }
+
+// A FANG'S SPLASH ROLLS ONCE A FANG. Void Fangs' rank-3 splash is played from
+// onHit behind `<hit>.stepId == Steps.<the step a use throws>`: one roll of
+// vars.chance on each fang that lands. A press is worth its shots of the one
+// fang its profile prices, so the profile carries one roll; folded once for
+// every fang the press lays as well, each fang rolled it once per fang of the
+// press - nine rolls a press of three. Where the shots are not read the press
+// is priced at the one throw it plays, and carries that throw's roll.
+group('a fang\'s splash rolls once for each fang a press is priced at');
+if (on) try {
+  const PARENT = 'Daggers_Demondash_Skill2';
+  const base = createEngine({ quiet: true });
+  const row = base.cdb.byId('skill').get(PARENT);
+  const subId = row.props.subskills[0].skill;
+  const throwStep = base.plan.recastUsesOf(PARENT, 3)[0]?.throwStep;
+  const hit = /function\s+onHit\s*\(\s*(\w+)\s*\)\s*\{[\s\S]*?\1\.stepId\s*==\s*Steps\.(\w+)[\s\S]*?checkProba\s*\(\s*vars\.(\w+)\s*\)[\s\S]*?playStep\s*\(\s*Steps\.(\w+)/.exec(row.script);
+  ok('premise: the splash is rolled in onHit on each hit of the step a use throws',
+    !!hit && !!throwStep && hit[2] === throwStep, JSON.stringify({ throwStep, hit: hit?.slice(2) }));
+  const chance = Number(base.combat.profile(PARENT, 3).vars[hit?.[3]]);
+  ok('premise: the roll is a chance below one', chance > 0 && chance < 1, String(chance));
+  const run = (edit) => {
+    const e = createEngine({ quiet: true });
+    edit?.(e);
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const ratio = (fx) => (fx?.scaling ?? []).reduce((s, sc) => s + (sc.ratio ?? 0), 0) + (fx?.baseVal ?? 0);
+    const raw = (e.combat.profile(PARENT, 3).scripted ?? []).find((st) => st.stepId === hit[4])?.effects.find((x) => x.kind === 'Damage');
+    const folded = rot.active.find((a) => a.prof.id === PARENT)?.prof.effects.find((x) => x.kind === 'Damage' && x.stepId === hit[4]);
+    const shot = (rot.shots ?? []).find((s) => s.parent === PARENT) ?? null;
+    const ru = (rot.recastUses ?? []).find((x) => x.parent === PARENT) ?? null;
+    const fangs = shot?.perPress ?? ru?.plays ?? NaN;
+    // (The splashes a press rolls: its fangs, each carrying the fold's share
+    // of one splash.)
+    return { fangs, shot: shot?.perPress ?? null, uses: ru?.uses ?? null, rolls: fangs * ratio(folded) / ratio(raw) };
+  };
+  const read = run();
+  ok('as written: the press is priced at its shots', read.shot > 1, JSON.stringify(read));
+  near('...and rolls the splash once for each of them', read.rolls, read.fangs * chance, 1e-9);
+  const sub = (f) => (e) => { const sr = e.cdb.byId('skill').get(subId); const s = f(sr.script); if (s === sr.script) throw new Error('the rewrite did not take'); sr.script = s; };
+  const unthrown = run(sub((s) => s.replace(/\w+\s*\.\s*fireProjectiles\s*\([^;]*\)\s*;/, 'fireSomehow();')));
+  ok('a press whose throw is not read is priced at the one throw it plays', unthrown.shot === null && unthrown.fangs === 1, JSON.stringify(unthrown));
+  near('...and rolls that throw\'s splash once', unthrown.rolls, chance, 1e-9);
+  const uncounted = run(sub((s) => s.replace(/consumeStatus\s*\(\s*owner\s*,\s*([^,()]+?)\s*\)/, 'consumeStatus(owner, $1, 2)')));
+  ok('a press whose uses are not read is priced at the one throw it plays', uncounted.shot === null && uncounted.uses === null && uncounted.fangs === 1,
+    JSON.stringify(uncounted));
+  near('...and rolls that throw\'s splash once', uncounted.rolls, chance, 1e-9);
+} catch (e) { crashed(e); }
+
+// THE FANG A PRESS LAYS IS READ IN EITHER ORDER BESIDE ITS STACK, AND WITH ANY
+// ARGUMENT LIST. Void Fangs' loop plays the fang and lays a stack each time
+// round; the throw was read only between the loop's start and the stack, in
+// one spelling, so the stack laid first, or `playStep(Steps.X, null)` (the
+// target SkillScript.playStep@7059 takes, null when left out), lost the
+// throw: the press priced at one fang under a reason that was not so, while
+// the splash that rides the fang was still rolled once for every fang the
+// loop plays - three rolls on the one fang priced. A loop that plays two
+// steps is not read as throwing either, and says so; and the Shoot's binding
+// is read with a type written on it.
+group('a fang a press lays is read in either order beside its stack and with any argument list, and its splash rolls once a fang');
+if (on) try {
+  const PARENT = 'Daggers_Demondash_Skill2';
+  const base = createEngine({ quiet: true });
+  const row = base.cdb.byId('skill').get(PARENT);
+  const subId = row.props.subskills[0].skill;
+  const LOOP = /playStep\s*\(\s*Steps\.(\w+)\s*\)\s*;(\s*)addStatus\s*\(\s*owner\s*,\s*(\w+)\s*\)\s*;/;
+  ok('premise: the shipped loop plays the fang, then lays its stack', LOOP.test(row.script), row.script);
+  const hit = /function\s+onHit\s*\(\s*(\w+)\s*\)\s*\{[\s\S]*?\1\.stepId\s*==\s*Steps\.(\w+)[\s\S]*?checkProba\s*\(\s*vars\.(\w+)\s*\)[\s\S]*?playStep\s*\(\s*Steps\.(\w+)/.exec(row.script);
+  const chance = Number(base.combat.profile(PARENT, 3).vars[hit?.[3]]);
+  ok('premise: the splash is a roll below one on each hit of the fang', !!hit && chance > 0 && chance < 1, JSON.stringify(hit?.slice(2)));
+  const run = (id, f) => {
+    const e = createEngine({ quiet: true });
+    if (f) { const r = e.cdb.byId('skill').get(id); const s = f(r.script); if (s === r.script) throw new Error('the rewrite did not take'); r.script = s; }
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const ratio = (fx) => (fx?.scaling ?? []).reduce((s, sc) => s + (sc.ratio ?? 0), 0) + (fx?.baseVal ?? 0);
+    const raw = (e.combat.profile(PARENT, 3).scripted ?? []).find((st) => st.stepId === hit[4])?.effects.find((x) => x.kind === 'Damage');
+    const folded = rot.active.find((a) => a.prof.id === PARENT)?.prof.effects.find((x) => x.kind === 'Damage' && x.stepId === hit[4]);
+    const shot = (rot.shots ?? []).find((s) => s.parent === PARENT) ?? null;
+    const ru = (rot.recastUses ?? []).find((x) => x.parent === PARENT) ?? null;
+    const fangs = shot?.perPress ?? ru?.plays ?? NaN;
+    const said = (rot.unmodelled ?? []).filter((u) => u.id === subId && u.kind === 'recast not priced').map((u) => u.why);
+    return { fangs, shot: shot?.perPress ?? null, uses: ru?.uses ?? null, rolls: fangs * ratio(folded) / ratio(raw), said };
+  };
+  const shipped = run();
+  ok('as written: the press is priced at its shots, one a use, and nothing said',
+    shipped.shot > 1 && shipped.shot === shipped.uses && shipped.said.length === 0, JSON.stringify(shipped));
+  for (const [how, f] of Object.entries({
+    'the stack laid before the fang is played': (s) => s.replace(LOOP, 'addStatus(owner, $3);$2playStep(Steps.$1);'),
+    'the fang played with its target written as null': (s) => s.replace(LOOP, 'playStep(Steps.$1, null);$2addStatus(owner, $3);'),
+  })) {
+    const r = run(PARENT, f);
+    ok(`${how}: the same shots, one a use, and nothing said`,
+      r.shot === shipped.shot && r.shot === r.uses && r.said.length === 0, JSON.stringify({ r, shipped }));
+    near(`${how}: the splash rolled once on each fang`, r.rolls, r.fangs * chance, 1e-9);
+  }
+  const two = run(PARENT, (s) => s.replace(LOOP, 'playStep(Steps.FX);$2playStep(Steps.$1);$2addStatus(owner, $3);'));
+  ok('a loop that plays two steps beside each stack: the throw is not read, the press is priced at the one throw it plays, and the two steps are said',
+    two.shot === null && two.fangs === 1 && two.said.length === 1 && /plays 2 steps/.test(two.said[0]), JSON.stringify(two));
+  near('...and that throw\'s splash is rolled once', two.rolls, chance, 1e-9);
+  const typed = run(subId, (s) => s.replace(/var\s+(\w+)\s*=\s*owner\s*\.\s*getSkill/, 'var $1 : Dynamic = owner.getSkill'));
+  ok('the Shoot\'s binding with a type written on it: the same shots, and nothing said',
+    typed.shot === shipped.shot && typed.said.length === 0, JSON.stringify(typed));
+} catch (e) { crashed(e); }
+
+// A STEP PLAYED ON EACH PLAY OF ANOTHER IS COUNTED BY THE LOOPS AROUND BOTH,
+// IN ANY SPELLING. Mad bombing (MChuck_MadBombing) plays its Area in a loop of
+// round(vars.var1) and its onHit an Explosion on each Area that hits; the
+// mortars Frigid Frostball starts (Book_Frozenground_Combo_Mortars) play a
+// Mortar in a loop of Math.round(vars.var1) from their own onStart. The count
+// was looked for in the 260 characters above the site, in one spelling: the
+// second was priced at one, and the first at one under a bound written
+// another way. A count the reader does not read refuses the step whole, the
+// loop named - never one, and never priced at another site of it instead.
+group('a step played on each play of another is counted by the loops around both, in any spelling, or refused by name');
+if (on) try {
+  const MB = 'MChuck_MadBombing', MO = 'Book_Frozenground_Combo_Mortars';
+  const ridersOf = (id, rank, edit) => {
+    const e = createEngine({ quiet: true });
+    if (edit) {
+      const r = e.cdb.byId('skill').get(id);
+      const s = edit(r.script);
+      if (s === r.script) throw new Error(`the rewrite of ${id} did not take`);
+      r.script = s;
+    }
+    return e.plan.scriptedRiders(id, e.combat.profile(id, rank), { rank, runes: new Set() });
+  };
+  const perCastOf = (r, step) => r.riders.find((x) => x.step.stepId === step)?.rule.perCast ?? null;
+  const base = createEngine({ quiet: true });
+  const AREA = /for\s*\(\s*(\w+)\s+in\s+0\s*\.\.\.\s*round\s*\(\s*vars\.(\w+)\s*\)\s*\)/;
+  const mb = base.cdb.byId('skill').get(MB)?.script ?? '';
+  ok('premise: Mad bombing plays its Area in a loop of round(vars.X), and an Explosion on each Area that hits',
+    AREA.test(mb) && /stepId\s*==\s*Steps\.Area\b[\s\S]*?playStep\s*\(\s*Steps\.Explosion\b/.test(mb), mb);
+  const areas = Math.round(base.combat.profile(MB, 1).vars[AREA.exec(mb)?.[2]]);
+  const spellings = {
+    'as shipped': null,
+    'the bound set to a local first': (s) => s.replace(AREA, (m0, i, v) => `var n = round(vars.${v});\n\t\tfor (${i} in 0...n)`),
+    'Math.round for round': (s) => s.replace(AREA, (m0, i, v) => `for (${i} in 0...Math.round(vars.${v}))`),
+    'the range written with spaces': (s) => s.replace(AREA, (m0, i, v) => `for (${i} in 0 ... round(vars.${v}))`),
+  };
+  for (const [how, edit] of Object.entries(spellings)) {
+    const r = ridersOf(MB, 1, edit);
+    ok(`${how}: an Explosion on each of the ${areas} Areas a cast plays`, areas > 1 && perCastOf(r, 'Explosion') === areas,
+      JSON.stringify(r.riders.map((x) => [x.step.stepId, x.rule.perCast])));
+  }
+  const helper = ridersOf(MB, 1, (s) => s.replace(AREA, (m0, i) => `for (${i} in 0...bombs())`) + '\nfunction bombs() {\n\treturn round(vars.var1);\n}\n');
+  ok('a bound a helper works out: the Explosion is not priced - not at one, not at its other site - and the loop is named',
+    perCastOf(helper, 'Explosion') === null && helper.refused.some((x) => x.step === 'Explosion' && /`for \(\w+ in 0\.\.\.bombs\(\)\)`/.test(x.why)),
+    JSON.stringify(helper));
+  // The loop around the site itself.
+  const mo = base.cdb.byId('skill').get(MO)?.script ?? '';
+  const own = /for\s*\(\s*\w+\s+in\s+0\s*\.\.\.\s*Math\.round\s*\(\s*vars\.(\w+)\s*\)\s*\)\s*\{\s*playStep\s*\(\s*Steps\.(\w+)/.exec(mo);
+  ok('premise: the mortars play their step in a loop of Math.round(vars.X) from their own start', !!own, mo);
+  for (const rank of [1, 3]) {
+    const want = Math.round(base.combat.profile(MO, rank).vars[own?.[1]]);
+    const r = ridersOf(MO, rank);
+    ok(`the mortars at rank ${rank}: ${want} a cast`, want > 1 && perCastOf(r, own?.[2]) === want, JSON.stringify(r.riders.map((x) => [x.step.stepId, x.rule.perCast])));
+  }
+} catch (e) { crashed(e); }
+
 // Each of those uses is a skill of its own, and it holds the hero: on the
 // 2026-10-13 rows a throw of Void Fangs' Shoot holds 0.32 s, thrown back to
 // back the next one starts 0.50 s after the last (the row's cooldown), and a
@@ -3370,7 +3768,7 @@ if (on) try {
   const l = emptyLoadout(eng.cat, 'Mage', 25);
   l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
   eng.plan.pruneSelection(l);
-  const ru = (eng.plan.resolve(l, { rank: 3 }).recastUses ?? []).find((x) => x.parent === PARENT);
+  const ru = (eng.plan.resolve(l, 3).recastUses ?? []).find((x) => x.parent === PARENT);
   ok('Void Fangs\' hits are all its throws\'', !!ru && ru.throwHits === true && ru.plays > 1, JSON.stringify(ru && { plays: ru.plays, throwHits: ru.throwHits }));
   ok('premise: the throw\'s own span is under its cooldown', ru.prof.occupancy > 0 && ru.prof.cooldown > ru.prof.occupancy,
     JSON.stringify({ occupancy: ru.prof.occupancy, cooldown: ru.prof.cooldown }));
@@ -3578,8 +3976,15 @@ if (on) try {
   const eng = createEngine({ quiet: true });
   const vfRow = eng.cdb.byId('skill').get('Daggers_Demondash_Skill2');
   const subId = (vfRow.props?.subskills ?? [])[0]?.skill;
-  ok('Void Fangs\' recast consumes one fang and fires one of its parent\'s projectiles',
-    /consumeStatus\s*\(\s*owner\s*,\s*Skill\.Daggers_Demondash_Skill2_Counter\s*\)\s*;\s*s\.fireProjectiles\s*\([^;]*,\s*1\s*,/.test(eng.cdb.byId('skill').get(subId)?.script ?? ''));
+  // (The two statements side by side, in either order: 25959898 consumes,
+  // then fires; 26790459 fires, then consumes - one use either way.)
+  {
+    const spend = String.raw`consumeStatus\s*\(\s*owner\s*,\s*Skill\.Daggers_Demondash_Skill2_Counter\s*\)\s*;`;
+    const fire = String.raw`s\.fireProjectiles\s*\([^;]*,\s*1\s*,[^;]*;`;
+    const shoot = eng.cdb.byId('skill').get(subId)?.script ?? '';
+    ok('Void Fangs\' recast consumes one fang and fires one of its parent\'s projectiles',
+      new RegExp(`${spend}\\s*${fire}|${fire}\\s*${spend}`).test(shoot), shoot);
+  }
   const build = (w2) => {
     const l = emptyLoadout(eng.cat, 'Mage', 25);
     l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
@@ -3623,6 +4028,70 @@ if (on) try {
   ok('...and the line says how long a shot holds you', new RegExp(`holds you ${+sh3.hold.toFixed(2)}s`).test(vf(withShots).why ?? ''), vf(withShots).why);
   const stacks = (r) => Number(/([0-9.]+) stacks of Tide Rising/.exec(line(r, 'Fists_WaterUppercut_S1')?.why ?? '')?.[1]);
   ok('...and each shot banks a Tide Rising stack', stacks(withShots) > stacks(without), `${stacks(without)} -> ${stacks(withShots)}`);
+} catch (e) { crashed(e); }
+
+// A RECAST'S USE IS READ BY WHAT IT DOES. Void Fangs' Shoot spends one stack
+// and throws one fang; build 25959898 writes the spend first and 26790459 the
+// throw first, and the shots reader, which took the first order only, priced
+// a press of 26790459 at one fang of three - while the line called the press
+// one use and the audit said every fang was priced. Both orders are one use,
+// read alike. A use the reader cannot follow is said: the press is priced at
+// the one throw it plays, its line says how many it lays, and the rest are
+// listed as not modelled. Each spelling on an engine of its own.
+group('a recast\'s use is read by what it does, in either order, and a use not read is said');
+if (on) try {
+  const PARENT = 'Daggers_Demondash_Skill2';
+  const base = createEngine({ quiet: true });
+  const subId = base.cdb.byId('skill').get(PARENT).props.subskills[0].skill;
+  const shoot = base.cdb.byId('skill').get(subId).script;
+  const fire = /\w+\s*\.\s*fireProjectiles\s*\([^;]*\)\s*;/.exec(shoot)?.[0];
+  const spend = /consumeStatus\s*\(\s*owner\s*,[^;]*\)\s*;/.exec(shoot)?.[0];
+  ok('premise: the Shoot throws once and spends once', !!fire && !!spend, shoot);
+  // Both statements out, and the given text where the first of them stood.
+  const at = Math.min(shoot.indexOf(fire), shoot.indexOf(spend));
+  const rest = shoot.replace(fire, '').replace(spend, '');
+  const put = (text) => rest.slice(0, at) + text + rest.slice(at);
+  const counter = base.plan.recastUsesOf(PARENT, 3)[0]?.counter;
+  const lays = Math.min(Math.round(base.combat.profile(PARENT, 3).vars.var1), base.plan.maxStacksOf(counter, 3));
+  ok('premise: a press lays more than one stack at rank 3', lays > 1, String(lays));
+  const run = (script) => {
+    const e = createEngine({ quiet: true });
+    e.cdb.byId('skill').get(subId).script = script;
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const vf = e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.lines.find((x) => x.id === PARENT);
+    return {
+      shot: (rot.shots ?? []).find((s) => s.parent === PARENT) ?? null,
+      ru: (rot.recastUses ?? []).find((x) => x.parent === PARENT) ?? null,
+      said: (rot.unmodelled ?? []).filter((u) => u.id === subId && u.kind === 'recast not priced'),
+      perCast: vf ? vf.hits / vf.casts : NaN, why: vf?.why ?? '',
+    };
+  };
+  const orders = { 'spend, then throw': run(put(`${spend}\n\t\t${fire}`)), 'throw, then spend': run(put(`${fire}\n\t\t${spend}`)) };
+  for (const [name, r] of Object.entries(orders)) {
+    ok(`${name}: a press hands over a use per stack it lays (${lays}), each a shot it is priced at`,
+      r.shot?.perPress === lays && r.ru?.uses === lays && r.ru?.plays === lays && r.said.length === 0,
+      JSON.stringify({ shot: r.shot?.perPress ?? null, uses: r.ru?.uses, plays: r.ru?.plays, said: r.said.map((u) => u.why) }));
+  }
+  near('...and the two orders are one fight', orders['throw, then spend'].perCast, orders['spend, then throw'].perCast, 1e-9);
+  // Not side by side: the spend no longer reads as the throw's.
+  const apart = run(put(`${spend}\n\t\tvar spent = true;\n\t\t${fire}`));
+  ok('a use written apart is not read as one: the press is priced at one throw, and says how many it lays',
+    !apart.shot && apart.ru?.uses === lays && apart.ru?.plays === 1 && apart.said.length === 1
+      && new RegExp(`lays ${lays} stacks`).test(apart.said[0].why) && new RegExp(`the other ${lays - 1} are not in the number`).test(apart.said[0].why),
+    JSON.stringify({ shot: apart.shot, uses: apart.ru?.uses, plays: apart.ru?.plays, said: apart.said.map((u) => u.why) }));
+  ok('...and its line does not call the press one use',
+    !/each press is 1 use/.test(apart.why) && new RegExp(`each press lays ${lays} uses of its recast and is priced at 1\\b`).test(apart.why), apart.why);
+  // Behind a condition other than the binding's null test: not the use.
+  const gated = run(put(`if (rank >= 3) {\n\t\t${spend}\n\t\t${fire}\n\t\t}`));
+  ok('a use behind a condition the reader does not take is said, not priced as every fang',
+    !gated.shot && gated.ru?.plays === 1 && gated.said.length === 1, JSON.stringify({ shot: gated.shot, said: gated.said.map((u) => u.why) }));
+  // A throw of some other count is not one fang a use.
+  const many = run(put(`${spend}\n\t\t${fire.replace(/,\s*1\s*,/, ', 2,')}`));
+  ok('a use that throws two of the parent\'s projectiles is not read as one fang a use',
+    !many.shot && many.said.length === 1, JSON.stringify({ shot: many.shot, said: many.said.map((u) => u.why) }));
 } catch (e) { crashed(e); }
 
 // --- pool dots -------------------------------------------------------------
@@ -10942,10 +11411,12 @@ if (on) try {
   const procs = eng.plan.stackProcsOf(eng.cdb.lines('skill').map((s) => s.id), { rank: 3 });
   for (const p of procs) {
     const pr = rows.get(p.proc);
+    // (Both ultimates take the Signature slot on every build kept: written
+    // `slot` on 25959898, `target.type` on 26790459.)
     ok(`${rows.get(p.from).texts.name}: the status a full counter puts up is read - its life, its slot, its stop on the use`,
       !!pr && p.window === (Number(pr.duration) > 0 ? Number(pr.duration) : Infinity)
-        && p.slot === pr.props.status.skillOverride[0].slot && pr.props.status.skillOverride[0].skill === p.skill && p.stopsOnUse === true,
-      JSON.stringify({ proc: p.proc, window: p.window, slot: p.slot, stopsOnUse: p.stopsOnUse }));
+        && p.slot === 'SignatureSkill' && !p.slotUnread && pr.props.status.skillOverride[0].skill === p.skill && p.stopsOnUse === true,
+      JSON.stringify({ proc: p.proc, window: p.window, slot: p.slot, slotUnread: p.slotUnread, stopsOnUse: p.stopsOnUse }));
   }
   // A fight by hand: one swing a second, one physical hit each; a counter of
   // 10 arms a 2 s cast for 10 s; the cast's own hit counts toward the next.
@@ -11139,6 +11610,64 @@ if (on) try {
     && a.why.includes(` arms it on ${phrase(overrideTargetOf(eng.cdb, o))} `)));
   ok('...and each names the slot its override does, as the reader reads it', named.length === armed.length,
     armed.filter((a) => !named.includes(a)).map((a) => a.why.slice(a.why.indexOf(' arms it on '), a.why.indexOf(' arms it on ') + 60)).join(' | '));
+} catch (e) { crashed(e); }
+
+// THE SLOT AN ARMED ULTIMATE TAKES IS READ IN EITHER SHAPE THE DATA WRITES IT,
+// AND SAID WHEN IT IS NEITHER. On 25959898 the override names `slot`, an input
+// row named for the skill type; 26790459 writes `target.type` - a structRef
+// into skill@type and an index, which st.skill.Status.getSkillTypeOverride@16749
+// matches. The reader took `slot` alone, read null on 26790459, and the fight
+// blocked nothing while Hidden Power stood: Judgment pressed inside the window
+// on the default Priest, the line dropped its slot clause, and nothing said
+// why. Each override rewritten in memory on an engine of its own.
+group('the slot an armed ultimate takes is read in either shape the data writes it, and said when it is neither');
+if (on) try {
+  const T = createEngine({ quiet: true }).cdb.enumValues('skill', 'type');
+  const sig = T.indexOf('SignatureSkill');
+  ok('premise: SignatureSkill is a skill type', sig >= 0, JSON.stringify(T));
+  const NOVA = 'GS_Nova_Ultimate_Proc';
+  const withOverride = (ov) => {
+    const e = createEngine({ quiet: true });
+    const r = e.cdb.byId('skill').get(NOVA);
+    r.props.status.skillOverride = [{ ...ov, skill: r.props.status.skillOverride[0].skill }];
+    return e;
+  };
+  const read = (ov) => {
+    const e = withOverride(ov);
+    return e.plan.stackProcsOf(['GS_Nova_Passive'], { rank: 3 }).find((p) => p.proc === NOVA) ?? null;
+  };
+  const sh = {
+    slot: read({ slot: 'SignatureSkill' }),
+    type: read({ flags: 0, target: { type: { ref: sig, index: 0 } } }),
+    skill: read({ flags: 0, target: { skill: 'GS_Nova_Ultimate' } }),
+    later: read({ flags: 0, target: { type: { ref: sig, index: 1 } } }),
+    input: read({ slot: 'WeaponSkill1' }),
+    flag: read({ flags: 1, target: { type: { ref: sig, index: 0 } } }),
+  };
+  const brief = JSON.stringify(Object.fromEntries(Object.entries(sh).map(([k, v]) => [k, v && { slot: v.slot, slotUnread: v.slotUnread, flagsUnread: v.flagsUnread }])));
+  ok('the slot is read from `slot` (on 25959898) and from `target.type` {ref, index 0} (26790459) alike',
+    sh.slot?.slot === 'SignatureSkill' && sh.type?.slot === 'SignatureSkill' && !sh.slot.slotUnread && !sh.type.slotUnread, brief);
+  ok('...and a slot the fight cannot name - a target.skill, a later index, an input that is no skill type - is said, never guessed',
+    ['skill', 'later', 'input'].every((k) => sh[k] && sh[k].slot === null && !!sh[k].slotUnread), brief);
+  ok('...and a swap flag the fight does not play is said beside the slot', sh.flag?.slot === 'SignatureSkill' && sh.flag.flagsUnread?.length === 1, brief);
+  // In a fight: a Warrior holding Hysteria's weapon. Its slot unread files a
+  // gap and the line says it is priced as taking none; read, the line names
+  // the Signature and nothing is filed; a type the bar holds none of is said.
+  const fightWith = (ov) => {
+    const e = ov ? withOverride(ov) : createEngine({ quiet: true });
+    const lw = emptyLoadout(e.cat, 'Warrior', 25);
+    lw.gear.Slot_Weapon1 = { item: 'GS_Nova', rarity: 'Legendary', stars: 5, level: 25 };
+    e.plan.pruneSelection(lw);
+    const tp = e.evaluate(lw, { target: e.combat.foe('boss', 25), rank: 3 }).throughput;
+    return { gap: (tp.unmodelled ?? []).find((u) => u.id === NOVA && u.kind === 'rider not read'), why: tp.lines.find((x) => x.id === 'GS_Nova_Ultimate')?.why ?? '' };
+  };
+  const unread = fightWith({ flags: 0, target: { skill: 'GS_Nova_Ultimate' } }), asShipped = fightWith(null);
+  ok('a slot not read files a gap, and the line says it is priced as taking none',
+    !!unread.gap && /does not name to the fight - priced as taking none/.test(unread.why), JSON.stringify({ gap: unread.gap?.why?.slice(0, 240), why: unread.why.slice(0, 400) }));
+  ok('...as the data writes it, the line names the Signature slot and nothing is filed',
+    !asShipped.gap && /in the Signature slot, which presses nothing else meanwhile/.test(asShipped.why), JSON.stringify({ gap: asShipped.gap?.why, why: asShipped.why.slice(0, 400) }));
+  const none = fightWith({ flags: 0, target: { type: { ref: T.indexOf('Skill'), index: 0 } } });
+  ok('...and a slot of a type the bar holds none of is said too', /is no skill your bar presses/.test(none.gap?.why ?? ''), none.gap?.why ?? 'no gap');
 } catch (e) { crashed(e); }
 
 // --- a cast armed by ground pickups is priced on a stated share ----------------
@@ -11768,6 +12297,285 @@ if (on) try {
   const m = /^([0-9.]+) orbs a recast on average: Abyssal Rise spawned ([0-9.]+) spheres a press/.exec(rc?.why ?? '');
   ok('...and the line names the orbs and the spheres behind them', !!m && Math.abs(Number(m[1]) - rc.hits / exp.casts) < 0.06,
     rc?.why ?? '(no why)');
+} catch (e) { crashed(e); }
+
+// THE BANK'S TIDE HAS TWO SOURCES, Abyssal Rise's combat timer and the
+// finisher's first hit, and each was read in one spelling: a statement beside
+// the finisher's feed dropped it (the Book 19% under, said nowhere), the
+// timer's two statements the other way round dropped the timer ("one every
+// nulls of combat"), and the recast's count written `owner.getStatusCount`
+// dropped the bank whole - as did its loop's turn written as a `wait`, its
+// spend's count of one left out or its shot played with a null target, with
+// no line at all. A rewrite that keeps the rule reads the same; one
+// that changes it is refused by name - the recast priced at one - never a
+// bank with a source silently gone. Each on an engine of its own, the
+// rewrite checked to have taken.
+group('the sphere bank reads every source of Tide or refuses by name, whatever a patch rewrites');
+if (on) try {
+  const RISE = 'Book_WaterOrbs_Skill1', FIN = 'Book_WaterOrbs_Combo', REC = 'Book_WaterOrbs_Skill2_Recast';
+  const read = (rw = {}) => {
+    const e = createEngine({ quiet: true });
+    for (const [id, f] of Object.entries(rw)) {
+      const r = e.cdb.byId('skill').get(id);
+      const after = f(r.script);
+      if (after === r.script) throw new Error(`fixture: the rewrite of ${id} did not apply`);
+      r.script = after;
+    }
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const ev = e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 });
+    const said = (rot.unmodelled ?? []).filter((u) => u.id === REC).map((u) => u.why);
+    return { sb: rot.sphereBank, said, text: [...said, ev.throughput.lines.find((x) => x.id === REC)?.why ?? ''].join(' | '), dps: ev.throughput.dps };
+  };
+  const unread = /\b(?:nulls?|NaN|undefined)\b/;
+  const base = read();
+  ok('premise: the bank reads both sources off the rows', base.sb?.every > 0 && base.sb?.combo?.amount > 0, JSON.stringify(base.sb ?? null));
+  const same = {
+    'a statement beside the finisher\'s feed': { [FIN]: (s) => s.replace(/function onFirstHit\(hit\) \{/, '$&\n\tvar t = hit.target;') },
+    'the timer\'s two statements the other way round': { [RISE]: (s) => s.replace(/(addStatus\(owner, Orb\);)(\s*)(chargeTimer -= vars\.time;)/, '$3$2$1') },
+    'the timer\'s comparison the other way round': { [RISE]: (s) => s.replace('chargeTimer >= vars.time', 'vars.time <= chargeTimer') },
+    'the timer leaving combat by an early return': { [RISE]: (s) => s.replace(/if \(owner\.isInCombat\) \{\s*chargeTimer \+= dt;([\s\S]*?\})\s*\} else \{\s*chargeTimer = 0;\s*\}/,
+      'if (!owner.isInCombat) {\n\t\tchargeTimer = 0;\n\t\treturn;\n\t}\n\tchargeTimer += dt;$1') },
+    'the recast counting its charges as owner.getStatusCount': { [REC]: (s) => s.replace(/getStatusCount\(owner, (Skill\.Book_WaterOrbs_Orb_Charge)\)/, 'owner.getStatusCount($1)') },
+    // (The recast's loop by what it says: a `wait` for the `delay`, the
+    // spend's count of one left out, the shot played with its target written
+    // null, the two statements the other way round, the count in the loop's
+    // own header - each read in one text shape before, and the bank gone
+    // with nothing said.)
+    'the recast\'s turn a wait': { [REC]: (s) => s.replace(/\bdelay\s*\(/, 'wait(') },
+    'the recast\'s spend with its count of one left out': { [REC]: (s) => s.replace(/(consumeStatus\s*\(\s*owner\s*,\s*Skill\.Book_WaterOrbs_Orb_Charge)\s*,\s*1\s*\)/, '$1)') },
+    'the recast\'s shot played with a null target': { [REC]: (s) => s.replace(/playStep\s*\(\s*Steps\.(\w+)\s*\)/, 'playStep(Steps.$1, null)') },
+    'the recast\'s shot played before its spend': { [REC]: (s) => s.replace(/(consumeStatus\s*\([^;]*\);)(\s*)(playStep\s*\([^;]*\);)/, '$3$2$1') },
+    'the recast\'s count written in its loop\'s header': { [REC]: (s) => s.replace(/for\s*\(\s*(\w+)\s+in\s+0\s*\.\.\.\s*\w+\s*\)/, 'for ($1 in 0...getStatusCount(owner, Skill.Book_WaterOrbs_Orb_Charge))') },
+  };
+  for (const [what, rw] of Object.entries(same)) {
+    const r = read(rw);
+    ok(`${what}: the bank reads the same, at the same dps`, r.sb?.every === base.sb.every && r.sb?.combo?.amount === base.sb.combo.amount
+      && Math.abs(r.dps - base.dps) < 1e-9 && !unread.test(r.text), JSON.stringify({ sb: r.sb && { every: r.sb.every, combo: r.sb.combo }, dps: r.dps, text: r.text.slice(0, 300) }));
+  }
+  const other = {
+    'the finisher\'s feed behind a condition': [{ [FIN]: (s) => s.replace('addStatus(owner, Orb, vars.var1);', 'if (hit.critical) { addStatus(owner, Orb, vars.var1); }') }, 'Aquatic Embrace'],
+    'the finisher\'s feed on every hit': [{ [FIN]: (s) => s.replace('function onFirstHit(hit)', 'function onHit(hit)') }, 'Aquatic Embrace'],
+    'the timer running out of combat too': [{ [RISE]: (s) => s.replace(/if \(owner\.isInCombat\) \{\s*(chargeTimer \+= dt;[\s\S]*?\})\s*\} else \{\s*chargeTimer = 0;\s*\}/, '$1') }, 'Abyssal Rise'],
+  };
+  for (const [what, [rw, who]] of Object.entries(other)) {
+    const r = read(rw);
+    ok(`${what}: no bank, and the recast's line names ${who}'s unread Tide`, !r.sb && r.said.some((w) => /priced at ONE/.test(w) && w.includes(`${who}'s script adds`))
+      && !unread.test(r.text), JSON.stringify({ sb: r.sb ?? null, said: r.said }));
+  }
+  // The recast's loop changed, or written where this does not read it: no
+  // bank, and the ONE line names the recast's throws and what of them is not
+  // read - never the bank and its sentence gone in silence.
+  const loopNotRead = {
+    'two charges spent a turn': [{ [REC]: (s) => s.replace(/(consumeStatus\s*\(\s*owner\s*,\s*Skill\.Book_WaterOrbs_Orb_Charge)\s*,\s*1\s*\)/, '$1, 2)') }, 'spends it with `2`'],
+    'a second shot played a turn': [{ [REC]: (s) => s.replace(/(playStep\s*\(\s*Steps\.\w+\s*\)\s*;)/, '$1\n\t\t\t\t$1') }, 'a turn is 3 statements'],
+    'the turn written without a delay or a wait': [{ [REC]: (s) => s.replace(/delay\s*\([^{}]*?\(\)\s*->\s*\{([^{}]*)\}\s*\)\s*;/, '$1') }, 'not one `delay` or `wait`'],
+  };
+  for (const [what, [rw, detail]] of Object.entries(loopNotRead)) {
+    const r = read(rw);
+    ok(`${what}: no bank, and the recast's line names its throws as not read`, !r.sb
+      && r.said.some((w) => /priced at ONE/.test(w) && /the recast's throws .* are written in a shape this reader does not follow/.test(w) && w.includes(detail))
+      && !unread.test(r.text), JSON.stringify({ sb: r.sb ?? null, said: r.said }));
+  }
+  // A source the script no longer has: the bank goes on with the other, and
+  // no sentence prints a number it has not got.
+  const noTimer = read({ [RISE]: (s) => s.replace(/function onRegUpdate\(dt\) \{[\s\S]*?\n\}\n/, '') });
+  ok('a Rise with no timer: the finisher alone fills the Tide, and no sentence prints a number it has not got',
+    noTimer.sb?.every === null && noTimer.sb?.combo?.amount === base.sb.combo.amount && !unread.test(noTimer.text)
+      && noTimer.text.includes(`Tide is ${base.sb.combo.amount} with each Aquatic Embrace, to ${base.sb.tideCap}`),
+    noTimer.text.slice(0, 400));
+  // The charge the recast counts and spends, bound to a local first (the
+  // style Aquatic Embrace keeps its Orb in): the same row, the same bank -
+  // where it was no bank, and a line that called the local a game noun and
+  // the count one this fight does not keep.
+  const e0 = createEngine({ quiet: true });
+  const chargeRef = /getStatusCount\s*\(\s*owner\s*,\s*(Skill\.\w+)\s*\)/.exec(e0.cdb.byId('skill').get(REC).script)?.[1];
+  ok('premise: the recast counts its charge by the row\'s name', !!chargeRef && chargeRef === `Skill.${base.sb?.charge}`, chargeRef);
+  const aliased = read({ [REC]: (s) => `var Charge = ${chargeRef};\n` + s.split(chargeRef).join('Charge') });
+  ok('the recast\'s charge bound to a local: the bank reads the same, at the same dps, and names the charge by its row',
+    aliased.sb?.every === base.sb.every && aliased.sb?.combo?.amount === base.sb.combo.amount && aliased.sb?.charge === base.sb.charge
+      && Math.abs(aliased.dps - base.dps) < 1e-9 && !unread.test(aliased.text) && !/\bevery Charge\b/.test(aliased.text),
+    JSON.stringify({ sb: aliased.sb && { every: aliased.sb.every, charge: aliased.sb.charge }, dps: [aliased.dps, base.dps], said: aliased.said }));
+  // A part of the bank that is not read is named on the recast's line - never
+  // "a count this fight does not keep": it keeps it, from a whole read.
+  const EXP = 'Book_WaterOrbs_Skill2';
+  const retId = (e0.cdb.byId('skill').get(EXP)?.steps ?? []).find((x) => x.id && x.props?.status?.ref === base.sb?.charge)?.id;
+  ok('premise: Expulse hands the charge back with a step of its own', !!retId, String(retId));
+  const handBack = read({ [EXP]: (s) => s.replace(new RegExp(`playStep\\(\\s*Steps\\.${retId}\\b`), `handBack(Steps.${retId}`) });
+  ok('the hand-back written where the reader does not read it: no bank, and the recast\'s line names that step',
+    !handBack.sb && handBack.said.some((w) => /priced at ONE/.test(w) && w.includes(`does not play its ${retId} step`))
+      && !handBack.said.some((w) => /does not keep/.test(w)) && !unread.test(handBack.text), JSON.stringify({ sb: handBack.sb ?? null, said: handBack.said }));
+} catch (e) { crashed(e); }
+
+// The recast's spend or shot in a spelling the loop's reader does not take is
+// named by what it is, on the same ONE line: a recast that spends no status
+// through consumeStatus (`removeStatus`) lost the bank and the line both in
+// silence, the recast priced at one; a spend or a shot through a helper of the
+// script's own was said as "a turn is 2 statements, not one spend and one step
+// played", which the turn is; and the owner's own method with no count was
+// read as a spend of one, a default nothing read gives that method (the
+// script's own consumeStatus takes a count left out as one,
+// SkillScript.consumeStatus@7108 ops 0-1).
+group('Expulse\'s recast spending or throwing in a spelling not read names that spelling on the ONE line, never a bank or a silence');
+if (on) try {
+  const REC = 'Book_WaterOrbs_Skill2_Recast';
+  const read = (rw = {}) => {
+    const e = createEngine({ quiet: true });
+    for (const [id, f] of Object.entries(rw)) {
+      const r = e.cdb.byId('skill').get(id);
+      const after = f(r.script);
+      if (after === r.script) throw new Error(`fixture: the rewrite of ${id} did not apply`);
+      r.script = after;
+    }
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const ev = e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 });
+    const said = (rot.unmodelled ?? []).filter((u) => u.id === REC).map((u) => u.why);
+    return { sb: rot.sphereBank, said, text: [...said, ev.throughput.lines.find((x) => x.id === REC)?.why ?? ''].join(' | '), dps: ev.throughput.dps };
+  };
+  const unread = /\b(?:nulls?|NaN|undefined)\b/;
+  const base = read();
+  const SPEND = /consumeStatus\s*\(\s*owner\s*,\s*(Skill\.Book_WaterOrbs_Orb_Charge)\s*,\s*1\s*\)\s*;/;
+  const SHOT = /playStep\s*\(\s*Steps\.(\w+)\s*\)\s*;/;
+  ok('premise: the bank is built, and the recast spends its charge with consumeStatus on owner and plays one step a turn',
+    !!base.sb && SPEND.test(createEngine({ quiet: true }).cdb.byId('skill').get(REC)?.script ?? '')
+      && SHOT.test(createEngine({ quiet: true }).cdb.byId('skill').get(REC)?.script ?? ''), JSON.stringify(base.sb && { every: base.sb.every }));
+  // The function's form on another of the owner's names is the same spend.
+  {
+    const r = read({ [REC]: (s) => s.replace(SPEND, 'consumeStatus(ownerHero, $1, 1);') });
+    ok('the spend on ownerHero, the function\'s own form: the bank reads the same, at the same dps',
+      r.sb?.every === base.sb?.every && r.sb?.combo?.amount === base.sb?.combo?.amount && Math.abs(r.dps - base.dps) < 1e-9 && !unread.test(r.text),
+      JSON.stringify({ sb: r.sb && { every: r.sb.every }, dps: [r.dps, base.dps] }));
+  }
+  const named = {
+    'the spend written as removeStatus (no consumeStatus at all)': [{ [REC]: (s) => s.replace(SPEND, 'removeStatus(owner, $1, 1);') }, 'spends no status through `consumeStatus`'],
+    'the spend through a helper of the script\'s own': [{ [REC]: (s) => `${s.replace(SPEND, 'spendOne();')}\nfunction spendOne() {\n\tconsumeStatus(owner, Skill.Book_WaterOrbs_Orb_Charge, 1);\n}\n` }, '`spendOne()`, which this reader does not read as a spend'],
+    'the shot through a helper of the script\'s own': [{ [REC]: (s) => `${s.replace(SHOT, 'shootOne();')}\nfunction shootOne() {\n\tplayStep(Steps.Shoot);\n}\n` }, '`shootOne()`, which this reader does not read as a step played'],
+    'the spend through the owner\'s own method, with no count': [{ [REC]: (s) => s.replace(SPEND, 'owner.consumeStatus($1);') }, 'through the owner\'s own method with no count'],
+  };
+  for (const [what, [rw, detail]] of Object.entries(named)) {
+    const r = read(rw);
+    ok(`${what}: no bank, and the recast's ONE line names it - never "a turn is 2 statements"`, !r.sb
+      && r.said.some((w) => /priced at ONE/.test(w) && /the recast's throws .* are written in a shape this reader does not follow/.test(w) && w.includes(detail))
+      && !r.said.some((w) => /a turn is 2 statements/.test(w)) && !unread.test(r.text), JSON.stringify({ sb: r.sb ?? null, said: r.said }));
+  }
+} catch (e) { crashed(e); }
+
+// What the ONE line quotes of a turn is the script's own text: the reader
+// takes the recast with its whitespace gone and its one-line helpers written
+// in, and quoted that - `varshot=playStep(Steps.Shoot)` for `var shot =
+// playStep(Steps.Shoot)` - and said the spend by a bare id the script does not
+// write. The statement is quoted as written, its spacing collapsed, and the
+// spend said by the charge's name.
+group('a turn the recast\'s reader does not read is quoted as the script writes it, and what it spends said by the charge\'s name');
+if (on) try {
+  const e0 = createEngine({ quiet: true });
+  const REC = 'Book_WaterOrbs_Skill2_Recast';
+  const recSrc = String(e0.cdb.byId('skill').get(REC)?.script ?? '');
+  const SPEND = /consumeStatus\s*\(\s*owner\s*,\s*Skill\.(\w+)\s*,\s*1\s*\)\s*;/;
+  const SHOT = /playStep\s*\(\s*Steps\.(\w+)\s*\)\s*;/;
+  const chargeId = SPEND.exec(recSrc)?.[1] ?? null;
+  const charge = e0.cdb.byId('skill').get(chargeId)?.texts?.name ?? null;
+  const other = e0.cdb.lines('skill').find((r) => r.props?.status && r.id !== chargeId && r.texts?.name && !/::/.test(r.texts.name) && r.texts.name !== charge);
+  const read = (f) => {
+    const e = createEngine({ quiet: true });
+    const r = e.cdb.byId('skill').get(REC);
+    const after = f(r.script);
+    if (after === r.script) throw new Error('fixture: the rewrite did not apply');
+    r.script = after;
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    return { sb: rot.sphereBank ?? null, said: (rot.unmodelled ?? []).filter((u) => u.id === REC).map((u) => u.why) };
+  };
+  ok('premise: the recast spends a named charge with consumeStatus on owner and plays one step a turn, and another named status is in the data',
+    !!(chargeId && charge && !/::/.test(charge) && SHOT.test(recSrc) && other), JSON.stringify({ chargeId, charge, other: other?.id ?? null }));
+  const cases = {
+    'the shot kept in a local': [(s) => s.replace(SHOT, 'var shot = playStep(Steps.$1);'),
+      (shot) => `a turn spends ${charge} beside \`var shot = playStep(Steps.${shot})\`, which this reader does not read as a step played`],
+    'the spend through a helper handed two arguments': [(s) => `${s.replace(SPEND, 'spendOne(1, 2);')}\nfunction spendOne(a, b) {\n\tconsumeStatus(owner, Skill.${chargeId}, 1);\n}\n`,
+      () => 'a turn plays its step beside `spendOne(1, 2)`, which this reader does not read as a spend'],
+    'the spend with a count written with spaces': [(s) => s.replace(SPEND, `consumeStatus(owner, Skill.${chargeId}, 1 + 1);`),
+      () => 'a turn spends it with `1 + 1`, a count this reader does not take'],
+    'a spend of another status than the one it counts': [(s) => s.replace(SPEND, `consumeStatus(owner, Skill.${other?.id}, 1);`),
+      () => `a turn spends ${other?.texts?.name}, not ${charge}, the charge it counts`],
+  };
+  for (const [what, [rw, line]] of Object.entries(cases)) {
+    const r = read(rw);
+    const want = line(SHOT.exec(recSrc)?.[1]);
+    ok(`${what}: no bank, and the ONE line says "${want}" - the script's own text, never its stripped form or a bare id`,
+      !r.sb && r.said.some((w) => /priced at ONE/.test(w) && w.includes(want))
+        && !r.said.some((w) => w.includes(`\`${chargeId}\``) || /`[^`]*(?:\bvar[a-z]\w*=|\d[+*-]\d)[^`]*`/.test(w)),
+      JSON.stringify({ sb: !!r.sb, said: r.said }));
+  }
+} catch (e) { crashed(e); }
+
+// The sphere bank's shape is a parent that GATHERS another skill's objects:
+// it asks for them on the skill it gets, `owner.getSkill(Skill.X)?.
+// getSkillObjects()`, or on a local bound to it, as Expulse writes it. Any
+// getSkill of an object-laying skill was taken for one, so a recast whose
+// parent gets that skill for anything else was told it is "priced at ONE per"
+// its parent, which "gets them by pulling in what Abyssal Rise left on the
+// ground" - a gather its parent never makes.
+group('a sphere bank\'s gather is the parent asking for the objects of the skill it gets, and a getSkill for anything else says nothing of one');
+if (on) try {
+  const e0 = createEngine({ quiet: true });
+  const PAR = 'Book_WaterOrbs_Skill2';
+  const parSrc = String(e0.cdb.byId('skill').get(PAR)?.script ?? '');
+  const BIND = /var\s+(\w+)\s*=\s*owner\.getSkill\(\s*Skill\.(\w+)\s*\)\s*;\s*var\s+(\w+)\s*=\s*\1\?\.getSkillObjects\(\)/;
+  const bind = BIND.exec(parSrc);
+  const X = bind?.[2] ?? null;
+  const bankOf = (rw = {}) => {
+    const e = createEngine({ quiet: true });
+    for (const [id, f] of Object.entries(rw)) {
+      const r = e.cdb.byId('skill').get(id);
+      const after = f(r.script);
+      if (after === r.script) throw new Error(`fixture: the rewrite of ${id} did not apply`);
+      r.script = after;
+    }
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Book_WaterOrbs', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    return { sb: rot.sphereBank && { every: rot.sphereBank.every, combo: rot.sphereBank.combo?.amount ?? null }, dps: e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps };
+  };
+  const base = bankOf();
+  ok('premise: Expulse\'s parent gathers through a local bound to the skill it gets, and the bank is built', !!(bind && base.sb), JSON.stringify({ bind: bind?.[0] ?? null, sb: base.sb }));
+  // The same gather asked straight off the getSkill: the same bank.
+  {
+    const r = bind ? bankOf({ [PAR]: (s) => s.replace(BIND, `var $3 = owner.getSkill(Skill.${X})?.getSkillObjects()`) }) : null;
+    ok('Expulse\'s parent asking for the objects straight off the getSkill: the same bank, at the same dps',
+      !!r && JSON.stringify(r.sb) === JSON.stringify(base.sb) && Math.abs(r.dps - base.dps) < 1e-9, JSON.stringify({ r, base }));
+  }
+  // Every other parent of a follow-up that a main hand carries, given a
+  // getSkill of that same skill for something else: nothing said changes.
+  const parents = e0.cdb.lines('skill').filter((s) => (s.props?.subskills ?? []).length && s.id !== PAR);
+  let runs = 0;
+  for (const p of parents) {
+    const item = e0.cat.items.find((x) => x.moveSet && (x.skills ?? []).includes(p.id) && (x.slots ?? []).includes('Slot_Weapon1'));
+    const cls = item && e0.cat.classes.find((c) => e0.cat.usableBy(item, c.aptitude));
+    if (!item || !cls || !X) continue;
+    const subs = (p.props.subskills ?? []).map((x) => x.skill);
+    const saidOf = (script) => {
+      const e = createEngine({ quiet: true });
+      if (script != null) e.cdb.byId('skill').get(p.id).script = script;
+      const l = emptyLoadout(e.cat, cls.unit, 25);
+      l.gear.Slot_Weapon1 = { item: item.id, rarity: 'Legendary', stars: 5 };
+      e.plan.pruneSelection(l);
+      return (e.plan.resolve(l, 3).unmodelled ?? []).filter((u) => subs.includes(u.id)).map((u) => `[${u.kind}] ${u.why}`);
+    };
+    const shipped = saidOf(null);
+    const got = saidOf(`function onLearn() {\n\tvar w = owner.getSkill(Skill.${X});\n\tw.reduceCooldown(0);\n}\n${p.script}`);
+    runs++;
+    ok(`${p.texts?.name ?? p.id}: its parent getting ${X} for something else says what it said, nothing of a gather`,
+      JSON.stringify(got) === JSON.stringify(shipped) && !got.some((w) => /pulling in|ONE per/.test(w)), JSON.stringify({ got, shipped }));
+  }
+  ok('premise: three parents of a follow-up or more are carried by a main hand', runs >= 3, String(runs));
 } catch (e) { crashed(e); }
 
 // --- the recast is a press of its own ------------------------------------------
@@ -15104,6 +15912,78 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A NODE'S VARS ARE ITS VARS AT ITS POINTS. Kinetic Surge's chain-cast bracket
+// was read off the bare row - the first point's - and given the weapon rank,
+// where its tree-mates (Prodigious Mind, Nimble Fingers, Power Circuit) are
+// read at the node's points through varsOf. One point is what every build
+// kept holds, so nothing differed; a patch that gives it a second point the
+// way they have theirs (props.talent.maxPoints 2, a rankOverride from 2) was
+// priced and printed at the first point's 50%. The row given that shape in
+// memory before the engine reads it.
+group('a chain-cast bracket is the node\'s var at its points');
+if (on) try {
+  const KS = 'Mage_Talent_KineticSurge', CC = 'Mage_Talent_Chaincast';
+  const orig = Cdb.prototype.sheet;
+  let applied = false, ccApplied = false;
+  Cdb.prototype.sheet = function (name) {
+    const s = orig.call(this, name);
+    if (name === 'skill' && !this.__ks2) {
+      this.__ks2 = true;
+      const r = s.lines.find((l) => l.id === KS);
+      if (r) {
+        // the tree-mates' shape: two points, the second an override
+        r.props = { ...r.props, talent: { ...(r.props?.talent ?? {}), maxPoints: 2 }, rankOverride: [{ minRank: 2, vars: { damage: 2 * r.vars.damage } }] };
+        applied = true;
+      }
+      // ...and Chaincast the same: its second point one skill fewer a chain.
+      const c = s.lines.find((l) => l.id === CC);
+      if (c && c.vars?.var1 > 2) {
+        c.props = { ...c.props, talent: { ...(c.props?.talent ?? {}), maxPoints: 2 }, rankOverride: [{ minRank: 2, vars: { var1: c.vars.var1 - 1 } }] };
+        ccApplied = true;
+      }
+    }
+    return s;
+  };
+  let eng;
+  try { eng = createEngine({ quiet: true }); } finally { Cdb.prototype.sheet = orig; }
+  ok('premise: the row took the two-point shape, and its second point doubles the bracket',
+    applied && eng.combat.profile(KS, 2).vars.damage === 2 * eng.combat.profile(KS, 1).vars.damage, String(applied));
+  const target = eng.combat.foe('boss', 25);
+  const build = (pts) => {
+    const l = emptyLoadout(eng.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    l.talents = { Mage_Talent_Chaincast: 1, [KS]: pts };
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  ok('premise: the build holds two points', build(2).talents[KS] === 2, JSON.stringify(build(2).talents));
+  // The reader at the loadout's points, and the fight the engine hands it to.
+  const bracketAt = (pts) => {
+    const l = build(pts);
+    const bracket = eng.plan.empowermentsOf(eng.talents.runableSkillIds(l), { rank: 3, points: l.talents })
+      .map((x) => x.castBracket?.Physical).find((x) => x != null) ?? null;
+    return { dps: eng.evaluate(l, { target, rank: 3 }).throughput.dps, bracket };
+  };
+  const one = bracketAt(1), two = bracketAt(2);
+  ok('the bracket is the node\'s var at its points', one.bracket === eng.combat.profile(KS, 1).vars.damage && two.bracket === eng.combat.profile(KS, 2).vars.damage,
+    JSON.stringify({ one: one.bracket, two: two.bracket }));
+  ok('...and the fight pays the second point', two.dps > one.dps + 1e-6, `${one.dps} -> ${two.dps}`);
+  const want = `+${Math.round(eng.combat.profile(KS, 2).vars.damage * 100)}% Physical`;
+  ok('...and the table prints the second point\'s amount', eng.talents.readableValue(KS, 2).kind.startsWith(want), eng.talents.readableValue(KS, 2).kind);
+  // Chaincast's count: the fight's, and the table's, at the node's points.
+  const every = (pts) => eng.combat.profile(CC, pts).vars.var1;
+  ok('premise: Chaincast took the two-point shape, its second point one skill fewer a chain', ccApplied && every(2) === every(1) - 1,
+    JSON.stringify({ ccApplied, one: every(1), two: every(2) }));
+  const chainAt = (pts) => eng.plan.empowermentsOf([CC], { rank: 3, points: { [CC]: pts } }).map((x) => x.armEveryActiveCasts).find((x) => x != null) ?? null;
+  ok('the chain\'s count is the node\'s var at its points', chainAt(1) === every(1) && chainAt(2) === every(2), JSON.stringify({ one: chainAt(1), two: chainAt(2) }));
+  for (const pts of [1, 2]) {
+    const label = eng.plan.empowermentLabel(CC, 3, null, pts) ?? '';
+    const table = eng.talents.readableValue(CC, pts).kind ?? '';
+    ok(`...and at ${pts} point${pts > 1 ? 's' : ''} the table prints every ${every(pts)} skills`,
+      label.includes(`every ${every(pts)} skills`) && table.includes(`every ${every(pts)} skills`), JSON.stringify({ label, table }));
+  }
+} catch (e) { crashed(e); }
+
 // --- Chrono Reset, a press whose payload is the other cooldowns ------------------
 // "Fully regenerates your Spark and resets the cooldowns of all your Weapon
 // Skills": its onStart hands every weapon skill a charge back, its rune
@@ -15201,12 +16081,12 @@ if (on) try {
     !!ss && ss.share === row(ss.status).vars.var1 && ss.duration === row(ss.status).duration && ss.perStack === 1
       && ss.unmodifiable && ss.proxies && row(ss.mark)?.props?.status != null, JSON.stringify(ss && { share: ss.share, duration: ss.duration, mark: ss.mark }));
   ok('the gauge fills by the script\'s own literal toward its attribute\'s cap',
-    ss.gauge?.per > 0 && new RegExp(`gainSparkParticle\\(${ss.gauge.per}\\)`).test(row(ss.gauge.skill).script.replace(/\s+/g, ''))
+    ss?.gauge?.per > 0 && new RegExp(`gainSparkParticle\\(${ss.gauge.per}\\)`).test(row(ss.gauge.skill).script.replace(/\s+/g, ''))
       && ss.gauge.max === eng.cdb.byId('attribute').get(eng.cdb.byId('attribute').get('SparkParticle').maxAtb).defVal,
-    JSON.stringify(ss.gauge));
+    JSON.stringify(ss?.gauge));
   ok('...and the cube is the item whose use effect is the status, with its charges',
-    ss.cube?.item && (eng.cdb.byId('item').get(ss.cube.item).props.effects ?? []).some((e) => (e.status ?? []).some((x) => x.ref === ss.status))
-      && ss.cube.charges > 0, JSON.stringify(ss.cube));
+    ss?.cube?.item && (eng.cdb.byId('item').get(ss.cube.item).props.effects ?? []).some((e) => (e.status ?? []).some((x) => x.ref === ss.status))
+      && ss.cube.charges > 0, JSON.stringify(ss?.cube));
   // No class's own unit row hands the gauge's skill over: the merge takes a
   // parent's skills only for a unit that lists none of its own.
   {
@@ -15220,11 +16100,14 @@ if (on) try {
       /r(\d+) = r\d+\.skills[\s\S]{0,120}?\.length[\s\S]{0,120}?if r\d+ != r\d+ ->[\s\S]{0,160}?r\d+\.skills = r\d+/.test(merge));
     for (const cls of eng.cat.classes) {
       ok(`${cls.unit} lists skills of its own, and not the gauge's`,
-        (eng.cdb.byId('unit').get(cls.unit).skills ?? []).length > 0 && eng.plan.sparkSurgeOf({ class: cls.unit, level: 25 }).gauge.owned === false);
+        (eng.cdb.byId('unit').get(cls.unit).skills ?? []).length > 0 && eng.plan.sparkSurgeOf({ class: cls.unit, level: 25 })?.gauge?.owned === false);
     }
   }
+  // (The three blocks below price the bank this install reads. Where it reads
+  // none, the first check above has failed already and they have nothing to
+  // run on: they are not run, rather than crash the group.)
   // Default: nothing; asked: a line under the mark, Raw.
-  {
+  if (ss) {
     const l = emptyLoadout(eng.cat, 'Mage', 25);
     l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
     eng.plan.pruneSelection(l);
@@ -15241,7 +16124,7 @@ if (on) try {
   // second dealing 1, 200 s. The cube: 20 swings banked, 0.2 each. The
   // gauge: 10 a first hit to 100, nothing while the window stands, each
   // window paid at the first swing at or after its end - counted here.
-  {
+  if (ss) {
     const P = { id: 'Swing', name: 'Swing', cooldown: 0, occupancy: 1, charges: 1, isCombo: false, type: 'Attack', isFiller: true };
     const fightOf = (viaGauge, viaCube) => simulate({
       rotation: { active: [], filler: [{ prof: P, applies: { self: [], target: [] } }], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
@@ -15261,7 +16144,7 @@ if (on) try {
   // A press whose hits are all its throws' lands none of its own: each throw
   // is a fresh context and fills the gauge once, the press not at all. A
   // press every 2 s, three throws each, nothing else, 200 s - counted here.
-  {
+  if (ss) {
     const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type, ...extra });
     const r = simulate({
       rotation: {
@@ -15286,6 +16169,174 @@ if (on) try {
     const got = Number(/([\d.]+) off the gauge/.exec(r.lines.find((x) => x.id === ss.mark)?.why ?? '')?.[1]);
     ok('premise: a press counted with its throws would fill it at another pace', windowsOf(3) !== windowsOf(4), `${windowsOf(3)} / ${windowsOf(4)}`);
     ok('a thrown press fills the gauge once a throw, and not for itself', got === windowsOf(3), `${got} windows, ${windowsOf(3)} expected`);
+  }
+} catch (e) { crashed(e); }
+
+// A WINDOW BANKS EVERY DAMAGE INSTANCE OF YOURS BUT THE MARK'S OWN - a magic
+// counter's pops (Flame Bomb) and a register's volleys (Bladeleaf) among
+// them. The fight's running total of what it dealt, which a window banks its
+// share of, left those two out while the run's own total counted them: the
+// window paid on less than the fight dealt in it. A surge of the bank's shape
+// stated here (a 0.2 share, a point a stack), on schedules this test controls.
+group('a Spark Surge window banks what every source of the fight dealt in it, pops and volleys too');
+if (on) try {
+  const surgeOf = (duration) => ({ status: 'S', name: 'S', share: 0.2, duration, mark: 'Mark', perStack: 1, unmodifiable: true, proxies: true,
+    gauge: null, cube: { item: 'Cube', name: 'Cube', charges: 1, duration }, viaGauge: false, viaCube: true });
+  const paid = (r) => r.lines.find((x) => x.id === 'Mark')?.total.damage ?? 0;
+  // A Magic swing of 1 a second; a counter of 10 Magic hits pops for 100. A
+  // cube at the pull opens 20 s: 20 swings, and the pops of the 10th and 20th.
+  {
+    const Swing = { id: 'Swing', name: 'Swing', cooldown: 0, occupancy: 1, charges: 1, isCombo: false, type: 'Attack', isFiller: true };
+    const Pop = { id: 'Pop', name: 'Pop', cooldown: 0, occupancy: 0, charges: 1, isCombo: false, isFiller: false, type: 'Status', effects: [] };
+    const fightOf = (counter) => simulate({
+      rotation: { active: [], filler: [{ prof: Swing, applies: { self: [], target: [] } }], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: (p) => (p.id === 'Pop' ? { damage: 100, heal: 0, shield: 0, hits: 1 } : { damage: 1, heal: 0, shield: 0, hits: 1, hitsMagic: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 200,
+      magicCounters: counter ? [{ status: 'Pop', name: 'Pop', step: 'Pop', cap: 10, critExtra: false, feeders: [], host: 'H', prof: Pop, out: { damage: 100 } }] : [],
+      sparkSurge: surgeOf(20),
+    });
+    near('premise: without the counter a window banks its 20 swings', paid(fightOf(false)), 0.2 * 20, 1e-9);
+    near('a window banks the pops inside it too, by hand: 0.2 x (20 swings + 2 pops of 100)', paid(fightOf(true)), 0.2 * (20 + 2 * 100), 1e-9);
+  }
+  // Bladeleaf's shape (the register's hand fight below): a Signature every
+  // 5 s fires the two stacks the finishers laid since the last, from the
+  // press at 5 on. A 27 s window holds the presses at 5, 10, 15, 20 and 25 -
+  // ten projectiles - so a volley of 7 against one of 0 moves the payout by
+  // 0.2 x 70, by hand.
+  {
+    const P = (id, type, occ, extra = {}) => ({ id, name: id, cooldown: 0, occupancy: occ, charges: 1, isCombo: false, type, ...extra });
+    const vprof = P('Volley', null, 0, { isStatusTick: true });
+    const reg = { amount: 0.5, level: 'ctx', forcedCrit: false, status: 'Volley', from: 'Fin', armedBy: 'combo',
+      otherSpend: { by: 'signature', cap: 4, hits: [], prof: vprof, perArm: 1, perHit: 0, duration: 6, armerName: 'Fin' } };
+    const run = (volley) => simulate({
+      rotation: {
+        active: [{ prof: { ...P('Sig', 'SignatureSkill', 1), cooldown: 5 }, source: 't', applies: { self: [], target: [] } }],
+        filler: [{ prof: { ...P('Swing', 'Attack', 1), isFiller: true }, applies: { self: [], target: [] } },
+          { prof: { ...P('Fin', 'AttackCombo', 1), isFiller: true, isCombo: true }, applies: { self: [], target: [] } }],
+        triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, wsRiders: [reg],
+      },
+      cast: (prof) => ({ damage: prof.id === 'Volley' ? volley : 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 40, sparkSurge: surgeOf(27),
+    });
+    const seven = run(7);
+    ok('premise: the volleys are fired, two a press after the first', seven.lines.find((x) => x.id === 'Volley')?.hits === 14,
+      JSON.stringify(seven.lines.find((x) => x.id === 'Volley')?.why ?? null));
+    near('a window banks the volleys inside it too', paid(seven) - paid(run(0)), 0.2 * 10 * 7, 1e-9);
+  }
+} catch (e) { crashed(e); }
+
+// ASKED FOR, SPARK SURGE IS PRICED OR REFUSED - NEVER THE PLAIN NUMBER UNDER A
+// SENTENCE SAYING IT WAS PRICED. The bank's status was respelled (26790459
+// consumes the marks through forAllInstigatedStatuses, which the reader does
+// not follow), and where the reader
+// missed, both flags printed the plain sheet byte for byte while the audit
+// said they were priced. Each spelling on an engine of its own (the read is
+// cached per engine): the bank's row put in the spelling the reader reads,
+// then respelled away from it, one part at a time.
+group('Spark Surge asked for is priced or refused, never the plain number');
+if (on) try {
+  const lo = { class: 'Mage', level: 25 };
+  const STATUS = 'SparkSurge_Status';
+  const installed = createEngine({ quiet: true });
+  const read0 = installed.plan.sparkSurgeOf(lo);
+  // The command: priced where this install reads it, refused where it does not.
+  {
+    const cli = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'sheet', '--class', 'Mage', ...a],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' } });
+    const plain = cli();
+    ok('premise: the plain sheet runs', plain.status === 0, plain.stderr.slice(0, 240));
+    for (const flag of ['--spark-surge', '--spark-cube']) {
+      const asked = cli(flag);
+      ok(`${flag} is priced, or refused with what is not read - never the plain sheet`, read0
+        ? asked.status === 0 && asked.stdout !== plain.stdout
+        : asked.status !== 0 && /not read on this build/.test(asked.stderr) && asked.stdout !== plain.stdout,
+      `${asked.status}: ${asked.stderr.slice(0, 300)}`);
+    }
+    const entry = installed.audit.find((a) => /^Spark Surge, and the Spark Cube/.test(a.what));
+    ok('...and the audit says which, by this install\'s read',
+      !!entry && (read0 ? /priced when asked/.test(entry.what) : /NOT READ on this build/.test(entry.what) && /^NOT READ ON THIS BUILD/.test(entry.why)),
+      entry?.what);
+  }
+  // The row's own mark: the status its script adds with an amount and names
+  // again in its onStop.
+  const ONSTOP = /function\s+onStop\s*\([^)]*\)\s*\{[\s\S]*?\n\}/;
+  const markOf = (script) => [...script.matchAll(/addStatus\s*\(\s*[\w.]+\s*,\s*Skill\.(\w+)\s*,/g)].map((x) => x[1])
+    .find((id) => new RegExp(`Skill\\.${id}\\b`).test(ONSTOP.exec(script)?.[0] ?? ''));
+  const engineWith = (stop, { assume = {}, more = () => {} } = {}) => {
+    const e = createEngine({ quiet: true, assume });
+    const r = e.cdb.byId('skill').get(STATUS);
+    const mark = markOf(r.script);
+    r.script = r.script.replace(ONSTOP, `function onStop(ctx) {\n\t${stop(mark)}\n}`);
+    if (!r.script.includes(stop(mark))) throw new Error('the onStop rewrite did not take');
+    more(e);
+    return e;
+  };
+  const READ = (m) => `for (s in getInflictedStatuses(Skill.${m})) {\n\t\ts.consume();\n\t}`;
+  const base = engineWith(READ).plan.sparkSurgeOf(lo);
+  ok('premise: with its onStop the loop over getInflictedStatuses, the bank reads, with its gauge and its cube',
+    !!base && base.status === STATUS && !!base.gauge && !!base.cube, JSON.stringify(base && { status: base.status, gauge: !!base.gauge, cube: !!base.cube }));
+  ok('...and nothing asked of it is refused', engineWith(READ).plan.sparkSurgeRefusal(lo, { sparkSurge: true, sparkCube: true }) === null);
+  const l = emptyLoadout(installed.cat, 'Mage', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
+  installed.plan.pruneSelection(l);
+  const target = installed.combat.foe('boss', 25);
+  const plainDps = installed.evaluate(l, { target, rank: 3 }).throughput.dps;
+  for (const stop of [(m) => `owner.consumeEverySoon(Skill.${m});`, (m) => `target.forAllInstigatedStatuses(Skill.${m}, s -> s.consume());`]) {
+    const e = engineWith(stop);
+    ok(`an onStop spelled \`${stop('<mark>')}\` is not read as the bank`, e.plan.sparkSurgeOf(lo) === null);
+    for (const ask of [{ sparkSurge: true }, { sparkCube: true }]) {
+      const no = e.plan.sparkSurgeRefusal(lo, ask) ?? '';
+      ok(`...and ${Object.keys(ask)[0]} is refused, naming the row and the hook that did not read`,
+        /bank is not read on this build/.test(no) && no.includes(STATUS) && /onStop/.test(no), no);
+    }
+    const asked = engineWith(stop, { assume: { sparkCube: true } }).evaluate(l, { target, rank: 3 }).throughput;
+    const said = (asked.unmodelled ?? []).filter((u) => u.kind === 'asked, not read');
+    ok('...and an evaluation asked for it prices the plain number only beside that refusal',
+      said.length === 1 && /bank is not read on this build/.test(said[0].why) && Math.abs(asked.dps - plainDps) < 1e-9,
+      JSON.stringify({ said: said.map((u) => u.why), dps: [asked.dps, plainDps] }));
+  }
+  // The gauge not read: --spark-surge is refused, the cube alone still priced.
+  const noGauge = engineWith(READ, { more: (e) => {
+    const g = e.cdb.byId('skill').get(base.gauge.skill);
+    g.script = g.script.replace(/gainSparkParticle\s*\(\s*\d+(?:\.\d+)?\s*\)/g, 'gainSparkParticle(vars.var1)');
+  } });
+  ok('the gauge not read: --spark-surge is refused, beside the cube or alone',
+    /gauge .*not read on this build/.test(noGauge.plan.sparkSurgeRefusal(lo, { sparkSurge: true, sparkCube: true }) ?? '')
+      && /gauge .*not read on this build/.test(noGauge.plan.sparkSurgeRefusal(lo, { sparkSurge: true }) ?? ''));
+  ok('...and --spark-cube alone is still priced', noGauge.plan.sparkSurgeRefusal(lo, { sparkCube: true }) === null);
+  // No item whose use is the status: there is no cube to use.
+  const noCube = engineWith(READ, { more: (e) => {
+    for (const it of e.cdb.lines('item')) for (const fx of it.props?.effects ?? []) if (fx.status) fx.status = fx.status.filter((x) => x.ref !== STATUS);
+  } });
+  ok('no item uses the status: --spark-cube is refused, --spark-surge still priced',
+    /no Spark Cube/.test(noCube.plan.sparkSurgeRefusal(lo, { sparkCube: true }) ?? '') && noCube.plan.sparkSurgeRefusal(lo, { sparkSurge: true }) === null);
+  // ...and the audit says the same, flag by flag: the one refused, for the
+  // part not read, and the one still priced - not both refused and the bank
+  // unread for one part missing.
+  const entryOf = (e) => e.audit.find((a) => /^Spark Surge, and the Spark Cube/.test(a.what));
+  const ng = entryOf(noGauge), nc = entryOf(noCube);
+  ok('the audit, the gauge not read: --spark-surge refused, --spark-cube priced, the bank read',
+    !!ng && /gauge is NOT READ/.test(ng.what) && /--spark-surge is refused/.test(ng.what) && /--spark-cube is priced when asked/.test(ng.what)
+      && /bank is read/.test(ng.what) && /^NOT READ ON THIS BUILD: --spark-surge: /.test(ng.why) && !/--spark-cube: /.test(ng.why), JSON.stringify(ng && { what: ng.what, why: ng.why.slice(0, 300) }));
+  ok('the audit, no cube: --spark-cube refused, --spark-surge priced, the bank read',
+    !!nc && /no Spark Cube/.test(nc.what) && /--spark-cube is refused/.test(nc.what) && /--spark-surge is priced when asked/.test(nc.what)
+      && /bank is read/.test(nc.what) && /^NOT READ ON THIS BUILD: --spark-cube: /.test(nc.why) && !/--spark-surge: /.test(nc.why), JSON.stringify(nc && { what: nc.what, why: nc.why.slice(0, 300) }));
+  const full = entryOf(engineWith(READ));
+  ok('...and with everything read, the entry says both are priced when asked', !!full && /are priced when asked/.test(full.what) && !/NOT READ/.test(full.why),
+    full?.what);
+} catch (e) { crashed(e); }
+
+// THE HELP SAYS EACH SPARK SURGE FLAG IS REFUSED WHERE IT IS NOT READ. Both
+// flags exit with the part not read on an install that does not read the bank
+// (the group above), and the help described them only as played or used.
+group('the help says --spark-surge and --spark-cube are refused, naming the part not read, where the install does not read it');
+if (on) try {
+  const help = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), '--help'],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' } }).stdout ?? '';
+  for (const flag of ['--spark-surge', '--spark-cube']) {
+    const para = new RegExp(`\\n  ${flag}\\b[^\\n]*(?:\\n {4,}[^\\n]*)*`).exec(help)?.[0] ?? '';
+    ok(`${flag}'s help says it is refused, naming the part not read, where the install does not read it`,
+      /\bRefused\b/.test(para) && /\bnot read\b/.test(para) && /\bbank\b/.test(para), para || help.slice(0, 200));
   }
 } catch (e) { crashed(e); }
 
@@ -31172,6 +32223,105 @@ if (on) try {
     JSON.stringify(os ? { perArm: os.perArm, perHit: os.perHit, duration: os.duration } : null));
 } catch (e) { crashed(e); }
 
+// A PATCH THAT RESPELLS THE ARMER AND KEEPS ITS RULE READS THE SAME REGISTER.
+// The reader took the FIRST `addStatus(owner, X)` by its literal id, vetoed it
+// on any `rank >= N` written above it anywhere in the text, and read the extra
+// roll in one order only - so Bladeleaf bound to a local (the way Aquatic
+// Embrace binds its Orb and Void Fangs its Counter), onHit declared above
+// onFirstHit, and the rank and the roll swapped or nested each dropped the
+// +50% register and the volley, or the volley's roll, with no line saying so;
+// and a rank test in ANOTHER hook armed Demonic Bite's register a rank early.
+// Both arms laid through the owner's own method, or on `ownerHero`, did the
+// same. A rule that did change is read as changed, and an arm laid where the
+// reader does not look is said. Each spelling on an engine of its own, read
+// at ranks 1 and 3.
+group('a register is read through any spelling of its armer: a local, the hooks in either order, the roll in either order or nested');
+if (on) try {
+  const RS = 'DS_Bladeleaf_Combo', BL = 'DS_Bladeleaf_Combo_Status';
+  const holderOf = (e, id) => e.cat.items.find((i) => (i.skills ?? []).includes(id));
+  const readAt = (armer, status, cls, edit, priced = false) => {
+    const e2 = createEngine({ quiet: true });
+    const r2 = e2.cdb.byId('skill').get(armer);
+    const before = r2.script;
+    r2.script = edit(before);
+    const at = {};
+    let said = null;
+    for (const rank of [1, 2, 3]) {
+      const l2 = emptyLoadout(e2.cat, cls, 25);
+      l2.gear.Slot_Weapon1 = { item: holderOf(e2, armer).id, rarity: 'Legendary', stars: 5 };
+      e2.plan.pruneSelection(l2);
+      const w = (e2.plan.resolve(l2, rank).wsRiders ?? []).find((x) => x.status === status);
+      at[rank] = w ? JSON.stringify({ amount: w.amount, armedBy: w.armedBy, life: w.life ?? null, cap: w.otherSpend?.cap ?? null,
+        perArm: w.otherSpend?.perArm ?? null, perHit: w.otherSpend?.perHit ?? null, counted: !!w.otherSpend?.prof }) : null;
+      if (priced && rank === 3) said = (e2.evaluate(l2, { target: e2.combat.foe('boss', 25), rank }).throughput.unmodelled ?? []).find((u) => u.id === status)?.why ?? null;
+    }
+    return { applied: r2.script !== before, at, said };
+  };
+  const blade = (edit, priced) => readAt(RS, BL, 'Mage', edit, priced);
+  const asIs = blade((s) => s);
+  ok('premise: as written, the register at ranks 1 and 3, its count read at both, the roll at 3', !!asIs.at[1] && !!asIs.at[3]
+    && JSON.parse(asIs.at[1]).counted && JSON.parse(asIs.at[3]).perHit > 0, JSON.stringify(asIs.at));
+  const ROLL = /rank\s*>=\s*3\s*&&\s*checkProba\s*\(\s*vars\.chance\s*\)/;
+  ok('premise: the shipped roll is written `rank >= 3 && checkProba(vars.chance)`', ROLL.test(createEngine({ quiet: true }).cdb.byId('skill').get(RS).script));
+  const ARM = new RegExp(`addStatus\\s*\\(\\s*owner\\s*,\\s*Skill\\.${BL}\\s*\\)`, 'g');
+  ok('premise: both arms are written `addStatus(owner, Skill.<status>)`',
+    (createEngine({ quiet: true }).cdb.byId('skill').get(RS).script.match(ARM) ?? []).length === 2);
+  const swapHooks = (first, second) => (s) => {
+    const a = new RegExp(`function\\s+${first}\\b[\\s\\S]*?\\n\\}`).exec(s)?.[0], b = new RegExp(`function\\s+${second}\\b[\\s\\S]*?\\n\\}`).exec(s)?.[0];
+    return a && b && s.indexOf(a) < s.indexOf(b) ? s.replace(a, '\u0000').replace(b, a).replace('\u0000', b) : s;
+  };
+  const respellings = {
+    'the status bound to a local': (s) => `var Leaf = Skill.${BL};\n\n${s.split(`Skill.${BL}`).join('Leaf')}`,
+    'onHit declared above onFirstHit': swapHooks('onFirstHit', 'onHit'),
+    'the roll written before the rank': (s) => s.replace(ROLL, 'checkProba(vars.chance) && rank >= 3'),
+    'the rank and the roll nested': (s) => s.replace(/if\s*\(\s*rank\s*>=\s*3\s*&&\s*checkProba\s*\(\s*vars\.chance\s*\)\s*\)\s*\{([^{}]*)\}/,
+      'if (rank >= 3) {\n\t\tif (checkProba(vars.chance)) {$1}\n\t}'),
+    // (The owner by another of its names, or the call its own method - the
+    // spellings the game's scripts lay their statuses in.)
+    'both arms through the owner\'s own method': (s) => s.replace(ARM, `owner.addStatus(Skill.${BL})`),
+    'both arms on ownerHero': (s) => s.replace(ARM, `addStatus(ownerHero, Skill.${BL})`),
+  };
+  for (const [how, edit] of Object.entries(respellings)) {
+    const r = blade(edit);
+    ok(`${how}: the same register and count at every rank`, r.applied && [1, 2, 3].every((k) => r.at[k] === asIs.at[k]),
+      JSON.stringify({ applied: r.applied, at: r.at, asIs: asIs.at }));
+  }
+  // A rule that DID change is read as changed: a roll that also asks for a
+  // critical hit is a condition this reader does not price - the count is
+  // refused and named, not priced as nothing more a hit in silence; an early
+  // return below rank 2 in front of the arming call gates it.
+  const crit = blade((s) => s.replace(ROLL, 'rank >= 3 && hit.critical && checkProba(vars.chance)'), true);
+  ok('a roll behind a condition the reader does not price: the count refused, and named', crit.applied
+    && JSON.parse(crit.at[3] ?? 'null')?.counted === false && /does not read here/.test(crit.said ?? ''), JSON.stringify(crit));
+  const gated = blade((s) => s.replace(/(function\s+onFirstHit\s*\([^)]*\)\s*\{)/, '$1\n\tif (rank < 2) return;'));
+  ok('an early return below rank 2 in front of the arming call: no register at rank 1, one at rank 3', gated.applied
+    && gated.at[1] === null && !!gated.at[3], JSON.stringify(gated.at));
+  // A register laid where this reader does not look - both arms on a local
+  // the script binds to the owner - is said by the status it names, never
+  // dropped from the fight in silence; one arm of the count laid that way,
+  // or a third arm in another hook, refuses the count by name.
+  const local = blade((s) => s.replace(/(function\s+(?:onFirstHit|onHit)\s*\([^)]*\)\s*\{)/g, '$1\n\tvar me = owner;').replace(ARM, `addStatus(me, Skill.${BL})`), true);
+  ok('both arms on a local bound to the owner: no register armed, and the status named as one not read', local.applied
+    && [1, 2, 3].every((k) => local.at[k] === null) && /a call this reader does not read as one on you/.test(local.said ?? ''), JSON.stringify(local));
+  const hitLocal = blade((s) => s.replace(/(function\s+onHit\s*\([^)]*\)\s*\{)([\s\S]*?)addStatus\s*\(\s*owner\s*,/, '$1\n\tvar me = owner;$2addStatus(me,'), true);
+  ok('the roll\'s arm alone on a local: the register armed, its count refused, and named', hitLocal.applied
+    && JSON.parse(hitLocal.at[3] ?? 'null')?.counted === false && /does not read here/.test(hitLocal.said ?? ''), JSON.stringify(hitLocal));
+  const third = blade((s) => `${s}\nfunction onDamage(dmg) {\n\taddStatus(owner, Skill.${BL});\n}\n`, true);
+  ok('a third arm in another hook: the register armed, its count refused, and named', third.applied
+    && JSON.parse(third.at[3] ?? 'null')?.counted === false && /does not read here/.test(third.said ?? ''), JSON.stringify(third));
+  // A rank test in another hook gates nothing here: Demonic Bite's register
+  // is armed from rank 3, whatever hook is declared first.
+  const DB = 'Daggers_Demondash_Combo';
+  const dbRow = createEngine({ quiet: true }).cdb.byId('skill').get(DB);
+  const dbStatus = /addStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)/.exec(dbRow?.script ?? '')?.[1];
+  if (dbRow && dbStatus && /function\s+onDamageEval\b/.test(dbRow.script) && /function\s+onHit\b/.test(dbRow.script)) {
+    const shipped = readAt(DB, dbStatus, 'Rogue', (s) => s);
+    const moved = readAt(DB, dbStatus, 'Rogue', swapHooks('onHit', 'onDamageEval'));
+    ok('Demonic Bite with its hooks the other way round arms its register at the ranks it did', moved.applied
+      && [1, 2, 3].every((k) => moved.at[k] === shipped.at[k]), JSON.stringify({ shipped: shipped.at, moved: moved.at }));
+  }
+} catch (e) { crashed(e); }
+
 // --- a summon's hit reaches its owner through the proxy hooks ----------------
 // Build 25782799 split "damage I deal" in two. BaseSkill.evalDamage@6124 ops
 // 9-13 test `instigator != instigator.resolveProxy()`; for such a hit ops
@@ -32873,13 +34023,15 @@ if (on) try {
   const { cat, plan } = eng;
   const strip = (src) => String(src ?? '').replace(/\/\/[^\n]*/g, '');
   // The test's own reading: a variable declared outside every function,
-  // compared with a skill's kind in a guard and set to it after the play.
+  // compared with a skill's kind in a guard (either way round) and set to it
+  // beside the play (before it or after it - the play does not read it).
   const shaped = eng.cdb.lines('skill').map((s) => {
     const body = strip(s.script);
     const top = body.replace(/function\s+\w+\s*\([^)]*\)\s*\{[\s\S]*?\n\}/g, '');
     for (const v of [...top.matchAll(/\bvar\s+(\w+)\s*=/g)].map((m) => m[1])) {
-      const m = new RegExp(`\\b${v}\\s*!=\\s*(\\w+)\\.kind\\b[^{}]*\\)\\s*\\{\\s*playStep\\s*\\(\\s*Steps\\.(\\w+)[^;]*;\\s*${v}\\s*=\\s*\\1\\.kind`).exec(body);
-      if (m) return { s, step: m[2], firstHit: /isFirstHit/.test(body.slice(0, m.index + m[0].length)) };
+      const m = new RegExp(`(?:\\b${v}\\s*!=\\s*(\\w+)\\.kind\\b|\\b(\\w+)\\.kind\\s*!=\\s*${v}\\b)[^{}]*\\)\\s*\\{\\s*`
+        + `(?:playStep\\s*\\(\\s*Steps\\.(\\w+)[^;]*;\\s*${v}\\s*=\\s*(\\w+)\\.kind|${v}\\s*=\\s*(\\w+)\\.kind\\s*;\\s*playStep\\s*\\(\\s*Steps\\.(\\w+))`).exec(body);
+      if (m && (m[4] ?? m[5]) === (m[1] ?? m[2])) return { s, step: m[3] ?? m[6], firstHit: /isFirstHit/.test(body.slice(0, m.index + m[0].length)) };
     }
     return null;
   }).filter(Boolean);
@@ -32924,6 +34076,634 @@ if (on) try {
       && /MEASURED/.test(entry.why) && /LEFT OUT/.test(entry.why) && entry.why.includes(`its ${step} step`)
       && /not explained by the rows/.test(entry.why) && /MAIN hand/.test(entry.why) && /not measured/.test(entry.why),
       (entry?.why ?? '').slice(0, 200));
+  }
+} catch (e) { crashed(e); }
+
+// THE SAME RULE SPELLED ANOTHER WAY IS ONE LINE, PRICED ONCE. Going With the
+// Flow's guard hands the hitting skill to a helper (`isSkillCompatible(s)`):
+// written out in the guard, the step reader saw an event at the same site and
+// priced the step a second time beside the memory's line, blind to the memory
+// (a Clawdius build +9%); the play and the memory written the other way
+// round, or the comparison turned round, read as no memory at all ("no
+// trigger rate can be derived from the data", -11%). Each spelling, built
+// from the row's own script, on an engine of its own: one line, the as-shipped
+// line's plays and damage, nothing refused. And a memory the reader does not
+// follow is refused by the step reader, not priced as if it were not there.
+group('a step played for a skill different from the last one is one line in any spelling of its rule, priced once');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat, plan } = eng;
+  const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id));
+  ok('premise: a row of the sheet has the shape', read.length >= 1, read.map((s) => s.id).join(', '));
+  for (const s of read) {
+    const name = s.texts?.name ?? s.id;
+    const m = plan.lastFiredOf(s.id);
+    const step = m.step;
+    const item = cat.items.find((x) => x.moveSet && (x.skills ?? []).includes(s.id) && (x.slots ?? []).includes('Slot_Weapon1'));
+    const cls = item && cat.classes.find((c) => cat.usableBy(item, c.aptitude));
+    ok(`${name}: a main hand carries it`, !!item && !!cls, `${item?.id} ${cls?.unit}`);
+    if (!item || !cls) continue;
+    const fightOf = (script) => {
+      const e2 = createEngine({ quiet: true });
+      if (script != null) e2.cdb.byId('skill').get(s.id).script = script;
+      const l2 = emptyLoadout(e2.cat, cls.unit, 25);
+      l2.gear.Slot_Weapon1 = { item: item.id, rarity: 'Legendary', stars: 5 };
+      e2.plan.pruneSelection(l2);
+      const t2 = e2.evaluate(l2, { target: e2.combat.foe('dummy', 25), rank: 3 }).throughput;
+      return {
+        read: e2.plan.lastFiredOf(s.id),
+        lines: t2.lines.filter((x) => String(x.id) === `${s.id}#${step}`).map((x) => ({ hits: x.hits, damage: x.total.damage })),
+        told: (t2.unmodelled ?? []).filter((u) => u.id === s.id || u.id === `${s.id}#${step}`).map((u) => `[${u.kind}] ${u.why}`),
+      };
+    };
+    const shipped = fightOf(null);
+    ok(`${name}: as shipped, ONE line - no other reader prices the same step beside it`, shipped.lines.length === 1 && shipped.told.length === 0,
+      JSON.stringify(shipped));
+    // The spellings, from the row's own text.
+    const src = String(s.script);
+    const fwd = new RegExp(`\\b${m.memory}\\s*!=\\s*(\\w+)\\.kind\\b`).exec(src);
+    const rev = new RegExp(`\\b(\\w+)\\.kind\\s*!=\\s*${m.memory}\\b`).exec(src);
+    const who = (fwd ?? rev)?.[1] ?? null;
+    const P = `playStep\\s*\\(\\s*Steps\\.${step}\\b[^;]*;`, A = `${m.memory}\\s*=\\s*${who}\\.kind\\s*;`;
+    const site = who && (new RegExp(`(${P})(\\s*)(${A})`).exec(src) ?? new RegExp(`(${A})(\\s*)(${P})`).exec(src));
+    const call = who && site && new RegExp(`\\b([a-z]\\w*)\\s*\\(\\s*${who}\\s*\\)`).exec(src.slice((fwd ?? rev).index, site.index));
+    const said = [m.events.includes('a weapon skill') ? `${who}.isWeaponSkill()` : null,
+      m.events.includes('a finisher') ? `${who}.isFinalAttack()` : null].filter(Boolean).join(' || ');
+    const inline = (t) => (call ? t.replace(call[0], `!${who}.isPassive() && (${said})`) : null);
+    const swap = (t) => (site ? t.replace(site[0], `${site[3]}${site[2]}${site[1]}`) : null);
+    const turn = (t) => (fwd ? t.replace(fwd[0], `${who}.kind != ${m.memory}`) : rev ? t.replace(rev[0], `${m.memory} != ${who}.kind`) : null);
+    // ...the `!=` as an `==` under a `!`, and the guard as a way out of the
+    // hook in front of the play (each term turned round, joined by `||`):
+    // the same rule. Read through `!=` alone, both priced the step blind to
+    // the memory, or not at all, in silence.
+    const notEq = (t) => (fwd ? t.replace(fwd[0], `!(${m.memory} == ${who}.kind)`) : rev ? t.replace(rev[0], `!(${who}.kind == ${m.memory})`) : null);
+    const negate = (term) => {
+      const t = term.trim(), ne = /^([\w.]+)\s*!=\s*([\w.]+)$/.exec(t);
+      return ne ? `${ne[1]} == ${ne[2]}` : t.startsWith('!') ? t.slice(1).trim() : `!${t}`;
+    };
+    const topAnd = (text) => {
+      const out = [];
+      let d = 0, from = 0;
+      for (let i = 0; i < text.length; i++) {
+        if (text[i] === '(') d++;
+        else if (text[i] === ')') d--;
+        else if (d === 0 && text.startsWith('&&', i)) { out.push(text.slice(from, i)); from = i + 2; i++; }
+      }
+      return [...out, text.slice(from)];
+    };
+    const exitOf = (t) => {
+      const block = who && new RegExp(`if\\s*\\(([^{}]*?)\\)\\s*\\{\\s*((?:${P}\\s*${A})|(?:${A}\\s*${P}))\\s*\\}`).exec(t);
+      return block ? t.replace(block[0], `if (${topAnd(block[1]).map(negate).join(' || ')}) return;\n\t${block[2]}`) : null;
+    };
+    const spellings = {
+      'the helper the guard calls written out in the guard': inline(src),
+      'the play and the memory the other way round': swap(src),
+      'the comparison turned round': turn(src),
+      'all three at once': call && site && (fwd ?? rev) ? turn(inline(swap(src))) : null,
+      'the comparison an == under a !': notEq(src),
+      'the guard a way out of the hook in front of the play': exitOf(src),
+      'that way out with the helper written out in it': exitOf(inline(src) ?? ''),
+    };
+    for (const [how, script] of Object.entries(spellings)) {
+      const got = script && script !== src ? fightOf(script) : null;
+      ok(`${name}: ${how} is the same rule - one line, the same plays and damage, nothing refused`,
+        !!got && got.read?.step === step && got.lines.length === 1 && got.told.length === 0 && shipped.lines.length === 1
+          && Math.abs(got.lines[0].hits - shipped.lines[0].hits) < 1e-9 && Math.abs(got.lines[0].damage - shipped.lines[0].damage) < 1e-6,
+        JSON.stringify(got ?? 'the spelling could not be written from this script'));
+    }
+    // A memory set where the reader does not read it (here: the hitting
+    // skill's kind kept through a helper): the step reader refuses it - no
+    // line priced blind to the memory - and says why.
+    if (site && call) {
+      const hidden = fightOf(inline(src.replace(site[0], `${site[1]}${site[2]}remember(${who});`)) + `\nfunction remember(x) {\n\t${m.memory} = x.kind;\n}\n`);
+      ok(`${name}: a memory the reader does not follow is refused by the step reader, not priced as if it were not there`,
+        !hidden.read && hidden.lines.length === 0 && hidden.told.some((w) => /a memory the script sets as it goes/.test(w)),
+        JSON.stringify(hidden));
+    }
+    // A guard that asks for the SAME kind as the memory (`==`, and the play
+    // inside the `if`) is another rule, and a memory all the same: refused by
+    // name, not priced blind to it.
+    if (fwd ?? rev) {
+      const sameKind = fightOf(fwd ? src.replace(fwd[0], `${m.memory} == ${who}.kind`) : src.replace(rev[0], `${who}.kind == ${m.memory}`));
+      ok(`${name}: a guard that asks for the same kind as the memory is refused by the step reader, not priced as if it were not there`,
+        !sameKind.read && sameKind.lines.length === 0 && sameKind.told.some((w) => /a memory the script sets as it goes/.test(w)),
+        JSON.stringify(sameKind));
+    }
+  }
+} catch (e) { crashed(e); }
+
+// The same rule is read off EVERY condition over the play - nested `if`s, a
+// way out in front of a block - and a rewrite that CHANGES it (the step on
+// every hit but the first, on every skill but the helper's, a test of the
+// hitting skill under a `!`) is said by the term, never priced as the shipped
+// rule. A way out's alternatives turned round used to read `!(dmg.isFirstHit)`
+// as the first hit, and a block's guard taken as a span of text reached back
+// across a `;` into a way out in front of it: the changed rule priced as the
+// old one, with nothing said. So was a roll or a critical hit added to the
+// guard or to its helper, and a rank test was skipped at a rank it fails;
+// the hitting skill by its path, or the difference asked of a helper, read
+// as no rule at all.
+group('a step played for a skill different from the last one is read off every condition over its play, and a changed rule is said, never priced as the shipped one');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat, plan } = eng;
+  const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id));
+  ok('premise: a row of the sheet has the shape', read.length >= 1, read.map((s) => s.id).join(', '));
+  for (const s of read) {
+    const name = s.texts?.name ?? s.id;
+    const m = plan.lastFiredOf(s.id);
+    const step = m.step;
+    const item = cat.items.find((x) => x.moveSet && (x.skills ?? []).includes(s.id) && (x.slots ?? []).includes('Slot_Weapon1'));
+    const cls = item && cat.classes.find((c) => cat.usableBy(item, c.aptitude));
+    if (!item || !cls) { ok(`${name}: a main hand carries it`, false, `${item?.id} ${cls?.unit}`); continue; }
+    const fightOf = (script, rank = 3) => {
+      const e2 = createEngine({ quiet: true });
+      if (script != null) e2.cdb.byId('skill').get(s.id).script = script;
+      const l2 = emptyLoadout(e2.cat, cls.unit, 25);
+      l2.gear.Slot_Weapon1 = { item: item.id, rarity: 'Legendary', stars: 5 };
+      e2.plan.pruneSelection(l2);
+      const t2 = e2.evaluate(l2, { target: e2.combat.foe('dummy', 25), rank }).throughput;
+      return {
+        read: e2.plan.lastFiredOf(s.id),
+        lines: t2.lines.filter((x) => String(x.id) === `${s.id}#${step}`).map((x) => ({ hits: x.hits, damage: x.total.damage })),
+        told: (t2.unmodelled ?? []).filter((u) => u.id === s.id || u.id === `${s.id}#${step}`).map((u) => `[${u.kind}] ${u.why}`),
+      };
+    };
+    const shipped = fightOf(null);
+    // The shipped block, its guard's terms and its helper, from the row's own
+    // text.
+    const src = String(s.script);
+    const cmp = new RegExp(`\\b${m.memory}\\s*!=\\s*(\\w+)\\.kind\\b|\\b(\\w+)\\.kind\\s*!=\\s*${m.memory}\\b`).exec(src);
+    const who = cmp ? (cmp[1] ?? cmp[2]) : null;
+    const P = `playStep\\s*\\(\\s*Steps\\.${step}\\b[^;]*;`, A = `${m.memory}\\s*=\\s*${who}\\.kind\\s*;`;
+    const block = who && new RegExp(`if\\s*\\(([^{};]*?)\\)\\s*\\{\\s*((?:${P}\\s*${A})|(?:${A}\\s*${P}))\\s*\\}`).exec(src);
+    const topAnd = (text) => {
+      const out = [];
+      let d = 0, from = 0;
+      for (let i = 0; i < text.length; i++) {
+        if (text[i] === '(') d++;
+        else if (text[i] === ')') d--;
+        else if (d === 0 && text.startsWith('&&', i)) { out.push(text.slice(from, i).trim()); from = i + 2; i++; }
+      }
+      return [...out, text.slice(from).trim()];
+    };
+    const terms = block ? topAnd(block[1]) : [];
+    const fh = terms.find((t) => /^\w+\.isFirstHit$/.test(t)) ?? null;
+    const call = terms.find((t) => /^[a-z]\w*\s*\(\s*\w+\s*\)$/.test(t)) ?? null;
+    const helper = call && /^([a-z]\w*)/.exec(call)[1];
+    const ret = helper && new RegExp(`(function\\s+${helper}\\s*\\([^)]*\\)\\s*\\{[^}]*?\\breturn\\s+)([^;]*\\bis\\w+\\s*\\([^;]*);`).exec(src);
+    ok(`${name}: premise - the shipped play sits in one block whose guard asks for the first hit and hands the skill to a helper that returns its events`,
+      !!(block && fh && call && ret), JSON.stringify({ block: block?.[1], fh, call, ret: ret?.[2] }));
+    if (!(block && fh && call && ret)) continue;
+    const negate = (t) => { const ne = /^([\w.]+)\s*!=\s*([\w.]+)$/.exec(t); return ne ? `${ne[1]} == ${ne[2]}` : t.startsWith('!') ? t.slice(1).trim() : `!${t}`; };
+    const exit = (alts) => src.replace(block[0], `if (${alts.join(' || ')}) return;\n\t${block[2]}`);
+    const inBlock = (ts) => src.replace(block[0], `if (${ts.join(' && ')}) {\n\t\t${block[2]}\n\t}`);
+    const rest = terms.filter((t) => t !== fh);
+    // (The hitting skill's path, where the hook binds it to a local - `var s =
+    // dmg.skill;` - and the hit itself, the first hit's own receiver.)
+    const path = new RegExp(`\\bvar\\s+${who}\\s*=\\s*([\\w.]+)\\s*;`).exec(src)?.[1] ?? null;
+    const hit = fh.split('.')[0];
+    // Spellings that keep the rule: priced exactly as shipped, nothing said.
+    const kept = {
+      'the first hit an if of its own around the block (nested ifs)': src.replace(block[0], `if (${fh}) {\n\t\tif (${rest.join(' && ')}) {\n\t\t\t${block[2]}\n\t\t}\n\t}`),
+      'a way out on any hit but the first, in front of the block': src.replace(block[0], `if (!${fh}) return;\n\tif (${rest.join(' && ')}) {\n\t\t${block[2]}\n\t}`),
+      'the whole guard a way out, the first hit turned round in it': exit(terms.map(negate)),
+      // (The hitting skill by its path where it is compared and remembered,
+      // and the difference asked of a helper the guard hands it to: read in
+      // one name and in the guard alone, both lost the line to "no trigger
+      // rate can be derived from the data".)
+      'the hitting skill read off the hit where it is compared and remembered': path
+        ? src.replace(cmp[0], cmp[0].replace(`${who}.kind`, `${path}.kind`)).replace(new RegExp(A), `${m.memory} = ${path}.kind;`) : src,
+      'the difference asked of a helper the guard hands the hitting skill to': src.replace(cmp[0], `isNew(${who})`)
+        + `\nfunction isNew(x) {\n\treturn ${m.memory} != x.kind;\n}\n`,
+    };
+    for (const [how, script] of Object.entries(kept)) {
+      const got = script !== src ? fightOf(script) : null;
+      ok(`${name}: ${how} keeps the rule - one line, the shipped plays and damage, nothing said`,
+        !!got && got.read?.step === step && got.lines.length === 1 && got.told.length === 0 && shipped.lines.length === 1
+          && Math.abs(got.lines[0].hits - shipped.lines[0].hits) < 1e-9 && Math.abs(got.lines[0].damage - shipped.lines[0].damage) < 1e-6,
+        JSON.stringify(got ?? 'the spelling could not be written from this script'));
+    }
+    // Spellings that change it: nothing of the step priced, one entry that
+    // names the condition.
+    const changed = {
+      'a way out on the first hit (every hit but the first), as an alternative of the guard turned round': [exit(terms.map((t) => (t === fh ? t : negate(t)))), fh],
+      'a way out on the first hit in front of the block': [src.replace(block[0], `if (${fh}) return;\n\tif (${rest.join(' && ')}) {\n\t\t${block[2]}\n\t}`), fh],
+      'the first hit under a ! in the block': [inBlock(terms.map((t) => (t === fh ? `!${t}` : t))), fh],
+      'the helper under a ! in the block (every skill but its own)': [inBlock(terms.map((t) => (t === call ? `!${t}` : t))), helper],
+      'the helper left as it is in a way out (every skill but its own)': [exit(terms.map((t) => (t === call ? t : negate(t)))), helper],
+      'a test of the hitting skill under a ! written in the guard': [inBlock(terms.map((t) => (t === call ? `!(${who}.isWeaponSkill())` : t))), 'isWeaponSkill'],
+      'what the helper returns turned round': [src.replace(ret[0], `${ret[1]}!(${ret[2]});`), helper],
+      // (A condition that names neither an event nor a helper - a roll, a
+      // critical hit - used to be skipped, and the changed rule priced as the
+      // shipped one; so was one inside the helper.)
+      'a roll added to the guard': [inBlock([...terms, 'checkProba(0.5)']), 'checkProba(0.5)'],
+      'a critical-hit gate added to the guard': [inBlock([...terms, `${hit}.critical`]), `${hit}.critical`],
+      'a roll added to what the helper returns': [src.replace(ret[0], `${ret[1]}(${ret[2]}) && checkProba(0.5);`), 'checkProba(0.5)'],
+      'a roll as a way out of the helper': [src.replace(ret[0], `${ret[1].replace(/return\s+$/, 'if (checkProba(0.5)) return false;\n\treturn ')}${ret[2]};`), 'checkProba(0.5)'],
+    };
+    for (const [how, [script, term]] of Object.entries(changed)) {
+      const got = script !== src ? fightOf(script) : null;
+      ok(`${name}: ${how} is another rule - not read as this one, nothing of the step priced, and the condition named`,
+        !!got && !got.read && got.lines.length === 0 && got.told.length === 1
+          && got.told[0].includes(term) && /not read/.test(got.told[0]),
+        JSON.stringify(got ?? 'the spelling could not be written from this script'));
+    }
+    // A bare rank test in the guard is read at the rank: the shipped line where
+    // it holds, and where it fails no line, one entry naming the gate. Skipped
+    // as a condition that names no event, it priced the step at rank 1.
+    {
+      const gate = inBlock([...terms, 'rank >= 2']);
+      const at3 = fightOf(gate), at1 = fightOf(gate, 1), shipped1 = fightOf(null, 1);
+      ok(`${name}: a rank test added to the guard is read at the rank - the shipped line at rank 3, at rank 1 none and the gate named`,
+        at3.lines.length === 1 && at3.told.length === 0 && Math.abs(at3.lines[0].hits - shipped.lines[0].hits) < 1e-9
+          && Math.abs(at3.lines[0].damage - shipped.lines[0].damage) < 1e-6
+          && shipped1.lines.length === 1 && at1.lines.length === 0 && at1.told.length === 1
+          && /^\[gated off\]/.test(at1.told[0]) && at1.told[0].includes('rank >= 2'),
+        JSON.stringify({ at3, at1, shipped1: shipped1.lines }));
+    }
+    // A helper that asks for the difference and more is a memory this reader
+    // does not follow: refused by the step reader as the memory it is, and
+    // never "no trigger rate can be derived from the data".
+    {
+      const more = fightOf(src.replace(cmp[0], `fresh(${who})`) + `\nfunction fresh(x) {\n\treturn x.kind != ${m.memory} && x.kind != null;\n}\n`);
+      ok(`${name}: a helper that tests the memory and more is refused as a memory, and the row never says "no trigger rate"`,
+        !more.read && more.lines.length === 0 && more.told.some((w) => /a memory the script sets as it goes/.test(w))
+          && !more.told.some((w) => /no trigger rate/.test(w)), JSON.stringify(more));
+    }
+  }
+} catch (e) { crashed(e); }
+
+// Two tests of the hitting skill's event over the play admit what BOTH do: one
+// added to the guard - or written as an if of its own around the play, or as a
+// way out in front of it - narrows the rule to it, priced as the helper that
+// returns it alone is, and an `||` of the helper's own events beside the helper
+// keeps the rule. Two that neither holds all of the other's, an event the
+// helper does not admit, and an event asked of anything but the hitting skill
+// (the script's own row, `skill`) are named - and so is the hit's own field
+// beside the skill's method, which nothing read says is the same test. Each
+// event term was read as one more alternative: the narrowed rule priced as the
+// shipped one with nothing said, and an AND said as an OR.
+group('a step played for a skill different from the last one, behind two tests of the hitting skill\'s event, is priced as what both admit, or named');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat, plan } = eng;
+  const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id));
+  ok('premise: a row of the sheet has the shape', read.length >= 1, read.map((s) => s.id).join(', '));
+  for (const s of read) {
+    const name = s.texts?.name ?? s.id;
+    const m = plan.lastFiredOf(s.id);
+    const item = cat.items.find((x) => x.moveSet && (x.skills ?? []).includes(s.id) && (x.slots ?? []).includes('Slot_Weapon1'));
+    const cls = item && cat.classes.find((c) => cat.usableBy(item, c.aptitude));
+    if (!item || !cls) { ok(`${name}: a main hand carries it`, false, `${item?.id} ${cls?.unit}`); continue; }
+    const fightOf = (script) => {
+      const e2 = createEngine({ quiet: true });
+      e2.cdb.byId('skill').get(s.id).script = script;
+      const l2 = emptyLoadout(e2.cat, cls.unit, 25);
+      l2.gear.Slot_Weapon1 = { item: item.id, rarity: 'Legendary', stars: 5 };
+      e2.plan.pruneSelection(l2);
+      const t2 = e2.evaluate(l2, { target: e2.combat.foe('dummy', 25), rank: 3 }).throughput;
+      return {
+        lines: t2.lines.filter((x) => String(x.id) === `${s.id}#${m.step}`).map((x) => ({ hits: x.hits, damage: x.total.damage })),
+        told: (t2.unmodelled ?? []).filter((u) => u.id === s.id || u.id === `${s.id}#${m.step}`).map((u) => `[${u.kind}] ${u.why}`),
+      };
+    };
+    const src = String(s.script);
+    const shipped = fightOf(src);
+    const cmp = new RegExp(`\\b${m.memory}\\s*!=\\s*(\\w+)\\.kind\\b|\\b(\\w+)\\.kind\\s*!=\\s*${m.memory}\\b`).exec(src);
+    const who = cmp ? (cmp[1] ?? cmp[2]) : null;
+    const block = who && new RegExp(`if\\s*\\(([^{};]*?)\\)\\s*\\{(\\s*playStep\\s*\\(\\s*Steps\\.${m.step}\\b[^}]*)\\}`).exec(src);
+    const call = block && /\b([a-z]\w*)\s*\(\s*\w+\s*\)\s*$/.exec(block[1].trim());
+    const ret = call && new RegExp(`(function\\s+${call[1]}\\s*\\([^)]*\\)\\s*\\{[^}]*?\\breturn\\s+)([^;]*\\bis\\w+\\s*\\([^;]*);`).exec(src);
+    const evs = ret ? [...ret[2].matchAll(/\.(is\w+)\s*\(\s*\)/g)].map((x) => x[1]) : [];
+    const hit = block ? /\b(\w+)\.isFirstHit\b/.exec(block[1])?.[1] ?? null : null;
+    ok(`${name}: premise - the shipped play sits in a block whose guard asks for the first hit and ends in a helper that returns two events or more, and the fight prices it`,
+      !!(block && ret && hit) && evs.length >= 2 && shipped.lines.length === 1 && shipped.told.length === 0, JSON.stringify({ block: block?.[1], ret: ret?.[2], shipped }));
+    if (!(block && ret && hit) || evs.length < 2 || shipped.lines.length !== 1) continue;
+    const same = (a, b) => a.lines.length === 1 && b.lines.length === 1 && a.told.length === 0 && b.told.length === 0
+      && Math.abs(a.lines[0].hits - b.lines[0].hits) < 1e-9 && Math.abs(a.lines[0].damage - b.lines[0].damage) < 1e-6;
+    const guard = (more) => src.replace(block[0], `if (${block[1]} && ${more}) {${block[2]}}`);
+    const helperReturns = (r) => src.replace(ret[0], `${ret[1]}${r};`);
+    for (const ev of evs) {
+      const test = `${who}.${ev}()`;
+      // What the rule is when it admits that event alone, written in its helper.
+      const alone = fightOf(helperReturns(test));
+      ok(`${name}: premise - its helper returning ${test} alone is priced, and not as the shipped rule`,
+        alone.lines.length === 1 && alone.told.length === 0 && !same(alone, shipped), JSON.stringify({ alone, shipped: shipped.lines }));
+      const spellings = {
+        [`${test} added to the guard`]: guard(test),
+        [`an if of ${test} of its own around the play`]: src.replace(block[0], `if (${block[1]}) {\n\t\tif (${test}) {${block[2]}}\n\t}`),
+        [`a way out on !${test} in front of the block`]: src.replace(block[0], `if (!${test}) return;\n\tif (${block[1]}) {${block[2]}}`),
+        [`its helper returning (${evs.map((e) => `${who}.${e}()`).join(' || ')}) && ${test}`]: helperReturns(`(${evs.map((e) => `${who}.${e}()`).join(' || ')}) && ${test}`),
+      };
+      for (const [how, script] of Object.entries(spellings)) {
+        const got = script !== src ? fightOf(script) : null;
+        ok(`${name}: ${how} narrows the rule to it - priced as its helper returning it alone is, nothing said`,
+          !!got && same(got, alone), JSON.stringify({ got, alone: alone.lines }));
+      }
+    }
+    // The helper's own events written beside it, ANDed: the same rule.
+    {
+      const got = fightOf(guard(`(${evs.map((e) => `${who}.${e}()`).join(' || ')})`));
+      ok(`${name}: the helper's own events as an || added to the guard keep the rule - priced as shipped, nothing said`,
+        same(got, shipped), JSON.stringify({ got, shipped: shipped.lines }));
+    }
+    // What both admit is not read: named, nothing of the step priced.
+    const pair = `${who}.${evs[0]}() && ${who}.${evs[1]}()`;
+    const other = ['isWeaponSkill', 'isFinalAttack', 'isBaseAttack', 'isClassSkill'].find((e) => !evs.includes(e));
+    const named = {
+      [`its helper returning ${pair} (two events that do not nest)`]: [helperReturns(pair), `${who}.${evs[1]}()`],
+      [`${who}.${other}() added to the guard (an event its helper does not admit)`]: [guard(`${who}.${other}()`), `${who}.${other}()`],
+      [`skill.${evs[0]}() added to the guard (an event of the script's own row, not the hitting skill)`]: [guard(`skill.${evs[0]}()`), `skill.${evs[0]}()`],
+      [`its helper returning skill.${evs[0]}() || ${who}.${evs[1]}() (an event of something it is not handed)`]: [helperReturns(`skill.${evs[0]}() || ${who}.${evs[1]}()`), `skill.${evs[0]}()`],
+      [`the hit's own ${hit}.${evs[0]} added to the guard (a field of the hit, not read as the skill's method)`]: [guard(`${hit}.${evs[0]}`), `${hit}.${evs[0]}`],
+    };
+    for (const [how, [script, term]] of Object.entries(named)) {
+      const got = script !== src ? fightOf(script) : null;
+      ok(`${name}: ${how} is a rule this does not read - nothing of the step priced, and the condition named`,
+        !!got && got.lines.length === 0 && got.told.length === 1 && got.told[0].includes(term) && /not read/.test(got.told[0]),
+        JSON.stringify(got));
+    }
+  }
+} catch (e) { crashed(e); }
+
+// The first-hit test is the HIT's: `isFirstHit` asked of the hook's own
+// parameter, the hit an event is asked of too. Asked of anything else - the
+// script's own row (`skill`) or the hitting skill - it is not that test, and it
+// was read as one on any receiver: the rule priced as shipped, nothing said.
+group('a first-hit test asked of anything but the hit the hook is handed is named, never priced as the hit\'s own');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat, plan } = eng;
+  const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id)?.firstHit);
+  ok('premise: a row of the sheet has the shape, behind the hit\'s first-hit test', read.length >= 1, read.map((s) => s.id).join(', '));
+  for (const s of read) {
+    const name = s.texts?.name ?? s.id;
+    const m = plan.lastFiredOf(s.id);
+    const item = cat.items.find((x) => x.moveSet && (x.skills ?? []).includes(s.id) && (x.slots ?? []).includes('Slot_Weapon1'));
+    const cls = item && cat.classes.find((c) => cat.usableBy(item, c.aptitude));
+    if (!item || !cls) { ok(`${name}: a main hand carries it`, false, `${item?.id} ${cls?.unit}`); continue; }
+    const fightOf = (script) => {
+      const e2 = createEngine({ quiet: true });
+      e2.cdb.byId('skill').get(s.id).script = script;
+      const l2 = emptyLoadout(e2.cat, cls.unit, 25);
+      l2.gear.Slot_Weapon1 = { item: item.id, rarity: 'Legendary', stars: 5 };
+      e2.plan.pruneSelection(l2);
+      const t2 = e2.evaluate(l2, { target: e2.combat.foe('dummy', 25), rank: 3 }).throughput;
+      return {
+        lines: t2.lines.filter((x) => String(x.id) === `${s.id}#${m.step}`).map((x) => ({ hits: x.hits, damage: x.total.damage })),
+        told: (t2.unmodelled ?? []).filter((u) => u.id === s.id || u.id === `${s.id}#${m.step}`).map((u) => `[${u.kind}] ${u.why}`),
+      };
+    };
+    const src = String(s.script);
+    const shipped = fightOf(src);
+    const cmp = new RegExp(`\\b${m.memory}\\s*!=\\s*(\\w+)\\.kind\\b|\\b(\\w+)\\.kind\\s*!=\\s*${m.memory}\\b`).exec(src);
+    const who = cmp ? (cmp[1] ?? cmp[2]) : null;
+    const fh = /\b(\w+)\.isFirstHit\b/.exec(src);
+    const hit = fh && new RegExp(`function\\s+\\w+\\s*\\(\\s*${fh[1]}\\b`).test(src) ? fh[1] : null;
+    const G = hit && new RegExp(`\\n([ \\t]*)(if\\s*\\([^\\n]*?)\\b${hit}\\.isFirstHit\\s*&&\\s*`).exec(src);
+    ok(`${name}: premise - the guard asks the first hit of the hook's own parameter, beside the hitting skill, and the fight prices the step`,
+      !!(who && hit && G) && who !== hit && shipped.lines.length === 1 && shipped.told.length === 0, JSON.stringify({ who, hit, shipped }));
+    if (!(who && hit && G) || shipped.lines.length !== 1) continue;
+    // The hit's own test written as a way out in front of the guard: the same.
+    {
+      const got = fightOf(src.replace(G[0], `\n${G[1]}if (!${hit}.isFirstHit) return;\n${G[1]}${G[2]}`));
+      ok(`${name}: the hit's first-hit test as a way out in front of the guard is the same rule - priced as shipped, nothing said`,
+        got.lines.length === 1 && got.told.length === 0 && Math.abs(got.lines[0].hits - shipped.lines[0].hits) < 1e-9
+          && Math.abs(got.lines[0].damage - shipped.lines[0].damage) < 1e-6, JSON.stringify({ got, shipped: shipped.lines }));
+    }
+    for (const [how, term] of [['the script\'s own row', 'skill.isFirstHit'], ['the hitting skill', `${who}.isFirstHit`]]) {
+      const got = fightOf(src.replace(`${hit}.isFirstHit`, term));
+      ok(`${name}: the first-hit test asked of ${how}, \`${term}\`, is a rule this does not read - nothing of the step priced, and the condition named`,
+        got.lines.length === 0 && got.told.length === 1 && got.told[0].includes(`\`${term}\``) && /not read/.test(got.told[0]), JSON.stringify(got));
+    }
+  }
+} catch (e) { crashed(e); }
+
+// A memory compared BESIDE a play - in a block of its own in the same hook,
+// set at the hook's own level, or in a helper called as a statement - is not
+// a condition over it: the step reads as it does without the memory. The step
+// reader followed every name the play's scope calls, the hook's own header
+// among them, so the whole hook became the play's guard and Power-driven
+// Current's Blast, priced as a rider, was refused as "played behind a test of
+// the hitting skill's kind" its guard never asks. A memory compared over the
+// play, in its guard or in a helper that guard calls, still holds it.
+group('a memory compared beside a step\'s play, not over it, leaves the step as it reads without one, and a memory over the play still holds it');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const MEM = /a memory the script sets as it goes/;
+  const readOf = (id, script) => {
+    const e2 = createEngine({ quiet: true });
+    if (script != null) e2.cdb.byId('skill').get(id).script = script;
+    const { riders, refused } = e2.plan.scriptedRiders(id, e2.combat.profile(id, 3), { rank: 3, runes: new Set() });
+    return {
+      riders: riders.map((r) => ({ step: r.step.stepId, kind: r.rule.kind, chance: r.rule.chance, perCast: r.rule.perCast ?? null, why: r.rule.why })),
+      refused: refused.map((r) => `${r.step} ${r.kind ?? '-'}: ${r.why}`),
+    };
+  };
+  // Power-driven Current: one hook, the Blast played inside its weapon-skill
+  // block, and priced as a rider.
+  const PDC = 'Scepter_Storm_Passive';
+  const row = eng.cdb.byId('skill').get(PDC);
+  const name = row?.texts?.name ?? PDC;
+  const src = String(row?.script ?? '');
+  const PLAY = /playStep\s*\(\s*Steps\.Blast\b[^;]*;/;
+  const OUTER = /if\s*\(\s*hit\.isWeaponSkill\b[^{]*\{/;
+  const LAST = /addStatus\s*\(\s*hit\.target\s*,\s*Mark\b[^;]*;/;
+  const END = /\n\}\s*$/;
+  const shipped = readOf(PDC, null);
+  const blast = (r) => JSON.stringify(r.riders.filter((x) => x.step === 'Blast'));
+  ok(`premise: ${name}'s script is one onInflictHit whose weapon-skill block plays the Blast, and the Blast is priced as a rider`,
+    (src.match(/\bfunction\s+\w+/g) ?? []).length === 1 && /\bfunction\s+onInflictHit\s*\(\s*hit\s*\)/.test(src)
+      && PLAY.test(src) && OUTER.test(src) && LAST.test(src) && END.test(src)
+      && shipped.riders.filter((x) => x.step === 'Blast').length === 1 && !shipped.refused.length, JSON.stringify(shipped));
+  const decl = (s) => `var lastKind = null;\n${s}`;
+  const SIB = 'if (lastKind != hit.skill.kind) {\n\t\t\tlastKind = hit.skill.kind;\n\t\t}';
+  const beside = {
+    'in a block of its own after the play, in the play\'s block': decl(src.replace(LAST, (m) => `${m}\n\t\t${SIB}`)),
+    'in a block of its own in front of the play\'s block': decl(src.replace(OUTER, (m) => `${SIB}\n\t${m}`)),
+    'set at the hook\'s own level after the play and compared in a block of its own':
+      decl(src.replace(END, '\n\tif (lastKind != hit.skill.kind) {\n\t\taddStatus(owner, Skill.Scepter_Storm_Passive_Counter);\n\t}\n\tlastKind = hit.skill.kind;\n}\n')),
+    'compared in a helper called as a statement in front of the play\'s block, in no condition':
+      decl(`function track(sk) {\n\tif (lastKind != sk.kind) {\n\t\tlastKind = sk.kind;\n\t}\n}\n${src.replace(OUTER, (m) => `track(hit.skill);\n\t${m}`)}`),
+  };
+  for (const [how, script] of Object.entries(beside)) {
+    const got = script.includes('lastKind') && script.replace(/^var lastKind = null;\n/, '') !== src ? readOf(PDC, script) : null;
+    ok(`${name}: a memory ${how} leaves the Blast the shipped rider, and nothing refused as a memory`,
+      !!got && blast(got) === blast(shipped) && !got.refused.some((w) => MEM.test(w)),
+      JSON.stringify(got ?? 'the spelling could not be written from this script'));
+  }
+  // A memory compared OVER the play, set where the reader of that rule does
+  // not take it (at the hook's end): still refused as the memory it is.
+  const over = {
+    'in the guard of an if of its own around the play':
+      decl(src.replace(PLAY, (m) => `if (lastKind != hit.skill.kind) {\n\t\t\t\t${m}\n\t\t\t}`).replace(END, '\n\tlastKind = hit.skill.kind;\n}\n')),
+    'in a helper the guard of an if around the play calls':
+      decl(`function isNew(sk) {\n\treturn lastKind != sk.kind;\n}\n${src.replace(PLAY, (m) => `if (isNew(hit.skill)) {\n\t\t\t\t${m}\n\t\t\t}`).replace(END, '\n\tlastKind = hit.skill.kind;\n}\n')}`),
+  };
+  for (const [how, script] of Object.entries(over)) {
+    const got = PLAY.test(src) && END.test(src) ? readOf(PDC, script) : null;
+    ok(`${name}: a memory compared ${how} still holds the Blast - no rider, refused as the memory`,
+      !!got && !got.riders.some((x) => x.step === 'Blast') && got.refused.some((w) => /^Blast /.test(w) && MEM.test(w)),
+      JSON.stringify(got));
+  }
+  // The row the memory's own reader reads (Going With the Flow): its play
+  // taken out of the memory's block and the memory compared in a block of its
+  // own beside it reads as the same play with no memory at all.
+  const topAnd = (text) => {
+    const out = [];
+    let d = 0, from = 0;
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === '(') d++;
+      else if (text[i] === ')') d--;
+      else if (d === 0 && text.startsWith('&&', i)) { out.push(text.slice(from, i).trim()); from = i + 2; i++; }
+    }
+    return [...out, text.slice(from).trim()];
+  };
+  const read = eng.cdb.lines('skill').filter((s) => eng.plan.lastFiredOf(s.id));
+  ok('premise: a row of the sheet has the memory\'s shape', read.length >= 1, read.map((s) => s.id).join(', '));
+  for (const s of read) {
+    const nm = s.texts?.name ?? s.id;
+    const m = eng.plan.lastFiredOf(s.id);
+    const text = String(s.script);
+    const CMP = new RegExp(`\\b${m.memory}\\s*!=\\s*(\\w+)\\.kind\\b|\\b(\\w+)\\.kind\\s*!=\\s*${m.memory}\\b`);
+    const cmp = CMP.exec(text);
+    const who = cmp ? (cmp[1] ?? cmp[2]) : null;
+    const P = `playStep\\s*\\(\\s*Steps\\.${m.step}\\b[^;]*;`, A = `${m.memory}\\s*=\\s*${who}\\.kind\\s*;`;
+    const block = who && new RegExp(`if\\s*\\(([^{};]*?)\\)\\s*\\{\\s*((?:${P}\\s*${A})|(?:${A}\\s*${P}))\\s*\\}`).exec(text);
+    const play = block && new RegExp(P).exec(block[2])?.[0];
+    const rest = block ? topAnd(block[1]).filter((t) => !CMP.test(t)) : [];
+    ok(`${nm}: premise - the shipped play sits in one block whose guard compares the memory`, !!(block && play && rest.length), JSON.stringify({ block: block?.[1] }));
+    if (!(block && play && rest.length)) continue;
+    const alone = `if (${rest.join(' && ')}) {\n\t\t${play}\n\t}`;
+    const mem = `if (${who} != null && ${cmp[0]}) {\n\t\t${m.memory} = ${who}.kind;\n\t}`;
+    const none = readOf(s.id, text.replace(block[0], alone));
+    for (const [how, script] of Object.entries({
+      'after it': text.replace(block[0], `${alone}\n\t${mem}`),
+      'in front of it': text.replace(block[0], `${mem}\n\t${alone}`),
+    })) {
+      const got = readOf(s.id, script);
+      ok(`${nm}: its play out of the memory's block, the memory in a block of its own ${how}, reads as the play with no memory, never as one behind it`,
+        JSON.stringify(got) === JSON.stringify(none) && !got.refused.some((w) => MEM.test(w)), JSON.stringify({ got, none }));
+    }
+  }
+} catch (e) { crashed(e); }
+
+// A memory over the play asked through a local that keeps a helper's answer
+// (`var fresh = isNew(s); if (fresh ...)`), through a second local set from
+// it, through a helper the guard's helper calls, or in the header of a loop
+// around the play, is a memory over the play as much as a helper in the guard
+// is. Followed only through the helpers a condition names, it was missed:
+// Power-driven Current's Blast priced on every weapon skill, Going With the
+// Flow's Eruption told "no trigger rate". And a local that compares the memory
+// beside the play, which no condition reads, or a do-while's tail in front of
+// it, is not over it: the whole scope read, it refused the Blast as "behind" it.
+group('a memory over a step\'s play read through a local, a helper\'s helper or a loop\'s header still holds the step, never "no trigger rate", and one beside it that no condition reads does not');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat, plan } = eng;
+  const MEM = /a memory the script sets as it goes/;
+  const readOf = (id, script) => {
+    const e2 = createEngine({ quiet: true });
+    if (script != null) e2.cdb.byId('skill').get(id).script = script;
+    const { riders, refused } = e2.plan.scriptedRiders(id, e2.combat.profile(id, 3), { rank: 3, runes: new Set() });
+    return {
+      riders: riders.map((r) => ({ step: r.step.stepId, kind: r.rule.kind, chance: r.rule.chance, perCast: r.rule.perCast ?? null, why: r.rule.why })),
+      refused: refused.map((r) => `${r.step} ${r.kind ?? '-'}: ${r.why}`),
+    };
+  };
+  const PDC = 'Scepter_Storm_Passive';
+  const row = eng.cdb.byId('skill').get(PDC);
+  const name = row?.texts?.name ?? PDC;
+  const src = String(row?.script ?? '');
+  const PLAY = /playStep\s*\(\s*Steps\.Blast\b[^;]*;/;
+  const OUTER = /if\s*\(\s*hit\.isWeaponSkill\b[^{]*\{/;
+  const END = /\n\}\s*$/;
+  const shipped = readOf(PDC, null);
+  const blast = (r) => JSON.stringify(r.riders.filter((x) => x.step === 'Blast'));
+  ok(`premise: ${name}'s Blast is played inside its weapon-skill block and priced as a rider`,
+    PLAY.test(src) && OUTER.test(src) && END.test(src)
+      && shipped.riders.filter((x) => x.step === 'Blast').length === 1 && !shipped.refused.length, JSON.stringify(shipped));
+  const decl = (s) => `var lastKind = null;\nfunction isNew(sk) {\n\treturn lastKind != sk.kind;\n}\n${s}`;
+  const setAtEnd = (s) => s.replace(END, '\n\tlastKind = hit.skill.kind;\n}\n');
+  const over = {
+    'through a local an if around the play tests':
+      decl(setAtEnd(src.replace(PLAY, (m) => `var fresh = isNew(hit.skill);\n\t\t\tif (fresh) {\n\t\t\t\t${m}\n\t\t\t}`))),
+    'through a local at the hook\'s head, read by a second local an if around the play tests':
+      decl(setAtEnd(src.replace(OUTER, (m) => `var fresh = isNew(hit.skill);\n\tvar go = fresh && hit.skill != null;\n\t${m}`)
+        .replace(PLAY, (m) => `if (go) {\n\t\t\t\t${m}\n\t\t\t}`))),
+    'through a helper the helper in the guard of an if around the play calls':
+      decl(`function fresh(sk) {\n\treturn isNew(sk);\n}\n${setAtEnd(src.replace(PLAY, (m) => `if (fresh(hit.skill)) {\n\t\t\t\t${m}\n\t\t\t}`))}`),
+    'through a local a loop around the play counts to':
+      decl(setAtEnd(src.replace(PLAY, (m) => `var n = lastKind != hit.skill.kind ? 1 : 0;\n\t\t\tfor (i in 0...n) {\n\t\t\t\t${m}\n\t\t\t}`))),
+    'through a helper\'s helper a loop around the play counts to':
+      decl(`function count(sk) {\n\treturn isNew(sk) ? 1 : 0;\n}\n${setAtEnd(src.replace(PLAY, (m) => `for (i in 0...count(hit.skill)) {\n\t\t\t\t${m}\n\t\t\t}`))}`),
+    'in the header of a while around the play':
+      decl(src.replace(PLAY, (m) => `while (lastKind != hit.skill.kind) {\n\t\t\t\t${m}\n\t\t\t\tlastKind = hit.skill.kind;\n\t\t\t}`)),
+  };
+  for (const [how, script] of Object.entries(over)) {
+    const got = PLAY.test(src) && END.test(src) ? readOf(PDC, script) : null;
+    ok(`${name}: a memory asked ${how} still holds the Blast - no rider, refused as the memory`,
+      !!got && !got.riders.some((x) => x.step === 'Blast') && got.refused.some((w) => /^Blast /.test(w) && MEM.test(w)), JSON.stringify(got));
+  }
+  // ...and beside the play, read by no condition over it: the shipped rider.
+  const beside = {
+    'a local keeping the memory\'s helper, tested only in a block of its own in front of the play\'s block':
+      decl(src.replace(OUTER, (m) => `var fresh = isNew(hit.skill);\n\tif (fresh) {\n\t\tlastKind = hit.skill.kind;\n\t}\n\t${m}`)),
+    'a local comparing the memory in front of the play\'s block, which no condition reads':
+      decl(setAtEnd(src.replace(OUTER, (m) => `var changed = lastKind != hit.skill.kind;\n\t${m}`))),
+    'the tail of a do-while in front of the play\'s block':
+      decl(src.replace(OUTER, (m) => `do {\n\t\tlastKind = hit.skill.kind;\n\t} while (lastKind != hit.skill.kind);\n\t${m}`)),
+  };
+  for (const [how, script] of Object.entries(beside)) {
+    const got = OUTER.test(src) ? readOf(PDC, script) : null;
+    ok(`${name}: the memory in ${how} leaves the Blast the shipped rider, and nothing refused as a memory`,
+      !!got && blast(got) === blast(shipped) && !got.refused.some((w) => MEM.test(w)), JSON.stringify(got));
+  }
+  // Going With the Flow, the row the memory's own reader reads: the
+  // difference asked through a helper whose answer a local in front of the
+  // guard keeps, or through a helper's helper, is refused as the memory.
+  const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id));
+  ok('premise: a row of the sheet has the memory\'s shape', read.length >= 1, read.map((s) => s.id).join(', '));
+  for (const s of read) {
+    const nm = s.texts?.name ?? s.id;
+    const m = plan.lastFiredOf(s.id);
+    const item = cat.items.find((x) => x.moveSet && (x.skills ?? []).includes(s.id) && (x.slots ?? []).includes('Slot_Weapon1'));
+    const cls = item && cat.classes.find((c) => cat.usableBy(item, c.aptitude));
+    if (!item || !cls) { ok(`${nm}: a main hand carries it`, false, `${item?.id} ${cls?.unit}`); continue; }
+    const fightOf = (script) => {
+      const e2 = createEngine({ quiet: true });
+      e2.cdb.byId('skill').get(s.id).script = script;
+      const l2 = emptyLoadout(e2.cat, cls.unit, 25);
+      l2.gear.Slot_Weapon1 = { item: item.id, rarity: 'Legendary', stars: 5 };
+      e2.plan.pruneSelection(l2);
+      const t2 = e2.evaluate(l2, { target: e2.combat.foe('dummy', 25), rank: 3 }).throughput;
+      return {
+        read: e2.plan.lastFiredOf(s.id),
+        lines: t2.lines.filter((x) => String(x.id) === `${s.id}#${m.step}`).map((x) => ({ hits: x.hits, damage: x.total.damage })),
+        told: (t2.unmodelled ?? []).filter((u) => u.id === s.id || u.id === `${s.id}#${m.step}`).map((u) => `[${u.kind}] ${u.why}`),
+      };
+    };
+    const text = String(s.script);
+    const cmp = new RegExp(`\\b${m.memory}\\s*!=\\s*(\\w+)\\.kind\\b|\\b(\\w+)\\.kind\\s*!=\\s*${m.memory}\\b`).exec(text);
+    const who = cmp ? (cmp[1] ?? cmp[2]) : null;
+    const guard = cmp && /\n([ \t]*)if\s*\([^\n]*$/.exec(text.slice(0, cmp.index));
+    ok(`${nm}: premise - the guard of an if compares the memory`, !!(cmp && guard), JSON.stringify(cmp?.[0] ?? null));
+    if (!(cmp && guard)) continue;
+    const at = cmp.index - guard[0].length + 1;
+    const rest = text.slice(cmp.index + cmp[0].length);
+    const helper = `\nfunction isNew(x) {\n\treturn ${m.memory} != x.kind;\n}\n`;
+    for (const [how, script] of Object.entries({
+      'a helper whose answer a local in front of the guard keeps':
+        `${text.slice(0, at)}${guard[1]}var fresh = isNew(${who});\n${text.slice(at, cmp.index)}fresh${rest}${helper}`,
+      'a helper the guard\'s helper calls':
+        `${text.slice(0, cmp.index)}isFresh(${who})${rest}${helper}function isFresh(x) {\n\treturn isNew(x);\n}\n`,
+    })) {
+      const got = fightOf(script);
+      ok(`${nm}: the difference asked through ${how} is refused as a memory, and the row never says "no trigger rate"`,
+        !got.read && got.lines.length === 0 && got.told.some((w) => MEM.test(w)) && !got.told.some((w) => /no trigger rate/.test(w)),
+        JSON.stringify(got));
+    }
   }
 } catch (e) { crashed(e); }
 

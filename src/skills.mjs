@@ -112,6 +112,18 @@ export const SKILL_ALIAS = /\b(?:var|final)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*S
 // skill applied it in 360 rows of 360 (the weapon passive's applications and
 // this one's are one id in the log).
 export const SELF_TARGETS = new Set(['owner', 'ownerHero', 'skill.owner', 'hit.source', 'this.owner', 'dmg.source', 'ctx.source', 'self']);
+// A status call ON THE OWNER, in both spellings the scripts write it: the
+// script's own function with the owner first - `addStatus(owner, X)`, the
+// owner by any name above - or the owner's own method, `owner.addStatus(X)`
+// or `ownerHero?.addStatus(X)` (Spear_Goo_Combo and
+// Daggers_DuplicatePoison_ComboAttack lay their statuses that way, and every
+// script asks `owner.getStatusCount(X)` beside `getStatusCount(owner, X)`).
+// A regex source for the call up to its status argument; whatever follows
+// that argument is the caller's to read. (The method's later arguments are
+// not the function's: `owner.addStatus(Skill.Stun, 1, ...)` in
+// Bow_BigGame_Skill1_Status.)
+const SELF_ALT = [...SELF_TARGETS].map((t) => t.replace(/\./g, '\\.')).join('|');
+export const selfCall = (fn) => String.raw`(?:(?<![\w.])${fn}\s*\(\s*(?:${SELF_ALT})\s*,|(?<![\w.])(?:${SELF_ALT})\s*\??\.\s*${fn}\s*\()\s*`;
 // The thing you just hit. Everything NOT in this set and not in SELF_TARGETS
 // is a third party - an ally, a party member, a summoned pet, usually bound to
 // a lambda parameter - and a Buff handed to one of those is not YOUR buff.
@@ -914,29 +926,235 @@ const INSTANT_RIDER_ROWS = {
 
 /**
  * A step a script plays for a skill DIFFERENT FROM THE LAST ONE THAT PLAYED
- * IT: a script-level variable the guard compares with the hitting skill's
- * kind and the block sets to it beside the play. Returns the step, whether
- * only a cast's first hit counts, and which skills the guard admits - read
- * off the guard and off the body of any helper the guard hands the skill to
- * (`isSkillCompatible(s)`) - or null when the script has no such memory.
+ * IT: a script-level variable a condition over the play compares with the
+ * hitting skill's kind, set to it beside the play. Returns the step, whether
+ * only a cast's first hit counts, and which skills the conditions admit -
+ * read off them and off what any helper they hand the skill to returns
+ * (`isSkillCompatible(s)`) - and where in the comment-blanked script the
+ * play sits (`at`: the site the step reader leaves to this one), with
+ * `ranks` the bare rank tests over it (`rank >= 2`: the reader that prices
+ * it asks them at its rank) and `unread` naming the first condition over the
+ * play this does not read - or null when no condition over a play compares
+ * the memory as "differs".
  */
+const EVENT_NAME = /\bis(?:WeaponSkill|FinalAttack|FinalCombo|Bas(?:e|ic)Attack|ClassSkill)\b/;
 function lastFiredRider(script) {
   const body = liveScript(script ?? '');
-  const m = /if\s*\(([^{}]*?\b(\w+)\s*!=\s*(\w+)\.kind\b[^{}]*?)\)\s*\{\s*playStep\s*\(\s*Steps\.(\w+)[^;]*;\s*\2\s*=\s*\3\.kind\s*;/.exec(body);
-  if (!m) return null;
-  const [, guard, memory, , step] = m;
+  // The play and the memory set to the hitting skill's kind, side by side in
+  // either order - the play does not read the memory. The hitting skill is
+  // a path: the local the script binds it to (`s.kind`, `var s =
+  // dmg.skill;`) or the path itself (`dmg.skill.kind`).
+  const PAIR = /\bplayStep\s*\(\s*Steps\.(\w+)[^;]*;\s*(\w+)\s*=\s*(\w+(?:\.\w+)*)\.kind\s*;|\b(\w+)\s*=\s*(\w+(?:\.\w+)*)\.kind\s*;\s*playStep\s*\(\s*Steps\.(\w+)[^;]*;/g;
   // The memory has to be the script's own, declared outside every function:
   // a local would be new at each hit and remember nothing.
-  if (!new RegExp(`(?:^|\\n)\\s*var\\s+${memory}\\b`).test(body.replace(/function\s+\w+\s*\([^)]*\)\s*\{[\s\S]*?\n\}/g, ''))) return null;
-  const helpers = [...guard.matchAll(/\b([a-z]\w*)\s*\(\s*\w+\s*\)/g)].map((h) => hookBody(body, h[1])).join(' ');
-  const said = `${guard} ${helpers}`;
-  const events = [
-    /\bisWeaponSkill\b/.test(said) ? 'a weapon skill' : null,
-    /\bisFinalAttack\b|\bisFinalCombo\b/.test(said) ? 'a finisher' : null,
-    /\bisBas(?:e|ic)Attack\b/.test(said) ? 'a base attack' : null,
-    /\bisClassSkill\b/.test(said) ? 'a class skill' : null,
-  ].filter(Boolean);
-  return { step, memory, firstHit: /\bisFirstHit\b/.test(guard), events };
+  const top = body.replace(/function\s+\w+\s*\([^)]*\)\s*\{[\s\S]*?\n\}/g, '');
+  // A way out turned round: `!<t>` is <t>, `a == b` is `a != b` (and back),
+  // `rank < 2` is `rank >= 2` (and each comparison so), anything else is
+  // `!(<t>)`.
+  const turn = (a) => {
+    const t = bare(a);
+    if (/^!(?!=)/.test(t) && splitTop(t, '&&').length === 1 && splitTop(t, '||').length === 1) return bare(t.slice(1));
+    const eq = /^([\w.]+)\s*(==|!=|<=|>=|<|>)\s*([\w.]+)$/.exec(t);
+    const flip = { '==': '!=', '!=': '==', '<': '>=', '>=': '<', '>': '<=', '<=': '>' };
+    return eq ? `${eq[1]} ${flip[eq[2]]} ${eq[3]}` : `!(${t})`;
+  };
+  // An event test, `<x>.isWeaponSkill()` or `<x>.isWeaponSkill`, by what it
+  // is asked of: the hitting skill or the hit (the hook's own parameter,
+  // `dmg.isWeaponSkill`) in the guard, what a helper is handed in its body
+  // (`of`, which says which of those a receiver is, or null). The test it is
+  // reads as `<that>.<method>`: a skill's method and a field of the hit are
+  // not read as one test, nor isFinalAttack and isFinalCombo, whatever the
+  // sentence calls them. An event asked of anything else - `skill`, the
+  // script's own row - is not a test of the hitting skill, and was read as
+  // one.
+  const eventOf = (a, of) => {
+    const e = /^(\w+)\.(is\w+)(?:\s*\(\s*\))?$/.exec(a);
+    const who = e && EVENT_NAME.test(a) ? of(e[1]) : null;
+    return who ? `${who}.${e[2]}` : null;
+  };
+  // ANDed event tests admit what BOTH do: of two sets where one holds all of
+  // the other's, the narrower ((A || B) && A is A); where neither does, what
+  // both admit is not read (null) - whether one skill can pass two of these
+  // tests is not read - and the term that ANDs it is named.
+  const within = (x, y) => [...x].every((e) => y.has(e));
+  const both = (x, y) => (x == null ? y : within(y, x) ? y : within(x, y) ? x : null);
+  // A helper the script declares, handed one thing: its name, what it is
+  // handed, and the name its own body calls that.
+  const helperOf = (a) => {
+    const c = /^([a-z]\w*)\s*\(\s*([\w.]+)\s*\)$/.exec(a);
+    const sig = c && new RegExp(`function\\s+${c[1]}\\s*\\(\\s*(\\w+)\\s*(?::\\s*\\w+\\s*)?\\)`).exec(body);
+    return sig ? { name: c[1], arg: c[2], param: sig[1] } : null;
+  };
+  for (let b; (b = PAIR.exec(body));) {
+    const [mem, who, step] = b[1] ? [b[2], b[3], b[1]] : [b[4], b[5], b[6]];
+    const at = b[1] ? b.index : b.index + b[0].search(/playStep/);
+    if (!new RegExp(`(?:^|\\n)\\s*var\\s+${mem}\\b`).test(top)) continue;
+    // The hitting skill by what it is: a local the hook binds before the play
+    // (`var s = dmg.skill;`, not set again) is the path it is bound to, so
+    // `s.kind` and `dmg.skill.kind` are one kind and `s != null` a test of
+    // that skill.
+    const fn = body.slice(Math.max(0, body.lastIndexOf('function ', at)), at);
+    const canon = (path) => {
+      let p = path;
+      for (let k = 0; k < 4; k++) {
+        const [head, ...rest] = p.split('.');
+        const d = [...fn.matchAll(new RegExp(`\\bvar\\s+${head}\\s*(?::\\s*\\w+\\s*)?=\\s*([\\w.]+)\\s*;`, 'g'))].pop();
+        if (!d || new RegExp(`(?<![\\w.])${head}\\s*(?:[-+*/%]?=(?!=)|\\+\\+|--)`).test(fn.slice(d.index + d[0].length))) break;
+        p = [d[1], ...rest].join('.');
+      }
+      return p;
+    };
+    const hitting = canon(who);
+    const isHitting = (x) => canon(x) === hitting;
+    // (The kind DIFFERS from the memory: `!=` either way round, or the `==`
+    // turned round by a `!` - written in the guard, or the whole of what a
+    // helper the guard hands the hitting skill to returns, `isNew(s) {
+    // return lastSkillProc != s.kind; }`.) No term that says so is not this
+    // rule - one that asks for the same kind is a memory the step reader
+    // refuses.
+    const differsTerm = (t) => {
+      const m = /^([\w.]+)\s*!=\s*([\w.]+)$/.exec(t) ?? /^!\s*\(\s*([\w.]+)\s*==\s*([\w.]+)\s*\)$/.exec(t);
+      const kindOf = (x) => /^([\w.]+)\.kind$/.exec(x)?.[1] ?? null;
+      return !!m && ((m[1] === mem && !!kindOf(m[2]) && isHitting(kindOf(m[2])))
+        || (m[2] === mem && !!kindOf(m[1]) && isHitting(kindOf(m[1]))));
+    };
+    const differs = (t) => {
+      if (differsTerm(t)) return true;
+      const neg = /^!\s*(.+)$/.exec(t);
+      const h = helperOf(neg ? bare(neg[1]) : t);
+      const r = h && isHitting(h.arg) && /^\s*return\s+([^;]+);\s*$/.exec(hookBody(body, h.name));
+      if (!r) return false;
+      const e = bare(r[1].replace(new RegExp(`(?<![\\w.])${h.param}\\b`, 'g'), h.arg));
+      return differsTerm(neg ? `!(${e})` : e);
+    };
+    // What a helper handed the hitting skill admits: the events its
+    // `return`s name, each term of one being exactly `<it>.isEvent()` of what
+    // it is handed or an `||` of those, the terms of one `&&` admitting what
+    // both do (`both`; two that do not nest are named), and the `return`s
+    // alternatives of each other (a `return false` admits nothing), less what
+    // a way out of it turns away - read where each alternative of that way
+    // out is a null test of what it is handed or `<it>.isPassive()` (a press
+    // is not a passive: the reading infusion.mjs makes of
+    // `!ctx.skill.isPassive()`). An event it names any other way or of
+    // anything else, any other condition in it - a roll, a test of its own -
+    // or a test of the memory is a rule this does not read. (Each event term
+    // was taken as one more alternative: `return s.isWeaponSkill() &&
+    // s.isFinalAttack();` priced as either.)
+    const helperRead = (h) => {
+      const hb = hookBody(body, h.name);
+      const alts = new Set();
+      const of = (w) => (w === h.param ? 'skill' : null);
+      let seen = 0;
+      let bad = new RegExp(`(?<![\\w.])${mem}\\b`).test(hb) ? `behind a test of ${mem} in ${h.name}, which this reader does not read` : null;
+      const IF = /\bif\s*\(/g;
+      for (let m; (m = IF.exec(hb));) {
+        let d = 0, k = m.index + m[0].length - 1;
+        for (; k < hb.length; k++) { if (hb[k] === '(') d++; else if (hb[k] === ')' && --d === 0) break; }
+        const cond = hb.slice(m.index + m[0].length, k);
+        const away = /^\s*(?:\{\s*)?return\s+false\s*;/.test(hb.slice(k + 1)) && splitTop(cond, '||').map((x) => bare(x)).every((x) =>
+          new RegExp(`^(?:${h.param}\\s*==\\s*null|null\\s*==\\s*${h.param}|${h.param}\\.isPassive\\s*\\(\\s*\\))$`).test(x));
+        if (!away) bad ??= `behind \`${bare(cond)}\` in ${h.name}, a condition this reader does not read`;
+      }
+      for (const [, r] of hb.matchAll(/\breturn\s+([^;]+);/g)) {
+        if (bare(r) === 'false') continue;
+        let admits = null;
+        for (const t of splitTop(r, '&&').map((x) => bare(x))) {
+          const a = splitTop(t, '||').map((x) => eventOf(bare(x), of));
+          if (!a.every(Boolean)) { bad ??= `behind \`${t}\` in ${h.name}, a condition this reader does not read`; continue; }
+          seen += a.length;
+          const m = both(admits, new Set(a));
+          if (m) admits = m;
+          else bad ??= `behind \`${t}\` in ${h.name}, a condition this reader does not read`;
+        }
+        for (const e of admits ?? []) alts.add(e);
+      }
+      const named = (hb.match(new RegExp(EVENT_NAME.source, 'g')) ?? []).length;
+      if (!bad && named !== seen) bad = `behind a test of the hitting skill in ${h.name} outside what it returns, which this reader does not read`;
+      return { alts: [...alts], bad };
+    };
+    // EVERY condition over the play, wherever it is written: the `if`s it
+    // sits in, nested or not, and each way out in front of it, turned round
+    // (`ifConds` over `enclosingBlock`, as the other readers take them) -
+    // the terms that must all hold for it to play. A block guard read as a
+    // span of text took a way out in front of it into the same guard, and a
+    // way out read by its alternatives took `!(dmg.isFirstHit)` for the
+    // first hit.
+    const scope = enclosingBlock(body.slice(0, at));
+    const terms = [];
+    for (const { cond, exits } of ifConds(scope)) {
+      for (const h of exits ? splitTop(cond, '||').map(turn) : [cond]) terms.push(...splitTop(h, '&&').map((t) => bare(t)));
+    }
+    if (!terms.some(differs)) continue;
+    // What else a condition over the play may be, and be read: a term that
+    // IS the hit's first-hit test, `<hit>.isFirstHit` of the hook's own
+    // parameter (`dmg.isFirstHit`; asked of anything else - `skill`, the
+    // script's own row, or the hitting skill - it is not that test, and was
+    // read as it); a null test of the hitting skill (`s != null`), or
+    // `!s.isPassive()` (a press is not a passive, as in a helper above); a
+    // bare rank test, which the reader pricing it asks at its rank
+    // (`ranks`); and a term whose every alternative IS an event of the
+    // hitting skill or the hit, or a helper the script declares, handed the
+    // hitting skill - the events it admits, and of two such terms (ANDed:
+    // every term over the play must hold) what both admit, by `both`: the
+    // narrower where one holds all of the other's, and where neither does
+    // the second named. ANY OTHER TERM - a roll, a critical hit, an event or
+    // the first hit named any other way or of anything else, a test of the
+    // memory - is another rule: named, never read as this one (a term that
+    // named neither an event nor a helper used to be skipped, and
+    // `checkProba(vars.var1)` or `dmg.critical` in the guard was priced as the
+    // shipped rule; an event term ANDed with the helper was read as one more
+    // alternative, and `&& s.isFinalAttack()` priced as the shipped rule).
+    // So is a branch or a loop around the play.
+    // (`unread` is said as written: "behind `<term>`, a condition this
+    // reader does not read".)
+    const behind = (t) => `behind \`${t}\`, a condition this reader does not read`;
+    let unread = /\b(?:else|switch|for|while|do)\b/.test(scope.slice(scope.lastIndexOf('function ')))
+      ? 'inside an else, a switch or a loop, which this reader does not read' : null;
+    let firstHit = false;
+    const ranks = [];
+    let admits = null;
+    const hit = /^function\s+\w+\s*\(\s*(\w+)/.exec(fn)?.[1] ?? null;
+    const of = (w) => (isHitting(w) ? 'skill' : w === hit ? 'hit' : null);
+    const nullTest = (t) => {
+      const n = /^([\w.]+)\s*!=\s*null$/.exec(t) ?? /^null\s*!=\s*([\w.]+)$/.exec(t);
+      return !!n && isHitting(n[1]);
+    };
+    const notPassive = (t) => {
+      const n = /^!\s*(?:\(\s*([\w.]+)\.isPassive\s*\(\s*\)\s*\)|([\w.]+)\.isPassive\s*\(\s*\))$/.exec(t);
+      return !!n && isHitting(n[1] ?? n[2]);
+    };
+    for (const t of terms) {
+      if (differs(t)) continue;
+      if (new RegExp(`(?<![\\w.])${mem}\\b`).test(t)) { unread ??= behind(t); continue; }
+      if (hit && t === `${hit}.isFirstHit`) { firstHit = true; continue; }
+      if (/\bisFirstHit\b/.test(t)) { unread ??= behind(t); continue; }
+      if (nullTest(t) || notPassive(t)) continue;
+      if (BARE_RANK.test(t)) { ranks.push(t); continue; }
+      const alts = splitTop(t, '||').map((x) => bare(x));
+      const helper = (a) => { const h = helperOf(a); return h && isHitting(h.arg) ? h : null; };
+      if (!alts.every((a) => eventOf(a, of) || helper(a))) { unread ??= behind(t); continue; }
+      const set = new Set();
+      for (const a of alts) {
+        const e = eventOf(a, of);
+        if (e) { set.add(e); continue; }
+        const h = helperRead(helper(a));
+        if (h.bad) unread ??= h.bad;
+        for (const x of h.alts) set.add(x);
+      }
+      const m = both(admits, set);
+      if (m) admits = m;
+      else unread ??= behind(t);
+    }
+    const text = [...(admits ?? [])].join(' ');
+    const events = [
+      /\bisWeaponSkill\b/.test(text) ? 'a weapon skill' : null,
+      /\bisFinalAttack\b|\bisFinalCombo\b/.test(text) ? 'a finisher' : null,
+      /\bisBas(?:e|ic)Attack\b/.test(text) ? 'a base attack' : null,
+      /\bisClassSkill\b/.test(text) ? 'a class skill' : null,
+    ].filter(Boolean);
+    return { step, memory: mem, firstHit, events, at, ...(ranks.length ? { ranks } : {}), ...(unread ? { unread } : {}) };
+  }
+  return null;
 }
 
 // The text INSIDE one hook's braces, or '' when the script does not declare
@@ -3160,7 +3378,20 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // every player measured swung Clawdius's own chain (the main hand).
         const memo = lastFiredRider(skills.get(id)?.script);
         const memoStep = memo ? (combat.profile(id, rank, runes)?.scripted ?? []).find((x) => x.stepId === memo.step) : null;
-        if (memo && memoStep && memo.firstHit && memo.events.length
+        // (A bare rank test over the play is asked at this rank: where it
+        // fails the step is not played, whatever else is read, and that is
+        // said as the gate it is. Skipped as a term this reader did not
+        // read, `rank >= 2` priced the step at rank 1.)
+        const memoVeto = memo?.ranks ? rankVeto(`if (${memo.ranks.join(' && ')}) {`, rank) : null;
+        if (memoVeto) {
+          unmodelled.push({
+            id, name: prof.name, source, kind: 'gated off', lastFired: memo,
+            why: `its script plays its ${memo.step} step for a skill whose row differs from the last one that played it, and not at `
+              + `rank ${rank}: ${memoVeto}` + keepAlwaysOn(),
+          });
+          return;
+        }
+        if (memo && !memo.unread && memoStep && memo.firstHit && memo.events.length
           && memo.events.every((e) => e === 'a weapon skill' || e === 'a finisher')
           && (memoStep.effects ?? []).some((e) => e.kind === 'Damage' && (e.baseVal || e.scaling?.length))) {
           triggered.push({
@@ -3179,6 +3410,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               weaponSkill: memo.events.includes('a weapon skill'), combo: memo.events.includes('a finisher'),
               why: `${prof.name}'s ${memo.step} step is played on the first hit of ${memo.events.join(' or ')} whose row is not the `
                 + 'one that played it last (the first one always does), and the fight remembers that row'
+                + (memo.ranks ? ` (its script asks ${memo.ranks.map((r) => `\`${r}\``).join(' and ')}, which rank ${rank} meets)` : '')
                 + ((memoStep.effects ?? []).some((e) => e.area) ? ` - an area around you, taken to reach the target` : ''),
             },
           });
@@ -3188,26 +3420,46 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           accountedLate.add(`${id}#${memo.step}`);
           return;
         }
+        // (A condition over the play the reader does not read - `!dmg.isFirstHit`,
+        // a helper's skills turned round - is named, and nothing of the rule
+        // is priced: read as the rule it is not, it was priced as the shipped
+        // one in silence.)
+        if (memo?.unread) {
+          unmodelled.push({
+            id, name: prof.name, source, kind: 'conditional', lastFired: memo,
+            why: `its script plays its ${memo.step} step for a skill whose row differs from the last one that played it, `
+              + `${memo.unread} - not priced`
+              + keepAlwaysOn(),
+          });
+          return;
+        }
         if (memo) {
           unmodelled.push({
             id, name: prof.name, source, kind: 'conditional', lastFired: memo,
             why: `its script plays its ${memo.step} step on ${memo.firstHit ? 'the first hit of ' : ''}`
               + `${memo.events.length ? memo.events.join(' or ') : 'a skill'} whose row differs from the last one that played it `
               + '(the first one always does) - a rate the script states in full, and one this fight does not '
-              + 'produce: no rider here remembers which skill fired it last. Read, and not priced'
+              + 'produce: the memory it keeps of the row that played a step last rides only a damaging step played on '
+              + 'the first hit of a weapon skill or a finisher. Read, and not priced'
               + keepAlwaysOn(),
           });
           return;
         }
+        // (A step the script plays behind a memory of its own that the reader
+        // above does not follow is said as that - its rate IS in the script -
+        // not as a rate missing from the data.)
+        const memoryRefusal = pendingRiders.find((r) => r.host === id && r.refusal?.memory)?.refusal ?? null;
         unmodelled.push({
           id, name: prof.name, source, kind: 'no rate',
-          why: (extra.parent
+          why: (memoryRefusal
+            ? `${memoryRefusal.why} - a rate the script states, written in a shape this reader does not follow: read, and not priced`
+            : extra.parent
             // The parent link IS in the data (props.subskills); what is not is
             // the counter that arms it - for the ultimates that bank a stack
             // per damage event, see `stackProcsOf`, which reads exactly that.
-            ? `${skills.get(extra.parent)?.texts?.name ?? extra.parent} unlocks it, and that is a passive - `
-              + 'nothing in the data says how many hits arm it'
-            : 'declares damage but no trigger rate can be derived from the data')
+              ? `${skills.get(extra.parent)?.texts?.name ?? extra.parent} unlocks it, and that is a passive - `
+                + 'nothing in the data says how many hits arm it'
+              : 'declares damage but no trigger rate can be derived from the data')
             + keepAlwaysOn(),
         });
         return;
@@ -4783,17 +5035,63 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
       return null;
     };
+    // WHICH call arms it: every call that puts a status on the owner, in
+    // order, each asked its OWN guard - the `if`s it sits behind
+    // (enclosingBlock + rankVeto), not every rank test written above it in
+    // the text - and named through the script's own aliases (`var Leaf =
+    // Skill.X;`), as every other status reader names it. Hook order is no
+    // rule, and a rank test in another hook gates nothing here. The first
+    // call this rank reaches whose status is a register is the one. The
+    // owner is any of its names, or the call its own method
+    // (`owner.addStatus(X)`, `selfCall`): read in one spelling, both arms of
+    // Royal Severance respelled took the register out of the fight with
+    // nothing said.
+    const SELF_ADD = new RegExp(`${selfCall('addStatus')}(?:Skill\\.)?(\\w+)`, 'g');
+    // Every call that adds a status, in any spelling, with its argument text.
+    const ANY_ADD = /(?<![\w.])(?:[A-Za-z_][\w.]*\s*\??\.\s*)?(?:addStatus|enforceStatus|setStatus)\s*\(/g;
+    const argsAt = (body, open) => {
+      let d = 0, i = open;
+      for (; i < body.length; i++) { if (body[i] === '(') d++; else if (body[i] === ')' && --d === 0) break; }
+      return body.slice(open + 1, i);
+    };
     const riderFrom = (armerId, armedBy) => {
       const body = liveScript(skills.get(armerId)?.script ?? '');
-      const add = /addStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)/.exec(body);
-      if (!add) return null;
-      const gate = /rank\s*>=\s*(\d+)/.exec(body.slice(0, add.index));
-      if (gate && rank < Number(gate[1])) return null;
-      const v = riderShape(skills.get(add[1]));
-      // (The status's own life, where its row gives one: the fight lets an
-      // unspent register run out with it.)
-      const life = Number(skills.get(add[1])?.duration);
-      return v ? { ...v, status: add[1], from: armerId, armedBy, otherSpend: otherSpendOf(add[1], armerId), ...(life > 0 ? { life } : {}) } : null;
+      const alias = new Map();
+      SKILL_ALIAS.lastIndex = 0;
+      for (let am; (am = SKILL_ALIAS.exec(body));) alias.set(am[1], am[2]);
+      const read = new Set();
+      for (const add of body.matchAll(SELF_ADD)) {
+        read.add(add.index);
+        const id = alias.get(add[1]) ?? add[1];
+        if (rankVeto(enclosingBlock(body.slice(0, add.index)), rank)) continue;
+        const v = riderShape(skills.get(id));
+        if (!v) continue;
+        // (The status's own life, where its row gives one: the fight lets an
+        // unspent register run out with it.)
+        const life = Number(skills.get(id)?.duration);
+        return { ...v, status: id, from: armerId, armedBy, otherSpend: otherSpendOf(id, armerId), ...(life > 0 ? { life } : {}) };
+      }
+      // A REGISTER LAID IN A CALL NOT READ ABOVE - on a local bound to the
+      // owner, by a function this does not take as an add on you - is not
+      // no register: it is said, by the status it names, at the ranks that
+      // reach the call.
+      for (const add of body.matchAll(ANY_ADD)) {
+        if (read.has(add.index) || rankVeto(enclosingBlock(body.slice(0, add.index)), rank)) continue;
+        const args = argsAt(body, add.index + add[0].length - 1);
+        for (const [, tok] of args.matchAll(/(?<![\w.])(?:Skill\.)?([A-Za-z_]\w*)/g)) {
+          const id = alias.get(tok) ?? tok;
+          const v = skills.get(id) ? riderShape(skills.get(id)) : null;
+          if (!v || unmodelled.some((u) => u.id === id && u.kind === 'rider not read')) continue;
+          const armerName = skills.get(armerId)?.texts?.name ?? armerId;
+          unmodelled.push({
+            id, name: skills.get(id)?.texts?.name ?? id, source: 'script', kind: 'rider not read',
+            why: `${skills.get(id)?.texts?.name ?? id} (${id}) is a register - the next weapon skill takes +${Math.round(v.amount * 100)}% - `
+              + `and ${armerName}'s script lays it in \`${body.slice(add.index, add.index + add[0].length)}${args.replace(/\s+/g, ' ').trim()})\`, `
+              + 'a call this reader does not read as one on you: not armed in this fight, and in no number',
+          });
+        }
+      }
+      return null;
     };
     // A register can have a SECOND spender, which the fight plays. Royal
     // Severance's Bladeleaf is the one row (re-read on build 25959898, the
@@ -4829,16 +5127,56 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!hits.length) return null;
       const prof = combat.profile(statusId, rank, runes);
       const ab = liveScript(skills.get(armerId)?.script ?? '');
-      const oneEach = new RegExp(`^\\s*addStatus\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?${statusId}\\s*\\)\\s*;?\\s*$`).test(hookBody(ab, 'onFirstHit'));
-      const more = new RegExp(`if\\s*\\(\\s*rank\\s*>=\\s*(\\d+)\\s*&&\\s*checkProba\\s*\\(\\s*vars\\.(\\w+)\\s*\\)\\s*\\)\\s*\\{?\\s*addStatus\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?${statusId}\\s*\\)`).exec(hookBody(ab, 'onHit'));
-      const moreChance = more && rank >= Number(more[1]) ? varsOf(armerId, rank, runes)[more[2]] : 0;
+      // The armer's names for the status: its id, and any local its script
+      // binds to it (`var Leaf = Skill.X;`).
+      const names = [statusId];
+      SKILL_ALIAS.lastIndex = 0;
+      for (let am; (am = SKILL_ALIAS.exec(ab));) if (am[2] === statusId) names.push(am[1]);
+      // (On the owner by any of its names, or through its own method.)
+      const call = `${selfCall('addStatus')}(?:Skill\\.)?(?:${names.join('|')})\\s*`;
+      const oneEach = new RegExp(`^\\s*${call}\\)\\s*;?\\s*$`).test(hookBody(ab, 'onFirstHit'));
+      // ...and the roll for MORE on each hit the armer lands: every such call
+      // in its onHit, asked the `if`s it sits behind whatever their order or
+      // nesting. A rank test this rank fails puts the call out; a checkProba
+      // is its rate; anything else - another condition, an else branch, a
+      // loop, a stack count of the call's own - is not one stack a roll, and
+      // then the count is not read at all (the engine names it) rather than
+      // read without it.
+      const onHit = hookBody(ab, 'onHit');
+      const rankOnly = (t) => BARE_RANK.test(bare(t));
+      let moreChance = 0, moreRead = true;
+      for (const m of onHit.matchAll(new RegExp(`${call}([,)])`, 'g'))) {
+        const scope = enclosingBlock(onHit.slice(0, m.index));
+        if (rankVeto(scope, rank)) continue;
+        if (m[1] === ',' || /\b(?:else|for|while)\b/.test(scope)) moreRead = false;
+        let p = 1;
+        for (const { cond, exits } of ifConds(scope)) {
+          if (exits) { if (!splitTop(cond, '||').every(rankOnly)) moreRead = false; continue; }
+          for (const term of splitTop(cond, '&&')) {
+            if (rankOnly(term)) continue;
+            const cp = /^checkProba\s*\(\s*(?:vars\.(\w+)|(\d*\.?\d+))\s*\)$/.exec(bare(term));
+            const c = cp ? (cp[1] ? varsOf(armerId, rank, runes)[cp[1]] : Number(cp[2])) : null;
+            if (typeof c === 'number' && c >= 0 && c <= 1) p *= c;
+            else moreRead = false;
+          }
+        }
+        moreChance += p;
+      }
+      // (A call that adds it in a spelling not read above, or from a hook
+      // other than these two, at a rank that reaches it, lays stacks this
+      // count would not hold: the count is then not read at all.)
+      const NAMED = new RegExp(`(?<![\\w.])(?:Skill\\.)?(?:${names.join('|')})\\b`);
+      for (const m of ab.matchAll(ANY_ADD)) {
+        if (!NAMED.test(argsAt(ab, m.index + m[0].length - 1)) || rankVeto(enclosingBlock(ab.slice(0, m.index)), rank)) continue;
+        if (!(['onFirstHit', 'onHit'].includes(hookAt(ab, m.index)) && new RegExp(`^${call}[,)]`).test(ab.slice(m.index)))) moreRead = false;
+      }
       return {
         by: 'signature', cap: maxStacksOf(statusId, rank), hits,
         // What the fight needs to keep the count: the projectile priced off
         // the status's own row, the stacks an arm adds, the per-hit roll for
         // more, and the status's life.
-        ...(prof && oneEach && Number(row.duration) > 0 ? {
-          prof, perArm: 1, perHit: typeof moreChance === 'number' && moreChance > 0 ? moreChance : 0, duration: Number(row.duration),
+        ...(prof && oneEach && moreRead && Number(row.duration) > 0 ? {
+          prof, perArm: 1, perHit: moreChance > 0 ? moreChance : 0, duration: Number(row.duration),
           armerName: skills.get(armerId)?.texts?.name ?? armerId,
         } : {}),
       };
@@ -5149,6 +5487,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // else the one a press was priced at before.
           plays: 1,
           throwHits,
+          // (What `recastUsesOf` could not read of the row - `uses` is then
+          // null: said where the shots are joined, below.)
+          ...(ru.unread ? { unread: ru.unread } : {}),
         });
       }
     }
@@ -6074,24 +6415,174 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // nowhere, behind a parent that was never pressed. It stays at ONE - the
     // object X spawns with nothing banked - only when X is in the build, and
     // the sentence names every number it leaves out.
+    // THE RECAST'S LOOP IS READ BY WHAT IT SAYS: one turn for each charge it
+    // holds - the bound `getStatusCount(<owner>, X)`, or a local set to that
+    // before the loop and not set again - and each turn one `delay` or `wait`
+    // (each takes a time and the function it runs; Void Fangs' press lays a
+    // fang and a stack in each turn of a `wait`, and the 2026-10-13 capture
+    // has the three shots a press those stacks hand over) around
+    // two statements in either order: one X spent, `consumeStatus(<owner>,
+    // X)` with its count of one written or left out (consumeStatus@7108 ops
+    // 0-1), and one step played, its target and position written or left out
+    // (SkillScript.playStep@7059). The owner by any of its names. A spend
+    // through the owner's own method, `owner.consumeStatus(X)`, is not that
+    // function, and what it spends is not read, with a count or without one.
+    // A recast that spends a charge in a loop read any other way is said by
+    // the same ONE assumption, the loop named among what it lacks, and a
+    // statement of a turn that is neither the spend nor the step by its text
+    // as the script writes it - read in one text shape, `wait`, a spend's
+    // count left out or `playStep(Steps.Shoot, null)` dropped the bank and
+    // the sentence both, in silence.
+    // Takes the recast's script stripped of comments and whitespace (`rb`)
+    // and as written (`live`, for its own names of a row). Returns `{ name,
+    // step }` - the charge as the script names it and the step a turn plays -
+    // or `{ name, unread }` saying what is not read, or null where the recast
+    // spends no status through `consumeStatus` on the owner (the parent then
+    // says whether the row is this shape: see below).
+    const recastLoopOf = (rb, live) => {
+      const SELF = `(?:${SELF_ALT})`;
+      const spent = [...rb.matchAll(new RegExp(`${selfCall('consumeStatus')}(?:Skill\\.)?(\\w+)`, 'g'))]
+        .map((m) => m[1]).find((n) => skills.get(aliasOf(live, n))?.props?.status) ?? null;
+      if (!spent) return null;
+      const COUNT = new RegExp(`^getStatusCount\\(${SELF},(?:Skill\\.)?(\\w+)\\)$`);
+      const SPEND = new RegExp(`^consumeStatus\\(${SELF},(?:Skill\\.)?(\\w+)(?:,([^;]*))?\\)$`);
+      const SPEND_OWN = new RegExp(`^${SELF}\\??\\.consumeStatus\\((?:Skill\\.)?(\\w+)(?:,([^;]*))?\\)$`);
+      const PLAY = /^playStep\(Steps\.(\w+)(?:,[^;]*)?\)$/;
+      const close = (open, text = rb) => {
+        let d = 0, k = open;
+        for (; k < text.length; k++) { if ('({['.includes(text[k])) d++; else if (')}]'.includes(text[k]) && --d === 0) break; }
+        return k;
+      };
+      // A turn's statements as the script writes them, for a sentence: `rb`
+      // has its whitespace gone and its one-line helpers written in, so the
+      // same loop's turn is split again in `live`, its spacing collapsed to
+      // one space (null where the two do not line up). A row the script names
+      // is said by its name - its id where it has none or the name is only a
+      // placeholder for another row's (`::ref_name::`), the script's own word
+      // where it names no row.
+      const liveFors = [...live.matchAll(/\bfor\s*\(\s*\w+\s+in\s+0\s*\.\.\./g)];
+      const writtenTurn = (j) => {
+        const f = liveFors[j];
+        if (!f) return null;
+        const hc = close(live.indexOf('(', f.index), live);
+        const ob = /^\s*\{/.exec(live.slice(hc + 1));
+        const lam = ob && /^\s*(?:delay|wait)\s*\([^{};]*?,\s*(?:\(\s*\)\s*->|function\s*\(\s*\))\s*\{/.exec(live.slice(hc + 1 + ob[0].length));
+        if (!lam) return null;
+        const lo = hc + ob[0].length + lam[0].length;
+        return splitTop(live.slice(lo + 1, close(lo, live)), ';').map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+      };
+      const nameOf = (n) => {
+        const id = aliasOf(live, n), nm = skills.get(id)?.texts?.name;
+        return nm && !/::\w+::/.test(nm) ? nm : skills.get(id) ? id : `\`${n}\``;
+      };
+      let first = null;
+      const miss = (name, why) => { first ??= { name, unread: why }; };
+      for (const [j, m] of [...rb.matchAll(/for\(\w+?in0\.\.\./g)].entries()) {
+        const hc = close(m.index + 3);
+        let bound = rb.slice(m.index + m[0].length, hc);
+        if (/^[A-Za-z_]\w*$/.test(bound)) {
+          // (a local's last declaration before the loop, if nothing sets it again)
+          const decl = [...rb.slice(0, m.index).matchAll(new RegExp(`(?<![\\w.])var${bound}(?::\\w+)?=([^;]+);`, 'g'))].pop();
+          bound = decl && !new RegExp(`(?<![\\w.])${bound}(?:[-+*/%]?=(?!=)|\\+\\+|--)`).test(rb.slice(decl.index + decl[0].length, m.index)) ? decl[1] : '';
+        }
+        const name = COUNT.exec(bound)?.[1];
+        if (!name || rb[hc + 1] !== '{') continue;
+        const turn = /^(?:delay|wait)\([^{};]*?,(?:\(\)->|function\(\))\{(.*)\}\);?$/.exec(rb.slice(hc + 2, close(hc + 1)));
+        if (!turn) { miss(name, 'a turn is not one `delay` or `wait` around the throw'); continue; }
+        const stmts = splitTop(turn[1], ';').filter(Boolean);
+        const sp = stmts.map((x) => SPEND.exec(x) ?? SPEND_OWN.exec(x));
+        const si = sp.findIndex(Boolean), pi = stmts.findIndex((x) => PLAY.test(x));
+        if (stmts.length !== 2) { miss(name, `a turn is ${stmts.length} statement${stmts.length === 1 ? '' : 's'}, not one spend and one step played`); continue; }
+        const wt = writtenTurn(j);
+        const written = (k) => (wt?.length === stmts.length ? wt[k] : stmts[k]);
+        // (Two statements, and not one spend and one step played: the one
+        // this does not read is named by its text - a spend or a shot through
+        // a helper of the script's own is not "a turn is 2 statements".)
+        if (si < 0 || pi < 0) {
+          const odd = stmts.map((x, k) => k).filter((k) => !sp[k] && !PLAY.test(stmts[k])).map((k) => `\`${written(k)}\``);
+          miss(name, !odd.length ? (si < 0 ? 'both of a turn\'s statements play a step, and neither spends one'
+            : 'both of a turn\'s statements spend, and neither plays a step')
+            : odd.length === 2 ? `this reader reads neither of a turn's two statements, ${odd.join(' and ')}, as a spend or a step played`
+              : si < 0 ? `a turn plays its step beside ${odd[0]}, which this reader does not read as a spend`
+                : `a turn spends ${nameOf(sp[si][1])} beside ${odd[0]}, which this reader does not read as a step played`);
+          continue;
+        }
+        if (aliasOf(live, sp[si][1]) !== aliasOf(live, name)) {
+          const a = nameOf(sp[si][1]), b = nameOf(name);
+          miss(name, a !== b ? `a turn spends ${a}, not ${b}, the charge it counts`
+            : `a turn spends \`${written(si)}\`, not the charge it counts`);
+          continue;
+        }
+        const own = !SPEND.test(stmts[si]);
+        // (The count as the script writes it: the spend's arguments after
+        // the status, in the statement as written.)
+        const countAs = () => {
+          const w = written(si);
+          return splitTop(w.slice(w.indexOf('(') + 1, w.lastIndexOf(')')), ',').slice(own ? 1 : 2).map((x) => x.trim()).join(', ');
+        };
+        if (own || (sp[si][2] != null && sp[si][2] !== '1')) {
+          miss(name, !own ? `a turn spends it with \`${countAs()}\`, a count this reader does not take`
+            : sp[si][2] != null ? `a turn spends it through the owner's own method with \`${countAs()}\`, an argument this reader does not read as a count`
+              : 'a turn spends it through the owner\'s own method with no count, and what that spends is not read (the script\'s own '
+                + 'consumeStatus takes a count left out as one, SkillScript.consumeStatus@7108 ops 0-1; the method is not that function)');
+          continue;
+        }
+        return { name, step: PLAY.exec(stmts[pi])[1] };
+      }
+      return first ?? { name: spent, unread: 'no loop over its count of the charge it spends is one this reader reads' };
+    };
     let sphereBank = null;
     for (let i = triggered.length - 1; i >= 0; i--) {
       const t = triggered[i];
       if (t.rule?.kind !== 'per-parent-cast' || !t.rule.parent || t.source === 'scripted') continue;
-      const strip = (id) => inlineReturnHelpers(liveScript(skills.get(id)?.script ?? '').replace(/\s+/g, ''));
-      const fm = /var(\w+)=getStatusCount\(owner,(?:Skill\.)?(\w+)\);for\(\w+?in0\.\.\.\1\)\{delay\([^{}]*\(\)->\{consumeStatus\(owner,(?:Skill\.)?\2,1\);playStep\(Steps\.(\w+)\);\}\);\}/.exec(strip(t.prof.id));
-      if (!fm) continue;
+      // `owner.getStatusCount(X)` and `getStatusCount(owner, X)` are one count
+      // and the game writes both - Expulse's own haveWaterOrbs the first, its
+      // recast's getOrbCount the second - so the readers below see one
+      // spelling (put in before the whitespace goes, while `return owner.`
+      // still has its space), the owner by any of its names.
+      const strip = (id) => inlineReturnHelpers(liveScript(skills.get(id)?.script ?? '')
+        .replace(new RegExp(`(?<![\\w.?])(${SELF_ALT})\\s*\\??\\.\\s*getStatusCount\\s*\\(`, 'g'), 'getStatusCount($1,').replace(/\s+/g, ''));
+      const recLive = liveScript(skills.get(t.prof.id)?.script ?? '');
+      let loop = recastLoopOf(strip(t.prof.id), recLive);
       const pb = strip(t.rule.parent);
-      const src = /owner\.getSkill\(Skill\.(\w+)\)/.exec(pb)?.[1] ?? null;
+      // (The skill it gathers from: one whose objects it asks for, on the
+      // skill it gets - `owner.getSkill(Skill.X)?.getSkillObjects()` - or on
+      // a local bound to it, as Expulse writes it: `var w1Skill =
+      // owner.getSkill(..); .. w1Skill?.getSkillObjects()`. A getSkill for
+      // anything else is not a gather.)
+      let src = null;
+      for (const g of pb.matchAll(new RegExp(`(?<![\\w.])(?:${SELF_ALT})\\??\\.getSkill\\(Skill\\.(\\w+)\\)`, 'g'))) {
+        const after = pb.slice(g.index + g[0].length);
+        const bound = /(?:^|[;{}])var(\w+)(?::\w+)?=$/.exec(pb.slice(0, g.index))?.[1];
+        if (/^\??\.getSkillObjects\(/.test(after)
+          || (bound && after.startsWith(';') && new RegExp(`(?<![\\w.])${bound}\\??\\.getSkillObjects\\(`).test(after))) { src = g[1]; break; }
+      }
       const most = Number(/if\(\w+>=(\d+)\)\{break;\}/.exec(pb)?.[1]);
       const srcRow = src ? skills.get(src) : null;
       const objStep = (srcRow?.steps ?? []).find((x) => (stepTypeNames[x.type ?? -1] ?? '') === 'SkillObject');
-      const chargeName = skills.get(fm[2])?.texts?.name ?? fm[2];
+      // The shape is the PARENT's: one that gathers another skill's objects
+      // into charges. A recast that spends no status through `consumeStatus`
+      // on the owner is then said by the ONE assumption below, the spend named
+      // as not read - spent another way (`removeStatus`, a call of its own),
+      // its bank and the sentence both went, the recast priced at one in
+      // silence. The charge is the one it counts, where it counts a status.
+      if (!src || !objStep) continue;
+      if (!loop) {
+        const counted = [...strip(t.prof.id).matchAll(new RegExp(`getStatusCount\\((?:${SELF_ALT}),(?:Skill\\.)?(\\w+)\\)`, 'g'))]
+          .map((m) => m[1]).find((n) => skills.get(aliasOf(recLive, n))?.props?.status) ?? null;
+        loop = { name: counted, spends: false, unread: 'it spends no status through `consumeStatus` on the owner, the one spend of a charge this reader reads' };
+      }
+      // The charge by the script's own name for it (`var Charge = Skill.X;`,
+      // the style Aquatic Embrace keeps its Orb in): the row it names, and
+      // never the local printed as a game noun.
+      const charge = loop.name == null ? null : aliasOf(recLive, loop.name);
+      const chargeName = charge == null ? 'charge' : skills.get(charge)?.texts?.name ?? (skills.get(charge) ? charge : `\`${loop.name}\``);
       const parentName = skills.get(t.rule.parent)?.texts?.name ?? t.rule.parent;
       const srcName = srcRow?.texts?.name ?? src;
       const held = !!src && active.some((a) => (a.via ?? a.prof.id) === src);
-      if (!src || !objStep) continue;
-      if (!held) {
+      // (Where the throws are not read, "nothing to throw" is not read either:
+      // the line below says what it lacks, this among it.)
+      if (!held && !loop.unread) {
         triggered.splice(i, 1);
         unmodelled.push({
           id: t.prof.id, name: t.prof.name, kind: 'off in this build',
@@ -6122,20 +6613,63 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // sphere each - what a Rise on an empty Tide spawns, and such a Rise
       // writes no Tide row). The fight keeps the banks (sim.mjs `sphereBank`).
       const sb0 = strip(src), srcBody = liveScript(srcRow.script ?? '');
-      const spawn = /var(\w+)=owner\.getStatusCount\((?:Skill\.)?(\w+)\)\+(\d+);for\(\w+?in0\.\.\.\1\)\{delay\([^{}]*\(\)->\{consumeStatus\(owner,(?:Skill\.)?\2,1\);playStep\(Steps\.(\w+)[,)]/.exec(sb0);
+      const spawn = /var(\w+)=getStatusCount\(owner,(?:Skill\.)?(\w+)\)\+(\d+);for\(\w+?in0\.\.\.\1\)\{delay\([^{}]*\(\)->\{consumeStatus\(owner,(?:Skill\.)?\2,1\);playStep\(Steps\.(\w+)[,)]/.exec(sb0);
       const tideId = spawn ? aliasOf(srcBody, spawn[2]) : null;
-      const timer = /if\(owner\.isInCombat\)\{(\w+)\+=dt;if\(\1>=vars\.(\w+)\)\{addStatus\(owner,(?:Skill\.)?(\w+)\);\1-=vars\.\2;\}\}/
-        .exec(hookBody(srcBody, 'onRegUpdate').replace(/\s+/g, ''));
-      const every = timer && aliasOf(srcBody, timer[3]) === tideId ? Number(varsOf(src, rank, runes)[timer[2]]) : null;
+      // A call that runs whenever its hook does: at the hook's own level (no
+      // brace open around it), starting a statement, no `return` before it.
+      // Takes text stripped of whitespace.
+      const atTop = (hb, at) => {
+        let depth = 0;
+        for (let k = 0; k < at; k++) { if (hb[k] === '{') depth++; else if (hb[k] === '}') depth--; }
+        return depth === 0 && (at === 0 || hb[at - 1] === ';' || hb[at - 1] === '}') && !/(?<![\w.])return/.test(hb.slice(0, at));
+      };
+      // Every place a script ADDS the Tide, in either spelling of the call -
+      // read with its whitespace, so `else addStatus(..)` is not lost to a
+      // stripped `elseaddStatus(`.
+      const tideAdds = (body) => (tideId ? [...body
+        .matchAll(/(?:(?<![\w.])addStatus\s*\(\s*owner\s*,|(?<![\w.?])owner\s*\.\s*addStatus\s*\()\s*(?:Skill\s*\.\s*)?(\w+)\s*[,)]/g)]
+        .filter((m) => aliasOf(body, m[1]) === tideId) : []);
+      // The combat timer: `T += dt` while in combat and, once T reaches
+      // vars.X, one Tide and `T -= vars.X`. The game's own scripts spell such a
+      // timer more than one way (DM_Multispin_Passive, Crescent_FlowerSpiral_Skill_1
+      // and Staff_SummonDemon_Skill1 take the time off BEFORE the add; `>` and
+      // `>=`), so those, the comparison written the other way round and an
+      // early `return` out of combat are put in one spelling first. Anything
+      // else around the add is not read.
+      const regBody = hookBody(srcBody, 'onRegUpdate').replace(/\s+/g, '')
+        .replace(/^if\(!owner\.isInCombat\)\{(\w+)=0;return;\}(.*)$/, 'if(owner.isInCombat){$2}else{$1=0;}')
+        .replace(/vars\.(\w+)(<=?)(\w+)\)/g, (_, v, op, tv) => `${tv}${op === '<=' ? '>=' : '>'}vars.${v})`)
+        .replace(/\{(\w+)-=vars\.(\w+);(addStatus\(owner,(?:Skill\.)?\w+\);)\}/g, '{$3$1-=vars.$2;}');
+      const tm = /if\(owner\.isInCombat\)\{(\w+)\+=dt;if\(\1>=?vars\.(\w+)\)\{addStatus\(owner,(?:Skill\.)?(\w+)\);\1-=vars\.\2;\}\}/.exec(regBody);
+      const timer = tm && atTop(regBody, tm.index) && aliasOf(srcBody, tm[3]) === tideId ? tm : null;
+      const every = timer ? Number(varsOf(src, rank, runes)[timer[2]]) : null;
+      // The finisher's feed: ONE `addStatus(owner, Tide, n)` that runs on every
+      // first hit (`onFirstHit`, at the hook's own level), n `vars.X`, a
+      // literal, or left out (one). The method spelling is counted by
+      // tideAdds, not read here: its arguments are not this call's.
       const fin = filler.find((x) => x.prof.isCombo);
       const finBody = liveScript(skills.get(fin?.prof.id)?.script ?? '');
-      const fed = /^addStatus\(owner,(?:Skill\.)?(\w+),vars\.(\w+)\);?$/.exec(hookBody(finBody, 'onFirstHit').replace(/\s+/g, ''));
-      const comboFed = fed && aliasOf(finBody, fed[1]) === tideId ? Number(varsOf(fin.prof.id, rank, runes)[fed[2]]) : 0;
+      const fhb = hookBody(finBody, 'onFirstHit').replace(/\s+/g, '');
+      const feeds = [...fhb.matchAll(/(?<![\w.])addStatus\(owner,(?:Skill\.)?(\w+)(?:,(vars\.(\w+)|\d+))?\);/g)]
+        .filter((m) => aliasOf(finBody, m[1]) === tideId && atTop(fhb, m.index));
+      const fed = feeds.length === 1 ? feeds[0] : null;
+      const comboFed = !fed ? 0 : fed[3] ? Number(varsOf(fin.prof.id, rank, runes)[fed[3]]) : fed[2] ? Number(fed[2]) : 1;
+      // What this reader saw ADD the Tide and did not read: the bank is then
+      // not built (read whole or not at all), and the line says what it lacks.
+      const tideWord = skills.get(tideId)?.texts?.name ?? tideId;
+      const finWord = fin ? (skills.get(fin.prof.id)?.texts?.name ?? fin.prof.id) : null;
+      const unread = [];
+      if (tideAdds(srcBody).length !== (timer ? 1 : 0) || (timer && !(every > 0))) {
+        unread.push(`${srcName}'s script adds ${tideWord} where this reader does not read it (it reads one combat timer in onRegUpdate)`);
+      }
+      if (fin && (tideAdds(finBody).length !== (fed ? 1 : 0) || (fed && !(comboFed > 0)))) {
+        unread.push(`${finWord}'s script adds ${tideWord} where this reader does not read it (it reads one add on every first hit)`);
+      }
       const prow = skills.get(t.rule.parent);
-      const ret = (prow?.steps ?? []).find((x) => x.id && x.props?.status?.ref === fm[2]);
+      const ret = charge == null ? null : (prow?.steps ?? []).find((x) => x.id && x.props?.status?.ref === charge);
       const tideCap = tideId ? maxStacksOf(tideId, rank) : NaN;
       if (spawn && spawn[4] === objStep.id && skills.get(tideId) && Number.isFinite(tideCap) && Number.isFinite(most) && most > 0
-        && ret && pb.includes(`playStep(Steps.${ret.id}`) && Number(objStep.duration) > 0) {
+        && ret && pb.includes(`playStep(Steps.${ret.id}`) && Number(objStep.duration) > 0 && !unread.length && !loop.unread) {
         const tideName = skills.get(tideId).texts?.name ?? tideId;
         const finName = fin ? (skills.get(fin.prof.id)?.texts?.name ?? fin.prof.id) : null;
         // A SPHERE WALKED THROUGH IS NOT THERE TO GATHER ("Walking through a
@@ -6180,7 +6714,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           every: every > 0 ? every : null,
           combo: comboFed > 0 ? { id: fin.prof.id, amount: comboFed } : null,
           life: Number(objStep.duration), most,
-          charge: fm[2], chargeCap: maxStacksOf(fm[2], rank),
+          charge, chargeCap: maxStacksOf(charge, rank),
           names: { source: srcName, parent: parentName, tide: tideName, finisher: finName },
           // The recast is a use of its own and holds the hero (damage.mjs
           // `takesControlOf`): billed on the press it fires off, its own
@@ -6196,8 +6730,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         unmodelled.push({
           id: t.prof.id, name: t.prof.name, kind: 'assumption',
           why: `${t.prof.name} (the recast) throws one orb for every ${chargeName} ${parentName} gathered, and the fight keeps the `
-            + `count: ${srcName} spends its ${tideName} (one every ${every}s of combat`
-            + (comboFed > 0 ? `, ${comboFed} with each ${finName}` : '') + `, to ${tideCap}) into that many spheres plus ${spawn[3]}, `
+            + `count: ${srcName} spends its ${tideName} (`
+            + ([every > 0 ? `one every ${every}s of combat` : null, comboFed > 0 ? `${comboFed} with each ${finName}` : null]
+              .filter(Boolean).join(', ') || 'nothing in this build adds any')
+            + `, to ${tideCap}) into that many spheres plus ${spawn[3]}, `
             + `each lying ${Number(objStep.duration)}s, and ${parentName} gathers up to ${most} of those still lying - and is not pressed `
             + 'while none is (a press then gathers nothing, and its recast cannot be cast). '
             + (walked
@@ -6215,13 +6751,39 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         });
         continue;
       }
+      // (The fight keeps the count from a whole read and from nothing less, so
+      // the line names every part of the bank this reader did not read - one
+      // for each test the bank above is built behind.)
+      const missed = [...unread];
+      if (loop.unread) {
+        missed.push(`the recast's throws - a loop with one turn for each ${chargeName} it holds, each spending one and playing one `
+          + `step - are written in a shape this reader does not follow: ${loop.unread}`);
+        if (!held) missed.push(`${srcName} is not in this build`);
+      }
+      if (charge == null) missed.push(`${t.prof.name} counts no status this reader reads as its charge`);
+      else if (!skills.get(charge)) missed.push(`the charge ${t.prof.name} counts and spends (\`${loop.name}\`) is not a row this reader resolves`);
+      if (!spawn) {
+        missed.push(`${srcName}'s spawn - one object for each stack of its counter it spends, and a literal more - is written in a shape `
+          + 'this reader does not follow');
+      } else if (spawn[4] !== objStep.id) missed.push(`the step ${srcName}'s spawn plays (${spawn[4]}) is not its object step (${objStep.id})`);
+      else if (!skills.get(tideId)) missed.push(`the counter ${srcName} spends (\`${spawn[2]}\`) is not a row this reader resolves`);
+      else if (!Number.isFinite(tideCap)) missed.push(`${tideWord}'s cap is not read`);
+      if (!(Number.isFinite(most) && most > 0)) missed.push(`${parentName}'s gather stops at no literal count this reader reads (\`if (<i> >= <n>) break;\`)`);
+      if (!ret) { if (charge != null) missed.push(`${parentName} has no step that hands you ${chargeName} (a Status step of it) for each object it pulls in`); }
+      else if (!pb.includes(`playStep(Steps.${ret.id}`)) missed.push(`${parentName}'s script does not play its ${ret.id} step, the one that hands you ${chargeName}`);
+      if (!(Number(objStep.duration) > 0)) missed.push(`${srcName}'s object step states no duration`);
       unmodelled.push({
         id: t.prof.id, name: t.prof.name, kind: 'assumption',
-        why: `${t.prof.name} (the recast) throws one projectile for every ${chargeName} it holds and is priced at ONE per `
-          + `${parentName}. ${parentName} gets them by pulling in what ${srcName} left on the ground`
+        why: `${t.prof.name} (the recast) `
+          + (!loop.unread ? `throws one projectile for every ${chargeName} it holds and is priced at ONE per ${parentName}`
+            : loop.spends === false ? `is priced at ONE per ${parentName}, whatever ${chargeName} it holds`
+              : `spends the ${chargeName} it holds and is priced at ONE per ${parentName}`)
+          + `. ${parentName} gets them by pulling in what ${srcName} left on the ground`
           + (Number.isFinite(most) && most > 0 ? ` - ${most} at most` : '')
           + (Number(objStep.duration) > 0 ? `, each lying there ${Number(objStep.duration)}s` : '')
-          + ` - and how many that is at each press is a count this fight does not keep: ${srcName} spawns one with nothing `
+          + ' - and how many that is at each press is a count this fight '
+          + `keeps only from a whole read, and this one is not: ${missed.join('; ') || 'a part of it this reader does not name'}. `
+          + `${srcName} spawns one with nothing `
           + 'banked and one more per charge of its own counter. So the line is the single-object case, and it '
           + `assumes ${/^[aeiou]/i.test(srcName ?? '') ? 'an' : 'a'} ${srcName} shortly before every ${parentName}`,
       });
@@ -6234,6 +6796,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     //                     playStep(Steps.Projectiles); addStatus(owner, Counter); }); }
     //   sub-skill:      consumeStatus(owner, Skill.<Counter>);
     //                   s.fireProjectiles(ctx.aimTarget, null, 1, ..);   // s = the parent
+    //                   (26790459 writes the throw first - the same use:
+    //                   `subUseOf`)
     //
     // and the recast is the parent's override while the counter stands. The
     // parent's profile prices ONE projectile hit (its Projectile step makes
@@ -6256,20 +6820,36 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // skill, after the fang had left). The hold is the Shoot's profile
     // occupancy; the press itself is a use that holds the hero too (held
     // 292-364 ms on 38 of 44 presses) and is billed its own (takesControlOf).
+    // WHAT A PRESS LAYS - the counter, how many stacks, the step each is
+    // played with - is `recastUsesOf`'s reading of the parent, the one the
+    // press's recast uses are played at too: two readers of one loop could
+    // part, and the fangs priced and the throws played with them. What one
+    // USE does is read off the sub-skill by what it does (`subUseOf`), not by
+    // the order its two statements are written in. Where a press lays more
+    // uses than this reads a shot for, why is kept (`shotMiss`) and said with
+    // the recast's uses below.
     const shots = [];
+    const shotMiss = new Map();
     for (const a of active) {
       const pid = a.via ?? String(a.prof.id).split('#')[0];
       const prow = skills.get(pid);
       for (const sub of (prow?.props?.subskills ?? []).map((x) => x.skill)) {
         if (triggered.some((t) => t.prof.id === sub)) continue;
-        const pb = liveScript(prow.script ?? '');
-        const lm = /for\s*\(\s*\w+\s+in\s+0\s*\.\.\.\s*(?:round\s*\(\s*)?vars\.(\w+)\s*\)?\s*\)\s*\{\s*(?:wait|delay)\s*\([^{}]*?\(\s*\)\s*->\s*\{\s*playStep\s*\(\s*Steps\.(\w+)\s*\)\s*;\s*addStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*\)\s*;\s*\}\s*\)\s*;?\s*\}/
-          .exec(hookBody(pb, 'onProc'));
-        if (!lm) continue;
-        const counter = aliasOf(pb, lm[3]);
-        const sb = liveScript(skills.get(sub)?.script ?? '');
-        const fm = /(\w+)\s*=\s*owner\.getSkill\s*\(\s*Skill\.(\w+)\s*\)[\s\S]*?consumeStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*\)\s*;\s*(\w+)\.fireProjectiles\s*\([^;]*?,\s*1\s*[,)]/.exec(sb);
-        if (!fm || fm[2] !== pid || fm[4] !== fm[1] || aliasOf(sb, fm[3]) !== counter) continue;
+        const ru = recastUsesOf(pid, rank, runes).find((x) => x.skill === sub);
+        if (!(ru?.uses >= 1)) continue;
+        const { counter } = ru;
+        const pName = prow.texts?.name ?? pid;
+        const subName = skills.get(sub)?.texts?.name ?? prow.texts?.name ?? sub;
+        const miss = (why) => shotMiss.set(`${a.prof.id}|${sub}`, why);
+        if (!ru.throwStep) {
+          miss(ru.throwUnread ?? 'the fang a use throws is not read');
+          continue;
+        }
+        if (!subUseOf(liveScript(skills.get(sub)?.script ?? ''), pid, counter)) {
+          miss(`what a use of ${subName} does with its stack is written in a shape this reader does not follow (one stack `
+            + `spent and one of ${pName}'s projectiles thrown, side by side in either order, under nothing but the binding's null test)`);
+          continue;
+        }
         // ...and the one projectile the profile prices is that step's: the
         // row's only Projectile step, making one, and every Damage effect of
         // the profile landed by a projectile.
@@ -6277,18 +6857,21 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const proj = steps.filter((x) => (stepTypeNames[x.type ?? -1] ?? '') === 'Projectile');
         const pp = combat.profile(pid, rank, runes);
         const dmgFx = (pp?.effects ?? []).filter((e) => e.kind === 'Damage');
-        if (proj.length !== 1 || proj[0].id !== lm[2] || (proj[0].props?.projectile?.generation?.count ?? 1) !== 1
-          || !dmgFx.length || !dmgFx.every((e) => (stepOnNames[steps[e.stepAt]?.on ?? -1] ?? '') === 'ProjectileHit')) continue;
-        const made = Math.round(Number(varsOf(pid, rank, runes)[lm[1]]));
+        if (proj.length !== 1 || proj[0].id !== ru.throwStep || (proj[0].props?.projectile?.generation?.count ?? 1) !== 1
+          || !dmgFx.length || !dmgFx.every((e) => (stepOnNames[steps[e.stepAt]?.on ?? -1] ?? '') === 'ProjectileHit')) {
+          miss(`the fang ${pName} lays with each stack (step ${ru.throwStep}) is not read as the one projectile its price carries `
+            + '(its only Projectile step, making one, every damage effect landing on that projectile\'s hit)');
+          continue;
+        }
+        const made = ru.laid;
         const cap = maxStacksOf(counter, rank);
-        const perPress = Math.min(made, cap);
-        if (!(perPress >= 1)) continue;
-        const subName = skills.get(sub)?.texts?.name ?? prow.texts?.name ?? sub;
+        const perPress = ru.uses;
         const hold = Math.max(0, combat.profile(sub, rank, runes)?.occupancy ?? 0);
         // (`read` is the count alone, for a line that says the time itself:
         // the press's recast uses - sim.mjs.)
-        const read = `${perPress} ${perPress === 1 ? 'shot' : 'shots'} a press: ${prow.texts?.name ?? pid} makes ${made} `
-          + `(vars.${lm[1]} at this rank${made > cap ? `, ${cap} at most` : ''}) and each recast of ${subName} throws one`;
+        const read = `${perPress} ${perPress === 1 ? 'shot' : 'shots'} a press: ${pName} makes ${made} `
+          + `(${ru.per ?? 'one a press'}${/vars\./.test(ru.per ?? '') ? ' at this rank' : ''}${made > cap ? `, ${cap} at most` : ''}) `
+          + `and each recast of ${subName} throws one`;
         shots.push({
           parent: a.prof.id, sub, counter, perPress, hold, read,
           why: `${read} - all of them taken as thrown, each a use of a weapon sub-skill that holds you ${+hold.toFixed(2)}s, billed on the press`,
@@ -6298,9 +6881,25 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     }
     // ...and the throws the fight plays of a press's recast uses (`recastUses`:
     // their Spark, the chain, their time) are the shots the press is priced at.
+    // A press that lays more uses than it is priced at - its shots not read -
+    // says so, never in silence; the throws played stay the one it is priced
+    // at, so what the fight bills of them is what it prices.
     for (const ru of recastUses) {
       const s = shots.find((x) => x.parent === ru.parent && x.sub === ru.skill);
       if (s) ru.plays = s.perPress;
+      else if (ru.unread || ru.uses > ru.plays) {
+        const pName = skills.get(ru.parent)?.texts?.name ?? ru.parent;
+        const at = `${ru.plays} throw${ru.plays === 1 ? '' : 's'}`;
+        unmodelled.push({
+          id: ru.skill, name: ru.name, source: active.find((a) => a.prof.id === ru.parent)?.source ?? null, kind: 'recast not priced',
+          why: ru.unread
+            ? `${pName} lays stacks of ${ru.counter} on a press, each a use of its recast ${ru.name}, and ${ru.unread} - so `
+              + `the press is priced at ${at}, and how many uses it hands over is not in the number`
+            : `${pName} lays ${ru.uses} stacks of ${ru.counter} a press, each a use of its recast ${ru.name}, and `
+              + `${shotMiss.get(`${ru.parent}|${ru.skill}`) ?? 'no shot of it is read'} - so the press is priced at ${at} `
+              + `and the other ${ru.uses - ru.plays} are not in the number`,
+        });
+      }
     }
 
     // WHICH ENTRIES LAND A SKILL'S HIT ON THE HERO WHO PLAYS THEM - what a
@@ -6510,6 +7109,130 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const s = skills.get(skillId);
     const body = liveScript(s?.script ?? '');
     const name = prof.name;
+    // The site a step is played from for a skill different from the last one
+    // that played it (`lastFiredRider`) is not this reader's: the rate is in
+    // the script's own memory, which this reader does not keep. Read here as
+    // well - the guard's helper written out, so that an event shows - it
+    // priced the step a second time beside the memory's line, blind to the
+    // memory. ...and a guard that compares the hitting skill's kind with a
+    // script-level variable some function SETS is such a memory too, read by
+    // that reader or not: refused here rather than priced as if it were not
+    // there (a constant alias, `var LINK = Skill.X`, is not one - nothing sets
+    // it again).
+    const memo = lastFiredRider(s?.script);
+    const memories = (() => {
+      const top = body.replace(/function\s+\w+\s*\([^)]*\)\s*\{[\s\S]*?\n\}/g, '');
+      const fns = [...body.matchAll(/function\s+\w+\s*\([^)]*\)\s*\{[\s\S]*?\n\}/g)].map((f) => f[0]).join('\n');
+      return [...top.matchAll(/(?:^|\n)\s*var\s+(\w+)\b/g)].map((v) => v[1])
+        .filter((v) => new RegExp(`(?<![\\w.])${v}\\s*=(?!=)`).test(fns));
+    })();
+    // (Compared either way, with `!=` or `==` - an `==` that leaves the hook,
+    // or sits under a `!`, is the same "differs" - the rate is the memory's;
+    // the hitting skill by a local or by its path, `dmg.skill.kind`; in the
+    // guard, or in the body of a helper the guard calls, `isNew(s) { return
+    // lastSkillProc != s.kind; }`. Read in the guard alone through one name,
+    // either left the step to "no trigger rate can be derived from the data".
+    // A memory holds the play where a condition over the play reads it: an
+    // `if` around the play or a way out in front of it, or the header of a
+    // loop around it (`for (i in 0...n)`, `while (..)`; a `while (..);` that
+    // ends at its own semicolon, a do-while's tail, runs nothing after it).
+    // Each is read through what it reads: a local it names, by what that
+    // local is set to (`var fresh = isNew(s); if (fresh)`, and a local set
+    // from that one), and a helper it calls, by its body and the helpers that
+    // body calls. A helper called as a statement, the hook's own header and a
+    // local no condition reads are beside the play: the scope holds them too,
+    // and read whole it brought in every block of the hook through the
+    // header's name and refused the play as "behind" a memory compared beside
+    // it; followed only through a helper a condition names, a helper's answer
+    // kept in a local, or a helper's helper, left the step to "no trigger
+    // rate" or priced it as if the memory were not there.)
+    const kindMemory = (scope) => {
+      const over = scope.replace(/\bwhile\s*\([^;{}]*\)\s*;/g, ';').replace(/\b(?:for|while)(?=\s*\()/g, 'if').replace(/\.\.\./g, ' ... ');
+      const read = ifConds(over).map((c) => c.cond);
+      const sets = [...scope.matchAll(/(?<![\w.])(?:var\s+)?(\w+)\s*(?::\s*\w+\s*)?=(?!=)([^;]*);/g)];
+      const taken = new Set();
+      for (let grew = true; grew;) {
+        grew = false;
+        for (const d of sets) {
+          if (taken.has(d) || !read.some((c) => new RegExp(`(?<![\\w.])${d[1]}\\b`).test(c))) continue;
+          taken.add(d); read.push(d[2]); grew = true;
+        }
+      }
+      const followed = new Set();
+      for (let i = 0; i < read.length; i++) {
+        for (const [, name] of read[i].matchAll(/(?<![\w.])([a-z]\w*)\s*\(/g)) {
+          if (followed.has(name) || !new RegExp(`function\\s+${name}\\s*\\(`).test(body)) continue;
+          followed.add(name);
+          read.push(hookBody(body, name));
+        }
+      }
+      const text = read.join('\n');
+      return memories.find((v) => new RegExp(`(?<![\\w.])${v}\\s*[!=]=\\s*[\\w.]+\\.kind\\b|\\b[\\w.]+\\.kind\\s*[!=]=\\s*${v}\\b`).test(text)) ?? null;
+    };
+
+    // HOW MANY TIMES A CAST PLAYS A STEP ITS SCRIPT PLAYS AT `at`, read by what
+    // the script says and not where it says it: the loops around the site
+    // (`loopsAround`, the bound in any spelling the row states it), and -
+    // where the guard names a step of the row (`<hit>.stepId == Steps.<own>`,
+    // a hook raised on each hit of it: `hookCount`) - the loops around that
+    // step's one play site. MChuck_MadBombing plays its Area 15 times a cast
+    // (`for (i in 0...round(vars.var1))` in onStep), and each Area that hits
+    // plays an Explosion. The bound used to be looked for in the 260
+    // characters above the site, in one spelling: a local bound, `Math.round`,
+    // a spaced range or the hooks in the other order dropped the count, in
+    // silence.
+    // NOT the plays of a step a recast's use throws (`recastUsesOf`'s
+    // throwStep), nor any where the recast's uses are not read, nor a step
+    // played in the loop that lays its stacks where the throw is not: Void Fangs'
+    // press plays its Projectiles round(vars.var1) times (live, 13 presses
+    // threw 30), each a fang that hovers with a stack laid beside it, and
+    // each use of its Shoot throws one
+    // (Daggers_Demondash_Skill2_Shoot: `s.fireProjectiles(.., 1, ..)`), and
+    // the press is priced per use - its shots, or the one throw it plays
+    // where they are not read (said, 'recast not priced') - so what rides a
+    // fang's hit is folded once, for the one fang the profile prices, and
+    // multiplied with it. Its rank-3 splash is one roll of vars.chance on
+    // each hit of Projectiles (Daggers_Demondash_Skill2.onHit@46599 ops
+    // 0-30); counted with the loop as well, every fang of a press rolled it
+    // once for each fang - nine rolls a press of three.
+    // Returns `{ count, said }` (`said`: the clauses the rule's sentence
+    // carries) or `{ unread }`, how often it is played in words that name
+    // the loop as written or the sites - a count this reader does not read
+    // is never taken as one.
+    const castPlays = (at, ownStep, inFan) => {
+      const vars = prof.vars ?? s?.vars;
+      let count = 1;
+      const said = [];
+      // (A fan's loop - `for (x in getInflictedStatuses(..))` - is the fan
+      // reader's, priced at its floor.)
+      if (!inFan) {
+        const own = loopsAround(body, at, vars);
+        if (own.unread) return { unread: `as often as \`${own.unread}\` runs` };
+        if (own.count > 1) { count *= own.count; said.push(`${own.count} times over (${own.by.join(' x ')}, the loop it is played in)`); }
+      }
+      if (!ownStep) return { count, said };
+      const sites = [...body.matchAll(new RegExp(`\\bplayStep\\s*\\(\\s*Steps\\.${ownStep}\\b`, 'g'))];
+      if (!sites.length) return { count, said };
+      const rus = recastUsesOf(skillId, opts.rank ?? 1, opts.runes ?? null);
+      if (rus.some((ru) => ru.throwStep === ownStep)) {
+        said.push(`once on each ${ownStep} it plays - one a use of its recast, the press priced per use`);
+        return { count, said };
+      }
+      // (...and where the uses, or the fang a use throws, are not read, the
+      // press is priced at the one throw it plays - so a step played in the
+      // loop that lays the stacks is counted once with it, as that throw.)
+      if (rus.some((ru) => ru.uses == null
+        || (ru.throwStep == null && ru.within && sites.every((x) => x.index > ru.within[0] && x.index < ru.within[1])))) {
+        said.push(`once on each ${ownStep} it plays - counted once, the press priced at the one throw it plays where its recast's uses `
+          + 'or the fang a use throws are not read (said as not priced)');
+        return { count, said };
+      }
+      if (sites.length > 1) return { unread: `once on each ${ownStep} it plays, which its script plays at ${sites.length} places` };
+      const lp = loopsAround(body, sites[0].index, vars);
+      if (lp.unread) return { unread: `once on each ${ownStep} it plays, as often as \`${lp.unread}\` runs` };
+      if (lp.count > 1) { count *= lp.count; said.push(`once on each ${ownStep} it plays (${lp.count} a cast: ${lp.by.join(' x ')})`); }
+      return { count, said };
+    };
 
     // A CAST THAT SPENDS A BANK. Flower Spiral's onStart is the shape:
     //
@@ -6598,12 +7321,36 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const healthSites = [];
       const alsoSites = [];
       let holdHealthSite = false;
+      // (A site refused for a memory of the script's own: the row's own entry
+      // then says that, not "no trigger rate" - `memory` on the refusal.)
+      let memoryHeld = false;
+      // (A site whose count of plays is not read - `castPlays` - refuses the
+      // step whole: this is the sentence.)
+      let countUnread = null;
       for (let m; (m = re.exec(body)) && !rule;) {
         sites++;
+        if (memo?.step === step.stepId && memo.at === m.index) {
+          // (...behind a bare rank test of its own, which this rank fails: a
+          // gate, said as one.)
+          const veto = memo.ranks ? rankVeto(`if (${memo.ranks.join(' && ')}) {`, opts.rank ?? 1) : null;
+          if (veto) { why ??= `${label}: ${veto}`; gated = true; continue; }
+          why ??= `${label} is played only for a skill other than the last one that played it - a memory of the `
+            + 'script\'s own, which this reader does not keep';
+          continue;
+        }
         const before = body.slice(0, m.index);
         const hookAt = before.lastIndexOf('function ');
         let hook = hookAt >= 0 ? /function\s+([A-Za-z0-9_]+)/.exec(before.slice(hookAt))?.[1] ?? null : null;
         let scope = enclosingBlock(before);
+        {
+          const mem = kindMemory(scope);
+          if (mem) {
+            why ??= `${label} is played behind a test of the hitting skill's kind against ${mem}, a memory the script `
+              + 'sets as it goes, which this reader does not keep';
+            memoryHeld = true;
+            continue;
+          }
+        }
         // ONE indirection through onStep. Sunlight's shape: onInflictDamage
         // plays Steps.Trigger, and onStep - gated `s.kind == Steps.Trigger` -
         // plays Steps.Damage. The Damage step's real event is wherever Trigger
@@ -6996,18 +7743,24 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // onHit), so its +18% MaxSpark arrives four times a cast, and
           // folding it once starved the sim's pool by ~75% of that income.
           let perCast = 1;
-          if (ownStep) {
-            const chan = (prof.effects ?? []).find((e2) => e2.stepId === ownStep);
-            if (chan?.spread && (chan.ticks ?? 1) > 1) perCast = chan.ticks;
-          }
-          // ...and TIMES a script loop around the playStep site: Demondash's
-          // Skill2 plays its Projectiles step round(vars.var1) times per
-          // cast (3 at rank 2) - live, 13 presses threw 30.
-          {
-            const lead = body.slice(Math.max(0, m.index - 260), m.index);
-            const lm = /for\s*\(\s*\w+\s+in\s+0\.\.\.round\(\s*vars\.(\w+)\s*\)\s*\)/.exec(lead);
-            const lv = lm ? (prof.vars ?? s?.vars)?.[lm[1]] : null;
-            if (typeof lv === 'number' && lv > 1) perCast *= Math.round(lv);
+          const per = [];
+          if (!prof.isCombo && !prof.isFiller) {
+            if (ownStep) {
+              const chan = (prof.effects ?? []).find((e2) => e2.stepId === ownStep);
+              if (chan?.spread && (chan.ticks ?? 1) > 1) { perCast = chan.ticks; per.push(`once per channel tick (${chan.ticks} a cast)`); }
+            }
+            // ...and TIMES how often the cast plays it, or what raises it
+            // (`castPlays`). A count not read refuses the step whole, the
+            // loop named: a later site priced at one would be the same
+            // silence.
+            const plays = castPlays(m.index, ownStep, !!fanNote);
+            if (plays.unread) {
+              countUnread = `${label} is played by the cast itself ${plays.unread} - a count this reader `
+                + 'does not read, so the step is not priced';
+              break;
+            }
+            perCast *= plays.count;
+            per.push(...plays.said);
           }
           rule = prof.isCombo
             ? { kind: 'per-combo', chance, divisor: 1, critGated, why: `${label} is played by the finisher itself${crit}${roll}` }
@@ -7015,7 +7768,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               ? { kind: 'per-attack', chance, critGated, why: `${label} is played by the swing itself${crit}${roll}` }
               : {
                 kind: 'per-parent-cast', parent: skillId, chance, divisor: 1, perCast, critGated,
-                why: `${label} is played by the cast itself${perCast > 1 ? `, once per channel tick (${perCast} a cast)` : ''}${crit}${roll}`,
+                why: `${label} is played by the cast itself${per.length ? `, ${per.join(', ')}` : ''}${crit}${roll}`,
               };
         } else {
           why ??= `${label} is played from ${hook} with no event this fight raises`;
@@ -7088,13 +7841,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         }
         if (holdHealthSite) { healthSites.push(rule); rule = null; holdHealthSite = false; }
       }
+      if (countUnread) { rule = null; healthSites.length = 0; alsoSites.length = 0; }
       if (rule) riders.push({ step, rule });
       else if (!healthSites.length) {
         refused.push({
           step: step.stepId,
-          kind: offBuild ? 'off in this build' : gated ? 'gated off' : 'no rate',
-          cause: sites > 0 && unraisedSites === sites ? 'unraised-hook' : null,
-          why: why ?? `${label} is played only from script, and nothing in the row says when`,
+          kind: countUnread ? 'no rate' : offBuild ? 'off in this build' : gated ? 'gated off' : 'no rate',
+          cause: !countUnread && sites > 0 && unraisedSites === sites ? 'unraised-hook' : null,
+          why: countUnread ?? why ?? `${label} is played only from script, and nothing in the row says when`,
+          ...(memoryHeld && !countUnread ? { memory: true } : {}),
         });
       }
       // Each health-conditioned site is a rider of its own: the same step,
@@ -10930,6 +11685,52 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return { window, flag, test };
   }
 
+  // ONE USE OF A RECAST SUB-SKILL, read by what it does: one stack of the
+  // counter its parent lays spent, and one of the parent's own projectiles
+  // thrown. In the function that binds the parent (`<s> = owner.getSkill(
+  // Skill.<parent>)`) they are two statements side by side, in EITHER order -
+  // build 25959898 spends, then throws; 26790459 throws, then spends
+  // (Daggers_Demondash_Skill2_Shoot.fireProjectile@46610 calls
+  // BaseSkill.fireProjectiles@6423 at op 30 and SkillScript.consumeStatus@7108
+  // at op 42, both behind op 12's null test of the binding): one use - with
+  // nothing between them, and no condition over them but that null test, so
+  // neither is gated on the other or on anything this does not read. The spend
+  // takes one stack, written or not (consumeStatus@7108 ops 0-1: a count left
+  // out is 1), on the owner by any of its names (`recastUsesOf` reads the
+  // counter off the same spend); the throw fires one of the parent's
+  // hovering projectiles (its third argument is fireProjectiles@6423's
+  // `max`, ops 0-1: all of them when left out). True when the sub-skill's
+  // script holds that use.
+  function subUseOf(sb, parentId, counter) {
+    // (`var s : Dynamic = ...` binds `s`: a type written on the local is
+    // skipped, as `loopsAround` skips it on a bound.)
+    const bind = /\b(\w+)\s*(?::\s*\w+\s*)?=\s*owner\s*\.\s*getSkill\s*\(\s*Skill\.(\w+)\s*\)/.exec(sb);
+    if (!bind || bind[2] !== parentId) return false;
+    const s = bind[1];
+    const isCounter = (name) => {
+      SKILL_ALIAS.lastIndex = 0;
+      for (let am; (am = SKILL_ALIAS.exec(sb));) if (am[1] === name) return am[2] === counter;
+      return name === counter;
+    };
+    const SPEND = String.raw`consumeStatus\s*\(\s*(?:${SELF_ALT})\s*,\s*(?:Skill\.)?(\w+)\s*(?:,\s*1\s*)?\)\s*;`;
+    const THROW = String.raw`${s}\s*\??\.\s*fireProjectiles\s*\(([^;]*)\)\s*;`;
+    const PAIR = new RegExp(String.raw`(^|[;{}])\s*(?:${SPEND}\s*${THROW}|${THROW}\s*${SPEND})`, 'g');
+    PAIR.lastIndex = bind.index + bind[0].length;
+    const m = PAIR.exec(sb);
+    if (!m) return false;
+    const at = m.index + m[1].length;
+    if (hookAt(sb, at) !== hookAt(sb, bind.index) || !isCounter(m[2] ?? m[5])) return false;
+    if ((splitTop(m[3] ?? m[4], ',')[2] ?? '').trim() !== '1') return false;
+    // Nothing over the pair but the binding's null test (`s != null`, or an
+    // early `if (s == null) return;`), and no loop or branch around it.
+    const scope = enclosingBlock(sb.slice(0, at));
+    if (/\b(?:else|for|while|do|switch)\b/.test(scope)) return false;
+    const nullTest = (term, op) => new RegExp(String.raw`^(?:${s}\s*${op}\s*null|null\s*${op}\s*${s})$`).test(bare(term));
+    return ifConds(scope).every(({ cond, exits }) => (exits
+      ? splitTop(cond, '||').every((t) => nullTest(t, '=='))
+      : splitTop(cond, '&&').every((t) => nullTest(t, '!='))));
+  }
+
   /**
    * THE USES OF A RECAST THAT IS A SUB-SKILL, one per stack of a counter its
    * parent lays. Void Fangs is the row (build 25959898):
@@ -10953,55 +11754,233 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * type 8), started from the same press path as any skill, and the time each
    * throw holds the hero (see where the fight plays them, sim.mjs
    * `throwSpan`). The fight used to play none of them. Returned per
-   * sub-skill: `{ skill, counter, uses, throwStep }`; a shape this does not
-   * read returns nothing.
+   * sub-skill: `{ skill, counter, uses, throwStep, throwUnread?, within, laid,
+   * per, hook }` - `throwStep` the one step the loop that lays the stacks
+   * plays (null, and `throwUnread` why, where it plays none or more than
+   * one), `within` where that loop runs in the comment-blanked script, `laid`
+   * the stacks a press lays before the cap, `per` the bound that counts them
+   * (`vars.var1`), `hook` the function they are laid from (what the press's
+   * shots read: `shots` in `resolve` takes its count from here, so the two
+   * cannot part).
+   *
+   * READ BY WHAT IT SAYS, NOT HOW IT IS SPELLED: the counter by its id or the
+   * script's own name for it, the spend on the owner by any of its names with
+   * its count written or not (SkillScript.consumeStatus@7108 ops 0-1 take a
+   * count left out as 1; a spend through the owner's own method is not that
+   * function, and is said), the hand-over as an `if` or a `? :`, the stack
+   * laid and the hand-over asked on the owner by any of its names or through
+   * its own method (`addStatus(ownerHero, Counter)`,
+   * `owner.addStatus(Counter)`: `selfCall`), and the loop's bound as
+   * `vars.X`, `round(vars.X)`, `Math.round(vars.X)`, a literal or a local set
+   * to one of those (`loopsAround`). A parent that neither lays a counter its
+   * sub-skill spends nor hands its key over on one, nor adds it in any call,
+   * is not this shape and returns nothing (Expulse's recast spends a charge
+   * another skill lays, and its parent hands over on a status of its own);
+   * one that does and is written in a way this does not follow - the
+   * hand-over on the counter read and no call that lays it, or a call that
+   * adds it where this does not look, among them - returns `{ skill,
+   * counter, uses: null, unread }` - said by `resolve`, never counted as one
+   * in silence.
    */
   function recastUsesOf(parentId, rank = 1, runes = null) {
     const s = skills.get(parentId);
     const body = liveScript(s?.script ?? '');
     if (!body) return [];
     const out = [];
+    // A script's own names for a row: `Skill.<id>`, or a `var X = Skill.<id>;`.
+    const namesIn = (text, id) => {
+      const names = [`Skill\\.${id}`];
+      SKILL_ALIAS.lastIndex = 0;
+      for (let am; (am = SKILL_ALIAS.exec(text));) if (am[2] === id) names.push(am[1]);
+      return `(?:${names.join('|')})`;
+    };
+    const idIn = (text, name) => {
+      SKILL_ALIAS.lastIndex = 0;
+      for (let am; (am = SKILL_ALIAS.exec(text));) if (am[1] === name) return am[2];
+      return name;
+    };
     for (const x of s?.props?.subskills ?? []) {
       const sub = x.skill ?? x.ref;
       if (!sub || typeOf(sub) !== 'WeaponSubSkill') continue;
       const sb = liveScript(skills.get(sub)?.script ?? '');
-      const counter = /consumeStatus\s*\(\s*owner\s*,\s*Skill\.([A-Za-z0-9_]+)\s*\)/.exec(sb)?.[1];
-      if (!counter || !skills.get(counter)?.props?.status) continue;
-      // Every name the parent gives the counter: the id, or its alias.
-      const names = [`Skill\\.${counter}`];
-      SKILL_ALIAS.lastIndex = 0;
-      for (let am; (am = SKILL_ALIAS.exec(body));) if (am[2] === counter) names.push(am[1]);
-      const nm = `(?:${names.join('|')})`;
-      // The parent hands its key over to the sub-skill while the counter stands.
-      if (!new RegExp(`return\\s+Skill\\.${sub}\\b`).test(body)) continue;
-      if (!new RegExp(`hasStatus\\s*\\(\\s*owner\\s*,\\s*${nm}\\s*\\)`).test(body)) continue;
-      // How many stacks one press lays: a bare addStatus is one, inside
-      // `for (i in 0...round(vars.X))` (or `0...vars.X`) it is that var.
-      const site = new RegExp(`addStatus\\s*\\(\\s*owner\\s*,\\s*${nm}\\s*\\)`).exec(body);
-      if (!site) continue;
-      let count = 1;
-      // ...and the step the same loop plays with each stack: what one use
-      // throws (`throwStep`, the hovering projectile it fires).
-      let throwStep = null;
-      const before = body.slice(0, site.index);
-      const loops = [...before.matchAll(/for\s*\(\s*\w+\s+in\s+0\s*\.\.\.\s*(?:round\s*\(\s*)?vars\.(\w+)\s*\)?\s*\)\s*\{/g)];
-      for (const lm of loops.reverse()) {
-        // Still open at the call: more `{` than `}` from the loop to the call.
-        const span = body.slice(lm.index + lm[0].length - 1, site.index);
-        const open = (span.match(/\{/g) ?? []).length - (span.match(/\}/g) ?? []).length;
-        if (open <= 0) continue;
-        const v = varsOf(parentId, rank, runes)[lm[1]];
-        if (!(typeof v === 'number' && v > 0)) { count = null; break; }
-        count = Math.round(v);
-        throwStep = /playStep\s*\(\s*Steps\.(\w+)\s*\)/.exec(span)?.[1] ?? null;
-        break;
+      // The parent hands its key over to the sub-skill while a status of its
+      // owner stands: `return Skill.<sub>`, or `return <test> ? Skill.<sub> :
+      // ...`, beside `hasStatus(owner, <it>)` (or `owner.hasStatus(<it>)`,
+      // the owner by any of its names).
+      const handsOver = (id) => new RegExp(`\\breturn\\s+(?:[^;{}?]*\\?\\s*)?${namesIn(body, sub)}\\b`).test(body)
+        && new RegExp(`${selfCall('hasStatus')}${namesIn(body, id)}\\s*\\)`).test(body);
+      // The counter a use spends, and how many stacks it spends: on the owner
+      // by any of its names (`selfCall`, as the lay and the hand-over are
+      // read), the count of the script's own function written or left out. A
+      // spend through the owner's own method, `owner.consumeStatus(X)`, is not
+      // that function: what it spends is not read (`each` 'method').
+      let counter = null, each = null;
+      for (const cm of sb.matchAll(new RegExp(`${selfCall('consumeStatus')}(?:Skill\\.)?(\\w+)\\s*(?:,\\s*((?:[^()]|\\([^()]*\\))*?)\\s*)?\\)`, 'g'))) {
+        const id = idIn(sb, cm[1]);
+        if (skills.get(id)?.props?.status) {
+          counter = id;
+          each = /^consumeStatus\b/.test(cm[0]) ? (cm[2] ?? '1').replace(/\s+/g, '') : 'method';
+          break;
+        }
       }
-      if (!(count > 0)) continue;
+      // ...or, where no such spend is written, a status the parent lays on
+      // its owner IN A LOOP - several a press - hands its key over on, and
+      // the sub-skill names: the same counter, with its spend in a shape this
+      // does not read. (One laid a press is a recast pressed once, which
+      // prices as one whatever its spend: Snow Dance hands Crescent_Dance_
+      // Skill1_Recast_1 over on one Recast1_Proc that the recast removes.)
+      if (!counter) {
+        for (const am of body.matchAll(new RegExp(`${selfCall('addStatus')}(?:Skill\\.)?(\\w+)\\s*[,)]`, 'g'))) {
+          const id = idIn(body, am[1]);
+          const lp = loopsAround(body, am.index, varsOf(parentId, rank, runes));
+          if (skills.get(id)?.props?.status && (lp.unread || lp.count > 1) && handsOver(id)
+            && new RegExp(`(?<![\\w.])${namesIn(sb, id)}\\b`).test(sb)) { counter = id; break; }
+        }
+      }
+      if (!counter) continue;
+      const nm = namesIn(body, counter);
+      const unread = (why) => out.push({ skill: sub, counter, uses: null, throwStep: null, unread: why });
+      // The parent lays it on its owner when pressed, the owner by any of its
+      // names or through its own method. One that neither lays it nor hands
+      // its key over on it is not this shape; one that hands over on it and
+      // lays it in no call read here is, and that is said - a press priced at
+      // one use in silence was how `owner.addStatus(Counter)` read.
+      const sites = [...body.matchAll(new RegExp(`${selfCall('addStatus')}${nm}\\s*([,)])`, 'g'))];
+      // Any other call of the parent's that adds or sets it - on a local
+      // bound to the owner, on anyone, in either form - at a rank that
+      // reaches it is a press laying it where this reader does not look:
+      // said, never the press priced on the lays read, or as no recast at
+      // all (`var me = owner;` with the lay and the hand-over on `me` was a
+      // press of one fang, in silence). It is the call's STATUS: the second
+      // argument of the script's function, `addStatus(<target>, <it>, ..)`,
+      // the first of the method, `<x>.addStatus(<it>, ..)`. A call that adds
+      // something else and only reads it - `addStatus(owner, Mark,
+      // getStatusCount(owner, Counter))` - does not lay it.
+      const NAMED = new RegExp(`(?<![\\w.])${nm}\\b`);
+      const other = [...body.matchAll(/(?<![\w.])(?:[A-Za-z_][\w.]*\s*\??\.\s*)?(?:addStatus|enforceStatus|setStatus)\s*\(/g)].map((a) => {
+        let d = 0, k = a.index + a[0].length - 1;
+        for (; k < body.length; k++) { if (body[k] === '(') d++; else if (body[k] === ')' && --d === 0) break; }
+        const args = splitTop(body.slice(a.index + a[0].length, k), ',');
+        return { at: a.index, text: body.slice(a.index, k + 1).replace(/\s+/g, ' '), status: args[/\.\s*\w+\s*\($/.test(a[0]) ? 0 : 1] ?? '' };
+      }).find((a) => NAMED.test(a.status) && !sites.some((st) => st.index === a.at) && !rankVeto(enclosingBlock(body.slice(0, a.at)), rank));
+      if (other) { unread(`its script calls \`${other.text}\` on it, which this reader does not read as a press laying it`); continue; }
+      if (!sites.length) {
+        if (handsOver(counter)) unread('a press lays it in a shape this reader does not follow');
+        continue;
+      }
+      const [site] = sites;
+      // From here the row is this shape, and what is not read is said.
+      if (each == null) { unread(`what a use spends of it is written in a shape this reader does not follow (consumeStatus(owner, ${counter}), one stack)`); continue; }
+      if (each === 'method') {
+        unread('a use spends it through the owner\'s own method, and what that spends is not read (the script\'s own consumeStatus '
+          + 'takes a count left out as one, SkillScript.consumeStatus@7108 ops 0-1; the method is not that function)');
+        continue;
+      }
+      if (each !== '1') { unread(`each use spends ${each} stacks of it, a count this reader does not take`); continue; }
+      if (!handsOver(counter)) { unread('the hand-over of the key to it is written in a shape this reader does not follow'); continue; }
+      if (sites.length > 1) { unread(`a press lays it at ${sites.length} places in its script, which this reader does not add up`); continue; }
+      // (A third argument - stacks, a duration or an amount, by the row - is
+      // not read as a count.)
+      if (site[1] === ',') { unread('a press lays it with an argument this reader does not read as a count'); continue; }
+      // ...from the press itself: onProc is raised once a use (the skill's own
+      // onProc, tryConsumeCharge's op 124 - the sub-skill audit entry).
+      const hook = hookAt(body, site.index);
+      if (hook !== 'onProc') { unread(`a press lays it from ${hook || 'outside any function'}, not from its own onProc`); continue; }
+      // ...behind no condition but the row's own rank (it lays none where that
+      // vetoes): anything else is a count this does not read.
+      const scope = enclosingBlock(body.slice(0, site.index));
+      const rankOnly = (terms) => terms.every((t) => BARE_RANK.test(bare(t)));
+      if (/\b(?:else|switch)\b/.test(scope) || !ifConds(scope).every(({ cond, exits }) => (exits
+        ? rankOnly(splitTop(cond, '||'))
+        : splitTop(cond, '||').length === 1 && rankOnly(splitTop(cond, '&&'))))) {
+        unread('a press lays it behind a condition this reader does not take');
+        continue;
+      }
+      if (rankVeto(scope, rank)) continue;
+      // How many stacks one press lays: the loops around the addStatus...
+      const lp = loopsAround(body, site.index, varsOf(parentId, rank, runes));
+      if (lp.unread) { unread(`the stacks a press lays are laid in \`${lp.unread}\`, a count this reader does not read`); continue; }
+      // ...and the step the same loop plays with each stack: what one use
+      // throws (`throwStep`, the hovering projectile it fires) - the ONE step
+      // played anywhere in that loop's body, before the stack or after it, its
+      // target and position written or left out (SkillScript.playStep@7059
+      // takes `(step, target, pos, dir)`; a target left out is null). Read
+      // only between the loop's start and the stack, in one spelling, the
+      // stack laid first or `playStep(Steps.X, null)` lost the throw and
+      // priced the press at one fang under a reason that was not so; a loop
+      // that plays two steps is not read as throwing either (`throwUnread`).
+      const plays = lp.whole ? [...lp.whole.matchAll(/\bplayStep\s*\(\s*Steps\.(\w+)\s*[,)]/g)].map((x) => x[1]) : [];
+      const throwStep = plays.length === 1 ? plays[0] : null;
+      const throwUnread = throwStep ? null
+        : plays.length ? `the loop that lays them plays ${plays.length} steps (${plays.join(', ')}), and this reader does not take one as the fang a use throws`
+          : lp.whole ? 'the loop that lays them plays no step of its own - nothing this reader takes as the fang a use throws'
+            : 'no loop lays them - nothing this reader takes as the fang a use throws';
       const cap = maxStacksOf(counter, rank);
-      const uses = Number.isFinite(cap) && cap > 0 ? Math.min(count, cap) : count;
-      out.push({ skill: sub, counter, uses, throwStep });
+      const uses = Number.isFinite(cap) && cap > 0 ? Math.min(lp.count, cap) : lp.count;
+      out.push({ skill: sub, counter, uses, throwStep, ...(throwUnread ? { throwUnread } : {}), within: lp.within, laid: lp.count, per: lp.by.join(' x ') || null, hook });
     }
     return out;
+  }
+
+  // HOW MANY TIMES THE LOOPS AROUND A POSITION RUN, each off its own bound:
+  // `for (i in 0...B)`, B a count the row states in the spellings its scripts
+  // use - `vars.X`, `round(vars.X)`, `Math.round(vars.X)`, a literal - or a
+  // local the script set to one of those before the loop (`var n =
+  // round(vars.X); for (i in 0...n)`) and did not set again on the way. A
+  // loop's body is its braced block or the one statement after its header.
+  // Returns `{ count, span, whole, within, by }` - `span` the innermost loop's
+  // body up to the position, `whole` all of that body and `within` where it
+  // runs in `body` (`[from, to)`; all three null where no loop encloses it),
+  // `by` the bounds read - or
+  // `{ unread }` naming the first loop around it whose count is not read (a
+  // `while` never is, nor a `do { ... } while (...)`, whose body comes before
+  // its test): a count is never guessed.
+  const COUNT_BOUND = /^(?:(?:Math\.)?round\(vars\.(\w+)\)|vars\.(\w+)|(\d+))$/;
+  function loopsAround(body, at, vars) {
+    let count = 1, span = null, whole = null, within = null;
+    const by = [];
+    const HEAD = /\b(for|while)\s*\(|(?<![\w.])do\b/g;
+    for (let m; (m = HEAD.exec(body)) && m.index < at;) {
+      let i = m.index + m[0].length;
+      if (m[1]) for (let d = 1; i < body.length && d > 0; i++) d += body[i] === '(' ? 1 : body[i] === ')' ? -1 : 0;
+      const header = m[1] ? body.slice(m.index + m[0].length, i - 1) : '';
+      let j = i;
+      while (j < body.length && /\s/.test(body[j])) j++;
+      const braced = body[j] === '{';
+      let end = j;
+      for (let d = 0; end < body.length; end++) {
+        const ch = body[end];
+        if ('([{'.includes(ch)) d++;
+        else if (')]}'.includes(ch)) {
+          d--;
+          // (a braceless body that is a block of its own ends with it; one
+          // that runs into the brace closing its own block ends there)
+          if (d < 0 || (d === 0 && (braced || ch === '}'))) { end++; break; }
+        } else if (!braced && ch === ';' && d === 0) { end++; break; }
+      }
+      if (!(at > j && at < end)) continue;
+      const said = m[1] ? `${m[1]} (${header.replace(/\s+/g, ' ').trim()})`
+        : `do ... while (${(/^\s*while\s*\(([^;]*)\)\s*;/.exec(body.slice(end))?.[1] ?? '...').replace(/\s+/g, ' ').trim()})`;
+      if (m[1] !== 'for') return { unread: said };
+      let bound = /^\s*\w+\s+in\s+0\s*\.\.\.\s*([\s\S]+?)\s*$/.exec(header)?.[1] ?? null;
+      if (bound && /^[A-Za-z_]\w*$/.test(bound)) {
+        // (the local's last declaration before the loop, and only if nothing
+        // sets it again on the way)
+        const name = bound;
+        const decl = [...body.slice(0, m.index).matchAll(new RegExp(`\\bvar\\s+${name}\\s*(?::\\s*\\w+\\s*)?=\\s*([^;]+);`, 'g'))].pop();
+        bound = decl && !new RegExp(`\\b${name}\\s*(?:[-+*/%]?=(?!=)|\\+\\+|--)`).test(body.slice(decl.index + decl[0].length, m.index))
+          ? decl[1] : null;
+      }
+      const b = bound ? COUNT_BOUND.exec(bound.replace(/\s+/g, '')) : null;
+      const v = b ? (b[3] != null ? Number(b[3]) : vars?.[b[1] ?? b[2]]) : null;
+      if (!(typeof v === 'number' && v > 0)) return { unread: said };
+      count *= Math.round(v);
+      by.push(b[3] != null ? b[3] : `vars.${b[1] ?? b[2]}`);
+      span = body.slice(j, at);
+      whole = body.slice(j, end);
+      within = [j, end];
+    }
+    return { count, span, whole, within, by };
   }
 
   /**
@@ -11101,25 +12080,52 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *               20 s), its charges in HeroRefillCharges (1).
    */
   const surgeCache = new Map();
+  // ...and, where it is not read, why not (`sparkSurgeRefusal`).
+  const surgeMiss = new Map();
   function sparkSurgeOf(loadout) {
     const key = `${loadout.class}@${loadout.level}`;
-    if (!surgeCache.has(key)) surgeCache.set(key, readSparkSurge(loadout));
+    if (!surgeCache.has(key)) surgeCache.set(key, readSparkSurge(loadout, (why) => surgeMiss.set(key, why)));
     return surgeCache.get(key);
   }
-  function readSparkSurge(loadout) {
+  function readSparkSurge(loadout, missed = () => {}) {
     let bank = null;
+    // The row that came nearest, and what of it did not read: a patch that
+    // respells one hook of the bank is named by the part that moved.
+    let near = null;
+    const quote = (t) => `\`${t.replace(/\s+/g, ' ').trim().slice(0, 160)}\``;
     for (const s of cdb.lines('skill')) {
       const body = liveScript(s.script ?? '');
       if (!/function\s+onStop\b/.test(body) || !/function\s+onInflictDamage\b/.test(body)) continue;
+      const stop = hookBody(body, 'onStop');
       const m = /var\s+(\w+)\s*=\s*\w+\s*\*\s*vars\.(\w+)\s*;\s*addStatus\s*\(\s*\w+\s*,\s*Skill\.(\w+)\s*,\s*\1\s*\)/.exec(body);
-      if (!m || !new RegExp(`getInflictedStatuses\\s*\\(\\s*Skill\\.${m[3]}\\s*\\)`).test(hookBody(body, 'onStop'))) continue;
+      if (!m) {
+        // (the bank's shape - a status it adds with an amount and names again
+        // in its onStop - with the amount spelled another way)
+        const added = [...body.matchAll(/addStatus\s*\(\s*[\w.]+\s*,\s*Skill\.(\w+)\s*,/g)].map((x) => x[1])
+          .find((id) => new RegExp(`Skill\\.${id}\\b`).test(stop));
+        if (added) {
+          near ??= `${s.id} adds ${added} with an amount and names it again in its onStop, but the amount does not read as `
+            + `\`var <x> = <damage> * vars.<share>; addStatus(<target>, Skill.${added}, <x>)\` - its onInflictDamage reads `
+            + quote(hookBody(body, 'onInflictDamage'));
+        }
+        continue;
+      }
+      if (!new RegExp(`getInflictedStatuses\\s*\\(\\s*Skill\\.${m[3]}\\s*\\)`).test(stop)) {
+        near ??= `${s.id} banks vars.${m[2]} of the damage dealt as stacks of ${m[3]}, but its onStop does not consume them `
+          + `through getInflictedStatuses(Skill.${m[3]}) - it reads ${quote(stop)}`;
+        continue;
+      }
       const share = s.vars?.[m[2]];
       const mark = skills.get(m[3]);
       const consume = (mark?.steps ?? []).find((st) => (stepOnNames[st.on ?? -1] ?? '') === 'Consume');
       const fx = (consume?.effects ?? []).filter((e) => e.effect === 0);
       const flagNames = (e) => cdb.flagNames('skill@steps@effects', 'flags', e.flags ?? 0);
       if (!(share > 0) || !(Number(s.duration) > 0) || fx.length !== 1 || fx[0].affinity !== 'Raw'
-        || !flagNames(fx[0]).includes('ScaleWithStacks')) continue;
+        || !flagNames(fx[0]).includes('ScaleWithStacks')) {
+        near ??= `${s.id}'s share (vars.${m[2]}) or its duration is not above 0, or ${m[3]}'s Consume step is not one `
+          + 'Raw damage effect that scales with its stacks';
+        continue;
+      }
       bank = {
         status: s.id, name: s.texts?.name ?? s.id, share, duration: Number(s.duration), mark: m[3],
         perStack: Number(fx[0].baseVal ?? 0), unmodifiable: flagNames(fx[0]).includes('Unmodifiable'),
@@ -11127,7 +12133,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       };
       break;
     }
-    if (!bank) return null;
+    if (!bank) {
+      missed(near ?? 'no status\'s script banks a share of the damage you deal as stacks of a mark on the target '
+        + '(`var <x> = <damage> * vars.<share>; addStatus(<target>, Skill.<mark>, <x>)`) and consumes them in its onStop');
+      return null;
+    }
     // The gauge, and whether this hero's own unit row hands it over.
     let gauge = null;
     for (const s of cdb.lines('skill')) {
@@ -11163,6 +12173,28 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       duration: Number((cubeItem.props.effects.flatMap((e) => e.status ?? []).find((x) => x.ref === bank.status))?.duration) || bank.duration,
     } : null;
     return { ...bank, gauge, cube };
+  }
+  // SPARK SURGE ASKED FOR AND NOT READ IS REFUSED, NEVER PRICED AT NOTHING IN
+  // SILENCE. The two flags are the player's ask; where this install does not
+  // read what one of them needs - the bank for either, the gauge for
+  // --spark-surge, a cube item for --spark-cube - the asked number would be
+  // the plain one under a sentence that says it was priced. Returns that
+  // refusal, naming the part not read, or null (nothing asked, or all of it
+  // read). `bench` dies on it (commonSetup); an evaluation lists it.
+  function sparkSurgeRefusal(loadout, { sparkSurge = false, sparkCube = false } = {}) {
+    if (!sparkSurge && !sparkCube) return null;
+    const asked = [sparkSurge && '--spark-surge', sparkCube && '--spark-cube'].filter(Boolean).join(' and ');
+    const ss = sparkSurgeOf(loadout);
+    if (!ss) {
+      return `${asked}: Spark Surge's bank is not read on this build - ${surgeMiss.get(`${loadout.class}@${loadout.level}`) ?? 'its status is not found'}; `
+        + 'nothing would be priced, so nothing is (bench update lists the script that moved)';
+    }
+    if (sparkSurge && !ss.gauge) {
+      return `--spark-surge: the gauge that presses ${ss.name} is not read on this build - no skill's script gains Spark particles `
+        + '(gainSparkParticle) on a first hit toward a capped attribute; --spark-cube alone prices the cube';
+    }
+    if (sparkCube && !ss.cube) return `--spark-cube: no item's use effect is ${ss.status} on this build, so there is no Spark Cube to use`;
+    return null;
   }
 
   /**
@@ -11418,7 +12450,36 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     if (!row || !ov?.skill) return {};
     const d = Number(row.duration);
     const stopsOnUse = new RegExp(`skillId\\s*==\\s*Skill\\.${ov.skill}\\b[\\s\\S]{0,40}?stop\\s*\\(`).test(hookBody(liveScript(row.script ?? ''), 'onSkillProc'));
-    return { proc: procId, procName: row.texts?.name ?? procId, window: d > 0 ? d : Infinity, slot: ov.slot ?? null, stopsOnUse };
+    return { proc: procId, procName: row.texts?.name ?? procId, window: d > 0 ? d : Infinity, ...overrideSlot(ov), stopsOnUse };
+  }
+  // THE SLOT AN OVERRIDE TAKES, in the shape each build writes it. On
+  // 25959898 `slot` names an `input` row whose id is the skill type pressed
+  // there (SignatureSkill). On 26790459 (the first build read that writes
+  // it; which build first did is not known) it is `target.type`, {ref, index}:
+  // `ref` a structRef into skill@type (read off the column, not assumed), and
+  // st.skill.Status.getSkillTypeOverride@16749 matches it and `index` (ops
+  // 35-58) while ent.GameObject.getActiveSkillByType@4805 presses the
+  // override in that slot's stead (ops 6-18). The fight names a slot by its
+  // type (`prof.type`), so it reads the first skill of a type; a
+  // `target.skill` (one skill swapped wherever it sits,
+  // Status.getSkillOverride@16750), a later index, or a name that is no skill
+  // type is said (`slotUnread`), never guessed - and so is a swap flag the
+  // fight does not play (CopyCDIn / CopyCDOut: Status.applySkillOverride@16729
+  // ops 41-51 test them, ops 89-95 hand the charges across).
+  function overrideSlot(ov) {
+    const tt = ov.target?.type;
+    const refIsType = (() => {
+      try { return cdb.column('skill@props@status@skillOverride@target@type', 'ref').structRef === 'skill@type'; } catch { return false; }
+    })();
+    const named = typeof ov.slot === 'string' ? ov.slot
+      : ov.target?.skill == null && refIsType && Number.isInteger(tt?.ref) && (tt.index ?? 0) === 0 ? (T[tt.ref] ?? null) : null;
+    const slot = named && T.includes(named) ? named : null;
+    const flagNames = (bits) => { try { return cdb.flagNames('skill@props@status@skillOverride', 'flags', bits); } catch { return [`flags ${bits}`]; } };
+    return {
+      slot,
+      ...(slot ? {} : { slotUnread: JSON.stringify(ov.target ?? { slot: ov.slot ?? null }) }),
+      ...(ov.flags ? { flagsUnread: flagNames(ov.flags) } : {}),
+    };
   }
 
   /**
@@ -11624,10 +12685,13 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   /**
    * What a participant of an empowerment IS, in the words a talent table
    * prints beside it. A chain counter is not a next-cast register and must
-   * not be called one: its payoff is a free weapon skill, not a crit.
+   * not be called one: its payoff is a free weapon skill, not a crit. An
+   * amount is the node's at `points` (the count the table prints it at) -
+   * the bracket read here, and the chain's count read by `empowermentsOf` at
+   * those points too.
    */
-  function empowermentLabel(id, rank = 1, runes = null) {
-    for (const e of empowermentsOf([...skills.keys()], { rank, runes })) {
+  function empowermentLabel(id, rank = 1, runes = null, points = 1) {
+    for (const e of empowermentsOf([...skills.keys()], { rank, runes, points: { [id]: points } })) {
       if (e.chainFrom === id) {
         return `the chain: every ${e.armEveryActiveCasts} skills, the next weapon skill costs no Spark, `
           + `fires your conduits${e.chainSpend?.resetsCooldown ? ' and has no cooldown' : ''}`;
@@ -11636,7 +12700,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if ((e.strikeFrom ?? []).includes(id)) return 'more damage on your attacks while a chain is armed';
       if ((e.bracketFrom ?? []).includes(id)) {
         const wb = /\.(physical|magic)DmgMult\s*\+=\s*vars\.(\w+)/.exec(liveScript(skills.get(id)?.script ?? ''));
-        const amount = wb ? skills.get(id)?.vars?.[wb[2]] : null;
+        const amount = wb ? varsOf(id, typeOf(id) === 'Talent' ? points : rank, runes)[wb[2]] : null;
         return `+${Math.round((amount ?? 0) * 100)}% ${wb?.[1] === 'magic' ? 'Magic' : 'Physical'} damage on the weapon skill that spends the chain`;
       }
       if (e.from === id || e.skill === id) return 'a next-cast register';
@@ -11648,8 +12712,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // second half of `empowermentsOf` for why the accessor hop is anonymous.
   const CHAIN_CRIT_CONSUMER = /function\s+onUseSkill\s*\(\s*(\w+)\s*\)\s*\{\s*if\s*\(\s*\1\.(?:\w+\??\.)?(?:isFinalAttack|isFinalCombo)\s*\(\s*\)\s*\)\s*\{\s*\1\.critChance\s*\+?=\s*1\b[\s\S]{0,200}?consumeStatus\s*\(\s*(?:owner|ownerHero)\s*,/;
 
-  function empowermentsOf(ownedIds, { rank = 1, runes = null } = {}) {
+  function empowermentsOf(ownedIds, { rank = 1, runes = null, points = null } = {}) {
     const out = [];
+    // A node's vars at ITS rank, through the one door (`varsOf`): a talent's
+    // rank is its points (`points`, the loadout's; a node a sigil hands over
+    // holds one), anything else's the weapon rank. Read off the bare row they
+    // were the first point's at every count - a second point bought nothing,
+    // and the label said the first point's amount.
+    const varsAt = (id) => varsOf(id, typeOf(id) === 'Talent' ? (points?.[id] ?? 1) : rank, runes);
     // ONE OF EACH, however many routes lead to it. A node held as a talent
     // point AND handed over by a sigil is in the caller's list twice, and a
     // register is a status, not a count of ways to own its armer: the hero
@@ -11681,7 +12751,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           const line = body.slice(0, m.index);
           const onFinisher = /isFinalAttack|isFinalCombo/.test(line);
           const cv = /checkProba\s*\(\s*vars\.(\w+)/.exec(line)?.[1];
-          const chance = cv ? skills.get(id)?.vars?.[cv] : 1;
+          const chance = cv ? varsAt(id)[cv] : 1;
           if (!onFinisher || typeof chance !== 'number' || !(chance > 0)) continue;
           out.push({ status, skill, from: id, chance, on: 'combo' });
         }
@@ -11705,7 +12775,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const body = liveScript(row?.script ?? '');
       if (!body || !/isActiveSkill\s*\(\s*\)/.test(body) || !/function\s+onMageChainCast\b/.test(body)) continue;
       const cnt = /<\s*vars\.(\w+)/.exec(body);
-      const every = cnt ? row.vars?.[cnt[1]] : null;
+      const every = cnt ? varsAt(id)[cnt[1]] : null;
       if (!(typeof every === 'number' && every > 0)) continue;
       // The ARM is the status whose presence freezes the counter and which
       // the counter itself sets at the cap; its own row says how long an
@@ -11763,7 +12833,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (/forceTriggerAllConduits/.test(rb)) { conduitVolleys++; volleyFrom.push(rid); }
         {
           const wb = /^\s*(\w+)\.(physical|magic)DmgMult\s*\+=\s*vars\.(\w+)\s*;\s*$/.exec(hookBody(rb, 'onMageChainCast'));
-          const amount = wb ? skills.get(rid)?.vars?.[wb[3]] : null;
+          const amount = wb ? varsAt(rid)[wb[3]] : null;
           if (typeof amount === 'number' && amount > 0) {
             const root = wb[2] === 'physical' ? 'Physical' : 'Magic';
             castBracket[root] = (castBracket[root] ?? 0) + amount;
@@ -11806,13 +12876,16 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   return {
     pools, defaultSelection, pruneSelection, resolve, selfBuffs, selfBuffsOf, statusesOf, crowdControlOf,
     ownCrowdControlOf, crowdControlIfOf, refusalOf, wieldOf, recastOf, recastUsesOf, runeStatusesOf, conduitRefundOf, sparkRefundOf, allWeaponSkillCdOf, selfCritProcsOf, sparkSurgeOf,
+    sparkSurgeRefusal,
     weaponSlotsAt, arsenalSlotsAt, typeOf, isBaseAttack, baseChain, resourceGainsOf, talentModifiers, maxStacksOf,
     doseGateOf, hitHooksOf, scriptedRiders, stepIsDead, cooldownGiftsOf, pressCooldownsOf, conduitCooldownOf,
     empowermentsOf, empowermentIds, empowermentLabel, scriptGapsOf, stackProcsOf, markProcsOf, detonationsOf, magicCountersOf,
     slotOpeners, cooldownWindowOf, comboPointGainsOf,
     ccStepOf,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
-    lastFiredOf: (id) => lastFiredRider(skills.get(id)?.script),
+    // (A rule with a condition over the play this does not read is not one the
+    // audit can call read: null, as for a row without the shape.)
+    lastFiredOf: (id) => { const m = lastFiredRider(skills.get(id)?.script); return m && !m.unread ? m : null; },
     mechanicTypes: MECHANIC_TYPES,
   };
 }
