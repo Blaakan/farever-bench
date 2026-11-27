@@ -25527,9 +25527,12 @@ if (on) try {
   const rot = engine.plan.resolve(l, 3);
   const slowRd = (rot.ownerRiders ?? []).find((rd) => rd.gate === 'cc' && rd.ccType === 'Slow');
   // The presses by the controls the reader says they land on their own hits,
-  // at the rank verify prices at (3).
+  // at the rank verify prices at (3); a control is a Slow as verify counts one,
+  // its types' parents walked (`statusTypesUp`), so a patch that types a slow
+  // under Slow keeps the premise.
   const owns = (id) => engine.plan.crowdControlOf(id, { rank: 3, runes: new Set() }).filter((c) => !c.unpriced && c.own != null);
-  const slows = (id) => owns(id).some((c) => (c.types ?? []).includes('Slow'));
+  const isSlow = (c) => engine.statusTypesUp(c.types ?? []).includes('Slow');
+  const slows = (id) => owns(id).some(isSlow);
   const presses = (rot.active ?? []).map((a) => a.prof.id);
   const typed = presses.filter(slows), other = presses.filter((id) => owns(id).length > 0 && !slows(id));
   ok('(Radiance at rank 3: a rider on every hit that asks for a Slow, a press that lands a Slow of its own, and one whose own control is another type)',
@@ -25576,7 +25579,7 @@ if (on) try {
     JSON.stringify(line(other[0])));
   // Which of its hits: the steps whose Slow the reader says the line's own
   // hits land inside, or every hit ('*', no step named).
-  const slowOwn = owns(typed[0]).filter((c) => (c.types ?? []).includes('Slow')).map((c) => c.own);
+  const slowOwn = owns(typed[0]).filter(isSlow).map((c) => c.own);
   const steps = slowOwn.includes('*') ? null : [...new Set(slowOwn)];
   ok('...and names the steps of it whose hits land inside its own slow: the Blast alone, by the data\'s step id; a line that is not \'own\' names none',
     JSON.stringify(line(typed[0])?.ownSteps ?? null) === JSON.stringify(steps) && Array.isArray(steps) && steps.length > 0
