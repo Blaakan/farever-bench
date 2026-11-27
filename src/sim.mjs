@@ -4349,7 +4349,7 @@ function runFight(spec) {
         // a script's onProc. MEASURED 2026-10-13: Expulse's recast removes
         // its own Recast_Proc in onProc, and that status went off with
         // reason=ForceEnd at the recast on the other players' rows; and on
-        // Kotori's (Nibsham's Liberators and Clawdius) every one of the Void
+        // player B's (Nibsham's Liberators and Clawdius) every one of the Void
         // Fangs shots raised Tide Rising by one in the same millisecond. So a
         // whole use spends an armed next-weapon-skill register (its
         // onSkillProc is `isWeaponSkill` -> write the context, stop) - the
@@ -5028,7 +5028,7 @@ function runFight(spec) {
           stackMult.value = bankAt(t) + 1;
           stackMult.last = t;
         }
-        // ...and each of its shots is a use of its own (Kotori's rows: one
+        // ...and each of its shots is a use of its own (player B's rows: one
         // stack a shot, in the shot's own millisecond). They are banked at
         // the press: what they spend of a register is the press's already.
         if (shot && stackMult) {

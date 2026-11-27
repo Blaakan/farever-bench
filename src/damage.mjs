@@ -5766,7 +5766,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'slotted it. (It was read as Combo Ruler\'s sixth point - the bar\'s mastery gate took any mastery ' +
            'the script names - and priced at nothing else.) Ramp-up (rune ' +
            'M1: a stack at each Finisher of the window, +10% a stack) is priced as read; another player ' +
-           'slotted it in the same log (Ngk, six windows: the stack lands in the millisecond the Finisher ' +
+           'slotted it in the same log (six windows: the stack lands in the millisecond the Finisher ' +
            'starts, before its hit, and goes with the window), and its damage there is not separable from ' +
            'that player\'s points. Urge to Slaughter (rune M3) extends the window on a kill, which a fight ' +
            'against one target to the bell does not have.' },
@@ -5945,7 +5945,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '(1.783 s once), against the 2.025 s billed. Hidden Power - two uses by a Mage: one took her armed Chaincast (status_off ' +
            'Consume in its execution millisecond), the other was spent from 60.9 Spark, above half, and three ' +
            'conduit projectiles landed 0.64-0.82 s after it (the Spark row read 60.85 after: what handed the 5 back ' +
-           'her rows do not say - INFERRED, a Conduit Residues refund); its one press row (Ayame, go_state ' +
+           'their rows do not say - INFERRED, a Conduit Residues refund); its one press row (go_state ' +
            '1791847919525) landed the hit 1.475 s after it and ended 1.567 s after it (skill_end), against the hit ' +
            'billed at 1.40 s and the hold at 1.392 s - 0.18 s longer, on one row (the hold is the clock\'s to ' +
            'settle). NOT MEASURED: that the rest of the filling press goes uncounted (read, not seen in rows), and four windows that ended early with no press row (3.6-8.3 s). WHAT SETTLES IT: Hysteria ' +
@@ -5972,7 +5972,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'steered away from it by that. The ' +
            'cure is the press policy\'s: weigh the volley against the +50% before pressing a weapon skill into the ' +
            'stacks. MEASURED 2026-10-13 on one ' +
-           'other player (Boskimarian, no captured character holds the weapon): 16 projectile rows of 43-49, one a ' +
+           'other player (no captured character holds the weapon): 16 projectile rows of 43-49, one a ' +
            'stack on every consume but one (2 stacks, 2 rows; 1 stack, 1 row; once 2 stacks and 1 row); a stack added ' +
            'refreshed the status; of its 43 endings 16 were the consume and 27 reason End - 13 of them 6.0 s after the ' +
            'last stack (the life), 14 at 0.55-5.8 s (INFERRED: a weapon skill\'s stop, which the rows do not name). NOT MEASURED: the rank-3 roll per hit, and whether a stop leaves its projectiles ' +
@@ -6427,7 +6427,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'in this client that raises a script\'s onProc. MEASURED 2026-10-13: the ' +
            'probe\'s press row IS that client funnel, and Void Fangs\' recast came through it 14 times ' +
            '(Emsey); on other players\' rows Expulse\'s recast removes its own Recast_Proc in onProc, and 65 of ' +
-           'that status\'s 71 removals are reason=ForceEnd at a recast (the other 6 ran out); on Kotori ' +
+           'that status\'s 71 removals are reason=ForceEnd at a recast (the other 6 ran out); on player B ' +
            '(Nibsham\'s Liberators and Clawdius) the Void Fangs shots - three a press - touched Tide Rising in ' +
            'their own millisecond on 15 of 16 (8 raised it by one, 7 found it at its cap of ten and refreshed ' +
            'it). So a use of a sub-skill is a use, and the fight takes it as one: one weapon-skill event per ' +
@@ -6469,9 +6469,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'two ultimates (Anger Release, Hidden Power) are pressed in the fight inside the window the ' +
            'status their counter puts up opens (sim.mjs `ults`), so each use is a weapon sub-skill\'s use ' +
            'like these: it pays its Spark or takes the chain, and raises a weapon skill\'s use. MEASURED 2026-10-13 on two other Mages holding ' +
-           'Nibsham\'s Liberators (Kotori 16 recasts, Narnun 6; a state row carries the pool): the pool fell by ' +
+           'Nibsham\'s Liberators (player B 16 recasts, player D 6; a state row carries the pool): the pool fell by ' +
            'exactly 5 across 10 of the 22 recasts and by 5 less a 1.95 regen tick inside the 0.3 s on 3, never ' +
-           'by more than 5 (Valtin\'s Expulse recasts read the same 5 on 7 of 8 clean cases); one recast found ' +
+           'by more than 5 (player E\'s Expulse recasts read the same 5 on 7 of 8 clean cases); one recast found ' +
            'Chaincast armed, took it (status_off reason=Consume in its ' +
            'millisecond) and paid nothing; none moved the chain counter (isActiveSkill leaves a sub-skill ' +
            'out). The rest (0, 1.05, 2.5, 3) are what those players\' own talents hand back, which their rows ' +
@@ -6709,7 +6709,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'Tide is one every four seconds of combat (its onRegUpdate timer) and one or, from weapon rank 2, ' +
            'two with each Aquatic Embrace (the finisher\'s onFirstHit), to ten. The fight keeps all three ' +
            'banks (sim.mjs `sphereBank`) and prices the recast at the orbs thrown; the line says how many. ' +
-           'MEASURED 2026-10-13 on four other players\' books (Valtin, Toekicker, Donnédieu, Gangster), from ' +
+           'MEASURED 2026-10-13 on four other players\' books (player E, player F, player G, player H), from ' +
            'their status rows: Tide steps by 1 on the timer and by 2 on a finisher; 53 of 56 Expulses pressed ' +
            'within 2s of a Rise gathered exactly min(8, the Tide it consumed + 1); of the seven pressed more ' +
            'than six seconds after one, five gathered nothing (two gathered one sphere - what a Rise on an ' +
@@ -6719,7 +6719,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'hands you when you walk through it, and walking through consumes it, so the fight takes that one ' +
            'sphere out of the spawn before Expulse gathers - min(8, spawned - 1). MEASURED: of 55 Expulses ' +
            'within 2s of a Rise, 9 had a sphere\'s shield set between the two; min(8, spawned - walked through) ' +
-           'holds on 54 and min(8, spawned) on 53, and the two that part them (Valtin: four spawned, one walked ' +
+           'holds on 54 and min(8, spawned) on 53, and the two that part them (player E: four spawned, one walked ' +
            'through) gathered three. The players walked through 1.5 to 3 spheres a Rise in all, mostly ones ' +
            'left past eight; the fight prices one. THE SPHERES PLAYED WITHOUT A RISE, counted: Abyssal Rise\'s ' +
            'object step carries a global id (Book_WaterOrb_WaterOrb), and SkillScript.playGlobalStep@6839 plays a ' +
@@ -6732,7 +6732,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'under the cap, 11 Aquatic Embraces were pressed in the six seconds before and none added a sphere (at ' +
            '25% that is 4% likely; their weapon ranks are not in the rows). UNEXPLAINED: of their 71 Expulses with ' +
            'no recast of theirs in the six seconds before, 62 gathered exactly what a Rise in the six seconds ' +
-           'before spawned (to eight; nothing without one), 6 fewer, and 3 more, all Valtin\'s, with no finisher ' +
+           'before spawned (to eight; nothing without one), 6 fewer, and 3 more, all player E\'s, with no finisher ' +
            'in the six seconds before either - 8 ' +
            'from a Rise 1.9 s earlier that spawned 4 (the Expulse\'s Recast_Proc at 1791845199120), and 1 with no ' +
            'Rise for 226 s (1791845966695) and for 338 s (1791846545402); neither the finisher\'s roll nor the ' +
@@ -6816,8 +6816,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'hand the onShield closure to `this.owner`\'s GameObject.onSkillScripts@4624, which walks that unit\'s ' +
            'own skills (ops 7-31) and statuses (ops 32-62) - so `s.owner` is the Book\'s holder, for a shield ' +
            'set on her by anyone. MEASURED 2026-10-13 on four other players\' books: 70 rows, 70 on the hero who ' +
-           'held it, and one for each shield set on her at a rank that does not roll (Toekicker: 73 of the ' +
-           'Book\'s sphere shields and 8 prayer shields, 81 Water Veils; Donnédieu 34 and 34; Gangster, who rolls, ' +
+           'held it, and one for each shield set on her at a rank that does not roll (player F: 73 of the ' +
+           'Book\'s sphere shields and 8 prayer shields, 81 Water Veils; player G 34 and 34; player H, who rolls, ' +
            '4 in 9). PRICED: the fight raises a shield event wherever it sets a shield on the hero - a press, a ' +
            'rider, Inner Demon\'s life paid - at the share it plays it, and the heal is a status like every other ' +
            'heal over time (its row declares no stacking policy, so re-applied while it stands it refreshes - ' +
@@ -6886,7 +6886,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            're-runs onStart (Status.refresh is a server-only stub in this client) - it decides nothing ' +
            'here, the status being worn only while the skill is already ready. The roll is taken once ' +
            'per swing; a swing that lands two damage instances rolls twice in game. MEASURED 2026-10-13 ' +
-           'on another player\'s rows (Mordipalle, Credence at rank 3 - his Bouncing Shot laid Deadeye Focus ' +
+           'on another player\'s rows (Credence at rank 3 - their Bouncing Shot laid Deadeye Focus ' +
            'on its third target, a rank-3 clause, and his Aimed Shot crits left its rank-3 bleed): the ' +
            'status came with 59 of his 456 base-attack rows (12.9%, the row says 12% from rank 2); an Aimed ' +
            'Shot that spent it (the status\'s ForceEnd in the hit\'s millisecond) hit 34 ms after its Skill ' +

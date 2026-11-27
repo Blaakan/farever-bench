@@ -3926,7 +3926,7 @@ if (on) await (async () => { try {
 // script of the owner and then the used skill's own onProc, with no skill-type
 // gate, and op 124 is the only site of this client that raises a script's
 // onProc. Expulse's recast removes its Recast_Proc in its onProc, and the
-// 2026-10-13 rows show that status going off at the recast; Kotori's Void Fangs
+// 2026-10-13 rows show that status going off at the recast; player B's Void Fangs
 // shots each raised Tide Rising by one. So a use of a weapon sub-skill spends
 // a next-weapon-skill register waiting for it and banks a Tide Rising stack -
 // and a press that hands its sub-skill several shots is worth that many
@@ -36798,7 +36798,7 @@ if (on) await (async () => { try {
 // row is the one that played it last. The test holds the memory on a schedule
 // it controls, and on every row with the shape that the step is a line of the
 // fight and the refusal is gone. MEASURED 2026-10-13 on other players'
-// Clawdius: the rule predicts 57 of Bee's 61 logged eruptions.
+// Clawdius: the rule predicts 57 of player A's 61 logged eruptions.
 group('a step played for a skill different from the last one that played it is priced, and the fight remembers which');
 if (on) await (async () => { try {
   // The memory, on a schedule: presses at the seconds `plan` names, a swing
@@ -37538,7 +37538,7 @@ if (on) await (async () => { try {
 // test of the target, was read as nothing. The slow is raised now as any
 // rider's control, and the stun lands where the fight holds a Slow at the hit.
 // MEASURED 2026-10-13 on other players' Clawdius: a Stun followed 6 of the 7
-// Uppercut hits Bee and Kotori landed on a target under the eruption's slow, and
+// Uppercut hits players A and B landed on a target under the eruption's slow, and
 // none of the 36 on one that was not.
 group('a control a press lands only on a controlled target: Tide Rising Uppercut stuns what Going With the Flow slowed');
 if (on) await (async () => { try {

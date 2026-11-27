@@ -3000,7 +3000,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'share of each hit\'s count that stands at five: the swings before the fifth finisher roll nothing ' +
            '(on a bare rank-3 Iron Fins of the Leviathan, 120.1 axes in 200s where held-from-the-first-second ' +
            'gave 129.9). The stack a finisher lays is in before its own hits roll. MEASURED 2026-10-13 on ' +
-           'another player\'s rows (Vilot, the axes at rank 3 - fifteen Cascade\'s Axe rows, all at five stacks ' +
+           'another player\'s rows (the axes at rank 3 - fifteen Cascade\'s Axe rows, all at five stacks ' +
            'of the Cascade status rows): 15 axes on 33 hits at five stacks (0.45 where 0.35 is read, +1.3 sd), ' +
            'none on the 23 hits at two to four stacks in the same half-minute (8.1 if the roll ignored the ' +
            'count, 0.65^23 = 5e-5) nor on the 209 other hits below five; the finisher that wrote the fifth ' +
@@ -3443,14 +3443,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
               + 'weapon sub-skill\'s use or a finisher that lands a hit plays the step unless its row is the one '
               + 'that played it last, and the row is remembered when it plays; a press that lands nothing plays '
               + 'nothing. MEASURED 2026-10-13 on other players\' Clawdius (no character of ours holds it): of the '
-              + 'first hits the rule plays on, an eruption follows 57 of 68 for Bee, 15 of 18 for Kotori and 67 of '
-              + '109 for Nyeth, 60 to 75 ms after the hit (the step\'s own 0.1s delay); of the first hits it holds '
+              + 'first hits the rule plays on, an eruption follows 57 of 68 for player A, 15 of 18 for player B and 67 of '
+              + '109 for player C, 60 to 75 ms after the hit (the step\'s own 0.1s delay); of the first hits it holds '
               + 'back - the same row twice running - one follows 2 of 24, 2 of 12 and 4 of 30. Of the 56 plays no '
-              + 'eruption followed (Bee 11, Kotori 3, Nyeth 42), 37 were on a target that took no later hit (7, 3, 27); '
-              + 'of the 19 on live targets, 6 were another weapon\'s skills never followed at all (Bee\'s Scatterbloom, '
-              + 'Ipheion\'s finisher, 0 of 2; Nyeth\'s Furnace Roar 0 of 4, where her Riptide was followed 20 of 23) and '
+              + 'eruption followed (player A 11, player B 3, player C 42), 37 were on a target that took no later hit (7, 3, 27); '
+              + 'of the 19 on live targets, 6 were another weapon\'s skills never followed at all (player A\'s Scatterbloom, '
+              + 'Ipheion\'s finisher, 0 of 2; player C\'s Furnace Roar 0 of 4, where their Riptide was followed 20 of 23) and '
               + '13 are not explained by the rows, which carry no position. Every player measured swung Clawdius\'s '
-              + 'own chain, so held it in the MAIN hand; Bee also swung Ipheion\'s for a while, and none of the 3 '
+              + 'own chain, so held it in the MAIN hand; player A also swung Ipheion\'s for a while, and none of the 3 '
               + 'plays on its skills was followed (whether Clawdius was then in her arsenal the rows do not say). The '
               + 'passive slotted with Clawdius in the arsenal is priced the same, as every arsenal passive is - a '
               + 'convention, not measured. LEFT OUT: '
@@ -3469,8 +3469,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
                   + 'roots of Static Drag, which Static Nova\'s step authors) - and what is gated on '
                   + 'a slowed target sees it: Tide Rising Uppercut\'s '
                   + 'rank-3 stun (skills.mjs crowdControlIfOf). MEASURED on the same Clawdius players: a Stun followed 6 of the 7 '
-                  + 'Uppercut hits Bee and Kotori landed on a target under this slow and none of the 36 on a target that '
-                  + 'was not; Nyeth\'s 4 on a slowed target drew none (her weapon rank is not in the rows)'
+                  + 'Uppercut hits players A and B landed on a target under this slow and none of the 36 on a target that '
+                  + 'was not; player C\'s 4 on a slowed target drew none (their weapon rank is not in the rows)'
                 : '')
               + '. WHAT SETTLES IT ON A CHARACTER OF OURS: on a dummy, one weapon skill twice running and then the '
               + 'other - the log shows the step after the first and the third press and not after the second.';

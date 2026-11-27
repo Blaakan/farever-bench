@@ -1858,7 +1858,7 @@ const REPLAY_ROWS = {
 // the rows show is not paid is refused on them (`instantOf`), the instant cast
 // it rides kept. Deadeye Focus (Credence's passive status) is the row: its
 // onSkillProc adds vars.var1 (0.25) to Aimed Shot's context from rank 3, and
-// on another player's rows (Mordipalle, 2026-10-13, at rank 3 - his Bouncing
+// on another player's rows (2026-10-13, at rank 3 - their Bouncing
 // Shot laid it on its third target 30 times, a rank-3 clause) the 32 ordinary
 // Aimed Shots that spent it (its ForceEnd in the hit's millisecond) sat where
 // his 36 plain ones did - 19 of the 32 at a plain 234-237, as 11 of the 36,
@@ -4399,8 +4399,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // last, and the row is remembered when it plays. Read whole: the
         // guard must be the first hit of exactly those two kinds of event, and
         // the step must deal damage. MEASURED 2026-10-13 on other players'
-        // Clawdius: the rule predicts 57 of Bee's 61 logged eruptions and 15
-        // of Kotori's 22, each 60-75 ms after the hit that fired it (the
+        // Clawdius: the rule predicts 57 of player A's 61 logged eruptions and 15
+        // of player B's 22, each 60-75 ms after the hit that fired it (the
         // step's own 0.1s delay). Of the plays no eruption followed, two in
         // three were on a target that took no later hit; the rest are counted
         // in the audit entry, not explained (the rows carry no position), and
@@ -6210,8 +6210,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // every stack the status holds more than it has projectiles), all lost
     // with the status's row life. The onUseSkill that fires them is raised at
     // the press (GameObject.doUseSkill@4651 ops 34-36, after op 18 starts the
-    // skill). MEASURED 2026-10-13 on one other player's Bladeleaf
-    // (Boskimarian): 16 volley rows of 43-49, one row a stack on every consume
+    // skill). MEASURED 2026-10-13 on one other player's Bladeleaf:
+    // 16 volley rows of 43-49, one row a stack on every consume
     // but one (2 stacks, 2 rows; 1 stack, 1 row; once 2 stacks and 1 row).
     // A weapon skill spends the register ONCE whatever its stacks (its
     // `dmgMult += vars.var1; stop()` runs once for the one status), so that
@@ -7898,7 +7898,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // parent gathers. MEASURED 2026-10-13 (the same four books): of 55
         // Expulses within 2s of a Rise, 9 had a sphere's shield set between
         // the two; min(8, spawned - walked) holds on 54 and min(8, spawned)
-        // on 53, and the two that part them - Valtin, four spawned, one
+        // on 53, and the two that part them - player E, four spawned, one
         // walked through - gathered three. (The players walked through 1.5
         // to 3 spheres a Rise in all, mostly the ones left past eight.)
         const pickupOn = stepOnNames.indexOf('Pickup');
@@ -8047,7 +8047,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // parent's profile prices ONE projectile hit (its Projectile step makes
     // one; the loop is the script's), so a press was worth one fang of
     // vars.var1 - two, three from rank 2 - and the shots, which are uses of a
-    // weapon sub-skill, raised nothing. MEASURED 2026-10-13 (Kotori, a Mage
+    // weapon sub-skill, raised nothing. MEASURED 2026-10-13 (player B, a Mage
     // holding Nibsham's Liberators and Clawdius): three shots a press, each
     // throwing one fang, each raising Tide Rising by one in its own
     // millisecond. So a press is worth one projectile per counter stack it
@@ -8058,7 +8058,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // EACH SHOT IS A PRESS AND HOLDS THE HERO, for the sub-skill's own
     // occupancy (the Shoot row's Start Visuals, 0.3s), billed on the press
     // that hands them out (`hold`). MEASURED 2026-10-13, go_state rows: 64
-    // shots of five players (Emsey 14, Kotori 16) put the hero in the Skill
+    // shots of five players (Emsey 14, player B 16) put the hero in the Skill
     // state, and the 58 that ran to a Free state of their own held it
     // 286-371 ms (median 322; the other six were cut by a press of another
     // skill, after the fang had left). The hold is the Shoot's profile
@@ -10769,7 +10769,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // and gone 9,986-10,061 ms later; 10 points a window, the last at its end -
   // the first Finisher after each window holds what ticks at +1 .. +10 s
   // predict on 12 of 16 (32 points against 32 logged), where ticks to +9 s
-  // predict 17 and to +11 s 47. Ramp-up was slotted by another player (Ngk) in
+  // predict 17 and to +11 s 47. Ramp-up was slotted by another player in
   // the same log: one stack in the millisecond each Finisher started, two at
   // the second, all gone with the window ("ForceEnd") - before the hit, so the
   // first Finisher of a window already carries one. Its damage is not
@@ -11205,8 +11205,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // for a shield set on you, whoever set it, and `s.owner` is you.
         // MEASURED 2026-10-13 on other players' Book of Mi'Mizan: Water Veil
         // on 70 of 70 rows on the hero who held it, and one for each shield
-        // set on her at a rank where it does not roll (Toekicker: 73 of the
-        // Book's shields and 8 prayer shields, 81 Water Veils; Donnédieu 34
+        // set on her at a rank where it does not roll (player F: 73 of the
+        // Book's shields and 8 prayer shields, 81 Water Veils; player G 34
         // and 34).
         const viaStatusOwner = (() => {
           if (fnAt === 'onShield') {
