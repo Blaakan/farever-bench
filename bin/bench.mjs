@@ -6988,9 +6988,10 @@ Common flags
                           their expected rate, except a cooldown handed back
                           and a status applied at a chance, and the crits a
                           pool eats, which are rolled over --give-back-fights
-                          timelines and averaged.
-                          Neither is the rolled mean to the decimal;
-                          --fights 200 says how far off it is
+                          timelines and averaged. That is not the rolled mean
+                          to the decimal - it can read over or under it, and
+                          --fps and --fight move it. --fights 200 says by how
+                          much
   --give-back-fights <n>  with --fights 1, how many timelines a build holding
                           a cooldown handed back at a chance (Nimble Fingers,
                           Prosecutor, Wild Whirlwind), a status applied at

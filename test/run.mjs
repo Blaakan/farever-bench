@@ -15724,8 +15724,11 @@ if (on) await (async () => { try {
   const ev = eng.evaluate(l, { target: eng.combat.foe('dummy', 25), rank: 3 });
   const line = ev.throughput.lines.find((x) => x.id === row.id);
   const fed = Number(/([0-9.]+) stacks laid/.exec(line?.why ?? '')?.[1]);
+  // Both are means over the fight's timelines, and a mean of whole pops is
+  // not the whole part of the mean stacks: it stands within one pop below
+  // the stacks over the cap.
   ok('in a real build it pops as often as the stacks laid fill it, and the passive is no longer filed as not scored',
-    line?.hits > 0 && Math.abs(line.hits - Math.floor(fed / capAt(3) + 1e-9)) < 1e-6
+    line?.hits > 0 && line.hits <= fed / capAt(3) + 1e-6 && line.hits > fed / capAt(3) - 1 - 1e-6
       && !(ev.rotation.unmodelled ?? []).some((u) => u.id === 'Staff_Craft_Passive'), line?.why);
 } catch (e) { crashed(e); } })();
 
@@ -36287,8 +36290,13 @@ if (on) await (async () => { try {
   const lifeTicks = Math.round(st.periodic.duration / st.periodic.tick);
   const shields = ev.throughput.lines.filter((x) => x.kind === 'active' && x.total.shield > 0).reduce((n, x) => n + x.casts, 0);
   const wv = ev.throughput.lines.find((x) => x.id === 'Book_WaterOrbs_Passive_Status');
+  // Counts are means over the fight's timelines: a shield set within one
+  // life of the bell heals for the ticks the fight still reaches, so the
+  // heals stand between a life a shield, the last one cut, and a whole life
+  // for every one.
   ok('the Book\'s holder is healed by Water Veil for each shield the fight sets on her', eng.combat.profile('Book_WaterOrbs_Passive', 3).vars.chance === 1
-    && shields > 0 && wv?.hits === lifeTicks * shields && wv.total.heal > 0, JSON.stringify([shields, lifeTicks, wv?.hits]));
+    && shields > 0 && wv?.hits <= lifeTicks * shields + 1e-9 && wv.hits >= lifeTicks * (shields - 1) - 1e-9 && wv.total.heal > 0,
+    JSON.stringify([shields, lifeTicks, wv?.hits]));
 } catch (e) { crashed(e); } })();
 
 // --- what a party status gives the party is in no number, and its press says so -
