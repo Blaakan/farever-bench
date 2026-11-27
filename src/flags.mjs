@@ -43,6 +43,8 @@ export const FLAGS = {
   pin: many, 'no-augment': many, skills: many, rune: many, talent: many, 'talent-points': one,
   stars: one, rarity: one, 'rarity-cap': one, 'no-rarity-roll': one, drops: one,
   exclude: one, 'include-all': one, infusions: one, 'infusion-stat': one,
+  // `bench shops`: the server the offers are judged for
+  branch: one,
   'class-skills': one, rank: one,
   // the question
   goal: one, weight: many, mix: one, slot: one, all: one,
@@ -68,6 +70,7 @@ export const FLAGS = {
   'with-unread-citations': one,
   accept: one, 'with-stale-citations': one, reanchor: one, write: one, only: one, against: one, row: one, fn: one,
   preview: one, reread: many, settle: many, evidence: one, void: one, reviewed: many,
+  'acquisition-from': one,
   // ui
   open: one, port: one, host: one,
 };

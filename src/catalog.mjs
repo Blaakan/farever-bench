@@ -29,13 +29,17 @@
 // ---------------------------------------------------------------------------
 
 import { budget, resistForReduction, STAT_GROUPS } from './model.mjs';
-import { buildSources } from './sources.mjs';
+import { buildSources, isDevRow } from './sources.mjs';
+
+// A display name that stands where a name will go: "TODO" or "TODO_<x>" (and
+// "TBD"), as the build of 2026-11-20 ships on two weapons and seventeen gliders.
+const PLACEHOLDER_NAME = /^\s*(?:TODO|TBD)(?:$|[^A-Za-z0-9])/i;
 
 // The slots a build is actually optimising. Tools, bags, mount, glider and
 // the four consumable slots are read but never scored - see docs/MODEL.md.
 export const COMBAT_CATEGORIES = new Set(['Left', 'Right', 'Weapons']);
 
-export function buildCatalog(cdb, ctx) {
+export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
   const itemTypes = cdb.byId('itemType');
   const rarityOrder = new Map(cdb.lines('rarity').map((r, i) => [r.id, i]));
   const statGroupNames = cdb.enumValues('aptitude@atbScaling', 'statGroup').map((s) => s.toLowerCase());
@@ -278,10 +282,90 @@ export function buildCatalog(cdb, ctx) {
   let includeUnreleasedMode = false;
   function setIncludeUnreleased(v) { includeUnreleasedMode = !!v; }
   let sourcesMemo = null;
-  const sources = () => (sourcesMemo ??= buildSources(cdb));
+  // `levelFiles` (buildCatalog's third argument): level files to judge in
+  // place of the install's - a merchant a patch might add (buildSources).
+  const sources = () => (sourcesMemo ??= buildSources(cdb, levelFiles ? { levelFiles } : {}));
   /** live | unreleased | unknown, with the sentence that says why. */
   function release(item) {
     return sources().release(item.id);
+  }
+  // WHAT A CANDIDATE LIST HOLDS BACK BY DEFAULT, each with its reason - the
+  // owner's rule, one policy for all three (`--include-all`, or a pin, takes
+  // any of them back):
+  //   unreleased  nothing in this install hands it out (sources.mjs);
+  //   dev         its id reads like a developer's dev/test row (DEV_ROW): the
+  //               build of 2026-11-20 shipped Snowball_Test, a sword for all
+  //               four classes whose one skill is an activity's snowball, and
+  //               bench update itself calls it a dev/test row;
+  //   nameless    it has no name of its own and nothing in the whole install
+  //               names it - no source row, no shut source, no mention, no
+  //               function (sources.mjs `noSource`): Mace_Ice on that build,
+  //               with an empty texts block, ranked third among a Warrior's
+  //               level-28 mainhands. A placeholder where the name goes is no
+  //               name either: Crescent_Dance on that build is a weapon named
+  //               "TODO" that nothing names, offered to two classes. (GM_Winter,
+  //               also "TODO", is named by something, and is not held back.)
+  // A row with a source that could not be judged is NOT held back: that is a
+  // claim the search could not make.
+  function withheld(item) {
+    const r = release(item);
+    if (r.state === 'unreleased') return { kind: 'unreleased', why: `nothing in this install hands it out - ${r.why}` };
+    if (isDevRow(item.id)) return { kind: 'dev', why: 'its id reads like a developer\'s dev/test row' };
+    const name = item.raw?.texts?.name;
+    if (r.noSource && !name) return { kind: 'nameless', why: 'it has no name of its own, and nothing in this install names it - no source row, no merchant, no function' };
+    if (r.noSource && PLACEHOLDER_NAME.test(name)) {
+      return { kind: 'nameless', label: 'placeholder name, no source', why: `its name is the placeholder "${name}", and nothing in this install names it - no source row, no merchant, no function` };
+    }
+    return null;
+  }
+  // Where a piece comes from, in a few words for a table's SOURCE column: why
+  // it is held back, else where the copy the table PRICES comes from, else
+  // the kinds of its live sources, else "unknown".
+  //
+  // A merchant is named first only when its copy is the one priced: a bought
+  // piece is made at its row's level (sources.mjs shopLines, read off
+  // ent.Element.getBuyTransaction@7643 ops 88-126 - inferred, the server
+  // runs the purchase), and a row that also drops is priced at the
+  // character's level. So at level 28 the Guild Merchant's 2000-Gold "Glory"
+  // is a level-4 copy beside a level-28 score: the other sources lead, and
+  // the merchant follows with the level its copy is made at. `charLevel` is
+  // the level the table prices at (unstated: no comparison, the first open
+  // offer); `rarity` is the rarity it prices - taken, and not compared until
+  // it is read whether the purchase's loot record fixes the rarity
+  // (getBuyTransaction ops 104-111 name "Rare").
+  const KIND_WORDS = { loot: 'loot', 'world-loot': 'world loot', 'faction-drop': 'faction drop', craft: 'craft', row: 'given' };
+  const HELD_WORDS = { unreleased: 'not obtainable', dev: 'dev/test row', nameless: 'no name, no source' };
+  function sourceLabel(item, { charLevel = null, rarity = null } = {}) {
+    const held = withheld(item);
+    if (held) return { kind: held.kind, text: held.label ?? HELD_WORDS[held.kind], held };
+    const r = release(item);
+    const offers = r.sources.some((s) => s.kind === 'shop')
+      ? sources().offers(item.id).filter((o) => o.placed && o.gate.open && !o.shadowed) : [];
+    if (offers.length) {
+      const priceOf = (o) => (o.price ?? []).map((c) => `${c.amount} ${cdb.byId('item').get(c.kind)?.texts?.name ?? c.kind}`).join(' + ');
+      const lvl = charLevel != null ? instanceLevel(item, { charLevel }) : null;
+      // The copy priced here: any, when no level is compared; one the
+      // purchase imports with no level of its own, for a row that has none;
+      // else one made at the very level priced.
+      const priced = offers.find((o) => lvl == null || (item.level == null && o.arrives == null) || o.arrives === lvl);
+      if (priced) {
+        const price = priceOf(priced);
+        return { kind: 'shop', text: `${priced.name ?? 'a merchant'}${price ? `, ${price}` : ''}`, held: null };
+      }
+      const o = offers[0];
+      const price = priceOf(o);
+      const at = o.arrives != null ? `at level ${o.arrives}` : 'at no level of its own';
+      const others = [...new Set(r.sources.map((s) => s.kind).filter((k) => k !== 'shop'))];
+      if (others.length) {
+        return { kind: others[0], text: `${others.map((k) => KIND_WORDS[k] ?? k).join(', ')}; ${o.name ?? 'a merchant'}${price ? ` ${price}` : ''} makes it ${at} (inferred)`, held: null };
+      }
+      return { kind: 'shop', text: `${o.name ?? 'a merchant'}${price ? `, ${price}` : ''}, ${at} (inferred)`, held: null };
+    }
+    if (r.state === 'live') {
+      const kinds = [...new Set(r.sources.map((s) => s.kind))];
+      return { kind: kinds[0], text: kinds.map((k) => KIND_WORDS[k] ?? k).join(', '), held: null };
+    }
+    return { kind: 'unknown', text: 'unknown', held: null };
   }
   // THE LOWEST LEVEL AN INSTANCE OF THIS ROW CAN EXIST AT, when every open
   // source of it states one. Two sources do:
@@ -554,8 +638,9 @@ export function buildCatalog(cdb, ctx) {
       for (const it of items) {
         if (it.isAugment || !it.slots.includes(slotId)) continue;
         if (!it.aptitudes.length) continue;
-        // A row nothing in this install hands out cannot be the top of a slot.
-        if (release(it).state === 'unreleased') continue;
+        // A row nothing in this install hands out cannot be the top of a
+        // slot, nor can one the candidate lists hold back.
+        if (withheld(it)) continue;
         if ((rarityOrder.get(it.rarity) ?? 0) > (rarityOrder.get(best) ?? -1)) best = it.rarity;
       }
       hit = {
@@ -1048,10 +1133,32 @@ export function buildCatalog(cdb, ctx) {
     canInfuse, whyNotInfusable, factionOrigin, infusionRank,
     infusionBonusPool, infusionBonus, infusionBonusActive, infusionSource,
     // Where things come from - see sources.mjs.
-    release, minInstanceLevel, maxInstanceLevel, sources, setIncludeUnreleased,
+    release, minInstanceLevel, maxInstanceLevel, sources, setIncludeUnreleased, withheld, sourceLabel,
     /** Every stat-bearing row nothing in this install hands out, with why. */
     unreleasedItems: () => items.filter((it) => it.aptitudes.length || it.isAugment)
       .map((it) => ({ item: it, ...release(it) })).filter((x) => x.state === 'unreleased'),
+    /** Every stat-bearing row the candidate lists hold back by default: {item, kind, why}. */
+    withheldItems: () => items.filter((it) => it.aptitudes.length || it.isAugment)
+      .map((it) => ({ item: it, ...withheld(it) })).filter((x) => x.kind),
+    /**
+     * `bench optimize`'s `withheld:` line, or null when nothing is held back
+     * and every store was read: the gear rows the candidate lists hold back,
+     * by kind - and, with the level files or the bytecode unread, that no
+     * OTHER row could be shown to be unobtainable, since a dev/test row is
+     * held back whatever was read (the UI's result panel says the same).
+     */
+    withheldLine: () => {
+      const src = sources();
+      const gone = items.filter((it) => it.aptitudes.length && !it.isAugment).map((it) => ({ item: it, ...withheld(it) })).filter((x) => x.kind);
+      // Each store unread, by its own reason - both, when both are.
+      const unread = [!src.prefabs.read ? src.prefabs.why : null, !src.code.read ? src.code.why : null].filter(Boolean).join(', and ') || null;
+      if (!gone.length) return unread ? `withheld: nothing - ${unread}, so no row could be shown to be unobtainable` : null;
+      const n = (k) => gone.filter((x) => x.kind === k).length;
+      const parts = [n('unreleased') ? `${n('unreleased')} nothing in this install hands out` : '',
+        n('dev') ? `${n('dev')} whose id reads like a dev/test row` : '', n('nameless') ? `${n('nameless')} with no name (or a placeholder for one) that nothing names` : ''].filter(Boolean);
+      return `withheld: ${gone.length} stat-bearing row${gone.length === 1 ? '' : 's'} - ${parts.join(', ')} (--include-all offers them; \`bench audit\` says how that was read)`
+        + (unread ? `; ${unread}, so no other row could be shown to be unobtainable` : '');
+    },
 
     combatSlots: () => slots.filter((s) => s.combat),
 
@@ -1064,10 +1171,12 @@ export function buildCatalog(cdb, ctx) {
     // into a probabilistic one, which is the right trade only when the
     // question is "what should I chase" rather than "what should I wear".
     //
-    // `includeUnreleased` re-admits rows nothing in this install hands out
-    // (see sources.mjs). Off by default, because recommending a chest that
-    // sits only in a loot table nothing points at is not a recommendation;
-    // left unstated it follows the run's own setting (setIncludeUnreleased).
+    // `includeUnreleased` re-admits the rows held back by default (`withheld`:
+    // nothing in this install hands them out, or their id reads like a dev/test
+    // row, or they have no name and nothing names them). Off by default,
+    // because recommending a chest that sits only in a loot table nothing
+    // points at is not a recommendation; left unstated it follows the run's
+    // own setting (setIncludeUnreleased).
     candidates(slotId, {
       aptitude, charLevel, rarities = null, exclude = null, rarityRoll = false, rarityCap = null,
       includeUnreleased = null,
@@ -1085,7 +1194,7 @@ export function buildCatalog(cdb, ctx) {
         // An instance that can only exist above your level cannot be worn.
         const floor = minInstanceLevel(it);
         if (floor != null && floor > charLevel) continue;
-        if (!includeUnreleased && release(it).state === 'unreleased') continue;
+        if (!includeUnreleased && withheld(it)) continue;
 
         // ROLLING IS WEAPON-ONLY TOO, and for the same reason: the drop chain
         // rolls generation rarity for a Weapon and hands gear its authored row
@@ -1120,7 +1229,7 @@ export function buildCatalog(cdb, ctx) {
       includeUnreleased ??= includeUnreleasedMode;
       return items.filter((it) => it.isAugment && it.augmentType === socketType
         && !(exclude && exclude.test(it.id))
-        && (includeUnreleased || release(it).state !== 'unreleased'));
+        && (includeUnreleased || !withheld(it)));
     },
   };
 }

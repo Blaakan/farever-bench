@@ -1394,7 +1394,11 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
           // TSV's line and predates the September 30 update - none of the Epic
           // armour has one - so a client prints `acquire ?? source.why`.
           //   live        an open source exists (`why` names it)
-          //   unknown     a source could not be judged; the row is still offered
+          //   unknown     a source could not be judged, or none names it; the
+          //               row is still offered unless it is held back for its
+          //               id (a dev/test row) or for having no name that
+          //               anything names - then it is in `withheld`, its kind
+          //               `dev` or `nameless` (catalog.mjs withheld)
           //   unreleased  nothing hands it out; the row is in `withheld`
           source: { state: rel.state, why: rel.why },
           // WHETHER IT CAN CARRY AN INFUSION ($HInfusion.canBeInfused@21689, by

@@ -21225,10 +21225,16 @@ if (on) await (async () => { try {
   const { DEV_ROW } = await import('../src/drift.mjs');
   const maxLevel = eng.ctx.consts.maxLevel;
 
-  // NOTHING IS EXCLUDED BY ID. The old default, /^GM_/, matched one row in the
-  // whole sheet: the game's only Great Mace.
-  ok('no item id reads like a dev or test row', !cat.items.some((i) => DEV_ROW.test(i.id)),
-    cat.items.filter((i) => DEV_ROW.test(i.id)).map((i) => i.id).join(', '));
+  // NOTHING IS EXCLUDED BY A PREFIX. The old default, /^GM_/, matched one row
+  // in the whole sheet: the game's only Great Mace. A row whose id reads like
+  // a dev/test row is held back by the catalog's own rule instead, with its
+  // reason - and a TODO_ row is a live row waiting for its final id, never held
+  // back for its id alone.
+  const devRows = cat.items.filter((i) => DEV_ROW.test(i.id) && !/^TODO_/.test(i.id));
+  ok('every item id that reads like a dev or test row is held back by default, and says so',
+    devRows.every((i) => cat.withheld(i)?.kind === 'dev' || cat.withheld(i)?.kind === 'unreleased')
+      && cat.items.filter((i) => /^TODO_/.test(i.id)).every((i) => cat.withheld(i)?.kind !== 'dev'),
+    devRows.filter((i) => !cat.withheld(i)).map((i) => i.id).join(', '));
   const gm = cat.itemById.get('GM_MassGrab');
   ok('GM_MassGrab is a real weapon with a name of its own', !!gm && gm.name !== gm.id && cat.isWeaponType(gm.type),
     gm ? `${gm.name} [${gm.type}]` : 'missing');
@@ -21388,6 +21394,786 @@ if (on) await (async () => { try {
   ok('...so it is not offered a level below it, and is at it', !offered(dml - 1) && offered(dml));
 } catch (e) { crashed(e); } })();
 
+// --- what the candidate lists hold back by default -----------------------------
+// The owner's rule (catalog.mjs withheld): a row whose id reads like a dev/test
+// row, and a row with no name that nothing in the install names, are held back
+// from every gear candidate list by default, each with its reason, as a row
+// nothing hands out always was; --include-all (the UI's includeUnreleased)
+// takes them back, and a pin takes one, saying so. Held here to what the lists
+// and the commands DO - a synthetic dev/test row and a nameless one beside the
+// install's own, so it holds on a build that ships neither.
+group('the candidate lists hold back a dev/test row and a nameless one by default, --include-all takes them back, bench optimize counts each kind, and a pin takes one, saying so');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat, cdb } = eng;
+  const maxLevel = eng.ctx.consts.maxLevel;
+  const src = cat.sources();
+  if (src.prefabs.read && src.code.read) {
+    // Every class at the cap, every slot, on the install as it stands.
+    const badDefault = [], notTaken = [], strays = [];
+    for (const c of cat.classes) {
+      for (const s of cat.combatSlots()) {
+        const base = { aptitude: c.aptitude, charLevel: maxLevel };
+        const def = new Set(cat.candidates(s.id, base).map((x) => x.item.id));
+        const all = new Set(cat.candidates(s.id, { ...base, includeUnreleased: true }).map((x) => x.item.id));
+        for (const id of def) if (cat.withheld(cat.itemById.get(id))) badDefault.push(`${c.unit} ${s.id} ${id}`);
+        for (const id of all) {
+          const held = cat.withheld(cat.itemById.get(id));
+          if (held && def.has(id)) notTaken.push(`${c.unit} ${s.id} ${id}`);
+          if (!held && !def.has(id)) strays.push(`${c.unit} ${s.id} ${id}`);
+        }
+      }
+    }
+    ok('for every class at the cap and every slot, no default candidate is a row the catalog holds back', badDefault.length === 0, badDefault.slice(0, 6).join(', '));
+    ok('...and includeUnreleased offers exactly the rows it holds back besides', notTaken.length === 0 && strays.length === 0,
+      `${notTaken.slice(0, 4).join(', ')} | ${strays.slice(0, 4).join(', ')}`);
+
+    // A dev/test row and a nameless one, cloned from a weapon the Warrior is
+    // offered that only loot tables or merchants hand out - so a clone no table
+    // or merchant names has no source at all: each held back by default, each
+    // taken back by includeUnreleased and by the run-wide --include-all.
+    const { isDevRow } = await import('../src/sources.mjs');
+    const warrior = cat.classes.find((c) => c.unit === 'Warrior') ?? cat.classes[0];
+    const proto = cat.candidates('Slot_Weapon1', { aptitude: warrior.aptitude, charLevel: maxLevel }).map((x) => x.item)
+      .find((i) => !cat.withheld(i) && i.raw?.texts?.name && !isDevRow(i.id) && !isDevRow(`${i.id}Unnamed`)
+        && cat.release(i).sources.length > 0 && cat.release(i).sources.every((s) => s.kind === 'loot' || s.kind === 'shop'));
+    const devId = `${proto?.id}_Test`, namelessId = `${proto?.id}Unnamed`;
+    ok('premise: a weapon the Warrior is offered at the cap, with a name, handed out by loot tables or merchants alone, and neither synthetic id in the data',
+      !!proto && !cdb.byId('item').has(devId) && !cdb.byId('item').has(namelessId));
+    if (proto) {
+      const itemSheet = cdb.sheets.get('item');
+      const grown = { ...itemSheet, lines: [...itemSheet.lines, { ...proto.raw, id: devId }, { ...proto.raw, id: namelessId, texts: {} }] };
+      const synth = Object.create(cdb, {
+        sheets: { value: new Map([...cdb.sheets].map(([k, v]) => [k, k === 'item' ? grown : v])) },
+        raw: { value: { ...cdb.raw, sheets: cdb.raw.sheets.map((s) => (s.name === 'item' ? grown : s)) } },
+        _byId: { value: new Map() },
+        meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-held-back` } },
+      });
+      const scat = buildCatalog(synth, eng.ctx);
+      const offered = (opts = {}) => new Set(scat.candidates('Slot_Weapon1', { aptitude: warrior.aptitude, charLevel: maxLevel, ...opts }).map((x) => x.item.id));
+      ok('the catalog holds the synthetic rows back as a dev/test row and a nameless one, each with its reason',
+        scat.withheld(scat.itemById.get(devId))?.kind === 'dev' && scat.withheld(scat.itemById.get(namelessId))?.kind === 'nameless'
+          && scat.withheld(scat.itemById.get(devId)).why.length > 0 && scat.withheld(scat.itemById.get(namelessId)).why.length > 0,
+        JSON.stringify([scat.withheld(scat.itemById.get(devId)), scat.withheld(scat.itemById.get(namelessId))]));
+      ok('...neither is a candidate by default, while the row they were cloned from is', !offered().has(devId) && !offered().has(namelessId) && offered().has(proto.id));
+      ok('...both are with includeUnreleased', offered({ includeUnreleased: true }).has(devId) && offered({ includeUnreleased: true }).has(namelessId));
+      scat.setIncludeUnreleased(true);
+      const runWide = offered();
+      scat.setIncludeUnreleased(false);
+      ok('...and with the run-wide setting --include-all turns on', runWide.has(devId) && runWide.has(namelessId));
+    }
+
+    // The commands: bench optimize's `withheld:` line counts each kind the
+    // catalog holds back, and a pin of a held-back row says the search holds
+    // it back by default and takes it anyway. The documented sheet pins every
+    // slot, so the search has nothing to run.
+    const full = fileURLToPath(new URL('../docs/examples/sheet-full.json', import.meta.url));
+    const sheetClass = cat.classes.find((c) => c.unit === JSON.parse(readFileSync(full, 'utf8')).character?.class);
+    const sheetLevel = JSON.parse(readFileSync(full, 'utf8')).character?.level ?? maxLevel;
+    const gone = cat.withheldItems().filter((x) => !x.item.isAugment);
+    const pin = gone.find((x) => x.item.slots.includes('Slot_Weapon1') && sheetClass && cat.usableBy(x.item, sheetClass.aptitude)
+      && (x.item.minLevel ?? 0) <= sheetLevel && x.kind !== 'unreleased');
+    if (pin) {
+      const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'optimize', '--import', full,
+        '--pin', `weapon1=${pin.item.id}`, '--restarts', '1', '--lookahead', '0'],
+      { encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const line = String(r.stdout).split('\n').find((l) => /^withheld: /.test(l)) ?? '';
+      // The words the UI's optimize panel counts them in too (withheld.mjs).
+      const { WITHHELD_WORDS } = await import('../ui/web/components/withheld.mjs');
+      const words = Object.fromEntries(['unreleased', 'dev', 'nameless'].map((k) => [k, WITHHELD_WORDS[k]]));
+      const count = (k) => gone.filter((x) => x.kind === k).length;
+      ok('bench optimize\'s withheld: line counts every row the catalog holds back, each kind in its words',
+        r.status === 0 && line.startsWith(`withheld: ${gone.length} stat-bearing row${gone.length === 1 ? '' : 's'} - `)
+          && Object.keys(words).every((k) => (count(k) ? line.includes(`${count(k)} ${words[k]}`) : !line.includes(words[k]))),
+        `exit ${r.status}: ${line} | ${JSON.stringify(Object.fromEntries(Object.keys(words).map((k) => [k, count(k)])))} ${String(r.stderr).slice(-300)}`);
+      ok('...and a pin of a row it holds back says so, with the reason, and takes it',
+        String(r.stderr).includes(`note: the search holds ${pin.item.name} (${pin.item.id}) back by default - ${pin.why}; the pin takes it anyway`)
+          && new RegExp(`^Weapon1\\s+${pin.item.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s`, 'm').test(r.stdout), String(r.stderr).slice(0, 400));
+    }
+  } else {
+    ok('with the level files or the bytecode unread, nothing is held back', cat.withheldItems().every((x) => x.kind === 'dev'), src.prefabs.why ?? src.code.why);
+  }
+} catch (e) { crashed(e); }
+
+// A dev/test row is held back whether the stores were read or not, so with the
+// level files or the bytecode unread the withheld list is never empty - and
+// `bench optimize` must still say that no OTHER row could be shown to be
+// unobtainable, as the UI's result panel does. Through the catalog's
+// levelFiles seam (level files unread), with a synthetic dev/test row.
+group('bench optimize\'s withheld line says, with a store unread, that no other row could be shown to be unobtainable - whatever it holds back for its id');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cdb } = eng;
+  const unread = { read: false, why: 'res.pak is not in the synthetic install', paks: [], files: 0, rows: [], placedBy: new Map() };
+  const proto = cdb.lines('item').find((i) => (i.aptitudes ?? []).length && typeof i.id === 'string' && !cdb.byId('item').has(`${i.id}_Test`));
+  ok('premise: a stat-bearing row to clone as a dev/test one', !!proto);
+  if (proto) {
+    const itemSheet = cdb.sheets.get('item');
+    const grown = { ...itemSheet, lines: [...itemSheet.lines, { ...proto, id: `${proto.id}_Test` }] };
+    const synth = Object.create(cdb, {
+      sheets: { value: new Map([...cdb.sheets].map(([k, v]) => [k, k === 'item' ? grown : v])) },
+      raw: { value: { ...cdb.raw, sheets: cdb.raw.sheets.map((s) => (s.name === 'item' ? grown : s)) } },
+      _byId: { value: new Map() },
+      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-dev-row-unread` } },
+    });
+    const scat = buildCatalog(synth, eng.ctx, { levelFiles: unread });
+    const gone = scat.withheldItems().filter((x) => !x.item.isAugment);
+    const line = typeof scat.withheldLine === 'function' ? scat.withheldLine() : null;
+    // ...and the bytecode's own reason too, on an install whose bytecode is
+    // unread as well (each store is named: see the next group).
+    const codeToo = scat.sources().code.read ? '' : `, and ${scat.sources().code.why}`;
+    ok('premise: with the level files unread, the dev/test row is held back all the same', scat.sources().prefabs.read === false && gone.some((x) => x.item.id === `${proto.id}_Test` && x.kind === 'dev'),
+      gone.map((x) => `${x.item.id}:${x.kind}`).join(' '));
+    ok('the withheld line counts it, and says no other row could be shown to be unobtainable, and why',
+      !!line && line.startsWith(`withheld: ${gone.length} stat-bearing row${gone.length === 1 ? '' : 's'} - `) && line.includes('whose id reads like a dev/test row')
+        && line.endsWith(`; res.pak is not in the synthetic install${codeToo}, so no other row could be shown to be unobtainable`), line);
+    // With nothing held back, the line still says why nothing is.
+    const plain = buildCatalog(cdb, eng.ctx, { levelFiles: unread });
+    const plainLine = typeof plain.withheldLine === 'function' ? plain.withheldLine() : null;
+    ok('...and with nothing held back, that no row could be shown to be unobtainable',
+      plain.withheldItems().some((x) => !x.item.isAugment) ? plainLine?.endsWith('so no other row could be shown to be unobtainable')
+        : plainLine === `withheld: nothing - res.pak is not in the synthetic install${codeToo}, so no row could be shown to be unobtainable`, plainLine);
+  }
+  // The command prints the catalog's line, on this install as it stands.
+  const full = fileURLToPath(new URL('../docs/examples/sheet-full.json', import.meta.url));
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'optimize', '--import', full, '--restarts', '1', '--lookahead', '0'],
+    { encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+  const printed = String(r.stdout).split('\n').find((l) => /^withheld: /.test(l)) ?? null;
+  const expected = typeof eng.cat.withheldLine === 'function' ? eng.cat.withheldLine() : undefined;
+  ok('bench optimize prints that line, as the catalog words it for this install', r.status === 0 && printed === expected,
+    `exit ${r.status}: ${printed} | expected ${expected} ${String(r.stderr).slice(-200)}`);
+} catch (e) { crashed(e); }
+
+// With the level files AND the bytecode unread, the line used to name the
+// level files' reason alone - an install whose bytecode this reader cannot
+// parse said nothing of it there. Here both are unread: the level files
+// through the catalog's seam, the bytecode by a folder that holds none.
+group('bench optimize\'s withheld line names every store that was not read, each by its own reason');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cdb } = eng;
+  const unread = { read: false, why: 'res.pak is not in the synthetic install', paks: [], files: 0, rows: [], placedBy: new Map() };
+  const dir = mkdtempSync(join(tmpdir(), 'bench-withheld-both-'));
+  try {
+    const nowhere = Object.create(cdb, { meta: { value: { ...cdb.meta, game: dir, cdbSha: `${cdb.meta.cdbSha}-both-unread` } } });
+    const both = buildCatalog(nowhere, eng.ctx, { levelFiles: unread });
+    const src = both.sources();
+    ok('premise: neither the level files nor the bytecode were read', src.prefabs.read === false && src.code.read === false && !!src.code.why, `${src.prefabs.why} | ${src.code.why}`);
+    const line = both.withheldLine();
+    ok('the line names both, the level files\' reason and then the bytecode\'s, before saying no row could be shown to be unobtainable',
+      typeof line === 'string' && line.includes(`res.pak is not in the synthetic install, and ${src.code.why}, so no `) && /so no (other )?row could be shown to be unobtainable$/.test(line), line);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- what the UI's optimize result says of them --------------------------------
+// The optimize worker hands the result panel the gear rows the candidate lists
+// left out (ui/view.mjs withheldItems), each with its kind, and the panel counts
+// them by kind (ui/web/components/withheld.mjs) - it used to count every row
+// that was not "unreleased" as one "that only exist above this level", which
+// a dev/test or nameless row is not. Built here as the worker builds it.
+group('the UI\'s optimize result counts the rows the search was not offered by kind, in bench optimize\'s words - a dev/test or nameless row is never one that only exists above the level');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cat } = eng;
+  const maxLevel = eng.ctx.consts.maxLevel;
+  const { withheldItems } = await import('../ui/view.mjs');
+  const { WITHHELD_WORDS, withheldSummary } = await import('../ui/web/components/withheld.mjs');
+  const kinds = new Set([...cat.withheldItems().map((x) => x.kind), 'unreleased', 'dev', 'nameless', 'level']);
+  ok('every kind the catalog holds a row back for, and the UI\'s own "level", has its words', [...kinds].every((k) => typeof WITHHELD_WORDS[k] === 'string' && WITHHELD_WORDS[k].length > 0),
+    [...kinds].filter((k) => !WITHHELD_WORDS[k]).join(', '));
+  ok('a list of every kind is counted kind by kind, and a kind the table does not know is counted under its own name, never as another',
+    withheldSummary([{ kind: 'dev' }, { kind: 'nameless' }, { kind: 'nameless' }, { kind: 'level' }, { kind: 'unreleased' }, { kind: 'novel' }])
+      === `6 gear rows (1 ${WITHHELD_WORDS.unreleased}, 1 ${WITHHELD_WORDS.dev}, 2 ${WITHHELD_WORDS.nameless}, 1 ${WITHHELD_WORDS.level}, 1 held back as "novel")`);
+  // Every class at the cap, the list the worker builds with includeUnreleased
+  // off (on build 26790459 a Warrior's holds Snowball_Test and Mace_Ice).
+  const said = [];
+  for (const c of cat.classes) {
+    const leftOut = new Map();
+    for (const [slotId, rows] of withheldItems(eng, { aptitude: c.aptitude, level: maxLevel })) {
+      for (const r of rows) {
+        const e = leftOut.get(r.item.id) ?? { id: r.item.id, kind: r.kind, slots: [] };
+        e.slots.push(slotId);
+        leftOut.set(r.item.id, e);
+      }
+    }
+    const list = [...leftOut.values()];
+    const n = (k) => list.filter((w) => w.kind === k).length;
+    const text = withheldSummary(list);
+    const right = text.startsWith(`${list.length} gear row`) && Object.keys(WITHHELD_WORDS).every((k) => (n(k) ? text.includes(`${n(k)} ${WITHHELD_WORDS[k]}`) : !text.includes(WITHHELD_WORDS[k])));
+    if (!right) said.push(`${c.unit}: ${text} ${JSON.stringify(Object.fromEntries(Object.keys(WITHHELD_WORDS).map((k) => [k, n(k)])))}`);
+  }
+  ok('for every class at the cap, the panel says how many of each kind - a dev/test or nameless row counted as itself, none as one above the level', said.length === 0, said.join(' | '));
+} catch (e) { crashed(e); }
+
+// --- what a merchant sells, as the client reads it ----------------------------
+// ent.Element.getShopItems@7660 builds a merchant's list: a line that names a
+// loot table sells every item of it and of every table it nests (the closure
+// fn@35691, no filter) and its own `item` is not read; a line that names none
+// sells its item; a shop-list entry sells its table's DIRECT item lines at
+// amount 1 with no price; every line takes the ITEM ROW's level (fn@35690 ops
+// 14-15), and the line's own `level` is read nowhere. A line with no price is
+// priced by ent.Element.getCost@7661: round(sellPrice x amount x the row's
+// shopPriceMultiplier, else Const.Items.BaseMerchantSellPriceMultiplier) in
+// the one currency getCost names. ent.Element.implInlineBuyItem@7681 holds a
+// purchase to a line's reputation, and a merchant's own releaseStatus gates
+// it - Beta open on every server but "live" ($HData.checkStatus@23008). The
+// build of 2026-11-20 put the first table line in the level files and the
+// reader filed its 24 sigils as a drop, with no merchant and no price. Here a
+// synthetic merchant per shape of line stands beside the real level files.
+group('a merchant\'s line is read the way the client reads it: an item, a whole loot table, a shop list, no price, a reputation, a Beta gate, and the level a bought piece arrives at');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cdb } = eng;
+  const { buildSources, readPrefabRows, acquisitionRecord } = await import('../src/sources.mjs');
+  const real = eng.cat.sources();
+  if (real.prefabs.read && real.code.read) {
+    const asRead = readPrefabRows(cdb.meta.game, { named: real.code.paks });
+    const items = cdb.byId('item');
+    const tables = cdb.byId('lootTable');
+    // fn@35691's walk: every item line, every nested table's - a table nested
+    // twice sold twice; only a table nesting itself is cut.
+    const reach = (id, path = []) => (path.includes(id) ? []
+      : (tables.get(id)?.loot ?? []).flatMap((l) => [...(l.item && items.has(l.item) ? [l.item] : []), ...(l.lootTable ? reach(l.lootTable, [...path, id]) : [])]));
+    const direct = (id) => (tables.get(id)?.loot ?? []).filter((l) => l.item && items.has(l.item)).map((l) => l.item);
+    // A table with items of its own AND nested tables that hold others.
+    const nesting = [...tables.values()].find((t) => direct(t.id).length && new Set(reach(t.id)).size > new Set(direct(t.id)).size);
+    const sold = nesting ? new Set(reach(nesting.id)) : new Set();
+    const priced = [...items.values()].find((i) => (i.sellPrice ?? 0) > 0 && (i.level ?? 0) > 0 && !sold.has(i.id));
+    const levelless = [...items.values()].find((i) => (i.sellPrice ?? 0) > 0 && i.level == null && !sold.has(i.id));
+    const currency = [...items.values()].find((i) => i.props?.currency);
+    const faction = cdb.lines('faction').find((f) => f.texts?.name);
+    const uniqueBit = cdb.enumValues('item', 'flags').indexOf('Unique');
+    const unique = uniqueBit < 0 ? null : [...items.values()].find((i) => ((i.flags ?? 0) >> uniqueBit) & 1);
+    ok('premise: a table with items and nested tables, a priced row with a level and one without, a currency, a named faction, a Unique row',
+      !!(nesting && priced && levelless && currency && faction && unique), JSON.stringify([nesting?.id, priced?.id, levelless?.id, currency?.id, faction?.id, unique?.id]));
+    if (nesting && priced && levelless && currency && faction && unique) {
+      const statuses = cdb.enumValues('types@props', 'releaseStatus');
+      const placedIn = 'Level/World/Synthetic.dat/gameplayData/synthetic.prefab';
+      const row = (id, props, file = placedIn) => ({
+        sheet: 'element', row: { id, texts: { name: `Synthetic ${id}` }, props }, pak: 'synthetic', file,
+        level: /\.dat\//.test(file) ? 'Level/World/Synthetic.dat' : null, instanceOf: null,
+      });
+      const price = (n) => [{ kind: currency.id, amount: n }];
+      const levelFiles = {
+        ...asRead,
+        rows: [...asRead.rows,
+          row('SynthTable', { shop: [{ lootTable: nesting.id, item: priced.id, cost: price(7) }] }),
+          row('SynthItem', { shop: [{ item: priced.id, cost: [], level: 99, amount: 3 }], shopPriceMultiplier: 2.5 }),
+          row('SynthNoLevel', { shop: [{ item: levelless.id, cost: [] }] }),
+          row('SynthList', { shopList: [{ lootTable: nesting.id }] }),
+          row('SynthRep', { shop: [{ item: priced.id, cost: price(11), conds: { reputation: { faction: faction.id, level: 7 } } }] }),
+          row('SynthUnique', { shop: [{ item: unique.id, cost: price(2) }] }),
+          row('SynthBeta', { releaseStatus: statuses.indexOf('Beta'), shop: [{ item: priced.id, cost: price(1) }] }),
+          row('SynthUnplaced', { shop: [{ item: priced.id, cost: price(1) }] }, 'Gameplay/Synthetic/unplaced.prefab'),
+          row('SynthTwoLines', { shop: [{ item: priced.id, cost: price(500), conds: { reputation: { faction: faction.id, level: 7 } } }, { item: priced.id, cost: price(100) }] }),
+        ],
+      };
+      const live = buildSources(cdb, { levelFiles });
+      const beta = buildSources(cdb, { server: 'beta', levelFiles });
+      const of = (src, m) => src.offers().filter((o) => o.merchant === `element:${m}`);
+      const mult = cdb.constant('BaseMerchantSellPriceMultiplier');
+
+      const t = of(live, 'SynthTable');
+      ok('a line naming a loot table sells every item of it and of every table it nests, once each line names it', t.length === reach(nesting.id).length
+        && new Set(t.map((o) => o.item)).size === sold.size && t.every((o) => sold.has(o.item)), `${t.length} offers for ${reach(nesting.id).length} lines`);
+      ok('...not the `item` the same line also names, at the line\'s price, from the table', !t.some((o) => o.item === priced.id)
+        && t.every((o) => o.line === 'table' && o.via === nesting.id && o.price?.[0]?.kind === currency.id && o.price[0].amount === 7 && !o.defaultPrice));
+      ok('...and each is a shop source of what it sells, said with the table', [...sold].every((id) => live.release(id).sources
+        .some((s) => s.kind === 'shop' && s.merchant === 'element:SynthTable' && /sells it for 7 .* \(a line selling all of loot table /.test(s.how))));
+      ok('...and the table is no drop through it: the merchant\'s line names it as no referrer', !live.tableRefs(nesting.id).some((r) => r.id === 'SynthTable'));
+      // On the install as it stands: a table only merchants sell from says so.
+      const soldOnly = [...new Set(real.offers().filter((o) => o.line === 'table').map((o) => o.via))].filter((id) => !real.tableState(id).live);
+      ok('a table only a merchant sells from is no drop, and says a merchant sells from it', soldOnly.every((id) => real.tableState(id).why.some((w) => /only a merchant sells from it/.test(w))),
+        soldOnly.map((id) => `${id}: ${real.tableState(id).why.join('; ')}`).join(' | ') || '(no table line on this install)');
+
+      const it = of(live, 'SynthItem')[0];
+      ok('a line with no price is priced by the game\'s rule: round(sellPrice x amount x the merchant\'s multiplier) in the currency getCost names',
+        it?.defaultPrice === true && it.amount === 3 && it.price?.length === 1 && it.price[0].amount === Math.round(priced.sellPrice * 3 * 2.5)
+          && items.get(it.price[0].kind)?.type === 'Currency', JSON.stringify(it?.price));
+      const noMult = of(live, 'SynthNoLevel')[0];
+      ok('...and by Const.Items.BaseMerchantSellPriceMultiplier when the merchant states none', noMult?.price?.[0]?.amount === Math.round(levelless.sellPrice * 1 * mult),
+        JSON.stringify(noMult?.price));
+      ok('a bought piece arrives at its ROW\'s level - the line\'s own level is read nowhere', it?.arrives === priced.level && it.arrives !== 99, String(it?.arrives));
+      const shopOf = (src, id, m) => src.release(id).sources.find((s) => s.kind === 'shop' && s.merchant === `element:${m}`);
+      ok('...so the offer floors and tops the piece at that level', shopOf(live, priced.id, 'SynthItem')?.floor === priced.level && shopOf(live, priced.id, 'SynthItem')?.ceiling === priced.level);
+      ok('a row with no level is bought with none of its own: no floor, no top', noMult?.arrives === null && shopOf(live, levelless.id, 'SynthNoLevel')?.floor === null
+        && !('ceiling' in (shopOf(live, levelless.id, 'SynthNoLevel') ?? { ceiling: 1 })));
+
+      const list = of(live, 'SynthList');
+      ok('a shop list sells its table\'s direct item lines only, one each, unpriced and with no level',
+        list.length === direct(nesting.id).length && list.every((o) => o.line === 'list' && o.amount === 1 && o.defaultPrice && o.arrives === null)
+          && new Set(list.map((o) => o.item)).size === new Set(direct(nesting.id)).size, `${list.length} offers for ${direct(nesting.id).length} direct lines`);
+
+      const rep = of(live, 'SynthRep')[0];
+      ok('a reputation condition is kept, and said with the faction\'s own name', rep?.conds?.reputation?.faction === faction.id
+        && live.offerWords(rep).endsWith(`at ${faction.texts.name} reputation 7`), rep ? live.offerWords(rep) : 'none');
+      const rec = acquisitionRecord(cdb, { levelFiles });
+      const recRep = rec.offers.find((o) => o.merchant === 'element:SynthRep');
+      ok('...and the record carries it: faction, name, level', recRep?.conditions.reputation?.name === faction.texts.name && recRep.conditions.reputation.level === 7);
+      ok('a Unique row is one at a time', rec.offers.find((o) => o.merchant === 'element:SynthUnique')?.conditions.unique === true
+        && rec.offers.find((o) => o.merchant === 'element:SynthItem')?.conditions.unique === ((((priced.flags ?? 0) >> uniqueBit) & 1) === 1));
+
+      ok('a Beta-gated merchant is shut on the live server, and says the game opens it everywhere else',
+        of(live, 'SynthBeta').every((o) => o.gate.open === false) && live.release(priced.id).dead.some((d) => /Synthetic SynthBeta sells it, and that merchant is Beta-gated: shut on the live server and open on every other/.test(d)),
+        live.release(priced.id).dead.join(' | '));
+      ok('...and open on "beta"', of(beta, 'SynthBeta').every((o) => o.gate.open === true) && !!shopOf(beta, priced.id, 'SynthBeta'));
+      ok('a merchant no level places is not judged', live.release(priced.id).unjudged.some((u) => /Synthetic SynthUnplaced sells it in Gameplay\/Synthetic\/unplaced\.prefab, and no level places that prefab/.test(u)));
+
+      // Two lines for one item: the purchase looks the line up by the item and
+      // takes the first (getBuyTransaction@7643 ops 16-39), so the second's
+      // cheaper terms are never what a purchase uses.
+      const two = of(live, 'SynthTwoLines');
+      ok('a later line for an item the merchant already sells is shadowed, and only the first is a source',
+        two.length === 2 && !two[0].shadowed && two[1].shadowed === true
+          && live.release(priced.id).sources.filter((s) => s.merchant === 'element:SynthTwoLines').map((s) => s.cost[0]?.amount).join() === '500', JSON.stringify(two.map((o) => [o.price, o.shadowed])));
+      const twoRec = rec.offers.filter((o) => o.merchant === 'element:SynthTwoLines');
+      ok('...and the record says it is not open, and why', twoRec.length === 2 && twoRec[0].open === true && twoRec[1].open === false && twoRec[1].shadowed === true
+        && /the purchase uses its first line/.test(twoRec[1].why), JSON.stringify(twoRec.map((o) => [o.open, o.why])));
+
+      // What a merchant's line names in a column the shop code was not read
+      // for - a nested `bundle` list here, or the `item` of a line whose table
+      // resolves (the client reads the table, ops 35-36): no offer, and a
+      // MENTION - never "nothing in this install names it".
+      const lonely = [...items.values()].find((i) => real.release(i.id).noSource);
+      if (lonely) {
+        const shopSheet = cdb.sheets.get('element@props@shop');
+        const bundled = Object.create(cdb, {
+          sheets: {
+            value: new Map([...cdb.sheets,
+              ['element@props@shop', { ...shopSheet, columns: [...shopSheet.columns, { name: 'bundle', typeStr: '8', opt: true }] }],
+              ['element@props@shop@bundle', { name: 'element@props@shop@bundle', columns: [{ name: 'item', typeStr: '6:item' }], lines: [] }]]),
+          },
+          raw: { value: cdb.raw },
+          _byId: { value: new Map() },
+          meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-bundle` } },
+        });
+        const withRow = (r) => ({ ...asRead, rows: [...asRead.rows, r] });
+        const bundleFiles = withRow(row('SynthBundle', { shop: [{ bundle: [{ item: lonely.id }], cost: price(3) }] }));
+        const b = buildSources(bundled, { levelFiles: bundleFiles });
+        const t2 = buildSources(cdb, { levelFiles: withRow(row('SynthTableItem', { shop: [{ lootTable: nesting.id, item: lonely.id, cost: price(3) }] })) });
+        ok('a column of a merchant\'s line the shop code was not read for makes no offer of what it names, and names it all the same',
+          !b.offers().some((o) => o.item === lonely.id) && b.release(lonely.id).noSource === false && /bundle\[0\]\.item/.test(b.release(lonely.id).why),
+          `${lonely.id}: ${JSON.stringify(b.release(lonely.id))}`.slice(0, 400));
+        ok('...as does the item of a line whose table resolves, which the client does not read', !t2.offers().some((o) => o.item === lonely.id && o.merchant === 'element:SynthTableItem')
+          && t2.release(lonely.id).noSource === false, JSON.stringify(t2.release(lonely.id)).slice(0, 300));
+        ok('...and the shape is read as a mention', acquisitionRecord(bundled, { levelFiles: bundleFiles }).shapes
+          .find((s) => s.key === 'prefab element.props.shop[].bundle[].item -> item')?.readAs === 'mention');
+      }
+    }
+  } else if (!real.prefabs.read) {
+    ok('with the level files unread, no merchant is read', real.offers().length === 0, real.prefabs.why);
+  } else {
+    // The level files read and the bytecode not (build 26954612's hlboot.dat
+    // is a version the reader refuses): a merchant's lines are read from the
+    // level files alone - shopLines is the client's rule as this reader holds
+    // it, not a read of the install's bytecode - and the bytecode is said
+    // unread. Every offer is a line of a merchant row the level files hold,
+    // and every row with a plain item line (an item, no table) makes one.
+    const asRead = readPrefabRows(cdb.meta.game, { named: real.code.paks });
+    const items = cdb.byId('item');
+    const at = (o) => `${o.sheet}:${o.id}@${o.file}`;
+    const shopRows = new Map(asRead.rows.filter((r) => cdb.sheets.has(r.sheet) && (Array.isArray(r.row.props?.shop) || Array.isArray(r.row.props?.shopList)))
+      .map((r) => [`${r.sheet}:${r.row.id}@${r.file}`, r]));
+    const offers = real.offers();
+    const offering = new Set(offers.map(at));
+    const plain = (r) => (r.row.props.shop ?? []).some((l) => typeof l?.item === 'string' && items.has(l.item) && l.lootTable == null);
+    const silent = [...shopRows].filter(([k, r]) => plain(r) && !offering.has(k)).map(([k]) => k);
+    ok('with the bytecode unread and the level files read, the merchants are read from the level files: every offer is a line of a merchant row they hold, and every row with a plain item line makes one',
+      real.code.read === false && !!real.code.why && offers.length > 0 && offers.every((o) => o.where === 'prefab' && shopRows.has(at(o)))
+        && [...shopRows.values()].some(plain) && !silent.length,
+      `${real.code.why}; ${offers.length} offers, ${shopRows.size} rows with a shop list, ${offers.filter((o) => !shopRows.has(at(o))).length} offers of no such row, rows with a plain item line making none: ${silent.slice(0, 5).join(', ')}`);
+  }
+} catch (e) { crashed(e); }
+
+// --- every way to obtain an item, one record -------------------------------------
+// What `bench shops` prints and the drift fingerprint keeps (acquisitionPrint):
+// each SHAPE a row names an item or a loot table at, what the search reads it
+// as, and whether somebody has read the game's code for it - a shape nobody has
+// is how a new way of obtaining items (a sheet, a column, a level-file
+// structure) is seen the day it arrives. The premium currency is the one the
+// cash shop's own code names (st.$ShopBundle.createFromOffer@10681 prices a
+// microtransaction bundle in it): marked, and never something to budget.
+group('every way the install hands an item out is one record: each shape of reference with what the search reads it as, one nobody has reviewed flagged, the premium currency marked, and Beta judged for the server asked');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cdb } = eng;
+  const { acquisitionRecord, acquisitionPrint, readPrefabRows, serverBranchOf, shapeReviewed } = await import('../src/sources.mjs');
+  const rec = acquisitionRecord(cdb);
+  if (rec.read.levels && rec.read.code) {
+    ok('the shapes come from the data, the level files and the compiled code', ['cdb', 'prefab', 'code'].every((s) => rec.shapes.some((x) => x.store === s)),
+      [...new Set(rec.shapes.map((x) => x.store))].join(', '));
+    ok('every shape this install uses has been reviewed - one that has not is a way of obtaining items nobody has read the code for',
+      rec.shapes.every((s) => s.reviewed), rec.shapes.filter((s) => !s.reviewed).map((s) => s.key).join(', '));
+    const as = (key) => rec.shapes.find((s) => s.key === key)?.readAs;
+    ok('a merchant\'s line is an offer, its cost a price, a unit\'s table loot, a recipe\'s output a craft, an NPC\'s costume a mention',
+      as('prefab element.props.shop[].item -> item') === 'offer' && as('prefab element.props.shop[].cost[].kind -> item') === 'price'
+        && as('cdb unit.props.lootTable -> lootTable') === 'loot' && as('cdb craft.item -> item') === 'craft'
+        && rec.shapes.filter((s) => /npcGear/.test(s.key)).every((s) => s.readAs === 'mention'));
+    ok('every stat-bearing row\'s record is the release reader\'s', Object.entries(rec.items).every(([id, s]) => eng.cat.sources().release(id).state === s.state));
+
+    // A NEW SHEET that names items: a shape nobody has reviewed.
+    const anyItem = cdb.lines('item').find((i) => (i.aptitudes ?? []).length).id;
+    const withSheets = (tag, extra, raw = extra) => Object.create(cdb, {
+      sheets: { value: new Map([...cdb.sheets, ...extra.map((s) => [s.name, s])]) },
+      raw: { value: { ...cdb.raw, sheets: [...cdb.raw.sheets, ...raw] } },
+      _byId: { value: new Map() },
+      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-${tag}` } },
+    });
+    const vendor = withSheets('gear-vendor', [
+      { name: 'gearVendor', columns: [{ name: 'id', typeStr: '0' }, { name: 'stock', typeStr: '8' }], lines: [{ id: 'V1', stock: [{ item: anyItem }] }] },
+      { name: 'gearVendor@stock', columns: [{ name: 'item', typeStr: '6:item' }], lines: [] },
+    ]);
+    const vrec = acquisitionRecord(vendor);
+    const vshape = vrec.shapes.find((s) => s.key === 'cdb gearVendor.stock[].item -> item');
+    ok('a new sheet naming items is a new shape, and not reviewed', vshape?.reviewed === false && vshape.ids === 1, JSON.stringify(vshape));
+
+    // A NEW COLUMN on a merchant row, in the level files: the same.
+    const elementProps = cdb.sheets.get('element@props');
+    const gearShop = withSheets('gear-shop', [
+      { ...elementProps, columns: [...elementProps.columns, { name: 'gearShop', typeStr: '8', opt: true }] },
+      { name: 'element@props@gearShop', columns: [{ name: 'item', typeStr: '6:item' }], lines: [] },
+    ], []);
+    const asRead = readPrefabRows(cdb.meta.game, { named: eng.cat.sources().code.paks });
+    const levelFiles = {
+      ...asRead,
+      rows: [...asRead.rows, {
+        sheet: 'element', row: { id: 'SynthGearShop', texts: { name: 'Synthetic gear shop' }, props: { gearShop: [{ item: anyItem }] } },
+        pak: 'synthetic', file: 'Level/World/Synthetic.dat/gameplayData/synthetic.prefab', level: 'Level/World/Synthetic.dat', instanceOf: null,
+      }],
+    };
+    const grec = acquisitionRecord(gearShop, { levelFiles });
+    const gshape = grec.shapes.find((s) => s.key === 'prefab element.props.gearShop[].item -> item');
+    ok('a new column on a merchant row is a new shape, and not reviewed - read as a mention until somebody reads it', gshape?.reviewed === false && gshape.readAs === 'mention',
+      JSON.stringify(gshape));
+
+    // ...and the same column TYPED BY A CUSTOM TYPE (9:), the way the data
+    // already names an item as an objective's target - ObjectiveTarget's
+    // Item(i:6:item): walked through the case it holds, as a shape of its own.
+    // A case the type does not have is skipped, a Dynamic case's own target
+    // followed; a dynamic column (16) is typed by nothing, and an id in it is
+    // a shape never reviewed - an empty string none (a loot table may have
+    // the id "").
+    const objType = cdb.customTypes.get('ObjectiveTarget');
+    const itemCase = objType?.cases.findIndex((c) => c.name === 'Item') ?? -1;
+    const dynCase = objType?.cases.findIndex((c) => c.name === 'Dynamic' && c.args?.[0]?.typeStr === '9:ObjectiveTarget') ?? -1;
+    ok('premise: the data\'s ObjectiveTarget names an item in its Item case, and nests a target in its Dynamic case',
+      itemCase >= 0 && objType.cases[itemCase].args?.[0]?.typeStr === '6:item' && dynCase >= 0, JSON.stringify(objType?.cases.map((c) => c.name)));
+    if (itemCase >= 0 && dynCase >= 0) {
+      const offersShop = withSheets('gear-offers', [
+        { ...elementProps, columns: [...elementProps.columns, { name: 'gearOffers', typeStr: '8', opt: true }, { name: 'gearNote', typeStr: '16', opt: true }] },
+        { name: 'element@props@gearOffers', columns: [{ name: 'what', typeStr: '9:ObjectiveTarget' }, { name: 'price', typeStr: '3' }], lines: [] },
+      ], []);
+      const offerRow = (id, props) => ({
+        sheet: 'element', row: { id, texts: { name: `Synthetic ${id}` }, props }, pak: 'synthetic',
+        file: 'Level/World/Synthetic.dat/gameplayData/synthetic.prefab', level: 'Level/World/Synthetic.dat', instanceOf: null,
+      });
+      const crec = acquisitionRecord(offersShop, {
+        levelFiles: {
+          ...asRead,
+          rows: [...asRead.rows,
+            offerRow('SynthGearOffers', { gearOffers: [{ what: [itemCase, anyItem], price: 100 }, { what: [objType.cases.length + 5, anyItem], price: 1 }] }),
+            offerRow('SynthNestedOffer', { gearOffers: [{ what: [dynCase, [itemCase, anyItem], [0]], price: 100 }] }),
+            offerRow('SynthDynamicNote', { gearNote: { stock: [anyItem, ''] } }),
+            offerRow('SynthEmptyNote', { gearNote: '' }),
+          ],
+        },
+      });
+      const cshape = crec.shapes.find((s) => s.key === 'prefab element.props.gearOffers[].what.Item.i -> item');
+      ok('a column typed by a custom type is walked through the case it holds: a new shape, not reviewed, read as a mention',
+        cshape?.reviewed === false && cshape.readAs === 'mention' && cshape.refs === 1 && cshape.ids === 1, JSON.stringify(cshape));
+      ok('...a case the type does not have is passed over, not thrown on, and a Dynamic case\'s own target is followed',
+        !!crec.shapes.find((s) => s.key === 'prefab element.props.gearOffers[].what.Dynamic.o.Item.i -> item' && !s.reviewed));
+      const dshape = crec.shapes.find((s) => s.key === 'prefab element.props.gearNote (dynamic) -> item');
+      ok('an id in a dynamic column is a shape of its own, read as "dynamic" and never reviewed - and an empty string is no id',
+        dshape?.reviewed === false && dshape.readAs === 'dynamic' && dshape.refs === 1 && !crec.shapes.some((s) => /gearNote.*-> lootTable$/.test(s.key)), JSON.stringify(dshape));
+      // ...until it is listed: what its work item says to do closes it.
+      ok('...until somebody reads the code that uses it and lists it in REVIEWED: then it is reviewed, as any listed shape is',
+        !!dshape && !shapeReviewed(dshape) && shapeReviewed(dshape, new Set([dshape.key])) && !shapeReviewed({ ...dshape, store: 'code' }));
+      // The search does not take either for a source: a mention.
+      const crow = crec.items[anyItem];
+      ok('...and neither is a source of what it names', crow?.state === rec.items[anyItem]?.state && JSON.stringify(crow?.kinds) === JSON.stringify(rec.items[anyItem]?.kinds),
+        JSON.stringify([crow, rec.items[anyItem]]));
+    }
+    // A LEVEL-FILE ROW OF A TYPE data.cdb DOES NOT DECLARE: no schema to walk
+    // it by. Every string in it equal to an id is ONE shape for the type, not
+    // reviewed until listed, and a mention - so a row nothing else names is no
+    // longer "nothing names it", and nothing is a source through it.
+    {
+      const { buildSources } = await import('../src/sources.mjs');
+      const lonely = [...cdb.byId('item').values()].find((i) => eng.cat.sources().release(i.id).noSource) ?? null;
+      const anyTable = cdb.lines('lootTable').find((t) => t.id)?.id;
+      const vendorFiles = {
+        ...asRead,
+        rows: [...asRead.rows, {
+          sheet: 'gearVendor', row: { id: 'SynthVendor', texts: { name: 'Synthetic vendor' }, props: { stock: [{ item: lonely?.id ?? anyItem, price: 10 }], bundle: anyTable } },
+          pak: 'synthetic', file: 'Level/World/Synthetic.dat/gameplayData/synthetic.prefab', level: 'Level/World/Synthetic.dat', instanceOf: null,
+        }],
+      };
+      ok('premise: data.cdb declares no gearVendor', !cdb.sheets.has('gearVendor'));
+      const urec = acquisitionRecord(cdb, { levelFiles: vendorFiles });
+      const ushape = urec.shapes.find((s) => s.key === 'prefab gearVendor (undeclared) -> item');
+      ok('a level-file row of a type data.cdb does not declare is one shape for the type, read as "undeclared" and not reviewed - its loot table one more',
+        ushape?.reviewed === false && ushape.readAs === 'undeclared' && ushape.ids === 1 && ushape.refs === 1
+          && urec.shapes.some((s) => s.key === 'prefab gearVendor (undeclared) -> lootTable' && !s.reviewed && s.readAs === 'undeclared'), JSON.stringify(ushape));
+      if (lonely) {
+        const usrc = buildSources(cdb, { levelFiles: vendorFiles });
+        const r = usrc.release(lonely.id);
+        ok('...and what it names is a mention: no source through it, and no longer "nothing in this install names it"',
+          r.noSource === false && r.state !== 'live' && /a level-file row of a type data\.cdb does not declare/.test(r.why), `${lonely.id}: ${JSON.stringify(r).slice(0, 300)}`);
+      }
+    }
+    // Which sheets the source reader walks, read off the same schema: one whose
+    // custom-typed column can name an item counts (the `objective` sheet's
+    // ObjectiveTarget, on build 26790459).
+    const { referenceSheets } = await import('../src/sources.mjs');
+    const customReach = [...cdb.sheets.keys()].filter((n) => !n.includes('@')
+      && [...cdb.sheets].some(([sub, s]) => (sub === n || sub.startsWith(`${n}@`)) && (s.columns ?? []).some((c) => c.typeStr === '9:ObjectiveTarget')));
+    ok('a sheet whose custom-typed column can name an item is one the source reader walks', customReach.length > 0
+      && customReach.every((n) => referenceSheets(cdb).has(n)), `${customReach.join(', ')} | ${[...referenceSheets(cdb)].join(', ')}`);
+
+    // A column a merchant's line carries and the shop code does not read.
+    ok('the columns of a merchant\'s line the client\'s shop code reads are its own, and the rest are named', Object.keys(rec.offerColumns).includes('element@props@shop')
+      && rec.offerColumns['element@props@shop'].unread.every((c) => !['item', 'lootTable', 'amount', 'cost', 'conds'].includes(c)),
+      JSON.stringify(rec.offerColumns['element@props@shop']));
+    // ...and the merchant ROW's own shop columns - its lines, its shop list,
+    // its price multiplier (getSellPriceMultiplier@7662), whether the window
+    // hides what the hero cannot use (ui.win.ShopComp.init@33232) - and none
+    // of the row's other columns (its NPC, its dialogs): taken off the schema.
+    const rowShop = (cdb.sheets.get('element@props')?.columns ?? []).filter((c) => /^shop/.test(c.name)).map((c) => c.name);
+    const rowCols = rec.offerColumns['element@props'];
+    ok('the merchant row\'s own shop columns are recorded too - every column named for its shop and no other, the ones the client reads not called unread',
+      rowShop.length > 0 && !!rowCols && JSON.stringify(rowCols.cols.split(' ').map((c) => c.split(':')[0])) === JSON.stringify(rowShop)
+        && rowCols.unread.every((c) => !['shop', 'shopList', 'shopPriceMultiplier', 'shopHideUnusable'].includes(c)), `${rowShop.join(' ')} | ${JSON.stringify(rowCols)}`);
+
+    // THE PREMIUM CURRENCY.
+    const premium = rec.currencies.filter((c) => c.premium);
+    ok('a premium currency is named by the cash shop\'s code, and is no earned currency', premium.length > 0
+      && premium.every((c) => c.premiumBy.length && c.premiumBy.every((fn) => /^st\.\$?Shop/.test(fn)) && !c.earned), JSON.stringify(premium));
+    if (premium.length) {
+      const prow = {
+        sheet: 'element', row: { id: 'SynthPremium', texts: { name: 'Synthetic premium shop' }, props: { shop: [{ item: anyItem, cost: [{ kind: premium[0].id, amount: 5 }] }] } },
+        pak: 'synthetic', file: 'Level/World/Synthetic.dat/gameplayData/synthetic.prefab', level: 'Level/World/Synthetic.dat', instanceOf: null,
+      };
+      const prec = acquisitionRecord(cdb, { levelFiles: { ...asRead, rows: [...asRead.rows, prow] } });
+      const offer = prec.offers.find((o) => o.merchant === 'element:SynthPremium');
+      ok('...and an offer priced in it says so, and is marked in the drift record', offer?.price?.[0]?.premium === true && /premium: bought with money/.test(offer.why)
+        && /^[0-9a-f]{12}\^?!\|/.test(acquisitionPrint(prec).merchants['element:SynthPremium']?.[anyItem] ?? '') && offer.spendable === false, JSON.stringify(offer));
+    }
+
+    // BETA, by the server asked.
+    const rule = rec.branch.rule;
+    ok('the record is judged for the live server unless asked', rec.branch.server === 'live' && rec.branch.asked === null);
+    ok('the branch rule is read off the bytecode: the public test branch plays on beta, any other branch on live',
+      rule?.map?.['public-test-branch'] === 'beta' && rule.otherwise === 'live' && serverBranchOf(rule, 'public') === 'live' && serverBranchOf(rule, 'beta') === 'beta', JSON.stringify(rule));
+    ok('...and without it only "live" can be placed', serverBranchOf(null, 'live') === 'live' && serverBranchOf(null, null) === 'live' && serverBranchOf(null, 'public-test-branch') === null);
+    const onBeta = acquisitionRecord(cdb, { branch: 'public-test-branch' });
+    const betaShut = rec.offers.filter((o) => o.conditions.release.status === 'Beta' && o.placed);
+    ok('a Beta-gated merchant\'s offers are shut on live and open on the server the public test branch plays on',
+      onBeta.branch.server === 'beta' && betaShut.every((o) => !o.open)
+        && betaShut.every((o) => onBeta.offers.some((b) => b.merchant === o.merchant && b.item === o.item && b.open)), `${betaShut.length} Beta offers`);
+  } else {
+    ok('with the level files or the bytecode unread, the record says so', !!(rec.read.levelsWhy ?? rec.read.codeWhy));
+  }
+} catch (e) { crashed(e); }
+
+// --- the commands that print it ---------------------------------------------------
+group('bench shops prints the merchants, the gear on offer, the currencies and the ways to obtain items, --json writes the record; bench items says where each piece comes from and which rows the search holds back');
+if (on) try {
+  const bench = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 180_000 });
+  const eng = createEngine({ quiet: true });
+  const { acquisitionRecord } = await import('../src/sources.mjs');
+  const rec = acquisitionRecord(eng.cdb);
+  const shops = bench('shops');
+  ok('bench shops: exit 0, and the four sections', shops.status === 0 && ['MERCHANTS', 'GEAR ON OFFER', 'CURRENCIES', 'WAYS TO OBTAIN'].every((h) => shops.stdout.includes(h)),
+    `${shops.status} ${shops.stderr.slice(0, 400)}`);
+  const premium = rec.currencies.filter((c) => c.premium);
+  ok('...the premium currency marked as bought with money and never a budget', premium.every((c) => new RegExp(`${c.id}.*PREMIUM - bought with money.*never a budget`).test(shops.stdout)));
+  ok('...and which server the offers are judged for', /judged for the "live" server/.test(shops.stdout));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-shops-'));
+  try {
+    const out = join(dir, 'shops.json');
+    const json = bench('shops', '--json', out);
+    const doc = existsSync(out) ? JSON.parse(readFileSync(out, 'utf8')) : null;
+    ok('bench shops --json <file> writes the record, with the install it was read on', json.status === 0 && doc?.offers?.length === rec.offers.length
+      && doc.currencies.length === rec.currencies.length && 'install' in doc && doc.branch.server === 'live', `${json.status} ${json.stderr.slice(0, 300)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const bare = bench('shops', '--branch');
+  ok('--branch with no name is refused', bare.status !== 0 && /--branch needs a name/.test(bare.stderr), bare.stderr.trim());
+  // A name the game's own branch rule does not name is a Steam branch it
+  // does not know - it plays on the rule's default - and is said to be.
+  if (rec.branch.rule) {
+    const typo = bench('shops', '--branch', 'Beta');
+    ok('a branch name the game\'s rule does not know is said to be read as a Steam branch playing on its default server',
+      typo.status === 0 && new RegExp(`"Beta" is neither a server nor a Steam branch the game's own rule names .*read as a Steam branch: it plays on "${rec.branch.rule.otherwise}"`).test(typo.stdout),
+      String(typo.stdout).split('\n').find((l) => /judged for/.test(l)) ?? typo.stderr.slice(0, 300));
+  }
+  // ...and --branch is read by bench shops alone: elsewhere it is refused.
+  const elsewhere = bench('slots', '--branch', 'public-test-branch');
+  ok('--branch outside bench shops is refused, not ignored', elsewhere.status !== 0 && /--branch is read by `bench shops` only/.test(elsewhere.stderr), elsewhere.stderr.trim());
+  // bench items: a SOURCE for every row, and the held-back rows with why.
+  const cls = eng.cat.classes[0];
+  const level = eng.ctx.consts.maxLevel;
+  const held = eng.cat.candidates('Slot_Weapon1', { aptitude: cls.aptitude, charLevel: level, includeUnreleased: true }).map((c) => c.item)
+    .filter((i) => eng.cat.withheld(i));
+  const items = bench('items', '--class', cls.unit, '--slot', 'weapon1', '--level', String(level));
+  const header = items.stdout.split('\n').find((l) => /^ITEM\s+NAME/.test(l)) ?? '';
+  ok('bench items has a SOURCE column', items.status === 0 && /\sSOURCE$/.test(header.trimEnd()), header);
+  const lines = items.stdout.split('\n');
+  ok('...and lists each row the search holds back, with its reason', held.every((i) => lines.some((l) => l.includes(i.id) && l.endsWith(`: ${eng.cat.withheld(i).why}`))),
+    held.map((i) => i.id).join(', ') || '(none held back for this class at the cap)');
+  // A placeholder where the name goes ("TODO") is no name: a row named so
+  // that nothing in the install names is held back like a nameless one,
+  // saying so - and one something names is not held back for its name.
+  {
+    const src = eng.cat.sources();
+    const statRows = eng.cat.items.filter((it) => it.aptitudes.length && !eng.cat.withheld(it));
+    const lonely = statRows.find((it) => src.release(it.id).noSource);
+    const named = statRows.find((it) => src.release(it.id).state === 'live');
+    if (lonely && named) {
+      const itemSheet = eng.cdb.sheets.get('item');
+      const renamed = itemSheet.lines.map((l) => ([lonely.id, named.id].includes(l.id) ? { ...l, texts: { ...l.texts, name: 'TODO' } } : l));
+      const todo = Object.create(eng.cdb, {
+        sheets: { value: new Map([...eng.cdb.sheets].map(([k, v]) => [k, k === 'item' ? { ...itemSheet, lines: renamed } : v])) },
+        raw: { value: { ...eng.cdb.raw, sheets: eng.cdb.raw.sheets.map((s) => (s.name === 'item' ? { ...s, lines: renamed } : s)) } },
+        _byId: { value: new Map() },
+        meta: { value: { ...eng.cdb.meta, cdbSha: `${eng.cdb.meta.cdbSha}-todo` } },
+      });
+      const tcat = buildCatalog(todo, eng.ctx);
+      const w = tcat.withheld(tcat.itemById.get(lonely.id));
+      ok('a row named "TODO" that nothing names is held back as nameless, saying its name is a placeholder', w?.kind === 'nameless' && /the placeholder "TODO"/.test(w.why)
+        && tcat.sourceLabel(tcat.itemById.get(lonely.id)).text === 'placeholder name, no source', JSON.stringify(w));
+      ok('...and one named "TODO" that something hands out is not held back for it', tcat.withheld(tcat.itemById.get(named.id)) === null, named.id);
+    } else ok('premise: a stat-bearing row nothing names, and one something hands out', false);
+  }
+} catch (e) { crashed(e); }
+
+// Merchants share names - four Guild Merchant placements on build 26790459,
+// one asking 1000 Gold for Sword_Start and another 2000 - so a line of GEAR ON
+// OFFER names its merchant's row as MERCHANTS does, or two offers read the
+// same but for the price. An install made here: this install's data, no
+// bytecode, and one level file placing two Release-gated merchants of one name
+// that sell the same stat-bearing row at different prices.
+group('bench shops names each offer\'s merchant by its row as well as its name, so two placements that share a name read apart');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const tp = eng.cdb.sheets.get('types@props');
+  const names = /^5:(.*)$/.exec(tp?.columns.find((c) => c.name === 'releaseStatus')?.typeStr ?? '')?.[1].split(',') ?? [];
+  const X = eng.cdb.lines('item').find((i) => (i.aptitudes ?? []).length && typeof i.id === 'string')?.id;
+  ok('premise: this data states a Release case and has a stat-bearing row to sell', names.includes('Release') && !!X, `${names.join(',')} ${X}`);
+  if (names.includes('Release') && X) {
+    // The container the level files ship in (src/lib/hbson.mjs), written with
+    // uncached strings and i32 numbers only.
+    const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); return b; };
+    const hbsonOf = (root) => {
+      const str = (s) => { const b = Buffer.from(s, 'utf8'); return Buffer.concat([u32((0x80 << 24) | b.length), b]); };
+      const val = (v) => (v === null ? Buffer.from([0x06]) : typeof v === 'number' ? Buffer.concat([Buffer.from([0x02]), (() => { const b = Buffer.alloc(4); b.writeInt32LE(v); return b; })()])
+        : typeof v === 'string' ? Buffer.concat([Buffer.from([0x0a]), str(v)])
+          : Array.isArray(v) ? Buffer.concat([Buffer.from([0x0d]), u32(v.length), ...v.map(val)])
+            : Buffer.concat([Buffer.from([0x09]), u32(Object.keys(v).length), ...Object.entries(v).flatMap(([k, x]) => [str(k), val(x)])]));
+      return Buffer.concat([Buffer.from('HBSON'), Buffer.from([1]), val(root)]);
+    };
+    const merchant = (id, amount) => ({ type: 'object', name: id, props: { $cdbtype: 'element', id, texts: { name: 'Synthetic merchant' },
+      props: { releaseStatus: names.indexOf('Release'), shop: [{ item: X, cost: [{ kind: 'Gold', amount }] }] } } });
+    const dir = mkdtempSync(join(tmpdir(), 'bench-shops-rows-'));
+    try {
+      const game = join(dir, 'Farever');
+      mkdirSync(game);
+      writeFileSync(join(game, 'Farever.exe'), 'not the game');
+      writeFileSync(join(game, 'hlboot.dat'), 'not the bytecode');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(eng.cdb.raw)]]));
+      writeFileSync(join(game, 'res.levels.pak'), tinyPak([['Level/World/Synthetic.dat/gameplayData/L0_+0_+0.prefab',
+        hbsonOf({ type: 'prefab', children: [merchant('SynthMerchantA', 1000), merchant('SynthMerchantB', 2000)] })]]));
+      const shops = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'shops', '--all', '--game', game],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const lines = String(shops.stdout).split('\n');
+      const at = lines.findIndex((l) => /^GEAR ON OFFER\s+2\b/.test(l));
+      const header = at >= 0 ? lines[at + 1] : '';
+      ok('bench shops --all: exit 0, both offers in GEAR ON OFFER, and a ROW column beside MERCHANT', shops.status === 0 && /\sMERCHANT\s+ROW\s+PRICE\s/.test(header),
+        `exit ${shops.status}: ${header || lines.filter((l) => /GEAR ON OFFER|MERCHANTS/.test(l)).join(' | ')} ${String(shops.stderr).slice(-300)}`);
+      const gearLines = at >= 0 ? lines.slice(at + 2, at + 4) : [];
+      const lineOf = (key, price) => gearLines.find((l) => l.startsWith(`${X} `) && l.includes('Synthetic merchant') && new RegExp(`\\s${key}\\s+${price} Gold\\b`).test(l));
+      ok('...each offer\'s line names its own merchant row, so the 1000 and the 2000 Gold offer of one name read apart',
+        !!lineOf('element:SynthMerchantA', 1000) && !!lineOf('element:SynthMerchantB', 2000), gearLines.join(' | '));
+      ok('...and the row is the one MERCHANTS lists for that merchant', ['A', 'B'].every((k) => lines.some((l) => /^Synthetic merchant\s+element:SynthMerchant/.test(l) && l.includes(`element:SynthMerchant${k} `))),
+        lines.filter((l) => /^Synthetic merchant/.test(l)).join(' | '));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+} catch (e) { crashed(e); }
+
+// --- a SOURCE cell and the copy it prices ------------------------------------------
+// A bought piece is made at its row's level (sources.mjs shopLines, read off
+// ent.Element.getBuyTransaction@7643 - inferred), and a row that also drops is
+// priced at the character's: at 28 the Guild Merchant's "Glory" is a level-4
+// copy beside a level-28 score. So a merchant leads the cell only when its
+// copy is the one priced.
+group('a SOURCE cell names a merchant first only when that merchant\'s copy is the one priced, and otherwise says the level the merchant makes it at');
+if (on) try {
+  const bench = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 180_000 });
+  const eng = createEngine({ quiet: true });
+  const { cat, cdb } = eng;
+  const src = cat.sources();
+  const cap = eng.ctx.consts.maxLevel;
+  const openOffers = (id) => src.offers(id).filter((o) => o.placed && o.gate.open && !o.shadowed);
+  // Every stat-bearing row an open merchant sells whose copy is made at
+  // another level than the one the cap prices it at.
+  const elsewhere = cat.items.filter((it) => (it.aptitudes.length || it.isAugment) && !cat.withheld(it) && openOffers(it.id).length
+    && !openOffers(it.id).some((o) => (it.level == null && o.arrives == null) || o.arrives === cat.instanceLevel(it, { charLevel: cap })));
+  ok('premise: an open merchant sells rows priced at the cap at another level than its copy', elsewhere.length > 0, elsewhere.map((it) => it.id).join(', '));
+  const bad = elsewhere.filter((it) => {
+    const o = openOffers(it.id)[0];
+    const t = cat.sourceLabel(it, { charLevel: cap }).text;
+    return t.startsWith(o.name) || !t.includes(o.arrives != null ? `level ${o.arrives}` : 'no level of its own');
+  });
+  ok('...each says first where the priced copy comes from, then the merchant and the level its copy is made at', bad.length === 0,
+    bad.map((it) => `${it.id}: ${cat.sourceLabel(it, { charLevel: cap }).text}`).join(' | '));
+  // ...and bench items prints that cell.
+  const shown = elsewhere.filter((it) => it.slots.includes('Slot_Weapon1'));
+  const cls = cat.classes.find((c) => shown.some((it) => it.aptitudes.includes(c.aptitude))) ?? cat.classes[0];
+  const listing = bench('items', '--class', cls.unit, '--slot', 'weapon1', '--level', String(cap));
+  const lines = listing.stdout.split('\n');
+  const mine = shown.filter((it) => it.aptitudes.includes(cls.aptitude) && lines.some((l) => l.startsWith(`${it.id} `)));
+  ok('bench items prints it so: a row the merchant makes at another level does not lead with the merchant', listing.status === 0 && mine.length > 0
+    && mine.every((it) => {
+      const l = lines.find((x) => x.startsWith(`${it.id} `));
+      const o = openOffers(it.id)[0];
+      return l.includes(`; ${o.name}`) && l.includes(`makes it at level ${o.arrives}`);
+    }), `${cls.unit}: ${mine.map((it) => lines.find((x) => x.startsWith(`${it.id} `))?.replace(/\s+/g, ' ')).join(' | ')}`);
+  // At the level the merchant's copy is made at, it is the one priced.
+  const atRow = elsewhere.find((it) => (it.level ?? 0) > 0 && cat.instanceLevel(it, { charLevel: it.level }) === it.level
+    && openOffers(it.id).some((o) => o.arrives === it.level));
+  ok('at a character level equal to the row\'s, the merchant\'s copy is the one priced and leads the cell', !!atRow
+    && cat.sourceLabel(atRow, { charLevel: atRow.level }).text.startsWith(openOffers(atRow.id).find((o) => o.arrives === atRow.level).name),
+    atRow ? `${atRow.id} at ${atRow.level}: ${cat.sourceLabel(atRow, { charLevel: atRow.level }).text}` : 'none');
+  // A row sold by a merchant and by nothing else is priced at the level the
+  // merchant makes it at, and names the merchant - a synthetic merchant
+  // selling a row with a level that nothing in the install names.
+  const lonely = cat.items.find((it) => it.aptitudes.length && (it.level ?? 0) > 0 && src.release(it.id).noSource);
+  if (lonely) {
+    const asRead = (await import('../src/sources.mjs')).readPrefabRows(cdb.meta.game, { named: src.code.paks });
+    const currency = [...cdb.byId('item').values()].find((i) => i.props?.currency);
+    const only = buildCatalog(cdb, eng.ctx, {
+      levelFiles: {
+        ...asRead,
+        rows: [...asRead.rows, {
+          sheet: 'element', row: { id: 'SynthOnlySeller', texts: { name: 'Synthetic only seller' }, props: { shop: [{ item: lonely.id, cost: [{ kind: currency.id, amount: 9 }] }] } },
+          pak: 'synthetic', file: 'Level/World/Synthetic.dat/gameplayData/synthetic.prefab', level: 'Level/World/Synthetic.dat', instanceOf: null,
+        }],
+      },
+    });
+    const item = only.itemById.get(lonely.id);
+    ok('a row a merchant alone sells is priced at the level it makes it at, and names the merchant', only.instanceLevel(item, { charLevel: cap }) === lonely.level
+      && only.sourceLabel(item, { charLevel: cap }).text.startsWith('Synthetic only seller, 9 '), `${lonely.id}: ${only.sourceLabel(item, { charLevel: cap }).text}`);
+  } else ok('premise: a stat-bearing row with a level nothing in the install names', false);
+} catch (e) { crashed(e); }
+
 // --- "no level file in this install" means every archive ------------------------
 // The prefab reader used to open three archives it named itself, so the
 // sentence was only ever proven for those three. It opens every .pak in the
@@ -21426,6 +22212,187 @@ if (on) await (async () => { try {
     rmSync(dir, { recursive: true, force: true });
   }
 } catch (e) { crashed(e); } })();
+
+// --- a level file the reader cannot parse is a level file not read --------------
+// The reader used to skip a .prefab that was not HBSON and still call the store
+// read: on a build whose level files are all in another container it said
+// "read, nothing in them" - no merchant, chest or gate - and the acquisition
+// diff called every merchant of the build before it gone. Here an install of
+// this data and one level file placing one Release-gated merchant, written as
+// HBSON and in a container nothing reads (neither HBSON nor JSON text: the
+// next group holds the JSON one).
+group('a level file in a container the reader does not parse leaves the level files unread with that reason, and bench update routes it as model work - never "read, nothing in them"');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cdb } = eng;
+  const { readPrefabRows, acquisitionRecord, acquisitionPrint } = await import('../src/sources.mjs');
+  const tp = cdb.sheets.get('types@props');
+  const names = /^5:(.*)$/.exec(tp?.columns.find((c) => c.name === 'releaseStatus')?.typeStr ?? '')?.[1].split(',') ?? [];
+  const X = cdb.lines('item').find((i) => (i.aptitudes ?? []).length && typeof i.id === 'string')?.id;
+  ok('premise: this data states a Release case and has a stat-bearing row to sell', names.includes('Release') && !!X, `${names.join(',')} ${X}`);
+  if (names.includes('Release') && X) {
+    // The container the level files ship in (src/lib/hbson.mjs), written with
+    // uncached strings and i32 numbers only.
+    const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); return b; };
+    const hbsonOf = (root) => {
+      const str = (s) => { const b = Buffer.from(s, 'utf8'); return Buffer.concat([u32((0x80 << 24) | b.length), b]); };
+      const val = (v) => (v === null ? Buffer.from([0x06]) : typeof v === 'number' ? Buffer.concat([Buffer.from([0x02]), (() => { const b = Buffer.alloc(4); b.writeInt32LE(v); return b; })()])
+        : typeof v === 'string' ? Buffer.concat([Buffer.from([0x0a]), str(v)])
+          : Array.isArray(v) ? Buffer.concat([Buffer.from([0x0d]), u32(v.length), ...v.map(val)])
+            : Buffer.concat([Buffer.from([0x09]), u32(Object.keys(v).length), ...Object.entries(v).flatMap(([k, x]) => [str(k), val(x)])]));
+      return Buffer.concat([Buffer.from('HBSON'), Buffer.from([1]), val(root)]);
+    };
+    const root = { type: 'prefab', children: [{ type: 'object', name: 'SynthMerchantA', props: { $cdbtype: 'element', id: 'SynthMerchantA', texts: { name: 'Synthetic merchant' },
+      props: { releaseStatus: names.indexOf('Release'), shop: [{ item: X, cost: [{ kind: 'Gold', amount: 1000 }] }] } } }] };
+    const file = 'Level/World/Synthetic.dat/gameplayData/L0_+0_+0.prefab';
+    const dir = mkdtempSync(join(tmpdir(), 'bench-level-container-'));
+    try {
+      const install = (name, bytes) => {
+        const game = join(dir, name);
+        mkdirSync(game);
+        writeFileSync(join(game, 'Farever.exe'), 'not the game');
+        writeFileSync(join(game, 'hlboot.dat'), 'not the bytecode');
+        writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(cdb.raw)]]));
+        writeFileSync(join(game, 'res.levels.pak'), tinyPak([[file, bytes]]));
+        return game;
+      };
+      const hb = install('hbson', hbsonOf(root));
+      // Not HBSON, and nothing else the reader parses: a container a patch may
+      // ship that nobody has seen.
+      const odd = install('other', Buffer.concat([Buffer.from('PFB2'), Buffer.from([0, 1, 2, 3]), Buffer.from(JSON.stringify(root))]));
+      const cdbOf = (game, tag) => new Cdb(cdb.raw, { game, cdbSha: `${cdb.meta.cdbSha}-container-${tag}`, bootSha: null });
+      const readHb = readPrefabRows(hb), readOdd = readPrefabRows(odd);
+      ok('premise: written as HBSON, the level file is read and its merchant row is in it',
+        readHb.read === true && readHb.files === 1 && readHb.rows.some((r) => r.sheet === 'element' && r.row.id === 'SynthMerchantA'), JSON.stringify({ ...readHb, rows: readHb.rows.length, placedBy: null }));
+      ok('in a container the reader does not parse, the level files are NOT read: the reason counts the files and names the first, and every archive is still listed as searched',
+        readOdd.read === false && readOdd.rows.length === 0 && readOdd.files === 0
+          && readOdd.why === `1 of 1 level files is in a container this reader does not parse - neither HBSON nor JSON text (${file} in res.levels.pak begins "PFB2....")`
+          && readOdd.paks.join() === readHb.paks.join() && readOdd.paks.includes('res.levels.pak'),
+        JSON.stringify({ read: readOdd.read, why: readOdd.why, files: readOdd.files, paks: readOdd.paks }));
+      const recHb = acquisitionRecord(cdbOf(hb, 'hbson')), recOdd = acquisitionRecord(cdbOf(odd, 'other'));
+      ok('premise: the HBSON install\'s record holds the merchant', recHb.read.levels === true && recHb.merchants.some((m) => m.key === 'element:SynthMerchantA'),
+        JSON.stringify({ read: { ...recHb.read, premium: null }, merchants: recHb.merchants.map((m) => m.key) }));
+      ok('the record says the level files were neither read nor parsed, with the reason, and names no folder of the install in what a print keeps',
+        recOdd.read.levels === false && recOdd.read.parsed === false && recOdd.read.levelsWhy === readOdd.why && recOdd.read.levelsUnread === readOdd.why
+          && recOdd.merchants.length === 0 && acquisitionPrint(recOdd).read.levelsUnread === readOdd.why && !acquisitionPrint(recOdd).read.levelsUnread.includes(dir),
+        JSON.stringify({ ...recOdd.read, premium: null }));
+      ok('...and a print of a store read, or of data with no install, carries no such reason',
+        !('levelsUnread' in acquisitionPrint(recHb).read) && !('levelsUnread' in acquisitionPrint(acquisitionRecord(new Cdb(cdb.raw, { game: null, cdbSha: `${cdb.meta.cdbSha}-container-none`, bootSha: null }))).read),
+        JSON.stringify([acquisitionPrint(recHb).read]));
+      // The diff, from the build that read its level files to the one that
+      // cannot: no merchant is gone, and the unread files are one model item.
+      const d = drift.diffAcquisition(acquisitionPrint(recHb), acquisitionPrint(recOdd));
+      const unreadItems = (x) => x.work.filter((w) => w.kind === 'acquisition-levels-unread');
+      ok('diffed from the build that read its level files, no merchant reads as gone, no offer, shape or currency of the level files moves',
+        !d.work.some((w) => /^acquisition-(merchant|offers|currency|gear)-/.test(w.kind)) && d.levels === false && d.parsed === false
+          && !d.shapes.removed.some((k) => /^prefab /.test(k)), JSON.stringify(d.work.map((w) => `${w.kind} ${w.id}`)));
+      ok('...and the level files this build could not read are one model item, with the reason, and say what to make read them',
+        unreadItems(d).length === 1 && unreadItems(d)[0].needs === 'model' && unreadItems(d)[0].why.includes(readOdd.why)
+          && /make sources\.mjs readPrefabRows read them/.test(unreadItems(d)[0].why), JSON.stringify(unreadItems(d)));
+      ok('...also with no record stored (the first update), and the not-compared reason says why this side read none',
+        unreadItems(drift.diffAcquisition(null, acquisitionPrint(recOdd))).length === 1 && d.rows.why.includes(`this side read no level files (${readOdd.why})`), d.rows.why);
+      ok('...and none when the level files\' own record already routes it (prefabs-unread: the stored side read them)',
+        unreadItems(drift.diffAcquisition(acquisitionPrint(recHb), acquisitionPrint(recOdd), { prefabs: { unknown: true, unread: { was: true, now: false } } })).length === 0);
+      // The commands, on the install that cannot be read.
+      const bench = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...a],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const shops = bench('shops', '--game', odd);
+      ok('bench shops warns that the level files were not read, with the reason, and that what they hold is not in the record',
+        shops.status === 0 && String(shops.stdout).split('\n').some((l) => l.includes(`${readOdd.why} - what that store holds is not in this record`)),
+        `exit ${shops.status}: ${String(shops.stdout).split('\n').filter((l) => /container|MERCHANTS/.test(l)).join(' | ')} ${String(shops.stderr).slice(-300)}`);
+      const report = join(dir, 'update.json');
+      const update = bench('update', '--game', odd, '--json', report);
+      const said = String(update.stdout).split('\n');
+      const listed = existsSync(report) ? (JSON.parse(readFileSync(report, 'utf8')).work ?? []).filter((w) => w.kind === 'acquisition-levels-unread') : [];
+      ok('bench update says it on its acquisition line, and its work list holds the model item',
+        update.status === 0 && said.some((l) => (/^ {4}! /.test(l) || /^ {2}acquisition /.test(l)) && l.includes(`this build's level files could not be read (${readOdd.why})`))
+          && listed.length === 1 && listed[0].needs === 'model',
+        `exit ${update.status}: ${said.filter((l) => /level files could not/.test(l)).join(' | ').slice(0, 400)} ${JSON.stringify(listed)} ${String(update.stderr).slice(-300)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+} catch (e) { crashed(e); }
+
+// The client reads a level file by its first byte (hrt.prefab.Resource.
+// loadData, Resource.hx:41-42, read in the bytecode of builds 24452851 and
+// 25632706): "H" is HBSON, anything else JSON text - and build 26954612 ships
+// every level file as JSON text. One tree either way, so the same file in
+// either container must read the same: its rows, how items are obtained
+// through it, and the level files' own record.
+group('a level file in JSON text is read by the client\'s own rule, into the same rows, acquisition record and level-file record as the same file in HBSON');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const { cdb } = eng;
+  const { readPrefabRows, acquisitionRecord, acquisitionPrint, prefabRecord } = await import('../src/sources.mjs');
+  const tp = cdb.sheets.get('types@props');
+  const names = /^5:(.*)$/.exec(tp?.columns.find((c) => c.name === 'releaseStatus')?.typeStr ?? '')?.[1].split(',') ?? [];
+  const X = cdb.lines('item').find((i) => (i.aptitudes ?? []).length && typeof i.id === 'string')?.id;
+  ok('premise: this data states a Release case and has a stat-bearing row to sell', names.includes('Release') && !!X, `${names.join(',')} ${X}`);
+  if (names.includes('Release') && X) {
+    const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); return b; };
+    const hbsonOf = (root) => {
+      const str = (s) => { const b = Buffer.from(s, 'utf8'); return Buffer.concat([u32((0x80 << 24) | b.length), b]); };
+      const val = (v) => (v === null ? Buffer.from([0x06]) : typeof v === 'number' ? Buffer.concat([Buffer.from([0x02]), (() => { const b = Buffer.alloc(4); b.writeInt32LE(v); return b; })()])
+        : typeof v === 'string' ? Buffer.concat([Buffer.from([0x0a]), str(v)])
+          : Array.isArray(v) ? Buffer.concat([Buffer.from([0x0d]), u32(v.length), ...v.map(val)])
+            : Buffer.concat([Buffer.from([0x09]), u32(Object.keys(v).length), ...Object.entries(v).flatMap(([k, x]) => [str(k), val(x)])]));
+      return Buffer.concat([Buffer.from('HBSON'), Buffer.from([1]), val(root)]);
+    };
+    // A merchant placed in a level, from a template the level instantiates
+    // (`source`), and a gated chest-like row: what the readers follow.
+    const root = { type: 'prefab', children: [
+      { type: 'object', name: 'SynthMerchantA', props: { $cdbtype: 'element', id: 'SynthMerchantA', texts: { name: 'Synthetic merchant' },
+        props: { releaseStatus: names.indexOf('Release'), shop: [{ item: X, cost: [{ kind: 'Gold', amount: 1000 }], level: 12 }, { item: X, cost: [{ kind: 'Gold', amount: 3 }] }] } } },
+      { type: 'reference', name: 'Placed', source: 'Synthetic/Template.prefab', children: [] },
+    ] };
+    const file = 'Level/World/Synthetic.dat/gameplayData/L0_+0_+0.prefab';
+    const dir = mkdtempSync(join(tmpdir(), 'bench-level-json-'));
+    try {
+      const install = (name, bytes) => {
+        const game = join(dir, name);
+        mkdirSync(game);
+        writeFileSync(join(game, 'Farever.exe'), 'not the game');
+        writeFileSync(join(game, 'hlboot.dat'), 'not the bytecode');
+        writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(cdb.raw)]]));
+        writeFileSync(join(game, 'res.levels.pak'), tinyPak([[file, bytes]]));
+        return game;
+      };
+      const hb = install('hbson', hbsonOf(root));
+      // As the editor writes it: indented text, which starts with "{".
+      const js = install('json', Buffer.from(JSON.stringify(root, null, '\t')));
+      const cdbOf = (game, tag) => new Cdb(cdb.raw, { game, cdbSha: `${cdb.meta.cdbSha}-json-${tag}`, bootSha: null });
+      const readHb = readPrefabRows(hb), readJs = readPrefabRows(js);
+      const rowsOf = (p) => JSON.stringify(p.rows.map((r) => [r.sheet, r.row, r.pak, r.file, r.level, r.instanceOf]));
+      const placedOf = (p) => JSON.stringify([...p.placedBy].map(([k, s]) => [k, [...s].sort()]));
+      ok('premise: written as HBSON, the level file is read, with its merchant row and the template it places',
+        readHb.read === true && readHb.files === 1 && readHb.rows.some((r) => r.row.id === 'SynthMerchantA') && readHb.placedBy.has('Synthetic/Template.prefab'), rowsOf(readHb).slice(0, 300));
+      ok('written as JSON text, it is read too: one file, the same rows, the same placements, every archive searched',
+        readJs.read === true && readJs.why === null && readJs.files === 1 && rowsOf(readJs) === rowsOf(readHb) && placedOf(readJs) === placedOf(readHb) && readJs.paks.join() === readHb.paks.join(),
+        JSON.stringify({ read: readJs.read, why: readJs.why, files: readJs.files, rows: rowsOf(readJs).slice(0, 300) }));
+      const recHb = acquisitionRecord(cdbOf(hb, 'hbson')), recJs = acquisitionRecord(cdbOf(js, 'json'));
+      const printHb = acquisitionPrint(recHb), printJs = acquisitionPrint(recJs);
+      ok('the acquisition record holds its merchant and both its lines either way, and the two prints are the same',
+        recJs.read.levels === true && recJs.merchants.some((m) => m.key === 'element:SynthMerchantA') && recJs.offers.filter((o) => o.merchant === 'element:SynthMerchantA').length === 2
+          && JSON.stringify(printJs) === JSON.stringify(printHb), JSON.stringify({ read: { ...recJs.read, premium: null }, merchants: recJs.merchants.map((m) => `${m.key} ${m.offers}`) }));
+      const d = drift.diffAcquisition(printHb, printJs);
+      ok('...so the diff from the HBSON build to the JSON one moves nothing in how items are obtained',
+        d.levels === true && d.parsed === true && d.work.every((w) => w.kind === 'acquisition-premium-unread'), JSON.stringify(d.work.map((w) => `${w.kind} ${w.id}`)));
+      const fpHb = prefabRecord(cdbOf(hb, 'hbson')), fpJs = prefabRecord(cdbOf(js, 'json'));
+      ok('...and the level files\' own record (gates, shop lists, per-level hashes) is the same either way',
+        fpJs?.read !== false && Object.keys(fpJs?.shops ?? {}).includes('element:SynthMerchantA') && JSON.stringify(fpJs) === JSON.stringify(fpHb), JSON.stringify(fpJs).slice(0, 300));
+      const shops = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'shops', '--all', '--game', js],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const lines = String(shops.stdout).split('\n');
+      ok('bench shops on the JSON install lists the merchant and its 1000 Gold offer, and warns of no unread level files',
+        shops.status === 0 && lines.some((l) => /^MERCHANTS\s+1\b/.test(l)) && lines.some((l) => l.startsWith(`${X} `) && /\s1000 Gold\b/.test(l))
+          && !lines.some((l) => /container this reader does not parse|level files were not read/.test(l)),
+        `exit ${shops.status}: ${lines.filter((l) => /MERCHANTS|GEAR ON OFFER|Gold|container/.test(l)).join(' | ').slice(0, 500)} ${String(shops.stderr).slice(-300)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+} catch (e) { crashed(e); }
 
 // --- a gate is judged by its NAME, or not at all ------------------------------
 // Both gates sources.mjs reads are stored as an index: a release status into
@@ -33899,6 +34866,1019 @@ if (on) await (async () => { try {
     } finally { p.placedBy.set(t, direct.get(t)); }
   })());
 } catch (e) { crashed(e); } })();
+
+// --- drift: how items are obtained ------------------------------------------------
+// The level files' record names a gate and a merchant's list; what the search
+// CONCLUDES from every input - a sheet the fingerprint does not track, a level
+// file, a literal in the code - is the acquisition record (sources.mjs
+// acquisitionPrint), kept as shapes, offers by hash and stat-bearing rows by
+// how they are obtained, and diffed by diffAcquisition into routed items. The
+// build of 2026-11-20 moved a merchant's sigils into a loot table line and
+// nothing in the report said so; the purchase system the next update is
+// expected to bring will arrive in a shape nobody has seen. Each kind of
+// change is set on a copy of this install's record here, and the reader's
+// own end is held on a sheet the data does not have.
+group('drift: how items are obtained is recorded and diffed - a new way to obtain items, a merchant\'s line that changed shape, a new currency, gear a merchant now sells and rows obtained otherwise are each a work item');
+if (on) try {
+  const { acquisitionPrintOf, acquisitionRecord, referenceSheets } = await import('../src/sources.mjs');
+  const real = acquisitionPrintOf(cdb);
+  ok('this install\'s record is kept by version, with what it could read', real?.v >= 1 && real.read && typeof real.shapes === 'object', JSON.stringify(real?.read));
+  // "<hash><marks>|<currencies>": "^" worn in a slot, "!" premium, "?" a
+  // currency nobody may budget - and the ids of what it is paid in.
+  ok('...and holds no price: an offer is a hash, its marks and the ids it is paid in', Object.values(real.merchants ?? {}).every((m) => Object.values(m).every((v) => /^[0-9a-f]{12}\^?[!?]?\|[^|]*$/.test(v))));
+  const fp = { ...buildFingerprint(cdb), acquisition: real };
+  ok('buildFingerprint records it', !!buildFingerprint(cdb).acquisition?.shapes);
+  const copy = () => JSON.parse(JSON.stringify(real));
+  const diffOf = (next) => diffFingerprints(fp, { ...fp, acquisition: next }).acquisition;
+  const workOf = (next) => workList(diffFingerprints(fp, { ...fp, acquisition: next }), cdb).filter((w) => /^acquisition-/.test(w.kind));
+  ok('the same record diffs to nothing', diffOf(copy()).work.length === 0 && !diffOf(copy()).unknown);
+
+  // A NAME is the localisation's: a translation fix of a currency's name or
+  // of a reputation's faction moves no price, amount, condition, level or gate.
+  {
+    const recNow = acquisitionRecord(cdb);
+    const cur = recNow.offers.find((o) => o.price?.length)?.price[0].currency;
+    const fac = recNow.offers.find((o) => o.conditions.reputation)?.conditions.reputation.faction ?? null;
+    const renamedSheet = (name, id) => {
+      const s = cdb.sheets.get(name);
+      return { ...s, lines: s.lines.map((l) => (l.id === id ? { ...l, texts: { ...l.texts, name: `${l.texts?.name ?? id} (renamed)` } } : l)) };
+    };
+    const swap = new Map([['item', renamedSheet('item', cur)], ...(fac ? [['faction', renamedSheet('faction', fac)]] : [])]);
+    // Its own hash: buildSources caches by it, and `-renamed` is the gate
+    // group's data with Release renamed (it read no level file judged here).
+    const renamed = Object.create(cdb, {
+      sheets: { value: new Map([...cdb.sheets].map(([k, v]) => [k, swap.get(k) ?? v])) },
+      raw: { value: { ...cdb.raw, sheets: cdb.raw.sheets.map((s) => swap.get(s.name) ?? s) } },
+      _byId: { value: new Map() },
+      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-currency-renamed` } },
+    });
+    const { acquisitionPrint } = await import('../src/sources.mjs');
+    const rw = diffOf(acquisitionPrint(acquisitionRecord(renamed)));
+    ok('a currency or a faction renamed moves no offer: the record hashes ids and numbers', !!cur && rw.work.length === 0 && rw.merchants.changed.length === 0,
+      `${cur} / ${fac}: ${JSON.stringify(rw.work.map((w) => `${w.kind} ${w.id}`).slice(0, 4))}`);
+  }
+
+  // A new way to obtain items: a shape nobody reviewed is model work; one
+  // reviewed is a note.
+  const shaped = copy();
+  shaped.shapes['prefab element.props.gearShop[].item -> item'] = 'mention (unreviewed):12';
+  shaped.shapes['prefab element.props.shopList[].lootTable -> lootTable'] = 'offer:3';
+  const sw = workOf(shaped);
+  const fresh = sw.find((w) => w.id === 'prefab element.props.gearShop[].item -> item');
+  ok('a shape nobody reviewed is model work: "a new way to obtain items", with how many it names and what the search reads it as',
+    fresh?.needs === 'model' && fresh.kind === 'acquisition-shape-added' && /^a new way to obtain items: rows now name 12 items at this path/.test(fresh.why) && /"mention"/.test(fresh.why), JSON.stringify(fresh));
+  ok('...a reviewed shape coming into use is a note', sw.find((w) => w.id === 'prefab element.props.shopList[].lootTable -> lootTable')?.needs === 'none');
+  const giving = Object.keys(real.shapes).find((k) => /^offer/.test(real.shapes[k]));
+  const gone = copy();
+  delete gone.shapes[giving];
+  ok('a way that handed items out, gone, is model work', workOf(gone).find((w) => w.id === giving)?.needs === 'model', giving);
+
+  // A merchant's line that changed shape: a column the shop code does not read.
+  const cols = copy();
+  cols.offerColumns['element@props@shop'] += ' limit:3?';
+  const cw = workOf(cols).find((w) => w.kind === 'acquisition-offer-column');
+  ok('a new column on a merchant\'s line is model work naming it', cw?.needs === 'model' && /gained limit:3\?/.test(cw.why), JSON.stringify(cw));
+  // ...and a new shop column on the merchant's ROW, beside its price
+  // multiplier - a currency, a stock limit, a discount every line may now be
+  // held to: model work, worded for the row. End to end from the data too,
+  // where a column of the row NOT named for its shop is not the acquisition
+  // record's (the schema record's, when it covers the sheet).
+  const rowCase = copy();
+  rowCase.offerColumns['element@props'] = `${rowCase.offerColumns['element@props'] ?? ''} shopLimitPerDay:3`.trim();
+  const rcw = workOf(rowCase).find((w) => w.kind === 'acquisition-offer-column' && w.id === 'element@props');
+  ok('a new shop column on a merchant\'s row is model work naming it', rcw?.needs === 'model' && /^a merchant's row changed its shop columns: gained shopLimitPerDay:3 /.test(rcw.why), JSON.stringify(rcw));
+  {
+    const ep = cdb.sheets.get('element@props');
+    const withCols = (extra, tag) => Object.create(cdb, {
+      sheets: { value: new Map([...cdb.sheets].map(([k, v]) => [k, k === 'element@props' ? { ...ep, columns: [...ep.columns, ...extra] } : v])) },
+      raw: { value: cdb.raw },
+      _byId: { value: new Map() },
+      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-${tag}` } },
+    });
+    const { acquisitionPrint } = await import('../src/sources.mjs');
+    const limit = workOf(acquisitionPrint(acquisitionRecord(withCols([{ name: 'shopLimitPerDay', typeStr: '3', opt: true }], 'shop-limit'))));
+    const npc = workOf(acquisitionPrint(acquisitionRecord(withCols([{ name: 'npcMood', typeStr: '3', opt: true }], 'npc-mood'))));
+    ok('...end to end from the data: one model item for the row\'s new shop column, and none for a new column of the row not named for its shop',
+      !!ep && limit.length === 1 && limit[0].id === 'element@props' && limit[0].needs === 'model' && npc.length === 0,
+      JSON.stringify([limit.map((w) => `${w.kind} ${w.id}`), npc.map((w) => `${w.kind} ${w.id}`)]));
+  }
+
+  // A new currency, and a premium one.
+  const cur = copy();
+  cur.currencies.Synthetic_Token = 'earned';
+  cur.currencies.Synthetic_Cash = 'premium';
+  const curw = workOf(cur);
+  ok('a currency offers ask for for the first time is model work', curw.find((w) => w.id === 'Synthetic_Token')?.needs === 'model');
+  ok('...and a premium one is said to be bought with money, never a budget', /PREMIUM currency, bought with money - never a budget/.test(curw.find((w) => w.id === 'Synthetic_Cash')?.why ?? ''));
+
+  // Combat gear worn in a slot ("^") that an open merchant sells now and no
+  // open merchant sold before: in-game, one item per merchant by name -
+  // never for an offer priced in a premium currency ("!"). Sold before is an
+  // offer a plan could pay for then: "^" - or "^?" while the stored premium
+  // read named nothing (the premium group holds the rest).
+  const openKey = (A, k) => /^(Release|\(none\))$/.test(A.gates[k] ?? '');
+  const worn = (v) => /^[0-9a-f]{12}\^\??(\||$)/.test(v);
+  const buyableNow = new Set(Object.entries(real.merchants).filter(([k]) => openKey(real, k))
+    .flatMap(([, m]) => Object.entries(m).filter(([, v]) => worn(v)).map(([id]) => id.replace(/#\d+$/, ''))));
+  const gearIds = Object.values(real.items).join(' ').split(' ').filter((id) => id && !buyableNow.has(id)).slice(0, 3);
+  const sells = copy();
+  sells.merchants['element:SynthGear_A'] = Object.fromEntries(gearIds.map((id) => [id, 'aaaaaaaaaaaa^']));
+  sells.merchants['element:SynthGear_B'] = Object.fromEntries(gearIds.map((id) => [id, 'bbbbbbbbbbbb^']));
+  sells.gates['element:SynthGear_A'] = 'Release';
+  sells.gates['element:SynthGear_B'] = '(none)';
+  sells.names['element:SynthGear_A'] = 'Synthetic armourer';
+  sells.names['element:SynthGear_B'] = 'Synthetic armourer';
+  sells.merchants['element:SynthCash'] = { [gearIds[0]]: 'cccccccccccc^!' };
+  sells.gates['element:SynthCash'] = 'Release';
+  sells.merchants['element:SynthBeta'] = { [gearIds[0]]: 'dddddddddddd^' };
+  sells.gates['element:SynthBeta'] = 'Beta';
+  const buy = workOf(sells).filter((w) => w.kind === 'acquisition-gear-buyable');
+  ok('an open merchant that now sells combat gear is one in-game item, by its name, whatever rows place it', buy.length === 1 && buy[0].needs === 'in-game'
+    && buy[0].id === 'Synthetic armourer' && /element:SynthGear_A, element:SynthGear_B/.test(buy[0].why) && /buy one and log its snap_gear/.test(buy[0].why), JSON.stringify(buy));
+  ok('...and neither a premium-priced offer nor a Beta-gated merchant is one', !buy.some((w) => /SynthCash|SynthBeta/.test(w.why)));
+  // What was buyable already is not new: another placement of a merchant
+  // under a new id, or the same id placed again (its key then names its file).
+  const [shopKey] = Object.entries(real.merchants).filter(([k]) => openKey(real, k))
+    .sort(([, a], [, b]) => Object.values(b).filter(worn).length - Object.values(a).filter(worn).length)[0] ?? [];
+  if (shopKey && Object.values(real.merchants[shopKey]).some(worn)) {
+    const placed = copy();
+    placed.merchants['element:SynthPlacedAgain'] = { ...placed.merchants[shopKey] };
+    placed.gates['element:SynthPlacedAgain'] = placed.gates[shopKey];
+    placed.names['element:SynthPlacedAgain'] = placed.names[shopKey];
+    ok('another placement of a merchant, selling what it sold, is no in-game item', !workOf(placed).some((w) => w.kind === 'acquisition-gear-buyable'), shopKey);
+    const twice = copy();
+    for (const file of ['a.prefab', 'b.prefab']) {
+      twice.merchants[`${shopKey} @ ${file}`] = { ...twice.merchants[shopKey] };
+      twice.gates[`${shopKey} @ ${file}`] = twice.gates[shopKey];
+      twice.names[`${shopKey} @ ${file}`] = twice.names[shopKey];
+    }
+    delete twice.merchants[shopKey];
+    const tw = diffFingerprints({ ...fp, prefabs: undefined }, { ...fp, acquisition: twice, prefabs: undefined }).acquisition.work;
+    ok('...nor the same id placed a second time, the level files\' record unknown: no merchant gone and none new either',
+      !tw.some((w) => /^acquisition-(gear-buyable|merchant-added|merchant-removed)$/.test(w.kind)), JSON.stringify(tw.map((w) => `${w.kind} ${w.id}`)));
+  } else ok('premise: an open merchant of this install sells a piece worn in a slot', false, JSON.stringify(Object.keys(real.merchants).slice(0, 4)));
+  // A gate that opens makes what the merchant sells buyable.
+  const shut = copy();
+  shut.merchants['element:SynthShut'] = Object.fromEntries(gearIds.map((id) => [id, 'eeeeeeeeeeee^']));
+  shut.gates['element:SynthShut'] = 'Beta';
+  shut.names['element:SynthShut'] = 'Synthetic gatekeeper';
+  const opened = JSON.parse(JSON.stringify(shut));
+  opened.gates['element:SynthShut'] = 'Release';
+  const ow = diffFingerprints({ ...fp, acquisition: shut }, { ...fp, acquisition: opened }).acquisition.work.filter((w) => w.kind === 'acquisition-gear-buyable');
+  ok('a Beta merchant whose gate opens to Release now sells its gear: one in-game item', ow.length === 1 && ow[0].id === 'Synthetic gatekeeper', JSON.stringify(ow));
+  // An augment is socketed: no "^", and no purchase a log could judge.
+  const sockets = copy();
+  sockets.merchants['element:SynthSockets'] = Object.fromEntries(gearIds.map((id) => [id, 'ffffffffffff']));
+  sockets.gates['element:SynthSockets'] = 'Release';
+  ok('...and an offer with no "^" - an augment, socketed and never in snap_gear - is none', !workOf(sockets).some((w) => w.kind === 'acquisition-gear-buyable'));
+  // The record marks a worn piece, and never an augment.
+  const recNow = acquisitionRecord(cdb);
+  const printNow = (await import('../src/sources.mjs')).acquisitionPrint(recNow);
+  const augOffer = recNow.offers.find((o) => recNow.items[o.item]?.augment);
+  const wornOffer = recNow.offers.find((o) => recNow.items[o.item] && !recNow.items[o.item].augment);
+  const markOf = (o) => Object.entries(printNow.merchants[o.merchant] ?? {}).find(([id]) => id.replace(/#\d+$/, '') === o.item)?.[1] ?? '';
+  ok('the record marks an offer of a piece worn in a slot with "^", and an augment\'s without', !!wornOffer && /^[0-9a-f]{12}\^/.test(markOf(wornOffer))
+    && (!augOffer || !/^[0-9a-f]{12}\^/.test(markOf(augOffer))), JSON.stringify([wornOffer?.item, markOf(wornOffer ?? {}), augOffer?.item, augOffer ? markOf(augOffer) : null]));
+
+  // Rows obtained otherwise, grouped by the move.
+  const rows = copy();
+  const way = Object.keys(rows.items).find((w) => w.startsWith('live|') && rows.items[w].split(' ').length >= 2);
+  const [first, second] = rows.items[way].split(' ');
+  rows.items[way] = rows.items[way].split(' ').filter((id) => id !== first && id !== second).join(' ');
+  const [, fl, top, kinds] = way.split('|');
+  rows.items[`unreleased|${fl}|${top}|${kinds}`] = `${first} ${second}`;
+  const rw = workOf(rows).filter((w) => w.kind === 'acquisition-rows-moved');
+  ok('rows obtained otherwise are one item per move, the state that moved model work', rw.length === 1 && rw[0].needs === 'model' && rw[0].id.startsWith('live -> unreleased')
+    && rw[0].rows === 2 && rw[0].why.includes(first), JSON.stringify(rw));
+  // One cause moves rows from many places to one: grouped by where they went,
+  // with where they were listed - one item, not one per old value.
+  const placeRows = (ways) => {
+    const p = copy();
+    const ids = Object.values(p.items).join(' ').split(' ').filter(Boolean).slice(0, 3);
+    for (const w of Object.keys(p.items)) {
+      p.items[w] = p.items[w].split(' ').filter((id) => !ids.includes(id)).join(' ');
+      if (!p.items[w]) delete p.items[w];
+    }
+    ids.forEach((id, i) => { p.items[ways[i]] = p.items[ways[i]] ? `${p.items[ways[i]]} ${id}` : id; });
+    return p;
+  };
+  const tw3 = workList(diffFingerprints({ ...fp, acquisition: placeRows(['live|-|4|world-loot', 'live|-|6|world-loot', 'live|-|any|world-loot']) },
+    { ...fp, acquisition: placeRows(['live|-|-|world-loot', 'live|-|-|world-loot', 'live|-|-|world-loot']) }), cdb).filter((w) => w.kind === 'acquisition-rows-moved');
+  ok('rows whose highest level went from three values to "unjudged" are ONE item listing the three', tw3.length === 1
+    && tw3[0].id === 'highest level 4/6/any -> unjudged' && tw3[0].rows === 3 && tw3[0].needs === 'model', JSON.stringify(tw3.map((w) => [w.id, w.rows])));
+
+  // Offers that moved under unchanged lines: a note where something else
+  // carries them - a merchant shut on the live server, or every item it
+  // moved on changed in its own row (the item sheet's own work item).
+  const someOpen = Object.keys(real.merchants).find((k) => openKey(real, k) && Object.keys(real.merchants[k]).length);
+  const someShut = Object.keys(real.merchants).find((k) => !openKey(real, k) && Object.keys(real.merchants[k]).length);
+  const nudge = (p, k) => { const id = Object.keys(p.merchants[k])[0]; p.merchants[k][id] = `000000000000${String(p.merchants[k][id]).slice(12)}`; return id.replace(/#\d+$/, ''); };
+  if (someShut) {
+    const sh = copy();
+    nudge(sh, someShut);
+    const sw2 = workOf(sh).find((w) => w.kind === 'acquisition-offers-moved' && w.id === someShut);
+    ok('offers that moved at a merchant shut on the live server are a note', sw2?.needs === 'none' && /shut on the live server/.test(sw2.why), JSON.stringify(sw2));
+  }
+  if (someOpen) {
+    const op = copy();
+    const moved = nudge(op, someOpen);
+    const plain = workOf(op).find((w) => w.kind === 'acquisition-offers-moved' && w.id === someOpen);
+    ok('...at an open merchant, model work', plain?.needs === 'model', JSON.stringify(plain));
+    // The same, with the item's own row changed in more than its texts.
+    const fpRow = (p) => ({ ...p, sheets: { ...p.sheets, item: { ...p.sheets.item, [moved]: 'f00dfeedbeef' } }, core: { ...p.core, item: { ...(p.core?.item ?? {}), [moved]: 'f00dfeedbeef' } } });
+    const covered = workList(diffFingerprints(fp, fpRow({ ...fp, acquisition: op })), cdb).find((w) => w.kind === 'acquisition-offers-moved' && w.id === someOpen);
+    ok('...and a note when every item it moved on changed in its own row', covered?.needs === 'none' && /changed in its own row/.test(covered.why), JSON.stringify(covered));
+  }
+
+  // What cannot be diffed says so.
+  ok('another version of the reader is not diffed', diffOf({ ...copy(), v: real.v + 1 }).unknown === true && /another version of the reader/.test(diffOf({ ...copy(), v: real.v + 1 }).why));
+  ok('a stored fingerprint with no record says so, and --accept records it', diffFingerprints({ ...fp, acquisition: undefined }, fp).acquisition.unknown === true
+    && drift.fingerprintGaps({ ...fp, acquisition: undefined }, fp).includes('acquisition'));
+  // ...but a shape nobody has reviewed is model work whatever the stored side
+  // holds: REVIEWED is the code's, so the new record alone says it - with no
+  // record stored (the committed fingerprint of 25959898 holds none), against
+  // one another version of the reader wrote, and after an --accept stored it.
+  // One item per shape: new against the stored record it is "a new way".
+  {
+    const vendorKey = 'cdb gearVendor.stock[].item -> item';
+    const unrev = copy();
+    unrev.shapes[vendorKey] = 'mention (unreviewed):1';
+    const routed = (stored) => workList(diffFingerprints({ ...fp, acquisition: stored }, { ...fp, acquisition: unrev }), cdb).filter((w) => w.id === vendorKey);
+    const one = (ws, kind) => ws.length === 1 && ws[0].needs === 'model' && ws[0].kind === kind;
+    const noRecord = routed(undefined);
+    ok('with no record stored, a shape nobody has reviewed is still model work, saying it was not diffed and may be new on this build',
+      one(noRecord, 'acquisition-shape-unreviewed') && /not diffed: the stored fingerprint records none - it may be new on this build/.test(noRecord[0].why)
+        && /rows name 1 item at this path, read as "mention"/.test(noRecord[0].why) && /list the shape in sources\.mjs REVIEWED/.test(noRecord[0].why), JSON.stringify(noRecord));
+    ok('...and against a record another version of the reader wrote', one(routed({ ...copy(), v: real.v - 1 }), 'acquisition-shape-unreviewed')
+      && /another version of the reader/.test(routed({ ...copy(), v: real.v - 1 })[0].why), JSON.stringify(routed({ ...copy(), v: real.v - 1 })));
+    ok('...and against a stored side the reader could not read', one(routed({ v: real.v, error: 'synthetic' }), 'acquisition-shape-unreviewed'));
+    const accepted = routed(unrev);
+    ok('...and when the stored record holds it too: an --accept reviews nothing', one(accepted, 'acquisition-shape-unreviewed') && /the stored record holds it too/.test(accepted[0].why),
+      JSON.stringify(accepted));
+    ok('...and new against the stored record it is one item, "a new way to obtain items"', one(routed(copy()), 'acquisition-shape-added') && /^a new way to obtain items/.test(routed(copy())[0].why),
+      JSON.stringify(routed(copy())));
+    // A level-file shape the stored side could not compare (it read no level
+    // files) is not "new" - and is still nobody's reviewed.
+    const prefabKey = 'prefab element.props.gearShop[].item -> item';
+    const unrevPrefab = copy();
+    unrevPrefab.shapes[prefabKey] = 'mention (unreviewed):2';
+    const blind = copy();
+    blind.read = { ...blind.read, levels: false };
+    const hidden = workList(diffFingerprints({ ...fp, acquisition: blind }, { ...fp, acquisition: unrevPrefab }), cdb).filter((w) => w.id === prefabKey);
+    ok('...and a level-file shape the stored side could not compare is routed all the same, saying why', one(hidden, 'acquisition-shape-unreviewed')
+      && /not compared: one side read no level files/.test(hidden[0].why), JSON.stringify(hidden));
+    // A dynamic column's shape, worded as one (sources.mjs shapeReviewed
+    // clears it once it is listed - the record group holds that).
+    const dyn = copy();
+    dyn.shapes['prefab element.props.gearNote (dynamic) -> item'] = 'dynamic (unreviewed):1';
+    const dw = workList(diffFingerprints({ ...fp, acquisition: dyn }, { ...fp, acquisition: dyn }), cdb).filter((w) => /gearNote/.test(w.id));
+    ok('...a dynamic column\'s too, worded as one', one(dw, 'acquisition-shape-unreviewed') && /a dynamic column \(typed by nothing\) holds 1 item id at this path/.test(dw[0].why),
+      JSON.stringify(dw));
+  }
+  const unread = copy();
+  unread.read = { ...unread.read, levels: false };
+  unread.merchants = {};
+  ok('with the level files unread on one side, only the data\'s own shapes compare - no merchant or row is called gone', diffOf(unread).levels === false
+    && diffOf(unread).merchants.removed.length === 0 && diffOf(unread).items.length === 0);
+  // The stored side read no bytecode (a bare data.cdb under --against): the
+  // code's shape is neither added nor removed, and no row is said to move.
+  const noCode = copy();
+  noCode.read = { ...noCode.read, code: false };
+  for (const k of Object.keys(noCode.shapes)) if (/^code /.test(k)) delete noCode.shapes[k];
+  const nc = diffFingerprints({ ...fp, acquisition: noCode }, fp).acquisition;
+  ok('...and with the bytecode unread on one side, the code\'s shape is not compared and no row is said to move',
+    !nc.shapes.added.some((k) => /^code /.test(k)) && nc.items.length === 0, JSON.stringify(nc.shapes.added));
+  // THE FIRST UPDATE after the record existed has nothing stored to diff:
+  // a record `bench shops --json` saved on the build before stands in
+  // (`bench update --acquisition-from <file>`). Saved and read back it is the
+  // same print, so a new way to obtain items is model work against it too;
+  // one another version of the reader wrote is not diffed.
+  {
+    const saved = JSON.parse(JSON.stringify(acquisitionRecord(cdb)));
+    const { acquisitionPrint } = await import('../src/sources.mjs');
+    ok('a record saved as JSON gives the print the install gives', JSON.stringify(acquisitionPrint(saved)) === JSON.stringify(real));
+    const next = copy();
+    next.shapes['prefab element.props.gearShop[].item -> item'] = 'mention (unreviewed):3';
+    const fromSaved = diffFingerprints({ ...fp, acquisition: acquisitionPrint(saved) }, { ...fp, acquisition: next }).acquisition;
+    ok('...so against it a new way to obtain items is model work', fromSaved.work.some((w) => w.kind === 'acquisition-shape-added' && w.needs === 'model'),
+      JSON.stringify(fromSaved.work.map((w) => `${w.needs} ${w.kind}`)));
+    const older = diffFingerprints({ ...fp, acquisition: acquisitionPrint({ ...saved, v: undefined }) }, fp).acquisition;
+    ok('...and one the first version of the reader wrote (it carried no version) is not diffed', older.unknown === true && /another version of the reader \(v1, now v/.test(older.why), older.why);
+    // Judged for another server, every offer of a Beta merchant reads as
+    // moved: such a record is not diffed, whoever hands it over.
+    const onBeta = diffFingerprints({ ...fp, acquisition: { ...copy(), server: 'beta' } }, fp).acquisition;
+    ok('...nor one judged for another server than this record\'s', onBeta.unknown === true && /judged for the "beta" server, and this one for "live"/.test(onBeta.why)
+      && onBeta.work.every((w) => w.kind === 'acquisition-shape-unreviewed'), onBeta.why);
+    // End to end, on this install against the committed fingerprint (which
+    // records none): the saved record lacks one merchant, and the update says so.
+    const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+    const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
+    const gone = saved.merchants.find((m) => m.open > 0)?.key;
+    if (committedFp && !committedFp.acquisition && gone) {
+      const dir = mkdtempSync(join(tmpdir(), 'bench-acq-from-'));
+      try {
+        const file = join(dir, 'shops-before.json');
+        writeFileSync(file, JSON.stringify({ ...saved, merchants: saved.merchants.filter((m) => m.key !== gone), offers: saved.offers.filter((o) => o.merchant !== gone) }));
+        const update = (...a) => spawnSync(process.execPath, [join(repoRoot, 'bin', 'bench.mjs'), 'update', ...a],
+          { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+        const u = update('--acquisition-from', file);
+        const line = String(u.stdout).split('\n').filter((l) => /^ {2}acquisition |^ {4}merchants /.test(l));
+        ok('bench update --acquisition-from <saved record>: how items are obtained is diffed against it - the merchant it lacks is new',
+          u.status === 0 && !/records none/.test(u.stdout) && line.some((l) => /^ {4}merchants \+1 /.test(l) && l.includes(gone)), `exit ${u.status}: ${line.join(' | ')} ${String(u.stderr).slice(0, 300)}`);
+        // Without it, the update says what would diff it - and a sheet the
+        // source reader walks is not said to be on an acquisition line that
+        // diffed nothing.
+        const plain = update();
+        const acqLine = String(plain.stdout).split('\n').find((l) => /^ {2}acquisition /.test(l)) ?? '';
+        const walkedLine = String(plain.stdout).split('\n').find((l) => /^ {2}walked /.test(l));
+        ok('plain bench update, with nothing stored: the acquisition line names what would diff it, and the walked line says nothing was diffed',
+          plain.status === 0 && /records none/.test(acqLine) && /--against <a kept copy of the previous build>/.test(acqLine) && /--acquisition-from/.test(acqLine)
+            && (!walkedLine || (/NOT diffed/.test(walkedLine) && !/is on the acquisition line/.test(walkedLine))), `${acqLine.slice(0, 300)} | ${walkedLine ?? '(no walked line)'}`);
+        writeFileSync(file, '{"install": {}}');
+        const bad = update('--acquisition-from', file);
+        ok('...and a file that is no such record is refused, saying so', bad.status !== 0 && /is not a record `bench shops --json` writes/.test(bad.stderr), String(bad.stderr).trim().slice(0, 300));
+        // A record judged for another server (`bench shops --json --branch
+        // public-test-branch` judges for "beta"): its Beta merchants are open,
+        // and every offer they make would read as moved against live.
+        writeFileSync(file, JSON.stringify({ ...saved, branch: { ...saved.branch, asked: 'public-test-branch', server: 'beta' } }));
+        const beta = update('--acquisition-from', file);
+        ok('...and so is a record judged for another server than the fingerprint\'s "live", naming the --branch that wrote it and the one to save',
+          beta.status !== 0 && /was judged for the "beta" server \(`bench shops --json --branch public-test-branch` wrote it\)/.test(beta.stderr)
+            && /`bench shops --json <file>`, no --branch/.test(beta.stderr), String(beta.stderr).trim().slice(0, 300));
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }
+
+  // A merchant the stored record lacks, where the level files' own record
+  // cannot say so either, is model work here.
+  const lacking = copy();
+  const someMerchant = Object.keys(lacking.merchants)[0];
+  delete lacking.merchants[someMerchant];
+  const unseen = diffFingerprints({ ...fp, acquisition: lacking, prefabs: undefined }, { ...fp, prefabs: undefined }).acquisition.work
+    .find((w) => w.kind === 'acquisition-merchant-added');
+  ok('a merchant the stored record lacks, when the level files\' own record cannot say so, is model work naming it',
+    unseen?.needs === 'model' && unseen.id === someMerchant, JSON.stringify(unseen));
+
+  // The reader's own end: a sheet the data does not have, naming items.
+  const anyItem = cdb.lines('item').find((i) => (i.aptitudes ?? []).length).id;
+  const extra = [
+    { name: 'gearVendor', columns: [{ name: 'id', typeStr: '0' }, { name: 'stock', typeStr: '8' }], lines: [{ id: 'V1', stock: [{ item: anyItem }] }] },
+    { name: 'gearVendor@stock', columns: [{ name: 'item', typeStr: '6:item' }], lines: [] },
+  ];
+  const vendor = Object.create(cdb, {
+    sheets: { value: new Map([...cdb.sheets, ...extra.map((s) => [s.name, s])]) },
+    raw: { value: { ...cdb.raw, sheets: [...cdb.raw.sheets, ...extra] } },
+    _byId: { value: new Map() },
+    meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-gear-vendor` } },
+  });
+  const vw = workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(vendor)), vendor).find((w) => w.id === 'cdb gearVendor.stock[].item -> item');
+  ok('a sheet the data did not have, naming an item, is "a new way to obtain items" end to end', vw?.needs === 'model' && /a new way to obtain items/.test(vw.why), JSON.stringify(vw));
+  // ...on the first patch day too, with no record stored (the committed
+  // fingerprint holds none), and on every update after an --accept stored it.
+  const vendorFp = buildFingerprint(vendor);
+  const firstDay = workList(diffFingerprints({ ...fp, acquisition: undefined }, vendorFp), vendor).filter((w) => w.id === 'cdb gearVendor.stock[].item -> item');
+  const afterAccept = workList(diffFingerprints(vendorFp, vendorFp), vendor).filter((w) => w.id === 'cdb gearVendor.stock[].item -> item');
+  ok('...and with no record stored, and after an --accept stored it: model work each time, one item',
+    firstDay.length === 1 && firstDay[0].needs === 'model' && afterAccept.length === 1 && afterAccept[0].needs === 'model'
+      && firstDay.concat(afterAccept).every((w) => w.kind === 'acquisition-shape-unreviewed'), JSON.stringify([firstDay, afterAccept]));
+
+  // ...and so is a merchant column typed by a CUSTOM TYPE, the way the data
+  // already names an item as an objective's target (ObjectiveTarget's Item
+  // case): a level-file row holding one, walked through its case.
+  const objType = cdb.customTypes.get('ObjectiveTarget');
+  const itemCase = objType?.cases.findIndex((c) => c.name === 'Item') ?? -1;
+  if (itemCase >= 0 && real.read?.levels) {
+    const { readPrefabRows, acquisitionPrint, buildSources } = await import('../src/sources.mjs');
+    const elementProps = cdb.sheets.get('element@props');
+    const cols = [
+      { ...elementProps, columns: [...elementProps.columns, { name: 'gearOffers', typeStr: '8', opt: true }] },
+      { name: 'element@props@gearOffers', columns: [{ name: 'what', typeStr: '9:ObjectiveTarget' }, { name: 'price', typeStr: '3' }], lines: [] },
+    ];
+    const typed = Object.create(cdb, {
+      sheets: { value: new Map([...cdb.sheets, ...cols.map((s) => [s.name, s])]) },
+      raw: { value: cdb.raw },
+      _byId: { value: new Map() },
+      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-gear-offers` } },
+    });
+    const asRead = readPrefabRows(cdb.meta.game, { named: buildSources(cdb).code.paks });
+    const levelFiles = {
+      ...asRead,
+      rows: [...asRead.rows, {
+        sheet: 'element', row: { id: 'SynthGearOffers', texts: { name: 'Synthetic custom-typed shop' }, props: { gearOffers: [{ what: [itemCase, anyItem], price: 100 }] } },
+        pak: 'synthetic', file: 'Level/World/Synthetic.dat/gameplayData/synthetic.prefab', level: 'Level/World/Synthetic.dat', instanceOf: null,
+      }],
+    };
+    const tw = workOf(acquisitionPrint(acquisitionRecord(typed, { levelFiles }))).find((w) => w.id === 'prefab element.props.gearOffers[].what.Item.i -> item');
+    ok('a merchant column typed by a custom type, naming an item, is "a new way to obtain items" - model work', tw?.kind === 'acquisition-shape-added' && tw.needs === 'model'
+      && /a new way to obtain items/.test(tw.why), JSON.stringify(tw));
+    // ...and a level-file row of a TYPE data.cdb DOES NOT DECLARE (a vendor
+    // structure the data has no sheet for): nothing can walk it, and the ids
+    // in it are one shape - model work, said as a new structure.
+    const vendorRow = {
+      sheet: 'gearVendor', row: { id: 'SynthVendor', props: { stock: [{ item: anyItem, price: 10 }] } },
+      pak: 'synthetic', file: 'Level/World/Synthetic.dat/gameplayData/synthetic.prefab', level: 'Level/World/Synthetic.dat', instanceOf: null,
+    };
+    const uw = workOf(acquisitionPrint(acquisitionRecord(cdb, { levelFiles: { ...asRead, rows: [...asRead.rows, vendorRow] } }))).filter((w) => /gearVendor/.test(w.id));
+    ok('a level-file row of a type data.cdb does not declare, naming an item, is model work: "a new structure in the level files"', uw.length === 1
+      && uw[0].id === 'prefab gearVendor (undeclared) -> item' && uw[0].kind === 'acquisition-shape-added' && uw[0].needs === 'model'
+      && /^a new structure in the level files: rows of a type data\.cdb does not declare \(gearVendor\) now name 1 item - /.test(uw[0].why), JSON.stringify(uw));
+  }
+
+  // UNREAD SHEETS. A sheet outside SHEETS that the source reader walks for an
+  // item or a loot table is not "nothing reads" - held to the walk's own
+  // output on this install, not to a list.
+  const rec = acquisitionRecord(cdb);
+  const walkedHere = [...new Set(rec.shapes.filter((s) => s.store === 'cdb' && !SHEETS.includes(s.sheet)).map((s) => s.sheet))];
+  const walked = referenceSheets(cdb);
+  ok('premise: the reader walks sheets outside SHEETS on this install', walkedHere.length > 0, walkedHere.join(', '));
+  ok('every one of them is a sheet referenceSheets names', walkedHere.every((s) => walked.has(s)), walkedHere.filter((s) => !walked.has(s)).join(', '));
+  const others = [...walkedHere, ...[...cdb.sheets.keys()].filter((s) => !s.includes('@') && !SHEETS.includes(s) && !walked.has(s)).slice(0, 2)];
+  const notes = workList({ ...diffFingerprints(fp, fp), othersChanged: others }, cdb).filter((w) => w.kind === 'untracked-sheet-changed');
+  ok('...so its change is a note that says the source reader walks it, and a sheet nothing reads keeps "nothing in the bench reads"',
+    notes.length === others.length && notes.every((w) => w.needs === 'none' && (walkedHere.includes(w.id) ? /sources\.mjs walks it/.test(w.why) && !/nothing in the bench reads changed/.test(w.why)
+      : /nothing in the bench reads/.test(w.why))), JSON.stringify(notes.map((w) => [w.id, w.why.slice(0, 50)])));
+  ok('...and with both sides read, the note says what its change moved is in the acquisition items',
+    notes.filter((w) => walkedHere.includes(w.id)).every((w) => /is in the acquisition items/.test(w.why)));
+  // ...as far as the acquisition diff COMPARED it: with how a stat-bearing
+  // row is obtained not compared - one side read no level files (a bare
+  // data.cdb under --against), or no bytecode - the note says so, and points
+  // at no item a moved row could be in.
+  const walkedNotes = (oldRead, newRead) => {
+    const o = copy(), n = copy();
+    o.read = { ...o.read, ...oldRead };
+    n.read = { ...n.read, ...newRead };
+    const d = diffFingerprints({ ...fp, acquisition: o }, { ...fp, acquisition: n });
+    return { rows: d.acquisition.rows, notes: workList({ ...d, othersChanged: walkedHere }, cdb).filter((w) => w.kind === 'untracked-sheet-changed') };
+  };
+  const levelsBlind = walkedNotes({ levels: false }, {}), codeBlind = walkedNotes({}, { code: false });
+  ok('...and with how a stat-bearing row is obtained NOT compared - the stored side read no level files, or this side no bytecode - the note says so and points at no item',
+    levelsBlind.rows?.compared === false && codeBlind.rows?.compared === false
+      && levelsBlind.notes.length === walkedHere.length && codeBlind.notes.length === walkedHere.length
+      && levelsBlind.notes.every((w) => w.needs === 'none' && /how a stat-bearing row is obtained is NOT \(the stored side read no level files\): a row its change moved is in no item/.test(w.why) && !/is in the acquisition items/.test(w.why))
+      && codeBlind.notes.every((w) => /is NOT \(this side read no bytecode\)/.test(w.why) && !/is in the acquisition items/.test(w.why)),
+    JSON.stringify([levelsBlind.rows, codeBlind.rows, levelsBlind.notes[0]?.why, codeBlind.notes[0]?.why]));
+  // End to end: `bench update --against <a bare data.cdb>` - no level files
+  // and no bytecode beside it - whose walked sheet moved.
+  {
+    const sheetName = walkedHere.find((s) => (cdb.sheets.get(s)?.lines ?? []).length);
+    const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+    const dir = mkdtempSync(join(tmpdir(), 'bench-walked-'));
+    try {
+      const raw = { ...cdb.raw, sheets: cdb.raw.sheets.map((s) => (s.name === sheetName ? { ...s, lines: [{ ...s.lines[0], synthetic: 1 }, ...s.lines.slice(1)] } : s)) };
+      writeFileSync(join(dir, 'data.cdb'), JSON.stringify(raw));
+      const u = spawnSync(process.execPath, [join(repoRoot, 'bin', 'bench.mjs'), 'update', '--against', join(dir, 'data.cdb')],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const lines = String(u.stdout).split('\n');
+      const walkedLine = lines.find((l) => /^ {2}walked /.test(l)) ?? '';
+      const acqLine = lines.find((l) => /^ {2}acquisition /.test(l)) ?? '';
+      ok('bench update --against a bare data.cdb whose walked sheet moved: the walked line and the acquisition line say how a stat-bearing row is obtained was NOT compared, and why',
+        u.status === 0 && !!sheetName && walkedLine.includes(sheetName) && /how a stat-bearing row is obtained was NOT compared: the stored side read no level files/.test(walkedLine)
+          && !/what that moved is on the acquisition line/.test(walkedLine) && /not compared - the stored side read no level files/.test(acqLine),
+        `exit ${u.status}: ${walkedLine} | ${acqLine} ${String(u.stderr).slice(0, 300)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // THE CASH SHOP'S OFFERS come from the server, with no data row to record:
+  // only a change to the methods of the classes that read an offer can show
+  // a purchase system the server runs arriving. Each such class - the cash
+  // shop's (st/Shop.hx) and its window, and the merchant window - owns a cited
+  // function, so `bench update` keeps its method set and routes a change to
+  // it as model work.
+  {
+    let code = null;
+    try { code = readHlb(requireBoot([])); } catch { /* no bytecode to read */ }
+    if (code) {
+      const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+      const accepted = drift.loadFingerprint(repoRoot);
+      const { resolved } = resolveCitations(code, citationRoots(repoRoot), { known: accepted?.citations ?? null, deferred: accepted?.staleCitations ?? null });
+      const classes = drift.classesOf(code, resolved);
+      const shopClasses = ['st.Shop', 'st.$ShopBundle', 'st.ShopElement', 'st.$ShopElement', 'ui.win.ShopUI', 'ui.win.ShopPreview', 'ui.win.MerchantUI', 'ui.win.ShopComp'];
+      ok('every class of the cash shop, its window and the merchant window that reads an offer owns a cited function',
+        shopClasses.every((c) => c in (classes?.methods ?? {})), shopClasses.filter((c) => !(c in (classes?.methods ?? {}))).join(', '));
+      if (classes?.methods?.['st.ShopElement']) {
+        const grown = JSON.parse(JSON.stringify(classes));
+        const m = `${grown.methods['st.ShopElement']} getEligibleOffers`.split(' ').sort();
+        grown.methods['st.ShopElement'] = m.join(' ');
+        grown.classes['st.ShopElement'] = `${m.length}:synthetic`;
+        const cw = workList({ ...diffFingerprints(fp, fp), code: diffFingerprints({ sheets: {}, scripts: {}, code: classes }, { sheets: {}, scripts: {}, code: grown }).code }, cdb)
+          .find((w) => w.kind === 'code-class-changed' && w.id === 'st.ShopElement');
+        ok('...so a method the cash shop\'s element gains is model work, naming it', cw?.needs === 'model' && /getEligibleOffers/.test(cw.why), JSON.stringify(cw));
+      }
+    }
+  }
+} catch (e) { crashed(e); }
+
+// A release status the reader has no rule for - a case the enum gains, say
+// "Event" on the update's gear merchants - stops the level files being JUDGED
+// (one unjudged gate takes the store with it: sources.mjs buildSources). They
+// are still PARSED, and a shape needs no gate: what their rows name is in the
+// record, so a new merchant column arriving behind that very gate is still "a
+// new way to obtain items", and the case itself is one model item. Built from
+// this install's data with synthetic level files and no bytecode, so it holds
+// whatever the install's own level files and bytecode are.
+group('drift: level files parsed with a release status no rule judges keep their shapes in the record, say so as a third read state, and route the case as model work');
+if (on) try {
+  const { acquisitionRecord, acquisitionPrint } = await import('../src/sources.mjs');
+  const { diffAcquisition } = drift;
+  const tp = cdb.sheets.get('types@props'), ep = cdb.sheets.get('element@props');
+  const statusCol = tp?.columns.find((c) => c.name === 'releaseStatus');
+  const names = /^5:(.*)$/.exec(statusCol?.typeStr ?? '')?.[1].split(',') ?? [];
+  const sold = cdb.lines('item').filter((i) => (i.aptitudes ?? []).length && typeof i.id === 'string').slice(0, 2).map((i) => i.id);
+  ok('premise: this data states release statuses in an enum with a Release case, and has two stat-bearing rows to sell', names.includes('Release') && !names.includes('Event') && !!ep && sold.length === 2,
+    statusCol?.typeStr);
+  if (names.includes('Release') && !names.includes('Event') && ep && sold.length === 2) {
+    // The data: the enum with or without "Event", and the merchant row with
+    // or without a gear-shop column of its own.
+    const dataOf = ({ event, gearShop }, tag) => Object.create(cdb, {
+      sheets: { value: new Map([...[...cdb.sheets].map(([k, v]) => [k,
+        k === 'types@props' && event ? { ...tp, columns: tp.columns.map((c) => (c === statusCol ? { ...c, typeStr: `${c.typeStr},Event` } : c)) }
+          : k === 'element@props' && gearShop ? { ...ep, columns: [...ep.columns, { name: 'gearShop', typeStr: '8', opt: true }] } : v]),
+      ...(gearShop ? [['element@props@gearShop', { name: 'element@props@gearShop', columns: [{ name: 'item', typeStr: '6:item' }, { name: 'price', typeStr: '3' }], lines: [] }]] : [])]) },
+      raw: { value: cdb.raw },
+      _byId: { value: new Map() },
+      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-${tag}` } },
+    });
+    // One placed merchant selling both rows in Gold, gated as asked - and,
+    // with the column, offering them through it too.
+    const levelsOf = (status, gearShop) => ({
+      read: true, why: null, paks: ['synthetic.pak'], files: 1, placedBy: new Map(),
+      rows: [{
+        sheet: 'element', pak: 'synthetic.pak', file: 'Level/World/Synthetic.dat/gameplayData/synthetic.prefab', level: 'Level/World/Synthetic.dat', instanceOf: null,
+        row: { id: 'SynthGateMerchant', texts: { name: 'Synthetic merchant' }, props: {
+          releaseStatus: status, shop: sold.map((id) => ({ item: id, cost: [{ kind: 'Gold', amount: 100 }] })),
+          ...(gearShop ? { gearShop: sold.map((id) => ({ item: id, price: 100 })) } : {}),
+        } },
+      }],
+    });
+    const noCode = { read: false, why: 'no bytecode (synthetic)', by: new Map(), paks: null };
+    const recordOf = (data, levelFiles) => acquisitionRecord(data, { levelFiles, code: noCode });
+    const before = recordOf(dataOf({}, 'gate-release'), levelsOf(names.indexOf('Release'), false));
+    const eventAt = names.length;
+    const after = recordOf(dataOf({ event: true, gearShop: true }, 'gate-event'), levelsOf(eventAt, true));
+    const gearKey = 'prefab element.props.gearShop[].item -> item', shopKey = 'prefab element.props.shop[].item -> item';
+    ok('premise: with the merchant Release-gated the level files are read, and it sells both rows', before.read.levels === true && before.offers.length === 2,
+      JSON.stringify(before.read));
+    ok('a release status no rule judges: the level files are parsed and not judged, and the record says which status ({sheet, column, value, name})',
+      after.read.levels === false && after.read.parsed === true && after.read.gate?.sheet === 'element@props' && after.read.gate?.column === 'releaseStatus'
+        && after.read.gate?.value === eventAt && after.read.gate?.name === 'Event' && /cannot be judged/.test(after.read.levelsWhy ?? ''), JSON.stringify(after.read));
+    ok('...every shape their rows name is in the record all the same - the merchant\'s lines, and the new column, unreviewed',
+      after.shapes.some((s) => s.key === shopKey) && after.shapes.find((s) => s.key === gearKey)?.reviewed === false, after.shapes.filter((s) => s.store === 'prefab').map((s) => s.key).join(', '));
+    ok('...and nothing in them is a source: no merchant, no offer, and neither row obtained from a shop',
+      after.merchants.length === 0 && after.offers.length === 0 && sold.every((id) => !(after.items[id]?.kinds ?? []).includes('shop')), JSON.stringify(sold.map((id) => after.items[id])));
+    const pAfter = acquisitionPrint(after), pBefore = acquisitionPrint(before);
+    ok('its print carries the third read state, and a print of the other two is what it always was',
+      pAfter.read.parsed === true && pAfter.read.gate === `element@props.releaseStatus ${eventAt} "Event"` && pAfter.read.levels === false
+        && JSON.stringify(pBefore.read) === JSON.stringify({ levels: true, code: false }), JSON.stringify([pAfter.read, pBefore.read]));
+    const d = diffAcquisition(pBefore, pAfter, { prefabs: null, rowsChanged: new Set() });
+    const kinds = d.work.map((w) => `${w.needs} ${w.kind} ${w.id}`);
+    const gateItem = d.work.find((w) => w.kind === 'acquisition-gate-unjudged');
+    ok('diffed against the record before: the column that arrived behind the gate is still "a new way to obtain items", model work',
+      d.work.some((w) => w.kind === 'acquisition-shape-added' && w.id === gearKey && w.needs === 'model' && /^a new way to obtain items/.test(w.why)), JSON.stringify(kinds));
+    ok('...the case itself is ONE model item naming it, saying what is not compared and what to read',
+      d.work.filter((w) => w.kind === 'acquisition-gate-unjudged').length === 1 && gateItem?.needs === 'model' && gateItem.id === `element@props.releaseStatus ${eventAt} "Event"`
+        && /only the ways their rows name items are compared/.test(gateItem.why) && /\$HData\.checkStatus/.test(gateItem.why) && /STATUS_OPEN/.test(gateItem.why), JSON.stringify(gateItem));
+    ok('...the reason given is the real one - parsed, with a status no rule judges - and no merchant is called gone',
+      d.parsed === true && d.levels === false && d.rows.compared === false
+        && String(d.rows.why).startsWith(`this side's level files state a release status the reader has no rule for (element@props.releaseStatus ${eventAt} "Event")`)
+        && !/read no level files/.test(d.rows.why) && d.merchants.removed.length === 0 && !d.work.some((w) => /merchant-removed|offers-moved/.test(w.kind)), JSON.stringify([d.rows, d.merchants.removed]));
+    // ...and a walked sheet's note gives that reason too.
+    const { referenceSheets } = await import('../src/sources.mjs');
+    const walkedSheet = [...referenceSheets(cdb)].find((s) => !SHEETS.includes(s));
+    const fp = buildFingerprint(cdb);
+    const note = walkedSheet ? workList({ ...diffFingerprints(fp, fp), acquisition: d, othersChanged: [walkedSheet] }, cdb).find((w) => w.kind === 'untracked-sheet-changed') : null;
+    ok('...and a walked sheet\'s note says how a row is obtained was NOT compared, for that reason', !!note
+      && /how a stat-bearing row is obtained is NOT \(this side's level files state a release status the reader has no rule for/.test(note.why) && !/is in the acquisition items/.test(note.why),
+    `${walkedSheet}: ${note?.why}`);
+    // With nothing stored (the first patch day), the case is model work all
+    // the same; and a stored print with no third state was parsed exactly when
+    // it was read - one that read no level files compares no level-file shape.
+    const first = diffAcquisition(null, pAfter);
+    ok('with no record stored, the case is still one model item', first.unknown === true && first.work.some((w) => w.kind === 'acquisition-gate-unjudged' && w.needs === 'model'),
+      JSON.stringify(first.work.map((w) => `${w.needs} ${w.kind}`)));
+    const blind = diffAcquisition({ ...pBefore, read: { levels: false, code: false } }, pAfter);
+    ok('...and against a stored side that read no level files, no level-file shape is compared, and both reasons are said',
+      blind.parsed === false && !blind.shapes.added.some((k) => /^prefab /.test(k))
+        && blind.rows.why === `the stored side read no level files, this side's level files state a release status the reader has no rule for (element@props.releaseStatus ${eventAt} "Event"), the stored side read no bytecode, this side read no bytecode`,
+      blind.rows.why);
+  }
+} catch (e) { crashed(e); }
+
+// `bench update --acquisition-from` stands another build's record in for the
+// stored fingerprint's - which records none until an --accept does - and runs
+// everything else from the stored fingerprint's build: two baselines. The diff
+// is marked with the one it ran from, an offer that moved is not excused by an
+// item row that changed since the OTHER build, a walked sheet's note claims no
+// comparison between the two, and the first update's remedy names this run
+// first. Synthetic prints for the routing; the command on this install.
+group('bench update --acquisition-from says the acquisition diff runs from the saved record, excuses no moved offer by the stored build\'s item rows, claims no comparison between the two builds, and is the remedy named first');
+if (on) try {
+  const fp = buildFingerprint(cdb);
+  // A stat-bearing row of this data, sold by one synthetic open merchant.
+  const X = cdb.lines('item').find((i) => (i.aptitudes ?? []).length && typeof i.id === 'string')?.id;
+  const print = {
+    v: 3, read: { levels: true, code: true }, premiumRead: true, server: 'live', shapes: {}, offerColumns: {},
+    merchants: { 'element:SynthSmith': { [X]: 'aaaaaaaaaaaa^|Gold' } }, gates: { 'element:SynthSmith': 'Release' },
+    names: { 'element:SynthSmith': 'Synthetic smith' }, currencies: { Gold: 'earned' }, items: { 'live|-|any|shop': X },
+  };
+  // The offer's terms moved since the saved record; its item row changed
+  // since the stored fingerprint's build (and, as far as anything says, not
+  // since the saved one's).
+  const moved = { ...print, merchants: { 'element:SynthSmith': { [X]: 'bbbbbbbbbbbb^|Gold' } } };
+  const withRow = (p, h, acquisition) => ({ ...p, sheets: { ...p.sheets, item: { ...(p.sheets?.item ?? {}), [X]: h } }, core: { ...p.core, item: { ...(p.core?.item ?? {}), [X]: h } }, acquisition });
+  const offersMoved = (stored) => workList(diffFingerprints(stored, withRow(fp, 'f00dfeedbeef', moved)), cdb).find((w) => w.kind === 'acquisition-offers-moved');
+  const same = offersMoved(withRow(fp, '0123456789ab', print));
+  const from = offersMoved(withRow(fp, '0123456789ab', { ...print, baseline: 'the record saved in shops-before.json (build 1)' }));
+  ok('premise: from one baseline, an offer that moved with its item row\'s change is a note (the item sheet\'s items carry it)', same?.needs === 'none' && /changed in its own row/.test(same.why), JSON.stringify(same));
+  ok('from a saved record, the item rows that changed since the stored fingerprint\'s build excuse nothing: the moved offer is model work', from?.needs === 'model' && !/changed in its own row/.test(from.why),
+    JSON.stringify(from));
+  const d = diffFingerprints(withRow(fp, '0123456789ab', { ...print, baseline: 'the record saved in shops-before.json (build 1)' }), withRow(fp, 'f00dfeedbeef', moved));
+  ok('...and the diff says which record it ran from', d.acquisition.baseline === 'the record saved in shops-before.json (build 1)' && diffFingerprints(fp, fp).acquisition.baseline === null);
+  const { referenceSheets } = await import('../src/sources.mjs');
+  const walkedSheet = [...referenceSheets(cdb)].find((s) => !SHEETS.includes(s));
+  const note = walkedSheet ? workList({ ...d, othersChanged: [walkedSheet] }, cdb).find((w) => w.kind === 'untracked-sheet-changed') : null;
+  ok('a walked sheet\'s note says the acquisition diff ran from the saved record, and that what the sheet moved between the two builds is NOT compared',
+    !!note && note.why.includes('the acquisition diff runs from the record saved in shops-before.json (build 1)') && /between the stored fingerprint's build and that one is NOT compared/.test(note.why)
+      && !note.why.includes('what its change moved in how items are obtained is in the acquisition items'), `${walkedSheet}: ${note?.why}`);
+
+  // The command, on this install, against the committed fingerprint (which
+  // records no acquisition): the stand-in is said, and the walked line says
+  // what it did not compare; without it, the remedy names it first.
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
+  ok('premise: the committed fingerprint records no acquisition', !!committedFp && !committedFp.acquisition);
+  if (committedFp && !committedFp.acquisition) {
+    const { acquisitionRecord } = await import('../src/sources.mjs');
+    const dir = mkdtempSync(join(tmpdir(), 'bench-acq-baseline-'));
+    try {
+      const file = join(dir, 'shops-before.json');
+      writeFileSync(file, JSON.stringify({ install: { buildid: '12345678', branch: 'public', verdict: 'live' }, ...acquisitionRecord(cdb) }));
+      const update = (...a) => spawnSync(process.execPath, [join(repoRoot, 'bin', 'bench.mjs'), 'update', ...a],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const u = update('--acquisition-from', file);
+      const lines = String(u.stdout).split('\n');
+      const said = lines.filter((l) => /^ {2}acquisition /.test(l));
+      const walkedLine = lines.find((l) => /^ {2}walked /.test(l));
+      ok('bench update --acquisition-from <a saved record>: the acquisition line says it diffed from that record and its build, not from the stored fingerprint',
+        u.status === 0 && said.some((l) => l.includes(`diffed from the record saved in ${file} (build 12345678) (--acquisition-from), not from the stored fingerprint`)),
+        `exit ${u.status}: ${said.join(' | ').slice(0, 400)} ${String(u.stderr).slice(0, 300)}`);
+      ok('...and the walked line, when a walked sheet changed, claims no comparison between the stored fingerprint\'s build and the record\'s',
+        !walkedLine || (walkedLine.includes(`the acquisition diff runs from the record saved in ${file} (build 12345678)`) && /NOT compared/.test(walkedLine)
+          && !/what that moved is on the acquisition line/.test(walkedLine)), walkedLine ?? '(no walked sheet changed)');
+      const plain = update();
+      const acqLine = String(plain.stdout).split('\n').find((l) => /^ {2}acquisition /.test(l)) ?? '';
+      ok('plain bench update, nothing stored: the remedy names --acquisition-from first, and says --against replaces the stored data side',
+        plain.status === 0 && /records none/.test(acqLine) && acqLine.indexOf('--acquisition-from') >= 0 && acqLine.indexOf('--acquisition-from') < acqLine.indexOf('--against')
+          && /replaces the stored data side/.test(acqLine), acqLine.slice(0, 500));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+} catch (e) { crashed(e); }
+
+// A record saved with `bench shops --json` is diffed only by the reader version
+// that wrote it, and once Steam has replaced a build it cannot be saved again.
+// A KEPT COPY of the build can be read by any version: `--acquisition-from
+// <its install folder>` builds the record there and then, with this reader.
+// Here the copy is a folder holding this install's data alone, named the way
+// tools/custody.mjs names one.
+group('bench update --acquisition-from <a kept copy of the previous build> builds that build\'s record with this reader, where a record another version saved is not diffed');
+if (on) try {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
+  ok('premise: the committed fingerprint records no acquisition', !!committedFp && !committedFp.acquisition);
+  if (committedFp && !committedFp.acquisition) {
+    const { acquisitionRecord } = await import('../src/sources.mjs');
+    const dir = mkdtempSync(join(tmpdir(), 'bench-acq-kept-'));
+    try {
+      const kept = join(dir, '26000001_2026-11-20_manifest-1');
+      mkdirSync(kept);
+      writeFileSync(join(kept, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(cdb.raw)]]));
+      const update = (...a) => spawnSync(process.execPath, [join(repoRoot, 'bin', 'bench.mjs'), 'update', ...a],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const acqLines = (r) => String(r.stdout).split('\n').filter((l) => /^ {2}acquisition /.test(l));
+      const u = update('--acquisition-from', kept);
+      ok('bench update --acquisition-from <a kept copy>: its record is built by this reader, and the acquisition line says it diffed from that copy and its build',
+        u.status === 0 && acqLines(u).some((l) => l.includes(`diffed from the kept copy ${kept} (build 26000001), read by this reader (--acquisition-from)`)),
+        `exit ${u.status}: ${acqLines(u).join(' | ').slice(0, 400)} ${String(u.stderr).slice(0, 300)}`);
+      // The same build's record saved by another version of the reader: not
+      // diffed - and the line names the kept copy as what would diff it.
+      const file = join(dir, 'shops-older.json');
+      writeFileSync(file, JSON.stringify({ ...acquisitionRecord(cdb), v: 2 }));
+      const older = update('--acquisition-from', file);
+      ok('...where a record another version of the reader saved is not diffed, and the line names a kept copy as what would diff it',
+        older.status === 0 && acqLines(older).some((l) => /another version of the reader \(v2, now v\d+\)/.test(l) && l.includes('`--acquisition-from <a kept copy of that build>` reads it with this version')),
+        `exit ${older.status}: ${acqLines(older).join(' | ').slice(0, 400)} ${String(older.stderr).slice(0, 300)}`);
+      // A folder that holds no install is refused, saying so.
+      const empty = join(dir, 'not-an-install');
+      mkdirSync(empty);
+      const bad = update('--acquisition-from', empty);
+      ok('...and a folder that is no copy of an install is refused, saying so', bad.status !== 0 && /is not a copy of an install the bench can read/.test(bad.stderr), String(bad.stderr).trim().slice(0, 300));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+} catch (e) { crashed(e); }
+
+// Once the reader's version moves, the record the committed fingerprint holds
+// was written by another version: no update diffs it until the next --accept,
+// and the line names --acquisition-from <a kept copy> as what would. That
+// remedy must work there too - the committed record replaced, and said to be.
+// Here a sandbox holding src/ and bin/ and a fingerprint whose record of how
+// items are obtained is this install's, marked v2.
+group('bench update --acquisition-from replaces a committed record another version of the reader wrote, and says so, where a record this reader diffs is still what is diffed');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const { acquisitionPrintOf, acquisitionRecord, ACQUISITION_VERSION } = await import('../src/sources.mjs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
+  const print = acquisitionPrintOf(cdb);
+  ok('premise: a committed fingerprint, and a record of how items are obtained this reader writes for this data, of a version above 2',
+    !!committedFp && !!print && !print.error && print.v === ACQUISITION_VERSION && ACQUISITION_VERSION > 2, JSON.stringify({ fp: !!committedFp, v: print?.v, error: print?.error }));
+  if (committedFp && print && !print.error) {
+    const parent = mkdtempSync(join(tmpdir(), 'bench-acq-stale-'));
+    try {
+      const dir = join(parent, 'repo');
+      for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+      mkdirSync(join(dir, 'model'), { recursive: true });
+      const store = (acquisition) => writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, acquisition }, null, 1) + '\n');
+      const kept = join(parent, '26000001_2026-11-20_manifest-1');
+      mkdirSync(kept);
+      writeFileSync(join(kept, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(cdb.raw)]]));
+      const saved = join(parent, 'shops-before.json');
+      writeFileSync(saved, JSON.stringify({ install: { buildid: '26000001', branch: 'public', verdict: 'live' }, ...acquisitionRecord(cdb) }));
+      const update = (...a) => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game, ...a],
+        { cwd: parent, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const acqLines = (r) => String(r.stdout).split('\n').filter((l) => /^ {2}acquisition /.test(l));
+      store({ ...print, v: 2 });
+      const plain = update();
+      ok('plain bench update with the committed record of v2: not diffed, and the line names a kept copy under --acquisition-from as what reads it with this version',
+        plain.status === 0 && acqLines(plain).some((l) => l.includes(`another version of the reader (v2, now v${ACQUISITION_VERSION})`) && l.includes('`--acquisition-from <a kept copy of that build>` reads it with this version')),
+        `exit ${plain.status}: ${acqLines(plain).join(' | ').slice(0, 400)} ${String(plain.stderr).slice(0, 300)}`);
+      const fromKept = update('--acquisition-from', kept);
+      ok('...and that remedy runs: the kept copy\'s record, built by this reader, is diffed in place of the committed one, and the line says it replaced a record of v2',
+        fromKept.status === 0 && acqLines(fromKept).some((l) => l.includes(`diffed from the kept copy ${kept} (build 26000001), read by this reader, in place of the stored record, which another version of the reader wrote (v2) (--acquisition-from)`))
+          && !acqLines(fromKept).some((l) => /another version of the reader \(v2, now/.test(l)),
+        `exit ${fromKept.status}: ${acqLines(fromKept).join(' | ').slice(0, 400)} ${String(fromKept.stderr).slice(0, 300)}`);
+      const fromSaved = update('--acquisition-from', saved);
+      ok('...as does a record this version saved with bench shops --json',
+        fromSaved.status === 0 && acqLines(fromSaved).some((l) => l.includes(`diffed from the record saved in ${saved} (build 26000001), in place of the stored record, which another version of the reader wrote (v2) (--acquisition-from)`)),
+        `exit ${fromSaved.status}: ${acqLines(fromSaved).join(' | ').slice(0, 400)} ${String(fromSaved.stderr).slice(0, 300)}`);
+      store(print);
+      const current = update('--acquisition-from', kept);
+      ok('a committed record this reader diffs is what is diffed: --acquisition-from is refused, saying so',
+        current.status !== 0 && /the committed fingerprint has one this reader diffs - it is what is diffed/.test(current.stderr), `exit ${current.status}: ${String(current.stderr).trim().slice(0, 300)}`);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  }
+} catch (e) { crashed(e); }
+
+// The acquisition reader can fail on data it was not written for (sources.mjs
+// acquisitionPrintOf gives {v, error}), and `bench update` builds no engine,
+// so nothing else in it would fail: the failure is one model item, and the
+// acquisition line says it - never a silent nothing. Here one loot table's
+// lines are stored as an object, in a copy of this install's data.
+group('when the acquisition reader fails on a side, bench update says so on its acquisition line and routes it as model work');
+if (on) try {
+  const { diffAcquisition } = drift;
+  const { acquisitionPrintOf } = await import('../src/sources.mjs');
+  const print = { v: 3, read: { levels: true, code: true }, premiumRead: true, server: 'live', shapes: {}, offerColumns: {}, merchants: {}, gates: {}, names: {}, currencies: {}, items: {} };
+  const failedNow = diffAcquisition(print, { v: 3, error: 'object is not iterable' });
+  const failedStored = diffAcquisition({ v: 3, error: 'synthetic' }, print);
+  const firstDay = diffAcquisition(null, { v: 3, error: 'object is not iterable' });
+  const item = (d) => d.work.filter((w) => w.kind === 'acquisition-reader-failed');
+  ok('the reader failed on this data: one model item naming the side and the error, saying nothing was compared',
+    item(failedNow).length === 1 && item(failedNow)[0].needs === 'model' && /failed on this data \(object is not iterable\) - nothing about how items are obtained was compared/.test(item(failedNow)[0].why),
+    JSON.stringify(failedNow.work));
+  ok('...on the stored side too, and with no record stored at all', item(failedStored).length === 1 && /failed on the stored side \(synthetic\)/.test(item(failedStored)[0].why)
+    && item(firstDay).length === 1 && /failed on this data/.test(item(firstDay)[0].why), JSON.stringify([failedStored.work, firstDay.work]));
+  // End to end: an install folder holding this install's data with one loot
+  // table's lines as an object, against the committed fingerprint.
+  const lt = cdb.raw.sheets.find((s) => s.name === 'lootTable');
+  const victim = lt?.lines.find((t) => Array.isArray(t.loot) && t.loot.length);
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  ok('premise: this data has a loot table with lines, and a committed fingerprint to diff against', !!victim && existsSync(join(repoRoot, 'model', 'fingerprint.json')));
+  if (victim && existsSync(join(repoRoot, 'model', 'fingerprint.json'))) {
+    const raw = { ...cdb.raw, sheets: cdb.raw.sheets.map((s) => (s === lt ? { ...s, lines: s.lines.map((t) => (t === victim ? { ...t, loot: Object.fromEntries(t.loot.map((l, i) => [`l${i}`, l])) } : t)) } : s)) };
+    const broken = new Cdb(raw, { game: null, cdbSha: 'broken-loot', bootSha: null });
+    ok('premise: the reader fails on that data', !!acquisitionPrintOf(broken)?.error, JSON.stringify(acquisitionPrintOf(broken)).slice(0, 200));
+    const dir = mkdtempSync(join(tmpdir(), 'bench-acq-failed-'));
+    try {
+      const game = join(dir, 'Farever');
+      mkdirSync(game);
+      writeFileSync(join(game, 'Farever.exe'), 'not the game');
+      writeFileSync(join(game, 'hlboot.dat'), 'not the bytecode');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(raw)]]));
+      const u = spawnSync(process.execPath, [join(repoRoot, 'bin', 'bench.mjs'), 'update', '--game', game],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const said = String(u.stdout).split('\n').filter((l) => /^ {2}acquisition /.test(l));
+      ok('bench update on data the reader fails on: the acquisition line says the reader failed on this data, and that nothing was compared',
+        u.status === 0 && said.length === 1 && /! .*the acquisition reader failed on this data \(.*not iterable.*\) - nothing about how items are obtained was compared/.test(said[0]),
+        `exit ${u.status}: ${said.join(' | ').slice(0, 400)} ${String(u.stderr).slice(-300)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+} catch (e) { crashed(e); }
+
+// --- the premium currency, whatever happens to the read that marks it ----------
+// A currency is premium because the cash shop's code names it (sources.mjs
+// readCodeLiterals, by the classes' names): a patch that renames or
+// restructures the cash shop loses that read, and with it the one mark that
+// keeps money out of a plan. So the stored record's premium currency stays
+// premium, a read that names nothing holds every buy item back, and gear is a
+// buy item only in currencies a plan may spend now - a new or changed one is
+// model work, named in the buy item as the step that comes first.
+group('drift: the premium currency stays premium when the read that marks it is lost, and gear is a buy item only in currencies a plan may spend');
+if (on) try {
+  const { acquisitionPrintOf, acquisitionRecord, acquisitionPrint, readCodeLiterals } = await import('../src/sources.mjs');
+  const real = acquisitionPrintOf(cdb);
+  const premiumIds = Object.keys(real?.currencies ?? {}).filter((c) => real.currencies[c] === 'premium');
+  const earnedIds = Object.keys(real?.currencies ?? {}).filter((c) => real.currencies[c] === 'earned');
+  ok('premise: this install\'s record names a premium currency and an earned one, and its premium read named something',
+    premiumIds.length > 0 && earnedIds.length > 0 && real.premiumRead === true, JSON.stringify([real?.currencies, real?.premiumRead]));
+  if (premiumIds.length && earnedIds.length) {
+    const fp = { ...buildFingerprint(cdb), acquisition: real };
+    const copy = (p = real) => JSON.parse(JSON.stringify(p));
+    const diffOf = (a, b) => diffFingerprints({ ...fp, acquisition: a }, { ...fp, acquisition: b }).acquisition;
+    const kinds = (d) => d.work.map((w) => `${w.needs} ${w.kind} ${w.id}`);
+    // A piece worn in a slot ("^") no open merchant sells now - at any price
+    // but a premium one ("^" or "^?") - sold by a new open merchant at a
+    // price `value` (marks and currencies, as the print has them).
+    const worn = (v) => /^[0-9a-f]{12}\^\??(\||$)/.test(v);
+    const sold = new Set(Object.entries(real.merchants).filter(([k]) => /^(Release|\(none\))$/.test(real.gates[k] ?? ''))
+      .flatMap(([, m]) => Object.entries(m).filter(([, v]) => worn(v)).map(([id]) => id.replace(/#\d+$/, ''))));
+    const piece = Object.values(real.items).join(' ').split(' ').find((id) => id && !sold.has(id));
+    const selling = (base, value) => {
+      const p = copy(base);
+      p.merchants['element:SynthArmourer'] = { [piece]: value };
+      p.gates['element:SynthArmourer'] = 'Release';
+      p.names['element:SynthArmourer'] = 'Synthetic armourer';
+      return p;
+    };
+    const P = premiumIds[0];
+    const E = earnedIds.includes('Gold') ? 'Gold' : earnedIds[0];
+    const buys = (d) => d.work.filter((w) => w.needs === 'in-game');
+
+    // The read lost on the new side: the currency is named premium no more.
+    const lostNew = selling(real, `aaaaaaaaaaaa^?|${P}`);
+    lostNew.currencies[P] = 'other';
+    lostNew.premiumRead = false;
+    const d1 = diffOf(real, lostNew);
+    ok('the read lost on the new side: no buy item, and the currency stays premium - a model item says the read was lost',
+      buys(d1).length === 0 && d1.work.some((w) => w.kind === 'acquisition-premium-lost' && w.id === P && w.needs === 'model' && /stays premium/.test(w.why))
+        && d1.work.some((w) => w.kind === 'acquisition-premium-unread' && w.needs === 'model') && !d1.work.some((w) => w.kind === 'acquisition-currency-changed' && w.id === P),
+      JSON.stringify(kinds(d1)));
+    // ...on both sides: nothing to stay premium, and still no buy item.
+    const lostOld = copy();
+    lostOld.premiumRead = false;
+    for (const c of premiumIds) delete lostOld.currencies[c];
+    const lostBoth = selling(lostOld, `aaaaaaaaaaaa^?|${P}`);
+    lostBoth.currencies[P] = 'other';
+    const d2 = diffOf(lostOld, lostBoth);
+    ok('the read lost on both sides: no buy item, and a model item says no currency can be told from the premium one',
+      buys(d2).length === 0 && d2.work.some((w) => w.kind === 'acquisition-premium-unread' && w.needs === 'model'), JSON.stringify(kinds(d2)));
+    // A new currency with no wallet in the data - an item row of type
+    // Currency with no props.currency, as CraftPoint on build 26790459.
+    const noWallet = [...cdb.byId('item').values()].find((i) => i.type === 'Currency' && !i.props?.currency && !(i.id in real.currencies))?.id ?? 'Synthetic_Token';
+    const nw = selling(real, `aaaaaaaaaaaa^?|${noWallet}`);
+    nw.currencies[noWallet] = 'other';
+    const d3 = diffOf(real, nw);
+    ok('gear for a new currency with no wallet: no buy item, and the currency is model work', buys(d3).length === 0
+      && d3.work.some((w) => w.kind === 'acquisition-currency-added' && w.id === noWallet && w.needs === 'model'), `${noWallet}: ${JSON.stringify(kinds(d3))}`);
+    // ...and one that gains a wallet: earned now, not before. The gear is
+    // payable now and was not then, so it is a buy item - and the currency's
+    // own item (model) is the step that comes first, each text naming the other.
+    const walleted = copy(nw);
+    walleted.currencies[noWallet] = 'earned';
+    walleted.merchants['element:SynthArmourer'][piece] = `aaaaaaaaaaaa^|${noWallet}`;
+    const d3b = diffOf(nw, walleted);
+    ok('...and gear for a currency earned now and not before: one buy item naming the currency\'s own model item as the step that comes first, and that item names the gear',
+      buys(d3b).length === 1 && buys(d3b)[0].requires?.some((r) => r.kind === 'acquisition-currency-changed' && r.id === noWallet)
+        && buys(d3b)[0].why.includes(`its own item comes first (acquisition-currency-changed ${noWallet})`)
+        && d3b.work.some((w) => w.kind === 'acquisition-currency-changed' && w.id === noWallet && w.needs === 'model' && /gear is on sale in it: Synthetic armourer/.test(w.why)),
+      JSON.stringify(d3b.work.map((w) => [w.kind, w.id, w.why.slice(0, 160)])));
+    // The control: gear for a currency earned on both sides.
+    const d4 = diffOf(real, selling(real, `aaaaaaaaaaaa^|${E}`));
+    ok('the control: gear for a currency earned on both sides is one in-game buy item', buys(d4).length === 1 && buys(d4)[0].kind === 'acquisition-gear-buyable',
+      JSON.stringify(kinds(d4)));
+    // The read REGAINED: the stored record's read named nothing, so it marked
+    // every offer "?" - and what its open merchants sold, they sold all the
+    // same. With the read back, none of that gear is new (no buy item), and
+    // the currency the cash shop names again is model work (other -> premium).
+    const unread = copy();
+    unread.premiumRead = false;
+    for (const c of premiumIds) unread.currencies[c] = 'other';
+    for (const m of Object.values(unread.merchants)) for (const id of Object.keys(m)) m[id] = String(m[id]).replace(/^([0-9a-f]{12}\^?)[!?]?\|/, '$1?|');
+    const regained = diffOf(unread, real);
+    ok('a premium read regained makes nothing new: what open merchants sold then at a price nobody could budget is no buy item now',
+      buys(regained).length === 0 && regained.work.some((w) => w.kind === 'acquisition-currency-changed' && w.id === P && w.needs === 'model'),
+      JSON.stringify(kinds(regained).slice(0, 6)));
+    // The bytecode NOT READ on the new side (a version this reader cannot
+    // parse): the premium currency is lost because nothing was read, not
+    // because the cash shop moved - and both items say so.
+    const noCode = copy();
+    noCode.read = { ...noCode.read, code: false };
+    noCode.premiumRead = false;
+    for (const c of premiumIds) delete noCode.currencies[c];
+    const nc = diffOf(real, noCode);
+    ok('with this build\'s bytecode unread, the premium currency lost and the read that names none both say the bytecode was not read',
+      buys(nc).length === 0 && nc.work.some((w) => w.kind === 'acquisition-premium-lost' && w.id === P && /bytecode was not read/.test(w.why) && !/renamed or restructured/.test(w.why))
+        && nc.work.some((w) => w.kind === 'acquisition-premium-unread' && /bytecode was not read/.test(w.why)),
+      JSON.stringify(nc.work.filter((w) => /premium/.test(w.kind)).map((w) => w.why.slice(0, 120))));
+
+    // The RECORD with the read lost: the install's own bytecode read, with no
+    // function of the cash shop naming anything.
+    const items = cdb.byId('item'), tables = cdb.byId('lootTable');
+    const codeRead = readCodeLiterals(cdb.meta.game, { lootTable: new Set(tables.keys()), item: new Set(items.keys()) });
+    if (codeRead.read) {
+      const lost = acquisitionRecord(cdb, { code: { ...codeRead, premium: new Map() } });
+      ok('a record whose premium read names nothing says so and why, marks no currency premium, and leaves nothing spendable',
+        lost.read.premium.named.length === 0 && /renamed or restructured/.test(lost.read.premium.why)
+          && lost.currencies.every((c) => !c.premium && !c.spendable) && lost.offers.every((o) => !o.spendable), JSON.stringify(lost.read.premium));
+      const lp = acquisitionPrint(lost);
+      ok('...its print says the read named nothing, and marks every offer "?"', lp.premiumRead === false
+        && Object.values(lp.merchants).every((m) => Object.values(m).every((v) => /^[0-9a-f]{12}\^?\?\|/.test(v))));
+      const ld = diffOf(real, lp);
+      ok('...and against the record that had the read, it is the premium currency lost, with no buy item - and no offer moved, only its marks',
+        ld.work.some((w) => w.kind === 'acquisition-premium-lost' && w.id === P) && buys(ld).length === 0 && ld.merchants.changed.length === 0
+          && !ld.work.some((w) => w.kind === 'acquisition-offers-moved'), JSON.stringify(kinds(ld).slice(0, 8)));
+      const rec = acquisitionRecord(cdb);
+      const spendable = new Map(rec.currencies.map((c) => [c.id, c.spendable]));
+      ok('with the read intact, a currency is spendable when it is earned and not premium, and an offer when it is open and paid in those alone',
+        rec.read.premium.named.includes(P) && rec.currencies.every((c) => c.spendable === (c.earned && !c.premium))
+          && rec.offers.every((o) => o.spendable === (o.open && !!o.price?.length && o.price.every((c) => spendable.get(c.currency) === true))),
+        JSON.stringify(rec.currencies.map((c) => [c.id, c.earned, c.premium, c.spendable])));
+    }
+  }
+} catch (e) { crashed(e); }
+
+// GEAR ON SALE FOR A NEW CURRENCY - the update's purchase system may well pay in
+// one: buyability is decided on the new side (open, worn, every currency of the
+// price spendable now), the currency's own model item is named as the step that
+// comes first (and names the gear), and an offer counts as sold before only when
+// a plan could pay for it then. Synthetic prints, so it holds on any install.
+group('drift: gear sold for a currency new on this build is an in-game buy item that names the currency\'s own item as its first step, and sold before means payable then');
+if (on) try {
+  const { diffAcquisition } = drift;
+  const base = {
+    v: 3, read: { levels: true, code: true }, premiumRead: true, server: 'live', shapes: {}, offerColumns: {},
+    merchants: { 'element:SynthSmith': { Synth_Sword: 'aaaaaaaaaaaa^|Gold' } }, gates: { 'element:SynthSmith': 'Release' },
+    names: { 'element:SynthSmith': 'Synthetic smith' }, currencies: { Gold: 'earned', ShopCurrency: 'premium' },
+    items: { 'live|-|any|loot,shop': 'Synth_Axe Synth_Mace Synth_Sword' },
+  };
+  const copy = (p) => JSON.parse(JSON.stringify(p));
+  // A new open merchant selling two worn pieces no open merchant sold, at `value`.
+  const vendor = (p, value, currencies = {}) => {
+    const n = copy(p);
+    n.merchants['element:SynthGearVendor'] = { Synth_Axe: value, Synth_Mace: value };
+    n.gates['element:SynthGearVendor'] = 'Release';
+    n.names['element:SynthGearVendor'] = 'Synthetic gear vendor';
+    Object.assign(n.currencies, currencies);
+    return n;
+  };
+  const buys = (d) => d.work.filter((w) => w.kind === 'acquisition-gear-buyable');
+  const said = (d) => JSON.stringify(d.work.map((w) => [w.needs, w.kind, w.id, w.requires ?? null]));
+  // In a currency new on this build, with a wallet (earned) and spendable.
+  const marked = vendor(base, 'bbbbbbbbbbbb^|GearMark', { GearMark: 'earned' });
+  const d1 = diffAcquisition(base, marked);
+  const b1 = buys(d1)[0], c1 = d1.work.find((w) => w.kind === 'acquisition-currency-added' && w.id === 'GearMark');
+  ok('gear for a currency new on this build, earned and spendable: ONE in-game buy item, naming the currency\'s own item as the step that comes first',
+    buys(d1).length === 1 && b1.needs === 'in-game' && b1.id === 'Synthetic gear vendor' && /now sells 2 pieces of combat gear \(Synth_Axe, Synth_Mace\) for GearMark/.test(b1.why)
+      && b1.why.includes('its own item comes first (acquisition-currency-added GearMark)') && JSON.stringify(b1.requires) === '[{"kind":"acquisition-currency-added","id":"GearMark"}]', said(d1));
+  ok('...and the currency\'s own item is model work that says gear is on sale in it, and that the buy waits on it',
+    c1?.needs === 'model' && /gear is on sale in it: Synthetic gear vendor sells 2 pieces of combat gear for it \(acquisition-gear-buyable Synthetic gear vendor\), which waits on this/.test(c1.why), c1?.why);
+  // The update after an --accept recorded it: sold before - no buy item again.
+  ok('...and on the update after an --accept recorded it, no buy item: it was payable then', buys(diffAcquisition(marked, marked)).length === 0);
+  // The control: an earned currency on both sides - a buy item with no first step.
+  const gold = diffAcquisition(base, vendor(base, 'cccccccccccc^|Gold'));
+  ok('the control: gear for a currency earned on both sides is one buy item with no first step', buys(gold).length === 1 && !buys(gold)[0].requires
+    && !/comes first/.test(buys(gold)[0].why), said(gold));
+  // SOLD BEFORE is payable then. A price no plan could pay ("^?": a currency
+  // with no wallet) did not sell the piece to a plan; one that becomes
+  // payable is new. But while the stored premium read named nothing, every
+  // offer was "?" - payable or not - and a read regained makes nothing new.
+  const unpayable = vendor(base, 'dddddddddddd^?|Token', { Token: 'other' });
+  const payable = vendor(base, 'dddddddddddd^|Token', { Token: 'earned' });
+  const d4 = diffAcquisition(unpayable, payable);
+  ok('gear that was on sale for a currency nobody could budget, and is payable now: a buy item, its currency\'s item first',
+    buys(d4).length === 1 && buys(d4)[0].requires?.[0]?.kind === 'acquisition-currency-changed' && buys(d4)[0].requires[0].id === 'Token', said(d4));
+  const readless = copy(unpayable);
+  readless.premiumRead = false;
+  readless.merchants['element:SynthSmith'].Synth_Sword = 'aaaaaaaaaaaa^?|Gold';
+  readless.currencies = { Gold: 'other', Token: 'other' };
+  const d5 = diffAcquisition(readless, payable);
+  ok('...but not when the stored premium read named nothing: what open merchants sold then is not new', buys(d5).length === 0, said(d5));
+  // The premium currency stays premium: gear priced in it is never a buy
+  // item, whatever this side marks it.
+  const cash = vendor(base, 'eeeeeeeeeeee^|ShopCurrency', { ShopCurrency: 'earned', NewCash: 'premium' });
+  ok('gear priced in the stored record\'s premium currency is never a buy item, whatever this side calls it', buys(diffAcquisition(base, cash)).length === 0,
+    said(diffAcquisition(base, cash)));
+} catch (e) { crashed(e); }
 
 // --- drift: the capture line reads evidence -------------------------------------
 // It used to read the fourth byte of the loader's .hl and conclude: on the

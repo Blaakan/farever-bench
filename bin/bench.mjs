@@ -64,6 +64,8 @@ import { readDump, toLoadout, listCharacters, fromSnapshot } from '../src/invent
 import { skillNameOf } from '../src/skills.mjs';
 import { requireGame, requireBoot } from '../src/lib/game.mjs';
 import { readHlb } from '../src/lib/hl.mjs';
+import { steamState } from '../src/lib/steam.mjs';
+import { acquisitionRecord, acquisitionPrint, acquisitionPrintOf, referenceSheets, ACQUISITION_VERSION } from '../src/sources.mjs';
 import { loadCdb, Cdb } from '../src/cdb.mjs';
 import { unreadCitations, neverRecordedBodies, unreadRecord, acceptedUnread, acceptedDiffers } from '../src/drift.mjs';
 import {
@@ -373,6 +375,8 @@ function applyPins(engine, loadout, args, { stars, rarityRoll, saved = null }) {
     const rel = cat.release(item);
     if (rel.state === 'unreleased') {
       console.error(f.warn(`note: nothing in this install hands out ${item.name} (${itemId}): ${rel.why}`));
+    } else if (cat.withheld(item)) {
+      console.error(f.warn(`note: the search holds ${item.name} (${itemId}) back by default - ${cat.withheld(item).why}; the pin takes it anyway`));
     }
     const floor = cat.minInstanceLevel(item);
     if (floor != null && floor > loadout.level && m[2] == null) {
@@ -629,10 +633,128 @@ function simGoalOf(s) {
 // the prefix marked dev-only items - and the only row it has ever matched is
 // GM_MassGrab, "Pocket Hive", the game's one Great Mace (type GreatMace,
 // dropped by Queen Honeyzabeth's table), which the default then hid from
-// every class that can wield it. No dev or test item row exists in the sheet.
-// What a run withholds now is decided by what the install hands out - see
-// sources.mjs - and --exclude remains for whatever a user wants gone.
+// every class that can wield it. What a run withholds is decided by the
+// catalog's own rule instead (catalog.mjs withheld): what the install does
+// not hand out, a row whose id reads like a dev/test row (DEV_ROW - the
+// build of 2026-11-20 ships Snowball_Test), and a nameless row nothing
+// names; --include-all takes them back, and --exclude remains for whatever a
+// user wants gone.
 const DEFAULT_EXCLUDE = null;
+
+// A table's SOURCE cell (catalog.mjs sourceLabel): why the search holds the
+// row back, in the warning colour, else where it comes from - a merchant
+// first only when its copy is the one the table prices (`opts.charLevel`,
+// the level it prices at, and `opts.rarity`).
+function sourceCell(cat, item, opts = {}) {
+  const s = cat.sourceLabel(item, opts);
+  return s.held ? f.warn(s.text) : s.kind === 'unknown' ? f.dim(s.text) : s.text;
+}
+
+// `bench update`'s acquisition line (drift.mjs diffAcquisition): what moved
+// in how items are obtained, or - with nothing stored to diff - what this
+// install's record holds, so the first update after the record existed still
+// says what can be obtained and how.
+function acquisitionLines(ad, cdb) {
+  const label = 'acquisition'.padEnd(12);
+  // Said on every run, diffed or not: a side the reader failed on, this
+  // build's level files parsed with a release status no rule judges, and
+  // this build's level files there and not parsed at all.
+  const flagged = (ad?.work ?? []).filter((x) => ['acquisition-reader-failed', 'acquisition-gate-unjudged', 'acquisition-levels-unread'].includes(x.kind));
+  if (!ad || ad.unknown) {
+    let rec = null, failed = null;
+    try { rec = acquisitionRecord(cdb); } catch (e) { failed = e.message; }
+    if (!rec) {
+      // The reader cannot read this data (sources.mjs acquisitionPrintOf's
+      // {v, error}, routed as work): said, never a silent nothing. Data with
+      // no item sheet has nothing to say.
+      const w = flagged.find((x) => x.kind === 'acquisition-reader-failed');
+      if (w || (failed && cdb.sheets?.has?.('item'))) {
+        console.log(f.warn(`  ${label} ! ${[ad?.why && !/could not read this data/.test(ad.why) ? `not diffed (${ad.why})` : '',
+          w?.why ?? `the acquisition reader failed on this data (${failed}) - nothing about how items are obtained was compared`].filter(Boolean).join('; ')}`));
+      }
+      return;
+    }
+    const unreviewed = rec.shapes.filter((s) => !s.reviewed);
+    const paid = rec.currencies.filter((c) => c.offers);
+    const premium = rec.currencies.filter((c) => c.premium).map((c) => c.name ?? c.id);
+    // What would diff it now, on the run that most needs it: the first
+    // update after the record existed has nothing stored to diff against.
+    // --acquisition-from first: it stands in for the record alone, and the
+    // rest of the report stays the stored fingerprint's; --against replaces
+    // the stored data side, so its report is another one.
+    // A kept copy is read by this reader, whatever version saved what, and
+    // --acquisition-from replaces a stored record another version wrote -
+    // the committed one included - so the remedy holds wherever it came from.
+    const remedy = /records none/.test(ad?.why ?? '')
+      ? ' (`--acquisition-from <a kept copy of the previous build, or the bench shops --json saved on it>` diffs it, the rest of this report unchanged; '
+        + '`--against <a kept copy of the previous build>` diffs it too, but replaces the stored data side as well - an extra run, never instead)'
+      : /another version/.test(ad?.why ?? '') ? ' (`--acquisition-from <a kept copy of that build>` reads it with this version; a record this version saved on it - `bench shops --json` - diffs it too)' : '';
+    console.log(f.dim(`  ${label} ${ad?.why ?? 'not diffed'}${remedy} - recorded on --accept, diffed from then on. This install: `
+      + `${rec.shapes.length} ways rows name an item or a loot table${unreviewed.length ? '' : ' (every one reviewed)'}, `
+      + `${rec.merchants.length} merchants, ${rec.offers.length} offers (${rec.offers.filter((o) => o.open).length} open on "${rec.branch.server}"), `
+      + `paid in ${paid.map((c) => c.name ?? c.id).join(', ') || 'nothing'}`
+      + (premium.length ? `; ${premium.join(', ')} is the premium currency (read off ${rec.read.premium.by.slice(0, 2).join(', ')}), never a budget` : '')
+      + (rec.read.levels ? '' : rec.read.parsed ? ` - the level files' merchants and gear are not in it, only the ways their rows name items (${rec.read.levelsWhy})`
+        : ` - the level files are not in it (${rec.read.levelsWhy})`)
+      + '. `bench shops` prints it'));
+    for (const w of flagged) console.log(f.warn(`    ! ${w.why}`));
+    if (!premium.length) console.log(f.warn(`    ! no currency is marked premium, so none is spendable: ${rec.read.premium.why}`));
+    for (const s of unreviewed) console.log(f.warn(`    ! ${s.key}  read as "${s.readAs}" (${s.ids} ${s.target === 'lootTable' ? 'tables' : 'items'}) - a way nobody has reviewed`));
+    return;
+  }
+  // The stored record, when --acquisition-from stood it in: another build's,
+  // so what moved between the stored fingerprint's build and that one is in
+  // no comparison here.
+  if (ad.baseline) {
+    console.log(f.dim(`  ${label} diffed from ${ad.baseline} (--acquisition-from), not from the stored fingerprint: what moved in how items are obtained between the stored fingerprint's build and that one is not compared`));
+  }
+  for (const w of flagged) console.log(f.warn(`  ${label} ! ${w.why}`));
+  // The premium read, every run: lost, it holds every purchase back.
+  for (const w of ad.work.filter((x) => /^acquisition-premium-/.test(x.kind))) console.log(f.warn(`  ${label} ! ${w.why}`));
+  // A shape nobody has reviewed, every run until it is listed in sources.mjs
+  // REVIEWED - one new on this build is a "+" line below.
+  for (const u of ad.shapes.unreviewed ?? []) {
+    console.log(f.warn(`  ${label} ! ${u.key}  read as "${u.readAs}" (${u.ids} ${/-> lootTable$/.test(u.key) ? 'tables' : 'items'}) - a way nobody has reviewed (${u.why})`));
+  }
+  const moved = ad.merchants.added.length + ad.merchants.removed.length + ad.merchants.changed.length;
+  const n = ad.shapes.added.length + ad.shapes.removed.length + ad.offerColumns.added.length + ad.offerColumns.removed.length
+    + ad.offerColumns.changed.length + ad.currencies.added.length + ad.currencies.changed.length + ad.currencies.removed.length + moved + ad.items.length;
+  // What was NOT compared, said on every run: a store one side did not read
+  // (diffAcquisition `rows`) - "nothing moved" is only about what was.
+  const notCompared = ad.rows?.compared === false
+    ? f.dim(`  (not compared - ${ad.rows.why ?? 'the record does not say why'}: ${ad.levels ? 'how a stat-bearing row is obtained'
+      : ad.parsed ? 'the level files\' merchants and gear, and how a stat-bearing row is obtained'
+        : 'the level files\' shapes, merchants and gear, and how a stat-bearing row is obtained'})`) : '';
+  if (!n) {
+    if (ad.premium?.now?.length || notCompared) {
+      console.log(f.dim(`  ${label} nothing moved${notCompared ? ' in what was compared' : ''}${ad.premium?.now?.length ? `; ${ad.premium.now.join(', ')} is the premium currency, never a budget` : ''}`) + notCompared);
+    }
+    return;
+  }
+  console.log(`  ${label} ${ad.shapes.added.length} way${ad.shapes.added.length === 1 ? '' : 's'} of naming items new, ${ad.shapes.removed.length} gone, `
+    + `${moved} merchant${moved === 1 ? '' : 's'} with other offers, ${ad.items.length} stat-bearing row${ad.items.length === 1 ? '' : 's'} obtained otherwise`
+    + (ad.currencies.added.length ? `, new currenc${ad.currencies.added.length === 1 ? 'y' : 'ies'} ${ad.currencies.added.join(', ')}` : '')
+    + (ad.currencies.removed.length ? `, no offer asks for ${ad.currencies.removed.join(', ')} any more` : '')
+    + (ad.premium?.now?.length ? f.dim(`; ${ad.premium.now.join(', ')} is the premium currency, never a budget`) : '')
+    + notCompared);
+  for (const k of ad.shapes.added) console.log(`    + ${k}`);
+  for (const k of ad.shapes.removed) console.log(`    - ${k}`);
+  for (const k of [...ad.offerColumns.added, ...ad.offerColumns.changed, ...ad.offerColumns.removed]) {
+    console.log(`    ~ ${k}  (${k === 'element@props' ? 'a merchant\'s row changed its shop columns' : 'a merchant\'s line changed shape'})`);
+  }
+  // The rest by name, a line each - the work list's text is cut, and these
+  // are what the search offers.
+  const m = ad.merchants;
+  const few = (ks) => `${ks.slice(0, 4).join(', ')}${ks.length > 4 ? `, ...and ${ks.length - 4} more` : ''}`;
+  if (moved) {
+    console.log(`    merchants ${[m.added.length ? `+${m.added.length} ${few(m.added)}` : '', m.removed.length ? `-${m.removed.length} ${few(m.removed)}` : '',
+      m.changed.length ? `~${m.changed.length} ${few(m.changed.map((c) => c.key))}` : ''].filter(Boolean).join('; ')}`);
+  }
+  for (const w of ad.work.filter((x) => x.kind === 'acquisition-gear-buyable')) console.log(`    buy       ${w.id}: ${w.why.replace(/^.*? now sells /, 'now sells ').replace(/: buy one.*$/, '')} [in-game]`);
+  const rows = ad.work.filter((x) => x.kind === 'acquisition-rows-moved');
+  for (const w of rows.slice(0, 6)) console.log(`    rows      ${String(w.rows).padStart(4)}  ${w.id}${w.needs === 'none' ? f.dim('  (a note)') : ''}`);
+  if (rows.length > 6) console.log(f.dim(`    ...and ${rows.length - 6} more ways rows moved (all in --json)`));
+}
 
 // How far the rotation looks ahead before choosing a cast, in seconds. Set
 // from measurement rather than taste: below ~6s a setup cast that only pays off
@@ -2122,7 +2244,9 @@ const commands = {
       talentPoints: s.talentPoints, includeUnreleased: true,
     });
     const { cat } = s.engine;
-    const gone = new Map(list.filter((c) => cat.release(c.item).state === 'unreleased').map((c) => [c.item.id, cat.release(c.item)]));
+    // What the search holds back (catalog.mjs withheld: nothing hands it out,
+    // a dev/test row, or no name and no source), each with its reason.
+    const gone = new Map(list.map((c) => [c.item.id, cat.withheld(c.item)]).filter(([, w]) => w));
     const anyInfusable = list.some((c) => cat.canInfuse(c.item));
     const pricedAt = (item) => cat.instanceLevel(item, { charLevel: s.level });
     const anyRaised = list.some((c) => c.item.level != null && pricedAt(c.item) !== c.item.level);
@@ -2130,7 +2254,7 @@ const commands = {
     console.log(`${cls.unit} ${s.level} - ${f.short(slot)} - ${list.length} legal ` +
       `${s.rarityRoll ? '(item, rarity) pairs' : 'items'}\n`);
     console.log(f.table(['ITEM', 'NAME', 'RAR', 'ROLL', 'MAX UPG', 'LVL', 'FACTION', 'GIVES', 'SKILLS',
-      ...(anyInfusable ? ['INFUSE'] : []), ...(gone.size ? ['SOURCE'] : [])],
+      ...(anyInfusable ? ['INFUSE'] : []), 'SOURCE'],
       list.map((c) => [
         c.item.id, c.item.name === c.item.id ? '' : c.item.name, c.rarity,
         // A share of the rarities this row can roll, its own included - the
@@ -2150,7 +2274,9 @@ const commands = {
         c.item.skills.length ? f.warn(String(c.item.skills.length)) : '',
         ...(anyInfusable ? [cat.canInfuse(c.item)
           ? cat.infusionBonusPool(c.item).map((p) => p.replace(/Rating$/, '')).join('/') : f.dim('-')] : []),
-        ...(gone.size ? [gone.has(c.item.id) ? f.warn('not obtainable') : ''] : []),
+        // Where it comes from: a merchant and its price, loot, a recipe... or
+        // why the search holds it back.
+        sourceCell(cat, c.item, { charLevel: s.level, rarity: c.rarity }),
       ]), { align: [null, null, null, 'r', 'r', 'r'] }));
     if (anyRaised) {
       console.log(f.dim('\nLVL: the level an unpinned piece is priced at. "N (row n)": the row authors level n and the piece is priced at N - a weapon '
@@ -2161,12 +2287,135 @@ const commands = {
     if (anyInfusable) {
       console.log(f.dim('\nINFUSE: the ratings the piece\'s infusion bonus can roll (the ones it does not already pay).'));
     }
+    console.log(f.dim('\nSOURCE: where a piece comes from - a merchant and its price, loot, world loot, a faction\'s drop, a recipe, or "given" '
+      + '(a reward or a kit). A merchant is named first only when its copy is the one priced here: a bought piece is made at its row\'s level, '
+      + 'so where the row is priced at another level the other sources lead and the merchant follows with the level it makes the piece at '
+      + '(inferred from the client\'s purchase code). `bench shops` lists every merchant and offer.'));
     if (gone.size) {
-      console.log(f.warn(`\n${gone.size} row${gone.size === 1 ? '' : 's'} above cannot be obtained on this build, and the search does not `
-        + 'offer them (--include-all does):'));
+      console.log(f.warn(`\n${gone.size} row${gone.size === 1 ? '' : 's'} above ${gone.size === 1 ? 'is' : 'are'} held back, and the search does not `
+        + 'offer them (--include-all does, and a --pin names one anyway):'));
       const byWhy = new Map();
       for (const [id, r] of gone) { if (!byWhy.has(r.why)) byWhy.set(r.why, []); byWhy.get(r.why).push(id); }
       for (const [why, ids] of byWhy) console.log(f.dim(`  ${ids.join(', ')}: ${why}`));
+    }
+  },
+
+  /**
+   * What can be bought, where, for how much - and every other way the install
+   * hands an item out, as one record (sources.mjs acquisitionRecord): the
+   * merchants and their offers, the currencies they ask for (the premium one
+   * marked), and every shape of reference the search reads, a shape nobody
+   * has reviewed flagged. --json writes the whole record, for whatever plans
+   * a session that obtains gear.
+   */
+  shops(args) {
+    const { engine } = commonSetup(args);
+    const { cdb, cat } = engine;
+    if (args.flags.branch === true) die('--branch needs a name: live, beta, or the Steam branch an install plays from (public-test-branch)');
+    const branch = typeof args.flags.branch === 'string' ? args.flags.branch : null;
+    const rec = acquisitionRecord(cdb, { branch });
+    const steam = steamState(cdb.meta.game);
+    const install = steam.installed
+      ? { buildid: steam.installed.buildid, branch: steam.installed.branch, verdict: steam.verdict, why: steam.why }
+      : { buildid: null, branch: null, verdict: steam.verdict, why: steam.why };
+    if (args.flags.json) {
+      const doc = JSON.stringify({ install, ...rec }, null, 1);
+      if (typeof args.flags.json === 'string') {
+        writeFileSync(args.flags.json, doc);
+        console.log(`the acquisition record -> ${args.flags.json}`);
+      } else console.log(doc);
+      return;
+    }
+    console.log(f.header(engine, VERSION) + '\n');
+    // Which install, and which server the offers are judged for: the live one
+    // unless --branch says otherwise, whatever branch the install came from.
+    const rule = rec.branch.rule;
+    const playsOn = install.branch && rule ? (rule.map[install.branch] ?? rule.otherwise) : null;
+    console.log(`install    ${install.buildid ? `build ${install.buildid} from Steam's branch ${install.branch}` : 'build unknown'} - ${install.verdict}`
+      + (playsOn ? f.dim(` (it plays on the "${playsOn}" server, by ${rule.at})`) : ''));
+    console.log(`judged for the "${rec.branch.server}" server` + (rec.branch.why ? f.warn(` - ${rec.branch.why}`)
+      : rec.branch.server === 'live' && playsOn && playsOn !== 'live' ? f.dim(` - Beta-gated merchants are open on "${playsOn}": --branch ${install.branch} judges for it`) : ''));
+    // Each store this record could not read, and what that leaves out of it:
+    // level files parsed with a release status no rule judges keep their
+    // shapes (WAYS TO OBTAIN) and nothing else.
+    if (!rec.read.levels) {
+      console.log(f.warn(`  ${rec.read.levelsWhy} - ${rec.read.parsed ? 'the level files\' merchants and gear are not in this record, only the ways their rows name items'
+        : 'what that store holds is not in this record'}`));
+    }
+    if (!rec.read.code) console.log(f.warn(`  ${rec.read.codeWhy} - what that store holds is not in this record`));
+
+    const premium = rec.currencies.filter((c) => c.premium);
+    const priceWords = (o) => (o.price ? o.price.map((c) => `${c.amount} ${c.name ?? c.currency}${c.premium ? ' (premium)' : ''}`).join(' + ') + (o.defaultPrice ? f.dim(' (default)') : '')
+      + (o.open && !o.spendable ? f.warn(' - not a budget') : '')
+      : f.warn('not read'));
+    const merchants = rec.merchants.slice().sort((a, b) => (b.open - a.open) || String(a.name ?? a.key).localeCompare(String(b.name ?? b.key)));
+    const shut = merchants.filter((m) => !m.open);
+    console.log('');
+    console.log(f.bold(`MERCHANTS  ${merchants.length}`) + f.dim(`  ${merchants.length - shut.length} open, ${shut.length} shut or not placed`));
+    if (merchants.length) {
+      const currenciesOf = (key) => [...new Set(rec.offers.filter((o) => o.merchant === key).flatMap((o) => (o.price ?? []).map((c) => c.name ?? c.currency)))].join(', ');
+      console.log(f.table(['MERCHANT', 'ROW', 'GATE', 'OFFERS', 'OPEN', 'PAID IN'],
+        merchants.map((m) => [m.name ?? f.dim('(no name)'), m.key, !m.placed ? f.warn('not placed') : m.gate.open ? (m.gate.status ?? 'none') : f.warn(m.gate.status ?? '?'),
+          String(m.offers), m.open ? String(m.open) : f.dim('0'), currenciesOf(m.key)]), { align: [null, null, null, 'r', 'r'] }));
+    }
+
+    // The combat gear on offer: what a session that buys gear plans from.
+    // ...and an open merchant's later line for the same item, said to be one
+    // the purchase never uses (a planner would otherwise take its terms).
+    // Each offer names its merchant's row too (MERCHANTS' ROW, --json's
+    // `merchant`): placements share a name and ask different prices - on
+    // builds 25632706 and 26790459 the Guild Merchant sells Sword_Start for
+    // 1000 Gold at element:WanderingMerchant_Npc_Azuram and for 2000 at
+    // element:WanderingMerchant_Npc_Crimson.
+    const gear = rec.offers.filter((o) => o.item in rec.items && (args.flags.all || o.open || (o.shadowed && o.placed && o.conditions.release.open)));
+    console.log('');
+    console.log(f.bold(`GEAR ON OFFER  ${gear.length}`) + f.dim(`  ${args.flags.all ? 'every offer of a stat-bearing row, shut ones included' : 'stat-bearing rows an open merchant sells (--all lists the shut ones too)'}`));
+    if (gear.length) {
+      console.log(f.table(['ITEM', 'NAME', 'RAR', 'ARRIVES AT', 'MERCHANT', 'ROW', 'PRICE', 'CONDITIONS'],
+        gear.map((o) => {
+          const it = cat.itemById.get(o.item);
+          const conds = [o.conditions.reputation ? `${o.conditions.reputation.name} reputation ${o.conditions.reputation.level}` : '',
+            o.conditions.unique ? 'one at a time (Unique)' : '', ...o.conditions.other.map((c) => f.warn(`${c} (not read)`)),
+            o.open ? '' : o.shadowed ? f.warn('a later line: the purchase uses its first line for this item')
+              : f.warn(o.why.replace(/^.*? sells it(, and that merchant is| in )/, ''))].filter(Boolean).join('; ');
+          return [o.item, o.itemName === o.item ? '' : o.itemName, it?.rarity ?? cdb.byId('item').get(o.item)?.rarity ?? '',
+            o.arrives.level ?? f.dim('none'), o.merchantName ?? f.dim('(no name)'), o.merchant, priceWords(o), conds];
+        })));
+    }
+    console.log(f.dim('ARRIVES AT: the level a bought piece is made at - its row\'s, and "none" where the row states none (the purchase then '
+      + 'imports it with no level of its own); its loot record names the rarity Rare. Read off the client\'s copy of the purchase '
+      + '(ent.Element.getBuyTransaction), not yet seen in a log.'));
+
+    console.log('');
+    console.log(f.bold(`CURRENCIES  ${rec.currencies.length}`));
+    // What a planner may spend (acquisitionRecord `spendable`): earned in play
+    // - a wallet the data states - and not premium, while the premium read
+    // names a currency at all.
+    for (const c of rec.currencies) {
+      console.log(`  ${(c.name ?? c.id).padEnd(18)} ${c.id.padEnd(16)} ${String(c.offers).padStart(4)} offers  `
+        + (c.premium ? f.warn(`PREMIUM - bought with money (${c.premiumBy.slice(0, 2).join(', ')}): never a budget`)
+          : c.spendable ? f.dim('earned in play: spendable')
+            : c.earned ? f.warn('earned in play, and not spendable while no currency is marked premium')
+              : f.dim('no wallet in the data (an item asked for as a price): never a budget')));
+    }
+    if (!premium.length) console.log(f.warn(`  ${rec.read.premium.why}`));
+
+    // Every way the install hands an item out: the shapes, and the ones
+    // nobody has reviewed.
+    const unreviewed = rec.shapes.filter((s) => !s.reviewed);
+    console.log('');
+    console.log(f.bold(`WAYS TO OBTAIN  ${rec.shapes.length} shapes of reference`) + (unreviewed.length ? f.warn(`  ${unreviewed.length} NOT REVIEWED`) : f.dim('  every one reviewed')));
+    for (const s of args.flags.all ? rec.shapes : unreviewed) {
+      console.log(`  ${s.reviewed ? ' ' : f.warn('!')} ${s.key}  ${f.dim(`${s.readAs}, ${s.ids} ${s.target === 'lootTable' ? 'tables' : 'items'}`)}`);
+    }
+    if (!args.flags.all) console.log(f.dim('  (--all lists every shape with what the search reads it as)'));
+    if (unreviewed.length) {
+      console.log(f.warn('  A shape not reviewed is read by a rule nobody has checked against the game\'s code for it: read what uses the column (or, for an undeclared type, what reads its rows), '
+        + 'then list it in sources.mjs REVIEWED - until then every bench update routes it as model work.'));
+    }
+    const unreadCols = Object.entries(rec.offerColumns).filter(([, c]) => c.unread.length);
+    for (const [sheet, c] of unreadCols) {
+      console.log(f.dim(`  ${sheet}: ${c.unread.join(', ')} - in the data, and not read by the client's shop code this record was ported from`));
     }
   },
 
@@ -2236,7 +2485,7 @@ const commands = {
     console.log('');
     const limit = args.flags.all ? rows.length : 15;
     const apt = classOf(s.engine.cat, loadout).aptitude;
-    console.log(f.table(['', 'ITEM', 'RAR', 'ROLL', 'UPG', 'FACTION', 'GIVES', s.goal.toUpperCase(), 'DELTA'],
+    console.log(f.table(['', 'ITEM', 'RAR', 'ROLL', 'UPG', 'FACTION', 'GIVES', s.goal.toUpperCase(), 'DELTA', 'SOURCE'],
       rows.slice(0, limit).map((r) => [
         r.equipped ? f.bold('>') : '', r.item.id, r.rarity,
         r.chance != null && r.rarity !== r.item.rarity ? f.pct(r.chance, 0) : '',
@@ -2245,8 +2494,17 @@ const commands = {
         f.ratingGiven(s.engine.cat, r.item, apt, r.rarity, r.generic) ?? f.dim('-'),
         f.num(r.score, 1),
         r.delta == null ? f.dim('-') : f.signedPct(r.delta),
+        sourceCell(s.engine.cat, r.item, { charLevel: s.level, rarity: r.rarity }),
       ]), { align: [null, null, null, 'r', null, null, null, 'r', 'r'] }));
     if (rows.length > limit) console.log(f.dim(`\n... ${rows.length - limit} more (--all to see them)`));
+    console.log(f.dim('\nSOURCE: where a piece comes from. A merchant is named first only when its copy is the one ranked here; '
+      + 'otherwise it follows the other sources with the level it makes the piece at (inferred). `bench shops` lists every offer.'));
+    // A row the search would not offer is ranked only when asked for: say so.
+    const held = rows.slice(0, limit).filter((r) => s.engine.cat.withheld(r.item));
+    if (held.length) {
+      console.log(f.warn(`\n${held.length} of these ${held.length === 1 ? 'is' : 'are'} held back by default and ranked because --include-all takes them back: `
+        + held.map((r) => `${r.item.id} (${s.engine.cat.withheld(r.item).why})`).join('; ')));
+    }
     console.log('\n' + f.auditBlock(s.engine));
   },
 
@@ -2290,16 +2548,11 @@ const commands = {
         (pins.pinnedInfusion.size ? `   infusions: ${[...pins.pinnedInfusion].map(f.short).join(', ')}` : '')));
     }
     // What the candidate lists left out, and on what evidence - a filter you
-    // cannot see is a filter you cannot check.
+    // cannot see is a filter you cannot check (catalog.mjs withheldLine: with
+    // a store unread, that no other row could be shown to be unobtainable).
     if (!args.flags['include-all']) {
-      const src = s.engine.cat.sources();
-      const gone = s.engine.cat.unreleasedItems().filter((x) => !x.item.isAugment);
-      if (gone.length) {
-        console.log(f.dim(`withheld: ${gone.length} stat-bearing rows nothing in this install hands out `
-          + '(--include-all offers them; `bench audit` says how that was read)'));
-      } else if (!src.prefabs.read || !src.code.read) {
-        console.log(f.dim(`withheld: nothing - ${src.prefabs.why ?? src.code.why}, so no row could be shown to be unobtainable`));
-      }
+      const line = s.engine.cat.withheldLine();
+      if (line) console.log(f.dim(line));
     }
     // The seeds are not all random. After `--restarts` random ones, the search
     // starts once from each secondary rating the class can wear, with every
@@ -3584,7 +3837,7 @@ const commands = {
           talentPoints: s.talentPoints, allowEmpty: true, restarts,
         });
       } catch (err) {
-        rows.push({ id: c.item.id, name: c.item.name ?? c.item.id, error: err.message });
+        rows.push({ id: c.item.id, name: c.item.name ?? c.item.id, error: err.message, source: sourceCell(s.engine.cat, c.item, { charLevel: s.level, rarity: c.rarity }) });
         continue;
       }
       const ev = res.evaluation;
@@ -3601,6 +3854,7 @@ const commands = {
         slots: pool ? `${res.loadout.skills?.Slot_Weapon1?.length ?? 0}/${pool.options?.length ?? 0}` : '',
         arsenal: res.loadout.gear.Slot_Weapon2?.item ?? null,
         gaps: (ev.throughput.unmodelled ?? []).filter((u) => u.source !== 'talent'),
+        source: sourceCell(s.engine.cat, c.item, { charLevel: s.level, rarity: c.rarity }),
       });
     }
     if (process.stderr.isTTY) process.stderr.write('\r' + ' '.repeat(50) + '\r');
@@ -3614,13 +3868,13 @@ const commands = {
     console.log('');
     rows.sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity));
     const best = rows[0]?.score ?? 0;
-    console.log(f.table([s.goal.toUpperCase(), 'VS BEST', 'WEAPON', 'HANDS', 'CHAIN', 'SLOTS', 'SKILLS TAKEN', 'GAPS'],
+    console.log(f.table([s.goal.toUpperCase(), 'VS BEST', 'WEAPON', 'HANDS', 'CHAIN', 'SLOTS', 'SKILLS TAKEN', 'GAPS', 'SOURCE'],
       rows.map((r) => (r.error
-        ? [f.warn('-'), '', r.name, '', '', '', f.warn(r.error), '']
+        ? [f.warn('-'), '', r.name, '', '', '', f.warn(r.error), '', r.source]
         : [r.score.toFixed(1), best > 0 ? ((r.score / best - 1) * 100).toFixed(1) + '%' : '',
           r.name, r.type, String(r.chain), r.slots,
           r.skills.map((x) => skillNameOf(s.engine.cdb.byId('skill'), x) ?? x).join(', '),
-          r.gaps.length ? f.warn(String(r.gaps.length)) : ''])),
+          r.gaps.length ? f.warn(String(r.gaps.length)) : '', r.source])),
       { align: ['r', 'r'] }));
 
     const gaps = new Map();
@@ -3643,7 +3897,11 @@ const commands = {
       }
     }
     console.log('\n' + f.dim('CHAIN is how many links the base-attack chain has. A weapon whose kit the model\n'
-      + 'cannot read scores low for a reason the GAPS column names, not because it is weak.'));
+      + 'cannot read scores low for a reason the GAPS column names, not because it is weak.\n'
+      + 'SOURCE is where the weapon comes from (`bench shops` lists every merchant); a merchant is named\n'
+      + 'first only when its copy is the one scored - a bought weapon is made at its row\'s level, so\n'
+      + 'otherwise it follows the other sources with the level it makes the weapon at (inferred). A row\n'
+      + 'the search holds back is ranked only under --include-all, and says why there.'));
   },
 
   // The patch-day pipeline. `bench update` diffs the install against the
@@ -3721,6 +3979,70 @@ const commands = {
     } else if (committed) {
       const raw = loadAcceptedRows(repoRoot, committed.cdbSha);
       if (raw) oldCdb = new Cdb(raw, { game: acceptedRowsPath(repoRoot), cdbSha: raw.cdbSha, bootSha: null });
+    }
+    // --acquisition-from <folder | file>: how items were obtained on the build
+    // before this one stands in for a stored fingerprint that holds no record
+    // of it - the first update after the record existed, which would otherwise
+    // diff nothing of it. Everything else stays the stored fingerprint's.
+    //   a KEPT COPY of that build (its install folder, tools/custody.mjs): its
+    //     record is built here, by THIS reader, from the copy's own data, level
+    //     files and bytecode - so no change to the reader between keeping the
+    //     copy and the update stands between it and the diff;
+    //   the record `bench shops --json <file>` saved on it: diffed only by the
+    //     reader version that wrote it (diffAcquisition).
+    // A stored record another version of the reader wrote is one the stored
+    // side lacks as well: nothing diffs it (diffAcquisition), and after the
+    // reader's version moves that is the committed record on every update
+    // until the next --accept. It is replaced, and the line says so.
+    let staleAcq = null;
+    if (args.flags['acquisition-from'] != null) {
+      const file = args.flags['acquisition-from'];
+      if (typeof file !== 'string') {
+        throw new Error('--acquisition-from needs a kept copy of the build before this one (its install folder) or the record `bench shops --json <file>` saved on it');
+      }
+      if (!existsSync(file)) throw new Error(`--acquisition-from: ${file} does not exist`);
+      if (!stored) throw new Error('--acquisition-from stands in for one part of a stored fingerprint, and there is no stored fingerprint');
+      if (stored.acquisition && stored.acquisition.v !== ACQUISITION_VERSION) {
+        staleAcq = `, in place of the stored record, which another version of the reader wrote (v${stored.acquisition.v ?? '?'})`;
+      } else if (stored.acquisition) {
+        throw new Error(`--acquisition-from stands in for a record of how items are obtained that the stored side lacks, and ${args.flags.against ? `the --against copy (${args.flags.against})` : 'the committed fingerprint'} has one this reader diffs - it is what is diffed`);
+      }
+      if (statSync(file).isDirectory()) {
+        let kept;
+        try { kept = loadCdb({ game: file, quiet: true }); } catch (e) {
+          throw new Error(`--acquisition-from: ${file} is not a copy of an install the bench can read (${String(e.message).split('\n')[0]})`);
+        }
+        // Its build: the custody record beside the game files, else the name
+        // tools/custody.mjs gives the folder (<buildid>_<date>_manifest-<manifest>).
+        let build = null;
+        try { build = JSON.parse(readFileSync(join(file, 'custody.json'), 'utf8')).buildid ?? null; } catch { /* no custody record */ }
+        build ??= /^(\d+)_\d{4}-\d{2}-\d{2}_manifest-/.exec(basename(resolvePath(file)))?.[1] ?? null;
+        // {v, error} when the reader cannot read the copy: diffAcquisition
+        // routes that as work, and says nothing was compared.
+        const print = acquisitionPrintOf(kept);
+        if (!print) throw new Error(`--acquisition-from: ${file} holds no item sheet to read`);
+        stored = { ...stored, acquisition: { ...print, baseline: `the kept copy ${file}${build ? ` (build ${build})` : ''}, read by this reader${staleAcq ?? ''}` } };
+      }
+    }
+    if (args.flags['acquisition-from'] != null && !statSync(args.flags['acquisition-from']).isDirectory()) {
+      const file = args.flags['acquisition-from'];
+      let saved;
+      try { saved = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new Error(`--acquisition-from: ${file} is not JSON (${e.message})`); }
+      if (!Array.isArray(saved?.offers) || !Array.isArray(saved?.shapes) || !Array.isArray(saved?.currencies)) {
+        throw new Error(`--acquisition-from: ${file} is not a record \`bench shops --json\` writes (no offers, shapes and currencies in it)`);
+      }
+      // The fingerprint's record is judged for the live server: one saved for
+      // another (`bench shops --branch public-test-branch` judges for "beta")
+      // opens what live keeps shut, and every offer it opened would read as
+      // moved.
+      if (saved.branch?.server !== 'live') {
+        throw new Error(`--acquisition-from: ${file} was judged for ${saved.branch?.server ? `the "${saved.branch.server}" server (\`bench shops --json --branch ${saved.branch.asked ?? saved.branch.server}\` wrote it)` : 'no server it names'}, `
+          + 'and the fingerprint\'s record is judged for "live" - save the record with `bench shops --json <file>`, no --branch');
+      }
+      // Marked as another build's (`baseline`): everything else in this report
+      // runs from the stored fingerprint's build, and the diffs must not mix
+      // the two (drift.mjs diffFingerprints, workList's walked notes).
+      stored = { ...stored, acquisition: { ...acquisitionPrint(saved), baseline: `the record saved in ${file}${saved.install?.buildid ? ` (build ${saved.install.buildid})` : ''}${staleAcq ?? ''}` } };
     }
     // The qualified names, body shapes and stub annotations a previous
     // --accept recorded. They describe the bytecode, not the data, so they
@@ -4390,12 +4712,19 @@ const commands = {
     const writeJson = (extra) => {
       if (!args.flags.json) return;
       const out = typeof args.flags.json === 'string' ? args.flags.json : 'bench-drift.json';
+      // What can be obtained on this install, readable: the offers, the
+      // currencies and every shape (the fingerprint keeps hashes only).
+      let acquisition = null;
+      try {
+        const rec = acquisitionRecord(cdb);
+        acquisition = { branch: rec.branch, read: rec.read, shapes: rec.shapes, currencies: rec.currencies, merchants: rec.merchants, offers: rec.offers };
+      } catch (e) { acquisition = { error: e.message }; }
       writeFileSync(out, JSON.stringify({
         // Which build this is (installIdentity, Steam's own files) and the
         // build the model was accepted on, as the report opens with them.
         install: identity, accepted: accStamp,
         stored: stored.at, bytecode: code ? { version: code.version, functions: code.functions.length } : { error: codeError },
-        capture: chain, diff, citations: cites.report, accept: gate, deferred,
+        capture: chain, diff, citations: cites.report, accept: gate, deferred, acquisition,
         // The changed functions and the re-reads on the record, and what the
         // ledger holds owed, each item with its state on this install.
         bodies, rereads: worklog.rereads, owed: owed.items, owedCounts: owed.counts,
@@ -4585,7 +4914,23 @@ const commands = {
     if (diff.othersUnknown) {
       console.log(f.dim(`  ${'unread'.padEnd(12)} sheets nothing reads are not in the stored fingerprint - recorded on --accept`));
     } else if (diff.othersChanged.length) {
-      console.log(`  ${'unread'.padEnd(12)} sheets nothing in the bench reads changed: ${diff.othersChanged.join(', ')}`);
+      // A sheet that can name an item or a loot table is walked for sources
+      // (sources.mjs referenceSheets) - not "nothing reads".
+      const walked = referenceSheets(cdb);
+      const w = diff.othersChanged.filter((s) => walked.has(s)), u = diff.othersChanged.filter((s) => !walked.has(s));
+      if (w.length) {
+        // Said as far as the acquisition diff compared it (diffAcquisition
+        // `rows`), and from where: --acquisition-from runs it from another
+        // build than the one these sheets changed since.
+        const acq = diff.acquisition;
+        console.log(`  ${'walked'.padEnd(12)} sheets the source reader walks for items and loot tables, and nothing else reads, changed: ${w.join(', ')} `
+          + (!acq || acq.unknown ? `(what that moved in how items are obtained is NOT diffed: ${acq?.why ?? 'no record of it on either side'})`
+            : acq.baseline ? `(the acquisition diff runs from ${acq.baseline}, so what these sheets moved between the stored fingerprint's build and that one is NOT compared`
+              + `${acq.rows?.compared ? '' : `; nor, since then, how a stat-bearing row is obtained: ${acq.rows?.why ?? 'the record does not say why'}`})`
+              : !acq.rows?.compared ? `(the ways they name items are on the acquisition line; how a stat-bearing row is obtained was NOT compared: ${acq.rows?.why ?? 'the record does not say why'})`
+                : '(what that moved is on the acquisition line)'));
+      }
+      if (u.length) console.log(`  ${'unread'.padEnd(12)} sheets nothing in the bench reads changed: ${u.join(', ')}`);
     }
     // Top-level sheets that arrived or left, and the column types the
     // game's data loader knows.
@@ -4660,6 +5005,10 @@ const commands = {
           c.reordered ? 'REORDERED' : c.shifted?.length ? `INDEX SHIFT ${c.shifted.join(', ')}` : '', c.casesAdded ? '' : `${c.from} -> ${c.to}`].filter(Boolean).join(' ')}`);
       }
     }
+    // How every item is obtained (sources.mjs acquisitionRecord, drift.mjs
+    // diffAcquisition): what the search concludes, whatever input moved it -
+    // and, with nothing stored to diff, what this install's record holds.
+    acquisitionLines(diff.acquisition, cdb);
     // Schema: what the row hashes cannot see - a column or an enum case that
     // appeared. The readers decode those by name, so a new case is silent.
     const sch = diff.schema;
@@ -4776,14 +5125,15 @@ const commands = {
     const sheetOrdered = [...needsSheet].sort((a, b) => rank(a) - rank(b));
     // Schema items first among the model re-reads: they are few, and each one
     // is a whole kind of thing the readers cannot see yet. The level files'
-    // items next: as few, and each one moves what the search offers.
+    // items next, with how items are obtained: as few, and each one moves
+    // what the search offers.
     // (What the stored schema record could not compare leads them all: it
     // says which of the rest this report cannot hold. So does a target
     // reader that could not be built: no priced target was routed by it.)
     // (On a real patch the schema items alone fill the twenty lines - they did
     // on every pair of builds there are copies of - which is why the levels
     // line above names every gate, merchant's list and level that moved.)
-    const lead = (w) => (w.kind === 'schema-uncompared' || w.kind === 'target-reader-failed' ? -1 : w.kind.startsWith('schema-') ? 0 : /^prefabs?-/.test(w.kind) ? 1 : 2);
+    const lead = (w) => (w.kind === 'schema-uncompared' || w.kind === 'target-reader-failed' ? -1 : w.kind.startsWith('schema-') ? 0 : /^(prefabs?|acquisition)-/.test(w.kind) ? 1 : 2);
     const modelOrdered = [...needsModel].sort((a, b) => lead(a) - lead(b));
     // The in-game bucket: the targets every session is measured on first,
     // then what a player summons, then the rest.
@@ -7255,6 +7605,11 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
   bench rank       rank every item that fits one slot, against your current build
   bench sheet      show the stat sheet a build produces
   bench items      list every item legal in a slot for a class
+  bench shops      what can be bought, where and for how much: every merchant
+                   and offer, the currencies (the premium one marked, never a
+                   budget), and every way the install hands an item out, a
+                   way nobody has reviewed flagged. --json [<file>] writes the
+                   whole record, --all lists the shut offers and every shape
   bench classes    the playable classes and what they scale off
   bench slots      the slots, their stat share, and which augments they host
   bench rarity     which rarities each slot can reach, and how that is derived
@@ -7342,7 +7697,15 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    function's body against the accepted one (the --against
                    install's when its shape is the recorded one, or the
                    listings --accept keeps; else against the --against
-                   install's own body, labelled as not the accepted one)
+                   install's own body, labelled as not the accepted one);
+                   --acquisition-from <dir or file> diffs how items are
+                   obtained, where the stored side holds no record of it
+                   this reader can diff (none, or one another version of
+                   the reader wrote), against a kept copy of the previous
+                   build (an install
+                   folder, read by this reader) or a record
+                   \`bench shops --json\` saved on it (with no --branch); the
+                   rest of the report stays the stored side's
   bench audit      every assumption and gap in the model
   bench import     what a character sheet or a combat log says, as the bench
                    reads it: kept, dropped and why (--check for an
@@ -7552,7 +7915,8 @@ Common flags
                           computed against; the rest is magical (default 0.5)
   --slot <slot>           (bench rank, bench items) the slot to rank or list;
                           required there, and bench slots names them
-  --all                   (bench rank) every row, not the first fifteen
+  --all                   (bench rank) every row, not the first fifteen;
+                          (bench shops) the shut offers and every shape too
   --no-empty              (optimize, rotation) the search may not leave a slot
                           empty - the off hand excepted
   --target <t>            none | dummy | reference | trash | small | big | elite
@@ -7654,9 +8018,16 @@ Common flags
                           drop, so Epic and Legendary versions are on the
                           table; gear never rolls one and keeps its row's)
   --exclude <regex>       drop matching item ids       (default: none)
-  --include-all           no id exclusions at all, and offer the rows nothing
-                          in this install hands out (withheld by default -
-                          bench audit says how that is read)
+  --include-all           no id exclusions at all, and offer the rows held
+                          back by default: what nothing in this install hands
+                          out (bench audit says how that is read), a row whose
+                          id reads like a dev/test row, and a nameless row
+                          nothing names. A --pin takes any of them anyway
+  --branch <b>            (bench shops) the server the offers are judged for:
+                          live (default, whatever branch the install came
+                          from), beta, or a Steam branch such as
+                          public-test-branch - placed on its server by the
+                          game's own rule. Only Beta-gated merchants differ
   --infusions <list>      which infusions the search may hand out: learnable
                           (default - every one this install does not show to
                           be unobtainable), all, none, or a comma list of ids
@@ -8023,6 +8394,11 @@ async function main(argv) {
   if ((args.flags.character ?? args.flags.char) != null && !READS_CHARACTER.has(cmd)) {
     die(`--character is read by \`bench verify\` only. \`bench ${cmd}\` would ignore it: `
       + 'a build is given with --class and --pin, or a questlog link.');
+  }
+  // --branch names the server `bench shops` judges offers for. Every other
+  // command models the live server, and would take it without a word.
+  if (args.flags.branch != null && cmd !== 'shops') {
+    die(`--branch is read by \`bench shops\` only. \`bench ${cmd}\` would ignore it: every other command judges what is obtainable on the live server.`);
   }
   // --import is a build to start from, and these commands start from none.
   // Read anyway, the file was validated and its whole report printed above a
