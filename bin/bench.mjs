@@ -63,6 +63,7 @@ import { readDump, toLoadout, listCharacters, fromSnapshot } from '../src/invent
 import { requireGame, requireBoot } from '../src/lib/game.mjs';
 import { readHlb } from '../src/lib/hl.mjs';
 import { loadCdb, Cdb } from '../src/cdb.mjs';
+import { unreadCitations, neverRecordedBodies, unreadRecord, acceptedUnread, acceptedDiffers } from '../src/drift.mjs';
 import {
   buildFingerprint, diffFingerprints, resolveCitations, workList, loadFingerprint, fingerprintPath,
   clusters, addedItemsByKind, citationRoots, captureChain,
@@ -70,7 +71,7 @@ import {
   acceptedBuild, acceptedStampPath, loadAcceptedStamp, syncAcceptedStamp,
   acceptedRowsPath, saveAcceptedRows, loadAcceptedRows,
   deferredCitations, rowLines, fingerprintAgainst,
-  installLevelsSha,
+  levelsOfRecord,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3617,6 +3618,7 @@ const commands = {
     const srcDir = fileURLToPath(new URL('../src', import.meta.url));
     const repoRoot = fileURLToPath(new URL('..', import.meta.url));
     const withStale = !!args.flags['with-stale-citations'];
+    const withUnread = !!args.flags['with-unread-citations'];
 
     // Refused before anything is computed: nothing below may tempt a write.
     if (args.flags.accept && args.flags.against) {
@@ -3664,7 +3666,18 @@ const commands = {
     // those citations was estimated to be when it was let through.
     const deferredList = committed?.staleCitations ?? null;
     const cites = code ? resolveCitations(code, roots, { known, deferred: deferredList }) : { resolved: {}, report: [], sites: [] };
-    const gate = acceptGate({ report: cites.report, codeError, withStale });
+    // The citations written since the table was recorded, on another build
+    // than the one it was recorded on: the table holds no body for them, so
+    // nothing on the record says which body each sentence was read against
+    // (`unreadCites`; one entry per function in `neverRecorded`) - and the
+    // functions an earlier acceptance took in so (`takenUnread`), still owed.
+    const sameBoot = !!committed?.bootSha && committed.bootSha === cdb.meta.bootSha;
+    const unreadCites = code ? unreadCitations(cites.report, { sameBoot }) : [];
+    const neverRecorded = neverRecordedBodies(unreadCites, code);
+    const takenUnread = code ? acceptedUnread(committed, cites.report, code) : [];
+    const takenOpen = new Map(takenUnread.filter((d) => d.open).map((d) => [d.qualified, d]));
+    for (const c of cites.report) if (takenOpen.has(c.qualified)) c.acceptedUnread = { since: takenOpen.get(c.qualified).since };
+    const gate = acceptGate({ report: cites.report, codeError, withStale, levels: { was: committed?.prefabs ?? null, now: current.prefabs ?? null }, neverRecorded, withUnread });
     // What the last acceptance deferred, against what the source says today.
     const deferred = code ? deferredCitations(committed, cites.report) : [];
 
@@ -3676,12 +3689,14 @@ const commands = {
         return;
       }
       const only = typeof args.flags.only === 'string' ? args.flags.only : null;
-      const plan = planReanchor(code, roots, { known, only, deferred: deferredList });
+      const plan = planReanchor(code, roots, { known, only, deferred: deferredList, unread: new Map([...takenOpen].map(([q, d]) => [q, d.since])), taken: [...takenOpen.values()] });
       console.log(f.bold(`RE-ANCHOR  ${plan.edits.length} citation${plan.edits.length === 1 ? '' : 's'} can be rewritten mechanically, ${plan.manual.length} need a person`)
         + f.dim(only ? `  (only files matching ${only})` : ''));
       for (const e of plan.edits) {
         console.log(`  ${`${e.file}:${e.line}`.padEnd(24)} ${e.from} -> ${e.to}  ${f.dim(e.why)}`
           + (e.body === 'CHANGED' ? f.warn('  BODY CHANGED since the accepted build - the number moves, the sentence still needs a re-read') : '')
+          + (e.unrecorded ? f.warn('  BODY NEVER RECORDED - cited after the last --accept, and the table holds no body for it: nothing on the record says which body the sentence was read against; the number moves, the sentence still needs a re-read') : '')
+          + (e.takenUnread ? f.warn(`  BODY TAKEN IN UNREAD - the acceptance of ${String(e.takenUnread.since).slice(0, 10)} took it in unread (--with-unread-citations), and no re-read is on the record since: the number moves, the sentence still needs a re-read`) : '')
           + (e.printed ? f.warn('  [printed to the user]') : ''));
       }
       if (plan.manual.length) {
@@ -3730,17 +3745,33 @@ const commands = {
       // fingerprint: it can say whether the game moved, and nothing more.
       const stamp = loadAcceptedStamp(repoRoot);
       if (stamp) {
-        // (The level files too, which this command can afford to read.)
-        const levelsHere = installLevelsSha(cdb);
-        const acc = acceptedBuild(repoRoot, cdb.meta, levelsHere);
+        // (The level files too, as this command read them for its
+        // fingerprint - and when they could not be read, it asked all the
+        // same and says so.)
+        const levelsHere = levelsOfRecord(current.prefabs);
+        const acc = acceptedBuild(repoRoot, cdb.meta, levelsHere.sha, { levelsUnread: levelsHere.why });
+        const parts = acceptedDiffers(acc);
         console.log(`This copy carries no model/fingerprint.json - a download ships the accepted build's hashes only (${acceptedStampPath(repoRoot)}).`);
         console.log(`  the model was accepted on ${String(stamp.at).slice(0, 10)}: cdb ${String(stamp.cdbSha).slice(0, 12)}  boot ${String(stamp.bootSha ?? '').slice(0, 12) || 'n/a'}`
           + `  levels ${String(stamp.levelsSha ?? '').slice(0, 12) || 'n/a'}`);
         console.log(`  this install:                       cdb ${cdb.meta.cdbSha.slice(0, 12)}  boot ${cdb.meta.bootSha?.slice(0, 12) ?? 'n/a'}`
-          + `  levels ${levelsHere?.slice(0, 12) ?? 'n/a'}`);
-        console.log(acc?.same
-          ? '  The same build: every number is computed on the data the model was accepted on.'
-          : f.warn('  NOT the same build: the game was patched after this copy was released. What changed can only be listed from a clone of the repository (it holds the fingerprint) - or wait for a release accepted on the new build.'));
+          + `  levels ${levelsHere.sha?.slice(0, 12) ?? (levelsHere.why ? 'unreadable' : 'n/a')}`);
+        // Level files not compared: the stamp holds no record of them, or
+        // one of another recipe, or this install's could not be read
+        // (acceptedBuild levelsUncompared).
+        const unrecorded = acc?.levelsUncompared === 'unrecorded', unread = acc?.levelsUncompared === 'unread';
+        console.log(acc?.same && acc.levelsSame === null
+          ? f.warn(`  The same data.cdb and hlboot.dat - ${unread ? `but this install's level files could not be read here (${acc.levelsUnread})` : `and level files ${unrecorded ? 'the stamp holds no record of' : 'this copy reads by another recipe than the stamp recorded them by'}`}, so a patch that ships only the level archives cannot be told from here.`)
+          : acc?.same
+            ? '  The same build: every number is computed on the data the model was accepted on.'
+            : f.warn(`  NOT the same build (${parts.differ.join(', ')} differ${parts.differ.length === 1 && parts.differ[0] !== 'the level files' ? 's' : ''}`
+              + `${parts.uncompared.length ? `; ${parts.uncompared.join(', ')} ${unrecorded ? 'not recorded by the stamp' : unread ? `unreadable here (${acc.levelsUnread})` : 'recorded by another recipe'}, not compared` : ''}): the game was patched after this copy was released. What changed can only be listed from a clone of the repository (it holds the fingerprint) - or wait for a release accepted on the new build.`));
+        // What that acceptance left owed travels with the stamp, the list
+        // itself with the fingerprint.
+        const reread = Number(stamp.owed?.reread) || 0;
+        if (reread) {
+          console.log(f.warn(`  That acceptance took ${reread} cited function${reread === 1 ? '' : 's'} in unread (--with-unread-citations): nothing on the record says which body ${reread === 1 ? 'its sentence was' : 'each sentence was'} read against, and the model's account of ${reread === 1 ? 'it is' : 'them is'} owed a re-read - a clone of the repository lists ${reread === 1 ? 'it' : 'them'} (bench update).`));
+        }
         console.log(f.dim('Nothing was recorded.'));
         return;
       }
@@ -3775,7 +3806,15 @@ const commands = {
       const ambiguous = moved.filter((c) => c.ambiguous);
       const suspect = rep.filter((c) => c.suspect);
       const changed = rep.filter((c) => c.body === 'CHANGED' && c.state !== 'STUB');
-      const unhashed = rep.filter((c) => c.body === 'UNHASHED').length;
+      // UNHASHED, two cases: a table that predates body hashes (none of its
+      // records has a shape), or a citation newer than the table (unrecorded)
+      // - listed one by one on another build (UNREAD below), as CHANGED is.
+      const unhashed = rep.filter((c) => c.body === 'UNHASHED' && !c.unrecorded).length;
+      const unrecorded = rep.filter((c) => c.unrecorded);
+      // A body an acceptance took in never recorded is hashed now, and the same
+      // body since is still not one anybody compared with the sentence: never
+      // counted as "same as accepted".
+      const takenSame = rep.filter((c) => c.body === 'SAME' && c.acceptedUnread).length;
       console.log(f.bold(`BYTECODE   HLB v${code.version}, ${code.functions.length} functions, ${code.natives.length} natives`));
       // The in-game half, from what the install itself recorded: did the
       // loader run on this boot, and was anything captured against it.
@@ -3787,16 +3826,77 @@ const commands = {
         + (ambiguous.length ? f.dim(`  (${ambiguous.length} of the moved names match several functions - each placed by the shift its nearest unambiguous neighbour measured`) + (suspect.length ? f.warn(`, ${suspect.length} SUSPECT`) : '') + f.dim(')') : ''));
       // What a findex cannot say: whether the function under the name is still
       // the function the sentence read.
-      console.log(f.dim(`  bodies   ${rep.filter((c) => c.body === 'SAME').length} same as accepted, ${changed.length} CHANGED, ${rep.filter((c) => c.body === 'STRIPPED').length} STRIPPED to a stub`
-        + (unhashed ? `, ${unhashed} not comparable - the stored fingerprint predates body hashes, so MOVED says where a function is and nothing about what is in it; recorded on --accept` : '')));
+      console.log(f.dim(`  bodies   ${rep.filter((c) => c.body === 'SAME' && !c.acceptedUnread).length} same as accepted, ${changed.length} CHANGED, ${rep.filter((c) => c.body === 'STRIPPED').length} STRIPPED to a stub`
+        + (takenSame ? `, ${takenSame} the same as the body an acceptance took in unread - nothing on the record compared it with what the sentence read (UNREAD below)` : '')
+        + (unhashed ? `, ${unhashed} not comparable - the stored fingerprint predates body hashes, so MOVED says where a function is and nothing about what is in it; recorded on --accept` : '')
+        + (!unrecorded.length ? ''
+          : sameBoot ? `, ${unrecorded.length} cited since the last --accept and never recorded - --accept on this build records the body each sentence was read against`
+            : `, ${unrecorded.length} never recorded - cited after the last --accept, and the table holds no body for them: nothing on the record says which body each sentence was read against (${unreadCites.length} citation${unreadCites.length === 1 ? '' : 's'} of ${neverRecorded.length} function${neverRecorded.length === 1 ? '' : 's'} UNREAD below, one line per function)`)));
       for (const c of moved.filter((x) => !x.suspect).slice(0, 20)) {
         console.log(`  MOVED    ${c.name}  @${c.cached} -> @${c.now}  ${f.dim(c.qualified ?? '')}`
           + (c.ambiguous || c.via ? f.dim(`  via ${c.via}`) : '')
-          + (c.body === 'CHANGED' ? f.warn(`  BODY CHANGED (${c.opsWas ?? '?'} -> ${c.ops} ops)`) : ''));
+          + (c.body === 'CHANGED' ? f.warn(`  BODY CHANGED (${c.opsWas ?? '?'} -> ${c.ops} ops)`) : '')
+          + (unreadCites.includes(c) ? f.warn('  BODY NEVER RECORDED') : '')
+          + (c.acceptedUnread ? f.warn('  BODY TAKEN IN UNREAD') : ''));
       }
       if (moved.length > 20) console.log(f.dim(`  ...and ${moved.length - 20} more moved (all in --json)`));
       for (const c of changed) {
         console.log(f.warn(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: the body is not the one the fingerprint recorded (${c.opsWas ?? '?'} -> ${c.ops} ops) - re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}`));
+      }
+      // Listed whether or not --reanchor rewrote the number since: the rewrite
+      // says where the function went, not that anyone read it. One line per
+      // function, as the refusal counts them and a re-read is made - a
+      // function cited under two spellings is one formula to re-read - with
+      // every citation of it as written.
+      for (const b of neverRecorded) {
+        const written = unreadCites.filter((c) => c.qualified === b.qualified).map((c) => `${c.name}@${c.cached}${c.state === 'MOVED' ? ` -> @${c.now}` : ''}`);
+        console.log(f.warn(`  UNREAD   ${b.qualified} (${written.join(', ')}): never recorded by an --accept (${b.opsNow ?? '?'} ops on this build) - the table holds no body for it, so nothing on the record says which body ${written.length > 1 ? 'each sentence was' : 'the sentence was'} read against; re-read the formula at ${b.at.slice(0, 4).join(', ')}${b.at.length > 4 ? ', ...' : ''}`));
+      }
+      // ...and what an acceptance took in so (--with-unread-citations): its
+      // body is on the record now, and that is all - listed on every build
+      // for as long as it is cited.
+      // A patch that renamed or removed the function leaves the sentence
+      // standing: still owed, and said where its name went. A citation under
+      // a name of it that resolves to another function now may be the
+      // sentence re-anchored there or one rewritten for that function - the
+      // same text: said as both, with the spelling that closes the entry
+      // when it is the second (acceptedUnread `close`).
+      for (const d of takenUnread.filter((x) => x.open)) {
+        const taken = `  UNREAD   ${d.qualified}: taken into the acceptance of ${String(d.since).slice(0, 10)} unread (--with-unread-citations)`;
+        const where = `${d.at.slice(0, 4).join(', ')}${d.at.length > 4 ? ', ...' : ''}`;
+        if (d.state === 'ELSEWHERE' && d.close?.length) {
+          // A citation of it that resolves nowhere now is still one of it: the
+          // entry closes only once that one is rewritten too (`missing`).
+          const missing = d.missing ?? [];
+          const there = d.keys.filter((k) => !missing.includes(k));
+          const one = d.close.length === 1 && d.now.length === 1;
+          console.log(f.warn(`${taken}, and a citation under a name of it (${there.join(', ')}) resolves to another function now (${d.now.join(', ')})`
+            + (missing.length ? `, and ${missing.length === 1 ? 'another' : 'others'} (${missing.join(', ')}) ${missing.length === 1 ? 'resolves' : 'resolve'} nowhere now` : '')
+            + ` - re-read the sentence at ${where}: `
+            + (one
+              ? `if it is about ${d.now[0]}, write it as ${d.close[0]} (a spelling that names that function alone)`
+              : `if they are about the functions there now, write each under the spelling that names its function alone (${d.close.join(', ')})`)
+            + (missing.length ? `, and this entry closes once ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} rewritten too, for where ${d.qualified} went` : ' and this entry closes')
+            + `; if ${one ? 'it is' : 'one is'} about ${d.qualified}, rewrite it for where that went`));
+          continue;
+        }
+        if (d.state === 'MISSING' || d.state === 'ELSEWHERE') {
+          console.log(f.warn(`${taken}, and ${d.state === 'MISSING' ? 'its name resolves nowhere now' : `its citation resolves to another function now (${d.now.join(', ') || 'an unnamed one'})`}`
+            + ` while the sentence still cites it as ${d.keys.join(', ')} - re-read where it went, at ${d.at.slice(0, 4).join(', ')}`));
+          continue;
+        }
+        console.log(f.warn(`${taken}${d.body === 'CHANGED' ? ', and its body CHANGED since the last acceptance' : ''}`
+          + ` - nothing on the record says which body the sentence was read against; re-read the formula at ${d.at.slice(0, 4).join(', ')}`));
+      }
+      // Owed no more: re-read since for the body it has now (the re-read is
+      // listed with the others), or cited nowhere.
+      const rereadUnread = takenUnread.filter((x) => x.settled);
+      if (rereadUnread.length) {
+        console.log(f.dim(`  UNREAD   ${rereadUnread.length} function${rereadUnread.length === 1 ? '' : 's'} taken in unread ${rereadUnread.length === 1 ? 'was' : 'were'} re-read since, for the body ${rereadUnread.length === 1 ? 'it has' : 'each has'} now (${rereadUnread.slice(0, 6).map((d) => d.qualified).join(', ')}${rereadUnread.length > 6 ? ', ...' : ''}) - the next --accept drops ${rereadUnread.length === 1 ? 'it' : 'them'} from the list`));
+      }
+      const goneUnread = takenUnread.filter((x) => x.state === 'GONE');
+      if (goneUnread.length) {
+        console.log(f.dim(`  UNREAD   ${goneUnread.length} function${goneUnread.length === 1 ? '' : 's'} taken in unread ${goneUnread.length === 1 ? 'is' : 'are'} cited nowhere any more (${goneUnread.slice(0, 6).map((d) => d.qualified).join(', ')}${goneUnread.length > 6 ? ', ...' : ''}) - the next --accept drops ${goneUnread.length === 1 ? 'it' : 'them'} from the list`));
       }
       for (const c of stubs) {
         const at = (c.at ?? c.in ?? []).slice(0, 4).join(', ');
@@ -3829,7 +3929,7 @@ const commands = {
       for (const c of rep.filter((x) => x.name === 'fn' && x.state === 'OK' && x.twins?.length)) {
         console.log(f.dim(`  ANON     fn@${c.cached} lands on the body the fingerprint recorded - and so ${c.twins.length === 1 ? 'does' : 'do'} ${c.twins.map((x) => `fn@${x}`).join(', ')}, with no owner recorded to tell them apart; the written number is taken at its word (${(c.at ?? []).slice(0, 3).join(', ')})`));
       }
-      const printed = rep.filter((c) => c.printed && (c.state !== 'OK' || c.body === 'CHANGED'));
+      const printed = rep.filter((c) => c.printed && (c.state !== 'OK' || c.body === 'CHANGED' || unreadCites.includes(c) || c.acceptedUnread));
       if (printed.length) console.log(f.warn(`  ${printed.length} of these sit in strings the bench PRINTS (an audit's why:), so a user is being told it: ${printed.map((c) => `${c.name}@${c.cached}`).join(', ')}`));
       // A deferral is put on the record so that it stays in view: what the
       // last --accept --with-stale-citations let through, and which of those
@@ -3866,6 +3966,10 @@ const commands = {
         return;
       }
       if (gate.stale.length) current.staleCitations = gate.stale;
+      // What it takes in never recorded, and what earlier ones took in so and
+      // is still cited: on the record, as the stale ones are (unreadRecord).
+      const unreadList = unreadRecord(neverRecorded, takenUnread, { at: current.at });
+      if (unreadList.length) current.unreadCitations = unreadList;
       writeFileSync(fingerprintPath(repoRoot), JSON.stringify(current, null, 1));
       syncAcceptedStamp(repoRoot, current);
       const kept = saveAcceptedRows(repoRoot, cdb);
@@ -3874,15 +3978,35 @@ const commands = {
         + f.dim(` Commit model/fingerprint.json and model/accepted-build.json with the work that justified accepting.`));
       console.log(f.dim(`  recorded ${Object.keys(current.citations ?? {}).length} citations with their body shapes, ${stubbed} of them annotated as server-only stubs`
         + (gate.stale.length ? `, and ${gate.stale.length} accepted STALE (--with-stale-citations): ${gate.stale.map((x) => x.key).join(', ')}` : '')));
+      if (unreadList.length) {
+        const earlier = unreadList.filter((d) => !neverRecorded.some((b) => b.qualified === d.qualified)).length;
+        console.log(f.warn(`  ${unreadList.length} function${unreadList.length === 1 ? '' : 's'} on the record as taken in UNREAD (--with-unread-citations: ${unreadList.length - earlier} now, ${earlier} from earlier acceptances) - `
+          + `${unreadList.slice(0, 6).map((d) => d.qualified).join(', ')}${unreadList.length > 6 ? ', ...' : ''}: every later \`bench update\` names each as owed a re-read`));
+      }
       console.log(f.dim(`  the accepted rows are kept in ${kept} (this machine only, never committed) so the next report can say what changed inside a row`));
     };
     if (diff.same) {
-      console.log(`\nNo drift: the install matches the fingerprint from ${stored.at}.`);
+      // The level files can be the one part not compared: a record of another
+      // recipe, none at all, or one made when they could not be read - with
+      // data.cdb and hlboot.dat the same, a patch that ships only the level
+      // archives is then invisible (build 25959898 opened two Heroics in
+      // them), and "no drift" alone would say it did not happen.
+      const lp = diff.prefabs;
+      const levelsUnseen = !lp.unknown || !current.prefabs?.read ? null
+        : lp.recipe ? `the level files were recorded by another recipe (${lp.recipe.was} -> ${lp.recipe.now}), so they are not compared on this run`
+          : lp.missing?.was ? 'the stored fingerprint holds no record of the level files, so they are not compared on this run'
+            : lp.unread && !lp.unread.was ? `the level files could not be read when the fingerprint was recorded (${lp.unread.wasWhy ?? 'no reason given'}), so they are not compared on this run` : null;
+      console.log(levelsUnseen ? `\nNo drift in data.cdb or hlboot.dat: the install matches the fingerprint from ${stored.at} there.`
+        : `\nNo drift: the install matches the fingerprint from ${stored.at}.`);
+      if (levelsUnseen) {
+        console.log(f.warn(`  ${'levels'.padEnd(12)} ${levelsUnseen} - a patch that ships only the level archives cannot be told here; --accept on this data.cdb and hlboot.dat records them by this recipe, and the next report compares them`));
+      }
       // The same build can still leave --accept something to record: a table
       // written before hooks, talents, schemas or body shapes existed, or
       // citations added to the source since.
-      const gaps = fingerprintGaps(stored, current, { report: code ? cites.report : null });
-      if (gaps.length) console.log(f.dim(`The stored fingerprint is not what this version would write for this build (${gaps.join(', ')}) - --accept rewrites it on this same build.`));
+      const gaps = fingerprintGaps(stored, current, { report: code ? cites.report : null, code });
+      const where = levelsUnseen ? 'this data.cdb and hlboot.dat' : 'this build';
+      if (gaps.length) console.log(f.dim(`The stored fingerprint is not what this version would write for ${where} (${gaps.join(', ')}) - --accept rewrites it on ${levelsUnseen ? 'them' : 'this same build'}.`));
       writeJson({ clusters: [], itemsAdded: [], work: [], gaps });
       if (args.flags.accept) {
         if (gaps.length) accept(`the fingerprint is rewritten for this build (${gaps.join(', ')}).`);
@@ -3930,27 +4054,62 @@ const commands = {
     const pd = diff.prefabs;
     if (pd.unread?.was && !pd.unread.now) {
       console.log(f.warn(`  ${'levels'.padEnd(12)} the accepted build's level files were read and this install's cannot be: ${pd.unread.nowWhy} - nothing in them is judged`));
+    } else if (pd.recipe) {
+      // The record changed shape - and, this being drift, data.cdb or
+      // hlboot.dat moved too (with both the same, "No drift" above says it).
+      console.log(f.warn(`  ${'levels'.padEnd(12)} the bench writes its record of the level files another way since they were recorded (recipe ${pd.recipe.was} -> ${pd.recipe.now}), so they are not diffed on this run`
+        + ' - and this is another build: a Heroic\'s release, a merchant\'s list or a chest\'s table that moved in them cannot be told here; --accept records this build\'s by this recipe'));
     } else if (pd.unknown) {
       // Each side says its own reason. Under --against nothing is accepted
       // (the gate above), so the record comes from the next --accept on an
       // install, and a copy is diffed against that record from then on.
       const was = pd.unread && !pd.unread.was ? `the stored side read no level files (${pd.unread.wasWhy ?? 'no reason given'})` : 'the level files are not in the stored fingerprint';
       const now = pd.unread && !pd.unread.now ? `, nor can this install's be read (${pd.unread.nowWhy ?? 'no reason given'})` : '';
-      console.log(f.dim(`  ${'levels'.padEnd(12)} ${was}${now}`
-        + (args.flags.against ? ' - and the committed fingerprint records none yet: the next --accept on an install records them, and --against diffs against that record from then on'
-          : ' - recorded on --accept, diffed from then on')
-        + ' (a Heroic\'s release, a merchant\'s list or a chest\'s table moving there is invisible in this report)'));
+      if (!args.flags.against && !now && (diff.cdbChanged || diff.bootChanged)) {
+        // The build moved and the one accepted is not here to be read: say
+        // what that leaves out, and the one way to see across it.
+        console.log(f.warn(`  ${'levels'.padEnd(12)} ${was}, and this install is another build than the one accepted ${String(stored.at).slice(0, 10)}: what moved in the level files between the two cannot be listed from here - a Heroic's release, a merchant's list or a chest's table moving there is not in this report. `
+          + '`bench update --against <an install folder>` lists their moves against that copy\'s own (read only); the next --accept records this build\'s'));
+      } else {
+        console.log(f.dim(`  ${'levels'.padEnd(12)} ${was}${now}`
+          + (args.flags.against ? ' - and the committed fingerprint records none yet: the next --accept on an install records them, and --against diffs against that record from then on'
+            : ' - recorded on --accept, diffed from then on')
+          + ' (a Heroic\'s release, a merchant\'s list or a chest\'s table moving there is invisible in this report)'));
+      }
     } else if (pd.changed) {
       const n = (d) => d.added.length + d.removed.length + d.changed.length;
       console.log(`  ${'levels'.padEnd(12)} ${n(pd.gates)} release gate${n(pd.gates) === 1 ? '' : 's'} moved, ${n(pd.shops)} shop list${n(pd.shops) === 1 ? '' : 's'}, ${n(pd.levels)} level${n(pd.levels) === 1 ? '' : 's'} in what they name`
         + (n(pd.statusEnum) ? `, the release-status enum` : '')
-        + (pd.since ? f.dim(`  against the accepted build's level files (${String(pd.since).slice(0, 10)}) - the copy it is diffed against holds none`) : ''));
+        + (pd.since ? f.dim(`  against the accepted build's level files (${String(pd.since).slice(0, 10)}) - the copy it is diffed against holds none`) : '')
+        // A copy's own level files, with nothing of the accepted build's to
+        // tell its moves apart: whatever the two builds share is in here too.
+        + (args.flags.against && !pd.since && !committed?.prefabs?.read
+          ? f.dim('  against the copy\'s own level files - the accepted build\'s were never recorded, so a move that build already had is listed too') : ''));
       const at = (key) => key.lastIndexOf(' ');
       const named = (key) => { const row = key.slice(0, at(key)); return pd.names?.[row] ? `${pd.names[row]} (${row})` : row; };
       const said = (key) => (key.slice(at(key) + 1) === 'heroicReleaseStatus' ? `the Heroic of ${named(key)}` : `${named(key)} ${key.slice(at(key) + 1)}`);
       for (const c of pd.gates.changed) console.log(`    ~ ${said(c.key)}  ${c.from} -> ${c.to}`);
       for (const c of pd.gates.added) console.log(`    + ${said(c.key)}  ${c.to}`);
       for (const c of pd.gates.removed) console.log(`    - ${said(c.key)}  (was ${c.from})`);
+      // ...and every merchant's list and every level that moved, by name: on a
+      // real patch the schema items alone fill the work list's twenty model
+      // lines, and none of these would be printed anywhere else.
+      const count = (v) => String(v ?? '').split(':')[0];
+      const shop = (key) => (pd.names?.[key] ? `${pd.names[key]} (${key})` : key);
+      for (const c of pd.shops.changed) {
+        console.log(`    ~ ${shop(c.key)}  shop list ${count(c.from) === count(c.to) ? `of ${count(c.to)} lines, other items, prices or levels` : `${count(c.from)} -> ${count(c.to)} lines`}`);
+      }
+      for (const c of pd.shops.added) console.log(`    + ${shop(c.key)}  shop list of ${count(c.to)} lines`);
+      for (const c of pd.shops.removed) console.log(`    - ${shop(c.key)}  shop list (was ${count(c.from)} lines)`);
+      for (const c of pd.levels.changed) console.log(`    ~ ${c.key}  ${count(c.from)} -> ${count(c.to)} entries`);
+      for (const c of pd.levels.added) console.log(`    + ${c.key}  ${count(c.to)} entries`);
+      for (const c of pd.levels.removed) console.log(`    - ${c.key}  (was ${count(c.from)} entries)`);
+      for (const k of pd.statusEnum.added) console.log(`    + ${k}  a release-status column`);
+      for (const k of pd.statusEnum.removed) console.log(`    - ${k}  a release-status column`);
+      for (const c of pd.statusEnum.changed) {
+        console.log(`    ~ ${c.col}  ${[c.casesAdded?.length ? `gained ${c.casesAdded.join(', ')}` : '', c.casesRemoved?.length ? `lost ${c.casesRemoved.join(', ')}` : '',
+          c.reordered ? 'REORDERED' : c.shifted?.length ? `INDEX SHIFT ${c.shifted.join(', ')}` : '', c.casesAdded ? '' : `${c.from} -> ${c.to}`].filter(Boolean).join(' ')}`);
+      }
     }
     // Schema: what the row hashes cannot see - a column or an enum case that
     // appeared. The readers decode those by name, so a new case is silent.
@@ -4049,9 +4208,12 @@ const commands = {
     const SHEET_ORDER = ['rarity', 'attribute', 'aptitude', 'affix', 'constant', 'item'];
     const rank = (w) => { const i = SHEET_ORDER.indexOf(w.kind.split('-')[0]); return i < 0 ? SHEET_ORDER.length : i; };
     const sheetOrdered = [...needsSheet].sort((a, b) => rank(a) - rank(b));
-    // Schema items first among the model re-reads: they are few, and each one
-    // is a whole kind of thing the readers cannot see yet. The level files'
-    // items next: as few, and each one moves what the search offers.
+    // Schema items first among the model re-reads: each one is a whole kind of
+    // thing the readers cannot see yet. The level files' items next, each one
+    // moving what the search offers - though on a real patch the schema items
+    // alone fill the twenty lines (they did on every pair of builds there are
+    // copies of), which is why the levels line above names every gate,
+    // merchant's list and level that moved.
     const lead = (w) => (w.kind.startsWith('schema-') ? 0 : /^prefabs?-/.test(w.kind) ? 1 : 2);
     const modelOrdered = [...needsModel].sort((a, b) => lead(a) - lead(b));
     show(needsGame); show(sheetOrdered, 10); show(modelOrdered, 20);
@@ -6384,7 +6546,13 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    records the new build once addressed, and is refused while
                    a citation is stale (--with-stale-citations defers them,
                    on the record: every later run lists the ones still
-                   owed); --json <file> dumps the report; --against
+                   owed), while a body cited since the last acceptance was
+                   never recorded and this is another build (UNREAD: owed a
+                   re-read; --with-unread-citations takes them in, on the
+                   record: every later run names them until they are cited
+                   nowhere), and while this install's level files cannot be
+                   read and the accepted build's were; --json <file> dumps
+                   the report; --against
                    <data.cdb or install dir> diffs the game data against an
                    older copy instead of the fingerprint (the code still
                    against the fingerprint), and then says what changed

@@ -20498,9 +20498,12 @@ if (on) try {
     const accepted = drift.loadFingerprint(repoRoot);
     const cites = resolveCitations(code, citationRoots(repoRoot), { known: accepted?.citations ?? null, deferred: accepted?.staleCitations ?? null });
     const stale = new Set(drift.staleCitations(cites.report).map((x) => x.key));
+    // A body cited since the last --accept, on another build than the one the
+    // table was recorded on, is one nobody compared: an alarm like CHANGED.
+    const unread = new Set(drift.unreadCitations(cites.report, { sameBoot: !!accepted?.bootSha && accepted.bootSha === cdb.meta.bootSha }).map((c) => `${c.name}@${c.cached}`));
     const why = (c) => (stale.has(`${c.name}@${c.cached}`) ? (c.suspect ? 'SUSPECT' : c.state === 'STUB' ? 'STUB, stale number' : c.state)
       : c.state === 'STUB' && !c.stub.recorded ? 'STUB, not annotated by an --accept'
-      : c.body === 'CHANGED' ? 'BODY CHANGED' : null);
+      : c.body === 'CHANGED' ? 'BODY CHANGED' : unread.has(`${c.name}@${c.cached}`) ? 'BODY NEVER RECORDED' : null);
     const byRoot = new Map();
     for (const c of cites.report) {
       for (const at of c.at ?? []) {
@@ -21009,6 +21012,920 @@ if (on) try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); }
 
+// The October wave cited 68 functions after the last --accept, and the build
+// that accepted the table is gone: their bodies were never recorded, and can
+// never be read on it. The report said "the stored fingerprint predates body
+// hashes" of a table that holds 432 of them, --reanchor planned the new
+// numbers with no flag, and an --accept would have recorded this build's
+// bodies as the baseline - every one SAME from then on, a verdict nobody
+// earned. A body never recorded is owed a re-read on another build, as a
+// CHANGED one is, and never counts as the same.
+group('drift: a citation written after the last --accept is unread on another build - listed, flagged in a re-anchor, and holding --accept');
+if (on) try {
+  // Two functions on a synthetic bytecode: `base` moves them, `k` changes a
+  // constant in the second one's body.
+  const mk = ({ base = 100, k = 7 } = {}) => {
+    const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+    const fn = (findex, ops) => ({ findex, type: 2, regs: [1], ops });
+    const functions = [fn(base, [{ op: 'Int', args: [0, 0] }, { op: 'Ret', args: [0] }]), fn(base + 1, [{ op: 'Int', args: [0, 1] }, { op: 'Ret', args: [0] }])];
+    return { version: 6, strings: [], ints: [3, k], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[base, 'x.Unit.guarded'], [base + 1, 'x.Unit.computeDamage']]), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  const A = mk(), B2 = mk({ base: 900, k: 8 });
+  ok('the premise: the second function\'s body differs between the two builds', drift.bodyShape(A, 101)?.shape !== drift.bodyShape(B2, 901)?.shape);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100\n');
+    const table = drift.resolveCitations(A, dir).resolved;                                // the --accept on A
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100 computeDamage@101\n');              // cited on A, after it
+    const by = (code, known) => Object.fromEntries(drift.resolveCitations(code, dir, { known }).report.map((c) => [c.name, c]));
+    const nb = by(B2, table);
+    ok('a citation newer than the table moves on the next build UNHASHED and unrecorded; one the table holds is SAME and not',
+      nb.computeDamage?.state === 'MOVED' && nb.computeDamage.body === 'UNHASHED' && nb.computeDamage.unrecorded === true
+        && nb.guarded?.state === 'MOVED' && nb.guarded.body === 'SAME' && !nb.guarded.unrecorded, JSON.stringify([nb.computeDamage, nb.guarded]));
+    const shapeless = Object.fromEntries(Object.entries(table).map(([k, r]) => [k, { findex: r.findex, qualified: r.qualified }]));
+    ok('...a table with no body hash at all is the old case, and no table is none: UNHASHED, not unrecorded',
+      by(B2, shapeless).computeDamage?.body === 'UNHASHED' && !by(B2, shapeless).computeDamage.unrecorded && !by(B2, null).computeDamage.unrecorded);
+    const rep = drift.resolveCitations(B2, dir, { known: table }).report;
+    ok('on another build than the table\'s it is unread; on the table\'s own build nothing is - the sentence was read against that very body',
+      drift.unreadCitations(rep).map((c) => c.name).join() === 'computeDamage' && drift.unreadCitations(rep, { sameBoot: true }).length === 0);
+    const g = drift.acceptGate({ report: rep, withStale: true, neverRecorded: drift.neverRecordedBodies(drift.unreadCitations(rep), B2) });
+    ok('--accept is refused for it, with --with-stale-citations too, and the refusal names the function',
+      g.ok === false && /never recorded by an --accept/.test(g.reason) && g.reason.includes('x.Unit.computeDamage') && /--with-stale-citations does not defer them/.test(g.reason), g.reason);
+    ok('...where the same report with nothing unread is accepted under --with-stale-citations', drift.acceptGate({ report: rep, withStale: true, neverRecorded: [] }).ok === true);
+    const plan = drift.planReanchor(B2, dir, { known: table });
+    ok('the re-anchor rewrites its number like any move, and the edit says the body was never recorded',
+      plan.edits.some((e) => e.from === 'computeDamage@101' && e.to === 'computeDamage@901' && e.unrecorded === true)
+        && plan.edits.some((e) => e.from === 'guarded@100' && !e.unrecorded) && !plan.manual.length, JSON.stringify([plan.edits.map((e) => `${e.from}->${e.to}${e.unrecorded ? ' unrecorded' : ''}`), plan.manual]));
+    drift.applyReanchor(plan);
+    const after = drift.resolveCitations(B2, dir, { known: table }).report;
+    const cd = after.find((c) => c.name === 'computeDamage');
+    ok('...and after the rewrite it is OK, still unrecorded, still unread, and --accept still refuses it',
+      cd?.state === 'OK' && cd.cached === 901 && cd.unrecorded === true && drift.unreadCitations(after).length === 1
+        && drift.acceptGate({ report: after, neverRecorded: drift.neverRecordedBodies(drift.unreadCitations(after), B2) }).ok === false, JSON.stringify(cd));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+// ...and as the command prints it: a sandbox whose stored table holds bodies
+// and lacks one of the citations the source makes, recorded on another boot
+// than this one; and the same table with no body hash in it at all.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const committed = drift.loadFingerprint(repoRoot);
+  const text = readFileSync(join(repoRoot, 'src', 'sources.mjs'), 'utf8');
+  // One the source cites, whose function no other record of the table names
+  // (a record is also found by the function it names).
+  const records = Object.values(committed?.citations ?? {});
+  const cited = Object.keys(committed?.citations ?? {}).find((k) => committed.citations[k]?.shape && !committed.citations[k].stub && !committed.citations[k].anon && text.includes(k)
+    && records.filter((r) => r?.qualified === committed.citations[k].qualified).length === 1);
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const store = (fpObj) => writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(fpObj, null, 1) + '\n');
+    const update = () => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const base = { ...committed, bootSha: 'a-boot-that-is-not-this-one' };
+    store({ ...base, citations: Object.fromEntries(Object.entries(committed.citations).filter(([k]) => k !== cited)) });
+    const a = update();
+    store({ ...base, citations: Object.fromEntries(Object.entries(committed.citations).map(([k, r]) => [k, { findex: r.findex, qualified: r.qualified, ...(r.stub ? { stub: r.stub } : {}) }])) });
+    const b = update();
+    const bodies = (s) => String(s).split('\n').find((l) => /^\s+bodies /.test(l)) ?? '';
+    const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // Listed by its function, with the citation as written among its own.
+    const q = committed?.citations?.[cited]?.qualified;
+    ok(`bench update says a citation newer than the table was never recorded and lists it UNREAD (${cited}), and the old sentence goes with a table that has no body hash`,
+      !!cited && !!q && a.status === 0 && /never recorded - cited after the last --accept/.test(bodies(a.stdout)) && !/predates body hashes/.test(bodies(a.stdout))
+        && new RegExp(`^\\s+UNREAD\\s+${esc(q)} \\((?:[^)]*, )?${esc(cited)}(?: -> @\\d+)?(?:, |\\)): never recorded by an --accept`, 'm').test(a.stdout)
+        && b.status === 0 && /predates body hashes/.test(bodies(b.stdout)) && !/never recorded/.test(bodies(b.stdout)) && !/^\s+UNREAD /m.test(b.stdout),
+      `${bodies(a.stdout)}\n${bodies(b.stdout)}${String(a.stderr).slice(0, 200)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// The UNREAD list was one line per citation as written, while the refusal, the
+// gate and a re-read all count functions: a function cited under two
+// spellings was listed twice, and the list read longer than the work. On a
+// copy of the tree whose stored table is this install's own, recorded on
+// another boot and lacking every record of one function the source cites
+// under two spellings or more.
+group('drift: the UNREAD list names each function never recorded once, with every citation of it as written - as the refusal counts them');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-fn-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const here = buildFingerprint(cdb, { code: readHlb(requireBoot([])), srcDir: citationRoots(dir) });
+    const keysOf = new Map();
+    for (const [k, r] of Object.entries(here.citations ?? {})) {
+      if (!r?.qualified || !r.shape || r.stub || r.anon) continue;
+      keysOf.set(r.qualified, [...(keysOf.get(r.qualified) ?? []), k]);
+    }
+    // A function every record of which is a plain body, cited two ways or more.
+    const q = [...keysOf.keys()].sort().find((x) => keysOf.get(x).length >= 2
+      && Object.values(here.citations).filter((r) => r?.qualified === x).length === keysOf.get(x).length);
+    const keys = keysOf.get(q) ?? [];
+    ok(`premise: the source cites one function under ${keys.length} spellings (${q}: ${keys.join(', ')})`, !!q && keys.length >= 2);
+    const stored = { ...here, bootSha: 'a-boot-that-is-not-this-one', citations: Object.fromEntries(Object.entries(here.citations).filter(([, r]) => r?.qualified !== q)) };
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(stored, null, 1) + '\n');
+    const r = spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const lines = String(r.stdout).split('\n');
+    const never = lines.filter((l) => /^\s+UNREAD\s+\S+ \(.*\): never recorded by an --accept/.test(l));
+    const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const mine = never.filter((l) => new RegExp(`^\\s+UNREAD\\s+${esc(q)} \\(`).test(l));
+    ok('one UNREAD line for the function, naming every citation of it as written, and saying each sentence was read against no recorded body',
+      r.status === 0 && mine.length === 1 && keys.every((k) => new RegExp(`[(, ]${esc(k)}(?: -> @\\d+)?[,)]`).test(mine[0])) && /which body each sentence was read against/.test(mine[0]),
+      `exit ${r.status}: ${never.join('\n').slice(0, 800)}${String(r.stderr).slice(0, 300)}`);
+    const bodies = lines.find((l) => /^\s+bodies /.test(l)) ?? '';
+    ok('...and the bodies line counts the citations and the functions, the list being one line per function',
+      never.length === 1 && new RegExp(`${keys.length} citations of 1 function UNREAD below, one line per function`).test(bodies), `${never.length} lines; ${bodies}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// That refusal had no way out. The table was recorded on a build nobody has a
+// copy of any more, so every build after it is "another build", no flag
+// deferred the refusal, and nothing in the tree records a re-read: no
+// acceptance, and so no release, could pass on any build again. A citation
+// never recorded is taken into an acceptance on the record instead, as a stale
+// one is: --with-unread-citations, the list written into the fingerprint, and
+// every later report naming each function as owed a re-read - the same body
+// since is never counted as "same as accepted" - until it is cited nowhere.
+group('drift: a citation never recorded is taken into an acceptance only on the record, and every later report names it until it is cited nowhere');
+if (on) try {
+  const mk = ({ base = 100, k = 7 } = {}) => {
+    const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+    const fn = (findex, ops) => ({ findex, type: 2, regs: [1], ops });
+    const functions = [fn(base, [{ op: 'Int', args: [0, 0] }, { op: 'Ret', args: [0] }]), fn(base + 1, [{ op: 'Int', args: [0, 1] }, { op: 'Ret', args: [0] }])];
+    return { version: 6, strings: [], ints: [3, k], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[base, 'x.Unit.guarded'], [base + 1, 'x.Unit.computeDamage']]), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  const A = mk(), B2 = mk({ base: 900, k: 8 }), B3 = mk({ base: 950, k: 9 });
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-taken-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100\n');
+    const table = drift.resolveCitations(A, dir).resolved;                                 // the --accept on A
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100 computeDamage@101\n// computeDamage@101 again\n');
+    const rep = drift.resolveCitations(B2, dir, { known: table }).report;
+    const nr = drift.neverRecordedBodies(drift.unreadCitations(rep), B2);
+    ok('one entry per function never recorded: its body on this build, none before, every citation of it',
+      nr.length === 1 && nr[0].qualified === 'x.Unit.computeDamage' && nr[0].shapeWas === null && nr[0].shapeNow === drift.bodyShape(B2, 901).shape
+        && nr[0].keys.join() === 'computeDamage@101' && nr[0].neverRecorded === true && nr[0].at.length === 2, JSON.stringify(nr));
+    const refused = drift.acceptGate({ report: rep, withStale: true, neverRecorded: nr });
+    ok('the gate refuses it, names it and the flag that takes it in, and calls the list neverRecorded - never `unread`',
+      refused.ok === false && refused.neverRecorded?.join() === 'x.Unit.computeDamage' && !('unread' in refused)
+        && /--with-unread-citations takes it in as it is, on the record/.test(refused.reason), JSON.stringify(refused));
+    // A sentence written on this build's number (OK, never recorded) was read
+    // against the body under it now; one written before the patch was not.
+    // The record cannot tell the two apart, and says only what it knows.
+    writeFileSync(join(dir, 'y.mjs'), '// computeDamage@901 written on this build\n');
+    const onThis = drift.resolveCitations(B2, dir, { known: table }).report.find((c) => c.name === 'computeDamage' && c.cached === 901);
+    const sayOnThis = drift.acceptGate({ report: [], neverRecorded: drift.neverRecordedBodies([onThis], B2) }).reason;
+    rmSync(join(dir, 'y.mjs'));
+    ok('the refusal says what the record knows - it holds no body for it - which is as true of a citation written on this build, never that nothing compared it',
+      onThis?.state === 'OK' && onThis.unrecorded === true && drift.unreadCitations([onThis]).length === 1
+        && /the table holds no body for it, so nothing on the record says which body the sentence was read against/.test(refused.reason) && /the table holds no body for it/.test(sayOnThis)
+        && !/nothing compared/.test(refused.reason + sayOnThis), `${refused.reason}\n${sayOnThis}`);
+    const both = drift.acceptGate({ report: rep, neverRecorded: nr });
+    ok('...and with the stale ones too, both reasons in one refusal, the never-recorded first',
+      both.ok === false && /never recorded by an --accept.*; and \d+ citations? (is|are) stale/.test(both.reason), both.reason);
+    const taken = drift.acceptGate({ report: rep, withStale: true, neverRecorded: nr, withUnread: true });
+    ok('--with-unread-citations takes it in: accepted, and the gate still names it', taken.ok === true && taken.neverRecorded?.join() === 'x.Unit.computeDamage', JSON.stringify(taken));
+    ok('...and defers nothing stale', drift.acceptGate({ report: rep, neverRecorded: nr, withUnread: true }).ok === false);
+    const list = drift.unreadRecord(nr, [], { at: '2026-11-24T00:00:00.000Z' });
+    ok('the acceptance writes it into the fingerprint with the body it was taken in at and the date',
+      JSON.stringify(list) === JSON.stringify([{ qualified: 'x.Unit.computeDamage', keys: ['computeDamage@101'], shape: nr[0].shapeNow, since: '2026-11-24T00:00:00.000Z' }]), JSON.stringify(list));
+    // The acceptance on B2 hashes its body like any other.
+    const fp = { at: '2026-11-24T00:00:00.000Z', citations: drift.resolveCitations(B2, dir, { known: table }).resolved, unreadCitations: list };
+    const rep2 = drift.resolveCitations(B2, dir, { known: fp.citations }).report;
+    const back = drift.acceptedUnread(fp, rep2);
+    ok('read back on that build: recorded now, so never-recorded no more, and still owed - its body the same as the one taken in, never "same as accepted" alone',
+      drift.unreadCitations(rep2).length === 0 && back.length === 1 && back[0].open === true && back[0].body === 'SAME' && back[0].since === fp.at
+        && back[0].keys.join() === 'computeDamage@101', JSON.stringify(back));
+    ok('...and it is no gap: the same build accepted again has nothing to rewrite for it', !drift.fingerprintGaps(fp, fp, { report: rep2 }).includes('unreadCitations'));
+    // The next patch moves it and changes its body; the re-anchor rewrites
+    // the number. Neither reads the sentence.
+    const rep3 = drift.resolveCitations(B3, dir, { known: fp.citations }).report;
+    ok('on the next build its body CHANGED, and it is still owed', drift.acceptedUnread(fp, rep3)[0]?.open === true && drift.acceptedUnread(fp, rep3)[0].body === 'CHANGED',
+      JSON.stringify(drift.acceptedUnread(fp, rep3)));
+    const withCode = drift.acceptedUnread(fp, rep3, B3)[0];
+    ok('...and given the bytecode, says where its function is and the body it has now, as a changed body is described',
+      withCode?.findex === 951 && withCode.shapeNow === drift.bodyShape(B3, 951).shape && withCode.shapeNow !== withCode.shape, JSON.stringify(withCode));
+    drift.applyReanchor(drift.planReanchor(B3, dir, { known: fp.citations }));
+    const rep4 = drift.resolveCitations(B3, dir, { known: fp.citations }).report;
+    const kept = drift.unreadRecord([], drift.acceptedUnread(fp, rep4), { at: '2026-12-01T00:00:00.000Z' });
+    ok('...and after the re-anchor rewrote its number it is still owed, and the next acceptance keeps it with its first date and the citation as written now',
+      kept.length === 1 && kept[0].since === fp.at && kept[0].keys.join() === 'computeDamage@951' && kept[0].shape === nr[0].shapeNow, JSON.stringify(kept));
+    // Cited nowhere any more: GONE, a gap, and dropped.
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@950\n');
+    const rep5 = drift.resolveCitations(B3, dir, { known: fp.citations }).report;
+    const gone = drift.acceptedUnread(fp, rep5);
+    ok('cited nowhere, it is GONE: a gap the next --accept fills by dropping it from the list',
+      gone[0]?.open === false && drift.fingerprintGaps(fp, fp, { report: rep5 }).includes('unreadCitations') && drift.unreadRecord([], gone).length === 0, JSON.stringify(gone));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+// ...and as the command does it, on a copy of the tree whose stored table is
+// this install's own, lacking one citation the source makes and recorded on
+// another boot: the plain --accept is refused and writes nothing, the flag
+// takes it in and writes the list, and every report after names it.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-taken-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const here = buildFingerprint(cdb, { code: readHlb(requireBoot([])), srcDir: citationRoots(dir) });
+    const text = readFileSync(join(dir, 'src', 'sources.mjs'), 'utf8');
+    const records = Object.values(here.citations ?? {});
+    const cited = Object.keys(here.citations ?? {}).find((k) => here.citations[k]?.shape && !here.citations[k].stub && !here.citations[k].anon && text.includes(k)
+      && records.filter((r) => r?.qualified === here.citations[k].qualified).length === 1);
+    const q = here.citations[cited]?.qualified;
+    const stored = { ...here, bootSha: 'a-boot-that-is-not-this-one', citations: Object.fromEntries(Object.entries(here.citations).filter(([k]) => k !== cited)) };
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(stored, null, 1) + '\n');
+    drift.syncAcceptedStamp(dir, stored);
+    const files = () => ['fingerprint.json', 'accepted-build.json'].map((f) => readFileSync(join(dir, 'model', f), 'utf8')).join('\n');
+    const before = files();
+    const update = (...flags) => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', ...flags, '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const refusal = (r) => String(r.stdout).split('\n').find((l) => /^Not accepted:/.test(l)) ?? '';
+    const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const a = update('--accept', '--with-stale-citations');
+    // The never-recorded line of its function, which names the citation as written.
+    const neverLine = new RegExp(`^\\s+UNREAD\\s+${esc(q)} \\((?:[^)]*, )?${esc(cited)}(?: -> @\\d+)?(?:, |\\)): never recorded by an --accept`);
+    const listed = String(a.stdout).split('\n').find((l) => neverLine.test(l)) ?? '';
+    ok(`bench update --accept --with-stale-citations is refused while a citation is never recorded (${cited}), names its function, and writes neither the fingerprint nor the stamp`,
+      !!q && a.status === 1 && refusal(a).includes(q) && /never recorded by an --accept/.test(refusal(a)) && /--with-unread-citations/.test(refusal(a)) && files() === before,
+      `exit ${a.status}: ${refusal(a).slice(0, 400)}${String(a.stderr).slice(0, 300)}`);
+    ok('...and the report and the refusal say what the record knows of it, never that nothing compared it',
+      /the table holds no body for it, so nothing on the record says which body the sentence was read against/.test(listed)
+        && /nothing on the record says which body/.test(refusal(a)) && !/nothing compared/.test(listed + refusal(a)), `${listed}\n${refusal(a)}`);
+    const b = update('--accept', '--with-stale-citations', '--with-unread-citations');
+    const fp = JSON.parse(readFileSync(join(dir, 'model', 'fingerprint.json'), 'utf8'));
+    ok('--with-unread-citations takes it in: accepted, its body hashed, and the fingerprint lists it with the date',
+      b.status === 0 && /^Accepted: /m.test(b.stdout) && /on the record as taken in UNREAD/.test(b.stdout) && fp.bootSha === cdb.meta.bootSha
+        && typeof fp.citations?.[cited]?.shape === 'string' && fp.unreadCitations?.length === 1 && fp.unreadCitations[0].qualified === q && fp.unreadCitations[0].since === fp.at,
+      `exit ${b.status}: ${JSON.stringify(fp.unreadCitations)} ${String(b.stdout).split('\n').filter((l) => /Accepted|UNREAD|Not accepted/.test(l)).join(' | ').slice(0, 500)}${String(b.stderr).slice(0, 300)}`);
+    const c = update();
+    const bodies = String(c.stdout).split('\n').find((l) => /^\s+bodies /.test(l)) ?? '';
+    ok('the next report names it as taken in unread and owed a re-read, and never counts its body as "same as accepted" alone',
+      c.status === 0 && new RegExp(`^\\s+UNREAD\\s+${esc(q)}: taken into the acceptance of ${esc(String(fp.at).slice(0, 10))} unread`, 'm').test(c.stdout)
+        && !String(c.stdout).split('\n').some((l) => neverLine.test(l)) && /the same as the body an acceptance took in unread/.test(bodies),
+      `${bodies}\n${String(c.stdout).split('\n').filter((l) => /UNREAD/.test(l)).join('\n').slice(0, 500)}`);
+    const d = update('--accept', '--with-stale-citations');
+    ok('...and an --accept after it is not refused for it a second time, and keeps it on the list',
+      d.status === 0 && !/Not accepted/.test(d.stdout) && JSON.parse(readFileSync(join(dir, 'model', 'fingerprint.json'), 'utf8')).unreadCitations?.some((x) => x.qualified === q),
+      `exit ${d.status}: ${String(d.stdout).split('\n').filter((l) => /accept|Accepted|Nothing/.test(l)).join(' | ').slice(0, 400)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// Nothing could settle that list: an entry stayed owed for as long as its
+// function was cited, every acceptance carried it with its first date, and a
+// re-read recorded of the function changed nothing. A re-read recorded for
+// the body the function has now settles it - and only that one: a re-read of
+// a body it has since moved on from is about another body, and with no
+// bytecode no body is known.
+group('drift: a function taken in unread is settled by a re-read recorded for the body it has now, and the next acceptance drops it');
+if (on) try {
+  const mk = ({ base = 100, k = 7 } = {}) => {
+    const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+    const fn = (findex, ops) => ({ findex, type: 2, regs: [1], ops });
+    const functions = [fn(base, [{ op: 'Int', args: [0, 0] }, { op: 'Ret', args: [0] }]), fn(base + 1, [{ op: 'Int', args: [0, 1] }, { op: 'Ret', args: [0] }])];
+    return { version: 6, strings: [], ints: [3, k], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[base, 'x.Unit.guarded'], [base + 1, 'x.Unit.computeDamage']]), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  const A = mk(), B2 = mk({ base: 900, k: 8 }), B3 = mk({ base: 950, k: 9 });
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-settle-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100\n');
+    const table = drift.resolveCitations(A, dir).resolved;                                 // the --accept on A
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100 computeDamage@101\n');
+    const nr = drift.neverRecordedBodies(drift.unreadCitations(drift.resolveCitations(B2, dir, { known: table }).report), B2);
+    const fp = { at: '2026-11-24T00:00:00.000Z', citations: drift.resolveCitations(B2, dir, { known: table }).resolved, unreadCitations: drift.unreadRecord(nr, [], { at: '2026-11-24T00:00:00.000Z' }) };
+    const rep2 = drift.resolveCitations(B2, dir, { known: fp.citations }).report;
+    const owed = drift.acceptedUnread(fp, rep2, B2)[0];
+    ok('given the bytecode, an entry is described as a changed body is: where its function is, the body it was taken in at and the one it has now, its citations as written and where they sit',
+      owed?.qualified === 'x.Unit.computeDamage' && owed.findex === 901 && owed.shapeWas === nr[0].shapeNow && owed.shapeNow === drift.bodyShape(B2, 901).shape
+        && owed.opsWas === null && owed.opsNow === drift.bodyShape(B2, 901).ops && owed.keys.join() === 'computeDamage@101' && owed.at.length === 1 && owed.settled === null && owed.open === true, JSON.stringify(owed));
+    // A re-read on the record, as the ledger keeps one.
+    const reread = { qualified: 'x.Unit.computeDamage', shapeWas: owed.shapeWas, shapeNow: owed.shapeNow, at: '2026-11-25T00:00:00.000Z', note: 'read: the constant is the damage factor' };
+    const back = drift.acceptedUnread(fp, rep2, B2, { rereads: [reread] });
+    ok('a re-read recorded for the body it has now settles it: owed nothing, the re-read named', back[0]?.settled === reread && back[0].open === false && back[0].state === 'CITED', JSON.stringify(back));
+    ok('...and on that same build it is a gap - the list names work that was done - so --accept rewrites the fingerprint, and the list it writes drops it',
+      drift.fingerprintGaps(fp, fp, { report: rep2, code: B2, rereads: [reread] }).includes('unreadCitations')
+        && !drift.fingerprintGaps(fp, fp, { report: rep2, code: B2 }).includes('unreadCitations') && drift.unreadRecord([], back).length === 0);
+    ok('without the bytecode no body is known, and nothing settles', drift.acceptedUnread(fp, rep2, null, { rereads: [reread] })[0]?.open === true
+      && !drift.fingerprintGaps(fp, fp, { report: rep2, rereads: [reread] }).includes('unreadCitations'));
+    ok('a re-read of another function settles nothing', drift.acceptedUnread(fp, rep2, B2, { rereads: [{ ...reread, qualified: 'x.Unit.guarded' }] })[0]?.open === true);
+    // The next patch changes the body before the list was rewritten.
+    const rep3 = drift.resolveCitations(B3, dir, { known: fp.citations }).report;
+    const moved = drift.acceptedUnread(fp, rep3, B3, { rereads: [reread] })[0];
+    ok('a re-read of a body the function has since moved on from settles nothing: still owed, its body CHANGED',
+      moved?.open === true && moved.settled === null && moved.body === 'CHANGED' && moved.shapeNow === drift.bodyShape(B3, 951).shape
+        && drift.unreadRecord([], [moved]).length === 1, JSON.stringify(moved));
+    ok('...and one recorded for the body it has on that build does', drift.acceptedUnread(fp, rep3, B3, { rereads: [reread, { ...reread, shapeNow: moved.shapeNow }] })[0]?.open === false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// The list was read back by the function's name alone, and a MISSING citation
+// carries none: when a patch renamed or removed a function taken in unread,
+// the sentence still cited it, and the report said the function was "cited
+// nowhere any more", the gap asked for a rewrite, and the next acceptance
+// dropped the one record that nobody had read it.
+group('drift: a function taken in unread whose name a patch removes or gives to another stays owed while its sentence stands, and is said to be where its name went');
+if (on) try {
+  const mk = ({ base = 100, k = 7, names = ['x.Unit.guarded', 'x.Unit.computeDamage'] } = {}) => {
+    const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+    const fn = (findex, ops) => ({ findex, type: 2, regs: [1], ops });
+    const functions = [fn(base, [{ op: 'Int', args: [0, 0] }, { op: 'Ret', args: [0] }]), fn(base + 1, [{ op: 'Int', args: [0, 1] }, { op: 'Ret', args: [0] }])];
+    return { version: 6, strings: [], ints: [3, k], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[base, names[0]], [base + 1, names[1]]]), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  const A = mk(), B2 = mk({ base: 900, k: 8 });
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-lost-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100\n');
+    const table = drift.resolveCitations(A, dir).resolved;                                 // the --accept on A
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100 computeDamage@101\n');
+    const nr = drift.neverRecordedBodies(drift.unreadCitations(drift.resolveCitations(B2, dir, { known: table }).report), B2);
+    const fp = { at: '2026-11-24T00:00:00.000Z', citations: drift.resolveCitations(B2, dir, { known: table }).resolved, unreadCitations: drift.unreadRecord(nr, [], { at: '2026-11-24T00:00:00.000Z' }) };
+    // The next patch renames it: the citation resolves nowhere.
+    const renamed = mk({ base: 950, k: 9, names: ['x.Unit.guarded', 'x.Unit.computeDamageV2'] });
+    const r3 = drift.resolveCitations(renamed, dir, { known: fp.citations }).report;
+    const lost = drift.acceptedUnread(fp, r3, renamed);
+    ok('premise: on the build that renamed it, the citation is MISSING and names no function', r3.find((c) => c.name === 'computeDamage')?.state === 'MISSING' && !r3.find((c) => c.name === 'computeDamage').qualified);
+    ok('renamed, it is MISSING and still owed, with the citation the list holds and where it sits - no gap, and the next acceptance keeps it',
+      lost.length === 1 && lost[0].state === 'MISSING' && lost[0].open === true && lost[0].keys.join() === 'computeDamage@101' && lost[0].at.length === 1
+        && !drift.fingerprintGaps(fp, fp, { report: r3 }).includes('unreadCitations')
+        && JSON.stringify(drift.unreadRecord([], lost)) === JSON.stringify(fp.unreadCitations), JSON.stringify(lost));
+    // ...or another class takes its name: the citation resolves, to another function.
+    const other = mk({ base: 950, k: 9, names: ['x.Unit.guarded', 'x.Other.computeDamage'] });
+    const r4 = drift.resolveCitations(other, dir, { known: fp.citations }).report;
+    const away = drift.acceptedUnread(fp, r4, other);
+    ok('its name now another function\'s, it is ELSEWHERE - naming that function - and still owed',
+      away[0]?.state === 'ELSEWHERE' && away[0].open === true && away[0].now?.join() === 'x.Other.computeDamage' && away[0].keys.join() === 'computeDamage@101'
+        && !drift.fingerprintGaps(fp, fp, { report: r4 }).includes('unreadCitations') && drift.unreadRecord([], away).length === 1, JSON.stringify(away));
+    // Only a sentence rewritten is GONE.
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@950\n');
+    const gone = drift.acceptedUnread(fp, drift.resolveCitations(renamed, dir, { known: fp.citations }).report, renamed);
+    ok('...and once the sentence is rewritten it is GONE, and only then dropped', gone[0]?.state === 'GONE' && gone[0].open === false && drift.unreadRecord([], gone).length === 0, JSON.stringify(gone));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+// ...and as the command prints it: a copy of the tree whose stored fingerprint
+// is this install's own and lists one function taken in unread, cited in a
+// file of the copy by a name no function of this build has.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-lost-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const key = 'NoSuchClassOnAnyBuild.noSuchMethod@4242';
+    writeFileSync(join(dir, 'src', 'zz-lost-citation.mjs'), `// The formula was read from ${key} (a sandbox citation).\n`);
+    const here = buildFingerprint(cdb, { code: readHlb(requireBoot([])), srcDir: citationRoots(dir) });
+    const at = String(here.at);
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...here, unreadCitations: [{ qualified: 'x.NoSuchClassOnAnyBuild.noSuchMethod', keys: [key], shape: '000000000000', since: at }] }, null, 1) + '\n');
+    const r = spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const lines = String(r.stdout).split('\n').filter((l) => /UNREAD/.test(l));
+    ok('bench update names it as owed, says its name resolves nowhere now and which citation still stands, and never that it is cited nowhere',
+      r.status === 0 && lines.some((l) => /^\s+UNREAD\s+x\.NoSuchClassOnAnyBuild\.noSuchMethod: taken into the acceptance of .* unread \(--with-unread-citations\), and its name resolves nowhere now while the sentence still cites it as NoSuchClassOnAnyBuild\.noSuchMethod@4242 - re-read where it went, at src\/zz-lost-citation\.mjs:1/.test(l))
+        && !lines.some((l) => /cited nowhere any more/.test(l)),
+      `exit ${r.status}: ${lines.join('\n').slice(0, 600)}${String(r.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// The list holds each citation as written at the acceptance, and a
+// --reanchor --write before the next acceptance rewrites its number - and, a
+// second time over a name two functions share, its spelling. Found by the
+// number the list holds and nothing else, a function whose name a later
+// patch then took away was GONE: "cited nowhere any more", and the next
+// --accept dropped it while its sentence still stood.
+group('drift: a function taken in unread stays owed when a re-anchor rewrote its citation after the acceptance and a later patch took its name away');
+if (on) try {
+  const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+  const mk = (fns) => {
+    const functions = fns.map(([findex], i) => ({ findex, type: 2, regs: [1], ops: [{ op: 'Int', args: [0, i] }, { op: 'Ret', args: [0] }] }));
+    return { version: 6, strings: [], ints: [3, 7, 11], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map(fns), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  const THREE = ['x.Unit.guarded', 'x.Unit.computeDamage', 'x.Other.computeDamage'];
+  const build = (base, names = THREE) => mk(names.map((n, i) => [base + i, n]));
+  const TWO = THREE.slice(0, 2);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-reanchored-'));
+  const src = join(dir, 'x.mjs');
+  const text = () => readFileSync(src, 'utf8').trim();
+  const AT = '2026-11-24T00:00:00.000Z';
+  // An --accept --with-unread-citations on `code`: the table, and the list.
+  const acceptOn = (code, known) => {
+    const r = drift.resolveCitations(code, dir, { known });
+    return { at: AT, citations: r.resolved, unreadCitations: drift.unreadRecord(drift.neverRecordedBodies(drift.unreadCitations(r.report), code), [], { at: AT }) };
+  };
+  const reanchor = (code, known) => drift.applyReanchor(drift.planReanchor(code, dir, { known }));
+  try {
+    // Accepted on A; computeDamage cited after it; re-anchored and accepted
+    // on B2 with the function taken in unread; re-anchored on B3, no acceptance.
+    writeFileSync(src, '// guarded@100\n');
+    const tableA = drift.resolveCitations(build(100, TWO), dir).resolved;
+    writeFileSync(src, '// guarded@100 computeDamage@101\n');
+    reanchor(build(900, TWO), tableA);
+    const fp = acceptOn(build(900, TWO), tableA);
+    reanchor(build(950, TWO), fp.citations);
+    ok('premise: the list holds computeDamage@901, and the re-anchor on the next build rewrote it to @951 while the function still had its name',
+      JSON.stringify(fp.unreadCitations.map((d) => [d.qualified, d.keys])) === '[["x.Unit.computeDamage",["computeDamage@901"]]]' && text() === '// guarded@950 computeDamage@951'
+        && drift.acceptedUnread(fp, drift.resolveCitations(build(950, TWO), dir, { known: fp.citations }).report, build(950, TWO))[0]?.state === 'CITED', text());
+    // B4: a patch renames it - still no acceptance.
+    const renamed = build(980, ['x.Unit.guarded', 'x.Unit.computeDamageV2']);
+    const r4 = drift.resolveCitations(renamed, dir, { known: fp.citations }).report;
+    const lost = drift.acceptedUnread(fp, r4, renamed);
+    ok('renamed after the re-anchor, it is MISSING and still owed, under the citation as the re-anchor wrote it - no gap, and the next acceptance keeps it so',
+      lost.length === 1 && lost[0].state === 'MISSING' && lost[0].open === true && lost[0].keys.join() === 'computeDamage@951' && lost[0].at.length === 1 && /x\.mjs:1$/.test(lost[0].at[0])
+        && !drift.fingerprintGaps(fp, fp, { report: r4 }).includes('unreadCitations') && JSON.stringify(drift.unreadRecord([], lost).map((d) => [d.qualified, d.keys, d.since])) === `[["x.Unit.computeDamage",["computeDamage@951"],"${AT}"]]`,
+      JSON.stringify(lost));
+    // ...or another class takes its name.
+    const taken = build(980, ['x.Unit.guarded', 'x.Other.computeDamage']);
+    const away = drift.acceptedUnread(fp, drift.resolveCitations(taken, dir, { known: fp.citations }).report, taken);
+    ok('...and its name given to another class after the re-anchor, it is ELSEWHERE, naming that function, and still owed',
+      away.length === 1 && away[0].state === 'ELSEWHERE' && away[0].open === true && away[0].now?.join() === 'x.Other.computeDamage' && away[0].keys.join() === 'computeDamage@951', JSON.stringify(away));
+
+    // A name two functions share: Other's computeDamage cited and accepted on
+    // A, Unit's cited after it and taken in unread on C2; two re-anchors
+    // since, the second of which qualifies both spellings; then Unit's renamed.
+    writeFileSync(src, '// guarded@100 computeDamage@102\n');
+    const tA = drift.resolveCitations(build(100), dir).resolved;
+    reanchor(build(900), tA);
+    writeFileSync(src, `${text()} computeDamage@901\n`);
+    const fpC = acceptOn(build(900), tA);
+    reanchor(build(950), fpC.citations);
+    reanchor(build(970), fpC.citations);
+    ok('premise: taken in as computeDamage@901, and the second re-anchor gave both citations the spelling that names one function',
+      JSON.stringify(fpC.unreadCitations.map((d) => [d.qualified, d.keys])) === '[["x.Unit.computeDamage",["computeDamage@901"]]]'
+        && text() === '// guarded@970 Other.computeDamage@972 Unit.computeDamage@971', text());
+    const c4 = build(990, ['x.Unit.guarded', 'x.Unit.computeDamageV2', 'x.Other.computeDamage']);
+    const spelled = drift.acceptedUnread(fpC, drift.resolveCitations(c4, dir, { known: fpC.citations }).report, c4);
+    ok('renamed after its spelling was rewritten, it is MISSING and owed under the new spelling - and the citation of the other function is not taken for it',
+      spelled.length === 1 && spelled[0].state === 'MISSING' && spelled[0].open === true && spelled[0].keys.join() === 'Unit.computeDamage@971', JSON.stringify(spelled));
+    // A citation the table recorded as another function's, under the same
+    // spelling, is that function's - never one of the function gone.
+    writeFileSync(src, '// computeDamage@902 computeDamage@951\n');
+    const kept = mk([[950, 'x.Unit.guarded'], [902, 'x.Other.computeDamage'], [951, 'x.Unit.computeDamageV2']]);
+    const mine = drift.acceptedUnread(fpC, drift.resolveCitations(kept, dir, { known: fpC.citations }).report, kept);
+    ok('a citation the table recorded as the other function\'s, spelled the same, is never taken for the one gone: only the one written since is',
+      mine.length === 1 && mine[0].state === 'ELSEWHERE' && mine[0].keys.join() === 'computeDamage@951' && mine[0].now?.join() === 'x.Other.computeDamage', JSON.stringify(mine));
+    // Only a sentence rewritten is GONE.
+    writeFileSync(src, '// guarded@990 Other.computeDamage@992\n');
+    const gone = drift.acceptedUnread(fpC, drift.resolveCitations(c4, dir, { known: fpC.citations }).report, c4);
+    ok('...and once its sentence is rewritten it is GONE, and only then dropped', gone[0]?.state === 'GONE' && gone[0].open === false && drift.unreadRecord([], gone).length === 0, JSON.stringify(gone));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// A sentence rewritten for the function that took the name, under the
+// spelling it had, is the very text a re-anchor writes there, so the entry
+// stays owed (above) - and the report said "the sentence still cites it",
+// false for that rewrite, and named no way out: re-reads settle nothing on
+// a function whose name is gone, and the next --accept carried the entry on
+// under the other function's citation. The entry names the spelling that
+// closes it now, and the report says it.
+group('drift: a function taken in unread whose citation resolves to another function now names the spelling that closes it, and is never said to be still cited');
+if (on) try {
+  const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+  // A body by the function's name, so one that only moved reads SAME.
+  const mk = (fns) => {
+    const functions = fns.map(([findex, nm]) => ({ findex, type: 2, regs: [1], ops: [{ op: 'Int', args: [0, nm.length % 3] }, { op: 'Ret', args: [0] }] }));
+    return { version: 6, strings: [], ints: [3, 7, 11], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map(fns), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-close-'));
+  const src = join(dir, 'x.mjs');
+  const text = () => readFileSync(src, 'utf8').trim();
+  const AT = '2026-11-24T00:00:00.000Z';
+  const acceptOn = (code, known) => {
+    const r = drift.resolveCitations(code, dir, { known });
+    return { at: AT, citations: r.resolved, unreadCitations: drift.unreadRecord(drift.neverRecordedBodies(drift.unreadCitations(r.report), code), [], { at: AT }) };
+  };
+  const reanchor = (code, known) => drift.applyReanchor(drift.planReanchor(code, dir, { known }));
+  const seen = (fp, code, given = code) => drift.acceptedUnread(fp, drift.resolveCitations(code, dir, { known: fp.citations }).report, given);
+  try {
+    // Accepted on A; computeDamage cited after it and taken in unread on B;
+    // the patch to C removes Unit's and adds Fight's, and the owner rewrites
+    // the sentence for Fight's under the bare spelling.
+    writeFileSync(src, '// guarded@100\n');
+    const tableA = drift.resolveCitations(mk([[100, 'x.Unit.guarded']]), dir).resolved;
+    writeFileSync(src, '// guarded@900 computeDamage@901\n');
+    const fp = acceptOn(mk([[900, 'x.Unit.guarded'], [901, 'x.Unit.computeDamage']]), tableA);
+    ok('premise: the list holds computeDamage@901', JSON.stringify(fp.unreadCitations.map((d) => [d.qualified, d.keys])) === '[["x.Unit.computeDamage",["computeDamage@901"]]]', JSON.stringify(fp.unreadCitations));
+    const C = mk([[950, 'x.Unit.guarded'], [960, 'x.Fight.computeDamage']]);
+    writeFileSync(src, '// guarded@950 computeDamage@960\n');
+    const bareC = seen(fp, C);
+    ok('rewritten under the bare spelling for the function that took the name, it stays ELSEWHERE and owed, and names the spelling that names that function alone at its number',
+      bareC.length === 1 && bareC[0].state === 'ELSEWHERE' && bareC[0].open === true && bareC[0].now?.join() === 'x.Fight.computeDamage'
+        && JSON.stringify(bareC[0].close) === '["Fight.computeDamage@960"]', JSON.stringify(bareC));
+    ok('...and without the bytecode, the full name', JSON.stringify(seen(fp, C, null)[0]?.close) === '["x.Fight.computeDamage@960"]', JSON.stringify(seen(fp, C, null)));
+    writeFileSync(src, '// guarded@950 Fight.computeDamage@960\n');
+    const closed = seen(fp, C);
+    ok('...and written under that spelling it is GONE, and dropped', closed[0]?.state === 'GONE' && closed[0].open === false && drift.unreadRecord([], closed).length === 0, JSON.stringify(closed));
+    // With an --accept between: carried under the bare citation, then re-anchored.
+    writeFileSync(src, '// guarded@950 computeDamage@960\n');
+    const fp2 = { at: AT, citations: drift.resolveCitations(C, dir, { known: fp.citations }).resolved, unreadCitations: drift.unreadRecord([], seen(fp, C), { at: AT }) };
+    const D = mk([[970, 'x.Unit.guarded'], [980, 'x.Fight.computeDamage']]);
+    reanchor(D, fp2.citations);
+    const carried = seen(fp2, D);
+    ok('carried by an --accept and re-anchored, it is still ELSEWHERE and owed, and the closing spelling follows the number',
+      JSON.stringify(fp2.unreadCitations.map((d) => [d.qualified, d.keys])) === '[["x.Unit.computeDamage",["computeDamage@960"]]]' && text() === '// guarded@970 computeDamage@980'
+        && carried[0]?.state === 'ELSEWHERE' && carried[0].open === true && JSON.stringify(carried[0].close) === '["Fight.computeDamage@980"]', `${text()} ${JSON.stringify(carried)}`);
+    writeFileSync(src, '// guarded@970 Fight.computeDamage@980\n');
+    const closed2 = seen(fp2, D);
+    ok('...and written under that spelling it is GONE', closed2[0]?.state === 'GONE' && closed2[0].open === false, JSON.stringify(closed2));
+    // Nobody rewrote it: re-anchored before the patch (the spelling kept, the
+    // table holding Unit's record), then moved by the patch-day re-anchor onto
+    // Other's, which holds the name now - a body that reads SAME, no flag.
+    const THREE = ['x.Unit.guarded', 'x.Unit.computeDamage', 'x.Other.computeDamage'];
+    const build = (base) => mk(THREE.map((n, i) => [base + i, n]));
+    writeFileSync(src, '// guarded@100 Other.computeDamage@102\n');
+    const tA = drift.resolveCitations(build(100), dir).resolved;
+    writeFileSync(src, '// guarded@900 Other.computeDamage@902 computeDamage@901\n');
+    const fp3 = acceptOn(build(900), tA);
+    reanchor(build(950), fp3.citations);
+    const E = mk([[980, 'x.Unit.guarded'], [982, 'x.Other.computeDamage']]);
+    reanchor(E, fp3.citations);
+    const moved = seen(fp3, E);
+    ok('re-anchored onto the function that took the name with nobody reading it, it stays ELSEWHERE and owed - a sentence re-anchored and one rewritten are the same text',
+      text() === '// guarded@980 Other.computeDamage@982 computeDamage@982' && moved[0]?.state === 'ELSEWHERE' && moved[0].open === true
+        && JSON.stringify(moved[0].close) === '["Other.computeDamage@982"]' && drift.unreadRecord([], moved).length === 1, `${text()} ${JSON.stringify(moved)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+// ...and as the command prints it: a copy of the tree whose stored fingerprint
+// is this install's own and lists one function taken in unread whose class no
+// build has, cited in a file of the copy by the bare name of a function this
+// build has, at its number.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const code = readHlb(requireBoot([]));
+  const [fi, q] = [...code.fnNames].find(([n, name]) => n >= 1000 && n <= 999999 && /^[A-Za-z_]\w*(\.[A-Za-z_]\w*){2,}$/.test(name) && name.split('.').pop() !== 'fn') ?? [];
+  const m = String(q).split('.').pop();
+  const gone = `x.NoSuchClassOnAnyBuild.${m}`;
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-close-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const file = join(dir, 'src', 'zz-elsewhere-citation.mjs');
+    writeFileSync(file, `// The formula was read from ${m}@${fi} (a sandbox citation).\n`);
+    const here = buildFingerprint(cdb, { code, srcDir: citationRoots(dir) });
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...here, unreadCitations: [{ qualified: gone, keys: [`${m}@${fi}`], shape: '000000000000', since: String(here.at) }] }, null, 1) + '\n');
+    const update = () => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const a = update();
+    const mine = String(a.stdout).split('\n').filter((l) => l.includes(gone));
+    const line = new RegExp(`^\\s+UNREAD\\s+${esc(gone)}: taken into the acceptance of .* unread \\(--with-unread-citations\\), and a citation under a name of it \\(${esc(`${m}@${fi}`)}\\) resolves to another function now \\(${esc(q)}\\) - `
+      + `re-read the sentence at src/zz-elsewhere-citation\\.mjs:1: if it is about ${esc(q)}, write it as (\\S+@${fi}) \\(a spelling that names that function alone\\) and this entry closes; if it is about ${esc(gone)}, rewrite it for where that went$`);
+    const spelled = mine.map((l) => line.exec(l)?.[1]).find(Boolean);
+    ok('premise: a function of this build to cite', fi != null, String(q));
+    ok('bench update names the spelling that closes it, and never says the sentence still cites the function gone',
+      a.status === 0 && !!spelled && !mine.some((l) => /still cites it/.test(l)), `exit ${a.status}: ${mine.join('\n').slice(0, 700)}${String(a.stderr).slice(0, 300)}`);
+    writeFileSync(file, `// The formula was read from ${spelled} (a sandbox citation).\n`);
+    const b = update();
+    const after = String(b.stdout).split('\n').filter((l) => l.includes(gone));
+    ok('...and once the sentence is written so, it is owed nothing: cited nowhere any more, and the next --accept drops it',
+      b.status === 0 && after.length === 1 && /^\s+UNREAD\s+1 function taken in unread is cited nowhere any more \(/.test(after[0]), `exit ${b.status}: ${after.join('\n').slice(0, 700)}${String(b.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// A function taken in unread cited under two spellings, one of which a patch
+// leaves resolving nowhere and the other on the function that took the bare
+// name: the report named both as resolving to that function, and promised
+// that writing the second under the closing spelling closed the entry - which
+// it does not, while the first still stands.
+group('drift: a function taken in unread with one citation resolving nowhere and one resolving to another function is promised to close only once both are rewritten');
+if (on) try {
+  const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+  // A body by the function's name, so one that only moved reads SAME.
+  const mk = (fns) => {
+    const functions = fns.map(([findex, nm]) => ({ findex, type: 2, regs: [1], ops: [{ op: 'Int', args: [0, nm.length % 3] }, { op: 'Ret', args: [0] }] }));
+    return { version: 6, strings: [], ints: [3, 7, 11], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map(fns), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-mixed-'));
+  const src = join(dir, 'x.mjs');
+  const AT = '2026-11-24T00:00:00.000Z';
+  try {
+    writeFileSync(src, '// guarded@100\n');
+    const tableA = drift.resolveCitations(mk([[100, 'x.Unit.guarded']]), dir).resolved;
+    // Cited after the acceptance under two spellings, and taken in unread on B.
+    const B = mk([[900, 'x.Unit.guarded'], [901, 'x.Unit.computeDamage']]);
+    writeFileSync(src, '// guarded@900 Unit.computeDamage@901\n// and computeDamage@901\n');
+    const r = drift.resolveCitations(B, dir, { known: tableA });
+    const fp = { at: AT, citations: r.resolved, unreadCitations: drift.unreadRecord(drift.neverRecordedBodies(drift.unreadCitations(r.report), B), [], { at: AT }) };
+    // C: Unit's removed, Fight's added; the bare citation re-anchored onto it.
+    const C = mk([[950, 'x.Unit.guarded'], [960, 'x.Fight.computeDamage']]);
+    const seen = () => drift.acceptedUnread(fp, drift.resolveCitations(C, dir, { known: fp.citations }).report, C);
+    writeFileSync(src, '// guarded@950 Unit.computeDamage@901\n// and computeDamage@960\n');
+    const a = seen();
+    ok('premise: taken in under both spellings', JSON.stringify(fp.unreadCitations.map((d) => [d.qualified, d.keys])) === '[["x.Unit.computeDamage",["Unit.computeDamage@901","computeDamage@901"]]]', JSON.stringify(fp.unreadCitations));
+    ok('ELSEWHERE, owed, with the closing spelling of the one that resolves to another function, and the one that resolves nowhere named apart',
+      a.length === 1 && a[0].state === 'ELSEWHERE' && a[0].open === true && JSON.stringify(a[0].close) === '["Fight.computeDamage@960"]'
+        && JSON.stringify(a[0].missing) === '["Unit.computeDamage@901"]' && a[0].keys.join() === 'Unit.computeDamage@901,computeDamage@960', JSON.stringify(a));
+    writeFileSync(src, '// guarded@950 Unit.computeDamage@901\n// and Fight.computeDamage@960\n');
+    const b = seen();
+    ok('...written under the closing spelling alone, it is still owed: MISSING under the other',
+      b[0]?.state === 'MISSING' && b[0].open === true && b[0].keys.join() === 'Unit.computeDamage@901', JSON.stringify(b));
+    writeFileSync(src, '// guarded@950 and Fight.computeDamage@960\n');
+    const c = seen();
+    ok('...and only once that one is rewritten too is it GONE', c[0]?.state === 'GONE' && c[0].open === false, JSON.stringify(c));
+    // Every citation of it on another function: nothing resolves nowhere.
+    writeFileSync(src, '// guarded@950 computeDamage@960\n');
+    const d = seen();
+    ok('...while an entry whose every citation resolves to another function names none as resolving nowhere', d[0]?.state === 'ELSEWHERE' && JSON.stringify(d[0].missing) === '[]', JSON.stringify(d));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+// ...and as the command prints it: a copy of the tree whose stored fingerprint
+// is this install's own and lists one function taken in unread whose class no
+// build has, cited in a file of the copy by the bare name of a function this
+// build has, at its number, and by its own full name.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const code = readHlb(requireBoot([]));
+  const [fi, q] = [...code.fnNames].find(([n, name]) => n >= 1000 && n <= 999999 && /^[A-Za-z_]\w*(\.[A-Za-z_]\w*){2,}$/.test(name) && name.split('.').pop() !== 'fn') ?? [];
+  const m = String(q).split('.').pop();
+  const gone = `x.NoSuchClassOnAnyBuild.${m}`;
+  const own = `NoSuchClassOnAnyBuild.${m}@${fi}`;
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-mixed-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const file = join(dir, 'src', 'zz-mixed-citation.mjs');
+    writeFileSync(file, `// The formula was read from ${m}@${fi} (a sandbox citation),\n// and so was ${own}.\n`);
+    const here = buildFingerprint(cdb, { code, srcDir: citationRoots(dir) });
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...here, unreadCitations: [{ qualified: gone, keys: [`${m}@${fi}`, own], shape: '000000000000', since: String(here.at) }] }, null, 1) + '\n');
+    const update = () => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const a = update();
+    const mine = String(a.stdout).split('\n').filter((l) => l.includes(gone));
+    const line = new RegExp(`^\\s+UNREAD\\s+${esc(gone)}: taken into the acceptance of .* unread \\(--with-unread-citations\\), and a citation under a name of it \\(${esc(`${m}@${fi}`)}\\) resolves to another function now \\(${esc(q)}\\), `
+      + `and another \\(${esc(own)}\\) resolves nowhere now - re-read the sentence at src/zz-mixed-citation\\.mjs:(?:1, src/zz-mixed-citation\\.mjs:2|2, src/zz-mixed-citation\\.mjs:1): if it is about ${esc(q)}, write it as (\\S+@${fi}) \\(a spelling that names that function alone\\), `
+      + `and this entry closes once ${esc(own)} is rewritten too, for where ${esc(gone)} went; if it is about ${esc(gone)}, rewrite it for where that went$`);
+    const spelled = mine.map((l) => line.exec(l)?.[1]).find(Boolean);
+    ok('premise: a function of this build to cite', fi != null, String(q));
+    ok('bench update names the citation that resolves nowhere apart, and promises the entry closes only once it is rewritten too',
+      a.status === 0 && !!spelled && !mine.some((l) => /alone\) and this entry closes/.test(l)), `exit ${a.status}: ${mine.join('\n').slice(0, 900)}${String(a.stderr).slice(0, 300)}`);
+    writeFileSync(file, `// The formula was read from ${spelled} (a sandbox citation).\n`);
+    const b = update();
+    const after = String(b.stdout).split('\n').filter((l) => l.includes(gone));
+    ok('...and once both are rewritten so, it is owed nothing: cited nowhere any more',
+      b.status === 0 && after.length === 1 && /^\s+UNREAD\s+1 function taken in unread is cited nowhere any more \(/.test(after[0]), `exit ${b.status}: ${after.join('\n').slice(0, 700)}${String(b.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// A --reanchor --write between the acceptance and the patch leaves a bare
+// citation the table holds no record of. A patch that then takes the
+// function's name away while the bare name sits on other functions had the
+// patch-day re-anchor place it on a neighbour by the shift, under the
+// spelling that names that one alone - the very text that closes the entry.
+// The entry went GONE ("cited nowhere any more") and the next --accept
+// dropped it: an owed re-read gone by a mechanical rewrite of a sentence
+// nobody re-read. Such a citation is now a person's to place.
+group('drift: a re-anchor never rewrites a citation of a function taken in unread that resolves to another function now - a person is asked, and the entry stays owed');
+if (on) try {
+  const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+  // A body by the function's name, so one that only moved reads SAME.
+  const mk = (fns) => {
+    const functions = fns.map(([findex, nm]) => ({ findex, type: 2, regs: [1], ops: [{ op: 'Int', args: [0, nm.length % 3] }, { op: 'Ret', args: [0] }] }));
+    return { version: 6, strings: [], ints: [3, 7, 11], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map(fns), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-reanchor-elsewhere-'));
+  const src = join(dir, 'x.mjs');
+  const text = () => readFileSync(src, 'utf8').trim();
+  const AT = '2026-11-24T00:00:00.000Z';
+  const acceptOn = (code, known) => {
+    const r = drift.resolveCitations(code, dir, { known });
+    return { at: AT, citations: r.resolved, unreadCitations: drift.unreadRecord(drift.neverRecordedBodies(drift.unreadCitations(r.report), code), [], { at: AT }) };
+  };
+  // As `bench update --reanchor` plans: the open entries on this build, then the plan.
+  const plan = (code, fp) => {
+    const known = fp.citations ?? fp;
+    const open = fp.unreadCitations ? drift.acceptedUnread(fp, drift.resolveCitations(code, dir, { known }).report, code).filter((d) => d.open) : [];
+    return drift.planReanchor(code, dir, { known, unread: new Map(open.map((d) => [d.qualified, d.since])), taken: open });
+  };
+  const seen = (fp, code) => drift.acceptedUnread(fp, drift.resolveCitations(code, dir, { known: fp.citations }).report, code);
+  const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const asked = (p, key, rest) => new RegExp(`^taken in unread by the acceptance of 2026-11-24, and its function x\\.Unit\\.computeDamage ${rest}: this citation lands on ${esc('x.Zed.computeDamage@1002')} - re-read the sentence and write it for the function it is about$`)
+    .test(p.manual.find((m) => m.key === key)?.why ?? '') && !p.edits.some((e) => e.from === key);
+  // Taken in on B2 (computeDamage cited after the acceptance on A), re-anchored
+  // on B3 with no acceptance there, and the patch to B4 takes `to` as the
+  // functions of that name.
+  const chain = (withZed, b4) => {
+    writeFileSync(src, withZed ? '// guarded@100 Zed.computeDamage@105\n' : '// guarded@100\n');
+    const three = (base) => mk([[base, 'x.Unit.guarded'], [base + 1, 'x.Unit.computeDamage'], ...(withZed ? [[base + 5, 'x.Zed.computeDamage']] : [])]);
+    const tableA = drift.resolveCitations(three(100), dir).resolved;
+    drift.applyReanchor(plan(three(900), tableA));
+    writeFileSync(src, `${text()}\n// computeDamage@901\n`);
+    const fp = acceptOn(three(900), tableA);
+    const p3 = plan(three(950), fp);
+    drift.applyReanchor(p3);
+    const B4 = mk([[1000, 'x.Unit.guarded'], ...b4]);
+    return { fp, p3, B4, before: seen(fp, B4), p4: plan(B4, fp) };
+  };
+  try {
+    // The bare name on two functions on B3 and on B4; Unit's removed on B4.
+    const v0 = chain(true, [[1002, 'x.Zed.computeDamage'], [1300, 'x.Other.computeDamage']]);
+    ok('premise: taken in as computeDamage@901; on B3 it is still cited by its name, and the re-anchor there rewrites its number, saying it was taken in unread',
+      JSON.stringify(v0.fp.unreadCitations.map((d) => [d.qualified, d.keys])) === '[["x.Unit.computeDamage",["computeDamage@901"]]]'
+        && v0.p3.edits.some((e) => e.from === 'computeDamage@901' && e.to === 'computeDamage@951' && e.takenUnread?.since === AT) && !v0.p3.manual.length,
+      JSON.stringify(v0.p3));
+    ok('premise: on B4 the bare citation resolves to the neighbour by the shift, and the entry is ELSEWHERE, owed, closed by that neighbour\'s spelling',
+      text() === '// guarded@950 Zed.computeDamage@955\n// computeDamage@951' && v0.before[0]?.state === 'ELSEWHERE' && v0.before[0].open === true
+        && JSON.stringify(v0.before[0].close) === '["Zed.computeDamage@1002"]', `${text()} ${JSON.stringify(v0.before)}`);
+    ok('the patch-day re-anchor never rewrites it: a person is asked, told it was taken in unread, that its function has no such name, and where the citation lands',
+      asked(v0.p4, 'computeDamage@951', 'has no such name on this build') && v0.p4.edits.some((e) => e.from === 'Zed.computeDamage@955' && e.to === 'Zed.computeDamage@1002'),
+      JSON.stringify(v0.p4.manual));
+    drift.applyReanchor(v0.p4);
+    const rep0 = drift.resolveCitations(v0.B4, dir, { known: v0.fp.citations }).report;
+    const after0 = drift.acceptedUnread(v0.fp, rep0, v0.B4);
+    ok('...so after --write the sentence is as it was, the entry is still ELSEWHERE and owed, the next acceptance carries it, and the stale citation holds --accept',
+      text() === '// guarded@1000 Zed.computeDamage@1002\n// computeDamage@951' && after0[0]?.state === 'ELSEWHERE' && after0[0].open === true
+        && JSON.stringify(drift.unreadRecord([], after0).map((d) => [d.qualified, d.keys, d.since])) === `[["x.Unit.computeDamage",["computeDamage@951"],"${AT}"]]`
+        && drift.staleCitations(rep0).some((x) => x.key === 'computeDamage@951') && drift.acceptGate({ report: rep0, neverRecorded: [] }).ok === false,
+      `${text()} ${JSON.stringify(after0)}`);
+    // One function of that name on B3, two on B4.
+    const v2 = chain(false, [[1002, 'x.Zed.computeDamage'], [1300, 'x.Other.computeDamage']]);
+    ok('...and the same where the bare name named one function when it was re-anchored and two after the patch',
+      v2.before[0]?.state === 'ELSEWHERE' && asked(v2.p4, 'computeDamage@951', 'has no such name on this build'), `${JSON.stringify(v2.before)} ${JSON.stringify(v2.p4.manual)}`);
+    drift.applyReanchor(v2.p4);
+    const after2 = seen(v2.fp, v2.B4);
+    ok('...where it is still owed after --write', text() === '// guarded@1000\n// computeDamage@951' && after2[0]?.state === 'ELSEWHERE' && after2[0].open === true, `${text()} ${JSON.stringify(after2)}`);
+    // Unit's keeps its name, far from where the shift puts the bare one.
+    const v5 = chain(true, [[1002, 'x.Zed.computeDamage'], [1400, 'x.Unit.computeDamage']]);
+    ok('...and where its function keeps its name but no citation resolves to it, the person is told where it is',
+      v5.before[0]?.state === 'ELSEWHERE' && asked(v5.p4, 'computeDamage@951', 'is @1400 on this build, and no citation resolves to it'), `${JSON.stringify(v5.before)} ${JSON.stringify(v5.p4.manual)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+// ...and as the command plans and writes it: a copy of the tree whose stored
+// fingerprint is this install's own and lists one function taken in unread
+// whose class no build has, cited in a file of the copy under the name of a
+// function this build has, at a number it does not have.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const code = readHlb(requireBoot([]));
+  const [fi, q] = [...code.fnNames].find(([n, name]) => n >= 1000 && n <= 999999 && /^[A-Za-z_]\w*(\.[A-Za-z_]\w*){2,}$/.test(name) && name.split('.').pop() !== 'fn') ?? [];
+  const gone = `x.NoSuchClassOnAnyBuild.${String(q).split('.').pop()}`;
+  const key = `${q}@${fi + 1}`;
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-reanchor-elsewhere-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const file = join(dir, 'src', 'zz-elsewhere-citation.mjs');
+    const sentence = `// The formula was read from ${key} (a sandbox citation).\n`;
+    writeFileSync(file, sentence);
+    const here = buildFingerprint(cdb, { code, srcDir: citationRoots(dir) });
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...here, unreadCitations: [{ qualified: gone, keys: [key], shape: '000000000000', since: String(here.at) }] }, null, 1) + '\n');
+    const update = (...more) => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game, ...more],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const a = update('--reanchor', '--write', '--only', 'zz-elsewhere-citation');
+    const lines = String(a.stdout).split('\n');
+    const i = lines.findIndex((l) => new RegExp(`^\\s+MOVED\\s+${esc(key)}\\s+src/zz-elsewhere-citation\\.mjs:1\\b`).test(l));
+    ok('premise: a function of this build to cite', fi != null, String(q));
+    ok('bench update --reanchor --write asks a person, saying it was taken in unread, that its function has no such name, and where the citation lands - and writes nothing there',
+      a.status === 0 && i >= 0 && new RegExp(`^\\s+taken in unread by the acceptance of ${esc(String(here.at).slice(0, 10))}, and its function ${esc(gone)} has no such name on this build: this citation lands on ${esc(`${q}@${fi}`)} - re-read the sentence and write it for the function it is about$`).test(lines[i + 1] ?? '')
+        && !lines.some((l) => l.includes(`${key} -> `)) && readFileSync(file, 'utf8') === sentence,
+      `exit ${a.status}: ${lines.filter((l) => l.includes(key) || /taken in unread/.test(l)).join('\n').slice(0, 700)}${String(a.stderr).slice(0, 300)}`);
+    const b = update();
+    const mine = String(b.stdout).split('\n').filter((l) => l.includes(gone));
+    ok('...so the next bench update still names it, owed, and never says it is cited nowhere',
+      b.status === 0 && mine.some((l) => new RegExp(`^\\s+UNREAD\\s+${esc(gone)}: taken into the acceptance of .*\\(${esc(key)}\\) resolves to another function now \\(${esc(q)}\\)`).test(l))
+        && !mine.some((l) => /cited nowhere/.test(l)), `exit ${b.status}: ${mine.join('\n').slice(0, 700)}${String(b.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// Only `bench update` knew of the list. A re-anchor of one of its citations
+// on a body that reads SAME was an edit like any other, and the stamp - all a
+// download carries of the acceptance - said nothing of it, so a released copy
+// could not say its model was accepted with formulas owed a re-read.
+group('drift: a re-anchor of a function taken in unread says so, and the stamp counts the list so a copy without the fingerprint can say it');
+if (on) try {
+  const mk = ({ base = 100, k = 7 } = {}) => {
+    const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+    const fn = (findex, ops) => ({ findex, type: 2, regs: [1], ops });
+    const functions = [fn(base, [{ op: 'Int', args: [0, 0] }, { op: 'Ret', args: [0] }]), fn(base + 1, [{ op: 'Int', args: [0, 1] }, { op: 'Ret', args: [0] }])];
+    return { version: 6, strings: [], ints: [3, k], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[base, 'x.Unit.guarded'], [base + 1, 'x.Unit.computeDamage']]), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  // The next patch moves both functions and leaves their bodies as they were.
+  const A = mk(), B2 = mk({ base: 900, k: 8 }), B3 = mk({ base: 950, k: 8 });
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-reanchor-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100\n');
+    const table = drift.resolveCitations(A, dir).resolved;                                 // the --accept on A
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100 computeDamage@101\n');
+    const nr = drift.neverRecordedBodies(drift.unreadCitations(drift.resolveCitations(B2, dir, { known: table }).report), B2);
+    const fp = { at: '2026-11-24T00:00:00.000Z', cdbSha: 'c', bootSha: 'b', citations: drift.resolveCitations(B2, dir, { known: table }).resolved, unreadCitations: drift.unreadRecord(nr, [], { at: '2026-11-24T00:00:00.000Z' }) };
+    const rep3 = drift.resolveCitations(B3, dir, { known: fp.citations }).report;
+    const open = new Map(drift.acceptedUnread(fp, rep3, B3).filter((d) => d.open).map((d) => [d.qualified, d.since]));
+    const plain = drift.planReanchor(B3, dir, { known: fp.citations });
+    ok('premise: both move with the same body, and nothing else flags either edit', plain.edits.length === 2 && plain.edits.every((e) => e.body === 'SAME' && !e.unrecorded && !e.takenUnread), JSON.stringify(plain.edits));
+    const plan = drift.planReanchor(B3, dir, { known: fp.citations, unread: open });
+    const ed = (from) => plan.edits.find((e) => e.from === from);
+    ok('the edit of the function taken in unread says so, with the date it was taken in; the other does not',
+      ed('computeDamage@101')?.takenUnread?.since === fp.at && ed('computeDamage@101').to === 'computeDamage@951' && ed('guarded@100') && !ed('guarded@100').takenUnread, JSON.stringify(plan.edits));
+    ok('the stamp counts the functions on the list, and says nothing where the list is empty',
+      drift.acceptedStampOf(fp).owed?.reread === 1 && !('owed' in drift.acceptedStampOf({ ...fp, unreadCitations: undefined })) && !('owed' in drift.acceptedStampOf({ ...fp, unreadCitations: [] })));
+    const tmp = mkdtempSync(join(tmpdir(), 'bench-unread-stamp-'));
+    try {
+      drift.syncAcceptedStamp(tmp, fp);
+      ok('...and the accepted build, read from the stamp alone, carries the count', acceptedBuild(tmp, { cdbSha: 'c', bootSha: 'b' })?.owed?.reread === 1);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+// ...and as the command prints them: on a copy of the tree whose stored
+// fingerprint is this install's own and lists one function taken in unread,
+// which a file of the copy cites at a number it does not have; and the same
+// copy with the stamp alone, as a download carries it.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-reanchor-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const code = readHlb(requireBoot([]));
+    const first = buildFingerprint(cdb, { code, srcDir: citationRoots(dir) });
+    // A function the table holds a plain body of, cited by its full name.
+    const rec = Object.entries(first.citations ?? {}).find(([k, r]) => r?.qualified && r.shape && !r.stub && !r.anon && k.startsWith(`${r.qualified}@`))?.[1];
+    const q = rec?.qualified;
+    const k0 = `${q}@${rec?.findex}`, wrong = `${q}@${rec?.findex + 1}`;
+    writeFileSync(join(dir, 'src', 'zz-moved-citation.mjs'), `// Read from ${wrong} (a sandbox citation at a number it does not have).\n`);
+    const here = buildFingerprint(cdb, { code, srcDir: citationRoots(dir) });
+    const stored = { ...here, unreadCitations: [{ qualified: q, keys: Object.keys(here.citations).filter((k) => here.citations[k]?.qualified === q), shape: rec?.shape ?? null, since: String(here.at) }] };
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(stored, null, 1) + '\n');
+    drift.syncAcceptedStamp(dir, stored);
+    const run = (...flags) => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', ...flags, '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const a = run('--reanchor');
+    const edit = String(a.stdout).split('\n').find((l) => l.includes(`${wrong} -> ${k0}`)) ?? '';
+    ok(`bench update --reanchor flags the edit of the function taken in unread (${wrong} -> @${rec?.findex}), on a body that reads SAME`,
+      !!q && a.status === 0 && /BODY TAKEN IN UNREAD - the acceptance of \d{4}-\d\d-\d\d took it in unread \(--with-unread-citations\), and no re-read is on the record since/.test(edit)
+        && !/BODY CHANGED|BODY NEVER RECORDED/.test(edit),
+      `exit ${a.status}: ${edit || String(a.stdout).split('\n').filter((l) => /RE-ANCHOR|->/.test(l)).slice(0, 6).join('\n')}${String(a.stderr).slice(0, 300)}`);
+    rmSync(join(dir, 'model', 'fingerprint.json'));
+    const b = run();
+    ok('...and a copy that carries the stamp alone says its acceptance took that function in unread and that it is owed a re-read',
+      b.status === 0 && /This copy carries no model\/fingerprint\.json/.test(b.stdout)
+        && /That acceptance took 1 cited function in unread \(--with-unread-citations\): nothing on the record says which body its sentence was read against, and the model's account of it is owed a re-read/.test(b.stdout),
+      `exit ${b.status}: ${String(b.stdout).slice(0, 600)}${String(b.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: citations as they are written ------------------------------------
 // The scanner only knew `name@N`. Twenty-odd living citations were spelled
 // some other way and were never checked; three of the four "the cited
@@ -21409,6 +22326,52 @@ if (on) try {
   ok('bench update --accept --against is refused by the command, with nothing written',
     run.status === 1 && /Not accepted/.test(run.stdout) && (existsSync(fpPath) ? readFileSync(fpPath, 'utf8') : null) === was,
     `exit ${run.status}: ${String(run.stdout).slice(0, 200)}`);
+} catch (e) { crashed(e); }
+
+// An unreadable bytecode was refused and unreadable level files were not: on
+// an install whose level archives the reader cannot open, --accept wrote a
+// record of nothing over the accepted build's, the stamp lost the level
+// files' hash, and once the reader was fixed the next report diffed nothing
+// against nothing - a Heroic that opened in between was never listed, and the
+// release gate stopped comparing level files.
+group('drift: --accept is refused while this install\'s level files cannot be read and the accepted build\'s were');
+if (on) try {
+  const rec = buildFingerprint(cdb).prefabs;
+  const lost = { read: false, why: 'res.levels.pak could not be opened (not a PAK archive)' };
+  const g = (was, now) => drift.acceptGate({ report: [], levels: { was, now } });
+  ok('the gate refuses, and says why and what it would lose',
+    g(rec, lost).ok === false && g(rec, lost).reason.includes('level files cannot be read (res.levels.pak could not be opened (not a PAK archive))')
+      && /accepting would replace their record with none/.test(g(rec, lost).reason), g(rec, lost).reason);
+  ok('...and only then: a record never made, one never read, or one read on both sides is no reason',
+    g(null, lost).ok === true && g({ read: false, why: 'x' }, lost).ok === true && g(rec, rec).ok === true && drift.acceptGate({ report: [] }).ok === true);
+  // The command, on a copy of this install whose level archives are not
+  // archives: the stored fingerprint is this install's own, read.
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-accept-unread-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const inst = join(parent, 'install');
+    mkdirSync(inst);
+    for (const f of ['Farever.exe', 'hlboot.dat', 'res.light.pak']) cpSync(join(cdb.meta.game, f), join(inst, f));
+    for (const f of ['res.pak', 'res.map.pak', 'res.levels.pak']) writeFileSync(join(inst, f), 'not a PAK archive\n');
+    const here = buildFingerprint(cdb);
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(here, null, 1) + '\n');
+    drift.syncAcceptedStamp(dir, here);
+    const before = readFileSync(join(dir, 'model', 'fingerprint.json'), 'utf8');
+    const stampBefore = readFileSync(join(dir, 'model', 'accepted-build.json'), 'utf8');
+    const a = spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--accept', '--with-stale-citations', '--game', inst],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_DIR: inst } });
+    ok('bench update --accept on such an install is refused with that reason, and writes neither the fingerprint nor the stamp',
+      a.status === 1 && /Not accepted: this install's level files cannot be read/.test(a.stdout)
+        && readFileSync(join(dir, 'model', 'fingerprint.json'), 'utf8') === before && readFileSync(join(dir, 'model', 'accepted-build.json'), 'utf8') === stampBefore
+        && /"levelsSha"/.test(stampBefore),
+      `exit ${a.status}: ${String(a.stdout).split('\n').filter((l) => /levels|Not accepted|Accepted/.test(l)).join(' | ')}${String(a.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
 } catch (e) { crashed(e); }
 
 // --- drift: the work list routes by what a row IS -----------------------------
@@ -22079,14 +23042,18 @@ if (on) try {
     for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
     mkdirSync(join(dir, 'model'), { recursive: true });
     const { prefabs: _committed, ...committed } = JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8'));
-    const now = buildFingerprint(cdb).prefabs;
+    // The stored side is this install's own fingerprint, so that the level
+    // files are all that differs: the committed one is the accepted build's,
+    // and on any other install its header reads "cdb CHANGED, boot CHANGED"
+    // and its schema items push the work item past the lines the list prints.
+    const { prefabs: now, ...here } = buildFingerprint(cdb);
     const heroic = Object.keys(now.gates).find((k) => k.endsWith(' heroicReleaseStatus') && releaseStatusOpens(now.gates[k]) === true);
     const row = heroic.slice(0, heroic.lastIndexOf(' '));
     const shut = /^5:(.*)$/.exec(now.statusEnum[`${row.split(':')[0]}@props.heroicReleaseStatus`])[1].split(',').find((x) => releaseStatusOpens(x) === false);
     const store = (fpObj) => writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(fpObj, null, 1) + '\n');
     const update = (argv) => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game, ...argv],
       { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
-    store({ ...committed, prefabs: { ...now, gates: { ...now.gates, [heroic]: shut } } });
+    store({ ...here, prefabs: { ...now, gates: { ...now.gates, [heroic]: shut } } });
     const a = update([]);
     ok('bench update prints a Heroic that moved in the level files alone: the header, the levels line, the dungeon by its game name, the work item among the model re-reads',
       a.status === 0 && /DRIFT since .*cdb same, boot same, level files CHANGED/.test(a.stdout)
@@ -22104,6 +23071,440 @@ if (on) try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
+} catch (e) { crashed(e); }
+
+// A Heroic declared shut where none was declared read "nothing the search
+// offers changes: shut before and after" - while the reader withholds what
+// that boss drops on Heroic alone in one state and offers it, not judged, in
+// the other (sources.mjs heroicOf: known false with no dungeon declaring one).
+// And the old side was judged on the NEW side's links of a boss to its
+// dungeons, so a dungeon renamed read as a Heroic declared where none was.
+// Each side's record now keeps its own links (prefabRecord `heroic`).
+group('drift: a Heroic declared, dropped or renamed in the level files is judged by each side\'s own links of a boss to its dungeons, as the reader judges it');
+if (on) try {
+  const { readPrefabRows, readCodeLiterals, releaseStatusOpens, buildSources } = await import('../src/sources.mjs');
+  const fp = buildFingerprint(cdb);
+  const rec = fp.prefabs;
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const casesOf = (sheet, c) => /^5:(.*)$/.exec(rec.statusEnum[`${sheet}@props.${c}`] ?? '')?.[1].split(',') ?? null;
+  // An open Heroic whose boss stands in that dungeon alone (so its Heroic is
+  // that row's), and a shut case.
+  const alone = (rb) => Object.keys(rec.heroic ?? {}).filter((u) => rec.heroic[u].length === 1 && rec.heroic[u][0] === rb);
+  const heroic = Object.keys(rec.gates).find((k) => k.endsWith(' heroicReleaseStatus') && releaseStatusOpens(rec.gates[k]) === true
+    && alone(k.slice(0, k.lastIndexOf(' ')).split(' @ ')[0]).length > 0);
+  const row = heroic.slice(0, heroic.lastIndexOf(' '));
+  const rowBase = row.split(' @ ')[0];
+  const shutCase = casesOf(row.split(':')[0], 'heroicReleaseStatus').find((x) => releaseStatusOpens(x) === false);
+  const boss = alone(rowBase)[0];
+  ok(`the record links each unit the reader gates by a Heroic to the dungeons heroicOf places it in (${Object.keys(rec.heroic ?? {}).length} units)`,
+    !!rec.heroic && !!boss && Object.entries(rec.heroic).every(([u, rows]) => JSON.stringify(rows)
+      === JSON.stringify([...new Set((buildSources(cdb).heroicOf(u).levels ?? []).map((l) => `activity:${l.activity ?? '(unnamed)'}`))].sort())),
+    JSON.stringify({ heroic, boss, links: rec.heroic?.[boss] }));
+
+  // The reader first, so that what follows is held to it and not to drift.mjs:
+  // the boss's dungeon declaring no Heroic, and declaring a shut one - on the
+  // cached rows of this very dungeon, put back after.
+  const game = cdb.meta.game;
+  const named = readCodeLiterals(game, { lootTable: new Set(cdb.byId('lootTable').keys()), item: new Set(cdb.byId('item').keys()) }).paks;
+  const dungeonRows = readPrefabRows(game, { named }).rows.filter((r) => r.sheet === 'activity' && `activity:${r.row.id}` === rowBase && 'heroicReleaseStatus' in (r.row.props ?? {}));
+  const heroicDrops = (() => {
+    const out = new Set(), seen = new Set(), lt = cdb.byId('lootTable');
+    const walk = (id) => { if (!id || seen.has(id)) return; seen.add(id); for (const l of lt.get(id)?.loot ?? []) { if (l.item) out.add(l.item); walk(l.lootTable); } };
+    walk(cdb.byId('unit').get(boss)?.props?.heroicLootTable);
+    return [...out];
+  })();
+  const enumOf = (() => {
+    const col = cdb.sheets.get('activity@props').columns.find((x) => x.name === 'heroicReleaseStatus');
+    const at = col.structRef ? col.structRef.lastIndexOf('@') : -1;
+    return at < 0 ? cdb.enumValues('activity@props', 'heroicReleaseStatus') : cdb.enumValues(col.structRef.slice(0, at), col.structRef.slice(at + 1));
+  })();
+  const readAs = (v) => {
+    const kept = dungeonRows.map((r) => r.row.props.heroicReleaseStatus);
+    try {
+      for (const r of dungeonRows) { if (v === undefined) delete r.row.props.heroicReleaseStatus; else r.row.props.heroicReleaseStatus = v; }
+      const s = buildSources(new Cdb(cdb.raw, { game, cdbSha: null, bootSha: null }));
+      const h = s.heroicOf(boss);
+      return { known: h.known, open: h.open, withheld: heroicDrops.filter((it) => s.release(it).state === 'unreleased').length };
+    } finally {
+      dungeonRows.forEach((r, i) => { r.row.props.heroicReleaseStatus = kept[i]; });
+    }
+  };
+  const asNone = dungeonRows.length ? readAs(undefined) : null;
+  const asShut = dungeonRows.length ? readAs(enumOf.indexOf(shutCase)) : null;
+  ok(`the reader: a dungeon that declares no Heroic leaves what its boss drops there not judged; declared ${shutCase}, what only that boss drops is withheld`,
+    heroicDrops.length > 0 && asNone?.known === false && asNone.withheld === 0 && asShut?.known === true && asShut.open === false && asShut.withheld > 0,
+    JSON.stringify({ boss, rows: dungeonRows.length, drops: heroicDrops.length, asNone, asShut }));
+
+  // ...so the record of a build where the dungeon declared none - no gate,
+  // and no link of the boss to it - and one where it declares a shut Heroic.
+  const shut = clone(fp);
+  shut.prefabs.gates[heroic] = shutCase;
+  const undeclared = clone(fp);
+  delete undeclared.prefabs.gates[heroic];
+  for (const u of Object.keys(undeclared.prefabs.heroic)) undeclared.prefabs.heroic[u] = undeclared.prefabs.heroic[u].filter((r) => r !== rowBase);
+  const appeared = workList(diffFingerprints(undeclared, shut), cdb, {}).find((x) => x.kind === 'prefab-gate-added' && x.id === heroic);
+  const vanished = workList(diffFingerprints(shut, undeclared), cdb, {}).find((x) => x.kind === 'prefab-gate-removed' && x.id === heroic);
+  const bossName = cdb.byId('unit').get(boss)?.texts?.name ?? boss;
+  ok('a shut Heroic declared where none was says the search changes, and that its boss\'s drops are withheld now',
+    new RegExp(`what the search offers changes( for some of its bosses only)?: .*${bossName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: shut - what it drops on Heroic alone is withheld now`).test(appeared?.why ?? '')
+      && !/nothing the search offers changes/.test(appeared.why), appeared?.why);
+  ok('...and one no longer declared names the boss it held, and says what it withheld is offered again',
+    /what the search offers changes( for some of its bosses only)?: .*withheld, and is offered again/.test(vanished?.why ?? '') && vanished.why.includes(bossName)
+      && !/nothing the search offers changes|shut before and after|cannot be named/.test(vanished.why), vanished?.why);
+  // A boss the reader gates by a Heroic on this side only (its heroic loot
+  // table is new): its drops were not Heroic-gated before at all, and what
+  // the search made of them then is not in the record.
+  const ungated = clone(undeclared);
+  delete ungated.prefabs.heroic[boss];
+  const fresh = workList(diffFingerprints(ungated, shut), cdb, {}).find((x) => x.kind === 'prefab-gate-added' && x.id === heroic);
+  ok('...and a boss gated by a Heroic on one side only is said to be so, the search as one that may change',
+    new RegExp(`what the search offers (may change|changes for some of its bosses only): .*${bossName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: gated by a Heroic on this side only .*shut: what it drops on Heroic alone is withheld`).test(fresh?.why ?? '')
+      && !new RegExp(`${bossName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: shut - what it drops on Heroic alone is withheld now`).test(fresh.why), fresh?.why);
+  // A dungeon renamed, its shut Heroic and its boss going with it: the reader
+  // withholds what it withheld, and neither item may say otherwise.
+  const renamed = clone(shut);
+  const v2 = `${rowBase}_v2`;
+  delete renamed.prefabs.gates[heroic];
+  renamed.prefabs.gates[`${v2} heroicReleaseStatus`] = shutCase;
+  for (const u of Object.keys(renamed.prefabs.heroic)) renamed.prefabs.heroic[u] = renamed.prefabs.heroic[u].map((r) => (r === rowBase ? v2 : r));
+  const rw = workList(diffFingerprints(shut, renamed), cdb, {});
+  const gone = rw.find((x) => x.kind === 'prefab-gate-removed' && x.id === heroic);
+  const came = rw.find((x) => x.kind === 'prefab-gate-added' && x.id === `${v2} heroicReleaseStatus`);
+  ok('a dungeon renamed with its shut Heroic and its boss changes nothing, on either item',
+    [gone, came].every((x) => /nothing the search offers changes: .*shut before and after/.test(x?.why ?? '') && !/withheld now|offered again/.test(x.why)),
+    `${gone?.why}\n${came?.why}`);
+  // A dungeon no unit the reader gates by a Heroic stands in: nothing is at
+  // stake, whichever way its gate goes. And a record from before the links
+  // were kept: a row that stops declaring cannot name who stood in it.
+  const lone = 'activity:Synthetic_Dungeon heroicReleaseStatus';
+  const loneShut = clone(shut);
+  loneShut.prefabs.gates[lone] = shutCase;
+  const loneAdded = workList(diffFingerprints(shut, loneShut), cdb, {}).find((x) => x.id === lone);
+  const loneGone = workList(diffFingerprints(loneShut, shut), cdb, {}).find((x) => x.id === lone);
+  const unlinked = clone(shut);
+  delete unlinked.prefabs.heroic;
+  const blind = workList(diffFingerprints(unlinked, undeclared), cdb, {}).find((x) => x.kind === 'prefab-gate-removed' && x.id === heroic);
+  ok('a Heroic on a dungeon no such unit stands in changes nothing either way; a record without links says which side it took them from, and what it cannot name',
+    [loneAdded, loneGone].every((x) => /nothing the search offers changes: no unit whose drops the reader gates by a Heroic stands in it, before or after/.test(x?.why ?? ''))
+      && /what the search offers may change: .*its bosses cannot be named .*keeps no links of a boss to its dungeons/.test(blind?.why ?? ''),
+    `${loneAdded?.why}\n${loneGone?.why}\n${blind?.why}`);
+} catch (e) { crashed(e); }
+
+// ...and where the record of the build before keeps no links at all, the old
+// side was still judged on this install's: a shut Heroic renamed with its
+// boss read "what the search offers changes: shut - what it drops on Heroic
+// alone is withheld now", while the reader withholds the same items on both
+// sides. What a boss is now is known; what it was is only what this install's
+// links make of it, and the search MAY change.
+group('drift: a Heroic judged on a record that keeps no links says what its bosses are now, and that the search may change - never that it changes');
+if (on) try {
+  const { releaseStatusOpens } = await import('../src/sources.mjs');
+  const fp = buildFingerprint(cdb);
+  const rec = fp.prefabs;
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const casesOf = (sheet, c) => /^5:(.*)$/.exec(rec.statusEnum[`${sheet}@props.${c}`] ?? '')?.[1].split(',') ?? null;
+  const alone = (rb) => Object.keys(rec.heroic ?? {}).filter((u) => rec.heroic[u].length === 1 && rec.heroic[u][0] === rb);
+  const heroic = Object.keys(rec.gates).find((k) => k.endsWith(' heroicReleaseStatus') && releaseStatusOpens(rec.gates[k]) === true
+    && alone(k.slice(0, k.lastIndexOf(' ')).split(' @ ')[0]).length > 0);
+  const rowBase = heroic.slice(0, heroic.lastIndexOf(' ')).split(' @ ')[0];
+  const shutCase = casesOf(rowBase.split(':')[0], 'heroicReleaseStatus').find((x) => releaseStatusOpens(x) === false);
+  const boss = alone(rowBase)[0];
+  const bossName = cdb.byId('unit').get(boss)?.texts?.name ?? boss;
+  const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const shut = clone(fp);
+  shut.prefabs.gates[heroic] = shutCase;
+  const unlinked = clone(shut);
+  delete unlinked.prefabs.heroic;
+  // The dungeon renamed, its shut Heroic and its boss going with it.
+  const v2 = `${rowBase}_v2`;
+  const renamed = clone(shut);
+  delete renamed.prefabs.gates[heroic];
+  renamed.prefabs.gates[`${v2} heroicReleaseStatus`] = shutCase;
+  for (const u of Object.keys(renamed.prefabs.heroic)) renamed.prefabs.heroic[u] = renamed.prefabs.heroic[u].map((r) => (r === rowBase ? v2 : r));
+  const came = workList(diffFingerprints(unlinked, renamed), cdb, {}).find((x) => x.kind === 'prefab-gate-added' && x.id === `${v2} heroicReleaseStatus`);
+  const never = /what the search offers changes|withheld now|offered again|the game's status check (opens|refuses) it/;
+  ok(`a shut Heroic renamed with its boss (${bossName}), against a record without links: what it is now, what this install's links make of before, and that the search may change`,
+    !!boss && new RegExp(`what the search offers may change: .*${esc(bossName)}: shut now - what it drops on Heroic alone is withheld, and it is no heroic target; by this install's links it was not judged \\(no dungeon it stands in declared a Heroic\\) before`).test(came?.why ?? '')
+      && /keeps no links of a boss to its dungeons: they are taken to be this install's/.test(came.why) && !never.test(came.why), came?.why);
+  // The same row opened: by this install's links its boss was shut, and the
+  // record cannot say it stood nowhere else open.
+  const opened = workList(diffFingerprints(unlinked, fp), cdb, {}).find((x) => x.kind === 'prefab-gate-moved' && x.id === heroic);
+  ok('...and a Heroic opened against such a record says the same, never that the status check opens it for its bosses',
+    new RegExp(`what the search offers may change: .*${esc(bossName)}: open now - what it drops on Heroic is offered at the level cap; by this install's links it was shut before`).test(opened?.why ?? '')
+      && !never.test(opened.why), opened?.why);
+} catch (e) { crashed(e); }
+
+// ...but a record keeps no links for another reason too: a status the reader
+// has no rule for, anywhere in the level files, keeps them from being judged
+// (prefabRecord writes `heroic` null then). On such a side every boss's
+// Heroic drops were not judged, whoever stood where, so a Heroic that moves
+// against it changes the search for certain - and the record lacks links
+// because nothing was judged, not because it is older.
+group('drift: a Heroic gate moving against a side whose level files were not judged says what changes for certain, and blames no older record');
+if (on) try {
+  const { releaseStatusOpens } = await import('../src/sources.mjs');
+  const fp = buildFingerprint(cdb);
+  const rec = fp.prefabs;
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const casesOf = (sheet, c) => /^5:(.*)$/.exec(rec.statusEnum[`${sheet}@props.${c}`] ?? '')?.[1].split(',') ?? null;
+  const alone = (rb) => Object.keys(rec.heroic ?? {}).filter((u) => rec.heroic[u].length === 1 && rec.heroic[u][0] === rb);
+  const heroic = Object.keys(rec.gates).find((k) => k.endsWith(' heroicReleaseStatus') && releaseStatusOpens(rec.gates[k]) === true
+    && alone(k.slice(0, k.lastIndexOf(' ')).split(' @ ')[0]).length > 0);
+  const rowBase = heroic.slice(0, heroic.lastIndexOf(' ')).split(' @ ')[0];
+  const shutCase = casesOf(rowBase.split(':')[0], 'heroicReleaseStatus').find((x) => releaseStatusOpens(x) === false);
+  const boss = alone(rowBase)[0];
+  const bossName = cdb.byId('unit').get(boss)?.texts?.name ?? boss;
+  const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // The side before: another row's status one the reader has no rule for, and
+  // so no links - as prefabRecord writes it.
+  const other = Object.keys(rec.gates).find((k) => k !== heroic && k.endsWith(' releaseStatus'));
+  const off = (f) => { const o = clone(f); o.prefabs.gates[other] = '#99'; delete o.prefabs.heroic; return o; };
+  ok('premise: a status the reader has no rule for is not judged', releaseStatusOpens('#99') == null && !!other && !!boss);
+  const shut = clone(fp);
+  shut.prefabs.gates[heroic] = shutCase;
+  const certain = new RegExp(`what the search offers changes: .*${esc(bossName)}: shut - what it drops on Heroic alone is withheld now, and it is no heroic target; before, a status the reader had no rule for kept the level files from being judged, so that was not judged and the search offered it`);
+  const blames = /may change|keeps no links of a boss to its dungeons|by this install's links/;
+  const moved = workList(diffFingerprints(off(fp), shut), cdb, {}).find((x) => x.kind === 'prefab-gate-moved' && x.id === heroic);
+  ok(`a Heroic shut against a side that judged nothing says its boss (${bossName}) is withheld now where nothing was judged - what changes, for certain`,
+    certain.test(moved?.why ?? '') && !blames.test(moved.why), moved?.why);
+  // Declared where the side before stated none.
+  const undeclared = clone(fp);
+  delete undeclared.prefabs.gates[heroic];
+  const added = workList(diffFingerprints(off(undeclared), shut), cdb, {}).find((x) => x.kind === 'prefab-gate-added' && x.id === heroic);
+  ok('...and so does one declared where that side stated none', certain.test(added?.why ?? '') && !blames.test(added.why), added?.why);
+  // A dungeon no such unit stands in now.
+  const lone = 'activity:Synthetic_Dungeon heroicReleaseStatus';
+  const loneShut = clone(shut);
+  loneShut.prefabs.gates[lone] = shutCase;
+  const loneAdded = workList(diffFingerprints(off(shut), loneShut), cdb, {}).find((x) => x.id === lone);
+  ok('...and one on a dungeon no such unit stands in changes nothing, said without links it does not have',
+    /nothing the search offers changes: no unit whose drops the reader gates by a Heroic stands in it now, and before, a status the reader had no rule for kept the level files from being judged/.test(loneAdded?.why ?? '')
+      && !blames.test(loneAdded.why) && !/before or after/.test(loneAdded.why), loneAdded?.why);
+} catch (e) { crashed(e); }
+
+// The levels line named each gate that moved and only counted the merchants'
+// lists and the levels, whose items sort after the schema's in the work list
+// - and on a real patch the schema items alone fill its twenty model lines:
+// against an install of an earlier build no moved merchant or level was
+// printed anywhere. Run as a command, on a sandbox whose stored fingerprint is this
+// install's with 25 schema columns, one merchant's list and one level set back.
+group('drift: bench update names every merchant\'s list and level that moved in the level files, whatever the work list cuts off');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-names-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const { prefabs: now, ...here } = buildFingerprint(cdb);
+    // Columns the work list makes model items of: none on a cosmetic path.
+    const COSMETIC = /(^|[@.])(visuals?|gfx|fxs?|sounds?|anims?|models?|prefabs?|icons?|colou?rs?|texts?|camRumble|bellFx|linkFx)([@.]|$)|^(gameTerm|color|icon|gameBeat|text|faction)([@.]|$)/i;
+    const plainCols = (s) => Object.keys(here.schema.sheets[s]).filter((c) => !COSMETIC.test(`${s}.${c}`));
+    const sheet = Object.keys(here.schema.sheets).find((s) => plainCols(s).length >= 25);
+    const dropped = plainCols(sheet).slice(0, 25);
+    const schema = { ...here.schema, sheets: { ...here.schema.sheets, [sheet]: Object.fromEntries(Object.entries(here.schema.sheets[sheet]).filter(([c]) => !dropped.includes(c))) } };
+    const shopKey = Object.keys(now.shops)[0];
+    const lv = Object.keys(now.levels)[0];
+    const lines = Number(now.shops[shopKey].split(':')[0]);
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...here, schema,
+      prefabs: { ...now, shops: { ...now.shops, [shopKey]: `${lines + 1}:000000000000` }, levels: { ...now.levels, [lv]: '1:000000000000' } } }, null, 1) + '\n');
+    const a = spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const shop = now.names[shopKey] ? `${now.names[shopKey]} (${shopKey})` : shopKey;
+    const printed = String(a.stdout).split('\n');
+    ok('the premise: the work list prints the 25 schema items first, and cuts the level files\' two',
+      a.status === 0 && printed.filter((l) => /^\s+\[model\] schema-column-added/.test(l)).length === 20 && !printed.some((l) => /^\s+\[model\] prefab-/.test(l)),
+      `exit ${a.status}: ${printed.filter((l) => /WORK LIST|\[model\]|more \(all/.test(l)).slice(0, 4).join(' | ')}${String(a.stderr).slice(0, 300)}`);
+    ok('...and the levels line names the merchant by its game name and the level, each with what moved',
+      printed.includes(`    ~ ${shop}  shop list ${lines + 1} -> ${lines} lines`) && printed.some((l) => l.startsWith(`    ~ ${lv}  1 -> `) && l.endsWith(' entries')),
+      printed.filter((l) => /levels|^\s{4}[~+-] /.test(l)).join('\n'));
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// A merchant's list that moved was said to be "each a source the search
+// counts" whatever the merchant's own gate: the thirteen "Major Update Preview
+// Merchant (debug)" rows the September build added are Beta, the reader counts
+// none of their lines (sources.mjs release(): a shut merchant's lines are
+// dead), and the work list called all 444 of them sources beside the item
+// that said the same row was shut.
+group('drift: a merchant\'s list that moves in the level files is judged by the merchant\'s own release gate');
+if (on) try {
+  const { releaseStatusOpens, buildSources } = await import('../src/sources.mjs');
+  const fp = buildFingerprint(cdb);
+  const rec = fp.prefabs;
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const gk = (k) => `${k} releaseStatus`;
+  const casesOf = (sheet, c) => /^5:(.*)$/.exec(rec.statusEnum[`${sheet}@props.${c}`] ?? '')?.[1].split(',') ?? null;
+  // A merchant its own gate shuts: one this install has, or the first set so.
+  const shutShop = Object.keys(rec.shops).find((k) => releaseStatusOpens(rec.gates[gk(k)]) === false) ?? Object.keys(rec.shops)[0];
+  const shutAs = releaseStatusOpens(rec.gates[gk(shutShop)]) === false ? rec.gates[gk(shutShop)]
+    : casesOf(shutShop.split(':')[0], 'releaseStatus').find((x) => releaseStatusOpens(x) === false);
+  const gated = clone(fp);
+  gated.prefabs.gates[gk(shutShop)] = shutAs;
+  const restocked = clone(gated);
+  restocked.prefabs.shops[shutShop] = `${Number(rec.shops[shutShop].split(':')[0]) + 1}:000000000000`;
+  const without = clone(gated);
+  delete without.prefabs.shops[shutShop];
+  const itemOf = (d, kind) => workList(d, cdb, {}).find((x) => x.kind === kind && x.id === shutShop);
+  const sc = itemOf(diffFingerprints(restocked, gated), 'prefab-shop-changed');
+  const sa = itemOf(diffFingerprints(without, gated), 'prefab-shop-added');
+  const sr = itemOf(diffFingerprints(gated, without), 'prefab-shop-removed');
+  ok(`a merchant whose releaseStatus is shut (${shutShop}, ${shutAs}) is not said to sell sources - its list changed, added or removed, the item names the gate`,
+    [sc, sa, sr].every((x) => x && !/(a shop line is|each) a source the search counts|what only it sold has no source left/.test(x.why) && x.why.includes(shutAs) && /none of (its|those) lines/.test(x.why)),
+    JSON.stringify([sc?.why, sa?.why, sr?.why]));
+  // Held to the reader, not to itself: on an install whose level files gate
+  // a merchant shut, sources.mjs counts none of its lines.
+  const reader = buildSources(cdb);
+  const realShut = Object.keys(rec.shops).filter((k) => releaseStatusOpens(rec.gates[gk(k)]) === false);
+  const idOf = (k) => k.split(' @ ')[0].split(':').slice(1).join(':');
+  const sold = cdb.lines('item').flatMap((it) => reader.shopsFor(it.id).filter((s) => realShut.some((k) => s.id === idOf(k))));
+  ok(`...as the reader judges it: every line of a merchant its gate shuts on this install is dead (${realShut.length} merchants, ${sold.length} lines)`,
+    sold.every((s) => s.gate.open === false), sold.filter((s) => s.gate.open !== false).map((s) => `${s.id}:${s.item}`).slice(0, 6).join(', '));
+  // An open one keeps its sentence, and where the level files state a status
+  // the reader has no rule for, nothing in them is judged and the item says so.
+  const openShop = Object.keys(rec.shops).find((k) => !(gk(k) in rec.gates) || releaseStatusOpens(rec.gates[gk(k)]) === true);
+  const grown = clone(fp);
+  grown.prefabs.shops[openShop] = `${Number(rec.shops[openShop].split(':')[0]) + 1}:000000000000`;
+  const oc = workList(diffFingerprints(fp, grown), cdb, {}).find((x) => x.kind === 'prefab-shop-changed' && x.id === openShop);
+  const odd = clone(grown);
+  odd.prefabs.gates[Object.keys(rec.gates).find((k) => k !== gk(openShop))] = 'Synthetic_Status';
+  const uc = workList(diffFingerprints(fp, odd), cdb, {}).find((x) => x.kind === 'prefab-shop-changed' && x.id === openShop);
+  ok('...an open merchant\'s lines are still sources, and with a status nothing has a rule for anywhere in the level files, not judged',
+    /a shop line is a source the search counts, where a level places the merchant/.test(oc?.why ?? '')
+      && /has no rule for: a single one stops the whole level-file read/.test(uc?.why ?? '') && !/is a source the search counts/.test(uc.why),
+    `${oc?.why}\n${uc?.why}`);
+} catch (e) { crashed(e); }
+
+// A merchant removed while ANOTHER row of the level files then stated a status
+// the reader has no rule for was said to have had "its status" unjudged - of a
+// merchant whose own row stated an open status, or none at all.
+group('drift: a merchant removed is said to have had its own status unjudged only where that status is the one the reader has no rule for');
+if (on) try {
+  const { releaseStatusOpens } = await import('../src/sources.mjs');
+  const fp = buildFingerprint(cdb);
+  const rec = fp.prefabs;
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const gk = (k) => `${k} releaseStatus`;
+  const openShop = Object.keys(rec.shops).find((k) => !(gk(k) in rec.gates) || releaseStatusOpens(rec.gates[gk(k)]) === true);
+  const removedOf = (old) => {
+    const now = clone(fp);
+    delete now.prefabs.shops[openShop];
+    return workList(diffFingerprints(old, now), cdb, {}).find((x) => x.kind === 'prefab-shop-removed' && x.id === openShop)?.why ?? '';
+  };
+  const elsewhere = clone(fp);
+  elsewhere.prefabs.gates['activity:Synthetic_Other releaseStatus'] = 'Synthetic_Status';
+  const own = clone(fp);
+  own.prefabs.gates[gk(openShop)] = 'Synthetic_Status';
+  const a = removedOf(elsewhere), b = removedOf(own);
+  ok(`another row's status the reader has no rule for is said to have kept the level files from being judged, not this merchant's own (${openShop}, its own gate ${JSON.stringify(rec.gates[gk(openShop)] ?? '(none stated)')})`,
+    !!openShop && /a status the reader had no rule for, somewhere in the level files then, kept them from being judged: none of its lines was counted or withheld/.test(a)
+      && !/its status was|its releaseStatus was/.test(a), a);
+  ok('...and its own, when that is the one, is named as its own',
+    /its releaseStatus was Synthetic_Status, a status the reader had no rule for, so nothing in the level files was judged then/.test(b), b);
+} catch (e) { crashed(e); }
+
+// The accepted build's level files were never recorded (the fingerprint
+// predates the record) and that build is gone, so they can never be read on
+// it. On an install of another build the report said "level files n/a" in a
+// dim line, the work list said nothing, and an --accept would have taken this
+// build's level files for a baseline nobody looked across. Said now as what
+// it is - a warning on the levels line, and an item every report lists until
+// an acceptance records this build's - with the one way to see across it.
+group('drift: level files the stored fingerprint never recorded are said, on another build, to be what this report cannot list');
+if (on) try {
+  const fp = buildFingerprint(cdb);
+  const kinds = (w) => w.filter((x) => x.kind === 'prefabs-unrecorded');
+  const never = kinds(workList(diffFingerprints({ ...fp, prefabs: undefined, cdbSha: 'another-build' }, fp), cdb, {}));
+  const unreadThen = kinds(workList(diffFingerprints({ ...fp, prefabs: { read: false, why: 'res.levels.pak was missing' }, bootSha: 'another-boot' }, fp), cdb, {}));
+  ok('a fingerprint that holds no record of its level files, on another build: one model item, saying it cannot be listed and how to see across',
+    never.length === 1 && never[0].needs === 'model' && /holds no record of its level files \(it predates the record\)/.test(never[0].why)
+      && /cannot be listed from it/.test(never[0].why) && /`bench update --against <an install folder of an earlier build>`/.test(never[0].why) && /the next --accept records this build's/.test(never[0].why),
+    never[0]?.why);
+  ok('...and one whose level files could not be read when it was made says that reason',
+    unreadThen.length === 1 && /could not read its level files \(res\.levels\.pak was missing\)/.test(unreadThen[0].why), unreadThen[0]?.why);
+  ok('...while on the same build there is no such item (the gap is --accept\'s), nor where this install\'s cannot be read either',
+    kinds(workList(diffFingerprints({ ...fp, prefabs: undefined }, fp), cdb, {})).length === 0
+      && kinds(workList(diffFingerprints({ ...fp, prefabs: undefined, cdbSha: 'another-build' }, { ...fp, prefabs: { read: false, why: 'x' } }), cdb, {})).length === 0);
+  // The command: this install's fingerprint with no level files, recorded on
+  // another build.
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-unrecorded-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const { prefabs: _p, ...noLevels } = fp;
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...noLevels, cdbSha: 'another-build' }, null, 1) + '\n');
+    const a = spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const levels = String(a.stdout).split('\n').find((l) => /^\s+levels\s/.test(l)) ?? '';
+    ok('bench update says so on the levels line: another build, what it leaves out, and --against',
+      a.status === 0 && /the level files are not in the stored fingerprint, and this install is another build than the one accepted/.test(levels)
+        && /what moved in the level files between the two cannot be listed from here/.test(levels) && /`bench update --against <an install folder>`/.test(levels)
+        && !/recorded on --accept, diffed from then on/.test(levels),
+      `exit ${a.status}: ${levels}${String(a.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// The record wrote a template that holds a row into the bucket of the level
+// placing it, one hop up - and a hop through a template that holds no row
+// went into the templates' bucket, which did not move when a level stopped
+// placing that wrapper. The reader follows the chain (sources.mjs: a row's
+// `placed`), so its rows left the world with no level's hash moving. Shown on
+// this install's own read: one of its templates, whose rows name a loot table
+// and which levels place directly, nested in a wrapper that holds no row.
+group('drift: the level record follows a template through any chain of templates, as the reader places it');
+if (on) try {
+  const { readPrefabRows, readCodeLiterals, prefabRecord, buildSources } = await import('../src/sources.mjs');
+  const game = cdb.meta.game;
+  const named = readCodeLiterals(game, { lootTable: new Set(cdb.byId('lootTable').keys()), item: new Set(cdb.byId('item').keys()) }).paks;
+  const p = readPrefabRows(game, { named });
+  const isLevel = (f) => /^(.*?\.dat)\//.test(f);
+  const reader = buildSources(cdb);
+  const named2 = new Map();   // template -> a loot table its rows name, where a level places it
+  for (const id of cdb.byId('lootTable').keys()) {
+    for (const r of reader.tableRefs(id)) if (r.where === 'prefab' && r.placed && !isLevel(r.file) && !named2.has(r.file)) named2.set(r.file, id);
+  }
+  const t = [...named2.keys()].sort().find((f) => [...(p.placedBy.get(f) ?? [])].length > 0 && [...p.placedBy.get(f)].every(isLevel));
+  const table = named2.get(t);
+  const placers = [...(p.placedBy.get(t) ?? [])];
+  const W = 'Synthetic/Wrapper_Without_Rows.prefab';
+  const kept = new Map([[t, p.placedBy.get(t)], [W, p.placedBy.get(W)]]);
+  const fresh = () => new Cdb(cdb.raw, { game, cdbSha: null, bootSha: null });
+  const placedNow = () => buildSources(fresh()).tableRefs(table).find((r) => r.file === t)?.placed;
+  let r1, r2, placed1, placed2;
+  try {
+    p.placedBy.set(t, new Set([W]));
+    p.placedBy.set(W, new Set(placers));
+    r1 = prefabRecord(fresh()); placed1 = placedNow();
+    p.placedBy.delete(W);
+    r2 = prefabRecord(fresh()); placed2 = placedNow();
+  } finally {
+    for (const [k, v] of kept) { if (v === undefined) p.placedBy.delete(k); else p.placedBy.set(k, v); }
+  }
+  ok(`the reader: ${t} nested in a wrapper that holds no row is in the world while a level places the wrapper, and not once none does`,
+    !!t && placed1 === true && placed2 === false, JSON.stringify({ t, table, placers: placers.length, placed1, placed2 }));
+  const d = drift.diffPrefabs(r1, r2);
+  const levels = [...new Set(placers.map((f) => /^(.*?\.dat)\//.exec(f)[1]))];
+  const moved = new Set([...d.levels.changed, ...d.levels.removed, ...d.levels.added].map((c) => c.key));
+  ok('...and the record moves with it: every level that placed the wrapper, and the templates\' bucket',
+    drift.levelsShaOf(r1) !== drift.levelsShaOf(r2) && levels.every((l) => moved.has(l)) && moved.has('(templates)') && d.gates.changed.length === 0 && d.shops.changed.length === 0,
+    JSON.stringify({ levels, moved: [...moved] }));
+  ok('...as it does when the levels stop placing the template itself', (() => {
+    const direct = new Map([[t, p.placedBy.get(t)]]);
+    try {
+      const a = prefabRecord(fresh());
+      p.placedBy.delete(t);
+      const b = prefabRecord(fresh());
+      return drift.levelsShaOf(a) !== drift.levelsShaOf(b);
+    } finally { p.placedBy.set(t, direct.get(t)); }
+  })());
 } catch (e) { crashed(e); }
 
 // --- drift: the capture line reads evidence -------------------------------------
@@ -22376,6 +23777,51 @@ if (on) try {
     (run.status === 0) === here.ok && run.stderr.includes(here.reason.slice(0, 40)), `exit ${run.status}, gate ${here.ok}: ${String(run.stderr).slice(0, 300)}`);
 } catch (e) { crashed(e); }
 
+// The tree hash left ui/web out, and the suite drives the Send dialog's code
+// there (ui/lib/check-exchange.mjs reads ui/web/components/exchange.js): a
+// change to it after a green run kept model/suite-pass.json valid, and the
+// release gate passed a tree the suite fails on. What ships is read off the
+// zip's own list (tools/release.mjs SHIPPED), so a folder of code added to it
+// later cannot escape the stamp either. The launchers (bench.cmd,
+// bench-ui.cmd, bench-ui.sh) and the exe's own main process (ui/electron,
+// which only the exe's packaging list ships) are not in it: the suite runs
+// none of them.
+group('drift: the suite stamp\'s tree holds every .mjs, .cjs, .js and .html file the zip ships, the page the suite drives among them, and the exe\'s packaging list');
+if (on) try {
+  const { statSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const tree = (files) => {
+    const d = mkdtempSync(join(tmpdir(), 'bench-tree-'));
+    for (const [rel2, text] of Object.entries(files)) { mkdirSync(join(d, rel2, '..'), { recursive: true }); writeFileSync(join(d, rel2), text); }
+    const hsh = drift.treeHash(d);
+    rmSync(d, { recursive: true, force: true });
+    return hsh;
+  };
+  const base = { 'src/a.mjs': 'const a = 1;\n', 'test/run.mjs': '// t\n' };
+  ok('one changed character in the page the suite drives (ui/web) is another tree',
+    tree({ ...base, 'ui/web/components/exchange.js': 'a\n' }) !== tree({ ...base, 'ui/web/components/exchange.js': 'b\n' }));
+  const pkg = (o) => JSON.stringify({ name: 'farever-bench-ui', version: '0.6.0', build: { extraResources: [{ from: '..', filter: ['model/accepted-build.json'] }] }, ...o }, null, 2);
+  ok('...and so is a changed packaging list (ui/package.json), while the version a release bumps in it is not',
+    tree({ ...base, 'ui/package.json': pkg({}) }) !== tree({ ...base, 'ui/package.json': pkg({ build: { extraResources: [{ from: '..', filter: [] }] } }) })
+      && tree({ ...base, 'ui/package.json': pkg({}) }) === tree({ ...base, 'ui/package.json': pkg({ version: '0.6.1' }) }));
+  // Every entry of the zip's list that holds code - a file of it, or a folder
+  // with one in it - moves the tree when one byte under it does.
+  const rel = readFileSync(join(repoRoot, 'tools', 'release.mjs'), 'utf8');
+  const shipped = [...(/const SHIPPED = \[([\s\S]*?)\];/.exec(rel)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  const isCode = (p) => /\.(mjs|cjs|js|html)$/.test(p);
+  const holdsCode = (p) => {
+    const abs = join(repoRoot, p);
+    if (!existsSync(abs)) return false;
+    if (statSync(abs).isFile()) return isCode(p);
+    return readdirSync(abs).some((f) => !f.startsWith('.') && f !== 'node_modules' && holdsCode(`${p}/${f}`));
+  };
+  const code = shipped.filter(holdsCode);
+  const probe = (p) => (statSync(join(repoRoot, p)).isFile() ? p : `${p}/probe.mjs`);
+  const missed = code.filter((p) => tree({ ...base, [probe(p)]: 'a\n' }) === tree({ ...base, [probe(p)]: 'b\n' }));
+  ok(`every shipped entry that holds a .mjs, .cjs, .js or .html file is in the tree (${code.length}: ${code.join(', ')})`,
+    code.length >= 5 && code.includes('ui/web') && missed.length === 0, `not in it: ${missed.join(', ')}`);
+} catch (e) { crashed(e); }
+
 // The fingerprint records the level files (a release gate, a merchant's list,
 // each level's hash - sources.mjs prefabRecord), and the stamp, the release
 // gate and the build banner compared data.cdb and hlboot.dat only: a patch
@@ -22386,7 +23832,11 @@ group('drift: the stamp and the release gate follow the level files, and hook co
 if (on) try {
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const tmp = mkdtempSync(join(tmpdir(), 'bench-levels-'));
-  const rec = { read: true, statusEnum: { 'activity@props.heroicReleaseStatus': '5:Disabled,Development,Beta,Release' },
+  // A record of the recipe this code writes (sources.mjs PREFAB_RECIPE): one
+  // of another recipe is a gap, not a hash to compare (the recipe group below).
+  const { PREFAB_RECIPE } = await import('../src/sources.mjs');
+  const recipe = PREFAB_RECIPE >= 2 ? { recipe: PREFAB_RECIPE } : {};
+  const rec = { read: true, ...recipe, statusEnum: { 'activity@props.heroicReleaseStatus': '5:Disabled,Development,Beta,Release' },
     gates: { 'activity:A heroicReleaseStatus': 'Disabled' }, shops: { 'npc:S': '3:abc' }, levels: { 'L.dat': 'h1' }, names: { 'activity:A': 'A' } };
   const sha = drift.levelsShaOf(rec);
   ok('the level files are one hash where they were read, and none where not', /^[0-9a-f]{64}$/.test(sha ?? '')
@@ -22397,7 +23847,8 @@ if (on) try {
   // The stamp says it; a fingerprint that read none says nothing of them.
   const fp = { at: '2026-10-17T00:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', prefabs: rec };
   drift.syncAcceptedStamp(tmp, fp);
-  ok('the stamp carries the level files\' hash beside the two others', JSON.stringify(drift.loadAcceptedStamp(tmp)) === JSON.stringify({ at: fp.at, cdbSha: 'aaa', bootSha: 'bbb', levelsSha: sha }),
+  ok('the stamp carries the level files\' hash beside the two others, and the recipe of the record it hashes', JSON.stringify(drift.loadAcceptedStamp(tmp))
+    === JSON.stringify({ at: fp.at, cdbSha: 'aaa', bootSha: 'bbb', levelsSha: sha, ...(PREFAB_RECIPE >= 2 ? { levelsRecipe: PREFAB_RECIPE } : {}) }),
     JSON.stringify(drift.loadAcceptedStamp(tmp)));
   ok('...and not where the fingerprint read none', !('levelsSha' in drift.acceptedStampOf({ ...fp, prefabs: { read: false, why: 'x' } })));
   const meta = { cdbSha: 'aaa', bootSha: 'bbb' };
@@ -22444,6 +23895,318 @@ if (on) try {
   ok('tools/hook-coverage.mjs judges a hook read against those modules, and names them',
     hc.status === 0 && new RegExp(`named in a script reader:\\s+${named}\\b`).test(hc.stdout) && hc.stdout.includes('src/infusion.mjs'),
     `exit ${hc.status}: ${String(hc.stdout).split('\n').filter((x) => /named|readers/.test(x)).join(' | ')}${hc.stderr}`);
+} catch (e) { crashed(e); }
+
+// A stamp that holds no hash of the level files - the committed accepted
+// stamp holds none, and neither does a suite stamp written where the
+// install's level files could not be read - leaves them uncompared, and the
+// gate passed saying the suite passed "on the accepted game build": the very
+// certainty a download no longer states. It stays open, and says what it
+// compared.
+group('drift: the release gate says which of the accepted build\'s files the suite\'s stamp was compared with, and never "the accepted game build" alone when one was not');
+if (on) try {
+  const accepted = { at: '2026-10-17', cdbSha: 'aaa', bootSha: 'bbb', levelsSha: 'lll' };
+  const stamp = { at: '2026-11-27T01:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', levelsSha: 'lll', tree: 'T1', passed: 10 };
+  const gate = (s, a) => drift.suiteGate({ stamp: { ...stamp, ...s }, tree: 'T1', accepted: { ...accepted, ...a } });
+  const head = 'test/run.mjs passed \\(10 checks, 2026-11-27\\) on this tree and on the accepted game build';
+  const all = gate({}, {});
+  ok('every hash on both sides: the accepted game build, and nothing more', all.ok === true && new RegExp(`^${head}$`).test(all.reason), all.reason);
+  const noAcc = gate({}, { levelsSha: undefined });
+  ok('an accepted stamp with no record of the level files: open, and said to be compared on data.cdb and hlboot.dat only, and why',
+    noAcc.ok === true && new RegExp(`^${head}'s data\\.cdb and hlboot\\.dat; the level files were not compared \\(the accepted stamp holds no record of them\\), so a patch that ships only the level archives cannot be told here$`).test(noAcc.reason), noAcc.reason);
+  const noSuite = gate({ levelsSha: null }, {});
+  ok('...and the same for a suite stamp with none, saying why it may hold none',
+    noSuite.ok === true && new RegExp(`^${head}'s data\\.cdb and hlboot\\.dat; the level files were not compared \\(the suite's stamp holds no record of them: it was written where the install's level files could not be read, or before stamps recorded them\\), so a patch that ships only the level archives cannot be told here$`).test(noSuite.reason), noSuite.reason);
+  const neither = gate({ levelsSha: undefined }, { levelsSha: null });
+  ok('...or neither', neither.ok === true && /; the level files were not compared \(neither stamp holds a record of them\), so a patch that ships only the level archives cannot be told here$/.test(neither.reason), neither.reason);
+  const noBoot = gate({}, { bootSha: null, levelsSha: null });
+  ok('an accepted stamp with no hash of hlboot.dat either: data.cdb alone, both named',
+    noBoot.ok === true && new RegExp(`^${head}'s data\\.cdb; hlboot\\.dat was not compared \\(the accepted stamp holds no hash of it\\), and the level files were not compared \\(the accepted stamp holds no record of them\\), so a patch that ships only a new hlboot\\.dat or the level archives cannot be told here$`).test(noBoot.reason), noBoot.reason);
+  const bootOnly = gate({ bootSha: null }, {});
+  ok('...and hlboot.dat alone uncompared, the level files compared',
+    bootOnly.ok === true && new RegExp(`^${head}'s data\\.cdb and level files; hlboot\\.dat was not compared \\(the suite's stamp holds no hash of it\\), so a patch that ships only a new hlboot\\.dat cannot be told here$`).test(bootOnly.reason), bootOnly.reason);
+} catch (e) { crashed(e); }
+
+// The level files' hash is taken over the record prefabRecord writes, not over
+// the archives: a change to what it writes moved the hash on an install that
+// had not moved, `bench update` reported "cdb same, boot same, level files
+// CHANGED" with a work item per bucket, and the release gate refused with "the
+// patch work is not finished" - for a patch that never happened. The record
+// says which recipe wrote it now (sources.mjs PREFAB_RECIPE), and a record of
+// another recipe is a gap to record again, with that reason.
+group('drift: a level-file record another recipe wrote is a gap to record again, never a patch');
+if (on) try {
+  const { PREFAB_RECIPE } = await import('../src/sources.mjs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const fp = buildFingerprint(cdb);
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const other = clone(fp);
+  other.prefabs.recipe = PREFAB_RECIPE + 1;
+  for (const k of Object.keys(other.prefabs.levels)) other.prefabs.levels[k] = '0:000000000000';
+  const d = diffFingerprints(other, fp);
+  ok(`the record says its recipe (${PREFAB_RECIPE}), and one another recipe wrote, on the same data.cdb and hlboot.dat, is a gap and no drift - no level item`,
+    drift.recipeOf(fp.prefabs) === PREFAB_RECIPE && d.same === true && d.prefabs.unknown === true && d.prefabs.recipe?.was === PREFAB_RECIPE + 1 && d.prefabs.recipe.now === PREFAB_RECIPE
+      && drift.fingerprintGaps(other, fp).includes('prefabs') && !workList(d, cdb, {}).some((x) => /^prefab/.test(x.kind)), JSON.stringify(d.prefabs.recipe));
+  const mw = workList(diffFingerprints({ ...other, cdbSha: 'another-build' }, fp), cdb, {});
+  ok('...and on another build, the level files are said to be what cannot be listed - not diffed bucket by bucket',
+    mw.some((x) => x.kind === 'prefabs-unrecorded' && /recorded its level files by another recipe/.test(x.why)) && !mw.some((x) => /^prefab-/.test(x.kind)));
+  // The hash and the stamps: a recipe-1 record hashes as every hash taken
+  // before the recipe was written down.
+  const one = { ...clone(fp.prefabs), recipe: undefined };
+  delete one.recipe;
+  ok('the hash of a record carries its recipe from 2 on; one of recipe 1, said or not, hashes as before',
+    drift.levelsShaOf(fp.prefabs) !== drift.levelsShaOf(other.prefabs) && drift.levelsShaOf({ ...one, recipe: 1 }) === drift.levelsShaOf(one)
+      && drift.levelsShaOf({ ...one, recipe: 2 }) !== drift.levelsShaOf(one));
+  ok('the accepted stamp carries the recipe of the record it restates',
+    drift.acceptedStampOf(other).levelsRecipe === PREFAB_RECIPE + 1 && (PREFAB_RECIPE >= 2 ? drift.acceptedStampOf(fp).levelsRecipe === PREFAB_RECIPE : !('levelsRecipe' in drift.acceptedStampOf(fp))));
+  const stamp = { at: '2026-11-24T00:00:00.000Z', cdbSha: fp.cdbSha, bootSha: fp.bootSha, levelsSha: drift.levelsShaOf(fp.prefabs), levelsRecipe: PREFAB_RECIPE, tree: 'T', passed: 1 };
+  const g = drift.suiteGate({ stamp, tree: 'T', accepted: { at: '2026-11-23', cdbSha: fp.cdbSha, bootSha: fp.bootSha, levelsSha: drift.levelsShaOf(other.prefabs), levelsRecipe: PREFAB_RECIPE + 1 } });
+  ok('the release gate refuses a record of another recipe with that reason - the two hashes cannot be compared, an --accept on the accepted build records them again - never as a patch, nor as no patch to them',
+    g.ok === false && /record changed shape since the acceptance \(recipe \d+ -> \d+\), so the two hashes cannot be compared, and whether the level files moved cannot be told from the stamps: run `bench update` on the accepted build and --accept there/.test(g.reason)
+      && !/patch work is not finished/.test(g.reason) && !/not the game|need not run again/.test(g.reason), g.reason);
+  const tmp = mkdtempSync(join(tmpdir(), 'bench-recipe-'));
+  try {
+    drift.syncAcceptedStamp(tmp, other);
+    const acc = acceptedBuild(tmp, cdb.meta, drift.installLevelsSha(cdb));
+    ok('...and a stamp of another recipe does not make this install another build, nor its level files the same: not known', acc?.levelsSame === null && acc.same === true, JSON.stringify(acc));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  // The number is held to the text of the code that writes the record: when
+  // that changes, this fails until someone has decided whether what it writes
+  // changed (then PREFAB_RECIPE goes up) and put the new hash here. That code
+  // is prefabRecord and levelsReached, and what they read the rows through -
+  // the archive walk (readPrefabRows), the loader's archive names
+  // (readCodeLiterals), the schema walk (columnDef, walkRefs) - and the
+  // constants they key by: a change to any of them moves every level's hash
+  // as surely. (The archive decoders under src/lib are not in it: one that
+  // read a row otherwise would move far more than this record.) And the code
+  // that turns the record into levelsSha (drift.mjs levelsShaOf, and recipeOf
+  // it reads the recipe by): a change to what it hashes, or how, moves every
+  // levelsSha the same way - the stamp of the accepted build keeps the old
+  // one, and the release gate would read the change as a patch.
+  const sources = readFileSync(join(repoRoot, 'src', 'sources.mjs'), 'utf8').replace(/\r\n/g, '\n');
+  const driftText = readFileSync(join(repoRoot, 'src', 'drift.mjs'), 'utf8').replace(/\r\n/g, '\n');
+  const PINNED = ['readPrefabRows', 'readCodeLiterals', 'columnDef', 'walkRefs', 'levelsReached', 'prefabRecord'];
+  const HASHED = ['levelsShaOf', 'recipeOf'];
+  const fnIn = (text, name) => { const at = text.search(new RegExp(`^(export )?function ${name}\\(`, 'm')); return at < 0 ? '' : text.slice(at, text.indexOf('\n}\n', at) + 2); };
+  const fnText = (name) => fnIn(sources, name);
+  const consts = (sources.match(/^const (STATUS_COLS|short) = .*$/gm) ?? []).join('\n');
+  const strip = (t) => t.split('\n').map((l) => l.replace(/(^|\s)\/\/.*$/, '').trim()).filter(Boolean).join('\n');
+  const code = strip([...PINNED.map(fnText), consts, ...HASHED.map((n) => fnIn(driftText, n))].join('\n'));
+  const { createHash } = await import('node:crypto');
+  const hash = createHash('sha256').update(code).digest('hex').slice(0, 12);
+  ok('premise: every function the pin holds is found, and the two constants', PINNED.every((n) => fnText(n).length > 40) && consts.split('\n').length === 2
+    && HASHED.every((n) => fnIn(driftText, n).length > 40),
+    [...PINNED.filter((n) => fnText(n).length <= 40), ...HASHED.filter((n) => fnIn(driftText, n).length <= 40)].join(', ') + ` / ${consts}`);
+  const RECIPE_CODE = { recipe: 2, code: '83fbc4f8b74c' };
+  ok(`PREFAB_RECIPE ${PREFAB_RECIPE} is the recipe of the code that writes the record and hashes it, as it stands (its text hashes ${hash})`,
+    PREFAB_RECIPE === RECIPE_CODE.recipe && hash === RECIPE_CODE.code,
+    `the code that writes the level-file record or hashes it changed - ${PINNED.join(', ')} or the constants STATUS_COLS and short in src/sources.mjs, or ${HASHED.join(', ')} in src/drift.mjs: `
+      + 'if what it puts in statusEnum, gates, shops or levels changed, or what levelsSha is taken over, raise PREFAB_RECIPE there; either way set RECIPE_CODE here to the new number and hash');
+  // And on the accepted build itself, the committed record is this install's
+  // when it is of this recipe: what the shared readers return, the pin above
+  // does not see.
+  const committed = drift.loadFingerprint(repoRoot);
+  if (committed?.prefabs?.read && committed.cdbSha === cdb.meta.cdbSha && committed.bootSha === cdb.meta.bootSha && drift.recipeOf(committed.prefabs) === PREFAB_RECIPE) {
+    ok('on the accepted build the committed record of the level files is the one this code reads', drift.levelsShaOf(committed.prefabs) === drift.installLevelsSha(cdb));
+  }
+} catch (e) { crashed(e); }
+
+// A record of another recipe is not diffed, and on the same data.cdb and
+// hlboot.dat that made the whole diff "the same": `bench update` said "No
+// drift: the install matches the fingerprint" and "--accept rewrites it on
+// this same build" - and a patch that shipped only the level archives (build
+// 25959898 opened two Heroics in them) would have been accepted unseen. The
+// command, on a copy of the tree whose stored fingerprint is this install's
+// own with its level record written by recipe 1 and one level's hash moved;
+// on the same fingerprint as written now; and on a download's stamp alone.
+group('drift: a level-file record of another recipe on the same data.cdb and hlboot.dat is said to leave the level files uncompared, never "No drift" alone');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-recipe-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const here = buildFingerprint(cdb);
+    const old = JSON.parse(JSON.stringify(here));
+    delete old.prefabs.recipe;
+    const lv = Object.keys(old.prefabs.levels).find((k) => k !== '(templates)');
+    old.prefabs.levels[lv] = '1:000000000000';
+    const update = () => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const said = (r) => String(r.stdout).split('\n').filter((l) => /^No drift|^\s+levels |^The stored fingerprint|^DRIFT|same build|data\.cdb and hlboot\.dat/.test(l)).join('\n');
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(old, null, 1) + '\n');
+    const a = update();
+    ok(`bench update says the level files were not compared and a patch to them alone cannot be told here (${lv} moved in the record), not "No drift" alone`,
+      here.prefabs.recipe >= 2 && a.status === 0 && /^No drift in data\.cdb or hlboot\.dat: /m.test(a.stdout) && !/^No drift: the install matches/m.test(a.stdout)
+        && /^\s+levels\s+the level files were recorded by another recipe \(1 -> \d+\), so they are not compared on this run - a patch that ships only the level archives cannot be told here/m.test(a.stdout),
+      `exit ${a.status}\n${said(a)}${String(a.stderr).slice(0, 300)}`);
+    ok('...and the gaps line says --accept rewrites it on this data.cdb and hlboot.dat, never "on this same build"',
+      /^The stored fingerprint is not what this version would write for this data\.cdb and hlboot\.dat \([^)]*prefabs[^)]*\) - --accept rewrites it on them\./m.test(a.stdout) && !/this same build/.test(a.stdout), said(a));
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify(here, null, 1) + '\n');
+    const b = update();
+    ok('...where a record of this recipe on the same files is compared, and that is "No drift" on this same build',
+      b.status === 0 && /^No drift: the install matches the fingerprint/m.test(b.stdout) && !/^\s+levels /m.test(b.stdout) && /--accept rewrites it on this same build/.test(b.stdout), said(b));
+    // A download: the stamp alone, of a recipe-1 record.
+    rmSync(join(dir, 'model', 'fingerprint.json'));
+    drift.syncAcceptedStamp(dir, old);
+    const c = update();
+    ok('a copy that carries only the stamp says the same of its level files, not "The same build"',
+      c.status === 0 && /The same data\.cdb and hlboot\.dat - and level files this copy reads by another recipe than the stamp recorded them by, so a patch that ships only the level archives cannot be told from here/.test(c.stdout)
+        && !/The same build/.test(c.stdout), said(c));
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// Not knowing whether the level files match (levelsSame null: a record of
+// another recipe) is not their differing. A sentence that names what differs
+// from the accepted build took `!levelsSame` for "the level files differ", so
+// an install whose data.cdb moved and whose stamp is of another recipe was
+// told its level files differ too, which nobody knows.
+group('drift: what differs from the accepted build is named part by part, and level files of another recipe are said to be uncompared, never to differ');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const here = buildFingerprint(cdb);
+  const levelsHere = drift.installLevelsSha(cdb);
+  const lv = Object.keys(here.prefabs.levels).find((k) => k !== '(templates)');
+  const moved = (fp) => { const o = JSON.parse(JSON.stringify(fp)); o.cdbSha = 'another-build'; o.prefabs.levels[lv] = '1:000000000000'; return o; };
+  const ofRecipe1 = moved(here);
+  delete ofRecipe1.prefabs.recipe;
+  const parent = mkdtempSync(join(tmpdir(), 'bench-accepted-parts-'));
+  try {
+    const box = (name, fp) => { const d = join(parent, name); drift.syncAcceptedStamp(d, fp); return acceptedBuild(d, cdb.meta, levelsHere); };
+    const other = drift.acceptedDiffers(box('recipe1', ofRecipe1));
+    ok('data.cdb moved and the level files recorded by another recipe: data.cdb differs, the level files are uncompared - never said to differ',
+      JSON.stringify(other) === JSON.stringify({ differ: ['data.cdb'], uncompared: ['the level files'] }), JSON.stringify(other));
+    const same = drift.acceptedDiffers(box('recipe-now', moved(here)));
+    ok('...and recorded by this recipe, a level that moved makes them differ', JSON.stringify(same) === JSON.stringify({ differ: ['data.cdb', 'the level files'], uncompared: [] }), JSON.stringify(same));
+    ok('...and the accepted build itself differs in nothing', JSON.stringify(drift.acceptedDiffers(box('here', here))) === JSON.stringify({ differ: [], uncompared: [] }));
+    // As a download says it: the stamp alone.
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    drift.syncAcceptedStamp(dir, ofRecipe1);
+    const r = spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    ok('a copy that carries only such a stamp names data.cdb as what differs, and its level files as not compared',
+      r.status === 0 && /NOT the same build \(data\.cdb differs; the level files recorded by another recipe, not compared\): the game was patched after this copy was released/.test(r.stdout)
+        && !/the level files differ/.test(r.stdout), `exit ${r.status}: ${String(r.stdout).slice(0, 700)}${String(r.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// A stamp that holds no record of the level files - the committed one, of an
+// acceptance made before they were recorded, is such a stamp - was read as one
+// they match: a download on the accepted build's data.cdb and hlboot.dat said
+// "The same build", and would have gone on saying it after a patch that
+// shipped only the level archives.
+group('drift: a stamp that holds no record of the level files leaves them uncompared, and a download on its data.cdb and hlboot.dat never says "The same build"');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const here = buildFingerprint(cdb);
+  const levelsHere = drift.installLevelsSha(cdb);
+  const bare = (fp, extra = {}) => { const o = { ...JSON.parse(JSON.stringify(fp)), ...extra }; delete o.prefabs; return o; };
+  const parent = mkdtempSync(join(tmpdir(), 'bench-stamp-nolevels-'));
+  try {
+    const box = (name, fp, sha = levelsHere) => { const d = join(parent, name); drift.syncAcceptedStamp(d, fp); return acceptedBuild(d, cdb.meta, sha); };
+    const acc = box('same', bare(here));
+    ok('premise: this install\'s level files are read, and the stamp holds none', /^[0-9a-f]{64}$/.test(levelsHere ?? '') && !('levelsSha' in (drift.loadAcceptedStamp(join(parent, 'same')) ?? { levelsSha: 1 })));
+    ok('on the same data.cdb and hlboot.dat the level files are not known to match: levelsSame null, said to be unrecorded, and the build not said to differ',
+      acc?.levelsSame === null && acc.levelsUncompared === 'unrecorded' && acc.same === true
+        && JSON.stringify(drift.acceptedDiffers(acc)) === JSON.stringify({ differ: [], uncompared: ['the level files'] }), JSON.stringify(acc));
+    const moved = box('moved', bare(here, { cdbSha: 'another-build' }));
+    ok('...and on another data.cdb, data.cdb differs and the level files are uncompared - never said to differ',
+      moved?.levelsUncompared === 'unrecorded' && JSON.stringify(drift.acceptedDiffers(moved)) === JSON.stringify({ differ: ['data.cdb'], uncompared: ['the level files'] }), JSON.stringify(moved));
+    const unasked = box('unasked', bare(here), null);
+    ok('...while level files the caller did not read are not asked: no difference, and nothing said of them',
+      unasked?.levelsSame === true && !('levelsUncompared' in unasked) && unasked.same === true, JSON.stringify(unasked));
+    ok('...and a stamp of another recipe is uncompared for that reason', box('recipe', { ...here, prefabs: { ...here.prefabs, recipe: 1 } })?.levelsUncompared === 'recipe');
+    // As a download says it: the stamp alone.
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    const update = () => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    drift.syncAcceptedStamp(dir, bare(here));
+    const a = update();
+    ok('a copy that carries only such a stamp, on its data.cdb and hlboot.dat, says a patch to the level files alone cannot be told - not "The same build"',
+      a.status === 0 && /The same data\.cdb and hlboot\.dat - and level files the stamp holds no record of, so a patch that ships only the level archives cannot be told from here/.test(a.stdout)
+        && !/The same build/.test(a.stdout), `exit ${a.status}: ${String(a.stdout).slice(0, 700)}${String(a.stderr).slice(0, 300)}`);
+    drift.syncAcceptedStamp(dir, bare(here, { cdbSha: 'another-build' }));
+    const b = update();
+    ok('...and on another data.cdb, names data.cdb as what differs and the level files as not recorded, not compared',
+      b.status === 0 && /NOT the same build \(data\.cdb differs; the level files not recorded by the stamp, not compared\): the game was patched after this copy was released/.test(b.stdout)
+        && !/another recipe|the level files differ/.test(b.stdout), `exit ${b.status}: ${String(b.stdout).slice(0, 700)}${String(b.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// The other way round: the stamp holds a record of the level files and this
+// install's cannot be read. installLevelsSha gave null for "not asked" and
+// for "asked and unreadable" alike, and acceptedBuild took it for the first,
+// so a download whose level archives are in a layout the reader has not seen
+// said "The same build" - and would have after a patch that shipped only
+// them.
+group('drift: a download whose install\'s level files cannot be read says so, and never "The same build"');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const here = buildFingerprint(cdb);
+  const read = drift.installLevels(cdb);
+  const parent = mkdtempSync(join(tmpdir(), 'bench-stamp-levels-unread-'));
+  try {
+    const bareCdb = join(parent, 'data.cdb');
+    writeFileSync(bareCdb, '{}');
+    const unreadable = drift.installLevels({ meta: { game: bareCdb }, sheets: new Map() });
+    ok('premise: this install\'s level files are read, and the hash is the one installLevelsSha gives',
+      /^[0-9a-f]{64}$/.test(read.sha ?? '') && read.why === null && drift.installLevelsSha(cdb) === read.sha, JSON.stringify(read));
+    ok('level files that cannot be read give no hash, and why - and a copy with no install folder gives neither',
+      unreadable.sha === null && /carries no level files/.test(unreadable.why ?? '') && JSON.stringify(drift.installLevels({ meta: {}, sheets: new Map() })) === '{"sha":null,"why":null}', JSON.stringify(unreadable));
+    // bench update says it from the record its fingerprint already holds.
+    ok('...and the record a fingerprint holds says the same, read or not, with no second read',
+      JSON.stringify(drift.levelsOfRecord?.(here.prefabs)) === JSON.stringify(read) && JSON.stringify(drift.levelsOfRecord({ read: false, why: 'w' })) === '{"sha":null,"why":"w"}'
+        && JSON.stringify(drift.levelsOfRecord(null)) === '{"sha":null,"why":null}', JSON.stringify(drift.levelsOfRecord?.(here.prefabs)));
+    const box = (name, fp, sha, opts) => { const d = join(parent, name); drift.syncAcceptedStamp(d, fp); return acceptedBuild(d, cdb.meta, sha, opts); };
+    const acc = box('same', here, null, { levelsUnread: 'res.levels.pak could not be opened' });
+    ok('asked and unreadable, against a stamp that holds them: levelsSame null, said to be unread with the reason, and the build not said to differ',
+      'levelsSha' in (drift.loadAcceptedStamp(join(parent, 'same')) ?? {}) && acc?.levelsSame === null && acc.levelsUncompared === 'unread' && acc.levelsUnread === 'res.levels.pak could not be opened' && acc.same === true
+        && JSON.stringify(drift.acceptedDiffers(acc)) === JSON.stringify({ differ: [], uncompared: ['the level files'] }), JSON.stringify(acc));
+    const moved = box('moved', { ...here, cdbSha: 'another-build' }, null, { levelsUnread: 'x' });
+    ok('...and on another data.cdb, data.cdb differs and the level files are uncompared',
+      moved?.same === false && moved.levelsUncompared === 'unread' && JSON.stringify(drift.acceptedDiffers(moved)) === JSON.stringify({ differ: ['data.cdb'], uncompared: ['the level files'] }), JSON.stringify(moved));
+    const unasked = box('unasked', here, null);
+    ok('...while level files the caller did not ask about are still no difference, and nothing is said of them; and a hash read wins over a reason',
+      unasked?.levelsSame === true && !('levelsUncompared' in unasked) && box('read', here, read.sha, { levelsUnread: 'x' })?.levelsSame === true, JSON.stringify(unasked));
+    // As a download says it: the stamp alone, on a copy of this install whose
+    // level archives are not archives.
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    const inst = join(parent, 'install');
+    mkdirSync(inst);
+    for (const f of ['Farever.exe', 'hlboot.dat', 'res.light.pak']) cpSync(join(cdb.meta.game, f), join(inst, f));
+    for (const f of ['res.pak', 'res.map.pak', 'res.levels.pak']) writeFileSync(join(inst, f), 'not a PAK archive\n');
+    const update = () => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', inst],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_DIR: inst } });
+    drift.syncAcceptedStamp(dir, here);
+    const a = update();
+    ok('a copy that carries such a stamp, on its data.cdb and hlboot.dat, says this install\'s level files could not be read and a patch to them alone cannot be told - not "The same build"',
+      a.status === 0 && /this install: .* levels unreadable/.test(a.stdout)
+        && /The same data\.cdb and hlboot\.dat - but this install's level files could not be read here \(.+\), so a patch that ships only the level archives cannot be told from here/.test(a.stdout)
+        && !/The same build/.test(a.stdout), `exit ${a.status}: ${String(a.stdout).slice(0, 900)}${String(a.stderr).slice(0, 300)}`);
+    drift.syncAcceptedStamp(dir, { ...here, cdbSha: 'another-build' });
+    const b = update();
+    ok('...and on another data.cdb, names data.cdb as what differs and the level files as unreadable here, not compared',
+      b.status === 0 && /NOT the same build \(data\.cdb differs; the level files unreadable here \(.+\), not compared\): the game was patched after this copy was released/.test(b.stdout)
+        && !/the level files differ|not recorded by the stamp|another recipe/.test(b.stdout), `exit ${b.status}: ${String(b.stdout).slice(0, 900)}${String(b.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
 } catch (e) { crashed(e); }
 
 // --- release: what a bump writes into the changelog ----------------------------
@@ -22882,8 +24645,8 @@ if (on) try {
   const entry = { what: 'RATE against the capture, like for like: it reads +4.8% a second', why: 'the model\'s 530.1 against 505.7, step by step from +12.2% to -5.5%, -3.8% in size and +9.0% in number.' };
   const record = { at: '2026-10-17T14:00:00.000Z', tree: 'T1', cdbSha: 'C1', bootSha: 'B1', rows: { reason: 'recorded on another build: its session row names another hlboot.dat' }, figures };
   const say = (o) => rr.rateProvenance({ record, tree: 'T1', cdbSha: 'C1', bootSha: 'B1', entry, ...o });
-  ok('a record of this tree and this install: they are this model\'s, and the rows\' build is said',
-    /counted 2026-10-17 by tools\/rate-ledger\.mjs on this source tree \(T1\) and this install's data\.cdb and hlboot\.dat .* they are this model's\. The rows: recorded on another build/.test(say({})), say({}));
+  ok('a record of this tree and this install: they are this model\'s, and the rows\' build is said - as the count judged it',
+    /counted 2026-10-17 by tools\/rate-ledger\.mjs on this source tree \(T1\) and this install's data\.cdb and hlboot\.dat .* they are this model's\. The rows, as the count judged them on the install it was made on \(2026-10-17\): recorded on another build/.test(say({})), say({}));
   ok('a record of another tree: a change to the model since is not in them, and how to count again',
     /on source tree T1 \(this one is T2\) - a change to the model since is NOT in them; `node tools\/rate-ledger\.mjs --write`/.test(say({ tree: 'T2' })), say({ tree: 'T2' }));
   ok('...of another install\'s data: a change to the data since is not in them', /data\.cdb C1 \(this install's is C2\) - a change to the data since is NOT in them/.test(say({ cdbSha: 'C2' })), say({ cdbSha: 'C2' }));
@@ -22947,6 +24710,42 @@ if (on) try {
   let bad = null;
   try { tool.parseRow('skill-A=3'); } catch (e) { bad = e.message; }
   ok('...and a --row that is not <sheet>:<id>.<column>=<value> is refused', /expected <sheet>:<id>\.<column>=<value>/.test(bad ?? ''), bad);
+} catch (e) { crashed(e); }
+
+// The record quoted verify's sentence for the rows' build word for word -
+// "and the installed one is 14797138 bytes written 2026-10-15" - and the
+// audit printed it on every install as a fact about the user's own
+// hlboot.dat: on this preview (15829870 bytes, written 2026-11-20), on an
+// install of an earlier build, on every install after a patch. It is the counting
+// machine's, on the day of the count, and is said as that.
+group('capture: the RATE entry tells the rows\' build as the count judged it, never as a fact about the install in hand');
+if (on) try {
+  const rr = await import('../src/rate-record.mjs');
+  const figures = { model: 530.11, capture: 505.688, delta: 0.04829, perHit: -0.03784, count: 0.08952, steps: { max: 0.12243, min: -0.05497 } };
+  const entry = { what: 'RATE against the capture, like for like: it reads +4.8% a second', why: 'the model\'s 530.1 against 505.7, step by step from +12.2% to -5.5%, -3.8% in size and +9.0% in number.' };
+  // The record as it ships: the sentence alone.
+  const reason = 'recorded on another build: its session row (v10, 2026-10-13) names an hlboot.dat of 14789204 bytes written 2026-10-08, and the installed one is 14797138 bytes written 2026-10-15';
+  const shipped = { at: '2026-10-17T14:55:11.667Z', tree: 'T1', cdbSha: 'C1', bootSha: 'B1', rows: { onThisBuild: false, reason }, figures };
+  const say = (o) => rr.rateProvenance({ record: shipped, tree: 'T1', cdbSha: 'C1', bootSha: 'B1', entry, ...o });
+  const cases = { 'this tree and install': say({}), 'another install\'s data': say({ cdbSha: 'C2' }), 'another tree and data': say({ tree: 'T2', cdbSha: 'C2' }),
+    'figures not the count': say({ entry: { ...entry, why: entry.why.replace('530.1', '515.6') } }) };
+  ok('a record that keeps only the count\'s sentence: in every case it is the count\'s, and never says what is installed now',
+    Object.values(cases).every((s) => !/the installed one is/.test(s)
+      && s.includes('The rows, as the count judged them on the install it was made on (2026-10-17): recorded on another build: its session row (v10, 2026-10-13) names an hlboot.dat of 14789204 bytes written 2026-10-08, and the one installed for the count was 14797138 bytes written 2026-10-15')
+      && /so its model side was priced on the data of the install it was counted on, not on the build the rows were dealt on\./.test(s)),
+    JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, s]) => [k, s.slice(s.indexOf(' The rows'))]))));
+  // A record --write makes now keeps the facts, and is told from them.
+  const facts = { ...shipped, rows: { onThisBuild: false, reason, boot: { bytes: 14797138, day: '2026-10-15' },
+    sessions: [{ probe: 'v10', day: '2026-10-13', bootBytes: 14789204, bootDay: '2026-10-08' }] } };
+  const told = rr.rateProvenance({ record: facts, tree: 'T1', cdbSha: 'C2', bootSha: 'B2', entry });
+  ok('...and one that keeps the facts it was made of is told from them, in the past tense',
+    told.includes('The rows were dealt on another build than the count was made on: their session row (v10, 2026-10-13) names an hlboot.dat of 14789204 bytes written 2026-10-08, and the count was made on one of 14797138 bytes written 2026-10-15')
+      && !/installed one is/.test(told), told);
+  const onIt = rr.rowsSentence({ ...facts, rows: { onThisBuild: true, reason: 'recorded on this build (v10 session row of 2026-10-13 names the installed hlboot.dat)', boot: { bytes: 14797138, day: '2026-10-15' }, sessions: [{ probe: 'v10', day: '2026-10-13', bootBytes: 14797138, bootDay: '2026-10-15' }] } });
+  ok('...a count whose rows were of its own build says that, of the install it was made on', /The rows were recorded on the build the count was made on \(2026-10-17\)/.test(onIt) && !/installed hlboot/.test(onIt), onIt);
+  // And the audit as it prints, from the record the repository ships.
+  const rate = createEngine({ quiet: true }).audit.find((a) => rr.RATE_ENTRY.test(a.what));
+  ok('the audit\'s RATE entry, from the committed record, says nothing of what is installed now', !!rate && !/the installed one is/.test(rate.why), rate?.why.slice(rate.why.indexOf(rr.PROVENANCE)));
 } catch (e) { crashed(e); }
 
 // --- what the importers carry ------------------------------------------------

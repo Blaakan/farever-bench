@@ -18,7 +18,9 @@
 //                            not quote: the figures, the source tree, the
 //                            data.cdb and hlboot.dat they were priced on, and
 //                            which build the capture's rows are of (verify's
-//                            own sentence for it)
+//                            own sentence for it, and the facts it was made
+//                            of - told as the count's, never as this
+//                            install's)
 //   the source tree          one hash over src/ and bin/ - the code that
 //                            prices the fight and the command that counts it -
 //                            by path and by content with line endings
@@ -115,6 +117,37 @@ export function unquoted(entry, figures) {
 
 const short = (sha) => (sha ? String(sha).slice(0, 12) : 'unknown');
 
+// Which build the capture's rows are of, as the COUNT judged it: verify's
+// sentence (capture.mjs captureEra) about the install the count was made on,
+// whose "the installed one" is that machine's hlboot.dat on that day - never
+// this install's, which after a patch is every install's. A record written
+// since keeps the facts the sentence was made of (`rows.boot`, the counting
+// install's hlboot.dat, and `rows.sessions`, what the capture's session rows
+// name), and is told from them in the past tense; an older one quotes the
+// count's own sentence as the count's, its "is" about the install put in the
+// count's past.
+const ROWS_SO = 'so its model side was priced on the data of the install it was counted on, not on the build the rows were dealt on';
+export function rowsSentence(record) {
+  const r = record?.rows;
+  if (!r?.reason) return '';
+  const at = String(record.at ?? '').slice(0, 10) || 'an unknown date';
+  const other = r.boot && Array.isArray(r.sessions)
+    ? r.sessions.find((s) => s.bootBytes != null && (s.bootBytes !== r.boot.bytes || s.bootDay !== r.boot.day)) : null;
+  if (r.onThisBuild === false && other) {
+    return ` The rows were dealt on another build than the count was made on: their session row (${other.probe ?? 'probe ?'}, ${other.day}) names an hlboot.dat of ${other.bootBytes} bytes written ${other.bootDay}, `
+      + `and the count was made on one of ${r.boot.bytes} bytes written ${r.boot.day} - ${ROWS_SO}.`;
+  }
+  if (r.onThisBuild === true && r.boot) {
+    return ` The rows were recorded on the build the count was made on (${at}): their session row names the hlboot.dat it was made on, of ${r.boot.bytes} bytes written ${r.boot.day}.`;
+  }
+  const then = String(r.reason)
+    .replace(/, and the installed one is (\d+) bytes written (\S+)/g, ', and the one installed for the count was $1 bytes written $2')
+    .replace(/the installed hlboot\.dat/g, 'the hlboot.dat installed for the count')
+    .replace(/this boot was installed/g, 'the boot of the count was installed')
+    .replace(/\bthis build\b/g, 'the build of the count');
+  return ` The rows, as the count judged them on the install it was made on (${at}): ${then}${r.onThisBuild === false ? ` - ${ROWS_SO}` : ''}.`;
+}
+
 // The sentence, from what is known as the audit prints. Pure: the caller
 // hands in the record, the tree hash and the install's hashes.
 export function rateProvenance({ record, tree, cdbSha = null, bootSha = null, entry }) {
@@ -122,7 +155,7 @@ export function rateProvenance({ record, tree, cdbSha = null, bootSha = null, en
   if (!record?.figures) {
     return `${PROVENANCE} no count of them is recorded (${record ? 'model/rate-ledger.json cannot be read' : 'there is no model/rate-ledger.json'}), so nothing says which model or build they are of - ${how}.`;
   }
-  const rows = record.rows?.reason ? ` The rows: ${record.rows.reason}, so the model's side is priced on the install's rows and not on the ones they were dealt on.` : '';
+  const rows = rowsSentence(record);
   const at = String(record.at ?? '').slice(0, 10) || 'an unknown date';
   const missing = unquoted(entry, record.figures);
   if (missing.length) {

@@ -38,7 +38,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import { findGame } from '../src/lib/game.mjs';
-import { treeHash, loadSuiteStamp, suiteGate, loadAcceptedStamp, loadFingerprint, levelsShaOf } from '../src/drift.mjs';
+import { treeHash, loadSuiteStamp, suiteGate, loadAcceptedStamp, loadFingerprint, levelsShaOf, recipeOf } from '../src/drift.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const say = (...a) => console.error(...a);
@@ -312,7 +312,8 @@ function unreleasedOf(src) {
 //
 // What can travel to a runner is a statement. A full green run of
 // test/run.mjs writes model/suite-pass.json: the tree it passed on (a hash
-// over src/, bin/, tools/, test/ and the UI server) and the game build it
+// over src/, bin/, tools/, test/, the UI server, its page and the exe's
+// packaging list - drift.mjs treeHash) and the game build it
 // passed against. It is committed with that tree. The gate below needs no
 // game: the stamp must describe THIS tree, and the build it passed on - its
 // data, its code and, where both recorded them, its level files - must be
@@ -324,7 +325,8 @@ function unreleasedOf(src) {
 // release says so in its own changelog entry and notes.
 function releaseGate() {
   const fp = loadAcceptedStamp(ROOT) ?? loadFingerprint(ROOT);
-  const accepted = fp ? { at: fp.at, cdbSha: fp.cdbSha, bootSha: fp.bootSha ?? null, levelsSha: fp.levelsSha ?? levelsShaOf(fp.prefabs) } : null;
+  const accepted = fp ? { at: fp.at, cdbSha: fp.cdbSha, bootSha: fp.bootSha ?? null, levelsSha: fp.levelsSha ?? levelsShaOf(fp.prefabs),
+    levelsRecipe: fp.levelsRecipe ?? (fp.prefabs ? recipeOf(fp.prefabs) : null) } : null;
   return suiteGate({ stamp: loadSuiteStamp(ROOT), tree: treeHash(ROOT), accepted });
 }
 

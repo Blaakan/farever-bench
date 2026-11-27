@@ -25,13 +25,19 @@
 //                 no name) the named function that creates it. A pick the
 //                 resolver itself calls SUSPECT is not recorded, and the
 //                 citations an acceptance let through stale are listed
-//                 beside the table with where each was estimated to be.
+//                 beside the table with where each was estimated to be -
+//                 as are the cited functions it took in never recorded
+//                 (--with-unread-citations), each with the body it was taken
+//                 in at, until nothing cites it or a re-read recorded for
+//                 the body it has settles it.
 //                 And what the search reads in the LEVEL FILES, which are not
 //                 in data.cdb at all (sources.mjs prefabRecord): every
 //                 release gate by name - a Heroic's status, a merchant's -
 //                 the enum those are decoded by, every shop list, and a hash
 //                 per level of the loot tables, items and units its rows
-//                 name. Small enough to diff in a PR.
+//                 name; with the recipe that wrote the record, and, for the
+//                 report alone, the dungeons each Heroic boss stands in.
+//                 Small enough to diff in a PR.
 //
 //   DRIFT REPORT  the difference between the stored fingerprint and the
 //                 install as it stands: rows added, removed and changed per
@@ -58,7 +64,11 @@
 //                 anchored cannot be re-read on this build at all, and the
 //                 citing sentence has to say so. A VANISHED one means a
 //                 formula's source no longer exists and the formula is
-//                 unverified until someone re-reads the new code. A removed
+//                 unverified until someone re-reads the new code. And one
+//                 whose body the table never recorded - written after the
+//                 last --accept, and read on another build - is owed a
+//                 re-read as a changed body is: nothing on the record says
+//                 which body its sentence was read against. A removed
 //                 row is cross-referenced against the source and the living
 //                 docs: cited somewhere is model work, cited nowhere is a
 //                 note.
@@ -75,7 +85,7 @@ import {
 import { join, basename, dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { COMBAT_CATEGORIES } from './catalog.mjs';
-import { prefabRecord, releaseStatusOpens, buildSources } from './sources.mjs';
+import { prefabRecord, releaseStatusOpens, buildSources, heroicLinks, PREFAB_RECIPE } from './sources.mjs';
 
 // Every top-level sheet the bench reads anywhere - the model in src/, the
 // commands in bin/ and tools/, and the UI server in ui/. A sheet not listed
@@ -789,7 +799,9 @@ export function bodyShape(code, findex) {
 // whether it is still the function the citing sentence read: the body may be a
 // server-only stub (state STUB), or it may differ from the shape the
 // fingerprint recorded (body CHANGED), or the fingerprint may predate shapes
-// and have nothing to compare (body UNHASHED - not "the same", unknown).
+// and have nothing to compare (body UNHASHED - not "the same", unknown), or
+// the citation may be newer than the table and its body never recorded at all
+// (UNHASHED and `unrecorded` - unread on any other build: unreadCitations).
 // (No example with a findex here: this file is scanned too.)
 export function resolveCitations(code, roots, { known = null, deferred = null } = {}) {
   const sites = scanCitationSites(roots);
@@ -894,6 +906,13 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
   const deferralText = (was) => `it was placed near @${was.then} when it was accepted stale${was.via && !/^it was placed near/.test(was.via) ? ` (${was.via})` : ''}${was.since ? `, and ${was.since} since` : ''}`;
 
   const hasBodies = !!code.byFindex;
+  // UNHASHED has two causes. A table that holds no shape at all predates
+  // body hashes. One that holds shapes and none for this function is older
+  // than the CITATION: written after the last --accept, its body was never
+  // recorded, and nothing on the record says which body its sentence was read
+  // against (`unrecorded`) - which on another build than the table's is a
+  // formula owed a re-read, never one that is the same (unreadCitations).
+  const tableHasShapes = Object.values(known ?? {}).some((r) => r && typeof r === 'object' && r.shape);
   const classify = (entry, findex, rec) => {
     rec ??= storedByQualified.get(entry.qualified) ?? null;
     entry.rec = rec;
@@ -905,7 +924,10 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
       if (rec?.shape) {
         entry.body = rec.shape === b.shape ? 'SAME' : 'CHANGED';
         if (entry.body === 'CHANGED') entry.opsWas = rec.ops ?? null;
-      } else entry.body = 'UNHASHED';
+      } else {
+        entry.body = 'UNHASHED';
+        if (tableHasShapes) entry.unrecorded = true;
+      }
     }
     if (thrown?.thrown === SERVER_ONLY) {
       // A server-only stub. STRIPPED when the stored record held a body.
@@ -1298,27 +1320,211 @@ export function staleCitations(report) {
 //               not against the fingerprint being replaced: accepting would
 //               record a comparison nobody was shown.
 //   bytecode    without a readable boot there is no citation table to record.
+//   level files (`levels`: the stored record and this install's) the same:
+//               where the accepted build's were read and this install's
+//               cannot be, accepting would write a record of nothing over
+//               theirs - the stamp would lose their hash, and once the reader
+//               is fixed what moved in them would never be listed.
 //   citations   stale ones block, naming the tool that fixes the free ones;
 //               --with-stale-citations is the conscious deferral and the list
 //               goes into the fingerprint so the deferral stays visible:
 //               every later `bench update` reads it back (deferredCitations)
 //               and says which of them are still owed.
-export function acceptGate({ report = [], codeError = null, against = false, withStale = false } = {}) {
+//   never recorded (`neverRecorded`, neverRecordedBodies: one entry per
+//               function) a cited body the table holds none of, on another
+//               build than the table's: nothing on the record says which body
+//               its sentence was read against, and the acceptance records
+//               this build's as the baseline - from then on it would read
+//               SAME, a verdict nobody earned. It blocks, and --with-stale-
+//               citations does not defer it; --with-unread-citations
+//               (`withUnread`) takes it in on the record instead, as the stale
+//               ones are: the fingerprint lists it (unreadRecord), and every
+//               later `bench update` reads the list back (acceptedUnread) and
+//               names each function as owed a re-read until a re-read is
+//               recorded for the body it has then. That flag defers a body
+//               never recorded and nothing else, and on purpose: the list it
+//               writes keeps the only sign that nothing compared the body with
+//               its sentence. A body that CHANGED is never deferred by it:
+//               there the acceptance writes the new shape over the old, and
+//               with it goes the only sign that the formula changed.
+// Every reason that holds past the first three is given, joined, so one run
+// says all of what is left to do.
+export function acceptGate({ report = [], codeError = null, against = false, withStale = false, levels = null, neverRecorded = [], withUnread = false } = {}) {
   if (against) return { ok: false, stale: [], reason: '--accept cannot be combined with --against: the diff shown is against another copy of the data, not against the fingerprint being replaced' };
   if (codeError) return { ok: false, stale: [], reason: `the bytecode is unreadable (${codeError}), so the citation table cannot be recorded - fix the reader first` };
+  if (levels?.was?.read && levels.now && !levels.now.read) {
+    return { ok: false, stale: [], reason: `this install's level files cannot be read (${levels.now.why ?? 'no reason given'}) and the accepted build's were: accepting would replace their record with none, and what moved in them would never be listed - fix the reader first` };
+  }
+  const reasons = [];
+  const fns = (neverRecorded ?? []).map((b) => b.qualified);
+  if (fns.length && !withUnread) {
+    const n = neverRecorded.reduce((s, b) => s + (b.keys?.length || 1), 0);
+    reasons.push(`${n} citation${n > 1 ? 's were' : ' was'} never recorded by an --accept, on another build than the one the table was recorded on `
+      + `(${fns.length} function${fns.length > 1 ? 's' : ''}: ${fns.slice(0, 6).join(', ')}${fns.length > 6 ? ', ...' : ''}): the table holds no body for ${n > 1 ? 'them' : 'it'}, so nothing on the record says which body ${n > 1 ? 'each sentence was' : 'the sentence was'} read against - `
+      + `\`bench update\` lists ${n > 1 ? 'them' : 'it'} as UNREAD; --with-unread-citations takes ${n > 1 ? 'them' : 'it'} in as ${n > 1 ? 'they are' : 'it is'}, on the record: the fingerprint lists ${n > 1 ? 'them' : 'it'}, and every later \`bench update\` names ${n > 1 ? 'each' : 'it'} as owed a re-read `
+      + '(--with-stale-citations does not defer them)');
+  }
   const stale = staleCitations(report);
   if (stale.length && !withStale) {
     const by = (st) => stale.filter((x) => x.state === st).length;
     const parts = ['MOVED', 'MISSING', 'SUSPECT', 'STUB', 'ANON'].filter((st) => by(st))
       .map((st) => `${by(st)} ${st === 'STUB' ? 'STUB with a stale number' : st === 'ANON' ? 'anonymous and stale' : st}`);
-    return {
-      ok: false, stale,
-      reason: `${stale.length} citation${stale.length > 1 ? 's are' : ' is'} stale (${parts.join(', ')}): ${stale.slice(0, 8).map((x) => x.key).join(', ')}${stale.length > 8 ? ', ...' : ''}. `
-        + 'Run `bench update --reanchor` to see what can be rewritten mechanically and what needs a person, '
-        + 'or pass --with-stale-citations to accept anyway and have the list recorded in the fingerprint',
-    };
+    reasons.push(`${stale.length} citation${stale.length > 1 ? 's are' : ' is'} stale (${parts.join(', ')}): ${stale.slice(0, 8).map((x) => x.key).join(', ')}${stale.length > 8 ? ', ...' : ''}. `
+      + 'Run `bench update --reanchor` to see what can be rewritten mechanically and what needs a person, '
+      + 'or pass --with-stale-citations to accept anyway and have the list recorded in the fingerprint');
   }
-  return { ok: true, stale };
+  const facts = fns.length ? { neverRecorded: fns } : {};
+  if (reasons.length) return { ok: false, stale, reason: reasons.join('; and '), ...facts };
+  return { ok: true, stale, ...facts };
+}
+
+// The citations never recorded: written after the last --accept, so the
+// table holds no body for them (`unrecorded`), and read on ANOTHER build than
+// the one that table was recorded on (`sameBoot` false). Whether a sentence
+// was read against the body under it now - written on this build - or
+// against the accepted build's - written before the patch, its number since
+// re-anchored or not - the record cannot tell: only an acceptance hashes a
+// body, and none hashed these. Owed a re-read, as a CHANGED body is; never
+// "the same". On the build the table was recorded on there is one body to
+// have read, and --accept records it. A stub or a citation that resolves
+// nowhere is its own case (STUB, MISSING), and a SUSPECT pick is not resolved
+// at all.
+export function unreadCitations(report, { sameBoot = false } = {}) {
+  if (sameBoot) return [];
+  return (report ?? []).filter((c) => c.unrecorded && (c.state === 'OK' || c.state === 'MOVED') && !c.suspect);
+}
+
+// ...one entry per function, as a changed body is given one: a function cited
+// at several places is one formula to re-read. Its qualified name, the body it
+// has on this build (`shapeNow`, `opsNow`; `shapeWas` null - none was ever
+// recorded), every citation of it as written and where they sit, and whether
+// a user is told one of them.
+export function neverRecordedBodies(citations, code) {
+  const out = new Map();
+  for (const c of citations ?? []) {
+    if (!c.qualified) continue;
+    let e = out.get(c.qualified);
+    if (!e) {
+      const findex = c.now ?? c.cached;
+      const b = code ? bodyShape(code, findex) : null;
+      e = { qualified: c.qualified, findex, shapeWas: null, shapeNow: b?.shape ?? null, opsWas: null, opsNow: c.ops ?? b?.ops ?? null, keys: [], at: [], printed: false, neverRecorded: true };
+      out.set(c.qualified, e);
+    }
+    e.keys.push(`${c.name}@${c.cached}`);
+    for (const a of c.at ?? c.in ?? []) if (!e.at.includes(a)) e.at.push(a);
+    e.printed ||= !!c.printed;
+  }
+  return [...out.values()].sort((a, b) => (b.printed - a.printed) || a.qualified.localeCompare(b.qualified));
+}
+
+// The list an acceptance writes into the fingerprint (`unreadCitations`), as
+// --with-stale-citations writes its own: every function it takes in never
+// recorded (--with-unread-citations), with the body it was taken in at and
+// the date, and every one an earlier acceptance took in that is still cited,
+// by its name or by a citation of it whose name went, and not re-read since (acceptedUnread
+// `open`), with its first date and its citations as written now. The
+// acceptance hashes their
+// bodies like any other; this list is what says nothing on the record
+// compared them with what their sentences read. Empty: nothing to write.
+export function unreadRecord(taken = [], carried = [], { at = null } = {}) {
+  const out = new Map();
+  for (const d of carried ?? []) {
+    if (d.open) out.set(d.qualified, { qualified: d.qualified, keys: d.keys, shape: d.shape ?? null, since: d.since ?? null });
+  }
+  for (const b of taken ?? []) {
+    if (!out.has(b.qualified)) out.set(b.qualified, { qualified: b.qualified, keys: b.keys, shape: b.shapeNow ?? null, since: at });
+  }
+  return [...out.values()].sort((a, b) => a.qualified.localeCompare(b.qualified));
+}
+
+// What became of the functions an earlier --accept --with-unread-citations
+// took in: each against today's report (`state`), by the function -
+//   CITED      still cited by its name: every citation of it as written,
+//              where they sit, whether one is printed, and its body as the
+//              last acceptance recorded it, SAME, or CHANGED since;
+//   MISSING    its name resolves nowhere now, and a citation of it still
+//              stands: a patch renamed or removed the function, and the
+//              sentence went with it unread;
+//   ELSEWHERE  ...or that citation resolves to another function now (`now`);
+//   GONE       cited nowhere: the next --accept drops it from the list.
+// Its name gone, a citation of it is one the list holds (`keys`, as written
+// at the acceptance) - or one written since the table was recorded (the
+// table holds no record of it as written) under a spelling that names this
+// function: what a --reanchor --write after the acceptance made of one the
+// list holds, since a re-anchor rewrites the number and at most the
+// spelling, to another name of the same function. A citation of another
+// function written since under such a spelling is taken for one too: that
+// keeps a function owed that may not be, and never drops one that is - a
+// sentence rewritten for the function that holds the name now, under the
+// spelling it had, is the same text at the same place as what a re-anchor
+// writes, and nothing in the source tells the two apart. So an ELSEWHERE
+// entry also names, for each citation of it that resolves to another
+// function now, the spelling that names that function alone and is no name
+// of this one, at its number now (`close`; the full name where no shorter
+// spelling does, or no bytecode is given): a sentence about the function
+// there now, written so, is no citation of this one - and the entry closes
+// once no citation of it is left, so it also names those of its citations
+// that resolve nowhere now (`missing`, as written): each is still a citation
+// of it until it is rewritten for where the function went.
+// Any but GONE stays owed a re-read (`open`) on every build: nothing on the
+// record says it was read - until a re-read is recorded for the body it has
+// NOW (`rereads`: the ledger's entries, { qualified, shapeNow, ... }; the one
+// that matched is `settled`). That takes the bytecode: without it no body is
+// known, and nothing settles. A settled one is owed nothing, and the next
+// --accept drops it from the list (unreadRecord) as it drops a GONE one; a
+// re-read of a body the function has since moved on from settles nothing.
+// Given the bytecode, a CITED one also says where its function is and the
+// body it has now, in the fields a changed body is described by (`findex`,
+// `shapeWas` - the body it was taken in at - `shapeNow`, `opsWas`, `opsNow`,
+// `keys`, `at`), so the request that records the re-read of a changed formula
+// finds it, and ties the re-read to that body, the same way.
+export function acceptedUnread(stored, report, code = null, { rereads = [] } = {}) {
+  const list = Array.isArray(stored?.unreadCitations) ? stored.unreadCitations : [];
+  if (!list.length) return [];
+  const table = stored?.citations ?? {};
+  const bare = (s) => String(s ?? '').replace(/\$/g, '');
+  return list.map((d) => {
+    const cites = (report ?? []).filter((c) => c.qualified === d.qualified && c.state !== 'MISSING');
+    // Its name found nowhere: what the citations of it resolve to now - the
+    // ones the list holds, and the ones written since under a name of it.
+    const nameOf = (s) => bare(d.qualified) === bare(s) || bare(d.qualified).endsWith(`.${bare(s)}`);
+    const names = (c) => c.name !== 'fn' && nameOf(c.name);
+    const lost = cites.length ? [] : (report ?? []).filter((c) => (d.keys ?? []).includes(`${c.name}@${c.cached}`)
+      || (!table[`${c.name}@${c.cached}`] && names(c)));
+    // The shortest spelling of another function that is no name of this one
+    // and that a citation resolves to that function alone (as
+    // resolveCitations finds its candidates: the exact name, else every name
+    // it is a dot-suffix of).
+    const apart = (q) => {
+      const all = code?.fnNames ? [...code.fnNames.values()] : [];
+      const segs = String(q).split('.');
+      for (let k = 1; k < segs.length; k++) {
+        const s = segs.slice(-k).join('.');
+        if (nameOf(s)) continue;
+        const exact = all.filter((x) => bare(x) === bare(s));
+        const cand = exact.length ? exact : all.filter((x) => bare(x).endsWith(`.${bare(s)}`));
+        if (cand.length === 1 && cand[0] === q) return s;
+      }
+      return q;
+    };
+    const live = cites.length ? cites : lost;
+    const at = [];
+    for (const c of live) for (const a of c.at ?? c.in ?? []) if (!at.includes(a)) at.push(a);
+    const findex = cites.length ? cites[0].now ?? cites[0].cached : null;
+    const state = cites.length ? 'CITED' : !lost.length ? 'GONE' : lost.every((c) => c.state === 'MISSING') ? 'MISSING' : 'ELSEWHERE';
+    const shapeNow = code && findex != null ? bodyShape(code, findex)?.shape ?? null : null;
+    const settled = shapeNow ? (rereads ?? []).find((r) => r?.qualified === d.qualified && r.shapeNow === shapeNow) ?? null : null;
+    return {
+      qualified: d.qualified, since: d.since ?? stored.at ?? null, shape: d.shape ?? null, state,
+      keys: live.map((c) => `${c.name}@${c.cached}`), at, printed: live.some((c) => c.printed),
+      body: cites.some((c) => c.body === 'CHANGED') ? 'CHANGED' : cites[0]?.body ?? null, ops: cites[0]?.ops ?? null,
+      ...(state === 'ELSEWHERE' ? { now: [...new Set(lost.filter((c) => c.qualified).map((c) => c.qualified))],
+        close: [...new Set(lost.filter((c) => c.qualified && c.qualified !== d.qualified).map((c) => `${apart(c.qualified)}@${c.now ?? c.cached}`))],
+        missing: lost.filter((c) => c.state === 'MISSING').map((c) => `${c.name}@${c.cached}`) } : {}),
+      settled, open: live.length > 0 && !settled,
+      ...(code && findex != null ? { findex, shapeWas: d.shape ?? null, shapeNow, opsWas: null, opsNow: cites[0]?.ops ?? null } : {}),
+    };
+  });
 }
 
 // What became of the citations a previous --accept --with-stale-citations let
@@ -1349,17 +1555,24 @@ export function deferredCitations(stored, report) {
 // at the next patch. With
 // today's report in hand, a deferral list that still names a citation which is
 // no longer stale is one more thing to rewrite: it says work is owed that was
-// done.
-export function fingerprintGaps(stored, current, { report = null } = {}) {
+// done. So is a list of functions taken in unread that names one cited
+// nowhere, or one re-read since for the body it has now (given the bytecode
+// and the re-reads on record: acceptedUnread).
+export function fingerprintGaps(stored, current, { report = null, code = null, rereads = [] } = {}) {
   const gaps = [];
   for (const k of ['core', 'numeric', 'hooks', 'talents', 'others', 'schema', 'code']) {
     if (!stored?.[k] && current?.[k]) gaps.push(k);
   }
-  // The level files: never recorded, or recorded unreadable and read now.
-  if (current?.prefabs?.read && !stored?.prefabs?.read) gaps.push('prefabs');
+  // The level files: never recorded, recorded unreadable and read now, or
+  // recorded by another recipe than this code writes (sources.mjs
+  // PREFAB_RECIPE) - not the same kind of record, so nothing to diff against.
+  if (current?.prefabs?.read && (!stored?.prefabs?.read || recipeOf(stored.prefabs) !== recipeOf(current.prefabs))) gaps.push('prefabs');
   const strip = (t) => JSON.stringify(Object.fromEntries(Object.entries(t ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
   if (current?.citations && strip(stored?.citations) !== strip(current.citations)) gaps.push('citations');
   if (report && deferredCitations(stored, report).some((d) => !d.open)) gaps.push('staleCitations');
+  // ...and the list of what an acceptance took in unread, naming a function
+  // nothing cites any more, or one a re-read settled.
+  if (report && acceptedUnread(stored, report, code, { rereads }).some((d) => !d.open)) gaps.push('unreadCitations');
   return gaps;
 }
 
@@ -1373,6 +1586,32 @@ export function fingerprintGaps(stored, current, { report = null } = {}) {
 //   MOVED, several candidates the number AND the shortest qualified spelling
 //                             that names exactly the function picked, so the
 //                             citation is not ambiguous a second time
+//   ...on a body CHANGED, or one never recorded (`unrecorded`: cited after the
+//   last --accept)            the same, and the edit says so: the sentence
+//                             is owed a re-read, and --accept on another
+//                             build refuses a body the table holds none of
+//                             unless --with-unread-citations takes it in on
+//                             the record (acceptGate) - the rewrite only says
+//                             where the function went
+//   ...on a function an acceptance took in unread and nobody has re-read
+//   (`unread`: qualified name -> the date it was taken in, acceptedUnread's
+//   open ones)                the same, and the edit says that too
+//                             (`takenUnread`): its body may read SAME, and
+//                             still nothing on the record compared it with
+//                             the sentence
+//   ...a citation of a function an acceptance took in unread that no
+//   citation resolves to now (`taken`: acceptedUnread's open entries; one
+//   MISSING or ELSEWHERE, by the citations of it as written now, its `keys`)
+//                             never rewritten; listed under MANUAL with where
+//                             it lands now. Its name went, or the bare name
+//                             lands on a neighbour, so this one resolves to
+//                             another function: a shift onto a same-named
+//                             neighbour, under the spelling that names that
+//                             one alone, writes the very text that closes the
+//                             entry (acceptedUnread `close`) - a sentence
+//                             nobody re-read, said to be about a function it
+//                             may never have read, and the owed re-read gone
+//                             from the list
 //   STUB an --accept recorded at a number that was true
 //                             the number - the sentence was dealt with when
 //                             the annotation was accepted, and the function
@@ -1387,9 +1626,18 @@ export function fingerprintGaps(stored, current, { report = null } = {}) {
 //
 // Spellings that share one cached findex must land on one new findex; when
 // they do not, none of them is rewritten.
-export function planReanchor(code, roots, { known = null, only = null, deferred = null } = {}) {
+export function planReanchor(code, roots, { known = null, only = null, deferred = null, unread = null, taken = null } = {}) {
   const res = resolveCitations(code, roots, { known, deferred });
   const edits = [], manual = [];
+  // The citations of a function taken in unread that no citation resolves to
+  // now, by key - and where each function is, if its name is still there.
+  const nameGone = new Map();
+  for (const d of taken ?? []) {
+    if (!d?.open || (d.state !== 'MISSING' && d.state !== 'ELSEWHERE')) continue;
+    for (const k of d.keys ?? []) if (!nameGone.has(k)) nameGone.set(k, d);
+  }
+  const findexOf = new Map();
+  for (const [fi, n] of code?.fnNames ?? []) if (!findexOf.has(n)) findexOf.set(n, fi);
   const shortest = (qualified) => {
     const segs = String(qualified).split('.');
     for (let k = 1; k <= segs.length; k++) {
@@ -1443,6 +1691,13 @@ export function planReanchor(code, roots, { known = null, only = null, deferred 
       say(`could not be placed: ${c.off ?? '?'} slots off ${c.via}; candidates ${(c.candidates ?? []).join(', ')} - qualify it as Class.method@findex`, { now: c.now });
       continue;
     }
+    const gone = nameGone.get(key);
+    if (gone) {
+      say(`taken in unread by the acceptance of ${String(gone.since ?? '?').slice(0, 10)}, and its function ${gone.qualified} `
+        + (findexOf.has(gone.qualified) ? `is @${findexOf.get(gone.qualified)} on this build, and no citation resolves to it` : 'has no such name on this build')
+        + `: this citation lands on ${c.qualified ?? '?'}@${c.now ?? c.cached} - re-read the sentence and write it for the function it is about`, { now: c.now });
+      continue;
+    }
     const lands = landings.get(c.cached);
     if (lands && new Set(lands.values()).size > 1) {
       say(`spellings of @${c.cached} disagree on where it went: ${[...lands].map(([n, f]) => `${n} -> @${f}`).join(', ')}`, { now: c.now });
@@ -1463,7 +1718,12 @@ export function planReanchor(code, roots, { known = null, only = null, deferred 
       edits.push({
         path: s.path, file: s.file, line: s.line, start: s.start, end: s.end, from: s.text, to,
         why: c.ambiguous ? `${c.qualified}, placed via ${c.via}` : c.qualified ?? c.via ?? 'the recorded body shape',
-        body: c.body ?? null, printed: s.printed,
+        // A body never recorded moves like any other - the name is the
+        // identity - and the edit says the table holds none of it: the number
+        // is rewritten, the sentence is owed a re-read (unreadCitations), as
+        // one on a CHANGED body is.
+        body: c.body ?? null, ...(c.unrecorded ? { unrecorded: true } : {}),
+        ...(c.qualified && unread?.has(c.qualified) ? { takenUnread: { since: unread.get(c.qualified) ?? null } } : {}), printed: s.printed,
       });
     }
   }
@@ -1606,7 +1866,7 @@ export function diffPrefabs(oldRec, newRec) {
   const none = () => ({ added: [], removed: [], changed: [] });
   const out = { unknown: false, unread: null, changed: false, gates: none(), shops: none(), levels: none(),
     statusEnum: { added: [], removed: [], changed: [] }, names: { ...(oldRec?.names ?? {}), ...(newRec?.names ?? {}) } };
-  if (!oldRec || !newRec) return { ...out, unknown: true };
+  if (!oldRec || !newRec) return { ...out, unknown: true, missing: { was: !oldRec, now: !newRec, readNow: !!newRec?.read } };
   if (!oldRec.read || !newRec.read) {
     // Stored unread, read now: nothing to diff against, and --accept records
     // it. Each side keeps its own reason: either may be the one printed.
@@ -1614,6 +1874,10 @@ export function diffPrefabs(oldRec, newRec) {
       unread: { was: !!oldRec.read, now: !!newRec.read, wasWhy: oldRec.read ? null : oldRec.why ?? null, nowWhy: newRec.read ? null : newRec.why ?? null },
       changed: !!oldRec.read && !newRec.read };
   }
+  // Written by another recipe (sources.mjs PREFAB_RECIPE): what the two hold
+  // is not the same kind of record, and a level that hashes otherwise says
+  // nothing about the game. Not diffed - a gap, which --accept fills.
+  if (recipeOf(oldRec) !== recipeOf(newRec)) return { ...out, unknown: true, recipe: { was: recipeOf(oldRec), now: recipeOf(newRec) } };
   const map = (a = {}, b = {}) => ({
     added: Object.keys(b).filter((k) => !(k in a)).map((k) => ({ key: k, to: b[k] })),
     removed: Object.keys(a).filter((k) => !(k in b)).map((k) => ({ key: k, from: a[k] })),
@@ -1621,9 +1885,13 @@ export function diffPrefabs(oldRec, newRec) {
   });
   out.gates = map(oldRec.gates, newRec.gates);
   // Both sides' gates whole: a Heroic is judged on two gates of its row and
-  // on every dungeon its boss stands in, so the work list needs the rest too.
+  // on every dungeon its boss stands in, so the work list needs the rest too -
+  // and both sides' links of a boss to its dungeons (`heroic`; null from a
+  // record written before they were kept).
   out.gatesWas = oldRec.gates ?? {};
   out.gatesNow = newRec.gates ?? {};
+  out.heroicWas = oldRec.heroic ?? null;
+  out.heroicNow = newRec.heroic ?? null;
   out.shops = map(oldRec.shops, newRec.shops);
   out.levels = map(oldRec.levels, newRec.levels);
   out.statusEnum = diffSchema({ sheets: { e: oldRec.statusEnum ?? {} }, customTypes: {} }, { sheets: { e: newRec.statusEnum ?? {} }, customTypes: {} })
@@ -2431,35 +2699,51 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     items.push({ kind: 'prefabs-unread', id: 'the level files', needs: 'model',
       why: `the accepted build's were read and this install's cannot be (${pf.unread.nowWhy ?? 'no reason given'}) - so no gate, merchant or chest in them is judged: nothing is withheld and every Heroic-only source is "not judged"; fix the read before trusting what the search offers` });
   }
+  // The side diffed against holds no record of its level files - it predates
+  // the record, they could not be read when it was made, or another recipe
+  // wrote it - while this install's are read, and the data or the code moved
+  // between the two. What moved in the level files then cannot be listed from
+  // here at all, and saying nothing would read as "nothing moved": an item,
+  // listed by every report until an --accept records this build's level
+  // files, so that whoever accepts does so knowing nobody looked across -
+  // once accepted, nothing here keeps it.
+  const noRecordThen = pf?.missing?.was ? 'holds no record of its level files (it predates the record)'
+    : pf?.unread && !pf.unread.was && pf.unread.now ? `could not read its level files (${pf.unread.wasWhy ?? 'no reason given'})`
+      : pf?.recipe ? `recorded its level files by another recipe (${pf.recipe.was} -> ${pf.recipe.now}), which this one cannot diff against`
+        : null;
+  if (noRecordThen && (pf.missing ? pf.missing.readNow : true) && (diff.cdbChanged || diff.bootChanged)) {
+    items.push({ kind: 'prefabs-unrecorded', id: 'the level files', needs: 'model',
+      why: `the side this is diffed against ${noRecordThen}, and the data or the code moved since: a Heroic's release, a merchant's list or a chest's table that moved in the level files is not in this list, and cannot be listed from it - `
+        + '`bench update --against <an install folder of an earlier build>` lists their moves against that copy\'s own (read only; a move that copy and the build diffed against share is listed too), '
+        + 'and the next --accept records this build\'s, against which the patch after is diffed' });
+  }
   if (pf && !pf.unknown) {
     const since = pf.since ? ` (diffed against the accepted build's level files of ${String(pf.since).slice(0, 10)}: the copy it is diffed against holds none)` : '';
     const label = (rowKey) => (pf.names?.[rowKey] ? `${pf.names[rowKey]} (${rowKey})` : rowKey);
     const followed = '. Nothing in the model is written for it (the readers follow the row): look at what the search offers now - the withheld line of `bench optimize` - before accepting';
-    // A dungeon's bosses, as the loot side places them: the units with a
-    // heroic loot table whose spawner sits in the level of that activity row
-    // - and, the other way, every dungeon a boss stands in.
-    let dungeons = null;
-    const dungeonMap = () => {
-      if (!dungeons) {
-        dungeons = { byRow: new Map(), byUnit: new Map() };
-        try {
-          const src = buildSources(cdb);
-          for (const u of cdb.lines('unit')) {
-            if (!u.props?.heroicLootTable) continue;
-            for (const l of src.heroicOf(u.id).levels ?? []) {
-              const k = `activity:${l.activity}`;
-              const row = dungeons.byRow.get(k) ?? dungeons.byRow.set(k, []).get(k);
-              if (!row.some((b) => b.unit === u.id)) row.push({ unit: u.id, name: u.texts?.name ?? u.id });
-              (dungeons.byUnit.get(u.id) ?? dungeons.byUnit.set(u.id, new Set()).get(u.id)).add(k);
-            }
-          }
-        } catch { /* data with no units or no level files: no bosses to name */ }
-      }
-      return dungeons;
-    };
+    // A dungeon's bosses, and every dungeon a boss stands in, as EACH SIDE's
+    // record links them (sources.mjs prefabRecord `heroic`): the units whose
+    // drops the reader gates by a Heroic, each with the activity rows that
+    // declare one where it stands. Judged on the new side's links alone, a
+    // dungeon renamed read as a Heroic declared where none was, and a row
+    // that stopped declaring one named no boss at all. A record written before
+    // the links were kept is read through the other side's, and the item says
+    // so (`assumed`) - unless that side judged nothing in the level files (a
+    // status the reader has no rule for, which is also why such a record
+    // keeps no links): then every boss was not judged there, whatever its
+    // links, and what changes is certain (heroicEffect).
+    let installLinks = null;
+    const linksNow = () => pf.heroicNow ?? (installLinks ??= (() => {
+      try { return heroicLinks(buildSources(cdb)); } catch { return {}; }   // no units or no level files: no bosses to name
+    })());
+    const noLinksWas = !pf.heroicWas;
+    const linksWas = () => pf.heroicWas ?? linksNow();
     const baseOf = (rowKey) => rowKey.split(' @ ')[0];
+    const unitName = (u) => { try { return cdb.byId('unit').get(u)?.texts?.name ?? u; } catch { return u; } };
+    const bossesAt = (rowBase) => [...new Set([linksWas(), linksNow()]
+      .flatMap((links) => Object.keys(links).filter((u) => (links[u] ?? []).includes(rowBase))))].sort();
     const bossesOf = (rowKey) => {
-      const list = (dungeonMap().byRow.get(baseOf(rowKey)) ?? []).map((b) => b.name);
+      const list = bossesAt(baseOf(rowKey)).map(unitName);
       return list.length ? `its boss${list.length === 1 ? '' : 'es'} ${list.join(', ')}` : '';
     };
     // A row's gate in one side's record: the case name, or undefined when the
@@ -2475,6 +2759,10 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     // does not name ("#3") or a name the table has no rule for is not judged.
     const judge = (v) => (v === '(none)' ? true : releaseStatusOpens(v));
     const UNJUDGED = 'a status the reader has no rule for: a single one stops the whole level-file read from being judged, and nothing is withheld until the game\'s status check is read for it';
+    // ...and that single one is anywhere in the level files: the reader drops
+    // them whole (sources.mjs buildSources), so a side whose gates state one
+    // judges nothing, whichever gate moved.
+    const offIn = (gates) => Object.values(gates ?? {}).some((v) => judge(v) == null);
     // Is Heroic open for a boss on one side of the diff, as sources.mjs
     // heroicOf decides it: open when ANY dungeon it stands in declares a
     // Heroic the status check opens AND is open by its own releaseStatus (a
@@ -2501,44 +2789,115 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       return 'it declares no Heroic';
     };
     const dungeonName = (rowBase) => pf.names?.[rowBase] ?? rowBase;
+    // What the reader does with what a boss drops on Heroic alone, in each
+    // state of its Heroic: open (true) offers it, at the level cap; shut
+    // (false) withholds it, and damage.mjs holds the boss out of the heroic
+    // targets (heroicAhead: known and not open); and with no dungeon of it
+    // declaring a Heroic ('none', heroicOf known: false) or the level files
+    // not judged (null) it is NOT JUDGED - kept in the search (catalog.mjs
+    // withholds 'unreleased' alone) and the boss among the heroic targets. So
+    // 'none' and null are one state to the search, and a move between any two
+    // of the three changes what it offers.
+    const fate = (v) => (v === true ? 'offered' : v === false ? 'withheld' : 'not judged');
     // What a gate that moved on a dungeon's activity row does to its Heroic,
-    // judged as the reader judges it: both gates of the row, and every other
-    // dungeon its bosses stand in.
+    // judged as the reader judges it: both gates of the row, every other
+    // dungeon its bosses stand in, and the bosses each side's links name.
     const heroicEffect = (rowKey) => {
+      if (offIn(pf.gatesNow)) return UNJUDGED;
       const rb = baseOf(rowKey);
-      const bosses = dungeonMap().byRow.get(rb) ?? [];
-      const subjects = bosses.length
-        ? bosses.map((b) => {
-          const rows = [...(dungeonMap().byUnit.get(b.unit) ?? [rb])];
-          return { name: b.name, rows, was: heroicState(pf.gatesWas, rows), now: heroicState(pf.gatesNow, rows) };
-        })
-        : [{ name: null, rows: [rb], was: heroicState(pf.gatesWas, [rb]), now: heroicState(pf.gatesNow, [rb]) }];
-      if (subjects.some((s) => s.now === null)) return UNJUDGED;
-      const opened = (s) => s.now === true && s.was !== true;
-      const shut = (s) => s.now !== true && s.was === true;
-      if (subjects.every(opened)) return 'the game\'s status check opens it: what its bosses drop on Heroic is offered at the level cap, and they count among the heroic targets';
-      if (subjects.every((s) => shut(s) && s.now === false)) return 'the game\'s status check refuses it: what its bosses drop on Heroic alone is withheld, and they are no heroic target';
+      // The side before judged nothing: no boss's Heroic drops were judged
+      // there, whoever stood where, so its links decide nothing and none is
+      // assumed.
+      const offWas = offIn(pf.gatesWas);
+      const assumed = noLinksWas && !offWas;
+      if (offWas && !bossesAt(rb).length) {
+        return 'nothing the search offers changes: no unit whose drops the reader gates by a Heroic stands in it now, and before, a status the reader had no rule for kept the level files from being judged';
+      }
+      const subjects = bossesAt(rb).map((u) => {
+        const rowsWas = linksWas()[u] ?? [], rowsNow = linksNow()[u] ?? [];
+        // A unit the reader gates by a Heroic on one side only - it authors a
+        // heroic loot table, or owns a Heroic-only line, on that side and not
+        // the other: on the other its drops were not Heroic-gated at all, and
+        // the record cannot say what the search made of them there. Where the
+        // side before judged nothing, it can: not judged.
+        const only = assumed || offWas ? null : !(u in linksWas()) ? 'now' : !(u in linksNow()) ? 'was' : null;
+        return { name: unitName(u), unit: u, only, rowsWas, rowsNow, was: offWas ? null : heroicState(pf.gatesWas, rowsWas), now: heroicState(pf.gatesNow, rowsNow) };
+      });
+      // Why the old side did not judge a boss's Heroic drops, and why the new
+      // one does not.
+      const notJudgedThen = (s) => (s.was === null ? 'a status the reader had no rule for kept the level files from being judged' : 'no dungeon it stood in declared a Heroic');
+      const notJudgedNow = () => 'no dungeon it stands in declares a Heroic any more';
+      const shutBy = (rows) => (rows.includes(rb) ? refusedBy(rb)
+        : `where it stands now, ${rows.map((r) => `the Heroic of ${dungeonName(r)}: ${refusedBy(r)}`).join('; ')}`);
+      const asOf = assumed ? ' (the record of the build before keeps no links of a boss to its dungeons: they are taken to be this install\'s)' : '';
+      if (!subjects.length) {
+        // No unit whose drops the reader gates by a Heroic stands in it: with
+        // both sides' links that is known, and nothing is at stake. With the
+        // old side's assumed, a row that declares no Heroic now cannot name
+        // who stood in it before.
+        const was = offWas ? null : heroicState(pf.gatesWas, [rb]), now = heroicState(pf.gatesNow, [rb]);
+        if (!assumed) return 'nothing the search offers changes: no unit whose drops the reader gates by a Heroic stands in it, before or after';
+        if (was === false && now === 'none') return `what the search offers may change: what a boss standing in it dropped on Heroic alone was withheld, and is not judged now unless that boss stands in another dungeon declaring a Heroic - with the row declaring none, its bosses cannot be named${asOf}`;
+        return `nothing the search offers changes: no unit whose drops the reader gates by a Heroic stands in it by this install's links${asOf}`;
+      }
+      const moved = (s) => !s.only && fate(s.was) !== fate(s.now);
+      // One side's state of a one-sided subject: a Heroic it is gated by on
+      // that side and not judged on the other is a change the record cannot
+      // size; one not judged on its own side either changes nothing.
+      const maybe = (s) => (s.only === 'now' ? typeof s.now === 'boolean' : s.only === 'was' ? typeof s.was === 'boolean' : false);
+      // With the old side's links assumed, every boss's state before is read
+      // through this install's: a dungeon renamed with its boss looks like a
+      // Heroic declared where none was. What it is now is known; what it was is
+      // said as what this install's links make of it, and the search only MAY
+      // change - never "changes", "withheld now" or "offered again".
+      if (!assumed && subjects.every((s) => !s.only && s.now === true && s.was === false)) return 'the game\'s status check opens it: what its bosses drop on Heroic is offered at the level cap, and they count among the heroic targets';
+      if (!assumed && subjects.every((s) => !s.only && s.was === true && s.now === false)) return 'the game\'s status check refuses it: what its bosses drop on Heroic alone is withheld, and they are no heroic target';
       const said = subjects.map((s) => {
-        const who = s.name ?? 'its Heroic';
-        if (opened(s)) return `${who}: opened - what it drops on Heroic is offered at the level cap`;
-        if (shut(s)) {
-          return s.now === 'none' ? `${who}: no dungeon of it declares a Heroic any more, so what it drops on Heroic is no longer judged`
-            : `${who}: shut - what it drops on Heroic alone is withheld`;
+        const who = s.name;
+        if (assumed && moved(s)) {
+          const then = s.was === true ? 'open' : s.was === false ? 'shut'
+            : s.was === null ? 'not judged (a status the reader had no rule for kept the level files from being judged)' : 'not judged (no dungeon it stands in declared a Heroic)';
+          const now = s.now === true ? 'open now - what it drops on Heroic is offered at the level cap'
+            : s.now === false ? 'shut now - what it drops on Heroic alone is withheld, and it is no heroic target'
+              : 'not judged now - no dungeon it stands in declares a Heroic';
+          return `${who}: ${now}; by this install's links it was ${then} before`;
+        }
+        if (s.only === 'now') {
+          return typeof s.now !== 'boolean' ? `${who}: gated by a Heroic on this side only, and no dungeon it stands in declares one - not judged, as before`
+            : `${who}: gated by a Heroic on this side only (a heroic loot table or a Heroic-only line it did not have before) - ${s.now ? 'open: what it drops on Heroic is offered at the level cap' : 'shut: what it drops on Heroic alone is withheld, and it is no heroic target'}; whether the search offered those items before, the record does not say`;
+        }
+        if (s.only === 'was') {
+          return typeof s.was !== 'boolean' ? `${who}: gated by a Heroic on the build before only, where no dungeon it stood in declared one - not judged then, and not gated now`
+            : `${who}: gated by a Heroic on the build before only (its heroic loot table or Heroic-only line is gone) - ${s.was ? 'what it dropped on Heroic was offered at the level cap' : 'what it dropped on Heroic alone was withheld'}; what the search makes of those items now, the record does not say`;
+        }
+        if (moved(s) && s.now === true) {
+          return `${who}: opened - what it drops on Heroic is offered at the level cap${s.was === false ? '' : `, where before ${notJudgedThen(s)} and the search offered it at any level, not judged`}`;
+        }
+        if (moved(s) && s.now === false) {
+          return s.was === true ? `${who}: shut - what it drops on Heroic alone is withheld`
+            : `${who}: shut - what it drops on Heroic alone is withheld now, and it is no heroic target; before, ${notJudgedThen(s)}, so that was not judged and the search offered it`;
+        }
+        if (moved(s)) {
+          return s.was === true ? `${who}: ${notJudgedNow(s)}, so what it drops on Heroic is no longer judged`
+            : `${who}: ${notJudgedNow(s)} - what it drops on Heroic alone was withheld, and is offered again, not judged, with it among the heroic targets`;
         }
         if (s.now === true) {
-          const others = s.rows.filter((r) => r !== rb && heroicState(pf.gatesNow, [r]) === true).map(dungeonName);
+          const others = s.rowsNow.filter((r) => r !== rb && heroicState(pf.gatesNow, [r]) === true).map(dungeonName);
           return `${who}: open before and after${others.length ? ` - the Heroic of ${others.join(', ')} keeps it open` : ''}`;
         }
-        return `${who}: shut before and after - ${refusedBy(rb)}`;
+        if (s.now === false) return `${who}: shut before and after - ${shutBy(s.rowsNow)}`;
+        return `${who}: not judged before or after - ${notJudgedNow(s)}`;
       });
-      const moved = subjects.filter((s) => opened(s) || shut(s)).length;
-      return `${!moved ? 'nothing the search offers changes' : moved === subjects.length ? 'what the search offers changes' : 'what the search offers changes for some of its bosses only'}: ${said.join('; ')}`;
+      const n = subjects.filter(moved).length;
+      if (assumed) return `${n ? 'what the search offers may change' : 'nothing the search offers changes by this install\'s links'}: ${said.join('; ')}${asOf}`;
+      return `${n === subjects.length ? 'what the search offers changes' : n ? 'what the search offers changes for some of its bosses only'
+        : subjects.some(maybe) ? 'what the search offers may change' : 'nothing the search offers changes'}: ${said.join('; ')}`;
     };
     // Which way a gate went, by the table the reader judges it by.
     const verdict = (row, col, v) => {
       if (col === 'heroicReleaseStatus') return heroicEffect(row);
       const open = v === undefined ? true : judge(v);
-      if (open == null) return UNJUDGED;
+      if (open == null || offIn(pf.gatesNow)) return UNJUDGED;
       const own = open ? 'open: what this row sells, holds or hands out counts as a source'
         : 'shut on the build Steam ships: what only this row hands out is withheld';
       // On a dungeon's activity row this column is the Heroic's gate too.
@@ -2567,12 +2926,42 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       items.push({ kind: 'prefab-gate-removed', id: c.key, needs: 'model', why: `${g.what}: the level files state no such gate any more (it read ${c.from}) - the row or its status is gone, and it is judged as a row that states none: ${verdict(g.row, g.col, undefined)}${followed}${since}` });
     }
     const lines = (v) => Number(String(v).split(':')[0]);
+    // A merchant's lines are sources only while its row's own releaseStatus
+    // opens and a level places it (sources.mjs release(): a shut merchant's
+    // lines are `dead` - which is how what only it sells is withheld - and an
+    // unplaced one's are not judged). So a shop item is judged by that gate,
+    // on the side it speaks of, by the table verdict() uses. Whether a level
+    // places the merchant is not in the record, and the open wording says so.
+    // Unjudged (open: null) says whose status it was: the merchant's own
+    // (`own`), or another row's that stopped the whole read.
+    const merchant = (gates, key) => {
+      const v = gateIn(gates, key, 'releaseStatus');
+      const open = v === undefined ? true : judge(v);
+      if (open == null) return { v, open: null, own: true };
+      if (offIn(gates)) return { v, open: null, own: false };
+      return { v, open };
+    };
+    const shutNow = (g) => `its releaseStatus is ${g.v}, which the game's status check refuses on the build Steam ships: none of its lines is a source the search counts while that holds`;
     for (const c of pf.shops.changed) {
+      const g = merchant(pf.gatesNow, c.key);
       items.push({ kind: 'prefab-shop-changed', id: c.key, needs: 'model',
-        why: `${label(c.key)} sells ${lines(c.from) === lines(c.to) ? `the same number of lines (${lines(c.to)}) with other items, prices or levels` : `${lines(c.to)} lines where it sold ${lines(c.from)}`} - a shop line is a source the search counts${followed}${since}` });
+        why: `${label(c.key)} sells ${lines(c.from) === lines(c.to) ? `the same number of lines (${lines(c.to)}) with other items, prices or levels` : `${lines(c.to)} lines where it sold ${lines(c.from)}`} - `
+          + `${g?.open === true ? 'a shop line is a source the search counts, where a level places the merchant' : g?.open === false ? shutNow(g) : UNJUDGED}${followed}${since}` });
     }
-    for (const c of pf.shops.added) items.push({ kind: 'prefab-shop-added', id: c.key, needs: 'model', why: `${label(c.key)}: a new merchant in the level files, ${lines(c.to)} lines - each a source the search counts${followed}${since}` });
-    for (const c of pf.shops.removed) items.push({ kind: 'prefab-shop-removed', id: c.key, needs: 'model', why: `${label(c.key)} is gone from the level files (it sold ${lines(c.from)} lines) - what only it sold has no source left${followed}${since}` });
+    for (const c of pf.shops.added) {
+      const g = merchant(pf.gatesNow, c.key);
+      items.push({ kind: 'prefab-shop-added', id: c.key, needs: 'model',
+        why: `${label(c.key)}: a new merchant in the level files, ${lines(c.to)} lines - ${g?.open === true ? 'each a source the search counts, where a level places it' : g?.open === false ? shutNow(g) : UNJUDGED}${followed}${since}` });
+    }
+    for (const c of pf.shops.removed) {
+      const g = merchant(pf.gatesWas, c.key);
+      items.push({ kind: 'prefab-shop-removed', id: c.key, needs: 'model',
+        why: `${label(c.key)} is gone from the level files (it sold ${lines(c.from)} lines) - `
+          + `${g?.open === true ? 'what only it sold has no source left'
+            : g?.open === false ? `its releaseStatus was ${g.v}, so none of those lines was a source the search counted: what only it sold was withheld for it, and is not judged once no row names it`
+              : g?.own ? `its releaseStatus was ${g.v}, a status the reader had no rule for, so nothing in the level files was judged then: none of its lines was counted or withheld`
+                : 'a status the reader had no rule for, somewhere in the level files then, kept them from being judged: none of its lines was counted or withheld'}${followed}${since}` });
+    }
     for (const k of ['changed', 'added', 'removed']) {
       for (const c of pf.levels[k]) {
         items.push({ kind: `prefab-level-${k}`, id: c.key, needs: 'model',
@@ -3059,25 +3448,63 @@ export function acceptedStampPath(repoRoot) {
 // nothing else (build 25959898 opened two Heroics that way). Null when the
 // record was not read: a bare data.cdb, an install the archives of which
 // cannot be read. Hashing the archives themselves is no answer - they are
-// gigabytes, and most of what they hold is not what the bench reads.
+// gigabytes, and most of what they hold is not what the bench reads. Being a
+// hash of a record, it is also a hash of the code that wrote it: the record's
+// recipe (sources.mjs PREFAB_RECIPE) goes in with it from recipe 2 on, so a
+// hash taken before stays what it was. And it is a hash of THIS function: a
+// change to what it hashes, or how, moves every levelsSha as a change to the
+// record would, so the suite holds its text with the recipe's - such a change
+// raises PREFAB_RECIPE.
 export function levelsShaOf(record) {
   if (!record?.read) return null;
   const canon = (o) => Object.fromEntries(Object.keys(o ?? {}).sort().map((k) => [k, o[k]]));
   return createHash('sha256').update(JSON.stringify({
+    ...(recipeOf(record) >= 2 ? { recipe: recipeOf(record) } : {}),
     statusEnum: canon(record.statusEnum), gates: canon(record.gates), shops: canon(record.shops), levels: canon(record.levels),
   })).digest('hex');
 }
 
+// The recipe a level-file record was written by: 1 for one that names none.
+export function recipeOf(record) {
+  return record?.recipe ?? 1;
+}
+
 // ...of an install's own level files, read now (null where they cannot be).
 export function installLevelsSha(cdb) {
-  try { return levelsShaOf(prefabRecord(cdb)); } catch { return null; }
+  return installLevels(cdb).sha;
+}
+
+// ...and why not, where they cannot be (`why`: prefabRecord's reason, or
+// what the read threw) - null for a copy that has no level files to ask of
+// (no install folder, no sheets: prefabRecord null).
+export function installLevels(cdb) {
+  try {
+    return levelsOfRecord(prefabRecord(cdb));
+  } catch (e) {
+    return { sha: null, why: e?.message ?? String(e) };
+  }
+}
+
+// ...the same of a record already read (a fingerprint's `prefabs`, which
+// buildFingerprint takes from prefabRecord): `bench update` reads the
+// install's level files once, for its fingerprint, and says what it found
+// there from that record - never from a second read.
+export function levelsOfRecord(rec) {
+  if (!rec) return { sha: null, why: null };
+  return rec.read ? { sha: levelsShaOf(rec), why: null } : { sha: null, why: rec.why ?? 'no reason given' };
 }
 
 // What the stamp says of a fingerprint: the date, the two hashes and, where
-// the fingerprint recorded the level files, theirs (`levelsSha`).
+// the fingerprint recorded the level files, theirs (`levelsSha`) - with the
+// recipe that record was written by, from recipe 2 on (`levelsRecipe`). And
+// what the acceptance left owed that a copy without the fingerprint should
+// still be able to say (`owed`): the cited functions it took in unread
+// (`reread`, the length of the fingerprint's unreadCitations list).
 const stampOf = (fp) => ({
   at: fp.at, cdbSha: fp.cdbSha ?? null, bootSha: fp.bootSha ?? null,
   ...(levelsShaOf(fp.prefabs) ? { levelsSha: levelsShaOf(fp.prefabs) } : {}),
+  ...(levelsShaOf(fp.prefabs) && recipeOf(fp.prefabs) >= 2 ? { levelsRecipe: recipeOf(fp.prefabs) } : {}),
+  ...(Array.isArray(fp.unreadCitations) && fp.unreadCitations.length ? { owed: { reread: fp.unreadCitations.length } } : {}),
 });
 export const acceptedStampOf = stampOf;
 
@@ -3108,16 +3535,43 @@ export function loadAcceptedStamp(repoRoot) {
 //
 // The level files are asked where the caller has read them (`levelsSha`, the
 // install's `levelsShaOf(prefabRecord(cdb))`: about 0.6 s, so `bench update`
-// and the suite pay it and the header of every command does not); unread on
-// either side, they are not taken for a difference.
-export function acceptedBuild(repoRoot, meta, levelsSha = null) {
+// and the suite pay it and the header of every command does not); not asked,
+// they are not taken for a difference. Read here and not on the accepted
+// side - the acceptance holds no record of them, or one written by another
+// recipe than this code reads them by - the two say nothing either way:
+// `levelsSame` is null - not known - and that is no difference either, while
+// the caller that asked can say a patch to them alone cannot be told, and why
+// (`levelsUncompared`: 'unrecorded' or 'recipe'). So it is when the caller
+// asked and this install's could not be read (`levelsUnread`: why, as
+// installLevels or levelsOfRecord gives it): 'unread', and the reason travels
+// with it. And what
+// the acceptance left owed, as the stamp counts it (`owed`, null for nothing:
+// stampOf).
+export function acceptedBuild(repoRoot, meta, levelsSha = null, { levelsUnread = null } = {}) {
   const fp = loadAcceptedStamp(repoRoot) ?? loadFingerprint(repoRoot);
   if (!fp) return null;
+  const owed = fp.owed ?? (Array.isArray(fp.unreadCitations) && fp.unreadCitations.length ? { reread: fp.unreadCitations.length } : null);
   const cdbSame = fp.cdbSha === meta?.cdbSha;
   const bootSame = fp.bootSha == null || meta?.bootSha == null || fp.bootSha === meta.bootSha;
   const stored = fp.levelsSha ?? levelsShaOf(fp.prefabs);
-  const levelsSame = stored == null || levelsSha == null || stored === levelsSha;
-  return { at: fp.at, cdbSame, bootSame, levelsSame, same: cdbSame && bootSame && levelsSame };
+  const recipe = fp.levelsRecipe ?? (fp.prefabs ? recipeOf(fp.prefabs) : 1);
+  const unread = levelsSha == null && levelsUnread ? String(levelsUnread) : null;
+  const uncompared = unread ? 'unread' : levelsSha == null ? null : stored == null ? 'unrecorded' : recipe !== PREFAB_RECIPE ? 'recipe' : null;
+  const levelsSame = uncompared ? null : levelsSha == null ? true : stored === levelsSha;
+  return { at: fp.at, cdbSame, bootSame, levelsSame, ...(uncompared ? { levelsUncompared: uncompared } : {}), ...(unread ? { levelsUnread: unread } : {}), same: cdbSame && bootSame && levelsSame !== false, owed };
+}
+
+// ...and part by part, for a sentence that names them: the files known to
+// differ (`differ`), and those not compared (`uncompared`: the level files
+// the acceptance holds no record of, or one of another recipe, or this
+// install's could not be read - levelsSame null, levelsUncompared says which)
+// - which are never said to differ, nor to be the same.
+export function acceptedDiffers(acc) {
+  if (!acc) return { differ: [], uncompared: [] };
+  return {
+    differ: [acc.cdbSame === false ? 'data.cdb' : null, acc.bootSame === false ? 'hlboot.dat' : null, acc.levelsSame === false ? 'the level files' : null].filter(Boolean),
+    uncompared: acc.levelsSame === null ? ['the level files'] : [],
+  };
 }
 
 // The rows the model was accepted on, kept on THIS machine. The fingerprint
@@ -3169,9 +3623,15 @@ export function loadAcceptedRows(repoRoot, cdbSha) {
 // tree in front of it and against the accepted build.
 
 // One hash over the code a release ships and the suite that checked it: every
-// file under src/, bin/, tools/, test/ and the UI server's own modules, by
-// path and by content with line endings normalised (a Windows checkout and a
-// Linux one are the same tree).
+// file under src/, bin/, tools/, test/, the UI server's own modules, its
+// library (ui/lib) and the page it serves (ui/web - the suite drives the Send
+// dialog's code there through ui/lib/check-exchange.mjs, and it ships in both
+// downloads), and the exe's packaging list (ui/package.json, which the suite
+// holds to carrying the stamp; its version is left out, since every release
+// moves it), by path and by content with line endings normalised (a Windows
+// checkout and a Linux one are the same tree). Not the launchers (bench.cmd,
+// bench-ui.cmd, bench-ui.sh) nor the exe's own main process (ui/electron):
+// they ship, and the suite runs none of them.
 export function treeHash(repoRoot) {
   const files = [];
   const SKIP = /^(node_modules|dist|out)$/;
@@ -3184,12 +3644,17 @@ export function treeHash(repoRoot) {
       walk(`${rel}/${name}`);
     }
   };
-  for (const d of ['src', 'bin', 'tools', 'test', 'ui/lib']) walk(d);
+  for (const d of ['src', 'bin', 'tools', 'test', 'ui/lib', 'ui/web', 'ui/package.json']) walk(d);
   const ui = join(repoRoot, 'ui');
   if (existsSync(ui)) for (const f of readdirSync(ui).sort()) if (f.endsWith('.mjs')) files.push(`ui/${f}`);
   const sum = createHash('sha256');
   for (const rel of files.sort()) {
-    const body = readFileSync(join(repoRoot, rel)).toString('latin1').replace(/\r\n/g, '\n');
+    let body = readFileSync(join(repoRoot, rel)).toString('latin1').replace(/\r\n/g, '\n');
+    // tools/release.mjs bumps both package.json files: a version is no change
+    // to what the suite checked.
+    if (rel === 'ui/package.json') {
+      try { const pkg = JSON.parse(body); delete pkg.version; body = JSON.stringify(pkg); } catch { /* hashed as written */ }
+    }
     sum.update(`${rel}\u0000${createHash('sha256').update(body, 'latin1').digest('hex')}\n`);
   }
   return sum.digest('hex').slice(0, 16);
@@ -3207,32 +3672,62 @@ export function loadSuiteStamp(repoRoot) {
 
 // Written by the suite itself at the end of a full green run. Unchanged facts
 // leave the file untouched, so a second green run does not dirty the tree.
-// `levelsSha`: the level files the run read, where it could read them.
-export function writeSuiteStamp(repoRoot, { cdbSha, bootSha, levelsSha = null, passed }) {
+// `levelsSha`: the level files the run read, where it could read them - by
+// this code's recipe (`levelsRecipe`, said from recipe 2 on).
+export function writeSuiteStamp(repoRoot, { cdbSha, bootSha, levelsSha = null, levelsRecipe = PREFAB_RECIPE, passed }) {
   const tree = treeHash(repoRoot);
   const was = loadSuiteStamp(repoRoot);
+  const recipe = levelsSha && levelsRecipe >= 2 ? { levelsRecipe } : {};
   if (was && was.tree === tree && was.cdbSha === cdbSha && was.bootSha === bootSha
-    && (was.levelsSha ?? null) === levelsSha && was.passed === passed) return false;
+    && (was.levelsSha ?? null) === levelsSha && (was.levelsRecipe ?? null) === (recipe.levelsRecipe ?? null) && was.passed === passed) return false;
   const p = suiteStampPath(repoRoot);
   mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify({ at: new Date().toISOString(), cdbSha, bootSha, ...(levelsSha ? { levelsSha } : {}), tree, passed }, null, 1) + '\n');
+  writeFileSync(p, JSON.stringify({ at: new Date().toISOString(), cdbSha, bootSha, ...(levelsSha ? { levelsSha } : {}), ...recipe, tree, passed }, null, 1) + '\n');
   return true;
 }
 
 // May this tree be released without running the suite here? Three things
 // have to line up: there is a stamp, it describes THIS tree, and the game
-// build it passed on is the build the model is accepted on.
+// build it passed on is the build the model is accepted on - as far as both
+// stamps hold hashes to compare, which the reason says.
 export function suiteGate({ stamp, tree, accepted }) {
   if (!stamp) return { ok: false, reason: 'no model/suite-pass.json - nothing says test/run.mjs ever passed on this tree; run it to the end on a machine that owns the game and commit the stamp it writes' };
-  if (stamp.tree !== tree) return { ok: false, reason: `the suite passed on another tree (stamp ${stamp.tree}, this tree ${tree}) - something under src/, bin/, tools/, test/ or the UI server changed since; run test/run.mjs again and commit the stamp` };
+  if (stamp.tree !== tree) return { ok: false, reason: `the suite passed on another tree (stamp ${stamp.tree}, this tree ${tree}) - something under src/, bin/, tools/, test/, the UI server, its page (ui/web) or ui/package.json changed since; run test/run.mjs again and commit the stamp` };
   if (!accepted) return { ok: false, reason: 'no accepted build is recorded (model/accepted-build.json) - run `bench update` and accept a build before releasing numbers computed on it' };
   if (stamp.cdbSha !== accepted.cdbSha || (stamp.bootSha && accepted.bootSha && stamp.bootSha !== accepted.bootSha)) {
     return { ok: false, reason: `the suite passed on game build cdb ${String(stamp.cdbSha).slice(0, 12)} and the model is accepted on ${String(accepted.cdbSha).slice(0, 12)} (${String(accepted.at).slice(0, 10)}) - the patch work is not finished: \`bench update\`, then --accept, then the suite again` };
   }
   // ...and the level files, where both sides recorded theirs: a patch that
-  // ships only the level archives is a patch.
+  // ships only the level archives is a patch. Recorded by two recipes, the two
+  // hashes differ whatever the game did - the record changed shape, and the
+  // stamp that ships must still be the shipped code's, so it is refused with
+  // that reason; and whether the game moved them as well, two hashes of two
+  // recipes cannot say (as `bench update` cannot on the same data.cdb and
+  // hlboot.dat): an --accept on the accepted build records them by this
+  // recipe, and the gate then holds the suite's to those.
   if (stamp.levelsSha && accepted.levelsSha && stamp.levelsSha !== accepted.levelsSha) {
+    const was = accepted.levelsRecipe ?? 1, now = stamp.levelsRecipe ?? 1;
+    if (was !== now) {
+      return { ok: false, reason: `the level-file record changed shape since the acceptance (recipe ${was} -> ${now}), so the two hashes cannot be compared, and whether the level files moved cannot be told from the stamps: run \`bench update\` on the accepted build and --accept there to record its level files by this recipe - the gate then holds the suite's level files to those` };
+    }
     return { ok: false, reason: `the suite passed on level files ${String(stamp.levelsSha).slice(0, 12)} and the model is accepted on level files ${String(accepted.levelsSha).slice(0, 12)} (${String(accepted.at).slice(0, 10)}) - the patch work is not finished: \`bench update\`, then --accept, then the suite again` };
   }
-  return { ok: true, reason: `test/run.mjs passed (${stamp.passed ?? '?'} checks, ${String(stamp.at).slice(0, 10)}) on this tree and on the accepted game build` };
+  // A side that holds no hash of hlboot.dat or of the level files leaves
+  // them uncompared. That holds nothing back - a stamp written before the
+  // level files were recorded holds none, and no copy of the accepted build is
+  // left to record them on - but the reason says what was compared, never
+  // "the accepted game build" alone: a patch that ships only those files
+  // cannot be told from the stamps.
+  const unc = [];
+  if (!stamp.bootSha || !accepted.bootSha) {
+    unc.push({ what: 'hlboot.dat was', why: !stamp.bootSha && !accepted.bootSha ? 'neither stamp holds a hash of it' : !accepted.bootSha ? 'the accepted stamp holds no hash of it' : 'the suite\'s stamp holds no hash of it', ships: 'a new hlboot.dat' });
+  }
+  if (!stamp.levelsSha || !accepted.levelsSha) {
+    unc.push({ what: 'the level files were', why: !stamp.levelsSha && !accepted.levelsSha ? 'neither stamp holds a record of them' : !accepted.levelsSha ? 'the accepted stamp holds no record of them'
+      : 'the suite\'s stamp holds no record of them: it was written where the install\'s level files could not be read, or before stamps recorded them', ships: 'the level archives' });
+  }
+  const passed = `test/run.mjs passed (${stamp.passed ?? '?'} checks, ${String(stamp.at).slice(0, 10)}) on this tree and on the accepted game build`;
+  if (!unc.length) return { ok: true, reason: passed };
+  const compared = ['data.cdb', ...(stamp.bootSha && accepted.bootSha ? ['hlboot.dat'] : []), ...(stamp.levelsSha && accepted.levelsSha ? ['level files'] : [])];
+  return { ok: true, reason: `${passed}'s ${compared.join(' and ')}; ${unc.map((u) => `${u.what} not compared (${u.why})`).join(', and ')}, so a patch that ships only ${unc.map((u) => u.ships).join(' or ')} cannot be told here` };
 }
