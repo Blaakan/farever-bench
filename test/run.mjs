@@ -4248,7 +4248,19 @@ if (on) await (async () => { try {
   ok('...and a read with opcode overrides is never the shared one',
     readHlb(findBoot([]), { opOverrides: {} }) !== code);
   ok('it is a bytecode version the reader knows, with debug info',
-    code.version >= 4 && code.version <= 6 && code.hasDebug, `v${code.version}`);
+    code.version >= 4 && code.version <= 7 && code.hasDebug, `v${code.version}`);
+  if (code.version >= 7) {
+    // What v7 (build 26954612) added: a 20-byte block after the version, a
+    // name for each parameter of an enum constructor, and one index opening
+    // each function's debug info. A misread one shifts every table after it,
+    // so a parse to EOF already holds the sizes; these hold the shapes.
+    ok('v7: the 20 bytes after the version are kept as one block',
+      typeof code.headerBlock === 'string' && code.headerBlock.length === 40, String(code.headerBlock));
+    const ctors = code.types.filter((t) => t.kind === 18).flatMap((t) => t.constructs ?? []);
+    ok('v7: an enum constructor with parameters names each one, and one without names none',
+      ctors.length > 0 && ctors.every((c) => (c.params.length ? c.pnames?.length === c.params.length : !c.pnames)),
+      `${ctors.length} constructors`);
+  }
   ok('the function table is the size of a whole game', code.functions.length > 40000, String(code.functions.length));
   ok('every function has a unique findex, disjoint from the natives',
     new Set(code.functions.map((x) => x.findex)).size === code.functions.length

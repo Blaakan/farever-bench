@@ -23,6 +23,19 @@
 // scope, so a function-scope local ends at nops or nops+1); 0 means the
 // compiler did not say. Nothing else in the layout moved.
 //
+// Version 7 (PTR build 26954612, 2026-11-26) changes three things, each found
+// by making the whole file parse to exactly EOF (dropping any one of them
+// desyncs the stream). The meaning of two of them is not known:
+//   - 20 bytes follow the version byte, before the flags. They are not the
+//     SHA-1 of the file or of the rest of it; they are kept, raw, as
+//     `headerBlock` and read by nothing.
+//   - an enum constructor with parameters also names them: after its
+//     parameter types come as many string indexes, kept as `pnames`.
+//   - each function's debug info opens with one index before the line
+//     automaton (0 for most functions, a few hundred for some), kept as
+//     `debugLead` and read by nothing.
+// The opcode table, the assign triple and everything else are as in v6.
+//
 // Every count and index uses HashLink's own varint ("index"): one byte for
 // 0..127, two bytes for 13-bit values, four bytes for 29-bit values, with a
 // sign bit in the second and third forms. Getting this wrong desyncs the
@@ -154,7 +167,9 @@ function parseHlb(path, { opOverrides = null } = {}) {
     throw new Error(`${path} is not HashLink bytecode (no HLB magic)`);
   }
   const version = r.byte();
-  if (version < 2 || version > 6) throw new Error(`unsupported HLB version ${version}`);
+  if (version < 2 || version > 7) throw new Error(`unsupported HLB version ${version}`);
+  // v7: 20 bytes of unknown meaning (see the header comment).
+  const headerBlock = version >= 7 ? buf.subarray(r.pos, (r.pos += 20)).toString('hex') : null;
   const flags = r.uindex();
   const nints = r.uindex();
   const nfloats = r.uindex();
@@ -244,7 +259,10 @@ function parseHlb(path, { opOverrides = null } = {}) {
           const nparams = r.uindex();
           const params = new Array(nparams);
           for (let k = 0; k < nparams; k++) params[k] = r.index();
-          t.constructs[j] = { name, params };
+          // v7: a constructor with parameters names them, one string each.
+          const pnames = version >= 7 && nparams > 0
+            ? Array.from({ length: nparams }, () => strings[r.uindex()]) : null;
+          t.constructs[j] = pnames ? { name, params, pnames } : { name, params };
         }
         break;
       }
@@ -313,7 +331,10 @@ function parseHlb(path, { opOverrides = null } = {}) {
     }
     let debug = null;
     let assigns = null;
+    let debugLead = null;
     if (hasDebug) {
+      // v7: one index of unknown meaning opens the debug info (see the header).
+      if (version >= 7) debugLead = r.index();
       // Run-length encoded (file, line) per op, exactly code.c's automaton.
       debug = new Array(nops * 2);
       let curfile = -1, curline = 0, at = 0;
@@ -349,7 +370,7 @@ function parseHlb(path, { opOverrides = null } = {}) {
         }
       }
     }
-    functions[i] = { type, findex, regs, ops, debug, assigns };
+    functions[i] = debugLead ? { type, findex, regs, ops, debug, assigns, debugLead } : { type, findex, regs, ops, debug, assigns };
   }
 
   const constants = new Array(nconstants);
@@ -397,7 +418,7 @@ function parseHlb(path, { opOverrides = null } = {}) {
   const byFindex = new Map(functions.map((f) => [f.findex, f]));
 
   return {
-    version, flags, hasDebug, entrypoint,
+    version, flags, hasDebug, entrypoint, headerBlock,
     ints, floats, strings, debugFiles, types, globals, natives, functions,
     constants, fnNames, byFindex,
     nameOf: (findex) => fnNames.get(findex) ?? null,
