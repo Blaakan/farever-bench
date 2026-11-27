@@ -61,7 +61,10 @@
 // beside it. One stopped after its custody.json was written - the rename
 // refused for half a minute, or the run killed just before it - is whole and
 // checked: the next run says so, and that it needs only its name, given by
-// hand.
+// hand. One of another build, left before Steam moved the install on, is
+// named in a note by every run that reads --to - a dry run too, and one
+// refused for what --to holds - when it is whole, or was changed after its
+// checks.
 // ---------------------------------------------------------------------------
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -284,10 +287,23 @@ const target = join(root, name);
 // Where the copy is made. It takes the build's name only when it is whole.
 const PARTIAL = '.partial';
 const partial = `${target}${PARTIAL}`;
-if (existsSync(target)) refuse(`${target} exists - custody never writes into or over a folder`);
 if (existsSync(root)) {
   const names = readdirSync(root);
   const thisBuild = (n) => n.startsWith(`${buildid}_`) && n.endsWith(`_manifest-${manifest}`);
+  // A finished copy of another build left as .partial - its rename refused,
+  // or the run killed after its record was written, before Steam moved the
+  // install on - is said by every run that reads --to, a dry run too, and one
+  // refused for what --to holds: it may be the only one of a build Steam will
+  // not serve again, and nothing else looks for it. A half or failed copy of
+  // another build is not said.
+  for (const n of names) {
+    const own = n.endsWith(PARTIAL) ? n.slice(0, -PARTIAL.length) : null;
+    const [, build, , man] = own?.match(/^(\d+)_(\d{4}-\d{2}-\d{2})_manifest-(\d+)$/) ?? [];
+    if (!build || thisBuild(own)) continue;
+    const r = partialRecord(join(root, n), own);
+    if (r.state === 'whole' || r.state === 'changed') console.error(`custody: note: ${partialSaid(join(root, n), own, r, build, man, false)}.`);
+  }
+  if (existsSync(target)) refuse(`${target} exists - custody never writes into or over a folder`);
   const held = names.filter((n) => n !== name && thisBuild(n));
   if (held.length) refuse(`build ${buildid} (manifest ${manifest}) is already held in ${held.map((n) => join(root, n)).join(', ')}`);
   const unfinished = names.filter((n) => n.endsWith(PARTIAL) && thisBuild(n.slice(0, -PARTIAL.length)));

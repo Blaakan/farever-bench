@@ -20280,6 +20280,78 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// What the second review found when Steam moves the install on: a whole copy
+// of the build before, left as .partial - its rename refused for half a
+// minute, or its run killed after the record was written - was passed over
+// in silence when the next build was copied into the same --to. Nothing else
+// looks for it, and it may be the only one of a build Steam will not serve
+// again.
+group('tools/custody.mjs: a finished copy of another build left as .partial - whole, or changed after its checks - is named in a note by every run that reads --to, dry run and refusal included, and a half or failed one is not called whole');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-other-'));
+  try {
+    const fill = (game) => {
+      writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+      writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+      return game;
+    };
+    const before = fill(steamFixture(join(dir, 'Before')).game);
+    const next = fill(steamFixture(join(dir, 'Next'), { buildid: '26954612', manifest: '1111111111111111111' }).game);
+    const old = '26790459_2026-11-20_manifest-6270502200469543451';
+    const now = '26954612_2026-11-20_manifest-1111111111111111111';
+    const to = join(dir, 'custody');
+    const at = (n) => join(to, `${n}.partial`);
+    // The build before, copied whole; its rename refused, it stays .partial.
+    const made = toolRun('custody.mjs', ['--game', before, '--to', to]);
+    if (made.status === 0) fsx.renameSync(join(to, old), at(old));
+    ok('premise: the build before stands whole as .partial in --to', made.status === 0 && existsSync(join(at(old), 'custody.json')), `${made.status}: ${made.stderr}`);
+    const size = existsSync(join(at(old), 'custody.json'))
+      ? JSON.parse(readFileSync(join(at(old), 'custody.json'), 'utf8')).list.find((e) => e.path === 'res.pak')?.size : null;
+    // Beside it, copies of that build under other days: one changed after
+    // its checks, one that failed one; and a half copy of a third build.
+    const variant = (n, edit, change = () => {}) => {
+      fsx.cpSync(at(old), at(n), { recursive: true });
+      const file = join(at(n), 'custody.json');
+      writeFileSync(file, JSON.stringify(edit(JSON.parse(readFileSync(file, 'utf8')))));
+      change(at(n));
+      return at(n);
+    };
+    const changed = variant('26790459_2026-11-19_manifest-6270502200469543451', (r) => ({ ...r, date: '2026-11-19' }), (p) => writeFileSync(join(p, 'res.pak'), 'cut'));
+    const failed = variant('26790459_2026-11-18_manifest-6270502200469543451', (r) => ({ ...r, date: '2026-11-18', problems: ['no .pak is in the copy'] }));
+    const half = at('26000000_2026-11-01_manifest-5');
+    mkdirSync(half);
+    writeFileSync(join(half, 'hlboot.dat'), 'HLB half');
+    const folders = [at(old), changed, failed, half];
+    const kept = folders.map(treeState);
+
+    const dry = toolRun('custody.mjs', ['--game', next, '--to', to, '--dry-run']);
+    const run = toolRun('custody.mjs', ['--game', next, '--to', to]);
+    const again = toolRun('custody.mjs', ['--game', next, '--to', to]);
+    const notes = (r) => r.stderr.split(/\r?\n/).filter((l) => l.startsWith('custody: note: ')).sort();
+    const expected = [
+      `custody: note: ${at(old)} is a copy of build 26790459 (manifest 6270502200469543451) that is whole and passed every check - its custody.json says so, `
+        + `and every file it lists is there at its size - but never took its name. It needs only that: rename it ${old} by hand.`,
+      `custody: note: ${changed} is a copy of build 26790459 (manifest 6270502200469543451) that finished and passed every check - its custody.json says so - `
+        + `but res.pak is no longer as recorded (3 bytes, recorded ${size}): it was changed after. Look at it before anything else.`,
+    ].sort();
+    const noted = (r) => JSON.stringify(notes(r)) === JSON.stringify(expected);
+    ok('the dry run of the next build names the whole copy of the build before, and the one changed after its checks, in a note each, and nothing else',
+      dry.status === 0 && dry.stdout.includes('dry run: nothing was written.') && noted(dry), `${dry.status}: ${dry.stderr}`);
+    ok('...so does the run that copies the next build, which it then holds, and the run after it, refused because that build is held',
+      run.status === 0 && run.stdout.includes(`${join(to, now)} holds build 26954612`) && noted(run)
+        && again.status === 1 && /exists - custody never writes into or over a folder/.test(again.stderr) && noted(again),
+      `${run.status}: ${run.stderr} | ${again.status}: ${again.stderr}`);
+    ok('...the half copy and the one that failed a check are named in no note, and no run changed or renamed a .partial',
+      [dry, run, again].every((r) => !r.stderr.includes(half) && !r.stderr.includes(failed)) && folders.every((f, i) => treeState(f) === kept[i])
+        && JSON.stringify(readdirSync(to).sort()) === JSON.stringify([...folders.map((f) => f.slice(to.length + 1)), now].sort()),
+      `${readdirSync(to)} | ${dry.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // What a review of where custody may write found: a junction (or a link, or
 // a subst drive) spelled the install or a repository by another path; Steam's
 // own folder, and the steamapps folder above a download_depot copy, were
