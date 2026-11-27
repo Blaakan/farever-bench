@@ -33408,8 +33408,9 @@ if (on) try {
 // --import <file> --fps <n>` for every sheet, and for a modkit inventory dump
 // - which says nothing of the class - that command dies asking for --class.
 // The command's own suggestion already carried the --class and --level the
-// read needed; the refusal did not.
-group('bench import --fps on a modkit dump names a command that reads it: --class, the one typed or a place for it, and a typed --level');
+// read needed; the refusal did not. Read with no --class, the dump is not
+// read at all, and the refusal is its own sentence asking for one.
+group('bench import --fps on a modkit dump names a command that reads it: the --class it was read with and a typed --level, and with no --class the dump asks for one');
 if (on) try {
   const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
   const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
@@ -33425,14 +33426,69 @@ if (on) try {
     const asIs = bench('sheet', '--import', dump, '--fps', '144');
     ok('premise: bench sheet --import of a dump with no --class is refused for the class', asIs.status === 1 && /does not say which class "Tester" is/.test(asIs.stderr), asIs.stderr.trim());
     const bare = bench('import', dump, '--fps', '144');
-    ok('no --class typed: the command named holds a place for one', bare.status === 1 && bare.stdout === ''
-      && bare.stderr.includes(`prices nothing - bench sheet --import ${dump} --class <class> --fps <n> prices the build at that frame rate.`), bare.stderr.trim());
+    ok('no --class typed: refused by the dump\'s own sentence asking for --class, naming no command that would refuse it', bare.status === 1 && bare.stdout === ''
+      && bare.stderr.includes(`${dump}: a modkit inventory dump does not say which class "Tester" is`) && /--class on the command line/.test(bare.stderr)
+      && !/--fps is not read|bench sheet --import|<class>/.test(bare.stderr), bare.stderr.trim());
     const typed = bench('import', dump, '--class', 'Rogue', '--level', '20', '--fps', '144');
     ok('--class and --level typed: the command named carries both', typed.status === 1
       && typed.stderr.includes(`prices nothing - bench sheet --import ${dump} --class Rogue --level 20 --fps <n> prices the build at that frame rate.`), typed.stderr.trim());
     const named = bench('sheet', '--import', dump, '--class', 'Rogue', '--level', '20', '--fps', '144');
     ok('...and that command reads the dump and prices it at the rate', named.status === 0 && /priced at 144 frames a second/.test(named.stdout),
       (named.stderr || named.stdout).trim().split('\n').slice(-2).join(' | '));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); }
+
+// THE --class A READ NEEDED, BY THE READ. The refusal above carried --class
+// for a modkit dump only, judged by the file's shape, and was said before the
+// file was read: a version-1 sheet with no character.class, read with
+// --class, was sent to `bench sheet --import <file> --fps <n>`, which dies
+// asking for the class (and the report's own suggestion dropped the typed
+// --class the same way); and a dump written before a character loaded was
+// told a command "prices the build" that then refuses it as describing none.
+group('bench import --fps on a sheet that names no class names the --class it was read with, and a file that does not read says why first');
+if (on) try {
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
+  const warrior = fileURLToPath(new URL('../docs/examples/sheet-warrior.json', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-import-fps-nocls-'));
+  try {
+    const whole = JSON.parse(readFileSync(warrior, 'utf8'));
+    const { class: cls, ...character } = whole.character;
+    ok('premise: the example sheet names its class', cls === 'Warrior', JSON.stringify(whole.character));
+    const nocls = join(dir, 'sheet-nocls.json');
+    writeFileSync(nocls, JSON.stringify({ ...whole, character }));
+    const asIs = bench('sheet', '--import', nocls, '--fps', '144');
+    ok('premise: bench sheet --import of it with no --class is refused for the class', asIs.status === 1 && /does not say the character's class/.test(asIs.stderr), asIs.stderr.trim());
+
+    const typed = bench('import', nocls, '--class', 'Warrior', '--fps', '144');
+    ok('--class typed: the command named carries it', typed.status === 1 && typed.stdout === ''
+      && typed.stderr.includes(`prices nothing - bench sheet --import ${nocls} --class Warrior --fps <n> prices the build at that frame rate.`), typed.stderr.trim());
+    const priced = bench('sheet', '--import', nocls, '--class', 'Warrior', '--fps', '144');
+    ok('...and that command reads the sheet and prices it at the rate', priced.status === 0 && /priced at 144 frames a second/.test(priced.stdout),
+      (priced.stderr || priced.stdout).trim().split('\n').slice(-2).join(' | '));
+    const read = bench('import', nocls, '--class', 'Warrior');
+    ok('the report\'s own suggestion carries it too', read.status === 0
+      && read.stdout.includes(`Every command that builds takes it as its build: bench sheet --import ${nocls} --class Warrior, bench optimize --import ${nocls} --class Warrior.`),
+      read.stdout.split('\n').filter((x) => /--import/.test(x)).join(' | ') || read.stderr.trim());
+    const bare = bench('import', nocls, '--fps', '144');
+    ok('no --class typed: refused by the sheet\'s own sentence, naming no command that would refuse it', bare.status === 1 && bare.stdout === ''
+      && bare.stderr.includes(`${nocls}: the sheet does not say the character's class - character.class is required`)
+      && !/--fps is not read|bench sheet --import/.test(bare.stderr), bare.stderr.trim());
+    const own = bench('import', warrior, '--class', 'Rogue', '--fps', '144');
+    ok('a sheet that names its own class: the command named carries no --class, the one typed beside it not being used', own.status === 1
+      && own.stderr.includes(`prices nothing - bench sheet --import ${warrior} --fps <n> prices the build at that frame rate.`) && !/--class/.test(own.stderr), own.stderr.trim());
+
+    // A dump written before a character loaded lists nothing equipped.
+    const empty = join(dir, 'farever-inventory-0.json');
+    writeFileSync(empty, JSON.stringify({ character: '0', bankSlots: 6, bank: [], bankEquipment: [], equipped: [], bags: [] }));
+    const emptySheet = bench('sheet', '--import', empty, '--class', 'Rogue', '--fps', '144');
+    ok('premise: bench sheet --import refuses an empty dump as describing no build', emptySheet.status === 1 && /lists nothing equipped .* describes no build/.test(emptySheet.stderr),
+      emptySheet.stderr.trim());
+    for (const extra of [[], ['--class', 'Rogue']]) {
+      const r = bench('import', empty, ...extra, '--fps', '144');
+      ok(`an empty dump${extra.length ? ' with --class' : ''}: refused by its own sentence, not told a command prices its build`, r.status === 1 && r.stdout === ''
+        && r.stderr.includes(`${empty}: this modkit inventory dump ("0") lists nothing equipped`) && !/--fps is not read|prices the build/.test(r.stderr), r.stderr.trim());
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 } catch (e) { crashed(e); }
 

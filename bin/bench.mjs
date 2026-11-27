@@ -4135,10 +4135,10 @@ const commands = {
     if (args.flags.level === true) die('--level needs a number');
     if (args.flags.class === true) die('--class needs a class');
     // It reads a file and prices nothing, so a frame rate has nothing to set
-    // (bench submit refuses it the same way) - said once the file's kind is
-    // known, with the command that does price it at a rate: a sheet's build
-    // is priced by bench sheet, a log's fight by bench verify, and a summary
-    // alone holds no fight at all.
+    // (bench submit refuses it the same way) - said once the file is read,
+    // with the command that does price it at a rate: a sheet's build is
+    // priced by bench sheet, a log's fight by bench verify, and a summary
+    // alone holds no fight at all. A file that does not read says why first.
     const refuseFps = (pricedBy) => {
       if (args.flags.fps != null) die(`--fps is not read by \`bench import\`, which reads a file and prices nothing - ${pricedBy}`);
     };
@@ -4183,13 +4183,6 @@ const commands = {
     }
 
     if (kind === 'sheet') {
-      // The --class and --level this read needs travel with the commands it
-      // names: a modkit dump names no class (read with none, it dies on that
-      // very sentence), and a level typed for a file that records none.
-      const dump = detectSheetDialect(whole) === 'modkit-inventory';
-      const needed = (dump ? ` --class ${typeof args.flags.class === 'string' ? args.flags.class : '<class>'}` : '')
-        + (args.flags.level != null && ownLevel(whole) == null ? ` --level ${args.flags.level}` : '');
-      refuseFps(`bench sheet --import ${path}${needed} --fps <n> prices the build at that frame rate.`);
       const engine = engineFor();
       let r;
       try {
@@ -4201,6 +4194,19 @@ const commands = {
         if (e instanceof SheetError) die(`${path}: ${e.message}`);
         throw e;
       }
+      // The --class and --level this read needed travel with the commands it
+      // names, by what the read did and not by the file's shape: a file that
+      // does not name its class - a modkit dump, or a sheet with no
+      // character.class - was read with the one typed (charsheet.mjs
+      // readSheet, `classFrom`), and without it the command named dies on
+      // that very sentence; and a level typed for a file that records none.
+      // --fps is refused only once the file is read, so a file that cannot
+      // be read - no class given, or a dump written before a character
+      // loaded - says why in its own words, not by naming a command that
+      // refuses it.
+      const needed = (r.classFrom === 'option' ? ` --class ${args.flags.class}` : '')
+        + (args.flags.level != null && ownLevel(whole) == null ? ` --level ${args.flags.level}` : '');
+      refuseFps(`bench sheet --import ${path}${needed} --fps <n> prices the build at that frame rate.`);
       const failing = r.dropped.length + r.unknownKeys.length + r.unreadable.length;
       // The build as the bench would hand it on, written only when --json
       // asks for it: the version-1 sheet of what was KEPT - not the file's
@@ -4239,7 +4245,7 @@ const commands = {
           ? f.warn(`${r.dropped.length} dropped, ${r.unknownKeys.length} unknown key${r.unknownKeys.length === 1 ? '' : 's'}, `
             + `${r.unreadable.length} listed unreadable${args.flags.check ? ' - --check fails' : ''}.`)
           : f.dim(`Nothing dropped, unknown or unreadable${r.gaps.length ? `; ${r.gaps.length} gap${r.gaps.length === 1 ? '' : 's'} left open to the search` : ''}.`));
-        // A dump read here had its class typed (`needed`, above).
+        // A file read here with the class typed carries it (`needed`, above).
         console.log(f.dim(`Every command that builds takes it as its build: bench sheet --import ${path}${needed}, `
           + `bench optimize --import ${path}${needed}.`));
         if (typeof jsonOut === 'string') {
