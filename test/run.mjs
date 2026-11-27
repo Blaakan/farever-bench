@@ -23727,6 +23727,62 @@ if (on) try {
       && !/make the reader read this build/.test(laid.why), JSON.stringify(laid));
 } catch (e) { crashed(e); }
 
+// --- drift: stat lines in another order are no change to the game -----------
+// The game keeps a unit's stat lines for a mode, one per attribute
+// (DataCache.initUnits' closure throws on a second), and takes each by its
+// attribute (damage.mjs mergedStats) - so the same lines in another order are
+// read by nothing. A base whose lines were reversed went in-game all the
+// same, "stats moved ... re-measure 26 targets", and the Dummy's note said the
+// reader "reads stats" and named lines that had only changed places.
+group('drift: a priced target\'s stat lines in another order are a note - the game keeps one per attribute in each mode and reads none by its place - unless a mode holds two lines of one attribute');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (baseStats, tag) => new Cdb({ sheets: [
+    { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Hit' }] },
+    { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('flags', '10:Elite,Boss,Miniboss,NoStun,Invulnerable'), col('lvl', '3')], lines: [
+      { id: 'BaseMob', stats: baseStats },
+      { id: 'Dummy', inherit: [{ ref: 'BaseMob' }], stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.4 } }] },
+    ] },
+    { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+    { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+    { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17'), col('heroic', '2')] },
+  ], customTypes: [] }, { cdbSha: `order-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-order-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' } };\n");
+    const route = (older, newer) => workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir })
+      .find((x) => x.id === 'BaseMob' && /^unit-/.test(x.kind));
+    const lines = [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }, { attribute: 'BlockMitigation', value: 80 }, { attribute: 'Vitality', value: 1 }];
+    const flipped = route(world(lines, 'old'), world([...lines].reverse(), 'new'));
+    ok('rows only: the stat lines of what the Dummy is built on, reversed and nothing else, are a note that says the game does not read their order',
+      flipped?.needs === 'none' && flipped.role === 'target' && /the order of its stat lines moved, which the game does not read: it keeps one line per attribute in each mode/.test(flipped.why)
+        && !/re-measure/.test(flipped.why), JSON.stringify(flipped));
+    // Two Vitality lines in Heroic (one unset, one heroic-only): the game refuses that unit, and the order is not known to be nothing.
+    const twice = [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }, { attribute: 'Vitality', value: 1 }, { attribute: 'Vitality', value: 2, heroic: true }];
+    const dup = route(world(twice, 'dup-old'), world([...twice].reverse(), 'dup-new'));
+    ok('rows only: ...but when a mode holds two lines of one attribute, the reorder is re-measured', dup?.needs === 'in-game' && /stats \(order\)/.test(dup.why), JSON.stringify(dup));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+  // The install's rows, through the reader: the Dummy's lines and its base's, reversed.
+  const { buildCombat } = await import('../src/damage.mjs');
+  const dummyId = buildCombat(cdb, buildContext(cdb), {}).namedTargets.dummy?.unit;
+  const base = dummyId ? (cdb.byId('unit').get(dummyId)?.inherit ?? []).find((i) => i?.ref && !i.textOnly)?.ref ?? null : null;
+  const raw = structuredClone(cdb.raw);
+  const row = (id) => raw.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === id);
+  ok('premise: the install\'s training dummy and what it is built on each hold two stat lines or more', (row(dummyId)?.stats?.length ?? 0) > 1 && (row(base)?.stats?.length ?? 0) > 1, JSON.stringify({ dummyId, base }));
+  row(dummyId).stats.reverse();
+  row(base).stats.reverse();
+  const m = new Cdb(raw, { ...cdb.meta, cdbSha: 'order-install' });
+  const w = workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(m)), m, { oldCdb: cdb, srcDir: fileURLToPath(new URL('../src', import.meta.url)) });
+  const r = (id) => w.find((x) => x.id === id && /^unit-/.test(x.kind));
+  ok(`the install's rows: ${base}'s stat lines reversed are a note, not a re-measure of the targets built on it`,
+    r(base)?.needs === 'none' && /the order of its stat lines moved, which the game does not read/.test(r(base).why), JSON.stringify(r(base)));
+  ok(`...and ${dummyId}'s note neither says the reader reads its stats nor names a line that only changed places as no input of a hit`,
+    r(dummyId)?.needs === 'none' && /moved stats \(order\); nothing the bench's target reader \(damage\.mjs\) reads moved/.test(r(dummyId).why)
+      && !/reads stats|no input of a hit/.test(r(dummyId).why), JSON.stringify(r(dummyId)));
+} catch (e) { crashed(e); }
+
 // --- drift: a moved reading is carried by the row whose change moved it ------
 // A priced target's moved reading was pinned on the nearest changed row it
 // inherits from, whatever that change was: a new unit built on the Dummy -

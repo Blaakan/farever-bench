@@ -4021,7 +4021,17 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // hit (targetInert, held to this build's data and bytecode); `unread` -
   // anything else: another stat, a flag the reader does not name, its skills,
   // its script, its props, what it inherits. A stat line paired by position
-  // is any attribute either side holds there.
+  // is any attribute either side holds there. And `order` - the stat lines
+  // in another order, and nothing else of them, on rows that hold one line
+  // per attribute in each mode: the game keeps a unit's lines for a mode
+  // (`heroic` unset or that mode's), one per attribute - DataCache.initUnits'
+  // closure throws on a second - and takes each by its attribute (damage.mjs
+  // mergedStats), so their order is read by nothing. (The order of `inherit`
+  // is read - an earlier parent beats a later one - and stays `unread`.)
+  const onePerMode = (row) => [false, true].every((heroic) => {
+    const at = (row?.stats ?? []).filter((s) => s?.heroic == null || s.heroic === heroic).map((s) => s?.attribute);
+    return new Set(at).size === at.length;
+  });
   let inertMemo = null;
   const knownInert = () => (inertMemo ??= targetInert(cdb, bytecode));
   const statAttrs = (id, path) => {
@@ -4034,6 +4044,10 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     return null;
   };
   const pathClass = (id, p) => {
+    if (p.path === 'stats (order)') {
+      const rows = [oldRows('unit')?.get(id), newRows('unit')?.get(id)];
+      if (rows.every((r) => r && onePerMode(r))) return 'order';
+    }
     const attrs = statAttrs(id, p.path);
     if (attrs) {
       if (!attrs.length || !attrs.every((a) => READING_STATS.includes(a) || knownInert().inert.has(a))) return 'unread';
@@ -4096,7 +4110,8 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   const targetRoute = (id, added, all) => {
     {
       const t = targetOf(id);
-      const topsOf = (ps) => [...new Set(ps.map((x) => x.path.replace(/^([A-Za-z0-9_]+(\[[^\]]*\])?).*$/, '$1')))];
+      // (A list's order is said as that: `stats (order)`, not `stats`.)
+      const topsOf = (ps) => [...new Set(ps.map((x) => x.path.replace(/^([A-Za-z0-9_]+(\[[^\]]*\])?)(.*)$/, (m, top, _k, rest) => (rest === ' (order)' ? m : top))))];
       const pathList = (ps) => topsOf(ps).join(', ');
       const mv = moves();
       // Each moved path of the row, as a hit on the target takes it
@@ -4142,11 +4157,12 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       // not. A note only when every path is read (and no reading moved) or
       // known inert, which the note says, with what the claim was held to.
       const head = `unit ${id}${unitName(id)}: `;
-      const inertAttrs = [...new Set((cls ?? []).filter((e) => e.c !== 'unread').flatMap((e) => statAttrs(id, e.x.path) ?? []))].filter((a) => knownInert().inert.has(a));
-      const inertSaid = inertAttrs.length
+      const inertAttrs = [...new Set((cls ?? []).filter((e) => e.c === 'read' || e.c === 'inert').flatMap((e) => statAttrs(id, e.x.path) ?? []))].filter((a) => knownInert().inert.has(a));
+      const inertSaid = (inertAttrs.length
         ? `; ${inertAttrs.join(', ')} ${inertAttrs.length === 1 ? 'is' : 'are'} no input of a hit on it: ${[...new Set(inertAttrs.map((a) => knownInert().inert.get(a)))].join('; ')}${knownInert().held ? ` - ${knownInert().held}` : ''}`
-        : '';
-      const whom = t ?(targets().direct.has(id) ? [id] : targets().base.get(id) ?? []) : [];
+        : '')
+        + (cls?.some((e) => e.c === 'order') ? '; the order of its stat lines moved, which the game does not read: it keeps one line per attribute in each mode and takes each by its attribute (damage.mjs mergedStats, as DataCache.initUnits\' closure does, which refuses a second)' : '');
+      const whom = t ? (targets().direct.has(id) ? [id] : targets().base.get(id) ?? []) : [];
       const remeasure = (ps) => ['in-game', `${head}${t} - ${ps.length ? `${pathList(ps)} moved on a target the model prices; the bench's target reader (damage.mjs) does not read ${topsOf(ps).length === 1 ? 'it' : 'them'} and the game may` : 'what moved cannot be told'} - re-measure ${whom.length === 1 ? whom[0] : listed(whom)} on this build${said ? `; ${said}` : ''}${failed}`, 'target'];
       if (mv?.byReader) {
         // The reader read every priced target on both sides, and none built
@@ -4161,7 +4177,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
           return ['none', `${head}${t} - ${added ? 'a new row' : `moved ${pathList(paths)}`}; ${under.length ? said : `${byReader}${said ? ` (${said})` : ''}`}${inertSaid}`, 'target'];
         }
       } else if (t) {
-        if (all && !all.some((x) => MITIGATION.test(x.path)) && !critterMoved(id)) {
+        if (all && !all.some((x) => MITIGATION.test(x.path) && pathClass(id, x) !== 'order') && !critterMoved(id)) {
           if (unread.length) return remeasure(unread);
           return ['none', `${head}${t} - and nothing its mitigation is read from moved (${pathList(all)} only)${said ? `; ${said}` : ''}${inertSaid}${failed}`, 'target'];
         }
