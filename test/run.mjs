@@ -12350,8 +12350,8 @@ if (on) try {
     && Math.abs(cheap.dps - cheap.spendSearched.whenReady) < 1e-9, JSON.stringify(cheap.spendSearched));
   ok('a dear chain: held inside the window, the best of every hold kept', dear.spendSearched?.kept > 0 && dear.spendSearched.full === 5 && dear.spendSearched.holds.length === 6
     && dear.spendSearched.whenReady < best(dear) && Math.abs(dear.dps - best(dear)) < 1e-9 && dear.spendSearched.holds[dear.spendSearched.kept] === best(dear), JSON.stringify(dear.spendSearched));
-  ok('...and the spender\'s line says which, with every number', new RegExp(`held there until the pool holds ${dear.spendSearched?.kept} \\(every hold was played, a second: [\\d.]+ pressed whenever it is ready there, [\\d.]+ held for 1, .* held for 5\\)`).test(dear.lines.find((x) => x.id === 'F')?.why ?? '')
-    && /pressed there whenever it is ready as well \(every hold was played/.test(cheap.lines.find((x) => x.id === 'F')?.why ?? ''), dear.lines.find((x) => x.id === 'F')?.why);
+  ok('...and the spender\'s line says which, with every number', new RegExp(`held there until the pool holds ${dear.spendSearched?.kept} \\(every hold was counted, a second: [\\d.]+ pressed whenever it is ready there, [\\d.]+ held for 1, .* held for 5\\)`).test(dear.lines.find((x) => x.id === 'F')?.why ?? '')
+    && /pressed there whenever it is ready as well \(every hold was counted/.test(cheap.lines.find((x) => x.id === 'F')?.why ?? ''), dear.lines.find((x) => x.id === 'F')?.why);
   ok('...and the press is in the fight\'s own rotation', (dear.lines.find((x) => x.id === 'U')?.casts ?? 0) >= 1);
   // ...and the best number can lie between the two ends, so every one is
   // played. A spender worth 60 a point UP TO THREE (a payload that saturates,
@@ -12378,7 +12378,7 @@ if (on) try {
     ok('a hold between the ends is played and kept: 1,150 / 1,200 / 1,450 / 1,500 / 1,430 / 1,360 / 1,360 for holding 0 .. 6',
       r.spendSearched?.kept === 3 && r.spendSearched.holds.length === 7 && r.spendSearched.holds.every((x, k) => Math.abs(x * 12 - want[k]) < 1e-6)
         && Math.abs(r.dps * 12 - 1500) < 1e-6, JSON.stringify(r.spendSearched));
-    ok('...and the line names the number it was held for', /held there until the pool holds 3 \(every hold was played/.test(r.lines.find((x) => x.id === 'F')?.why ?? ''), r.lines.find((x) => x.id === 'F')?.why);
+    ok('...and the line names the number it was held for', /held there until the pool holds 3 \(every hold was counted/.test(r.lines.find((x) => x.id === 'F')?.why ?? ''), r.lines.find((x) => x.id === 'F')?.why);
   }
   // A recorded schedule keeps its own hands: no spend choice is played.
   ok('a replay plays no spend choice', !one.r.spendSearched);
@@ -12454,7 +12454,7 @@ if (on) try {
   ok('...and the first of them is kept: pressed whenever it is ready', s?.kept === 0, JSON.stringify(s));
   const says = !s ? null : s.kept === 0 ? 'pressed there whenever it is ready as well'
     : s.kept >= s.full ? 'held there until the pool is full' : `held there until the pool holds ${s.kept}`;
-  ok('the spender\'s line names the hold that was kept', !!says && (line?.why ?? '').includes(`${says} (every hold was played`), `kept ${s?.kept}: ${line?.why}`);
+  ok('the spender\'s line names the hold that was kept', !!says && (line?.why ?? '').includes(`${says} (every hold was counted`), `kept ${s?.kept}: ${line?.why}`);
 } catch (e) { crashed(e); }
 
 // --- ...and where the play that holds nothing slept through a pause ------------------
@@ -12511,7 +12511,7 @@ if (on) try {
   ok('hold 1 is played, not taken from the play that holds nothing, and every hold of 1 to 5 comes to 100 + 250 + 160 in 14 s', s?.holds?.length === 6
     && s.holds.slice(1).every((x) => Math.abs(x * 14 - 510) < 1e-6), JSON.stringify(s));
   ok('...and the first of the best is kept: held for 1, three presses, which the spender\'s line names', s?.kept === 1 && line?.casts === 3
-    && Math.abs((line.total?.damage ?? 0) - 510) < 1e-6 && (line.why ?? '').includes('held there until the pool holds 1 (every hold was played'), `kept ${s?.kept}: ${line?.why}`);
+    && Math.abs((line.total?.damage ?? 0) - 510) < 1e-6 && (line.why ?? '').includes('held there until the pool holds 1 (every hold was counted'), `kept ${s?.kept}: ${line?.why}`);
 } catch (e) { crashed(e); }
 
 // --- the Finisher's runes, where the fight prices them -------------------------------

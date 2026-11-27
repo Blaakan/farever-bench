@@ -219,7 +219,7 @@ export function simulate(spec) {
   // all - and the time between is the chain's or another press's. How many
   // to hold for is not a rule of the game (the capture's hands pressed it
   // every 4.1 to 5.5 s on a fixed key cycle, which is none of them); each is
-  // a rotation this fight can play, so EVERY ONE is played - whenever ready,
+  // a rotation this fight can play, so EVERY ONE is counted - whenever ready,
   // and held for 1, 2 ... up to the full bar - and the best is kept, and the
   // spender's line says which and what the others came to. Every number, not
   // the two ends: the score is not monotone in it (the 2026-10-13 Rogue's
@@ -281,7 +281,7 @@ export function simulate(spec) {
     };
     for (const l of best.lines ?? []) {
       if (!holdTargets.has(l.id) || !l.why) continue;
-      l.why += ` (every hold was played, a second: ${+total(plays[0].r).toFixed(1)} pressed whenever it is ready there, `
+      l.why += ` (every hold was counted, a second: ${+total(plays[0].r).toFixed(1)} pressed whenever it is ready there, `
         + plays.slice(1).map((p) => `${+total(p.r).toFixed(1)} held for ${p.hold}`).join(', ') + ')';
     }
     return best;
