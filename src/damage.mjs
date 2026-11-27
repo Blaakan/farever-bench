@@ -56,6 +56,22 @@ import { addRateProvenance } from './rate-record.mjs';
 const FILLER_TYPES = new Set(['Attack', 'Attack2', 'Attack3', 'Attack4', 'AttackCombo']);
 const COMBO_TYPES = new Set(['AttackCombo']);
 
+// How long an area waits before it may hit the same target again, in seconds
+// (0: no wait). The data wrote `area.targetCooldown` as a number up to build
+// 25959898 and as { cd, perArea } from 26790459 on; read as a number, the
+// object compared as NaN and no area was thinned at all (Smite counted its
+// fifteen ticks on one target). AreaStep.canHitTarget (26954612, SkillStep.hx
+// 2136-2139) refuses a hit while serverNow < lastHit + targetCooldown.cd, the
+// last hit read off the area's own map, else the step's. AreaStep.areaHit
+// (2203) writes it to the area's map when `perArea`, else to the step's. That
+// differs only where two areas of one step stand within the wait of each
+// other, which a cast whose areas are further apart than the wait never sees.
+export function areaTargetCooldown(area) {
+  const tc = area?.targetCooldown;
+  const cd = typeof tc === 'number' ? tc : tc?.cd;
+  return Number.isFinite(cd) && cd > 0 ? cd : 0;
+}
+
 export function buildCombat(cdb, ctx, assume = {}) {
   // The floor on how fast a chain link swings. THERE IS NONE, and the 0.70s
   // that stood here was the largest error in the model.
@@ -1089,7 +1105,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         // target may be touched at t=0 and then once per window, and a window
         // closing exactly at the step's end pays nothing (Smite ticks fifteen
         // times and touches each enemy once).
-        const tc = step.props?.area?.targetCooldown;
+        const tc = areaTargetCooldown(step.props?.area);
         if (tc > 0) ticks = Math.min(ticks, 1 + Math.floor(span / tc - 1e-9));
         ticks = Math.max(0, ticks);
         // A SPREAD loop divides the declared TOTAL by the game's own divisor
@@ -1799,7 +1815,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // or about one script-played step.
       if (stepType === 'SelfEffect' || (AREA_STEP_TYPES.has(stepType) && filterAdmitsSelf(area?.hitFilter))) {
         const tick = st.props?.loop?.tick != null ? skillVal(st.props.loop.tick, sv, 0.5) : 0;
-        const every = Math.max(tick, area?.targetCooldown > 0 ? area.targetCooldown : 0);
+        const every = Math.max(tick, areaTargetCooldown(area));
         casterHits.push({
           stepId: st.id ?? null,
           by: playedByScript ? 'script' : 'cast',

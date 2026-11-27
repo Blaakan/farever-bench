@@ -2205,7 +2205,7 @@ if (on) await (async () => { try {
   near('...and keeps landing for as long as it loops', cast('Priest_FaithfulWinds').find((h) => h.stepId === 'Allies')?.lasts, lane.duration, lane.props.loop.tick);
   const life = skills.get('Priest_Prayer_Life').steps.find((st) => STEP[st.type] === 'Area');
   ok('a prayer whose area may re-hit a target only once lands once',
-    admitsSelf(life) && life.props.area.targetCooldown >= life.duration && cast('Priest_Prayer_Life')[0]?.lasts === 0);
+    admitsSelf(life) && (await import('../src/damage.mjs')).areaTargetCooldown(life.props.area) >= life.duration && cast('Priest_Prayer_Life')[0]?.lasts === 0);
   ok('an area with no filter is enemies only', (() => {
     const smite = skills.get('Priest_Prayer_Smite').steps.find((st) => STEP[st.type] === 'Area');
     return smite.props.area.hitFilter == null && cast('Priest_Prayer_Smite').length === 0;
