@@ -617,8 +617,12 @@ export function buildEnvelope({ engine, loadout, options = {}, metrics, ev, pinn
     rarityRoll: options.rarityRoll ?? true,
     fight: engine.opts.fight,
     fights: engine.opts.fights,
+    // With one fight, the timelines a cooldown handed back at a chance was
+    // rolled over (sim.mjs "THE COOLDOWNS HANDED BACK ON A ROLL"), which
+    // --build plays again, as the CLI's envelopes record it.
+    giveBackFights: engine.opts.giveBackFights,
     targets: engine.opts.targets,
-    // OPTIONS FIRST, unlike the three above it. Those are construction-time and
+    // OPTIONS FIRST, unlike the four above it. Those are construction-time and
     // the engine is the only place they exist; this one is per-evaluation, so
     // the engine holds only the default and a caller that overrode it would
     // otherwise record a health its numbers were not computed at. The worker

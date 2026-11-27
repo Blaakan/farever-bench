@@ -44,6 +44,7 @@ import { unlinkSync, chmodSync } from 'node:fs';
 import { readZipDirectory, zipEntryProblem, MAX_ZIP_BYTES } from '../src/submission-public.mjs';
 import { resolve as resolvePath, dirname } from 'node:path';
 import { createEngine, GOALS, FERVOR_SCOPES, TICK_SOURCES } from '../src/engine.mjs';
+import { GIVE_BACK_FIGHTS } from '../src/sim.mjs';
 import { emptyLoadout, classOf } from '../src/loadout.mjs';
 import { optimize, rankSlot } from '../src/optimize.mjs';
 import {
@@ -1195,6 +1196,15 @@ function commonSetup(args) {
   const fight = {
     seconds: numFlag('fight', 200),
     count: numFlag('fights', 1, { integer: true }),
+    // With one fight, the timelines a cooldown handed back, or a status
+    // applied, at a chance is rolled over, and the crits a pool eats (sim.mjs
+    // "THE COOLDOWNS HANDED BACK ON A ROLL", "THE APPLICATIONS LANDED ON A
+    // ROLL", "THE POOLS A CRIT FEEDS"); 1 hands it out evenly spaced on a
+    // running credit. Kebab on the command line and
+    // camelCase in the envelope, so the saved value is the fallback, as
+    // targetHealth's is below.
+    giveBackFights: numFlag('give-back-fights',
+      typeof env.giveBackFights === 'number' ? env.giveBackFights : GIVE_BACK_FIGHTS, { integer: true }),
     targets: numFlag('targets', 1),
     // A PERCENT on the way in, because that is the number the game prints and
     // the number a player says out loud - "under 35%" is how the rune's own
@@ -2281,7 +2291,14 @@ const commands = {
     if (verbose) {
       console.log(f.dim(`${res.evaluations} distinct loadouts evaluated in ${((Date.now() - t0) / 1000).toFixed(1)}s ` +
         `over ${res.trace.length} seeds (${restarts} random, ${res.trace.length - restarts} themed by rating) - ` +
-        `best from ${typeof won === 'number' ? `restart ${won}` : `the ${won} set`}`));
+        `best from ${typeof won === 'number' ? `restart ${won}` : `the ${won} set`}` +
+        // ...and how many of them were priced again over more timelines, up
+        // to the engine's count, where fewer could not tell two apart
+        // (optimize.mjs SEARCH_GIVE_BACK_FIGHTS).
+        (Object.keys(res.timelines?.raised ?? {}).length
+          ? `; priced over ${res.timelines.search} timelines, and again over more where those could not tell two apart: `
+            + Object.entries(res.timelines.raised).map(([k, n]) => `${n} over ${k}`).join(', ')
+          : '')));
     }
     console.log('');
     console.log(f.gearBlock(s.engine, res.loadout, {
@@ -2336,7 +2353,7 @@ const commands = {
         fps: s.engine.opts.assume.fps,
         stars: s.stars, rank: s.rank, level: s.level, mix: s.mix,
         rarityRoll: s.rarityRoll,
-        fight: s.fight.seconds, fights: s.fight.count, targets: s.fight.targets,
+        fight: s.fight.seconds, fights: s.fight.count, giveBackFights: s.fight.giveBackFights, targets: s.fight.targets,
         targetHealth: s.fight.targetHealth,
         lookahead: s.fight.lookahead,
         pinned: {
@@ -2893,7 +2910,7 @@ const commands = {
       fps: s.engine.opts.assume.fps,
       stars: s.stars, rank: s.rank, level: s.level, mix: s.mix,
       rarityRoll: s.rarityRoll,
-      fight: s.fight.seconds, fights: s.fight.count, targets: s.fight.targets,
+      fight: s.fight.seconds, fights: s.fight.count, giveBackFights: s.fight.giveBackFights, targets: s.fight.targets,
       targetHealth: s.fight.targetHealth,
       lookahead: s.fight.lookahead, restarts,
       main: m.id, mainName: m.name, arsenal: a.id, arsenalName: a.name,
@@ -3212,7 +3229,11 @@ const commands = {
 
     // --- is that edge real? -------------------------------------------------
     // The search runs deterministic - procs folded in at their expected rate,
-    // which is the mean exactly. A rotation tuned on the mean still has to beat
+    // and a cooldown handed back or a status applied at a chance, and the
+    // crits a pool eats, rolled over
+    // --give-back-fights timelines and averaged, which is close to the rolled
+    // mean and not it
+    // to the decimal. A rotation tuned on that figure still has to beat
     // the other one when the dice are actually rolled, and an edge inside the
     // spread is not an edge. This is the difference between "the search found
     // 0.4%" and "0.4% is there to find".
@@ -3399,7 +3420,7 @@ const commands = {
         tickSource: s.engine.opts.assume.tickSource,
         fps: s.engine.opts.assume.fps,
         stars: s.stars, rank: s.rank, level: s.level, mix: s.mix, rarityRoll: s.rarityRoll,
-        fight: s.fight.seconds, fights: s.fight.count, targets: s.fight.targets,
+        fight: s.fight.seconds, fights: s.fight.count, giveBackFights: s.fight.giveBackFights, targets: s.fight.targets,
         targetHealth: s.fight.targetHealth,
         lookahead: s.fight.lookahead,
         profile: s.profile, profileValues: s.profileValues,
@@ -6803,8 +6824,33 @@ Common flags
                           whatever the target name implies (see bench targets)
   --fight <s>             how long the simulated fight is    (default 200s)
   --fights <n>            roll the procs for real n times and report the mean
-                          and the spread; 1 folds them in at their expected
-                          rate, which is the same mean without the sampling
+                          and the spread; 1 (the default) folds them in at
+                          their expected rate, except a cooldown handed back
+                          and a status applied at a chance, and the crits a
+                          pool eats, which are rolled over --give-back-fights
+                          timelines and averaged.
+                          Neither is the rolled mean to the decimal;
+                          --fights 200 says how far off it is
+  --give-back-fights <n>  with --fights 1, how many timelines a build holding
+                          a cooldown handed back at a chance (Nimble Fingers,
+                          Prosecutor, Wild Whirlwind), a status applied at
+                          one (Gash) or a pool a crit feeds (Hemorrhage) is
+                          played over, those rolls rolled and
+                          everything else at its rate
+                          (default 512: every build measured reads within
+                          0.5% of 20,000 rolled fights there on each of eight
+                          seeds, the Warrior at worst 0.25%; the fight line
+                          gives the error of their mean). 1 hands the time
+                          out evenly spaced, as the bench did before, which
+                          reads off the rolled mean by up to 9%. Each
+                          timeline is a play of the fight: at 512 one
+                          evaluation of such a build takes 4 to 8 times as
+                          long as at 1 (0.7 to 1.1 s: Mage, Priest, Warrior)
+                          and a Rogue's 33 to 52 times (6.5 to 11 s), at
+                          --lookahead 0. A search prices its candidates over
+                          8, two that 8 cannot tell apart over 64 and then
+                          512, and its finalists over 512: the UI's 60 s Mage
+                          search took 2,000 s, where all at 8 took 200 s
   --rotation-file <json>  play an AUTHORED rotation instead of the derived
                           order and the lookahead: the file bench rotation
                           --json writes, or a bare ["Skill_A", ...] priority

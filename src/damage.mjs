@@ -46,7 +46,7 @@
 // ---------------------------------------------------------------------------
 
 import { budget, resistForReduction, damageReduction } from './model.mjs';
-import { simulate } from './sim.mjs';
+import { simulate, GIVE_BACK_FIGHTS } from './sim.mjs';
 import { enclosingBlock } from './skills.mjs';
 import { buildSources } from './sources.mjs';
 import { addRateProvenance } from './rate-record.mjs';
@@ -3448,17 +3448,29 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // taking its mean. `damage` above stays the EXPECTED value, which is what
     // every deterministic path reads; this is the extra information a die needs.
     //
-    // Everything on this cast shares one crit chance and one crit multiplier -
-    // the category bonuses are keyed on `prof`, not on the effect - so the whole
-    // cast decomposes as `fixed + base x (1 + p(cd-1))`, and rolling k crits out
-    // of n independent hits gives `fixed + base x (1 + (k/n)(cd-1))`. The mean of
-    // that over the binomial is exactly `damage`, which is the property that
-    // lets --fights report a spread without moving the answer.
+    // Where every hit of the cast shares one crit chance and one crit
+    // multiplier, the whole cast decomposes as `fixed + base x (1 + p(cd-1))`,
+    // and rolling k crits out of n independent hits gives `fixed + base x
+    // (1 + (k/n)(cd-1))`. The mean of that over the binomial is exactly
+    // `damage`, which is the property that lets --fights report a spread
+    // without moving the answer.
+    //
+    // They do not always share it: a script's crit chance can ride one
+    // affinity or one step (`critAddBy`, a rider's `stepId`), and each hit
+    // rolls at its own (criticalRoll@6320: critChance >= random, the hit's own
+    // critChance). Twin Claws on the default Mage of build 26954612 is such a
+    // cast - one hit at 28.5%, the other at 41.5-43.5% - and read at the last
+    // hit's chance the rolled fights dealt it 2-3% under its priced mean, 3
+    // dps of the build's 878. So each chance is kept apart as well (`parts`,
+    // only where there is more than one), and `rollCrit` rolls each at its own;
+    // `p` and `cd` stay the last hit's, which is what every deterministic
+    // reader of them has always read.
     const critRoll = {
       p: 0, cd: 1, hits: 0,
       base: 0, basePhysical: 0, baseMagic: 0,
       fixed: 0, fixedPhysical: 0, fixedMagic: 0,
     };
+    const critParts = new Map();
     // What this cast puts into a resource pool. `Mage_RayOfSpark` returns
     // 0.18 * MaxSpark, so the amount needs the sheet exactly the way damage
     // does - which is why it is computed here rather than at plan time.
@@ -3909,6 +3921,15 @@ export function buildCombat(cdb, ctx, assume = {}) {
               if (aff.root === 'Physical') critRoll.basePhysical += base / dmgMod;
               else if (aff.root === 'Magic') critRoll.baseMagic += base / dmgMod;
             }
+            const partKey = `${critRoll.p}/${critRoll.cd}`;
+            let part = critParts.get(partKey);
+            if (!part) critParts.set(partKey, (part = { p: critRoll.p, cd: critRoll.cd, hits: 0, base: 0, basePhysical: 0, baseMagic: 0 }));
+            part.hits += e.hits ?? 1;
+            part.base += base;
+            if (dmgMod > 0) {
+              if (aff.root === 'Physical') part.basePhysical += base / dmgMod;
+              else if (aff.root === 'Magic') part.baseMagic += base / dmgMod;
+            }
           } else {
             critRoll.fixed += whole;
             if (dmgMod > 0) {
@@ -3973,7 +3994,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
       damage, heal, shield, singleTargetDamage, gains,
       hits: hitCount, hitsPhysical: hitCountPhysical, hitsMagic: hitCountMagic,
       critPhysical, critMagic, totalPhysical, totalMagic, magicCrits, magicCritHits,
-      critRoll: critRoll.hits > 0 ? critRoll : null,
+      // (`partsP`: the `p` the parts were kept beside, so a roll can tell a
+      // reader that raised `p` afterwards - a register's forced crit.)
+      critRoll: critRoll.hits > 0
+        ? (critParts.size > 1 ? { ...critRoll, parts: [...critParts.values()], partsP: critRoll.p } : critRoll) : null,
       // The dmgMult bracket's sum on this cast's damage, 0 when its effects
       // do not share one (see where it is summed).
       riders: riderSum ?? 0,
@@ -3994,9 +4018,39 @@ export function buildCombat(cdb, ctx, assume = {}) {
    *
    * One roll per hit, at the cast's own crit chance. The mean over the binomial
    * is the deterministic value, so nothing about the default answer moves.
+   * A cast whose hits crit at different chances (`critRoll.parts`) rolls each
+   * at its own, and a chance a reader raised after pricing the way a forced
+   * crit does (p' = r + (1 - r) p, a register's blend) raises each part's.
    */
   function rollCrit(out, rand) {
     const c = out.critRoll;
+    const raised = c?.parts && c.p !== c.partsP
+      ? (c.partsP < 1 && c.p > c.partsP ? (c.p - c.partsP) / (1 - c.partsP) : null) : 0;
+    if (c?.parts && raised !== null && c.hits > 0) {
+      const sum = (f) => c.parts.reduce((s, q) => s + q[f], 0);
+      const sB = sum('base') > 0 ? c.base / sum('base') : 0;
+      const sP = sum('basePhysical') > 0 ? c.basePhysical / sum('basePhysical') : 0;
+      const sM = sum('baseMagic') > 0 ? c.baseMagic / sum('baseMagic') : 0;
+      let damage = c.fixed, critPhysical = 0, critMagic = 0, totalPhysical = c.fixedPhysical, totalMagic = c.fixedMagic;
+      for (const q of c.parts) {
+        const p = raised + (1 - raised) * q.p;
+        let k = 0;
+        for (let i = 0; i < q.hits; i++) if (rand() < p) k++;
+        const share = k / q.hits;
+        const mult = 1 + share * (q.cd - 1);
+        damage += q.base * sB * mult;
+        critPhysical += q.basePhysical * sP * share * q.cd;
+        critMagic += q.baseMagic * sM * share * q.cd;
+        totalPhysical += q.basePhysical * sP * mult;
+        totalMagic += q.baseMagic * sM * mult;
+      }
+      return {
+        ...out,
+        damage,
+        singleTargetDamage: out.damage > 0 ? out.singleTargetDamage * (damage / out.damage) : out.singleTargetDamage,
+        critPhysical, critMagic, totalPhysical, totalMagic,
+      };
+    }
     if (!c || !(c.hits > 0) || !(c.cd > 1) || !(c.p > 0)) return out;
     let k = 0;
     for (let i = 0; i < c.hits; i++) if (rand() < c.p) k++;
@@ -4718,6 +4772,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // ...and what a press lands only where another control stands.
       ccIfOnFoe: opts.ccIfOnFoe ?? null,
       fights: opts.fights ?? 1,
+      // A cooldown the game hands back on a roll is rolled over this many
+      // timelines when the fight is not (sim.mjs, "THE COOLDOWNS HANDED BACK
+      // ON A ROLL"); a build that holds none is played once.
+      giveBackFights: opts.giveBackFights ?? GIVE_BACK_FIGHTS,
       lookahead: opts.lookahead ?? 0,
       seed: opts.seed ?? 0x9e3779b9,
       // An authored rotation, when one is being tested rather than derived.
@@ -6148,7 +6206,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'only, so a count and nothing a hit is worth). READ, not measured: no capture character swung ' +
            'either weapon, and the mean affix stands in for the mean of the damage it gives (mitigation is ' +
            'not linear in armour). A status counting the statuses on the target (Gash) and a rider gated ' +
-           'on one standing (`hasStatus`) see such a debuff as standing whenever any share of it does.' },
+           'on one standing (`hasStatus`) see such a debuff as standing whenever any share of it does. ' +
+           'What it counts as a status LANDED is not the roll\'s: an infusion that rides the statuses you ' +
+           'land (Hive Venom) hears such a debuff once a cast, as it did before the chance was read, and ' +
+           'not at all behind a crit of the cast\'s own (refused then), whatever the crit chance, nor at a ' +
+           'chance of nothing, which never lands - every reader of that count is an ' +
+           'infusion\'s, and the roll moves none. Fed the share that at least one petal lands instead, ' +
+           'Hive Venom on an Ipheion Mage read 21.2 a second where it reads 27.1 (the mean of 200 rolled ' +
+           'fights, build 26790459). The game\'s own count is the chance on each instance that raises the hook, as a ' +
+           'rolled dot is counted: Ravenous Sprout 3 x 0.45 = 1.35 applications a Scatterbloom, not 1 - ' +
+           'a move of an infusion line, and not made here.' },
     { severity: 'verified', what: 'a step whose `on` is Code is played by the script, not by the cast',
       why: '`skill@steps.on` has a Code case and it means exactly that: the step is played by ' +
            '`playStep(Steps.<id>)` from the row\'s own script and by nothing else - `Steps.<name>` being ' +
@@ -7286,8 +7353,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
     { severity: 'assumption', what: 'the fight is ONE deterministic timeline, and where its presses fall moves its figure: at some frame rates a strictly better arsenal reads under the one it dominates (by up to 1.6%), and eight presses 0.3 s shorter move a whole build 3.7%',
       why: 'Every press lands on one instant of one timeline, and anything that moves one instant moves every ' +
            'press after it - the frame each cast carries (the entry on the Free state) moves them all. The ' +
-           'figure reported is that one timeline, and it is not smooth in what moves a press. ON THIS TREE ' +
-           '(every use holding the hero, a step\'s clock its frame): the suite\'s arsenal kit below reads +3.6% ' +
+           'figure reported is that one timeline - or, for a build holding a cooldown handed back at a ' +
+           'chance, the mean of --give-back-fights such timelines, those rolls rolled (the entry on the ' +
+           'give-backs) - and it is not smooth in what moves a press. ON THIS TREE ' +
+           '(every use holding the hero, a step\'s clock its frame; each figure played as one timeline, ' +
+           'before the give-backs were rolled): the suite\'s arsenal kit below reads +3.6% ' +
            'at --fps 0, +0.6% at 30, +2.4% at 55, +1.9% at 58, +3.1% at 60, +2.9% at 62, -0.9% at 65, -1.6% at ' +
            '75, +2.8% at 90, -0.5% at 102 and +2.9% at 120; and the default Mage search\'s build (Nibsham\'s ' +
            'Liberators, Clawdius, Mystic Empowerment) moved 816.0 -> 785.9 when Void Fangs\' throws were spaced ' +
@@ -7381,18 +7451,123 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'clean dummy - and one with the Finisher spent inside Urge to Kill\'s window as the fight spends ' +
            'it (whenever it is ready; held for four points on six of the step builds on the authored clock), ' +
            'which no row holds.' },
-    { severity: 'assumption', what: 'the deterministic fight thins a rolled application to whole ones on a credit that starts at zero each fight, so a short fight lands fewer than its rate',
+    { severity: 'assumption', what: 'the deterministic fight thins a rolled application to whole ones on a credit that starts at zero each fight (a status applied at a chance only at --give-back-fights 1), so a short fight lands fewer than its rate',
       why: 'With fights = 1 a proc is priced at its expected rate by a running credit of the chance of each ' +
-           'event, the status applied each time the credit reaches one (sim.mjs `put` and the channels that ' +
-           'feed it; a cooldown mutation and a foe\'s stacks the same way). The credit starts at zero, so a ' +
+           'event, the status applied each time the credit reaches one (a foe\'s stacks; a status applied at ' +
+           'a chance - sim.mjs `put` and the channels that feed it - where --give-back-fights is 1; and a ' +
+           'cooldown handed back at a chance where --give-back-fights is 1 - past 1 those two are rolled ' +
+           'over that many timelines instead, the entry after this one). The credit starts at zero, so a ' +
            'fight hands out the floor of what it expects - on average half an application a channel short, ' +
            'and each one later than the mean. Over a 200 s fight that is one application in the fight; over ' +
            'a 28 s sitting it is not. MEASURED 2026-10-13 (Rogue, the 30 sittings of the ten steps that hold ' +
            'Acidic Splatter, replayed as recorded): off the points each Finisher held, the rule expects 92.2 ' +
            'applications on the fought dummy, the capture logged 94 (on and refresh rows) and the thinning ' +
-           'hands out 80, -13%; the replay\'s ticks read 12.9 against 17.0 per 100 s. NOT CHANGED: a credit ' +
+           'hands out 80, -13%; the replay\'s ticks read 12.9 against 17.0 per 100 s (that was one timeline; ' +
+           'the timelines roll each of those applications now, not on the credit). NOT CHANGED: a credit ' +
            'that started at one half would hand out the nearest count instead of the floor, and would move ' +
            'every rolled line of every class a little; --fights <n> rolls them for real.' },
+    { severity: 'assumption', what: `a cooldown handed back at a chance is rolled over ${GIVE_BACK_FIGHTS} timelines of the one fight (--give-back-fights), not handed out evenly spaced - evenly spaced read the default Mage 2.9% over what rolled fights land, the Warrior 7.7%; the mean of the timelines is itself an estimate, at the default 512 to about 0.13% on the Warrior, whose timelines scatter most (one standard deviation)`,
+      why: 'THE RULE: a cooldown a talent, a weapon or a status hands back at a chance is a roll the game ' +
+           'makes at every event, each one its own - script.ScriptBase.checkProba@6819 is ' +
+           '`Math.random() < chance` (ops 0-1); Nimble Fingers rolls it on every swing and finisher ' +
+           '(Mage_Talent_NimbleFingers.onSkillProc@47700 op 13) and hands every weapon skill its half second ' +
+           'off that one roll (SkillScript.forAllWeaponSkills@7095, op 25), Temporal Compression on every ' +
+           'Spark spend (Mage_Talent_TemporalCompression.onOwnerConsumeResource@47687 ops 13, 25), Prosecutor ' +
+           'on every critical swing or finisher (Priest_Talent_Prosecutor.onInflictDamage@47574 ops 1, 30, ' +
+           '41), and Wild Whirlwind (Martyr of Enripit) takes its own time ' +
+           'back on every damage instance that crits from rank 3 - a crit is a roll of each instance too. ' +
+           'Handed out whole on a running credit (the entry before this one), they came EVENLY SPACED, and ' +
+           'evenly spaced is not their mean: rolled, they come in bunches and gaps, the skills they make ' +
+           'ready come ready together and wait on each other and on what the order presses first, and the ' +
+           'same seconds buy a different number of presses. Which way it reads depends on the build; a ' +
+           'fraction at every event (the chance x the seconds) is no answer either, because what the bunches ' +
+           'cost is the fight\'s answer to the spread of the rolls and not to their mean. SO: a deterministic ' +
+           `fight of a build that holds one is played over --give-back-fights timelines (${GIVE_BACK_FIGHTS} unless ` +
+           'said), each rolling those give-backs and nothing else but the next shape (every other chance ' +
+           'stays at its expected rate), and its figure is their mean (sim.mjs "THE COOLDOWNS HANDED BACK ON ' +
+           'A ROLL"; the sheet says so on its fight line, with the error of that mean). A STATUS APPLIED AT ' +
+           'A CHANCE is the same roll at every event (Sharpen Fangs\' Gash, 20% of a base attack\'s or a ' +
+           'finisher\'s instances), and thinned on the credit it came evenly spaced as well, which holds a ' +
+           'status up through the gaps a roll leaves: on build 26954612 the Rogue search build of the ' +
+           'October wave (level 28, lookahead 0) read Gash 89.2 a second and the build 1,095.1 where 2,000 ' +
+           'rolled fights deal 73.9 and 1,077.2, +1.7% at any count of timelines. So such an application is ' +
+           'rolled over the same timelines, and a build that holds one is played over them (sim.mjs "THE ' +
+           'APPLICATIONS LANDED ON A ROLL"; the fight line names the status): on 256 timelines Gash reads ' +
+           '75.7 and the build 1,082.2, +0.5%. A POOL A CRIT FEEDS (Hemorrhage, 35% of every physical ' +
+           'critical hit; Virulent Contamination) is fed by the crits that land, and it stands on the target ' +
+           'while what they fed is owed; fed the expected crit share of every hit it stood there nearly ' +
+           'always, and what counts the statuses on the target counted it: on the same build the Ipheion ' +
+           'Rogue\'s Virulent Contamination stood under 97% of its poisons\' ticks on 256 timelines and 57% ' +
+           'over 2,000 rolled fights, Intent to Kill read +4% a status on each tick, and the build 606.3 where ' +
+           'the rolled fights average 603.1 (+0.5% at any count). So on a timeline the crit share a pool eats ' +
+           'is rolled where the rolled fights roll it, the hit\'s damage left at its expectation, and a build ' +
+           'that holds such a pool is played over the timelines (sim.mjs "THE POOLS A CRIT FEEDS"): 603.1, ' +
+           'and the Rogue above 1,077.8 against 1,077.2. The timelines are dealt every roll one ' +
+           'in each K-th of the unit, each timeline alone a run of independent rolls (sim.mjs `giveBackDie`), ' +
+           'off streams seeded by what the give-back is and the fight\'s seed, so two builds compared at one ' +
+           'count are dealt the same rolls. A build that holds none, no status applied at a chance and no ' +
+           'pool a crit feeds, is played once, as before, and so is one ' +
+           'whose give-back cannot come out either way because it rides a crit of the cast (`critGated`): it ' +
+           'fires at its chance x the crit chance, never at a crit chance of 0 and every time at 1 behind a ' +
+           'chance of 1. One ' +
+           'handed back on a magic crit is played over the timelines whatever the sheet\'s crit chance, because ' +
+           'its chance is each hit\'s own (a forced crit makes it certain at a sheet crit chance of 0), and so is ' +
+           'one a status hands back at a chance of 0; neither moves a number, they cost the timelines. NOT ' +
+           'ROLLED, by the timelines or by the rolled fights: a passive\'s own cooldown a critical swing ' +
+           'shortens (`gateRelief.perCrit`, Resilience of the Unkillable Demon King) is taken off at the ' +
+           'swing\'s crit chance on every swing in both, a fraction each time, so --fights <n> cannot show what ' +
+           'that costs; and a crit a register forces (Domination\'s) feeds a pool a crit feeds only the crit ' +
+           'share the hit had before it, in both (not measured). MEASURED on build 26790459 against ' +
+           'the bench\'s own 200 rolled fights, on the default search builds of the merged October wave ' +
+           '(named boss, rank 3, 200 s, 8 timelines): at 60 frames a second the Mage read 905.3 and reads ' +
+           '880.8 (rolled 879.5), the Priest 1,092.4 and 1,062.8 (1,059.4), the Warrior 1,551.9 and 1,436.8 ' +
+           '(1,440.6); over ten frame rates from 50 to 144 the one fight stood +1.75% over the rolled mean on ' +
+           'the Mage and stands +0.00% (the same build without the two talents +0.37%, the rest of the ' +
+           'fight\'s rates), the Priest +0.82% and +0.52%, the Warrior +1.06% and -0.11%, and frame rate by ' +
+           'frame rate the root mean square of the gap fell from 2.1% to 0.35% (Mage), 1.7% to 0.8% (Priest) ' +
+           'and 3.9% to 0.9% (Warrior). What two points are worth, over the same ten: Nimble Fingers 44.7 ' +
+           'and now 32.0 a second (rolled 33.9), Temporal Compression 92.9 and 82.9 (84.8). AND WHAT THE SEARCH ' +
+           'PICKS: a one-restart search for the Mage on the timelines keeps both talents and takes Conduit ' +
+           'Residues and Fervent Wizard where the evenly spaced fight took Infinite Resources and Power ' +
+           'Circuit - 400 rolled fights land 896.8 for its build and 878.4 for the old one, which the evenly ' +
+           'spaced fight had scored 905.3 against 894.9 (that search was played when every timeline was ' +
+           'dealt one stream moved on by k/K, not yet stratified). HOW MANY, AND HOW CLOSE THE MEAN IS: the ' +
+           'count is chosen by the error, not by the cost. On build 26954612 at 60 frames a second, against ' +
+           '20,000 rolled fights a build (their own error under 0.05%), over eight seeds at each count, on ' +
+           'the four class defaults (the bare build `bench sheet --class` prices, --lookahead 8) and the ' +
+           'seven search builds of the October wave (--lookahead 0): the Warrior\'s ' +
+           'timelines scatter most (5% of its figure a fight), and its figure spreads from seed to seed by ' +
+           '1.7% at 8 timelines, 0.36% at 64, 0.23% at 256 and 0.13% at 512 - one standard deviation, not ' +
+           'a bound: its worst seed of the eight read 2.7%, 0.69%, 0.37% and 0.25% off; every other build reads within 0.5% on every seed from 64 on and within ' +
+           '0.15% at 512, and the class defaults hold no roll and are played once. What does not shrink ' +
+           'with the count is a bias, and none past 0.1% of a build is left (the three shapes above were ' +
+           'the ones: the Rogues read +1.7%, +0.4% and +0.5% at any count before them). One line still ' +
+           'reads off at every count from 256 on: the Priest\'s Radiant Verdict, 14.4 a second where the ' +
+           'rolled fights deal 14.9 (-3.7%, 0.05% of the build), at the same casts and hits and a lower ' +
+           'figure a hit - its rule is not found. So the default is 512, where ' +
+           'every build reads within 0.5% of the rolled fights on every seed with the spread to spare; at ' +
+           '256 the Warrior\'s spread puts about one seed in thirty past it. The error the fight line prints (the ' +
+           'timelines\' spread over the root of their count) is an upper estimate, as the die stratifies ' +
+           'them: 0.21% printed on the Warrior at 512 against 0.13% measured. WHAT IT COSTS: a play of the ' +
+           'fight a timeline, 1.4 to 1.9 ms on the Mage, Priest and Warrior builds and 12 to 21 ms on the ' +
+           'Rogues at --lookahead 0, so one evaluation at 512 takes 0.7 to 1.1 s on the first (4 to 8 ' +
+           'times one fight) and 6.5 to 11.0 s on the Rogues (33 to 52 times). THE SEARCH prices its ' +
+           'candidates over 8 timelines, two that 8 cannot tell apart (within four errors of their ' +
+           'difference, paired timeline by timeline) over 64 and then 512 (optimize.mjs ' +
+           'SEARCH_GIVE_BACK_FIGHTS), and its finalists over 512: the UI\'s 60 s Mage search took 1,997 s ' +
+           'and 55,730 evaluations, 11,483 of them priced again over 64 and 7,740 over 512, where pricing ' +
+           'every one over 512 would take about 6.7 hours (0.44 s an evaluation, 512 plays of 0.8 ms); it ' +
+           'lands the build the search through 8 and 512 alone lands, and on ' +
+           'finding 37\'s Warrior bar the fill pricing every one over 512 keeps. THE FINAL RANKING (finding ' +
+           '37): the 18 finalists of a Mage class search are two builds, which 4,000 rolled fights put 2.6 ' +
+           'apart (1,469.8 against 1,467.2, three of their errors); one timeline and 8 rank them the wrong ' +
+           'way round, by 28.6 and 13.1, and 64 and 512 the right way. Averaging the fight over its ' +
+           'lengths (190 to 210 s, finding 37\'s phases) is not more accurate: on the main- and off-hand ' +
+           'upgrade grids of the Mage, Warrior and Priest search builds the 200 s fight over 512 timelines ' +
+           'reads 0.04%, 0.13% and 0.04% off 4,000 rolled 200 s fights (root mean square) and the mean of ' +
+           'five lengths 0.20%, 0.53% and 0.12%, because the figure moves with the length; and no upgrade ' +
+           'step on those grids inverts at any count. So the figure and the ranking are one 200 s fight ' +
+           'over the timelines. --fights <n> rolls every die for real.' },
   ];
   // Whose figures the RATE entry quotes, said as the audit is built: they are
   // a count by tools/rate-ledger.mjs, recorded with the tree and install it was
@@ -7424,7 +7599,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       const s = skills.get(skillId);
       return s ? runeDamage(s, rank, runes, profile(skillId, rank, runes)?.vars ?? s.vars ?? {}, flags) : [];
     },
-    castOutput, throughput, survivability, affinityOf, weaponPowerFor, primaryAtbFor,
+    castOutput, rollCrit, throughput, survivability, affinityOf, weaponPowerFor, primaryAtbFor,
     primaryBudgetFor, attributeBudgets, itemBudgets, audit,
     // The one pricing of a scaling entry, and the data-derived numbers in it,
     // for the readers that walk raw rows (ui/api.mjs) and for the suite.

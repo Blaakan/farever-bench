@@ -1481,7 +1481,12 @@ if (on) try {
 // --- the optimiser ---------------------------------------------------------
 group('optimiser');
 if (on) try {
-  const engine = createEngine();
+  // The search's mechanics - slots filled, pins kept, handedness, the goal
+  // reaching it, determinism - and none of them reads how close the figure is
+  // to the rolled fights, so its fight is pinned to one timeline
+  // (--give-back-fights 1): six searches over the engine's 512 would cost
+  // the suite their time for nothing these checks ask.
+  const engine = createEngine({ fight: { giveBackFights: 1 } });
   const seed = emptyLoadout(cat, 'Priest', 25);
   const target = engine.combat.foe('reference', 25);
 
@@ -1623,7 +1628,9 @@ if (on) try {
 // --- skill selection -------------------------------------------------------
 group('skill selection');
 if (on) try {
-  const engine = createEngine();
+  // (Which skills a pool offers and the search fills: one timeline, as in the
+  // optimiser's group - no check here reads the averaging.)
+  const engine = createEngine({ fight: { giveBackFights: 1 } });
   const target = engine.combat.foe('reference', 25);
   const seed = emptyLoadout(cat, 'Priest', 25);
 
@@ -1713,7 +1720,11 @@ if (on) try {
 // --- triggered skills ------------------------------------------------------
 group('triggered skills and self-buffs');
 if (on) try {
-  const engine = createEngine();
+  // Six class searches, held to what the rotation is made of (a resource-gated
+  // skill scored, a prayer triggered, the clock never overbooked, one chain
+  // weapon, the talent header's arithmetic) and not to how close a figure is
+  // to the rolled fights: one timeline, as in the optimiser's group.
+  const engine = createEngine({ fight: { giveBackFights: 1 } });
   const target = engine.combat.foe('reference', 25);
 
   // A resource-gated skill with no cooldown is not spammable and is not
@@ -5031,8 +5042,12 @@ if (on) try {
   const evOf = () => eng.evaluate(l, { rank: 3, target: eng.combat.foe('none', 25) });
   const ev0 = evOf(), tp = ev0.throughput;
   const fin = tp.lines.find((x) => x.id === 'Staff_SummonDemon_Combo');
-  ok('Chaos Bolts is four bolts in the fight', fin.hits > 0 && Number.isInteger(fin.hits / 4)
-    && eng.combat.profile('Staff_SummonDemon_Combo', 3).effects.filter((e) => e.kind === 'Damage').reduce((n, e) => n + (e.hits ?? 1), 0) === 4, String(fin.hits));
+  // (Four to each finisher the fight swung: its hits over its finishers. The
+  // reset is a roll, so the fight is the mean of its timelines and a count
+  // of finishers need not be whole.)
+  ok('Chaos Bolts is four bolts in the fight', fin.hits > 0 && Math.abs(fin.hits * fin.interval / tp.elapsed - 4) < 1e-9
+    && eng.combat.profile('Staff_SummonDemon_Combo', 3).effects.filter((e) => e.kind === 'Damage').reduce((n, e) => n + (e.hits ?? 1), 0) === 4,
+    `${fin.hits} hits, ${tp.elapsed / fin.interval} finishers`);
   // The same fight with the clause rolled once a finisher (the fight's own
   // cached mutation, put back afterwards).
   const mu = ev0.rotation.cdMutations.find((m) => m.host === 'Staff_SummonDemon_Combo');
@@ -7536,6 +7551,95 @@ if (on) try {
   near('...and the deterministic fight prices it at what 16,000 rolled fights land', wDet / wRolled, 1, 0.06);
 } catch (e) { crashed(e); }
 
+// --- an infusion fed by a debuff landed at a chance ---------------------------
+// An infusion's rider on the statuses you land (Hive Venom: its hook is
+// onInflictStatusEval) hears a debuff a cast lands at a chance as it did
+// before the fight read that chance: once a press - and not at all behind a
+// crit of the cast's own, which the reader refused then. The debuff itself
+// stands at its chance (the group above). Nothing about an infusion has been
+// measured on a wearer, so the roll does not move one. Fed the share that at
+// least one roll lands, Hive Venom on an Ipheion Mage read 21.2 a second
+// where it reads 27.1 (200 rolled fights, build 26790459). The
+// schedule is the one "the fight raises what a build lands on the foe"
+// derives by hand: a press at 0, 4 ... 36, and V (6 s, a tick every 2 s, cap
+// 5, one damage a stack) at 80 when every press lands a status.
+group('an infusion fed by a debuff landed at a chance hears it as before the roll: once a press, never behind a crit of the cast\'s own');
+if (on) try {
+  const P = (id, cooldown, type = 'ClassSkill') => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [] });
+  const venom = {
+    status: 'V', name: 'V', from: 'Set', fromName: 'Set', to: 'Target', on: 'status-apply', chance: 1, source: 'infusion',
+    duration: 6, tick: 2, stacks: 5, scaleByStacks: true, types: ['Debuff'], prof: P('V', 0),
+  };
+  // D lives 6 s against 4 s gaps: at each press only the previous press's
+  // roll stands, so the share a press finds is that press's own chance.
+  const D = (trigger) => ({ from: 'Applier', status: 'D', name: 'D', stacks: 1, duration: 6, types: ['Debuff'], to: 'Target', affixes: [], ...(trigger ? { trigger } : {}) });
+  const run = (trigger, { hits = 1, critChance = 0, fights = 1 } = {}) => {
+    const seen = [];
+    const r = simulate({
+      rotation: { active: [{ prof: P('Applier', 4, 'WeaponSkill'), source: 't', applies: { self: [], target: [D(trigger)] } }], filler: [], triggered: [], passive: [], dots: [venom], unmodelled: [], runes: [], rank: 3 },
+      cast: (prof, st) => {
+        if (prof.id === 'Applier') seen.push((st?.target ?? []).filter((x) => x.status === 'D').reduce((n, x) => n + (x.stacks ?? 1), 0));
+        return { damage: 10, heal: 0, shield: 0, hits };
+      },
+      dotOutput: () => ({ damage: 1, heal: 0 }), fight: 40, critChance, fights,
+    });
+    return { r, seen, v: r.lines.find((x) => x.id === 'V') };
+  };
+  const sure = run(null);
+  near('(a certain debuff: ten presses, the rider at 80)', sure.v?.total.damage ?? 0, 80, 1e-9);
+  const roll = run({ on: 'cast', chance: 0.45, per: 'cast' });
+  ok('a 45% debuff stands at 45% at every press after the first (the first seen is the price asked before the fight)',
+    roll.seen.length > 3 && roll.seen.slice(2).every((x) => Math.abs(x - 0.45) < 1e-9), roll.seen.join());
+  near('...and the infusion rider still hears it once a press: 80, as a certain one', roll.v?.total.damage ?? 0, 80, 1e-9);
+  near('...ten applications of it and ten of the rider', roll.r.events['status-apply'], 20, 1e-9);
+  // The rolled fight is told the same: the count is raised whether or not
+  // the roll lands, so every fight plays the certain schedule.
+  const rolled = run({ on: 'cast', chance: 0.45, per: 'cast' }, { fights: 20 });
+  near('...in rolled fights too, every fight of them', rolled.v?.total.damage ?? 0, 80, 1e-9);
+  const petals = run({ on: 'attack-or-combo', chance: 0.45, per: 'instance', everyInstance: true }, { hits: 3 });
+  ok('rolled on each of three instances it stands at 1 - 0.55^3, to the twentieth',
+    petals.seen.length > 3 && petals.seen.slice(2).every((x) => Math.abs(x - 0.85) < 1e-9), petals.seen.join());
+  near('...and the rider still hears it once a press, not the share at least one roll lands', petals.r.events['status-apply'], 20, 1e-9);
+  const crit = run({ on: 'cast', chance: 1, per: 'instance', critGated: true }, { hits: 2, critChance: 0.2 });
+  ok('a debuff behind a crit of the cast\'s own two hits stands at 1 - 0.8^2, to the twentieth',
+    crit.seen.length > 3 && crit.seen.slice(2).every((x) => Math.abs(x - 0.35) < 1e-9), crit.seen.join());
+  ok('...and the infusion rider hears none of it, as when the reader refused it', !crit.v && crit.r.events['status-apply'] === 0, JSON.stringify(crit.r.events));
+} catch (e) { crashed(e); }
+
+// --- ...at the two edges of its chance --------------------------------------
+// The count is keyed on what the debuff is, not on where its chance lands: a
+// cast certain to crit takes the certain path for the debuff itself, and the
+// rider still hears none of it; a debuff at a chance of nothing never lands,
+// and is not heard. Both read on the schedule of the group above.
+group('an infusion fed by a debuff landed at a chance hears none behind a crit even at a crit chance of 1, and none at a chance of nothing');
+if (on) try {
+  const P = (id, cooldown, type = 'ClassSkill') => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [] });
+  const venom = {
+    status: 'V', name: 'V', from: 'Set', fromName: 'Set', to: 'Target', on: 'status-apply', chance: 1, source: 'infusion',
+    duration: 6, tick: 2, stacks: 5, scaleByStacks: true, types: ['Debuff'], prof: P('V', 0),
+  };
+  const D = (trigger) => ({ from: 'Applier', status: 'D', name: 'D', stacks: 1, duration: 6, types: ['Debuff'], to: 'Target', affixes: [], trigger });
+  const run = (trigger, { hits = 1, critChance = 0 } = {}) => {
+    const seen = [];
+    const r = simulate({
+      rotation: { active: [{ prof: P('Applier', 4, 'WeaponSkill'), source: 't', applies: { self: [], target: [D(trigger)] } }], filler: [], triggered: [], passive: [], dots: [venom], unmodelled: [], runes: [], rank: 3 },
+      cast: (prof, st) => {
+        if (prof.id === 'Applier') seen.push((st?.target ?? []).filter((x) => x.status === 'D').reduce((n, x) => n + (x.stacks ?? 1), 0));
+        return { damage: 10, heal: 0, shield: 0, hits };
+      },
+      dotOutput: () => ({ damage: 1, heal: 0 }), fight: 40, critChance,
+    });
+    return { r, seen, v: r.lines.find((x) => x.id === 'V') };
+  };
+  const sure = run({ on: 'cast', chance: 1, per: 'instance', critGated: true }, { hits: 2, critChance: 1 });
+  ok('(a debuff behind a crit of a cast certain to crit stands whole at every press after the first)',
+    sure.seen.length > 3 && sure.seen.slice(2).every((x) => x === 1), sure.seen.join());
+  ok('...and the infusion rider hears none of it, as at any other crit chance', !sure.v && sure.r.events['status-apply'] === 0, JSON.stringify(sure.r.events));
+  const never = run({ on: 'cast', chance: 0, per: 'cast' });
+  ok('(a debuff at a chance of nothing never stands)', never.seen.length > 3 && never.seen.every((x) => x === 0), never.seen.join());
+  ok('...and the infusion rider hears none of it', !never.v && never.r.events['status-apply'] === 0, JSON.stringify(never.r.events));
+} catch (e) { crashed(e); }
+
 // --- cooldown a talent hands to a skill the fight may not cast ---------------
 // What seconds off a cooldown are worth is the casts they buy. Prosecutor
 // names Judgment, and Judgment is pressed for the prayers it releases - with
@@ -8836,12 +8940,25 @@ if (on) try {
     ok(`[lookahead ${lookahead}] the bar is four of them, the lane among the first`, withLane.includes(lane) && withoutLane.length === 4);
 
     // WHEN: a main hand under which, ranked by the rune's hit, the lane is
-    // pressed where it buys less than pressed last.
-    const shows = mains.map((i) => i.id).find((main) => {
+    // pressed where it buys less than pressed last - one whose fight rolls no
+    // cooldown handed back at a chance, either way. Such a fight is the mean
+    // of its timelines (sim.mjs "THE COOLDOWNS HANDED BACK ON A ROLL"), and a
+    // lander's call on it can sit inside that mean's error: under Amon Ram,
+    // the Creator, whose Smite hands Ram Veil back on a crit, the lane pressed
+    // and left out are 0.05 to 0.22 apart over 2,000 rolled fights, which 8
+    // timelines read with an error of 0.35 to 1.0, and call either way by
+    // seed and lookahead. And a main hand with a name in the data: a row with
+    // none is no item a player holds (build 26790459 put an unnamed book
+    // first, and a test row without a name sits among the candidates too).
+    const named = (id) => !!eng.cdb.byId('item').get(id)?.texts?.name;
+    const shows = mains.map((i) => i.id).filter(named).find((main) => {
       const e = build(main, withLane, hitRune.id);
-      return kept(e)[lane] === 'tail' && asRanked(e).total < e.throughput.dps - 0.1;
+      return !e.throughput.giveBack && kept(e)[lane] === 'tail' && asRanked(e).total < e.throughput.dps - 0.1
+        && !build(main, withLane).throughput.giveBack;
     });
     ok(`[lookahead ${lookahead}] some main hand shows the rune's lane ranked where it buys less`, !!shows, String(shows));
+    ok(`[lookahead ${lookahead}] ...one with a name in the data`, !!shows && named(shows),
+      `${shows} "${eng.cdb.byId('item').get(shows)?.texts?.name ?? ''}"`);
     if (shows) {
       const none = build(shows, withLane), runed = build(shows, withLane, hitRune.id);
       const own = line(runed, lane).total.damage / runed.throughput.elapsed;
@@ -13469,6 +13586,783 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- a cooldown handed back on a roll ----------------------------------------------
+// A cooldown a talent or a weapon hands back AT A CHANCE - Nimble Fingers' 15%
+// a swing, Temporal Compression's 4% a Spark point, Prosecutor's 15% a critical
+// hit - is a roll the game makes at every event, each one its own
+// (ScriptBase.checkProba@6819: `Math.random() < chance`). Handed out whole on a
+// running credit, a fight played once hands them out EVENLY SPACED, and that is
+// not their mean, in either direction: below, a weapon skill a quarter of the
+// swings hand two seconds reads 8% under what rolled fights land, and the
+// default Mage of build 26790459 read 2.9% over. The engine's fight rolls them,
+// and nothing else, over GIVE_BACK_FIGHTS timelines and reports the mean. The
+// rolled fights are the referee.
+group('a cooldown handed back on a roll is priced at what rolled fights land, not at evenly spaced give-backs');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [], ...extra });
+  const act = (id, cd, type) => ({ prof: P(id, cd, type), source: 't', applies: { self: [], target: [] } });
+  const worth = { W: 100, C: 70, Swing: 10, Proc: 5 };
+  // W (6 s) and C (8 s), pressed in that order, swings between; every press
+  // of W rolls a proc at an even chance, which no timeline may roll.
+  const onSwings = [{ host: 'T', target: 'W', on: 'attack', chance: 0.25, critGated: false, kind: 'reduce', seconds: 2, group: 'g' }];
+  // `hits`: W's damage instances, or a map of them by press; `dots`: statuses
+  // the fight ticks (D deals one a tick).
+  const fight = (muts, extra = {}, hits = 1, dots = []) => simulate({
+    rotation: {
+      active: [act('W', 6, 'WeaponSkill'), act('C', 8, 'ClassSkill')],
+      filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [{ prof: P('Proc', 0, 'Passive'), source: 't', rule: { kind: 'per-weapon-skill', chance: 0.5 } }],
+      passive: [], dots, unmodelled: [], runes: [], rank: 3, cdMutations: muts,
+    },
+    cast: (prof) => ({ damage: worth[prof.id] ?? 0, heal: 0, shield: 0, hits: (typeof hits === 'number' ? { W: hits } : hits)[prof.id] ?? 1 }),
+    dotOutput: (d) => ({ damage: d.status === 'D' ? 1 : 0, heal: 0 }), fight: 200, ...extra,
+  });
+  const line = (r, id) => r.lines.find((x) => x.id === id);
+  const off = (x, ref) => `${(x.dps / ref.dps - 1) * 100 >= 0 ? '+' : ''}${((x.dps / ref.dps - 1) * 100).toFixed(2)}% (${x.dps.toFixed(3)} against ${ref.dps.toFixed(3)})`;
+  ok('the engine plays such a build over more than one timeline', GIVE_BACK_FIGHTS > 1, String(GIVE_BACK_FIGHTS));
+  {
+    const rolled = fight(onSwings, { fights: 4000 }), credit = fight(onSwings), timelines = fight(onSwings, { giveBackFights: GIVE_BACK_FIGHTS });
+    ok('(the shape: handed out evenly spaced, two seconds on a quarter of the swings read more than 5% off 4,000 rolled fights)',
+      Math.abs(credit.dps / rolled.dps - 1) > 0.05, off(credit, rolled));
+    ok('rolled over the timelines they read what the rolled fights land, within 0.5%', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005, off(timelines, rolled));
+    ok('...and the caller is told one fight, with its timelines and their spread beside it, not as its spread',
+      timelines.fights === 1 && timelines.giveBack?.fights === GIVE_BACK_FIGHTS && timelines.giveBack?.sd > 0 && timelines.dpsSd === 0
+        && JSON.stringify(timelines.giveBack?.rolled) === '["T"]', JSON.stringify({ fights: timelines.fights, giveBack: timelines.giveBack, dpsSd: timelines.dpsSd }));
+    near('...in which nothing else is rolled: the proc on W stays at its rate, half its presses', line(timelines, 'Proc').hits / line(timelines, 'W').casts, 0.5, 1e-9);
+    ok('...and the same build reads the same number again', fight(onSwings, { giveBackFights: GIVE_BACK_FIGHTS }).dps === timelines.dps);
+  }
+  {
+    // A reset (one roll a press) and a refund rolled on each of a press's
+    // hits that crits, each against its own 4,000 rolled fights.
+    const reset = [{ host: 'W', target: 'C', on: 'host', per: 'cast', chance: 0.3, critGated: false, kind: 'reset', seconds: 0 }];
+    const rolled = fight(reset, { fights: 4000 }), credit = fight(reset), timelines = fight(reset, { giveBackFights: GIVE_BACK_FIGHTS });
+    ok('(a reset of C on 30% of the presses of W reads more than 1% off evenly spaced)', Math.abs(credit.dps / rolled.dps - 1) > 0.01, off(credit, rolled));
+    ok('...and within 0.5% over the timelines', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005, off(timelines, rolled));
+  }
+  // The four other ways a give-back comes at a chance, each a shape the
+  // credit reads further off its referee than the check allows: rolled on each damage
+  // instance, behind a crit at a chance of 1 (Wild Whirlwind), riding a
+  // status's tick (`cooldownRiders`), and on a part instance. Each would
+  // read what the credit reads if its own roll were left out of the
+  // timelines, which is what each check below would see. Their timelines
+  // scatter 2-3% of the figure, so 8 of them leave the mean about 1% from
+  // its expectation: each is read over 256, 32 times as many (each timeline
+  // alone is the same run of independent rolls at any count; the count buys
+  // resolution and moves nothing else), which the 0.5% resolves. A count of
+  // its own, not a multiple of the engine's: that one is chosen by the error
+  // the engine's default builds read, and at 32 times it these hand-built
+  // fights would buy nothing more for sixteen thousand plays of each.
+  const KS = 256;
+  {
+    // Two seconds off W on each of a swing's three instances at 0.1.
+    const perHit = [{ host: 'T', target: 'W', on: 'attack', per: 'instance', chance: 0.1, critGated: false, kind: 'reduce', seconds: 2 }];
+    const swing3 = { Swing: 3 };
+    const rolled = fight(perHit, { fights: 20000 }, swing3), credit = fight(perHit, {}, swing3), timelines = fight(perHit, { giveBackFights: KS }, swing3);
+    ok('(two seconds off W on each of three instances of a swing, at 0.1, read more than 1% off 20,000 rolled fights evenly spaced)',
+      Math.abs(credit.dps / rolled.dps - 1) > 0.01, off(credit, rolled));
+    ok('...and within 0.5% over the timelines, each instance its own roll', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005 && timelines.giveBack?.sd > 0,
+      `${off(timelines, rolled)}, sd ${timelines.giveBack?.sd}`);
+  }
+  {
+    // Wild Whirlwind's shape: W hands itself a quarter second on each of its
+    // fourteen instances that crits - a chance of 1, behind a crit of 0.5.
+    const whirl = [{ host: 'W', target: 'W', on: 'host', per: 'instance', chance: 1, critGated: true, kind: 'reduce', seconds: 0.25 }];
+    const rolled = fight(whirl, { fights: 20000, critChance: 0.5 }, 14), credit = fight(whirl, { critChance: 0.5 }, 14);
+    const timelines = fight(whirl, { giveBackFights: KS, critChance: 0.5 }, 14);
+    ok('(a quarter second of W\'s own on each of its fourteen instances that crits reads more than 1% off 20,000 rolled fights evenly spaced)',
+      Math.abs(credit.dps / rolled.dps - 1) > 0.01, off(credit, rolled));
+    ok('...and within 0.5% over the timelines: a crit at a chance of 1 is a roll', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005, off(timelines, rolled));
+    ok('...which the fight names, and spreads over its timelines', JSON.stringify(timelines.giveBack?.rolled) === '["W"]' && timelines.giveBack?.sd > 0,
+      JSON.stringify(timelines.giveBack));
+  }
+  {
+    // A status's own: D ticks every second from W's first press, and a
+    // quarter of its ticks hand R's two seconds to every weapon skill.
+    const D = {
+      status: 'D', name: 'D', from: 'W', fromName: 'W', to: 'Target', on: 'weapon-skill', chance: 1, isDoT: true, duration: 30, tick: 1, stacks: 1,
+      types: ['Poison'], prof: P('D', 0, 'Passive'), cooldownRiders: [{ chance: 0.25, seconds: 2, from: 'R', name: 'R' }],
+    };
+    const rolled = fight([], { fights: 20000 }, 1, [D]), credit = fight([], {}, 1, [D]), timelines = fight([], { giveBackFights: KS }, 1, [D]);
+    ok('(two seconds off every weapon skill on a quarter of a status\'s ticks read more than 1% off 20,000 rolled fights at their expected seconds)',
+      Math.abs(credit.dps / rolled.dps - 1) > 0.01, off(credit, rolled));
+    ok('...and within 0.5% over the timelines', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005, off(timelines, rolled));
+    ok('...which the fight names by the rider\'s giver, and spreads over its timelines',
+      JSON.stringify(timelines.giveBack?.rolled) === '["R"]' && timelines.giveBack?.sd > 0, JSON.stringify(timelines.giveBack));
+  }
+  {
+    // A part instance: W lands half an instance, each handing C two seconds
+    // at 0.8 - one roll a press at 0.4. A rolled fight rounds a part instance
+    // (it rolls on whole hits), so the referee is the same distribution on a
+    // whole hit: a once-a-press refund at 0.4, 20,000 rolled fights of it.
+    const refund = (chance, per) => [{ host: 'W', target: 'C', on: 'host', per, chance, critGated: false, kind: 'reduce', seconds: 2 }];
+    const rolled = fight(refund(0.4, 'cast'), { fights: 20000 }), credit = fight(refund(0.8, 'instance'), {}, 0.5);
+    const timelines = fight(refund(0.8, 'instance'), { giveBackFights: KS }, 0.5);
+    ok('(half an instance handing C two seconds at 0.8 reads more than 0.5% off a once-a-press refund at 0.4 rolled 20,000 times, evenly spaced)',
+      Math.abs(credit.dps / rolled.dps - 1) > 0.005, off(credit, rolled));
+    ok('...and within 0.5% over the timelines: the part instance rolls at its part of the chance', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005, off(timelines, rolled));
+  }
+  {
+    // A give-back the game hands every time is no roll: the build is played
+    // once, as before.
+    const sure = [{ ...onSwings[0], chance: 1, seconds: 0.5 }];
+    const once = fight(sure), asked = fight(sure, { giveBackFights: GIVE_BACK_FIGHTS });
+    ok('a certain give-back is played once, as it was', asked.giveBack === null && asked.dps === once.dps, `${asked.dps} / ${once.dps}`);
+  }
+  // A real build: a Mage holding both talents, from the catalog, at three
+  // frame rates. What the two talents' give-backs add to the gap between the
+  // one fight and the rolled ones (the same build without them is the
+  // control: whatever else the fight holds at its rate is in both) is the
+  // spacing's share. Handed out evenly spaced it was +1.1, -0.6 and -1.3
+  // points at 50, 60 and 70 frames a second on build 26790459, a mean of 0.9
+  // points as sizes. 8 timelines are an estimate whose spread
+  // from seed to seed at one rate (0.5 to 0.7 points here) is as large as
+  // that, so the share is read where the timelines resolve it: over 256, 32
+  // times as many (each timeline alone is the same run of independent rolls at any
+  // count, so the count buys resolution and moves nothing else) against 1,000
+  // rolled fights, and its size averaged over the three rates. Its sign is
+  // not averaged: the old error changed sign with the frame rate. Over eight
+  // seeds that size measured 0.10 points, 0.03 from seed to seed, and 0.08 to
+  // 0.16 with a talent that moves the presses dropped or the fight 195 or
+  // 205 s long; 0.5 is well over all of it and under the old 0.9.
+  {
+    const TALENTS = {
+      Mage_Talent_HighVoltage: 1, Mage_Talent_Chaincast: 1, Mage_Talent_Discipline: 1, Mage_Talent_Reverberate: 1,
+      Mage_Talent_TemporalCompression: 2, Mage_Talent_NimbleFingers: 2, Mage_Talent_ConductiveVulnerability: 1,
+      Mage_Talent_ConcentratedPower: 2, Mage_Talent_InfiniteResources: 1, Mage_Talent_VelocityInflux: 2,
+      Mage_Talent_KineticSurge: 1, Mage_Talent_PowerCircuit: 2,
+    };
+    const GIVERS = ['Mage_Talent_NimbleFingers', 'Mage_Talent_TemporalCompression'];
+    const run = (fps, count, drop, giveBackFights) => {
+      const eng = createEngine({ quiet: true, assume: { fps }, fight: { seconds: 200, count, ...(giveBackFights ? { giveBackFights } : {}) } });
+      const l = emptyLoadout(eng.cat, 'Mage', 25);
+      l.gear.Slot_Weapon1 = { item: 'Fists_WaterUppecut', rarity: 'Legendary', stars: 5 };
+      l.gear.Slot_Weapon2 = { item: 'Staff_Censer', rarity: 'Legendary', stars: 5 };
+      eng.plan.pruneSelection(l);
+      l.skills['class/ClassSkill'] = ['Mage_Blink', 'Mage_MysticEmpowerment', 'Mage_StaticNova', 'Mage_ChronoReset'];
+      l.skills['class/MageConduit'] = ['Mage_Conduit_Projectile', 'Mage_Conduit_Projectile', 'Mage_Conduit_Projectile'];
+      l.runes = { Mage_ChronoReset: 'Mage_ChronoReset_M2', Mage_RayOfSpark: 'Mage_RayOfSpark_M1', Mage_MysticEmpowerment: 'Mage_MysticEmpowerment_M1' };
+      l.talents = Object.fromEntries(Object.entries(TALENTS).filter(([id]) => !(drop && GIVERS.includes(id))));
+      return eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 }).throughput;
+    };
+    {
+      const d1 = run(60, 1, false), d0 = run(60, 1, true);
+      ok('the Mage\'s fight rolls the two talents\' give-backs over its timelines',
+        d1.giveBack?.fights === GIVE_BACK_FIGHTS && GIVERS.every((id) => d1.giveBack?.rolled?.includes(id)), JSON.stringify(d1.giveBack));
+      ok('...and without them, holding no other, is played once', d0.giveBack === null, JSON.stringify(d0.giveBack));
+    }
+    const shares = [50, 60, 70].map((fps) => {
+      const d1 = run(fps, 1, false, 256), r1 = run(fps, 1000, false), d0 = run(fps, 1, true), r0 = run(fps, 1000, true);
+      return { fps, share: ((d1.dps / r1.dps - 1) - (d0.dps / r0.dps - 1)) * 100, d1, r1, d0, r0 };
+    });
+    const size = shares.reduce((s, x) => s + Math.abs(x.share), 0) / shares.length;
+    ok(`over 256 timelines against 1,000 rolled fights, the give-backs add under 0.5 points to the gap at 50, 60 and 70 frames a second, in size on average`,
+      size < 0.5, `${size.toFixed(2)} points: ${shares.map((x) => `${x.fps} fps ${x.share >= 0 ? '+' : ''}${x.share.toFixed(2)} (with them ${x.d1.dps.toFixed(2)} / ${x.r1.dps.toFixed(2)}, without ${x.d0.dps.toFixed(2)} / ${x.r0.dps.toFixed(2)})`).join('; ')}`);
+  }
+} catch (e) { crashed(e); }
+
+// --- a status applied at a chance is the same roll --------------------------
+// Thinned on a running credit, a status a hook puts up at a chance came evenly
+// spaced: one application every 1/p events, which holds a status up through
+// the gaps a roll leaves and reads its line over what rolled fights deal it
+// (the Rogue's Gash, 20% of an instance, read 89.2 a second where 2,000 rolled
+// fights deal it 73.9 on build 26954612). Rolled over the timelines with the
+// give-backs, it reads what they land, and the fight names the status. Two
+// shapes, a swing's own roll and the instance clock, each over 256 timelines
+// (resolution, as above) against 20,000 rolled fights;
+// at a certainty it is no roll and the build is played once.
+group('a status applied at a chance is rolled over the timelines too, not handed out evenly spaced');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const { throughputBlock } = await import('../src/format.mjs');
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [], ...extra });
+  const act = (id, cd, type) => ({ prof: P(id, cd, type), source: 't', applies: { self: [], target: [] } });
+  const worth = { W: 100, C: 70, Swing: 10 };
+  const fight = (dots, extra = {}) => simulate({
+    rotation: {
+      active: [act('W', 6, 'WeaponSkill'), act('C', 8, 'ClassSkill')],
+      filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [], passive: [], dots, unmodelled: [], runes: [], rank: 3, cdMutations: [],
+    },
+    cast: (prof) => ({ damage: worth[prof.id] ?? 0, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: (d) => ({ damage: d.status === 'D' ? 10 : 0, heal: 0 }), fight: 200, ...extra,
+  });
+  const D = (o) => ({ status: 'D', name: 'D', from: 'S', fromName: 'S', to: 'Target', isDoT: true, types: ['Bleed'], prof: P('D', 0, 'Passive'), ...o });
+  const off = (x, ref) => `${(x.dps / ref.dps - 1) * 100 >= 0 ? '+' : ''}${((x.dps / ref.dps - 1) * 100).toFixed(2)}% (${x.dps.toFixed(3)} against ${ref.dps.toFixed(3)})`;
+  const KS = 256;
+  for (const [what, d] of [
+    ['a 6 s status put up by 20% of the swings, to three stacks', D({ on: 'attack', chance: 0.2, duration: 6, tick: 1, stacks: 3 })],
+    ['a 5 s status put up by 15% of the damage instances', D({ on: 'damage-instance', chance: 0.15, duration: 5, tick: 1, stacks: 1 })],
+  ]) {
+    const rolled = fight([d], { fights: 20000 }), credit = fight([d], { giveBackFights: 1 }), timelines = fight([d], { giveBackFights: KS });
+    ok(`(${what} reads more than 2% over 20,000 rolled fights evenly spaced)`, credit.dps / rolled.dps - 1 > 0.02, off(credit, rolled));
+    ok('...and within 0.5% of them over the timelines', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005, off(timelines, rolled));
+    ok('...which say they rolled the status, and no give-back', timelines.fights === 1 && timelines.giveBack?.fights === KS && timelines.giveBack.sd > 0
+      && JSON.stringify(timelines.giveBack.applied) === '["D"]' && JSON.stringify(timelines.giveBack.rolled) === '[]' && timelines.dpsSd === 0, JSON.stringify(timelines.giveBack));
+  }
+  {
+    const sure = D({ on: 'attack', chance: 1, duration: 6, tick: 1, stacks: 3 });
+    const asked = fight([sure], { giveBackFights: GIVE_BACK_FIGHTS }), once = fight([sure], { giveBackFights: 1 });
+    ok('a status applied every time is played once, as it was', asked.giveBack === null && asked.dps === once.dps, `${asked.dps} / ${once.dps}`);
+  }
+  {
+    // The engine's own: a Rogue on Sharpen Fangs, whose Gash is put up by 20%
+    // of a base attack's or a finisher's instances, plays its timelines and
+    // names Gash on its fight line by its name in the data.
+    const eng = createEngine({ quiet: true });
+    const l = emptyLoadout(eng.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    const ev = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 });
+    const gash = 'Daggers_DuplicatePoison_PassiveStatus';
+    const name = eng.cdb.byId('skill').get(gash)?.texts?.name;
+    ok('the Rogue on Sharpen Fangs plays Gash\'s applications over the engine\'s timelines',
+      ev.throughput.giveBack?.fights === GIVE_BACK_FIGHTS && (ev.throughput.giveBack.applied ?? []).includes(gash), JSON.stringify(ev.throughput.giveBack));
+    const block = throughputBlock(eng, ev, { goal: 'dps' }).replace(/\x1b\[[0-9;]*m/g, '');
+    ok('...and the fight line names it', !!name && block.includes(`the applications of ${name} at a chance rolled, the mean of ${GIVE_BACK_FIGHTS} timelines`),
+      `${name}: ${block.split('\n').find((x) => /one 200s fight/.test(x))}`);
+  }
+} catch (e) { crashed(e); }
+
+// --- ...and so is the crit a pool eats --------------------------------------
+// A pool a crit feeds (Hemorrhage) stands on the target while what the crits
+// that landed fed it is owed. Fed the expected crit share of every hit, as a
+// fight played once feeds it, it stood there after every cast, and a rider
+// that counts the statuses on the target counted it (the Ipheion Rogue's
+// Virulent Contamination: under 97% of its poisons' ticks on the timelines,
+// 57% over rolled fights, +0.5% on the build). Rolled where the rolled fights
+// roll it, on the timelines' die, it reads what they read. The case: a cast
+// every 6 s that crits at 20%, a 3 s pool half its crits feed, and a poison a
+// rider lifts by half while the pool stands; over 256 timelines (resolution,
+// as above) against 20,000 rolled fights, and at a crit chance of 1 no roll.
+group('a pool a crit feeds is fed on the crits the timelines roll, not the expected share of every hit');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const { throughputBlock } = await import('../src/format.mjs');
+  const eng = createEngine({ quiet: true });
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [], ...extra });
+  const act = (id, cd, type) => ({ prof: P(id, cd, type), source: 't', applies: { self: [], target: [] } });
+  const pool = {
+    from: 'W', fromName: 'W', status: 'Pool', name: 'Pool', to: 'Target', types: ['Bleed'], tick: 1, duration: 3,
+    stacks: -1, stacking: 'DurationBased', pool: { fraction: 0.5, own: false, crit: true, physical: true, magic: false, excludesDot: true },
+    trigger: { on: 'cast', chance: 1 }, on: 'cast', chance: 1,
+  };
+  const poison = { status: 'Po', name: 'Po', from: 'S', fromName: 'S', to: 'Target', isDoT: true, types: ['Poison'], prof: P('Po', 0, 'Passive'), on: 'attack', chance: 1, duration: 10, tick: 1, stacks: 1 };
+  const fight = (p, extra = {}) => {
+    const crit = { p, cd: 2, hits: 1, base: 100, fixed: 0, basePhysical: 100, fixedPhysical: 0, baseMagic: 0, fixedMagic: 0 };
+    return simulate({
+      rotation: {
+        active: [act('W', 6, 'WeaponSkill'), act('C', 8, 'ClassSkill')],
+        filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+        triggered: [], passive: [], dots: [pool, poison], unmodelled: [], runes: [], rank: 3, cdMutations: [],
+        dotRiders: [{ amount: 0.5, statusType: 'Poison', statuses: ['Pool'] }],
+      },
+      cast: (prof) => (prof.id === 'W'
+        ? { damage: 100 * (1 + p), heal: 0, shield: 0, hits: 1, hitsPhysical: 1, critRoll: crit, critPhysical: 100 * p * 2, critMagic: 0, totalPhysical: 100 * (1 + p), totalMagic: 0 }
+        : { damage: prof.id === 'C' ? 70 : 10, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: (d) => ({ damage: d.status === 'Po' ? 10 : 0, heal: 0 }),
+      statusHitScale: { parts: (d, add = 0) => ({ mult: 1 + add, p: 0, cd: 2 }) },
+      rollCrit: eng.combat.rollCrit, critChance: p, fight: 200, ...extra,
+    });
+  };
+  const off = (x, ref) => `${(x.dps / ref.dps - 1) * 100 >= 0 ? '+' : ''}${((x.dps / ref.dps - 1) * 100).toFixed(2)}% (${x.dps.toFixed(3)} against ${ref.dps.toFixed(3)})`;
+  const KS = 256;
+  const rolled = fight(0.2, { fights: 20000 }), credit = fight(0.2, { giveBackFights: 1 }), timelines = fight(0.2, { giveBackFights: KS });
+  ok('(fed the expected crit share of every cast, the pool reads more than 2% over 20,000 rolled fights)', credit.dps / rolled.dps - 1 > 0.02, off(credit, rolled));
+  ok('...and within 0.5% of them over the timelines', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005, off(timelines, rolled));
+  ok('...which say they rolled the crits that feed the pool, and nothing else', timelines.fights === 1 && timelines.giveBack?.fights === KS
+    && JSON.stringify(timelines.giveBack.critFed) === '["Pool"]' && JSON.stringify(timelines.giveBack.applied) === '[]'
+    && JSON.stringify(timelines.giveBack.rolled) === '[]', JSON.stringify(timelines.giveBack));
+  {
+    const asked = fight(1, { giveBackFights: GIVE_BACK_FIGHTS }), once = fight(1, { giveBackFights: 1 });
+    ok('at a crit chance of 1 the pool is fed every time, and the build is played once', asked.giveBack === null && asked.dps === once.dps, `${asked.dps} / ${once.dps}`);
+  }
+  {
+    // The engine's own: a Warrior on Hemorrhage plays the crits that feed it
+    // over the engine's timelines, and names it on the fight line.
+    const l = emptyLoadout(eng.cat, 'Warrior', 25);
+    l.gear.Slot_Weapon1 = { item: 'Axe_Boomerang', stars: 0 };
+    l.talents = { Warrior_Hemorrhage: 1 };
+    eng.plan.pruneSelection(l);
+    const ev = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 });
+    const hem = eng.plan.statusesOf('Warrior_Hemorrhage', { rank: 3, runes: new Set(), talents: new Set() }).dots.find((d) => d.pool)?.status;
+    const name = eng.cdb.byId('skill').get(hem)?.texts?.name;
+    ok('a Warrior on Hemorrhage plays the crits that feed it over the engine\'s timelines',
+      !!hem && ev.throughput.giveBack?.fights === GIVE_BACK_FIGHTS && (ev.throughput.giveBack.critFed ?? []).includes(hem), `${hem}: ${JSON.stringify(ev.throughput.giveBack)}`);
+    const block = throughputBlock(eng, ev, { goal: 'dps' }).replace(/\x1b\[[0-9;]*m/g, '');
+    ok('...and the fight line names it', !!name && block.includes(`the crits that feed ${name}`),
+      `${name}: ${block.split('\n').find((x) => /one 200s fight/.test(x))}`);
+  }
+} catch (e) { crashed(e); }
+
+// --- ...but only a roll that can come out either way -------------------------
+// A give-back behind a crit fires at its chance x the fight's crit chance. At a
+// crit chance of 0 it never fires, and at 1, behind a chance of 1, it fires
+// every time: the timelines would be copies of the one fight, a play of the
+// fight each, and the fight line would call that a mean of them. Such a build
+// is played once. Behind a chance of a half, a crit chance of 1 leaves it a
+// roll; behind a chance of 1, so does a crit chance of a half.
+group('a give-back behind a crit the fight never lands, or always lands, is no roll, and its build is played once');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const P = (id, cooldown, type) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [] });
+  // W (6 s, fourteen instances) and C (8 s), pressed in that order, swings between.
+  const fight = (muts, extra = {}) => simulate({
+    rotation: {
+      active: [{ prof: P('W', 6, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } }, { prof: P('C', 8, 'ClassSkill'), source: 't', applies: { self: [], target: [] } }],
+      filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, cdMutations: muts,
+    },
+    cast: (prof) => ({ damage: { W: 100, C: 70, Swing: 10 }[prof.id] ?? 0, heal: 0, shield: 0, hits: prof.id === 'W' ? 14 : 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 200, ...extra,
+  });
+  // Wild Whirlwind's shape - a quarter second of W's own on each of its
+  // instances that crits - and a reset of C on a press of W that crits.
+  const shapes = [
+    ['a quarter second on each instance that crits', (chance) => [{ host: 'W', target: 'W', on: 'host', per: 'instance', chance, critGated: true, kind: 'reduce', seconds: 0.25 }]],
+    ['a reset on a press that crits', (chance) => [{ host: 'W', target: 'C', on: 'host', per: 'cast', chance, critGated: true, kind: 'reset', seconds: 0 }]],
+  ];
+  for (const [shape, muts] of shapes) {
+    for (const critChance of [0, 1]) {
+      const once = fight(muts(1), { critChance }), asked = fight(muts(1), { critChance, giveBackFights: GIVE_BACK_FIGHTS });
+      ok(`${shape}, at a crit chance of ${critChance}: no roll - the build is played once, and reads what the one fight reads`,
+        asked.giveBack === null && asked.dps === once.dps, `${JSON.stringify(asked.giveBack)}; ${asked.dps} / ${once.dps}`);
+    }
+    for (const [chance, critChance] of [[0.5, 1], [1, 0.5]]) {
+      const r = fight(muts(chance), { critChance, giveBackFights: GIVE_BACK_FIGHTS });
+      ok(`...behind a chance of ${chance} at a crit chance of ${critChance} it is a roll, over the ${GIVE_BACK_FIGHTS} timelines`,
+        r.giveBack?.fights === GIVE_BACK_FIGHTS && r.giveBack.sd > 0 && JSON.stringify(r.giveBack.rolled) === '["W"]', JSON.stringify(r.giveBack));
+    }
+  }
+} catch (e) { crashed(e); }
+
+// --- ...and the die those timelines are dealt --------------------------------
+// The mean of the timelines is an estimate, and its error has to fall as the
+// timelines are bought: the die (sim.mjs `giveBackDie`) splits every roll
+// across them, one in each K-th of the unit, and keeps each timeline a run of
+// independent rolls. A die that dealt every timeline the same stream moved on
+// by k/K (as it first did) shares the count out as evenly, but two timelines
+// then fire on the same rolls - a bunch in one is a bunch in all - and their
+// mean keeps that one stream's luck however many there are: on the default
+// Warrior of build 26790459 its spread from seed to seed stood near 0.9% at 8,
+// 16 and 64 timelines alike. The rolled fights stay the referee of the figure.
+group('the timelines a give-back is rolled over are dealt one roll in each K-th of the unit, each a run of independent rolls');
+if (on) try {
+  const { giveBackDie, GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const deal = (K, n, key = 'k', seed = 0x9e3779b9) => {
+    const shared = new Map();
+    return Array.from({ length: K }, (_, k) => { const die = giveBackDie(seed, k, K, shared); return Array.from({ length: n }, () => die(key)); });
+  };
+  {
+    const K = 16, n = 2000, u = deal(K, n);
+    let strata = 0;
+    for (let i = 0; i < n; i++) if (new Set(u.map((t) => Math.floor(t[i] * K))).size === K) strata++;
+    ok(`every roll of ${K} timelines lands one in each ${K}th of the unit`, strata === n, `${strata} of ${n} rolls`);
+    // Each timeline alone: a fifth of its rolls under 0.2, and one roll
+    // telling nothing of the next (both within four standard errors).
+    const under = u.map((t) => t.filter((x) => x < 0.2).length / n);
+    ok('...each timeline alone fires a 0.2 chance on a fifth of its rolls', under.every((f) => Math.abs(f - 0.2) < 4 * Math.sqrt(0.16 / n)),
+      under.map((f) => f.toFixed(3)).join(' '));
+    const corr = (a, b) => {
+      const ma = a.reduce((s, x) => s + x, 0) / a.length, mb = b.reduce((s, x) => s + x, 0) / b.length;
+      let c = 0, va = 0, vb = 0;
+      for (let i = 0; i < a.length; i++) { c += (a[i] - ma) * (b[i] - mb); va += (a[i] - ma) ** 2; vb += (b[i] - mb) ** 2; }
+      return c / Math.sqrt(va * vb);
+    };
+    const fires = (t) => t.map((x) => (x < 0.2 ? 1 : 0));
+    const lag = u.map((t) => corr(fires(t).slice(0, -1), fires(t).slice(1)));
+    ok('...and one roll tells nothing of the next', lag.every((c) => Math.abs(c) < 4 / Math.sqrt(n)), lag.map((c) => c.toFixed(3)).join(' '));
+  }
+  {
+    // Two timelines of 64 at one roll: under a stream moved on by 1/64 they
+    // fire together on almost every roll either fires (a correlation near
+    // 0.9); dealt one in each 64th they are near independent.
+    const K = 64, n = 2000, u = deal(K, n);
+    const f0 = u[0].map((x) => x < 0.2), f1 = u[1].map((x) => x < 0.2);
+    const both = f0.filter((x, i) => x && f1[i]).length, either = f0.filter((x, i) => x || f1[i]).length;
+    ok('two timelines do not fire on the same rolls: of the rolls either fires on, both do on under a fifth', both / either < 0.2,
+      `${both} of ${either}`);
+  }
+  {
+    // Common random numbers: a give-back's i-th roll is the same number
+    // whatever else the fight rolls between, so two builds compared are dealt
+    // the same luck on what they share.
+    const shared1 = new Map(), shared2 = new Map();
+    const a = giveBackDie(7, 3, 8, shared1), b = giveBackDie(7, 3, 8, shared2);
+    const alone = Array.from({ length: 50 }, () => a('x'));
+    const mixed = Array.from({ length: 50 }, () => { b('y'); return b('x'); });
+    ok('a give-back\'s rolls do not depend on what else is rolled between them', alone.every((x, i) => x === mixed[i]));
+  }
+  // The default Warrior of build 26790459, whose Wild Whirlwind hands itself
+  // a quarter second on every instance that crits: evenly spaced it read 8%
+  // over what rolled fights land. Over four seeds of 64 timelines (their
+  // spread from seed to seed is 0.4% at one) its figure sits within 1% of
+  // 1,000 rolled fights, and the error the fight reports of one 64 is under
+  // 1%. (60 frames a second, no lookahead, the named boss at rank 3.)
+  {
+    const run = (fight) => {
+      const eng = createEngine({ quiet: true, assume: { fps: 60 }, fight: { seconds: 200, lookahead: 0, ...fight } });
+      const l = emptyLoadout(eng.cat, 'Warrior', 28);
+      const epic = (item, infusion) => ({ item, rarity: 'Epic', stars: 0, generic: null, ...(infusion ? { infusion } : {}) });
+      Object.assign(l.gear, {
+        Slot_Head: epic('Head_EManfish_Fig', 'Infusion_Manfish_DPS'), Slot_Neck: { item: 'Necklace_Z2_Ap', rarity: 'Uncommon', stars: 0, generic: null },
+        Slot_Shoulders: epic('Shoulders_EKobold_Fig', 'Infusion_Crimson_DPS'), Slot_Chest: epic('Chest_EBee_Fig', 'Infusion_Bee_DPS'),
+        Slot_Back: epic('Back_ECrimson_Fig', 'Infusion_Crimson_DPS'), Slot_Hands: epic('Hands_ECrimson_Fig', 'Infusion_Crimson_DPS'),
+        Slot_Legs: epic('Legs_EKobold_Fig', 'Infusion_Crimson_DPS'), Slot_Feet: epic('Feet_EBee_Fig', 'Infusion_Bee_DPS'),
+        Slot_FingerLeft: { item: 'Finger_Z3RCraft_Ap', rarity: 'Rare', stars: 0, generic: null }, Slot_Trinket: epic('Trinket_Kobold_E'),
+        Slot_FingerRight: { item: 'Finger_Z3RCraft_Ap', rarity: 'Rare', stars: 0, generic: null },
+        Slot_Weapon2: { item: 'GA_Craft', rarity: 'Legendary', stars: 5, generic: null }, Slot_Weapon1: { item: 'GS_Nova', rarity: 'Legendary', stars: 5, generic: null },
+        Slot_Waist: epic('Waist_EManfish_Fig', 'Infusion_Manfish_DPS'),
+      });
+      l.augments = {
+        'Slot_Weapon2/AugmentDemon': 'DemonGearUpgrade_MPToCrit', 'Slot_Back/AugmentOutfitter': 'RunedEmbroidery', 'Slot_Weapon1/AugmentDemon': 'DemonGearUpgrade_MPToAP',
+        'Slot_Feet/AugmentEnchantFeet': 'FormulaFeetArmorPen_Z2', 'Slot_Neck/AugmentJeweller': 'BrutalityCursedCutEye', 'Slot_Hands/AugmentEnchantHands': 'FormulaHandsStrength_Z2',
+        'Slot_Chest/AugmentBlacksmith': 'RunedCopperPlate', 'Slot_FingerRight/AugmentJeweller': 'BrutalityCursedCutEye', 'Slot_Weapon1/AugmentEnchantWeapon': 'FormulaWeaponDevote',
+        'Slot_FingerLeft/AugmentJeweller': 'BrutalityCursedCutEye', 'Slot_Head/AugmentDemonSigil': 'DemonSigil_War_SurgeOfViolence',
+      };
+      l.skills = {
+        'class/ClassSkill': ['Warrior_Charge', 'Warrior_IgnorePain', 'Warrior_BattleShout', 'Warrior_Berserk'],
+        Slot_Weapon2: ['GA_Craft_Skill2', 'GA_Craft_Passive'], Slot_Weapon1: ['GS_Nova_Skill1', 'GS_Nova_Skill2'],
+      };
+      l.runes = { Warrior_Berserk: 'Warrior_Berserk_M1', Warrior_SurgingForce: 'Warrior_SurgingForce_M2', Warrior_BattleShout: 'Warrior_BattleShout_M1', Warrior_Rage_Strike: 'Warrior_RageStrike_M2', Warrior_Charge: 'Warrior_Charge_M3' };
+      l.talents = {
+        Warrior_Talent_SurgeOfViolence: 1, Warrior_Hemorrhage: 1, Warrior_Talent_Sever: 1, Warrior_Talent_SeasonedSoldier: 1, Warrior_RedTempo: 1, Warrior_RashSoul: 1,
+        Warrior_Talent_Heavy_Handed: 2, Warrior_Talent_Bloodletting: 2, Warrior_Talent_Bruise: 1, Warrior_Talent_Zealous_Rage: 2, Warrior_ExposedEssence: 2, Warrior_Talent_Exsanguination: 2,
+      };
+      return eng.evaluate(l, { target: eng.combat.foe('boss', 28), rank: 3 }).throughput;
+    };
+    const rolled = run({ count: 1000 }), credit = run({ count: 1, giveBackFights: 1 });
+    const seeds = [0x9e3779b9, 1, 2, 3].map((seed) => run({ count: 1, giveBackFights: 64, seed }));
+    const mean = seeds.reduce((s, t) => s + t.dps, 0) / seeds.length;
+    const gap = (x) => `${((x / rolled.dps - 1) * 100).toFixed(2)}%`;
+    ok('(the Warrior\'s give-back: Wild Whirlwind, evenly spaced more than 4% off 1,000 rolled fights)',
+      JSON.stringify(seeds[0].giveBack?.rolled) === '["GS_Nova_Skill1"]' && Math.abs(credit.dps / rolled.dps - 1) > 0.04, `${gap(credit.dps)} ${JSON.stringify(seeds[0].giveBack?.rolled)}`);
+    ok('four seeds of 64 timelines read within 1% of the rolled fights', Math.abs(mean / rolled.dps - 1) < 0.01,
+      `${gap(mean)} (${seeds.map((t) => gap(t.dps)).join(', ')}; rolled ${rolled.dps.toFixed(1)})`);
+    ok('...and the error one of them reports is under 1%', seeds.every((t) => t.giveBack?.se / t.dps < 0.01 && t.giveBack?.se > 0),
+      seeds.map((t) => `${((t.giveBack?.se ?? NaN) / t.dps * 100).toFixed(2)}%`).join(' '));
+    ok('(at 8 the error it reports is larger: what more timelines buy)', run({ count: 1, giveBackFights: 8 }).giveBack?.se > seeds[0].giveBack?.se);
+    // ...and the engine's own count buys more than 64 do (sim.mjs
+    // GIVE_BACK_FIGHTS, chosen by the error the default builds read).
+    const dflt = run({ count: 1 }), gb = dflt.giveBack;
+    ok(`at the engine's ${GIVE_BACK_FIGHTS} the error it reports is smaller than at 64, and under 0.25%`,
+      gb?.fights === GIVE_BACK_FIGHTS && gb.se < seeds[0].giveBack?.se && gb.se / dflt.dps < 0.0025,
+      `${gb?.fights}: ${((gb?.se ?? NaN) / dflt.dps * 100).toFixed(3)}%`);
+  }
+} catch (e) { crashed(e); }
+
+// --- ...and what the audit says of the two -----------------------------------
+// The spread of the timelines' mean is a standard deviation and not a bound,
+// and the audit says so beside the figure. The entry on the credit says what
+// still rides it, a give-back at a chance where --give-back-fights is 1, and
+// the entry on the give-backs which builds are still played once.
+group('the audit calls the spread of the timelines\' mean a standard deviation, and says which give-backs still ride the credit');
+if (on) try {
+  const audit = createEngine({ quiet: true }).audit;
+  const credit = audit.find((a) => /^the deterministic fight thins a rolled application/.test(a.what));
+  const backs = audit.find((a) => /^a cooldown handed back at a chance is rolled over/.test(a.what));
+  ok('(both entries are in the audit)', !!credit && !!backs);
+  ok('the credit still hands out a give-back at a chance where --give-back-fights is 1, and none is said to be at a certainty',
+    /a cooldown handed back at a chance where --give-back-fights is 1/.test(credit?.why ?? '') && !/at a certainty/.test(credit?.why ?? ''), credit?.why);
+  ok('the Warrior\'s spread at the default count is one standard deviation, not a bound, with how far its worst seed read',
+    /0\.13% at 512 - one standard deviation, not a bound/.test(backs?.why ?? '') && /worst seed of the eight read [^;]*0\.25% off/.test(backs?.why ?? '')
+      && !/one draw within about/.test(backs?.why ?? ''), backs?.why);
+  // ...and the count is said to be chosen by its error, at the count the
+  // engine plays (sim.mjs GIVE_BACK_FIGHTS), and not left to the user's call.
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  ok('the default count is said to be chosen by the error, at the count the engine plays',
+    /the count is chosen by the error, not by the cost/.test(backs?.why ?? '') && (backs?.why ?? '').includes(`So the default is ${GIVE_BACK_FIGHTS},`)
+      && !/is the user's call/.test(backs?.why ?? ''), backs?.why);
+  ok('...and a build whose give-back cannot come out either way is played once',
+    /whose give-back cannot come out either way/.test(backs?.why ?? ''));
+} catch (e) { crashed(e); }
+
+// That last sentence covers a give-back behind a crit of the cast, and no
+// other: one on a magic crit is rolled whatever the sheet's crit chance (its
+// chance is each hit's own, and a forced crit makes it certain at a sheet
+// chance of 0), and a status's rider at a chance of 0 is rolled as well. And
+// one shape is rolled by neither the timelines nor the rolled fights - a
+// passive's own cooldown a critical swing shortens, taken off at the crit
+// chance on every swing - which the entry names, by its passive's name in the
+// data, so its opening does not read as covering it.
+group('the audit says the played-once rule is a crit of the cast\'s, and names the swing crit relief nothing rolls');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const backs = eng.audit.find((a) => /^a cooldown handed back at a chance is rolled over/.test(a.what));
+  const why = backs?.why ?? '';
+  ok('the played-once rule is said of a give-back that rides a crit of the cast', /cannot come out either way because it rides a crit of the cast \(`critGated`\)/.test(why), why.slice(0, 200));
+  ok('...a magic crit\'s is rolled whatever the crit chance, and a status\'s at a chance of 0 too',
+    /handed back on a magic crit is played over the timelines whatever the sheet's crit chance/.test(why) && /a status hands back at a chance of 0/.test(why));
+  const relief = eng.cdb.byId('skill').get('GA_Demon_Passive')?.texts?.name;
+  ok('the swing crit relief is named as rolled by neither, by its passive\'s name in the data',
+    /NOT ROLLED, by the timelines or by the rolled fights/.test(why) && /`gateRelief\.perCrit`/.test(why) && !!relief && why.includes(relief), String(relief));
+} catch (e) { crashed(e); }
+
+// --- ...and how many, on the command line ------------------------------------
+// How many timelines a give-back is rolled over is the user's to set, and a
+// result has to say what it was played at: --give-back-fights, saved with the
+// build like --fights and read back by --build. 1 is the evenly spaced fight
+// the bench played before; the sheet's fight line says how many there were
+// and the error of their mean.
+group('--give-back-fights sets the timelines a give-back is rolled over, the sheet says how many and their error, and a saved build plays them again');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-give-back-'));
+  const bench = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 300_000 });
+  const dpsOf = (text) => Number((/^damage \/ s\s+([\d,.]+)/m.exec(text)?.[1] ?? 'NaN').replace(/,/g, ''));
+  const fightLine = (text) => /one \d+s fight, procs at their expected rate[^\n]*/.exec(text)?.[0] ?? '';
+  try {
+    // The Mage of the group above (Nimble Fingers and Temporal Compression),
+    // with its weapons alone, saved as a build.
+    const build = {
+      class: 'Mage', level: 25,
+      gear: { Slot_Weapon1: { item: 'Fists_WaterUppecut', rarity: 'Legendary', stars: 5 }, Slot_Weapon2: { item: 'Staff_Censer', rarity: 'Legendary', stars: 5 } },
+      skills: {
+        'class/ClassSkill': ['Mage_Blink', 'Mage_MysticEmpowerment', 'Mage_StaticNova', 'Mage_ChronoReset'],
+        'class/MageConduit': ['Mage_Conduit_Projectile', 'Mage_Conduit_Projectile', 'Mage_Conduit_Projectile'],
+        Slot_Weapon1: ['Fists_WaterUppercut_S1', 'Fists_WaterUppercut_S2'], Slot_Weapon2: ['Staff_Censer_Skill1', 'Staff_Censer_Skill2'],
+      },
+      runes: { Mage_ChronoReset: 'Mage_ChronoReset_M2', Mage_RayOfSpark: 'Mage_RayOfSpark_M1', Mage_MysticEmpowerment: 'Mage_MysticEmpowerment_M1' },
+      talents: { Mage_Talent_TemporalCompression: 2, Mage_Talent_NimbleFingers: 2, Mage_Talent_Chaincast: 1, Mage_Talent_HighVoltage: 1 },
+    };
+    const file = join(dir, 'mage.json');
+    writeFileSync(file, JSON.stringify({ build, target: 'boss', rank: 3, fps: 60, lookahead: 0 }));
+    const one = bench('sheet', '--build', file, '--give-back-fights', '1'), dflt = bench('sheet', '--build', file);
+    ok('(the sheet reads the saved build both ways)', one.status === 0 && dflt.status === 0, `${one.stderr}${dflt.stderr}`.trim().split('\n').pop());
+    ok('--give-back-fights 1 plays one fight, evenly spaced, and its fight line names no timelines', !/timelines/.test(fightLine(one.stdout)) && fightLine(one.stdout) !== '',
+      fightLine(one.stdout));
+    ok(`by default the fight line says the mean of ${GIVE_BACK_FIGHTS} timelines and the error of that mean`,
+      new RegExp(`Nimble Fingers.*the mean of ${GIVE_BACK_FIGHTS} timelines, \\+/- \\d+\\.\\d% \\(one standard error\\)`).test(fightLine(dflt.stdout)), fightLine(dflt.stdout));
+    ok('...and reads another figure', dpsOf(one.stdout) > 0 && dpsOf(dflt.stdout) > 0 && dpsOf(one.stdout) !== dpsOf(dflt.stdout), `${dpsOf(one.stdout)} / ${dpsOf(dflt.stdout)}`);
+    const k3 = bench('sheet', '--build', file, '--give-back-fights', '3');
+    ok('--give-back-fights 3 plays three', /the mean of 3 timelines/.test(fightLine(k3.stdout)), fightLine(k3.stdout));
+    // A saved build carries its count, and --build plays it again.
+    const saved = join(dir, 'mage-1.json');
+    writeFileSync(saved, JSON.stringify({ build, target: 'boss', rank: 3, fps: 60, lookahead: 0, giveBackFights: 1 }));
+    const again = bench('sheet', '--build', saved);
+    ok('a build saved with giveBackFights 1 plays one fight again', dpsOf(again.stdout) === dpsOf(one.stdout) && !/timelines/.test(fightLine(again.stdout)),
+      `${dpsOf(again.stdout)} / ${dpsOf(one.stdout)}: ${fightLine(again.stdout)}`);
+    ok('...unless the command line says otherwise', dpsOf(bench('sheet', '--build', saved, '--give-back-fights', String(GIVE_BACK_FIGHTS)).stdout) === dpsOf(dflt.stdout));
+    for (const bad of ['0', '2.5', 'many']) {
+      const r = bench('sheet', '--build', file, '--give-back-fights', bad);
+      ok(`--give-back-fights ${bad} is refused`, r.status !== 0 && /--give-back-fights needs a/.test(r.stderr), (r.stderr || '').trim().split('\n').pop());
+    }
+    // ...and every command that saves a build (optimize, weapons, rotation:
+    // each a search too long to run here) writes the count it played at
+    // beside the fights, read off the file that writes them.
+    const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+    const writers = src.split('fights: s.fight.count').length - 1;
+    const withCount = src.split('fights: s.fight.count, giveBackFights: s.fight.giveBackFights').length - 1;
+    ok('every envelope that records the fights records giveBackFights beside them', writers >= 3 && withCount === writers, `${withCount} of ${writers}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); }
+
+// --- ...and held by the engine, and saved by the UI --------------------------
+// An engine holds the count it plays a give-back at, given or not, and the
+// envelope the UI saves records it beside the fights - field for field the
+// CLI's - so a build saved there is played again at the count its numbers
+// were computed at.
+group('the engine holds how many timelines it rolls a give-back over, and the UI\'s envelope records it beside the fights');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const { buildEnvelope } = await import('../ui/view.mjs');
+  const dflt = createEngine({ quiet: true }), one = createEngine({ quiet: true, fight: { giveBackFights: 1 } });
+  ok(`an engine given no count holds the one it plays, ${GIVE_BACK_FIGHTS}`, dflt.opts.giveBackFights === GIVE_BACK_FIGHTS, String(dflt.opts.giveBackFights));
+  ok('...and one given a count holds that', one.opts.giveBackFights === 1, String(one.opts.giveBackFights));
+  const envOf = (engine) => {
+    const l = emptyLoadout(engine.cat, 'Rogue', 25);
+    engine.plan.pruneSelection(l);
+    const ev = engine.evaluate(l, { target: engine.combat.foe('boss', 25), rank: 3 });
+    return buildEnvelope({ engine, loadout: l, metrics: {}, ev, pinned: { gear: [], augments: [], skills: [] } });
+  };
+  const eDflt = envOf(dflt), eOne = envOf(one);
+  ok('the UI\'s envelope records the count its numbers were computed at, beside the fights',
+    eDflt.fights === 1 && eDflt.giveBackFights === GIVE_BACK_FIGHTS && eOne.giveBackFights === 1, `${eDflt.giveBackFights} / ${eOne.giveBackFights}`);
+  // ...read off the file, as the CLI's writers are.
+  const uiText = readFileSync(fileURLToPath(new URL('../ui/view.mjs', import.meta.url)), 'utf8');
+  const writers = (uiText.match(/^\s*fights: engine\.opts\.fights,/gm) ?? []).length;
+  const withCount = (uiText.match(/^\s*fights: engine\.opts\.fights,\s*\n(?:\s*\/\/[^\n]*\n)*\s*giveBackFights: engine\.opts\.giveBackFights,/gm) ?? []).length;
+  ok('...and so does every envelope the UI writes', writers >= 1 && withCount === writers, `${withCount} of ${writers}`);
+} catch (e) { crashed(e); }
+
+// --- ...and what the search prices its candidates over -----------------------
+// The search prices each candidate over its own, smaller count of timelines
+// (optimize.mjs SEARCH_GIVE_BACK_FIGHTS) and a comparison that count cannot
+// settle over SETTLE_STEP times as many, and so on up to the engine's, so it
+// lands where pricing every candidate over the engine's count lands. The
+// case is the bar of finding 37: a Warrior on Wild
+// Whirlwind (GS_Nova, which hands itself time back on its crits) and Domination
+// (GA_Craft), whose fourth class slot one timeline decided by where its presses
+// fell. Only the class bar is free.
+group('the search prices what its own count of timelines cannot tell apart over the engine\'s, and keeps the bar pricing every fill there keeps');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const { SEARCH_GIVE_BACK_FIGHTS, SETTLE_STEP } = await import('../src/optimize.mjs');
+  ok('(the search prices a candidate over fewer timelines than the engine plays)', SEARCH_GIVE_BACK_FIGHTS < GIVE_BACK_FIGHTS, `${SEARCH_GIVE_BACK_FIGHTS} / ${GIVE_BACK_FIGHTS}`);
+  const eng = createEngine({ quiet: true, assume: { fps: 60 }, fight: { seconds: 200, lookahead: 8 } });
+  const target = eng.combat.foe('boss', 28);
+  const ALL = ['Warrior_Charge', 'Warrior_IgnorePain', 'Warrior_SurgingForce', 'Warrior_Berserk', 'Warrior_BattleShout'];
+  const make = (bar) => {
+    const l = emptyLoadout(eng.cat, 'Warrior', 28);
+    l.gear.Slot_Weapon1 = { item: 'GS_Nova', rarity: 'Legendary', stars: 5 };
+    l.gear.Slot_Weapon2 = { item: 'GA_Craft', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    l.skills.Slot_Weapon1 = ['GS_Nova_Skill1', 'GS_Nova_Skill2'];
+    l.skills.Slot_Weapon2 = ['GA_Craft_Skill2', 'GA_Craft_Passive'];
+    l.skills['class/ClassSkill'] = bar;
+    l.runes = { Warrior_Berserk: 'Warrior_Berserk_M1', Warrior_BattleShout: 'Warrior_BattleShout_M1', Warrior_SurgingForce: 'Warrior_SurgingForce_M3', Warrior_Rage_Strike: 'Warrior_RageStrike_M1', Warrior_Charge: 'Warrior_Charge_M1' };
+    l.talents = {
+      Warrior_Talent_InfusedWound: 1, Warrior_Hemorrhage: 1, Warrior_Talent_Sever: 1, Warrior_RashSoul: 1, Warrior_Talent_Zealous_Rage: 2, Warrior_Talent_Bruise: 1,
+      Warrior_Talent_Bloodletting: 2, Warrior_Talent_SurgeOfViolence: 1, Warrior_Talent_FightingSpirit: 1, Warrior_Talent_Infinite_Rage: 1, Warrior_Talent_Heavy_Handed: 2,
+      Warrior_Talent_SeasonedSoldier: 1, Warrior_ExposedEssence: 2,
+    };
+    return l;
+  };
+  const search = (searchGiveBackFights) => {
+    const L = make(ALL.slice(0, 4));
+    return optimize(eng, {
+      loadout: L, goal: 'dps', target, rank: 3, restarts: 1, searchGiveBackFights,
+      pinnedGear: new Set(eng.cat.combatSlots().map((s) => s.id)), pinnedAug: new Set(eng.socketsOf(L).map((s) => s.key)),
+      pinnedSkills: new Set(eng.plan.pools(L).map((p) => p.key).filter((k) => k !== 'class/ClassSkill')),
+      pinnedRunes: new Set(eng.talents.runePools(L).map((p) => p.skill)), pinnedTalents: true,
+      pinnedInfusion: new Set(eng.cat.combatSlots().map((s) => s.id)), infusions: [],
+    });
+  };
+  const left = (r) => ALL.find((id) => !r.loadout.skills['class/ClassSkill'].includes(id));
+  const quick = search(SEARCH_GIVE_BACK_FIGHTS), every = search(GIVE_BACK_FIGHTS);
+  ok('the search prices its candidates over its own count, and settles over the engine\'s what that cannot tell apart',
+    quick.timelines?.search === SEARCH_GIVE_BACK_FIGHTS && quick.timelines?.full === GIVE_BACK_FIGHTS && quick.timelines.settled > 0, JSON.stringify(quick.timelines));
+  // ...climbing through the counts between, SETTLE_STEP times as many a step.
+  const steps = [];
+  for (let k = SEARCH_GIVE_BACK_FIGHTS * SETTLE_STEP; k < GIVE_BACK_FIGHTS; k *= SETTLE_STEP) steps.push(k);
+  steps.push(GIVE_BACK_FIGHTS);
+  ok('...priced again only at the counts between, a step at a time',
+    Object.keys(quick.timelines?.raised ?? {}).every((k) => steps.includes(Number(k))) && steps.length > 1 && quick.timelines.raised[steps[0]] > 0,
+    `${JSON.stringify(quick.timelines?.raised)} of ${steps.join(', ')}`);
+  ok('...and keeps the bar, at the figure, that pricing every fill over the engine\'s count keeps',
+    left(quick) === left(every) && quick.score === every.score, `leaves out ${left(quick)} at ${quick.score} / ${left(every)} at ${every.score}`);
+  // THE FINAL RANKING is at the engine's count whatever settled on the way: a
+  // search with nothing left to choose compares nothing, so nothing on the way
+  // prices its one build over more than its own count, and the restart is
+  // still ranked - and its score kept - at the engine's, the figure the build
+  // prints.
+  {
+    const L = make(ALL.slice(0, 4));
+    const still = optimize(eng, {
+      loadout: L, goal: 'dps', target, rank: 3, restarts: 1, searchGiveBackFights: SEARCH_GIVE_BACK_FIGHTS,
+      pinnedGear: new Set(eng.cat.combatSlots().map((s) => s.id)), pinnedAug: new Set(eng.socketsOf(L).map((s) => s.key)),
+      pinnedSkills: new Set(eng.plan.pools(L).map((p) => p.key)),
+      pinnedRunes: new Set(eng.talents.runePools(L).map((p) => p.skill)), pinnedTalents: true,
+      pinnedInfusion: new Set(eng.cat.combatSlots().map((s) => s.id)), infusions: [],
+    });
+    ok('...and the final ranking is made over the engine\'s count: a search with nothing to choose keeps, for its one restart, the figure its build prints',
+      still.trace.length >= 1 && still.trace.every((t) => t.score === still.score) && still.scoreBeforeTalents === still.score
+        && still.timelines?.raised?.[GIVE_BACK_FIGHTS] >= 1,
+      `${JSON.stringify(still.trace.map((t) => t.score))} / ${still.scoreBeforeTalents} / ${still.score}; ${JSON.stringify(still.timelines)}`);
+  }
+  // ...where its own count alone would not have: priced over it, fill by
+  // fill, the best is another.
+  const price = (bar, giveBackFights) => eng.evaluate(make(bar), { target, rank: 3, goal: 'dps', giveBackFights }).throughput.dps;
+  const fills = ALL.map((out) => ALL.filter((id) => id !== out));
+  const bestAt = (K) => {
+    const xs = fills.map((bar) => price(bar, K));
+    return ALL[xs.indexOf(Math.max(...xs))];
+  };
+  ok(`(over ${SEARCH_GIVE_BACK_FIGHTS} timelines alone the best fill leaves out another skill)`, bestAt(SEARCH_GIVE_BACK_FIGHTS) !== left(every),
+    `${bestAt(SEARCH_GIVE_BACK_FIGHTS)} / ${left(every)}`);
+} catch (e) { crashed(e); }
+
+// --- ...and named on the fight line, with an engine or without ---------------
+// The sheet's fight line names each give-back the timelines rolled by its
+// skill's name, which it asks the engine for. A caller that prints a bare
+// fight hands it no engine (the lander group's sheet does), and there the
+// line names the giver by its id rather than throwing.
+group('the fight line names a give-back by its skill\'s name, and by its id where the sheet is printed without an engine');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const { throughputBlock } = await import('../src/format.mjs');
+  const P = (id, cooldown, type) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [] });
+  // Two seconds off W on a quarter of the swings, handed back by a host that
+  // bears Wild Whirlwind's id.
+  const host = 'GS_Nova_Skill1';
+  const r = simulate({
+    rotation: {
+      active: [{ prof: P('W', 6, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } }],
+      filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      cdMutations: [{ host, target: 'W', on: 'attack', chance: 0.25, critGated: false, kind: 'reduce', seconds: 2 }],
+    },
+    cast: (prof) => ({ damage: prof.id === 'W' ? 100 : 10, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 200, giveBackFights: GIVE_BACK_FIGHTS,
+  });
+  const sv = { ehp: 1, ehpPhysical: 1, ehpMagical: 1, physReduction: 0, magicReduction: 0 };
+  const lineOf = (engine) => {
+    const text = throughputBlock(engine, { throughput: r, survivability: sv }, { goal: 'dps' }).replace(/\x1b\[[0-9;]*m/g, '');
+    return /one \d+s fight, procs at their expected rate[^\n]*/.exec(text)?.[0] ?? '';
+  };
+  ok('(the fight is the mean of its timelines, and names the give-back it rolled)', r.giveBack?.fights === GIVE_BACK_FIGHTS
+    && JSON.stringify(r.giveBack?.rolled) === JSON.stringify([host]), JSON.stringify(r.giveBack));
+  let bare = '', threw = null;
+  try { bare = lineOf(null); } catch (e) { threw = e; }
+  ok('printed without an engine, the fight line names the giver by its id',
+    !threw && bare.includes(`the time ${host} hands back at a chance rolled, the mean of ${GIVE_BACK_FIGHTS} timelines`), threw ? String(threw) : bare);
+  const eng = createEngine({ quiet: true });
+  const name = eng.cdb.byId('skill').get(host)?.texts?.name;
+  ok('...and with one, by its name in the data', !!name && name !== host && lineOf(eng).includes(`the time ${name} hands back at a chance rolled`), lineOf(eng));
+} catch (e) { crashed(e); }
+
+// --- ...and what is said beside their mean -----------------------------------
+// A fight played over several timelines reports the mean of its lines; what a
+// sentence sets beside them has to be the same mean, not the last timeline
+// played. The windows landings on the hero open (what `simulate` says of a
+// press it leaves out) are summed like the lines; a counter's count says it
+// is a mean. Each timeline here presses Lane a different number of times,
+// because a swing hands it three seconds at 0.3.
+group('beside the mean of the timelines, the windows landings open are their mean too, and a counter says its count is one');
+if (on) try {
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  const P = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type: 'ClassSkill', costs: [], ...extra });
+  const swingBack = [{ host: 'T', target: 'Lane', on: 'attack', chance: 0.3, critGated: false, kind: 'reduce', seconds: 3, group: 'g' }];
+  {
+    const r = simulate({
+      rotation: {
+        active: [{ prof: P('Lane', 20), source: 'class', applies: { self: [], target: [] }, landsOnCaster: { step: 'A', lasts: 0 } }],
+        filler: [
+          { prof: { ...P('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } },
+          { prof: { ...P('Finish', 0), type: 'AttackCombo', isFiller: true, isCombo: true }, applies: { self: [], target: [] } },
+        ],
+        triggered: [{ prof: P('Worn', 0), source: 't', rule: { kind: 'per-combo', chance: 1, divisor: 1, window: { from: 'Status', opensOn: { allyHit: true }, duration: 6 } } }],
+        passive: [], dots: [], unmodelled: [], runes: [], rank: 3, cdMutations: swingBack,
+      },
+      cast: (prof) => ({ damage: { Lane: 30, Worn: 50 }[prof.id] ?? 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 100, goal: 'dps', giveBackFights: GIVE_BACK_FIGHTS,
+    });
+    const casts = r.lines.find((x) => x.id === 'Lane')?.casts ?? 0;
+    const opens = (r.landings ?? []).flatMap((w) => w.by).filter((b) => b.id === 'Lane').reduce((s, b) => s + b.opens, 0);
+    ok('(the timelines press Lane a different number of times: its mean is no whole number)', r.giveBack?.fights === GIVE_BACK_FIGHTS && casts % 1 !== 0,
+      `${casts} presses, ${JSON.stringify(r.giveBack)}`);
+    near('the window its landings open is opened as often as it is pressed, both the mean of the timelines', opens, casts, 1e-9);
+  }
+  {
+    // Every press of Applier lands D; a counter of D's applications arms
+    // Ult at three.
+    const r = simulate({
+      rotation: {
+        active: [{ prof: P('Applier', 4, { type: 'WeaponSkill' }), source: 't', applies: { self: [], target: [{ from: 'Applier', status: 'D', name: 'D', stacks: 1, duration: 6, types: ['Debuff'], to: 'Target', affixes: [] }] } }],
+        filler: [{ prof: { ...P('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } }],
+        triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+        eventProcs: [{ prof: P('Ult', 0), from: 'Set', source: 't', countsStatus: 'D', cap: 3, selfFeeds: 0, why: 'one per 3' }],
+        cdMutations: [{ host: 'T', target: 'Applier', on: 'attack', chance: 0.3, critGated: false, kind: 'reduce', seconds: 1, group: 'g' }],
+      },
+      cast: () => ({ damage: 10, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 40, giveBackFights: GIVE_BACK_FIGHTS,
+    });
+    const ult = r.lines.find((x) => x.id === 'Ult');
+    ok(`a counter's count says it is the mean of the ${GIVE_BACK_FIGHTS} timelines`, new RegExp(`counted in this fight \\(the mean of its ${GIVE_BACK_FIGHTS} timelines\\)`).test(ult?.why ?? ''), ult?.why);
+  }
+} catch (e) { crashed(e); }
+
 // --- Chrono Reset, a press whose payload is the other cooldowns ------------------
 // "Fully regenerates your Spark and resets the cooldowns of all your Weapon
 // Skills": its onStart hands every weapon skill a charge back, its rune
@@ -17470,8 +18364,17 @@ if (on) try {
     const e = ev.throughput.events;
     const got = ev.throughput.foeDebuffs.find((x) => x.status === fd.status);
     ok('the fight tallies the knocks that author no force', e['knock-no-force'] > 0 && e.knockback > 0, JSON.stringify(e));
+    // (Counted in ONE timeline: a build that holds a cooldown handed back on
+    // a roll - this weapon does - is played over several, each count is then
+    // their mean, and a mean of whole applications is not the whole of a mean.)
+    const one = createEngine({ quiet: true, fight: { giveBackFights: 1 } });
+    const t1 = one.evaluate(wear('Warrior', swinger.id, [[wetSet, caps[0]]]), { target: one.combat.foe('boss', 25), rank: 3 }).throughput;
+    const got1 = t1.foeDebuffs.find((x) => x.status === fd.status);
     near('...and they feed nothing: the debuff is applied once per forced knock and per control attempt',
-      got.applied, Math.floor(e.knockback + e['cc-apply'] + 1e-9), 1e-9);
+      got1.applied, Math.floor(t1.events.knockback + t1.events['cc-apply'] + 1e-9), 1e-9);
+    ok('...and over the timelines, each of which applies the whole ones below its count, under one short of their mean',
+      got.applied <= e.knockback + e['cc-apply'] + 1e-9 && got.applied > e.knockback + e['cc-apply'] - 1,
+      `${got.applied} applied, ${e.knockback} knocks and ${e['cc-apply']} attempts`);
     ok('...which the set is told, with the count',
       ev.infusions.sets.find((s) => s.id === wetSet).fought.some((t) => t.includes(`${Math.round(e['knock-no-force'])} knocks`) && /author no force/.test(t)),
       ev.infusions.sets.find((s) => s.id === wetSet).fought.join(' | '));
@@ -18739,6 +19642,57 @@ if (on) try {
   ok('...and the mean is still the deterministic answer',
     Math.abs(rolled.dps / det.dps - 1) < 0.03,
     `${rolled.dps.toFixed(2)} rolled vs ${det.dps.toFixed(2)} deterministic`);
+} catch (e) { crashed(e); }
+
+// The same identity where a cast's hits crit at different chances: a script's
+// crit chance can ride one affinity (`critAddBy`), and each hit rolls at its
+// own (criticalRoll@6320). Read at one chance for the whole cast, the rolled
+// fights dealt such a cast under its priced mean - Twin Claws 2-3% on the
+// default Mage, 3 dps the timelines could not close at any count. The cast is
+// found by property: one with two damage hits whose chances part under a
+// chance on Physical hits alone.
+group('a cast whose hits crit at different chances is rolled hit by hit at its own');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const target = eng.combat.foe('boss', 25);
+  const sheet = eng.evaluate(emptyLoadout(eng.cat, 'Mage', 25), { target, rank: 3 }).sheet;
+  const opts = { ...eng.opts, targets: 1 };
+  const xr = { critAddBy: { Physical: 0.3 } };
+  let id = null, out = null;
+  for (const sid of eng.cdb.byId('skill').keys()) {
+    const prof = eng.combat.profile(sid, 3);
+    if (!((prof?.effects ?? []).filter((e) => e.kind === 'Damage').length >= 2)) continue;
+    let o;
+    try { o = eng.combat.castOutput(prof, sheet, target, opts, undefined, undefined, xr); } catch { continue; }
+    if (new Set((o.critRoll?.parts ?? []).map((q) => q.p)).size > 1) { id = sid; out = o; break; }
+  }
+  ok('a cast holds hits at two crit chances under a chance on its Physical hits', !!out, String(id));
+  if (out) {
+    const c = out.critRoll;
+    near(`${id}: its parts, each at its own chance, sum back to the priced damage`,
+      c.fixed + c.parts.reduce((s, q) => s + q.base * (1 + q.p * (q.cd - 1)), 0), out.damage, out.damage * 1e-9);
+    ok(`${id}: ...and hold every crittable hit`, c.parts.reduce((s, q) => s + q.hits, 0) === c.hits, `${c.hits}`);
+    const draw = (o, n, seed) => {
+      let s = seed;
+      const rand = () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 0x100000000; };
+      let m = 0, m2 = 0;
+      for (let i = 0; i < n; i++) { const d = eng.combat.rollCrit(o, rand).damage; m += d; m2 += d * d; }
+      m /= n;
+      return { mean: m, se: Math.sqrt(Math.max(0, m2 / n - m * m) / n) };
+    };
+    const r = draw(out, 40000, 12345);
+    ok(`${id}: the rolled mean over 40,000 draws is the priced damage`, Math.abs(r.mean - out.damage) <= 4 * r.se,
+      `${r.mean.toFixed(3)} +/- ${r.se.toFixed(3)} against ${out.damage.toFixed(3)} (${((r.mean / out.damage - 1) * 100).toFixed(2)}%)`);
+    // A register's forced crit raises the chance after pricing - p' = r + (1-r)p
+    // on the whole cast - and blends the damage the same way; the parts follow.
+    const reg = 0.5, forced = c.fixed + c.base * c.cd;
+    const blended = { ...out, damage: out.damage * (1 - reg) + forced * reg, critRoll: { ...c, p: reg + (1 - reg) * c.p } };
+    const rb = draw(blended, 40000, 777);
+    ok(`${id}: ...and so is it under a register's forced crit at a half`, Math.abs(rb.mean - blended.damage) <= 4 * rb.se,
+      `${rb.mean.toFixed(3)} +/- ${rb.se.toFixed(3)} against ${blended.damage.toFixed(3)}`);
+    const plain = eng.combat.castOutput(eng.combat.profile(id, 3), sheet, target, opts);
+    ok(`${id}: where its hits share one chance it keeps no parts`, !plain.critRoll?.parts, JSON.stringify(plain.critRoll?.parts ?? null).slice(0, 120));
+  }
 } catch (e) { crashed(e); }
 
 // --- the rotation search ----------------------------------------------------

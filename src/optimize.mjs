@@ -46,6 +46,30 @@ import { socketsOf, pruneIllegal, illegalReason } from './loadout.mjs';
 // prints it - see `themeSeeds`.
 import { ratingGiven } from './format.mjs';
 
+// THE SEARCH'S OWN COUNT OF TIMELINES. A build that holds a roll the fight
+// plays over timelines (sim.mjs, "THE COOLDOWNS HANDED BACK ON A ROLL", "THE
+// APPLICATIONS LANDED ON A ROLL" and "THE POOLS A CRIT FEEDS") is priced by
+// the engine over its full count (--give-back-fights), and that is what the
+// search's answer is held to. Each candidate is priced over
+// SEARCH_GIVE_BACK_FIGHTS of them first; a comparison those cannot settle -
+// two scores within SETTLE_SE of the error of their difference (paired
+// timeline by timeline where both were priced at one count, `giveBack.series`;
+// else their standard errors, `giveBack.se`) - prices them over SETTLE_STEP
+// times as many and asks again, up to the full count, and keeps that price.
+// Two scores further apart than that stand in the same order at the full
+// count but for a chance of the order of P(|Z| > SETTLE_SE) a comparison
+// (more where the few timelines misjudge their own spread), so this buys time
+// and, measured, not a different answer (the audit's entry on the timelines
+// has what). THE FINAL RANKING - the restarts' builds against each other and
+// each polish of the winner - is made at the full count whatever the
+// comparisons on the way settled at (`atFull`): finding 37's finalists were
+// misordered by one timeline and by 8, and ordered as 20,000 rolled fights
+// order them from 64 on. A build that plays no timelines is priced once at
+// any count.
+export const SEARCH_GIVE_BACK_FIGHTS = 8;
+export const SETTLE_SE = 4;
+export const SETTLE_STEP = 8;
+
 // A tiny deterministic PRNG. Restarts must be reproducible: a build a user
 // shares has to be re-derivable, so nothing here touches Math.random.
 function rng(seed) {
@@ -212,6 +236,10 @@ export function optimize(engine, spec) {
   // the numbers a user reads are relative to where they started.
   const refEval = engine.evaluate(spec.loadout, { target, rank, mix, goal: simGoal });
   const scorer = engine.makeScorer({ goal, weights, target, rank, mix, ref: refEval });
+  // The engine's count of timelines, and the search's own below it (see
+  // SEARCH_GIVE_BACK_FIGHTS).
+  const fullFights = Math.max(1, Math.floor(engine.opts?.giveBackFights ?? 1));
+  const searchFights = Math.min(fullFights, Math.max(1, Math.floor(spec.searchGiveBackFights ?? SEARCH_GIVE_BACK_FIGHTS)));
 
   const freeSlots = cat.combatSlots()
     .map((s) => s.id)
@@ -400,7 +428,11 @@ export function optimize(engine, spec) {
       + '%' + Object.entries(loadout.talents ?? {}).sort().map(([k, v]) => k + ':' + v).join('|');
     let v = evalCache.get(key);
     if (v === undefined) {
-      const ev = engine.evaluate(loadout, { target, rank, mix, policy, goal: simGoal });
+      // Over the search's own count of timelines (SEARCH_GIVE_BACK_FIGHTS);
+      // `settle` prices it over the engine's when a comparison asks.
+      const ev = engine.evaluate(loadout, {
+        target, rank, mix, policy, goal: simGoal, ...(searchFights < fullFights ? { giveBackFights: searchFights } : {}),
+      });
       // Ties are common and they are not noise: a shield's atbRatio is
       // `{armor: 0.337}` and nothing else, so for a dps goal every offhand -
       // and no offhand at all - scores identically, and whichever one a restart
@@ -429,18 +461,87 @@ export function optimize(engine, spec) {
       // pieces of one infusion and four of it come to the same number, the six
       // also light the branch behind `rank >= 3`.
       const sets = (ev.infusions?.sets ?? []).reduce((n, s) => n + s.rank, 0);
-      v = { score: scorer.scoreFrom(ev), tie, grants, sets };
+      // `full`: priced over the engine's count already - asked at it, or
+      // played once because it holds no roll the timelines roll. Otherwise
+      // `level` is the count it was priced over and `at` keeps what to price
+      // over more (the loadout as it stood: a caller may change its own
+      // afterwards).
+      const full = !(searchFights < fullFights) || !ev.throughput?.giveBack;
+      v = {
+        score: scorer.scoreFrom(ev), tie, grants, sets, se: scorer.seFrom(ev), full, at: full ? null : clone(loadout),
+        level: full ? fullFights : searchFights,
+        // ...and the score timeline by timeline, to pair with another's
+        // (see `errorOf`).
+        series: full ? null : scorer.seriesFrom?.(ev) ?? null,
+      };
       evalCache.set(key, v);
       counter++;
       if (onProgress && counter % 500 === 0) onProgress(counter);
     }
     return v;
   }
+  // A score priced over more timelines, in place - every later comparison,
+  // and the cache, see that price. The counts it climbs through: the
+  // search's, then SETTLE_STEP times as many at each step, to the engine's.
+  const settledAt = new Map();
+  const nextCount = (k) => Math.min(fullFights, k * SETTLE_STEP);
+  function raise(v, count) {
+    if (v.full !== false || !v.at || count <= v.level) return;
+    const ev = engine.evaluate(v.at, {
+      target, rank, mix, policy, goal: simGoal, ...(count < fullFights ? { giveBackFights: count } : {}),
+    });
+    v.score = scorer.scoreFrom(ev);
+    v.se = scorer.seFrom(ev);
+    v.level = count;
+    v.full = count >= fullFights;
+    v.series = v.full ? null : scorer.seriesFrom?.(ev) ?? null;
+    if (v.full) v.at = null;
+    settledAt.set(count, (settledAt.get(count) ?? 0) + 1);
+    counter++;
+    if (onProgress && counter % 500 === 0) onProgress(counter);
+  }
+  // ...and straight to the engine's count, which the final ranking asks of
+  // every score it compares (see SEARCH_GIVE_BACK_FIGHTS).
+  const atFull = (v) => {
+    if (v && v.full === false) raise(v, fullFights);
+    return v;
+  };
 
   // Lexicographic: objective, then stat magnitude, then free talents, then
-  // infusion set ranks.
+  // infusion set ranks. Two objectives a count of timelines cannot tell
+  // apart - inside SETTLE_SE of the error of their difference, and not the
+  // same number (two builds that play the same fight are one fight at any
+  // count) - are priced over more first, up to the engine's count.
   const EPS = 1e-9;
+  // The error of a - b. Two scores priced at one count were dealt the same
+  // rolls timeline by timeline (sim.mjs `giveBackDie`: the i-th roll of a
+  // give-back is one number in every build), so their difference is held to
+  // the spread of its own pairs, which the shared luck takes out; otherwise
+  // to the two errors as if they shared none.
+  const errorOf = (a, b) => {
+    const x = a.series, y = b.series;
+    if (x && y && x.length === y.length && x.length > 1) {
+      const d = x.map((v, i) => v - y[i]);
+      const m = d.reduce((s, v) => s + v, 0) / d.length;
+      return Math.sqrt(d.reduce((s, v) => s + (v - m) ** 2, 0) / (d.length - 1) / d.length);
+    }
+    return Math.hypot(a.se ?? 0, b.se ?? 0);
+  };
+  // The one priced over fewer timelines climbs to the other's count; two at
+  // one count climb a step together; one at the engine's count (or played
+  // once) leaves the other to climb alone - until they are told apart or
+  // both stand at the engine's count.
+  const settleClose = (a, b) => {
+    while ((a.full === false || b.full === false) && Math.abs(a.score - b.score) > EPS
+      && Math.abs(a.score - b.score) <= SETTLE_SE * errorOf(a, b)) {
+      const la = a.full === false ? a.level : fullFights, lb = b.full === false ? b.level : fullFights;
+      if (la < lb) raise(a, lb === fullFights ? nextCount(la) : lb);
+      else if (lb < la) raise(b, la === fullFights ? nextCount(lb) : la);
+      else { raise(a, nextCount(la)); raise(b, nextCount(lb)); }
+    }
+  };
   const better = (a, b) => {
+    settleClose(a, b);
     if (a.score > b.score + EPS) return true;
     if (a.score < b.score - EPS) return false;
     if (a.tie > b.tie + EPS) return true;
@@ -635,6 +736,8 @@ export function optimize(engine, spec) {
       pruneAugments(trial);
       let got;
       try { got = scoreOf(trial); } catch { continue; }
+      // (at one count of timelines: the winner's may be the engine's)
+      settleClose(got, at);
       if (Math.abs(got.score - at.score) <= EPS) out.push(slotId);
     }
     return out;
@@ -1023,6 +1126,8 @@ export function optimize(engine, spec) {
       pruneAugments(seed);
     }
     const got = ascend(seed, rand);
+    // (each restart's build at the engine's count: the final ranking)
+    atFull(got.score);
     trace.push({ restart: theme ? theme.rating : r, score: got.score.score, passes: got.passes });
     if (!winner || better(got.score, winner.score)) winner = got;
   }
@@ -1037,7 +1142,7 @@ export function optimize(engine, spec) {
   const heuristicRanks = { ...(winner.loadout.talents ?? {}) };
   winner.talentAlloc = allocateTalents(winner.loadout, { byObjective: true });
   if (winner.talentAlloc) {
-    const after = scoreOf(winner.loadout);
+    const after = atFull(scoreOf(winner.loadout));
     // A greedy is a greedy either way round. Ranking by the objective is a
     // better ordering on average and not a guaranteed one, so the allocation it
     // produces has to WIN to be kept - otherwise the last thing the search does
@@ -1059,7 +1164,7 @@ export function optimize(engine, spec) {
   // on the Warrior. This is the same coordinate ascent the gear gets, applied to
   // the allocation, and every candidate is checked against the real rules.
   if (refineTalents(winner.loadout, new Set(grantedTalents(winner.loadout)))) {
-    winner.score = scoreOf(winner.loadout);
+    winner.score = atFull(scoreOf(winner.loadout));
   }
 
   // ...and the gear has to be allowed to answer. Coordinate ascent may not stop
@@ -1070,18 +1175,18 @@ export function optimize(engine, spec) {
   // kept only if it improves.
   for (let round = 0; round < 3; round++) {
     const polished = ascend(clone(winner.loadout), rng(0x9e3779b9));
-    let cur = better(polished.score, winner.score)
+    let cur = better(atFull(polished.score), winner.score)
       ? { ...winner, loadout: polished.loadout, score: polished.score } : null;
     const base = cur ?? winner;
     const ranks = { ...(base.loadout.talents ?? {}) };
     const alloc = allocateTalents(base.loadout, { byObjective: true });
     if (alloc) {
-      const after = scoreOf(base.loadout);
+      const after = atFull(scoreOf(base.loadout));
       if (better(after, base.score)) { base.score = after; base.talentAlloc = alloc; cur = base; }
       else base.loadout.talents = ranks;
     }
     if (refineTalents(base.loadout, new Set(grantedTalents(base.loadout)))) {
-      const after = scoreOf(base.loadout);
+      const after = atFull(scoreOf(base.loadout));
       if (better(after, base.score)) { base.score = after; cur = base; }
     }
     if (!cur) break;
@@ -1187,6 +1292,13 @@ export function optimize(engine, spec) {
     talentCoverage: engine.talents.coverage(winner.loadout.class, winner.loadout.talents ?? {},
       { granted: grantedTalents(winner.loadout) }),
     evaluations: counter,
+    // ...of which the scores fewer timelines could not tell apart, priced
+    // again over more (SEARCH_GIVE_BACK_FIGHTS): how many at each count
+    // (`raised`), and of them over the engine's (`settled`).
+    timelines: {
+      search: searchFights, full: fullFights, settled: settledAt.get(fullFights) ?? 0,
+      raised: Object.fromEntries([...settledAt].sort((x, y) => x[0] - y[0])),
+    },
     trace,
     goal, weights,
     // What the infusion search was allowed to do, for the report: which
