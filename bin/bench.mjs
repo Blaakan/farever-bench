@@ -4211,6 +4211,9 @@ const commands = {
       if (sum.dropped.length) {
         console.log(f.dim(`  dropped ${sum.dropped.length} earlier item${sum.dropped.length === 1 ? '' : 's'}: ${sum.dropped.slice(0, 6).map((d) => `${d.key} (${d.why})`).join(', ')}${sum.dropped.length > 6 ? ', ...' : ''}`));
       }
+      if (sum.closed.length) {
+        console.log(f.dim(`  closed ${sum.closed.length} item${sum.closed.length === 1 ? '' : 's'} this acceptance settles itself, the record it writes being what ${sum.closed.length === 1 ? 'it asks' : 'they ask'} for - not owed: ${sum.closed.slice(0, 6).join(', ')}${sum.closed.length > 6 ? ', ...' : ''}`));
+      }
       if (sum.incomplete.length) {
         console.log(f.dim(`  the acceptance${sum.incomplete.length === 1 ? '' : 's'} of ${sum.incomplete.join(', ')}, which did not complete, ${sum.incomplete.length === 1 ? 'is' : 'are'} left off the record, and the items ${sum.incomplete.length === 1 ? 'it' : 'they'} wrote are judged again by this one`));
       }
@@ -4426,7 +4429,8 @@ const commands = {
     writeJson({ clusters: groups, itemsAdded: kinds, work });
     if (args.flags.accept) accept('the fingerprint now records this build.', work);
     else {
-      const needing = work.filter((w) => w.needs !== 'none').length;
+      // (What the acceptance settles itself, acceptCloses, is not left open.)
+      const needing = work.filter((w) => w.needs !== 'none' && !w.acceptCloses).length;
       console.log(f.dim(`\nThe fingerprint is unchanged; re-run with --accept once the work list is addressed - what is still open then (${needing} item${needing === 1 ? '' : 's'} now, and the server-only rules the build cites) is recorded in model/worklog.json and printed by every later run until it is settled.`
         + (gate.ok ? '' : ` It would be refused now: ${gate.reason}.`)));
     }

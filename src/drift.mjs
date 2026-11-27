@@ -4480,7 +4480,9 @@ export function ledgerEntry(item, fp, { at, first = null } = {}) {
 //             data, a server-only rule this build no longer raises (no longer
 //             a stub, or no longer cited) - and an open item whose rows a
 //             note marks `moot` (the router's word that they are out of scope
-//             by what they are). Each is said.
+//             by what they are), or that this drift raises as one the
+//             acceptance itself settles (`acceptCloses`, never recorded).
+//             Each is said.
 //
 // Returns what happened, for the command to say.
 const NEEDS_RANK = { 'in-game': 3, sheet: 2, model: 1 };
@@ -4576,7 +4578,12 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
   const incomplete = typeof inForce === 'string' ? (log.acceptances ?? []).filter((a) => a.at > inForce && a.at !== at).map((a) => a.at) : [];
   // Each acceptance once, with its build: the items name it by its date.
   log.acceptances = [...(log.acceptances ?? []).filter((a) => a.at !== at && !incomplete.includes(a.at)), { at, ...(build ?? {}), verdict: fp?.steam?.verdict ?? null }];
-  const fresh = [...work.filter((w) => w.needs && w.needs !== 'none'), ...serverOnlyItems(report)];
+  // An item the acceptance itself settles (`acceptCloses`: the record the
+  // accept writes is what it asks for - a schema the stored record could not
+  // compare is compared from then on) is not owed after it: never recorded,
+  // and one an earlier acceptance left open under its key is closed, said.
+  const closes = new Set(work.filter((w) => w.acceptCloses && w.needs && w.needs !== 'none').map(ITEM_KEY));
+  const fresh = [...work.filter((w) => w.needs && w.needs !== 'none' && !w.acceptCloses), ...serverOnlyItems(report)];
   // The notes: what the drift raised as needing nothing, by key and by the
   // rows each stands on.
   const notes = new Map(), notePaths = new Map();
@@ -4584,7 +4591,7 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
     notes.set(ITEM_KEY(w), w);
     for (const p of premiseOf(w, fp)) if (!notePaths.has(JSON.stringify(p.at))) notePaths.set(JSON.stringify(p.at), w);
   }
-  const sum = { raised: 0, replaced: 0, merged: 0, carried: 0, settledKept: 0, voidedKept: 0, repremised: 0, dropped: [], merges: [], notesKept: [], reopened: [], incomplete };
+  const sum = { raised: 0, replaced: 0, merged: 0, carried: 0, settledKept: 0, voidedKept: 0, repremised: 0, dropped: [], merges: [], notesKept: [], reopened: [], incomplete, closed: [...closes] };
   const isOpen = (e) => !e.settled && !e.voided;
   const freshKeys = new Set(), freshPaths = new Map(), into = new Map();
   for (const w of fresh) {
@@ -4606,6 +4613,7 @@ export function recordAcceptance(log, { work = [], report = [], fp, at, build = 
   }
   for (const [k, e] of Object.entries(old)) {
     if (freshKeys.has(k)) continue;
+    if (closes.has(k) && isOpen(e)) { sum.dropped.push({ key: k, why: 'closed by this acceptance: the record it writes is what the item asked for (acceptCloses)' }); continue; }
     const moved = premiseMoved(e, fp);
     if (!moved.length) {
       next[k] = e;

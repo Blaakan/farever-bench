@@ -22885,6 +22885,33 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: what the acceptance settles itself is not owed after it -----------
+// A router marks an item `acceptCloses` when the accept is what settles it: a
+// schema the stored record could not compare is compared from the record the
+// acceptance writes. recordAcceptance read no such flag, so the item - model
+// work, its kind in no premise table - would have stayed owed for good.
+group('drift: an item the acceptance itself settles (acceptCloses) is not recorded as owed, and one an earlier acceptance left open under its key is closed by it, said');
+if (on) try {
+  const fp = { at: '2026-12-01T00:00:00.000Z', cdbSha: 'c', bootSha: 'b', core: { unit: { U: 'u1' } }, sheets: { unit: { U: 'r' } }, schema: { sheets: {}, customTypes: {} } };
+  const build = { cdbSha: 'c', bootSha: 'b' };
+  const uncompared = { kind: 'schema-uncompared', id: 'schema', needs: 'model', acceptCloses: true, why: 'the stored schema record holds no column types - compared by the record this acceptance writes' };
+  const log = { acceptances: [], items: {}, rereads: [] };
+  const sum = drift.recordAcceptance(log, { fp, at: fp.at, build, work: [uncompared, { kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }] });
+  ok('the item is not recorded, the rest is, and the acceptance says what it closed', Object.keys(log.items).join() === 'unit-changed:U' && JSON.stringify(sum.closed) === '["schema-uncompared:schema"]'
+    && sum.raised === 1 && JSON.stringify(drift.owedCounts(log)) === JSON.stringify({ 'in-game': 1, sheet: 0, model: 0, server: 0 }), JSON.stringify({ items: Object.keys(log.items), sum }));
+  // A ledger an acceptance wrote before the flag was read holds it open.
+  const earlier = { acceptances: [], items: {}, rereads: [] };
+  const { acceptCloses, ...unflagged } = uncompared;
+  drift.recordAcceptance(earlier, { fp, at: fp.at, build, work: [unflagged] });
+  const fp2 = { ...fp, at: '2026-12-08T00:00:00.000Z', cdbSha: 'c2' };
+  const control = JSON.parse(JSON.stringify(earlier));
+  const s2 = drift.recordAcceptance(earlier, { fp: fp2, at: fp2.at, build: { ...build, cdbSha: 'c2' }, work: [uncompared] });
+  drift.recordAcceptance(control, { fp: fp2, at: fp2.at, build: { ...build, cdbSha: 'c2' }, work: [] });
+  ok('...an open one an earlier acceptance recorded under its key is closed and said - while one the drift does not raise again is carried, as any item is',
+    !earlier.items['schema-uncompared:schema'] && s2.dropped.some((d) => d.key === 'schema-uncompared:schema' && /closed by this acceptance/.test(d.why))
+      && !!control.items['schema-uncompared:schema'] && !control.items['schema-uncompared:schema'].settled, JSON.stringify({ s2: s2.dropped, control: Object.keys(control.items) }));
+} catch (e) { crashed(e); }
+
 // --- drift: the premise of an item, by an exact table ---------------------------
 // premiseOf guessed an item's premise from its kind's prefix and an id format:
 // a kind another router adds that shares a prefix (schema-root-added, its id a
