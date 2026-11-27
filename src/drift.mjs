@@ -3362,17 +3362,24 @@ const short12 = (sha) => (sha ? String(sha).slice(0, 12) : 'n/a');
 // lib.$Network.setRealmId@17752 builds its line the same way, and a connect
 // that fails sets the realm to null (MenuApp.hx:77), which is no realm.
 //
-// WHICH LAUNCH THAT IS: the last one, and no other - so its branch says
-// nothing of what an earlier launch captured. `started` bounds it: every line
-// the client writes leads with "[GAME] " and the seconds since the client
-// started (the first line is stamped about 1.4, and the time of day the
-// client prints on its connection lines agrees with the stamps to the
-// second), and the file's time is its last write. The launch began no later
-// than that time less the last stamp - a line written after it was stamped
-// only moves the bound later, never earlier - so a capture window that opens
-// before `started` is of an earlier launch, whose branch this file no longer
-// says (settleItem). Read off the file itself, not the bytecode: null when no
-// line carries such a stamp. `at` is the file's time.
+// WHICH LAUNCH THAT IS: the last launch that wrote this file, and no other -
+// so its branch says nothing of what another launch captured. The client
+// opens the file by a name relative to the folder it runs in (read on build
+// 25632706's bytecode), so a launch from another folder, or a client that
+// names its log otherwise, leaves this one describing an older launch.
+// `started` bounds the launch: every line the client writes leads with
+// "[GAME] " and the seconds since the client started (the first line is
+// stamped about 1.4, and the time of day the client prints on its connection
+// lines agrees with the stamps to the second), and the file's time is its
+// last write - each line is flushed as it is written. The launch began no
+// later than that time less the last stamp - a line written after it was
+// stamped only moves the bound later, never earlier - so a capture window that
+// opens before `started` is of an earlier launch, whose branch this file no
+// longer says (settleItem). `at` is the file's time: the launch's last line,
+// not its end - the client writes no line as it exits, and can run on in
+// silence after it - so a window that opens after `at` is placed by the boot
+// it opened in (placeInLaunch). Read off the file itself, not the bytecode:
+// `started` is null when no line carries such a stamp.
 //
 // ...AND ONLY WHILE THE STAMPS READ AS SECONDS. A client that stamped its
 // lines another way (milliseconds, a frame count) would put `started` days
@@ -4499,9 +4506,11 @@ const sameBuild = (a, b) => !!a && !!b && ['cdbSha', 'bootSha', 'steamBuild', 'b
 // it was made on the public branch: the branch game.log names for its launch
 // (on the public branch the client logs "null", which readClientLog reads as
 // `public`). game.log speaks for its own launch only (placeInLaunch):
-// evidence whose window opens before that launch began is of an earlier one,
-// and evidence that cannot be placed in it (no game.log, no branch line,
-// stamps that do not read as seconds) is of a launch nothing describes - its
+// evidence whose window lies outside that launch - before it began, or in a
+// boot that began after its last line - is of another one, and evidence that
+// cannot be placed in it (no game.log, no branch line, stamps that do not read
+// as seconds, a window after its last line no boot row places) is of a launch
+// nothing describes - its
 // branch is unknown, recorded with the client's line as `said` where it gave
 // one and why as `unplaced`, never taken for the installed branch either. The
 // installed branch (`build.branch`) answers only for a settlement recorded
@@ -4520,11 +4529,24 @@ const offBranchWhy = (s) => {
 };
 
 // Does a capture window lie in the launch game.log describes? `client` is
-// readClientLog's (its `started`: when that launch began, at the latest), `era`
-// the evidence's captureEra (its `from`: the window's first event, in ms).
-// { inside: true } when the window opens at or after that start; false when
-// it opens before it - recorded on an earlier launch; null when either side
-// cannot say. With `why` for anything but true.
+// readClientLog's (its `started`: when that launch began, at the latest; its
+// `at`: when it wrote its last line), `era` the evidence's captureEra (its
+// `from`: the window's first event, in ms; its `sessions`: the session row
+// that opened the window's boot, first, as captureEra puts it).
+//
+// The start bounds it below: a window that opens before it was recorded on an
+// earlier launch. `at` bounds it above only as far as it can - it is the
+// launch's last line, not its end, since the client writes no line as it
+// exits and can run on in silence - so a window that opens after it is
+// placed by the boot it opened in: a boot that began after game.log's last
+// write is a later launch, one that did not write this game.log (it ran from
+// another folder, or wrote its log under another name); a boot that began at
+// or before it is that very launch, its silent tail (a boot row may lead
+// `started`: the loader attaches before the client's clock starts). With no
+// boot row to say - none at all, or only a combat log's, which another tool
+// dates by its first event - it cannot be told.
+// { inside: true } when the window lies in that launch; false when it lies
+// in another; null when it cannot be told. With `why` for anything but true.
 const isoOf = (ms) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z');
 export function placeInLaunch(client, era) {
   const from = era?.from == null || era.from === '' ? NaN : Number(era.from);
@@ -4537,7 +4559,17 @@ export function placeInLaunch(client, era) {
   if (from < start) {
     return { inside: false, why: `its window opens ${isoOf(from)}, before the launch game.log describes began (${isoOf(start)} at the latest) - it was recorded on an earlier launch` };
   }
-  return { inside: true, why: null };
+  const end = client?.at ? Date.parse(client.at) : NaN;
+  if (!Number.isFinite(end)) return { inside: null, why: 'game.log does not say when it was last written, so the evidence cannot be placed in the launch it describes' };
+  if (from <= end) return { inside: true, why: null };
+  const opener = (era.sessions ?? []).filter((s) => s?.ts != null && Number(s.ts) <= from).pop() ?? null;
+  const boot = opener && opener.build == null && Number.isFinite(Number(opener.ts)) ? Number(opener.ts) : null;
+  if (boot != null && boot > end) {
+    return { inside: false, why: `its window opens ${isoOf(from)} in a boot that began ${isoOf(boot)}, after game.log was last written (${isoOf(end)}) - it was recorded on a later launch, one that did not write this game.log` };
+  }
+  if (boot != null) return { inside: true, why: null };
+  return { inside: null, why: `its window opens ${isoOf(from)}, after game.log was last written (${isoOf(end)}), and ${opener ? 'its only session row is a combat log\'s, dated by its first event' : 'no session row says when its boot began'}`
+    + ' - whether it is that launch after its last line or a later launch that did not write this game.log cannot be told, so it cannot be placed in the launch game.log describes' };
 }
 
 // Merge earlier open items into a fresh entry (in place). Returns, per item,
@@ -4853,8 +4885,8 @@ export function voidItem(log, key, { note, fp, build = null, at = new Date().toI
 // installed is refused outright: what it captured is not this install's game.
 //
 // `client` is readClientLog's, and it speaks for the launch game.log
-// describes and no other (placeInLaunch): evidence whose window opens before
-// that launch began - or that cannot be placed in it, or that it places in a
+// describes and no other (placeInLaunch): evidence whose window lies outside
+// that launch - or that cannot be placed in it, or that it places in a
 // launch whose branch it does not name, or with no game.log at all (null) -
 // is of a branch nothing says. It is refused while the acceptance in force is
 // live, and under a preview it is recorded with no branch (`unplaced`: why;

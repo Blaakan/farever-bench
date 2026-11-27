@@ -23435,6 +23435,87 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: the launch game.log describes ends somewhere ------------------------
+// The bound had a start and no end: a window that opened a day after game.log
+// was last written was read as inside its launch and settled for a live
+// acceptance on that launch's branch. The client opens game.log by a name
+// relative to the folder it runs in, so a launch that did not write the
+// install's game.log leaves it describing an older one - and every later
+// capture, a test branch's too, was credited with that launch's branch. The
+// file's time is the launch's last line, not its end (the client writes none
+// as it exits): a window after it is placed by the boot it opened in.
+group('drift: a window that opens after game.log was last written lies in its launch only where its boot began by then - one in a later boot, or that no boot row places, is of no known branch, refused against a live acceptance and recorded with none under a preview');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-launchend-'));
+  try {
+    const END = Date.parse('2026-12-06T18:00:00.000Z');
+    const DAY = 86400000;
+    const gameLog = (name, lines) => {
+      const g = join(dir, name);
+      mkdirSync(g, { recursive: true });
+      writeFileSync(join(g, 'game.log'), lines.join('\r\n') + '\r\n');
+      utimesSync(join(g, 'game.log'), new Date(END), new Date(END));
+      return drift.readClientLog(g);
+    };
+    // A ten-minute launch on the public branch, last written at END; and one
+    // on the test branch, left behind by a launch that is long over.
+    const pub = gameLog('public', ['[GAME] 1.424    [Main] On Steam branch null', '[GAME] 75.04    [Network] Change realmId to: live-eu', '[GAME] 600      [Hero] doUseSkill: X']);
+    const ptr = gameLog('ptr', ['[GAME] 1.424    [Main] On Steam branch public-test-branch', '[GAME] 75.04    [Network] Change realmId to: beta-eu', '[GAME] 600      [Hero] doUseSkill: X']);
+    const fpOf = (steam, at) => ({ at, cdbSha: 'cdbP', bootSha: 'bootP', steam, sheets: { skill: { S1: 'r1' } }, core: { skill: { S1: 'c1' } }, scripts: { S1: 's1' }, citations: {} });
+    const pv = fpOf({ build: '26790459', branch: 'public-test-branch', verdict: 'preview', live: '26297974' }, '2026-12-01T00:00:00.000Z');
+    const lv = fpOf({ build: '26790459', branch: 'public', verdict: 'live', live: '26790459' }, '2026-12-05T00:00:00.000Z');
+    const buildPub = { cdbSha: 'cdbP', bootSha: 'bootP', steamBuild: '26790459', branch: 'public' };
+    const boot = { bytes: 1234, mtimeMs: 1795000000000 };
+    const line = { id: 'S1', status: 'BOTH', verdict: 'MATCH', liveHits: 40, liveMean: 100, modelMean: 100.4, bar: { id: 'S1', kind: 'mean', verdict: 'met', hits: 40, delta: 0.004, ci: [-0.003, 0.009] } };
+    // A probe's boot row, as captureEra keeps it in a verify --json; and the
+    // row a combat log opens with, which another tool's file dates by its
+    // first event and which names its build.
+    const bootRow = (ts) => ({ ts, probe: 'v10', bootBytes: 1234, bootMtimeMs: 1795000000000, bootUnreadable: false });
+    const combatRow = (ts) => ({ ts, probe: 'farever-combat-log', bootBytes: null, bootMtimeMs: null, bootUnreadable: true, build: 'b'.repeat(64), presses: 1 });
+    const verifyOf = (from, sessions) => ({ file: 'v.json', text: JSON.stringify({ captureEra: { onThisBuild: true, reason: 'recorded on this build', boot, from, to: from + 60000, ...(sessions ? { sessions } : {}) }, rows: [line] }) });
+    const ledger = (fp) => { const l = { acceptances: [], items: {}, rereads: [] }; drift.recordAcceptance(l, { work: [{ kind: 'script-changed', id: 'S1', needs: 'in-game', why: 'its script changed - a dummy session' }], fp, at: fp.at, build: buildPub }); return l; };
+    const settle = (l, fp, ev, client = pub) => { try { drift.settleItem(l, 'script-changed:S1', { note: 'a dummy session', evidence: ev, fp, build: buildPub, boot, client, accepted: fp.steam, at: '2026-12-08T00:00:00.000Z' }); return null; } catch (x) { return x.message; } };
+    const cases = {
+      // (a) a day later, no session row to say which launch.
+      bare: verifyOf(END + DAY),
+      // (b) a day later, in a boot that began a minute before it.
+      later: verifyOf(END + DAY, [bootRow(END + DAY - 60000)]),
+      // (c) a day later, its only row a combat log's.
+      combat: verifyOf(END + DAY, [combatRow(END + DAY)]),
+    };
+    const live = Object.fromEntries(Object.entries(cases).map(([k, ev]) => { const l = ledger(lv); const before = JSON.stringify(l); return [k, { r: settle(l, lv, ev), written: JSON.stringify(l) !== before }]; }));
+    ok('against a live acceptance a window a day after game.log was last written is refused, nothing written - with no boot row, or only a combat log\'s, it cannot be told which launch it is',
+      Object.values(live).every((x) => /acceptance in force is of the live build/.test(x.r ?? '') && !x.written)
+        && /opens 2026-12-07T18:00:00Z, after game\.log was last written \(2026-12-06T18:00:00Z\), and no session row says when its boot began - whether it is that launch after its last line or a later launch that did not write this game\.log cannot be told/.test(live.bare.r ?? '')
+        && /its only session row is a combat log's, dated by its first event/.test(live.combat.r ?? ''), JSON.stringify(live));
+    ok('...and one in a boot that began after that write is said to be of a later launch, one that did not write this game.log',
+      /opens 2026-12-07T18:00:00Z in a boot that began 2026-12-07T17:59:00Z, after game\.log was last written \(2026-12-06T18:00:00Z\) - it was recorded on a later launch, one that did not write this game\.log/.test(live.later.r ?? ''), live.later.r);
+    // Under the preview: on the record with no branch, and reopened live.
+    const recorded = Object.fromEntries(Object.entries(cases).map(([k, ev]) => { const l = ledger(pv); return [k, { r: settle(l, pv, ev), l }]; }));
+    ok('under a preview acceptance each is recorded with no branch, why, and what game.log said - never the branch of the launch it describes',
+      Object.values(recorded).every(({ r, l }) => r === null && l.items['script-changed:S1'].settled?.client?.branch === null && l.items['script-changed:S1'].settled.client.said === 'public'
+        && /after game\.log was last written/.test(l.items['script-changed:S1'].settled.client.unplaced ?? '') && drift.settledBranch(l.items['script-changed:S1'].settled) === null),
+      JSON.stringify(Object.fromEntries(Object.entries(recorded).map(([k, { r, l }]) => [k, r ?? l.items['script-changed:S1'].settled.client]))));
+    const reopened = Object.values(recorded).map(({ l }) => ({ read: drift.owedItems(l, lv).counts, sum: drift.recordAcceptance(l, { work: [], fp: lv, at: lv.at, build: buildPub }), l }));
+    ok('...read as open on a live install, and reopened by the live acceptance', reopened.every(({ read, sum, l }) => read.offBranch === 1 && read.open === 1
+      && !l.items['script-changed:S1'].settled && sum.reopened.length === 1 && sum.reopened[0].branch === null), JSON.stringify(reopened.map((x) => x.sum.reopened)));
+    // The control: the same launch's silent tail - a lone press two seconds
+    // after its last line, in the boot that began with it.
+    const tail = ledger(lv);
+    ok('a window after the last line, in a boot that began by then, is that launch: it settles for the live acceptance with its branch (the control)',
+      settle(tail, lv, verifyOf(END + 2000, [bootRow(END - 601000)])) === null && tail.items['script-changed:S1'].settled.client.branch === 'public' && !('unplaced' in tail.items['script-changed:S1'].settled.client),
+      JSON.stringify(tail.items['script-changed:S1'].settled ?? null));
+    // A test-branch game.log left behind, and a capture a day later: never
+    // "the client last ran on the test branch", which nothing here says.
+    const stale = settle(ledger(lv), lv, cases.later, ptr);
+    ok('a capture a day after a test-branch game.log was last written is not called that branch\'s: it is of a later launch, refused against the live acceptance as one game.log cannot place',
+      /game\.log cannot place on a branch: its window opens .* in a boot that began .* - it was recorded on a later launch/.test(stale ?? '') && /game\.log says public-test-branch of the launch it describes/.test(stale ?? '')
+        && !/the client last ran on/.test(stale ?? ''), stale);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: a server-only rule is owed per build, and the report says so --------
 // Every acceptance raises a server-only rule again unless it was settled on
 // that very build. Its premise is its function's shape and the boot, so a
