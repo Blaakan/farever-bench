@@ -9906,7 +9906,16 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // falls back to "whenever this skill goes off", which for a passive means
     // the model says so rather than inventing a rate.
     if (s?.script) {
-      const live = liveScript(s.script);
+      // A STATUS PICKED BY A TERNARY - `var status = <cond> ? Skill.A :
+      // Skill.B;` - is the swap below written in one line: B, and A where
+      // the condition holds. It is read as its two-statement spelling (`var
+      // status = Skill.B; if (<cond>) status = Skill.A;`), the condition
+      // through the guard and the roll as there (`swap`). Not read, Mystic
+      // Empowerment's status went to nobody and the rune was blamed.
+      const live = liveScript(s.script).replace(
+        /\b(var|final)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]+?)\s*\?(?!\.)\s*Skill\.([A-Za-z0-9_]+)\s*:\s*Skill\.([A-Za-z0-9_]+)\s*;/g,
+        (whole, decl, name, cond, a, b) => `${decl} ${name} = Skill.${b}; if (${cond}) ${name} = Skill.${a};`,
+      );
       const alias = new Map();
       SKILL_ALIAS.lastIndex = 0;
       for (let m; (m = SKILL_ALIAS.exec(live));) alias.set(m[1], m[2]);

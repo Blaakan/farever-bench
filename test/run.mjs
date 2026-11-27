@@ -29848,6 +29848,50 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- a status picked by a ternary is the same swap -----------------------------------
+// `var status = <rune> && checkProba(0.5) ? <twin> : <status>;` is Mystic
+// Empowerment's swap written in one line. The alias reader took no ternary,
+// so the status went to nobody - no entry, nothing refused - and the only
+// line a build with the rune got said the rune "declares only a description".
+group('a status picked by a ternary is read as the swap it writes, under every rune: Mystic Empowerment');
+if (on) try {
+  const ID = 'Mage_MysticEmpowerment', TWIN = 'Mage_MysticEmpowerment_Status_Physical';
+  const BLOCK = /var status = Skill\.Mage_MysticEmpowerment_Status;\s*if \(hasMastery\(Mastery\.Mage_MysticEmpowerment_M2\)\) \{\s*if \(checkProba\(0\.5\)\)\s*status = Skill\.Mage_MysticEmpowerment_Status_Physical;\s*\}/;
+  const ref = createEngine({ quiet: true });
+  const runes = (ref.cdb.byId('skill').get(ID)?.mastery ?? []).map((m) => m.id);
+  const e = createEngine({ quiet: true });
+  const row = e.cdb.byId('skill').get(ID);
+  const before = row.script;
+  row.script = before.replace(BLOCK, `var status = hasMastery(Mastery.Mage_MysticEmpowerment_M2) && checkProba(0.5) ? Skill.${TWIN} : Skill.Mage_MysticEmpowerment_Status;`);
+  ok('(the fixture wrote the swap as a ternary)', row.script !== before && /\? Skill\./.test(row.script));
+  const seen = (x, rune) => {
+    const st = x.plan.statusesOf(ID, { rank: 3, runes: new Set(rune ? [rune] : []) });
+    const mine = (k) => (st[k] ?? []).filter((a) => a.status.startsWith(`${ID}_Status`));
+    return JSON.stringify({
+      swap: (st.applied ?? []).filter((a) => a.status.startsWith(`${ID}_Status`)).map((a) => [a.status, a.site?.swap ?? null]),
+      self: mine('self').map((a) => [a.status, (a.affixes ?? []).map((f) => [f.target?.attribute, f.val])]),
+      unreadable: mine('unreadable').map((u) => u.why),
+    });
+  };
+  for (const rune of [null, ...runes]) {
+    ok(`the ternary reads as on the row, with ${rune ?? 'no rune'}: the status, the swap and the blend worn`, seen(e, rune) === seen(ref, rune),
+      `${seen(e, rune)} against ${seen(ref, rune)}`);
+  }
+  const mage = (x, rune) => {
+    const l = emptyLoadout(x.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    x.plan.pruneSelection(l);
+    const pool = l.skills['class/ClassSkill'] ?? [];
+    l.skills['class/ClassSkill'] = [ID, ...pool.filter((y) => y !== ID)].slice(0, Math.max(1, pool.length));
+    if (rune) l.runes = { [ID]: rune };
+    return l;
+  };
+  const rune2 = `${ID}_M2`;
+  const a = ref.evaluate(mage(ref, rune2), { target: ref.combat.foe('boss', 25), rank: 3 }).throughput.dps;
+  const b = e.evaluate(mage(e, rune2), { target: e.combat.foe('boss', 25), rank: 3 }).throughput.dps;
+  ok('...and a Mage with the rune prices the same fight', Math.abs(a - b) < 1e-9, `${a} / ${b}`);
+} catch (e) { crashed(e); }
+
 // --- a passive whose whole script works on one other skill ------------------------
 // Zeal banks a stack per attack and, at the cap, has the finisher reset Zealous
 // Spins's cooldown and raise its damage. The default Warrior search slots it
