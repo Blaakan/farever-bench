@@ -3,7 +3,7 @@
 // hook-coverage.mjs - how much of the damage the game actually dealt flows
 // through skill scripts the bench does not execute.
 //
-//   node tools/hook-coverage.mjs [--source <name>] [--since <ms>] [--top <n>] [--capture <file>]
+//   node tools/hook-coverage.mjs [--source <name>] [--since <ms>] [--top <n>] [--capture <file>] [--all]
 //
 // Close to half of the game's skill rows carry a `script` column of live Haxe
 // (427 of 962 in August 2026, 508 of 1098 after the October patch), and
@@ -41,13 +41,21 @@
 // And it says which BUILD the rows it weighed were recorded on, off the
 // capture's own session rows, the way `bench verify` does: the scripts are
 // this install's, so rows of another build are weighed against scripts that
-// may not be the ones that dealt them.
+// may not be the ones that dealt them. By default it weighs only the rows
+// recorded on the INSTALLED hlboot.dat - the sessions counted back from the
+// last that name it (drift.mjs bootRun; one whose probe could not read
+// hlboot.dat, or whose row names none by size and time, cannot be told, and
+// is weighed with them, and said, when a session on this boot lies before
+// it) - and with none it says so and exits
+// 1, never falling back to another build's rows on its own. --all weighs the
+// whole log, --capture <file> the file named, and a log written before
+// session rows existed is weighed whole; the first lines say which.
 // ---------------------------------------------------------------------------
 
 import { fileURLToPath } from 'node:url';
 import { loadCdb } from '../src/cdb.mjs';
-import { scriptReaders } from '../src/drift.mjs';
-import { aggregate, resolveCapture, describeMissingCapture, captureEra, bootFacts } from '../src/capture.mjs';
+import { scriptReaders, bootRun, bootRunWords } from '../src/drift.mjs';
+import { aggregate, resolveCapture, describeMissingCapture, describeOtherCaptures, captureEra, bootFacts } from '../src/capture.mjs';
 import { requireGame } from '../src/lib/game.mjs';
 
 const argv = process.argv.slice(2);
@@ -66,8 +74,29 @@ if (!resolved.exists) {
 }
 const capture = resolved.path;
 const source = opt('source');
-const since = opt('since') ? Number(opt('since')) : null;
+const asked = opt('since') ? Number(opt('since')) : null;
 const top = Number(opt('top', '15'));
+
+// Which rows: this boot's run of sessions, unless --all or a file named.
+const boot = bootFacts(game);
+const whole = argv.includes('--all') || !resolved.defaulted;
+const run = whole ? null : bootRun(capture, boot);
+let from = null;
+let rowsRead = whole ? `the whole log (${argv.includes('--all') ? '--all' : 'the file named'})` : null;
+if (!whole) {
+  // (A session whose probe could not read hlboot.dat cannot be told, and is
+  // said so - drift.mjs bootRun / bootRunWords.)
+  const words = bootRunWords(run, boot, capture, { verb: 'weighed' });
+  if (words.refused) {
+    console.error(words.refused);
+    console.error(describeOtherCaptures(resolved));
+    process.exit(1);
+  }
+  rowsRead = words.read;
+  if (run?.run) from = run.run.firstTs;
+}
+// A --since of the caller's own narrows it further, never wider.
+const since = from != null && asked != null ? Math.max(from, asked) : from ?? asked;
 
 const cdb = loadCdb({ game, quiet: true });
 
@@ -122,9 +151,10 @@ const pc = (x) => (total ? `${((100 * x) / total).toFixed(1)}%` : '-');
 
 // Which build the rows that matched were recorded on, dated by those rows - a
 // combat log's by the hlboot.dat hash its header names, held to this one's.
-const era = captureEra({ sessionRows: agg.sessionRows, from: agg.firstTs, to: agg.lastTs, boot: bootFacts(game), bootSha: cdb.meta.bootSha });
+const era = captureEra({ sessionRows: agg.sessionRows, from: agg.firstTs, to: agg.lastTs, boot, bootSha: cdb.meta.bootSha });
 
 console.log(`${capture}`);
+console.log(`read: ${rowsRead}`);
 if (era.onThisBuild === true) console.log(`capture: ${era.reason}`);
 else {
   console.log(`${era.onThisBuild === false ? 'this capture is not this build\'s' : 'this capture cannot be placed on a build'} - ${era.reason}.`);

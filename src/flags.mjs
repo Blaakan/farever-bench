@@ -35,7 +35,9 @@ export const FLAGS = {
   import: one, check: one,
   // `bench submit`, and no other command: a fight packed for the project
   // (src/submit.mjs), saved, sent - an incomplete one only with --incomplete
-  // - sent again as itself, or its deletion asked for
+  // - sent again as itself, or its deletion asked for. Save --note, which
+  // `bench update` reads too (bin/bench.mjs ALSO_READ): the note a --reread,
+  // --settle or --reviewed is recorded with
   log: one, summary: one, note: one, 'keep-name': one, zip: one, send: one, incomplete: one, receipt: one, delete: one,
   // the build
   pin: many, 'no-augment': many, skills: many, rune: many, talent: many, 'talent-points': one,
@@ -65,6 +67,7 @@ export const FLAGS = {
   // update
   'with-unread-citations': one,
   accept: one, 'with-stale-citations': one, reanchor: one, write: one, only: one, against: one, row: one,
+  preview: one, reread: many, settle: many, evidence: one, void: one, reviewed: many,
   // ui
   open: one, port: one, host: one,
 };

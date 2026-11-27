@@ -74,18 +74,33 @@
 //                 note.
 //
 // The fingerprint only updates on --accept, so the drift report is stable and
-// repeatable while the work it names is being done.
+// repeatable while the work it names is being done. And --accept is gated on
+// more than the citations: it takes the build Steam lists as live (a preview
+// only with --preview, recorded as one and never released), and a cited
+// function whose body changed only on a re-read recorded for the body it has
+// now. What it leaves open is not lost with the old fingerprint:
+//
+//   LEDGER        model/worklog.json, committed. The builds accepted, every
+//                 work item an acceptance left open - and every server-only
+//                 rule the build cites - keyed by the fingerprint entries it
+//                 was raised on, what settled each, and the re-reads of
+//                 changed formulas. Every report reads it back.
 // ---------------------------------------------------------------------------
 
 import { createHash } from 'node:crypto';
 import {
   readFileSync, readdirSync, existsSync, statSync, writeFileSync, mkdirSync,
-  openSync, readSync, closeSync, fstatSync,
+  openSync, readSync, closeSync, fstatSync, renameSync, rmSync,
 } from 'node:fs';
 import { join, basename, dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { COMBAT_CATEGORIES } from './catalog.mjs';
 import { prefabRecord, releaseStatusOpens, buildSources, heroicLinks, PREFAB_RECIPE } from './sources.mjs';
+// Which build an install is, and from which branch (installIdentity).
+import { resolve } from 'node:path';
+import { steamState } from './lib/steam.mjs';
+// Which install the release gate may speak of (knownInstallDir).
+import { isGameDir } from './lib/game.mjs';
 
 // Every top-level sheet the bench reads anywhere - the model in src/, the
 // commands in bin/ and tools/, and the UI server in ui/. A sheet not listed
@@ -356,7 +371,8 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
   const prefabs = prefabRecord(cdb);
   if (prefabs) out.prefabs = prefabs;
   if (code && srcDir) {
-    out.citations = resolveCitations(code, srcDir, { known, deferred: prev?.staleCitations ?? null }).resolved;
+    const cited = resolveCitations(code, srcDir, { known, deferred: prev?.staleCitations ?? null });
+    out.citations = cited.resolved;
     // A STUB carries its annotation forward: when this tool first saw the
     // body gone, and the last accepted build that still recorded one. That
     // record is what lets --accept pass with a citation nobody can re-read,
@@ -373,9 +389,29 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
         bodyLast: bodyOps !== undefined ? { at: prev?.at ?? null, ops: bodyOps } : null,
       };
     }
-    out.code = classesOf(code, out.citations);
+    out.code = classesOf(code, modelCitations(out.citations, cited.report));
   }
   return out;
+}
+
+// THE CITATIONS THE MODEL STANDS ON, for classesOf: every one but the
+// patch-day pipeline's own reading of the client's machinery - how game.log's
+// branch and realm lines are written (readClientLog, CLIENT_LOG_CITES) - the
+// provenance of a reading, not a formula. Counted, they made $Main,
+// lib.$Network and steam.$Api classes the model cites and put the lib and
+// steam packages in the record, so every change to their method sets would
+// have come back as a code-class-changed model item. They are still
+// citations: the gate resolves them, and the fingerprint records them. Left
+// out by name, and only where src/drift.mjs alone cites them - never by the
+// file they sit in: other work cites in this file too (a talent rule, an
+// acquisition reader), and a citation it adds is the model's like any other,
+// as is one of these that the model cites elsewhere.
+const PIPELINE_SOURCE = 'src/drift.mjs';
+export function modelCitations(resolved, report) {
+  const provenance = new Set(CLIENT_LOG_CITES);
+  const own = new Set((report ?? []).filter((c) => provenance.has(c.name) && Array.isArray(c.in) && c.in.length && c.in.every((f) => f === PIPELINE_SOURCE))
+    .map((c) => `${c.name}@${c.cached}`));
+  return Object.fromEntries(Object.entries(resolved ?? {}).filter(([k]) => !own.has(k)));
 }
 
 // The stored side of a diff taken --against an older copy of the data. Such a
@@ -1332,6 +1368,20 @@ export function staleCitations(report) {
 //               goes into the fingerprint so the deferral stays visible:
 //               every later `bench update` reads it back (deferredCitations)
 //               and says which of them are still owed.
+//   the build   (`install`, installIdentity's answer) only Steam's `live` is
+//               the live update; any other verdict blocks unless --preview,
+//               and is then recorded as what it is (`recorded`) - see
+//               branchVerdict. Left out (undefined), the branch is not
+//               judged: the command always passes it.
+//   moved       what changed in the install while the report was made
+//               (installMoved): a report made while Steam rewrites the folder
+//               describes no build, and nothing passes that.
+//   bodies      the cited functions whose body CHANGED (changedBodies), and
+//   rereads     the re-reads the ledger records: a changed body with no
+//               re-read recorded for the shape it has now blocks, with no
+//               flag to defer it - the acceptance writes the new shape over
+//               the old, and that write is the end of the only record that
+//               the formula changed. Left out, bodies are not judged.
 //   never recorded (`neverRecorded`, neverRecordedBodies: one entry per
 //               function) a cited body the table holds none of, on another
 //               build than the table's: nothing on the record says which body
@@ -1349,22 +1399,35 @@ export function staleCitations(report) {
 //               its sentence. A body that CHANGED is never deferred by it:
 //               there the acceptance writes the new shape over the old, and
 //               with it goes the only sign that the formula changed.
+//               A re-read on the record (`rereads`, the ledger's) for the
+//               body a never-recorded function has now settles it as well:
+//               bench update --reread records one, as for a changed body.
 // Every reason that holds past the first three is given, joined, so one run
 // says all of what is left to do.
-export function acceptGate({ report = [], codeError = null, against = false, withStale = false, levels = null, neverRecorded = [], withUnread = false } = {}) {
+export function acceptGate({ report = [], codeError = null, against = false, withStale = false, levels = null, neverRecorded = [], withUnread = false, install = undefined, preview = false, moved = [], bodies = undefined, rereads = [] } = {}) {
   if (against) return { ok: false, stale: [], reason: '--accept cannot be combined with --against: the diff shown is against another copy of the data, not against the fingerprint being replaced' };
   if (codeError) return { ok: false, stale: [], reason: `the bytecode is unreadable (${codeError}), so the citation table cannot be recorded - fix the reader first` };
   if (levels?.was?.read && levels.now && !levels.now.read) {
     return { ok: false, stale: [], reason: `this install's level files cannot be read (${levels.now.why ?? 'no reason given'}) and the accepted build's were: accepting would replace their record with none, and what moved in them would never be listed - fix the reader first` };
   }
   const reasons = [];
-  const fns = (neverRecorded ?? []).map((b) => b.qualified);
+  if (moved?.length) reasons.push(`the install moved while this report was made (${moved.join(', ')}) - Steam is at work on it; run again once it is done`);
+  const branch = install === undefined ? null : branchVerdict(install, { preview });
+  if (branch && !branch.ok) reasons.push(branch.reason);
+  const unsettled = (neverRecorded ?? []).filter((b) => !rereadOf(rereads, b));
+  const fns = unsettled.map((b) => b.qualified);
   if (fns.length && !withUnread) {
-    const n = neverRecorded.reduce((s, b) => s + (b.keys?.length || 1), 0);
+    const n = unsettled.reduce((s, b) => s + (b.keys?.length || 1), 0);
     reasons.push(`${n} citation${n > 1 ? 's were' : ' was'} never recorded by an --accept, on another build than the one the table was recorded on `
       + `(${fns.length} function${fns.length > 1 ? 's' : ''}: ${fns.slice(0, 6).join(', ')}${fns.length > 6 ? ', ...' : ''}): the table holds no body for ${n > 1 ? 'them' : 'it'}, so nothing on the record says which body ${n > 1 ? 'each sentence was' : 'the sentence was'} read against - `
       + `\`bench update\` lists ${n > 1 ? 'them' : 'it'} as UNREAD; --with-unread-citations takes ${n > 1 ? 'them' : 'it'} in as ${n > 1 ? 'they are' : 'it is'}, on the record: the fingerprint lists ${n > 1 ? 'them' : 'it'}, and every later \`bench update\` names ${n > 1 ? 'each' : 'it'} as owed a re-read `
-      + '(--with-stale-citations does not defer them)');
+      + '(--with-stale-citations does not defer them); or read each and record it: bench update --reread <function> --note "<what was read, and the verdict>"');
+  }
+  const unread = (bodies ?? []).filter((b) => !rereadOf(rereads, b));
+  if (unread.length) {
+    reasons.push(`${unread.length} changed formula${unread.length > 1 ? 's have' : ' has'} no re-read on the record for the body ${unread.length > 1 ? 'they have' : 'it has'} now `
+      + `(${unread.slice(0, 6).map((b) => b.qualified).join(', ')}${unread.length > 6 ? ', ...' : ''}) - read each and record it: `
+      + 'bench update --reread <function> --note "<what was read, and the verdict>"');
   }
   const stale = staleCitations(report);
   if (stale.length && !withStale) {
@@ -1376,8 +1439,10 @@ export function acceptGate({ report = [], codeError = null, against = false, wit
       + 'or pass --with-stale-citations to accept anyway and have the list recorded in the fingerprint');
   }
   const facts = fns.length ? { neverRecorded: fns } : {};
-  if (reasons.length) return { ok: false, stale, reason: reasons.join('; and '), ...facts };
-  return { ok: true, stale, ...facts };
+  const verdict = branch ? { recorded: branch.ok ? branch.recorded : null, note: branch.note ?? null, ...(branch.ok && branch.basis ? { basis: branch.basis } : {}) } : {};
+  const bodyFacts = bodies === undefined ? {} : { unread: unread.map((b) => b.qualified) };
+  if (reasons.length) return { ok: false, stale, reason: reasons.join('; and '), ...verdict, ...bodyFacts, ...facts };
+  return { ok: true, stale, ...verdict, ...bodyFacts, ...facts };
 }
 
 // The citations never recorded: written after the last --accept, so the
@@ -1569,6 +1634,15 @@ export function fingerprintGaps(stored, current, { report = null, code = null, r
   // recorded by another recipe than this code writes (sources.mjs
   // PREFAB_RECIPE) - not the same kind of record, so nothing to diff against.
   if (current?.prefabs?.read && (!stored?.prefabs?.read || recipeOf(stored.prefabs) !== recipeOf(current.prefabs))) gaps.push('prefabs');
+  // Which Steam build and branch it is: never recorded, recorded as another
+  // build or branch, or recorded as not live and live now - the same hashes
+  // on the public branch after the preview that carried them went live are a
+  // live build, and only an --accept says so. A live acceptance that reads
+  // behind or unknown now is no gap: Steam listing a newer build, or its
+  // cache unreadable for a moment, is no new fact about THIS build, and
+  // recording it so would need --preview and bar the release.
+  const s = stored?.steam, c = current?.steam;
+  if (c && (!s || s.build !== c.build || s.branch !== c.branch || (s.verdict !== 'live' && c.verdict === 'live'))) gaps.push('steam');
   const strip = (t) => JSON.stringify(Object.fromEntries(Object.entries(t ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
   if (current?.citations && strip(stored?.citations) !== strip(current.citations)) gaps.push('citations');
   if (report && deferredCitations(stored, report).some((d) => !d.open)) gaps.push('staleCitations');
@@ -3188,14 +3262,19 @@ export function sessionRows(path, { cap = 256 * 1024 * 1024, chunk = 1 << 20 } =
   } finally { closeSync(fd); }
 }
 
+// A session row's own facts. `keys`: the names of what it carries (never the
+// values), so a row in a shape this reader does not know can be said to carry
+// them. A size or a time that is not a number is not one.
 function parseSession(line) {
   const fields = line.split(',');
-  const out = { ts: Number(fields[0]) || null, probe: null, bootBytes: null, bootMtimeMs: null, bootUnreadable: false };
+  const out = { ts: Number(fields[0]) || null, probe: null, bootBytes: null, bootMtimeMs: null, bootUnreadable: false, keys: [] };
+  const num = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
   for (const kv of String(fields[fields.length - 1] ?? '').split(';')) {
     const [k, v] = kv.split('=');
+    if (k && !out.keys.includes(k)) out.keys.push(k);
     if (k === 'probe') out.probe = Number(String(v).replace(/^v/, '')) || null;
-    else if (k === 'boot_bytes') out.bootBytes = Number(v);
-    else if (k === 'boot_mtime_ms') out.bootMtimeMs = Number(v);
+    else if (k === 'boot_bytes') out.bootBytes = num(v);
+    else if (k === 'boot_mtime_ms') out.bootMtimeMs = num(v);
     else if (k === 'boot' && v === 'unreadable') out.bootUnreadable = true;
   }
   return out;
@@ -3227,6 +3306,106 @@ function countRows(path, from, to = Infinity) {
   } finally { closeSync(fd); }
 }
 
+// Does a session row name THIS hlboot.dat: the same size, and the same
+// modification time to the second (the probe reads it in whole seconds).
+const sessionNamesBoot = (x, boot) => !!boot && x.bootBytes === boot.bytes && x.bootMtimeMs != null && Math.abs(x.bootMtimeMs - boot.mtimeMs) < 2000;
+
+// ...or one whose build cannot be told: its probe could not read hlboot.dat
+// (`boot=unreadable`), or it carries no size and time to name one by - a probe
+// that names its boot some other way, a shape this reader has not seen. It is
+// no other build. A size that is not this file's is another file, time or no.
+const sessionUntold = (x, boot) => !sessionNamesBoot(x, boot) && (x.bootUnreadable
+  || ((x.bootBytes == null || x.bootMtimeMs == null) && !(x.bootBytes != null && boot && x.bootBytes !== boot.bytes)));
+
+// Why the build of such rows cannot be told, as the verb phrase that follows
+// "the last row" or a count of them - with what a row in an unseen shape
+// carries (its probe version and the names of its keys).
+function untoldWords(rows) {
+  const unread = rows.filter((x) => x.bootUnreadable);
+  const bare = rows.filter((x) => !x.bootUnreadable);
+  const carries = `probe ${[...new Set(bare.map((x) => (x.probe ? `v${x.probe}` : 'of no version')))].join(', ')}; ${bare.length > 1 ? 'they carry' : 'it carries'} ${[...new Set(bare.flatMap((x) => x.keys ?? []))].join(', ') || 'nothing this reader can name'}`;
+  const many = rows.length > 1;
+  if (!bare.length) return `${many ? 'say' : 'says'} the probe could not read hlboot.dat`;
+  if (!unread.length) return `${many ? 'name' : 'names'} no hlboot.dat by size and time (${carries})`;
+  return `cannot be tied to a build - ${unread.length} ${unread.length > 1 ? 'say' : 'says'} the probe could not read hlboot.dat, ${bare.length} ${bare.length > 1 ? 'name' : 'names'} none by size and time (${carries})`;
+}
+
+// The rows of a log that were recorded on the installed boot, for a tool that
+// reads a log from where they start: the unbroken run of sessions, counted
+// back from the last, whose row names this hlboot.dat (sessionNamesBoot) - the
+// byte offset and timestamp of the run's first session row, how many sessions
+// it holds, and whether the walk stopped at its cap with every row so far a
+// match. A build is recorded over many launches, so the LAST session alone is
+// the wrong window; and a session that names another file ends the run,
+// whatever lies before it. A session whose build cannot be told
+// (sessionUntold: its probe could not read hlboot.dat, `boot=unreadable`, or
+// the row carries no size and time - a probe that names its boot another
+// way) names no file, as captureEra says of the first, and it neither joins
+// the run as this build's nor ends it as another's - it is read with the run
+// when a session on this boot lies before it (`unsure` counts those, and
+// `unsureRows` are their facts, for the tool to say), and not read when none
+// does. Null when there is no such file. `{ sessionRows: false }` for a log
+// with none (probe v9 or older: only dates can place it); `run: null` when no
+// session back from the last names this hlboot.dat before one names another,
+// with the last row as `last`, the rows from the last whose build cannot be
+// told as `untold` (how many could not read one: `unreadable`).
+export function bootRun(path, boot) {
+  const all = sessionRows(path);
+  if (!all) return null;
+  if (!all.sessions.length) return { sessionRows: false, capped: !!all.capped, size: all.size };
+  const run = [];
+  let pending = [];
+  for (const x of all.sessions) {
+    if (sessionNamesBoot(x, boot)) { run.push(...pending, x); pending = []; continue; }
+    if (sessionUntold(x, boot)) { pending.push(x); continue; }
+    break;
+  }
+  const walkedAll = run.length + pending.length === all.sessions.length;
+  const facts = (x) => ({ probe: x.probe, keys: x.keys ?? [], bootUnreadable: !!x.bootUnreadable });
+  if (!run.length) {
+    return { sessionRows: true, run: null, last: all.sessions[0], untold: pending.map(facts), unreadable: pending.filter((x) => x.bootUnreadable).length, size: all.size };
+  }
+  const first = run[run.length - 1];
+  const unsure = run.filter((x) => sessionUntold(x, boot));
+  return {
+    sessionRows: true, last: all.sessions[0], size: all.size,
+    run: { sessions: run.length, unsure: unsure.length, unsureRows: unsure.map(facts), offset: first.offset, firstTs: first.ts, capped: walkedAll && !!all.capped },
+  };
+}
+
+// What a tool says of bootRun's answer: the line it prints as `read:`, or the
+// refusal it exits 1 with. `verb` is the tool's own word ('read', 'weighed').
+export function bootRunWords(run, boot, capture, { verb = 'read' } = {}) {
+  const whole = { read: 'reads', weighed: 'weighs' }[verb] ?? verb;
+  if (run?.sessionRows === false) return { read: `the whole log: it has no session row (probe v9 or older), so only dates can place its rows` };
+  if (!run?.run) {
+    const last = run?.last;
+    // The rows from the last whose build cannot be told (a result from
+    // before bootRun listed them: the last row alone).
+    const untold = run?.untold ?? (last && sessionUntold(last, boot) ? [last] : []);
+    const installed = boot ? `${boot.bytes} bytes` : 'unreadable';
+    let says;
+    if (!last) says = 'it holds no session row this tool can read';
+    else if (untold.length) {
+      const n = untold.length;
+      says = `its last ${n > 1 ? `${n} session rows` : 'session row'} ${untoldWords(untold)}, so which build ${n > 1 ? 'their' : 'its'} rows are of cannot be told - and no session row before ${n > 1 ? 'them' : 'it'} names the installed one (${installed})`;
+    } else {
+      says = `its last session row names another hlboot.dat (${last.bootBytes} bytes, ${last.bootMtimeMs != null ? new Date(last.bootMtimeMs).toISOString().slice(0, 10) : 'no date given'}) and the installed one is ${installed}`;
+    }
+    return {
+      refused: `no rows recorded on this build in ${capture}: ${says}.\nNothing that cannot be tied to this build is ${verb} on its own: --all ${whole} the whole log, --capture <file> ${verb === 'read' ? 'reads ' : ''}one named.`,
+    };
+  }
+  const r = run.run;
+  const capped = r.capped ? ' (in the last 256 MB: there may be more before)' : '';
+  if (!r.unsure) return { read: `the ${r.sessions} session${r.sessions === 1 ? '' : 's'} recorded on this hlboot.dat${capped} - --all ${whole} the whole log` };
+  const why = untoldWords(r.unsureRows ?? Array.from({ length: r.unsure }, () => ({ bootUnreadable: true })));
+  return {
+    read: `the ${r.sessions} sessions back to the first that names this hlboot.dat: ${r.sessions - r.unsure} name it, ${r.unsure} ${why}`
+      + ` (which build ${r.unsure === 1 ? 'its' : 'their'} rows are of cannot be told)${capped} - --all ${whole} the whole log`,
+  };
+}
+
 // One probe log against the boot it sits beside: is there a session row, was
 // it written against THIS hlboot.dat, and is there anything after it.
 function logEra(path, boot) {
@@ -3238,11 +3417,13 @@ function logEra(path, boot) {
   if (!s) { out.session = null; out.scanCapped = !!all?.capped; return out; }
   const isSameBytes = (x) => !!boot && x.bootBytes === boot.bytes;
   // The probe reads the file's mtime in whole seconds.
-  const matches = (x) => isSameBytes(x) && x.bootMtimeMs != null && Math.abs(x.bootMtimeMs - boot.mtimeMs) < 2000;
+  const matches = (x) => sessionNamesBoot(x, boot);
   // The LAST session, and what follows its row - `rows` and `inflict` are its
   // own, as they always were.
   out.session = {
     ts: s.ts, probe: s.probe, bootBytes: s.bootBytes, bootMtimeMs: s.bootMtimeMs, bootUnreadable: s.bootUnreadable,
+    // A row whose build cannot be told (sessionUntold), and what it carries.
+    untold: sessionUntold(s, boot), keys: s.keys ?? [],
     sameBytes: isSameBytes(s), matchesBoot: matches(s), offset: s.offset, ...countRows(path, s.next),
   };
   // EVERY SESSION RECORDED ON THIS BOOT: walked back from the last row for as
@@ -3289,6 +3470,98 @@ function parseLoaderLog(text) {
   return out;
 }
 
+// The names a Windows DLL exports, and when it was linked: its PE export
+// directory, and the COFF header's TimeDateStamp. Throws on a file that is not
+// a PE image - nothing is guessed past.
+export function peExports(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 64 || buf[0] !== 0x4d || buf[1] !== 0x5a) throw new Error('not a PE image (no MZ header)');
+  const pe = buf.readUInt32LE(0x3c);
+  if (pe + 24 > buf.length || buf.toString('latin1', pe, pe + 4) !== 'PE\0\0') throw new Error('not a PE image (no PE signature)');
+  const sections = buf.readUInt16LE(pe + 6);
+  const linked = buf.readUInt32LE(pe + 8);
+  const optSize = buf.readUInt16LE(pe + 20);
+  const opt = pe + 24;
+  const magic = buf.readUInt16LE(opt);
+  if (magic !== 0x10b && magic !== 0x20b) throw new Error(`not a PE image (optional header magic 0x${magic.toString(16)})`);
+  const dir = opt + (magic === 0x20b ? 112 : 96);
+  const exportRva = buf.readUInt32LE(dir);
+  const secs = [];
+  for (let i = 0; i < sections; i++) {
+    const s = opt + optSize + i * 40;
+    if (s + 40 > buf.length) throw new Error('the section table runs past the end of the file');
+    secs.push({ va: buf.readUInt32LE(s + 12), size: Math.max(buf.readUInt32LE(s + 8), buf.readUInt32LE(s + 16)), raw: buf.readUInt32LE(s + 20) });
+  }
+  const at = (rva) => {
+    const s = secs.find((x) => rva >= x.va && rva < x.va + x.size);
+    const o = s ? rva - s.va + s.raw : -1;
+    if (o < 0 || o >= buf.length) throw new Error(`an export points outside the file (rva 0x${rva.toString(16)})`);
+    return o;
+  };
+  const names = [];
+  if (exportRva) {
+    const e = at(exportRva);
+    const count = buf.readUInt32LE(e + 24);
+    const table = at(buf.readUInt32LE(e + 32));
+    for (let i = 0; i < count; i++) {
+      const p = at(buf.readUInt32LE(table + 4 * i));
+      const end = buf.indexOf(0, p);
+      names.push(buf.toString('latin1', p, end < 0 ? buf.length : end));
+    }
+  }
+  return { linked: linked ? new Date(linked * 1000).toISOString() : null, names };
+}
+
+// The natives a boot requires of "std" - the library hlx-boot stands in for.
+// A "?std" native is optional and may be missing; a "std" one may not, and the
+// VM looks each up as hlp_<name> in whatever answers for "std".
+export function requiredStd(code) {
+  return [...new Set((code?.natives ?? []).filter((n) => n.lib === 'std').map((n) => n.name))].sort();
+}
+
+// hlx-boot as it lies in the install: the DLL the game loads in place of its
+// std library (libhl64.dll), or - when that is gone - the newest copy renamed
+// aside beside it, judged by what it EXPORTS against what this boot requires.
+// A name is a convention and the date of a parked copy is a fact, but only the
+// export table says whether the VM can boot with it: on 2026-11-18 a DLL
+// built for the October boot stopped the game before the loader ran, lacking
+// ten std natives the new boot required (date_new2, sys_stat2 and eight
+// more), and the bench said only "not installed".
+function bootDllOf(gameDir, std) {
+  let names = [];
+  try { names = readdirSync(gameDir); } catch { return { dll: null, parked: [] }; }
+  const stat = (f) => { try { return statSync(join(gameDir, f)); } catch { return null; } };
+  const parked = names.filter((f) => /^libhl64\.dll.+/i.test(f) && stat(f)?.isFile())
+    .map((f) => ({ file: f, mtime: stat(f).mtime.toISOString() })).sort((a, b) => (a.mtime < b.mtime ? 1 : a.mtime > b.mtime ? -1 : 0));
+  const live = names.find((f) => f.toLowerCase() === 'libhl64.dll');
+  const file = live ?? parked[0]?.file ?? null;
+  if (!file) return { dll: null, parked };
+  // `judged`: the boot's natives were given, so what it lacks is said.
+  const dll = { file, installed: !!live, mtime: stat(file)?.mtime?.toISOString() ?? null, judged: Array.isArray(std) };
+  try {
+    const ex = peExports(readFileSync(join(gameDir, file)));
+    dll.linked = ex.linked;
+    dll.exports = ex.names.length;
+    if (Array.isArray(std)) {
+      const have = new Set(ex.names);
+      dll.missingStd = std.filter((n) => !have.has(`hlp_${n}`));
+    }
+  } catch (e) {
+    dll.unreadable = e.message;
+  }
+  return { dll, parked };
+}
+
+// Whether the in-game half can capture anything on this build, as one
+// sentence, or null when nothing in the install says it cannot: hlx-boot
+// missing, or present and lacking natives this boot requires.
+export function captureBlocked(chain) {
+  if (!chain?.present) return null;
+  const d = chain.bootDll;
+  if (d?.missingStd?.length) return `hlx-boot (${d.file}) lacks ${d.missingStd.length} std native${d.missingStd.length === 1 ? '' : 's'} this boot requires, so the game cannot start with it`;
+  if (!chain.loaderDll) return d ? `hlx-boot is not installed - renamed aside as ${d.file}` : 'hlx-boot is not installed (no libhl64.dll)';
+  return null;
+}
+
 // The in-game half of the pipeline lives in the install's hlx/ folder: a
 // loader DLL and its bytecode, a probe mod, and the logs they write. Whether
 // that chain WORKS on this build is not something a version byte can say -
@@ -3297,7 +3570,9 @@ function parseLoaderLog(text) {
 // refused for an unrelated reason. So this reads the evidence instead: what
 // the loader logged about its last launch, and what each probe log says about
 // the boot its last rows were recorded against. This looks, and says.
-export function captureChain(gameDir, bootVersion = null, { functions = null } = {}) {
+//
+// `std` is requiredStd(code): with it, hlx-boot is judged by its exports.
+export function captureChain(gameDir, bootVersion = null, { functions = null, std = null } = {}) {
   const hlx = join(gameDir, 'hlx');
   if (!existsSync(hlx)) return { present: false };
   const versionOf = (p) => {
@@ -3346,12 +3621,16 @@ export function captureChain(gameDir, bootVersion = null, { functions = null } =
   // row and nothing else is not "nothing captured on this build" over a log
   // whose earlier sessions on the same boot hold ninety thousand hits.
   const onThisBoot = (era) => !!(era.exists && era.session?.matchesBoot && (era.onBoot?.rows ?? era.session.rows) > 0);
+  const { dll: bootDll, parked } = bootDllOf(gameDir, std);
   return {
     present: true, parts, bootVersion, boot,
     bootMtime: boot?.mtime ?? null,
     // hlx-boot IS this DLL: it stands in for the game's std library and loads
     // the loader from there. Without it nothing in hlx/ runs.
     loaderDll: existsSync(join(gameDir, 'libhl64.dll')),
+    // ...judged by its exports where the boot's natives were read (bootDllOf),
+    // or, when it is gone, the newest copy renamed aside; and every copy.
+    bootDll, parked,
     log, lastLog: log?.mtime ?? null, logPredatesBoot: !!log?.predatesBoot,
     damage, bake, archived,
     // The two answers everything else is for.
@@ -3369,12 +3648,30 @@ export function captureLine(chain) {
   const parts = [];
   let warn = false;
   const log = chain.log;
+  // hlx-boot judged by what it exports, first: a DLL the boot cannot start
+  // with stops the game before anything below can happen.
+  const dll = chain.bootDll;
+  if (dll?.missingStd?.length) {
+    const m = dll.missingStd;
+    parts.push(`hlx-boot (${dll.file}${dll.installed ? '' : ', renamed aside'}, linked ${day(dll.linked)}) cannot boot this build: it lacks ${m.length} std native${m.length === 1 ? '' : 's'} the boot requires `
+      + `(${m.slice(0, 4).join(', ')}${m.length > 4 ? ', ...' : ''}) - its forward table (hlp_forwards.inc) has to be regenerated from this install's libhl.dll before it goes back, and a rebuild that keeps the old table fails the same way`);
+    warn = true;
+  } else if (dll?.unreadable && dll.judged) {
+    parts.push(`hlx-boot (${dll.file}) cannot be read as a DLL (${dll.unreadable}), so whether it can boot this build is not known`);
+    warn = true;
+  }
+  // Where hlx-boot is, when it is not installed: gone, or renamed aside. The
+  // date is the file's own - when it was written, not when it was renamed.
+  const notInstalled = dll && !dll.installed ? `hlx-boot is not installed now - renamed aside as ${dll.file} (file dated ${day(dll.mtime)})` : 'hlx-boot is not installed now (no libhl64.dll)';
+  // What an unfinished launch still says: how far it got, and on which boot.
+  const stopped = (l) => (l.complete ? '' : `; its last launch (${day(l.mtime)}${l.bootParse?.ok ? `, a boot of ${l.bootParse.functions} functions` : ''}) stopped before "boot complete" `
+    + (l.loaded.some((x) => x.ok) ? `with ${l.loaded.filter((x) => x.ok).length} mod${l.loaded.filter((x) => x.ok).length === 1 ? '' : 's'} loaded` : 'with no mod loaded'));
   if (!log) {
-    parts.push(chain.loaderDll ? 'no hlx.log - the loader has not run in this install' : 'hlx-boot is not installed (no libhl64.dll) and has left no log');
+    parts.push(chain.loaderDll ? 'no hlx.log - the loader has not run in this install' : `${notInstalled.replace(' now', '')} and has left no log`);
     warn = true;
   } else if (log.predatesBoot) {
     parts.push(`the loader last ran ${day(log.mtime)}, before this hlboot.dat (${day(chain.boot?.mtime)}) - not launched on this build yet`
-      + (chain.loaderDll ? '' : ', and hlx-boot is not installed now (no libhl64.dll)'));
+      + (chain.loaderDll ? '' : `, and ${notInstalled}`) + stopped(log));
     warn = true;
   } else {
     const said = [];
@@ -3393,7 +3690,7 @@ export function captureLine(chain) {
     }
     if (!log.complete) { said.push('the log stops before "boot complete"'); warn = true; }
     parts.push(`the loader ran on this boot (${day(log.mtime)}): ${said.join(', ') || 'it logged nothing about mods or hooks'}`
-      + (chain.loaderDll ? '' : '; hlx-boot is not installed now (no libhl64.dll)'));
+      + (chain.loaderDll ? '' : `; ${notInstalled}`));
     if (!chain.loaderDll) warn = true;
   }
   const era = (what, e) => {
@@ -3410,6 +3707,8 @@ export function captureLine(chain) {
     }
     if (s.matchesBoot) return `${what} log: ${counted(s)} since a session row that matches this hlboot.dat`;
     if (s.bootUnreadable) return `${what} log: its last session row could not read hlboot.dat, so nothing ties its ${s.rows} rows to this build`;
+    // A row in a shape this reader has not seen names no file: never "another".
+    if (s.untold) return `${what} log: its last session row ${untoldWords([s])}, so nothing ties its ${s.rows} rows to this build`;
     return `${what} log: its last session row was written against ${s.sameBytes ? 'a hlboot.dat of this size but another date' : 'another hlboot.dat'} (${s.bootBytes} bytes, ${day(s.bootMtimeMs)})${s.sameBytes ? ' - the same build only if Steam merely re-verified the file' : ''}`;
   };
   parts.push(era('bake', chain.bake));
@@ -3417,6 +3716,419 @@ export function captureLine(chain) {
   if (!chain.capturedOnThisBoot) { parts.push('nothing captured in combat on this build yet'); warn = true; }
   if (chain.archived.length) parts.push(`${chain.archived.length} earlier log${chain.archived.length > 1 ? 's' : ''} renamed beside them`);
   return { level: warn ? 'warn' : 'ok', text: parts.join('; ') };
+}
+
+// --- which build this is, and from which branch -------------------------------
+//
+// The fingerprint and the stamp knew a build by its hashes, and nothing said
+// whether those were the live update or a test-branch preview: an install on
+// the public-test-branch read like any other, `bench update --accept` would
+// have recorded the preview as the model's build, and the release gate would
+// have shipped numbers for a game no live player had. Steam writes all of it
+// to disk, and src/lib/steam.mjs `steamState` is the one reader of its files.
+// A copy kept outside a Steam library carries its own record (tools/custody.mjs
+// writes custody.json beside the game files). A copy made by hand is named
+// <build>_<date>_manifest-<manifest> by convention, and a name is said to be
+// one: it is never taken for Steam's word.
+//
+// The verdict is steamState's - live, live-behind, preview or unknown - and
+// says only what the files say. A custody copy is `live` when its record's
+// two hashes are the copy's own and the build it names is the one Steam lists
+// as live now: a copy of the live build, read from a folder Steam does not
+// move.
+
+const dayOf = (d) => (d ? String(new Date(d).toISOString()).slice(0, 10) : '?');
+const short12 = (sha) => (sha ? String(sha).slice(0, 12) : 'n/a');
+
+// What the game wrote at its last launch. game.log is rewritten every launch:
+// it opens with the Steam branch the client runs on - which the client maps
+// to the server branch it plays, so what was captured then is evidence about
+// that branch's game - and later says which realm it connected to. Only those
+// two lines are read: the same file names the account and the character, and
+// nothing else of it is kept.
+//
+// THE BRANCH LINE AS THE CLIENT WRITES IT (read on this install's bytecode,
+// PTR build 26790459): $Main.get_steamBetaName@23531 traces "On Steam branch "
+// plus what steam.$Api.getCurrentBetaName@24124 returns - null when the native
+// gives no name, as Steam's GetCurrentBetaName does off a beta - and
+// $String.__add__@22 prints a null operand as the string "null". The client
+// takes that null for its default branch: $Main.get_branchName@23532 names it
+// "MAIN", which $Main.getServerBranch@18074 plays as the server's "live"
+// (public-test-branch is its "beta"). So a logged "null" is the PUBLIC branch:
+// it is read as `public`, with `logged: 'null'` kept beside it; any other name
+// stands as written, and a log with no such line says nothing (null). The
+// realm is the last "Change realmId to:" that names one:
+// lib.$Network.setRealmId@17752 builds its line the same way, and a connect
+// that fails sets the realm to null (MenuApp.hx:77), which is no realm.
+//
+// WHICH LAUNCH THAT IS: the last launch that wrote this file, and no other -
+// so its branch says nothing of what another launch captured. The client
+// opens the file by a name relative to the folder it runs in (read on build
+// 25632706's bytecode), so a launch from another folder, or a client that
+// names its log otherwise, leaves this one describing an older launch.
+// `started` bounds the launch: every line the client writes leads with
+// "[GAME] " and the seconds since the client started (the first line is
+// stamped about 1.4, and the time of day the client prints on its connection
+// lines agrees with the stamps to the second), and the file's time is its
+// last write - each line is flushed as it is written. The launch began no
+// later than that time less the last stamp - a line written after it was
+// stamped only moves the bound later, never earlier - so a capture window that
+// opens before `started` is of an earlier launch, whose branch this file no
+// longer says (settleItem). `at` is the file's time: the launch's last line,
+// not its end - the client writes no line as it exits, and can run on in
+// silence after it - so a window that opens after `at` is placed by the boot
+// it opened in (placeInLaunch). Read off the file itself, not the bytecode:
+// `started` is null when no line carries such a stamp.
+//
+// ...AND ONLY WHILE THE STAMPS READ AS SECONDS. A client that stamped its
+// lines another way (milliseconds, a frame count) would put `started` days
+// early, and an earlier launch's capture would read as inside this one. So
+// the bound stands only where the stamps read as seconds since the start: the
+// first stamped line under a minute (the client writes it at about 1.4 s),
+// and, where the log carries two of the wall-clock lines the client's [MPMAN]
+// module writes ("[dd/mm/yy hh:mm:ss]", its time of day), the stamps between
+// the first and the last agreeing with those clocks to two seconds. Otherwise
+// `started` is null and `noStart` says why: nothing is placed in that launch.
+//
+// THE CITATIONS ABOVE, by the name each is written under: the provenance of
+// this reading, which modelCitations keeps out of the code record. A citation
+// added to this reading is added here too; one left off is counted as the
+// model's - more work, never less.
+export const CLIENT_LOG_CITES = Object.freeze(['$Main.get_steamBetaName', 'steam.$Api.getCurrentBetaName', '$String.__add__', '$Main.get_branchName', '$Main.getServerBranch', 'lib.$Network.setRealmId']);
+const CLIENT_LOG_HEAD = 4 * 1024 * 1024;
+const CLIENT_STAMP = /^\[GAME\][ \t]+(\d+(?:\.\d+)?)[ \t]/gm;
+const CLIENT_CLOCK = /^\[GAME\][ \t]+(\d+(?:\.\d+)?)[ \t].*\[MPMAN\] \[(\d\d)\/(\d\d)\/(\d\d) (\d\d):(\d\d):(\d\d)\]/gm;
+function stampsNotSeconds(text) {
+  const first = Number(/^\[GAME\][ \t]+(\d+(?:\.\d+)?)[ \t]/m.exec(text)?.[1]);
+  if (!Number.isFinite(first)) return null;
+  if (first >= 60) return `its first line is stamped ${first}, and the client stamps that line at about a second and a half - the stamps do not read as seconds since its launch`;
+  const clocks = [...text.matchAll(CLIENT_CLOCK)].map((m) => {
+    const [d, mo, y, h, mi, s] = m.slice(2).map(Number);
+    return mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h < 24 && mi < 60 && s < 60 ? { stamp: Number(m[1]), ms: Date.UTC(2000 + y, mo - 1, d, h, mi, s) } : null;
+  }).filter(Boolean);
+  if (clocks.length < 2) return null;
+  const a = clocks[0], b = clocks.at(-1);
+  const byStamp = b.stamp - a.stamp, byClock = (b.ms - a.ms) / 1000;
+  if (Math.abs(byStamp - byClock) > 2) return `its stamps run ${+byStamp.toFixed(3)} between two of its clock lines ${byClock} s apart - the stamps do not read as seconds since its launch`;
+  return null;
+}
+export function readClientLog(gameDir) {
+  const p = join(gameDir, 'game.log');
+  let st;
+  try { st = statSync(p); } catch { return null; }
+  if (!st.isFile()) return null;
+  let text, tail;
+  try {
+    const all = readFileSync(p);
+    text = all.subarray(0, CLIENT_LOG_HEAD).toString('utf8');
+    // The last stamp is at the end of the file, however long the launch ran.
+    tail = all.length > CLIENT_LOG_HEAD ? all.subarray(all.length - 64 * 1024).toString('utf8') : text;
+  } catch { return null; }
+  const logged = /\[Main\] On Steam branch ([A-Za-z0-9_.-]+)/.exec(text)?.[1] ?? null;
+  const branch = logged === 'null' ? 'public' : logged;
+  const realm = [...text.matchAll(/\[Network\] Change realmId to: ([A-Za-z0-9_.-]+)/g)].map((m) => m[1]).filter((r) => r !== 'null').pop() ?? null;
+  const stamp = [...tail.matchAll(CLIENT_STAMP)].map((m) => Number(m[1])).filter((n) => Number.isFinite(n)).pop();
+  const noStart = stamp != null ? stampsNotSeconds(text) : null;
+  const started = stamp != null && !noStart ? new Date(st.mtimeMs - stamp * 1000).toISOString() : null;
+  return { at: st.mtime.toISOString(), started, ...(noStart ? { noStart } : {}), branch, ...(logged === 'null' ? { logged } : {}), realm };
+}
+
+// The record tools/custody.mjs leaves in a copy: which build, branch and
+// manifest it holds, what Steam called it when it was copied, and the bench's
+// own two hashes of it. `error` when there is a custody.json and it cannot be
+// read as one.
+export function readCustodyRecord(gameDir) {
+  const p = join(gameDir, 'custody.json');
+  if (!existsSync(p)) return null;
+  try {
+    const r = JSON.parse(readFileSync(p, 'utf8'));
+    if (!r || typeof r !== 'object' || !/^\d+$/.test(String(r.buildid ?? ''))) return { error: 'it names no build' };
+    return {
+      buildid: String(r.buildid), branch: typeof r.branch === 'string' && r.branch ? r.branch : null,
+      manifest: r.manifest != null ? String(r.manifest) : null, made: typeof r.made === 'string' ? r.made : null,
+      cdbSha: typeof r.cdbSha === 'string' ? r.cdbSha : null, bootSha: typeof r.bootSha === 'string' ? r.bootSha : null,
+      steam: r.steam && typeof r.steam === 'object' ? { verdict: r.steam.verdict ?? null, live: r.steam.live ?? null } : null,
+    };
+  } catch (e) {
+    return { error: `it cannot be read (${e.message})` };
+  }
+}
+
+// Which build an install is, from which branch, whether it is the live one,
+// and on whose word: { verdict, why, source: 'steam' | 'custody' | 'folder' |
+// null, build, branch, manifest, live, installedAt, client, steam }.
+// `meta` is the install's own two hashes (cdb.meta), which a custody record is
+// held to. Never throws.
+export function installIdentity(gameDir, { steamRoot = null, meta = null } = {}) {
+  let steam;
+  try {
+    steam = steamState(gameDir, { steamRoot });
+  } catch (e) {
+    steam = { verdict: 'unknown', why: `Steam's files could not be read (${e.message})`, installed: null, live: null, branches: null, missing: [String(e.message)] };
+  }
+  const client = readClientLog(gameDir);
+  const out = {
+    verdict: steam.verdict, why: steam.why, source: null, build: null, branch: null, manifest: null,
+    live: steam.live?.buildid ?? null, installedAt: null, client, steam,
+  };
+  if (steam.installed) {
+    Object.assign(out, {
+      source: 'steam', build: steam.installed.buildid, branch: steam.installed.branch,
+      manifest: steam.installed.manifest, installedAt: steam.installed.installedAt,
+    });
+    return out;
+  }
+  const rec = readCustodyRecord(gameDir);
+  if (rec?.buildid) {
+    Object.assign(out, { source: 'custody', build: rec.buildid, branch: rec.branch, manifest: rec.manifest, installedAt: rec.made, custody: rec });
+    const own = meta?.cdbSha ? rec.cdbSha === meta.cdbSha && (rec.bootSha ?? null) === (meta.bootSha ?? null) : null;
+    const what = `a custody copy of build ${rec.buildid} ${rec.branch ? `from the ${rec.branch} branch` : 'whose record names no branch'} (custody.json, made ${dayOf(rec.made)})`;
+    if (own === false) {
+      out.verdict = 'unknown';
+      out.why = `${what}, and this copy's data.cdb or hlboot.dat is not the one the record hashed - it was changed after it was made`;
+    } else if (!rec.branch) {
+      // A download_depot copy made without --branch: which branch it came
+      // from is not said, so only its build can speak - the build Steam lists
+      // as live now is the live build, whatever branch served it.
+      const isLive = own === true && !!out.live && out.live === rec.buildid;
+      out.verdict = isLive ? 'live' : 'unknown';
+      out.why = isLive ? `${what}, and the build it names is the one Steam lists as live now${steam.appinfoUpdated ? ` (appinfo.vdf refreshed ${steam.appinfoUpdated})` : ''}`
+        : `${what} - which branch it was copied from is unknown, so whether it is the live update cannot be told${out.live ? `; the live build is ${out.live}` : ''}`;
+    } else if (rec.branch !== 'public') {
+      out.verdict = 'preview';
+      out.why = `${what}, a test build and not the live update${out.live ? `; the live build is ${out.live}` : ''}`;
+    } else if (!out.live) {
+      out.verdict = 'unknown';
+      out.why = `${what}, and the live build cannot be told - missing ${steam.missing?.join('; ') || 'appinfo.vdf'}`;
+    } else if (own !== true) {
+      out.verdict = 'unknown';
+      out.why = `${what}, whose hashes were not checked against the copy`;
+    } else if (out.live === rec.buildid) {
+      out.verdict = 'live';
+      out.why = `${what}, the build Steam lists as live now${steam.appinfoUpdated ? ` (appinfo.vdf refreshed ${steam.appinfoUpdated})` : ''}`;
+    } else if (Number(out.live) > Number(rec.buildid)) {
+      out.verdict = 'live-behind';
+      out.why = `${what}, and Steam lists ${out.live} as the live build now`;
+    } else {
+      out.verdict = 'unknown';
+      out.why = `${what}, newer than the live build appinfo.vdf names (${out.live})`;
+    }
+    return out;
+  }
+  if (rec?.error) {
+    out.why = `custody.json is here and ${rec.error}; ${steam.why}`;
+    return out;
+  }
+  const named = /^(\d{5,})_(\d{4}-\d{2}-\d{2})_manifest-(\d+)$/.exec(basename(resolve(String(gameDir))));
+  if (named) {
+    Object.assign(out, { source: 'folder', build: named[1], manifest: named[3], verdict: 'unknown' });
+    out.why = `named by its folder as build ${named[1]} (manifest ${named[3]}, ${named[2]}) - a name, not a record: nothing on disk says which branch it is from or whether it is the live build`
+      + (out.live ? `; the live build is ${out.live}` : '');
+  }
+  return out;
+}
+
+// What an acceptance records of the build: Steam's build and branch, the
+// verdict it had when accepted (`live` is the only one a release is cut
+// from), the live build Steam listed then, the depot manifest, and on whose
+// word (`source`).
+export function steamRecordOf(identity) {
+  if (!identity) return null;
+  return {
+    build: identity.build ?? null, branch: identity.branch ?? null, verdict: identity.verdict ?? 'unknown',
+    live: identity.live ?? null, manifest: identity.manifest ?? null, source: identity.source ?? null,
+  };
+}
+
+// ...as an acceptance writes it: the verdict the gate recorded (acceptGate's
+// `recorded`), and where that verdict stood on the app manifest alone, on
+// what (`basis`: branchVerdict).
+export function acceptedSteamRecord(steam, gate) {
+  return { ...steam, verdict: gate?.recorded ?? steam?.verdict ?? 'unknown', ...(gate?.basis ? { basis: gate.basis } : {}) };
+}
+
+// The record in words: "build 26790459 from the public-test-branch branch, a
+// preview when accepted".
+export function describeSteamRecord(s) {
+  if (!s) return 'its Steam build and branch are not recorded (accepted before the bench read Steam\'s files)';
+  const as = { live: 'the live build when accepted', 'live-behind': 'behind the live build when accepted', preview: 'a preview when accepted', unknown: 'not known to be live when accepted' };
+  return `${s.build ? `build ${s.build}` : 'a build of unknown number'} from the ${s.branch ?? 'unknown'} branch, ${as[s.verdict] ?? `${s.verdict} when accepted`}`
+    + (s.basis ? ` (on ${s.basis})` : '')
+    + (s.verdict !== 'live' && s.live ? ` (the live build was ${s.live})` : '');
+}
+
+// What says the install did not move under a run: Steam's build, manifest,
+// state flags and pending state, and the size and time of every file a hash
+// of the fingerprint is read from - hlboot.dat (bootSha) and every archive
+// in the folder: res.light.pak holds data.cdb, and the level files are read
+// from every *.pak there (sources.mjs readPrefabRows), which a patch to the
+// levels alone moves. The archives are found as that reader finds them, never
+// from a list typed here (the game's loader opens res<N>.pak for as long as
+// one exists, and a patch can ship one more), and the list of their names is
+// a mark of its own (`paks`), so an archive appearing or vanishing is a move.
+// Taken before the first of them is read and again before anything is
+// written: a report made while Steam rewrites the folder describes no build.
+export function installMarks(gameDir, identity = null) {
+  const stat = (f) => {
+    try { const s = statSync(join(gameDir, f)); return `${s.size}:${Math.round(s.mtimeMs)}`; } catch { return null; }
+  };
+  let paks = null;
+  try { paks = readdirSync(gameDir).filter((n) => /\.pak$/i.test(n) && statSync(join(gameDir, n)).isFile()).sort(); } catch { paks = null; }
+  const inst = identity?.steam?.installed ?? null;
+  return {
+    build: inst?.buildid ?? null, manifest: inst?.manifest ?? null, flags: inst?.stateFlags ?? null, pending: !!inst?.updatePending,
+    paks: paks ? paks.join('|') : null, 'hlboot.dat': stat('hlboot.dat'),
+    ...Object.fromEntries((paks ?? []).map((f) => [f, stat(f)])),
+  };
+}
+// The marks that differ - one only `after` has (an archive that appeared) too.
+export function installMoved(before, after) {
+  const keys = [...new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])];
+  return keys.filter((k) => JSON.stringify(before?.[k]) !== JSON.stringify(after?.[k]));
+}
+
+// THE INSTALL READ UNDER ITS MARKS: `read()` is called only once the install
+// is marked, and `moved(meta)` marks it again and names what moved since - the
+// caller asks just before a write (acceptGate `moved`), so a report made while
+// Steam rewrote the folder is never recorded. `bench update` reads data.cdb
+// through it, before any other file of the install; hlboot.dat and the level
+// archives are read after it, inside the same window. `identity` reads Steam's
+// state of the install (installIdentity, given `{ meta }` once it is known).
+export function readUnderMarks(gameDir, read, { identity = (o) => installIdentity(gameDir, o) } = {}) {
+  const marks = installMarks(gameDir, identity({}));
+  const value = read();
+  return { value, marks, moved: (meta = null) => installMoved(marks, installMarks(gameDir, identity(meta ? { meta } : {}))) };
+}
+
+// May this build be recorded as the model's, as far as its branch goes?
+//
+// STEAM'S APP MANIFEST DECIDES. Its record of THIS install - MountedConfig's
+// BetaKey absent or "public", the state settled and the build it targets the
+// one it holds (steamState's `updatePending` says otherwise) - says the folder
+// holds the public branch's build. appinfo.vdf, Steam's undocumented cache of
+// what every branch serves, REPORTS which build is live, and speaks against
+// the manifest where it can: when it names a
+// newer one, this install is behind it (live-behind, refused below); when it
+// cannot be read, or names an older one (the cache behind the install),
+// nothing contradicts the manifest, and the build is recorded as live on the
+// manifest's word, with that basis on the record (`basis`, no path in it).
+// A test branch, and an install Steam is still at work on, are refused as
+// before. Any other verdict needs --preview, and is then recorded as what it
+// is - and tools/release.mjs refuses to release an acceptance that is not
+// live.
+//
+// "An older live build" is a cache behind the install only when appinfo.vdf's
+// entry for the app was refreshed BEFORE the install was (the app manifest's
+// LastUpdated): one refreshed after it knew of the install and still lists the
+// older build - the public branch went back to it, or this build is not the
+// branch's - and that is no basis (rolledBack says so, and --preview is
+// needed). With either time unknown, it cannot be told, and is no basis either.
+const rolledBack = (install) => {
+  const s = install?.steam;
+  const inst = s?.installed;
+  if (install?.source !== 'steam' || !inst || inst.branch !== 'public' || inst.updatePending || install.verdict !== 'unknown' || !s.live?.buildid) return null;
+  const refreshed = Date.parse(s.appinfoUpdated ?? ''), installed = Date.parse(inst.lastUpdated ?? '');
+  if (refreshed < installed) return null;
+  return Number.isFinite(refreshed) && Number.isFinite(installed)
+    ? `appinfo.vdf was refreshed ${s.appinfoUpdated}, after this install (${inst.lastUpdated}), and still lists an older live build (${s.live.buildid}) - the public branch may have gone back to it, so this build is not taken for the live one`
+    : `appinfo.vdf lists an older live build (${s.live.buildid}), and ${!Number.isFinite(refreshed) ? 'when it was refreshed' : 'when this install was made'} is not known - whether its cache is behind the install or the public branch went back cannot be told`;
+};
+const manifestBasis = (install) => {
+  const s = install?.steam;
+  const inst = s?.installed;
+  if (install?.source !== 'steam' || !inst || inst.branch !== 'public' || inst.updatePending || install.verdict !== 'unknown') return null;
+  if (rolledBack(install)) return null;
+  const appinfo = s.live?.buildid ? `lists an older live build (${s.live.buildid}): its cache is behind the install`
+    : !s.files?.appinfo ? 'was not found'
+      : s.appinfoUpdated ? 'lists no public branch'
+        : 'could not be read for this app';
+  return `Steam's app manifest alone - the public branch, fully installed; appinfo.vdf ${appinfo}`;
+};
+export function branchVerdict(install, { preview = false } = {}) {
+  if (!install) {
+    return preview ? { ok: true, recorded: 'unknown', note: 'recorded as a build not known to be live - never released' }
+      : { ok: false, reason: 'which build this is was not read, so it cannot be recorded as the live one - --preview records it as a build not known to be live, and never released' };
+  }
+  // Steam still at work on the folder - a download queued or paused, a
+  // branch switch not yet committed, a validation: what it holds is not one
+  // build, and nothing records it, --preview or not.
+  const inst = install.steam?.installed;
+  if (inst?.updatePending) {
+    return { ok: false, reason: `Steam is not done with the install (${(inst.pendingWhy ?? []).join('; ') || 'an update is pending'}) - what the folder holds cannot be told until it is; run again once Steam has finished` };
+  }
+  const v = install.verdict;
+  if (v === 'live') {
+    return { ok: true, recorded: 'live', note: preview ? '--preview is not needed: Steam lists this build as the live one, and it is recorded as live' : null };
+  }
+  const basis = manifestBasis(install);
+  if (basis) {
+    return { ok: true, recorded: 'live', basis, note: `appinfo.vdf cannot speak for this install, so the app manifest decides${preview ? ', and --preview is not needed' : ''}` };
+  }
+  if (preview) {
+    return { ok: true, recorded: v, note: `recorded as ${v === 'preview' ? 'a preview' : v === 'live-behind' ? 'a build behind the live one' : 'a build not known to be live'} (--preview): tools/release.mjs refuses to release it` };
+  }
+  const back = rolledBack(install);
+  const reason = v === 'preview'
+    ? `this install is a preview: ${install.why}. A build that is not the live one is accepted only with --preview, recorded as one, and never released`
+    : v === 'live-behind'
+      ? `Steam lists a newer live build than this install holds: ${install.why} - let Steam update it, or pass --preview to record this build as one that is not the live one`
+      : back ? `which build this is cannot be told as the live one: ${back} - --preview records it as a build not known to be live, and never released`
+        : `which build this is cannot be told as the live one: ${install.why} - --preview records it as a build not known to be live, and never released`;
+  return { ok: false, reason };
+}
+
+// The opening lines of `bench update`: which build this is, on whose word,
+// its hashes, and what the client last ran on. [level, text] pairs; the
+// command colours them.
+export function installLines(identity, { meta = null, levelsSha = null, gameDir = null } = {}) {
+  const label = { live: 'LIVE', 'live-behind': 'BEHIND THE LIVE BUILD', preview: 'PREVIEW', unknown: 'UNKNOWN' };
+  const id = identity ?? { verdict: 'unknown', why: 'Steam\'s files were not read' };
+  const lines = [[id.verdict === 'live' ? 'ok' : 'warn', `INSTALL    ${label[id.verdict] ?? id.verdict.toUpperCase()} - ${id.why}`]];
+  // Where the app manifest alone says live (branchVerdict), --accept takes it as such.
+  const basis = manifestBasis(id);
+  if (basis) lines.push(['dim', `           --accept records it as the live build, on ${basis} (appinfo.vdf cannot speak for this install, so the app manifest decides)`]);
+  // ...and where appinfo.vdf, refreshed after the install, says otherwise.
+  const back = rolledBack(id);
+  if (back) lines.push(['warn', `           ${back}: --accept takes it only with --preview, as a build not known to be live`]);
+  const where = [
+    id.installedAt ? `${id.source === 'custody' ? 'copied' : 'installed'} ${id.installedAt}` : null,
+    id.manifest ? `manifest ${id.manifest}` : null,
+    gameDir ? `at ${gameDir}` : null,
+  ].filter(Boolean).join(', ');
+  if (where) lines.push(['dim', `           ${where}`]);
+  if (meta) lines.push(['dim', `           cdb ${short12(meta.cdbSha)}  boot ${short12(meta.bootSha)}  levels ${short12(levelsSha)}`]);
+  const c = id.client;
+  // No game.log says nothing of whether the client ever ran: a custody copy
+  // leaves the logs out (tools/custody.mjs).
+  if (!c) lines.push(['dim', `           no game.log here${id.source === 'custody' || id.source === 'folder' ? ' (a copy leaves the logs out)' : ''}, so nothing here says which branch the client last ran on`]);
+  else {
+    const other = c.branch && id.branch && c.branch !== id.branch;
+    // The public branch is logged as "null" (readClientLog): said as both.
+    const branch = c.branch == null ? '(not said)' : c.logged === 'null' ? `${c.branch} (no beta: game.log logs 'null')` : c.branch;
+    lines.push([other ? 'warn' : 'dim', `           the client last ran ${dayOf(c.at)} on Steam branch ${branch}${c.realm ? `, realm ${c.realm}` : ''}${c.logged ? '' : ' (game.log)'}`
+      + (other ? ` - another branch than the one installed now: whatever was captured on that launch is the ${c.branch} branch's game` : '')]);
+  }
+  return lines;
+}
+
+// ...and which build the model was accepted on, and whether this is it.
+export function acceptedLines(stamp, acc) {
+  if (!stamp) return [['warn', 'ACCEPTED   nothing - no model/accepted-build.json and no fingerprint']];
+  const o = stamp.owed;
+  const owed = o ? ['in-game', 'sheet', 'model', 'server'].reduce((n, k) => n + (Number(o[k]) || 0), 0) : 0;
+  const lines = [['dim', `ACCEPTED   ${dayOf(stamp.at)} on cdb ${short12(stamp.cdbSha)}  boot ${short12(stamp.bootSha)}  levels ${stamp.levelsSha ? short12(stamp.levelsSha) : 'not recorded'} - ${describeSteamRecord(stamp.steam)}`
+    + (owed ? `, with ${owed} check${owed === 1 ? '' : 's'} owed (in-game ${o['in-game'] ?? 0}, SHEET ${o.sheet ?? 0}, model ${o.model ?? 0}, server-only ${o.server ?? 0}`
+      + `${o.provisional ? `; ${o.provisional} of them provisional, judged within no bar` : ''})` : '')
+    + (Number(o?.reread) ? `${owed ? ', and' : ', with'} ${o.reread} cited function${Number(o.reread) === 1 ? '' : 's'} taken in unread, owed a re-read` : '')]];
+  if (stamp.steam && stamp.steam.verdict !== 'live') lines[0][0] = 'warn';
+  if (acc) {
+    // Level files not compared (levelsSame null) are said to be so, never to differ.
+    const { differ, uncompared } = acceptedDiffers(acc);
+    lines.push([acc.same ? 'dim' : 'warn', `           this install is ${acc.same ? 'that build' : `NOT that build (${differ.join(', ')} differ)`}`
+      + (uncompared.length ? ` - ${uncompared.join(' and ')} not compared, so a patch to them alone cannot be told from here`
+        : stamp.levelsSha ? '' : ' - the accepted build\'s level files were not recorded, so a patch to them alone cannot be told from here')]);
+  }
+  return lines;
 }
 
 // --- what was accepted, and where that is written ----------------------------
@@ -3430,8 +4142,10 @@ export function loadFingerprint(repoRoot) {
   return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null;
 }
 
-// The three facts every command header needs - when, and the two hashes - in
-// a file of their own. The fingerprint is half a megabyte and ships nowhere:
+// The facts every command header needs - when, and the two hashes (and the
+// level files' where recorded; which Steam build and branch it was, and
+// whether Steam called it live; the checks the acceptance left owed) - in a
+// file of their own. The fingerprint is half a megabyte and ships nowhere:
 // neither the zip nor the exe carried model/, so `acceptedBuild` answered null
 // in every released copy and the one banner written for the user who cannot
 // know the game was patched never printed for them. This file is two hundred
@@ -3498,25 +4212,38 @@ export function levelsOfRecord(rec) {
 
 // What the stamp says of a fingerprint: the date, the two hashes and, where
 // the fingerprint recorded the level files, theirs (`levelsSha`) - with the
-// recipe that record was written by, from recipe 2 on (`levelsRecipe`). And
-// what the acceptance left owed that a copy without the fingerprint should
-// still be able to say (`owed`): the cited functions it took in unread
-// (`reread`, the length of the fingerprint's unreadCitations list).
-const stampOf = (fp) => ({
+// recipe that record was written by, from recipe 2 on (`levelsRecipe`) - and,
+// where the acceptance recorded it, which Steam build and branch that was and
+// whether Steam called it live (`steam`, steamRecordOf): a downloaded copy
+// and the release gate both need that, and neither has the fingerprint.
+// And what the acceptance left owed (`owed`, owedOf): where the ledger holds
+// open items, how many by need, and the cited functions it took in unread
+// (`reread`): a copy that ships without the ledger or the fingerprint can
+// still say the build was accepted with checks owed.
+const stampOf = (fp, log = null) => ({
   at: fp.at, cdbSha: fp.cdbSha ?? null, bootSha: fp.bootSha ?? null,
   ...(levelsShaOf(fp.prefabs) ? { levelsSha: levelsShaOf(fp.prefabs) } : {}),
   ...(levelsShaOf(fp.prefabs) && recipeOf(fp.prefabs) >= 2 ? { levelsRecipe: recipeOf(fp.prefabs) } : {}),
-  ...(Array.isArray(fp.unreadCitations) && fp.unreadCitations.length ? { owed: { reread: fp.unreadCitations.length } } : {}),
+  ...(fp.steam ? { steam: fp.steam } : {}),
+  ...(owedOf(fp, log) ? { owed: owedOf(fp, log) } : {}),
 });
 export const acceptedStampOf = stampOf;
 
-// Bring the stamp in line with a fingerprint. Derived data: it accepts
-// nothing, it restates what the fingerprint already records. Returns whether
-// anything was written.
-export function syncAcceptedStamp(repoRoot, fp) {
+// One `owed` for the stamp: the ledger's open items by need (owedCounts), and
+// `reread`, the functions the fingerprint lists as taken in unread. Null when
+// neither holds anything.
+function owedOf(fp, log) {
+  const o = { ...(owedCounts(log) ?? {}), ...(Array.isArray(fp?.unreadCitations) && fp.unreadCitations.length ? { reread: fp.unreadCitations.length } : {}) };
+  return Object.keys(o).length ? o : null;
+}
+
+// Bring the stamp in line with a fingerprint (and the ledger beside it).
+// Derived data: it accepts nothing, it restates what the fingerprint and the
+// ledger already record. Returns whether anything was written.
+export function syncAcceptedStamp(repoRoot, fp, log = null) {
   if (!fp?.cdbSha) return false;
   const p = acceptedStampPath(repoRoot);
-  const want = JSON.stringify(stampOf(fp), null, 1) + '\n';
+  const want = JSON.stringify(stampOf(fp, log), null, 1) + '\n';
   if (existsSync(p) && readFileSync(p, 'utf8') === want) return false;
   mkdirSync(dirname(p), { recursive: true });
   writeFileSync(p, want);
@@ -3560,7 +4287,10 @@ export function acceptedBuild(repoRoot, meta, levelsSha = null, { levelsUnread =
   const unread = levelsSha == null && levelsUnread ? String(levelsUnread) : null;
   const uncompared = unread ? 'unread' : levelsSha == null ? null : stored == null ? 'unrecorded' : recipe !== PREFAB_RECIPE ? 'recipe' : null;
   const levelsSame = uncompared ? null : levelsSha == null ? true : stored === levelsSha;
-  return { at: fp.at, cdbSame, bootSame, levelsSame, ...(uncompared ? { levelsUncompared: uncompared } : {}), ...(unread ? { levelsUnread: unread } : {}), same: cdbSame && bootSame && levelsSame !== false, owed };
+  // `steam`: which Steam build and branch the acceptance was, where recorded
+  // (null before the bench read Steam's files). `owed`: the checks the
+  // acceptance left open, by need, where any are (null: none, or no ledger).
+  return { at: fp.at, cdbSame, bootSame, levelsSame, ...(uncompared ? { levelsUncompared: uncompared } : {}), ...(unread ? { levelsUnread: unread } : {}), same: cdbSame && bootSame && levelsSame !== false, steam: fp.steam ?? null, owed };
 }
 
 // ...and part by part, for a sentence that names them: the files known to
@@ -3584,10 +4314,23 @@ export function acceptedDiffers(acc) {
 // download - and the next patch's report reads them back to say "iLevelBonus
 // 30 -> 50". A fresh clone has no such file and says so; --against <old
 // data.cdb> does the same job from any old copy.
+//
+// Each acceptance used to overwrite the file, and with it the only copy of the
+// previous build's rows - there is no custody copy of build 25959898, so once
+// its rows went nothing could say what changed inside one of them again. The
+// file it replaces is kept now, by its cdbSha, in .cache/accepted-rows/ beside
+// it (acceptedRowsArchive), and is read back by that hash. Still this machine
+// only: an --accept run in another working tree leaves the rows THERE, so the
+// command says where they are (tools/lanes.mjs clone copies them into a copy).
 export function acceptedRowsPath(repoRoot) {
   return join(repoRoot, '.cache', 'accepted-rows.json.gz');
 }
+export function acceptedRowsArchive(repoRoot, cdbSha) {
+  return join(repoRoot, '.cache', 'accepted-rows', `${String(cdbSha).slice(0, 16)}.json.gz`);
+}
 
+// Returns where the rows went; the rows they replaced are at
+// acceptedRowsArchive(repoRoot, <their cdbSha>).
 export function saveAcceptedRows(repoRoot, cdb) {
   const keep = (name) => SHEETS.includes(name.split('@')[0]);
   const raw = {
@@ -3597,19 +4340,1164 @@ export function saveAcceptedRows(repoRoot, cdb) {
   };
   const p = acceptedRowsPath(repoRoot);
   mkdirSync(dirname(p), { recursive: true });
+  if (existsSync(p)) {
+    let was = null;
+    try { was = JSON.parse(gunzipSync(readFileSync(p)).toString('utf8')).cdbSha ?? null; } catch { was = null; }
+    if (was && was !== raw.cdbSha) {
+      const kept = acceptedRowsArchive(repoRoot, was);
+      mkdirSync(dirname(kept), { recursive: true });
+      if (!existsSync(kept)) writeFileSync(kept, readFileSync(p));
+    }
+  }
   writeFileSync(p, gzipSync(Buffer.from(JSON.stringify(raw))));
   return p;
 }
 
-// The raw sheets as saved, or null when there are none for that cdb. The
-// caller wraps them in its own Cdb.
+// The raw sheets as saved, or null when there are none for that cdb - the
+// current file, or one an acceptance after it kept by its cdbSha. The caller
+// wraps them in its own Cdb.
 export function loadAcceptedRows(repoRoot, cdbSha) {
-  const p = acceptedRowsPath(repoRoot);
-  if (!existsSync(p)) return null;
+  for (const p of [acceptedRowsPath(repoRoot), ...(cdbSha ? [acceptedRowsArchive(repoRoot, cdbSha)] : [])]) {
+    if (!existsSync(p)) continue;
+    try {
+      const raw = JSON.parse(gunzipSync(readFileSync(p)).toString('utf8'));
+      if (raw.cdbSha && raw.cdbSha === cdbSha) return raw;
+    } catch { /* another file of the two may still hold it */ }
+  }
+  return null;
+}
+
+// --- the work ledger: what was re-read, what an acceptance left owed ---------
+//
+// model/worklog.json, committed beside the fingerprint. The fingerprint says
+// what the accepted build WAS; the ledger says what is still owed on it and
+// what was done about it, because neither survived an acceptance before:
+//
+//   rereads   A citation whose body CHANGED is a formula to re-read - and an
+//             --accept recorded the new body's shape over the old one, so the
+//             one sign that it changed was erased by the act of accepting
+//             (on the November 2026 preview, 144 changed bodies across 115
+//             functions, BaseSkill.evalDamage and GameObject.getDamageRatio
+//             among them, would have read SAME the morning after). Now
+//             --accept refuses while a changed body has no re-read recorded
+//             for its current shape: `bench update --reread <function>
+//             --note "<what was read, and the verdict>"`, by whoever read it,
+//             with the date and the build. Every report lists the re-reads
+//             recorded since the last acceptance, for the owner to review.
+//
+// The ledger holds ids, hashes, dates and the notes people wrote - never a
+// row of the game's data: the repository ships none.
+
+export function worklogPath(repoRoot) {
+  return join(repoRoot, 'model', 'worklog.json');
+}
+
+// The ledger as committed, or an empty one. A file that is there and cannot be
+// read is `error`, and nothing may write over it.
+export function loadWorklog(repoRoot) {
+  const p = worklogPath(repoRoot);
+  const empty = { acceptances: [], items: {}, rereads: [] };
+  if (!existsSync(p)) return empty;
   try {
-    const raw = JSON.parse(gunzipSync(readFileSync(p)).toString('utf8'));
-    return raw.cdbSha && raw.cdbSha === cdbSha ? raw : null;
-  } catch { return null; }
+    const raw = JSON.parse(readFileSync(p, 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...empty, error: 'it is not a ledger object' };
+    return {
+      ...raw,
+      acceptances: Array.isArray(raw.acceptances) ? raw.acceptances : [],
+      items: raw.items && typeof raw.items === 'object' && !Array.isArray(raw.items) ? raw.items : {},
+      rereads: Array.isArray(raw.rereads) ? raw.rereads : [],
+    };
+  } catch (e) {
+    return { ...empty, error: `it cannot be read (${e.message})` };
+  }
+}
+
+// Written one entry to a line, the items in key order: a settled item or one
+// more re-read is a one-line diff in a pull request, and a thousand items
+// cost no indentation.
+export function saveWorklog(repoRoot, log) {
+  const text = worklogText(log);
+  const p = worklogPath(repoRoot);
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, text);
+  return p;
+}
+export function worklogText(log) {
+  if (log?.error) throw new Error(`model/worklog.json was not read (${log.error}) - nothing is written over it`);
+  const { error, about, acceptances = [], items = {}, rereads = [], ...rest } = log;
+  const list = (name, entries, last) => {
+    if (!entries.length) return [` ${JSON.stringify(name)}: ${Array.isArray(entries) ? '[]' : '{}'}${last ? '' : ','}`];
+    return [` ${JSON.stringify(name)}: [`, ...entries.map((e, i) => `  ${JSON.stringify(e)}${i < entries.length - 1 ? ',' : ''}`), ` ]${last ? '' : ','}`];
+  };
+  const keys = Object.keys(items).sort();
+  const lines = ['{',
+    ` "about": ${JSON.stringify('bench update\'s ledger (src/drift.mjs): which builds were accepted, the work each acceptance left owed and what settled it, and the re-reads of changed formulas. Ids, hashes, dates and notes - no game data.')},`,
+    ...Object.entries(rest).map(([k, v]) => ` ${JSON.stringify(k)}: ${JSON.stringify(v)},`),
+    ...list('acceptances', acceptances, false),
+    ...(keys.length ? [' "items": {', ...keys.map((k, i) => `  ${JSON.stringify(k)}: ${JSON.stringify(items[k])}${i < keys.length - 1 ? ',' : ''}`), ' },'] : [' "items": {},']),
+    ...list('rereads', rereads, true),
+    '}', ''];
+  return lines.join('\n');
+}
+
+// THE THREE FILES AN ACCEPTANCE COMMITS, written as one. The fingerprint was
+// written first, and a throw after it (worklog.json held by another program,
+// a full disk) left a new fingerprint beside the old ledger and stamp: the
+// next run read "No drift" and "OWED nothing", and the acceptance's whole
+// work list was gone. Now each file is written whole beside itself first
+// (<name>.<pid>.tmp), and only once all three are does each take its place -
+// the ledger first, then the fingerprint, then the stamp - so that whatever
+// stops it, the work list is never lost: before the ledger moves nothing has
+// changed, and after it the next report still diffs against the old
+// fingerprint and reads the new ledger back. And what took its place is put
+// back: each file's bytes are read before anything moves, and a write that
+// stops restores, the last first, every file it had replaced (and deletes one
+// it created), so a failure leaves the three as they were - work recorded in
+// the ledger since the last commit included, which `git checkout` would have
+// thrown away. Throws with `written` (what is still this acceptance's),
+// `kept` (what is not) and `restored`, and leaves no temporary file. Only a
+// file that cannot be put back stays written - the restoring stops there, so
+// what stays is still the ledger first - and for each the error says how to
+// put it back: what one that was there held is saved beside it
+// (<name>.<pid>.bak) to copy over it, one this acceptance created is to be
+// deleted, and where no copy can be saved it says that `git checkout` puts
+// back only the last committed version, and what that loses. Every later
+// report then says the acceptance did not complete (incompleteAcceptance).
+// `io` is node:fs's functions (a test replaces one to make a restore fail).
+const ACCEPT_IO = { readFileSync, writeFileSync, renameSync, rmSync };
+export function writeAcceptance(repoRoot, { fp, log, io = ACCEPT_IO }) {
+  const files = [
+    [worklogPath(repoRoot), worklogText(log)],
+    [fingerprintPath(repoRoot), JSON.stringify(fp, null, 1)],
+    [acceptedStampPath(repoRoot), JSON.stringify(stampOf(fp, log), null, 1) + '\n'],
+  ];
+  const rel = (p) => `model/${basename(p)}`;
+  const tmp = (p) => `${p}.${process.pid}.tmp`;
+  const done = [], restored = [];
+  let before = new Map();
+  const fail = (e, what) => {
+    for (const [p] of files) { try { io.rmSync(tmp(p), { force: true }); } catch { /* best effort */ } }
+    // Put back what took its place, the last first.
+    let stuck = null;
+    while (done.length) {
+      const p = done.at(-1), was = before.get(p);
+      try {
+        if (was == null) io.rmSync(p, { force: true });
+        else { io.writeFileSync(tmp(p), was); io.renameSync(tmp(p), p); }
+      } catch (e2) {
+        try { io.rmSync(tmp(p), { force: true }); } catch { /* best effort */ }
+        stuck = { p, e: e2 };
+        break;
+      }
+      done.pop();
+      restored.unshift(rel(p));
+    }
+    const written = done.map(rel);
+    const kept = files.map(([p]) => rel(p)).filter((p) => !written.includes(p));
+    const was = (n) => (n === 1 ? 'was' : 'were');
+    let text;
+    if (!written.length) {
+      text = restored.length
+        ? `nothing is changed: ${restored.join(' and ')} had taken ${restored.length === 1 ? 'its place and was' : 'their places and were'} put back as ${restored.length === 1 ? 'it was' : 'they were'}; run --accept again once the cause is gone`
+        : 'nothing was written';
+    } else {
+      const state = written.length === 1
+        ? 'the ledger holds this acceptance\'s work, and the next report still diffs against the fingerprint before it'
+        : 'the ledger and the fingerprint are this acceptance\'s, and the stamp still names the build before it';
+      const back = done.map((p) => {
+        const r = rel(p), old = before.get(p);
+        if (old == null) return `delete ${r} (this acceptance created it, and git holds no version of it)`;
+        const bak = `${p}.${process.pid}.bak`;
+        try { io.writeFileSync(bak, old); } catch {
+          return `git checkout -- ${r} puts back only its last committed version: what was recorded in it since that commit (git status model/) is lost`;
+        }
+        return `copy ${rel(bak)} over ${r} (what it held before this acceptance), then delete the copy`;
+      });
+      text = `${written.join(' and ')} ${was(written.length)} written, ${kept.join(' and ')} ${was(kept.length)} not`
+        + `${restored.length ? ` (${restored.join(' and ')} put back)` : ''}, and ${rel(stuck.p)} could not be put back (${stuck.e.message}): ${state}; `
+        + `run --accept again once the cause is gone, or put back what was written: ${back.join('; ')}`;
+    }
+    const err = new Error(`${what} (${e.message}) - ${text}`);
+    err.written = written;
+    err.kept = kept;
+    err.restored = restored;
+    throw err;
+  };
+  try {
+    mkdirSync(join(repoRoot, 'model'), { recursive: true });
+    // What each file holds now (null: none is there), to put back.
+    before = new Map(files.map(([p]) => [p, existsSync(p) && statSync(p).isFile() ? io.readFileSync(p) : null]));
+    for (const [p, text] of files) io.writeFileSync(tmp(p), text);
+  } catch (e) { fail(e, 'the acceptance could not be written'); }
+  for (const [p] of files) {
+    try { io.renameSync(tmp(p), p); } catch (e) { fail(e, `${rel(p)} could not take its place`); }
+    done.push(p);
+  }
+  return done.map(rel);
+}
+
+// AN ACCEPTANCE THAT DID NOT COMPLETE: writeAcceptance stopped after the
+// ledger took its place and could not put it back, or was stopped between its
+// renames. The ledger's last acceptance is then later than the
+// fingerprint's (the ledger alone was written), or it is the fingerprint's and
+// the stamp names an earlier one (the stamp was not). Either way the ledger's
+// items are that acceptance's while the model, or every command's header, is
+// still the one before it - and the report says so, until --accept runs again.
+// That run leaves off `acceptances` one whose fingerprint never took its
+// place (recordAcceptance `inForce`); one whose stamp alone did not stays
+// there - its fingerprint is the one in force, and its items are what it
+// raised. `fp` is the committed fingerprint, `stamp` the committed stamp.
+// { at, text } or null.
+export function incompleteAcceptance(log, fp, stamp = null) {
+  const last = (log?.acceptances ?? []).at(-1);
+  if (!last?.at || !fp?.at) return null;
+  const what = `the acceptance of ${last.at}${last.steamBuild ? ` (build ${last.steamBuild})` : ''} did not complete`;
+  if (last.at > fp.at) {
+    return { at: last.at, text: `${what}: model/worklog.json is its, and model/fingerprint.json is still the one accepted ${fp.at}, which this report diffs against - the items are what that acceptance left owed; run --accept again, which writes the three files as one` };
+  }
+  if (last.at === fp.at && stamp?.at && stamp.at !== fp.at) {
+    return { at: last.at, text: `${what}: model/worklog.json and model/fingerprint.json are its, and model/accepted-build.json still names the acceptance of ${stamp.at}, which every command's header reads; run --accept again, which writes the three files as one` };
+  }
+  return null;
+}
+
+// The cited functions whose body is not the one the fingerprint recorded, one
+// entry per function (a function cited at several places is one formula to
+// re-read): its shape then and now, its op counts, every citation of it as
+// written, where they sit, and whether a user is told one of them. A stub is
+// not here - its body is gone, and that is the stub's own record.
+export function changedBodies(report, code, known = null) {
+  const byQualified = new Map();
+  for (const rec of Object.values(known ?? {})) {
+    if (rec && typeof rec === 'object' && rec.qualified && rec.shape && !byQualified.has(rec.qualified)) byQualified.set(rec.qualified, rec);
+  }
+  const out = new Map();
+  for (const c of report ?? []) {
+    if (c.body !== 'CHANGED' || c.state === 'STUB' || !c.qualified) continue;
+    const findex = c.now ?? c.cached;
+    const now = code ? bodyShape(code, findex) : null;
+    const was = byQualified.get(c.qualified) ?? null;
+    let e = out.get(c.qualified);
+    if (!e) {
+      e = { qualified: c.qualified, findex, shapeWas: was?.shape ?? null, shapeNow: now?.shape ?? null, opsWas: c.opsWas ?? was?.ops ?? null, opsNow: c.ops ?? now?.ops ?? null, keys: [], at: [], printed: false };
+      out.set(c.qualified, e);
+    }
+    e.keys.push(`${c.name}@${c.cached}`);
+    for (const a of c.at ?? []) if (!e.at.includes(a)) e.at.push(a);
+    e.printed ||= !!c.printed;
+  }
+  return [...out.values()].sort((a, b) => (b.printed - a.printed) || a.qualified.localeCompare(b.qualified));
+}
+
+// The re-read on the record for a changed body, if any: same function, and
+// recorded for the shape it has NOW - one recorded for a shape it has since
+// moved on from is about another body.
+export function rereadOf(rereads, body) {
+  return (rereads ?? []).find((r) => r.qualified === body.qualified && r.shapeNow === body.shapeNow && body.shapeNow != null) ?? null;
+}
+
+// The functions a request names: a qualified name, a citation as written
+// (name@findex), or a bare name that only one changed function ends with. A
+// bare name several end with is `ambiguous` (and missing): { name,
+// candidates }.
+export function findChangedBodies(bodies, names) {
+  const found = [], missing = [], ambiguous = [];
+  for (const n of names) {
+    const want = String(n).trim();
+    const tail = bodies.filter((b) => b.qualified.replace(/\$/g, '').endsWith(`.${want.replace(/\$/g, '')}`));
+    const hit = bodies.find((b) => b.qualified === want || b.keys.includes(want)) ?? (tail.length === 1 ? tail[0] : null);
+    if (hit) { if (!found.includes(hit)) found.push(hit); continue; }
+    missing.push(want);
+    if (tail.length > 1) ambiguous.push({ name: want, candidates: tail.map((b) => b.qualified) });
+  }
+  return { found, missing, ambiguous };
+}
+
+// Why a name given to --reread records nothing, judged by what the citation
+// report says of every cited function it can mean: several changed ones (say
+// which), a body the fingerprint recorded and that is the same (nothing
+// changed), one it never recorded (nothing to compare it with - it is not a
+// CHANGED body, which is all --reread records), a stub (no body to read),
+// several cited functions (say which, and what each is), or none at all.
+export function rereadRefusal(name, { bodies = [], report = [] } = {}) {
+  const want = String(name).trim();
+  const bare = (s) => String(s ?? '').replace(/\$/g, '');
+  const amb = findChangedBodies(bodies, [want]).ambiguous[0];
+  if (amb) return `${want}: ${amb.candidates.length} changed functions end with that name (${amb.candidates.join(', ')}) - give the qualified name of the one that was re-read`;
+  const hits = (report ?? []).filter((c) => c.qualified === want || `${c.name}@${c.cached}` === want
+    || (c.qualified && (bare(c.qualified) === bare(want) || bare(c.qualified).endsWith(`.${bare(want)}`))));
+  const byFn = new Map();
+  for (const c of hits) if (c.qualified && !byFn.has(c.qualified)) byFn.set(c.qualified, c);
+  if (!byFn.size) return `${want}: no changed function is cited under that name`;
+  const what = (c) => (c.state === 'STUB' || c.body === 'STRIPPED' ? 'a server-only stub, with no body to re-read'
+    : c.body === 'SAME' ? 'its body is the one the fingerprint recorded - nothing changed to re-read'
+      : c.body === 'UNHASHED' ? 'its body was never recorded (the fingerprint holds no shape of it), so there is nothing to compare it with - it is not a CHANGED body, which is all --reread records'
+        : c.state === 'MISSING' ? 'no function of that name is on this build'
+          : `its body reads ${c.body ?? 'nothing'} - not CHANGED`);
+  if (byFn.size > 1) return `${want}: ${byFn.size} cited functions end with that name - ${[...byFn.values()].map((c) => `${c.qualified} (${what(c)})`).join('; ')}`;
+  return `${want}: ${what([...byFn.values()][0])}`;
+}
+
+// Record a re-read in the ledger (in memory; the caller saves). One per
+// function and shape: a second for the same shape replaces the first.
+export function recordReread(log, body, { note, at = new Date().toISOString(), build = null } = {}) {
+  if (!note || !String(note).trim()) throw new Error('a re-read is recorded with a note: what was read, and the verdict');
+  if (!body?.shapeNow) throw new Error(`${body?.qualified ?? 'the function'}: its body could not be hashed, so a re-read cannot be tied to it`);
+  const entry = {
+    qualified: body.qualified, shapeWas: body.shapeWas, shapeNow: body.shapeNow, opsWas: body.opsWas, opsNow: body.opsNow,
+    at, note: String(note).trim(), build, cited: body.at.slice(0, 6),
+  };
+  log.rereads = (log.rereads ?? []).filter((r) => !(r.qualified === entry.qualified && r.shapeNow === entry.shapeNow));
+  log.rereads.push(entry);
+  return entry;
+}
+
+// THE RE-READS FOR REVIEW (owner default 1: every recorded re-read is listed
+// for the owner to review). A re-read stays listed - before its acceptance,
+// and with the date of the acceptance that stood on it after - until it is
+// marked reviewed (reviewRereads); one note recorded for several functions at
+// once is said as such, with every function it covered. Lines of text, the
+// report's; `bodies` (changedBodies) says which re-read is for a body its
+// function no longer has.
+export function rereadListing(log, bodies = []) {
+  const listed = (log?.rereads ?? []).filter((r) => !r.reviewed);
+  const groups = new Map();
+  for (const r of listed) {
+    const k = JSON.stringify([r.accepted ?? null, r.note, String(r.at).slice(0, 10)]);
+    groups.set(k, [...(groups.get(k) ?? []), r]);
+  }
+  const lines = [];
+  const again = (r) => { const b = bodies.find((x) => x.qualified === r.qualified); return !!b && b.shapeNow !== r.shapeNow; };
+  for (const rs of groups.values()) {
+    const r0 = rs[0];
+    const when = `${String(r0.at).slice(0, 10)}${r0.accepted ? `, accepted ${String(r0.accepted).slice(0, 10)}` : ''}`;
+    if (rs.length === 1) {
+      lines.push(`  RE-READ  ${r0.qualified} ${when}${again(r0) ? ' (for a body it no longer has - the function changed again)' : ''}: ${r0.note}`);
+      continue;
+    }
+    lines.push(`  RE-READ  ${when}: one note for ${rs.length} functions - ${r0.note}`);
+    const names = rs.map((r) => `${r.qualified}${again(r) ? ' (changed again since)' : ''}`);
+    for (let i = 0; i < names.length; i += 6) lines.push(`           ${names.slice(i, i + 6).join(', ')}`);
+  }
+  const reviewed = (log?.rereads ?? []).length - listed.length;
+  if (reviewed) lines.push(`  RE-READ  ${reviewed} more reviewed (all in model/worklog.json)`);
+  if (listed.length) lines.push('  RE-READ  listed until reviewed: bench update --reviewed <function|all> --note "<who reviewed them, and the verdict>"');
+  return lines;
+}
+
+// Mark recorded re-reads reviewed (in memory; the caller saves): the ones
+// named - a qualified name, or a bare name only one listed re-read ends with -
+// or `all` of those still listed. Returns { marked, missing }.
+export function reviewRereads(log, names, { note, at = new Date().toISOString() } = {}) {
+  if (!note || !String(note).trim()) throw new Error('a review is recorded with a note: who reviewed them, and the verdict');
+  const listed = (log?.rereads ?? []).filter((r) => !r.reviewed);
+  const marked = new Set(), missing = [];
+  for (const n of names) {
+    const want = String(n).trim();
+    if (want === 'all') { for (const r of listed) marked.add(r); continue; }
+    const hit = listed.filter((r) => r.qualified === want);
+    const tail = hit.length ? hit : listed.filter((r) => r.qualified.replace(/\$/g, '').endsWith(`.${want.replace(/\$/g, '')}`));
+    if (!tail.length || new Set(tail.map((r) => r.qualified)).size > 1) missing.push(want); else for (const r of tail) marked.add(r);
+  }
+  if (missing.length) return { marked: [], missing };
+  for (const r of marked) r.reviewed = { at, note: String(note).trim() };
+  return { marked: [...marked], missing };
+}
+
+// The build a ledger entry was made on, as every entry states it.
+export function buildOf(meta, identity = null) {
+  return {
+    cdbSha: meta?.cdbSha ?? null, bootSha: meta?.bootSha ?? null,
+    steamBuild: identity?.build ?? null, branch: identity?.branch ?? null,
+  };
+}
+
+// --- the work ledger, continued: what an acceptance leaves owed ---------------
+//
+//   items     The work list vanished at the first --accept: the next report
+//             diffed against the new fingerprint, and the in-game and SHEET
+//             items of the patch never came back (the 160 and 170 left open
+//             on 2026-10-17 survived as prose only). Now --accept writes every
+//             item that needs something - an in-game log, a SHEET check, a
+//             model re-read - into the ledger, and every cited rule the client
+//             carries no body for (a server-only stub, or a function that
+//             calls one: `server-only`), which nothing offline can check and
+//             each build owes an in-game measurement of. Every later `bench
+//             update` reads them back and prints them, "No drift" or not.
+//
+//             An item is keyed `kind:id` and carries its PREMISE: the
+//             fingerprint entries it was raised on - a row's core hash, a
+//             script's, a schema column, a level-file gate, a cited
+//             function's shape, and for a server-only rule the boot it is
+//             owed on - each with the hash it had, by an exact table of
+//             kinds (PREMISE; a kind it does not hold is recorded with
+//             `premise: unknown`, and every report names it). Never the build's cdbSha:
+//             every hotfix moves that, and would reopen everything at once. A
+//             premise that moved means the row changed again since: the next
+//             --accept carries the item onto the rows as they are then,
+//             merged into whatever that drift raised there with the stronger
+//             need kept (recordAcceptance) - an obligation nobody has met is
+//             never dropped for a later, lesser change to the same rows.
+//             Every acceptance raises each server-only rule again; one settled
+//             on this same build (the same cdb, boot, Steam build and branch)
+//             whose premise holds stays settled. A new build opens it again,
+//             even on the same boot, as does the same build from another
+//             branch (a preview gone live) or a moved shape or boot.
+//
+//             SETTLED by `bench update --settle <kind:id> --note "..."`: a
+//             model item on the note (what was read, the verdict, where - a
+//             commit or a test group); an in-game or SHEET item only with
+//             --evidence <file>, a `bench verify --json` output whose capture
+//             says it was recorded on this build and that JUDGES the item
+//             (judgeEvidence): its own line held to the bar, a SHEET inside
+//             its tolerance (and an item's own worn piece). A server-only
+//             rule settles only on a reference session's record of this
+//             build: the same capture era, `exercises` (the qualified names
+//             of the rules the session went through) naming it, and its
+//             window held to the bar (`accuracy`). No command writes that
+//             record yet - the command that runs a reference session is to,
+//             never a hand - so a verify --json output alone settles none,
+//             and until it exists every acceptance leaves the build's
+//             server-only rules owed. Evidence that names the item but
+//             judges it within no bar is recorded as PROVISIONAL - on the
+//             record, and still owed. The file is not kept: its size,
+//             sha256, what it said of the build and the figures it judged
+//             the item on are (its name is the settler's to keep - a name can
+//             carry a character's).
+
+const ITEM_KEY = (w) => `${w.kind}:${w.id}`;
+
+// What a premise path holds on a fingerprint, as one hash: a string as it
+// is, anything else hashed, nothing as null. Two paths are not plain keys:
+// ['citation', qualified] is the cited function by its qualified name (its
+// shape and whether it is a stub - not its findex, which every patch moves),
+// and ['build', 'bootSha'] is the boot itself.
+export function premiseAt(path, fp) {
+  if (!fp || !Array.isArray(path) || !path.length) return null;
+  if (path[0] === 'citation') {
+    const rec = Object.values(fp.citations ?? {}).find((r) => r && typeof r === 'object' && r.qualified === path[1]);
+    return rec ? h(JSON.stringify({ shape: rec.shape ?? null, stub: rec.stub?.thrown ?? null })) : null;
+  }
+  if (path[0] === 'build') return fp[path[1]] ?? null;
+  let v = fp;
+  for (const k of path) {
+    if (v == null || typeof v !== 'object' || !Object.hasOwn(v, k)) return null;
+    v = v[k];
+  }
+  return v == null ? null : typeof v === 'string' ? v : h(JSON.stringify(v));
+}
+
+// THE PREMISE TABLE: every kind the work list raises (workList, and
+// serverOnlyItems), by its exact name, to the fingerprint entries an item of
+// it stands on. Exact names, never a prefix: a kind another router adds that
+// shares a prefix with one of these, and not its id format, would read a path
+// that means nothing - its hash null forever, never stale.
+const rowAt = (sheet, id, fp) => [fp?.core?.[sheet] ? 'core' : 'sheets', sheet, id];
+const PREMISE = {
+  'script-changed': (id, fp) => [['scripts', id], rowAt('skill', id, fp)],
+  'script-added': (id, fp) => [['scripts', id], rowAt('skill', id, fp)],
+  'script-removed': (id, fp) => [['scripts', id], rowAt('skill', id, fp)],
+  'sheet-newly-tracked': (id) => [['sheets', id]],
+  'untracked-sheet-changed': (id) => [['others', id]],
+  'schema-sheet-added': (id) => [['schema', 'sheets', id]],
+  'schema-sheet-removed': (id) => [['schema', 'sheets', id]],
+  'prefab-status-enum-changed': (id) => [['prefabs', 'statusEnum', id]],
+  'prefabs-unread': () => [['prefabs', 'read']],
+  'server-only': (id) => [['citation', id], ['build', 'bootSha']],
+};
+// A column of a sheet, `<sheet>.<column>` (the sheet's own path holds no dot).
+for (const k of ['schema-column-added', 'schema-column-removed', 'schema-enum-changed', 'schema-type-changed']) {
+  PREMISE[k] = (id) => { const i = id.lastIndexOf('.'); return [['schema', 'sheets', id.slice(0, i), id.slice(i + 1)]]; };
+}
+for (const k of ['added', 'removed', 'changed']) PREMISE[`schema-customtype-${k}`] = (id) => [['schema', 'customTypes', id]];
+for (const k of ['added', 'removed', 'moved']) PREMISE[`talent-${k}`] = (id) => { const i = id.indexOf(':'); return [['talents', id.slice(0, i), id.slice(i + 1)]]; };
+for (const [kind, section] of [['prefab-gate-moved', 'gates'], ['prefab-gate-added', 'gates'], ['prefab-gate-removed', 'gates'],
+  ['prefab-shop-changed', 'shops'], ['prefab-shop-added', 'shops'], ['prefab-shop-removed', 'shops'],
+  ['prefab-level-changed', 'levels'], ['prefab-level-added', 'levels'], ['prefab-level-removed', 'levels']]) {
+  PREMISE[kind] = (id) => [['prefabs', section, id]];
+}
+for (const k of ['added', 'removed', 'changed']) PREMISE[`code-class-${k}`] = (id) => [['code', 'classes', id]];
+// A row of a sheet the bench reads (SHEETS), and a skill's script with it.
+for (const sheet of SHEETS) {
+  for (const k of ['added', 'removed', 'changed']) {
+    PREMISE[`${sheet}-${k}`] ??= (id, fp) => [rowAt(sheet, id, fp), ...(sheet === 'skill' ? [['scripts', id]] : [])];
+  }
+}
+export const PREMISE_KINDS = Object.freeze(Object.keys(PREMISE).sort());
+
+// Is the path's parent on the fingerprint - the table a row, a column or a
+// gate sits in? A path into a table the fingerprint does not hold is no
+// premise: its hash would read null on every build.
+const parentOn = (path, fp) => {
+  if (path[0] === 'citation') return !!fp?.citations && typeof fp.citations === 'object';
+  if (path[0] === 'build') return !!fp;
+  let v = fp;
+  for (const k of path.slice(0, -1)) {
+    if (v == null || typeof v !== 'object' || !Object.hasOwn(v, k)) return false;
+    v = v[k];
+  }
+  return v != null && typeof v === 'object';
+};
+
+// The fingerprint entries a work item stands on (`premise`, each path with
+// its hash), read off the table above - or the item's own (`premise`, a list
+// of paths: a router that knows better says so). A kind the table does not
+// hold, and a path whose table the fingerprint does not hold, is
+// `premise: unknown` (`unknown`: why): nothing can mark such an item stale,
+// so it is recorded as such (ledgerEntry `premiseUnknown`), and every report
+// and acceptance names its kind (premiseUnknownLine) - it stays owed until
+// settled.
+export function premiseRead(item, fp) {
+  const { kind = '', id = '' } = item ?? {};
+  const own = Array.isArray(item?.premise) ? item.premise.filter((p) => Array.isArray(p) && p.length) : [];
+  const make = PREMISE[kind];
+  if (!own.length && !make) {
+    return { premise: [], unknown: `no premise is known for the kind ${kind || '(none)'} - this version's table does not hold it, and the item names none of its own` };
+  }
+  const paths = [];
+  for (const p of own.length ? own : make(String(id), fp)) if (!paths.some((q) => JSON.stringify(q) === JSON.stringify(p))) paths.push(p);
+  const orphan = paths.find((p) => !parentOn(p, fp));
+  if (orphan) {
+    return { premise: [], unknown: `${kind}:${id} stands on ${orphan.join('.')}, and the fingerprint it was raised on holds no ${orphan.slice(0, -1).join('.') || 'such table'}` };
+  }
+  return { premise: paths.map((path) => ({ at: path, hash: premiseAt(path, fp) })), unknown: null };
+}
+export function premiseOf(item, fp) {
+  return premiseRead(item, fp).premise;
+}
+
+// The open items recorded with `premise: unknown`, counted by kind - the
+// sentence a report and an acceptance print of them, or null when none is.
+export function premiseUnknownLine(items) {
+  // A ledger entry, or owedItems' reading of one (its `state`).
+  const open = (items ?? []).filter((e) => e?.premiseUnknown && (e.state ? e.state !== 'settled' && e.state !== 'voided' : !e.settled && !e.voided));
+  if (!open.length) return null;
+  const kinds = new Map();
+  for (const e of open) kinds.set(e.kind, (kinds.get(e.kind) ?? 0) + 1);
+  return `${open.length} with premise: unknown (${[...kinds].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ')}) - this version has no premise for their kind or their table, so nothing marks them stale when what they were raised on moves: each stays owed until settled`;
+}
+
+// The premise paths a fingerprint cannot judge: a cited function's
+// (`citation`) and a class's (`code`) when it holds no record of the bytecode
+// - buildFingerprint records neither when the reader cannot parse hlboot.dat
+// (a new HLB version: the case this pipeline is built to survive). Such a
+// path is UNCHECKED, never moved - nothing is known to have moved - and an
+// item standing on one is neither settled nor voided until the bytecode is
+// read. The boot's own hash (build.bootSha) is the file's sha256, and is
+// judged whatever the reader makes of the file.
+export function premiseUnchecked(entry, fp) {
+  if (!fp) return [];
+  return (entry?.premise ?? []).filter((p) => (p.at?.[0] === 'citation' && !fp.citations) || (p.at?.[0] === 'code' && !fp.code)).map((p) => p.at);
+}
+
+// The premise paths whose hash is not the one recorded, on a fingerprint -
+// of those it can judge (premiseUnchecked).
+export function premiseMoved(entry, fp) {
+  const unchecked = new Set(premiseUnchecked(entry, fp).map((p) => JSON.stringify(p)));
+  return (entry?.premise ?? []).filter((p) => !unchecked.has(JSON.stringify(p.at)) && premiseAt(p.at, fp) !== p.hash).map((p) => p.at);
+}
+// What OWED says of the items still owed that stand on a bytecode this
+// install cannot read (owedItems' `unchecked`), or null when none does. Only
+// of one whose every other premise holds is it said that what it was raised
+// on is unchecked, not moved; one that stands as well on something that did
+// move (a server-only rule's boot, a row) is moved - counted with the moved -
+// and only its bytecode premises are unchecked. Neither is settled or voided
+// until the reader parses the build.
+export function premiseUncheckedLine(items, codeError = null) {
+  const on = (items ?? []).filter((x) => x?.unchecked?.length && (x.state === 'open' || x.state === 'moved'));
+  if (!on.length) return null;
+  const kinds = (xs) => {
+    const m = new Map();
+    for (const x of xs) m.set(x.kind, (m.get(x.kind) ?? 0) + 1);
+    return [...m].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ');
+  };
+  const still = on.filter((x) => x.state !== 'moved'), moved = on.filter((x) => x.state === 'moved');
+  const paths = [...new Set(moved.flatMap((x) => (x.moved ?? []).map((p) => p.join('.'))))];
+  const parts = [
+    still.length ? `${moved.length ? `for ${still.length}, ` : ''}what ${still.length === 1 ? 'it was' : 'they were'} raised on is unchecked, not moved (${kinds(still)})` : null,
+    moved.length ? `${moved.length} ${moved.length === 1 ? 'stands' : 'stand'} on what has moved as well (${paths.slice(0, 4).join(', ')}${paths.length > 4 ? ', ...' : ''}) - counted with the moved, ${moved.length === 1 ? 'its' : 'their'} bytecode premises unchecked (${kinds(moved)})` : null,
+  ].filter(Boolean);
+  return `${on.length} of them stand on the bytecode, which cannot be read on this install${codeError ? ` (${codeError})` : ''}: ${parts.join('; ')} - none of them is settled or voided until the reader parses this build`;
+}
+
+// An item standing on what the fingerprint cannot judge is refused a record
+// (after what it can judge: an item whose boot moved is refused for that).
+const uncheckedRefusal = (key, entry, fp) => {
+  const u = premiseUnchecked(entry, fp);
+  return u.length ? `${key}: it stands on the bytecode (${u.map((p) => p.join('.')).join(', ')}), and this install's cannot be read - whether what it was raised on moved cannot be told, so nothing is recorded of it until the reader parses this build` : null;
+};
+
+// The cited rules nothing offline can check: a function the client ships as
+// a server-only stub, and one that has its body and calls such a stub. One
+// item per function.
+export function serverOnlyItems(report) {
+  const out = new Map();
+  for (const c of report ?? []) {
+    if (!c.qualified || out.has(c.qualified)) continue;
+    if (c.state === 'STUB') {
+      out.set(c.qualified, { kind: 'server-only', id: c.qualified, needs: 'in-game', via: 'stub',
+        why: `the client ships ${c.qualified} as a server-only stub (it throws "${c.stub?.thrown ?? '?'}"), so the rule cited at ${(c.at ?? c.in ?? []).slice(0, 3).join(', ')} cannot be read on it - only a measurement in game on this build checks it` });
+    } else if (c.leans?.length) {
+      out.set(c.qualified, { kind: 'server-only', id: c.qualified, needs: 'in-game', via: 'calls',
+        why: `${c.qualified} has its body and calls server-only stubs (${c.leans.slice(0, 3).join(', ')}${c.leans.length > 3 ? ', ...' : ''}), so what happens in them cannot be read on the client - only a measurement in game on this build checks it` });
+    }
+  }
+  return [...out.values()];
+}
+
+// One ledger entry for a work item: what it is, what it needs, why (the
+// routing's own sentence, without the values a row changed between - those
+// are the game's data), where in the row it moved (the paths, no values), its
+// premise on the fingerprint being accepted, and when and on what it was
+// raised.
+// The routing's sentence without the values the row moved between, which lead
+// it as "<path> <from> -> <to> - ".
+const ledgerWhy = (item) => {
+  let why = String(item?.why ?? '');
+  if (Array.isArray(item?.paths) && item.paths.length) {
+    const lead = `${describePaths(item.paths)} - `;
+    if (why.startsWith(lead)) why = why.slice(lead.length);
+  }
+  return why;
+};
+
+export function ledgerEntry(item, fp, { at, first = null } = {}) {
+  const why = ledgerWhy(item);
+  const read = premiseRead(item, fp);
+  return {
+    kind: item.kind, id: item.id, needs: item.needs, why,
+    ...(item.host ? { host: item.host } : {}),
+    ...(item.via ? { via: item.via } : {}),
+    ...(Array.isArray(item.paths) ? { paths: item.paths.filter((p) => p.path != null).map((p) => p.path) } : {}),
+    premise: read.premise,
+    // Nothing can mark it stale: why (premiseRead).
+    ...(read.unknown ? { premiseUnknown: read.unknown } : {}),
+    // The acceptance that raised it - `acceptances` says on which build.
+    raised: at, ...(first && first !== at ? { first } : {}),
+  };
+}
+
+// What an acceptance does to the ledger, given the work list it is accepted
+// with, the citation report and the fingerprint being written.
+//
+// The next drift is computed from the LAST accepted build to this one, so it
+// routes only that delta: a row the preview changed and the live build
+// changed again for a lesser reason is raised now as the lesser item - and
+// the obligation the first change left (a measurement nobody has made yet) is
+// still owed. So an open item is never lost to a later, weaker one:
+//
+//   fresh     every item this drift raised that needs something, and every
+//             server-only rule the build cites, is recorded on this build.
+//             Every acceptance raises a server-only rule again; one settled
+//             on this very build (the same cdb, boot, Steam build and branch:
+//             sameBuild) whose premise holds stays settled - a re-accept for
+//             a citations or prefabs gap after model fixes undoes no
+//             measurement. A new build opens it again even on the same boot,
+//             and so does the same build from another branch (a preview gone
+//             live), a moved shape or a moved boot.
+//   merged    an OPEN earlier item under the same key, or whose moved rows a
+//             fresh item stands on, is merged into that fresh item: the
+//             strongest need of them all (in-game, then SHEET, then model),
+//             the earliest `first`, the older items' reasons in `owed` (key,
+//             need, why, paths, when raised) and their keys in `was` - on
+//             the fresh item's premise, so it can be settled on this build.
+//             A same-key item that adds nothing but its date is simply
+//             raised again.
+//   carried   an earlier item whose premise holds is kept as it is. One whose
+//             rows moved and that no fresh item stands on - the drift calls
+//             its rows a note, or raised nothing there - is carried onto its
+//             rows as they are now (`carried`: since when, and the note):
+//             its need, why and `first` stay, and it can be settled on this
+//             build. A note never clears an open item.
+//   dropped   only: a settled item whose rows moved (the settlement was of
+//             another state of them), an item whose rows are gone from the
+//             data, a server-only rule this build no longer raises (no longer
+//             a stub, or no longer cited) - and an open item whose rows a
+//             note marks `moot` (the router's word that they are out of scope
+//             by what they are), or that this drift raises as one the
+//             acceptance itself settles (`acceptCloses`, never recorded).
+//             Each is said.
+//
+// Returns what happened, for the command to say.
+const NEEDS_RANK = { 'in-game': 3, sheet: 2, model: 1 };
+const strongerNeed = (a, b) => ((NEEDS_RANK[b] ?? 0) > (NEEDS_RANK[a] ?? 0) ? b : a);
+// Two ledger builds (buildOf) that are the very same build: data, boot, Steam
+// build and branch.
+const sameBuild = (a, b) => !!a && !!b && ['cdbSha', 'bootSha', 'steamBuild', 'branch'].every((k) => (a[k] ?? null) === (b[k] ?? null));
+
+// THE BRANCH EVIDENCE WAS MADE ON. A capture is the game of the branch the
+// client ran: the client hands the server another branch for a test branch
+// ($Main.getServerBranch: public-test-branch plays the server's `beta`, which
+// opens Beta-status content and changes loot), and its server-only rules are
+// that server's. So evidence settles an item for a LIVE acceptance only when
+// it was made on the public branch: the branch game.log names for its launch
+// (on the public branch the client logs "null", which readClientLog reads as
+// `public`). game.log speaks for its own launch only (placeInLaunch):
+// evidence whose window lies outside that launch - before it began, or in a
+// boot that began after its last line - is of another one, and evidence that
+// cannot be placed in it (no game.log, no branch line, stamps that do not read
+// as seconds, a window after its last line no boot row places) is of a launch
+// nothing describes - its
+// branch is unknown, recorded with the client's line as `said` where it gave
+// one and why as `unplaced`, never taken for the installed branch either. The
+// installed branch (`build.branch`) answers only for a settlement recorded
+// with no client at all: a model item's, which no branch decides.
+export const settledBranch = (s) => (s?.client?.unplaced ? null : s?.client?.branch ?? s?.build?.branch ?? null);
+// Settled on evidence (a model item settles on its note, and has none).
+const onEvidence = (e) => e?.kind === 'server-only' || (e?.needs ?? 'model') !== 'model';
+const offBranchWhy = (s) => {
+  const b = settledBranch(s);
+  if (s?.client?.unplaced) {
+    return `evidence game.log cannot place on a branch: ${s.client.unplaced} - ${s.client.said ? `game.log says ${s.client.said} of the launch it describes, and ` : ''}nothing says which branch the client ran when this was recorded, so it is not evidence for a live acceptance`;
+  }
+  if (!b) return 'evidence whose branch was not recorded (no game.log said, and the install\'s branch was not read) - not known to be the public branch\'s, so not evidence for a live acceptance';
+  return `evidence made on the ${b} branch${s.client?.realm ? ` (realm ${s.client.realm})` : ''}, not on the public one - what the client plays there is that branch's server`
+    + ' (public-test-branch is the server\'s beta branch, $Main.getServerBranch), so it is not evidence for a live acceptance';
+};
+
+// Does a capture window lie in the launch game.log describes? `client` is
+// readClientLog's (its `started`: when that launch began, at the latest; its
+// `at`: when it wrote its last line), `era` the evidence's captureEra (its
+// `from`: the window's first event, in ms; its `sessions`: the session row
+// that opened the window's boot, first, as captureEra puts it).
+//
+// The start bounds it below: a window that opens before it was recorded on an
+// earlier launch. `at` bounds it above only as far as it can - it is the
+// launch's last line, not its end, since the client writes no line as it
+// exits and can run on in silence - so a window that opens after it is
+// placed by the boot it opened in: a boot that began after game.log's last
+// write is a later launch, one that did not write this game.log (it ran from
+// another folder, or wrote its log under another name); a boot that began at
+// or before it is that very launch, its silent tail (a boot row may lead
+// `started`: the loader attaches before the client's clock starts). With no
+// boot row to say - none at all, or only a combat log's, which another tool
+// dates by its first event - it cannot be told.
+// { inside: true } when the window lies in that launch; false when it lies
+// in another; null when it cannot be told. With `why` for anything but true.
+const isoOf = (ms) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z');
+export function placeInLaunch(client, era) {
+  const from = era?.from == null || era.from === '' ? NaN : Number(era.from);
+  if (!Number.isFinite(from)) return { inside: null, why: 'the evidence does not say when its window opens (its captureEra has no `from`), so it cannot be placed in the launch game.log describes' };
+  const start = client?.started ? Date.parse(client.started) : NaN;
+  if (!Number.isFinite(start)) {
+    return { inside: null, why: client?.noStart ? `game.log cannot tell when the launch it describes began (${client.noStart}), so the evidence cannot be placed in it`
+      : 'game.log carries no stamped line to tell when the launch it describes began, so the evidence cannot be placed in it' };
+  }
+  if (from < start) {
+    return { inside: false, why: `its window opens ${isoOf(from)}, before the launch game.log describes began (${isoOf(start)} at the latest) - it was recorded on an earlier launch` };
+  }
+  const end = client?.at ? Date.parse(client.at) : NaN;
+  if (!Number.isFinite(end)) return { inside: null, why: 'game.log does not say when it was last written, so the evidence cannot be placed in the launch it describes' };
+  if (from <= end) return { inside: true, why: null };
+  const opener = (era.sessions ?? []).filter((s) => s?.ts != null && Number(s.ts) <= from).pop() ?? null;
+  const boot = opener && opener.build == null && Number.isFinite(Number(opener.ts)) ? Number(opener.ts) : null;
+  if (boot != null && boot > end) {
+    return { inside: false, why: `its window opens ${isoOf(from)} in a boot that began ${isoOf(boot)}, after game.log was last written (${isoOf(end)}) - it was recorded on a later launch, one that did not write this game.log` };
+  }
+  if (boot != null) return { inside: true, why: null };
+  return { inside: null, why: `its window opens ${isoOf(from)}, after game.log was last written (${isoOf(end)}), and ${opener ? 'its only session row is a combat log\'s, dated by its first event' : 'no session row says when its boot began'}`
+    + ' - whether it is that launch after its last line or a later launch that did not write this game.log cannot be told, so it cannot be placed in the launch game.log describes' };
+}
+
+// Merge earlier open items into a fresh entry (in place). Returns, per item,
+// whether it brought anything beyond its date - a stronger need, a reason the
+// fresh item does not state, another key. `skip`: acceptances off the record
+// (recordAcceptance `inForce`), which date no item's first raising.
+function mergeInto(target, targetKey, olds, skip = []) {
+  const own = { needs: target.needs, why: target.why, paths: JSON.stringify(target.paths ?? []) };
+  const same = (a, b) => a.key === b.key && a.needs === b.needs && a.why === b.why && JSON.stringify(a.paths ?? []) === JSON.stringify(b.paths ?? []);
+  return olds.map(([k, e]) => {
+    let brought = k !== targetKey;
+    const was = target.needs;
+    target.needs = strongerNeed(target.needs, e.needs);
+    if (target.needs !== was) brought = true;
+    const firstOld = e.first ?? (skip.includes(e.raised) ? null : e.raised);
+    if (firstOld && firstOld < (target.first ?? target.raised)) target.first = firstOld;
+    const owed = target.owed ?? [];
+    for (const o of [...(e.owed ?? []), { key: k, needs: e.needs, why: e.why, paths: e.paths ?? [], raised: e.raised }]) {
+      // The obligation the fresh item states itself is not owed twice.
+      if (o.key === targetKey && o.needs === own.needs && o.why === own.why && JSON.stringify(o.paths ?? []) === own.paths) continue;
+      if (owed.some((x) => same(x, o))) continue;
+      owed.push(o);
+      brought = true;
+    }
+    if (owed.length) target.owed = owed;
+    const keys = [...(e.was ?? []), ...(k !== targetKey ? [k] : [])].filter((x) => x !== targetKey);
+    if (keys.length) target.was = [...new Set([...(target.was ?? []), ...keys])];
+    return brought;
+  });
+}
+
+// `inForce`: the date of the acceptance the committed fingerprint records.
+// One the ledger lists after it never completed (incompleteAcceptance): it is
+// left off the record, and dates no item's `first`. One whose stamp alone did
+// not take its place is that very acceptance - its fingerprint is in force -
+// and stays on the record, with the items it raised.
+export function recordAcceptance(log, { work = [], report = [], fp, at, build = null, inForce = null } = {}) {
+  const old = log.items ?? {};
+  const next = {};
+  const incomplete = typeof inForce === 'string' ? (log.acceptances ?? []).filter((a) => a.at > inForce && a.at !== at).map((a) => a.at) : [];
+  // Each acceptance once, with its build: the items name it by its date.
+  log.acceptances = [...(log.acceptances ?? []).filter((a) => a.at !== at && !incomplete.includes(a.at)), { at, ...(build ?? {}), verdict: fp?.steam?.verdict ?? null }];
+  // An item the acceptance itself settles (`acceptCloses`: the record the
+  // accept writes is what it asks for - a schema the stored record could not
+  // compare is compared from then on) is not owed after it: never recorded,
+  // and one an earlier acceptance left open under its key is closed, said.
+  const closes = new Set(work.filter((w) => w.acceptCloses && w.needs && w.needs !== 'none').map(ITEM_KEY));
+  const fresh = [...work.filter((w) => w.needs && w.needs !== 'none' && !w.acceptCloses), ...serverOnlyItems(report)];
+  // The notes: what the drift raised as needing nothing, by key and by the
+  // rows each stands on.
+  const notes = new Map(), notePaths = new Map();
+  for (const w of work.filter((x) => x.needs === 'none')) {
+    notes.set(ITEM_KEY(w), w);
+    for (const p of premiseOf(w, fp)) if (!notePaths.has(JSON.stringify(p.at))) notePaths.set(JSON.stringify(p.at), w);
+  }
+  const sum = { raised: 0, replaced: 0, merged: 0, carried: 0, settledKept: 0, voidedKept: 0, repremised: 0, dropped: [], merges: [], notesKept: [], reopened: [], incomplete, closed: [...closes] };
+  const isOpen = (e) => !e.settled && !e.voided;
+  const freshKeys = new Set(), freshPaths = new Map(), into = new Map();
+  for (const w of fresh) {
+    const k = ITEM_KEY(w);
+    const was = old[k];
+    const holds = !!was && w.kind === 'server-only' && !premiseMoved(was, fp).length;
+    const keep = holds && !!was.settled && sameBuild(was.settled.build, build);
+    next[k] = keep
+      ? { ...ledgerEntry(w, fp, { at: was.raised, first: was.first ?? null }), settled: was.settled }
+      : ledgerEntry(w, fp, { at, first: was ? (was.first ?? (incomplete.includes(was.raised) ? null : was.raised)) : null });
+    // A provisional record on this very build stays on the record with it.
+    if (!keep && holds && was.provisional && sameBuild(was.provisional.build, build)) next[k].provisional = was.provisional;
+    freshKeys.add(k);
+    for (const p of next[k].premise) freshPaths.set(JSON.stringify(p.at), k);
+    if (keep) sum.settledKept++;
+    else if (!was) sum.raised++;
+    else if (isOpen(was)) into.set(k, [[k, was]]);
+    else sum.replaced++;
+  }
+  for (const [k, e] of Object.entries(old)) {
+    if (freshKeys.has(k)) continue;
+    if (closes.has(k) && isOpen(e)) { sum.dropped.push({ key: k, why: 'closed by this acceptance: the record it writes is what the item asked for (acceptCloses)' }); continue; }
+    const moved = premiseMoved(e, fp);
+    if (!moved.length) {
+      next[k] = e;
+      if (e.settled) sum.settledKept++; else if (e.voided) sum.voidedKept++; else sum.carried++;
+      continue;
+    }
+    if (e.settled) { sum.dropped.push({ key: k, why: 'settled on a state of its rows they have since left' }); continue; }
+    if (e.voided) { sum.dropped.push({ key: k, why: 'voided as needing nothing on a state of its rows they have since left - the drift raises what the new state needs' }); continue; }
+    if (e.kind === 'server-only') { sum.dropped.push({ key: k, why: 'no longer raised: its function is no longer a stub, or no longer cited' }); continue; }
+    if (moved.every((p) => premiseAt(p, fp) === null)) { sum.dropped.push({ key: k, why: 'what it was raised on is gone from the data' }); continue; }
+    const by = moved.map((p) => freshPaths.get(JSON.stringify(p))).find(Boolean);
+    if (by) { into.set(by, [...(into.get(by) ?? []), [k, e]]); continue; }
+    const note = notes.get(k) ?? moved.map((p) => notePaths.get(JSON.stringify(p))).find(Boolean) ?? null;
+    if (note?.moot) {
+      sum.dropped.push({ key: k, why: `the drift now routes its rows as out of scope (${ITEM_KEY(note)}${typeof note.moot === 'string' ? `: ${note.moot}` : ''})` });
+      continue;
+    }
+    // Carried onto its own rows as they are now: kept on the old hashes, it
+    // could never be settled. (A provisional record was of the old rows.)
+    const { stale, provisional, ...kept } = e;
+    next[k] = {
+      ...kept, premise: (e.premise ?? []).map((p) => ({ at: p.at, hash: premiseAt(p.at, fp) })),
+      carried: { since: at, moved, note: note ? ITEM_KEY(note) : null, ...(note ? { why: ledgerWhy(note) } : {}) },
+    };
+    sum.carried++; sum.repremised++;
+    if (note) sum.notesKept.push({ key: k, needs: e.needs, note: ITEM_KEY(note) });
+  }
+  for (const [k, olds] of into) {
+    const own = next[k].needs;
+    for (const b of mergeInto(next[k], k, olds, incomplete)) if (b) sum.merged++; else sum.replaced++;
+    if (next[k].needs !== own) sum.merges.push({ key: k, kept: next[k].needs, from: olds.filter(([, e]) => e.needs === next[k].needs).map(([ok]) => ok), first: next[k].first ?? next[k].raised });
+  }
+  // A LIVE acceptance stands on no evidence made off the public branch
+  // (settledBranch): such a settlement - whichever acceptance raised the item
+  // - is reopened, and kept in `reopened` with why. Judged by the
+  // settlement's own branch, so public-branch evidence for an item a preview
+  // raised still stands.
+  if (fp?.steam?.verdict === 'live') {
+    for (const [k, e] of Object.entries(next)) {
+      // (A provisional record off the branch goes the same way, quietly: it
+      // settled nothing.)
+      if (e.provisional && settledBranch(e.provisional) !== 'public') {
+        const { provisional, ...rest } = e;
+        next[k] = { ...rest, reopened: [...(e.reopened ?? []), { ...provisional, provisional: true, why: offBranchWhy(provisional), at }] };
+        continue;
+      }
+      if (!e.settled || !onEvidence(e) || settledBranch(e.settled) === 'public') continue;
+      const { settled, ...rest } = e;
+      next[k] = { ...rest, reopened: [...(e.reopened ?? []), { ...settled, why: offBranchWhy(settled), at }] };
+      sum.reopened.push({ key: k, branch: settledBranch(settled), realm: settled.client?.realm ?? null, ...(settled.client?.unplaced ? { unplaced: settled.client.unplaced } : {}) });
+      sum.settledKept--; sum.carried++;
+    }
+  }
+  log.items = next;
+  return sum;
+}
+
+// The ledger's items against a fingerprint: each with its state - open,
+// settled, or `moved` (its premise moved since it was recorded) - and the
+// counts by need. What `bench update` prints and writes, and what a planner
+// reads.
+//
+// On a fingerprint Steam calls live, a settlement made on evidence from
+// another branch than the public one is read as OPEN (`offBranch`: its branch
+// and realm) - the next live acceptance reopens it (recordAcceptance), and
+// until then nothing may read it as done.
+//
+// A server-only rule is owed per build: recordAcceptance raises it again on
+// any build but the very one it was settled on (sameBuild - the same cdb,
+// boot, Steam build and branch). Its premise holds only its function's shape
+// and the boot, so a data-only hotfix (a new data.cdb on the same boot) moves
+// none of it - and the report would read it settled until the next --accept
+// owed it again, counting short of what that acceptance owes. Judged against
+// the build the fingerprint describes (its two hashes, and the Steam build
+// and branch it recorded), a settlement made on another build is read as OPEN
+// here (`settledElsewhere`: the build it was settled on).
+const buildOfFingerprint = (fp) => ({ cdbSha: fp?.cdbSha ?? null, bootSha: fp?.bootSha ?? null, steamBuild: fp?.steam?.build ?? null, branch: fp?.steam?.branch ?? null });
+export function owedItems(log, fp) {
+  const live = fp?.steam?.verdict === 'live';
+  const here = fp ? buildOfFingerprint(fp) : null;
+  const items = Object.entries(log?.items ?? {}).map(([key, e]) => {
+    const moved = fp ? premiseMoved(e, fp) : [];
+    // What this fingerprint cannot judge (no bytecode read): unchecked, not moved.
+    const unchecked = premiseUnchecked(e, fp);
+    const off = live && e.settled && onEvidence(e) && settledBranch(e.settled) !== 'public'
+      ? { branch: settledBranch(e.settled), realm: e.settled.client?.realm ?? null, ...(e.settled.client?.unplaced ? { unplaced: e.settled.client.unplaced } : {}) } : null;
+    const elsewhere = here && e.kind === 'server-only' && e.settled && !sameBuild(e.settled.build, here) ? (e.settled.build ?? {}) : null;
+    const state = moved.length ? 'moved' : e.settled && !off && !elsewhere ? 'settled' : e.voided ? 'voided' : 'open';
+    return { key, ...e, state, moved, ...(unchecked.length ? { unchecked } : {}), ...(off ? { offBranch: off } : {}), ...(elsewhere ? { settledElsewhere: elsewhere } : {}) };
+  });
+  // Settled, or voided as needing nothing (listed for review), is not owed.
+  const open = items.filter((x) => x.state !== 'settled' && x.state !== 'voided');
+  const by = (needs) => open.filter((x) => x.needs === needs && x.kind !== 'server-only').length;
+  return {
+    items,
+    counts: {
+      open: open.length, 'in-game': by('in-game'), sheet: by('sheet'), model: by('model'),
+      server: open.filter((x) => x.kind === 'server-only').length,
+      settled: items.filter((x) => x.state === 'settled').length, moved: items.filter((x) => x.state === 'moved').length,
+      offBranch: items.filter((x) => x.offBranch).length,
+      // Open, with evidence on the record that judges nothing within a bar.
+      provisional: open.filter((x) => x.provisional).length,
+      voided: items.filter((x) => x.state === 'voided').length,
+    },
+  };
+}
+
+// The counts the stamp carries (model/accepted-build.json), so that a copy with
+// no ledger can still say the build was accepted with checks owed: open items
+// by need, read on the ledger alone (a premise needs the install to judge) -
+// and how many of them are provisional, where any are.
+export function owedCounts(log) {
+  const open = Object.values(log?.items ?? {}).filter((e) => !e.settled && !e.voided);
+  if (!open.length) return null;
+  const n = (f) => open.filter(f).length;
+  const provisional = n((e) => e.provisional);
+  return {
+    'in-game': n((e) => e.needs === 'in-game' && e.kind !== 'server-only'), sheet: n((e) => e.needs === 'sheet'), model: n((e) => e.needs === 'model'), server: n((e) => e.kind === 'server-only'),
+    ...(provisional ? { provisional } : {}),
+  };
+}
+
+// WHAT EVIDENCE SAYS OF AN ITEM. A `bench verify --json` output settles an
+// item only where it JUDGES that item - never because its id is somewhere in
+// the file (another player's handle, a slot's rarity and a gap all carry
+// ids). { verdict: 'settles' | 'provisional' | 'refused', why, judged }:
+//
+//   in-game   the item's own line in `rows` (its id, or the skill an
+//             affinity's line is of), on both sides (BOTH), not a MISS, and
+//             `met` against the bar (P5's rows[].bar). A MISSING or PHANTOM
+//             line, a MISS, one off or unsettled against the bar refuses; a
+//             mention in pools, state mixes, foreign hits, the target or the
+//             gaps is not a line. A line with no `bar` (a verify that does not
+//             hold lines to one) is PROVISIONAL.
+//   SHEET     P5's `sheet`, non-null, with every attribute it compared inside
+//             its tolerance; an item's re-bake also its own worn piece in
+//             `pieces`, with bakeAgrees and iLevelAgrees true. No `sheet` key
+//             refuses: a SHEET item settles on nothing else.
+//   server-   only on evidence that names the rule among those it exercised
+//   only      (`exercises`: a reference session's record of the qualified
+//             names it covers - P7's) with its window `met` against the bar
+//             (`accuracy`); without `accuracy`, PROVISIONAL. A fight's capture
+//             names no rule: a Dummy window never reaches loot, luck or
+//             Heroic scaling, and nothing says which rules it went through.
+//
+// `judged`: the figures it stands on - each line's hits, live and model
+// means, verdict, delta and interval, the band; the SHEET's within / of; the
+// piece's item levels.
+export const PROVISIONAL = 'the evidence does not judge this item within a bar';
+export function judgeEvidence(e, doc) {
+  const id = String(e?.id ?? '');
+  if (e?.kind === 'server-only') {
+    if (!Array.isArray(doc?.exercises) || !doc.exercises.includes(id)) {
+      return { verdict: 'refused', why: `it does not name ${id} among the rules it exercised - a fight's capture is no judgement of a server-only rule (a Dummy window never reaches loot, luck or Heroic scaling): the evidence has to list it (\`exercises\`, a reference session's record) and be judged within the bar` };
+    }
+    const acc = doc.accuracy;
+    if (!acc?.verdict) return { verdict: 'provisional', why: PROVISIONAL, judged: { exercised: true } };
+    if (acc.verdict !== 'met') return { verdict: 'refused', why: `the window that exercised it is ${acc.verdict} against the bar${acc.why?.length ? ` (${acc.why.join('; ')})` : ''}` };
+    return { verdict: 'settles', judged: { exercised: true, window: { verdict: acc.verdict, delta: acc.perHit?.delta ?? null, ci: acc.perHit?.ci ?? null, hits: acc.perHit?.hits ?? null }, band: acc.bar ?? null } };
+  }
+  if (e?.needs === 'sheet') {
+    if (!doc || !Object.hasOwn(doc, 'sheet')) {
+      return { verdict: 'refused', why: 'it carries no SHEET comparison (no `sheet` in it: a verify that does not write one), and a SHEET item settles on nothing else' };
+    }
+    const sh = doc.sheet;
+    if (!sh) return { verdict: 'refused', why: `its SHEET comparison is empty (${doc.sheetReason ?? 'it says no more'})` };
+    if (!(sh.of > 0)) return { verdict: 'refused', why: 'its SHEET compared no attribute' };
+    if (sh.within !== sh.of) return { verdict: 'refused', why: `its SHEET holds ${sh.of - sh.within} of ${sh.of} attributes outside the tolerance (±${(100 * (sh.tolerance ?? 0)).toFixed(1)}%)` };
+    const judged = { sheet: { within: sh.within, of: sh.of, tolerance: sh.tolerance ?? null } };
+    if (/^item-/.test(String(e.kind))) {
+      if (!Array.isArray(doc.pieces)) return { verdict: 'refused', why: `it checks no worn piece (${doc.piecesError ? `the piece check failed: ${doc.piecesError}` : 'no `pieces`: the build was not read off a snapshot'}), and an item's bake settles only on its own piece` };
+      const mine = doc.pieces.filter((p) => p?.item === id);
+      if (!mine.length) return { verdict: 'refused', why: `the build it judged does not wear ${id}` };
+      const bad = mine.find((p) => p.bakeAgrees !== true || p.iLevelAgrees !== true);
+      if (bad) {
+        const said = (v) => (v === true ? 'agrees' : v === false ? 'disagrees' : 'is not logged');
+        return { verdict: 'refused', why: `${id} as worn in ${bad.slot ?? 'its slot'}: its bake ${said(bad.bakeAgrees)}, its item level ${said(bad.iLevelAgrees)}${bad.iLevelAgrees === false ? ` (logged ${bad.logged?.ilevel ?? '?'}, the bench ${bad.model?.iLevel ?? '?'})` : ''}` };
+      }
+      judged.pieces = mine.map((p) => ({ slot: p.slot ?? null, iLevel: p.model?.iLevel ?? null, logged: p.logged?.ilevel ?? null, bakeAgrees: true, iLevelAgrees: true }));
+    }
+    return { verdict: 'settles', judged };
+  }
+  const rows = Array.isArray(doc?.rows) ? doc.rows.filter((r) => r && (r.id === id || r.skill === id)) : [];
+  if (!rows.length) {
+    return { verdict: 'refused', why: `it holds no line of ${id} in its rows - a mention elsewhere (a pool, a state mix, another player's hits, the target, a gap) is no judgement of it` };
+  }
+  const off = rows.find((r) => r.status !== 'BOTH' || r.verdict === 'MISS' || (r.bar && r.bar.verdict !== 'met'));
+  if (off) {
+    const what = off.status !== 'BOTH' ? `${off.status} (no line on ${off.status === 'MISSING' ? 'the model\'s' : 'the capture\'s'} side)`
+      : off.verdict === 'MISS' ? 'a MISS' : off.bar.verdict ? `${off.bar.verdict} against the bar` : `not held to the bar (${off.bar.why ?? off.bar.kind ?? 'no verdict'})`;
+    return { verdict: 'refused', why: `its line ${off.id} is ${what}` };
+  }
+  const judged = {
+    lines: rows.map((r) => ({ id: r.id, hits: r.liveHits ?? null, liveMean: r.liveMean ?? null, modelMean: r.modelMean ?? null, verdict: r.bar?.verdict ?? r.verdict ?? null, delta: r.bar?.delta ?? r.perHitDelta ?? null, ci: r.bar?.ci ?? null })),
+    band: doc.accuracy?.bar ?? null,
+  };
+  if (rows.some((r) => !r.bar)) return { verdict: 'provisional', why: PROVISIONAL, judged };
+  return { verdict: 'settles', judged };
+}
+
+// VOID one item: the routing raised it, and it needs nothing - a unit no
+// player meets sent to the in-game list, an id no verify output will ever
+// carry. Settling it is impossible by construction (no evidence names it), so
+// without this a misrouted item stays owed for as long as its rows hold.
+// Recorded as `voided` with the note that says why - never as settled - and
+// every report lists it for the owner's review; it leaves the open counts. A
+// server-only rule is owed by what the client lacks, not by the routing, and
+// is never voided. Throws the refusal, and then nothing is changed.
+export function voidItem(log, key, { note, fp, build = null, at = new Date().toISOString() } = {}) {
+  const e = log?.items?.[key];
+  if (!e) {
+    const into = Object.entries(log?.items ?? {}).find(([, x]) => Array.isArray(x.was) && x.was.includes(key));
+    if (into) throw new Error(`${key}: merged into ${into[0]} by the acceptance of ${String(into[1].raised).slice(0, 10)} - void ${into[0]}, if it needs nothing`);
+    throw new Error(`${key}: no such item in model/worklog.json - an --accept records the work it leaves owed, under the key kind:id the report prints`);
+  }
+  if (e.settled) throw new Error(`${key}: settled already, ${String(e.settled.at).slice(0, 10)} (${e.settled.note})`);
+  if (e.voided) throw new Error(`${key}: voided already, ${String(e.voided.at).slice(0, 10)} (${e.voided.note})`);
+  if (e.kind === 'server-only') throw new Error(`${key}: a server-only rule is owed by what the client lacks, not by the routing - it is settled only on evidence that judges it, never voided`);
+  const moved = premiseMoved(e, fp);
+  if (moved.length) throw new Error(`${key}: what it was raised on has moved since (${moved.map((p) => p.join('.')).join(', ')}) - the next --accept carries it onto the rows as they are then; void it there`);
+  const unreadable = uncheckedRefusal(key, e, fp);
+  if (unreadable) throw new Error(unreadable);
+  if (!note || !String(note).trim()) throw new Error(`${key}: a void is recorded with a note - why the item needs nothing`);
+  e.voided = { at, note: String(note).trim(), build };
+  return e.voided;
+}
+
+// Settle one item. `evidence` is { file, text } (the caller reads the file);
+// `boot` the install's bootFacts. Returns the settlement - `provisional: true`
+// on one recorded as provisional (judgeEvidence: on the record, still owed)
+// - or throws the refusal, in which case nothing is changed.
+//
+// `accepted`: the steam record of the acceptance in force (the stamp's). Off
+// the public branch (settledBranch), evidence settles nothing while that
+// acceptance is live - and for a preview it may, to be judged again when the
+// build is accepted live. A client that last ran another branch than the one
+// installed is refused outright: what it captured is not this install's game.
+//
+// `client` is readClientLog's, and it speaks for the launch game.log
+// describes and no other (placeInLaunch): evidence whose window lies outside
+// that launch - or that cannot be placed in it, or that it places in a
+// launch whose branch it does not name, or with no game.log at all (null) -
+// is of a branch nothing says. It is refused while the acceptance in force is
+// live, and under a preview it is recorded with no branch (`unplaced`: why;
+// `said`: what game.log says of its own launch, where it said), which the
+// live acceptance reopens. The settlement keeps when game.log was written and
+// when its launch began (`at`, `started`), so the claim can be judged again
+// from the record.
+export function settleItem(log, key, { note, evidence = null, fp, build = null, boot = null, at = new Date().toISOString(), client = null, accepted = null } = {}) {
+  const e = log?.items?.[key];
+  if (!e) {
+    // Merged into an item a later drift raised on the same rows (recordAcceptance).
+    const into = Object.entries(log?.items ?? {}).find(([, x]) => Array.isArray(x.was) && x.was.includes(key));
+    if (into) throw new Error(`${key}: merged into ${into[0]} by the acceptance of ${String(into[1].raised).slice(0, 10)} (a later drift raised its rows again), which owes ${into[1].needs} and carries its reason - settle ${into[0]}`);
+    throw new Error(`${key}: no such item in model/worklog.json - an --accept records the work it leaves owed, under the key kind:id the report prints`);
+  }
+  if (e.settled) throw new Error(`${key}: settled already, ${String(e.settled.at).slice(0, 10)} (${e.settled.note})`);
+  if (e.voided) throw new Error(`${key}: voided ${String(e.voided.at).slice(0, 10)} as needing nothing (${e.voided.note}) - it is owed nothing to settle`);
+  const moved = premiseMoved(e, fp);
+  if (moved.length) throw new Error(`${key}: what it was raised on has moved since (${moved.map((p) => p.join('.')).join(', ')}) - a check made now is of rows it was not raised on; the drift lists the change, and the next --accept carries it onto the rows as they are then, with its need kept`);
+  const unreadable = uncheckedRefusal(key, e, fp);
+  if (unreadable) throw new Error(unreadable);
+  if (!note || !String(note).trim()) throw new Error(`${key}: a settlement is recorded with a note - what was checked, and the verdict`);
+  const settled = { at, note: String(note).trim(), build };
+  // The client's branch as readClientLog read it - and, where the log wrote
+  // "null" for the public branch, what it wrote - with when game.log was
+  // written and when the launch it describes began.
+  if (client) {
+    settled.client = {
+      branch: client.branch ?? null, ...(client.logged ? { logged: client.logged } : {}), realm: client.realm ?? null,
+      at: client.at ?? null, started: client.started ?? null,
+    };
+  }
+  if (onEvidence(e)) {
+    if (!evidence) {
+      throw new Error(e.kind === 'server-only'
+        ? `${key}: a server-only rule is settled only on --evidence <a reference session's record of this build that lists it among the rules it exercised (\`exercises\`), its window met against the bar> - not on a note, and never on a bench verify --json output alone; no command writes such a record yet`
+        : `${key}: an item that needs ${e.needs === 'sheet' ? 'a SHEET check' : 'an in-game log'} is settled on evidence from this build, not on a note: --evidence <a bench verify --json output of a capture made on it>`);
+    }
+    let doc;
+    try { doc = JSON.parse(evidence.text); } catch { throw new Error(`${key}: ${evidence.file} is not JSON - give the file bench verify --json wrote`); }
+    const era = doc?.captureEra;
+    // game.log's branch is the evidence's only when its window lies in the
+    // launch game.log describes and game.log names that launch's branch.
+    // Nothing else stands in for it - not the branch installed now.
+    const place = client ? placeInLaunch(client, era) : null;
+    const unplaced = !client ? 'there is no game.log on this install to say which launch recorded it, or on which branch'
+      : place.inside !== true ? place.why
+        : !client.branch ? 'game.log names no branch for the launch it describes (it holds no "[Main] On Steam branch" line in the shape the client writes)' : null;
+    if (unplaced) {
+      settled.client = { ...(settled.client ?? { branch: null, realm: null, at: null, started: null }), branch: null, ...(client?.branch ? { said: client.branch } : {}), unplaced };
+    } else if (build?.branch && client.branch !== build.branch) {
+      throw new Error(`${key}: the client last ran on the ${client.branch} branch${client.logged ? ` (game.log logs '${client.logged}')` : ''}${client.realm ? ` (realm ${client.realm})` : ''}, not on the ${build.branch} branch installed now (game.log) - what it captured on that launch is that branch's game, not evidence about this install`);
+    }
+    if (accepted?.verdict === 'live' && settledBranch(settled) !== 'public') {
+      throw new Error(`${key}: the acceptance in force is of the live build, and this is ${offBranchWhy(settled)}`);
+    }
+    if (era?.onThisBuild !== true) {
+      throw new Error(`${key}: ${evidence.file} does not say its capture was recorded on this build (${era ? `captureEra: ${era.reason ?? era.onThisBuild}` : 'it has no captureEra'}) - evidence about another build settles nothing on this one`);
+    }
+    if (era.boot && boot && (era.boot.bytes !== boot.bytes || Math.abs(Number(era.boot.mtimeMs) - Number(boot.mtimeMs)) >= 2000)) {
+      throw new Error(`${key}: ${evidence.file} was judged against another hlboot.dat (${era.boot.bytes} bytes) than this install's (${boot.bytes} bytes)`);
+    }
+    const verdict = judgeEvidence(e, doc);
+    if (verdict.verdict === 'refused') throw new Error(`${key}: ${evidence.file} does not settle it: ${verdict.why}`);
+    // By size and sha256 only: the file's name is the settler's to keep (a
+    // name can carry a character's), and its content is a capture's - but
+    // for the figures it judged the item on.
+    settled.evidence = {
+      bytes: Buffer.byteLength(evidence.text), sha256: createHash('sha256').update(evidence.text).digest('hex'),
+      onThisBuild: true, reason: era.reason ?? null, from: era.from ?? null, to: era.to ?? null, judged: verdict.judged ?? null,
+    };
+    // On the record, and still owed: a later judgement settles it.
+    if (verdict.verdict === 'provisional') {
+      e.provisional = { ...settled, why: verdict.why };
+      return { ...e.provisional, provisional: true };
+    }
+  } else if (evidence) {
+    settled.evidence = { bytes: Buffer.byteLength(evidence.text), sha256: createHash('sha256').update(evidence.text).digest('hex') };
+  }
+  delete e.provisional;
+  e.settled = settled;
+  return settled;
 }
 
 // --- the release gate that needs no game -------------------------------------
@@ -3688,14 +5576,50 @@ export function writeSuiteStamp(repoRoot, { cdbSha, bootSha, levelsSha = null, l
   return true;
 }
 
-// May this tree be released without running the suite here? Three things
-// have to line up: there is a stamp, it describes THIS tree, and the game
-// build it passed on is the build the model is accepted on - as far as both
-// stamps hold hashes to compare, which the reason says.
-export function suiteGate({ stamp, tree, accepted }) {
-  if (!stamp) return { ok: false, reason: 'no model/suite-pass.json - nothing says test/run.mjs ever passed on this tree; run it to the end on a machine that owns the game and commit the stamp it writes' };
-  if (stamp.tree !== tree) return { ok: false, reason: `the suite passed on another tree (stamp ${stamp.tree}, this tree ${tree}) - something under src/, bin/, tools/, test/, the UI server, its page (ui/web) or ui/package.json changed since; run test/run.mjs again and commit the stamp` };
+// May this tree be released without running the suite here? Four things have
+// to line up: a build is accepted and Steam called it the live one when it
+// was (an acceptance made with --preview - a test-branch build, or one Steam
+// did not list as live - is never released), there is a stamp, it describes
+// THIS tree, and the game build it passed on is the build the model is
+// accepted on - as far as both stamps hold hashes to compare, which the reason
+// says. An acceptance from before the bench read Steam's files
+// records no verdict, and is judged by its hashes alone, as it always was.
+//
+// `installed` (optional): the install's own two hashes where the caller has
+// read them, and what it is (`verdict`, installIdentity's; `acceptedAs`, what
+// an --accept of it would record - branchVerdict - or null where it would be
+// refused without --preview). A stamp for this tree can only be written by a
+// run on the accepted build, so when the install is another build the
+// refusal says where such a run can happen - and whether accepting this
+// install instead would give a build a release can be cut from: a preview's,
+// or one not known to be live, never does.
+// The one refusal nothing overrides: an acceptance that was not of the live
+// build (recorded with --preview) is never released - tools/release.mjs holds
+// even --unverified to it, which stands in for a suite stamp and never for the
+// live build. An acceptance from before the bench read Steam's files records
+// no verdict, and passes here.
+export function liveAcceptanceGate(accepted) {
+  if (accepted?.steam && accepted.steam.verdict !== 'live') {
+    return { ok: false, preview: true, reason: `the model is accepted on a build that is not the live one - ${describeSteamRecord(accepted.steam)}, accepted ${String(accepted.at).slice(0, 10)} with --preview - and nothing computed on such a build is released: accept the live build once Steam has it (\`bench update --accept\` there), run the suite on it, and commit both` };
+  }
+  return { ok: true };
+}
+
+export function suiteGate({ stamp, tree, accepted, installed = null }) {
   if (!accepted) return { ok: false, reason: 'no accepted build is recorded (model/accepted-build.json) - run `bench update` and accept a build before releasing numbers computed on it' };
+  const live = liveAcceptanceGate(accepted);
+  if (!live.ok) return { ok: false, preview: true, reason: live.reason };
+  if (!stamp) return { ok: false, reason: 'no model/suite-pass.json - nothing says test/run.mjs ever passed on this tree; run it to the end on a machine that owns the game and commit the stamp it writes' };
+  if (stamp.tree !== tree) {
+    const elsewhere = installed?.cdbSha && installed.cdbSha !== accepted.cdbSha;
+    const what = !elsewhere ? '' : installed.acceptedAs === 'live' ? '; or accept this build (`bench update --accept`), run the suite on it, and commit both'
+      : installed.verdict === 'preview' ? '; this install is a preview, and accepting it releases nothing'
+        : installed.verdict ? `; this install is ${installed.verdict === 'live-behind' ? 'behind the live build' : 'not known to be the live build'}, and accepting it (--preview) releases nothing`
+          : '';
+    return { ok: false, reason: `the suite passed on another tree (stamp ${stamp.tree}, this tree ${tree}) - something under src/, bin/, tools/, test/, the UI server, its page (ui/web) or ui/package.json changed since; run test/run.mjs to the end on the accepted build (cdb ${String(accepted.cdbSha).slice(0, 12)}${accepted.steam?.build ? `, Steam build ${accepted.steam.build}` : ''}) and commit the stamp it writes`
+      + (elsewhere ? ` - this install is another build (cdb ${String(installed.cdbSha).slice(0, 12)}${installed.build ? `, Steam build ${installed.build}${installed.branch ? ` from the ${installed.branch} branch` : ''}` : ''}), so a run here cannot write it: `
+        + `run the suite with FAREVER_DIR=<a copy of the accepted build>, where one was kept${what}. A copy is kept by tools/custody.mjs, run when a build is accepted - it copies the build installed then, never an earlier one` : '') };
+  }
   if (stamp.cdbSha !== accepted.cdbSha || (stamp.bootSha && accepted.bootSha && stamp.bootSha !== accepted.bootSha)) {
     return { ok: false, reason: `the suite passed on game build cdb ${String(stamp.cdbSha).slice(0, 12)} and the model is accepted on ${String(accepted.cdbSha).slice(0, 12)} (${String(accepted.at).slice(0, 10)}) - the patch work is not finished: \`bench update\`, then --accept, then the suite again` };
   }
@@ -3729,7 +5653,31 @@ export function suiteGate({ stamp, tree, accepted }) {
       : 'the suite\'s stamp holds no record of them: it was written where the install\'s level files could not be read, or before stamps recorded them', ships: 'the level archives' });
   }
   const passed = `test/run.mjs passed (${stamp.passed ?? '?'} checks, ${String(stamp.at).slice(0, 10)}) on this tree and on the accepted game build`;
-  if (!unc.length) return { ok: true, reason: passed };
+  const steamSaid = accepted.steam ? ` (${describeSteamRecord(accepted.steam)})` : ' (its Steam build and branch are not recorded)';
+  if (!unc.length) return { ok: true, reason: passed + steamSaid };
   const compared = ['data.cdb', ...(stamp.bootSha && accepted.bootSha ? ['hlboot.dat'] : []), ...(stamp.levelsSha && accepted.levelsSha ? ['level files'] : [])];
-  return { ok: true, reason: `${passed}'s ${compared.join(' and ')}; ${unc.map((u) => `${u.what} not compared (${u.why})`).join(', and ')}, so a patch that ships only ${unc.map((u) => u.ships).join(' or ')} cannot be told here` };
+  return { ok: true, reason: `${passed}'s ${compared.join(' and ')}; ${unc.map((u) => `${u.what} not compared (${u.why})`).join(', and ')}, so a patch that ships only ${unc.map((u) => u.ships).join(' or ')} cannot be told here${steamSaid}` };
+}
+
+// The install this machine names, found with no side effect, for a gate that
+// runs nothing and writes nothing (tools/release.mjs --check): FAREVER_DIR
+// where it holds an install (a file in one names its folder) - and when it
+// names something else, nothing, never a guess at another - else the path an
+// earlier run remembered (.cache/game-path.txt). Never src/lib/game.mjs
+// findGame, which writes that file when there is none and exits on a
+// FAREVER_DIR that is not an install: a gate check must not die, or leave a
+// file, for what has nothing to do with the gate. Null when neither names one.
+export function knownInstallDir(repoRoot, { env = process.env } = {}) {
+  const named = env?.FAREVER_DIR ? resolve(String(env.FAREVER_DIR)) : null;
+  if (named) {
+    let dir = named;
+    try { if (statSync(dir).isFile()) dir = dirname(dir); } catch { return null; }
+    return isGameDir(dir) ? dir : null;
+  }
+  try {
+    const remembered = readFileSync(join(repoRoot, '.cache', 'game-path.txt'), 'utf8').trim();
+    return remembered && isGameDir(remembered) ? remembered : null;
+  } catch {
+    return null;
+  }
 }

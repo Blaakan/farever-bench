@@ -24925,6 +24925,21 @@ if (on) await (async () => { try {
     && bench('-V').stdout.trim() === bench('--version').stdout.trim() && /^\d+\.\d+\.\d+/.test(bench('-V').stdout.trim()));
 } catch (e) { crashed(e); } })();
 
+// --- a flag two commands read is refused elsewhere naming both -------------------
+// --note became bench update's too (the note a re-read or a settlement is
+// recorded with), and every other command still refused it as "read by
+// `bench submit` only".
+group('a flag bench submit shares with another command is refused elsewhere naming every command that reads it');
+if (on) try {
+  const bench = (...a) => spawnSync(process.execPath,
+    [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
+  const v = bench('verify', '--note', 'hello');
+  ok('--note given to bench verify is refused as read by bench submit and bench update, the two that read it', v.status !== 0
+    && /^--note is read by `bench submit` and `bench update` only, and `bench verify` would ignore it/m.test(v.stderr), v.stderr.trim());
+  const s = bench('sheet', '--class', 'Mage', '--send');
+  ok('...and a flag bench submit alone reads still names it alone', s.status !== 0 && /^--send is read by `bench submit` only, and `bench sheet` would ignore it/m.test(s.stderr), s.stderr.trim());
+} catch (e) { crashed(e); }
+
 // --- the patch-day smoke gate ------------------------------------------------------
 // tools/smoke.mjs runs every command a patch-day agent leans on, each in a
 // folder of its own behind a network guard, and fails what a new build breaks
@@ -28798,6 +28813,1705 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- drift: which build, from which branch, and is it the live one ------------
+// Nothing in the pipeline read Steam's own records: an install on the
+// public-test-branch ("Major Update Playable Preview", build 26790459, while
+// the live build was 26297974) opened `bench update` like any other build,
+// `--accept` would have recorded the preview as the model's build, and the
+// release gate - which compares hashes - would have shipped it. The report now
+// opens with which build is installed, from which branch, whether Steam lists
+// it as live and which build the model was accepted on; --accept takes only
+// the live build unless --preview says otherwise, and records which it was;
+// and tools/release.mjs refuses an acceptance that was not of the live build.
+group('drift: bench update opens with which build is installed, from which branch, whether it is live and what was accepted - and --accept and the release gate hold to it');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-identity-'));
+  try {
+    const OWNER = 'S0000000(Somebody)';
+    // A client log as the game writes it: the branch first, the account, then the realm.
+    const clientLog = (game, branch, realm) => writeFileSync(join(game, 'game.log'), [
+      `[GAME] 1.406    [Main] On Steam branch ${branch}`, '[GAME] 1.406    [DataTools] Using language en', `[GAME] 1.488    [Main] user: User#${OWNER}`,
+      '[GAME] 19.6     [Api] [MPMAN] [26/11/23 14:15:58] [INFO] Connecting to master', `[GAME] 19.72    [Network] Change realmId to: ${realm}`, ''].join('\r\n'));
+    const preview = steamFixture(join(dir, 'preview'));
+    clientLog(preview.game, 'public-test-branch', 'beta-eu');
+    const p = drift.installIdentity(preview.game);
+    ok('a test-branch install is a preview on Steam\'s word: its build, its branch, its manifest and the live build beside it',
+      p.verdict === 'preview' && p.source === 'steam' && p.build === '26790459' && p.branch === 'public-test-branch' && p.manifest === '6270502200469543451'
+        && p.live === '26297974' && p.installedAt === '2026-11-20 17:02:51', JSON.stringify({ ...p, steam: undefined }));
+    ok('...and game.log is read for two facts only - the branch the client ran on and the realm it joined - never the account it names',
+      p.client?.branch === 'public-test-branch' && p.client.realm === 'beta-eu' && !JSON.stringify(p).includes('Somebody') && !JSON.stringify(p).includes('S0000000'),
+      JSON.stringify(p.client));
+    const live = drift.installIdentity(steamFixture(join(dir, 'live'), { branch: 'public', buildid: '26297974', previewBuild: null }).game);
+    const behind = drift.installIdentity(steamFixture(join(dir, 'behind'), { branch: 'public', buildid: '26111592' }).game);
+    ok('the public branch at the build Steam lists as live is live, and behind it is live-behind', live.verdict === 'live' && live.client === null
+      && behind.verdict === 'live-behind', `${live.verdict} / ${behind.verdict}`);
+
+    // A copy outside any Steam library: a custody record, a folder's name, nothing.
+    const meta = { cdbSha: 'c'.repeat(64), bootSha: 'b'.repeat(64) };
+    const copy = (name, record) => {
+      const d = join(dir, 'custody', name);
+      mkdirSync(d, { recursive: true });
+      if (record) writeFileSync(join(d, 'custody.json'), JSON.stringify(record));
+      return d;
+    };
+    const rec = (o = {}) => ({ tool: 'tools/custody.mjs', made: '2026-11-21T10:00:00.000Z', buildid: '26297974', branch: 'public', manifest: '1546933623725261372', cdbSha: meta.cdbSha, bootSha: meta.bootSha, ...o });
+    const steamRoot = preview.root;
+    const kept = drift.installIdentity(copy('kept', rec()), { steamRoot, meta });
+    const old = drift.installIdentity(copy('old', rec({ buildid: '25959898' })), { steamRoot, meta });
+    const ptr = drift.installIdentity(copy('ptr', rec({ buildid: '26790459', branch: 'public-test-branch' })), { steamRoot, meta });
+    const touched = drift.installIdentity(copy('touched', rec()), { steamRoot, meta: { ...meta, cdbSha: 'd'.repeat(64) } });
+    ok('a custody copy is live when its record\'s hashes are the copy\'s and Steam lists its build as live now - behind, a preview or unknown otherwise',
+      kept.verdict === 'live' && kept.source === 'custody' && /custody\.json/.test(kept.why) && old.verdict === 'live-behind' && ptr.verdict === 'preview'
+        && touched.verdict === 'unknown' && /changed after it was made/.test(touched.why), [kept, old, ptr, touched].map((x) => `${x.verdict}: ${x.why}`).join(' | '));
+    // A download_depot copy made without --branch: its record names none.
+    const noBranch = drift.installIdentity(copy('nobranch', rec({ branch: null, buildid: '25959898' })), { steamRoot, meta });
+    const noBranchLive = drift.installIdentity(copy('nobranch-live', rec({ branch: null })), { steamRoot, meta });
+    ok('a custody record that names no branch is not called a preview: its branch is unknown, and the copy is live only when its build is the one Steam lists as live',
+      noBranch.verdict === 'unknown' && /names no branch/.test(noBranch.why) && !/test build/.test(noBranch.why) && noBranchLive.verdict === 'live',
+      [noBranch, noBranchLive].map((x) => `${x.verdict}: ${x.why}`).join(' | '));
+    const copyLines = drift.installLines(kept).map(([, t]) => t).join('\n');
+    ok('...and a copy with no game.log is said to leave the logs out, never to be a folder the client has not run from',
+      /no game\.log here \(a copy leaves the logs out\)/.test(copyLines) && !/has not run/.test(copyLines), copyLines);
+    const named = drift.installIdentity(copy('25632706_2026-09-30_manifest-7973671432997178945', null), { steamRoot, meta });
+    ok('a copy known only by its folder\'s name says so, and is not known to be live', named.source === 'folder' && named.build === '25632706'
+      && named.verdict === 'unknown' && /a name, not a record/.test(named.why), named.why);
+    const bare = drift.installIdentity(copy('bare', null), { steamRoot, meta });
+    ok('...and a folder with neither is unknown, with Steam\'s reason', bare.source === null && bare.verdict === 'unknown' && bare.why.length > 10, bare.why);
+
+    // The gate.
+    const g = (install, o = {}) => drift.acceptGate({ report: [], install, ...o });
+    ok('the live build is accepted, and recorded as live', g(live).ok === true && g(live).recorded === 'live');
+    const refused = g(p);
+    ok('a preview is refused, and the refusal says it is a preview and what --preview does', refused.ok === false && /preview/.test(refused.reason)
+      && /--preview/.test(refused.reason) && /never released/.test(refused.reason), refused.reason);
+    ok('...with --preview it is accepted, and recorded as a preview', g(p, { preview: true }).ok === true && g(p, { preview: true }).recorded === 'preview'
+      && /release/.test(g(p, { preview: true }).note));
+    ok('a build behind the live one and a build of unknown standing are refused the same way', g(behind).ok === false && /newer live build/.test(g(behind).reason)
+      && g(named).ok === false && g(named, { preview: true }).recorded === 'unknown');
+    ok('an install that moved while the report was made is refused, whatever else is passed',
+      g(live, { moved: ['hlboot.dat'], preview: true }).ok === false && /moved while this report was made \(hlboot\.dat\)/.test(g(live, { moved: ['hlboot.dat'] }).reason));
+    const queued = drift.installIdentity(steamFixture(join(dir, 'queued'), { target: '26999999' }).game);
+    ok('a preview Steam has an update queued for is refused even with --preview: the folder is not one build until Steam is done',
+      queued.verdict === 'preview' && g(queued, { preview: true }).ok === false && /Steam is not done with the install \(.*26999999/.test(g(queued, { preview: true }).reason),
+      g(queued, { preview: true }).reason);
+    const both = drift.acceptGate({ report: [{ name: 'm', cached: 2, state: 'MOVED', now: 9 }], install: p });
+    ok('every reason that holds is given at once', both.ok === false && /preview/.test(both.reason) && /m@2/.test(both.reason), both.reason);
+    ok('a caller that passes no install is judged on its citations alone, as before', drift.acceptGate({ report: [] }).ok === true && drift.acceptGate({ report: [] }).recorded === undefined);
+
+    // What moved: Steam's state, hlboot.dat and the archives every hash is of.
+    writeFileSync(join(preview.game, 'res.levels.pak'), 'levels');
+    writeFileSync(join(preview.game, 'res.light.pak'), 'data');
+    const marks = drift.installMarks(preview.game, p);
+    utimesSync(join(preview.game, 'hlboot.dat'), new Date('2026-11-24T00:00:00Z'), new Date('2026-11-24T00:00:00Z'));
+    ok('the install\'s marks see a rewritten hlboot.dat', drift.installMoved(marks, drift.installMarks(preview.game, p)).join() === 'hlboot.dat'
+      && drift.installMoved(marks, marks).length === 0);
+    const marks2 = drift.installMarks(preview.game, p);
+    writeFileSync(join(preview.game, 'res.levels.pak'), 'levels, patched');
+    ok('...and a rewritten level archive - every file a hash of the fingerprint is read from is marked', drift.installMoved(marks2, drift.installMarks(preview.game, p)).join() === 'res.levels.pak'
+      && ['hlboot.dat', 'res.light.pak', 'res.levels.pak'].every((f) => f in marks2) && marks2.paks === 'res.levels.pak|res.light.pak');
+    // The window an --accept is refused for opens before the first read
+    // (readUnderMarks, which bench update reads data.cdb through): a file Steam
+    // rewrites WHILE the report reads it is seen, and so is one rewritten after
+    // the read and before the write.
+    const during = drift.readUnderMarks(preview.game, () => { writeFileSync(join(preview.game, 'res.light.pak'), 'rewritten while it was read'); return 'read'; }, { identity: () => p });
+    const movedDuring = during.moved();
+    ok('the install is marked before it is read: a file rewritten while the report reads it is named as moved, and the acceptance is refused',
+      during.value === 'read' && movedDuring.join() === 'res.light.pak' && /moved while this report was made \(res\.light\.pak\)/.test(g(live, { moved: movedDuring }).reason ?? ''),
+      movedDuring.join());
+    const marked = drift.readUnderMarks(preview.game, () => 'read', { identity: () => p });
+    const still = marked.moved();
+    utimesSync(join(preview.game, 'hlboot.dat'), new Date('2026-11-25T00:00:00Z'), new Date('2026-11-25T00:00:00Z'));
+    const later = marked.moved();
+    ok('...as is one rewritten after the read and before the write - and nothing moved is nothing refused',
+      still.length === 0 && g(live, { moved: still }).ok === true && later.join() === 'hlboot.dat' && g(live, { moved: later }).ok === false, `${still.join()} / ${later.join()}`);
+
+    // What is recorded, and read back.
+    const rec2 = drift.steamRecordOf(p);
+    ok('an acceptance records the build, the branch, the verdict, the live build, the manifest and whose word it is', JSON.stringify(rec2)
+      === JSON.stringify({ build: '26790459', branch: 'public-test-branch', verdict: 'preview', live: '26297974', manifest: '6270502200469543451', source: 'steam' }));
+    const fp = { at: '2026-11-24T00:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', steam: rec2 };
+    ok('the stamp carries it beside the hashes, and acceptedBuild hands it back', JSON.stringify(drift.acceptedStampOf(fp).steam) === JSON.stringify(rec2)
+      && (() => { const t = join(dir, 'stamp'); drift.syncAcceptedStamp(t, fp); return acceptedBuild(t, { cdbSha: 'aaa', bootSha: 'bbb' })?.steam?.verdict === 'preview'; })());
+    ok('a fingerprint that never recorded the branch, or recorded another verdict, is a gap --accept fills on the same build',
+      drift.fingerprintGaps({}, { steam: rec2 }).includes('steam') && drift.fingerprintGaps({ steam: rec2 }, { steam: { ...rec2, verdict: 'live', branch: 'public' } }).includes('steam')
+        && !drift.fingerprintGaps({ steam: rec2 }, { steam: { ...rec2, live: '26999999' } }).includes('steam'));
+    const liveRec = { ...rec2, branch: 'public', verdict: 'live', live: '26790459' };
+    ok('...a preview gone live is one even on the same build and branch; a live acceptance Steam now lists a newer build beside, or cannot read, is none',
+      drift.fingerprintGaps({ steam: { ...liveRec, verdict: 'preview' } }, { steam: liveRec }).includes('steam')
+        && drift.fingerprintGaps({ steam: liveRec }, { steam: { ...liveRec, verdict: 'live-behind', live: '26999999' } }).length === 0
+        && drift.fingerprintGaps({ steam: liveRec }, { steam: { ...liveRec, verdict: 'unknown', live: null } }).length === 0
+        && drift.fingerprintGaps({ steam: liveRec }, { steam: { ...liveRec, build: '26999999' } }).includes('steam'));
+
+    // The release gate.
+    const stamp = { at: '2026-11-24T01:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', tree: 'T1', passed: 10 };
+    const accepted = { at: fp.at, cdbSha: 'aaa', bootSha: 'bbb' };
+    const pv = drift.suiteGate({ stamp, tree: 'T1', accepted: { ...accepted, steam: rec2 } });
+    ok('a release is refused on an acceptance that was not of the live build, even with a stamp for this tree and build',
+      pv.ok === false && /not the live one/.test(pv.reason) && /26790459/.test(pv.reason), pv.reason);
+    ok('...and an acceptance of the live build, or one from before the branch was recorded, releases as before',
+      drift.suiteGate({ stamp, tree: 'T1', accepted: { ...accepted, steam: { ...rec2, verdict: 'live', branch: 'public' } } }).ok === true
+        && drift.suiteGate({ stamp, tree: 'T1', accepted }).ok === true && /not recorded/.test(drift.suiteGate({ stamp, tree: 'T1', accepted }).reason));
+    const elsewhere = drift.suiteGate({ stamp: { ...stamp, tree: 'T0' }, tree: 'T1', accepted, installed: { cdbSha: 'zzz' } });
+    ok('a stamp for another tree says it is written by a run on the accepted build, and where, when this install is another build',
+      elsewhere.ok === false && /on the accepted build/.test(elsewhere.reason) && /FAREVER_DIR=/.test(elsewhere.reason) && /tools\/custody\.mjs/.test(elsewhere.reason)
+        && !/FAREVER_DIR=/.test(drift.suiteGate({ stamp: { ...stamp, tree: 'T0' }, tree: 'T1', accepted, installed: { cdbSha: 'aaa' } }).reason), elsewhere.reason);
+
+    // The opening lines.
+    const lines = drift.installLines(p, { meta, levelsSha: null, gameDir: preview.game }).map(([, t]) => t);
+    ok('the report opens with the verdict, the build, the branch, the live build, the hashes and what the client last ran on',
+      /^INSTALL {4}PREVIEW - build 26790459 from the public-test-branch branch/.test(lines[0]) && /the live build is 26297974/.test(lines[0])
+        && lines.some((l) => /cdb cccccccccccc {2}boot bbbbbbbbbbbb/.test(l)) && lines.some((l) => /Steam branch public-test-branch, realm beta-eu \(game\.log\)/.test(l)), lines.join('\n'));
+    const switched = drift.installLines({ ...live, client: { at: '2026-11-23T00:00:00.000Z', branch: 'public-test-branch', realm: 'beta-eu' } }).map(([lv, t]) => [lv, t]);
+    ok('...and says when the client last ran another branch than the one installed now', switched.some(([lv, t]) => lv === 'warn' && /another branch than the one installed now/.test(t)));
+    const acc = drift.acceptedLines({ at: '2026-10-17T11:10:55.474Z', cdbSha: 'bc7ee48e6b3f', bootSha: 'c7173926' }, { same: false, cdbSame: false, bootSame: false, levelsSame: true });
+    ok('the accepted build is said with its hashes, says when its branch and level files were not recorded, and whether this is it',
+      /^ACCEPTED {3}2026-10-17 on cdb bc7ee48e6b3f/.test(acc[0][1]) && /not recorded \(accepted before the bench read Steam's files\)/.test(acc[0][1])
+        && /levels not recorded/.test(acc[0][1]) && /NOT that build \(data\.cdb, hlboot\.dat differ\)/.test(acc[1][1]) && /level files were not recorded/.test(acc[1][1]), acc.map((x) => x[1]).join('\n'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// The command, end to end on this install, in a copy of the tree: whatever
+// --accept writes lands in the copy, never in the repository under test.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const box = mkdtempSync(join(tmpdir(), 'bench-accept-'));
+  try {
+    for (const d of ['src', 'bin', 'model']) cpSync(join(repoRoot, d), join(box, d), { recursive: true });
+    cpSync(join(repoRoot, 'package.json'), join(box, 'package.json'));
+    mkdirSync(join(box, 'tools'), { recursive: true });
+    cpSync(join(repoRoot, 'tools', 'release.mjs'), join(box, 'tools', 'release.mjs'));
+    const env = { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', FAREVER_DIR: cdb.meta.game };
+    const bench = (...a) => spawnSync(process.execPath, [join(box, 'bin', 'bench.mjs'), 'update', ...a], { encoding: 'utf8', env, timeout: 600_000 });
+    const here = drift.installIdentity(cdb.meta.game, { meta: cdb.meta });
+    const first = bench();
+    ok('bench update opens with the install\'s verdict, on Steam\'s word, and with the accepted build', first.status === 0
+      && first.stdout.startsWith(`INSTALL    ${{ live: 'LIVE', 'live-behind': 'BEHIND THE LIVE BUILD', preview: 'PREVIEW', unknown: 'UNKNOWN' }[here.verdict]} - `)
+      && /^ACCEPTED {3}/m.test(first.stdout), `exit ${first.status}: ${first.stdout.split('\n').slice(0, 6).join(' | ')}`);
+    const files = () => ['fingerprint.json', 'accepted-build.json'].map((n) => (existsSync(join(box, 'model', n)) ? readFileSync(join(box, 'model', n), 'utf8') : null)).join('\u0000');
+    const before = files();
+    if (here.verdict !== 'live') {
+      const plain = bench('--accept', '--with-stale-citations');
+      ok(`this install is ${here.verdict}: --accept is refused, names --preview, and writes nothing`, plain.status === 1 && /Not accepted:/.test(plain.stdout)
+        && /--preview/.test(plain.stdout) && files() === before, `exit ${plain.status}: ${plain.stdout.split('\n').slice(-3).join(' | ')}`);
+    }
+    // Every changed formula needs its re-read on the record first: the copy's
+    // own report names them, and one --reread run records them all.
+    const report = join(box, 'drift.json');
+    bench('--json', report);
+    const changedFns = [...new Set(JSON.parse(readFileSync(report, 'utf8')).citations.filter((c) => c.body === 'CHANGED' && c.state !== 'STUB').map((c) => c.qualified))];
+    if (changedFns.length) {
+      const unread = bench('--accept', '--preview', '--with-stale-citations');
+      ok(`${changedFns.length} cited functions changed: --accept is refused until each has a re-read on the record, and says how to record one`,
+        unread.status === 1 && /no re-read on the record/.test(unread.stdout) && /--reread <function> --note/.test(unread.stdout) && files() === before,
+        `exit ${unread.status}: ${unread.stdout.split('\n').slice(-2).join(' | ')}`);
+      const read = bench(...changedFns.flatMap((q) => ['--reread', q]), '--note', 'the suite: a sandbox acceptance, nothing was read');
+      ok('--reread records one re-read per function named, with the note', read.status === 0 && (read.stdout.match(/^RE-READ {4}/gm) ?? []).length === changedFns.length,
+        `exit ${read.status}: ${read.stdout.slice(0, 300)}${read.stderr}`);
+    }
+    const pv = bench('--accept', '--preview', '--with-stale-citations');
+    const stamp = existsSync(join(box, 'model', 'accepted-build.json')) ? JSON.parse(readFileSync(join(box, 'model', 'accepted-build.json'), 'utf8')) : null;
+    ok('with --preview it is accepted, and the stamp records the Steam build, its branch and its verdict', pv.status === 0 && /Accepted:/.test(pv.stdout)
+      && stamp?.steam?.build === here.build && stamp.steam.branch === here.branch && stamp.steam.verdict === here.verdict && stamp.cdbSha === cdb.meta.cdbSha,
+      `exit ${pv.status}: ${pv.stdout.split('\n').slice(-6).join(' | ')} / ${JSON.stringify(stamp)}`);
+    const ledger = drift.loadWorklog(box);
+    // The copy holds the repository's own ledger, and whatever earlier
+    // acceptances left in it: only what THIS acceptance added is checked here.
+    const acceptedAt = new Set(ledger.acceptances.map((a) => a.at));
+    const ours = ledger.rereads.filter((r) => r.accepted === stamp?.at && r.used === true);
+    ok('...and the re-reads it stood on are dated with the acceptance in the ledger', ours.length === changedFns.length
+      && changedFns.every((q) => ours.some((r) => r.qualified === q)) && ledger.rereads.every((r) => acceptedAt.has(r.accepted)), JSON.stringify(ledger.rereads.slice(-2)));
+    const owedNow = drift.owedCounts(ledger);
+    const items = Object.values(ledger.items);
+    ok('what the acceptance left open is in the ledger - the work list and the server-only rules - and its counts are in the stamp',
+      items.some((x) => x.raised === stamp?.at) && items.every((x) => acceptedAt.has(x.raised) && Array.isArray(x.premise)) && JSON.stringify(stamp?.owed) === JSON.stringify(owedNow)
+        && ledger.acceptances.at(-1)?.at === stamp?.at && ledger.acceptances.at(-1).steamBuild === here.build, JSON.stringify(owedNow));
+    const again = bench();
+    // The stamp's date may stand anywhere in the list of acceptances the
+    // open items were raised by: an earlier one, on another day, comes first.
+    ok('the next bench update reads it back and prints it, on the build it was accepted on', again.status === 0 && /^No drift/m.test(again.stdout)
+      && new RegExp(`^OWED {7}${drift.owedItems(ledger, null).counts.open} items? left open by the acceptances? of .*${String(stamp?.at).slice(0, 10)}`, 'm').test(again.stdout),
+    again.stdout.split('\n').filter((l) => /^OWED|^No drift/.test(l)).join(' | '));
+    if (changedFns.length) {
+      // The re-reads it stood on are listed after it too, for review, until marked.
+      const ourNote = 'the suite: a sandbox acceptance, nothing was read';
+      const listed = again.stdout.includes(changedFns.length > 1 ? `, accepted ${String(stamp?.at).slice(0, 10)}: one note for ${changedFns.length} functions - ${ourNote}` : ourNote);
+      const rv = bench('--reviewed', 'all', '--note', 'the suite: reviewed in a sandbox');
+      const third = bench();
+      ok('the next report still lists the re-reads the acceptance stood on - one note for many said so - until --reviewed marks them',
+        listed && rv.status === 0 && /^REVIEWED {3}/m.test(rv.stdout) && third.status === 0 && !third.stdout.includes(ourNote),
+        `${again.stdout.split('\n').filter((l) => /RE-READ/.test(l)).slice(0, 3).join(' | ')} / ${rv.stdout.slice(0, 200)}${rv.stderr.slice(0, 200)}`);
+    }
+    const model = Object.keys(ledger.items).find((k) => ledger.items[k].needs === 'model');
+    const inGame = Object.keys(ledger.items).find((k) => ledger.items[k].needs === 'in-game' && ledger.items[k].kind !== 'server-only');
+    if (model) {
+      const s = bench('--settle', model, '--note', 'the suite: settled in a sandbox');
+      const after = JSON.parse(readFileSync(join(box, 'model', 'accepted-build.json'), 'utf8'));
+      ok('--settle settles a model item on its note, and the stamp\'s count follows', s.status === 0 && /^SETTLED {4}/m.test(s.stdout)
+        && drift.loadWorklog(box).items[model].settled?.note === 'the suite: settled in a sandbox' && after.owed.model === owedNow.model - 1, `${s.stdout}${s.stderr}`);
+    }
+    if (inGame) {
+      const n = bench('--settle', inGame, '--note', 'a note is not evidence');
+      ok('...and refuses an in-game item without evidence from this build, settling nothing', n.status === 1 && /Nothing settled/.test(n.stderr) && /--evidence/.test(n.stderr)
+        && !drift.loadWorklog(box).items[inGame].settled, n.stderr.trim());
+    }
+    // A record runs alone: beside --accept (or any flag of the report) it
+    // would have exited 0 having accepted nothing.
+    const state = () => files() + (existsSync(join(box, 'model', 'worklog.json')) ? readFileSync(join(box, 'model', 'worklog.json'), 'utf8') : '');
+    const was = state();
+    const withAccept = bench('--settle', model ?? inGame ?? 'none:none', '--note', 'n', '--accept', '--preview', '--with-stale-citations');
+    const withJson = bench('--reread', changedFns[0] ?? 'x.Y.z', '--note', 'n', '--json', join(box, 'out.json'));
+    ok('--settle or --reread with --accept, --json or any flag of the report beside it is refused, naming them, and nothing is recorded or written',
+      withAccept.status === 1 && /^--settle records, and runs nothing else: --accept, --preview, --with-stale-citations would not run/m.test(withAccept.stderr)
+        && withJson.status === 1 && /^--reread records, and runs nothing else: --json would not run/m.test(withJson.stderr) && !existsSync(join(box, 'out.json')) && state() === was,
+      `${withAccept.stderr.trim()} | ${withJson.stderr.trim()}`);
+    const check = spawnSync(process.execPath, [join(box, 'tools', 'release.mjs'), '--check'], { encoding: 'utf8', env, timeout: 120_000 });
+    ok(here.verdict === 'live' ? 'tools/release.mjs --check does not refuse a live acceptance for its branch'
+      : 'tools/release.mjs --check refuses the tree, because its acceptance is not of the live build',
+    check.status === 1 && (here.verdict === 'live' ? !/not the live one/.test(check.stderr) : /not the live one/.test(check.stderr)), check.stderr.trim());
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: the install's marks are every archive the folder holds ------------
+// The marks were a typed list of five files, while the level reader opens
+// every *.pak in the folder and the game's loader opens res<N>.pak for as long
+// as one exists: a patch that ships another archive left it unmarked, and one
+// rewritten or added while the report ran was not seen.
+group('drift: the install is marked by hlboot.dat and every archive in its folder, and by their names - an archive the typed list did not know, rewritten, added or gone while the report runs, is a move');
+if (on) try {
+  const g = mkdtempSync(join(tmpdir(), 'bench-marks-'));
+  try {
+    for (const f of ['hlboot.dat', 'res.light.pak', 'res.pak', 'res.map.pak', 'res.levels.pak', 'res1.pak']) writeFileSync(join(g, f), 'x');
+    const at = (f, day) => utimesSync(join(g, f), new Date(day), new Date(day));
+    const m0 = drift.installMarks(g, null);
+    ok('every *.pak in the folder is marked, the one no list named among them, and the list of their names', 'res1.pak' in m0 && m0.paks === 'res.levels.pak|res.light.pak|res.map.pak|res.pak|res1.pak'
+      && typeof m0['hlboot.dat'] === 'string', Object.keys(m0).join());
+    writeFileSync(join(g, 'res1.pak'), 'rewritten by Steam while the report read it');
+    ok('a fifth archive rewritten while the report runs is a move', drift.installMoved(m0, drift.installMarks(g, null)).join() === 'res1.pak');
+    const m1 = drift.installMarks(g, null);
+    writeFileSync(join(g, 'res2.pak'), 'an archive that appeared mid-run');
+    at('res2.pak', '2026-12-01T00:00:00Z');
+    ok('...an archive that appears is a move, named', drift.installMoved(m1, drift.installMarks(g, null)).sort().join() === 'paks,res2.pak');
+    const m2 = drift.installMarks(g, null);
+    rmSync(join(g, 'res.pak'));
+    ok('...and so is one that is gone', drift.installMoved(m2, drift.installMarks(g, null)).sort().join() === 'paks,res.pak');
+    const m3 = drift.installMarks(g, null);
+    ok('...while a folder nothing touched has not moved, and a file that is no archive is no mark', (() => { writeFileSync(join(g, 'notes.txt'), 'not an archive'); return drift.installMoved(m3, drift.installMarks(g, null)).length === 0; })()
+      && !('notes.txt' in drift.installMarks(g, null)));
+  } finally {
+    rmSync(g, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: the branch line the client writes on the public branch -------------
+// Off a beta the client logs "On Steam branch null": it traces Steam's current
+// beta name, which is none on the default branch, and the string concatenation
+// prints a missing operand as "null" - and it plays that default as the
+// server's live branch (the citations are at src/drift.mjs readClientLog, read
+// on this install's bytecode). Read as a branch named "null", every live
+// install warned that its client had run another branch, and every in-game,
+// SHEET and server-only settlement made on it was refused.
+group('drift: on the public branch the client logs its Steam branch as \'null\', read as public - a live install\'s own capture settles, and nothing calls it another branch\'s');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-nullbranch-'));
+  try {
+    // Each game.log is last written at LAUNCH_END, so the launch it describes
+    // began 19.72 s before (its last stamp), and the capture below lies in it.
+    const LAUNCH_END = Date.parse('2026-12-05T20:00:00.000Z');
+    const clientLog = (game, lines) => {
+      writeFileSync(join(game, 'game.log'), [...lines, ''].join('\r\n'));
+      utimesSync(join(game, 'game.log'), new Date(LAUNCH_END), new Date(LAUNCH_END));
+    };
+    const BRANCH = (b) => `[GAME] 1.406    [Main] On Steam branch ${b}`;
+    const REALM = (r) => `[GAME] 19.72    [Network] Change realmId to: ${r}`;
+    const USER = '[GAME] 1.488    [Main] user: User#S0000000(Somebody)';
+    const LIVE = { branch: 'public', buildid: '26297974', previewBuild: null };
+    const live = steamFixture(join(dir, 'live'), LIVE);
+    clientLog(live.game, [BRANCH('null'), USER, REALM('live-eu')]);
+    const id = drift.installIdentity(live.game);
+    ok('a live install whose game.log says "On Steam branch null": the client ran the public branch, and what it logged is kept beside it',
+      id.verdict === 'live' && id.client?.branch === 'public' && id.client.logged === 'null' && id.client.realm === 'live-eu' && !JSON.stringify(id.client).includes('Somebody'),
+      JSON.stringify(id.client));
+    const lines = drift.installLines(id);
+    ok('...and the report says so on a dim line - no warning that the client ran another branch',
+      lines.every(([lv]) => lv !== 'warn') && lines.some(([lv, t]) => lv === 'dim' && /on Steam branch public \(no beta: game\.log logs 'null'\), realm live-eu$/.test(t))
+        && !lines.some(([, t]) => /another branch|null branch/.test(t)), lines.map(([lv, t]) => `[${lv}] ${t}`).join('\n'));
+
+    // The ledger on that install, accepted live: an in-game item and a
+    // server-only rule, and a verify --json of a capture made on this build
+    // that judges both within the bar.
+    const report = [{ name: 'applyDamage', cached: 4914, state: 'STUB', qualified: 'ent.Unit.applyDamage', stub: { thrown: '!isServer' }, at: ['src/damage.mjs:18'] }];
+    const fpOf = (identity, at) => ({
+      at, cdbSha: 'cdbL', bootSha: 'bootL', steam: drift.steamRecordOf(identity),
+      sheets: { skill: { S1: 'r1' } }, core: { skill: { S1: 'c1' } }, scripts: { S1: 's1' },
+      citations: { 'applyDamage@4914': { findex: 4914, qualified: 'ent.Unit.applyDamage', ops: 3, shape: 'x', stub: { thrown: '!isServer' } } },
+    });
+    const work = [{ kind: 'script-changed', id: 'S1', needs: 'in-game', why: 'its script changed - a dummy session' }];
+    const meta = { cdbSha: 'cdbL', bootSha: 'bootL' };
+    const boot = { bytes: 1234, mtimeMs: 1795000000000 };
+    const line = (lid) => ({ id: lid, status: 'BOTH', verdict: 'MATCH', liveHits: 40, liveMean: 100, modelMean: 100.4, bar: { id: lid, kind: 'mean', verdict: 'met', hits: 40, delta: 0.004, ci: [-0.003, 0.009] } });
+    const evidence = { file: 'v.json', text: JSON.stringify({ captureEra: { onThisBuild: true, reason: 'recorded on this build', from: LAUNCH_END - 15000, to: LAUNCH_END - 1000, boot }, rows: [line('S1')],
+      accuracy: { bar: { perHit: 0.01, confidence: 0.95, provisional: true }, verdict: 'met', perHit: { delta: 0.004, ci: [-0.003, 0.009], hits: 40 } }, exercises: ['ent.Unit.applyDamage'] }) };
+    const ledgerOn = (identity) => {
+      const fp = fpOf(identity, '2026-12-05T00:00:00.000Z');
+      const build = drift.buildOf(meta, identity);
+      const log = { acceptances: [], items: {}, rereads: [] };
+      drift.recordAcceptance(log, { work, report, fp, at: fp.at, build });
+      const settle = (key) => { try { drift.settleItem(log, key, { note: 'a dummy session', evidence, fp, build, boot, client: identity.client, accepted: fp.steam, at: '2026-12-06T00:00:00.000Z' }); return null; } catch (x) { return x.message; } };
+      return { fp, build, log, settle };
+    };
+    const L = ledgerOn(id);
+    const r = [L.settle('script-changed:S1'), L.settle('server-only:ent.Unit.applyDamage')];
+    ok('settleItem takes the live install\'s own capture judged within the bar - an in-game line and a server-only rule - with its client as game.log said it, and records what was logged',
+      r.every((x) => x === null) && L.log.items['script-changed:S1'].settled?.client?.branch === 'public' && L.log.items['script-changed:S1'].settled.client.logged === 'null'
+        && L.log.items['server-only:ent.Unit.applyDamage'].settled?.client?.realm === 'live-eu', JSON.stringify(r));
+    const read = drift.owedItems(L.log, L.fp);
+    ok('...read back on the live install, neither is called another branch\'s, and both are settled', read.counts.offBranch === 0 && read.items.every((x) => !x.offBranch)
+      && read.counts.settled === 2 && read.counts.open === 0, JSON.stringify(read.counts));
+    const fp2 = { ...L.fp, at: '2026-12-07T00:00:00.000Z' };
+    const sum = drift.recordAcceptance(L.log, { work: [], report, fp: fp2, at: fp2.at, build: L.build });
+    ok('...and a live acceptance after it reopens nothing', sum.reopened.length === 0 && Object.values(L.log.items).every((e) => !e.reopened && e.settled), JSON.stringify(sum));
+
+    // The controls: another branch is still another branch.
+    const tested = steamFixture(join(dir, 'live-ran-ptr'), LIVE);
+    clientLog(tested.game, [BRANCH('public-test-branch'), REALM('beta-eu')]);
+    const idT = drift.installIdentity(tested.game);
+    const linesT = drift.installLines(idT);
+    ok('a live install whose client last ran public-test-branch still warns, and a capture made on that launch is refused',
+      idT.client.branch === 'public-test-branch' && !('logged' in idT.client)
+        && linesT.some(([lv, t]) => lv === 'warn' && /Steam branch public-test-branch, realm beta-eu \(game\.log\) - another branch than the one installed now/.test(t))
+        && /last ran on the public-test-branch branch \(realm beta-eu\), not on the public branch installed now/.test(ledgerOn(idT).settle('script-changed:S1') ?? ''),
+      linesT.map(([, t]) => t).join('\n'));
+    const ptr = steamFixture(join(dir, 'ptr'));
+    clientLog(ptr.game, [BRANCH('null'), REALM('live-eu')]);
+    const idP = drift.installIdentity(ptr.game);
+    const linesP = drift.installLines(idP);
+    ok('a PTR install whose game.log says null warns that the client ran the public branch, and a capture made on that launch is refused',
+      idP.verdict === 'preview' && idP.client.branch === 'public'
+        && linesP.some(([lv, t]) => lv === 'warn' && /Steam branch public \(no beta: game\.log logs 'null'\), realm live-eu - another branch than the one installed now: whatever was captured on that launch is the public branch's game/.test(t))
+        && /last ran on the public branch \(game\.log logs 'null'\) \(realm live-eu\), not on the public-test-branch branch installed now/.test(ledgerOn(idP).settle('script-changed:S1') ?? ''),
+      linesP.map(([, t]) => t).join('\n'));
+    const none = steamFixture(join(dir, 'unsaid'), LIVE);
+    clientLog(none.game, ['[GAME] 1.406    [DataTools] Using language en', REALM('live-eu')]);
+    const idN = drift.installIdentity(none.game);
+    ok('a game.log with no branch line says nothing of the branch: null, never public', idN.client?.branch === null && !('logged' in idN.client)
+      && drift.installLines(idN).some(([lv, t]) => lv === 'dim' && /on Steam branch \(not said\), realm live-eu \(game\.log\)/.test(t)), JSON.stringify(idN.client));
+    // A failed connect logs the realm the same way: "null" is no realm.
+    const failed = steamFixture(join(dir, 'realm'), LIVE);
+    clientLog(failed.game, [BRANCH('null'), REALM('live-eu'), REALM('null')]);
+    const onlyNull = steamFixture(join(dir, 'realm-null'), LIVE);
+    clientLog(onlyNull.game, [BRANCH('null'), REALM('null')]);
+    ok('the realm is the last one the client connected to: a "null" realm line, which a failed connect writes, is not one',
+      drift.installIdentity(failed.game).client.realm === 'live-eu' && drift.installIdentity(onlyNull.game).client.realm === null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: the app manifest decides the branch where appinfo.vdf cannot ---------
+// Steam's app manifest is its record of THIS install: the branch it mounted,
+// whether it is done with it. appinfo.vdf is an undocumented cache of what
+// every branch serves, in a layout Steam may change at any update. The gate
+// passed only steamState's `live`, which needs that cache read - so a public
+// install Steam had finished with could not be accepted as live the day the
+// cache came in a layout the reader did not know, and with --preview it was
+// recorded `unknown`, which the release gate then refused.
+group('drift: Steam\'s app manifest says whether an install holds the live branch\'s build where appinfo.vdf cannot speak for it - a public install Steam is done with is accepted as live when the cache cannot say, with that basis on the record');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-manifest-'));
+  try {
+    const LIVE = { branch: 'public', buildid: '26297974', previewBuild: null };
+    const g = (install, o = {}) => drift.acceptGate({ report: [], install, ...o });
+    const plain = steamFixture(join(dir, 'v29'), LIVE);
+    const v29 = drift.installIdentity(plain.game);
+    ok('a public install at the build appinfo.vdf lists as live is live, with no basis beyond Steam\'s verdict', v29.verdict === 'live' && g(v29).ok === true
+      && g(v29).recorded === 'live' && g(v29).basis === undefined);
+    // The same install, its cache rewritten in a layout the reader does not know.
+    writeFileSync(join(plain.root, 'appcache', 'appinfo.vdf'), steamAppInfo(steamApps(), { version: 29, magic: 0x07564430 }));
+    const v30 = drift.installIdentity(plain.game);
+    const a = g(v30);
+    ok('appinfo.vdf in a layout the reader does not know leaves Steam\'s verdict unknown, and the install is still accepted as live, on the app manifest, without --preview',
+      v30.verdict === 'unknown' && /format of appinfo\.vdf this reader does not know/.test(v30.why) && a.ok === true && a.recorded === 'live'
+        && /^Steam's app manifest alone - the public branch, fully installed; appinfo\.vdf could not be read/.test(a.basis ?? ''), JSON.stringify(a));
+    const rec = drift.acceptedSteamRecord(drift.steamRecordOf(v30), a);
+    ok('...the record says live, and on what - with no path in it - and the release gate takes it as the live build',
+      rec.verdict === 'live' && rec.basis === a.basis && !rec.basis.includes(dir) && !/[\\/]/.test(rec.basis)
+        && /the live build when accepted \(on Steam's app manifest alone/.test(drift.describeSteamRecord(rec))
+        && drift.liveAcceptanceGate({ at: '2026-12-05T00:00:00.000Z', steam: rec }).ok === true
+        && drift.suiteGate({ stamp: { tree: 'T', cdbSha: 'a', bootSha: 'b', passed: 1, at: '2026-12-05T01:00:00.000Z' }, tree: 'T', accepted: { at: '2026-12-05T00:00:00.000Z', cdbSha: 'a', bootSha: 'b', steam: rec } }).ok === true,
+      JSON.stringify(rec));
+    ok('...and the report says what --accept will record, and on what', drift.installLines(v30).some(([lv, t]) => lv === 'dim' && /--accept records it as the live build, on Steam's app manifest alone/.test(t)));
+    const gone = drift.installIdentity(steamFixture(join(dir, 'no-appinfo'), { ...LIVE, appinfo: false }).game);
+    const behindCache = drift.installIdentity(steamFixture(join(dir, 'cache-behind'), { ...LIVE, publicBuild: 26111592 }).game);
+    ok('no appinfo.vdf at all, or one that lists an older live build than the install holds, is the same: live on the manifest, the basis said',
+      gone.verdict === 'unknown' && /appinfo\.vdf was not found$/.test(g(gone).basis ?? '') && g(gone).recorded === 'live'
+        && behindCache.verdict === 'unknown' && /appinfo\.vdf lists an older live build \(26111592\): its cache is behind the install$/.test(g(behindCache).basis ?? ''),
+      `${g(gone).basis} | ${g(behindCache).basis}`);
+    // What the manifest does not say is live stays refused.
+    const behind = drift.installIdentity(steamFixture(join(dir, 'behind'), { branch: 'public', buildid: '26111592' }).game);
+    const ptr = steamFixture(join(dir, 'ptr'));
+    writeFileSync(join(ptr.root, 'appcache', 'appinfo.vdf'), steamAppInfo(steamApps(), { version: 29, magic: 0x07564430 }));
+    const ptrBlind = drift.installIdentity(ptr.game);
+    const queued = steamFixture(join(dir, 'queued'), { ...LIVE, target: '26999999' });
+    writeFileSync(join(queued.root, 'appcache', 'appinfo.vdf'), steamAppInfo(steamApps(), { version: 29, magic: 0x07564430 }));
+    const queuedBlind = drift.installIdentity(queued.game);
+    ok('a public install appinfo.vdf lists a newer live build for is still behind and refused; a test branch, or a public install Steam is still at work on, is refused whatever the cache says',
+      behind.verdict === 'live-behind' && g(behind).ok === false && /newer live build/.test(g(behind).reason)
+        && ptrBlind.verdict === 'preview' && g(ptrBlind).ok === false && g(ptrBlind, { preview: true }).recorded === 'preview'
+        && g(queuedBlind).ok === false && g(queuedBlind, { preview: true }).ok === false && /Steam is not done with the install/.test(g(queuedBlind, { preview: true }).reason),
+      [g(behind).reason, g(ptrBlind).reason, g(queuedBlind, { preview: true }).reason].join(' | '));
+    // A copy outside Steam has no manifest of its own: its record and Steam's
+    // live build decide, as before.
+    const meta = { cdbSha: 'c'.repeat(64), bootSha: 'b'.repeat(64) };
+    const copyDir = join(dir, 'custody', 'kept');
+    mkdirSync(copyDir, { recursive: true });
+    writeFileSync(join(copyDir, 'custody.json'), JSON.stringify({ buildid: '26297974', branch: 'public', manifest: '1', cdbSha: meta.cdbSha, bootSha: meta.bootSha, made: '2026-12-01T00:00:00.000Z' }));
+    const copy = drift.installIdentity(copyDir, { steamRoot: plain.root, meta });
+    ok('...and a custody copy is not judged by a manifest it does not have: with the cache unreadable it is unknown, and refused without --preview',
+      copy.source === 'custody' && copy.verdict === 'unknown' && g(copy).ok === false && g(copy).basis === undefined, `${copy.verdict}: ${copy.why}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: an older live build in a cache refreshed after the install ----------
+// "appinfo.vdf lists an older live build" was read as "its cache is behind the
+// install" whatever the cache's age: a public branch rolled back to the build
+// before looks the same while Steam has not yet queued the downgrade, and that
+// build was recorded as live without --preview - and released.
+group('drift: an older live build in an appinfo.vdf refreshed after the install is no cache behind it - the public branch may have gone back, and the build is accepted only with --preview, as not known to be live');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-rollback-'));
+  try {
+    const LIVE = { branch: 'public', buildid: '26297974', previewBuild: null };
+    const g = (install, o = {}) => drift.acceptGate({ report: [], install, ...o });
+    // The app manifest says the install was updated at 1795190571.
+    const cacheAt = (name, lastUpdated) => {
+      const f = steamFixture(join(dir, name), { ...LIVE, publicBuild: 26111592 });
+      const apps = steamApps();
+      apps[1].lastUpdated = lastUpdated;
+      apps[1].kv.appinfo.depots.branches.public.buildid = 26111592;
+      delete apps[1].kv.appinfo.depots.branches['public-test-branch'];
+      writeFileSync(join(f.root, 'appcache', 'appinfo.vdf'), steamAppInfo(apps, { version: 29 }));
+      return drift.installIdentity(f.game);
+    };
+    const after = cacheAt('refreshed-after', 1795190571 + 86400);
+    const a = g(after);
+    ok('refreshed a day after the install and still listing an older live build, the cache is no basis: refused, saying the public branch may have gone back',
+      after.verdict === 'unknown' && a.ok === false && a.basis === undefined
+        && /appinfo\.vdf was refreshed .*, after this install \(.*\), and still lists an older live build \(26111592\) - the public branch may have gone back to it/.test(a.reason) && /--preview/.test(a.reason), a.reason);
+    ok('...with --preview it is recorded as a build not known to be live, never as live', g(after, { preview: true }).ok === true && g(after, { preview: true }).recorded === 'unknown');
+    ok('...and the report says so, as a warning, and never that --accept records it as live', drift.installLines(after).some(([lv, t]) => lv === 'warn' && /may have gone back to it.*only with --preview/.test(t))
+      && !drift.installLines(after).some(([, t]) => /--accept records it as the live build/.test(t)));
+    const before = cacheAt('refreshed-before', 1795190571 - 60);
+    ok('refreshed before the install, the same older build is a cache behind it: live on the manifest, as before', g(before).ok === true && g(before).recorded === 'live'
+      && /its cache is behind the install$/.test(g(before).basis ?? '') && !drift.installLines(before).some(([, t]) => /may have gone back/.test(t)), g(before).basis);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a changed formula is re-read before it is accepted ------------------
+// staleCitations looked at where a citation's function was, never at whether
+// its body was still the one read: a body CHANGED at its own findex never
+// blocked, --accept then recorded the new shape over the old, and the one
+// sign that a formula had changed was gone (on the November 2026 preview, 144
+// changed bodies across 115 functions would have read SAME the next morning).
+// Now --accept refuses while a changed body has no re-read recorded for the
+// shape it has now, and the re-reads are kept in model/worklog.json.
+group('drift: a changed formula is accepted only on a re-read recorded for the body it has now, and the ledger keeps the re-reads');
+if (on) try {
+  const known = {
+    'getDamageRatio@4577': { findex: 4577, qualified: 'ent.GameObject.getDamageRatio', ops: 13, shape: 'old-shape-a' },
+    'GameObject.getDamageRatio@4577': { findex: 4577, qualified: 'ent.GameObject.getDamageRatio', ops: 13, shape: 'old-shape-a' },
+    'evalDamage@100': { findex: 100, qualified: 'st.skill.BaseSkill.evalDamage', ops: 40, shape: 'old-shape-b' },
+  };
+  // A bytecode of two functions, as bodyShape reads one: the shape is whatever
+  // their ops hash to, which is all the gate compares.
+  const fn = (findex, ops) => ({ findex, type: 0, regs: [0], ops: ops.map((op) => ({ op, args: [0, 0] })) });
+  const code = { types: [{ kind: 0, kindName: 'void' }], fnNames: new Map([[4721, 'ent.GameObject.getDamageRatio'], [101, 'st.skill.BaseSkill.evalDamage']]),
+    byFindex: new Map([[4721, fn(4721, ['Mov', 'Ret'])], [101, fn(101, ['Mov', 'Mov', 'Ret'])]]), ints: [], floats: [], strings: [], globals: [] };
+  const report = [
+    { name: 'getDamageRatio', cached: 4577, state: 'MOVED', now: 4721, qualified: 'ent.GameObject.getDamageRatio', body: 'CHANGED', ops: 2, opsWas: 13, at: ['src/damage.mjs:17'], printed: false },
+    { name: 'GameObject.getDamageRatio', cached: 4577, state: 'MOVED', now: 4721, qualified: 'ent.GameObject.getDamageRatio', body: 'CHANGED', ops: 2, opsWas: 13, at: ['src/damage.mjs:3414'], printed: true },
+    { name: 'evalDamage', cached: 100, state: 'MOVED', now: 101, qualified: 'st.skill.BaseSkill.evalDamage', body: 'CHANGED', ops: 3, opsWas: 40, at: ['docs/MODEL.md:9'], printed: false },
+    { name: 'same', cached: 5, state: 'OK', qualified: 'a.B.same', body: 'SAME', ops: 3 },
+    { name: 'gone', cached: 7, state: 'STUB', qualified: 'ent.Unit.applyDamage', body: 'STRIPPED', ops: 3, stub: { thrown: '!isServer' } },
+  ];
+  const bodies = drift.changedBodies(report, code, known);
+  ok('one entry per changed function, with its shape then and now, every citation of it and where they sit - a stub is not one',
+    bodies.length === 2 && bodies[0].qualified === 'ent.GameObject.getDamageRatio' && bodies[0].keys.join() === 'getDamageRatio@4577,GameObject.getDamageRatio@4577'
+      && bodies[0].at.join() === 'src/damage.mjs:17,src/damage.mjs:3414' && bodies[0].printed === true && bodies[0].shapeWas === 'old-shape-a'
+      && /^[0-9a-f]{12}$/.test(bodies[0].shapeNow ?? '') && bodies[0].opsWas === 13 && bodies[0].opsNow === 2, JSON.stringify(bodies));
+  ok('a function named by its qualified name, by a citation as written, or by a bare name only one changed function ends with is found; any other is not',
+    drift.findChangedBodies(bodies, ['ent.GameObject.getDamageRatio', 'evalDamage@100']).found.length === 2
+      && drift.findChangedBodies(bodies, ['BaseSkill.evalDamage']).found[0]?.qualified === 'st.skill.BaseSkill.evalDamage'
+      && drift.findChangedBodies(bodies, ['a.B.same', 'nothing']).missing.join() === 'a.B.same,nothing');
+
+  const g = (rereads) => drift.acceptGate({ report: [], bodies, rereads });
+  ok('with no re-read on the record --accept is refused, naming the functions and the command that records one',
+    g([]).ok === false && g([]).unread.join() === 'ent.GameObject.getDamageRatio,st.skill.BaseSkill.evalDamage'
+      && /2 changed formulas have no re-read/.test(g([]).reason) && /bench update --reread <function> --note/.test(g([]).reason), g([]).reason);
+  const log = { items: {}, rereads: [] };
+  let threw = null;
+  try { drift.recordReread(log, bodies[0], { note: '  ' }); } catch (e) { threw = e.message; }
+  ok('a re-read is recorded with a note, or not at all', /with a note/.test(threw ?? '') && log.rereads.length === 0, threw);
+  const build = { cdbSha: 'c', bootSha: 'b', steamBuild: '26790459', branch: 'public-test-branch' };
+  drift.recordReread(log, bodies[0], { note: 'read: the ratio now clamps at 0 - the model already clamps', at: '2026-11-24T00:00:00.000Z', build });
+  ok('...and holds the function, the two shapes and op counts, the date, the note, the build and where it is cited', JSON.stringify(log.rereads[0])
+    === JSON.stringify({ qualified: 'ent.GameObject.getDamageRatio', shapeWas: 'old-shape-a', shapeNow: bodies[0].shapeNow, opsWas: 13, opsNow: 2,
+      at: '2026-11-24T00:00:00.000Z', note: 'read: the ratio now clamps at 0 - the model already clamps', build, cited: ['src/damage.mjs:17', 'src/damage.mjs:3414'] }), JSON.stringify(log.rereads[0]));
+  ok('one re-read lets its function through and not the other', g(log.rereads).ok === false && g(log.rereads).unread.join() === 'st.skill.BaseSkill.evalDamage');
+  drift.recordReread(log, bodies[1], { note: 'read', build });
+  ok('every changed function re-read: accepted', g(log.rereads).ok === true && g(log.rereads).unread.length === 0);
+  drift.recordReread(log, bodies[1], { note: 'read again, and the verdict holds', build });
+  ok('a second re-read of the same body replaces the first', log.rereads.length === 2 && log.rereads[1].note === 'read again, and the verdict holds');
+  const movedOn = [{ ...bodies[0], shapeNow: 'a-later-shape' }, bodies[1]];
+  ok('a re-read recorded for a body the function no longer has does not count: it changed again', drift.acceptGate({ report: [], bodies: movedOn, rereads: log.rereads }).ok === false
+    && drift.rereadOf(log.rereads, movedOn[0]) === null);
+
+  // Every recorded re-read is listed for the owner to review (owner default
+  // 1) - before its acceptance and after it - until it is marked reviewed;
+  // one note recorded for several functions at once is said as such.
+  const many = { items: {}, rereads: [] };
+  for (const q of ['a.A.one', 'a.A.two', 'a.A.three']) {
+    drift.recordReread(many, { qualified: q, shapeWas: 'w', shapeNow: `n-${q}`, opsWas: 1, opsNow: 2, at: [] }, { note: 'read all three: same clamp', at: '2026-11-24T00:00:00.000Z' });
+  }
+  drift.recordReread(many, bodies[0], { note: 'read alone', at: '2026-11-24T00:00:00.000Z' });
+  for (const r of many.rereads) r.accepted = '2026-11-24T01:00:00.000Z';
+  const listing = drift.rereadListing(many, []).join('\n');
+  ok('after their acceptance the re-reads are still listed, with its date, one note for several functions said so with every function it covered',
+    /RE-READ {2}2026-11-24, accepted 2026-11-24: one note for 3 functions - read all three: same clamp/.test(listing) && /a\.A\.one, a\.A\.two, a\.A\.three/.test(listing)
+      && /RE-READ {2}ent\.GameObject\.getDamageRatio 2026-11-24, accepted 2026-11-24: read alone/.test(listing) && /--reviewed <function\|all>/.test(listing), listing);
+  const unknown = drift.reviewRereads(many, ['a.A.one', 'nothing.Here'], { note: 'owner: read and agreed' });
+  ok('a review naming a re-read nobody recorded marks nothing', unknown.marked.length === 0 && unknown.missing.join() === 'nothing.Here' && many.rereads.every((r) => !r.reviewed));
+  const one = drift.reviewRereads(many, ['getDamageRatio'], { note: 'owner: read and agreed', at: '2026-11-25T00:00:00.000Z' });
+  ok('...one named is marked reviewed with its note and leaves the listing; the rest stay', one.marked.length === 1 && many.rereads.find((r) => r.qualified === 'ent.GameObject.getDamageRatio').reviewed?.note === 'owner: read and agreed'
+    && !/getDamageRatio/.test(drift.rereadListing(many, []).join('\n')) && /one note for 3 functions/.test(drift.rereadListing(many, []).join('\n')) && /1 more reviewed/.test(drift.rereadListing(many, []).join('\n')));
+  drift.reviewRereads(many, ['all'], { note: 'owner: the rest' });
+  ok('...and all marks every one still listed: the listing then says only how many were reviewed', many.rereads.every((r) => r.reviewed)
+    && drift.rereadListing(many, []).join('\n') === '  RE-READ  4 more reviewed (all in model/worklog.json)', drift.rereadListing(many, []).join('\n'));
+
+  // The ledger on disk: written in key order, read back, and never written
+  // over when it cannot be read.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-worklog-'));
+  try {
+    ok('no ledger reads as an empty one', JSON.stringify(drift.loadWorklog(dir)) === JSON.stringify({ acceptances: [], items: {}, rereads: [] }));
+    drift.saveWorklog(dir, { ...log, items: { 'z-kind:b': { needs: 'model' }, 'a-kind:a': { needs: 'sheet' } } });
+    const back = drift.loadWorklog(dir);
+    const text = readFileSync(drift.worklogPath(dir), 'utf8');
+    ok('a ledger written is read back as written, its items in key order, one entry to a line', back.rereads.length === 2 && Object.keys(back.items).join() === 'a-kind:a,z-kind:b'
+      && back.error === undefined && /no game data/.test(back.about) && text.split('\n').filter((l) => /^ {2}"(a-kind:a|z-kind:b)": \{/.test(l)).length === 2
+      && JSON.stringify(back.rereads) === JSON.stringify(log.rereads), Object.keys(back).join());
+    writeFileSync(drift.worklogPath(dir), '{ not json');
+    const bad = drift.loadWorklog(dir);
+    let refused = null;
+    try { drift.saveWorklog(dir, bad); } catch (e) { refused = e.message; }
+    ok('a ledger that cannot be read says so, and nothing is written over it', /cannot be read/.test(bad.error ?? '') && /nothing is written over it/.test(refused ?? '')
+      && readFileSync(drift.worklogPath(dir), 'utf8') === '{ not json', refused);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: why a --reread name records nothing ---------------------------------
+// A name two changed functions share (ten do on the November preview: start,
+// onInflictDamage, getSourceSkill...) was dropped as unfound and then called
+// unchanged - "its body is the one the fingerprint recorded" - of two bodies
+// that both changed; so was a body the fingerprint never recorded.
+group('drift: a --reread name that records nothing says why - several changed functions share it, its body is the one recorded, it was never recorded, it is a stub - and the help says what --accept refuses, as the gate does');
+if (on) try {
+  const fn = (findex, ops) => ({ findex, type: 0, regs: [0], ops: ops.map((op) => ({ op, args: [0, 0] })) });
+  const code = { types: [{ kind: 0, kindName: 'void' }], fnNames: new Map([[10, 'ent.GameObject.canReceiveStatus'], [11, 'ent.Unit.canReceiveStatus']]),
+    byFindex: new Map([[10, fn(10, ['Mov', 'Ret'])], [11, fn(11, ['Mov', 'Mov', 'Ret'])]]), ints: [], floats: [], strings: [], globals: [] };
+  const known = {
+    'GameObject.canReceiveStatus@10': { findex: 10, qualified: 'ent.GameObject.canReceiveStatus', ops: 5, shape: 'was-a' },
+    'Unit.canReceiveStatus@11': { findex: 11, qualified: 'ent.Unit.canReceiveStatus', ops: 6, shape: 'was-b' },
+  };
+  const report = [
+    { name: 'GameObject.canReceiveStatus', cached: 10, state: 'OK', qualified: 'ent.GameObject.canReceiveStatus', body: 'CHANGED', ops: 2, opsWas: 5, at: ['src/statuses.mjs:1'] },
+    { name: 'Unit.canReceiveStatus', cached: 11, state: 'OK', qualified: 'ent.Unit.canReceiveStatus', body: 'CHANGED', ops: 3, opsWas: 6, at: ['src/statuses.mjs:2'] },
+    { name: 'same', cached: 5, state: 'OK', qualified: 'a.B.same', body: 'SAME', ops: 3 },
+    { name: 'fresh', cached: 6, state: 'OK', qualified: 'a.B.fresh', body: 'UNHASHED', ops: 3 },
+    { name: 'gone', cached: 7, state: 'STUB', qualified: 'ent.Unit.applyDamage', body: 'STRIPPED', ops: 3, stub: { thrown: '!isServer' } },
+    { name: 'start', cached: 8, state: 'OK', qualified: 'a.C.start', body: 'SAME', ops: 3 },
+    { name: 'start', cached: 9, state: 'OK', qualified: 'a.D.start', body: 'UNHASHED', ops: 3 },
+  ];
+  const bodies = drift.changedBodies(report, code, known);
+  const both = drift.findChangedBodies(bodies, ['canReceiveStatus']);
+  ok('a bare name two changed functions end with is found by neither, and is said to be ambiguous, with both', both.found.length === 0
+    && JSON.stringify(both.ambiguous) === JSON.stringify([{ name: 'canReceiveStatus', candidates: ['ent.GameObject.canReceiveStatus', 'ent.Unit.canReceiveStatus'] }]), JSON.stringify(both));
+  const why = (n) => drift.rereadRefusal(n, { bodies, report });
+  ok('...and the refusal names them, never calling the two bodies unchanged', /^canReceiveStatus: 2 changed functions end with that name \(ent\.GameObject\.canReceiveStatus, ent\.Unit\.canReceiveStatus\) - give the qualified name/.test(why('canReceiveStatus'))
+    && !/nothing changed/.test(why('canReceiveStatus')), why('canReceiveStatus'));
+  ok('a body the fingerprint recorded and that is the same is unchanged; one it never recorded is said to be so, not unchanged; a stub has no body; a name nothing cites is not cited',
+    /^a\.B\.same: its body is the one the fingerprint recorded - nothing changed to re-read$/.test(why('a.B.same')) && /^fresh: its body was never recorded/.test(why('fresh'))
+      && !/nothing changed/.test(why('fresh')) && /^applyDamage: a server-only stub/.test(why('applyDamage')) && /^nothing: no changed function is cited under that name$/.test(why('nothing')),
+    [why('a.B.same'), why('fresh'), why('applyDamage'), why('nothing')].join(' | '));
+  ok('a name several cited functions share says what each is', /^start: 2 cited functions end with that name - a\.C\.start \(its body is the one the fingerprint recorded.*\); a\.D\.start \(its body was never recorded/.test(why('start')), why('start'));
+  // What --accept refuses, as the help says it.
+  const help = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), '--help'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 }).stdout.replace(/\s+/g, ' ');
+  ok('the help says --accept is refused on a build Steam does not show as the live branch\'s - a test branch\'s, one behind the live build appinfo.vdf lists, a public one appinfo.vdf refreshed after it lists an older live build for - and that the app manifest decides only where appinfo.vdf cannot speak',
+    /refused while a citation is stale .* on a build Steam does not show as the live branch's: a test branch's, one older than the live build appinfo\.vdf lists, or a public install's while appinfo\.vdf, refreshed after the install, still lists an older live build \(--preview accepts it, recorded as not live; tools\/release\.mjs never releases it\) - a public install appinfo\.vdf cannot speak for is taken as live on Steam's app manifest - and while a cited function's body CHANGED/.test(help)
+      && !/appinfo\.vdf only reports/.test(help) && !/on a build Steam does not list as the live one/.test(help), help.slice(help.indexOf('refused while a citation is stale'), help.indexOf('refused while a citation is stale') + 700));
+} catch (e) { crashed(e); }
+
+// --- drift: what an acceptance leaves owed ---------------------------------------
+// --accept recorded none of the work list: the next report diffed against the
+// new fingerprint, and the patch's in-game and SHEET items never came back
+// (the 160 and 170 left open on 2026-10-17 survived as prose only). Now the
+// ledger keeps every item that needs something, and every server-only rule
+// the build cites, each keyed by the fingerprint entries it was raised on -
+// not by the build's cdbSha, which every hotfix moves - and every later run
+// reads them back. An item settles on the record: a model item on a note, an
+// in-game, SHEET or server-only one only on evidence from this build.
+group('drift: what an acceptance leaves owed is kept in model/worklog.json, keyed by what each item was raised on, read back, and settled only on the record');
+if (on) try {
+  const fpA = {
+    at: '2026-11-24T00:00:00.000Z', cdbSha: 'cdbA', bootSha: 'bootA', steam: { verdict: 'live' },
+    sheets: { skill: { S: 'r1', S2: 'r5' }, unit: { U: 'r2' }, item: { I: 'r3' } },
+    core: { skill: { S: 'c1', S2: 'c5' }, unit: { U: 'c2', Gone: 'c6' }, item: { I: 'c3' } },
+    scripts: { S: 's1' }, talents: { Warrior: { T: '1:Left:1' } },
+    schema: { sheets: { 'skill@steps': { col: '4' }, fresh: { a: '1' } }, customTypes: { Shape: 'A|B' } },
+    prefabs: { read: true, gates: { 'activity:A heroicReleaseStatus': 'Beta' }, shops: { 'npc:S': '3:abc' }, levels: { 'L.dat': 'h1' }, statusEnum: { 'activity@props.heroicReleaseStatus': '5:A,B' } },
+    code: { classes: { 'ent.Foo': '3:abc' } }, others: { other: 'o1' },
+    citations: { 'applyDamage@4914': { findex: 4914, qualified: 'ent.Unit.applyDamage', ops: 3, shape: 'x', stub: { thrown: '!isServer' } } },
+  };
+  const paths = (kind, id, extra = {}) => drift.premiseOf({ kind, id, ...extra }, fpA).map((p) => `${p.at.join('/')}=${p.hash}`).join(' ');
+  ok('a work item\'s premise is read off its kind and id: the rows, scripts, talents, columns, level-file entries and classes it was raised on, each with its hash',
+    paths('script-changed', 'S') === 'scripts/S=s1 core/skill/S=c1' && paths('skill-changed', 'S') === 'core/skill/S=c1 scripts/S=s1'
+      && paths('unit-changed', 'U') === 'core/unit/U=c2' && paths('talent-added', 'Warrior:T') === 'talents/Warrior/T=1:Left:1'
+      && paths('schema-column-added', 'skill@steps.col') === 'schema/sheets/skill@steps/col=4' && /^schema\/sheets\/fresh=[0-9a-f]{12}$/.test(paths('schema-sheet-added', 'fresh'))
+      && paths('schema-customtype-changed', 'Shape') === 'schema/customTypes/Shape=A|B'
+      && paths('prefab-gate-moved', 'activity:A heroicReleaseStatus') === 'prefabs/gates/activity:A heroicReleaseStatus=Beta'
+      && paths('prefab-shop-added', 'npc:S') === 'prefabs/shops/npc:S=3:abc' && paths('prefab-level-changed', 'L.dat') === 'prefabs/levels/L.dat=h1'
+      && paths('prefab-status-enum-changed', 'activity@props.heroicReleaseStatus') === 'prefabs/statusEnum/activity@props.heroicReleaseStatus=5:A,B'
+      && paths('code-class-changed', 'ent.Foo') === 'code/classes/ent.Foo=3:abc' && paths('untracked-sheet-changed', 'other') === 'others/other=o1',
+    ['script-changed:S', 'schema-sheet-added:fresh'].map((k) => paths(...k.split(':'))).join(' | '));
+  ok('a server-only rule stands on its function\'s shape and on the boot it is owed on; a removed row on its absence',
+    /^citation\/ent\.Unit\.applyDamage=[0-9a-f]{12} build\/bootSha=bootA$/.test(paths('server-only', 'ent.Unit.applyDamage')) && paths('unit-removed', 'Nobody') === 'core/unit/Nobody=null');
+  ok('a kind the premise table does not hold has none - never one guessed from a row its id happens to match - and says so; an item may name its own premise',
+    paths('frobnicated', 'I') === '' && /no premise is known for the kind frobnicated/.test(drift.premiseRead({ kind: 'frobnicated', id: 'I' }, fpA).unknown ?? '')
+      && paths('frobnicated', 'I', { premise: [['core', 'unit', 'U']] }) === 'core/unit/U=c2' && drift.premiseRead({ kind: 'frobnicated', id: 'I', premise: [['core', 'unit', 'U']] }, fpA).unknown === null
+      && paths('frobnicated', 'Nowhere') === '');
+
+  const report = [
+    { name: 'applyDamage', cached: 4914, state: 'STUB', qualified: 'ent.Unit.applyDamage', stub: { thrown: '!isServer' }, at: ['src/damage.mjs:18'] },
+    { name: 'setRunning', cached: 6000, state: 'OK', qualified: 'st.skill.BaseSkill.setRunning', leans: ['st.skill.BaseSkill.applyAffixes@6372'], at: ['src/skills.mjs:1'] },
+    { name: 'plain', cached: 1, state: 'OK', qualified: 'a.B.plain' },
+  ];
+  const so = drift.serverOnlyItems(report);
+  ok('the rules nothing offline can check are named: a server-only stub, and a function that calls one', so.map((x) => `${x.id}:${x.via}:${x.needs}`).join()
+    === 'ent.Unit.applyDamage:stub:in-game,st.skill.BaseSkill.setRunning:calls:in-game', JSON.stringify(so));
+
+  const withPaths = { kind: 'unit-changed', id: 'U', needs: 'in-game', host: 'class Warrior',
+    paths: [{ path: 'stats.armor', from: '120', to: '150' }], why: 'stats.armor 120 -> 150 - target mitigation or base stats moved - re-measure it and re-run SHEET' };
+  const e = drift.ledgerEntry(withPaths, fpA, { at: fpA.at });
+  ok('a ledger entry keeps the routing\'s sentence and where in the row it moved - never the values the row moved between', e.why === 'target mitigation or base stats moved - re-measure it and re-run SHEET'
+    && JSON.stringify(e.paths) === '["stats.armor"]' && !/120|150/.test(JSON.stringify(e)) && e.host === 'class Warrior' && e.raised === fpA.at, JSON.stringify(e));
+
+  const work = [
+    withPaths,
+    { kind: 'skill-added', id: 'S', needs: 'model', why: 'new row - read it' },
+    { kind: 'skill-added', id: 'S2', needs: 'sheet', why: 'new row' },
+    { kind: 'unit-changed', id: 'Gone', needs: 'in-game', why: 'moved' },
+    { kind: 'item-changed', id: 'I', needs: 'none', why: 'only its texts changed' },
+  ];
+  const log = { acceptances: [], items: {}, rereads: [] };
+  const buildA = { cdbSha: 'cdbA', bootSha: 'bootA', steamBuild: '26297974', branch: 'public' };
+  const s1 = drift.recordAcceptance(log, { work, report, fp: fpA, at: fpA.at, build: buildA });
+  ok('an acceptance records every item that needs something and every server-only rule - a note is not one - and itself, once, with its build',
+    s1.raised === 6 && Object.keys(log.items).sort().join() === 'server-only:ent.Unit.applyDamage,server-only:st.skill.BaseSkill.setRunning,skill-added:S,skill-added:S2,unit-changed:Gone,unit-changed:U'
+      && log.acceptances.length === 1 && log.acceptances[0].steamBuild === '26297974' && log.acceptances[0].verdict === 'live', JSON.stringify(s1));
+  const owedA = drift.owedItems(log, fpA);
+  ok('read back on the same build, every item is open, counted by what it needs', owedA.items.every((x) => x.state === 'open')
+    && JSON.stringify(owedA.counts) === JSON.stringify({ open: 6, 'in-game': 2, sheet: 1, model: 1, server: 2, settled: 0, moved: 0, offBranch: 0, provisional: 0, voided: 0 }), JSON.stringify(owedA.counts));
+  ok('...and the stamp carries the same counts', JSON.stringify(drift.owedCounts(log)) === JSON.stringify({ 'in-game': 2, sheet: 1, model: 1, server: 2 }));
+
+  // Settling.
+  const refusal = (fn) => { try { fn(); return null; } catch (x) { return x.message; } };
+  const bootA = { bytes: 1234, mtimeMs: 1795000000000 };
+  // A `bench verify --json` as P5 writes it: the window's era, its lines
+  // (`rows`, each held to the bar), the window's verdict (`accuracy`), the
+  // SHEET and the pieces - and, for a reference session, the server-only
+  // rules it exercised. U here stands for any item a line carries the id of.
+  const line = (id, o = {}) => ({ id, name: id, status: 'BOTH', verdict: 'MATCH', liveHits: 40, liveMean: 100, modelMean: 100.4, perHitDelta: 0.004,
+    bar: { id, kind: 'mean', verdict: 'met', hits: 40, delta: 0.004, ci: [-0.003, 0.009] }, ...o });
+  const BAR = { perHit: 0.01, confidence: 0.95, provisional: true };
+  const verifyJson = (o = {}) => JSON.stringify({
+    character: 'Someone', captureEra: { onThisBuild: true, reason: 'recorded on this build (v10 session row of 2026-11-25 names the installed hlboot.dat)', from: Date.parse('2026-11-25T10:00:00.000Z'), to: Date.parse('2026-11-25T10:10:00.000Z'), boot: bootA, ...o.era },
+    target: { filter: 'Dummy', pricedAs: 'Dummy' }, rows: o.rows ?? [line('U')], pools: o.pools ?? [], foreign: o.foreign ?? [],
+    accuracy: o.accuracy === undefined ? { bar: BAR, verdict: 'met', perHit: { delta: 0.004, ci: [-0.003, 0.009], hits: 40 } } : o.accuracy,
+    ...(o.sheet !== undefined ? { sheet: o.sheet, sheetReason: o.sheetReason ?? null } : {}), ...(o.pieces !== undefined ? { pieces: o.pieces } : {}), ...(o.exercises ? { exercises: o.exercises } : {}),
+  });
+  // game.log of the launch the capture was made on (the public branch).
+  const clientA = { branch: 'public', logged: 'null', realm: 'eu', at: '2026-11-25T11:00:00.000Z', started: '2026-11-25T09:30:00.000Z' };
+  const settle = (key, o = {}) => refusal(() => drift.settleItem(log, key, { note: 'checked', fp: fpA, boot: bootA, build: buildA, client: clientA, at: '2026-11-25T00:00:00.000Z', ...o }));
+  const ev = (o) => ({ evidence: { file: 'v.json', text: verifyJson(o) } });
+  ok('a model item settles on its note', settle('skill-added:S', { note: 'read in src/skills.mjs - priced like its sibling (test group "skills: ...")' }) === null
+    && log.items['skill-added:S'].settled.note.startsWith('read in src/skills.mjs') && drift.owedCounts(log).model === 0);
+  ok('an item settled already, or not in the ledger, is refused', /settled already/.test(settle('skill-added:S') ?? '') && /no such item/.test(settle('script-changed:Nope') ?? ''));
+  ok('an in-game item does not settle on a note', /settled on evidence from this build, not on a note/.test(settle('unit-changed:U') ?? ''), settle('unit-changed:U'));
+  ok('...nor on a capture of another build', /does not say its capture was recorded on this build/.test(settle('unit-changed:U', ev({ era: { onThisBuild: false, reason: 'recorded on another build' } })) ?? ''));
+  ok('...nor on one judged against another hlboot.dat', /another hlboot\.dat/.test(settle('unit-changed:U', ev({ era: { boot: { bytes: 999, mtimeMs: 1 } } })) ?? ''));
+  // Evidence settles only what it JUDGES: the item's own line, held to the bar.
+  const notOn = {
+    missing: settle('unit-changed:U', ev({ rows: [line('U', { status: 'MISSING', verdict: 'MISSING', bar: undefined })] })),
+    miss: settle('unit-changed:U', ev({ rows: [line('U', { verdict: 'MISS' })] })),
+    off: settle('unit-changed:U', ev({ rows: [line('U', { bar: { id: 'U', kind: 'mean', verdict: 'off', hits: 40, delta: 0.04, ci: [0.03, 0.05] } })] })),
+    pools: settle('unit-changed:U', ev({ rows: [line('Other')], pools: [{ fill: 'U', from: 'default' }] })),
+    foreign: settle('unit-changed:U', ev({ rows: [line('Other')], foreign: [{ source: 'U', hits: 3 }] })),
+  };
+  ok('an in-game item does not settle on a MISSING line, a MISS, a line off the bar, nor on its id met only in pools or another player\'s hits',
+    /its line U is MISSING/.test(notOn.missing ?? '') && /its line U is a MISS/.test(notOn.miss ?? '') && /its line U is off against the bar/.test(notOn.off ?? '')
+      && /holds no line of U in its rows/.test(notOn.pools ?? '') && /holds no line of U in its rows/.test(notOn.foreign ?? '') && !log.items['unit-changed:U'].settled, JSON.stringify(notOn));
+  ok('a SHEET item does not settle on a verify with no SHEET comparison, an empty one, or one with an attribute outside its tolerance',
+    /carries no SHEET comparison/.test(settle('skill-added:S2', ev({})) ?? '') && /SHEET comparison is empty \(an imported sheet\)/.test(settle('skill-added:S2', ev({ sheet: null, sheetReason: 'an imported sheet' })) ?? '')
+      && /1 of 12 attributes outside the tolerance/.test(settle('skill-added:S2', ev({ sheet: { tolerance: 0.01, within: 11, of: 12, rows: [] } })) ?? '') && !log.items['skill-added:S2'].settled);
+  ok('a server-only rule does not settle on a Dummy verify - a fight names no rule it went through', /does not name ent\.Unit\.applyDamage among the rules it exercised/.test(settle('server-only:ent.Unit.applyDamage', ev({})) ?? ''),
+    settle('server-only:ent.Unit.applyDamage', ev({})));
+  // A line with no bar (a verify that holds no line to one): on the record, and owed.
+  const pre = JSON.parse(JSON.stringify(log));
+  const p1 = drift.settleItem(pre, 'unit-changed:U', { note: 'a dummy session', fp: fpA, boot: bootA, build: buildA, evidence: { file: 'v.json', text: verifyJson({ rows: [line('U', { bar: undefined })], accuracy: null }) } });
+  ok('evidence that names an item\'s line but holds it to no bar records it as provisional - and it stays owed, counted as provisional',
+    p1.provisional === true && /within a bar/.test(p1.why) && !pre.items['unit-changed:U'].settled && pre.items['unit-changed:U'].provisional?.evidence?.judged?.lines?.[0]?.id === 'U'
+      && drift.owedCounts(pre)['in-game'] === drift.owedCounts(log)['in-game'] && drift.owedCounts(pre).provisional === 1
+      && drift.owedItems(pre, fpA).items.find((x) => x.key === 'unit-changed:U').state === 'open' && drift.owedItems(pre, fpA).counts.provisional === 1
+      && /1 of them provisional/.test(drift.acceptedLines(drift.acceptedStampOf(fpA, pre), null)[0][1]), JSON.stringify(pre.items['unit-changed:U']));
+  const text = verifyJson();
+  ok('...and an in-game item settles on its own line met against the bar: the figures it was judged on are kept, and the file by its size and sha256 - never its name or its content',
+    settle('unit-changed:U', { evidence: { file: 'C:/somewhere/verify-Someone.json', text } }) === null
+      && log.items['unit-changed:U'].settled.evidence.sha256.length === 64 && log.items['unit-changed:U'].settled.evidence.bytes === Buffer.byteLength(text)
+      && JSON.stringify(log.items['unit-changed:U'].settled.evidence.judged) === JSON.stringify({ lines: [{ id: 'U', hits: 40, liveMean: 100, modelMean: 100.4, verdict: 'met', delta: 0.004, ci: [-0.003, 0.009] }], band: BAR })
+      && !JSON.stringify(log.items['unit-changed:U']).includes('somewhere') && !JSON.stringify(log.items['unit-changed:U']).includes('Someone'), JSON.stringify(log.items['unit-changed:U'].settled));
+  ok('a server-only rule settles on a record that names it among the rules it exercised, its window met against the bar',
+    /window that exercised it is off/.test(settle('server-only:ent.Unit.applyDamage', ev({ exercises: ['ent.Unit.applyDamage'], accuracy: { bar: BAR, verdict: 'off', why: ['per hit +3.0%'] } })) ?? '')
+      && settle('server-only:ent.Unit.applyDamage', ev({ exercises: ['ent.Unit.applyDamage', 'ent.Unit.addStatus'] })) === null
+      && log.items['server-only:ent.Unit.applyDamage'].settled.evidence.judged.exercised === true);
+  const sh = JSON.parse(JSON.stringify(log));
+  ok('a SHEET item settles on a SHEET with every attribute inside its tolerance, and keeps how many', refusal(() => drift.settleItem(sh, 'skill-added:S2', { note: 'sheet', fp: fpA, boot: bootA, build: buildA,
+    evidence: { file: 'v.json', text: verifyJson({ sheet: { tolerance: 0.01, within: 12, of: 12, rows: [] } }) } })) === null && JSON.stringify(sh.items['skill-added:S2'].settled.evidence.judged.sheet) === JSON.stringify({ within: 12, of: 12, tolerance: 0.01 }));
+  // An item's re-bake: its own worn piece too.
+  const bake = { acceptances: [], items: {}, rereads: [] };
+  drift.recordAcceptance(bake, { work: [{ kind: 'item-changed', id: 'I', needs: 'sheet', why: 'affixes moved - re-run SHEET' }], fp: fpA, at: fpA.at, build: buildA });
+  const piece = (o = {}) => ({ slot: 'Slot_Neck', item: 'I', logged: { level: 15, ilevel: 150 }, model: { level: 15, iLevel: 150 }, levelAgrees: true, iLevelAgrees: true, bakeAgrees: true, ...o });
+  const bk = (pieces) => refusal(() => drift.settleItem(bake, 'item-changed:I', { note: 'snapshot', fp: fpA, boot: bootA, build: buildA,
+    evidence: { file: 'v.json', text: verifyJson({ sheet: { tolerance: 0.01, within: 12, of: 12, rows: [] }, pieces }) } }));
+  ok('...and an item\'s re-bake only on its own worn piece, its bake and item level agreeing', /checks no worn piece/.test(bk(null) ?? '') && /does not wear I/.test(bk([piece({ item: 'J' })]) ?? '')
+    && /its item level disagrees \(logged 170, the bench 150\)/.test(bk([piece({ iLevelAgrees: false, logged: { level: 17, ilevel: 170 } })]) ?? '')
+    && bk([piece()]) === null && bake.items['item-changed:I'].settled.evidence.judged.pieces[0].iLevel === 150);
+  // An item the routing raised that needs nothing: no evidence will ever
+  // judge it, so it is voided on its note, for the owner's review - never
+  // settled.
+  const vd = JSON.parse(JSON.stringify(log));
+  const v1 = refusal(() => drift.voidItem(vd, 'unit-changed:Gone', { note: 'an NPC\'s unit: no player fights it', fp: fpA, build: buildA, at: '2026-11-25T00:00:00.000Z' }));
+  ok('--void records an item the routing raised in error as voided on its note - not settled, out of the open counts and the stamp\'s, listed as voided, and settled no more',
+    v1 === null && vd.items['unit-changed:Gone'].voided?.note === 'an NPC\'s unit: no player fights it' && !vd.items['unit-changed:Gone'].settled
+      && drift.owedCounts(vd)['in-game'] === drift.owedCounts(log)['in-game'] - 1 && drift.owedItems(vd, fpA).items.find((x) => x.key === 'unit-changed:Gone').state === 'voided'
+      && drift.owedItems(vd, fpA).counts.voided === 1 && /voided .* as needing nothing/.test(refusal(() => drift.settleItem(vd, 'unit-changed:Gone', { note: 'x', fp: fpA })) ?? ''),
+    JSON.stringify(vd.items['unit-changed:Gone']));
+  ok('...never a server-only rule, nor without a note', /never voided/.test(refusal(() => drift.voidItem(vd, 'server-only:st.skill.BaseSkill.setRunning', { note: 'x', fp: fpA })) ?? '')
+    && /with a note/.test(refusal(() => drift.voidItem(vd, 'skill-added:S2', { note: ' ', fp: fpA })) ?? ''));
+  const vb = { acceptances: [], items: {}, rereads: [] };
+  drift.recordAcceptance(vb, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }, { kind: 'item-changed', id: 'I', needs: 'sheet', why: 'affixes moved' }], fp: fpA, at: fpA.at, build: buildA });
+  drift.voidItem(vb, 'unit-changed:U', { note: 'a unit no player fights', fp: fpA });
+  drift.voidItem(vb, 'item-changed:I', { note: 'an item nobody wears', fp: fpA });
+  const fpV = JSON.parse(JSON.stringify(fpA));
+  Object.assign(fpV, { at: '2026-12-04T00:00:00.000Z', cdbSha: 'cdbV' });
+  fpV.core.unit.U = 'c2v';
+  const sv = drift.recordAcceptance(vb, { work: [], fp: fpV, at: fpV.at, build: { ...buildA, cdbSha: 'cdbV' } });
+  ok('...at the next acceptance a voided item whose rows held stays voided; one whose rows moved is dropped and said, for the drift to raise what the new state needs',
+    !!vb.items['item-changed:I']?.voided && !vb.items['unit-changed:U'] && sv.voidedKept === 1 && sv.dropped.some((d) => d.key === 'unit-changed:U' && /voided as needing nothing/.test(d.why)), JSON.stringify(sv));
+  ok('the open counts follow', JSON.stringify(drift.owedCounts(log)) === JSON.stringify({ 'in-game': 1, sheet: 1, model: 0, server: 1 }), JSON.stringify(drift.owedCounts(log)));
+
+  // Accepted again on this very build - one citation added to the source, the
+  // gap a model fix leaves - a server-only rule settled on it stays settled;
+  // on another build, or on this build from another branch, it is owed again.
+  const reaccept = (build, edit = () => {}) => {
+    const l = JSON.parse(JSON.stringify(log));
+    const fp = JSON.parse(JSON.stringify(fpA));
+    Object.assign(fp, { at: '2026-11-26T00:00:00.000Z' });
+    fp.citations['hasMastery@6378'] = { findex: 6378, qualified: 'st.skill.BaseSkill.hasMastery', ops: 9, shape: 'y' };
+    edit(fp);
+    return { l, fp, sum: drift.recordAcceptance(l, { work: [], report, fp, at: fp.at, build }) };
+  };
+  const same = reaccept(buildA);
+  ok('accepted again on the very build a server-only rule was settled on, for a citation added since, the settlement stands, and every other',
+    drift.fingerprintGaps(fpA, same.fp).join() === 'citations' && same.l.items['server-only:ent.Unit.applyDamage'].settled?.note === 'checked'
+      && same.l.items['server-only:ent.Unit.applyDamage'].raised === fpA.at && same.l.items['unit-changed:U'].settled
+      && same.sum.settledKept === 3 && same.sum.replaced === 1 && same.sum.raised === 0 && same.sum.merged === 0
+      && JSON.stringify(drift.owedCounts(same.l)) === JSON.stringify(drift.owedCounts(log)), JSON.stringify(same.sum));
+  const hotfix = reaccept({ ...buildA, cdbSha: 'cdbA2', steamBuild: '26300000' }, (fp) => { fp.cdbSha = 'cdbA2'; });
+  const otherBranch = reaccept({ ...buildA, branch: 'public-test-branch' });
+  ok('...a data-only hotfix on the same boot, or this build from another branch, owes it again - and an item whose rows held stays settled',
+    [hotfix, otherBranch].every((x) => !x.l.items['server-only:ent.Unit.applyDamage'].settled && x.l.items['server-only:ent.Unit.applyDamage'].raised === x.fp.at
+      && x.l.items['unit-changed:U'].settled && x.sum.settledKept === 2), JSON.stringify([hotfix.sum, otherBranch.sum]));
+
+  // The next build: U changed again, S2 changed, a unit row is gone, the boot moved.
+  const fpB = JSON.parse(JSON.stringify(fpA));
+  Object.assign(fpB, { at: '2026-12-01T00:00:00.000Z', cdbSha: 'cdbB', bootSha: 'bootB' });
+  fpB.core.unit.U = 'c2b'; fpB.core.skill.S2 = 'c5b'; delete fpB.core.unit.Gone; fpB.sheets.unit.U = 'r2b';
+  ok('read back on the next build, each item whose rows moved says so - a settled one too - and the rest hold',
+    drift.owedItems(log, fpB).items.filter((x) => x.state === 'moved').map((x) => x.key).sort().join()
+      === 'server-only:ent.Unit.applyDamage,server-only:st.skill.BaseSkill.setRunning,skill-added:S2,unit-changed:Gone,unit-changed:U'
+      && drift.owedItems(log, fpB).items.find((x) => x.key === 'skill-added:S').state === 'settled');
+  const s2 = drift.recordAcceptance(log, {
+    work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'moved again' }, { kind: 'skill-changed', id: 'S2', needs: 'model', why: 'changed' }],
+    report, fp: fpB, at: fpB.at, build: { ...buildA, cdbSha: 'cdbB', bootSha: 'bootB', steamBuild: '26999999' },
+  });
+  const B = log.items;
+  ok('the next acceptance raises again what its drift raised, keeping when it was first raised; a settled item whose rows held stays settled',
+    B['unit-changed:U'] && B['unit-changed:U'].raised === fpB.at && B['unit-changed:U'].first === fpA.at
+      && B['skill-added:S']?.settled && B['server-only:ent.Unit.applyDamage'].raised === fpB.at && !B['server-only:ent.Unit.applyDamage'].settled, JSON.stringify(s2));
+  ok('...and a settled item whose rows moved is replaced by what the drift raised: its settlement was of another state of them',
+    !B['unit-changed:U'].settled && B['unit-changed:U'].why === 'moved again' && !B['unit-changed:U'].owed, JSON.stringify(B['unit-changed:U']));
+  // The obligation an open item stands for is never lost to a later, weaker
+  // item on the same rows: the next drift routes only what moved since.
+  ok('an open item a later item is raised on the same rows of is merged into it - the stronger need kept, first raised when it was, its reason owed, its key in was - and said',
+    !B['skill-added:S2'] && B['skill-changed:S2']?.needs === 'sheet' && B['skill-changed:S2'].first === fpA.at && B['skill-changed:S2'].raised === fpB.at
+      && B['skill-changed:S2'].owed?.some((o) => o.key === 'skill-added:S2' && o.needs === 'sheet' && o.why === 'new row' && o.raised === fpA.at)
+      && B['skill-changed:S2'].was?.join() === 'skill-added:S2' && s2.merged === 1 && s2.merges.some((m) => m.key === 'skill-changed:S2' && m.kept === 'sheet' && m.from.join() === 'skill-added:S2')
+      && !s2.dropped.some((d) => d.key === 'skill-added:S2'), JSON.stringify({ S2: B['skill-changed:S2'], s2 }));
+  ok('...--settle on the key it was merged from says where it went', /merged into skill-changed:S2/.test(settle('skill-added:S2', { fp: fpB }) ?? ''), settle('skill-added:S2', { fp: fpB }));
+  ok('...one whose rows are gone is dropped and said', !B['unit-changed:Gone'] && s2.dropped.some((d) => d.key === 'unit-changed:Gone' && /gone/.test(d.why)), JSON.stringify(s2.dropped));
+  ok('...and both acceptances are on the record with their builds', log.acceptances.map((a) => a.steamBuild).join() === '26297974,26999999');
+
+  // Merging and carrying, each on a ledger of its own: two acceptances in a row
+  // with nothing measured between them.
+  const twice = (first, second, edit) => {
+    const fp1 = JSON.parse(JSON.stringify(fpA));
+    const fp2 = JSON.parse(JSON.stringify(fpA));
+    Object.assign(fp2, { at: '2026-12-03T00:00:00.000Z', cdbSha: 'cdbH' });
+    edit(fp2);
+    const l = { acceptances: [], items: {}, rereads: [] };
+    drift.recordAcceptance(l, { work: first, fp: fp1, at: fp1.at, build: buildA });
+    const sum = drift.recordAcceptance(l, { work: second, fp: fp2, at: fp2.at, build: { ...buildA, cdbSha: 'cdbH' } });
+    return { l, sum, fp2 };
+  };
+  const scr = twice([{ kind: 'script-changed', id: 'S', needs: 'in-game', why: 'the script the readers execute changed - a dummy session' }],
+    [{ kind: 'skill-changed', id: 'S', needs: 'model', why: 'steps moved - re-price' }], (fp) => { fp.core.skill.S = 'c1h'; });
+  ok('a script change owed in game, followed by a model change to the same skill, keeps the in-game need',
+    scr.l.items['skill-changed:S']?.needs === 'in-game' && !scr.l.items['script-changed:S'] && scr.l.items['skill-changed:S'].was?.join() === 'script-changed:S'
+      && scr.l.items['skill-changed:S'].owed?.[0]?.why === 'the script the readers execute changed - a dummy session' && drift.owedCounts(scr.l)['in-game'] === 1, JSON.stringify(scr.l.items));
+  const key = twice([{ kind: 'item-changed', id: 'I', needs: 'sheet', why: 'affixes moved - re-run SHEET' }],
+    [{ kind: 'item-changed', id: 'I', needs: 'model', why: 'its slot moved - re-read' }], (fp) => { fp.core.item.I = 'c3h'; });
+  ok('the same key raised again for a lesser reason keeps the stronger need, with the older reason owed',
+    key.l.items['item-changed:I']?.needs === 'sheet' && key.l.items['item-changed:I'].why === 'its slot moved - re-read'
+      && key.l.items['item-changed:I'].owed?.some((o) => o.why === 'affixes moved - re-run SHEET') && key.sum.merged === 1 && key.sum.replaced === 0, JSON.stringify(key));
+  const note = twice([{ kind: 'schema-customtype-changed', id: 'Shape', needs: 'model', why: 'a case was added - read what decodes it' }],
+    [{ kind: 'schema-customtype-changed', id: 'Shape', needs: 'none', why: 'its cases were reordered only' }], (fp) => { fp.schema.customTypes.Shape = 'B|A'; });
+  const kept = note.l.items['schema-customtype-changed:Shape'];
+  ok('a note the drift raises on an open item\'s rows does not clear it: it is carried onto the rows as they are, its need and reason kept, and said',
+    kept?.needs === 'model' && kept.why === 'a case was added - read what decodes it' && kept.raised === fpA.at && kept.premise[0]?.hash === 'B|A'
+      && kept.carried?.note === 'schema-customtype-changed:Shape' && drift.premiseMoved(kept, note.fp2).length === 0 && drift.owedCounts(note.l).model === 1
+      && note.sum.notesKept.some((n) => n.key === 'schema-customtype-changed:Shape'), JSON.stringify({ kept, sum: note.sum }));
+  const quiet = twice([{ kind: 'unit-changed', id: 'U', needs: 'model', why: 'a stat the model reads moved' }], [], (fp) => { fp.core.unit.U = 'c2h'; });
+  ok('...and an item whose rows moved with nothing raised there is carried the same way, and can be settled on the new build',
+    quiet.l.items['unit-changed:U']?.carried?.note === null && drift.premiseMoved(quiet.l.items['unit-changed:U'], quiet.fp2).length === 0
+      && refusal(() => drift.settleItem(quiet.l, 'unit-changed:U', { note: 'read again on the new rows', fp: quiet.fp2 })) === null && quiet.l.items['unit-changed:U'].settled,
+    JSON.stringify(quiet.l.items['unit-changed:U']));
+  const moot = twice([{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved - re-measure' }],
+    [{ kind: 'unit-changed', id: 'U', needs: 'none', why: 'an NPC\'s unit', moot: 'a unit no player fights' }], (fp) => { fp.core.unit.U = 'c2h'; });
+  ok('only a note the router marks moot - out of scope by what its rows are - drops an open item, and says why',
+    !moot.l.items['unit-changed:U'] && moot.sum.dropped.some((d) => d.key === 'unit-changed:U' && /out of scope/.test(d.why) && /a unit no player fights/.test(d.why)), JSON.stringify(moot.sum));
+
+  // The stamp, and what a report opens with.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-owed-'));
+  try {
+    drift.syncAcceptedStamp(dir, fpB, log);
+    const st = drift.loadAcceptedStamp(dir);
+    ok('the stamp carries the open counts, acceptedBuild hands them back, and the ACCEPTED line says them', JSON.stringify(st.owed) === JSON.stringify(drift.owedCounts(log))
+      && acceptedBuild(dir, { cdbSha: 'cdbB', bootSha: 'bootB' })?.owed?.['in-game'] === 1
+      && /with 4 checks owed \(in-game 1, SHEET 1, model 0, server-only 2\)/.test(drift.acceptedLines(st, null)[0][1]), drift.acceptedLines(st, null)[0][1]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: what the acceptance settles itself is not owed after it -----------
+// A router marks an item `acceptCloses` when the accept is what settles it: a
+// schema the stored record could not compare is compared from the record the
+// acceptance writes. recordAcceptance read no such flag, so the item - model
+// work, its kind in no premise table - would have stayed owed for good.
+group('drift: an item the acceptance itself settles (acceptCloses) is not recorded as owed, and one an earlier acceptance left open under its key is closed by it, said');
+if (on) try {
+  const fp = { at: '2026-12-01T00:00:00.000Z', cdbSha: 'c', bootSha: 'b', core: { unit: { U: 'u1' } }, sheets: { unit: { U: 'r' } }, schema: { sheets: {}, customTypes: {} } };
+  const build = { cdbSha: 'c', bootSha: 'b' };
+  const uncompared = { kind: 'schema-uncompared', id: 'schema', needs: 'model', acceptCloses: true, why: 'the stored schema record holds no column types - compared by the record this acceptance writes' };
+  const log = { acceptances: [], items: {}, rereads: [] };
+  const sum = drift.recordAcceptance(log, { fp, at: fp.at, build, work: [uncompared, { kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }] });
+  ok('the item is not recorded, the rest is, and the acceptance says what it closed', Object.keys(log.items).join() === 'unit-changed:U' && JSON.stringify(sum.closed) === '["schema-uncompared:schema"]'
+    && sum.raised === 1 && JSON.stringify(drift.owedCounts(log)) === JSON.stringify({ 'in-game': 1, sheet: 0, model: 0, server: 0 }), JSON.stringify({ items: Object.keys(log.items), sum }));
+  // A ledger an acceptance wrote before the flag was read holds it open.
+  const earlier = { acceptances: [], items: {}, rereads: [] };
+  const { acceptCloses, ...unflagged } = uncompared;
+  drift.recordAcceptance(earlier, { fp, at: fp.at, build, work: [unflagged] });
+  const fp2 = { ...fp, at: '2026-12-08T00:00:00.000Z', cdbSha: 'c2' };
+  const control = JSON.parse(JSON.stringify(earlier));
+  const s2 = drift.recordAcceptance(earlier, { fp: fp2, at: fp2.at, build: { ...build, cdbSha: 'c2' }, work: [uncompared] });
+  drift.recordAcceptance(control, { fp: fp2, at: fp2.at, build: { ...build, cdbSha: 'c2' }, work: [] });
+  ok('...an open one an earlier acceptance recorded under its key is closed and said - while one the drift does not raise again is carried, as any item is',
+    !earlier.items['schema-uncompared:schema'] && s2.dropped.some((d) => d.key === 'schema-uncompared:schema' && /closed by this acceptance/.test(d.why))
+      && !!control.items['schema-uncompared:schema'] && !control.items['schema-uncompared:schema'].settled, JSON.stringify({ s2: s2.dropped, control: Object.keys(control.items) }));
+} catch (e) { crashed(e); }
+
+// --- drift: the premise of an item, by an exact table ---------------------------
+// premiseOf guessed an item's premise from its kind's prefix and an id format:
+// a kind another router adds that shares a prefix (schema-root-added, its id a
+// top-level key) read a path that means nothing, its hash null forever, and a
+// kind it did not know got none - neither ever stale, and nothing said so. A
+// new top-level key or a new sheet is where a gear-buying system would land.
+group('drift: a work item\'s premise is read off an exact table of kinds - a kind it does not hold, or a path into a table the fingerprint lacks, is recorded as premise: unknown and named wherever OWED is printed');
+if (on) try {
+  const fp = {
+    at: '2026-12-01T00:00:00.000Z', cdbSha: 'c', bootSha: 'b', core: { unit: { Boss: 'u1' }, item: { I: 'i1' } }, sheets: { unit: { Boss: 'r' }, item: { I: 'r' } },
+    scripts: {}, schema: { sheets: { skill: { col: '1' } }, customTypes: {}, root: { newKey: 'k1' } }, talents: { Mage: { Root: '1:L:1' } },
+  };
+  // Kinds the other routers raise, with their ids as they raise them.
+  const sibling = [['schema-root-added', 'newKey'], ['sheet-added', 'shopOffers'], ['loader-type-added', 'Merchant'], ['data-shape', 'item.price'],
+    ['talent-tree-added', 'Mage:Root'], ['talent-gate-changed', 'Mage'], ['target-reading-changed', 'Boss']];
+  const reads = sibling.map(([kind, id]) => ({ kind, ...drift.premiseRead({ kind, id }, fp) }));
+  ok('a kind the table does not hold - whatever it shares a prefix with, whatever row its id matches - is premise: unknown, its kind named',
+    reads.every((r) => r.premise.length === 0 && r.unknown?.includes(`the kind ${r.kind} `)), JSON.stringify(reads.filter((r) => r.premise.length || !r.unknown)));
+  const orphan = drift.premiseRead({ kind: 'schema-column-added', id: 'newSheet@props.col' }, fp);
+  const known = drift.premiseRead({ kind: 'schema-column-added', id: 'skill.col' }, fp);
+  ok('a kind it holds whose path leads into a table the fingerprint lacks is premise: unknown too, saying which; one whose table is there reads its path',
+    orphan.premise.length === 0 && /holds no schema\.sheets\.newSheet@props$/.test(orphan.unknown ?? '')
+      && known.unknown === null && JSON.stringify(known.premise) === JSON.stringify([{ at: ['schema', 'sheets', 'skill', 'col'], hash: '1' }]), `${orphan.unknown} | ${JSON.stringify(known)}`);
+
+  // Recorded, read back, and said.
+  const log = { acceptances: [], items: {}, rereads: [] };
+  drift.recordAcceptance(log, { fp, at: fp.at, build: { cdbSha: 'c', bootSha: 'b' }, work: [
+    { kind: 'schema-root-added', id: 'newKey', needs: 'model', why: 'a new top-level key' },
+    { kind: 'sheet-added', id: 'shopOffers', needs: 'model', why: 'a new sheet' },
+    { kind: 'schema-root-changed', id: 'newKey', needs: 'model', why: 'a key its router names the premise of', premise: [['schema', 'root', 'newKey']] },
+    { kind: 'unit-changed', id: 'Boss', needs: 'in-game', why: 'stats moved' },
+  ] });
+  const L = log.items;
+  ok('an acceptance records them with premise: unknown and why; an item whose router named its own premise, and a kind the table holds, stand on theirs',
+    /the kind schema-root-added /.test(L['schema-root-added:newKey'].premiseUnknown ?? '') && L['sheet-added:shopOffers'].premise.length === 0 && !!L['sheet-added:shopOffers'].premiseUnknown
+      && !L['schema-root-changed:newKey'].premiseUnknown && L['schema-root-changed:newKey'].premise[0]?.hash === 'k1' && !L['unit-changed:Boss'].premiseUnknown, JSON.stringify(L));
+  const said = drift.premiseUnknownLine(Object.values(L));
+  ok('...and the acceptance names them by kind, and that nothing marks them stale', /^2 with premise: unknown \((schema-root-added 1, sheet-added 1|sheet-added 1, schema-root-added 1)\)/.test(said ?? '')
+    && /nothing marks them stale/.test(said ?? ''), said);
+  // The key moves again: the item whose router named it goes stale, the
+  // unknown one cannot - and is still said.
+  const fp2 = JSON.parse(JSON.stringify(fp));
+  fp2.schema.root.newKey = 'k2';
+  const read = drift.owedItems(log, fp2);
+  const state = (k) => read.items.find((x) => x.key === k)?.state;
+  ok('when the key moves, the item standing on it reads moved; the unknown ones stay open, and OWED still names them',
+    state('schema-root-changed:newKey') === 'moved' && state('schema-root-added:newKey') === 'open' && /^2 with premise: unknown/.test(drift.premiseUnknownLine(read.items) ?? ''));
+  drift.settleItem(log, 'sheet-added:shopOffers', { note: 'read: a list of offers', fp });
+  ok('...a settled one is no longer counted', /^1 with premise: unknown \(schema-root-added 1\)/.test(drift.premiseUnknownLine(Object.values(log.items)) ?? ''));
+
+  // bench update prints it in OWED, on this install, from a copy of the tree
+  // that holds this ledger: no bytecode is needed to read a ledger back.
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const box = mkdtempSync(join(tmpdir(), 'bench-premise-'));
+  try {
+    for (const d of ['src', 'bin', 'model']) cpSync(join(repoRoot, d), join(box, d), { recursive: true });
+    cpSync(join(repoRoot, 'package.json'), join(box, 'package.json'));
+    drift.saveWorklog(box, log);
+    const run = spawnSync(process.execPath, [join(box, 'bin', 'bench.mjs'), 'update'], { encoding: 'utf8', timeout: 600_000,
+      env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', FAREVER_DIR: cdb.meta.game } });
+    const owedBlock = run.stdout.split('\n').filter((l) => /^OWED|premise: unknown/.test(l));
+    ok('bench update prints them in its OWED block, by kind', run.status === 0 && owedBlock.some((l) => /^ {11}1 with premise: unknown \(schema-root-added 1\) - /.test(l)),
+      `exit ${run.status}: ${owedBlock.join(' | ')}${run.stderr.slice(0, 300)}`);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a premise the bytecode holds, on an install it cannot be read on ---
+// With the bytecode unreadable (a new HLB version - the install this suite
+// last ran on is one) the fingerprint records no citations and no classes, and
+// every server-only and code-class item read as "raised on rows that have
+// moved since", and was refused a --settle or a --void for having moved.
+// Nothing was known to have moved.
+group('drift: on an install whose bytecode cannot be read, what an item stands on in the bytecode is unchecked - never called moved - and the item is neither settled nor voided until the reader parses the build');
+if (on) try {
+  const fp = {
+    at: '2026-12-01T00:00:00.000Z', cdbSha: 'c', bootSha: 'b', core: { skill: { S: 'c1' }, unit: { U: 'u1' } }, scripts: { S: 's1' }, code: { classes: { 'ent.Foo': '3:abc' } },
+    citations: { 'applyDamage@4914': { findex: 4914, qualified: 'ent.Unit.applyDamage', ops: 3, shape: 'x', stub: { thrown: '!isServer' } } },
+  };
+  const report = [{ name: 'applyDamage', cached: 4914, state: 'STUB', qualified: 'ent.Unit.applyDamage', stub: { thrown: '!isServer' }, at: ['src/damage.mjs:18'] }];
+  const log = { acceptances: [], items: {}, rereads: [] };
+  drift.recordAcceptance(log, { report, fp, at: fp.at, build: { cdbSha: 'c', bootSha: 'b' }, work: [
+    { kind: 'code-class-changed', id: 'ent.Foo', needs: 'model', why: 'methods moved' },
+    { kind: 'script-changed', id: 'S', needs: 'in-game', why: 'its script changed' },
+    { kind: 'unit-changed', id: 'U', needs: 'model', why: 'a stat moved' },
+  ] });
+  // The same build read again, its bytecode now unreadable: no citations, no classes.
+  const { citations, code, ...unread } = fp;
+  const o = drift.owedItems(log, unread);
+  const it = (k) => o.items.find((x) => x.key === k);
+  ok('read where the bytecode cannot be, a code-class item and a server-only rule are open, their bytecode premises unchecked - nothing is called moved',
+    o.counts.moved === 0 && it('code-class-changed:ent.Foo').state === 'open' && it('code-class-changed:ent.Foo').unchecked?.[0]?.join('.') === 'code.classes.ent.Foo'
+      && it('server-only:ent.Unit.applyDamage').state === 'open' && it('server-only:ent.Unit.applyDamage').unchecked?.[0]?.join('.') === 'citation.ent.Unit.applyDamage'
+      && !it('script-changed:S').unchecked, JSON.stringify(o.items.map((x) => [x.key, x.state, x.unchecked, x.moved])));
+  const refusal = (fn) => { try { fn(); return null; } catch (x) { return x.message; } };
+  const settle = refusal(() => drift.settleItem(log, 'code-class-changed:ent.Foo', { note: 'read it', fp: unread }));
+  const voided = refusal(() => drift.voidItem(log, 'code-class-changed:ent.Foo', { note: 'needs nothing', fp: unread }));
+  ok('...a --settle or a --void of one is refused because the bytecode cannot be read, not because anything moved, and nothing is recorded',
+    /stands on the bytecode \(code\.classes\.ent\.Foo\), and this install's cannot be read/.test(settle ?? '') && /cannot be read/.test(voided ?? '')
+      && !/has moved since/.test(`${settle}${voided}`) && !log.items['code-class-changed:ent.Foo'].settled && !log.items['code-class-changed:ent.Foo'].voided, `${settle} | ${voided}`);
+  ok('...while an item standing on the data alone is settled there as before', refusal(() => drift.settleItem(log, 'unit-changed:U', { note: 'read: priced as before', fp: unread })) === null);
+  // What the install can still judge, it judges.
+  const moved = JSON.parse(JSON.stringify(unread));
+  moved.core.skill.S = 'c2';
+  moved.bootSha = 'b2';
+  const m = drift.owedItems(log, moved);
+  ok('a data premise that moved there is still moved, and so is the boot a server-only rule is owed on - a file\'s own hash, read without the bytecode',
+    m.items.find((x) => x.key === 'script-changed:S').state === 'moved' && JSON.stringify(m.items.find((x) => x.key === 'server-only:ent.Unit.applyDamage').moved) === '[["build","bootSha"]]');
+  // ...and with the bytecode read, a class that moved is moved.
+  const read = JSON.parse(JSON.stringify(fp));
+  read.code.classes['ent.Foo'] = '4:def';
+  ok('with the bytecode read, a class whose methods moved reads moved, as before', drift.owedItems(log, read).items.find((x) => x.key === 'code-class-changed:ent.Foo').state === 'moved'
+    && !drift.owedItems(log, read).items.some((x) => x.unchecked));
+} catch (e) { crashed(e); }
+
+// --- drift: what OWED says of an item on an unreadable bytecode that moved too ---
+// OWED said of every item with a bytecode premise that what it was raised on
+// is "unchecked, not moved" - and a server-only rule stands on the boot too,
+// judged as a file's hash: on a new boot it reads moved, and the same report
+// listed it among the moved a few lines above. A custody acceptance read on
+// the HLB v7 install said both of 35 server-only rules.
+group('drift: OWED says what an item standing on an unreadable bytecode was raised on did not move only where nothing else it stands on moved - one whose boot moved is said to be moved, its bytecode premises unchecked');
+if (on) try {
+  const fp = {
+    at: '2026-12-01T00:00:00.000Z', cdbSha: 'c', bootSha: 'b', core: { skill: { S: 'c1' } }, scripts: { S: 's1' }, code: { classes: { 'ent.Foo': '3:abc', 'ent.Bar': '2:abc' } },
+    citations: { 'applyDamage@4914': { findex: 4914, qualified: 'ent.Unit.applyDamage', ops: 3, shape: 'x', stub: { thrown: '!isServer' } } },
+  };
+  const report = [{ name: 'applyDamage', cached: 4914, state: 'STUB', qualified: 'ent.Unit.applyDamage', stub: { thrown: '!isServer' }, at: ['src/damage.mjs:18'] }];
+  const log = { acceptances: [], items: {}, rereads: [] };
+  drift.recordAcceptance(log, { report, fp, at: fp.at, build: { cdbSha: 'c', bootSha: 'b' }, work: [
+    { kind: 'code-class-changed', id: 'ent.Foo', needs: 'model', why: 'methods moved' },
+    { kind: 'code-class-changed', id: 'ent.Bar', needs: 'model', why: 'methods moved' },
+  ] });
+  drift.settleItem(log, 'code-class-changed:ent.Bar', { note: 'read: nothing the model reads', fp });
+  // Read on an install whose bytecode cannot be read, on another boot.
+  const { citations, code, ...unread } = fp;
+  const newBoot = { ...unread, bootSha: 'b2' };
+  const items = drift.owedItems(log, newBoot).items;
+  const line = drift.premiseUncheckedLine(items, 'unsupported HLB version 7') ?? '';
+  ok('the server-only rule whose boot moved is moved there, its bytecode premise unchecked - and OWED says so of it, never that it did not move',
+    items.find((x) => x.key === 'server-only:ent.Unit.applyDamage').state === 'moved' && /^2 of them stand on the bytecode, which cannot be read on this install \(unsupported HLB version 7\): /.test(line)
+      && /for 1, what it was raised on is unchecked, not moved \(code-class-changed 1\)/.test(line)
+      && /1 stands on what has moved as well \(build\.bootSha\) - counted with the moved, its bytecode premises unchecked \(server-only 1\)/.test(line)
+      && !/not moved \([^)]*server-only/.test(line), line);
+  ok('...a settled item is not counted among them, and on the boot they were raised on nothing is said to have moved',
+    !/ent\.Bar|code-class-changed 2/.test(line) && /^2 of them .*: what they were raised on is unchecked, not moved \(code-class-changed 1, server-only 1\) - none of them is settled or voided/.test(drift.premiseUncheckedLine(drift.owedItems(log, unread).items) ?? '')
+      && drift.premiseUncheckedLine(drift.owedItems(log, fp).items) === null, drift.premiseUncheckedLine(drift.owedItems(log, unread).items));
+  const refusal = (fn) => { try { fn(); return null; } catch (x) { return x.message; } };
+  const r = refusal(() => drift.settleItem(log, 'server-only:ent.Unit.applyDamage', { note: 'a reference session', fp: newBoot }));
+  ok('...and a --settle of the moved one is refused for what moved, not for what cannot be told', /has moved since \(build\.bootSha\)/.test(r ?? '') && !/cannot be told/.test(r ?? ''), r);
+} catch (e) { crashed(e); }
+
+// --- drift: an acceptance's three files are written as one, the ledger first ----
+// --accept wrote model/fingerprint.json first and the ledger after it: a
+// worklog.json another program held (EPERM on Windows), a full disk, left the
+// new fingerprint beside the old ledger and stamp, and the next run read "No
+// drift" and "OWED nothing" - the acceptance's whole work list gone, the loss
+// the ledger exists to stop.
+group('drift: an acceptance writes its ledger, fingerprint and stamp as one, the ledger first - a write that fails puts back what it replaced, says so, and leaves no temporary file');
+if (on) try {
+  const root = mkdtempSync(join(tmpdir(), 'bench-acceptwrite-'));
+  try {
+    const model = join(root, 'model');
+    const OLD = { 'worklog.json': 'OLD ledger', 'fingerprint.json': 'OLD fingerprint', 'accepted-build.json': 'OLD stamp' };
+    const reset = () => {
+      rmSync(model, { recursive: true, force: true });
+      mkdirSync(model, { recursive: true });
+      for (const [n, t] of Object.entries(OLD)) writeFileSync(join(model, n), t);
+    };
+    // A file that cannot be replaced: a folder in its place (refused on every
+    // system, as a file another program holds is on Windows).
+    const block = (n) => { rmSync(join(model, n), { force: true }); mkdirSync(join(model, n, 'held'), { recursive: true }); };
+    const read = (n) => { try { return readFileSync(join(model, n), 'utf8'); } catch { return null; } };
+    const temps = () => readdirSync(model).filter((n) => /\.tmp$/.test(n));
+    const fp = { at: '2026-12-05T00:00:00.000Z', cdbSha: 'cdbN', bootSha: 'bootN', steam: { build: '26800000', branch: 'public', verdict: 'live' }, core: { unit: { U: 'u1' } }, sheets: { unit: { U: 'r' } } };
+    const log = { acceptances: [], items: {}, rereads: [] };
+    drift.recordAcceptance(log, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }], fp, at: fp.at, build: { cdbSha: 'cdbN', bootSha: 'bootN' } });
+    const write = () => { try { return { done: drift.writeAcceptance(root, { fp, log }) }; } catch (e) { return { e }; } };
+
+    reset();
+    block('worklog.json');
+    const a = write();
+    ok('when the ledger cannot take its place, nothing is written - the fingerprint and the stamp are the old ones - it says so, and leaves no temporary file',
+      a.e?.written?.length === 0 && /nothing was written/.test(a.e.message) && read('fingerprint.json') === OLD['fingerprint.json'] && read('accepted-build.json') === OLD['accepted-build.json']
+        && temps().length === 0, `${a.e?.message} / ${temps().join()}`);
+    reset();
+    block('fingerprint.json');
+    const b = write();
+    ok('when the fingerprint cannot, the ledger that had taken its place is put back as it was and the stamp is the old one - nothing is changed, it says so, and leaves no temporary file',
+      JSON.stringify(b.e?.written) === '[]' && JSON.stringify(b.e.restored) === '["model/worklog.json"]' && JSON.stringify(b.e.kept) === '["model/worklog.json","model/fingerprint.json","model/accepted-build.json"]'
+        && read('worklog.json') === OLD['worklog.json'] && read('accepted-build.json') === OLD['accepted-build.json']
+        && /nothing is changed: model\/worklog\.json had taken its place and was put back as it was; run --accept again/.test(b.e.message) && !/git checkout/.test(b.e.message) && temps().length === 0,
+      `${b.e?.message} / ${temps().join()}`);
+    reset();
+    const c = write();
+    ok('...and with nothing in the way the three are written, the stamp saying what the fingerprint and the ledger say',
+      JSON.stringify(c.done) === '["model/worklog.json","model/fingerprint.json","model/accepted-build.json"]' && JSON.parse(read('fingerprint.json')).cdbSha === 'cdbN'
+        && read('accepted-build.json') === JSON.stringify(drift.acceptedStampOf(fp, log), null, 1) + '\n' && read('worklog.json') === drift.worklogText(log) && temps().length === 0,
+      JSON.stringify(c.done ?? c.e?.message));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a write that stops puts back what it replaced ------------------------
+// A write stopped after the ledger said to put a file that was there back
+// with `git checkout`: that is its last COMMITTED version, and a ledger holds
+// work recorded since (a settlement, a re-read, an earlier acceptance) until
+// it is committed - all of it lost by following the advice, the stamp left as
+// it was. The write now puts back what it replaced from the bytes it held,
+// and only a file that cannot be put back is left, with a copy of what it held.
+group('drift: an acceptance whose write stops puts back what it replaced, with the work recorded since the last commit - and a file it cannot put back is left with a copy of what it held, never sent to git for its committed version');
+if (on) try {
+  const root = mkdtempSync(join(tmpdir(), 'bench-acceptundo-'));
+  try {
+    const { renameSync } = await import('node:fs');
+    const model = join(root, 'model');
+    // A ledger with work recorded since its last commit: an acceptance and a
+    // settlement git has never seen.
+    const work = { acceptances: [{ at: '2026-12-01T00:00:00.000Z' }], items: { 'unit-changed:V': { kind: 'unit-changed', id: 'V', needs: 'in-game', raised: '2026-12-01T00:00:00.000Z', settled: { at: '2026-12-02T00:00:00.000Z', note: 'a dummy session, not committed yet' } } }, rereads: [] };
+    const OLD = { 'worklog.json': drift.worklogText(work), 'fingerprint.json': '{"at":"2026-12-01T00:00:00.000Z"}', 'accepted-build.json': '{"at":"2026-12-01T00:00:00.000Z"}\n' };
+    const reset = () => {
+      rmSync(model, { recursive: true, force: true });
+      mkdirSync(model, { recursive: true });
+      for (const [n, t] of Object.entries(OLD)) writeFileSync(join(model, n), t);
+    };
+    const block = (n) => { rmSync(join(model, n), { force: true }); mkdirSync(join(model, n, 'held'), { recursive: true }); };
+    const read = (n) => { try { return readFileSync(join(model, n), 'utf8'); } catch { return null; } };
+    const left = () => readdirSync(model).filter((n) => /\.(tmp|bak)$/.test(n));
+    const fp = { at: '2026-12-05T00:00:00.000Z', cdbSha: 'cdbN', bootSha: 'bootN', steam: { build: '26800000', branch: 'public', verdict: 'live' }, core: { unit: { U: 'u1' } }, sheets: { unit: { U: 'r' } } };
+    const log = JSON.parse(JSON.stringify(work));
+    drift.recordAcceptance(log, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }], fp, at: fp.at, build: { cdbSha: 'cdbN', bootSha: 'bootN' } });
+    // node:fs, but the second rename onto `name` (the putting back) fails, and
+    // so does writing a copy when `noCopy`.
+    const io = (name, { noCopy = false } = {}) => {
+      let n = 0;
+      return { readFileSync, rmSync,
+        renameSync: (a, b) => { if (b === join(model, name) && ++n === 2) throw new Error('EBUSY: resource busy or locked'); return renameSync(a, b); },
+        writeFileSync: (p, t) => { if (noCopy && /\.bak$/.test(p)) throw new Error('ENOSPC: no space left on device'); return writeFileSync(p, t); } };
+    };
+    const write = (o) => { try { return { done: drift.writeAcceptance(root, { fp, log, ...(o ? { io: o } : {}) }) }; } catch (e) { return { e }; } };
+
+    reset();
+    block('accepted-build.json');
+    const a = write();
+    ok('when the stamp cannot take its place, the fingerprint and the ledger are put back as they were, the uncommitted work in it kept - nothing is changed, and nothing is left beside them',
+      JSON.stringify(a.e?.written) === '[]' && JSON.stringify(a.e.restored) === '["model/worklog.json","model/fingerprint.json"]'
+        && read('worklog.json') === OLD['worklog.json'] && read('fingerprint.json') === OLD['fingerprint.json'] && left().length === 0
+        && /nothing is changed: model\/worklog\.json and model\/fingerprint\.json had taken their places and were put back as they were/.test(a.e.message) && !/git checkout/.test(a.e.message),
+      `${a.e?.message} / ${left().join()}`);
+    reset();
+    block('fingerprint.json');
+    const b = write(io('worklog.json'));
+    const pid = process.pid;
+    ok('a ledger that cannot be put back is left as this acceptance\'s, with a copy of what it held beside it, and the advice is to copy that back - never git checkout',
+      JSON.stringify(b.e?.written) === '["model/worklog.json"]' && read(`worklog.json.${pid}.bak`) === OLD['worklog.json'] && /not committed yet/.test(read(`worklog.json.${pid}.bak`) ?? '')
+        && new RegExp(`model/worklog\\.json could not be put back \\(EBUSY.*the ledger holds this acceptance's work, and the next report still diffs against the fingerprint before it; .*copy model/worklog\\.json\\.${pid}\\.bak over model/worklog\\.json \\(what it held before this acceptance\\), then delete the copy`).test(b.e.message)
+        && !/git checkout/.test(b.e.message) && !left().some((n) => /\.tmp$/.test(n)), b.e?.message);
+    reset();
+    block('fingerprint.json');
+    const c = write(io('worklog.json', { noCopy: true }));
+    ok('...and where no copy can be saved either, it says git checkout puts back only the last committed version, and that the work recorded since is lost',
+      JSON.stringify(c.e?.written) === '["model/worklog.json"]' && /git checkout -- model\/worklog\.json puts back only its last committed version: what was recorded in it since that commit \(git status model\/\) is lost/.test(c.e.message)
+        && !/that puts back its committed version/.test(c.e.message), c.e?.message);
+    reset();
+    block('accepted-build.json');
+    const d = write(io('fingerprint.json'));
+    ok('the putting back stops at a fingerprint it cannot put back, so the ledger stays this acceptance\'s beside it - never a new fingerprint beside the old ledger - and both are said, each with its copy',
+      JSON.stringify(d.e?.written) === '["model/worklog.json","model/fingerprint.json"]' && JSON.parse(read('fingerprint.json') ?? '{}').cdbSha === 'cdbN' && !!drift.loadWorklog(root).items['unit-changed:U']
+        && /the ledger and the fingerprint are this acceptance's, and the stamp still names the build before it/.test(d.e.message)
+        && read(`worklog.json.${pid}.bak`) === OLD['worklog.json'] && read(`fingerprint.json.${pid}.bak`) === OLD['fingerprint.json'], d.e?.message);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: an acceptance that did not complete --------------------------------
+// A write stopped after the ledger told the owner to `git checkout --
+// model/worklog.json` - on the first acceptance, the likeliest, git knows no
+// such file and the command fails. And the next report said OWED "left open
+// by the acceptance of <date>" while ACCEPTED named the build before it, with
+// nothing to say that acceptance never completed; an --accept run again kept
+// it on the record.
+group('drift: an acceptance that did not complete is said to be one - its restore advice deletes what it created, every report says so until --accept runs again, and that run leaves it off the record where its fingerprint never took its place');
+if (on) try {
+  const root = mkdtempSync(join(tmpdir(), 'bench-partial-'));
+  try {
+    const model = join(root, 'model');
+    const OLD = { at: '2026-10-17T11:10:55.474Z', cdbSha: 'cdbO', bootSha: 'bootO' };
+    const fp = { at: '2026-12-05T00:00:00.000Z', cdbSha: 'cdbN', bootSha: 'bootN', steam: { build: '26800000', branch: 'public', verdict: 'live' }, core: { unit: { U: 'u1' } }, sheets: { unit: { U: 'r' } } };
+    const log = { acceptances: [], items: {}, rereads: [] };
+    drift.recordAcceptance(log, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }], fp, at: fp.at, build: { cdbSha: 'cdbN', bootSha: 'bootN', steamBuild: '26800000' } });
+    const write = (io) => { try { return { done: drift.writeAcceptance(root, { fp, log, ...(io ? { io } : {}) }) }; } catch (e) { return { e }; } };
+    // The first acceptance a tree makes with the ledger: the fingerprint and
+    // the stamp are committed, there is no worklog.json, and the fingerprint
+    // cannot be replaced (a folder in its place) - nor the ledger it created
+    // deleted again (another program holds it).
+    const { renameSync } = await import('node:fs');
+    const held = { readFileSync, writeFileSync, renameSync, rmSync: (p, o) => { if (p === join(model, 'worklog.json')) throw new Error('EBUSY: resource busy or locked'); return rmSync(p, o); } };
+    const reset = () => {
+      rmSync(model, { recursive: true, force: true });
+      mkdirSync(model, { recursive: true });
+      writeFileSync(join(model, 'fingerprint.json'), JSON.stringify(OLD));
+      writeFileSync(join(model, 'accepted-build.json'), JSON.stringify(OLD));
+    };
+    const block = (n) => { rmSync(join(model, n), { force: true }); mkdirSync(join(model, n, 'held'), { recursive: true }); };
+    reset();
+    block('fingerprint.json');
+    const a = write(held);
+    ok('a write stopped after a ledger this acceptance created says to delete it - not to check out from git a file git holds no version of',
+      JSON.stringify(a.e?.written) === '["model/worklog.json"]' && /delete model\/worklog\.json \(this acceptance created it, and git holds no version of it\)/.test(a.e.message)
+        && !/git checkout -- model\/worklog\.json/.test(a.e.message), a.e?.message);
+    // What every report reads then: the ledger, the committed fingerprint, the stamp.
+    const ledger = drift.loadWorklog(root);
+    const first = drift.incompleteAcceptance(ledger, OLD, OLD);
+    ok('...and the reports after it say that acceptance did not complete, that the fingerprint is still the one before it, and to run --accept again',
+      first?.at === fp.at && /^the acceptance of 2026-12-05T00:00:00\.000Z \(build 26800000\) did not complete: model\/worklog\.json is its, and model\/fingerprint\.json is still the one accepted 2026-10-17T11:10:55\.474Z/.test(first.text)
+        && /run --accept again/.test(first.text), first?.text);
+    // The stamp alone could not take its place.
+    const second = drift.incompleteAcceptance(ledger, fp, OLD);
+    ok('...as they do when the fingerprint took its place and the stamp did not, naming the acceptance the stamp still names; and nothing is said of three that agree',
+      /model\/worklog\.json and model\/fingerprint\.json are its, and model\/accepted-build\.json still names the acceptance of 2026-10-17T11:10:55\.474Z/.test(second?.text ?? '')
+        && drift.incompleteAcceptance(ledger, fp, drift.acceptedStampOf(fp, ledger)) === null && drift.incompleteAcceptance({ acceptances: [] }, OLD, OLD) === null, second?.text);
+    // --accept again, on the same build a minute later.
+    const again = JSON.parse(JSON.stringify(ledger));
+    const at2 = '2026-12-05T00:01:00.000Z';
+    const sum = drift.recordAcceptance(again, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }], fp: { ...fp, at: at2 }, at: at2, build: { cdbSha: 'cdbN', bootSha: 'bootN', steamBuild: '26800000' }, inForce: OLD.at });
+    const kept = JSON.parse(JSON.stringify(ledger));
+    drift.recordAcceptance(kept, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }], fp: { ...fp, at: at2 }, at: at2, build: { cdbSha: 'cdbN', bootSha: 'bootN', steamBuild: '26800000' } });
+    ok('an --accept run again leaves the one whose fingerprint never took its place off the record, and dates no item by it - one told of no acceptance in force keeps the list as it is',
+      JSON.stringify(again.acceptances.map((x) => x.at)) === JSON.stringify([at2]) && JSON.stringify(sum.incomplete) === JSON.stringify([fp.at])
+        && again.items['unit-changed:U'].raised === at2 && !again.items['unit-changed:U'].first
+        && JSON.stringify(kept.acceptances.map((x) => x.at)) === JSON.stringify([fp.at, at2]), JSON.stringify({ a: again.acceptances, s: sum.incomplete, i: again.items['unit-changed:U'] }));
+
+    // bench update says it in its OWED block, from a copy of the tree whose
+    // ledger is ahead of its committed fingerprint: no bytecode is needed.
+    const { cpSync } = await import('node:fs');
+    const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+    const box = mkdtempSync(join(tmpdir(), 'bench-partial-box-'));
+    try {
+      for (const d of ['src', 'bin', 'model']) cpSync(join(repoRoot, d), join(box, d), { recursive: true });
+      cpSync(join(repoRoot, 'package.json'), join(box, 'package.json'));
+      const committed = drift.loadFingerprint(box);
+      const ahead = { acceptances: [], items: {}, rereads: [] };
+      const later = new Date(Date.parse(committed.at) + 86400000).toISOString();
+      drift.recordAcceptance(ahead, { work: [{ kind: 'unit-changed', id: 'NoSuchUnit', needs: 'in-game', why: 'stats moved' }], fp: { ...committed, at: later }, at: later, build: { cdbSha: committed.cdbSha, bootSha: committed.bootSha } });
+      drift.saveWorklog(box, ahead);
+      const run = spawnSync(process.execPath, [join(box, 'bin', 'bench.mjs'), 'update'], { encoding: 'utf8', timeout: 600_000,
+        env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', FAREVER_DIR: cdb.meta.game } });
+      const lines = run.stdout.split('\n');
+      const at = lines.findIndex((l) => /^OWED /.test(l));
+      ok('bench update says so in its OWED block, under the line that names the acceptance', run.status === 0 && at >= 0
+        && new RegExp(`^ {11}the acceptance of ${later.replace(/[.]/g, '\\.')} did not complete: model/worklog\\.json is its`).test(lines[at + 1] ?? ''),
+        `exit ${run.status}: ${lines.slice(Math.max(at, 0), at + 2).join(' | ')}${run.stderr.slice(0, 300)}`);
+    } finally {
+      rmSync(box, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: an acceptance whose stamp alone did not land -------------------------
+// The comment, the group title and the commit that made --accept leave an
+// incomplete acceptance off the record said so of both ways one stops. Where
+// only the stamp failed, the fingerprint is that acceptance's and in force:
+// the run again keeps it, and the items it raised keep naming it - an
+// acceptance the record lists.
+group('drift: an acceptance whose stamp alone did not take its place stays on the record when --accept runs again - its fingerprint was the one in force, and the items it raised name an acceptance the record lists');
+if (on) try {
+  const OLD = '2026-10-17T11:10:55.474Z', A2 = '2026-12-05T00:00:00.000Z', A3 = '2026-12-05T00:01:00.000Z';
+  const build = { cdbSha: 'cdbN', bootSha: 'bootN', steamBuild: '26800000' };
+  const fp = { at: A2, cdbSha: 'cdbN', bootSha: 'bootN', steam: { build: '26800000', branch: 'public', verdict: 'live' }, core: { unit: { U: 'u1' } }, sheets: { unit: { U: 'r' } } };
+  const log = { acceptances: [{ at: OLD, cdbSha: 'cdbO', bootSha: 'bootO' }], items: {}, rereads: [] };
+  drift.recordAcceptance(log, { work: [{ kind: 'unit-changed', id: 'U', needs: 'in-game', why: 'stats moved' }], fp, at: A2, build, inForce: OLD });
+  // The ledger and the fingerprint landed; the stamp still names OLD.
+  const said = drift.incompleteAcceptance(log, fp, { at: OLD });
+  ok('premise: the report says the acceptance of A2 did not complete, its stamp still naming the one before', said?.at === A2 && /model\/accepted-build\.json still names the acceptance of 2026-10-17T11:10:55\.474Z/.test(said.text), said?.text);
+  // --accept again on "No drift": no work, the committed fingerprint's date in force.
+  const sum = drift.recordAcceptance(log, { work: [], fp: { ...fp, at: A3 }, at: A3, build, inForce: fp.at });
+  const listed = log.acceptances.map((a) => a.at);
+  ok('the run again keeps it on the record beside the new one, and drops nothing as incomplete',
+    JSON.stringify(listed) === JSON.stringify([OLD, A2, A3]) && sum.incomplete.length === 0, JSON.stringify({ listed, incomplete: sum.incomplete }));
+  ok('...its item is carried, still raised by it - every item names an acceptance the record lists - and nothing is said to be incomplete once the stamp names the new one',
+    log.items['unit-changed:U']?.raised === A2 && Object.values(log.items).every((e) => listed.includes(e.raised))
+      && drift.incompleteAcceptance(log, { ...fp, at: A3 }, drift.acceptedStampOf({ ...fp, at: A3 }, log)) === null, JSON.stringify(log.items));
+} catch (e) { crashed(e); }
+
+// --- drift: evidence from a test branch, and a live acceptance -------------------
+// A capture is the game of the branch the client ran: on public-test-branch
+// the client plays the server's beta branch ($Main.getServerBranch), with its
+// Beta content, its loot and its server-only rules. Evidence made there may
+// settle an item for a preview acceptance; when the build is accepted live it
+// is judged again - by the settlement's own branch - and reopened, with why.
+group('drift: evidence made off the public branch settles nothing for a live acceptance - reopened when the build is accepted live, refused against one, and read as open on a live install');
+if (on) try {
+  const fpOf = (o = {}) => ({
+    at: '2026-12-01T00:00:00.000Z', cdbSha: 'cdbP', bootSha: 'bootP', steam: { build: '26790459', branch: 'public-test-branch', verdict: 'preview', live: '26297974' },
+    sheets: { skill: { S1: 'r1', S2: 'r2', M: 'r3' } }, core: { skill: { S1: 'c1', S2: 'c2', M: 'c3' } }, scripts: { S1: 's1', S2: 's2' },
+    talents: {}, schema: { sheets: {}, customTypes: {} }, prefabs: {}, code: {}, others: {},
+    citations: { 'applyDamage@4914': { findex: 4914, qualified: 'ent.Unit.applyDamage', ops: 3, shape: 'x', stub: { thrown: '!isServer' } } }, ...o,
+  });
+  const report = [{ name: 'applyDamage', cached: 4914, state: 'STUB', qualified: 'ent.Unit.applyDamage', stub: { thrown: '!isServer' }, at: ['src/damage.mjs:18'] }];
+  const work = [
+    { kind: 'script-changed', id: 'S1', needs: 'in-game', why: 'its script changed - a dummy session' },
+    { kind: 'script-changed', id: 'S2', needs: 'in-game', why: 'its script changed - a dummy session' },
+    { kind: 'skill-changed', id: 'M', needs: 'model', why: 'its steps moved - re-price' },
+  ];
+  const boot = { bytes: 1234, mtimeMs: 1795000000000 };
+  // A verify --json of a capture made on this build: S1 and S2 judged within
+  // the bar, and the server-only rule named as exercised.
+  const line = (id) => ({ id, status: 'BOTH', verdict: 'MATCH', liveHits: 40, liveMean: 100, modelMean: 100.4, bar: { id, kind: 'mean', verdict: 'met', hits: 40, delta: 0.004, ci: [-0.003, 0.009] } });
+  // Its window lies in the launch each game.log below describes.
+  const from = Date.parse('2026-12-01T20:00:00.000Z');
+  const evidence = { file: 'v.json', text: JSON.stringify({ captureEra: { onThisBuild: true, reason: 'recorded on this build', from, to: from + 600000, boot }, rows: [line('S1'), line('S2')],
+    accuracy: { bar: { perHit: 0.01, confidence: 0.95, provisional: true }, verdict: 'met', perHit: { delta: 0.004, ci: [-0.003, 0.009], hits: 80 } }, exercises: ['ent.Unit.applyDamage'] }) };
+  const ptr = fpOf();
+  const buildP = { cdbSha: 'cdbP', bootSha: 'bootP', steamBuild: '26790459', branch: 'public-test-branch' };
+  const buildPub = { ...buildP, branch: 'public' };
+  const launch = { at: '2026-12-01T21:00:00.000Z', started: '2026-12-01T19:30:00.000Z' };
+  const onPtr = { branch: 'public-test-branch', realm: 'beta-eu', ...launch };
+  // What readClientLog makes of the client's line on the public branch, which
+  // logs no beta name: "On Steam branch null".
+  const onPublic = { branch: 'public', logged: 'null', realm: 'eu', ...launch };
+  const settle = (log, key, o) => { try { drift.settleItem(log, key, { note: 'checked', evidence, fp: ptr, boot, at: '2026-12-02T00:00:00.000Z', ...o }); return null; } catch (x) { return x.message; } };
+  const preview = () => {
+    const log = { acceptances: [], items: {}, rereads: [] };
+    drift.recordAcceptance(log, { work, report, fp: ptr, at: ptr.at, build: buildP });
+    // S1 and the server-only rule on the preview's own launch, M on its
+    // note, and S2 once the install was on the public branch.
+    const r = [settle(log, 'script-changed:S1', { build: buildP, client: onPtr, accepted: ptr.steam }),
+      settle(log, 'server-only:ent.Unit.applyDamage', { build: buildP, client: onPtr, accepted: ptr.steam }),
+      settle(log, 'skill-changed:M', { evidence: null, build: buildP, client: onPtr, accepted: ptr.steam, note: 'read: priced as before' }),
+      settle(log, 'script-changed:S2', { build: buildPub, client: onPublic, accepted: ptr.steam })];
+    return { log, r };
+  };
+  const a = preview();
+  ok('under a preview acceptance, evidence from either branch settles', a.r.every((x) => x === null) && Object.values(a.log.items).every((e) => e.settled), JSON.stringify(a.r));
+  // The preview went live unchanged: the same build, on the public branch now.
+  const live = fpOf({ at: '2026-12-05T00:00:00.000Z', steam: { build: '26790459', branch: 'public', verdict: 'live', live: '26790459' } });
+  const read = drift.owedItems(a.log, live);
+  const s1 = read.items.find((x) => x.key === 'script-changed:S1');
+  ok('on a live install, a settlement made on the test branch\'s evidence is read as open, with its branch and realm', s1.state === 'open' && s1.offBranch?.branch === 'public-test-branch'
+    && s1.offBranch.realm === 'beta-eu' && read.counts.offBranch === 2 && read.counts['in-game'] === 1 && read.counts.server === 1, JSON.stringify(read.counts));
+  const sum = drift.recordAcceptance(a.log, { work: [], report, fp: live, at: live.at, build: buildPub });
+  const L = a.log.items;
+  ok('accepted live, the test-branch settlement is reopened and kept with why; the public-branch one and the model item settled on its note stand',
+    !L['script-changed:S1'].settled && L['script-changed:S1'].reopened?.[0]?.client?.branch === 'public-test-branch'
+      && /public-test-branch branch \(realm beta-eu\), not on the public one/.test(L['script-changed:S1'].reopened[0].why) && L['script-changed:S1'].reopened[0].at === live.at
+      && L['script-changed:S2'].settled && L['skill-changed:M'].settled && sum.reopened.some((r) => r.key === 'script-changed:S1' && r.branch === 'public-test-branch'),
+    JSON.stringify({ L, sum }));
+  ok('...and the server-only rule is owed again on the live build', !L['server-only:ent.Unit.applyDamage'].settled && L['server-only:ent.Unit.applyDamage'].raised === live.at
+    && JSON.stringify(drift.owedCounts(a.log)) === JSON.stringify({ 'in-game': 1, sheet: 0, model: 0, server: 1 }), JSON.stringify(drift.owedCounts(a.log)));
+  // The live update is another build, and S1's rows did not move in it.
+  const b = preview();
+  const other = fpOf({ at: '2026-12-09T00:00:00.000Z', cdbSha: 'cdbL', steam: { build: '26800000', branch: 'public', verdict: 'live', live: '26800000' } });
+  drift.recordAcceptance(b.log, { work: [], report, fp: other, at: other.at, build: { ...buildPub, cdbSha: 'cdbL', steamBuild: '26800000' } });
+  ok('a live acceptance of another build in which the row did not move reopens it too', !b.log.items['script-changed:S1'].settled && b.log.items['script-changed:S1'].reopened?.length === 1
+    && b.log.items['script-changed:S2'].settled, JSON.stringify(b.log.items['script-changed:S1']));
+  // Against a live acceptance.
+  const c = { acceptances: [], items: {}, rereads: [] };
+  drift.recordAcceptance(c, { work, report, fp: live, at: live.at, build: buildPub });
+  const before = JSON.stringify(c);
+  const r1 = settle(c, 'script-changed:S1', { fp: live, build: buildP, client: onPtr, accepted: live.steam });
+  const r2 = settle(c, 'script-changed:S1', { fp: live, build: buildPub, client: onPtr, accepted: live.steam });
+  ok('--settle against a live acceptance refuses test-branch evidence, and a client that last ran another branch than the one installed, and writes nothing',
+    /acceptance in force is of the live build/.test(r1 ?? '') && /not on the public one/.test(r1 ?? '')
+      && /last ran on the public-test-branch branch \(realm beta-eu\), not on the public branch installed now/.test(r2 ?? '') && JSON.stringify(c) === before, `${r1} | ${r2}`);
+  ok('...and takes public-branch evidence', settle(c, 'script-changed:S1', { fp: live, build: buildPub, client: onPublic, accepted: live.steam }) === null && !!c.items['script-changed:S1'].settled);
+} catch (e) { crashed(e); }
+
+// --- drift: game.log speaks for its own launch only ----------------------------
+// game.log is rewritten at every launch, and a settlement took its branch from
+// it whatever the evidence was: a capture made on the test branch of a build
+// that later went live unchanged (the September 30 preview did), settled after
+// one launch on the public branch, stood for the live acceptance - and the
+// settlement kept no date to tell afterwards. The launch game.log describes
+// began no later than its last write less its last line's stamp; evidence
+// whose window opens before that is of a branch nothing says.
+group('drift: evidence takes its branch from game.log only when its window opens in the launch game.log describes - an earlier capture is of no known branch, refused against a live acceptance and reopened by one');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-launch-'));
+  try {
+    const END = Date.parse('2026-12-06T18:00:00.000Z');
+    const gameLog = (name, lines, { at = END, pad = 0 } = {}) => {
+      const g = join(dir, name);
+      mkdirSync(g, { recursive: true });
+      const filler = pad ? `${'[GAME] 10       [World] a line of the launch, as long as a line is\r\n'.repeat(Math.ceil(pad / 70))}` : '';
+      writeFileSync(join(g, 'game.log'), lines[0] + '\r\n' + filler + lines.slice(1).join('\r\n') + '\r\n');
+      utimesSync(join(g, 'game.log'), new Date(at), new Date(at));
+      return drift.readClientLog(g);
+    };
+    const later = gameLog('later', ['[GAME] 1.406    [Main] On Steam branch null', '[GAME] 75.04    [Network] Change realmId to: live-eu', '[GAME] 600      [Hero] doUseSkill: X']);
+    ok('readClientLog says when the launch game.log describes began: its last write less its last line\'s stamp, beside when it was written',
+      later.started === new Date(END - 600000).toISOString() && later.at === new Date(END).toISOString() && later.branch === 'public' && later.logged === 'null', JSON.stringify(later));
+    const long = gameLog('long', ['[GAME] 1.4      [Main] On Steam branch public-test-branch', '[GAME] 4321.5   [Hero] doUseSkill: Y'], { pad: 5 * 1024 * 1024 });
+    const bare = gameLog('bare', ['[Main] On Steam branch null', '[Network] Change realmId to: live-eu']);
+    ok('...from the end of a log longer than the head its branch is read from; and a log with no stamped line gives no start',
+      long.started === new Date(END - 4321500).toISOString() && long.branch === 'public-test-branch' && bare.started === null && bare.branch === 'public', `${long.started} / ${bare.started}`);
+
+    // The ledger: a preview acceptance of build 26790459, the same build accepted live.
+    const fpOf = (steam, at) => ({ at, cdbSha: 'cdbP', bootSha: 'bootP', steam, sheets: { skill: { S1: 'r1' } }, core: { skill: { S1: 'c1' } }, scripts: { S1: 's1' }, citations: {} });
+    const pv = fpOf({ build: '26790459', branch: 'public-test-branch', verdict: 'preview', live: '26297974' }, '2026-12-01T00:00:00.000Z');
+    const lv = fpOf({ build: '26790459', branch: 'public', verdict: 'live', live: '26790459' }, '2026-12-05T00:00:00.000Z');
+    const buildPub = { cdbSha: 'cdbP', bootSha: 'bootP', steamBuild: '26790459', branch: 'public' };
+    const boot = { bytes: 1234, mtimeMs: 1795000000000 };
+    const line = { id: 'S1', status: 'BOTH', verdict: 'MATCH', liveHits: 40, liveMean: 100, modelMean: 100.4, bar: { id: 'S1', kind: 'mean', verdict: 'met', hits: 40, delta: 0.004, ci: [-0.003, 0.009] } };
+    const verifyOf = (era) => ({ file: 'v.json', text: JSON.stringify({ captureEra: { onThisBuild: true, reason: 'recorded on this build', boot, ...era }, rows: [line] }) });
+    // A capture on the test branch, five days before the launch game.log describes.
+    const ptrSession = Date.parse('2026-12-01T20:00:00.000Z');
+    const early = verifyOf({ from: ptrSession, to: ptrSession + 600000 });
+    const ledger = (fp) => { const l = { acceptances: [], items: {}, rereads: [] }; drift.recordAcceptance(l, { work: [{ kind: 'script-changed', id: 'S1', needs: 'in-game', why: 'its script changed - a dummy session' }], fp, at: fp.at, build: buildPub }); return l; };
+    const settle = (l, fp, evidence, client = later) => { try { drift.settleItem(l, 'script-changed:S1', { note: 'a dummy session', evidence, fp, build: buildPub, boot, client, accepted: fp.steam, at: '2026-12-06T19:00:00.000Z' }); return null; } catch (x) { return x.message; } };
+    const live = ledger(lv);
+    const before = JSON.stringify(live);
+    const refused = settle(live, lv, early);
+    ok('a test-branch capture settled after a later launch on the public branch is refused against a live acceptance - its window opens before that launch began - and nothing is written',
+      /acceptance in force is of the live build/.test(refused ?? '') && /opens 2026-12-01T20:00:00Z, before the launch game\.log describes began \(2026-12-06T17:50:00Z at the latest\)/.test(refused ?? '')
+        && /game\.log says public of the launch it describes/.test(refused ?? '') && JSON.stringify(live) === before, refused);
+    // Under the preview: on the record, with no branch, and reopened live.
+    const prev = ledger(pv);
+    const r = settle(prev, pv, early);
+    const s = prev.items['script-changed:S1'].settled;
+    ok('under a preview acceptance it settles with no branch - why, what game.log said, when it was written and when its launch began kept on the record',
+      r === null && s?.client?.branch === null && s.client.said === 'public' && /before the launch game\.log describes began/.test(s.client.unplaced ?? '')
+        && s.client.at === later.at && s.client.started === later.started && drift.settledBranch(s) === null, JSON.stringify(s?.client));
+    const read = drift.owedItems(prev, lv);
+    ok('...read back on a live install it is open, said as evidence game.log cannot place', read.counts.offBranch === 1 && read.counts.open === 1
+      && /before the launch/.test(read.items[0].offBranch?.unplaced ?? ''), JSON.stringify(read.items[0].offBranch));
+    const sum = drift.recordAcceptance(prev, { work: [], fp: lv, at: lv.at, build: buildPub });
+    ok('...and the live acceptance reopens it, with why', !prev.items['script-changed:S1'].settled && /game\.log cannot place on a branch/.test(prev.items['script-changed:S1'].reopened?.[0]?.why ?? '')
+      && sum.reopened.length === 1 && sum.reopened[0].branch === null && !!sum.reopened[0].unplaced, JSON.stringify(sum.reopened));
+    // The control: a capture inside that launch.
+    const inside = verifyOf({ from: END - 300000, to: END - 60000 });
+    const ok1 = ledger(lv);
+    ok('a capture whose window opens inside the launch game.log describes takes its branch and settles for the live acceptance, keeping when game.log was written',
+      settle(ok1, lv, inside) === null && ok1.items['script-changed:S1'].settled.client.branch === 'public' && !('unplaced' in ok1.items['script-changed:S1'].settled.client)
+        && ok1.items['script-changed:S1'].settled.client.at === later.at, JSON.stringify(ok1.items['script-changed:S1'].settled?.client));
+    const noFrom = settle(ledger(lv), lv, verifyOf({}));
+    const noStamp = settle(ledger(lv), lv, inside, bare);
+    ok('evidence that does not say when its window opens, or a game.log with no stamp, cannot be placed - refused against a live acceptance',
+      /does not say when its window opens/.test(noFrom ?? '') && /no stamped line/.test(noStamp ?? ''), `${noFrom} | ${noStamp}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: the launch bound holds on the game.log shapes it does not know ----
+// The bound was applied only when game.log named a branch, and taken from any
+// stamps: a branch line the client rewords (or drops) left the bound unread
+// and the installed branch credited, stamps written in milliseconds put the
+// launch's start days early, and with no game.log at all the installed branch
+// stood for the evidence. Each of those let a capture of an earlier launch, on
+// whatever branch, settle for a live acceptance.
+group('drift: game.log places evidence only in a launch it names the branch of, by stamps that read as seconds - a reworded branch line, stamps in milliseconds or no game.log at all place nothing, refused against a live acceptance and recorded with no branch under a preview');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-logshape-'));
+  try {
+    const END = Date.parse('2026-12-06T18:00:00.000Z');
+    const gameLog = (name, lines) => {
+      const g = join(dir, name);
+      mkdirSync(g, { recursive: true });
+      writeFileSync(join(g, 'game.log'), lines.join('\r\n') + '\r\n');
+      utimesSync(join(g, 'game.log'), new Date(END), new Date(END));
+      return drift.readClientLog(g);
+    };
+    // The launch of 2026-12-06, ten minutes long, as the client writes it: the
+    // [MPMAN] clock lines (its time of day) agree with the stamps.
+    const seconds = gameLog('seconds', ['[GAME] 1.424    [Main] On Steam branch null', '[GAME] 7.142    [Api] [MPMAN] [06/12/26 17:50:07] [INFO] PAD CONNECTED 0',
+      '[GAME] 74.91    [Api] [MPMAN] [06/12/26 17:51:15] [INFO] Connected', '[GAME] 75.04    [Network] Change realmId to: live-eu', '[GAME] 600      [Hero] doUseSkill: X']);
+    // ...its branch line reworded by a client update.
+    const reworded = gameLog('reworded', ['[GAME] 1.406    [Main] Steam branch: (none)', '[GAME] 75.04    [Network] Change realmId to: live-eu', '[GAME] 600      [Hero] doUseSkill: X']);
+    // ...its stamps in milliseconds; and in milliseconds from a first line
+    // under a minute of them, which only its clock lines give away.
+    const millis = gameLog('millis', ['[GAME] 1406     [Main] On Steam branch null', '[GAME] 75040    [Network] Change realmId to: live-eu', '[GAME] 600000   [Hero] doUseSkill: X']);
+    const early = gameLog('early', ['[GAME] 14       [Main] On Steam branch null', '[GAME] 7142     [Api] [MPMAN] [06/12/26 17:50:07] [INFO] PAD CONNECTED 0',
+      '[GAME] 74910    [Api] [MPMAN] [06/12/26 17:51:15] [INFO] Connected', '[GAME] 600000   [Hero] doUseSkill: X']);
+    ok('readClientLog bounds the launch by stamps that read as seconds - its first line under a minute, its clock lines agreeing',
+      seconds.started === new Date(END - 600000).toISOString() && !seconds.noStart && seconds.branch === 'public', JSON.stringify(seconds));
+    ok('...and gives no start, saying why, where they do not: a first line stamped 1406, or stamps that run 67768 between clock lines 68 s apart',
+      millis.started === null && /first line is stamped 1406/.test(millis.noStart ?? '') && early.started === null && /run 67768 between two of its clock lines 68 s apart/.test(early.noStart ?? '')
+        && reworded.started === new Date(END - 600000).toISOString() && reworded.branch === null, JSON.stringify({ millis, early, reworded }));
+
+    const fpOf = (steam, at) => ({ at, cdbSha: 'cdbP', bootSha: 'bootP', steam, sheets: { skill: { S1: 'r1' } }, core: { skill: { S1: 'c1' } }, scripts: { S1: 's1' }, citations: {} });
+    const pv = fpOf({ build: '26790459', branch: 'public-test-branch', verdict: 'preview', live: '26297974' }, '2026-12-01T00:00:00.000Z');
+    const lv = fpOf({ build: '26790459', branch: 'public', verdict: 'live', live: '26790459' }, '2026-12-05T00:00:00.000Z');
+    const buildPub = { cdbSha: 'cdbP', bootSha: 'bootP', steamBuild: '26790459', branch: 'public' };
+    const boot = { bytes: 1234, mtimeMs: 1795000000000 };
+    const line = { id: 'S1', status: 'BOTH', verdict: 'MATCH', liveHits: 40, liveMean: 100, modelMean: 100.4, bar: { id: 'S1', kind: 'mean', verdict: 'met', hits: 40, delta: 0.004, ci: [-0.003, 0.009] } };
+    // A capture on the test branch, five days before the launch each game.log describes.
+    const ptrSession = Date.parse('2026-12-01T20:00:00.000Z');
+    const evidence = { file: 'v.json', text: JSON.stringify({ captureEra: { onThisBuild: true, reason: 'recorded on this build', boot, from: ptrSession, to: ptrSession + 600000 }, rows: [line] }) };
+    const ledger = (fp) => { const l = { acceptances: [], items: {}, rereads: [] }; drift.recordAcceptance(l, { work: [{ kind: 'script-changed', id: 'S1', needs: 'in-game', why: 'its script changed - a dummy session' }], fp, at: fp.at, build: buildPub }); return l; };
+    const settle = (l, fp, client, ev = evidence) => { try { drift.settleItem(l, 'script-changed:S1', { note: 'a dummy session', evidence: ev, fp, build: buildPub, boot, client, accepted: fp.steam, at: '2026-12-06T19:00:00.000Z' }); return null; } catch (x) { return x.message; } };
+    const shapes = { reworded, millis, 'no game.log': null };
+    const refused = Object.fromEntries(Object.entries(shapes).map(([k, c]) => { const l = ledger(lv); const before = JSON.stringify(l); const r = settle(l, lv, c); return [k, { r, written: JSON.stringify(l) !== before }]; }));
+    ok('against a live acceptance, the capture is refused on each - placed before a launch whose branch line game.log does not hold, stamps that do not read as seconds, no game.log - and nothing is written',
+      /acceptance in force is of the live build/.test(refused.reworded.r ?? '') && /before the launch game\.log describes began \(2026-12-06T17:50:00Z at the latest\)/.test(refused.reworded.r ?? '')
+        && /cannot tell when the launch it describes began \(its first line is stamped 1406/.test(refused.millis.r ?? '')
+        && /there is no game\.log on this install/.test(refused['no game.log'].r ?? '') && Object.values(refused).every((x) => !x.written), JSON.stringify(refused));
+    // A capture inside the reworded launch is placed - and still has no branch.
+    const inside = { file: 'v.json', text: JSON.stringify({ captureEra: { onThisBuild: true, reason: 'recorded on this build', boot, from: END - 300000, to: END - 60000 }, rows: [line] }) };
+    const inReworded = settle(ledger(lv), lv, reworded, inside);
+    ok('...a capture inside the launch whose branch game.log does not name is refused too, while one inside a launch it names settles (the control)',
+      /names no branch for the launch it describes/.test(inReworded ?? '') && settle(ledger(lv), lv, seconds, inside) === null, `${inReworded}`);
+    // Under the preview: on the record with no branch, and reopened live.
+    const recorded = Object.fromEntries(Object.entries(shapes).map(([k, c]) => { const l = ledger(pv); return [k, { r: settle(l, pv, c), l }]; }));
+    ok('under a preview acceptance each is recorded with no branch and why - never the branch installed now',
+      Object.values(recorded).every(({ r, l }) => r === null && l.items['script-changed:S1'].settled?.client?.branch === null && !!l.items['script-changed:S1'].settled.client.unplaced
+        && drift.settledBranch(l.items['script-changed:S1'].settled) === null),
+      JSON.stringify(Object.fromEntries(Object.entries(recorded).map(([k, { r, l }]) => [k, r ?? l.items['script-changed:S1'].settled.client]))));
+    const readLive = Object.values(recorded).map(({ l }) => drift.owedItems(l, lv).counts);
+    const reopened = Object.values(recorded).map(({ l }) => drift.recordAcceptance(l, { work: [], fp: lv, at: lv.at, build: buildPub }));
+    ok('...read as open on a live install, and reopened by the live acceptance', readLive.every((c) => c.offBranch === 1 && c.open === 1) && Object.values(recorded).every(({ l }) => !l.items['script-changed:S1'].settled
+      && /game\.log cannot place on a branch/.test(l.items['script-changed:S1'].reopened?.[0]?.why ?? '')) && reopened.every((s) => s.reopened.length === 1 && s.reopened[0].branch === null),
+      JSON.stringify(reopened.map((s) => s.reopened)));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: the launch game.log describes ends somewhere ------------------------
+// The bound had a start and no end: a window that opened a day after game.log
+// was last written was read as inside its launch and settled for a live
+// acceptance on that launch's branch. The client opens game.log by a name
+// relative to the folder it runs in, so a launch that did not write the
+// install's game.log leaves it describing an older one - and every later
+// capture, a test branch's too, was credited with that launch's branch. The
+// file's time is the launch's last line, not its end (the client writes none
+// as it exits): a window after it is placed by the boot it opened in.
+group('drift: a window that opens after game.log was last written lies in its launch only where its boot began by then - one in a later boot, or that no boot row places, is of no known branch, refused against a live acceptance and recorded with none under a preview');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-launchend-'));
+  try {
+    const END = Date.parse('2026-12-06T18:00:00.000Z');
+    const DAY = 86400000;
+    const gameLog = (name, lines) => {
+      const g = join(dir, name);
+      mkdirSync(g, { recursive: true });
+      writeFileSync(join(g, 'game.log'), lines.join('\r\n') + '\r\n');
+      utimesSync(join(g, 'game.log'), new Date(END), new Date(END));
+      return drift.readClientLog(g);
+    };
+    // A ten-minute launch on the public branch, last written at END; and one
+    // on the test branch, left behind by a launch that is long over.
+    const pub = gameLog('public', ['[GAME] 1.424    [Main] On Steam branch null', '[GAME] 75.04    [Network] Change realmId to: live-eu', '[GAME] 600      [Hero] doUseSkill: X']);
+    const ptr = gameLog('ptr', ['[GAME] 1.424    [Main] On Steam branch public-test-branch', '[GAME] 75.04    [Network] Change realmId to: beta-eu', '[GAME] 600      [Hero] doUseSkill: X']);
+    const fpOf = (steam, at) => ({ at, cdbSha: 'cdbP', bootSha: 'bootP', steam, sheets: { skill: { S1: 'r1' } }, core: { skill: { S1: 'c1' } }, scripts: { S1: 's1' }, citations: {} });
+    const pv = fpOf({ build: '26790459', branch: 'public-test-branch', verdict: 'preview', live: '26297974' }, '2026-12-01T00:00:00.000Z');
+    const lv = fpOf({ build: '26790459', branch: 'public', verdict: 'live', live: '26790459' }, '2026-12-05T00:00:00.000Z');
+    const buildPub = { cdbSha: 'cdbP', bootSha: 'bootP', steamBuild: '26790459', branch: 'public' };
+    const boot = { bytes: 1234, mtimeMs: 1795000000000 };
+    const line = { id: 'S1', status: 'BOTH', verdict: 'MATCH', liveHits: 40, liveMean: 100, modelMean: 100.4, bar: { id: 'S1', kind: 'mean', verdict: 'met', hits: 40, delta: 0.004, ci: [-0.003, 0.009] } };
+    // A probe's boot row, as captureEra keeps it in a verify --json; and the
+    // row a combat log opens with, which another tool's file dates by its
+    // first event and which names its build.
+    const bootRow = (ts) => ({ ts, probe: 'v10', bootBytes: 1234, bootMtimeMs: 1795000000000, bootUnreadable: false });
+    const combatRow = (ts) => ({ ts, probe: 'farever-combat-log', bootBytes: null, bootMtimeMs: null, bootUnreadable: true, build: 'b'.repeat(64), presses: 1 });
+    const verifyOf = (from, sessions) => ({ file: 'v.json', text: JSON.stringify({ captureEra: { onThisBuild: true, reason: 'recorded on this build', boot, from, to: from + 60000, ...(sessions ? { sessions } : {}) }, rows: [line] }) });
+    const ledger = (fp) => { const l = { acceptances: [], items: {}, rereads: [] }; drift.recordAcceptance(l, { work: [{ kind: 'script-changed', id: 'S1', needs: 'in-game', why: 'its script changed - a dummy session' }], fp, at: fp.at, build: buildPub }); return l; };
+    const settle = (l, fp, ev, client = pub) => { try { drift.settleItem(l, 'script-changed:S1', { note: 'a dummy session', evidence: ev, fp, build: buildPub, boot, client, accepted: fp.steam, at: '2026-12-08T00:00:00.000Z' }); return null; } catch (x) { return x.message; } };
+    const cases = {
+      // (a) a day later, no session row to say which launch.
+      bare: verifyOf(END + DAY),
+      // (b) a day later, in a boot that began a minute before it.
+      later: verifyOf(END + DAY, [bootRow(END + DAY - 60000)]),
+      // (c) a day later, its only row a combat log's.
+      combat: verifyOf(END + DAY, [combatRow(END + DAY)]),
+    };
+    const live = Object.fromEntries(Object.entries(cases).map(([k, ev]) => { const l = ledger(lv); const before = JSON.stringify(l); return [k, { r: settle(l, lv, ev), written: JSON.stringify(l) !== before }]; }));
+    ok('against a live acceptance a window a day after game.log was last written is refused, nothing written - with no boot row, or only a combat log\'s, it cannot be told which launch it is',
+      Object.values(live).every((x) => /acceptance in force is of the live build/.test(x.r ?? '') && !x.written)
+        && /opens 2026-12-07T18:00:00Z, after game\.log was last written \(2026-12-06T18:00:00Z\), and no session row says when its boot began - whether it is that launch after its last line or a later launch that did not write this game\.log cannot be told/.test(live.bare.r ?? '')
+        && /its only session row is a combat log's, dated by its first event/.test(live.combat.r ?? ''), JSON.stringify(live));
+    ok('...and one in a boot that began after that write is said to be of a later launch, one that did not write this game.log',
+      /opens 2026-12-07T18:00:00Z in a boot that began 2026-12-07T17:59:00Z, after game\.log was last written \(2026-12-06T18:00:00Z\) - it was recorded on a later launch, one that did not write this game\.log/.test(live.later.r ?? ''), live.later.r);
+    // Under the preview: on the record with no branch, and reopened live.
+    const recorded = Object.fromEntries(Object.entries(cases).map(([k, ev]) => { const l = ledger(pv); return [k, { r: settle(l, pv, ev), l }]; }));
+    ok('under a preview acceptance each is recorded with no branch, why, and what game.log said - never the branch of the launch it describes',
+      Object.values(recorded).every(({ r, l }) => r === null && l.items['script-changed:S1'].settled?.client?.branch === null && l.items['script-changed:S1'].settled.client.said === 'public'
+        && /after game\.log was last written/.test(l.items['script-changed:S1'].settled.client.unplaced ?? '') && drift.settledBranch(l.items['script-changed:S1'].settled) === null),
+      JSON.stringify(Object.fromEntries(Object.entries(recorded).map(([k, { r, l }]) => [k, r ?? l.items['script-changed:S1'].settled.client]))));
+    const reopened = Object.values(recorded).map(({ l }) => ({ read: drift.owedItems(l, lv).counts, sum: drift.recordAcceptance(l, { work: [], fp: lv, at: lv.at, build: buildPub }), l }));
+    ok('...read as open on a live install, and reopened by the live acceptance', reopened.every(({ read, sum, l }) => read.offBranch === 1 && read.open === 1
+      && !l.items['script-changed:S1'].settled && sum.reopened.length === 1 && sum.reopened[0].branch === null), JSON.stringify(reopened.map((x) => x.sum.reopened)));
+    // The control: the same launch's silent tail - a lone press two seconds
+    // after its last line, in the boot that began with it.
+    const tail = ledger(lv);
+    ok('a window after the last line, in a boot that began by then, is that launch: it settles for the live acceptance with its branch (the control)',
+      settle(tail, lv, verifyOf(END + 2000, [bootRow(END - 601000)])) === null && tail.items['script-changed:S1'].settled.client.branch === 'public' && !('unplaced' in tail.items['script-changed:S1'].settled.client),
+      JSON.stringify(tail.items['script-changed:S1'].settled ?? null));
+    // A test-branch game.log left behind, and a capture a day later: never
+    // "the client last ran on the test branch", which nothing here says.
+    const stale = settle(ledger(lv), lv, cases.later, ptr);
+    ok('a capture a day after a test-branch game.log was last written is not called that branch\'s: it is of a later launch, refused against the live acceptance as one game.log cannot place',
+      /game\.log cannot place on a branch: its window opens .* in a boot that began .* - it was recorded on a later launch/.test(stale ?? '') && /game\.log says public-test-branch of the launch it describes/.test(stale ?? '')
+        && !/the client last ran on/.test(stale ?? ''), stale);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a server-only rule is owed per build, and the report says so --------
+// Every acceptance raises a server-only rule again unless it was settled on
+// that very build. Its premise is its function's shape and the boot, so a
+// data-only hotfix moved nothing of it, and until the hotfix was accepted the
+// report read it settled - an OWED count short of what that acceptance then
+// owed. The report reads it against the build it describes now.
+group('drift: a server-only rule settled on one build is read as owed on any other - before the acceptance that raises it again, so the report owes what that acceptance will');
+if (on) try {
+  const stub = { 'applyDamage@4914': { findex: 4914, qualified: 'ent.Unit.applyDamage', ops: 3, shape: 'x', stub: { thrown: '!isServer' } } };
+  const report = [{ name: 'applyDamage', cached: 4914, state: 'STUB', qualified: 'ent.Unit.applyDamage', stub: { thrown: '!isServer' }, at: ['src/damage.mjs:18'] }];
+  const fpOf = (o = {}) => ({ at: '2026-12-01T00:00:00.000Z', cdbSha: 'cdbA', bootSha: 'bootA', steam: { build: '26800000', branch: 'public', verdict: 'live', live: '26800000' },
+    sheets: { skill: { S1: 'r1' } }, core: { skill: { S1: 'c1' } }, scripts: { S1: 's1' }, citations: stub, ...o });
+  const buildOfFp = (fp) => ({ cdbSha: fp.cdbSha, bootSha: fp.bootSha, steamBuild: fp.steam.build, branch: fp.steam.branch });
+  const fpA = fpOf();
+  const boot = { bytes: 1234, mtimeMs: 1795000000000 };
+  const line = (lid) => ({ id: lid, status: 'BOTH', verdict: 'MATCH', liveHits: 40, liveMean: 100, modelMean: 100.4, bar: { id: lid, kind: 'mean', verdict: 'met', hits: 40, delta: 0.004, ci: [-0.003, 0.009] } });
+  const from = Date.parse('2026-12-01T20:00:00.000Z');
+  const evidence = { file: 'v.json', text: JSON.stringify({ captureEra: { onThisBuild: true, reason: 'recorded on this build', from, to: from + 600000, boot }, rows: [line('S1')],
+    accuracy: { bar: { perHit: 0.01, confidence: 0.95, provisional: true }, verdict: 'met', perHit: { delta: 0.004, ci: [-0.003, 0.009], hits: 40 } }, exercises: ['ent.Unit.applyDamage'] }) };
+  // game.log of the launch that capture was made on.
+  const client = { branch: 'public', logged: 'null', realm: 'eu', at: '2026-12-01T21:00:00.000Z', started: '2026-12-01T19:30:00.000Z' };
+  const settledOnA = () => {
+    const log = { acceptances: [], items: {}, rereads: [] };
+    drift.recordAcceptance(log, { work: [{ kind: 'script-changed', id: 'S1', needs: 'in-game', why: 'its script changed - a dummy session' }], report, fp: fpA, at: fpA.at, build: buildOfFp(fpA) });
+    for (const key of ['server-only:ent.Unit.applyDamage', 'script-changed:S1']) {
+      drift.settleItem(log, key, { note: 'a reference session', evidence, fp: fpA, build: buildOfFp(fpA), boot, client, accepted: fpA.steam, at: '2026-12-02T00:00:00.000Z' });
+    }
+    return log;
+  };
+  const state = (log, fp) => { const o = drift.owedItems(log, fp); return { rule: o.items.find((x) => x.key === 'server-only:ent.Unit.applyDamage'), line: o.items.find((x) => x.key === 'script-changed:S1'), counts: o.counts }; };
+  const onA = state(settledOnA(), fpA);
+  ok('on the build it was settled on, a server-only rule reads settled', onA.rule.state === 'settled' && !onA.rule.settledElsewhere && onA.counts.server === 0 && onA.counts.settled === 2, JSON.stringify(onA.counts));
+  // A data-only hotfix: a new data.cdb and Steam build on the same boot.
+  const fpB = fpOf({ at: '2026-12-09T00:00:00.000Z', cdbSha: 'cdbB', steam: { build: '26800001', branch: 'public', verdict: 'live', live: '26800001' } });
+  const log = settledOnA();
+  const before = state(log, fpB);
+  ok('on a data-only hotfix (the same boot, its shape unmoved), it reads open, with the build it was settled on - and an item whose rows held stays settled',
+    before.rule.state === 'open' && before.rule.moved.length === 0 && before.rule.settledElsewhere?.cdbSha === 'cdbA' && before.rule.settledElsewhere.steamBuild === '26800000'
+      && before.counts.server === 1 && before.line.state === 'settled', JSON.stringify(before.counts));
+  drift.recordAcceptance(log, { work: [], report, fp: fpB, at: fpB.at, build: buildOfFp(fpB) });
+  const after = state(log, fpB);
+  ok('...so the report owes what the hotfix\'s acceptance then owes', JSON.stringify(after.counts) === JSON.stringify(before.counts) && after.rule.state === 'open' && !after.rule.settledElsewhere,
+    `${JSON.stringify(before.counts)} / ${JSON.stringify(after.counts)}`);
+  // The same build from another branch is another build too (a preview gone live).
+  const other = state(settledOnA(), fpOf({ steam: { build: '26800000', branch: 'public-test-branch', verdict: 'preview', live: '26700000' } }));
+  ok('...and so is the same data and boot from another branch', other.rule.state === 'open' && other.rule.settledElsewhere?.branch === 'public', JSON.stringify(other.rule.settledElsewhere));
+  ok('a ledger read with no install to judge against keeps the settlement as recorded', drift.owedItems(settledOnA(), null).items.find((x) => x.key === 'server-only:ent.Unit.applyDamage').state === 'settled');
+} catch (e) { crashed(e); }
+
 // --- drift: the work list routes by what a row IS -----------------------------
 // The October 2026 report sent foe skills to "a dummy session on class
 // Gatsbee", merchants to a boss re-measure, currencies to a SHEET check and
@@ -29290,6 +31004,123 @@ if (on) await (async () => { try {
     `${anyRarity}: ${JSON.stringify(drift.rowDiff(back, cdb, 'rarity', anyRarity))}; kept ${keptSheets.filter((n) => !SHEETS.includes(n.split('@')[0])).join(',')}`);
   rmSync(tmp, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
+
+// --- drift: the classes the model cites are the model's -------------------------
+// src/drift.mjs cites how the client writes game.log's branch and realm lines
+// ($Main, steam.$Api, lib.$Network): the provenance of a reading, no formula.
+// Counted with the model's, they put the lib and steam packages in the code
+// record, and every change to those classes' methods would have come back as
+// a code-class-changed model item from the next acceptance on.
+group('drift: the classes the code record keeps are those the model cites - what the patch-day pipeline cites of the client\'s machinery, and nothing else does, enrols no package');
+if (on) try {
+  const code = { fnNames: new Map([
+    [1, 'ent.Unit.applyDamage'], [2, 'ent.Unit.addStatus'], [3, 'ent.GameObject.getDamageRatio'],
+    [4, '$Main.get_steamBetaName'], [5, '$Main.getServerBranch'], [6, 'steam.$Api.getCurrentBetaName'], [7, 'steam.$Api.init'],
+    [8, 'lib.$Network.setRealmId'], [9, 'lib.$Network.connect'], [10, 'lib.Pool.take'],
+  ]) };
+  const rec = (qualified) => ({ findex: 1, qualified, ops: 3, shape: 'x' });
+  const resolved = {
+    'applyDamage@1': rec('ent.Unit.applyDamage'), '$Main.get_steamBetaName@4': rec('$Main.get_steamBetaName'), 'steam.$Api.getCurrentBetaName@6': rec('steam.$Api.getCurrentBetaName'),
+    'lib.$Network.setRealmId@8': rec('lib.$Network.setRealmId'), 'Pool.take@10': rec('lib.Pool.take'),
+  };
+  const site = (name, cached, files) => ({ name, cached, in: files });
+  const report = [site('applyDamage', 1, ['src/damage.mjs']), site('$Main.get_steamBetaName', 4, ['src/drift.mjs']), site('steam.$Api.getCurrentBetaName', 6, ['src/drift.mjs']),
+    site('lib.$Network.setRealmId', 8, ['src/drift.mjs']), site('Pool.take', 10, ['src/drift.mjs', 'src/engine.mjs'])];
+  const all = drift.classesOf(code, resolved);
+  const model = drift.classesOf(code, drift.modelCitations(resolved, report));
+  ok('premise: counted whole, the pipeline\'s own citations enrol their packages and classes', all.packages.includes('steam') && all.packages.includes('lib') && '$Main' in all.methods,
+    JSON.stringify(all.packages));
+  ok('what src/drift.mjs alone cites of the client\'s machinery enrols no package and no class; a citation the model makes too keeps its own',
+    !model.packages.includes('steam') && !('$Main' in model.methods) && !('lib.$Network' in model.methods) && !('steam.$Api' in model.classes)
+      && model.packages.join() === 'ent,lib' && 'lib.Pool' in model.methods && 'ent.Unit' in model.methods, JSON.stringify(model));
+  ok('...and every citation stays in the record the gate reads', Object.keys(resolved).length === 5 && Object.keys(drift.modelCitations(resolved, report)).join() === 'applyDamage@1,Pool.take@10');
+} catch (e) { crashed(e); }
+
+// --- drift: what the pipeline leaves out of the code record, it names -----------
+// The citations left out were found by the file they sit in: any citation
+// whose every site was src/drift.mjs. Other work cites in that file too - a
+// talent rule, an acquisition reader - and a formula cited there alone would
+// have left the code record without a word, a later change to its class no
+// longer model work. They are named now: readClientLog's, and no other.
+group('drift: the citations left out of the code record are readClientLog\'s by name - a rule cited in src/drift.mjs alone under any other name enrols its class, and the names are exactly those its reading cites');
+if (on) try {
+  const code = { fnNames: new Map([
+    [1, 'ent.Unit.applyDamage'], [4, '$Main.get_steamBetaName'], [5, '$Main.getServerBranch'], [6, 'steam.$Api.getCurrentBetaName'],
+    [8, 'lib.$Network.setRealmId'], [11, 'ent.Hero.getTotalTalentPoints'], [12, 'ent.Hero.checkTalentsValidity'],
+  ]) };
+  const rec = (qualified, findex) => ({ findex, qualified, ops: 3, shape: 'x' });
+  const site = (name, cached, files) => ({ name, cached, in: files });
+  // readClientLog's, cited in src/drift.mjs alone; a talent rule cited there
+  // alone as well; one of readClientLog's names the model cites elsewhere too.
+  const resolved = { 'applyDamage@1': rec('ent.Unit.applyDamage', 1), '$Main.get_steamBetaName@4': rec('$Main.get_steamBetaName', 4), 'steam.$Api.getCurrentBetaName@6': rec('steam.$Api.getCurrentBetaName', 6),
+    'lib.$Network.setRealmId@8': rec('lib.$Network.setRealmId', 8), 'Hero.getTotalTalentPoints@11': rec('ent.Hero.getTotalTalentPoints', 11) };
+  const report = [site('applyDamage', 1, ['src/damage.mjs']), site('$Main.get_steamBetaName', 4, ['src/drift.mjs']), site('steam.$Api.getCurrentBetaName', 6, ['src/drift.mjs']),
+    site('lib.$Network.setRealmId', 8, ['src/drift.mjs']), site('Hero.getTotalTalentPoints', 11, ['src/drift.mjs'])];
+  const kept = drift.modelCitations(resolved, report);
+  const model = drift.classesOf(code, kept);
+  ok('a rule src/drift.mjs alone cites under a name that is not readClientLog\'s stays in the code record, its class enrolled; readClientLog\'s are still left out',
+    'Hero.getTotalTalentPoints@11' in kept && 'ent.Hero' in model.methods && !('$Main' in model.methods) && !('lib.$Network' in model.methods) && !model.packages.includes('steam'),
+    JSON.stringify({ kept: Object.keys(kept), packages: model.packages, classes: Object.keys(model.methods) }));
+  const elsewhere = drift.modelCitations({ ...resolved, '$Main.getServerBranch@5': rec('$Main.getServerBranch', 5) }, [...report, site('$Main.getServerBranch', 5, ['src/drift.mjs', 'src/loot.mjs'])]);
+  ok('...and one of its names the model cites elsewhere too keeps its own', '$Main.getServerBranch@5' in elsewhere && '$Main' in drift.classesOf(code, elsewhere).methods, Object.keys(elsewhere).join());
+  // The names are what readClientLog's comment cites, no more and no fewer.
+  const text = readFileSync(new URL('../src/drift.mjs', import.meta.url), 'utf8');
+  const block = text.slice(text.indexOf('// What the game wrote at its last launch.'), text.indexOf('export const CLIENT_LOG_CITES'));
+  const cited = [...new Set([...block.matchAll(/([A-Za-z_$][\w$]*(?:\.[\w$]+)*)@\d+/g)].map((m) => m[1]))].sort();
+  ok('the names left out are exactly the ones readClientLog\'s reading cites, and the list cannot be changed at run time',
+    block.length > 0 && cited.length > 0 && JSON.stringify(cited) === JSON.stringify([...drift.CLIENT_LOG_CITES].sort()) && Object.isFrozen(drift.CLIENT_LOG_CITES),
+    `${cited.join()} / ${drift.CLIENT_LOG_CITES?.join()}`);
+} catch (e) { crashed(e); }
+
+// --- drift: an acceptance keeps the rows it replaces --------------------------------
+// Each --accept overwrote .cache/accepted-rows.json.gz, and with it the only copy
+// of the previous build's rows: build 25959898 has no custody copy, so once its
+// rows were gone nothing could say again what changed inside one of them. The
+// file an acceptance replaces is kept now, by its cdbSha, and read back by it;
+// and tools/lanes.mjs carries those into a copy as it carries the current one.
+group('drift: an acceptance keeps the rows of the build it replaces, by that build\'s cdbSha, and a lane clone carries them');
+if (on) try {
+  const tmp = mkdtempSync(join(tmpdir(), 'bench-rows-kept-'));
+  try {
+    const stand = (sha) => ({ meta: { cdbSha: sha }, raw: { sheets: [{ name: 'rarity', lines: [{ id: `R_${sha}` }] }], customTypes: [] } });
+    drift.saveAcceptedRows(tmp, stand('aaaa1111'));
+    drift.saveAcceptedRows(tmp, stand('bbbb2222'));
+    const kept = drift.acceptedRowsArchive(tmp, 'aaaa1111');
+    ok('the second acceptance keeps the first one\'s rows beside its own, named by their cdbSha', existsSync(kept)
+      && drift.loadAcceptedRows(tmp, 'aaaa1111')?.sheets?.[0]?.lines?.[0]?.id === 'R_aaaa1111'
+      && drift.loadAcceptedRows(tmp, 'bbbb2222')?.sheets?.[0]?.lines?.[0]?.id === 'R_bbbb2222' && drift.loadAcceptedRows(tmp, 'cccc3333') === null, kept);
+    drift.saveAcceptedRows(tmp, stand('bbbb2222'));
+    ok('...and an acceptance of the same build again keeps nothing twice', readdirSync(join(tmp, '.cache', 'accepted-rows')).length === 1);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  // A lane cloned from a tree that kept them has them too.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-rows-lane-'));
+  // A machine that signs every commit, or runs a hook that says no, must not
+  // turn this red: neither is what the assertion is about (the lanes tests'
+  // laneGit does the same).
+  const git = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', '-c', 'core.autocrlf=false',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', ...args], { cwd, encoding: 'utf8' });
+  try {
+    const src = join(dir, 'source');
+    mkdirSync(join(src, '.cache', 'accepted-rows'), { recursive: true });
+    const { game } = steamFixture(join(dir, 'Steam'));
+    writeFileSync(join(src, '.gitignore'), '.cache/\n');
+    writeFileSync(join(src, 'a.mjs'), 'export const a = 1;\n');
+    writeFileSync(join(src, '.cache', 'accepted-rows.json.gz'), gzipSync('{"cdbSha":"bbbb2222"}'));
+    writeFileSync(join(src, '.cache', 'accepted-rows', 'aaaa1111.json.gz'), gzipSync('{"cdbSha":"aaaa1111"}'));
+    git(src, 'init', '-q');
+    git(src, 'add', '-A');
+    git(src, 'commit', '-q', '-m', 'base');
+    const lane = join(dir, 'lane');
+    const c = toolRun('lanes.mjs', ['clone', src, lane, '--game', game], { FAREVER_DIR: '' });
+    ok('tools/lanes.mjs clone copies the kept rows with the current ones', c.status === 0
+      && readFileSync(join(lane, '.cache', 'accepted-rows', 'aaaa1111.json.gz')).equals(readFileSync(join(src, '.cache', 'accepted-rows', 'aaaa1111.json.gz')))
+      && /copied \.cache\/accepted-rows\/ \(the rows of 1 build accepted before\)/.test(c.stdout), `${c.status}: ${c.stdout} ${c.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
 
 // --- drift: the level files are in the fingerprint ----------------------------
 // Build 25959898 put the Heroic of two dungeons to Release in the level files,
@@ -30128,6 +31959,150 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- drift: hlx-boot is judged by what it exports --------------------------------
+// On 2026-11-18 a launch of the preview build stopped before the loader ran:
+// hlx-boot stands in for the game's std library, its forward table was the
+// October one, and the new boot required ten std natives it did not export
+// (date_new2, sys_stat2 and eight more - the game's own libhl.dll of that day
+// exports them all). The DLL was renamed aside to let the game start, and
+// `bench update` said "hlx-boot is not installed (no libhl64.dll)", dropped what
+// the loader's last log said, and left the in-game half of the work list to be
+// found blocked by the first session. The line reads the export table now.
+group('drift: the capture line judges hlx-boot by what it exports, says where a parked one is, and keeps what an unfinished launch said');
+if (on) try {
+  // A DLL with an export directory, as the PE format lays one out: a DOS header,
+  // the PE signature, a COFF header, a PE32+ optional header with its data
+  // directories, one section holding the directory and the names.
+  const tinyPe = (exports, linked = 1791451614) => {
+    const nameBytes = exports.map((n) => Buffer.from(`${n}\0`, 'latin1'));
+    const dirAt = 0x1000, namesAt = dirAt + 40, strAt = namesAt + 4 * exports.length;
+    const body = Buffer.alloc(40 + 4 * exports.length + nameBytes.reduce((n, b) => n + b.length, 0));
+    body.writeUInt32LE(exports.length, 24);
+    body.writeUInt32LE(namesAt, 32);
+    let s = strAt;
+    exports.forEach((_, i) => { body.writeUInt32LE(s, 40 + 4 * i); s += nameBytes[i].length; });
+    Buffer.concat(nameBytes).copy(body, 40 + 4 * exports.length);
+    const head = Buffer.alloc(0x200);
+    head.write('MZ', 0, 'latin1');
+    head.writeUInt32LE(64, 0x3c);
+    head.write('PE\0\0', 64, 'latin1');
+    head.writeUInt16LE(0x8664, 68);
+    head.writeUInt16LE(1, 70);
+    head.writeUInt32LE(linked, 72);
+    head.writeUInt16LE(240, 84);
+    head.writeUInt16LE(0x20b, 88);
+    head.writeUInt32LE(dirAt, 88 + 112);
+    head.writeUInt32LE(body.length, 88 + 116);
+    const sec = 88 + 240;
+    head.write('.edata', sec, 'latin1');
+    head.writeUInt32LE(body.length, sec + 8);
+    head.writeUInt32LE(dirAt, sec + 12);
+    head.writeUInt32LE(body.length, sec + 16);
+    head.writeUInt32LE(0x200, sec + 20);
+    return Buffer.concat([head, body]);
+  };
+  const pe = drift.peExports(tinyPe(['hlp_date_new', 'hlp_sys_stat', 'other']));
+  ok('a DLL\'s export names and its link date are read off its PE export directory', pe.names.join() === 'hlp_date_new,hlp_sys_stat,other'
+    && pe.linked === new Date(1791451614 * 1000).toISOString(), JSON.stringify(pe));
+  let refused = null;
+  try { drift.peExports(Buffer.from('not a dll at all, just some text that is long enough to hold a header .........')); } catch (e) { refused = e.message; }
+  ok('...and a file that is not a PE image is refused, not guessed past', /not a PE image/.test(refused ?? ''), refused);
+  ok('the natives a boot requires of std are its "std" ones - a "?std" one is optional',
+    drift.requiredStd({ natives: [{ lib: 'std', name: 'b' }, { lib: 'std', name: 'a' }, { lib: 'std', name: 'a' }, { lib: '?std', name: 'c' }, { lib: 'fmt', name: 'd' }] }).join() === 'a,b');
+
+  const T0 = new Date('2026-11-20T16:02:51.000Z');
+  const install = ({ dll = null, parked = [], log = null, logAt = T0.getTime() - 48 * 3600e3 } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), 'bench-hlxboot-'));
+    writeFileSync(join(dir, 'hlboot.dat'), Buffer.alloc(1234, 7));
+    utimesSync(join(dir, 'hlboot.dat'), T0, T0);
+    mkdirSync(join(dir, 'hlx', 'logs'), { recursive: true });
+    if (dll) writeFileSync(join(dir, 'libhl64.dll'), tinyPe(dll));
+    for (const [name, names, at] of parked) {
+      writeFileSync(join(dir, name), tinyPe(names));
+      utimesSync(join(dir, name), new Date(at), new Date(at));
+    }
+    if (log != null) {
+      writeFileSync(join(dir, 'hlx', 'logs', 'hlx.log'), log);
+      utimesSync(join(dir, 'hlx', 'logs', 'hlx.log'), new Date(logAt), new Date(logAt));
+    }
+    return dir;
+  };
+  const std = ['date_new', 'date_new2', 'sys_stat', 'sys_stat2'];
+  const OLD = ['hlp_date_new', 'hlp_sys_stat'];
+  const ALL = [...OLD, 'hlp_date_new2', 'hlp_sys_stat2'];
+  const STOPPED = "[hlx-boot] reflection_init_constructor_table: parsed 'X\\hlboot.dat' and scanned in 47ms - 50531/50531 function(s) scanned (0 faulted)\n";
+  const made = [];
+  try {
+    const short = install({ dll: OLD, log: STOPPED });
+    made.push(short);
+    const a = captureChain(short, 6, { functions: 50713, std });
+    const al = drift.captureLine(a);
+    ok('an installed hlx-boot that lacks natives the boot requires is named first, with what it lacks and why a rebuild from the old table fails',
+      a.bootDll?.missingStd?.join() === 'date_new2,sys_stat2' && al.level === 'warn' && /^hlx-boot \(libhl64\.dll, linked .*\) cannot boot this build: it lacks 2 std natives the boot requires \(date_new2, sys_stat2\)/.test(al.text)
+        && /forward table/.test(al.text) && /fails the same way/.test(al.text), al.text);
+    ok('...and the work list is told the in-game half is blocked, and why', /lacks 2 std natives this boot requires/.test(drift.captureBlocked(a) ?? ''), drift.captureBlocked(a));
+    ok('...and the last launch it stopped is said: when, on a boot of how many functions, and that no mod loaded',
+      /its last launch \(\d{4}-\d{2}-\d{2}, a boot of 50531 functions\) stopped before "boot complete" with no mod loaded/.test(al.text), al.text);
+
+    const whole = install({ dll: ALL, log: STOPPED });
+    made.push(whole);
+    const b = captureChain(whole, 6, { functions: 50713, std });
+    ok('one that exports every native the boot requires is not called unable to boot it', b.bootDll?.missingStd?.length === 0
+      && !/cannot boot this build/.test(drift.captureLine(b).text) && drift.captureBlocked(b) === null);
+
+    const parked = install({ parked: [['libhl64.dll.off-build-1', OLD, '2026-10-08T10:49:00Z'], ['libhl64.dll.pre-august', OLD, '2026-08-11T01:14:00Z']], log: STOPPED });
+    made.push(parked);
+    const c = captureChain(parked, 6, { functions: 50713, std });
+    const cl = drift.captureLine(c);
+    ok('with no libhl64.dll, the newest copy renamed aside is the one judged, and every copy is listed with its date',
+      c.loaderDll === false && c.bootDll?.file === 'libhl64.dll.off-build-1' && c.bootDll.installed === false
+        && c.parked.map((p) => p.file).join() === 'libhl64.dll.off-build-1,libhl64.dll.pre-august', JSON.stringify(c.parked));
+    ok('...and the line says it is renamed aside, not that it is not there', /renamed aside as libhl64\.dll\.off-build-1 \(file dated 2026-10-08\)/.test(cl.text)
+      && !/no libhl64\.dll/.test(cl.text) && /cannot boot this build/.test(cl.text), cl.text);
+
+    const none = install({ log: STOPPED });
+    made.push(none);
+    const d = captureChain(none, 6, { functions: 50713, std });
+    ok('with no copy anywhere, it is not installed, as before', d.bootDll === null && /hlx-boot is not installed now \(no libhl64\.dll\)/.test(drift.captureLine(d).text)
+      && /not installed/.test(drift.captureBlocked(d) ?? ''));
+    ok('without the boot\'s natives nothing is judged by exports - the facts are still read', captureChain(short, 6, { functions: 50713 }).bootDll?.missingStd === undefined
+      && captureChain(short, 6, { functions: 50713 }).bootDll?.exports === 2);
+  } finally {
+    for (const dir of made) rmSync(dir, { recursive: true, force: true });
+  }
+
+  // This install, read only, held to what it can state. The game's own
+  // libhl.dll is the std library this boot runs on, so it exports every std
+  // native the boot requires; and a libhl64.dll copy beside the boot - the
+  // installed one, or else the newest renamed aside - lacks exactly the std
+  // natives its own export table does not name.
+  const { statSync } = await import('node:fs');
+  const code = readHlb(requireBoot([]));
+  const bootStd = drift.requiredStd(code);
+  const gameDir = cdb.meta.game;
+  if (existsSync(join(gameDir, 'libhl.dll'))) {
+    const own = new Set(drift.peExports(readFileSync(join(gameDir, 'libhl.dll'))).names);
+    ok(`the game's own libhl.dll exports every one of the ${bootStd.length} std natives this boot requires`, bootStd.length > 0 && bootStd.every((n) => own.has(`hlp_${n}`)),
+      bootStd.filter((n) => !own.has(`hlp_${n}`)).join(', '));
+  }
+  const here = captureChain(gameDir, code.version, { functions: code.functions.length, std: bootStd });
+  const copies = readdirSync(gameDir).filter((f) => /^libhl64\.dll/i.test(f) && statSync(join(gameDir, f)).isFile())
+    .sort((a, b) => (a.toLowerCase() === 'libhl64.dll' ? -1 : b.toLowerCase() === 'libhl64.dll' ? 1 : statSync(join(gameDir, b)).mtimeMs - statSync(join(gameDir, a)).mtimeMs));
+  if (!existsSync(join(gameDir, 'hlx'))) {
+    ok('this install has no hlx/, and the chain says so', here.present === false);
+  } else if (!copies.length) {
+    ok('no libhl64.dll copy lies beside this boot, and none is judged', here.bootDll === null, JSON.stringify(here.bootDll));
+  } else {
+    const d = here.bootDll;
+    let names = null, unreadable = null;
+    try { names = drift.peExports(readFileSync(join(gameDir, copies[0]))).names; } catch (e) { unreadable = e.message; }
+    const want = names ? bootStd.filter((n) => !names.includes(`hlp_${n}`)) : null;
+    ok(`on this install ${copies[0]} is the copy judged, and it lacks exactly the std natives its export table does not name (${want ? want.length : 'unreadable'})`,
+      d?.file === copies[0] && (names ? JSON.stringify(d.missingStd) === JSON.stringify(want) && d.exports === names.length : d.unreadable === unreadable),
+      JSON.stringify({ file: d?.file, missing: d?.missingStd, want }));
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: what ships, and the release gate -------------------------------------
 // model/ was in neither the zip nor the exe, so `acceptedBuild` answered null
 // in every released copy and the build-mismatch banner never printed for the
@@ -30158,8 +32133,8 @@ if (on) await (async () => { try {
     JSON.stringify(uiPkg.build?.extraResources?.[0]));
   ok('the path the code reads is the path the lists name', drift.acceptedStampPath(repoRoot).replace(/\\/g, '/').endsWith(`/${stampRel}`));
   const committed = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
-  ok('the committed stamp restates the committed fingerprint',
-    committed === null || JSON.stringify(drift.loadAcceptedStamp(repoRoot)) === JSON.stringify(drift.acceptedStampOf(committed)),
+  ok('the committed stamp restates the committed fingerprint, and the ledger\'s open counts beside it',
+    committed === null || JSON.stringify(drift.loadAcceptedStamp(repoRoot)) === JSON.stringify(drift.acceptedStampOf(committed, drift.loadWorklog(repoRoot))),
     JSON.stringify(drift.loadAcceptedStamp(repoRoot)));
 
   // The tree hash: content, not line endings; the shipped code and the suite.
@@ -30315,7 +32290,9 @@ if (on) await (async () => { try {
   for (const s of cdb.lines('skill')) for (const m of String(s.script ?? '').matchAll(/function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) declared.add(m[1]);
   const text = readers.map((r) => r.text).join('\n');
   const named = [...declared].filter((h) => text.includes(h)).length;
-  const hc = spawnSync(process.execPath, [join(repoRoot, 'tools', 'hook-coverage.mjs'), '--top', '1', '--game', cdb.meta.game], { encoding: 'utf8', timeout: 300_000 });
+  // (--all: which modules count as readers does not depend on which build the
+  // rows are of, and the live log may hold none of this one's.)
+  const hc = spawnSync(process.execPath, [join(repoRoot, 'tools', 'hook-coverage.mjs'), '--top', '1', '--all', '--game', cdb.meta.game], { encoding: 'utf8', timeout: 300_000 });
   ok('tools/hook-coverage.mjs judges a hook read against those modules, and names them',
     hc.status === 0 && new RegExp(`named in a script reader:\\s+${named}\\b`).test(hc.stdout) && hc.stdout.includes('src/infusion.mjs'),
     `exit ${hc.status}: ${String(hc.stdout).split('\n').filter((x) => /named|readers/.test(x)).join(' | ')}${hc.stderr}`);
@@ -30736,6 +32713,143 @@ if (on) await (async () => { try {
     for (const p of made) rmSync(p, { recursive: true, force: true });
   }
 } catch (e) { crashed(e); } })();
+
+// --- release: a preview acceptance is never released ------------------------------
+// --unverified stands in for a missing suite stamp - a release cut before a
+// full run on the accepted build could write one. It never stands in for the
+// live build: a model accepted with --preview (owner default 3) is refused
+// before anything is written, on a bump and on `none` alike.
+group('release: a model accepted with --preview is never released, --unverified or not, and nothing is written');
+if (on) try {
+  const { cpSync, statSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const src = readFileSync(join(repoRoot, 'tools', 'release.mjs'), 'utf8');
+  const shipped = [...(/const SHIPPED = \[([\s\S]*?)\];/.exec(src)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  const CHANGELOG = '# Changelog\n\nEvery release, newest first.\n\n## [Unreleased]\n\nBy hand.\n\n## [0.3.0] - 2026-08-22\n\nThe old entry.\n';
+  const PREVIEW = { build: '26790459', branch: 'public-test-branch', verdict: 'preview', live: '26297974', manifest: null, source: 'steam' };
+  const made = [];
+  const sandbox = (steam) => {
+    const parent = mkdtempSync(join(tmpdir(), 'bench-release-preview-'));
+    made.push(parent);
+    const dir = join(parent, 'repo');
+    for (const d of ['tools', 'ui', 'model']) mkdirSync(join(dir, d), { recursive: true });
+    cpSync(join(repoRoot, 'src'), join(dir, 'src'), { recursive: true });
+    cpSync(join(repoRoot, 'tools', 'release.mjs'), join(dir, 'tools', 'release.mjs'));
+    writeFileSync(join(dir, 'package.json'), '{\n  "name": "farever-bench",\n  "version": "0.3.0"\n}\n');
+    writeFileSync(join(dir, 'ui', 'package.json'), '{\n  "name": "farever-bench-ui",\n  "version": "0.3.0"\n}\n');
+    writeFileSync(join(dir, 'CHANGELOG.md'), CHANGELOG);
+    writeFileSync(join(dir, 'model', 'accepted-build.json'), `${JSON.stringify({ at: '2026-11-24T00:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', ...(steam ? { steam } : {}) }, null, 1)}\n`);
+    for (const p of shipped) {
+      if (existsSync(join(dir, p))) continue;
+      if (statSync(join(repoRoot, p)).isDirectory()) { mkdirSync(join(dir, p), { recursive: true }); writeFileSync(join(dir, p, 'stub.txt'), 'stub\n'); }
+      else { mkdirSync(join(dir, p, '..'), { recursive: true }); writeFileSync(join(dir, p), 'stub\n'); }
+    }
+    const notes = join(parent, 'notes.md');
+    const release = (argv) => spawnSync(process.execPath, [join(dir, 'tools', 'release.mjs'), ...argv, '--notes-out', notes],
+      { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_CEILING_DIRECTORIES: parent } });
+    const state = () => ['package.json', 'ui/package.json', 'CHANGELOG.md'].map((p) => readFileSync(join(dir, p), 'utf8')).join('\u0000');
+    const zips = () => readdirSync(dir).filter((n) => n.endsWith('.zip'));
+    return { notes, release, state, zips };
+  };
+  const WARN = '> **Unverified release.**';
+  try {
+    for (const bump of ['patch', 'none']) {
+      const s = sandbox(PREVIEW);
+      const before = s.state();
+      const r = s.release([bump, '--unverified']);
+      ok(`${bump} --unverified on a preview acceptance exits 1, names the preview, and says --unverified does not override it`,
+        r.status === 1 && r.stdout === '' && /not the live one - build 26790459 from the public-test-branch branch, a preview/.test(r.stderr)
+          && /--unverified does not override this/.test(r.stderr) && /Nothing has been written/.test(r.stderr), `exit ${r.status}: ${r.stderr.trim().split('\n').slice(-2).join(' | ')}`);
+      ok(`...and ${bump} writes nothing: both manifests and the changelog byte for byte, no zip, no notes`,
+        s.state() === before && s.zips().length === 0 && !existsSync(s.notes), JSON.stringify(s.zips()));
+    }
+    const plain = sandbox(PREVIEW).release(['patch']);
+    ok('...a release without --unverified is refused the same way, and is not told --unverified would release it',
+      plain.status === 1 && /not the live one/.test(plain.stderr) && !/--unverified releases anyway/.test(plain.stderr), plain.stderr.trim());
+    // The live build, or an acceptance from before the branch was recorded:
+    // --unverified still releases, and says so.
+    for (const [label, steam] of [['a live acceptance', { ...PREVIEW, verdict: 'live', branch: 'public', live: '26790459' }], ['an acceptance with no Steam record', null]]) {
+      const s = sandbox(steam);
+      const r = s.release(['patch', '--unverified']);
+      ok(`${label}: --unverified still releases, with the Unverified note`, r.status === 0 && r.stdout.trim() === '0.3.1' && s.zips().length === 1
+        && readFileSync(s.notes, 'utf8').startsWith(WARN), `exit ${r.status}: ${r.stderr.trim().split('\n').slice(-2).join(' | ')}`);
+    }
+  } finally {
+    for (const p of made) rmSync(p, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- release: --check speaks of the install without touching anything -----------
+// --check "runs nothing, writes nothing", and it located the install through
+// findGame to say whether a run here could write a stamp - which writes
+// .cache/game-path.txt when there is none and exits 1 on a FAREVER_DIR that
+// is no install. And its advice named a custody copy of the accepted build
+// that does not exist, and "accept the installed build first" on a preview,
+// whose acceptance the same gate never releases.
+group('release: --check finds the install with no side effect, and its advice follows what the install is');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-release-check-'));
+  try {
+    // Where the install is: FAREVER_DIR, else the path a run remembered - and
+    // nothing is written either way, and nothing exits.
+    const repo = join(dir, 'repo');
+    mkdirSync(repo, { recursive: true });
+    const game = steamFixture(join(dir, 'Steam'), { branch: 'public', buildid: '26297974', previewBuild: null }).game;
+    const notGame = join(dir, 'not-an-install');
+    mkdirSync(notGame, { recursive: true });
+    const files = () => treeState(dir);
+    const was = files();
+    ok('FAREVER_DIR names the install - or a file in it its folder - and one that names no install is nothing, not a guess at another and not an exit',
+      drift.knownInstallDir(repo, { env: { FAREVER_DIR: game } }) === game && drift.knownInstallDir(repo, { env: { FAREVER_DIR: join(game, 'Farever.exe') } }) === game
+        && drift.knownInstallDir(repo, { env: { FAREVER_DIR: notGame } }) === null && drift.knownInstallDir(repo, { env: { FAREVER_DIR: join(dir, 'nowhere') } }) === null);
+    ok('...with no FAREVER_DIR and no remembered path it is nothing, and no .cache/game-path.txt is written', drift.knownInstallDir(repo, { env: {} }) === null && files() === was, files());
+    mkdirSync(join(repo, '.cache'), { recursive: true });
+    writeFileSync(join(repo, '.cache', 'game-path.txt'), `${game}\n`);
+    const remembered = drift.knownInstallDir(repo, { env: {} });
+    writeFileSync(join(repo, '.cache', 'game-path.txt'), `${notGame}\n`);
+    ok('...and the path a run remembered is read, when it is an install, and never rewritten', remembered === game && drift.knownInstallDir(repo, { env: {} }) === null
+      && readFileSync(join(repo, '.cache', 'game-path.txt'), 'utf8') === `${notGame}\n`);
+
+    // The advice, by what the install is.
+    const stamp = { at: '2026-11-24T01:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', tree: 'T0', passed: 10 };
+    const accepted = { at: '2026-10-17T00:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb' };
+    const advice = (installed) => drift.suiteGate({ stamp, tree: 'T1', accepted, installed }).reason;
+    const onPreview = advice({ cdbSha: 'zzz', build: '26790459', branch: 'public-test-branch', verdict: 'preview', acceptedAs: null });
+    const onLive = advice({ cdbSha: 'zzz', build: '26297974', branch: 'public', verdict: 'live', acceptedAs: 'live' });
+    const onBehind = advice({ cdbSha: 'zzz', verdict: 'live-behind', acceptedAs: null });
+    ok('on a preview the refusal says accepting it releases nothing, never to accept it first, and names the custody tool only as the way to keep a build when it is accepted',
+      /Steam build 26790459 from the public-test-branch branch/.test(onPreview) && /this install is a preview, and accepting it releases nothing/.test(onPreview)
+        && !/accept the installed build first|or accept this build/.test(onPreview) && /where one was kept/.test(onPreview)
+        && /tools\/custody\.mjs, run when a build is accepted - it copies the build installed then, never an earlier one/.test(onPreview) && !/tools\/custody\.mjs keeps one/.test(onPreview), onPreview);
+    ok('...on an install an --accept would record as live it says that accepting it, and a suite run on it, is the way; behind the live build, that it releases nothing',
+      /or accept this build \(`bench update --accept`\), run the suite on it, and commit both/.test(onLive)
+        && /behind the live build, and accepting it \(--preview\) releases nothing/.test(onBehind), `${onLive} | ${onBehind}`);
+
+    // The command itself, in a copy of the tree with an acceptance of another
+    // build and a stamp for another tree: what it says of this install, and
+    // that it leaves the copy as it found it.
+    const box = join(dir, 'box');
+    for (const d of ['tools', 'model']) mkdirSync(join(box, d), { recursive: true });
+    cpSync(join(repoRoot, 'src'), join(box, 'src'), { recursive: true });
+    cpSync(join(repoRoot, 'tools', 'release.mjs'), join(box, 'tools', 'release.mjs'));
+    writeFileSync(join(box, 'package.json'), '{\n  "name": "farever-bench",\n  "version": "0.3.0"\n}\n');
+    writeFileSync(join(box, 'model', 'accepted-build.json'), `${JSON.stringify(accepted, null, 1)}\n`);
+    writeFileSync(join(box, 'model', 'suite-pass.json'), `${JSON.stringify(stamp, null, 1)}\n`);
+    const boxFiles = () => treeState(box);
+    const before = boxFiles();
+    const check = spawnSync(process.execPath, [join(box, 'tools', 'release.mjs'), '--check'], { cwd: box, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', FAREVER_DIR: cdb.meta.game }, timeout: 300_000 });
+    const here = drift.installIdentity(cdb.meta.game, { meta: cdb.meta });
+    const would = drift.branchVerdict(here);
+    ok(`release --check on this install (${here.verdict}) refuses the stale stamp, says what the install is, and writes nothing in the tree`,
+      check.status === 1 && /this install is another build \(cdb [0-9a-f]{12}/.test(check.stderr)
+        && (would.ok ? /or accept this build/.test(check.stderr) : here.verdict === 'preview' ? /this install is a preview, and accepting it releases nothing/.test(check.stderr) : /releases nothing/.test(check.stderr))
+        && boxFiles() === before && !existsSync(join(box, '.cache')), `exit ${check.status}: ${check.stderr.trim()}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
 
 // --- which build, from which branch: what Steam says ------------------------------
 // A build is accepted, and a release cut, on the LIVE update - and the
@@ -32883,6 +34997,127 @@ if (on) await (async () => { try {
     b.status === 0 && said.test(b.stdout) && !/not hashed here/.test(b.stdout), `exit ${b.status}: ${String(b.stdout).slice(0, 400)}${b.stderr}`);
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
+
+// --- ...and read only that build's rows unless told otherwise --------------------
+// Saying which build was not enough: both tools read every row of the
+// character in the whole log, so the first driven session of a new build was
+// summed with the old build's rows (a log of 684 old rows and 200 new ones
+// read as "884 action events", one verdict over two builds). The probe
+// appends every launch to one file. By default they read only the sessions,
+// counted back from the last, whose row names the installed hlboot.dat - and
+// with none, nothing: they exit 1 and say what the log holds, never falling
+// back to another build's rows on their own. --all, or a file named with
+// --capture, is read whole and labelled.
+group('capture: the timing audit and the hook coverage read only the rows recorded on the installed boot unless told otherwise, and refuse when there are none');
+if (on) try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const T0 = new Date('2026-11-20T16:02:51.000Z');
+  const boot = { bytes: 1234, mtimeMs: T0.getTime() };
+  const HERE = `probe=v10;boot_bytes=1234;boot_mtime_ms=${T0.getTime()}`;
+  const ELSE = 'probe=v10;boot_bytes=999;boot_mtime_ms=1700000000000';
+  const dir = mkdtempSync(join(tmpdir(), 'bench-bootrun-'));
+  try {
+    const log = (name, sessions) => {
+      let t = 1;
+      const lines = ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra'];
+      for (const [extra, hits] of sessions) {
+        lines.push(`${t++},session,,,bench-probe,10,,,,${extra}`);
+        for (let i = 0; i < hits; i++) lines.push(`${t++},inflict,Tester,Dummy#1,Slash,10,0,,,hits=1`);
+      }
+      writeFileSync(join(dir, name), lines.join('\n') + '\n');
+      return join(dir, name);
+    };
+    const mixed = log('mixed.csv', [[ELSE, 684], [HERE, 120], [HERE, 80]]);
+    const r = drift.bootRun(mixed, boot);
+    const text = readFileSync(mixed, 'utf8');
+    ok('the rows of this boot start at the first session row of the run that names it, counted back from the last', r.sessionRows === true && r.run?.sessions === 2
+      && text.slice(r.run.offset).startsWith(`686,session,,,bench-probe,10,,,,${HERE}`) && r.run.firstTs === 686 && r.run.capped === false, JSON.stringify(r));
+    ok('...so what is read from there is this boot\'s 200 rows and none of the other build\'s 684',
+      text.slice(r.run.offset).split('\n').filter((l) => /,inflict,/.test(l)).length === 200);
+    const split = drift.bootRun(log('split.csv', [[HERE, 50], [ELSE, 9], [HERE, 4]]), boot);
+    ok('a session that names another hlboot.dat ends the run - an earlier match behind it is another stretch', split.run?.sessions === 1 && split.run.firstTs === 62, JSON.stringify(split.run));
+    const stale = drift.bootRun(log('stale.csv', [[HERE, 50], [ELSE, 9]]), boot);
+    ok('a log whose last session names another file has no run, and says what that session names', stale.run === null && stale.last?.bootBytes === 999);
+    // A session whose probe could not read hlboot.dat names no file: which
+    // build it is cannot be told (captureEra) - it is no other build.
+    const UNREAD = 'probe=v10;boot=unreadable';
+    const after = log('unreadable.csv', [[ELSE, 9], [HERE, 3], [UNREAD, 1]]);
+    const u = drift.bootRun(after, boot);
+    ok('a session whose probe could not read hlboot.dat is no other build: it is read with the run on this boot behind it, and counted as one that cannot be told',
+      u.run?.sessions === 2 && u.run.unsure === 1 && readFileSync(after, 'utf8').slice(u.run.offset).split('\n').filter((l) => /,inflict,/.test(l)).length === 4
+        && /1 says the probe could not read hlboot\.dat \(which build its rows are of cannot be told\)/.test(drift.bootRunWords(u, boot, 'x.csv').read ?? ''), JSON.stringify(u));
+    const only = drift.bootRun(log('unread-only.csv', [[ELSE, 9], [UNREAD, 2], [UNREAD, 1]]), boot);
+    const said = drift.bootRunWords(only, boot, 'x.csv').refused ?? '';
+    ok('...with no session on this boot behind it, the refusal says what its rows say - the probe could not read hlboot.dat - and never that they name another one',
+      only.run === null && only.unreadable === 2 && /its last 2 session rows say the probe could not read hlboot\.dat/.test(said) && !/another hlboot\.dat/.test(said) && !/\? bytes/.test(said), said);
+    const lead = drift.bootRun(log('unread-lead.csv', [[ELSE, 9], [UNREAD, 2], [HERE, 3]]), boot);
+    ok('...and one before the first session on this boot, next to another build\'s, is not read with the run', lead.run?.sessions === 1 && lead.run.unsure === 0, JSON.stringify(lead.run));
+    // A row in a shape this reader has not seen - neither a size and time nor
+    // boot=unreadable, say a probe that names its boot another way - names no
+    // file either: its build cannot be told, and it is never "another".
+    const UNSEEN = 'probe=v11;boot_sha256=e9fff3f57f7775329da731c360b6e62e29b4a17f24c12b7a9a4793119d5d4827';
+    const unseen = drift.bootRun(log('unseen-only.csv', [[ELSE, 9], [UNSEEN, 1]]), boot);
+    const unseenSaid = drift.bootRunWords(unseen, boot, 'x.csv').refused ?? '';
+    ok('a session row with neither a size and time nor boot=unreadable is one whose build cannot be told: the refusal says what it carries, and never that it names another hlboot.dat',
+      unseen.run === null && unseen.untold?.length === 1
+        && /its last session row names no hlboot\.dat by size and time \(probe v11; it carries probe, boot_sha256\), so which build its rows are of cannot be told - and no session row before it names the installed one \(1234 bytes\)/.test(unseenSaid)
+        && !/another hlboot\.dat/.test(unseenSaid) && !/\? bytes|null|undefined/.test(unseenSaid), unseenSaid);
+    const unseenAfter = drift.bootRun(log('unseen-after.csv', [[ELSE, 9], [HERE, 3], [UNSEEN, 1], [UNREAD, 1]]), boot);
+    const unseenRead = drift.bootRunWords(unseenAfter, boot, 'x.csv').read ?? '';
+    ok('...after a session on this boot it is read with the run, and said apart from a row whose probe could not read hlboot.dat',
+      unseenAfter.run?.sessions === 3 && unseenAfter.run.unsure === 2
+        && /the 3 sessions back to the first that names this hlboot\.dat: 1 name it, 2 cannot be tied to a build - 1 says the probe could not read hlboot\.dat, 1 names none by size and time \(probe v11; it carries probe, boot_sha256\)/.test(unseenRead),
+      unseenRead);
+    const sized = drift.bootRun(log('sized.csv', [[HERE, 3], ['probe=v11;boot_bytes=999', 1]]), boot);
+    ok('...while a row whose size is not this file\'s names another one, time or no, and ends the run', sized.run === null
+      && /names another hlboot\.dat \(999 bytes, no date given\)/.test(drift.bootRunWords(sized, boot, 'x.csv').refused ?? ''), drift.bootRunWords(sized, boot, 'x.csv').refused);
+    // The CAPTURE line reads the same row the same way.
+    const g = join(dir, 'game');
+    mkdirSync(join(g, 'hlx', 'logs'), { recursive: true });
+    writeFileSync(join(g, 'hlboot.dat'), Buffer.alloc(1234, 7));
+    utimesSync(join(g, 'hlboot.dat'), T0, T0);
+    writeFileSync(join(g, 'hlx', 'logs', 'bench-probe.csv'), readFileSync(join(dir, 'unseen-only.csv')));
+    const capLine = drift.captureLine(captureChain(g, 6)).text;
+    ok('...and the CAPTURE line says what such a row carries, never that it was written against another hlboot.dat',
+      /damage log: its last session row names no hlboot\.dat by size and time \(probe v11; it carries probe, boot_sha256\), so nothing ties its 1 rows to this build/.test(capLine)
+        && !/damage log: its last session row was written against/.test(capLine), capLine);
+    const old = drift.bootRun(log('old.csv', [['probe=v9', 0]]).replace('old.csv', 'none.csv'), boot);
+    writeFileSync(join(dir, 'v9.csv'), 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra\n1,inflict,Tester,Dummy#1,Slash,10,0,,,\n');
+    ok('a log with no session row is said to have none, and a file that is not there is null', drift.bootRun(join(dir, 'v9.csv'), boot)?.sessionRows === false && old === null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // The tools on this install's live log, read only: whatever it holds of this
+  // build is what they read, and with nothing of it they refuse.
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const game = cdb.meta.game;
+  const live = join(game, 'hlx', 'logs', 'bench-probe.csv');
+  if (existsSync(live)) {
+    const here = drift.bootRun(live, bootFacts(game));
+    for (const [tool, argv] of [['timing-audit.mjs', ['NoSuchCharacterHere']], ['hook-coverage.mjs', ['--source', 'NoSuchCharacterHere', '--top', '1']]]) {
+      const res = spawnSync(process.execPath, [join(repoRoot, 'tools', tool), ...argv, '--game', game], { encoding: 'utf8', timeout: 600_000 });
+      if (here?.run) {
+        ok(`${tool}: on this install the live log holds ${here.run.sessions} session(s) of this build, and only those are read`,
+          /^read: the \d+ sessions? recorded on this hlboot\.dat/m.test(res.stdout + res.stderr) || /in the \d+ sessions? recorded on this hlboot\.dat/.test(res.stderr), `exit ${res.status}: ${res.stdout.slice(0, 300)}${res.stderr.slice(0, 300)}`);
+      } else if (here?.sessionRows === false) {
+        ok(`${tool}: on this install the live log has no session row, and is read whole and said to be`, /no session row/.test(res.stdout + res.stderr), `exit ${res.status}: ${res.stderr.slice(0, 300)}`);
+      } else {
+        ok(`${tool}: on this install the live log holds nothing of this build - it refuses, exit 1, says what its last session names, and lists the other logs`,
+          res.status === 1 && /^no rows recorded on this build in /m.test(res.stderr) && /--all reads the whole log|--all weighs the whole log/.test(res.stderr) && /Other logs|No other bench-probe log/.test(res.stderr),
+          `exit ${res.status}: ${res.stderr.slice(0, 400)}`);
+      }
+    }
+    // The smoke gate: on a build nothing was captured on yet - every patch
+    // day - the default runs end at that refusal, so each tool runs once more
+    // over the whole log, for its analysis to meet this build's data.
+    const list = spawnSync(process.execPath, [join(repoRoot, 'tools', 'smoke.mjs'), '--list', '--game', game], { encoding: 'utf8', timeout: 120_000 });
+    const names = list.stdout.split(/\r?\n/);
+    const refusing = names.filter((n) => /^(hook-coverage|timing-audit)-(?!all-)/.test(n));
+    ok('the smoke gate runs each capture tool once more with --all beside the run that checks its refusal', list.status === 0 && refusing.length > 0
+      && refusing.every((n) => names.includes(n.replace(/^(hook-coverage|timing-audit)-/, '$1-all-'))), `exit ${list.status}: ${refusing.join(', ')}`);
+  }
+} catch (e) { crashed(e); }
 
 // --- whose figures the RATE entry quotes -----------------------------------------
 // The audit's RATE entry quoted the Rogue's rate against the 2026-10-13 rows
