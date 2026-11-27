@@ -12479,6 +12479,12 @@ if (on) try {
 //   12.0 F  outside now: finds 2 (10.0, 11.0): 160, back at 20             510
 // F is let through on a full bar in every play, so no hold bites; the plays
 // part only at the wake.
+// The 100, and with it the hold kept, stand on that gap in the pause, an
+// open item of docs/TODO.md: woken at 8.5, where the slot is F's again, the
+// play that holds nothing presses F there (100 + 250 + 190 = 540), every
+// hold comes to the same, and `woke` has nothing here to tell apart.
+// Whoever closes the gap finds this group failing: point it at another
+// fight where the pause misses a wake, or retire it.
 group('a hold that never bites is played all the same where the play that holds nothing slept through a pause a held play wakes in');
 if (on) try {
   const P = (id, more = {}) => ({ id, name: id, cooldown: 1, occupancy: 0.5, charges: 1, isCombo: false, type: 'WeaponSkill', execOffset: 0, costs: [], ...more });
@@ -12501,7 +12507,7 @@ if (on) try {
   const line = r.lines.find((x) => x.id === 'F');
   const u = (r.ultimates ?? []).find((x) => x.id === 'Ult');
   ok('the ultimate is armed once, and its window runs out unpressed', u?.arms === 1 && u.lost === 1 && !r.lines.some((x) => x.id === 'Ult'), JSON.stringify(u ?? null));
-  near('pressed whenever it is ready: 100 in 14 s, standing from 8.0 to the bell', (s?.holds?.[0] ?? 0) * 14, 100, 1e-6);
+  near('pressed whenever it is ready: 100 in 14 s, standing from 8.0 to the bell, as the pause does not wake when the window runs out at 8.5', (s?.holds?.[0] ?? 0) * 14, 100, 1e-6);
   ok('hold 1 is played, not taken from the play that holds nothing, and every hold of 1 to 5 comes to 100 + 250 + 160 in 14 s', s?.holds?.length === 6
     && s.holds.slice(1).every((x) => Math.abs(x * 14 - 510) < 1e-6), JSON.stringify(s));
   ok('...and the first of the best is kept: held for 1, three presses, which the spender\'s line names', s?.kept === 1 && line?.casts === 3

@@ -239,7 +239,14 @@ export function simulate(spec) {
   // more than that lets it through at every one of those moments too - each
   // later decision then follows from the same state, the fight is the same
   // fight, and its total is that one's to the last bit. (The play that holds
-  // nothing also sleeps through a pause where any hold would wake: `woke`.)
+  // nothing also sleeps through a pause where any hold would wake: `woke`.
+  // As far as is known that matters only where the pause misses a wake: the
+  // spender stood ready in its window, something else kept it back, and what
+  // lifts that is no moment the pause wakes for - an armed ultimate's window
+  // running out is one - so a held play, waking on income, finds it lifted
+  // first. The test 'a hold that never bites is played all the same where
+  // the play that holds nothing slept through a pause a held play wakes in'
+  // is such a fight, and stands on that gap.)
   // Such a play is not played again; it comes to the same total, and the
   // first of equal totals is the one kept.
   // The fight reads the hold in three places: where it lets a held spender
