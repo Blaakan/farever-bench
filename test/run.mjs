@@ -27432,6 +27432,15 @@ function stacksAPress(steps, status, onName, hitsAPress, typeName = []) {
   return { laying, unread, perPress };
 }
 
+// The status a script asks its owner for, `owner.getStatus(Skill.X)`, in
+// every spelling of that call the fight's reader of a counter at its cap
+// takes (src/skills.mjs, "is my own counter full" in its second spelling:
+// spaces inside the call, the Skill. prefix or none); undefined when the
+// script makes no such call.
+function statusAskedOfOwner(script) {
+  return /\bowner\.getStatus\s*\(\s*(?:Skill\.)?([A-Za-z0-9_]+)\s*\)/.exec(String(script ?? ''))?.[1];
+}
+
 // --- a counter the build fills is full ------------------------------------------
 // Cascade's Axe rolls only at full stacks of Cascade, written out by hand -
 // `status.stacks >= status.getMaxStacks()` - and was refused for a question
@@ -27477,11 +27486,13 @@ if (on) try {
   // 2026-10-13 capture: of 199 presses, 149 laid one stack, none laid two, and
   // 49 of the rest refreshed it at the cap). A count filed once a hit doubled
   // n and shortened the ramp together, and a band built on it moved with it.
-  const cascade = (ev.throughput.stackBuffs ?? []).find((s) => /getStatus\(Skill\.(\w+)\)/.exec(axe.script)?.[1] === s.status);
+  const askedFor = statusAskedOfOwner(axe.script);
+  const cascade = (ev.throughput.stackBuffs ?? []).find((s) => askedFor != null && askedFor === s.status);
   // (Asked of a status the fight does not count, `stacksAPress` finds no
   // step, and the checks below fail without saying why: this one says it.)
   ok('premise: the fight counts the status Cascade\'s Axe asks about', !!cascade,
-    `the script asks about ${/getStatus\(Skill\.(\w+)\)/.exec(axe.script)?.[1] ?? 'no status it names'}; the fight counts ${(ev.throughput.stackBuffs ?? []).map((s) => s.status).join(', ') || 'none'}`);
+    `${askedFor ? `the script asks about ${askedFor}` : 'no owner.getStatus call of a shape the reader takes was found in the script'}; `
+      + `the rule gates on ${rider?.rule?.capOf ?? 'no status'}; the fight counts ${(ev.throughput.stackBuffs ?? []).map((s) => s.status).join(', ') || 'none'}`);
   const fin = ev.throughput.lines.filter((x) => x.kind === 'filler').find((x) => eng.plan.typeOf(x.id) === 'AttackCombo');
   const presses = ev.throughput.elapsed / fin.interval;
   const onName = eng.cdb.enumValues('skill@steps', 'on');
@@ -27566,6 +27577,39 @@ if (on) try {
   ok('none of them is taken, and nothing is named or counted',
     asked.every((c) => !c.laying.length && !c.unread.length && c.perPress === 0),
     asked.map((c) => `${c.laying.map((st) => typeName[st.type]).join('+') || 'none'}: ${c.perPress}`).join('; '));
+} catch (e) { crashed(e); }
+
+// The status both Cascade checks look for, found in Cascade's Axe's script
+// (`statusAskedOfOwner`), against the status the rule the fight reads gates
+// the Axe on (`capOf`), with the Axe's call written in each spelling the
+// reader takes: as the game writes it, with spaces inside the call, and with
+// no Skill. prefix. Found with a pattern narrower than the reader's, a
+// rewrite the fight still read had both checks say the script asks about no
+// status. In a spelling the reader does not take, the rule gates on nothing
+// and the checks find nothing either - which also shows the plan reads the
+// script anew on each resolve, so the spellings before it were read.
+group('the status the Cascade checks find in the Axe\'s script is the one the fight gates it on, in each spelling the reader takes');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const axe = skills.get('DA_Water_Combo_PassiveRank3');
+  const script = axe.script;
+  const call = /\bowner\.getStatus\(Skill\.(\w+)\)/.exec(script);
+  ok('premise: the Axe asks for its status as owner.getStatus(Skill.<status>)', !!call, script);
+  const granted = (skills.get('DA_Water_Combo').props?.rankPassives ?? []).find((r) => (r.passives ?? []).some((p) => p.ref === axe.id));
+  const l = emptyLoadout(eng.cat, 'Warrior', 25);
+  l.gear.Slot_Weapon1 = { item: 'DA_Water', rarity: 'Rare', stars: 3, level: 25 };
+  const read = (spelling) => {
+    axe.script = script.replace(call[0], spelling);
+    const rule = eng.plan.resolve(l, granted.minRank).triggered.find((t) => t.prof.id === axe.id)?.rule;
+    return { spelling, gates: rule?.capOf, found: statusAskedOfOwner(axe.script) };
+  };
+  const say = (rs) => rs.map((r) => `${r.spelling}: gated on ${r.gates ?? 'nothing'}, found ${r.found ?? 'nothing'}`).join('; ');
+  const taken = [`owner.getStatus(Skill.${call[1]})`, `owner.getStatus( Skill.${call[1]} )`, `owner.getStatus(${call[1]})`].map(read);
+  ok('the rule gates the Axe on that status in each spelling the reader takes', taken.every((r) => r.gates === call[1]), say(taken));
+  ok('...and the checks find that status in each', taken.every((r) => r.found === r.gates), say(taken));
+  const other = read(`getStatus(owner, Skill.${call[1]})`);
+  ok('in a spelling the reader does not take, the rule gates on nothing and the checks find nothing', other.gates == null && other.found == null, say([other]));
 } catch (e) { crashed(e); }
 
 // A rider that rolls only while its owner's status stands at its cap
@@ -27709,9 +27753,11 @@ if (on) try {
   // no count at all for a step on any other event, whatever its canRepeat,
   // since the row does not say how often a press fires that event) - as in
   // "a counter the build fills itself", never the fight's own count.)
-  const cascade = (ev.throughput.stackBuffs ?? []).find((s) => /getStatus\(Skill\.(\w+)\)/.exec(own.script)?.[1] === s.status);
+  const askedFor = statusAskedOfOwner(own.script);
+  const cascade = (ev.throughput.stackBuffs ?? []).find((s) => askedFor != null && askedFor === s.status);
   ok('premise: the fight counts the status Cascade\'s Axe asks about', !!cascade,
-    `the script asks about ${/getStatus\(Skill\.(\w+)\)/.exec(own.script)?.[1] ?? 'no status it names'}; the fight counts ${(ev.throughput.stackBuffs ?? []).map((s) => s.status).join(', ') || 'none'}`);
+    `${askedFor ? `the script asks about ${askedFor}` : 'no owner.getStatus call of a shape the reader takes was found in the script'}; `
+      + `the rule gates on ${a?.capOf ?? 'no status'}; the fight counts ${(ev.throughput.stackBuffs ?? []).map((s) => s.status).join(', ') || 'none'}`);
   const granter = [...skills.values()].find((s) => (s.props?.rankPassives ?? []).some((r) => (r.passives ?? []).some((p) => p.ref === own.id)));
   const onName = eng.cdb.enumValues('skill@steps', 'on');
   const { unread, perPress } = stacksAPress(granter?.steps, cascade?.status, onName, fin.hits / presses, eng.cdb.enumValues('skill@steps', 'type'));
