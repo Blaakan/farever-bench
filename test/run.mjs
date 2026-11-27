@@ -13227,6 +13227,63 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A function of the script's own that tests the rune, called for its value
+// into a local no test in front of the call asks, gates nothing: `var cap =
+// maxCp();` in front of the installed `if (hasMastery(...))` lost Combo
+// Ruler's sixth point and named maxCp() as the gate, where the same rule
+// written out (`var cap = hasMastery(...) ? 6 : 5;`) read as the row. The
+// local tested in front of the call - by the `if` the State is behind, or by
+// a braced way out - is the test, and is named by the call.
+group('the Combo Point bar\'s gate is named by a function of its own only where its answer is tested in front of the call');
+if (on) try {
+  const FIN = 'Rogue_Sig_Finisher';
+  const CHECK = /function checkComboPoints\(\) \{[\s\S]*?\n\}\n/;
+  const T = '\t', NL = '\n';
+  const ref = createEngine({ quiet: true });
+  const runes = (ref.cdb.byId('skill').get(FIN)?.mastery ?? []).map((m) => m.id);
+  const bars = (e) => [null, [], ...runes.map((r) => [r])].map((r) => e.plan.comboPointCapOf(r && new Set(r)));
+  const want = JSON.stringify(bars(ref));
+  const bare0 = ref.plan.comboPointCapOf(new Set());
+  const ruler = runes.find((r) => ref.plan.comboPointCapOf(new Set([r])) > bare0);
+  ok('premise: one rune raises the bar, and checkComboPoints puts the State on', !!ruler && CHECK.test(ref.cdb.byId('skill').get(FIN).script), want);
+  const MAXCP = ['function maxCp() {', `${T}var n = 5;`, `${T}if (hasMastery(Mastery.RULER)) n = 6;`, `${T}return n;`, '}', ''];
+  const ADD = [`${T}if (!hasStatus(owner, comboPoint)) {`, `${T}${T}addStatus(owner, comboPoint);`, `${T}}`];
+  const written = (lines) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(FIN);
+    const before = row.script;
+    row.script = before.replace(CHECK, `${[...MAXCP, ...lines].join(NL)}${NL}`.replace(/RULER/g, ruler));
+    ok('(the fixture rewrote checkComboPoints)', row.script !== before && /var cap = maxCp\(\);/.test(row.script));
+    return e;
+  };
+  const rogueOf = (e, rune) => {
+    const l = emptyLoadout(e.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    l.runes = { [FIN]: rune };
+    return l;
+  };
+  const barSaid = (e, rune) => e.plan.resolve(rogueOf(e, rune), 3).unmodelled.filter((u) => u.id === FIN && /bar/.test(u.why ?? ''));
+  {
+    const e = written(['function checkComboPoints() {', `${T}var cap = maxCp();`, `${T}if (hasMastery(Mastery.RULER)) {`, ...ADD.map((x) => T + x),
+      `${T}} else {`, `${T}${T}if (hasStatus(owner, comboPoint)) {`, `${T}${T}${T}removeStatus(owner, comboPoint);`, `${T}${T}}`, `${T}}`, '}']);
+    ok('its answer in a local nothing in front of the call tests: the bar under every rune is as on the row', JSON.stringify(bars(e)) === want,
+      `${JSON.stringify(bars(e))} against ${want}`);
+    const said = runes.flatMap((r) => barSaid(e, r));
+    ok('...and nothing is said of the bar', !said.length, JSON.stringify(said.map((u) => u.why)));
+  }
+  for (const [what, lines] of [
+    ['the if the State is behind', ['function checkComboPoints() {', `${T}var cap = maxCp();`, `${T}if (cap > 5) {`, ...ADD.map((x) => T + x), `${T}}`, '}']],
+    ['a braced way out', ['function checkComboPoints() {', `${T}var cap = maxCp();`, `${T}if (cap < 6) {`, `${T}${T}removeStatus(owner, comboPoint);`, `${T}${T}return;`, `${T}}`, ...ADD, '}']],
+  ]) {
+    const e = written(lines);
+    ok(`its answer in a local tested by ${what}: no sixth point under any rune`, bars(e).slice(1).every((b) => b === bare0), JSON.stringify(bars(e)));
+    const said = barSaid(e, ruler);
+    ok(`...and a build with the rune is told the bar is priced without it, by the call (${what})`,
+      said.length === 1 && /`maxCp\(\)`/.test(said[0].why), JSON.stringify(said.map((u) => u.why)));
+  }
+} catch (e) { crashed(e); }
+
 // Finality's critical lane was keyed on the literal rune id and amount
 // ('Rogue_Finisher_M1', 1), not on what Rogue_ComboPoints' tryGetComboPoint
 // asks hasGlobalMastery for.
@@ -13776,6 +13833,53 @@ if (on) try {
     const said = e.plan.resolve(mage(e), 3).unmodelled.filter((u) => u.id === FEED);
     ok('...and is named under the feeder, by the call', said.length === 1 && /ranked\(\)/.test(said[0].why) && /not in the number/.test(said[0].why),
       JSON.stringify(said.map((u) => u.why)));
+  }
+} catch (e) { crashed(e); }
+
+// The rank test handed to a function of its own is a test where its answer
+// is asked in front of the stack: a way out on it that the scope drops with
+// its braces still gates the stack, and was read as no test (a stack at every
+// rank); an answer kept in a local nothing there asks gates nothing, and was
+// named as the gate.
+group('a counter\'s feeder is named by a function of its own where a test in front of the stack asks it, a braced way out too, and only there: Scorching Embers');
+if (on) try {
+  const FEED = 'Staff_Craft_C';
+  const GUARD = /if\(\s*rank >= 3 && checkProba\(vars\.chance\)\s*\) \{/;
+  const RANKED = 'function ranked() {\n\tif (rank < 3) return false;\n\treturn true;\n}';
+  const respelled = (head) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(FEED);
+    const before = row.script;
+    row.script = before.replace(GUARD, head) + `\n${RANKED}\n`;
+    ok('(the fixture respelled the guard)', GUARD.test(before) && row.script !== before);
+    return e;
+  };
+  const fedAt = (e, rank) => e.plan.magicCountersOf(e.cdb.lines('skill').map((s) => s.id), { rank })[0];
+  const feeds = (e, rank) => JSON.stringify((fedAt(e, rank)?.feeders ?? []).filter((f) => f.id === FEED));
+  const mage = (e) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Staff_Craft', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const ref = createEngine({ quiet: true });
+  ok('premise: Scorching Embers feeds the counter at rank 3 and not below', feeds(ref, 1) === '[]' && feeds(ref, 3) !== '[]',
+    `${feeds(ref, 1)} | ${feeds(ref, 3)}`);
+  {
+    const e = respelled('var ready = ranked();\n\tif( rank >= 3 && checkProba(vars.chance)) {');
+    ok('its answer in a local nothing in front of the stack asks: the feeder at every rank is as on the row, and nothing is named',
+      [1, 2, 3].every((r) => feeds(e, r) === feeds(ref, r) && !fedAt(e, r)?.misses), JSON.stringify([1, 2, 3].map((r) => fedAt(e, r))));
+  }
+  for (const [what, head] of [
+    ['a braced way out on it', 'if (!ranked()) {\n\t\treturn;\n\t}\n\tif( checkProba(vars.chance)) {'],
+    ['a braced way out on its answer in a local', 'var ready = ranked();\n\tif (!ready) {\n\t\treturn;\n\t}\n\tif( checkProba(vars.chance)) {'],
+    ['the if the stack is behind, on its answer in a local', 'var ready = ranked();\n\tif( ready && checkProba(vars.chance)) {'],
+  ]) {
+    const e = respelled(head);
+    ok(`the rank test asked through ${what}: the feeder feeds nothing at any rank`, [1, 2, 3].every((r) => feeds(e, r) === '[]'),
+      JSON.stringify([1, 2, 3].map((r) => fedAt(e, r)?.feeders)));
+    const said = e.plan.resolve(mage(e), 3).unmodelled.filter((u) => u.id === FEED);
+    ok(`...and is named under the feeder, by the call (${what})`, said.length === 1 && /ranked\(\)/.test(said[0].why), JSON.stringify(said.map((u) => u.why)));
   }
 } catch (e) { crashed(e); }
 

@@ -1188,17 +1188,19 @@ const hookUpTo = (body, index) =>
 // back first (`inlineGuardHelpers`: `if (!ruled()) return;` is the way out on
 // `!hasMastery(...)` it returns), and a call left to one that tests the
 // build, a rank or live state (`helperTestsOf`) is such a test this does not
-// read: `unread`, by the call (`ruled()`) - as is a var of the script's own
-// written from one (`scriptVarsOf`), by the var (`ruled`).
+// read: `unread`, by the call (`ruled()`) - as is a local the function writes
+// its answer into (`heldAnswersOf`), by the call, and a var of the script's
+// own written from one (`scriptVarsOf`), by the var (`ruled`).
 const PLAIN_BUILD = /^(?:hasTalent|hasMastery|hasGlobalMastery)\s*\([^()]*\)$/;
 const NOT_BUILD = /^!\s*((?:hasTalent|hasMastery|hasGlobalMastery)\s*\([^()]*\))$/;
 function lostBuildGates(text, body = null) {
-  let src = String(text), gate = null, tested = new Map();
+  let src = String(text), gate = null, tested = new Map(), answers = new Map();
   if (body != null) {
     src = inlineGuardHelpers(src, body).text;
     const gates = [...helperTestsOf(body)].filter(([, x]) => x.gate).map(([n]) => n);
     if (gates.length) gate = new RegExp(`(?<![\\w.])(?<!function\\s+)(${gates.join('|')})\\s*\\(`);
     tested = scriptVarsOf(body).tested;
+    answers = heldAnswersOf(src, gates);
   }
   const own = handedOnBlanked(src);
   // (One build test bracketed after a `!` - a function put back - as
@@ -1209,10 +1211,12 @@ function lostBuildGates(text, body = null) {
     return inner && PLAIN_BUILD.test(inner) ? `!${inner}` : b;
   };
   // (A var of the script's own written from such a test - `scriptVarsOf` -
-  // is one too, named by the var.)
+  // is one too, named by the var; and so is a local the function writes such
+  // a call's answer into - `heldAnswersOf` - named by the call.)
   const held = (t) => scriptVarRead(t, tested, src);
-  const names = (t) => { HAS_BUILD.lastIndex = 0; return HAS_BUILD.test(t) || !!gate?.test(t) || !!held(t); };
-  const said = (cond, text) => { const h = gate?.exec(cond); return h ? `${h[1]}()` : held(cond)?.v ?? text; };
+  const answer = (t) => [...answers].find(([v]) => new RegExp(`(?<![\\w.$])${v}(?!\\w)`).test(t))?.[1] ?? null;
+  const names = (t) => { HAS_BUILD.lastIndex = 0; return HAS_BUILD.test(t) || !!gate?.test(t) || !!held(t) || !!answer(t); };
+  const said = (cond, text) => { const h = gate?.exec(cond); return h ? `${h[1]}()` : answer(cond) ?? held(cond)?.v ?? text; };
   let extra = '';
   for (const m of own.matchAll(/\bif\s*\(/g)) {
     const f = { at: m.index, open: m.index + m[0].length - 1 };
@@ -1522,34 +1526,72 @@ function markHelperRolls(text, names) {
   }
   return out + t.slice(from);
 }
-// A SCOPE A GUARD READER JUDGES, with what the script hands to functions of
-// its own put back (`inlineGuardHelpers`), and the first call left in it to
-// one that tests the build, a rank or live state (`helperTestsOf`), made for
-// its value: `{ text, unread }`, `unread` that call (`ruled()`) - named by
-// the reader, never read as no condition at all. Read as none, `if (ruled())`
-// beside `function ruled() { var on = hasMastery(M2); return on; }` passed
-// the clause for every build. Called as a statement, its value gates
-// nothing; a var of the script's own it writes from such a test may, and a
-// condition here that reads one is unread by the var.
-function gateHelpersOf(scope, body) {
-  const text = inlineGuardHelpers(scope, body).text;
-  const gates = [...helperTestsOf(body)].filter(([, x]) => x.gate).map(([n]) => n);
-  if (gates.length) {
-    const CALL = new RegExp(`(?<![\\w.])(?<!function\\s+)(${gates.join('|')})\\s*\\(`, 'g');
-    for (const m of text.matchAll(CALL)) {
-      const close = closingAt(text, m.index + m[0].length - 1);
-      if (close >= 0 && isStatementCall(text, m.index, close)) continue;
-      return { text, unread: `${m[1]}()` };
+// The locals of the function a text ends in (`fnTail`) that an answer of one
+// of `gates` (functions of the script's own that test the build, a rank or
+// live state) is written into, by name, with the call that writes it: `var
+// cap = maxCp();` holds maxCp()'s answer in `cap`, and so does a local
+// written from `cap`.
+function heldAnswersOf(text, gates) {
+  const held = new Map();
+  if (!gates.length) return held;
+  const t = fnTail(text), own = localsOf(t);
+  const CALL = new RegExp(`(?<![\\w.])(?<!function\\s+)(${gates.join('|')})\\s*\\(`);
+  for (let more = true, pass = 0; more && pass < 4; pass++) {
+    more = false;
+    for (const m of t.matchAll(/(?<![\w.$])([A-Za-z_]\w*)\s*(?::\s*[\w.<>]+\s*)?[-+*/%]?=(?!=)([^;]*)/g)) {
+      if (!own.has(m[1]) || held.has(m[1])) continue;
+      const c = CALL.exec(m[2]);
+      const via = c ? `${c[1]}()` : [...held].find(([v]) => new RegExp(`(?<![\\w.$])${v}(?!\\w)`).test(m[2]))?.[1];
+      if (via) { held.set(m[1], via); more = true; }
     }
   }
-  // ...and a var of the script's own written from such a test
-  // (`scriptVarsOf`), tested in a condition the scope keeps: `check(); if
-  // (ruled)` beside `function check() { ruled = hasMastery(M2); }` is the
-  // rune test written out, unread by the var (`ruled`).
+  return held;
+}
+// A SCOPE A GUARD READER JUDGES, with what the script hands to functions of
+// its own put back (`inlineGuardHelpers`), and the first test in front of the
+// call left to one that tests the build, a rank or live state
+// (`helperTestsOf`): `{ text, unread }`, `unread` that call (`ruled()`) -
+// named by the reader, never read as no condition at all. Read as none, `if
+// (ruled())` beside `function ruled() { var on = hasMastery(M2); return on;
+// }` passed the clause for every build. A test in front of the call is an
+// `if` the scope keeps, the call's own statement (`ruled() && call()`) and,
+// given the hook's text up to the call (`upTo`, one text or one per function
+// hop), an `if` the scope dropped that still gates the call (a way out, the
+// `if` whose `else` the call is in: `closedIfOf`). It asks the call itself,
+// a local the function writes its answer into (`heldAnswersOf`: `var cap =
+// maxCp(); if (cap > 5)`, named by the call), or a var of the script's own
+// written from such a test (`scriptVarsOf`: `check(); if (ruled)` beside
+// `function check() { ruled = hasMastery(M2); }`, named by the var). A call
+// whose answer no test in front of the call reads - called as a statement,
+// or into a local nothing there asks - gates nothing.
+function gateHelpersOf(scope, body, upTo = null) {
+  const text = inlineGuardHelpers(scope, body).text;
+  const gates = [...helperTestsOf(body)].filter(([, x]) => x.gate).map(([n]) => n);
   const { tested } = scriptVarsOf(body);
-  for (const { cond } of ifConds(text)) {
-    const r = scriptVarRead(cond, tested, fnTail(text));
-    if (r) return { text, unread: r.v };
+  if (!gates.length && !tested.size) return { text, unread: null };
+  const ups = (upTo == null ? [] : [].concat(upTo)).map((u) => inlineGuardHelpers(u, body).text);
+  const CALL = gates.length ? new RegExp(`(?<![\\w.])(?<!function\\s+)(${gates.join('|')})\\s*\\(`) : null;
+  const held = new Map([text, ...ups].flatMap((t) => [...heldAnswersOf(t, gates)]));
+  const asks = (cond, fnText) => {
+    const c = CALL?.exec(cond);
+    if (c) return `${c[1]}()`;
+    for (const [v, via] of held) if (new RegExp(`(?<![\\w.$])${v}(?!\\w)`).test(cond)) return via;
+    return scriptVarRead(cond, tested, fnText)?.v ?? null;
+  };
+  const head = text.slice(Math.max(text.lastIndexOf(';'), text.lastIndexOf('{'), text.lastIndexOf('}')) + 1);
+  for (const cond of [...ifConds(text).map((x) => x.cond), head]) {
+    const n = asks(cond, fnTail(text));
+    if (n) return { text, unread: n };
+  }
+  for (const u of ups) {
+    const own = handedOnBlanked(u);
+    for (const m of own.matchAll(/\bif\s*\(/g)) {
+      const f = { at: m.index, open: m.index + m[0].length - 1 };
+      f.close = closingAt(own, f.open);
+      if (f.close < 0) continue;
+      const n = asks(own.slice(f.open + 1, f.close), fnTail(u));
+      if (n && !closedIfOf(own, f).skip) return { text, unread: n };
+    }
   }
   return { text, unread: null };
 }
@@ -7197,7 +7239,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           if (site && hookAt(finBody, site.index) === 'onSkillProc') {
             // (A test handed to a function of its own is read put back, and
             // one that cannot be is said by its call: `gateHelpersOf`.)
-            const helped = gateHelpersOf(enclosingBlock(finBody.slice(0, site.index)), finBody);
+            const helped = gateHelpersOf(enclosingBlock(finBody.slice(0, site.index)), finBody, hookUpTo(finBody, site.index));
             const scope = helped.text;
             const own = /\b\w+\.skillId\s*==\s*(?:skill\.)?kind\b|\b(?:skill\.)?kind\s*==\s*\w+\.skillId\b/.test(scope);
             const g = guardOf(scope, { rank, runes, talents });
@@ -13313,7 +13355,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           const scope = (from.callAt != null ? enclosingBlock(fb.slice(0, from.callAt)) + ' ' : '') + enclosingBlock(fb.slice(0, am.index));
           // (A rank or rune test handed to a function of its own is read put
           // back, and one that cannot be is named by its call: `gateHelpersOf`.)
-          const helped = gateHelpersOf(scope, fb);
+          const helped = gateHelpersOf(scope, fb, [...(from.callAt != null ? [hookUpTo(fb, from.callAt)] : []), hookUpTo(fb, am.index)]);
           const g = guardOf(helped.text, { rank, runes });
           if (!g.fires) continue;                     // switched off for this build
           const fn = hookBody(fb, hookAt(fb, am.index));
