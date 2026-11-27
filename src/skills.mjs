@@ -11463,7 +11463,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // nothing between them, and no condition over them but that null test, so
   // neither is gated on the other or on anything this does not read. The spend
   // takes one stack, written or not (consumeStatus@7108 ops 0-1: a count left
-  // out is 1); the throw fires one of the parent's hovering projectiles (its
+  // out is 1), on the owner by any of its names (`recastUsesOf` reads the
+  // counter off the same spend); the throw fires one of the parent's hovering projectiles (its
   // third argument is fireProjectiles@6423's `max`, ops 0-1: all of them when
   // left out). True when the sub-skill's script holds that use.
   function subUseOf(sb, parentId, counter) {
@@ -11477,7 +11478,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       for (let am; (am = SKILL_ALIAS.exec(sb));) if (am[1] === name) return am[2] === counter;
       return name === counter;
     };
-    const SPEND = String.raw`consumeStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*(?:,\s*1\s*)?\)\s*;`;
+    const SPEND = String.raw`consumeStatus\s*\(\s*(?:${SELF_ALT})\s*,\s*(?:Skill\.)?(\w+)\s*(?:,\s*1\s*)?\)\s*;`;
     const THROW = String.raw`${s}\s*\??\.\s*fireProjectiles\s*\(([^;]*)\)\s*;`;
     const PAIR = new RegExp(String.raw`(^|[;{}])\s*(?:${SPEND}\s*${THROW}|${THROW}\s*${SPEND})`, 'g');
     PAIR.lastIndex = bind.index + bind[0].length;
@@ -11529,20 +11530,23 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * cannot part).
    *
    * READ BY WHAT IT SAYS, NOT HOW IT IS SPELLED: the counter by its id or the
-   * script's own name for it, the spend with its count written or not
-   * (SkillScript.consumeStatus@7108 ops 0-1 take a count left out as 1), the
-   * hand-over as an `if` or a `? :`, the stack laid and the hand-over asked
-   * on the owner by any of its names or through its own method
-   * (`addStatus(ownerHero, Counter)`, `owner.addStatus(Counter)`:
-   * `selfCall`), and the loop's bound as `vars.X`, `round(vars.X)`,
-   * `Math.round(vars.X)`, a literal or a local set to one of those
-   * (`loopsAround`). A parent that neither lays a counter its sub-skill
-   * spends nor hands its key over on one is not this shape and returns
-   * nothing (Expulse's recast spends a charge another skill lays, and its
-   * parent hands over on a status of its own); one that does and is written
-   * in a way this does not follow - the hand-over on the counter read and no
-   * call that lays it, among them - returns `{ skill, counter, uses: null,
-   * unread }` - said by `resolve`, never counted as one in silence.
+   * script's own name for it, the spend on the owner by any of its names with
+   * its count written or not (SkillScript.consumeStatus@7108 ops 0-1 take a
+   * count left out as 1; a spend through the owner's own method is not that
+   * function, and is said), the hand-over as an `if` or a `? :`, the stack
+   * laid and the hand-over asked on the owner by any of its names or through
+   * its own method (`addStatus(ownerHero, Counter)`,
+   * `owner.addStatus(Counter)`: `selfCall`), and the loop's bound as
+   * `vars.X`, `round(vars.X)`, `Math.round(vars.X)`, a literal or a local set
+   * to one of those (`loopsAround`). A parent that neither lays a counter its
+   * sub-skill spends nor hands its key over on one, nor adds it in any call,
+   * is not this shape and returns nothing (Expulse's recast spends a charge
+   * another skill lays, and its parent hands over on a status of its own);
+   * one that does and is written in a way this does not follow - the
+   * hand-over on the counter read and no call that lays it, or a call that
+   * adds it where this does not look, among them - returns `{ skill,
+   * counter, uses: null, unread }` - said by `resolve`, never counted as one
+   * in silence.
    */
   function recastUsesOf(parentId, rank = 1, runes = null) {
     const s = skills.get(parentId);
@@ -11571,11 +11575,19 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // the owner by any of its names).
       const handsOver = (id) => new RegExp(`\\breturn\\s+(?:[^;{}?]*\\?\\s*)?${namesIn(body, sub)}\\b`).test(body)
         && new RegExp(`${selfCall('hasStatus')}${namesIn(body, id)}\\s*\\)`).test(body);
-      // The counter a use spends, and how many stacks it spends.
+      // The counter a use spends, and how many stacks it spends: on the owner
+      // by any of its names (`selfCall`, as the lay and the hand-over are
+      // read), the count of the script's own function written or left out. A
+      // spend through the owner's own method, `owner.consumeStatus(X)`, is not
+      // that function: what it spends is not read (`each` 'method').
       let counter = null, each = null;
-      for (const cm of sb.matchAll(/consumeStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*(?:,\s*((?:[^()]|\([^()]*\))*?)\s*)?\)/g)) {
+      for (const cm of sb.matchAll(new RegExp(`${selfCall('consumeStatus')}(?:Skill\\.)?(\\w+)\\s*(?:,\\s*((?:[^()]|\\([^()]*\\))*?)\\s*)?\\)`, 'g'))) {
         const id = idIn(sb, cm[1]);
-        if (skills.get(id)?.props?.status) { counter = id; each = (cm[2] ?? '1').replace(/\s+/g, ''); break; }
+        if (skills.get(id)?.props?.status) {
+          counter = id;
+          each = /^consumeStatus\b/.test(cm[0]) ? (cm[2] ?? '1').replace(/\s+/g, '') : 'method';
+          break;
+        }
       }
       // ...or, where no such spend is written, a status the parent lays on
       // its owner IN A LOOP - several a press - hands its key over on, and
@@ -11600,6 +11612,19 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // lays it in no call read here is, and that is said - a press priced at
       // one use in silence was how `owner.addStatus(Counter)` read.
       const sites = [...body.matchAll(new RegExp(`${selfCall('addStatus')}${nm}\\s*([,)])`, 'g'))];
+      // Any other call of the parent's that adds or sets it - on a local
+      // bound to the owner, on anyone, in either form - at a rank that
+      // reaches it is a press laying it where this reader does not look:
+      // said, never the press priced on the lays read, or as no recast at
+      // all (`var me = owner;` with the lay and the hand-over on `me` was a
+      // press of one fang, in silence).
+      const NAMED = new RegExp(`(?<![\\w.])${nm}\\b`);
+      const other = [...body.matchAll(/(?<![\w.])(?:[A-Za-z_][\w.]*\s*\??\.\s*)?(?:addStatus|enforceStatus|setStatus)\s*\(/g)].map((a) => {
+        let d = 0, k = a.index + a[0].length - 1;
+        for (; k < body.length; k++) { if (body[k] === '(') d++; else if (body[k] === ')' && --d === 0) break; }
+        return { at: a.index, text: body.slice(a.index, k + 1).replace(/\s+/g, ' '), args: body.slice(a.index + a[0].length, k) };
+      }).find((a) => NAMED.test(a.args) && !sites.some((st) => st.index === a.at) && !rankVeto(enclosingBlock(body.slice(0, a.at)), rank));
+      if (other) { unread(`its script calls \`${other.text}\` on it, which this reader does not read as a press laying it`); continue; }
       if (!sites.length) {
         if (handsOver(counter)) unread('a press lays it in a shape this reader does not follow');
         continue;
@@ -11607,6 +11632,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const [site] = sites;
       // From here the row is this shape, and what is not read is said.
       if (each == null) { unread(`what a use spends of it is written in a shape this reader does not follow (consumeStatus(owner, ${counter}), one stack)`); continue; }
+      if (each === 'method') {
+        unread('a use spends it through the owner\'s own method, and what that spends is not read (the script\'s own consumeStatus '
+          + 'takes a count left out as one, SkillScript.consumeStatus@7108 ops 0-1; the method is not that function)');
+        continue;
+      }
       if (each !== '1') { unread(`each use spends ${each} stacks of it, a count this reader does not take`); continue; }
       if (!handsOver(counter)) { unread('the hand-over of the key to it is written in a shape this reader does not follow'); continue; }
       if (sites.length > 1) { unread(`a press lays it at ${sites.length} places in its script, which this reader does not add up`); continue; }

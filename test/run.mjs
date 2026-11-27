@@ -3408,6 +3408,75 @@ if (on) try {
       && base.plan.recastUsesOf('Book_WaterOrbs_Skill2', 3).length === 0, JSON.stringify({ exSub, spent }));
 } catch (e) { crashed(e); }
 
+// The use's spend is read on the owner by any of its names, as the lay and the
+// hand-over are: `consumeStatus(ownerHero, Counter)` - the spelling this
+// install's Mage_Talent_HighVoltage_Status writes - read as a spend not
+// followed priced a press at one fang. A spend through the owner's own method
+// is not the script's function, and what it spends is not read: said, never
+// taken as one. And a call of the parent's that adds the counter where the
+// lay's reader does not look - on a local bound to the owner, the hand-over
+// asked of it too - is said: read as no recast at all, it priced the press at
+// one fang in silence, and beside a lay read, at the lays read.
+group('a recast\'s use spends on the owner by any of its names, and a lay or a spend not read is said by its call');
+if (on) try {
+  const PARENT = 'Daggers_Demondash_Skill2';
+  const base = createEngine({ quiet: true });
+  const prow = base.cdb.byId('skill').get(PARENT);
+  const subId = prow.props.subskills[0].skill;
+  const ru0 = base.plan.recastUsesOf(PARENT, 3);
+  const lays = Math.min(Math.round(base.combat.profile(PARENT, 3).vars.var1), base.plan.maxStacksOf(ru0[0]?.counter, 3));
+  const SPEND = /consumeStatus\s*\(\s*owner\s*,\s*([^,()]+?)\s*\)/;
+  const LAY = /addStatus\s*\(\s*owner\s*,\s*(\w+)\s*\)\s*;/;
+  const HAS = /hasStatus\s*\(\s*owner\s*,\s*(\w+)\s*\)/;
+  const ONPROC = /function\s+onProc\s*\(\s*\w*\s*\)\s*\{/;
+  ok('premise: as shipped, a press hands over a use per stack it lays, through the spellings rewritten below',
+    ru0.length === 1 && ru0[0].uses === lays && lays > 1 && SPEND.test(base.cdb.byId('skill').get(subId).script)
+      && LAY.test(prow.script) && HAS.test(prow.script) && ONPROC.test(prow.script), JSON.stringify(ru0));
+  const respell = (edits) => {
+    const e = createEngine({ quiet: true });
+    for (const [id, f] of Object.entries(edits)) {
+      const r = e.cdb.byId('skill').get(id);
+      const s = f(r.script);
+      if (s === r.script) throw new Error(`the rewrite of ${id} did not take`);
+      r.script = s;
+    }
+    const l = emptyLoadout(e.cat, 'Rogue', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    const rot = e.plan.resolve(l, 3);
+    const vf = e.evaluate(l, { target: e.combat.foe('boss', 25), rank: 3 }).throughput.lines.find((x) => x.id === PARENT);
+    return {
+      of: e.plan.recastUsesOf(PARENT, 3),
+      shot: (rot.shots ?? []).find((s) => s.parent === PARENT) ?? null,
+      ru: (rot.recastUses ?? []).find((x) => x.parent === PARENT) ?? null,
+      said: (rot.unmodelled ?? []).filter((u) => u.id === subId && u.kind === 'recast not priced'),
+      perCast: vf ? vf.hits / vf.casts : NaN, dmg: vf ? vf.total.damage : NaN, why: vf?.why ?? '',
+    };
+  };
+  const shipped = respell({});
+  {
+    const r = respell({ [subId]: (s) => s.replace(SPEND, 'consumeStatus(ownerHero, $1)') });
+    ok('the use\'s spend on ownerHero, the function\'s own form: the same uses, the same shots, the same damage, and nothing said',
+      r.of.length === 1 && r.of[0].uses === lays && !r.of[0].unread && r.shot?.perPress === lays && r.ru?.plays === lays && r.said.length === 0
+        && Math.abs(r.perCast - shipped.perCast) < 1e-9 && Math.abs(r.dmg - shipped.dmg) <= 1e-9 * shipped.dmg,
+      JSON.stringify({ of: r.of, said: r.said.map((u) => u.why), perCast: [r.perCast, shipped.perCast], dmg: [r.dmg, shipped.dmg] }));
+  }
+  const notRead = {
+    'the use\'s spend through the owner\'s own method, with no count': [{ [subId]: (s) => s.replace(SPEND, 'owner.consumeStatus($1)') }, 'through the owner\'s own method'],
+    'the stack laid and the hand-over asked on a local the script binds to the owner': [{ [PARENT]: (s) => s.replace(ONPROC, (h) => `var me = owner;\n${h}`)
+      .replace(LAY, 'addStatus(me, $1);').replace(HAS, 'hasStatus(me, $1)') }, '`addStatus(me, '],
+    'a stack laid on the owner and another on a local bound to it': [{ [PARENT]: (s) => s.replace(ONPROC, (h) => `var me = owner;\n${h}`)
+      .replace(LAY, (m0, c) => `${m0}\n\t\t\taddStatus(me, ${c});`) }, '`addStatus(me, '],
+  };
+  for (const [name, [edits, detail]] of Object.entries(notRead)) {
+    const r = respell(edits);
+    ok(`${name}: the uses are not counted, and that is said by the call - beside a line that does not call the press one use`,
+      r.of.length === 1 && r.of[0].uses == null && typeof r.of[0].unread === 'string' && r.of[0].unread.includes(detail) && !r.shot && r.ru?.plays === 1
+        && r.said.length === 1 && r.said[0].why.includes(r.of[0].unread) && /how many it hands over is not read/.test(r.why),
+      JSON.stringify({ of: r.of, plays: r.ru?.plays, said: r.said.map((u) => u.why), why: r.why }));
+  }
+} catch (e) { crashed(e); }
+
 // A FANG'S SPLASH ROLLS ONCE A FANG. Void Fangs' rank-3 splash is played from
 // onHit behind `<hit>.stepId == Steps.<the step a use throws>`: one roll of
 // vars.chance on each fang that lands. A press is worth its shots of the one
