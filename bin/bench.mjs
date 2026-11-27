@@ -6645,13 +6645,18 @@ Common flags
                           one (Gash) or a pool a crit feeds (Hemorrhage) is
                           played over, those rolls rolled and
                           everything else at its rate
-                          (default 8; the fight line gives the error of their
-                          mean). 1 hands the time out evenly spaced, as the
-                          bench did before, which reads off the rolled mean
-                          by up to 8%; each timeline is a play of the fight,
-                          and at the default 8 a search of such a build
-                          (the default Mage, Priest and Warrior) takes about
-                          4 times as long as at 1
+                          (default 512: every build measured reads within
+                          0.5% of 20,000 rolled fights there on each of eight
+                          seeds, the Warrior at worst 0.25%; the fight line
+                          gives the error of their mean). 1 hands the time
+                          out evenly spaced, as the bench did before, which
+                          reads off the rolled mean by up to 9%. Each
+                          timeline is a play of the fight: at 512 one
+                          evaluation of such a build takes 4 to 8 times as
+                          long as at 1 (0.7 to 1.1 s: Mage, Priest, Warrior)
+                          and a Rogue's 33 to 52 times (6.5 to 11 s), at
+                          --lookahead 0, and a search prices every candidate
+                          over them
   --rotation-file <json>  play an AUTHORED rotation instead of the derived
                           order and the lookahead: the file bench rotation
                           --json writes, or a bare ["Skill_A", ...] priority

@@ -1438,7 +1438,12 @@ if (on) try {
 // --- the optimiser ---------------------------------------------------------
 group('optimiser');
 if (on) try {
-  const engine = createEngine();
+  // The search's mechanics - slots filled, pins kept, handedness, the goal
+  // reaching it, determinism - and none of them reads how close the figure is
+  // to the rolled fights, so its fight is pinned to one timeline
+  // (--give-back-fights 1): six searches over the engine's 512 would cost
+  // the suite their time for nothing these checks ask.
+  const engine = createEngine({ fight: { giveBackFights: 1 } });
   const seed = emptyLoadout(cat, 'Priest', 25);
   const target = engine.combat.foe('reference', 25);
 
@@ -1580,7 +1585,9 @@ if (on) try {
 // --- skill selection -------------------------------------------------------
 group('skill selection');
 if (on) try {
-  const engine = createEngine();
+  // (Which skills a pool offers and the search fills: one timeline, as in the
+  // optimiser's group - no check here reads the averaging.)
+  const engine = createEngine({ fight: { giveBackFights: 1 } });
   const target = engine.combat.foe('reference', 25);
   const seed = emptyLoadout(cat, 'Priest', 25);
 
@@ -1670,7 +1677,11 @@ if (on) try {
 // --- triggered skills ------------------------------------------------------
 group('triggered skills and self-buffs');
 if (on) try {
-  const engine = createEngine();
+  // Six class searches, held to what the rotation is made of (a resource-gated
+  // skill scored, a prayer triggered, the clock never overbooked, one chain
+  // weapon, the talent header's arithmetic) and not to how close a figure is
+  // to the rolled fights: one timeline, as in the optimiser's group.
+  const engine = createEngine({ fight: { giveBackFights: 1 } });
   const target = engine.combat.foe('reference', 25);
 
   // A resource-gated skill with no cooldown is not spammable and is not
@@ -13437,10 +13448,13 @@ if (on) try {
   // read what the credit reads if its own roll were left out of the
   // timelines, which is what each check below would see. Their timelines
   // scatter 2-3% of the figure, so 8 of them leave the mean about 1% from
-  // its expectation: each is read over 32 times as many (each timeline alone
-  // is the same run of independent rolls at any count; the count buys
-  // resolution and moves nothing else), which the 0.5% resolves.
-  const KS = 32 * GIVE_BACK_FIGHTS;
+  // its expectation: each is read over 256, 32 times as many (each timeline
+  // alone is the same run of independent rolls at any count; the count buys
+  // resolution and moves nothing else), which the 0.5% resolves. A count of
+  // its own, not a multiple of the engine's: that one is chosen by the error
+  // the engine's default builds read, and at 32 times it these hand-built
+  // fights would buy nothing more for sixteen thousand plays of each.
+  const KS = 256;
   {
     // Two seconds off W on each of a swing's three instances at 0.1.
     const perHit = [{ host: 'T', target: 'W', on: 'attack', per: 'instance', chance: 0.1, critGated: false, kind: 'reduce', seconds: 2 }];
@@ -13502,10 +13516,10 @@ if (on) try {
   // control: whatever else the fight holds at its rate is in both) is the
   // spacing's share. Handed out evenly spaced it was +1.1, -0.6 and -1.3
   // points at 50, 60 and 70 frames a second on build 26790459, a mean of 0.9
-  // points as sizes. The engine's 8 timelines are an estimate whose spread
+  // points as sizes. 8 timelines are an estimate whose spread
   // from seed to seed at one rate (0.5 to 0.7 points here) is as large as
-  // that, so the share is read where the timelines resolve it: over 32 times
-  // as many (each timeline alone is the same run of independent rolls at any
+  // that, so the share is read where the timelines resolve it: over 256, 32
+  // times as many (each timeline alone is the same run of independent rolls at any
   // count, so the count buys resolution and moves nothing else) against 1,000
   // rolled fights, and its size averaged over the three rates. Its sign is
   // not averaged: the old error changed sign with the frame rate. Over eight
@@ -13539,11 +13553,11 @@ if (on) try {
       ok('...and without them, holding no other, is played once', d0.giveBack === null, JSON.stringify(d0.giveBack));
     }
     const shares = [50, 60, 70].map((fps) => {
-      const d1 = run(fps, 1, false, 32 * GIVE_BACK_FIGHTS), r1 = run(fps, 1000, false), d0 = run(fps, 1, true), r0 = run(fps, 1000, true);
+      const d1 = run(fps, 1, false, 256), r1 = run(fps, 1000, false), d0 = run(fps, 1, true), r0 = run(fps, 1000, true);
       return { fps, share: ((d1.dps / r1.dps - 1) - (d0.dps / r0.dps - 1)) * 100, d1, r1, d0, r0 };
     });
     const size = shares.reduce((s, x) => s + Math.abs(x.share), 0) / shares.length;
-    ok(`over ${32 * GIVE_BACK_FIGHTS} timelines against 1,000 rolled fights, the give-backs add under 0.5 points to the gap at 50, 60 and 70 frames a second, in size on average`,
+    ok(`over 256 timelines against 1,000 rolled fights, the give-backs add under 0.5 points to the gap at 50, 60 and 70 frames a second, in size on average`,
       size < 0.5, `${size.toFixed(2)} points: ${shares.map((x) => `${x.fps} fps ${x.share >= 0 ? '+' : ''}${x.share.toFixed(2)} (with them ${x.d1.dps.toFixed(2)} / ${x.r1.dps.toFixed(2)}, without ${x.d0.dps.toFixed(2)} / ${x.r0.dps.toFixed(2)})`).join('; ')}`);
   }
 } catch (e) { crashed(e); }
@@ -13555,8 +13569,8 @@ if (on) try {
 // (the Rogue's Gash, 20% of an instance, read 89.2 a second where 2,000 rolled
 // fights deal it 73.9 on build 26954612). Rolled over the timelines with the
 // give-backs, it reads what they land, and the fight names the status. Two
-// shapes, a swing's own roll and the instance clock, each over 32 times the
-// engine's timelines (resolution, as above) against 20,000 rolled fights;
+// shapes, a swing's own roll and the instance clock, each over 256 timelines
+// (resolution, as above) against 20,000 rolled fights;
 // at a certainty it is no roll and the build is played once.
 group('a status applied at a chance is rolled over the timelines too, not handed out evenly spaced');
 if (on) try {
@@ -13576,7 +13590,7 @@ if (on) try {
   });
   const D = (o) => ({ status: 'D', name: 'D', from: 'S', fromName: 'S', to: 'Target', isDoT: true, types: ['Bleed'], prof: P('D', 0, 'Passive'), ...o });
   const off = (x, ref) => `${(x.dps / ref.dps - 1) * 100 >= 0 ? '+' : ''}${((x.dps / ref.dps - 1) * 100).toFixed(2)}% (${x.dps.toFixed(3)} against ${ref.dps.toFixed(3)})`;
-  const KS = 32 * GIVE_BACK_FIGHTS;
+  const KS = 256;
   for (const [what, d] of [
     ['a 6 s status put up by 20% of the swings, to three stacks', D({ on: 'attack', chance: 0.2, duration: 6, tick: 1, stacks: 3 })],
     ['a 5 s status put up by 15% of the damage instances', D({ on: 'damage-instance', chance: 0.15, duration: 5, tick: 1, stacks: 1 })],
@@ -13620,8 +13634,8 @@ if (on) try {
 // 57% over rolled fights, +0.5% on the build). Rolled where the rolled fights
 // roll it, on the timelines' die, it reads what they read. The case: a cast
 // every 6 s that crits at 20%, a 3 s pool half its crits feed, and a poison a
-// rider lifts by half while the pool stands; over 32 times the engine's
-// timelines against 20,000 rolled fights, and at a crit chance of 1 no roll.
+// rider lifts by half while the pool stands; over 256 timelines (resolution,
+// as above) against 20,000 rolled fights, and at a crit chance of 1 no roll.
 group('a pool a crit feeds is fed on the crits the timelines roll, not the expected share of every hit');
 if (on) try {
   const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
@@ -13653,7 +13667,7 @@ if (on) try {
     });
   };
   const off = (x, ref) => `${(x.dps / ref.dps - 1) * 100 >= 0 ? '+' : ''}${((x.dps / ref.dps - 1) * 100).toFixed(2)}% (${x.dps.toFixed(3)} against ${ref.dps.toFixed(3)})`;
-  const KS = 32 * GIVE_BACK_FIGHTS;
+  const KS = 256;
   const rolled = fight(0.2, { fights: 20000 }), credit = fight(0.2, { giveBackFights: 1 }), timelines = fight(0.2, { giveBackFights: KS });
   ok('(fed the expected crit share of every cast, the pool reads more than 2% over 20,000 rolled fights)', credit.dps / rolled.dps - 1 > 0.02, off(credit, rolled));
   ok('...and within 0.5% of them over the timelines', Math.abs(timelines.dps / rolled.dps - 1) <= 0.005, off(timelines, rolled));
@@ -13828,7 +13842,13 @@ if (on) try {
       `${gap(mean)} (${seeds.map((t) => gap(t.dps)).join(', ')}; rolled ${rolled.dps.toFixed(1)})`);
     ok('...and the error one of them reports is under 1%', seeds.every((t) => t.giveBack?.se / t.dps < 0.01 && t.giveBack?.se > 0),
       seeds.map((t) => `${((t.giveBack?.se ?? NaN) / t.dps * 100).toFixed(2)}%`).join(' '));
-    ok(`(at the engine's ${GIVE_BACK_FIGHTS} the error it reports is larger: what more timelines buy)`, run({ count: 1 }).giveBack?.se > seeds[0].giveBack?.se);
+    ok('(at 8 the error it reports is larger: what more timelines buy)', run({ count: 1, giveBackFights: 8 }).giveBack?.se > seeds[0].giveBack?.se);
+    // ...and the engine's own count buys more than 64 do (sim.mjs
+    // GIVE_BACK_FIGHTS, chosen by the error the default builds read).
+    const dflt = run({ count: 1 }), gb = dflt.giveBack;
+    ok(`at the engine's ${GIVE_BACK_FIGHTS} the error it reports is smaller than at 64, and under 0.25%`,
+      gb?.fights === GIVE_BACK_FIGHTS && gb.se < seeds[0].giveBack?.se && gb.se / dflt.dps < 0.0025,
+      `${gb?.fights}: ${((gb?.se ?? NaN) / dflt.dps * 100).toFixed(3)}%`);
   }
 } catch (e) { crashed(e); }
 
@@ -13845,8 +13865,15 @@ if (on) try {
   ok('(both entries are in the audit)', !!credit && !!backs);
   ok('the credit still hands out a give-back at a chance where --give-back-fights is 1, and none is said to be at a certainty',
     /a cooldown handed back at a chance where --give-back-fights is 1/.test(credit?.why ?? '') && !/at a certainty/.test(credit?.why ?? ''), credit?.why);
-  ok('the Warrior\'s spread at the default count is one standard deviation, not a bound, with how often it was passed',
-    /one standard deviation, not a bound/.test(backs?.why ?? '') && /9 read more than 1%/.test(backs?.why ?? '') && !/one draw within about/.test(backs?.why ?? ''));
+  ok('the Warrior\'s spread at the default count is one standard deviation, not a bound, with how far its worst seed read',
+    /0\.13% at 512 - one standard deviation, not a bound/.test(backs?.why ?? '') && /worst seed of the eight read [^;]*0\.25% off/.test(backs?.why ?? '')
+      && !/one draw within about/.test(backs?.why ?? ''), backs?.why);
+  // ...and the count is said to be chosen by its error, at the count the
+  // engine plays (sim.mjs GIVE_BACK_FIGHTS), and not left to the user's call.
+  const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
+  ok('the default count is said to be chosen by the error, at the count the engine plays',
+    /the count is chosen by the error, not by the cost/.test(backs?.why ?? '') && (backs?.why ?? '').includes(`So the default is ${GIVE_BACK_FIGHTS},`)
+      && !/is the user's call/.test(backs?.why ?? ''), backs?.why);
   ok('...and a build whose give-back cannot come out either way is played once',
     /whose give-back cannot come out either way/.test(backs?.why ?? ''));
 } catch (e) { crashed(e); }

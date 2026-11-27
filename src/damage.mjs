@@ -7428,7 +7428,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'the timelines roll each of those applications now, not on the credit). NOT CHANGED: a credit ' +
            'that started at one half would hand out the nearest count instead of the floor, and would move ' +
            'every rolled line of every class a little; --fights <n> rolls them for real.' },
-    { severity: 'assumption', what: `a cooldown handed back at a chance is rolled over ${GIVE_BACK_FIGHTS} timelines of the one fight (--give-back-fights), not handed out evenly spaced - evenly spaced read the default Mage 2.9% over what rolled fights land, the Warrior 7.7%; the mean of ${GIVE_BACK_FIGHTS} is itself an estimate, to about 1.2% on the Warrior (one standard deviation)`,
+    { severity: 'assumption', what: `a cooldown handed back at a chance is rolled over ${GIVE_BACK_FIGHTS} timelines of the one fight (--give-back-fights), not handed out evenly spaced - evenly spaced read the default Mage 2.9% over what rolled fights land, the Warrior 7.7%; the mean of the timelines is itself an estimate, at the default 512 to about 0.13% on the Warrior, whose timelines scatter most (one standard deviation)`,
       why: 'THE RULE: a cooldown a talent, a weapon or a status hands back at a chance is a roll the game ' +
            'makes at every event, each one its own - script.ScriptBase.checkProba@6819 is ' +
            '`Math.random() < chance` (ops 0-1); Nimble Fingers rolls it on every swing and finisher ' +
@@ -7493,21 +7493,28 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'Residues and Fervent Wizard where the evenly spaced fight took Infinite Resources and Power ' +
            'Circuit - 400 rolled fights land 896.8 for its build and 878.4 for the old one, which the evenly ' +
            'spaced fight had scored 905.3 against 894.9 (that search was played when every timeline was ' +
-           'dealt one stream moved on by k/K, not yet stratified). WHAT IT COSTS: a play of the fight a ' +
-           'timeline. A warm evaluation of such a build at the default --lookahead 8 takes 3 to 5 times one ' +
-           'fight at 8 timelines (Mage 13.1 ms against 67.5, Warrior 13.1 against 39.5, Priest 12.9 against ' +
-           '49.8; 2.3 to 3.5 times at --lookahead 0) and 16 to 33 times at 64; a one-restart Mage search ' +
-           'took 870 s on one fight and 3,296 s on 8 timelines, 3.8 times. HOW CLOSE THE MEAN IS: it is an ' +
-           'estimate. Over 20 seeds at 60 frames a second its spread from seed to seed at 8, 16 and 64 ' +
-           'timelines is 1.2%, 0.9% and 0.4% on the Warrior (whose timelines scatter 4-5% of its figure), ' +
-           '0.35%, 0.3% and 0.1% on the Mage and 0.7%, 0.3% and 0.2% on the Priest, and the error the fight ' +
-           'line prints (the timelines\' spread over the root of their count) read at or over that spread ' +
-           'on every one. So at the default 8 the Warrior\'s figure is one draw that scatters about its ' +
-           'mean by about 1.2% - one standard deviation, not a bound: of the 20 seeds, 9 read more than 1% ' +
-           'off 1,000 rolled fights, from -2.0% to +1.9% - where one evenly spaced timeline read up to ' +
-           '7.7% off; --give-back-fights 64 buys 0.4% (none of the 20 past 1%) at ' +
-           'five to six times the cost of 8. How many the search and the sheet should play is the user\'s ' +
-           'call, not the game\'s. --fights <n> rolls every die for real.' },
+           'dealt one stream moved on by k/K, not yet stratified). HOW MANY, AND HOW CLOSE THE MEAN IS: the ' +
+           'count is chosen by the error, not by the cost. On build 26954612 at 60 frames a second, against ' +
+           '20,000 rolled fights a build (their own error under 0.05%), over eight seeds at each count, on ' +
+           'the four class defaults (the bare build `bench sheet --class` prices, --lookahead 8) and the ' +
+           'seven search builds of the October wave (--lookahead 0): the Warrior\'s ' +
+           'timelines scatter most (5% of its figure a fight), and its figure spreads from seed to seed by ' +
+           '1.7% at 8 timelines, 0.36% at 64, 0.23% at 256 and 0.13% at 512 - one standard deviation, not ' +
+           'a bound: its worst seed of the eight read 2.7%, 0.69%, 0.37% and 0.25% off; every other build reads within 0.5% on every seed from 64 on and within ' +
+           '0.15% at 512, and the class defaults hold no roll and are played once. What does not shrink ' +
+           'with the count is a bias, and none past 0.1% of a build is left (the three shapes above were ' +
+           'the ones: the Rogues read +1.7%, +0.4% and +0.5% at any count before them). One line still ' +
+           'reads off at every count from 256 on: the Priest\'s Radiant Verdict, 14.4 a second where the ' +
+           'rolled fights deal 14.9 (-3.7%, 0.05% of the build), at the same casts and hits and a lower ' +
+           'figure a hit - its rule is not found. So the default is 512, where ' +
+           'every build reads within 0.5% of the rolled fights on every seed with the spread to spare; at ' +
+           '256 the Warrior\'s spread puts about one seed in thirty past it. The error the fight line prints (the ' +
+           'timelines\' spread over the root of their count) is an upper estimate, as the die stratifies ' +
+           'them: 0.21% printed on the Warrior at 512 against 0.13% measured. WHAT IT COSTS: a play of the ' +
+           'fight a timeline, 1.4 to 1.9 ms on the Mage, Priest and Warrior builds and 12 to 21 ms on the ' +
+           'Rogues at --lookahead 0, so one evaluation at 512 takes 0.7 to 1.1 s on the first (4 to 8 ' +
+           'times one fight) and 6.5 to 11.0 s on the Rogues (33 to 52 times); a search prices every ' +
+           'candidate over them. --fights <n> rolls every die for real.' },
   ];
   // Whose figures the RATE entry quotes, said as the audit is built: they are
   // a count by tools/rate-ledger.mjs, recorded with the tree and install it was

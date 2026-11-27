@@ -434,7 +434,14 @@ export const LANDER_WAYS = 8;
 // fights, not a number of the game's: what it buys is the error of their
 // mean, which the fight reports beside it (`giveBack.se`), and what it costs
 // is a play of the fight each - the audit's entry on it has both, measured.
-export const GIVE_BACK_FIGHTS = 8;
+// CHOSEN BY THE ERROR, NOT THE COST: the smallest power of two at which every
+// build measured reads within 0.5% of 20,000 rolled fights on every one of
+// eight seeds with the spread to spare. The Warrior's timelines scatter most:
+// from seed to seed it spreads 0.36% at 64 (one seed of eight past 0.5%),
+// 0.23% at 256 (none of the eight, but about one seed in thirty would be) and 0.13%
+// at 512 (0.25% at worst); every other build is within 0.15% at 512 (build
+// 26954612; the audit's entry on the give-backs has the figures).
+export const GIVE_BACK_FIGHTS = 512;
 
 // The die those timelines roll the give-backs, the applications and the crits
 // a pool eats on, and nothing else. Each
