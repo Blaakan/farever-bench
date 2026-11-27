@@ -462,12 +462,18 @@ function replayCombatLog(path, onRow) {
 // attack and log, and never the skill, so a probe's `inflict` row carries an
 // empty skill_id there. What the game sends around the hit still names it.
 // Since v12 the probe writes those signals, and this puts the skill back:
-// - `attack=1` on the hit is a basic attack or a combo. It is named by the
-//   next skill of the source to end, within SWING_END_MS, that no press
-//   started.
+// - `attack=1` on the hit is a basic attack or a combo. It takes the `hit`
+//   row that leads it (below), whose skill names it; without one, it is named
+//   by the next skill of the source to end, within SWING_END_MS, that no
+//   press started. Taking the row matters as much as the name: left unused,
+//   a swing's row would name the next proc's hit on that target.
 // - a `hit` row (v13: the client's BaseSkill.onHit) of the source on the
-//   same target, within SAME_INSTANT_MS, names the skill whose step landed
-//   it, a pressed skill's own steps among them.
+//   same target names the skill whose step landed it, a pressed skill's own
+//   steps among them. The client plays its hit before the server's number
+//   reaches it: on the first v13 session (2026-11-27) the number came 25 ms
+//   after the hit row at the median, and nearly always within HIT_LEAD_MS.
+//   So the oldest unused hit row from HIT_LEAD_MS before the number to
+//   SAME_INSTANT_MS after it is the one.
 // - a `proj_hit` row of the source on the same target, within
 //   SAME_INSTANT_MS, comes just after its hit. It names the projectile's
 //   skill.
@@ -476,11 +482,12 @@ function replayCombatLog(path, onRow) {
 //   passive's damage step, a talent's.
 // - otherwise, a hit while a pressed skill is casting (from its `press` to
 //   its `skill_end`, plus CAST_TAIL_MS for what is in flight) is that skill's.
-// Each signal names one hit: a step or projectile row is used once.
+// Each signal names one hit: a hit, step or projectile row is used once.
 // What none of them names (a status's tick, a summon's hit) stays empty.
 // `row.by` says which signal named the hit. A capture whose hits carry their
 // skill passes through unchanged.
 const SAME_INSTANT_MS = 3;
+const HIT_LEAD_MS = 100;
 const CAST_TAIL_MS = 150;
 const SWING_END_MS = 600;
 const ATTRIBUTION_HORIZON_MS = SWING_END_MS + 100;
@@ -490,23 +497,27 @@ const MAX_CAST_MS = 8000;
 
 export function hitAttributor(onRow) {
   const buf = [];               // rows not yet handed on, in file order
-  const recent = [];            // hit, step and proj_hit rows handed on in the last SAME_INSTANT_MS
+  const recent = [];            // hit, step and proj_hit rows handed on in the last HIT_LEAD_MS
   const casts = new Map();      // source -> Map(skill -> { start, end })
   const pressed = new Map();    // source -> Set(skill)
   const counts = { attack: 0, hit: 0, proj: 0, step: 0, cast: 0, none: 0 };
   const sameInstant = (q, r) => !q.used && q.source === r.source && q.target === r.target
     && Math.abs(q.ts - r.ts) <= SAME_INSTANT_MS;
+  const leading = (q, r) => !q.used && q.source === r.source && q.target === r.target
+    && q.ts >= r.ts - HIT_LEAD_MS && q.ts <= r.ts + SAME_INSTANT_MS;
   function place(r) {
+    const pool = [...recent, ...buf];
     if (parseExtra(r.extra).attack === '1') {
+      const own = pool.find((x) => x.event === 'hit' && leading(x, r));
+      if (own) { own.used = true; return ['attack', own.skill]; }
       const before = pressed.get(r.source);
       const end = buf.find((q) => q.event === 'skill_end' && q.target === r.source
         && q.ts >= r.ts && q.ts - r.ts <= SWING_END_MS && !before?.has(q.skill)
         && !buf.some((p) => p.event === 'press' && p.source === r.source && p.skill === q.skill && p.ts <= q.ts));
       return ['attack', end?.skill ?? null];
     }
-    const pool = [...recent, ...buf];
-    for (const [kind, by] of [['hit', 'hit'], ['proj_hit', 'proj'], ['step', 'step']]) {
-      const q = pool.find((x) => x.event === kind && sameInstant(x, r));
+    for (const [kind, by, near] of [['hit', 'hit', leading], ['proj_hit', 'proj', sameInstant], ['step', 'step', sameInstant]]) {
+      const q = pool.find((x) => x.event === kind && near(x, r));
       if (q) { q.used = true; return [by, q.skill]; }
     }
     let best = null;
@@ -528,7 +539,7 @@ export function hitAttributor(onRow) {
       if (by) { r.by = by; if (skill) r.skill = skill; counts[by]++; } else counts.none++;
     }
     if ((r.event === 'step' || r.event === 'proj_hit' || r.event === 'hit') && r.ts != null) recent.push(r);
-    while (recent.length && r.ts != null && r.ts - recent[0].ts > SAME_INSTANT_MS) recent.shift();
+    while (recent.length && r.ts != null && r.ts - recent[0].ts > HIT_LEAD_MS) recent.shift();
     onRow(r);
   }
   return {
