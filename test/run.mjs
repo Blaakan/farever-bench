@@ -22365,7 +22365,7 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
-// --- drift: the app manifest decides the branch, appinfo.vdf only reports -------
+// --- drift: the app manifest decides the branch where appinfo.vdf cannot ---------
 // Steam's app manifest is its record of THIS install: the branch it mounted,
 // whether it is done with it. appinfo.vdf is an undocumented cache of what
 // every branch serves, in a layout Steam may change at any update. The gate
@@ -22373,7 +22373,7 @@ if (on) try {
 // install Steam had finished with could not be accepted as live the day the
 // cache came in a layout the reader did not know, and with --preview it was
 // recorded `unknown`, which the release gate then refused.
-group('drift: Steam\'s app manifest says whether an install holds the live branch\'s build - appinfo.vdf only reports which build is live, and a public install Steam is done with is accepted as live when the cache cannot say, with that basis on the record');
+group('drift: Steam\'s app manifest says whether an install holds the live branch\'s build where appinfo.vdf cannot speak for it - a public install Steam is done with is accepted as live when the cache cannot say, with that basis on the record');
 if (on) try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-manifest-'));
   try {
@@ -22608,9 +22608,9 @@ if (on) try {
   ok('a name several cited functions share says what each is', /^start: 2 cited functions end with that name - a\.C\.start \(its body is the one the fingerprint recorded.*\); a\.D\.start \(its body was never recorded/.test(why('start')), why('start'));
   // What --accept refuses, as the help says it.
   const help = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), '--help'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 }).stdout.replace(/\s+/g, ' ');
-  ok('the help says --accept is refused on a build that is not the live branch\'s, the app manifest deciding - not on what Steam\'s cache lists as live',
-    /refused while a citation is stale .* on a build that is not the live branch's - Steam's app manifest decides, and appinfo\.vdf only reports which build is live/.test(help)
-      && !/on a build Steam does not list as the live one/.test(help));
+  ok('the help says --accept is refused on a build Steam does not show as the live branch\'s - a test branch\'s, one behind the live build appinfo.vdf lists, a public one appinfo.vdf refreshed after it lists an older live build for - and that the app manifest decides only where appinfo.vdf cannot speak',
+    /refused while a citation is stale .* on a build Steam does not show as the live branch's: a test branch's, one older than the live build appinfo\.vdf lists, or a public install's while appinfo\.vdf, refreshed after the install, still lists an older live build \(--preview accepts it, recorded as not live; tools\/release\.mjs never releases it\) - a public install appinfo\.vdf cannot speak for is taken as live on Steam's app manifest - and while a cited function's body CHANGED/.test(help)
+      && !/appinfo\.vdf only reports/.test(help) && !/on a build Steam does not list as the live one/.test(help), help.slice(help.indexOf('refused while a citation is stale'), help.indexOf('refused while a citation is stale') + 700));
 } catch (e) { crashed(e); }
 
 // --- drift: what an acceptance leaves owed ---------------------------------------

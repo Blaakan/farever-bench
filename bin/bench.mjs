@@ -6755,11 +6755,14 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    records the new build once addressed, and is refused while
                    a citation is stale (--with-stale-citations defers them,
                    on the record: every later run lists the ones still
-                   owed), on a build that is not the live branch's - Steam's
-                   app manifest decides, and appinfo.vdf only reports which
-                   build is live (--preview accepts a test-branch preview,
-                   recorded as one; tools/release.mjs never releases it),
-                   and while a cited
+                   owed), on a build Steam does not show as the live
+                   branch's: a test branch's, one older than the live
+                   build appinfo.vdf lists, or a public install's while
+                   appinfo.vdf, refreshed after the install, still lists
+                   an older live build (--preview accepts it, recorded as
+                   not live; tools/release.mjs never releases it) - a
+                   public install appinfo.vdf cannot speak for is taken as
+                   live on Steam's app manifest - and while a cited
                    function's body CHANGED with no re-read on the record:
                    --reread <function> --note "<what was read, and the
                    verdict>" records one in model/worklog.json (repeatable;

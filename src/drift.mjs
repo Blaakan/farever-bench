@@ -3612,7 +3612,8 @@ export function readUnderMarks(gameDir, read, { identity = (o) => installIdentit
 // BetaKey absent or "public", the state settled and the build it targets the
 // one it holds (steamState's `updatePending` says otherwise) - says the folder
 // holds the public branch's build. appinfo.vdf, Steam's undocumented cache of
-// what every branch serves, only REPORTS which build is live: when it names a
+// what every branch serves, REPORTS which build is live, and speaks against
+// the manifest where it can: when it names a
 // newer one, this install is behind it (live-behind, refused below); when it
 // cannot be read, or names an older one (the cache behind the install),
 // nothing contradicts the manifest, and the build is recorded as live on the
@@ -3667,7 +3668,7 @@ export function branchVerdict(install, { preview = false } = {}) {
   }
   const basis = manifestBasis(install);
   if (basis) {
-    return { ok: true, recorded: 'live', basis, note: `appinfo.vdf only reports which build is live${preview ? ', and --preview is not needed' : ''}` };
+    return { ok: true, recorded: 'live', basis, note: `appinfo.vdf cannot speak for this install, so the app manifest decides${preview ? ', and --preview is not needed' : ''}` };
   }
   if (preview) {
     return { ok: true, recorded: v, note: `recorded as ${v === 'preview' ? 'a preview' : v === 'live-behind' ? 'a build behind the live one' : 'a build not known to be live'} (--preview): tools/release.mjs refuses to release it` };
@@ -3691,7 +3692,7 @@ export function installLines(identity, { meta = null, levelsSha = null, gameDir 
   const lines = [[id.verdict === 'live' ? 'ok' : 'warn', `INSTALL    ${label[id.verdict] ?? id.verdict.toUpperCase()} - ${id.why}`]];
   // Where the app manifest alone says live (branchVerdict), --accept takes it as such.
   const basis = manifestBasis(id);
-  if (basis) lines.push(['dim', `           --accept records it as the live build, on ${basis} (appinfo.vdf only reports which build is live)`]);
+  if (basis) lines.push(['dim', `           --accept records it as the live build, on ${basis} (appinfo.vdf cannot speak for this install, so the app manifest decides)`]);
   // ...and where appinfo.vdf, refreshed after the install, says otherwise.
   const back = rolledBack(id);
   if (back) lines.push(['warn', `           ${back}: --accept takes it only with --preview, as a build not known to be live`]);
