@@ -25496,6 +25496,18 @@ if (on) try {
     ok('the ledger names the rider and the lines it rides, the window\'s count off the dummy\'s own rows',
       mix?.name === dom.name && ln?.window?.hits === 4 && ln.window.under === 1 && ln.hits > 0 && ln.under >= 0 && ln.under <= ln.hits,
       JSON.stringify(mix ?? run2.stderr.slice(-300)));
+    // The legend under the mix says what 'own' is, and says what 'own (a
+    // step)' is only where a line of the mix is own of one step alone - as the
+    // ledger has it (`ownSteps`). Domination asks for no type, so an own line
+    // here is own on all its hits and the legend names no step.
+    const text2 = spawnSync(process.execPath,
+      [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log2, '--target', 'Dummy'],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 }).stdout ?? '';
+    const stepped = (mix?.lines ?? []).some((x) => x.own && x.ownSteps);
+    ok('...and its legend says what \'own\' is, and what \'own (a step)\' is only where a line of the mix is own of one step alone',
+      !!mix && (stepped ? /'own': its hits land inside its own,\n {2}'own \(a step\)': /.test(text2)
+        : /'own': its hits land inside its own;\n/.test(text2) && !/'own \(a step\)'/.test(text2)),
+      JSON.stringify({ stepped, legend: text2.split('\n').filter((x) => /'own/.test(x)) }));
   }
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); }
