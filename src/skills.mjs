@@ -10221,10 +10221,13 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // - is not read as no test at all: this site applies nothing, and the
         // status is refused under its call (`gateHelpersOf`), as the swap below
         // names its own. Read as no test, Blink's third-rune status was worn
-        // under every build.)
+        // under every build. Only a CALL is refused here: a var of the script's
+        // own the guard tests (Bladeleaf's `firstCast`, a Swarowl infusion's
+        // `lastRatio`) keeps the path it had - the site fires, and the trigger
+        // reader names the live test it was written from.)
         const helped = gateHelpersOf(guard, live, hookUpTo(live, m.index));
         if (!guardOf(helped.text, { rank, runes, talents }).fires) continue;
-        if (helped.unread) {
+        if (helped.unread && /\(\)$/.test(helped.unread)) {
           refusedByHelper.push({ status: resolved,
             why: `its script applies it only behind a test it writes as \`${helped.unread}\`, a function of its own this reader does not follow` });
           continue;
