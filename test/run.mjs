@@ -30331,6 +30331,10 @@ if (on) await (async () => { try {
     '2400,skill_end,,Emsai,Warrior_Rage_Strike,,,,,',
     '3000,inflict,Emsay,Dummy#1,,133,0,,,affinity=Magic;attack=0',
     '3000,proj_hit,Emsay,Dummy#1,Mage_Conduit_Projectile,,,,,step=0;n=1',
+    '4975,hit,Emsai,Dummy#1,Katana_Base_Attack1,,,,,n=1',
+    '4980,hit,Emsai,Dummy#1,Warrior_Talent_Slam,,,,,n=1',
+    '5000,inflict,Emsai,Dummy#1,,166,0,,,affinity=Physical;attack=1',
+    '5005,inflict,Emsai,Dummy#1,,182,0,,,affinity=Physical;attack=0',
     '9000,inflict,Emsai,Dummy#1,,69,0,,,affinity=Raw;attack=0',
     '9500,inflict,Emsai,Dummy#1,Warrior_Charge,180,0,,,affinity=Physical',
     '20000,press,Emsai,?,Warrior_Rage_Strike,,,,,kind=Warrior_Rage_Strike',
@@ -30349,13 +30353,15 @@ if (on) await (async () => { try {
   ok('...and is used once: a hit in the cast with no row of its own is the cast\'s, and says so',
     got[3] === '97:Warrior_Rage_Strike:cast', got[3]);
   ok('a projectile row just after its hit names it', got[4] === '133:Mage_Conduit_Projectile:proj', got[4]);
-  ok('a tick nothing names stays empty', got[5] === '69::-', got[5]);
-  ok('a hit whose row names its skill passes through as written', got[6] === '180:Warrior_Charge:-', got[6]);
-  ok('a press the log never ended stops naming hits once it has run 8 s', got[7] === '23::-', got[7]);
+  ok('a swing takes the client\'s hit row that leads its number, and is named by it', got[5] === '166:Katana_Base_Attack1:attack', got[5]);
+  ok('...so the next row is left for the hit it leads: a talent\'s, its number 25 ms behind', got[6] === '182:Warrior_Talent_Slam:hit', got[6]);
+  ok('a tick nothing names stays empty', got[7] === '69::-', got[7]);
+  ok('a hit whose row names its skill passes through as written', got[8] === '180:Warrior_Charge:-', got[8]);
+  ok('a press the log never ended stops naming hits once it has run 8 s', got[9] === '23::-', got[9]);
   ok('every row reaches the caller, in the file\'s order',
-    order.length === 15 && order.every((n, i) => i === 0 || n > order[i - 1]), order.join(','));
+    order.length === 19 && order.every((n, i) => i === 0 || n > order[i - 1]), order.join(','));
   ok('the reader counts what each signal named',
-    JSON.stringify(r.attributed) === JSON.stringify({ attack: 1, hit: 1, proj: 1, step: 1, cast: 1, none: 2 }),
+    JSON.stringify(r.attributed) === JSON.stringify({ attack: 2, hit: 2, proj: 1, step: 1, cast: 1, none: 2 }),
     JSON.stringify(r.attributed));
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
