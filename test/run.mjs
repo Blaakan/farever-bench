@@ -30416,6 +30416,61 @@ if (on) try {
   ok('...and a Mage with the rune prices the same fight', Math.abs(a - b) < 1e-9, `${a} / ${b}`);
 } catch (e) { crashed(e); }
 
+// The swap's rune test handed to a function of the script's own was read as
+// no test at all: `if (twinned())` beside `function twinned() { return
+// hasMastery(M2); }` recorded the swap to the Physical twin under the first
+// rune too, where the row hands out none. Put back, it is the rune test it
+// returns; a function that cannot be put back is named by its call under
+// every rune, as a test and not as a roll, and neither row is priced on
+// every cast.
+group('a status swap behind a rune test handed to a function of the script\'s own is read put back, and one that cannot be is named: Mystic Empowerment');
+if (on) try {
+  const ID = 'Mage_MysticEmpowerment', TWIN = 'Mage_MysticEmpowerment_Status_Physical';
+  const GATE = 'if (hasMastery(Mastery.Mage_MysticEmpowerment_M2)) {';
+  const BLOCK = /var status = Skill\.Mage_MysticEmpowerment_Status;\s*if \(hasMastery\(Mastery\.Mage_MysticEmpowerment_M2\)\) \{\s*if \(checkProba\(0\.5\)\)\s*status = Skill\.Mage_MysticEmpowerment_Status_Physical;\s*\}/;
+  const ONE = 'function twinned() {\n\treturn hasMastery(Mastery.Mage_MysticEmpowerment_M2);\n}';
+  const TWO = 'function twinned() {\n\tvar on = hasMastery(Mastery.Mage_MysticEmpowerment_M2);\n\treturn on;\n}';
+  const TERNARY = `var status = twinned() && checkProba(0.5) ? Skill.${TWIN} : Skill.Mage_MysticEmpowerment_Status;`;
+  const ref = createEngine({ quiet: true });
+  const runes = (ref.cdb.byId('skill').get(ID)?.mastery ?? []).map((m) => m.id);
+  ok('premise: the row swaps behind its second rune\'s test', ref.cdb.byId('skill').get(ID).script.includes(GATE) && BLOCK.test(ref.cdb.byId('skill').get(ID).script) && runes.length >= 2);
+  const handed = (edit, fn) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(ID);
+    const before = row.script;
+    row.script = `${edit(before)}\n${fn}\n`;
+    ok('(the fixture handed the rune test to twinned())', edit(before) !== before && /\btwinned\(\)/.test(row.script));
+    return e;
+  };
+  const seen = (x, rune) => {
+    const st = x.plan.statusesOf(ID, { rank: 3, runes: new Set(rune ? [rune] : []) });
+    const mine = (k) => (st[k] ?? []).filter((a) => a.status.startsWith(`${ID}_Status`));
+    return {
+      swap: (st.applied ?? []).filter((a) => a.status.startsWith(`${ID}_Status`)).map((a) => [a.status, a.site?.swap ?? null]),
+      self: mine('self').map((a) => [a.status, (a.affixes ?? []).map((f) => [f.target?.attribute, f.val])]),
+      unreadable: mine('unreadable').map((u) => u.why),
+    };
+  };
+  const asIs = (rune) => JSON.stringify(seen(ref, rune));
+  for (const [what, edit] of [['the if around the roll', (s) => s.replace(GATE, 'if (twinned()) {')], ['the ternary', (s) => s.replace(BLOCK, TERNARY)]]) {
+    const e = handed(edit, ONE);
+    for (const rune of [null, ...runes]) {
+      ok(`a function that returns the rune test, in ${what}: with ${rune ?? 'no rune'} the status, the swap and the blend worn as on the row`,
+        JSON.stringify(seen(e, rune)) === asIs(rune), `${JSON.stringify(seen(e, rune))} against ${asIs(rune)}`);
+    }
+  }
+  for (const [what, edit] of [['the if around the roll', (s) => s.replace(GATE, 'if (twinned()) {')], ['the ternary', (s) => s.replace(BLOCK, TERNARY)]]) {
+    const e = handed(edit, TWO);
+    for (const rune of [null, ...runes]) {
+      const x = seen(e, rune);
+      ok(`a function that cannot be put back, in ${what}, with ${rune ?? 'no rune'}: no swap read, and neither row priced on every cast`,
+        x.swap.every(([, s]) => s == null || s.p == null) && !x.self.length, JSON.stringify(x));
+      ok(`...and the status is named by the call, as a test and not a roll (${what}, ${rune ?? 'no rune'})`,
+        x.unreadable.length === 1 && /`twinned\(\)`/.test(x.unreadable[0]) && x.unreadable[0].includes(TWIN) && !/\broll\b/.test(x.unreadable[0]), JSON.stringify(x.unreadable));
+    }
+  }
+} catch (e) { crashed(e); }
+
 // --- a passive whose whole script works on one other skill ------------------------
 // Zeal banks a stack per attack and, at the cap, has the finisher reset Zealous
 // Spins's cooldown and raise its damage. The default Warrior search slots it

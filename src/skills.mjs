@@ -10456,12 +10456,22 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // built (`swap`). A roll it cannot read, or a floor, comes back as
         // `unread` with `p` null: the status is then refused and named where
         // the entry is built, never priced on every cast in place of its share.
+        // The guard is read with a test handed to a function of the script's
+        // own put back (`gateHelpersOf`: `if (twinned())` beside `function
+        // twinned() { return hasMastery(M2); }` is the rune test it returns);
+        // one that cannot be comes back `unread` by its call, `said` as the
+        // test it is - read as no test, the swap was recorded under a rune the
+        // build did not slot.
         const swap = (() => {
           if (skills.get(raw) || !alias.has(raw)) return null;
           const re = new RegExp(`(?<![\\w.])${raw}\\s*=\\s*Skill\\.([A-Za-z0-9_]+)\\s*;`, 'g');
           for (let sm; (sm = re.exec(live));) {
             if (sm.index >= m.index || /\b(?:var|final)\s+$/.test(live.slice(0, sm.index)) || !skills.get(sm[1]) || sm[1] === resolved) continue;
-            const sg = enclosingBlock(live.slice(0, sm.index));
+            const helped = gateHelpersOf(enclosingBlock(live.slice(0, sm.index)), live, hookUpTo(live, sm.index));
+            if (helped.unread) {
+              return { to: sm[1], p: null, unread: helped.unread, said: `behind a test it writes as \`${helped.unread}\`, a function of its own this reader does not follow` };
+            }
+            const sg = helped.text;
             if (!guardOf(sg, { rank, runes, talents }).fires) continue;
             const roll = rollOf(sg, varsOf(skillId, rank, runes), hookUpTo(live, sm.index), live);
             if (roll.unread) return { to: sm[1], p: null, unread: roll.unread };
@@ -11074,15 +11084,16 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // uptime. That is the refuse-don't-approximate rule inverted: the
       // conditional reward was maximised. Refused and named instead.
       //
-      // ...and a status its script swaps for a twin behind a roll this does
-      // not read (`swap.unread`): which of the two a cast hands out is not
-      // known, so neither is priced on every cast.
+      // ...and a status its script swaps for a twin behind a roll or a test
+      // this does not read (`swap.unread`, `swap.said` where it is not a
+      // roll): which of the two a cast hands out is not known, so neither is
+      // priced on every cast.
       if (site?.swap?.unread) {
         const twinName = skills.get(site.swap.to)?.texts?.name ?? site.swap.to;
         unreadable.push({
           ...entry, kind: 'conditional',
           why: `its script hands out ${twinName === (st.texts?.name ?? statusId) ? `a twin row of the same name (${site.swap.to})` : twinName} `
-            + `in its place behind a roll it writes as ${site.swap.unread}, which this reader cannot evaluate`,
+            + `in its place ${site.swap.said ?? `behind a roll it writes as ${site.swap.unread}, which this reader cannot evaluate`}`,
         });
         continue;
       }
