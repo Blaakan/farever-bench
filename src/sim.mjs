@@ -6181,6 +6181,11 @@ function runFight(spec) {
               ...(cw.income ? [`${cw.income.amount} ${cw.income.name ?? cw.income.atb} arrives every ${cw.income.every}s of it - ${n(tw.paid)} into the pool`] : []),
               ...(cw.w.rampUp ? [`${cw.w.rampUp.name}: the k-th ${cw.overrides.find((o) => o.target === cw.w.rampUp.target)?.targetName ?? cw.w.rampUp.target} `
                 + `inside it takes +${Math.round(cw.w.rampUp.per * 100)}% x k (a stack lands before each one's hit)`] : []),
+              // ...and a half of it the reader could not read (skills.mjs
+              // `cooldownWindowOf`, `unread`), which this line does not price.
+              ...(cw.w.unread ?? []).map((u) => (u.hook === 'onRegUpdate'
+                ? `what its own clock pays is not read (${u.rowName}'s onRegUpdate), so not in this line`
+                : `${u.rowName}'s cooldown inside it is not read (its onCooldownEval), so not in this line`)),
               ].join('; '),
           };
         })()
