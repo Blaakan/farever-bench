@@ -1595,6 +1595,19 @@ export function fingerprintGaps(stored, current, { report = null, code = null, r
 //                             (`takenUnread`): its body may read SAME, and
 //                             still nothing on the record compared it with
 //                             the sentence
+//   ...a citation of a function an acceptance took in unread that no
+//   citation resolves to now (`taken`: acceptedUnread's open entries; one
+//   MISSING or ELSEWHERE, by the citations of it as written now, its `keys`)
+//                             never rewritten; listed under MANUAL with where
+//                             it lands now. Its name went, or the bare name
+//                             lands on a neighbour, so this one resolves to
+//                             another function: a shift onto a same-named
+//                             neighbour, under the spelling that names that
+//                             one alone, writes the very text that closes the
+//                             entry (acceptedUnread `close`) - a sentence
+//                             nobody re-read, said to be about a function it
+//                             may never have read, and the owed re-read gone
+//                             from the list
 //   STUB an --accept recorded at a number that was true
 //                             the number - the sentence was dealt with when
 //                             the annotation was accepted, and the function
@@ -1609,9 +1622,18 @@ export function fingerprintGaps(stored, current, { report = null, code = null, r
 //
 // Spellings that share one cached findex must land on one new findex; when
 // they do not, none of them is rewritten.
-export function planReanchor(code, roots, { known = null, only = null, deferred = null, unread = null } = {}) {
+export function planReanchor(code, roots, { known = null, only = null, deferred = null, unread = null, taken = null } = {}) {
   const res = resolveCitations(code, roots, { known, deferred });
   const edits = [], manual = [];
+  // The citations of a function taken in unread that no citation resolves to
+  // now, by key - and where each function is, if its name is still there.
+  const nameGone = new Map();
+  for (const d of taken ?? []) {
+    if (!d?.open || (d.state !== 'MISSING' && d.state !== 'ELSEWHERE')) continue;
+    for (const k of d.keys ?? []) if (!nameGone.has(k)) nameGone.set(k, d);
+  }
+  const findexOf = new Map();
+  for (const [fi, n] of code?.fnNames ?? []) if (!findexOf.has(n)) findexOf.set(n, fi);
   const shortest = (qualified) => {
     const segs = String(qualified).split('.');
     for (let k = 1; k <= segs.length; k++) {
@@ -1663,6 +1685,13 @@ export function planReanchor(code, roots, { known = null, only = null, deferred 
     if (c.state === 'STUB' && !c.stale) continue;
     if (c.suspect) {
       say(`could not be placed: ${c.off ?? '?'} slots off ${c.via}; candidates ${(c.candidates ?? []).join(', ')} - qualify it as Class.method@findex`, { now: c.now });
+      continue;
+    }
+    const gone = nameGone.get(key);
+    if (gone) {
+      say(`taken in unread by the acceptance of ${String(gone.since ?? '?').slice(0, 10)}, and its function ${gone.qualified} `
+        + (findexOf.has(gone.qualified) ? `is @${findexOf.get(gone.qualified)} on this build, and no citation resolves to it` : 'has no such name on this build')
+        + `: this citation lands on ${c.qualified ?? '?'}@${c.now ?? c.cached} - re-read the sentence and write it for the function it is about`, { now: c.now });
       continue;
     }
     const lands = landings.get(c.cached);

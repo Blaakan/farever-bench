@@ -3689,7 +3689,7 @@ const commands = {
         return;
       }
       const only = typeof args.flags.only === 'string' ? args.flags.only : null;
-      const plan = planReanchor(code, roots, { known, only, deferred: deferredList, unread: new Map([...takenOpen].map(([q, d]) => [q, d.since])) });
+      const plan = planReanchor(code, roots, { known, only, deferred: deferredList, unread: new Map([...takenOpen].map(([q, d]) => [q, d.since])), taken: [...takenOpen.values()] });
       console.log(f.bold(`RE-ANCHOR  ${plan.edits.length} citation${plan.edits.length === 1 ? '' : 's'} can be rewritten mechanically, ${plan.manual.length} need a person`)
         + f.dim(only ? `  (only files matching ${only})` : ''));
       for (const e of plan.edits) {

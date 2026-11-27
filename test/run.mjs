@@ -21621,6 +21621,134 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A --reanchor --write between the acceptance and the patch leaves a bare
+// citation the table holds no record of. A patch that then takes the
+// function's name away while the bare name sits on other functions had the
+// patch-day re-anchor place it on a neighbour by the shift, under the
+// spelling that names that one alone - the very text that closes the entry.
+// The entry went GONE ("cited nowhere any more") and the next --accept
+// dropped it: an owed re-read gone by a mechanical rewrite of a sentence
+// nobody re-read. Such a citation is now a person's to place.
+group('drift: a re-anchor never rewrites a citation of a function taken in unread that resolves to another function now - a person is asked, and the entry stays owed');
+if (on) try {
+  const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+  // A body by the function's name, so one that only moved reads SAME.
+  const mk = (fns) => {
+    const functions = fns.map(([findex, nm]) => ({ findex, type: 2, regs: [1], ops: [{ op: 'Int', args: [0, nm.length % 3] }, { op: 'Ret', args: [0] }] }));
+    return { version: 6, strings: [], ints: [3, 7, 11], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map(fns), byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: [] };
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unread-reanchor-elsewhere-'));
+  const src = join(dir, 'x.mjs');
+  const text = () => readFileSync(src, 'utf8').trim();
+  const AT = '2026-11-24T00:00:00.000Z';
+  const acceptOn = (code, known) => {
+    const r = drift.resolveCitations(code, dir, { known });
+    return { at: AT, citations: r.resolved, unreadCitations: drift.unreadRecord(drift.neverRecordedBodies(drift.unreadCitations(r.report), code), [], { at: AT }) };
+  };
+  // As `bench update --reanchor` plans: the open entries on this build, then the plan.
+  const plan = (code, fp) => {
+    const known = fp.citations ?? fp;
+    const open = fp.unreadCitations ? drift.acceptedUnread(fp, drift.resolveCitations(code, dir, { known }).report, code).filter((d) => d.open) : [];
+    return drift.planReanchor(code, dir, { known, unread: new Map(open.map((d) => [d.qualified, d.since])), taken: open });
+  };
+  const seen = (fp, code) => drift.acceptedUnread(fp, drift.resolveCitations(code, dir, { known: fp.citations }).report, code);
+  const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const asked = (p, key, rest) => new RegExp(`^taken in unread by the acceptance of 2026-11-24, and its function x\\.Unit\\.computeDamage ${rest}: this citation lands on ${esc('x.Zed.computeDamage@1002')} - re-read the sentence and write it for the function it is about$`)
+    .test(p.manual.find((m) => m.key === key)?.why ?? '') && !p.edits.some((e) => e.from === key);
+  // Taken in on B2 (computeDamage cited after the acceptance on A), re-anchored
+  // on B3 with no acceptance there, and the patch to B4 takes `to` as the
+  // functions of that name.
+  const chain = (withZed, b4) => {
+    writeFileSync(src, withZed ? '// guarded@100 Zed.computeDamage@105\n' : '// guarded@100\n');
+    const three = (base) => mk([[base, 'x.Unit.guarded'], [base + 1, 'x.Unit.computeDamage'], ...(withZed ? [[base + 5, 'x.Zed.computeDamage']] : [])]);
+    const tableA = drift.resolveCitations(three(100), dir).resolved;
+    drift.applyReanchor(plan(three(900), tableA));
+    writeFileSync(src, `${text()}\n// computeDamage@901\n`);
+    const fp = acceptOn(three(900), tableA);
+    const p3 = plan(three(950), fp);
+    drift.applyReanchor(p3);
+    const B4 = mk([[1000, 'x.Unit.guarded'], ...b4]);
+    return { fp, p3, B4, before: seen(fp, B4), p4: plan(B4, fp) };
+  };
+  try {
+    // The bare name on two functions on B3 and on B4; Unit's removed on B4.
+    const v0 = chain(true, [[1002, 'x.Zed.computeDamage'], [1300, 'x.Other.computeDamage']]);
+    ok('premise: taken in as computeDamage@901; on B3 it is still cited by its name, and the re-anchor there rewrites its number, saying it was taken in unread',
+      JSON.stringify(v0.fp.unreadCitations.map((d) => [d.qualified, d.keys])) === '[["x.Unit.computeDamage",["computeDamage@901"]]]'
+        && v0.p3.edits.some((e) => e.from === 'computeDamage@901' && e.to === 'computeDamage@951' && e.takenUnread?.since === AT) && !v0.p3.manual.length,
+      JSON.stringify(v0.p3));
+    ok('premise: on B4 the bare citation resolves to the neighbour by the shift, and the entry is ELSEWHERE, owed, closed by that neighbour\'s spelling',
+      text() === '// guarded@950 Zed.computeDamage@955\n// computeDamage@951' && v0.before[0]?.state === 'ELSEWHERE' && v0.before[0].open === true
+        && JSON.stringify(v0.before[0].close) === '["Zed.computeDamage@1002"]', `${text()} ${JSON.stringify(v0.before)}`);
+    ok('the patch-day re-anchor never rewrites it: a person is asked, told it was taken in unread, that its function has no such name, and where the citation lands',
+      asked(v0.p4, 'computeDamage@951', 'has no such name on this build') && v0.p4.edits.some((e) => e.from === 'Zed.computeDamage@955' && e.to === 'Zed.computeDamage@1002'),
+      JSON.stringify(v0.p4.manual));
+    drift.applyReanchor(v0.p4);
+    const rep0 = drift.resolveCitations(v0.B4, dir, { known: v0.fp.citations }).report;
+    const after0 = drift.acceptedUnread(v0.fp, rep0, v0.B4);
+    ok('...so after --write the sentence is as it was, the entry is still ELSEWHERE and owed, the next acceptance carries it, and the stale citation holds --accept',
+      text() === '// guarded@1000 Zed.computeDamage@1002\n// computeDamage@951' && after0[0]?.state === 'ELSEWHERE' && after0[0].open === true
+        && JSON.stringify(drift.unreadRecord([], after0).map((d) => [d.qualified, d.keys, d.since])) === `[["x.Unit.computeDamage",["computeDamage@951"],"${AT}"]]`
+        && drift.staleCitations(rep0).some((x) => x.key === 'computeDamage@951') && drift.acceptGate({ report: rep0, neverRecorded: [] }).ok === false,
+      `${text()} ${JSON.stringify(after0)}`);
+    // One function of that name on B3, two on B4.
+    const v2 = chain(false, [[1002, 'x.Zed.computeDamage'], [1300, 'x.Other.computeDamage']]);
+    ok('...and the same where the bare name named one function when it was re-anchored and two after the patch',
+      v2.before[0]?.state === 'ELSEWHERE' && asked(v2.p4, 'computeDamage@951', 'has no such name on this build'), `${JSON.stringify(v2.before)} ${JSON.stringify(v2.p4.manual)}`);
+    drift.applyReanchor(v2.p4);
+    const after2 = seen(v2.fp, v2.B4);
+    ok('...where it is still owed after --write', text() === '// guarded@1000\n// computeDamage@951' && after2[0]?.state === 'ELSEWHERE' && after2[0].open === true, `${text()} ${JSON.stringify(after2)}`);
+    // Unit's keeps its name, far from where the shift puts the bare one.
+    const v5 = chain(true, [[1002, 'x.Zed.computeDamage'], [1400, 'x.Unit.computeDamage']]);
+    ok('...and where its function keeps its name but no citation resolves to it, the person is told where it is',
+      v5.before[0]?.state === 'ELSEWHERE' && asked(v5.p4, 'computeDamage@951', 'is @1400 on this build, and no citation resolves to it'), `${JSON.stringify(v5.before)} ${JSON.stringify(v5.p4.manual)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+// ...and as the command plans and writes it: a copy of the tree whose stored
+// fingerprint is this install's own and lists one function taken in unread
+// whose class no build has, cited in a file of the copy under the name of a
+// function this build has, at a number it does not have.
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const code = readHlb(requireBoot([]));
+  const [fi, q] = [...code.fnNames].find(([n, name]) => n >= 1000 && n <= 999999 && /^[A-Za-z_]\w*(\.[A-Za-z_]\w*){2,}$/.test(name) && name.split('.').pop() !== 'fn') ?? [];
+  const gone = `x.NoSuchClassOnAnyBuild.${String(q).split('.').pop()}`;
+  const key = `${q}@${fi + 1}`;
+  const parent = mkdtempSync(join(tmpdir(), 'bench-update-unread-reanchor-elsewhere-'));
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const file = join(dir, 'src', 'zz-elsewhere-citation.mjs');
+    const sentence = `// The formula was read from ${key} (a sandbox citation).\n`;
+    writeFileSync(file, sentence);
+    const here = buildFingerprint(cdb, { code, srcDir: citationRoots(dir) });
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...here, unreadCitations: [{ qualified: gone, keys: [key], shape: '000000000000', since: String(here.at) }] }, null, 1) + '\n');
+    const update = (...more) => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game, ...more],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+    const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const a = update('--reanchor', '--write', '--only', 'zz-elsewhere-citation');
+    const lines = String(a.stdout).split('\n');
+    const i = lines.findIndex((l) => new RegExp(`^\\s+MOVED\\s+${esc(key)}\\s+src/zz-elsewhere-citation\\.mjs:1\\b`).test(l));
+    ok('premise: a function of this build to cite', fi != null, String(q));
+    ok('bench update --reanchor --write asks a person, saying it was taken in unread, that its function has no such name, and where the citation lands - and writes nothing there',
+      a.status === 0 && i >= 0 && new RegExp(`^\\s+taken in unread by the acceptance of ${esc(String(here.at).slice(0, 10))}, and its function ${esc(gone)} has no such name on this build: this citation lands on ${esc(`${q}@${fi}`)} - re-read the sentence and write it for the function it is about$`).test(lines[i + 1] ?? '')
+        && !lines.some((l) => l.includes(`${key} -> `)) && readFileSync(file, 'utf8') === sentence,
+      `exit ${a.status}: ${lines.filter((l) => l.includes(key) || /taken in unread/.test(l)).join('\n').slice(0, 700)}${String(a.stderr).slice(0, 300)}`);
+    const b = update();
+    const mine = String(b.stdout).split('\n').filter((l) => l.includes(gone));
+    ok('...so the next bench update still names it, owed, and never says it is cited nowhere',
+      b.status === 0 && mine.some((l) => new RegExp(`^\\s+UNREAD\\s+${esc(gone)}: taken into the acceptance of .*\\(${esc(key)}\\) resolves to another function now \\(${esc(q)}\\)`).test(l))
+        && !mine.some((l) => /cited nowhere/.test(l)), `exit ${b.status}: ${mine.join('\n').slice(0, 700)}${String(b.stderr).slice(0, 300)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // Only `bench update` knew of the list. A re-anchor of one of its citations
 // on a body that reads SAME was an edit like any other, and the stamp - all a
 // download carries of the acceptance - said nothing of it, so a released copy
