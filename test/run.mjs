@@ -16249,6 +16249,61 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// Merchants share names - four Guild Merchant placements on build 26790459,
+// one asking 1000 Gold for Sword_Start and another 2000 - so a line of GEAR ON
+// OFFER names its merchant's row as MERCHANTS does, or two offers read the
+// same but for the price. An install made here: this install's data, no
+// bytecode, and one level file placing two Release-gated merchants of one name
+// that sell the same stat-bearing row at different prices.
+group('bench shops names each offer\'s merchant by its row as well as its name, so two placements that share a name read apart');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const tp = eng.cdb.sheets.get('types@props');
+  const names = /^5:(.*)$/.exec(tp?.columns.find((c) => c.name === 'releaseStatus')?.typeStr ?? '')?.[1].split(',') ?? [];
+  const X = eng.cdb.lines('item').find((i) => (i.aptitudes ?? []).length && typeof i.id === 'string')?.id;
+  ok('premise: this data states a Release case and has a stat-bearing row to sell', names.includes('Release') && !!X, `${names.join(',')} ${X}`);
+  if (names.includes('Release') && X) {
+    // The container the level files ship in (src/lib/hbson.mjs), written with
+    // uncached strings and i32 numbers only.
+    const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); return b; };
+    const hbsonOf = (root) => {
+      const str = (s) => { const b = Buffer.from(s, 'utf8'); return Buffer.concat([u32((0x80 << 24) | b.length), b]); };
+      const val = (v) => (v === null ? Buffer.from([0x06]) : typeof v === 'number' ? Buffer.concat([Buffer.from([0x02]), (() => { const b = Buffer.alloc(4); b.writeInt32LE(v); return b; })()])
+        : typeof v === 'string' ? Buffer.concat([Buffer.from([0x0a]), str(v)])
+          : Array.isArray(v) ? Buffer.concat([Buffer.from([0x0d]), u32(v.length), ...v.map(val)])
+            : Buffer.concat([Buffer.from([0x09]), u32(Object.keys(v).length), ...Object.entries(v).flatMap(([k, x]) => [str(k), val(x)])]));
+      return Buffer.concat([Buffer.from('HBSON'), Buffer.from([1]), val(root)]);
+    };
+    const merchant = (id, amount) => ({ type: 'object', name: id, props: { $cdbtype: 'element', id, texts: { name: 'Synthetic merchant' },
+      props: { releaseStatus: names.indexOf('Release'), shop: [{ item: X, cost: [{ kind: 'Gold', amount }] }] } } });
+    const dir = mkdtempSync(join(tmpdir(), 'bench-shops-rows-'));
+    try {
+      const game = join(dir, 'Farever');
+      mkdirSync(game);
+      writeFileSync(join(game, 'Farever.exe'), 'not the game');
+      writeFileSync(join(game, 'hlboot.dat'), 'not the bytecode');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(eng.cdb.raw)]]));
+      writeFileSync(join(game, 'res.levels.pak'), tinyPak([['Level/World/Synthetic.dat/gameplayData/L0_+0_+0.prefab',
+        hbsonOf({ type: 'prefab', children: [merchant('SynthMerchantA', 1000), merchant('SynthMerchantB', 2000)] })]]));
+      const shops = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'shops', '--all', '--game', game],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const lines = String(shops.stdout).split('\n');
+      const at = lines.findIndex((l) => /^GEAR ON OFFER\s+2\b/.test(l));
+      const header = at >= 0 ? lines[at + 1] : '';
+      ok('bench shops --all: exit 0, both offers in GEAR ON OFFER, and a ROW column beside MERCHANT', shops.status === 0 && /\sMERCHANT\s+ROW\s+PRICE\s/.test(header),
+        `exit ${shops.status}: ${header || lines.filter((l) => /GEAR ON OFFER|MERCHANTS/.test(l)).join(' | ')} ${String(shops.stderr).slice(-300)}`);
+      const gearLines = at >= 0 ? lines.slice(at + 2, at + 4) : [];
+      const lineOf = (key, price) => gearLines.find((l) => l.startsWith(`${X} `) && l.includes('Synthetic merchant') && new RegExp(`\\s${key}\\s+${price} Gold\\b`).test(l));
+      ok('...each offer\'s line names its own merchant row, so the 1000 and the 2000 Gold offer of one name read apart',
+        !!lineOf('element:SynthMerchantA', 1000) && !!lineOf('element:SynthMerchantB', 2000), gearLines.join(' | '));
+      ok('...and the row is the one MERCHANTS lists for that merchant', ['A', 'B'].every((k) => lines.some((l) => /^Synthetic merchant\s+element:SynthMerchant/.test(l) && l.includes(`element:SynthMerchant${k} `))),
+        lines.filter((l) => /^Synthetic merchant/.test(l)).join(' | '));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+} catch (e) { crashed(e); }
+
 // --- a SOURCE cell and the copy it prices ------------------------------------------
 // A bought piece is made at its row's level (sources.mjs shopLines, read off
 // ent.Element.getBuyTransaction@7643 - inferred), and a row that also drops is
