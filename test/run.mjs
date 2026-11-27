@@ -27413,8 +27413,9 @@ if (on) try {
 // So a step that may not repeat lays once a press when its event comes in
 // the press, and one on those two events that may lays once a hit
 // (`hitsAPress`). A step on any other event, or on ProjectileHit in a row
-// that throws nothing, plays as often as its event comes in a press, which
-// the row does not say and which may be never: it is listed in `unread`
+// that throws nothing, plays once a press when it may not repeat and as
+// often as its event comes when it may, but only if its event comes in the
+// press at all, which the row does not say: it is listed in `unread`
 // whatever its canRepeat, and the count is NaN, not a guess. A status the
 // caller did not find (undefined or null) is laid by no step: matched as it
 // is, it would take every step that lays no status at all.
