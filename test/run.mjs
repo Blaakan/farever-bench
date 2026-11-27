@@ -14372,8 +14372,8 @@ if (on) try {
 // the same dmgMult as the rider: 1.38 / 1.08 of the bare ratio at this data's
 // 0.08, inside all 9 and inside each of the 20 beams it stood through, where
 // the 20 it stood through none of sit at the rider's alone. The fight does not
-// price that debuff; the Slow entry's own group, two below, holds the entry to
-// saying so.
+// price that debuff; the group 'the Slow entry names Pyroclasm's own debuff on
+// the target' holds the entry to saying so.
 group('a rider that asks for one crowd-control type rides the hit that lands that type: Pyroclasm on Blazing Beam\'s Blast');
 if (on) try {
   const eng = createEngine({ quiet: true });
@@ -14657,10 +14657,11 @@ if (on) try {
 // after that hit's damage), whose onReceiveDamageEval adds its var1 to the
 // dmgMult of every Magic hit its wearer takes - the sum Pyroclasm's rider adds
 // to. The capture's Blasts landed under it sit at 1.38 / 1.08 of the bare
-// ratio, not at the rider's (the group above). Whether the fight prices it is
-// asked of the fight - the var moved, the number read again - and the Slow
-// entry is held to say what the fight does with it, so the sentence goes when
-// a reader takes the line.
+// ratio, not at the rider's (the group 'a rider that asks for one
+// crowd-control type rides the hit that lands that type'). Whether the fight
+// prices it is asked of the fight - the var moved, the number read again -
+// and the Slow entry is held to say what the fight does with it, so the
+// sentence goes when a reader takes the line.
 group('the Slow entry names Pyroclasm\'s own debuff on the target, and says whether the fight prices it as the fight does');
 if (on) try {
   const eng = createEngine({ quiet: true });
