@@ -23002,6 +23002,43 @@ if (on) try {
     && !drift.owedItems(log, read).items.some((x) => x.unchecked));
 } catch (e) { crashed(e); }
 
+// --- drift: what OWED says of an item on an unreadable bytecode that moved too ---
+// OWED said of every item with a bytecode premise that what it was raised on
+// is "unchecked, not moved" - and a server-only rule stands on the boot too,
+// judged as a file's hash: on a new boot it reads moved, and the same report
+// listed it among the moved a few lines above. A custody acceptance read on
+// the HLB v7 install said both of 35 server-only rules.
+group('drift: OWED says what an item standing on an unreadable bytecode was raised on did not move only where nothing else it stands on moved - one whose boot moved is said to be moved, its bytecode premises unchecked');
+if (on) try {
+  const fp = {
+    at: '2026-12-01T00:00:00.000Z', cdbSha: 'c', bootSha: 'b', core: { skill: { S: 'c1' } }, scripts: { S: 's1' }, code: { classes: { 'ent.Foo': '3:abc', 'ent.Bar': '2:abc' } },
+    citations: { 'applyDamage@4914': { findex: 4914, qualified: 'ent.Unit.applyDamage', ops: 3, shape: 'x', stub: { thrown: '!isServer' } } },
+  };
+  const report = [{ name: 'applyDamage', cached: 4914, state: 'STUB', qualified: 'ent.Unit.applyDamage', stub: { thrown: '!isServer' }, at: ['src/damage.mjs:18'] }];
+  const log = { acceptances: [], items: {}, rereads: [] };
+  drift.recordAcceptance(log, { report, fp, at: fp.at, build: { cdbSha: 'c', bootSha: 'b' }, work: [
+    { kind: 'code-class-changed', id: 'ent.Foo', needs: 'model', why: 'methods moved' },
+    { kind: 'code-class-changed', id: 'ent.Bar', needs: 'model', why: 'methods moved' },
+  ] });
+  drift.settleItem(log, 'code-class-changed:ent.Bar', { note: 'read: nothing the model reads', fp });
+  // Read on an install whose bytecode cannot be read, on another boot.
+  const { citations, code, ...unread } = fp;
+  const newBoot = { ...unread, bootSha: 'b2' };
+  const items = drift.owedItems(log, newBoot).items;
+  const line = drift.premiseUncheckedLine(items, 'unsupported HLB version 7') ?? '';
+  ok('the server-only rule whose boot moved is moved there, its bytecode premise unchecked - and OWED says so of it, never that it did not move',
+    items.find((x) => x.key === 'server-only:ent.Unit.applyDamage').state === 'moved' && /^2 of them stand on the bytecode, which cannot be read on this install \(unsupported HLB version 7\): /.test(line)
+      && /for 1, what it was raised on is unchecked, not moved \(code-class-changed 1\)/.test(line)
+      && /1 stands on what has moved as well \(build\.bootSha\) - counted with the moved, its bytecode premises unchecked \(server-only 1\)/.test(line)
+      && !/not moved \([^)]*server-only/.test(line), line);
+  ok('...a settled item is not counted among them, and on the boot they were raised on nothing is said to have moved',
+    !/ent\.Bar|code-class-changed 2/.test(line) && /^2 of them .*: what they were raised on is unchecked, not moved \(code-class-changed 1, server-only 1\) - none of them is settled or voided/.test(drift.premiseUncheckedLine(drift.owedItems(log, unread).items) ?? '')
+      && drift.premiseUncheckedLine(drift.owedItems(log, fp).items) === null, drift.premiseUncheckedLine(drift.owedItems(log, unread).items));
+  const refusal = (fn) => { try { fn(); return null; } catch (x) { return x.message; } };
+  const r = refusal(() => drift.settleItem(log, 'server-only:ent.Unit.applyDamage', { note: 'a reference session', fp: newBoot }));
+  ok('...and a --settle of the moved one is refused for what moved, not for what cannot be told', /has moved since \(build\.bootSha\)/.test(r ?? '') && !/cannot be told/.test(r ?? ''), r);
+} catch (e) { crashed(e); }
+
 // --- drift: an acceptance's three files are written as one, the ledger first ----
 // --accept wrote model/fingerprint.json first and the ledger after it: a
 // worklog.json another program held (EPERM on Windows), a full disk, left the

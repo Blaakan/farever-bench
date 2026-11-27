@@ -78,7 +78,7 @@ import {
   installIdentity, readUnderMarks, installLines, acceptedLines, steamRecordOf, levelsShaOf,
   describeSteamRecord, acceptedSteamRecord,
   loadWorklog, saveWorklog, worklogPath, changedBodies, rereadOf, findChangedBodies, rereadRefusal, recordReread, buildOf,
-  recordAcceptance, owedItems, owedCounts, settleItem, voidItem, requiredStd, captureBlocked, acceptedRowsArchive, premiseUnknownLine, writeAcceptance,
+  recordAcceptance, owedItems, owedCounts, settleItem, voidItem, requiredStd, captureBlocked, acceptedRowsArchive, premiseUnknownLine, premiseUncheckedLine, writeAcceptance,
   rereadListing, reviewRereads,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
@@ -4097,13 +4097,10 @@ const commands = {
         if (moved.length > 12) console.log(f.dim(`    ...and ${moved.length - 12} more (all in --json)`));
       }
       // Standing on the bytecode, which this install's cannot be read: not
-      // known to have moved (premiseUnchecked).
-      const unchecked = owed.items.filter((x) => x.unchecked?.length);
-      if (unchecked.length) {
-        const kinds = new Map();
-        for (const x of unchecked) kinds.set(x.kind, (kinds.get(x.kind) ?? 0) + 1);
-        console.log(f.warn(`  ${unchecked.length} of them stand on the bytecode, which cannot be read on this install${codeError ? ` (${codeError})` : ''}: what they were raised on is unchecked, not moved (${[...kinds].map(([k, n]) => `${k} ${n}`).join(', ')}) - none of them is settled or voided until the reader parses this build`));
-      }
+      // known to have moved, unless something else they stand on did
+      // (premiseUncheckedLine).
+      const unchecked = premiseUncheckedLine(owed.items, codeError);
+      if (unchecked) console.log(f.warn(`  ${unchecked}`));
       // Voided as needing nothing: not owed, and listed for the owner's
       // review, by the note that voided them.
       const voided = owed.items.filter((x) => x.state === 'voided');

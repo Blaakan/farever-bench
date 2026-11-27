@@ -4333,7 +4333,32 @@ export function premiseMoved(entry, fp) {
   const unchecked = new Set(premiseUnchecked(entry, fp).map((p) => JSON.stringify(p)));
   return (entry?.premise ?? []).filter((p) => !unchecked.has(JSON.stringify(p.at)) && premiseAt(p.at, fp) !== p.hash).map((p) => p.at);
 }
-// An item standing on what the fingerprint cannot judge is refused a record.
+// What OWED says of the items still owed that stand on a bytecode this
+// install cannot read (owedItems' `unchecked`), or null when none does. Only
+// of one whose every other premise holds is it said that what it was raised
+// on is unchecked, not moved; one that stands as well on something that did
+// move (a server-only rule's boot, a row) is moved - counted with the moved -
+// and only its bytecode premises are unchecked. Neither is settled or voided
+// until the reader parses the build.
+export function premiseUncheckedLine(items, codeError = null) {
+  const on = (items ?? []).filter((x) => x?.unchecked?.length && (x.state === 'open' || x.state === 'moved'));
+  if (!on.length) return null;
+  const kinds = (xs) => {
+    const m = new Map();
+    for (const x of xs) m.set(x.kind, (m.get(x.kind) ?? 0) + 1);
+    return [...m].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ');
+  };
+  const still = on.filter((x) => x.state !== 'moved'), moved = on.filter((x) => x.state === 'moved');
+  const paths = [...new Set(moved.flatMap((x) => (x.moved ?? []).map((p) => p.join('.'))))];
+  const parts = [
+    still.length ? `${moved.length ? `for ${still.length}, ` : ''}what ${still.length === 1 ? 'it was' : 'they were'} raised on is unchecked, not moved (${kinds(still)})` : null,
+    moved.length ? `${moved.length} ${moved.length === 1 ? 'stands' : 'stand'} on what has moved as well (${paths.slice(0, 4).join(', ')}${paths.length > 4 ? ', ...' : ''}) - counted with the moved, ${moved.length === 1 ? 'its' : 'their'} bytecode premises unchecked (${kinds(moved)})` : null,
+  ].filter(Boolean);
+  return `${on.length} of them stand on the bytecode, which cannot be read on this install${codeError ? ` (${codeError})` : ''}: ${parts.join('; ')} - none of them is settled or voided until the reader parses this build`;
+}
+
+// An item standing on what the fingerprint cannot judge is refused a record
+// (after what it can judge: an item whose boot moved is refused for that).
 const uncheckedRefusal = (key, entry, fp) => {
   const u = premiseUnchecked(entry, fp);
   return u.length ? `${key}: it stands on the bytecode (${u.map((p) => p.join('.')).join(', ')}), and this install's cannot be read - whether what it was raised on moved cannot be told, so nothing is recorded of it until the reader parses this build` : null;
@@ -4765,10 +4790,10 @@ export function voidItem(log, key, { note, fp, build = null, at = new Date().toI
   if (e.settled) throw new Error(`${key}: settled already, ${String(e.settled.at).slice(0, 10)} (${e.settled.note})`);
   if (e.voided) throw new Error(`${key}: voided already, ${String(e.voided.at).slice(0, 10)} (${e.voided.note})`);
   if (e.kind === 'server-only') throw new Error(`${key}: a server-only rule is owed by what the client lacks, not by the routing - it is settled only on evidence that judges it, never voided`);
-  const unreadable = uncheckedRefusal(key, e, fp);
-  if (unreadable) throw new Error(unreadable);
   const moved = premiseMoved(e, fp);
   if (moved.length) throw new Error(`${key}: what it was raised on has moved since (${moved.map((p) => p.join('.')).join(', ')}) - the next --accept carries it onto the rows as they are then; void it there`);
+  const unreadable = uncheckedRefusal(key, e, fp);
+  if (unreadable) throw new Error(unreadable);
   if (!note || !String(note).trim()) throw new Error(`${key}: a void is recorded with a note - why the item needs nothing`);
   e.voided = { at, note: String(note).trim(), build };
   return e.voided;
@@ -4805,10 +4830,10 @@ export function settleItem(log, key, { note, evidence = null, fp, build = null, 
   }
   if (e.settled) throw new Error(`${key}: settled already, ${String(e.settled.at).slice(0, 10)} (${e.settled.note})`);
   if (e.voided) throw new Error(`${key}: voided ${String(e.voided.at).slice(0, 10)} as needing nothing (${e.voided.note}) - it is owed nothing to settle`);
-  const unreadable = uncheckedRefusal(key, e, fp);
-  if (unreadable) throw new Error(unreadable);
   const moved = premiseMoved(e, fp);
   if (moved.length) throw new Error(`${key}: what it was raised on has moved since (${moved.map((p) => p.join('.')).join(', ')}) - a check made now is of rows it was not raised on; the drift lists the change, and the next --accept carries it onto the rows as they are then, with its need kept`);
+  const unreadable = uncheckedRefusal(key, e, fp);
+  if (unreadable) throw new Error(unreadable);
   if (!note || !String(note).trim()) throw new Error(`${key}: a settlement is recorded with a note - what was checked, and the verdict`);
   const settled = { at, note: String(note).trim(), build };
   // The client's branch as readClientLog read it - and, where the log wrote
