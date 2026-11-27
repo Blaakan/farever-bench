@@ -71,7 +71,7 @@ import {
   acceptedBuild, acceptedStampPath, loadAcceptedStamp, syncAcceptedStamp,
   acceptedRowsPath, saveAcceptedRows, loadAcceptedRows,
   deferredCitations, rowLines, fingerprintAgainst,
-  installLevels,
+  levelsOfRecord,
 } from '../src/drift.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
@@ -3745,9 +3745,10 @@ const commands = {
       // fingerprint: it can say whether the game moved, and nothing more.
       const stamp = loadAcceptedStamp(repoRoot);
       if (stamp) {
-        // (The level files too, which this command can afford to read - and
-        // when they cannot be read, it asked all the same and says so.)
-        const levelsHere = installLevels(cdb);
+        // (The level files too, as this command read them for its
+        // fingerprint - and when they could not be read, it asked all the
+        // same and says so.)
+        const levelsHere = levelsOfRecord(current.prefabs);
         const acc = acceptedBuild(repoRoot, cdb.meta, levelsHere.sha, { levelsUnread: levelsHere.why });
         const parts = acceptedDiffers(acc);
         console.log(`This copy carries no model/fingerprint.json - a download ships the accepted build's hashes only (${acceptedStampPath(repoRoot)}).`);

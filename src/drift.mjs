@@ -3446,12 +3446,19 @@ export function installLevelsSha(cdb) {
 // (no install folder, no sheets: prefabRecord null).
 export function installLevels(cdb) {
   try {
-    const rec = prefabRecord(cdb);
-    if (!rec) return { sha: null, why: null };
-    return rec.read ? { sha: levelsShaOf(rec), why: null } : { sha: null, why: rec.why ?? 'no reason given' };
+    return levelsOfRecord(prefabRecord(cdb));
   } catch (e) {
     return { sha: null, why: e?.message ?? String(e) };
   }
+}
+
+// ...the same of a record already read (a fingerprint's `prefabs`, which
+// buildFingerprint takes from prefabRecord): `bench update` reads the
+// install's level files once, for its fingerprint, and says what it found
+// there from that record - never from a second read.
+export function levelsOfRecord(rec) {
+  if (!rec) return { sha: null, why: null };
+  return rec.read ? { sha: levelsShaOf(rec), why: null } : { sha: null, why: rec.why ?? 'no reason given' };
 }
 
 // What the stamp says of a fingerprint: the date, the two hashes and, where
@@ -3503,7 +3510,8 @@ export function loadAcceptedStamp(repoRoot) {
 // the caller that asked can say a patch to them alone cannot be told, and why
 // (`levelsUncompared`: 'unrecorded' or 'recipe'). So it is when the caller
 // asked and this install's could not be read (`levelsUnread`: why, as
-// installLevels gives it): 'unread', and the reason travels with it. And what
+// installLevels or levelsOfRecord gives it): 'unread', and the reason travels
+// with it. And what
 // the acceptance left owed, as the stamp counts it (`owed`, null for nothing:
 // stampOf).
 export function acceptedBuild(repoRoot, meta, levelsSha = null, { levelsUnread = null } = {}) {

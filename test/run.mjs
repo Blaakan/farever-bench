@@ -23918,6 +23918,10 @@ if (on) try {
       /^[0-9a-f]{64}$/.test(read.sha ?? '') && read.why === null && drift.installLevelsSha(cdb) === read.sha, JSON.stringify(read));
     ok('level files that cannot be read give no hash, and why - and a copy with no install folder gives neither',
       unreadable.sha === null && /carries no level files/.test(unreadable.why ?? '') && JSON.stringify(drift.installLevels({ meta: {}, sheets: new Map() })) === '{"sha":null,"why":null}', JSON.stringify(unreadable));
+    // bench update says it from the record its fingerprint already holds.
+    ok('...and the record a fingerprint holds says the same, read or not, with no second read',
+      JSON.stringify(drift.levelsOfRecord?.(here.prefabs)) === JSON.stringify(read) && JSON.stringify(drift.levelsOfRecord({ read: false, why: 'w' })) === '{"sha":null,"why":"w"}'
+        && JSON.stringify(drift.levelsOfRecord(null)) === '{"sha":null,"why":null}', JSON.stringify(drift.levelsOfRecord?.(here.prefabs)));
     const box = (name, fp, sha, opts) => { const d = join(parent, name); drift.syncAcceptedStamp(d, fp); return acceptedBuild(d, cdb.meta, sha, opts); };
     const acc = box('same', here, null, { levelsUnread: 'res.levels.pak could not be opened' });
     ok('asked and unreadable, against a stamp that holds them: levelsSame null, said to be unread with the reason, and the build not said to differ',
