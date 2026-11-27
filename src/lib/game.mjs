@@ -71,8 +71,8 @@ function fromArgv(argv) {
 
 // Where Steam itself says it is. The 32-bit view is where the installer
 // writes it; the per-user key is the one that survives a reinstall onto
-// another drive.
-function steamRoots() {
+// another drive. (Exported in farever-bench only, for src/lib/steam.mjs.)
+export function steamRoots() {
   const roots = [];
 
   // Through PowerShell rather than reg.exe. `reg query` writes in the

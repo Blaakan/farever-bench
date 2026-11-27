@@ -15,6 +15,8 @@
 //   node test/run.mjs --only "<regex>"   the groups whose title matches (case-
 //                                        insensitive); the shared setup still runs
 //   node test/run.mjs --list             the group titles, nothing run
+//   node test/run.mjs --failures <f>     the failures written to <f> as JSON as
+//                                        well, for tools/suite-diff.mjs
 //
 // THE SHAPE. A group is `group('title');` followed by one or more blocks, and a
 // block is written
@@ -105,6 +107,7 @@ process.env.FAREVER_BENCH_UPLOAD_LINK = 'none';
 
 let pass = 0;
 const failures = [];
+const failureRows = [];     // the same failures as {group, name, detail}, for --failures
 
 // --- which groups run, and what a throw costs --------------------------------
 const ARGV = process.argv.slice(2);
@@ -125,13 +128,48 @@ const ONLY = (() => {
   process.exit(2);
 })();
 {
-  const known = new Set(['--list', '--only']);
-  const stray = ARGV.filter((a, i) => !known.has(a) && ARGV[i - 1] !== '--only');
+  const known = new Set(['--list', '--only', '--failures']);
+  const stray = ARGV.filter((a, i) => !known.has(a) && ARGV[i - 1] !== '--only' && ARGV[i - 1] !== '--failures');
   if (stray.length) {
-    console.error(`test/run.mjs: unknown argument ${stray.join(' ')} - the suite takes --only "<regex>" and --list`);
+    console.error(`test/run.mjs: unknown argument ${stray.join(' ')} - the suite takes --only "<regex>", --list and --failures <file.json>`);
     process.exit(2);
   }
 }
+// --failures <file.json>: the failure list written as JSON too, [{group, name,
+// detail}] - every ok() that failed and every failure of a group (a crash, a
+// group that asserted nothing, a death outside a block) - for
+// tools/suite-diff.mjs. What the run prints is the same with it and without.
+// A list an earlier run left there is removed first, so a run killed before
+// its summary leaves no list that could be read as its own - and only such a
+// list: any other file at that path is refused, and kept.
+const FAILURES_OUT = (() => {
+  const i = ARGV.indexOf('--failures');
+  if (i < 0) return null;
+  const p = ARGV[i + 1];
+  if (ARGV.indexOf('--failures', i + 1) >= 0 || !p || p.startsWith('--')) {
+    console.error(`test/run.mjs: --failures is given once, with the file to write the failures to as JSON - got ${JSON.stringify(p ?? null)}`);
+    process.exit(2);
+  }
+  try {
+    if (!existsSync(join(p, '..'))) throw new Error('its folder does not exist');
+    if (existsSync(p)) {
+      let list = null;
+      try {
+        list = JSON.parse(readFileSync(p, 'utf8'));
+      } catch {
+        list = null;
+      }
+      if (!Array.isArray(list) || !list.every((x) => x && typeof x.group === 'string' && typeof x.name === 'string')) {
+        throw new Error('a file is there and it is not a failure list this suite wrote - name another file');
+      }
+    }
+    rmSync(p, { force: true });
+  } catch (e) {
+    console.error(`test/run.mjs: --failures ${p}: ${e.message}`);
+    process.exit(2);
+  }
+  return p;
+})();
 // This module's own name as a stack frame spells it, taken from a frame rather
 // than from import.meta.url so that a copy of the file still finds its lines.
 const SELF = /(?:\()?(\S+?):\d+:\d+\)?\s*$/.exec(String(new Error().stack).split('\n')[1] ?? '')?.[1] ?? '';
@@ -147,6 +185,17 @@ let running = null;
 function ok(name, cond, detail = '') {
   if (cond) { pass++; return; }
   failures.push(`[${current}] ${name}${detail ? ` - ${detail}` : ''}`);
+  failureRows.push({ group: current, name: `${name}`, detail: detail ? `${detail}` : '' });
+}
+// --failures: the list as JSON, written once as the run ends.
+function writeFailures(...extra) {
+  if (!FAILURES_OUT) return;
+  try {
+    writeFileSync(FAILURES_OUT, `${JSON.stringify([...failureRows, ...extra], null, 2)}\n`);
+  } catch (e) {
+    process.stderr.write(`test/run.mjs: --failures ${FAILURES_OUT} could not be written: ${e.message}\n`);
+    process.exitCode = 2;
+  }
 }
 function near(name, got, want, tol = 1e-6) {
   const d = Math.abs(got - want);
@@ -174,6 +223,7 @@ function ownLine(stack) {
 function closeGroup() {
   if (running && pass + failures.length === running.counted) {
     failures.push(`[${running.title}] the group ran and asserted nothing`);
+    failureRows.push({ group: running.title, name: 'the group ran and asserted nothing', detail: '' });
   }
   running = null;
 }
@@ -204,6 +254,7 @@ function crashLine(e) {
 function crashed(e) {
   const what = crashLine(e);
   failures.push(`[${current}] ${what}`);
+  failureRows.push({ group: current, name: what, detail: '' });
   process.stdout.write(`  ${what}\n`);
 }
 // A throw OUTSIDE a block - the shared setup, a helper at the top level - still
@@ -227,6 +278,7 @@ process.on('uncaughtException', (e) => {
     console.log('\nFAILURES');
     for (const f of failures) console.log('  - ' + f);
   }
+  writeFailures({ group: '(run)', name: 'the run DIED outside a block', detail: `${diedIn(e)} - ${String(e?.stack ?? e).split('\n')[0]}` });
   process.exit(1);
 });
 
@@ -439,6 +491,298 @@ if (on) await (async () => { try {
   ok('a rejection nobody awaited is reported at the line that made it, not at the end of its block', at > 0 && died.includes(`at line ${at}, in "${DRILL}"`),
     `${died} (the statement is line ${at})`);
 } catch (e) { crashed(e); } })();
+
+// --- the failures as data --------------------------------------------------------
+// On a new build the suite is run twice on the same install - the tree as it
+// was, and the tree with the change - and the two failure lists are diffed by
+// tools/suite-diff.mjs. --failures <file> writes the list as JSON for that,
+// and must not move a byte of what the run prints: the text output is what
+// every earlier run was kept as.
+group('the suite: --failures writes the failure list as JSON too, and what the run prints does not change by a byte');
+if (on) try {
+  const self = fileURLToPath(import.meta.url);
+  const DRILL = 'the suite: a fault drill for the run itself';
+  const dir = mkdtempSync(join(tmpdir(), 'bench-failures-'));
+  const out = join(dir, 'failures.json');
+  const run = (drill, extra = []) => spawnSync(process.execPath, [self, '--only', `^${DRILL}$`, ...extra], { encoding: 'utf8', env: { ...process.env, SUITE_DRILL: drill } });
+  const listed = () => (existsSync(out) ? readFileSync(out, 'utf8') : null);
+  try {
+    const greenText = run('');
+    const green = run('', ['--failures', out]);
+    ok('a green run prints the same and exits the same with --failures, and its list is empty', greenText.status === 0 && green.status === 0
+      && green.stdout === greenText.stdout && JSON.stringify(JSON.parse(listed() ?? 'null')) === '[]', `${green.status}: ${listed()}`);
+    // A failed ok(): the drill with an unknown fault fails 'no drill was asked
+    // for', its detail the fault's name - here one holding " - ".
+    const failedText = run('one - two');
+    const failed = run('one - two', ['--failures', out]);
+    ok('a failed assertion: the same text and exit, and the list names its group, its name and its detail apart', failed.status === 1 && failedText.status === 1
+      && failed.stdout === failedText.stdout && failed.stdout.includes(`  - [${DRILL}] no drill was asked for - one - two`)
+      && listed() === `${JSON.stringify([{ group: DRILL, name: 'no drill was asked for', detail: 'one - two' }], null, 2)}\n`, listed());
+    const silentText = run('silent');
+    const silent = run('silent', ['--failures', out]);
+    ok('a group that asserted nothing is listed as its group\'s failure', silent.status === 1 && silent.stdout === silentText.stdout
+      && JSON.stringify(JSON.parse(listed())) === JSON.stringify([{ group: DRILL, name: 'the group ran and asserted nothing', detail: '' }]), listed());
+    const diedText = run('timer');
+    const died = run('timer', ['--failures', out]);
+    const dead = JSON.parse(listed() ?? 'null');
+    ok('a run that DIED outside a block: the same text and exit, and the death is listed with where it happened', died.status === 1 && died.stdout === diedText.stdout
+      && dead?.length === 1 && dead[0].group === '(run)' && dead[0].name === 'the run DIED outside a block'
+      && dead[0].detail.includes(`in "${DRILL}"`) && /drill: a timer/.test(dead[0].detail), JSON.stringify(dead));
+    // A list an earlier run left is gone before this run starts, so a run
+    // that ends before its summary leaves no list to be read as its own.
+    writeFileSync(out, `${JSON.stringify([{ group: 'an earlier run', name: 'its list', detail: '' }])}\n`);
+    const none = spawnSync(process.execPath, [self, '--only', 'zz no title reads like this zz', '--failures', out], { encoding: 'utf8' });
+    ok('an earlier run\'s list is removed as the run starts, and a run that never reaches its summary writes none', none.status === 2 && !existsSync(out),
+      `${none.status}: ${none.stderr}`);
+    const bare = spawnSync(process.execPath, [self, '--failures'], { encoding: 'utf8' });
+    const twice = spawnSync(process.execPath, [self, '--failures', out, '--failures', out], { encoding: 'utf8' });
+    const nowhere = spawnSync(process.execPath, [self, '--only', `^${DRILL}$`, '--failures', join(dir, 'no', 'such', 'folder', 'f.json')], { encoding: 'utf8' });
+    ok('--failures with no file, given twice, or into a folder that does not exist is refused before anything runs',
+      [bare, twice, nowhere].every((r) => r.status === 2 && /--failures/.test(r.stderr) && !/passed/.test(r.stdout)),
+      [bare, twice, nowhere].map((r) => `${r.status}: ${r.stderr.trim()}`).join(' | '));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --failures removes the list an earlier run left there - and nothing else:
+// a path mistyped onto a README, a capture or a custody record is refused,
+// and the file kept.
+group('the suite: --failures removes only a failure list the suite wrote - any other file at its path is refused and kept');
+if (on) try {
+  const self = fileURLToPath(import.meta.url);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-failures-kept-'));
+  const run = (path) => spawnSync(process.execPath, [self, '--only', 'zz no title reads like this zz', '--failures', path], { encoding: 'utf8' });
+  try {
+    const kept = [
+      ['notes.txt', 'a plain text file somebody keeps\n'],
+      ['README.md', '# A title\n\nNot a failure list.\n'],
+      ['object.json', '{"group": "g", "name": "n"}\n'],
+      ['rows.json', '[{"group": "g"}]\n'],
+      ['empty.json', ''],
+    ].map(([name, text]) => {
+      writeFileSync(join(dir, name), text);
+      const r = run(join(dir, name));
+      return { name, r, same: existsSync(join(dir, name)) && readFileSync(join(dir, name), 'utf8') === text };
+    });
+    ok('a file at the --failures path that is no failure list is refused with exit 2 before anything runs, and kept byte for byte',
+      kept.every((k) => k.r.status === 2 && /not a failure list this suite wrote - name another file/.test(k.r.stderr) && !/passed/.test(k.r.stdout) && k.same),
+      kept.map((k) => `${k.name}: ${k.r.status} ${k.r.stderr.trim()} kept=${k.same}`).join(' | '));
+    mkdirSync(join(dir, 'a-folder'));
+    const folder = run(join(dir, 'a-folder'));
+    ok('...and so is a folder', folder.status === 2 && /--failures/.test(folder.stderr) && existsSync(join(dir, 'a-folder')), `${folder.status}: ${folder.stderr}`);
+    writeFileSync(join(dir, 'none.json'), '[]\n');
+    writeFileSync(join(dir, 'some.json'), `${JSON.stringify([{ group: 'g', name: 'n', detail: 'd' }], null, 2)}\n`);
+    const none = run(join(dir, 'none.json'));
+    const some = run(join(dir, 'some.json'));
+    ok('a list an earlier run wrote, empty or not, is still removed as the run starts', none.status === 2 && some.status === 2
+      && !existsSync(join(dir, 'none.json')) && !existsSync(join(dir, 'some.json')), `${none.stderr} | ${some.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// tools/suite-diff.mjs reads a --failures list or a run's text, and sorts
+// the failures of two runs on one install into both, new and fixed.
+group('tools/suite-diff.mjs: a failure in both runs is moved data, one only after is new - explained when a --ref run fails it too - and one only before is fixed');
+if (on) try {
+  const tool = fileURLToPath(new URL('../tools/suite-diff.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-suite-diff-'));
+  const file = (name, text) => { writeFileSync(join(dir, name), text); return join(dir, name); };
+  const diff = (...args) => spawnSync(process.execPath, [tool, ...args], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+  const section = (stdout, head) => {
+    const lines = stdout.split(/\r?\n/);
+    const at = lines.findIndex((l) => l.startsWith(head));
+    const end = lines.findIndex((l, i) => i > at && l === '');
+    return at < 0 ? null : lines.slice(at + 1, end < 0 ? undefined : end);
+  };
+  try {
+    const CAP = 'capture: a combat log\'s initial[] stands when a window opens on it';
+    const before = file('before.txt', ['', 'budget curve', '', CAP, '', '5 passed, 3 failed', '', 'FAILURES',
+      '  - [budget curve] level 1 returns start - got 31, want 30',
+      `  - [${CAP}] a name - with a dash`,
+      '  - [budget curve] CRASH at line 12: TypeError: x is not a function (raised at file:///a/b.mjs:1:2)', ''].join('\n'));
+    const after = file('after.txt', ['', 'budget curve', '', CAP, '', 'rating -> percent', '', '7 passed, 4 failed', '', 'FAILURES',
+      '  - [budget curve] level 1 returns start - got 32, want 30',
+      '  - [budget curve] CRASH at line 15: TypeError: x is not a function (raised at file:///a/b.mjs:9:9)',
+      '  - [rating -> percent] a new one - its detail',
+      '  - [rating -> percent] another new one - a detail that runs', 'over two lines', ''].join('\n'));
+    const ref = file('ref.txt', ['1 passed, 1 failed', '', 'FAILURES', '  - [rating -> percent] a new one - other numbers', ''].join('\n'));
+    const r = diff(before, after, '--ref', ref, '--json', join(dir, 'diff.json'));
+    const j = existsSync(join(dir, 'diff.json')) ? JSON.parse(readFileSync(join(dir, 'diff.json'), 'utf8')) : null;
+    ok('failing in both: the same test whatever its numbers, and a CRASH whatever its line', JSON.stringify(section(r.stdout, 'FAILING IN BOTH')?.filter((l) => /^ {2}\[/.test(l)))
+      === JSON.stringify(['  [budget curve] level 1 returns start', '  [budget curve] CRASH at line 15: TypeError: x is not a function (raised at file:///a/b.mjs:9:9)']), r.stdout);
+    ok('new: the one a --ref run fails too is explained, the other UNEXPLAINED, and the exit says so', r.status === 1
+      && /^ {2}explained {4}\[rating -> percent\] a new one - its detail$/m.test(r.stdout) && /^ {2}UNEXPLAINED {2}\[rating -> percent\] another new one - a detail that runs \| over two lines$/m.test(r.stdout)
+      && /fails in .*ref\.txt too/.test(r.stdout) && /1 new failure is UNEXPLAINED\./.test(r.stdout), `${r.status}: ${r.stdout}`);
+    ok('fixed: the one only before - its group found though the title holds "[]"', JSON.stringify(section(r.stdout, 'FIXED')) === JSON.stringify([`  [${CAP}] a name`]), r.stdout);
+    ok('the counts of every run, and the note that a text output is split at its first " - "', /before .*before\.txt {2}text: 5 passed, 3 failed/.test(r.stdout)
+      && /after .*after\.txt {2}text: 7 passed, 4 failed/.test(r.stdout) && /ref .*ref\.txt {2}text: 1 passed, 1 failed/.test(r.stdout)
+      && /a text output is split at its first " - "/.test(r.stdout), r.stdout);
+    ok('--json holds the same sorting', j?.both.length === 2 && j.new.length === 2 && j.fixed.length === 1 && j.unexplained === 1
+      && j.new.find((n) => n.name === 'a new one')?.explainedBy.length === 1 && j.textSplit === true, JSON.stringify(j));
+    const ref2 = file('ref2.txt', ['1 passed, 1 failed', '', 'FAILURES', '  - [rating -> percent] another new one - elsewhere', ''].join('\n'));
+    const r2 = diff(before, after, '--ref', ref, '--ref', ref2);
+    ok('every new failure explained by one --ref or another: exit 0', r2.status === 0 && /No new failure is unexplained \(2 new/.test(r2.stdout), `${r2.status}: ${r2.stdout}`);
+
+    // JSON (test/run.mjs --failures) against JSON: names are exact.
+    const ja = file('a.json', JSON.stringify([{ group: 'g', name: 'a - b', detail: 'd1' }]));
+    const jb = file('b.json', JSON.stringify([{ group: 'g', name: 'a - c', detail: 'd2' }]));
+    const jj = diff(ja, jb);
+    ok('two JSON lists: a name holding " - " is the whole name, so a - b and a - c are two tests', jj.status === 1 && /UNEXPLAINED {2}\[g\] a - c - d2/.test(jj.stdout)
+      && JSON.stringify(section(jj.stdout, 'FIXED')) === JSON.stringify(['  [g] a - b']) && !/is split at its first/.test(jj.stdout)
+      && /json: 1 failed \(a --failures file holds no pass count\)/.test(jj.stdout), jj.stdout);
+    // ...and a JSON list against a text one is keyed the way the text is split.
+    const jt = file('b.txt', ['3 passed, 1 failed', '', 'FAILURES', '  - [g] a - b - d3', ''].join('\n'));
+    const mixed = diff(ja, jt);
+    ok('a JSON list against a text output: both keyed by the text\'s split, so the same test still matches', mixed.status === 0
+      && JSON.stringify(section(mixed.stdout, 'FAILING IN BOTH')?.filter((l) => /^ {2}\[/.test(l))) === JSON.stringify(['  [g] a']), mixed.stdout);
+
+    // A run that died, and one with no summary at all.
+    const died = file('died.txt', ['1 passed, 0 failed - and the run DIED outside a block, at line 9, in "budget curve":', 'Error: x', '    at f (file:///a.mjs:1:1)', ''].join('\n'));
+    const cut = file('cut.txt', ['budget curve', '  CRASH at line 3: boom', ''].join('\n'));
+    const rd = diff(before, died);
+    const rc = diff(before, cut);
+    ok('an after run that DIED, or that never printed its summary, is an unexplained new failure', rd.status === 1 && /UNEXPLAINED {2}\[\(run\)\] the run DIED outside a block/.test(rd.stdout)
+      && rc.status === 1 && /UNEXPLAINED {2}\[\(run\)\] the run did not finish/.test(rc.stdout) && /no summary line - the run did not finish/.test(rc.stdout), `${rd.stdout}\n${rc.stdout}`);
+    const one = diff(before);
+    const missing = diff(before, join(dir, 'no-such-run.txt'));
+    const notList = diff(before, file('obj.json', '[{"x": 1}]'));
+    ok('one run, an unreadable one, or JSON that is no failure list: refused with exit 2', [one, missing, notList].every((x) => x.status === 2 && /^suite-diff: /.test(x.stderr)),
+      [one, missing, notList].map((x) => `${x.status} ${x.stderr.trim()}`).join(' | '));
+
+    // The round trip: one run of the suite, its --failures list against its
+    // own text, is the same failures and nothing new.
+    const self = fileURLToPath(import.meta.url);
+    const drill = spawnSync(process.execPath, [self, '--only', '^the suite: a fault drill for the run itself$', '--failures', join(dir, 'drill.json')],
+      { encoding: 'utf8', env: { ...process.env, SUITE_DRILL: 'x - y' } });
+    const own = diff(join(dir, 'drill.json'), file('drill.txt', drill.stdout));
+    ok('a run\'s --failures list against its own text: the same failures, none new, none fixed', drill.status === 1 && own.status === 0
+      && /FAILING IN BOTH \(1\)/.test(own.stdout) && /NEW \(0\)/.test(own.stdout) && /FIXED \(0\)/.test(own.stdout), `${drill.status} ${own.status}: ${own.stdout}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a review of suite-diff found, each on the shape that hid it: a crash
+// raised inside a named function, whose frame names the tree's own path; a
+// count in a test's name; a death keyed by its name alone, with what the
+// shorter run never reached listed as fixed; and a child run's whole output
+// inside a failure's detail, read as the run's own.
+group('tools/suite-diff.mjs: a crash in a named function, a count in a name, a death and where it happened, a child run inside a detail - each read as what it is');
+if (on) try {
+  const { pathToFileURL } = await import('node:url');
+  const tool = fileURLToPath(new URL('../tools/suite-diff.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-suite-diff-keys-'));
+  const file = (name, text) => { writeFileSync(join(dir, name), text); return join(dir, name); };
+  const diff = (...args) => spawnSync(process.execPath, [tool, ...args], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+  const section = (stdout, head) => {
+    const lines = stdout.split(/\r?\n/);
+    const at = lines.findIndex((l) => l.startsWith(head));
+    const end = lines.findIndex((l, i) => i > at && l === '');
+    return at < 0 ? null : lines.slice(at + 1, end < 0 ? undefined : end);
+  };
+  const heads = (stdout, head) => section(stdout, head)?.filter((l) => /^ {2}\[/.test(l));
+  try {
+    // The same TypeError raised inside a named function of a module standing
+    // at two paths - the tree as it was, the tree with the change - and caught
+    // on two lines of this file: crashLine words both, as a guard would.
+    for (const [tree, pad] of [['a', ''], ['b', '\n\n\n']]) {
+      mkdirSync(join(dir, tree, 'src'), { recursive: true });
+      writeFileSync(join(dir, tree, 'src', 'skills.mjs'), `${pad}export function skillRows(x) {\n  return x.table.rows;\n}\n`);
+    }
+    const { skillRows: rowsA } = await import(pathToFileURL(join(dir, 'a', 'src', 'skills.mjs')).href);
+    const { skillRows: rowsB } = await import(pathToFileURL(join(dir, 'b', 'src', 'skills.mjs')).href);
+    let crashA = null;
+    let crashB = null;
+    try { rowsA({}); } catch (e) { crashA = crashLine(e); }
+    try { rowsB({}); } catch (e) { crashB = crashLine(e); }
+    const lineOf = (c) => /^CRASH at line (\d+):/.exec(c ?? '')?.[1];
+    ok('premise: the two crashes are raised in a named function, at two paths, and caught on two lines', lineOf(crashA) && lineOf(crashB) && lineOf(crashA) !== lineOf(crashB)
+      && /\(raised at skillRows \(file:\S*\/a\/src\/skills\.mjs:2:\d+\)\)$/.test(crashA) && /\(raised at skillRows \(file:\S*\/b\/src\/skills\.mjs:5:\d+\)\)$/.test(crashB),
+      `${crashA} | ${crashB}`);
+    const G = 'skills: a group';
+    const asText = (name, c) => file(name, ['', G, `  ${c}`, '', '0 passed, 1 failed', '', 'FAILURES', `  - [${G}] ${c}`, ''].join('\n'));
+    const asJson = (name, c) => file(name, JSON.stringify([{ group: G, name: c, detail: '' }]));
+    const crashes = [[asJson('ca.json', crashA), asJson('cb.json', crashB)], [asText('ca.txt', crashA), asText('cb.txt', crashB)],
+      [join(dir, 'ca.json'), join(dir, 'cb.txt')]].map(([x, y]) => diff(x, y));
+    ok('a CRASH raised in a named function, at two paths and two lines, is the same crash: JSON against JSON, text against text, JSON against text',
+      crashes.every((r) => r.status === 0 && /FAILING IN BOTH \(1\)/.test(r.stdout) && /NEW \(0\)/.test(r.stdout) && /FIXED \(0\)/.test(r.stdout)),
+      crashes.map((r) => `${r.status}: ${r.stdout}`).join('\n'));
+
+    // A count in a test's name: the citation gates, red on every new build.
+    const GATE = 'drift: the patch-day pipeline';
+    const gate = (root, n, at) => ({ group: GATE, name: `every bytecode citation in ${root}/ resolves - name, number and body (${n} sites)`, detail: `MOVED fn@1 now @2 (${root}/x.mjs:${at})` });
+    const counted = diff(file('n1.json', JSON.stringify([gate('src', 886, 10), gate('test', 109, 20)])),
+      file('n2.json', JSON.stringify([gate('src', 886, 10), gate('test', 110, 21)])), '--json', join(dir, 'n.json'));
+    const nj = existsSync(join(dir, 'n.json')) ? JSON.parse(readFileSync(join(dir, 'n.json'), 'utf8')) : null;
+    ok('a count in a name that moved - "(109 sites)" before, "(110 sites)" after - is failing in both, marked, with nothing new', counted.status === 0
+      && /FAILING IN BOTH \(2\)/.test(counted.stdout) && /\(110 sites\) {2}\(numbers in the name moved\)$/m.test(counted.stdout)
+      && /before named: every bytecode citation in test\/ resolves - name, number and body \(109 sites\)$/m.test(counted.stdout)
+      && /NEW \(0\)/.test(counted.stdout) && /FIXED \(0\)/.test(counted.stdout)
+      && nj?.both.some((b) => b.numbersMoved === true && /\(109 sites\)$/.test(b.nameBefore)) && nj.unexplained === 0, counted.stdout);
+    const lvl = (n) => ({ group: 'budget curve', name: `level ${n} returns start`, detail: 'got 1, want 2' });
+    const shapes = diff(file('l1.json', JSON.stringify([lvl(1), lvl(2)])), file('l2.json', JSON.stringify([lvl(2), lvl(3)])));
+    ok('...but where that shape of name fails more than once in a run, nothing is paired: one new and unexplained, one fixed', shapes.status === 1
+      && /UNEXPLAINED {2}\[budget curve\] level 3 returns start/.test(shapes.stdout)
+      && JSON.stringify(section(shapes.stdout, 'FIXED')) === JSON.stringify(['  [budget curve] level 1 returns start']) && !/numbers in the name moved/.test(shapes.stdout),
+      shapes.stdout);
+
+    // A death, keyed by where it happened.
+    const before = file('d-before.txt', ['', 'budget curve', '', 'rating -> percent', '', 'capture: the probe log', '',
+      '2000 passed, 2 failed - and the run DIED outside a block, at line 19300, in "capture: the probe log":',
+      'TypeError: x is not a function', '    at file:///D:/B/test/run.mjs:19300:5', '', 'FAILURES',
+      '  - [rating -> percent] a cap is a cap - got 1, want 2', '  - [capture: the probe log] rows are read - 0 rows', ''].join('\n'));
+    const early = file('d-early.txt', ['', 'budget curve', '', '12 passed, 0 failed - and the run DIED outside a block, at line 700, in "budget curve":',
+      'TypeError: x is not a function', '    at file:///D:/T/test/run.mjs:700:5', ''].join('\n'));
+    const de = diff(before, early);
+    ok('an after run that DIED early, in another group: its death is new, what only the before run failed is NOT RUN rather than fixed, and the change is not cleared',
+      de.status === 1 && /UNEXPLAINED {2}\[\(run\)\] the run DIED outside a block, in "budget curve"/.test(de.stdout) && /FIXED \(0\)/.test(de.stdout)
+      && JSON.stringify(section(de.stdout, 'NOT RUN')) === JSON.stringify(['  [rating -> percent] a cap is a cap', '  [capture: the probe log] rows are read',
+        '  [(run)] the run DIED outside a block, in "capture: the probe log"']) && /what it never reached was never compared/.test(de.stdout), de.stdout);
+    const late = file('d-late.txt', ['', 'budget curve', '', 'rating -> percent', '', 'capture: the probe log', '',
+      '2001 passed, 1 failed - and the run DIED outside a block, at line 19321, in "capture: the probe log":',
+      'TypeError: x is not a function', '    at file:///D:/T/test/run.mjs:19321:5', '', 'FAILURES', '  - [capture: the probe log] rows are read - 0 rows', ''].join('\n'));
+    const dl = diff(before, late);
+    ok('...both runs dead in the same group at other lines: the death is failing in both, and only a new failure would stop the change', dl.status === 0
+      && JSON.stringify(heads(dl.stdout, 'FAILING IN BOTH')) === JSON.stringify(['  [capture: the probe log] rows are read',
+        '  [(run)] the run DIED outside a block, in "capture: the probe log"'])
+      && /Both runs DIED in "capture: the probe log"/.test(dl.stdout) && JSON.stringify(section(dl.stdout, 'NOT RUN')) === JSON.stringify(['  [rating -> percent] a cap is a cap']),
+      dl.stdout);
+    const dc = diff(file('d-cut1.txt', ['', 'budget curve', '  CRASH at line 3: boom', ''].join('\n')), file('d-cut2.txt', ['', 'budget curve', ''].join('\n')));
+    ok('...two runs that never printed their summary: the change is not cleared, whatever they share', dc.status === 1 && /The after run did not finish/.test(dc.stdout), dc.stdout);
+    const jd = (name, at, place, err) => file(name, JSON.stringify([{ group: '(run)', name: 'the run DIED outside a block', detail: `at line ${at}, ${place} - ${err}` }]));
+    const j1 = jd('jd1.json', 9, 'in "budget curve"', 'Error: x');
+    const same = diff(j1, jd('jd2.json', 12, 'in "budget curve"', 'Error: y'));
+    const mixed = diff(j1, file('jd.txt', ['', 'budget curve', '', '0 passed, 0 failed - and the run DIED outside a block, at line 12, in "budget curve":', 'Error: y', ''].join('\n')));
+    const moved = diff(j1, jd('jd3.json', 40, 'in "rating -> percent"', 'Error: x'));
+    ok('...in --failures lists too, and a list against a text output: the same group is the same death, another group a new one', same.status === 0
+      && /FAILING IN BOTH \(1\)/.test(same.stdout) && mixed.status === 0 && /FAILING IN BOTH \(1\)/.test(mixed.stdout)
+      && moved.status === 1 && /UNEXPLAINED {2}\[\(run\)\] the run DIED outside a block, in "rating -> percent"/.test(moved.stdout),
+      [same.stdout, mixed.stdout, moved.stdout].join('\n'));
+
+    // A child run's whole output inside a failure's detail.
+    const M = 'the suite: a run that counted nothing, or that dies late, is not green';
+    const child = ['', 'the suite: a fault drill for the run itself', '', '0 passed, 1 failed', '', 'FAILURES',
+      '  - [the suite: a fault drill for the run itself] the group ran and asserted nothing'];
+    const nested = diff(file('nest-before.txt', ['', 'budget curve', '', M, '', '40 passed, 2 failed', '', 'FAILURES',
+      '  - [budget curve] level 1 returns start - got 31, want 30', `  - [${M}] the drill with no fault is one green assertion - 1: `, ...child, ''].join('\n')),
+    file('nest-after.txt', ['', 'budget curve', '', M, '', '40 passed, 1 failed', '', 'FAILURES',
+      `  - [${M}] the drill with no fault is one green assertion - 1: `, ...child, ''].join('\n')));
+    ok('a child run\'s output inside a detail: the run\'s own counts and failures, and the child\'s lines read as the detail they are', nested.status === 0
+      && /before .*text: 40 passed, 2 failed/.test(nested.stdout) && /after .*text: 40 passed, 1 failed/.test(nested.stdout)
+      && JSON.stringify(heads(nested.stdout, 'FAILING IN BOTH')) === JSON.stringify([`  [${M}] the drill with no fault is one green assertion`])
+      && JSON.stringify(section(nested.stdout, 'FIXED')) === JSON.stringify(['  [budget curve] level 1 returns start']), nested.stdout);
+    const trunc = diff(file('trunc-before.txt', ['', M, '', '40 passed, 1 failed', '', 'FAILURES', `  - [${M}] a drill - 1: `, ''].join('\n')),
+      file('trunc-after.txt', ['', M, '', 'budget curve', '', '40 passed, 2 failed', '', 'FAILURES', `  - [${M}] a drill - 1: `, '0 passed, 3 failed', 'FAILURES',
+        '  - [the suite: a fault drill for the run itself] cut here', '  - [budget curve] a new failure - its detail', ''].join('\n')));
+    ok('...and a child\'s list cut shorter than its summary counts hides no failure of the run\'s own: it is said, and every line read as an entry', trunc.status === 1
+      && /UNEXPLAINED {2}\[budget curve\] a new failure/.test(trunc.stdout)
+      && /warning: .*trunc-after\.txt: its FAILURES list reads as 3 entries where its summary counts 2/.test(trunc.stdout), trunc.stdout);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
 
 // --- the curve -------------------------------------------------------------
 group('budget curve');
@@ -24581,6 +24925,202 @@ if (on) await (async () => { try {
     && bench('-V').stdout.trim() === bench('--version').stdout.trim() && /^\d+\.\d+\.\d+/.test(bench('-V').stdout.trim()));
 } catch (e) { crashed(e); } })();
 
+// --- the patch-day smoke gate ------------------------------------------------------
+// tools/smoke.mjs runs every command a patch-day agent leans on, each in a
+// folder of its own behind a network guard, and fails what a new build breaks
+// without a test noticing. Held here on two real commands of this install,
+// and on a stand-in bench of which each command does one thing wrong.
+group('tools/smoke.mjs: each run in a folder of its own behind the network guard, and a crash, a raw template, a NaN, a hang, a fetch or a missing refusal fails it');
+if (on) try {
+  const smoke = fileURLToPath(new URL('../tools/smoke.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-smoke-'));
+  const run = (args, extra = {}) => spawnSync(process.execPath, [smoke, ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', ...extra }, timeout: 300_000 });
+  const summary = (out) => (existsSync(join(out, 'smoke.json')) ? JSON.parse(readFileSync(join(out, 'smoke.json'), 'utf8')) : null);
+  try {
+    const real = run(['--game', cdb.meta.game, '--out', join(dir, 'real'), '--quick', '--only', 'classes,slots']);
+    const rs = summary(join(dir, 'real'));
+    ok('--quick --only classes,slots on this install: two runs, both pass, exit 0', real.status === 0 && rs?.passed === 2 && rs.failed === 0
+      && rs.runs.map((x) => x.name).join() === 'classes,slots', `${real.status}: ${real.stdout.slice(-800)} ${real.stderr}`);
+    ok('...each run\'s stdout, stderr and meta saved under --out, the meta with its exit and its time', ['classes', 'slots'].every((n) => {
+      const meta = existsSync(join(dir, 'real', 'runs', `${n}.meta.json`)) ? JSON.parse(readFileSync(join(dir, 'real', 'runs', `${n}.meta.json`), 'utf8')) : null;
+      return meta?.exit === 0 && meta.seconds > 0 && readFileSync(join(dir, 'real', 'runs', `${n}.out`), 'utf8').length > 0 && existsSync(join(dir, 'real', 'runs', `${n}.err`));
+    }), existsSync(join(dir, 'real', 'runs')) ? readdirSync(join(dir, 'real', 'runs')).join(', ') : 'no runs folder');
+
+    // The stand-in: one wrong thing per command.
+    const stub = join(dir, 'stub');
+    mkdirSync(join(stub, 'bin'), { recursive: true });
+    writeFileSync(join(stub, 'bin', 'bench.mjs'), [
+      'const argv = process.argv.slice(2);',
+      'const cmd = argv[0];',
+      "if (argv.includes('--bogus-flag')) { console.error('unknown flag --bogus-flag'); process.exit(1); }",
+      "if (cmd === 'classes') console.log('Warrior scales off ::ref_name::, and \"::ref_quoted::\" is a row\\'s own text');",
+      "else if (cmd === 'slots') throw new TypeError('stub: no slot');",
+      "else if (cmd === 'rarity') setInterval(() => {}, 1000);",
+      "else if (cmd === 'targets') console.log('resists NaN, quotes \"NaN\" from a row, and takes Infinity');",
+      "else if (cmd === 'profiles') {",
+      "  const fs = await import('node:fs');",
+      '  console.log(JSON.stringify({ cwd: process.cwd(), empty: fs.readdirSync(process.cwd()).length === 0, link: process.env.FAREVER_BENCH_UPLOAD_LINK,',
+      '    color: process.env.NO_COLOR, game: process.env.FAREVER_DIR, debug: process.env.BENCH_DEBUG ?? null }));',
+      "  try { await fetch('https://example.invalid/smoke'); } catch (e) { console.log('caught: ' + e.message); }",
+      "} else console.log('a sheet, with --restart taken as if it were a flag');",
+      '',
+    ].join('\n'));
+    const game = join(dir, 'game');
+    mkdirSync(game);
+    writeFileSync(join(game, 'hlboot.dat'), 'HLB');
+    writeFileSync(join(game, 'Farever.exe'), 'MZ');
+    const out = join(dir, 'stubbed');
+    const t0 = Date.now();
+    const s = run(['--repo', stub, '--game', game, '--out', out, '--quick', '--timeout', '4',
+      '--only', 'classes,slots,rarity,targets,profiles,unknown-flag,unknown-flag-opt'], { BENCH_DEBUG: '1' });
+    const took = (Date.now() - t0) / 1000;
+    const sum = summary(out);
+    const meta = (n) => sum?.runs.find((x) => x.name === n) ?? { problems: [] };
+    const says = (n, re) => meta(n).problems.some((p) => re.test(p));
+    ok('a stand-in doing one thing wrong per command: exit 1, six of the seven runs failed, a FAIL line for each failure', s.status === 1 && sum?.failed === 6 && sum.passed === 1
+      && sum.runs.every((x) => x.ok || x.problems.every((p) => s.stdout.includes(`FAIL ${x.name}: ${p}`))), `${s.status}: ${s.stdout.slice(-2000)} ${s.stderr}`);
+    ok('a template marker fails the run, once: the one in "quotes" is a row\'s own text', says('classes', /^a template marker \(::ref_name::\) - stdout line 1/)
+      && meta('classes').problems.length === 1, JSON.stringify(meta('classes')));
+    ok('a crash fails on its exit and on its stack trace, which is named by its error', says('slots', /^exit 1, not a refusal this run expects/)
+      && says('slots', /^a stack trace: TypeError: stub: no slot$/), JSON.stringify(meta('slots')));
+    ok('a hang is stopped at --timeout and fails', says('rarity', /^timed out after 4 s$/) && took < 90, `${took} s: ${JSON.stringify(meta('rarity'))}`);
+    ok('NaN and Infinity outside quotes fail the run, the quoted NaN does not', says('targets', /^NaN \(NaN\)/) && says('targets', /^Infinity \(Infinity\)/)
+      && meta('targets').problems.length === 2, JSON.stringify(meta('targets')));
+    ok('a fetch is refused by the network guard, and the run fails for having tried',
+      says('profiles', /^reached for the network: \[smoke: network guard\] refused https:\/\/example\.invalid\/smoke$/), JSON.stringify(meta('profiles')));
+    ok('the refusal a run is there to see passes it; exit 0 where a refusal was due fails it', meta('unknown-flag').ok === true && meta('unknown-flag').refusal === true
+      && says('unknown-flag-opt', /^exit 0 where the bench is to refuse/), JSON.stringify([meta('unknown-flag'), meta('unknown-flag-opt')]));
+    let seen = null;
+    try {
+      seen = JSON.parse(readFileSync(join(out, 'runs', 'profiles.out'), 'utf8').split('\n')[0]);
+    } catch {
+      seen = null;
+    }
+    ok('each run starts in an empty folder of its own under --out, with the upload link off, no colour, FAREVER_DIR on the install and BENCH_DEBUG unset',
+      String(seen?.cwd).toLowerCase() === join(out, 'runs', 'profiles').toLowerCase() && seen.empty === true && seen.link === 'none' && seen.color === '1'
+        && String(seen.game).toLowerCase() === game.toLowerCase() && seen.debug === null, JSON.stringify(seen));
+
+    const unknown = run(['--repo', stub, '--game', game, '--out', join(dir, 'never'), '--only', 'no-such-run']);
+    const listed = run(['--repo', stub, '--game', game, '--out', join(dir, 'never'), '--list']);
+    const again = run(['--repo', stub, '--game', game, '--out', out, '--only', 'classes']);
+    const inGame = run(['--repo', stub, '--game', game, '--out', join(game, 'smoke'), '--only', 'classes']);
+    ok('a name no run has is refused, --list prints the runs and runs none, and an --out that holds a smoke run, or lies in the install, is not written',
+      unknown.status === 2 && /no run is named no-such-run/.test(unknown.stderr) && listed.status === 0 && /^classes$/m.test(listed.stdout) && /^update-json$/m.test(listed.stdout)
+        && !existsSync(join(dir, 'never')) && again.status === 2 && /already holds a smoke run/.test(again.stderr)
+        && inGame.status === 2 && /inside the install/.test(inGame.stderr) && !existsSync(join(game, 'smoke')),
+      `${unknown.status} ${unknown.stderr} | ${listed.status} | ${again.status} ${again.stderr} | ${inGame.status} ${inGame.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a review of the smoke gate found: a follow-up built from another
+// run's refusal vanished without a word when that refusal stopped naming
+// what it needs - a weapon pair, a class - and the gate stayed green; and an
+// --out was refused only inside the install, by its spelling.
+group('tools/smoke.mjs: a run whose output no longer names what its follow-ups need fails, as does a run --only asks for that never ran - and an --out in Steam\'s folders or in a repository that does not ignore it is refused');
+if (on) try {
+  const fsx = await import('node:fs');
+  const smoke = fileURLToPath(new URL('../tools/smoke.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-smoke-follow-'));
+  const run = (args) => spawnSync(process.execPath, [smoke, ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+  const summary = (out) => (existsSync(join(out, 'smoke.json')) ? JSON.parse(readFileSync(join(out, 'smoke.json'), 'utf8')) : null);
+  const meta = (s, n) => s?.runs.find((x) => x.name === n) ?? { problems: [] };
+  // A stand-in bench whose rotation refusal names the pins it is given, and
+  // whose import refusal names the class it is given, or none.
+  const stub = (name, pins, cls) => {
+    const root = join(dir, name);
+    mkdirSync(join(root, 'bin'), { recursive: true });
+    writeFileSync(join(root, 'bin', 'bench.mjs'), [
+      "import { writeFileSync } from 'node:fs';",
+      'const argv = process.argv.slice(2);',
+      `const rotation = ${JSON.stringify(`bench rotation needs a mainhand pinned - a rotation is FOR a weapon.\n  bench rotation --class Warrior --profile armorpen${pins}`)};`,
+      `const unclassed = ${JSON.stringify(`: a modkit inventory dump does not say which class "Someone" is${cls ? ` - every weapon it lists fits a ${cls}` : ''}. Name the class and it is read again`)};`,
+      "if (argv[0] === 'rotation' && !argv.includes('--pin')) { console.error(rotation); process.exit(1); }",
+      "if (argv[0] === 'import' && !argv.includes('--class')) { console.error(argv[1] + unclassed); process.exit(1); }",
+      "if (argv.includes('--json')) writeFileSync(argv[argv.indexOf('--json') + 1], '{}');",
+      "console.log('ran ' + argv[0]);",
+      '',
+    ].join('\n'));
+    return root;
+  };
+  try {
+    const game = join(dir, 'game');
+    mkdirSync(game);
+    writeFileSync(join(game, 'hlboot.dat'), 'HLB');
+    writeFileSync(join(game, 'Farever.exe'), 'MZ');
+    writeFileSync(join(game, 'farever-inventory-Someone.json'), JSON.stringify({ character: 'Someone', equipped: [{ slot: 'Weapon1', id: 'X' }] }));
+    const ONLY = ['--only', 'rotation-warrior,layouts-warrior,import-dump-Someone-class', '--timeout', '60'];
+    const ASKED = ['rotation-warrior', 'layouts-warrior', 'import-dump-Someone-class'];
+    const bare = stub('bare', '', null);
+    const r1 = run(['--repo', bare, '--game', game, '--out', join(dir, 'out1'), ...ONLY]);
+    const s1 = summary(join(dir, 'out1'));
+    ok('a rotation refusal that names no weapon, and an import refusal that names no class: both runs fail, each saying which follow-up cannot run', r1.status === 1
+      && meta(s1, 'rotation-nopin').problems.includes('the refusal names no --pin weapon1=<id>, so rotation-warrior and layouts-warrior cannot run')
+      && meta(s1, 'import-dump-Someone').problems.some((p) => /names no class .*, so import-dump-Someone-class cannot run$/.test(p)), `${r1.status}: ${r1.stdout}`);
+    ok('...and each run --only asked for that never ran fails by its name, and the count says so', ASKED.every((n) => meta(s1, n).neverRan === true
+      && r1.stdout.includes(`FAIL ${n}: asked for with --only, and never ran`)) && JSON.stringify(s1?.neverRan) === JSON.stringify(ASKED)
+      && /^smoke: 2 runs, 2 failed, and 3 asked for never ran/m.test(r1.stdout), r1.stdout);
+    const half = stub('half', ' \\\n    --pin weapon1=GA_Craft', 'Warrior');
+    const r2 = run(['--repo', half, '--game', game, '--out', join(dir, 'out2'), ...ONLY]);
+    const s2 = summary(join(dir, 'out2'));
+    ok('a refusal naming the mainhand and no arsenal weapon: the rotation runs and the layouts never do, failing; the class it names is imported and passes', r2.status === 1
+      && meta(s2, 'rotation-warrior').ok === true && meta(s2, 'import-dump-Someone').ok === true && meta(s2, 'import-dump-Someone-class').ok === true
+      && JSON.stringify(meta(s2, 'rotation-nopin').problems) === JSON.stringify(['the refusal names no --pin weapon2=<id>, so layouts-warrior cannot run'])
+      && meta(s2, 'layouts-warrior').neverRan === true && s2.failed === 2, `${r2.status}: ${r2.stdout}`);
+
+    // JSON is quoted text throughout: read as JSON, or the quote rule passes
+    // every raw template in it ("name": "::ref_name::", as verify --json
+    // printed one on the PTR build).
+    const jsonish = join(dir, 'jsonish');
+    mkdirSync(join(jsonish, 'bin'), { recursive: true });
+    writeFileSync(join(jsonish, 'bin', 'bench.mjs'), [
+      "import { writeFileSync } from 'node:fs';",
+      'const argv = process.argv.slice(2);',
+      `const printed = ${JSON.stringify({ rows: [{ name: 'Phase Strike', about: 'its row reads "::ref_quoted::" as it stands' }, { name: '::ref_name::' }] })};`,
+      `const written = ${JSON.stringify({ talents: [{ id: 'T1', slot: 'undefined' }] })};`,
+      `const drift = ${JSON.stringify({ work: [{ why: 'mastery[1].text.desc ::name::\'s increases all damage taken by' }] })};`,
+      "if (argv[0] === 'classes') console.log(JSON.stringify(printed, null, 2));",
+      "else if (argv[0] === 'talents') writeFileSync(argv[argv.indexOf('--json') + 1], JSON.stringify(written));",
+      "else if (argv[0] === 'update') { writeFileSync('bench-drift.json', JSON.stringify(drift)); console.log('BYTECODE   the drift, in bench-drift.json'); }",
+      "else console.log('ran ' + argv[0]);",
+      '',
+    ].join('\n'));
+    const r3 = run(['--repo', jsonish, '--game', game, '--out', join(dir, 'out3'), '--only', 'classes,talents-json,update-json', '--timeout', '60']);
+    const s3 = summary(join(dir, 'out3'));
+    ok('a JSON stdout or --json file is read as JSON: a raw template or undefined standing as a value fails the run, a row\'s own text quoted inside a value does not, '
+      + 'and the game\'s own rows update --json writes are not judged', r3.status === 1
+      && JSON.stringify(meta(s3, 'classes').problems) === JSON.stringify(['a template marker (::ref_name::) - stdout at $.rows[1].name: ::ref_name::'])
+      && JSON.stringify(meta(s3, 'talents-json').problems) === JSON.stringify(['the bare word undefined (undefined) - talents.json at $.talents[0].slot: undefined'])
+      && meta(s3, 'update-json').ok === true && s3.failed === 2, `${r3.status}: ${r3.stdout}`);
+
+    // Where the outputs may go.
+    const fx = steamFixture(join(dir, 'Steam'));
+    const inSteam = run(['--repo', bare, '--game', fx.game, '--out', join(fx.root, 'smoke'), '--only', 'classes']);
+    const inLibrary = run(['--repo', bare, '--game', fx.game, '--out', join(fx.root, 'steamapps', 'smoke'), '--only', 'classes']);
+    fsx.symlinkSync(fx.game, join(dir, 'looks-elsewhere'), 'junction');
+    const linked = run(['--repo', bare, '--game', fx.game, '--out', join(dir, 'looks-elsewhere', 'smoke'), '--only', 'classes']);
+    ok('an --out inside Steam\'s own folder, inside the library\'s steamapps, or in the install through a junction is refused, with nothing written', inSteam.status === 2
+      && /inside Steam's own folder/.test(inSteam.stderr) && inLibrary.status === 2 && /inside the Steam library's/.test(inLibrary.stderr)
+      && linked.status === 2 && /inside the install/.test(linked.stderr)
+      && [join(fx.root, 'smoke'), join(fx.root, 'steamapps', 'smoke'), join(fx.game, 'smoke')].every((p) => !existsSync(p)),
+      [inSteam.stderr, inLibrary.stderr, linked.stderr].join(' | '));
+    const repo = join(dir, 'repo');
+    mkdirSync(repo);
+    ok('premise: git runs on this machine', spawnSync('git', ['init', '-q'], { cwd: repo, encoding: 'utf8' }).status === 0);
+    writeFileSync(join(repo, '.gitignore'), 'ignored-out/\n*.json\n');
+    const notIgnored = run(['--repo', bare, '--game', game, '--out', join(repo, 'smoke-out'), '--only', 'classes']);
+    const ignored = run(['--repo', bare, '--game', game, '--out', join(repo, 'ignored-out'), '--only', 'classes']);
+    ok('an --out in a git work tree is refused unless the tree ignores the folder whole - a pattern that matches smoke.json does not do', notIgnored.status === 2
+      && /inside the git work tree .* and not ignored by it - the runs name other players/.test(notIgnored.stderr) && !existsSync(join(repo, 'smoke-out'))
+      && ignored.status === 0 && summary(join(repo, 'ignored-out'))?.passed === 1, `${notIgnored.stderr} | ${ignored.status} ${ignored.stdout} ${ignored.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- --skills is asked of the tree the same command gives ---------------------
 // --skills and --rune are resolved against what the build offers, and a
 // talent is part of that: two Mage talents put a conduit in the conduit pool.
@@ -30197,6 +30737,687 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- which build, from which branch: what Steam says ------------------------------
+// A build is accepted, and a release cut, on the LIVE update - and the
+// install can be a test-branch preview. src/lib/steam.mjs reads Steam's own
+// files to tell them apart. The fixtures, shared with the tools that read
+// them: Steam's binary key-values, appinfo.vdf in its v28 and v29 layouts, a
+// Steam folder whose library holds a Farever install (its app manifest names
+// a made-up account in LastOwner, which nothing the readers return may
+// carry), and a tool started with the upload link off.
+function steamKv(obj, key) {
+  const parts = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (v && typeof v === 'object') {
+      parts.push(Buffer.from([0x00]), key(k), steamKv(v, key));
+    } else if (typeof v === 'number') {
+      const n = Buffer.alloc(4);
+      n.writeInt32LE(v);
+      parts.push(Buffer.from([0x02]), key(k), n);
+    } else {
+      parts.push(Buffer.from([0x01]), key(k), Buffer.from(`${v}\0`, 'utf8'));
+    }
+  }
+  parts.push(Buffer.from([0x08]));
+  return Buffer.concat(parts);
+}
+function steamAppInfo(apps, { version = 29, magic = null } = {}) {
+  const strings = [];
+  const at = new Map();
+  const key = (k) => {
+    if (version !== 29) return Buffer.from(`${k}\0`, 'utf8');
+    if (!at.has(k)) {
+      at.set(k, strings.length);
+      strings.push(k);
+    }
+    const b = Buffer.alloc(4);
+    b.writeUInt32LE(at.get(k));
+    return b;
+  };
+  const entries = apps.map((a) => {
+    const kv = steamKv(a.kv, key);
+    const head = Buffer.alloc(68);
+    head.writeUInt32LE(a.appid, 0);
+    head.writeUInt32LE(60 + kv.length, 4);
+    head.writeUInt32LE(2, 8);
+    head.writeUInt32LE(a.lastUpdated ?? 0, 12);
+    head.writeUInt32LE(a.changeNumber ?? 0, 44);
+    return Buffer.concat([head, kv]);
+  });
+  const body = Buffer.concat([...entries, Buffer.alloc(4)]);
+  const top = Buffer.alloc(version === 29 ? 16 : 8);
+  top.writeUInt32LE(magic ?? (version === 29 ? 0x07564429 : 0x07564428), 0);
+  top.writeUInt32LE(1, 4);
+  if (version !== 29) return Buffer.concat([top, body]);
+  top.writeBigInt64LE(BigInt(16 + body.length), 8);
+  const count = Buffer.alloc(4);
+  count.writeUInt32LE(strings.length);
+  return Buffer.concat([top, body, count, ...strings.map((s) => Buffer.from(`${s}\0`, 'utf8'))]);
+}
+function steamApps() {
+  return [
+    { appid: 228980, lastUpdated: 1795000000, changeNumber: 7, kv: { appinfo: { appid: 228980, common: { name: 'Another app' } } } },
+    { appid: 3672400, lastUpdated: 1795190533, changeNumber: 41271252, kv: { appinfo: { appid: 3672400, depots: { branches: {
+      public: { buildid: 26297974, timeupdated: 1793284652, timebuildupdated: 1793279795 },
+      'public-test-branch': { buildid: '26790459', description: 'Major Update Playable Preview', timeupdated: '1795107041' },
+    } } } } },
+  ];
+}
+function steamFixture(root, o = {}) {
+  const f = {
+    buildid: '26790459', target: null, manifest: '6270502200469543451', branch: 'public-test-branch', selected: null, mounted: true, flags: '4',
+    installdir: 'Farever', folder: null, publicBuild: 26297974, previewBuild: '26790459', version: 29, appinfo: true, log: true, ...o,
+  };
+  const game = join(root, 'steamapps', 'common', f.folder ?? f.installdir);
+  mkdirSync(game, { recursive: true });
+  writeFileSync(join(game, 'hlboot.dat'), 'HLB fixture bytecode');
+  writeFileSync(join(game, 'Farever.exe'), 'MZ fixture');
+  const beta = (b) => (b && b !== 'public' ? [`\t\t"BetaKey"\t\t"${b}"`] : []);
+  writeFileSync(join(root, 'steamapps', 'appmanifest_3672400.acf'), [
+    '"AppState"', '{', '\t"appid"\t\t"3672400"', '\t"name"\t\t"Farever"', `\t"StateFlags"\t\t"${f.flags}"`, `\t"installdir"\t\t"${f.installdir}"`,
+    '\t"LastUpdated"\t\t"1795190571"', `\t"buildid"\t\t"${f.buildid}"`, '\t"LastOwner"\t\t"76561190000000001"', `\t"TargetBuildID"\t\t"${f.target ?? f.buildid}"`,
+    '\t"InstalledDepots"', '\t{', '\t\t"3672401"', '\t\t{', `\t\t\t"manifest"\t\t"${f.manifest}"`, '\t\t\t"size"\t\t"1000"', '\t\t}', '\t}',
+    '\t"UserConfig"', '\t{', '\t\t"language"\t\t"english"', ...beta(f.selected ?? f.branch), '\t}',
+    ...(f.mounted ? ['\t"MountedConfig"', '\t{', '\t\t"language"\t\t"english"', ...beta(f.branch), '\t}'] : []),
+    '}', '',
+  ].join('\n'));
+  if (f.appinfo) {
+    const apps = steamApps();
+    const branches = apps[1].kv.appinfo.depots.branches;
+    branches.public.buildid = f.publicBuild;
+    if (f.previewBuild) branches['public-test-branch'].buildid = f.previewBuild;
+    else delete branches['public-test-branch'];
+    mkdirSync(join(root, 'appcache'), { recursive: true });
+    writeFileSync(join(root, 'appcache', 'appinfo.vdf'), steamAppInfo(apps, { version: f.version }));
+  }
+  if (f.log) {
+    mkdirSync(join(root, 'logs'), { recursive: true });
+    writeFileSync(join(root, 'logs', 'content_log.txt'), [
+      '[2026-09-10 17:22:52] AppID 3672400 user config changed : updated depots 3672401',
+      `[2026-09-10 17:22:52] AppID 3672400 beta changed: ${f.branch}`,
+      '[2026-11-20 17:02:13] AppID 3672400 config changed : updated depots 3672401',
+      '[2026-11-20 17:02:40] AppID 228980 finished update, 1 mounted depots (BuildID 1) : 228981 (2),',
+      `[2026-11-20 17:02:51] AppID 3672400 finished update, 1 mounted depots (BuildID ${f.buildid}) : 3672401 (${f.manifest}),`,
+      '[2026-11-20 17:02:51] AppID 3672400 state changed : Fully Installed,', '',
+    ].join('\n'));
+  }
+  return { root, game };
+}
+function toolRun(tool, args, env = {}) {
+  return spawnSync(process.execPath, [fileURLToPath(new URL(`../tools/${tool}`, import.meta.url)), ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', ...env }, timeout: 300_000 });
+}
+
+group('steam: which build is installed, from which branch, and whether it is the live one - read from the app manifest, appinfo.vdf (v28 and v29) and the content log');
+if (on) try {
+  const steam = await import('../src/lib/steam.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-steam-'));
+  const OWNER = '76561190000000001';
+  try {
+    // The app manifest.
+    const acf = (name, lines) => {
+      writeFileSync(join(dir, name), Array.isArray(lines)
+        ? ['"AppState"', '{', '\t"appid"\t\t"3672400"', '\t"installdir"\t\t"Farever"', `\t"LastOwner"\t\t"${OWNER}"`, ...lines, '}', ''].join('\n') : lines);
+      return steam.readAppManifest(join(dir, name));
+    };
+    const depots = ['\t"InstalledDepots"', '\t{', '\t\t"3672401"', '\t\t{', '\t\t\t"manifest"\t\t"111"', '\t\t}', '\t}'];
+    const config = (name, key) => [`\t"${name}"`, '\t{', '\t\t"language"\t\t"english"', ...(key ? [`\t\t"BetaKey"\t\t"${key}"`] : []), '\t}'];
+    const pub = acf('public.acf', ['\t"StateFlags"\t\t"4"', '\t"buildid"\t\t"26297974"', '\t"TargetBuildID"\t\t"26297974"', ...depots,
+      ...config('UserConfig'), ...config('MountedConfig')]);
+    ok('a manifest with no BetaKey is the public branch, settled, with its build and its depot\'s manifest', pub.error === null && pub.betaKey === 'public'
+      && pub.selectedBetaKey === 'public' && pub.buildid === '26297974' && pub.manifests['3672401'] === '111' && pub.updatePending === false
+      && pub.state.join() === 'Fully Installed', JSON.stringify(pub));
+    ok('...and the account that installed the game is in nothing that is read', !JSON.stringify(pub).includes(OWNER));
+    const ptr = acf('ptr.acf', ['\t"StateFlags"\t\t"4"', '\t"buildid"\t\t"26790459"', ...depots, ...config('UserConfig', 'public-test-branch'),
+      ...config('MountedConfig', 'public-test-branch')]);
+    const userOnly = acf('user.acf', ['\t"StateFlags"\t\t"4"', '\t"buildid"\t\t"1"', ...config('UserConfig', 'other-branch')]);
+    const switching = acf('switch.acf', ['\t"StateFlags"\t\t"4"', '\t"buildid"\t\t"1"', ...config('UserConfig', 'public-test-branch'), ...config('MountedConfig')]);
+    ok('the branch installed is MountedConfig\'s BetaKey, and UserConfig\'s where the manifest has no MountedConfig', ptr.betaKey === 'public-test-branch'
+      && userOnly.betaKey === 'other-branch' && switching.betaKey === 'public' && switching.selectedBetaKey === 'public-test-branch',
+      JSON.stringify([ptr.betaKey, userOnly.betaKey, switching.betaKey, switching.selectedBetaKey]));
+    ok('...and a branch selected but not yet installed is an update pending, said', switching.updatePending === true
+      && /the branch selected is public-test-branch, the one installed public/.test(switching.pendingWhy.join(' ')), JSON.stringify(switching.pendingWhy));
+    const queued = acf('queued.acf', ['\t"StateFlags"\t\t"6"', '\t"buildid"\t\t"1"', '\t"TargetBuildID"\t\t"2"', '\t"BytesToDownload"\t\t"100"', '\t"BytesDownloaded"\t\t"40"']);
+    ok('a target build, an Update Required state and an unfinished download are each an update pending, each said', queued.updatePending === true
+      && /target build is 2, the installed one 1/.test(queued.pendingWhy.join(' ')) && /Update Required/.test(queued.pendingWhy.join(' '))
+      && /download stopped at 40 of 100 bytes/.test(queued.pendingWhy.join(' ')), JSON.stringify(queued.pendingWhy));
+    const absent = steam.readAppManifest(join(dir, 'nope.acf'));
+    const junk = acf('junk.acf', 'not { a manifest');
+    const proto = acf('proto.acf', ['\t"buildid"\t\t"5"', '\t"__proto__"', '\t{', '\t\t"polluted"\t\t"yes"', '\t}']);
+    ok('a missing or unreadable manifest is said, not thrown, and a key spelled __proto__ is only a key', absent.error === 'no such file' && /^not an app manifest/.test(junk.error)
+      && proto.buildid === '5' && ({}).polluted === undefined, JSON.stringify([absent.error, junk.error]));
+
+    // appinfo.vdf, in both layouts.
+    writeFileSync(join(dir, 'v29.vdf'), steamAppInfo(steamApps(), { version: 29 }));
+    writeFileSync(join(dir, 'v28.vdf'), steamAppInfo(steamApps(), { version: 28 }));
+    const v29 = steam.readAppInfo(join(dir, 'v29.vdf'), '3672400');
+    const v28 = steam.readAppInfo(join(dir, 'v28.vdf'), '3672400');
+    const iso = (s) => new Date(s * 1000).toISOString();
+    const want = JSON.stringify({
+      public: { buildid: '26297974', description: null, timeupdated: iso(1793284652), timebuildupdated: iso(1793279795) },
+      'public-test-branch': { buildid: '26790459', description: 'Major Update Playable Preview', timeupdated: iso(1795107041), timebuildupdated: null },
+    });
+    ok('v29, keys in a string table: every branch with its build - written as a number or as a string - its description and its times', v29.error === null && v29.format === 'v29'
+      && JSON.stringify(v29.branches) === want && v29.lastUpdated === iso(1795190533) && v29.changeNumber === 41271252, JSON.stringify(v29));
+    ok('v28, keys inline: the same', v28.error === null && v28.format === 'v28' && JSON.stringify(v28.branches) === want && v28.changeNumber === 41271252, JSON.stringify(v28));
+    const refused = (buf) => {
+      writeFileSync(join(dir, 'x.vdf'), buf);
+      try {
+        steam.readAppInfo(join(dir, 'x.vdf'), '3672400');
+        return null;
+      } catch (e) {
+        return e;
+      }
+    };
+    const v27 = refused(steamAppInfo(steamApps(), { version: 28, magic: 0x07564427 }));
+    const v30 = refused(steamAppInfo(steamApps(), { version: 29, magic: 0x07564430 }));
+    const whole = steamAppInfo(steamApps(), { version: 28 });
+    const cut = refused(whole.subarray(0, whole.length - 30));
+    ok('any other magic is refused out loud, by its value, and never guessed at', v27 instanceof steam.SteamFormatError && /0x07564427/.test(v27.message)
+      && /refusing to guess/.test(v27.message) && v30 instanceof steam.SteamFormatError && /0x07564430/.test(v30.message), `${v27?.message} / ${v30?.message}`);
+    ok('...and an entry cut short is refused rather than read past', cut instanceof steam.SteamFormatError && /past the end/.test(cut.message), String(cut?.message ?? cut));
+    const other = steam.readAppInfo(join(dir, 'v29.vdf'), '999');
+    const gone = steam.readAppInfo(join(dir, 'none.vdf'), '3672400');
+    ok('an app the file does not hold, and a file that is not there, are said and not thrown', other.error === 'app 999 is not in it' && gone.error === 'no such file');
+
+    // content_log.txt.
+    writeFileSync(join(dir, 'content_log.txt'), [
+      '[2026-07-08 22:16:08] AppID 3672400 finished update, 1 mounted depots (BuildID 23472338) : 3672401 (6215498288832991967),',
+      '[2026-09-10 17:22:52] AppID 3672400 user config changed : updated depots 3672401',
+      '[2026-09-10 17:22:52] AppID 3672400 beta changed: public-test-branch',
+      '[2026-09-10 17:23:04] AppID 3672400 finished update, 1 mounted depots (BuildID 25233752) : 3672401 (7190407951618042432),',
+      '[2026-09-10 17:23:05] AppID 36724001 finished update, 1 mounted depots (BuildID 9) : 1 (2),',
+      '[2026-10-01 10:17:50] WARNING! AppID 3672400 has missing info (Invalid Password, token 0) for private beta "public-test-branch" set, falling back to public',
+      '[2026-10-01 10:17:50] AppID 3672400 beta changed: public',
+      '[2026-10-01 19:20:49] AppID 3672400 config changed : updated depots 3672401',
+      '[2026-10-01 19:21:04] AppID 3672400 finished update, 1 mounted depots (BuildID 25658350) : 3672401 (8114313240876066090),',
+      '[2026-10-01 19:21:05] AppID 228980 finished update, 1 mounted depots (BuildID 1) : 228981 (2),',
+    ].join('\r\n'));
+    const ev = steam.readContentLog(join(dir, 'content_log.txt'), '3672400');
+    ok('the content log: each install with its build, its manifest and the branch the log last changed to; each branch change; each depot update; no other app\'s line',
+      JSON.stringify(ev.map((e) => [e.at, e.kind, e.buildid, e.manifest, e.branch])) === JSON.stringify([
+        ['2026-07-08 22:16:08', 'installed', '23472338', '6215498288832991967', null],
+        ['2026-09-10 17:22:52', 'depots-updated', null, null, null],
+        ['2026-09-10 17:22:52', 'beta-changed', null, null, 'public-test-branch'],
+        ['2026-09-10 17:23:04', 'installed', '25233752', '7190407951618042432', 'public-test-branch'],
+        ['2026-10-01 10:17:50', 'beta-changed', null, null, 'public'],
+        ['2026-10-01 19:20:49', 'depots-updated', null, null, 'public'],
+        ['2026-10-01 19:21:04', 'installed', '25658350', '8114313240876066090', 'public'],
+      ]) && ev[1].user === true && ev[5].user === false && ev[1].depotIds.join() === '3672401' && ev[0].ms === new Date(2026, 6, 8, 22, 16, 8).getTime(),
+      JSON.stringify(ev));
+    const noLog = steam.readContentLog(join(dir, 'no_log.txt'), '3672400');
+    ok('...and a log that is not there is an empty list that says why', Array.isArray(noLog) && noLog.length === 0 && noLog.error === 'no such file');
+
+    // The install in its Steam folder, and the verdict.
+    const stateOf = (name, o = {}, opts = {}) => steam.steamState(steamFixture(join(dir, name), o).game, opts);
+    const preview = stateOf('preview');
+    ok('locateSteam finds the app manifest above the install, appinfo.vdf and the content log in the Steam folder', preview.missing.length === 0
+      && /appmanifest_3672400\.acf$/.test(preview.files.acf ?? '') && /appinfo\.vdf$/.test(preview.files.appinfo ?? '') && /content_log\.txt$/.test(preview.files.contentLog ?? ''),
+      JSON.stringify(preview.files));
+    ok('a test branch is a preview whatever its build, with the live build said beside it', preview.verdict === 'preview' && preview.installed.branch === 'public-test-branch'
+      && preview.live?.buildid === '26297974' && /"Major Update Playable Preview"/.test(preview.why) && /the live build is 26297974/.test(preview.why), preview.why);
+    ok('...installed when the content log says, and every branch appinfo.vdf lists is carried', preview.installed.installedAt === '2026-11-20 17:02:51'
+      && Object.keys(preview.branches).join() === 'public,public-test-branch' && preview.appinfoFormat === 'v29' && preview.installs.length === 1,
+      JSON.stringify([preview.installed, preview.installs]));
+    const live = stateOf('live', { branch: 'public', buildid: '26297974', previewBuild: null, version: 28 });
+    const behind = stateOf('behind', { branch: 'public', buildid: '26111592' });
+    const ahead = stateOf('ahead', { branch: 'public', buildid: '26999999' });
+    ok('the public branch at the live build is live; behind it, live-behind; ahead of what appinfo.vdf names, unknown', live.verdict === 'live'
+      && behind.verdict === 'live-behind' && /lists 26297974 as the live build/.test(behind.why) && ahead.verdict === 'unknown' && /cache is behind/.test(ahead.why),
+      [live.why, behind.why, ahead.why].join(' | '));
+    const noInfo = stateOf('noinfo', { branch: 'public', appinfo: false }, { steamRoot: join(dir, 'noinfo') });
+    const loose = steam.steamState(join(dir, 'loose', 'Farever'), { steamRoot: join(dir, 'preview') });
+    const renamed = stateOf('renamed', { folder: 'Farever Copy' });
+    ok('unknown, saying what is missing: no appinfo.vdf for a public install, no app manifest above a folder, a manifest that installs another folder',
+      noInfo.verdict === 'unknown' && noInfo.missing.some((m) => /appinfo\.vdf/.test(m)) && loose.verdict === 'unknown' && /app manifest/.test(loose.why)
+        && renamed.verdict === 'unknown' && /installs "Farever", not "Farever Copy"/.test(renamed.why), [noInfo.why, loose.why, renamed.why].join(' | '));
+    const odd = steamFixture(join(dir, 'odd'), { branch: 'public', buildid: '26297974' });
+    writeFileSync(join(odd.root, 'appcache', 'appinfo.vdf'), steamAppInfo(steamApps(), { version: 29, magic: 0x07564430 }));
+    const oddState = steam.steamState(odd.game);
+    ok('an appinfo.vdf in a format the reader does not know makes the verdict unknown and says so - steamState never throws', oddState.verdict === 'unknown'
+      && oddState.missing.some((m) => /0x07564430/.test(m) && /does not know/.test(m)), JSON.stringify(oddState.missing));
+    ok('nothing a verdict carries holds the account that installed the game', [preview, live, behind, ahead, noInfo, renamed, oddState].every((x) => !JSON.stringify(x).includes(OWNER)));
+
+    // tools/steam-state.mjs prints it.
+    const pg = join(dir, 'preview', 'steamapps', 'common', 'Farever');
+    const asJson = toolRun('steam-state.mjs', ['--game', pg, '--json']);
+    let parsed = null;
+    try {
+      parsed = JSON.parse(asJson.stdout);
+    } catch {
+      parsed = null;
+    }
+    const asText = toolRun('steam-state.mjs', ['--game', pg]);
+    const mustBeLive = toolRun('steam-state.mjs', ['--game', pg, '--require', 'live']);
+    const either = toolRun('steam-state.mjs', ['--game', pg, '--require', 'live,preview']);
+    const nonsense = toolRun('steam-state.mjs', ['--game', pg, '--require', 'nonsense']);
+    ok('tools/steam-state.mjs: --json is the state, the text says the verdict and the live build, --require exits 1 on another verdict and 2 on a word that is none',
+      asJson.status === 0 && parsed?.verdict === 'preview' && asText.status === 0 && /^ {2}verdict {4}preview - /m.test(asText.stdout) && /^ {2}live {7}build 26297974/m.test(asText.stdout)
+        && mustBeLive.status === 1 && /the verdict is preview, not live/.test(mustBeLive.stderr) && either.status === 0 && nonsense.status === 2,
+      `${asText.stdout} | ${mustBeLive.status} ${mustBeLive.stderr} | ${either.status} | ${nonsense.status}`);
+
+    // This machine's own files, read only. Their branches move with every
+    // update, so only the shape of what they say is held.
+    const here = steam.steamState(cdb.meta.game);
+    ok('on this install: one of the four verdicts, its reason, and a build of digits wherever one is read', steam.VERDICTS.includes(here.verdict) && here.why.length > 20
+      && Array.isArray(here.missing) && (here.installed === null || (/^\d+$/.test(here.installed.buildid) && here.installed.branch.length > 0))
+      && (here.live === null || /^\d+$/.test(here.live.buildid)) && (here.appinfoFormat === null || ['v28', 'v29'].includes(here.appinfoFormat))
+      && Object.values(here.branches ?? {}).every((b) => b.buildid === null || /^\d+$/.test(b.buildid)) && here.installs.every((e) => /^\d+$/.test(e.buildid)),
+      `${here.verdict}: ${here.why}`);
+    ok('...a verdict other than unknown has the installed build, and live is the public branch\'s build', here.verdict === 'unknown' || (here.installed !== null
+      && (here.verdict !== 'live' || here.live?.buildid === here.installed.buildid)), JSON.stringify(here.installed));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a review of the Steam reader found: a public install Steam was still
+// switching, committing, validating or holding half downloaded read as live,
+// so `steam-state --require live` let a script through while Steam rewrote
+// the folder; a content log written in another shape read as a log that
+// says nothing; and an appinfo.vdf cut at an entry's end read as a file
+// without the app.
+group('steam: Steam still at work on a public install is unknown, a content log in a shape the reader does not know is said, and an app list that stops without its end marker is refused');
+if (on) try {
+  const steam = await import('../src/lib/steam.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-steam-review-'));
+  try {
+    const PUBLIC = { branch: 'public', buildid: '26297974' };
+    const switching = steamFixture(join(dir, 'switching'), { ...PUBLIC, target: '26790459', selected: 'public-test-branch', flags: String(4 | 256 | 1024 | 4194304) });
+    const validating = steamFixture(join(dir, 'validating'), { ...PUBLIC, flags: String(4 | 131072) });
+    const paused = steamFixture(join(dir, 'paused'), { ...PUBLIC, flags: String(4 | 512) });
+    const acf = join(paused.root, 'steamapps', 'appmanifest_3672400.acf');
+    writeFileSync(acf, readFileSync(acf, 'utf8').replace('\t"buildid"', '\t"BytesToDownload"\t\t"100"\n\t"BytesDownloaded"\t\t"40"\n\t"buildid"'));
+    const states = [switching, validating, paused].map((f) => steam.steamState(f.game));
+    ok('the live build on the public branch while Steam switches the branch and commits, validates, or holds a download half way: unknown, saying Steam is not done',
+      states.every((s) => s.verdict === 'unknown' && s.installed?.updatePending === true && /cannot be told until Steam is done with it/.test(s.why))
+        && /Committing/.test(states[0].why) && /the branch selected is public-test-branch/.test(states[0].why) && /Validating/.test(states[1].why)
+        && /stopped at 40 of 100 bytes/.test(states[2].why), states.map((s) => `${s.verdict}: ${s.why}`).join(' | '));
+    const settled = steam.steamState(steamFixture(join(dir, 'settled'), PUBLIC).game);
+    const gate = toolRun('steam-state.mjs', ['--game', switching.game, '--require', 'live']);
+    ok('...a settled one is still live, and steam-state --require live stops a script on the one being switched', settled.verdict === 'live'
+      && gate.status === 1 && /the verdict is unknown, not live/.test(gate.stderr), `${settled.verdict} | ${gate.status} ${gate.stderr}`);
+
+    // A content log written in another shape: milliseconds in the stamps.
+    const odd = steamFixture(join(dir, 'odd'));
+    writeFileSync(join(odd.root, 'logs', 'content_log.txt'), ['[2026-11-20 17:02:13.120] AppID 3672400 config changed : updated depots 3672401',
+      '[2026-11-20 17:02:51.480] AppID 3672400 finished update, 1 mounted depots (BuildID 26790459) : 3672401 (6270502200469543451),', ''].join('\r\n'));
+    const ev = steam.readContentLog(join(odd.root, 'logs', 'content_log.txt'), '3672400');
+    const oddState = steam.steamState(odd.game);
+    ok('a content log whose lines name the app in a shape the reader does not know is an empty list that says so, and the state says it is missing',
+      Array.isArray(ev) && ev.length === 0 && ev.error === '2 lines name AppID 3672400 and none has the [YYYY-MM-DD HH:MM:SS] shape this reader knows'
+        && oddState.missing.some((m) => /content_log\.txt: 2 lines name AppID 3672400/.test(m)) && oddState.installed.installedAt === null && oddState.installs.length === 0,
+      JSON.stringify([ev.error, oddState.missing]));
+    writeFileSync(join(odd.root, 'logs', 'content_log.previous.txt'), '[2026-09-10 17:22:52.000] AppID 3672400 beta changed: public-test-branch\n');
+    ok('...the previous log as well', steam.steamState(odd.game).missing.some((m) => /content_log\.previous\.txt: 1 line names AppID 3672400/.test(m)));
+    // Steam's client updated mid-file: its old lines above, its new ones below.
+    writeFileSync(join(dir, 'changed.txt'), ['[2026-11-18 19:31:22] AppID 3672400 finished update, 1 mounted depots (BuildID 26762996) : 3672401 (2938519535497860179),',
+      '2026-11-20T17:02:51 AppID 3672400 finished update, 1 mounted depots (BuildID 26790459) : 3672401 (6270502200469543451),', ''].join('\n'));
+    writeFileSync(join(dir, 'quiet.txt'), '[2026-11-20 17:02:40] AppID 228980 finished update, 1 mounted depots (BuildID 1) : 228981 (2),\nnot a line of any app\n');
+    writeFileSync(join(dir, 'older.txt'), ['AppID 3672400 a line in another shape, before the ones the reader knows',
+      '[2026-11-20 17:02:51] AppID 3672400 finished update, 1 mounted depots (BuildID 7) : 3672401 (8),', ''].join('\n'));
+    const changed = steam.readContentLog(join(dir, 'changed.txt'), '3672400');
+    const quiet = steam.readContentLog(join(dir, 'quiet.txt'), '3672400');
+    const older = steam.readContentLog(join(dir, 'older.txt'), '3672400');
+    ok('a log whose last line about the app has changed shape says so, with what it read above it; one that never names the app, or whose odd line is not its last, is no error',
+      changed.length === 1 && changed[0].buildid === '26762996' && /^the last of the 2 lines that name AppID 3672400 is not in the \[YYYY-MM-DD HH:MM:SS\] shape/.test(changed.error ?? '')
+        && quiet.length === 0 && quiet.error === undefined && older.length === 1 && older.error === undefined, JSON.stringify([changed.error, quiet.error, older.error]));
+
+    // An app list that stops at an entry's end, without the app id 0 that ends it.
+    const one = [steamApps()[0]];
+    const v28 = steamAppInfo(one, { version: 28 });
+    const v29 = steamAppInfo(one, { version: 29 });
+    const table = Number(v29.readBigInt64LE(8));
+    const cut29 = Buffer.concat([v29.subarray(0, table - 4), v29.subarray(table)]);
+    cut29.writeBigInt64LE(BigInt(table - 4), 8);
+    const read = (name, buf) => {
+      writeFileSync(join(dir, name), buf);
+      try {
+        return steam.readAppInfo(join(dir, name), '3672400');
+      } catch (e) {
+        return e;
+      }
+    };
+    const whole = read('whole28.vdf', v28);
+    const cut28 = read('cut28.vdf', v28.subarray(0, v28.length - 4));
+    const cutTable = read('cut29.vdf', cut29);
+    ok('an app list that stops at an entry\'s end without its end marker is refused as cut short, v28 and v29 - and a whole one without the app says so',
+      cut28 instanceof steam.SteamFormatError && /stops without its end marker - the file is cut short/.test(cut28.message)
+        && cutTable instanceof steam.SteamFormatError && /stops without its end marker/.test(cutTable.message) && whole.error === 'app 3672400 is not in it',
+      `${cut28?.message ?? JSON.stringify(cut28)} | ${cutTable?.message ?? JSON.stringify(cutTable)} | ${whole?.error}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// tools/custody.mjs keeps a copy of a build before Steam replaces it. Two
+// more fixtures: a .pak small enough to write here (src/lib/pak.mjs's
+// layout), and a folder's files and hashes, to show a tool changed nothing.
+function tinyPak(files) {
+  const u32 = (n) => {
+    const b = Buffer.alloc(4);
+    b.writeUInt32LE(n);
+    return b;
+  };
+  const data = files.map(([name, d]) => [name, Buffer.from(d)]);
+  const tree = [Buffer.from([0, 1]), u32(data.length)];
+  let pos = 0;
+  for (const [name, d] of data) {
+    tree.push(Buffer.from([Buffer.byteLength(name)]), Buffer.from(name), Buffer.from([0]), u32(pos), u32(d.length), u32(0));
+    pos += d.length;
+  }
+  const entries = Buffer.concat(tree);
+  const head = Buffer.alloc(12);
+  head.write('PAK', 0, 'ascii');
+  head[3] = 1;
+  head.writeUInt32LE(entries.length + 16, 4);
+  head.writeUInt32LE(pos, 8);
+  return Buffer.concat([head, entries, Buffer.from('DATA'), ...data.map(([, d]) => d)]);
+}
+function treeState(dir) {
+  const out = [];
+  const walk = (rel) => {
+    for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(r);
+      else out.push(`${r} ${submitHash('sha256').update(readFileSync(join(dir, r))).digest('hex')}`);
+    }
+  };
+  walk('');
+  return out.sort().join('\n');
+}
+
+group('tools/custody.mjs: the install copied into <buildid>_<date>_manifest-<manifest>/ with custody.json and without what is not the game\'s - refused where it would overwrite, copy an install Steam is not done with, or land in the install or a repository');
+if (on) try {
+  const { isGameDir } = await import('../src/lib/game.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-'));
+  const sha = (p) => submitHash('sha256').update(readFileSync(p)).digest('hex');
+  const cdbBytes = Buffer.from('{"sheets":[]}');
+  try {
+    const { root, game } = steamFixture(join(dir, 'Steam'));
+    const put = (rel, data) => {
+      mkdirSync(join(game, rel, '..'), { recursive: true });
+      writeFileSync(join(game, rel), data);
+    };
+    put('libhl.dll', 'MZ libhl');
+    put('res.light.pak', tinyPak([['data.cdb', cdbBytes]]));
+    put('res.pak', tinyPak([['a.bin', 'payload']]));
+    put('refpsoconfig.dx12', 'a cache the game ships');
+    put('D3D12/D3D12Core.dll', 'MZ d3d');
+    put('res/Audio/Master.bank', 'bank');
+    const theirs = ['hlx/logs/bench-probe.csv', 'hlx/loader/hlx-loader.hl', 'dxgi.dll', 'farever-inventory-Someone.json', 'farever-modkit.log',
+      '_farever-minimap-backup/dinput8.dll', 'libhl64.dll', 'libhl64.dll.off-build-1', 'libhl64.pdb', 'game.log', 'save/EMPTY', 'shadercache.dx', 'psoconfig.dx12',
+      'options.ini', 'res/Audio/debug.log'];
+    for (const rel of theirs) put(rel, `not the game's: ${rel}`);
+    const gameFiles = ['D3D12/D3D12Core.dll', 'Farever.exe', 'hlboot.dat', 'libhl.dll', 'refpsoconfig.dx12', 'res.light.pak', 'res.pak', 'res/Audio/Master.bank'];
+    const before = treeState(game);
+    const to = join(dir, 'custody');
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const custody = (...args) => toolRun('custody.mjs', ['--game', game, ...args]);
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    const dry = custody('--to', to, '--dry-run');
+    const [copyPart, leftPart = ''] = dry.stdout.split('would leave out');
+    ok('--dry-run: the game\'s files with their sizes, everything else as left out with why, and nothing written', dry.status === 0 && dry.stdout.includes(name)
+      && gameFiles.every((f) => new RegExp(`^ +[\\d,]+  ${esc(f)}$`, 'm').test(copyPart)) && theirs.every((t) => !copyPart.includes(`  ${t}`))
+      && ['hlx/', 'save/', '_farever-minimap-backup/', 'dxgi.dll', 'libhl64.pdb', 'options.ini', 'res/Audio/debug.log'].every((t) => leftPart.includes(`  ${t}  (`))
+      && !existsSync(to), `${dry.status}: ${dry.stdout} ${dry.stderr}`);
+
+    const made = custody('--to', to);
+    const target = join(to, name);
+    const record = existsSync(join(target, 'custody.json')) ? JSON.parse(readFileSync(join(target, 'custody.json'), 'utf8')) : null;
+    const copied = existsSync(target) ? treeState(target).split('\n').map((l) => l.split(' ')[0]).filter((f) => f !== 'custody.json') : [];
+    ok('the copy is named <buildid>_<the day Steam installed it>_manifest-<manifest> and holds the game\'s files, byte for byte, and nothing else', made.status === 0
+      && JSON.stringify(copied) === JSON.stringify([...gameFiles].sort()) && gameFiles.every((f) => sha(join(target, f)) === sha(join(game, f))),
+      `${made.status}: ${made.stdout} ${made.stderr}`);
+    ok('custody.json: build, branch, manifest and date; the sha256 of hlboot.dat, Farever.exe, libhl.dll and each .pak; the bench\'s cdbSha and bootSha',
+      record?.buildid === '26790459' && record.branch === 'public-test-branch' && record.manifest === '6270502200469543451' && record.date === '2026-11-20'
+        && /content log/.test(record.dateFrom) && JSON.stringify(Object.keys(record.sha256).sort()) === JSON.stringify(['Farever.exe', 'hlboot.dat', 'libhl.dll', 'res.light.pak', 'res.pak'])
+        && Object.entries(record.sha256).every(([f, h]) => h === sha(join(game, f))) && record.cdbSha === submitHash('sha256').update(cdbBytes).digest('hex')
+        && record.bootSha === sha(join(game, 'hlboot.dat')) && record.problems.length === 0 && record.list.length === gameFiles.length && record.steam.verdict === 'preview',
+      JSON.stringify(record));
+    ok('...the copy is a folder FAREVER_DIR can point at, no account is named in it, and the install is exactly as it was', isGameDir(target) && treeState(game) === before
+      && !readFileSync(join(target, 'custody.json'), 'utf8').includes('76561190000000001'));
+
+    const held = treeState(to);
+    const again = custody('--to', to);
+    ok('a second copy of the same build is refused, and the first left as it was', again.status === 1 && /exists - custody never writes into or over a folder/.test(again.stderr)
+      && treeState(to) === held, `${again.status}: ${again.stderr}`);
+    mkdirSync(join(dir, 'other', '26790459_2026-11-21_manifest-6270502200469543451'), { recursive: true });
+    const elsewhere = custody('--to', join(dir, 'other'));
+    ok('...and so is the same build and manifest held under another date', elsewhere.status === 1 && /is already held in/.test(elsewhere.stderr), elsewhere.stderr);
+    mkdirSync(join(dir, 'repo', '.git'), { recursive: true });
+    const inGame = custody('--to', join(game, 'custody'));
+    const inLibrary = custody('--to', join(root, 'steamapps', 'custody'));
+    const inRepo = custody('--to', join(dir, 'repo', 'custody'));
+    ok('a --to inside the install, inside its Steam library or inside a git work tree is refused, with nothing written', inGame.status === 1 && /inside the install/.test(inGame.stderr)
+      && inLibrary.status === 1 && /Steam library/.test(inLibrary.stderr) && inRepo.status === 1 && /inside the git work tree/.test(inRepo.stderr)
+      && !existsSync(join(root, 'steamapps', 'custody')) && !existsSync(join(dir, 'repo', 'custody')) && treeState(game) === before,
+      [inGame.stderr, inLibrary.stderr, inRepo.stderr].join(' | '));
+    const moving = steamFixture(join(dir, 'Moving'), { target: '26800000' });
+    const pending = toolRun('custody.mjs', ['--game', moving.game, '--to', join(dir, 'moving-custody')]);
+    ok('an install Steam is not done with is refused, and the reason given', pending.status === 1 && /Steam is not done with .*target build is 26800000/.test(pending.stderr)
+      && !existsSync(join(dir, 'moving-custody')), pending.stderr);
+
+    const depot = join(dir, 'depot');
+    for (const f of gameFiles) {
+      mkdirSync(join(depot, f, '..'), { recursive: true });
+      writeFileSync(join(depot, f), readFileSync(join(game, f)));
+    }
+    const nosteam = join(dir, 'no-steam');
+    const unnamed = toolRun('custody.mjs', ['--game', depot, '--to', join(dir, 'depot-custody'), '--steam', nosteam]);
+    const named = toolRun('custody.mjs', ['--game', depot, '--to', join(dir, 'depot-custody'), '--steam', nosteam,
+      '--buildid', '25632706', '--manifest', '7973671432997178945', '--date', '2026-09-30']);
+    ok('a folder no app manifest names (a download_depot copy) is refused until --buildid and --manifest say what it is, then copied under them',
+      unnamed.status === 1 && /cannot be told/.test(unnamed.stderr) && /--buildid <n> --manifest <m>/.test(unnamed.stderr) && named.status === 0
+        && existsSync(join(dir, 'depot-custody', '25632706_2026-09-30_manifest-7973671432997178945', 'custody.json')),
+      `${unnamed.stderr} | ${named.status} ${named.stderr}`);
+    const contradicted = custody('--to', join(dir, 'contra'), '--buildid', '1');
+    const notGame = toolRun('custody.mjs', ['--game', to, '--to', join(dir, 'x')]);
+    ok('...and a --buildid that contradicts Steam, or a folder that is no install, is refused', contradicted.status === 1 && /contradicts Steam/.test(contradicted.stderr)
+      && notGame.status !== 0 && /Not a Farever install/.test(notGame.stderr) && !existsSync(join(dir, 'contra')), `${contradicted.stderr} | ${notGame.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a review of where custody may write found: a junction (or a link, or
+// a subst drive) spelled the install or a repository by another path; Steam's
+// own folder, and the steamapps folder above a download_depot copy, were
+// never refused; a child folder named "..x" read as outside its parent; and
+// a date the content log could not give was given without a word.
+group('tools/custody.mjs: a --to judged where it really is - through a junction into the install or a repository, in Steam\'s own folder, above a download_depot copy - is refused, and a date the content log cannot give says so');
+if (on) try {
+  const fsx = await import('node:fs');
+  const files = await import('../tools/lib/files.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-where-'));
+  try {
+    const { root, game } = steamFixture(join(dir, 'Steam'));
+    writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+    writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+    const before = treeState(game);
+    mkdirSync(join(dir, 'repo', '.git'), { recursive: true });
+    mkdirSync(join(dir, 'repo', 'inner'), { recursive: true });
+    fsx.symlinkSync(game, join(dir, 'to-game'), 'junction');
+    fsx.symlinkSync(join(dir, 'repo', 'inner'), join(dir, 'to-repo'), 'junction');
+    ok('isInside and gitWorkTreeOf judge where a path really is, a junction followed - and a child named "..x" is inside its parent, ".." is not',
+      files.isInside(join(dir, 'to-game', 'custody'), game) && !files.isInside(join(dir, 'elsewhere'), game) && files.isInside(join(dir, '..x'), dir)
+        && !files.isInside(join(dir, '..', 'x'), dir) && files.gitWorkTreeOf(join(dir, 'to-repo', 'custody')) === files.realOf(join(dir, 'repo')),
+      JSON.stringify([files.realOf(join(dir, 'to-game', 'custody')), files.gitWorkTreeOf(join(dir, 'to-repo', 'custody'))]));
+    const custody = (...args) => toolRun('custody.mjs', ['--game', game, ...args]);
+    const viaGame = custody('--to', join(dir, 'to-game', 'custody'));
+    const viaRepo = custody('--to', join(dir, 'to-repo', 'custody'));
+    const inSteam = custody('--to', join(root, 'custody'));
+    ok('a --to through a junction into the install or into a git work tree, or inside Steam\'s own folder, is refused with nothing written', viaGame.status === 1
+      && /inside the install/.test(viaGame.stderr) && viaRepo.status === 1 && /inside the git work tree/.test(viaRepo.stderr)
+      && inSteam.status === 1 && /inside Steam's own folder/.test(inSteam.stderr) && treeState(game) === before
+      && !existsSync(join(dir, 'repo', 'inner', 'custody')) && !existsSync(join(root, 'custody')), [viaGame.stderr, viaRepo.stderr, inSteam.stderr].join(' | '));
+    // A download_depot copy stands in <steam>/steamapps/content/app_<id>/depot_<id>.
+    const depot = join(dir, 'SteamRoot', 'steamapps', 'content', 'app_3672400', 'depot_3672401');
+    mkdirSync(depot, { recursive: true });
+    for (const f of ['hlboot.dat', 'Farever.exe', 'libhl.dll', 'res.light.pak']) writeFileSync(join(depot, f), readFileSync(join(game, f)));
+    const inDepotSteam = toolRun('custody.mjs', ['--game', depot, '--steam', join(dir, 'no-steam'), '--buildid', '25632706', '--manifest', '7973671432997178945',
+      '--date', '2026-09-30', '--to', join(dir, 'SteamRoot', 'steamapps', 'custody')]);
+    ok('a --to inside the steamapps folder above a download_depot copy is refused', inDepotSteam.status === 1
+      && /inside the Steam library's .*steamapps - Steam manages that folder/.test(inDepotSteam.stderr) && !existsSync(join(dir, 'SteamRoot', 'steamapps', 'custody')),
+      inDepotSteam.stderr);
+    // A content log in a shape the reader does not know: the date stands in.
+    const odd = steamFixture(join(dir, 'Odd'));
+    writeFileSync(join(odd.root, 'logs', 'content_log.txt'),
+      '[2026-11-20 17:02:51.480] AppID 3672400 finished update, 1 mounted depots (BuildID 26790459) : 3672401 (6270502200469543451),\n');
+    const dry = toolRun('custody.mjs', ['--game', odd.game, '--to', join(dir, 'odd-custody'), '--dry-run']);
+    ok('a content log the reader cannot read: the date comes from appinfo.vdf, saying it is not the day the build was installed, and why', dry.status === 0
+      && /dated \d{4}-\d{2}-\d{2} \(appinfo\.vdf: the public-test-branch branch got this build at \S+ - not the day it was installed: missing a readable content log \(.*1 line names AppID 3672400/
+        .test(dry.stdout), dry.stdout + dry.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// tools/lanes.mjs makes the working copies patch work is done in, and checks
+// a merged copy for conflict markers.
+group('tools/lanes.mjs: clone copies the objects and the two machine-local files a copy needs, and markers finds every conflict line in what git tracks');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-'));
+  const git = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', '-c', 'core.autocrlf=false', ...args],
+    { cwd, encoding: 'utf8' });
+  try {
+    ok('premise: git runs on this machine', git(dir, '--version').status === 0);
+    const src = join(dir, 'source');
+    mkdirSync(join(src, '.cache'), { recursive: true });
+    const { game } = steamFixture(join(dir, 'Steam'));
+    writeFileSync(join(src, '.gitignore'), '.cache/\n');
+    writeFileSync(join(src, 'a.mjs'), 'export const a = 1;\n');
+    writeFileSync(join(src, 'README.md'), 'A title\n===\n\nThree = under a heading are no marker.\n');
+    writeFileSync(join(src, '.cache', 'accepted-rows.json.gz'), gzipSync('{"rows":1}'));
+    writeFileSync(join(src, '.cache', 'game-path.txt'), `${game}\n`);
+    git(src, 'init', '-q');
+    git(src, 'add', '-A');
+    const committed = git(src, 'commit', '-q', '-m', 'base');
+    writeFileSync(join(src, 'a.mjs'), 'export const a = 2; // not committed\n');
+    const lane = join(dir, 'lane');
+    const c = toolRun('lanes.mjs', ['clone', src, lane], { FAREVER_DIR: '' });
+    ok('clone holds the source\'s last commit, not what is uncommitted in it, and says so', committed.status === 0 && c.status === 0
+      && readFileSync(join(lane, 'a.mjs'), 'utf8').replace(/\r\n/g, '\n') === 'export const a = 1;\n' && /1 uncommitted path/.test(c.stdout),
+      `${c.status}: ${c.stdout} ${c.stderr}`);
+    ok('...with the accepted rows copied, and .cache/game-path.txt written from the source\'s own', existsSync(join(lane, '.cache', 'accepted-rows.json.gz'))
+      && readFileSync(join(lane, '.cache', 'accepted-rows.json.gz')).equals(readFileSync(join(src, '.cache', 'accepted-rows.json.gz')))
+      && readFileSync(join(lane, '.cache', 'game-path.txt'), 'utf8') === `${game}\n`, c.stdout);
+    const objects = [];
+    const walk = (d) => {
+      for (const e of fsx.readdirSync(d, { withFileTypes: true })) {
+        if (e.isDirectory()) walk(join(d, e.name));
+        else objects.push(join(d, e.name));
+      }
+    };
+    walk(join(lane, '.git', 'objects'));
+    ok('...its objects copied, not hard links to the source\'s (which fail across drives)', objects.length > 0 && objects.every((p) => fsx.statSync(p).nlink === 1),
+      `${objects.length} objects`);
+    const otherGame = steamFixture(join(dir, 'Steam2')).game;
+    const lane2 = join(dir, 'lane2');
+    const c2 = toolRun('lanes.mjs', ['clone', src, lane2, '--game', otherGame], { FAREVER_DIR: '' });
+    const full = toolRun('lanes.mjs', ['clone', src, lane]);
+    const notRepo = toolRun('lanes.mjs', ['clone', join(dir, 'Steam'), join(dir, 'lane3')]);
+    ok('--game names the install written instead; a folder that is not empty, or a source that is no work tree, is refused', c2.status === 0
+      && readFileSync(join(lane2, '.cache', 'game-path.txt'), 'utf8') === `${otherGame}\n` && full.status === 1 && /is not empty/.test(full.stderr)
+      && notRepo.status === 1 && /not a git work tree/.test(notRepo.stderr) && !existsSync(join(dir, 'lane3')), `${c2.stderr} | ${full.stderr} | ${notRepo.stderr}`);
+
+    const clean = toolRun('lanes.mjs', ['markers', lane]);
+    ok('markers: a clean copy passes, and a heading underlined with three = is no marker', clean.status === 0
+      && /no conflict marker in the 3 text files/.test(clean.stdout), clean.stdout + clean.stderr);
+    writeFileSync(join(lane, 'a.mjs'), ['<<<<<<< ours', 'export const a = 1;', '||||||| base', 'export const a = 0;', '=======', 'export const a = 3;', '>>>>>>> theirs', ''].join('\r\n'));
+    writeFileSync(join(lane, '.cache', 'ignored.mjs'), '<<<<<<< ours\n=======\n>>>>>>> theirs\n');
+    const marked = toolRun('lanes.mjs', ['markers', lane]);
+    ok('...every marker line of a tracked file, CRLF or LF, by path and line, exit 1 - and a file git ignores is not read', marked.status === 1
+      && JSON.stringify(marked.stdout.trim().split(/\r?\n/)) === JSON.stringify(['a.mjs:1: <<<<<<< ours', 'a.mjs:3: ||||||| base', 'a.mjs:5: =======', 'a.mjs:7: >>>>>>> theirs'])
+      && /4 conflict marker line\(s\) in 1 file/.test(marked.stderr), marked.stdout + marked.stderr);
+    const noGit = toolRun('lanes.mjs', ['markers', join(dir, 'Steam')]);
+    ok('...and a folder that is no git work tree is exit 2', noGit.status === 2, `${noGit.status} ${noGit.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a review of the lanes found: during an unresolved merge markers said
+// each marker line once per index stage, and never read a new file a merge
+// wrote before `git add`; clone took a folder inside a work tree that does
+// not ignore it (an embedded repository for `git add -A`), or inside a game
+// or a Steam folder; and its status call could write the source's index.
+group('tools/lanes.mjs: markers reads each path of an unresolved merge once, and the new files git would take in; clone refuses a folder a work tree does not ignore, an install or a steamapps folder, and never writes the source\'s index');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-review-'));
+  const git = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', '-c', 'core.autocrlf=false', ...args],
+    { cwd, encoding: 'utf8' });
+  try {
+    ok('premise: git runs on this machine', git(dir, '--version').status === 0);
+    // An unresolved diff3 merge: the file stands three times in the index.
+    const m = join(dir, 'merge');
+    mkdirSync(m);
+    git(m, 'init', '-q');
+    writeFileSync(join(m, '.gitignore'), 'ignored/\n');
+    writeFileSync(join(m, 'f.txt'), 'top\nbase\nend\n');
+    git(m, 'add', '-A');
+    git(m, 'commit', '-q', '-m', 'base');
+    const main = git(m, 'rev-parse', '--abbrev-ref', 'HEAD').stdout.trim();
+    git(m, 'checkout', '-q', '-b', 'other');
+    writeFileSync(join(m, 'f.txt'), 'top\ntheirs\nend\n');
+    git(m, 'commit', '-q', '-am', 'theirs');
+    git(m, 'checkout', '-q', main);
+    writeFileSync(join(m, 'f.txt'), 'top\nours\nend\n');
+    git(m, 'commit', '-q', '-am', 'ours');
+    const merged = git(m, '-c', 'merge.conflictStyle=diff3', 'merge', 'other');
+    const stages = git(m, 'ls-files', '-z').stdout.split('\0').filter((p) => p === 'f.txt').length;
+    ok('premise: the merge stopped on a conflict, and git lists the file once per stage', merged.status !== 0 && stages === 3, `${merged.status} ${stages}`);
+    writeFileSync(join(m, 'new.mjs'), '<<<<<<< ours\nexport const a = 1;\n=======\nexport const a = 2;\n>>>>>>> theirs\n');
+    mkdirSync(join(m, 'ignored'));
+    writeFileSync(join(m, 'ignored', 'scratch.mjs'), '<<<<<<< ours\n=======\n>>>>>>> theirs\n');
+    const marked = toolRun('lanes.mjs', ['markers', m]);
+    const at = (name) => marked.stdout.split(/\r?\n/).filter((l) => l.startsWith(`${name}:`)).map((l) => l.split(':')[1]).join();
+    ok('markers: each marker line of an unmerged path once, and a new file git would take in is read - an ignored one is not', marked.status === 1
+      && at('f.txt') === '2,4,6,8' && at('new.mjs') === '1,3,5' && !marked.stdout.includes('scratch.mjs')
+      && /7 conflict marker line\(s\) in 2 file\(s\)/.test(marked.stderr), marked.stdout + marked.stderr);
+
+    // A source, and folders a lane must not go in.
+    const src = join(dir, 'source');
+    mkdirSync(src);
+    writeFileSync(join(src, 'a.mjs'), 'export const a = 1;\n');
+    git(src, 'init', '-q');
+    git(src, 'add', '-A');
+    git(src, 'commit', '-q', '-m', 'base');
+    const outer = join(dir, 'outer');
+    mkdirSync(outer);
+    git(outer, 'init', '-q');
+    writeFileSync(join(outer, '.gitignore'), 'lanes/\n*.mjs\n');
+    const { root, game } = steamFixture(join(dir, 'Steam'));
+    const clone = (to) => toolRun('lanes.mjs', ['clone', src, to], { FAREVER_DIR: '' });
+    const inTree = clone(join(outer, 'work', 'lane'));
+    const inSource = clone(join(src, 'lane'));
+    const inGame = clone(join(game, 'lane'));
+    const inSteam = clone(join(root, 'steamapps', 'lane'));
+    ok('clone refuses a folder in a work tree that does not ignore it whole - another\'s or its source\'s - and one in an install or a steamapps folder, cloning nothing',
+      [inTree, inSource].every((r) => r.status === 1 && /which does not ignore it/.test(r.stderr)) && inGame.status === 1 && /inside the game install/.test(inGame.stderr)
+        && inSteam.status === 1 && /steamapps - Steam manages that folder/.test(inSteam.stderr)
+        && [join(outer, 'work'), join(src, 'lane'), join(game, 'lane'), join(root, 'steamapps', 'lane')].every((p) => !existsSync(p)),
+      [inTree.stderr, inSource.stderr, inGame.stderr, inSteam.stderr].join(' | '));
+    const ignored = clone(join(outer, 'lanes', 'one'));
+    ok('...and takes one a work tree ignores', ignored.status === 0 && existsSync(join(outer, 'lanes', 'one', 'a.mjs')), `${ignored.status}: ${ignored.stdout} ${ignored.stderr}`);
+    // The source's index, stale for a file whose time moved and whose bytes
+    // did not: a status free to refresh it writes it back.
+    const index = join(src, '.git', 'index');
+    const old = new Date(Date.now() - 3600_000);
+    fsx.utimesSync(join(src, 'a.mjs'), old, old);
+    const indexBefore = readFileSync(index);
+    const indexTime = fsx.statSync(index).mtimeMs;
+    const fresh = clone(join(dir, 'fresh'));
+    ok('clone reads the source without writing its index, stale as it is', fresh.status === 0 && readFileSync(index).equals(indexBefore)
+      && fsx.statSync(index).mtimeMs === indexTime, `${fresh.status}: ${fresh.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- reading the capture ---------------------------------------------------
 group('capture: the probe log');
 if (on) await (async () => { try {
@@ -30723,6 +31944,127 @@ if (on) await (async () => { try {
   const rate = createEngine({ quiet: true }).audit.find((a) => rr.RATE_ENTRY.test(a.what));
   ok('the audit\'s RATE entry, from the committed record, says nothing of what is installed now', !!rate && !/the installed one is/.test(rate.why), rate?.why.slice(rate.why.indexOf(rr.PROVENANCE)));
 } catch (e) { crashed(e); } })();
+
+// --- the captures, kept --------------------------------------------------------
+// The probe's CSVs, hlx.log, game.log and the modkit's dumps exist in one
+// copy, in the game folder. tools/capture-archive.mjs copies them into a
+// private archive after a session, with their hashes and the Steam state -
+// the steamFixture install above, with captures written into it.
+group('tools/capture-archive.mjs: a session\'s captures copied into <date>_build-<buildid>/ with their sha256s and the Steam state, the install untouched, an unchanged file linked rather than copied again, never inside a repository');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-archive-'));
+  const sha = (p) => submitHash('sha256').update(readFileSync(p)).digest('hex');
+  try {
+    const { game } = steamFixture(join(dir, 'Steam'));
+    const put = (rel, data) => {
+      mkdirSync(join(game, rel, '..'), { recursive: true });
+      writeFileSync(join(game, rel), data);
+    };
+    const captured = ['hlx/logs/bench-probe.csv', 'hlx/logs/bench-probe-bakes.csv', 'hlx/logs/bench-probe.2026-08-02_2026-08-29.build-2026-07-29.csv', 'hlx/logs/hlx.log',
+      'game.log', 'farever-modkit.log', 'farever-inventory-Someone.json', 'farever-inventory-0.json'];
+    for (const rel of captured) put(rel, `rows of ${rel}\n`);
+    put('hlx/loader/hlx-loader.hl', 'not a capture');
+    put('farever-modkit.ini', 'not a capture');
+    const before = treeState(game);
+    const to = join(dir, 'archive');
+    const archive = (...args) => toolRun('capture-archive.mjs', ['--game', game, '--to', to, ...args]);
+    const now = new Date();
+    const p2 = (n) => String(n).padStart(2, '0');
+    const day = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}`;
+    const filesOf = (d) => treeState(d).split('\n').map((l) => l.split(' ')[0]).filter((f) => f !== 'capture-archive.json');
+    const recordOf = (d) => (existsSync(join(d, 'capture-archive.json')) ? JSON.parse(readFileSync(join(d, 'capture-archive.json'), 'utf8')) : null);
+
+    const dry = archive('--dry-run');
+    ok('--dry-run lists every capture with its size, nothing else, and writes nothing', dry.status === 0 && captured.every((f) => dry.stdout.includes(`  ${f}`))
+      && !dry.stdout.includes('hlx-loader.hl') && !dry.stdout.includes('farever-modkit.ini') && !existsSync(to), dry.stdout + dry.stderr);
+    const first = archive();
+    const target = join(to, `${day}_build-26790459`);
+    const record = recordOf(target);
+    ok('the archive is <today>_build-<the installed build>, holding every capture at its path in the install, byte for byte, and nothing else', first.status === 0
+      && existsSync(target) && JSON.stringify(filesOf(target)) === JSON.stringify([...captured].sort()) && captured.every((f) => sha(join(target, f)) === sha(join(game, f))),
+      `${first.status}: ${first.stdout} ${first.stderr}`);
+    ok('capture-archive.json: each file\'s size and sha256, the Steam state, the word that it is private, and no account', record?.files.length === captured.length
+      && record.files.every((e) => e.sha256 === sha(join(game, e.path)) && e.size === fsx.statSync(join(game, e.path)).size)
+      && record.steam.verdict === 'preview' && record.steam.buildid === '26790459' && record.steam.branch === 'public-test-branch' && /Never commit or share/.test(record.private)
+      && !JSON.stringify(record).includes('76561190000000001') && record.problems.length === 0, JSON.stringify(record));
+    ok('...and the install is exactly as it was', treeState(game) === before);
+
+    const second = archive();
+    const target2 = join(to, `${day}_build-26790459_2`);
+    const record2 = recordOf(target2);
+    ok('a second archive the same day goes beside the first, never into it, and what the first holds byte for byte is linked to it, not written again',
+      second.status === 0 && record2?.files.length === captured.length && record2.files.every((e) => e.linkedTo === `${day}_build-26790459/${e.path}`
+        && sha(join(target2, e.path)) === e.sha256) && filesOf(target).length === captured.length, `${second.stdout} ${second.stderr}`);
+    put('hlx/logs/bench-probe.csv', 'rows of a longer session\n');
+    const third = archive();
+    const record3 = recordOf(join(to, `${day}_build-26790459_3`));
+    ok('...while a file that changed since is copied anew', third.status === 0 && record3?.files.find((e) => e.path === 'hlx/logs/bench-probe.csv')?.linkedTo === undefined
+      && record3.files.filter((e) => e.linkedTo).length === captured.length - 1, JSON.stringify(record3?.files));
+
+    mkdirSync(join(dir, 'repo', '.git'), { recursive: true });
+    const inRepo = toolRun('capture-archive.mjs', ['--game', game, '--to', join(dir, 'repo', 'captures')]);
+    const inGame = toolRun('capture-archive.mjs', ['--game', game, '--to', join(game, 'captures')]);
+    ok('a --to inside a git work tree is refused, saying the captures name other players, and so is one inside the install; nothing is written',
+      inRepo.status === 1 && /inside the git work tree/.test(inRepo.stderr) && /other players/.test(inRepo.stderr) && !existsSync(join(dir, 'repo', 'captures'))
+        && inGame.status === 1 && /inside the install/.test(inGame.stderr) && !existsSync(join(game, 'captures')), `${inRepo.stderr} | ${inGame.stderr}`);
+    const bare = steamFixture(join(dir, 'Bare'));
+    const nothing = toolRun('capture-archive.mjs', ['--game', bare.game, '--to', join(dir, 'bare-archive')]);
+    ok('an install with no capture in it has nothing to archive: exit 1, and nothing written', nothing.status === 1 && /nothing to archive/.test(nothing.stderr)
+      && !existsSync(join(dir, 'bare-archive')), nothing.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a review of the capture archive found: a junction spelled the install
+// or a repository by another path; Steam's own folder was never refused; and
+// an earlier archive's record - a file anyone can edit - could name a path
+// out of its archive, and so point the archive's hard link at the install's
+// live log, which the game goes on appending to.
+group('tools/capture-archive.mjs: a --to through a junction into the install or a repository, or in Steam\'s own folder, is refused - and an earlier record\'s path that climbs out of its archive is never linked to');
+if (on) try {
+  const fsx = await import('node:fs');
+  const { relative, sep } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-archive-where-'));
+  const sha = (p) => submitHash('sha256').update(readFileSync(p)).digest('hex');
+  try {
+    const { root, game } = steamFixture(join(dir, 'Steam'));
+    mkdirSync(join(game, 'hlx', 'logs'), { recursive: true });
+    const live = join(game, 'hlx', 'logs', 'bench-probe.csv');
+    writeFileSync(live, 'rows the game goes on appending to\n');
+    const before = treeState(game);
+    mkdirSync(join(dir, 'repo', '.git'), { recursive: true });
+    mkdirSync(join(dir, 'repo', 'inner'), { recursive: true });
+    fsx.symlinkSync(game, join(dir, 'to-game'), 'junction');
+    fsx.symlinkSync(join(dir, 'repo', 'inner'), join(dir, 'to-repo'), 'junction');
+    const archive = (to) => toolRun('capture-archive.mjs', ['--game', game, '--to', to]);
+    const viaGame = archive(join(dir, 'to-game', 'captures'));
+    const viaRepo = archive(join(dir, 'to-repo', 'captures'));
+    const inSteam = archive(join(root, 'captures'));
+    ok('a --to through a junction into the install or into a git work tree, or inside Steam\'s own folder, is refused with nothing written', viaGame.status === 1
+      && /inside the install/.test(viaGame.stderr) && viaRepo.status === 1 && /inside the git work tree/.test(viaRepo.stderr)
+      && inSteam.status === 1 && /inside Steam's own folder/.test(inSteam.stderr) && treeState(game) === before
+      && !existsSync(join(dir, 'repo', 'inner', 'captures')) && !existsSync(join(root, 'captures')), [viaGame.stderr, viaRepo.stderr, inSteam.stderr].join(' | '));
+    // An earlier archive whose record names the live log by a path out of it:
+    // "..", the same with backslashes, and the absolute path.
+    const to = join(dir, 'archive');
+    const earlier = join(to, '2000-01-01_build-1');
+    mkdirSync(earlier, { recursive: true });
+    const climb = relative(earlier, live).split(sep).join('/');
+    const size = fsx.statSync(live).size;
+    writeFileSync(join(earlier, 'capture-archive.json'), JSON.stringify({ files: [climb, climb.split('/').join('\\'), live.split(sep).join('/')]
+      .map((path) => ({ path, size, sha256: sha(live) })) }));
+    const made = archive(to);
+    const n = existsSync(to) ? readdirSync(to).find((x) => x !== '2000-01-01_build-1') : null;
+    const record = n && existsSync(join(to, n, 'capture-archive.json')) ? JSON.parse(readFileSync(join(to, n, 'capture-archive.json'), 'utf8')) : null;
+    ok('a path in an earlier record that climbs out of its archive is never linked to: the live log is copied, and stays one file with one name',
+      climb.startsWith('../') && made.status === 0 && record?.files.length === 1 && record.files[0].linkedTo === undefined && record.files[0].sha256 === sha(live)
+        && fsx.statSync(live).nlink === 1 && treeState(game) === before, `${made.status}: ${made.stdout} ${made.stderr} ${JSON.stringify(record)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
 
 // --- what the importers carry ------------------------------------------------
 // A gear instance is more than its row: a weapon rolled a rarity, a piece may
@@ -44778,6 +46120,7 @@ process.once('beforeExit', () => {
   closeGroup();
   console.log(`\n${pass} passed, ${failures.length} failed`);
   if (ONLY) console.log(`(${groupsRun} of ${groupsSeen} groups: --only ${ONLY}. A filtered run says nothing about the rest and writes no stamp.)`);
+  writeFailures();
   if (failures.length) {
     console.log('\nFAILURES');
     for (const f of failures) console.log('  - ' + f);
