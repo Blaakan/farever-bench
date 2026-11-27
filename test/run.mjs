@@ -27701,7 +27701,7 @@ if (on) await (async () => { try {
       { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
     const refusal = (r) => String(r.stdout).split('\n').find((l) => /^Not accepted:/.test(l)) ?? '';
     const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const a = update('--accept', '--with-stale-citations');
+    const a = update('--accept', '--preview', '--with-stale-citations');
     // The never-recorded line of its function, which names the citation as written.
     const neverLine = new RegExp(`^\\s+UNREAD\\s+${esc(q)} \\((?:[^)]*, )?${esc(cited)}(?: -> @\\d+)?(?:, |\\)): never recorded by an --accept`);
     const listed = String(a.stdout).split('\n').find((l) => neverLine.test(l)) ?? '';
@@ -27711,7 +27711,7 @@ if (on) await (async () => { try {
     ok('...and the report and the refusal say what the record knows of it, never that nothing compared it',
       /the table holds no body for it, so nothing on the record says which body the sentence was read against/.test(listed)
         && /nothing on the record says which body/.test(refusal(a)) && !/nothing compared/.test(listed + refusal(a)), `${listed}\n${refusal(a)}`);
-    const b = update('--accept', '--with-stale-citations', '--with-unread-citations');
+    const b = update('--accept', '--preview', '--with-stale-citations', '--with-unread-citations');
     const fp = JSON.parse(readFileSync(join(dir, 'model', 'fingerprint.json'), 'utf8'));
     ok('--with-unread-citations takes it in: accepted, its body hashed, and the fingerprint lists it with the date',
       b.status === 0 && /^Accepted: /m.test(b.stdout) && /on the record as taken in UNREAD/.test(b.stdout) && fp.bootSha === cdb.meta.bootSha
@@ -27723,7 +27723,7 @@ if (on) await (async () => { try {
       c.status === 0 && new RegExp(`^\\s+UNREAD\\s+${esc(q)}: taken into the acceptance of ${esc(String(fp.at).slice(0, 10))} unread`, 'm').test(c.stdout)
         && !String(c.stdout).split('\n').some((l) => neverLine.test(l)) && /the same as the body an acceptance took in unread/.test(bodies),
       `${bodies}\n${String(c.stdout).split('\n').filter((l) => /UNREAD/.test(l)).join('\n').slice(0, 500)}`);
-    const d = update('--accept', '--with-stale-citations');
+    const d = update('--accept', '--preview', '--with-stale-citations');
     ok('...and an --accept after it is not refused for it a second time, and keeps it on the list',
       d.status === 0 && !/Not accepted/.test(d.stdout) && JSON.parse(readFileSync(join(dir, 'model', 'fingerprint.json'), 'utf8')).unreadCitations?.some((x) => x.qualified === q),
       `exit ${d.status}: ${String(d.stdout).split('\n').filter((l) => /accept|Accepted|Nothing/.test(l)).join(' | ').slice(0, 400)}`);
@@ -29001,7 +29001,7 @@ if (on) try {
     // own report names them, and one --reread run records them all.
     const report = join(box, 'drift.json');
     bench('--json', report);
-    const changedFns = [...new Set(JSON.parse(readFileSync(report, 'utf8')).citations.filter((c) => c.body === 'CHANGED' && c.state !== 'STUB').map((c) => c.qualified))];
+    const changedFns = [...new Set(JSON.parse(readFileSync(report, 'utf8')).citations.filter((c) => (c.body === 'CHANGED' || c.unrecorded) && c.state !== 'STUB' && c.qualified).map((c) => c.qualified))];
     if (changedFns.length) {
       const unread = bench('--accept', '--preview', '--with-stale-citations');
       ok(`${changedFns.length} cited functions changed: --accept is refused until each has a re-read on the record, and says how to record one`,
