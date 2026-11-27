@@ -3299,6 +3299,9 @@ function readingOf(combat, id) {
   out.levelSpan = combat.normalLevelSpan(id);
   return out;
 }
+// The delta field a unit joining the reader's heroic bosses moves on
+// (moves(), below): no field of a reading.
+const HEROIC_JOINED = 'heroicBoss';
 const READING_LABEL = {
   physS: 'Armor reduction', magS: 'MagicArmor reduction', physLevelMultiplier: 'Armor levelMultiplier',
   magLevelMultiplier: 'MagicArmor levelMultiplier', physFlat: 'flat Armor', magFlat: 'flat MagicArmor',
@@ -3337,7 +3340,9 @@ function readingDelta(a, b) {
 // Resilience), the flags its immunity is read from (damage.mjs
 // CC_IMMUNE_FLAGS, noStunMask, invulnerableMask; rowCensus reads the same
 // five), and its type, level and heroic table. A path of these that moved
-// while no priced target's reading did is one the reader read on both sides.
+// while no priced target's reading did, and no unit joined the reader's
+// heroic bosses, is one the reader read on both sides - the heroic table's
+// effect is that membership, which moves() compares on its own.
 const READING_STATS = ['Armor', 'MagicArmor', 'Resilience'];
 const READER_FLAGS = ['Elite', 'Boss', 'Miniboss', 'NoStun', 'Invulnerable'];
 const READER_PATHS = /^(type|lvl|maxLvl|props\.heroicLootTable)$/;
@@ -3879,13 +3884,23 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       for (const t of Object.values(c.namedTargets ?? {})) if (t?.unit) ids.add(t.unit);
       for (const b of c.heroicBosses ?? []) ids.add(b);
     }
-    const moved = new Map(), census = new Set();
+    // WHETHER IT IS A HEROIC BOSS is the reader's too, and no reading says
+    // it: readingOf reads both modes of every unit, heroic boss or not, so a
+    // unit that gains a heroic loot table - or whose Heroic opens in the data
+    // heroicOf reads - reads the same on both sides and was a note, while the
+    // model prices it in Heroic for the first time. Compared on its own: a
+    // unit that joined is a moved target (HEROIC_JOINED); one that left is
+    // said on its note (`left`).
+    const moved = new Map(), census = new Set(), left = new Set();
+    const bossesWas = new Set(was?.heroicBosses ?? []), bossesNow = new Set(now?.heroicBosses ?? []);
     for (const id of ids) {
       if (!nowUnits.has(id)) continue;
       if (!wasUnits.has(id)) { moved.set(id, [{ field: 'new', mode: null, from: null, to: null, text: 'a target the model prices from this build on' }]); continue; }
       if (was && now) {
         const a = readingOf(was, id), b = readingOf(now, id);
         const d = readingDelta(a, b);
+        if (bossesNow.has(id) && !bossesWas.has(id)) d.push({ field: HEROIC_JOINED, mode: 'heroic', from: false, to: true, text: 'a heroic boss from this build on - the model prices it in Heroic for the first time' });
+        else if (bossesWas.has(id) && !bossesNow.has(id)) left.add(id);
         if (d.length) moved.set(id, d);
         if (a.census || b.census || rowCensus(oldCdb, id) || rowCensus(cdb, id)) census.add(id);
       } else {
@@ -3934,8 +3949,19 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     const carriers = new Map(), extra = [], censusHeirs = new Map(), under = new Map(), heirMoves = new Map();
     const push = (m, k, v) => (m.get(k) ?? m.set(k, []).get(k)).push(v);
     const gained = (a, b) => b.filter((x) => !a.includes(x));
-    for (const [t, d] of moved) {
+    for (const [t, dAll] of moved) {
       const anc = (reach.ancestors(t) ?? []).filter((a) => unitMoved.has(a));
+      // Joining the heroic bosses is the unit's own: the reader takes a
+      // heroic boss off the unit's own props.heroicLootTable and its Heroic,
+      // never off what it inherits - so no ancestor's change explains it
+      // (put back, the readings would agree and "explain" it every time).
+      // On its own row when that row changed, else an item of its own.
+      const joined = dAll.filter((x) => x.field === HEROIC_JOINED);
+      const d = unitMoved.has(t) ? dAll : dAll.filter((x) => x.field !== HEROIC_JOINED);
+      if (!d.length) {
+        extra.push({ target: t, delta: joined, heirs: [], causes: {}, unexplained: [], joined: true });
+        continue;
+      }
       const flipped = census.has(t) && d.some((x) => x.field === 'ccImmune' || x.field === 'stunImmune');
       const heirsWas = heirsOf(oldCdb, t), heirsNow = heirsOf(cdb, t);
       const heirs = flipped ? [...new Set([...heirsWas, ...heirsNow])].filter((h) => unitMoved.has(h) || unitGone.has(h)) : [];
@@ -3943,7 +3969,9 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       const entry = { target: t, delta: d, heirs };
       const by = unitMoved.has(t) ? t : anc.find((a) => explains(a, t, d)) ?? null;
       if (by) push(carriers, by, { ...entry, how: by === t ? 'own' : 'ancestor' });
-      else {
+      if (by && by !== t && joined.length) extra.push({ target: t, delta: joined, heirs: [], causes: {}, unexplained: [], joined: true });
+      if (!by) {
+        if (joined.length) entry.delta = [...d, ...joined];
         // What else moved under it.
         const sumWas = summonersOf(oldCdb, t), sumNow = summonersOf(cdb, t);
         const causes = { heirsIn: gained(heirsWas, heirsNow), heirsOut: gained(heirsNow, heirsWas), summonedBy: gained(sumWas, sumNow), notSummonedBy: gained(sumNow, sumWas) };
@@ -3951,13 +3979,20 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         extra.push({ ...entry, causes, unexplained: anc });
       }
       // Every other changed row it inherits: under a target whose reading
-      // moved - carried by another row, or by none (`by` null).
-      for (const a of anc) if (a !== by) push(under, a, { target: t, by });
+      // moved - carried by another row, or by none (`by` null). (A target
+      // that only joined the heroic bosses read as it did.)
+      if (d.some((x) => x.field !== HEROIC_JOINED)) for (const a of anc) if (a !== by) push(under, a, { target: t, by });
     }
-    return (movesMemo = { byReader: !!(was && now), why, moved, carriers, extra, censusHeirs, under, heirMoves });
+    return (movesMemo = { byReader: !!(was && now), why, moved, carriers, extra, censusHeirs, under, heirMoves, left });
   };
   const listed = (xs, n = 4) => `${xs.slice(0, n).join(', ')}${xs.length > n ? `, and ${xs.length - n} more` : ''}`;
   const deltaText = (d) => d.map((x) => x.text).join(', ');
+  // What moved for a target, each said as what it is: its reading, and its
+  // joining the heroic bosses (no reading of it).
+  const movedText = (d) => {
+    const reading = d.filter((x) => x.field !== HEROIC_JOINED), joined = d.filter((x) => x.field === HEROIC_JOINED);
+    return [reading.length ? `the reading the model prices moved: ${deltaText(reading)}` : '', ...joined.map((x) => x.text)].filter(Boolean).join('; and ');
+  };
   // When the reader cannot be built: what a target's mitigation is read from,
   // by path - its Armor, MagicArmor and Resilience stat lines (a line paired
   // by position may be any of them), its flags (crowd-control immunity,
@@ -4059,14 +4094,23 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       const topsOf = (ps) => [...new Set(ps.map((x) => x.path.replace(/^([A-Za-z0-9_]+(\[[^\]]*\])?).*$/, '$1')))];
       const pathList = (ps) => topsOf(ps).join(', ');
       const mv = moves();
+      // Each moved path of the row, as a hit on the target takes it
+      // (pathClass): what the reader reads, what is known to touch no hit,
+      // and what neither.
+      const paths = all ?? (added ? addedPaths(id) : null);
+      const cls = paths?.map((x) => ({ x, c: pathClass(id, x) })) ?? null;
+      const unread = cls?.filter((e) => e.c === 'unread').map((e) => e.x) ?? null;
       // A row that carries a moved reading: in-game, saying what the reader
-      // reads otherwise now and of which target.
+      // reads otherwise now and of which target - and, on the target's own
+      // row, what else moved that the reader does not read.
       const carried = mv?.carriers.get(id) ?? [];
       if (carried.length) {
         const own = carried.find((e) => e.how === 'own');
         const others = carried.filter((e) => e.how !== 'own');
         const parts = [];
-        if (own) parts.push(`${own.delta[0].field === 'new' ? own.delta[0].text : `the reading the model prices moved: ${deltaText(own.delta)}`}${own.heirs.length ? ` - its immunity is a census of its heirs, and ${own.heirs.length} of them changed (${listed(own.heirs)})` : ''}`);
+        const alsoUnread = own && own.delta[0].field !== 'new' && unread?.length
+          ? ` - and ${listed(topsOf(unread), 6)} moved, which the bench's target reader (damage.mjs) does not read and the game may` : '';
+        if (own) parts.push(`${own.delta[0].field === 'new' ? own.delta[0].text : movedText(own.delta)}${own.heirs.length ? ` - its immunity is a census of its heirs, and ${own.heirs.length} of them changed (${listed(own.heirs)})` : ''}${alsoUnread}`);
         if (others.length) parts.push(`${others.length === 1 ? 'a target built on it reads otherwise' : `${others.length} targets built on it read otherwise`} - ${others.slice(0, 4).map((e) => `${e.target}${unitName(e.target)}: ${deltaText(e.delta)}`).join('; ')}${others.length > 4 ? `; and ${others.length - 4} more` : ''}`);
         const whom = [...(own ? [id] : []), ...others.map((e) => e.target)];
         return ['in-game', `unit ${id}${unitName(id)}: ${t ?? 'a target the model prices'} - ${parts.join('; and ')}: re-measure ${whom.length === 1 ? whom[0] : listed(whom)} on this build`, 'target'];
@@ -4089,9 +4133,6 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       // not. A note only when every path is read (and no reading moved) or
       // known inert, which the note says, with what the claim was held to.
       const head = `unit ${id}${unitName(id)}: `;
-      const paths = all ?? (added ? addedPaths(id) : null);
-      const cls = paths?.map((x) => ({ x, c: pathClass(id, x) })) ?? null;
-      const unread = cls?.filter((e) => e.c === 'unread').map((e) => e.x) ?? null;
       const inertAttrs = [...new Set((cls ?? []).filter((e) => e.c !== 'unread').flatMap((e) => statAttrs(id, e.x.path) ?? []))].filter((a) => knownInert().inert.has(a));
       const inertSaid = inertAttrs.length
         ? `; ${inertAttrs.join(', ')} ${inertAttrs.length === 1 ? 'is' : 'are'} no input of a hit on it: ${[...new Set(inertAttrs.map((a) => knownInert().inert.get(a)))].join('; ')}${knownInert().held ? ` - ${knownInert().held}` : ''}`
@@ -4119,7 +4160,8 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         return ['in-game', `${head}${t} - its mitigation is read from this row${added ? '' : ' and it moved'}: re-measure it on this build${failed}`, 'target'];
       }
       // Not "a foe": the training dummies and the ally dummy land here too.
-      return ['none', `unit ${id}${unitName(id)}: not a target the model prices - none is it or inherits from it, and nothing a player owns summons it (\`--target ${id}\` reads its row as it stands)${said ? `; ${said}` : ''}`, 'unpriced'];
+      const wasBoss = mv?.left?.has(id) ? '; it was one of the reader\'s heroic bosses on the old rows and is none on these - the model prices it in Heroic no more' : '';
+      return ['none', `unit ${id}${unitName(id)}: not a target the model prices - none is it or inherits from it, and nothing a player owns summons it (\`--target ${id}\` reads its row as it stands)${said ? `; ${said}` : ''}${wasBoss}`, 'unpriced'];
     }
   };
   // Every other sheet's row.
@@ -4296,8 +4338,16 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       ].filter(Boolean);
       const ancs = e.unexplained ?? [];
       const notAnc = ancs.length ? `; the changed row${ancs.length === 1 ? '' : 's'} it inherits from (${listed(ancs)}) ${ancs.length === 1 ? 'does' : 'do'} not explain it - read again with ${ancs.length === 1 ? 'its' : 'each one\'s'} old row put back, it still reads so` : '';
+      // Joined the heroic bosses with no row of its own changed: what the
+      // reader takes a heroic boss from moved elsewhere (the Heroic heroicOf
+      // reads, the decode of its table).
+      if (e.joined) {
+        items.push({ kind: 'target-reading-changed', id: e.target, needs: 'in-game', role: 'target',
+          why: `unit ${e.target}${unitName(e.target)}: ${targetOf(e.target) ?? 'a target the model prices'} - ${movedText(e.delta)}, and no row of its own changed: its Heroic opened in what the reader takes a heroic boss from (sources.mjs heroicOf, the decode of its heroic loot table): re-measure it on this build` });
+        continue;
+      }
       items.push({ kind: 'target-reading-changed', id: e.target, needs: 'in-game', role: 'target',
-        why: `unit ${e.target}${unitName(e.target)}: ${targetOf(e.target) ?? 'a target the model prices'} - the reading the model prices moved: ${deltaText(e.delta)} - `
+        why: `unit ${e.target}${unitName(e.target)}: ${targetOf(e.target) ?? 'a target the model prices'} - ${movedText(e.delta)} - `
           + (e.heirs.length
             ? `an archetype, whose immunity the reader takes from a census of its heirs, and ${e.heirs.length} of them changed (${listed(e.heirs)}); said once, here, not on each heir${notAnc}`
             : causes.length

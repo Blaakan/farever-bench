@@ -23619,6 +23619,49 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: a unit that becomes a heroic boss is a target priced anew ---------
+// The reader reads both modes of every unit, heroic boss or not, so a unit
+// that gains a heroic loot table reads the same on both sides - and was a
+// note, "reads props.heroicLootTable, and no priced target's reading by it
+// moved", while the model prices it in Heroic for the first time: against
+// the September build SpongeBlob and Golcano, which gained their tables on
+// the preview, were notes so.
+group('drift: a unit that joins the bench\'s target reader\'s heroic bosses is re-measured as a target priced in Heroic for the first time - its reading is no evidence - and one that leaves them says so');
+if (on) try {
+  const { buildCombat } = await import('../src/damage.mjs');
+  const reader = buildCombat(cdb, buildContext(cdb), {});
+  const units = cdb.byId('unit');
+  const bossBit = cdb.enumValues('unit', 'flags').indexOf('Boss');
+  const named = new Set(Object.values(reader.namedTargets ?? {}).map((t) => t?.unit).filter(Boolean));
+  // A Boss-flagged unit of the install with a kit, no heroic loot table, and
+  // nothing src/ names: the shape SpongeBlob had before the preview.
+  const candidate = [...units.values()].find((u) => !u.props?.heroicLootTable && ((u.flags ?? 0) & (1 << bossBit)) && u.skills?.length
+    && !(reader.heroicBosses ?? []).includes(u.id) && !named.has(u.id))?.id ?? null;
+  const table = cdb.lines('lootTable').map((t) => t.id).find((t) => /_HM$/.test(t ?? '')) ?? null;
+  ok('premise: the install has a Boss-flagged unit with a kit and no heroic loot table, and a heroic loot table', !!(bossBit >= 0 && candidate && table), JSON.stringify({ candidate, table }));
+  const raw = structuredClone(cdb.raw);
+  const row = raw.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === candidate);
+  row.props = { ...(row.props ?? {}), heroicLootTable: table };
+  const joined = new Cdb(raw, { ...cdb.meta, cdbSha: 'heroic-joined' });
+  ok(`premise: given ${table}, ${candidate} is one of the reader's heroic bosses`,
+    buildCombat(joined, buildContext(joined), {}).heroicBosses.includes(candidate));
+  const srcDir = fileURLToPath(new URL('../src', import.meta.url));
+  const w = workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(joined)), joined, { oldCdb: cdb, srcDir });
+  const it = w.find((x) => x.id === candidate && /^unit-/.test(x.kind));
+  ok(`the install's rows: ${candidate} gaining a heroic loot table and nothing else is re-measured - a heroic boss from this build on, said as that and not as a moved reading`,
+    it?.needs === 'in-game' && it.role === 'target'
+      && new RegExp(`a heroic boss from this build on - the model prices it in Heroic for the first time: re-measure ${candidate} on this build$`).test(it.why)
+      && !/no priced target's reading by it moved|the reading the model prices moved/.test(it.why), JSON.stringify(it));
+  ok('...and no row it inherits from says its reading moved',
+    !w.some((x) => /^unit-/.test(x.kind) && x.id !== candidate && new RegExp(`the reading of [^;]*\\b${candidate}\\b`).test(x.why)),
+    JSON.stringify(w.filter((x) => /^unit-/.test(x.kind) && x.id !== candidate).map((x) => x.why.slice(0, 300))));
+  // The other way: the table taken away again.
+  const back = workList(diffFingerprints(buildFingerprint(joined), buildFingerprint(cdb)), cdb, { oldCdb: joined, srcDir });
+  const gone = back.find((x) => x.id === candidate && /^unit-/.test(x.kind));
+  ok(`...and ${candidate} losing it again is a note that says the model prices it in Heroic no more`,
+    gone?.needs === 'none' && /it was one of the reader's heroic bosses on the old rows and is none on these - the model prices it in Heroic no more/.test(gone.why), JSON.stringify(gone));
+} catch (e) { crashed(e); }
+
 // --- drift: a moved reading is carried by the row whose change moved it ------
 // A priced target's moved reading was pinned on the nearest changed row it
 // inherits from, whatever that change was: a new unit built on the Dummy -
