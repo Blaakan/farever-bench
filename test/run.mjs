@@ -13994,8 +13994,8 @@ if (on) try {
     && Math.abs(cheap.dps - cheap.spendSearched.whenReady) < 1e-9, JSON.stringify(cheap.spendSearched));
   ok('a dear chain: held inside the window, the best of every hold kept', dear.spendSearched?.kept > 0 && dear.spendSearched.full === 5 && dear.spendSearched.holds.length === 6
     && dear.spendSearched.whenReady < best(dear) && Math.abs(dear.dps - best(dear)) < 1e-9 && dear.spendSearched.holds[dear.spendSearched.kept] === best(dear), JSON.stringify(dear.spendSearched));
-  ok('...and the spender\'s line says which, with every number', new RegExp(`held there until the pool holds ${dear.spendSearched?.kept} \\(every hold was played, a second: [\\d.]+ pressed whenever it is ready there, [\\d.]+ held for 1, .* held for 5\\)`).test(dear.lines.find((x) => x.id === 'F')?.why ?? '')
-    && /pressed there whenever it is ready as well \(every hold was played/.test(cheap.lines.find((x) => x.id === 'F')?.why ?? ''), dear.lines.find((x) => x.id === 'F')?.why);
+  ok('...and the spender\'s line says which, with every number', new RegExp(`held there until the pool holds ${dear.spendSearched?.kept} \\(every hold was counted, a second: [\\d.]+ pressed whenever it is ready there, [\\d.]+ held for 1, .* held for 5\\)`).test(dear.lines.find((x) => x.id === 'F')?.why ?? '')
+    && /pressed there whenever it is ready as well \(every hold was counted/.test(cheap.lines.find((x) => x.id === 'F')?.why ?? ''), dear.lines.find((x) => x.id === 'F')?.why);
   ok('...and the press is in the fight\'s own rotation', (dear.lines.find((x) => x.id === 'U')?.casts ?? 0) >= 1);
   // ...and the best number can lie between the two ends, so every one is
   // played. A spender worth 60 a point UP TO THREE (a payload that saturates,
@@ -14022,7 +14022,7 @@ if (on) try {
     ok('a hold between the ends is played and kept: 1,150 / 1,200 / 1,450 / 1,500 / 1,430 / 1,360 / 1,360 for holding 0 .. 6',
       r.spendSearched?.kept === 3 && r.spendSearched.holds.length === 7 && r.spendSearched.holds.every((x, k) => Math.abs(x * 12 - want[k]) < 1e-6)
         && Math.abs(r.dps * 12 - 1500) < 1e-6, JSON.stringify(r.spendSearched));
-    ok('...and the line names the number it was held for', /held there until the pool holds 3 \(every hold was played/.test(r.lines.find((x) => x.id === 'F')?.why ?? ''), r.lines.find((x) => x.id === 'F')?.why);
+    ok('...and the line names the number it was held for', /held there until the pool holds 3 \(every hold was counted/.test(r.lines.find((x) => x.id === 'F')?.why ?? ''), r.lines.find((x) => x.id === 'F')?.why);
   }
   // A recorded schedule keeps its own hands: no spend choice is played.
   ok('a replay plays no spend choice', !one.r.spendSearched);
@@ -14635,6 +14635,105 @@ if (on) try {
     const line = eng.evaluate(rogueOf(eng), { target: eng.combat.foe('boss', 25), rank: 3 }).throughput.lines.find((l) => l.id === 'Rogue_UrgeToKill');
     ok(`...and the press's line says that half is not in it (${what})`, new RegExp(`not read \\([^)]*${hook}\\)`).test(line?.why ?? ''), line?.why);
   }
+} catch (e) { crashed(e); }
+
+// --- a hold that never bites, and the line of the play that is kept ------------------
+// A play whose hold never bites is not played again (sim `holdsLike`): it is
+// the play before it, to the last bit, and it carries that play's line, which
+// names the smaller hold. So it must never be the play kept, or the line
+// would say one hold and `spendSearched.kept` another; of equal totals the
+// first is kept. By hand: a press U (deals nothing, cooldown 100) and a
+// spender F (+30% a point on a hit of 100, full bar five, cooldown 8); the
+// window up 0.5 s after U, for 10 s, F answered with 3 s inside it, a point
+// at +1 .. +10 s; nothing resets F:
+//    0.0 F  finds 0: 100, back at 8
+//    0.5 U  the window 1.0 .. 11.0, points at 2.0 .. 11.0
+//    8.0 F  inside: finds the full bar (7 points came, 5 kept): 250, back at 11
+//   11.0 F  outside now: finds 3 (9.0, 10.0, 11.0): 190, back at 19
+//   19.0 F  100        27.0 F  100                         740 in 30 s
+// Its one press inside the window finds the bar full, so a hold of any size
+// lets it through at once: every hold plays this same fight.
+group('a hold that never bites ties the play before it, the first of equal totals is kept, and the spender\'s line names the hold that was kept');
+if (on) try {
+  const P = (id, more = {}) => ({ id, name: id, cooldown: 1, occupancy: 0.5, charges: 1, isCombo: false, type: 'WeaponSkill', execOffset: 0, costs: [], ...more });
+  const U = P('U', { type: 'ClassSkill', cooldown: 100 });
+  const F = P('F', { type: 'SignatureSkill', cooldown: 8, costs: [{ atb: 'CP', amount: 5, all: true }], poolRider: { atb: 'CP', per: 0.3, full: 5 } });
+  const W = { host: 'U', hostName: 'U', status: 'S', statusName: 'S', duration: 10, delay: 0.5, income: { atb: 'CP', amount: 1, every: 1 },
+    overrides: [{ target: 'F', targetName: 'F', seconds: 3 }], rampUp: null, onKill: null };
+  const rotation = {
+    active: [{ prof: U, source: 'class', applies: { self: [], target: [] } }, { prof: F, source: 'class', applies: { self: [], target: [] } }],
+    filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    resources: { tracked: ['CP'], gains: [] }, cdMutations: [], cooldownWindows: [W],
+  };
+  const cast = (prof, st, xr) => ({ damage: prof.id === 'F' ? 100 * (1 + 0.3 * 5 + (xr?.add ?? 0)) : 0, heal: 0, shield: 0, hits: prof.id === 'U' ? 0 : 1 });
+  const r = simulate({ rotation, cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30, resources: { CP: { max: 5, start: 0 } } });
+  const s = r.spendSearched;
+  const line = r.lines.find((x) => x.id === 'F');
+  near('the fight: 100 + 250 + 190 + 100 + 100 in 30 s', line?.total?.damage ?? 0, 740, 1e-6);
+  ok('...one of its five presses inside the window, and every hold comes to it, to the last bit', s?.holds?.length === 6
+    && s.holds.every((x) => x === s.holds[0]) && Math.abs(s.holds[0] * 30 - 740) < 1e-6
+    && line?.casts === 5 && /1 of its 5 casts inside S/.test(line.why ?? ''), JSON.stringify(s));
+  ok('...and the first of them is kept: pressed whenever it is ready', s?.kept === 0, JSON.stringify(s));
+  const says = !s ? null : s.kept === 0 ? 'pressed there whenever it is ready as well'
+    : s.kept >= s.full ? 'held there until the pool is full' : `held there until the pool holds ${s.kept}`;
+  ok('the spender\'s line names the hold that was kept', !!says && (line?.why ?? '').includes(`${says} (every hold was counted`), `kept ${s?.kept}: ${line?.why}`);
+} catch (e) { crashed(e); }
+
+// --- ...and where the play that holds nothing slept through a pause ------------------
+// The skip's other half (sim `holdsLike`, `woke`). With nothing to press, the
+// play that holds nothing stands still until a cooldown comes back; a play
+// that holds a spender inside its window wakes there on each point of income
+// to ask again. Where what ends the pause is something no cooldown marks,
+// the two are not the same fight even when no hold bites, so the first hold
+// is played again, and the larger ones follow it: the first was let through
+// on a full bar, and none asks for more. The one here: an ultimate armed on
+// a timer takes F's slot (its status's skillOverride) and does not fit
+// before the bell, so nothing presses it, and the pause does not wake when
+// its window runs out. By hand, the U, F and window of the group above, a
+// fight of 14 s, the ultimate a 7 s cast armed at 7.5 until 8.5:
+//    0.0 F  finds 0: 100, back at 8
+//    0.5 U  the window 1.0 .. 11.0, points at 2.0 .. 11.0
+//    8.0 F  ready inside the window on a full bar, but the slot is the
+//           ultimate's, and the ultimate does not fit before 14
+//   pressed whenever it is ready: stands from 8.0 to the bell              100
+//   held for 1 to 5: wakes on the point at 9.0, and the slot is F's again:
+//    9.0 F  finds the full bar: 250, back at 12 (3 s inside)
+//   12.0 F  outside now: finds 2 (10.0, 11.0): 160, back at 20             510
+// F is let through on a full bar in every play, so no hold bites; the plays
+// part only at the wake.
+// The 100, and with it the hold kept, stand on that gap in the pause, an
+// open item of docs/TODO.md: woken at 8.5, where the slot is F's again, the
+// play that holds nothing presses F there (100 + 250 + 190 = 540), every
+// hold comes to the same, and `woke` has nothing here to tell apart.
+// Whoever closes the gap finds this group failing: point it at another
+// fight where the pause misses a wake, or retire it.
+group('a hold that never bites is played all the same where the play that holds nothing slept through a pause a held play wakes in');
+if (on) try {
+  const P = (id, more = {}) => ({ id, name: id, cooldown: 1, occupancy: 0.5, charges: 1, isCombo: false, type: 'WeaponSkill', execOffset: 0, costs: [], ...more });
+  const U = P('U', { type: 'ClassSkill', cooldown: 100 });
+  const F = P('F', { type: 'SignatureSkill', cooldown: 8, costs: [{ atb: 'CP', amount: 5, all: true }], poolRider: { atb: 'CP', per: 0.3, full: 5 } });
+  const W = { host: 'U', hostName: 'U', status: 'S', statusName: 'S', duration: 10, delay: 0.5, income: { atb: 'CP', amount: 1, every: 1 },
+    overrides: [{ target: 'F', targetName: 'F', seconds: 3 }], rampUp: null, onKill: null };
+  const ult = P('Ult', { type: 'WeaponSubSkill', cooldown: 0, occupancy: 7 });
+  const sp = { from: 'Pass', fromName: 'Pass', skill: 'Ult', on: 'timer', cap: 1, drop: { every: 7.5 }, prof: ult,
+    out: { damage: 1000, heal: 0, shield: 0, hits: 1, hitsPhysical: 0 }, proc: 'Proc', window: 1, slot: 'SignatureSkill', stopsOnUse: true };
+  const rotation = {
+    active: [{ prof: U, source: 'class', applies: { self: [], target: [] } }, { prof: F, source: 'class', applies: { self: [], target: [] } }],
+    filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    resources: { tracked: ['CP'], gains: [] }, cdMutations: [], cooldownWindows: [W],
+  };
+  const cast = (prof, st, xr) => (prof.id === 'Ult' ? { damage: 1000, heal: 0, shield: 0, hits: 1, hitsPhysical: 0 }
+    : { damage: prof.id === 'F' ? 100 * (1 + 0.3 * 5 + (xr?.add ?? 0)) : 0, heal: 0, shield: 0, hits: prof.id === 'U' ? 0 : 1 });
+  const r = simulate({ rotation, cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 14, resources: { CP: { max: 5, start: 0 } }, stackProcs: [sp] });
+  const s = r.spendSearched;
+  const line = r.lines.find((x) => x.id === 'F');
+  const u = (r.ultimates ?? []).find((x) => x.id === 'Ult');
+  ok('the ultimate is armed once, and its window runs out unpressed', u?.arms === 1 && u.lost === 1 && !r.lines.some((x) => x.id === 'Ult'), JSON.stringify(u ?? null));
+  near('pressed whenever it is ready: 100 in 14 s, standing from 8.0 to the bell, as the pause does not wake when the window runs out at 8.5', (s?.holds?.[0] ?? 0) * 14, 100, 1e-6);
+  ok('hold 1 is played, not taken from the play that holds nothing, and every hold of 1 to 5 comes to 100 + 250 + 160 in 14 s', s?.holds?.length === 6
+    && s.holds.slice(1).every((x) => Math.abs(x * 14 - 510) < 1e-6), JSON.stringify(s));
+  ok('...and the first of the best is kept: held for 1, three presses, which the spender\'s line names', s?.kept === 1 && line?.casts === 3
+    && Math.abs((line.total?.damage ?? 0) - 510) < 1e-6 && (line.why ?? '').includes('held there until the pool holds 1 (every hold was counted'), `kept ${s?.kept}: ${line?.why}`);
 } catch (e) { crashed(e); }
 
 // --- the Finisher's runes, where the fight prices them -------------------------------

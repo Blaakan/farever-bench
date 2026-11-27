@@ -7446,7 +7446,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'CAUSE in the OWN reading, model / capture a second: (1) THE FINISHER 75.8 / 57.2 - Urge to Kill\'s ' +
            'window is the model\'s to spend (the entry on the Finisher), and it spends it on 7 Finishers a ' +
            'window (112 in the sixteen) where the capture\'s key cycle pressed three, at 2.02 points against ' +
-           '4.07 - whenever it is ready on all 16 step builds at their frames, every hold being played and ' +
+           '4.07 - whenever it is ready on all 16 step builds at their frames, every hold being counted and ' +
            'the best kept (on the authored clock whenever ready on 9, held for four points on 6 and for two ' +
            'on 1); held for a full bar on every step the fight reads 534.0, +5.6% (541.0, +7.0% on the ' +
            'authored clock). (2) SWINGS: final-combo rows 69.6 / 57.7 per 100 s (51.7 / 44.1 a second), base ' +

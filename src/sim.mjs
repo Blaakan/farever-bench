@@ -237,7 +237,7 @@ export function simulate(spec) {
   // all - and the time between is the chain's or another press's. How many
   // to hold for is not a rule of the game (the capture's hands pressed it
   // every 4.1 to 5.5 s on a fixed key cycle, which is none of them); each is
-  // a rotation this fight can play, so EVERY ONE is played - whenever ready,
+  // a rotation this fight can play, so EVERY ONE is counted - whenever ready,
   // and held for 1, 2 ... up to the full bar - and the best is kept, and the
   // spender's line says which and what the others came to. Every number, not
   // the two ends: the score is not monotone in it (the 2026-10-13 Rogue's
@@ -251,10 +251,42 @@ export function simulate(spec) {
   // The largest bar among them: the last number worth holding for.
   const holdCap = Math.max(0, ...(spec.rotation.active ?? []).filter((a) => holdTargets.has(a.prof.id))
     .map((a) => Math.floor(a.prof.poolRider.full ?? 0)));
+  // A hold that never bites plays the same fight as the one before it: where
+  // the play last played let a held spender through inside its window, the
+  // pool held at least `least` points, and a larger hold that asks for no
+  // more than that lets it through at every one of those moments too - each
+  // later decision then follows from the same state, the fight is the same
+  // fight, and its total is that one's to the last bit. (The play that holds
+  // nothing also sleeps through a pause where any hold would wake: `woke`.
+  // As far as is known that matters only where the pause misses a wake: the
+  // spender stood ready in its window, something else kept it back, and what
+  // lifts that is no moment the pause wakes for - an armed ultimate's window
+  // running out is one - so a held play, waking on income, finds it lifted
+  // first. The test 'a hold that never bites is played all the same where
+  // the play that holds nothing slept through a pause a held play wakes in'
+  // is such a fight, and stands on that gap.)
+  // Such a play is not played again; it comes to the same total, and the
+  // first of equal totals is the one kept.
+  // The fight reads the hold in three places: where it lets a held spender
+  // through inside its window, where it wakes for income to do so - the two
+  // `least` and `woke` watch - and where it writes the spender's line ("held
+  // there until the pool holds" so many). A play not played again carries the
+  // line of the one it copies, which names that one's hold; it is right only
+  // because such a play is never the one kept: it ties the play it copies,
+  // and of equal totals the first is kept (`>` below, not `>=`).
+  const holdsLike = (watch, n) => !!watch && !(watch.hold === 0 && watch.woke)
+    && watch.caps.every((c) => !c.pool || !(watch.least.get(c.i) < Math.min(n, c.full, c.max) - 1e-9));
   const spendChoice = (s) => {
     if (!holdTargets.size || !(holdCap > 0)) return runFight(s);
     const plays = [];
-    for (let n = 0; n <= holdCap; n++) plays.push({ hold: n, r: n ? runFight({ ...s, holdSpender: n }) : runFight(s) });
+    let watch = null;
+    for (let n = 0; n <= holdCap; n++) {
+      if (n > 0 && holdsLike(watch, n)) { plays.push({ hold: n, r: plays[plays.length - 1].r }); continue; }
+      const r = runFight(n ? { ...s, holdSpender: n, holdWatch: true } : { ...s, holdWatch: true });
+      watch = { ...r.holdWatch, hold: n };
+      delete r.holdWatch;
+      plays.push({ hold: n, r });
+    }
     let kept = plays[0];
     for (const p of plays) if (total(p.r) > total(kept.r) + 1e-9) kept = p;
     const best = kept.r;
@@ -267,7 +299,7 @@ export function simulate(spec) {
     };
     for (const l of best.lines ?? []) {
       if (!holdTargets.has(l.id) || !l.why) continue;
-      l.why += ` (every hold was played, a second: ${+total(plays[0].r).toFixed(1)} pressed whenever it is ready there, `
+      l.why += ` (every hold was counted, a second: ${+total(plays[0].r).toFixed(1)} pressed whenever it is ready there, `
         + plays.slice(1).map((p) => `${+total(p.r).toFixed(1)} held for ${p.hold}`).join(', ') + ')';
     }
     return best;
@@ -559,7 +591,29 @@ function runFight(spec) {
     st.key = st.baseKey + (st.cc ? '|cc' + st.cc.key : '');
     return st;
   };
-  const stateOf = (selfUp, targetUp, cc = null) => rekey({ self: selfUp, target: targetUp, ...(cc ? { cc } : {}), key: '' });
+  // One state per run of the same statuses, in the same order, under the
+  // same control: a fight comes back to a handful of them thousands of times,
+  // and a state is its statuses (none of the fields that make its key is ever
+  // written again), so the one built the first time is handed back rather
+  // than keyed again. The order is part of what is remembered, because a
+  // sheet built for a state reads its statuses in order.
+  const stateTrie = { next: new Map(), leaf: new Map() };
+  const STATE_SEP = {}, STATE_NO_CC = {};
+  const stateNode = (node, x) => {
+    let n = node.next.get(x);
+    if (!n) node.next.set(x, (n = { next: new Map(), leaf: new Map() }));
+    return n;
+  };
+  const stateOf = (selfUp, targetUp, cc = null) => {
+    let node = stateTrie;
+    for (const b of selfUp) node = stateNode(node, b);
+    node = stateNode(node, STATE_SEP);
+    for (const d of targetUp) node = stateNode(node, d);
+    const ccLeaf = cc || STATE_NO_CC;
+    let st = node.leaf.get(ccLeaf);
+    if (!st) node.leaf.set(ccLeaf, (st = rekey({ self: selfUp, target: targetUp, ...(cc ? { cc } : {}), key: '' })));
+    return st;
+  };
   // CROWD CONTROL ON THE FOE. A rider behind `isCrowdControlled(hit.target)`
   // (Domination's rank-3 +25%, GA_Craft_Passive.onInflictDamageEval@44728
   // ops 7-19) or `hit.target.isUnderAnyCC()` (Chaotic Distorsion's +40%,
@@ -627,27 +681,42 @@ function runFight(spec) {
   // refresh and every hit, it neither allocates nor hands two equal answers
   // that are different objects.
   const ccMemo = new Map();
+  // ...and the windows that stood at the last asking, with their answer: the
+  // same windows in the same order are the same signature, so the string is
+  // built and looked up again only when what stands has changed.
+  const ccStand = [];
+  let ccLastStand = [], ccLastHit = null;
   const ccOver = (wins, h) => {
     if (!ccOf) return null;
-    let sig = '';
-    for (const w of wins) if (w.from <= h && h < w.until) sig += w.sig;
-    if (!sig) return CC_NONE;
-    let hit = ccMemo.get(sig);
-    if (hit) return hit;
-    let miss = 1;
-    const missBy = {};
+    let k = 0, same = ccLastHit !== null;
     for (const w of wins) {
       if (!(w.from <= h && h < w.until)) continue;
-      miss *= 1 - w.p;
-      for (const ty of w.types) missBy[ty] = (missBy[ty] ?? 1) * (1 - w.p);
+      if (same && ccLastStand[k] !== w) same = false;
+      ccStand[k++] = w;
     }
-    // To the ten-thousandth, so the pricing cache keeps a bounded key space.
-    const r4 = (x) => Math.round(x * 1e4) / 1e4;
-    const types = {};
-    for (const ty of Object.keys(missBy).sort()) types[ty] = r4(1 - missBy[ty]);
-    const any = r4(1 - miss);
-    hit = { any, types, key: any + ':' + Object.entries(types).map(([ty, v]) => ty + v).join(',') };
-    ccMemo.set(sig, hit);
+    if (!k) return CC_NONE;
+    if (same && k === ccLastStand.length) return ccLastHit;
+    let sig = '';
+    for (let i = 0; i < k; i++) sig += ccStand[i].sig;
+    let hit = ccMemo.get(sig);
+    if (!hit) {
+      let miss = 1;
+      const missBy = {};
+      for (let i = 0; i < k; i++) {
+        const w = ccStand[i];
+        miss *= 1 - w.p;
+        for (const ty of w.types) missBy[ty] = (missBy[ty] ?? 1) * (1 - w.p);
+      }
+      // To the ten-thousandth, so the pricing cache keeps a bounded key space.
+      const r4 = (x) => Math.round(x * 1e4) / 1e4;
+      const types = {};
+      for (const ty of Object.keys(missBy).sort()) types[ty] = r4(1 - missBy[ty]);
+      const any = r4(1 - miss);
+      hit = { any, types, key: any + ':' + Object.entries(types).map(([ty, v]) => ty + v).join(',') };
+      ccMemo.set(sig, hit);
+    }
+    ccLastStand = ccStand.slice(0, k);
+    ccLastHit = hit;
     return hit;
   };
   // The windows one landing of entry `id` opens, with chance `p`: at `at`
@@ -1613,6 +1682,10 @@ function runFight(spec) {
     const w = g.window;
     if (w?.opensOn?.allyHit && !allyWindows.has(w.from ?? g.prof.id)) allyWindows.set(w.from ?? g.prof.id, g);
   }
+  // The riders a fire can open a window for, in their order: the rest have no
+  // window to open, and a fire need not walk them (a rider's window is fixed
+  // when it is made).
+  const windowOpeners = triggers.filter((h) => h.window?.opensOn);
   let landingTally = new Map();
   const noteLanding = (g, opener, added) => {
     const key = g.window.from ?? g.prof.id;
@@ -1696,6 +1769,12 @@ function runFight(spec) {
   };
   const holdable = new Set(cdWindows.flatMap((cw) => cw.overrides.map((o) => o.idx))
     .filter((i) => !!actives[i].prof.poolRider));
+  // What `simulate` asks of a play to know whether a larger hold would play
+  // it again decision for decision (`holdWatch`): the fewest points the pool
+  // held wherever a held spender was weighed inside its window and let
+  // through, and - for the play that holds nothing - whether a pause ever
+  // found one ready there, which a play that holds wakes on.
+  const holdSeen = spec.holdWatch ? { least: new Map(), woke: false } : null;
 
   // Statuses the fight puts up itself, rather than ones already averaged into
   // the sheet it started from.
@@ -3346,12 +3425,18 @@ function runFight(spec) {
     // you less what ran out since the fight last looked. (A buff a cast of
     // this same step put up after `at` is in it already - the reach
     // `tickOutput` has on the target's side.)
+    // (The same statuses as the tick before are the same state: its key is
+    // theirs, so the one built then is handed back rather than built again.)
     const selfAt = [];
+    let lastSelfAt = [], lastSelfState = null;
     const selfStateAt = (at) => {
       selfAt.length = 0;
       let gone = false;
       for (const [b, exp] of upSelf) { if (exp > at) selfAt.push(b); else gone = true; }
-      return gone || stateDirty ? stateOf([...selfAt], []) : now;
+      if (!(gone || stateDirty)) return now;
+      if (lastSelfState && selfAt.length === lastSelfAt.length && selfAt.every((b, i) => b === lastSelfAt[i])) return lastSelfState;
+      lastSelfAt = [...selfAt];
+      return (lastSelfState = stateOf([...selfAt], []));
     };
     const tickTo = (until) => {
       advanceSummons(until);
@@ -4323,11 +4408,11 @@ function runFight(spec) {
         // area admits its caster, whether or not it heals. Only a WHOLE fire
         // opens that one: a hit either landed or it did not, and a rolled
         // rider's expected share is not an application.
-        if (share > 0) {
+        if (share > 0 && windowOpeners.length) {
           const host = String(g.prof.id).split('#')[0];
-          for (const h of triggers) {
-            const o = h.window?.opensOn;
-            if (!o || h === g) continue;
+          for (const h of windowOpeners) {
+            const o = h.window.opensOn;
+            if (h === g) continue;
             const lands = o.allyHit && share >= 1 ? g.landsOnCaster : null;
             const opens = (o.firesOf && o.firesOf === host && out.damage > 0) || !!lands;
             if (!opens) continue;
@@ -4519,6 +4604,10 @@ function runFight(spec) {
         if (holdSpender > 0 && holdable.has(i) && windowAnswer(i, t) != null) {
           const p = pools.get(actives[i].prof.poolRider.atb);
           if (p && p.value < holdFor(i) - 1e-9) continue;
+          if (p && holdSeen) holdSeen.least.set(i, Math.min(holdSeen.least.get(i) ?? Infinity, p.value));
+        } else if (holdSeen && holdable.has(i) && windowAnswer(i, t) != null) {
+          const p = pools.get(actives[i].prof.poolRider.atb);
+          if (p) holdSeen.least.set(i, Math.min(holdSeen.least.get(i) ?? Infinity, p.value));
         }
         // The charge dump needs at least one banked charge - its own script's
         // checkEnabled refuses an empty press, and the capture shows one.
@@ -5227,6 +5316,13 @@ function runFight(spec) {
         // the bell on a full bank of Rage income. Wake at the next time-income
         // event and re-ask; each step is strictly forward, so this cannot spin.
         // (...and so does a spender held for its points inside a window.)
+        // (A play that holds nothing notes a pause it slept through where a
+        // play that holds would have woken: `holdSeen.woke`.)
+        if (holdSeen && !(holdSpender > 0) && !holdSeen.woke && timeIncome.length
+          && !actives.some((a, i) => state[i].charges > 0 && t + a.occupancy <= fight && !canPay(a.prof))
+          && actives.some((a, i) => state[i].charges > 0 && t + a.occupancy <= fight && holdable.has(i) && windowAnswer(i, t) != null)) {
+          holdSeen.woke = true;
+        }
         if (timeIncome.length && actives.some((a, i) => state[i].charges > 0
           && t + a.occupancy <= fight && (!canPay(a.prof) || (holdSpender > 0 && holdable.has(i) && windowAnswer(i, t) != null)))) {
           for (const e of timeIncome) if (e.next > t && e.next < next) next = e.next;
@@ -5702,9 +5798,19 @@ function runFight(spec) {
           .filter((x) => x > 0 && x < fight)])].sort((x, y) => x - y);
         let seconds = 0;
         const byType = {};
+        // What stands between two cuts is asked of the windows standing there
+        // and no others, in the order the fight opened them - the same
+        // windows `ccOver` would pick out of the whole log, so the same
+        // answer, without reading every window of the fight at every cut.
+        const byFrom = ccLog.map((w, j) => j).filter((j) => !Number.isNaN(ccLog[j].from) && !Number.isNaN(ccLog[j].until))
+          .sort((x, y) => ccLog[x].from - ccLog[y].from || x - y);
+        const standing = new Set();
+        let next = 0;
         for (let i = 0; i + 1 < cuts.length; i++) {
           const mid = (cuts[i] + cuts[i + 1]) / 2, len = cuts[i + 1] - cuts[i];
-          const c = ccOver(ccLog, mid);
+          while (next < byFrom.length && ccLog[byFrom[next]].from <= mid) standing.add(byFrom[next++]);
+          for (const j of standing) if (!(mid < ccLog[j].until)) standing.delete(j);
+          const c = ccOver([...standing].sort((x, y) => x - y).map((j) => ccLog[j]), mid);
           seconds += c.any * len;
           for (const [ty, v] of Object.entries(c.types)) byType[ty] = (byType[ty] ?? 0) + v * len;
         }
@@ -6803,6 +6909,16 @@ function runFight(spec) {
     }), { damage: 0, heal: 0, shield: 0 });
 
   return {
+    // (Read and taken off by `simulate`'s spend choice.)
+    ...(holdSeen ? {
+      holdWatch: {
+        ...holdSeen,
+        caps: [...holdable].map((i) => {
+          const pr = actives[i].prof.poolRider, p = pools.get(pr.atb);
+          return { i, pool: !!p, full: pr.full, max: p?.max ?? null };
+        }),
+      },
+    } : {}),
     dps: (mean((x) => x.damage) + extra.damage) / elapsed,
     hps: (mean((x) => x.heal) + extra.heal) / elapsed,
     sps: (mean((x) => x.shield) + extra.shield) / elapsed,

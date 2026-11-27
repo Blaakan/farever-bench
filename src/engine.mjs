@@ -19,7 +19,7 @@ import { LANDER_WAYS, GIVE_BACK_FIGHTS } from './sim.mjs';
 import { buildSkillPlan, skillNameOf } from './skills.mjs';
 import { buildTalentPlan } from './talents.mjs';
 import { buildProfiles } from './profiles.mjs';
-import { evaluate as evaluateLoadout, classOf, socketsOf } from './loadout.mjs';
+import { evaluate as evaluateLoadout, gearLayer, classOf, socketsOf } from './loadout.mjs';
 import { infusionSets } from './loadout.mjs';
 import { buildInfusionPlan } from './infusion.mjs';
 
@@ -233,10 +233,13 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     const mainItem = loadout.gear.Slot_Weapon1?.item
       ? cat.itemById.get(loadout.gear.Slot_Weapon1.item) : null;
     const hasArsenal = !!loadout.gear.Slot_Weapon2?.item;
+    // Every skill the build can run, read once for the three readers below
+    // that walk it (nothing here writes the loadout).
+    const runable = talents.runableSkillIds(loadout);
     // Hoisted so the weapon-mix can see them: a stack-proc's follow-up hosted
     // by a WEAPON's own passive (the Censer ultimate) is weapon-based and
     // takes the 0.6/0.4 mix like every other weapon cast.
-    const stackProcs = plan.stackProcsOf(talents.runableSkillIds(loadout),
+    const stackProcs = plan.stackProcsOf(runable,
       { rank, runes: new Set(rot.runes ?? []) });
     const weaponItemSkills = new Set(['Slot_Weapon1', 'Slot_Weapon2', 'Slot_OffhandWeapon']
       .map((slot) => loadout.gear[slot]?.item && cat.itemById.get(loadout.gear[slot].item))
@@ -258,7 +261,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       { rank, runes: new Set(rot.runes ?? []) });
     // A counter every Magic hit of the build climbs on the target, popping at
     // its cap (Flame Bomb) - see plan.magicCountersOf.
-    const magicCounters = plan.magicCountersOf(talents.runableSkillIds(loadout),
+    const magicCounters = plan.magicCountersOf(runable,
       { rank, runes: new Set(rot.runes ?? []) });
     // Every cast in the build that puts crowd control on what it hits, with
     // each control's own duration. A grafted entry is asked as its host, and
@@ -498,7 +501,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // Warrior optimum slots exactly that sigil.
       // (A talent's vars at its points: Kinetic Surge's bracket, Chaincast's
       // count.)
-      empowerments: plan.empowermentsOf(talents.runableSkillIds(loadout),
+      empowerments: plan.empowermentsOf(runable,
         { rank, runes: new Set(rot.runes ?? []), points: loadout.talents ?? {} }),
       // A stack counter that arms a follow-up. Its rate is `events / maxStacks`
       // and the fight counts its own events, so the old refusal - "nothing in
@@ -1493,8 +1496,13 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     }
 
     // The sheet the FIGHT starts from: everything permanent, nothing timed.
+    // Every sheet of this evaluation is built over the same pieces, so what
+    // they contribute is read once (`gear`, loadout.mjs `gearLayer`) and each
+    // sheet below - the restat of every set of statuses the fight stands in
+    // included - adds only its own layer on top.
+    const gear = gearLayer(cat, loadout);
     const combatBase = evaluateLoadout(cat, loadout, {
-      baseStatsFor, injectFlat: inject, injectAddRatio: addRatio, injectMulRatio: mulRatio, force,
+      baseStatsFor, injectFlat: inject, injectAddRatio: addRatio, injectMulRatio: mulRatio, force, gear,
     });
     // A status its own build EXTENDS while it runs lasts longer than the row
     // says. Battle Fury (`Warrior_BattleShout_M1`) adds 0.25s to Battle Shout
@@ -1569,7 +1577,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       injectFlat: standFlat,
       injectAddRatio: standAddRatio,
       injectMulRatio: standMulRatio,
-      force,
+      force, gear,
     });
     const resting = { ...combatBase, sheet: standing.sheet };
     for (const b of timed) {
@@ -1577,7 +1585,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       for (const a of b.affixes) if (!isScriptDmgMult(a)) applyAffix(a, b.stacks, b.uptime);
     }
     const averaged = evaluateLoadout(cat, loadout, {
-      baseStatsFor, injectFlat: inject, injectAddRatio: addRatio, injectMulRatio: mulRatio, force,
+      baseStatsFor, injectFlat: inject, injectAddRatio: addRatio, injectMulRatio: mulRatio, force, gear,
     });
     const r = { ...resting, averaged: averaged.sheet };
 
@@ -1603,7 +1611,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       };
       for (const b of active) for (const a of b.affixes) put(a, b.stacks ?? 1);
       hit = evaluateLoadout(cat, loadout, {
-        baseStatsFor, injectFlat: f2, injectAddRatio: a2, injectMulRatio: m2, force,
+        baseStatsFor, injectFlat: f2, injectAddRatio: a2, injectMulRatio: m2, force, gear,
       }).sheet;
       restatCache.set(key, hit);
       return hit;
@@ -1695,7 +1703,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         }
       }
       r.averaged = evaluateLoadout(cat, loadout, {
-        baseStatsFor, injectFlat: f2, injectAddRatio: a2, injectMulRatio: mulRatio, force,
+        baseStatsFor, injectFlat: f2, injectAddRatio: a2, injectMulRatio: mulRatio, force, gear,
       }).sheet;
     }
     // Survivability is what you average over a fight, so it reads the averaged

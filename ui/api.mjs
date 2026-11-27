@@ -2393,10 +2393,34 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
   // Everything the UI can observe is unchanged: /api/optimize/start still
   // answers {job}, the SSE stream still carries progress/done/error, and
   // /api/optimize/cancel still ends the search - terminate() is the kill.
+  //
+  // A FINISHED JOB IS FORGOTTEN once a client has read its end, and an unread
+  // one once FINISHED_KEPT newer ones have finished unread too: from then on
+  // its id is "no such job". The server lives as long as the app, and a job
+  // kept its every event (a done event carries the whole envelope) and its
+  // worker for that long - a search or a Retry at a time, without bound. The
+  // page reads only the job it just started, from the moment /start answers,
+  // so neither rule can take a job from under it: one it has not read yet is
+  // among the newest finished, and one it has read it never asks for again.
+  // A job's replay holds its latest progress, not every one: a late reader
+  // wants the count where it stands.
 
   const jobs = new Map();
   let jobSeq = 0;
   let runningJob = null;
+  const FINISHED_KEPT = 4;
+
+  // Every finished job no stream is open on goes once its end was read; of the
+  // unread ones the newest FINISHED_KEPT stay (a Map iterates oldest first).
+  function forgetFinished() {
+    const unread = [];
+    for (const job of jobs.values()) {
+      if (!job.done || job.subscribers.size) continue;
+      if (job.read) jobs.delete(job.id);
+      else unread.push(job);
+    }
+    for (const job of unread.slice(0, -FINISHED_KEPT)) jobs.delete(job.id);
+  }
 
   function killJob(job, reason) {
     if (!job || job.done) return;
@@ -2408,15 +2432,21 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
   }
 
   // terminate() rejects only if the thread is already gone, which is the
-  // outcome being asked for.
+  // outcome being asked for. (A worker that has exited is let go of.)
   function endWorker(job) {
-    try { job.worker.terminate().catch(() => {}); } catch { /* already gone */ }
+    try { job.worker?.terminate().catch(() => {}); } catch { /* already gone */ }
   }
 
   function pushEvent(job, event, data) {
     const entry = { event, data };
-    job.events.push(entry);
-    if (event === 'done' || event === 'error') job.done = true;
+    // The latest progress stands in for the ones before it.
+    if (event === 'progress' && job.events.at(-1)?.event === 'progress') job.events[job.events.length - 1] = entry;
+    else job.events.push(entry);
+    if (event === 'done' || event === 'error') {
+      job.done = true;
+      // Its end reaches whoever is watching: read, once their stream closes.
+      if (job.subscribers.size) job.read = true;
+    }
     for (const res of job.subscribers) writeEvent(res, entry);
   }
 
@@ -2472,7 +2502,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
     });
     const job = {
       id, worker, t0: Date.now(),
-      events: [], subscribers: new Set(), done: false, stderr: '',
+      events: [], subscribers: new Set(), done: false, read: false, stderr: '',
     };
     jobs.set(id, job);
     runningJob = job;
@@ -2516,6 +2546,8 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
         });
       }
       if (runningJob === job) runningJob = null;
+      job.worker = null;
+      forgetFinished();
     });
     return { job: id };
   }
@@ -2529,7 +2561,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       connection: 'keep-alive',
     });
     for (const e of job.events) writeEvent(res, e);
-    if (job.done) { res.end(); return; }
+    if (job.done) { res.end(); job.read = true; forgetFinished(); return; }
     job.subscribers.add(res);
     const hb = setInterval(() => res.write(': hb\n\n'), 15000);
     res.on('close', () => {
@@ -2538,6 +2570,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       // The stream is the job's owner: the client walking away cancels the
       // search unless someone else is still watching.
       if (!job.done && job.subscribers.size === 0) killJob(job, 'client closed the event stream');
+      forgetFinished();
     });
   }
 

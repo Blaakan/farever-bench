@@ -231,7 +231,15 @@ const BONUS_RATINGS = [...new Set((cdb.byId('aptitude').get('InfusionBonus')?.at
 
 // One optimize job, start to terminal event, over the same SSE stream the
 // page reads.
-async function runJob(body, limitMs = 120000) {
+// Its time limit is a hang guard, not a speed test: what each optimize job
+// here checks is where the search lands, and a job cut off skips every check
+// behind it. The old 120 s was crossed on a loaded machine by the fast Mage
+// job and the infusion-pins one - a Mage search costs more since Chrono Reset
+// and its runes are priced (the pins job took 90.7 s of it before, the
+// includeUnreleased one 52 s before and 108-117 s after) - and by the Warrior
+// one with every other weapon excluded, which took 94 s of it before.
+const JOB_LIMIT_MS = 300000;
+async function runJob(body, limitMs = JOB_LIMIT_MS) {
   const { status, data: start } = await api('/api/optimize/start', body);
   if (status !== 200) return { start, status, events: [], done: null, elapsed: 0 };
   const events = [];
@@ -943,6 +951,132 @@ try {
     await stream;
     check('optimize: and it ends when it is cancelled, not before',
       /cancelled/.test(terminal()?.data ?? ''), terminal() ? `${terminal().event} ${terminal().data}` : 'no terminal event');
+  }
+
+  // --- optimize: a finished job is let go of --------------------------------
+  // The server lives as long as the app, and it kept every job it ever ran -
+  // each one's events, its done envelope, its worker - for that long. A
+  // finished job now goes once a client has read its end; of the finished
+  // jobs nobody read, the newest four stay; a job still running is never
+  // touched; and what a finished job keeps for a late reader is its last
+  // count and its end. A cancel reads nothing, so it is what asks whether a
+  // job is still there: a 200 while it is, a 400 "no such job" after.
+  {
+    const { data: wc } = await api(`/api/catalog?class=Warrior&level=${MAX_LEVEL}`);
+    const small = {
+      loadout: bare('Warrior'),
+      pins: { gear: Object.keys(wc.slots ?? {}), augments: [], skills: [], runes: [], talents: true, infusions: [] },
+      options: { goal: 'dps', target: 'boss', fight: 5, lookahead: 0, restarts: 1 },
+    };
+    const held = async (job) => (await api('/api/optimize/cancel', { job })).status === 200;
+    const gone = async (job) => {
+      const { status, data } = await api('/api/optimize/cancel', { job });
+      return status === 400 && /no such job/.test(data?.error ?? '');
+    };
+    // A job's stream, read to its terminal event the way the page reads it.
+    const readEnd = async (job, ms = 120000) => {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), ms);
+      const frames = [];
+      let status = null;
+      try {
+        const res = await fetch(`${base}/api/optimize/events?job=${job}`, { signal: ctl.signal });
+        status = res.status;
+        let buf = '';
+        if (status === 200) {
+          for await (const chunk of res.body) {
+            buf += Buffer.from(chunk).toString('utf8');
+            for (let sep; (sep = buf.indexOf('\n\n')) >= 0; buf = buf.slice(sep + 2)) {
+              const m = /^event: (\S+)\ndata: (.*)$/m.exec(buf.slice(0, sep));
+              if (m) frames.push({ event: m[1], data: m[2] });
+            }
+            if (frames.some((f) => f.event === 'done' || f.event === 'error')) break;
+          }
+        }
+      } catch (e) { if (e.name !== 'AbortError') throw e; }
+      clearTimeout(timer);
+      ctl.abort();
+      return { status, frames, end: frames.find((f) => f.event === 'done' || f.event === 'error') ?? null };
+    };
+    const until = async (cond, ms) => {
+      for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 100))) if (await cond()) return true;
+      return false;
+    };
+
+    // Read to its end: let go of.
+    const read = await runJob(small);
+    check('optimize: a small search runs to its end', read.done?.event === 'done',
+      read.done ? `${read.done.event} after ${read.elapsed.toFixed(1)}s` : `HTTP ${read.status}, no terminal event`);
+    // (Once the stream's close has reached the server.)
+    check('optimize: a job whose end was read is let go of', await until(() => gone(read.start.job), 5000), read.start.job);
+
+    // A stream held open on a job, the way the page holds its own: the frames
+    // as they come, `ended` once the terminal one is in - the connection kept
+    // until `close()`, so the job keeps a watcher past its end.
+    const watch = (job, ms = 120000) => {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), ms);
+      const frames = [];
+      let status = null, onEnd;
+      const ended = new Promise((r) => { onEnd = r; });
+      const reading = (async () => {
+        try {
+          const res = await fetch(`${base}/api/optimize/events?job=${job}`, { signal: ctl.signal });
+          status = res.status;
+          if (status !== 200) return;
+          let buf = '';
+          for await (const chunk of res.body) {
+            buf += Buffer.from(chunk).toString('utf8');
+            for (let sep; (sep = buf.indexOf('\n\n')) >= 0; buf = buf.slice(sep + 2)) {
+              const m = /^event: (\S+)\ndata: (.*)$/m.exec(buf.slice(0, sep));
+              if (m) frames.push({ event: m[1], data: m[2] });
+            }
+            if (frames.some((f) => f.event === 'done' || f.event === 'error')) onEnd();
+          }
+        } catch (e) { if (e.name !== 'AbortError') throw e; } finally { clearTimeout(timer); onEnd(); }
+      })();
+      return {
+        ended: ended.then(() => ({ status, frames, end: frames.find((f) => f.event === 'done' || f.event === 'error') ?? null })),
+        close: async () => { ctl.abort(); await reading; },
+      };
+    };
+
+    // Six starts, each superseding the one before: five finish unread. The
+    // sixth is superseded by nothing and searches the talents as well - a
+    // thousand evaluations and more, so it reports its count more than once,
+    // and it is still running when the five are counted. It is watched from
+    // the moment the oldest has gone: a job with a watcher at its end has had
+    // its end read, so its finishing cannot push one of the five out while
+    // they are counted.
+    const longer = { ...small, pins: { ...small.pins, talents: false } };
+    const ids = [];
+    for (let i = 0; i < 6; i++) ids.push((await api('/api/optimize/start', i < 5 ? small : longer)).data?.job);
+    check('optimize: six jobs started', ids.every((id) => typeof id === 'string') && new Set(ids).size === 6, ids.join(','));
+    check('optimize: of five finished jobs nobody read, the oldest is let go of',
+      await until(() => gone(ids[0]), 30000), ids[0]);
+    const live = watch(ids[5]);
+    const kept = [];
+    for (const id of ids.slice(1, 5)) kept.push(await held(id));
+    check('optimize: ...and the newest four are still there', kept.every(Boolean), `${ids.slice(1, 5).join(',')}: ${kept.join(',')}`);
+    const replay = await readEnd(ids[1]);
+    check('optimize: an unread one still answers with its end', replay.status === 200 && replay.end?.event === 'error'
+      && /superseded/.test(replay.end.data), `HTTP ${replay.status} ${replay.end ? `${replay.end.event} ${replay.end.data}` : 'no end'}`);
+    check('optimize: ...and, read, is let go of', await until(() => gone(ids[1]), 5000), ids[1]);
+    // The last one was superseded by nothing: it runs to its own end.
+    const last = await live.ended;
+    check('optimize: the job still running is untouched by any of it', last.end?.event === 'done',
+      last.end ? `${last.end.event} ${last.end.data.slice(0, 80)}` : `HTTP ${last.status}, no terminal event`);
+    // A reader who comes after the end is replayed the count where it stood
+    // and the end - not every count on the way - and they are the very frames
+    // the watcher was sent.
+    const counts = last.frames.filter((f) => f.event === 'progress');
+    const late = await readEnd(ids[5]);
+    check('optimize: a job that reported its count more than once replays two frames, its last count and its end, as its watcher got them',
+      counts.length >= 2 && late.status === 200 && late.frames.map((f) => f.event).join() === 'progress,done'
+      && late.frames[0].data === counts.at(-1).data && late.frames[1].data === last.end?.data,
+      `HTTP ${late.status}: ${late.frames.map((f) => f.event === 'progress' ? `progress ${f.data}` : f.event).join(', ')}; watched: ${counts.map((f) => JSON.parse(f.data).evals).join(',')}`);
+    await live.close();
+    check('optimize: ...and, its watcher gone, it is let go of', await until(() => gone(ids[5]), 5000), ids[5]);
   }
 
   // --- infusion: what a piece carries, on the sheet and in its tooltip -------
@@ -2594,7 +2728,7 @@ try {
     const events = [];
     const t0 = Date.now();
     const ctl = new AbortController();
-    const timeout = setTimeout(() => ctl.abort(), 120000);
+    const timeout = setTimeout(() => ctl.abort(), JOB_LIMIT_MS);
     let done = null;
     try {
       const res = await fetch(`${base}/api/optimize/events?job=${startData.job}`, {
@@ -2624,7 +2758,7 @@ try {
     const progress = events.filter((e) => e.event === 'progress');
     check('optimize: >=1 progress event', progress.length >= 1,
       `${progress.length} events, last evals=${progress.at(-1)?.data?.evals}`);
-    check('optimize: done within 120s', done?.event === 'done',
+    check(`optimize: done within ${JOB_LIMIT_MS / 1000}s`, done?.event === 'done',
       done ? `${done.event} after ${elapsed.toFixed(1)}s` : `no terminal event in ${elapsed.toFixed(1)}s`);
 
     if (done?.event === 'done') {
@@ -2799,10 +2933,7 @@ try {
       pins: { gear: ['Slot_Chest', 'Slot_Legs', 'Slot_Head'], augments: [], skills: [], runes: [], talents: false,
         infusions: ['Slot_Chest', 'Slot_Legs'] },
       options: { goal: 'dps', target: 'boss', fight: 60, lookahead: 0, restarts: 1, rank: 3, mix: 0.5 },
-    // (A Mage search has more to climb since Chrono Reset and its three runes
-    // price: this job ran 90.7s against the old 120s budget before, and over it
-    // after. What it checks is where the pins land, not how fast.)
-    }, 300000);
+    });
     const g = run.done?.data?.envelope?.build?.gear ?? {};
     const free = Object.entries(g).filter(([slot, e]) => e.infusion && !['Slot_Chest', 'Slot_Legs'].includes(slot));
     check(`optimize: a pinned infusion is kept (${kept.name} on the chest, with its roll), a pinned "none" stays none, and the rest is planned`,
@@ -2836,9 +2967,7 @@ try {
           infusions: 'none', includeUnreleased: true,
           exclude: `^(${c.slots[slot].map((r) => r.id).join('|')})$`,
         },
-      // (The same Mage search: 52s before Chrono Reset priced, 108-117s after,
-      // against the old 120s budget.)
-      }, 300000);
+      });
       const d = run.done?.data;
       const got = d?.envelope?.build?.gear?.[slot]?.item;
       check(`optimize: with includeUnreleased and every offered ${slot.replace('Slot_', '')} row shut, the search wears one of the withheld (${unreleased.join(', ')})`,
