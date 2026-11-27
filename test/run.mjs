@@ -12462,12 +12462,13 @@ if (on) try {
 // play that holds nothing stands still until a cooldown comes back; a play
 // that holds a spender inside its window wakes there on each point of income
 // to ask again. Where what ends the pause is something no cooldown marks,
-// the two are not the same fight even when no hold bites, and every hold is
-// played. The one here: an ultimate armed on a timer takes F's slot (its
-// status's skillOverride) and does not fit before the bell, so nothing
-// presses it, and the pause does not wake when its window runs out. By hand,
-// the U, F and window of the group above, a fight of 14 s, the ultimate a
-// 7 s cast armed at 7.5 until 8.5:
+// the two are not the same fight even when no hold bites, so the first hold
+// is played again, and the larger ones follow it: the first was let through
+// on a full bar, and none asks for more. The one here: an ultimate armed on
+// a timer takes F's slot (its status's skillOverride) and does not fit
+// before the bell, so nothing presses it, and the pause does not wake when
+// its window runs out. By hand, the U, F and window of the group above, a
+// fight of 14 s, the ultimate a 7 s cast armed at 7.5 until 8.5:
 //    0.0 F  finds 0: 100, back at 8
 //    0.5 U  the window 1.0 .. 11.0, points at 2.0 .. 11.0
 //    8.0 F  ready inside the window on a full bar, but the slot is the
@@ -12501,7 +12502,7 @@ if (on) try {
   const u = (r.ultimates ?? []).find((x) => x.id === 'Ult');
   ok('the ultimate is armed once, and its window runs out unpressed', u?.arms === 1 && u.lost === 1 && !r.lines.some((x) => x.id === 'Ult'), JSON.stringify(u ?? null));
   near('pressed whenever it is ready: 100 in 14 s, standing from 8.0 to the bell', (s?.holds?.[0] ?? 0) * 14, 100, 1e-6);
-  ok('every hold of 1 to 5 is played, not taken from the play before it: 100 + 250 + 160 in 14 s each', s?.holds?.length === 6
+  ok('hold 1 is played, not taken from the play that holds nothing, and every hold of 1 to 5 comes to 100 + 250 + 160 in 14 s', s?.holds?.length === 6
     && s.holds.slice(1).every((x) => Math.abs(x * 14 - 510) < 1e-6), JSON.stringify(s));
   ok('...and the first of the best is kept: held for 1, three presses, which the spender\'s line names', s?.kept === 1 && line?.casts === 3
     && Math.abs((line.total?.damage ?? 0) - 510) < 1e-6 && (line.why ?? '').includes('held there until the pool holds 1 (every hold was played'), `kept ${s?.kept}: ${line?.why}`);
