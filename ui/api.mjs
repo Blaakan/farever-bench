@@ -21,6 +21,7 @@ import { illegalReason, infusionIllegalReason, infusionSets } from '../src/loado
 import { ratingGiven, affixSummary } from '../src/format.mjs';
 import { acceptedBuild } from '../src/drift.mjs';
 import { readSheet, reportItems, SheetError, benchVersion } from '../src/charsheet.mjs';
+import { skillNameOf } from '../src/skills.mjs';
 import {
   buildSubmission, reportItems as submitItems, problemsOf, uploadLink, receiptText, parseReceipt, pendingReceipt,
   sendRefusal, incompleteRefusal, SHEET_MAX_BYTES, LOG_MAX_BYTES, NOTE_MAX, SEND_TIMEOUT_MS,
@@ -272,10 +273,14 @@ function refRowsOf(cdb, skillRow) {
 //                          $HText.item@21748 ops 18-26, ops 576-583 here)
 //   faction                `texts.name` ($HText.faction@21938 ops 13-17; the
 //                          closure's ops 199-210 return it as it is)
-//   skill                  `texts.name`, else the name of the row its
-//                          `texts.refs.ref` points at ($HText.skill@21936 ops
-//                          19-53; the automatic reference it tries after that,
-//                          $HSkill.getSkillRef@21833, is not ported)
+//   skill                  `texts.name` filled as the game fills it - on
+//                          build 26790459, the first build read that writes
+//                          them, 151 names are a link to another row,
+//                          `::ref_name::` - else the name of the row its
+//                          `texts.refs.ref` points at: src/skills.mjs
+//                          skillNameOf, the CLI's reader of $HText.skill@23247
+//                          (ops 19-72, read on build 26790459); the automatic
+//                          reference it tries after that is not ported
 //
 // The order is not cosmetic. With statusType tried before skill - which is
 // what this did - `[Bleed]` read "Bleed" where the game prints the skill row's
@@ -348,8 +353,7 @@ const LINK_SHEETS = [
     }
     return declined(t?.texts?.name, postfix);
   }],
-  [(cdb, id) => cdb.byId('skill').get(id), (r, postfix, cdb) => r.texts?.name
-    ?? cdb.byId('skill').get(r.texts?.refs?.ref)?.texts?.name],
+  [(cdb, id) => cdb.byId('skill').get(id), (r, postfix, cdb) => skillNameOf(cdb.byId('skill'), r.id)],
   [(cdb, id) => cdb.byId('statusType').get(id), (r, postfix) => declined(r.texts?.name, postfix)],
   [(cdb, id) => cdb.byId('gameBeat').get(id), (r) => r.texts?.name],
   [(cdb, id) => cdb.byId('aptitude').get(id), (r) => r.name],
@@ -516,7 +520,9 @@ export function fillDesc(cdb, desc, {
   if (!desc) return '';
   const refs = refRowsOf(cdb, skillRow);
   const pcts = percentVars(cdb);
-  const name = skillName ?? skillRow?.texts?.name ?? skillRow?.id ?? '';
+  // The row's own name, as the game fills it (skillNameOf: a name written as
+  // `::ref_name::` is the name of the row it links to).
+  const name = skillName ?? (skillRow ? skillNameOf(cdb.byId('skill'), skillRow.id) : null) ?? skillRow?.id ?? '';
   const miss = (token, why) => { notes?.push({ token, why }); return MISS; };
   // Seconds and metres, in the game's own words for them (see `richText`).
   const unit = (id, tag, v) => richText(cdb, id, tag, numText(v))
@@ -554,7 +560,7 @@ export function fillDesc(cdb, desc, {
         // plain terms and a skill id is not a gameTerm.
         let special = null;
         const inf = (infFor ? infFor(row) : null) ?? row ?? {};
-        if (full === 'name') return ref?.texts?.name ?? name;
+        if (full === 'name') return (ref ? skillNameOf(cdb.byId('skill'), ref.id) : null) ?? name;
         // A resolved 0 means "this row has no such column" far more often
         // than it means zero seconds, so it degrades to a miss rather than to
         // a confident "0s".
@@ -930,7 +936,9 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
   const icons = await loadIconService({ benchRoot, game: game ?? eng.meta.game });
 
   const skillRow = (id) => eng.cdb.byId('skill').get(id);
-  const skillName = (id) => skillRow(id)?.texts?.name ?? id;
+  // The name the game shows (skillNameOf: filled where the data writes it as
+  // a template), the id where it leaves none.
+  const skillName = (id) => skillNameOf(eng.cdb.byId('skill'), id) ?? id;
   const skillIcon = (id) => {
     const g = skillRow(id)?.gfx;
     return g?.file ? icons.iconRef(g) : null;
@@ -1120,7 +1128,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       const masteries = (s.mastery ?? []).filter((m) => m.id);
       if (masteries.length < 2) continue;
       runes[s.id] = {
-        skillName: s.texts?.name ?? s.id,
+        skillName: skillName(s.id),
         skillIcon: skillIcon(s.id),
         options: talents.runesFor(s.id).map((o) => {
           const m = masteries.find((x) => x.id === o.id);
@@ -1277,11 +1285,18 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
 
     // Does this item's effective level follow the character, or does it keep
     // the level its row authors? That is `cat.effectiveLevel`'s own branch
-    // (`dropsScale && (weapon || armour)`), and neither half is exported - so
-    // it is MEASURED instead of restated: price a stand-in of the same itemType
-    // at two character levels and see whether the answer moves. Reading the
-    // branch through the function means a change to it cannot leave the picker
-    // claiming one thing while the sheet computes another.
+    // (`dropsScale && (weapon || armour || a jewel its sources bound)`), and
+    // neither half is exported - so it is MEASURED instead of restated: price a
+    // stand-in of the same itemType at two character levels and see whether the
+    // answer moves. Reading the branch through the function means a change to
+    // it cannot leave the picker claiming one thing while the sheet computes
+    // another. A jewel's answer is its ROW's, not its type's - whether it
+    // follows you depends on what makes it (a world-loot necklace does, up to
+    // its band's top; a crafted one does not) - so a jewel is probed as itself.
+    // Not one whose row authors no level (every trinket): priced at your level
+    // by either branch, it would read "follows" off that alone, so it keeps
+    // its type's answer, as before the band was read - its range is one level
+    // either way.
     const scalesByType = new Map();
     const typeScales = (typeId) => {
       let hit = scalesByType.get(typeId);
@@ -1293,6 +1308,9 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       }
       return hit;
     };
+    const rowScales = (item) => (cat.isJewelleryType(item.type) && (item.level != null || item.iLevel != null)
+      ? cat.effectiveLevel(item, { charLevel: 1000 }) > cat.effectiveLevel(item, { charLevel: 1 })
+      : typeScales(item.type));
 
     const weaponSkills = (item) => (item.skills ?? [])
       .filter((id) => {
@@ -1306,7 +1324,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
     // be shown, priced and edited - plus the reason it is not offered.
     const rowOf = (item, slot) => {
         const atlas = icons.atlasFor(item.id);
-        const levelScales = typeScales(item.type);
+        const levelScales = rowScales(item);
         // A row that authors no level at all is priced AT your level in
         // either branch (`authored ?? charLevel` in cat.effectiveLevel), so
         // its range collapses rather than being unknown. Most of them are the
@@ -1343,12 +1361,15 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
           // (+39 Magic Penetration rather than +36, confirmed in game), so its
           // own level is the FLOOR of a band and the player says where in that
           // band their copy sits. The game caps the band by where the item can
-          // drop - the greens cap at 17 - but that cap is nowhere in the data:
-          // these rows appear in no lootTable at all, they are generated at
-          // runtime. So the range is offered up to the character's level and
-          // NOT narrowed to a number this side cannot see.
+          // drop - the greens cap at 17 - and the cap is READ now: these rows
+          // are in no lootTable, a world-loot roll makes them, and it makes a
+          // row only within Const.Items.WorldLootLevel of its own level
+          // (`cat.maxInstanceLevel`, sources.mjs worldLootCeiling). So the range
+          // runs up to the character's level or that band's top, whichever is
+          // lower.
           levelRange: Number.isFinite(from)
-            ? [from, cat.isCrafted(item.id) ? from : Math.max(from, level)]
+            ? [from, cat.isCrafted(item.id) ? from
+              : Math.max(from, Math.min(level, cat.maxInstanceLevel(item) ?? Infinity))]
             : null,
           faction: item.faction,
           // The name the faction is shown under - "Apix" for `Bee`.
@@ -1422,9 +1443,10 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       // the TOP (your level), one that does not at the BOTTOM (its own) - the
       // picker's slider says "defaults to <lo>" for exactly those. Sorting
       // every row on the top filed a level-6 Uncommon necklace, whose band
-      // runs up to the character's level but which is priced at 6 unless the
-      // player says otherwise, above the crafted level-20 Rare one. A crafted
-      // row's range is one level, so either end reads the same.
+      // then ran up to the character's level but which was priced at 6 unless
+      // the player said otherwise, above the crafted level-20 Rare one (its
+      // band stops at world loot's top now, 8, and it is priced there). A
+      // crafted row's range is one level, so either end reads the same.
       const pricedAt = (r) => r.levelRange?.[r.levelScales ? 1 : 0] ?? 0;
       const rank = (r) => cat.rarityOrder.get(cat.itemById.get(r.id)?.rarity) ?? -1;
       out.sort((a, b) => (pricedAt(b) - pricedAt(a))
@@ -1676,7 +1698,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
 
     const nm = up.texts?.name;
     return {
-      name: (typeof nm === 'object' ? nm?.v : nm) ?? upgradeId,
+      name: (nm && typeof nm === 'object' ? nm.v : null) ?? skillName(upgradeId),
       desc,
       affixes,
       unlockedAt: skillUnlockLevel,
@@ -2339,7 +2361,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
     const unresolved = notes.filter((n) => !seen.has(n.token) && seen.add(n.token));
 
     return {
-      name: row.texts?.name ?? row.id,
+      name: skillName(row.id),
       icon: skillIcon(row.id),
       desc,
       cooldown: prof?.cooldown ?? row.cooldown ?? 0,
@@ -2371,10 +2393,34 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
   // Everything the UI can observe is unchanged: /api/optimize/start still
   // answers {job}, the SSE stream still carries progress/done/error, and
   // /api/optimize/cancel still ends the search - terminate() is the kill.
+  //
+  // A FINISHED JOB IS FORGOTTEN once a client has read its end, and an unread
+  // one once FINISHED_KEPT newer ones have finished unread too: from then on
+  // its id is "no such job". The server lives as long as the app, and a job
+  // kept its every event (a done event carries the whole envelope) and its
+  // worker for that long - a search or a Retry at a time, without bound. The
+  // page reads only the job it just started, from the moment /start answers,
+  // so neither rule can take a job from under it: one it has not read yet is
+  // among the newest finished, and one it has read it never asks for again.
+  // A job's replay holds its latest progress, not every one: a late reader
+  // wants the count where it stands.
 
   const jobs = new Map();
   let jobSeq = 0;
   let runningJob = null;
+  const FINISHED_KEPT = 4;
+
+  // Every finished job no stream is open on goes once its end was read; of the
+  // unread ones the newest FINISHED_KEPT stay (a Map iterates oldest first).
+  function forgetFinished() {
+    const unread = [];
+    for (const job of jobs.values()) {
+      if (!job.done || job.subscribers.size) continue;
+      if (job.read) jobs.delete(job.id);
+      else unread.push(job);
+    }
+    for (const job of unread.slice(0, -FINISHED_KEPT)) jobs.delete(job.id);
+  }
 
   function killJob(job, reason) {
     if (!job || job.done) return;
@@ -2386,15 +2432,21 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
   }
 
   // terminate() rejects only if the thread is already gone, which is the
-  // outcome being asked for.
+  // outcome being asked for. (A worker that has exited is let go of.)
   function endWorker(job) {
-    try { job.worker.terminate().catch(() => {}); } catch { /* already gone */ }
+    try { job.worker?.terminate().catch(() => {}); } catch { /* already gone */ }
   }
 
   function pushEvent(job, event, data) {
     const entry = { event, data };
-    job.events.push(entry);
-    if (event === 'done' || event === 'error') job.done = true;
+    // The latest progress stands in for the ones before it.
+    if (event === 'progress' && job.events.at(-1)?.event === 'progress') job.events[job.events.length - 1] = entry;
+    else job.events.push(entry);
+    if (event === 'done' || event === 'error') {
+      job.done = true;
+      // Its end reaches whoever is watching: read, once their stream closes.
+      if (job.subscribers.size) job.read = true;
+    }
     for (const res of job.subscribers) writeEvent(res, entry);
   }
 
@@ -2450,7 +2502,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
     });
     const job = {
       id, worker, t0: Date.now(),
-      events: [], subscribers: new Set(), done: false, stderr: '',
+      events: [], subscribers: new Set(), done: false, read: false, stderr: '',
     };
     jobs.set(id, job);
     runningJob = job;
@@ -2494,6 +2546,8 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
         });
       }
       if (runningJob === job) runningJob = null;
+      job.worker = null;
+      forgetFinished();
     });
     return { job: id };
   }
@@ -2507,7 +2561,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       connection: 'keep-alive',
     });
     for (const e of job.events) writeEvent(res, e);
-    if (job.done) { res.end(); return; }
+    if (job.done) { res.end(); job.read = true; forgetFinished(); return; }
     job.subscribers.add(res);
     const hb = setInterval(() => res.write(': hb\n\n'), 15000);
     res.on('close', () => {
@@ -2516,6 +2570,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       // The stream is the job's owner: the client walking away cancels the
       // search unless someone else is still watching.
       if (!job.done && job.subscribers.size === 0) killJob(job, 'client closed the event stream');
+      forgetFinished();
     });
   }
 

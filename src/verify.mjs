@@ -283,6 +283,31 @@ export function fillFromEvidence({ slots = 0, options = [], evidence = null } = 
   return { fill, seen, exact };
 }
 
+// THE CLASS BAR FROM THE PRESSES. A class skill the window pressed was on the
+// bar (bench.mjs verify, "THE CLASS BAR"). Where
+// the build's source does not say what the bar holds - a snapshot and the
+// modkit dump carry no bar at all, and a sheet may leave it unrecorded, list
+// it as unreadable, record it empty or record part of it - the window's
+// class presses take the slots it leaves open, before the model's default.
+//
+//   slots, options   the pool's
+//   pressed          the window's pressed ids (any pool's; the others are skipped)
+//   recorded         what the source recorded of this bar: kept first, as it is
+//   defaults         the model's own fill of the bar, for what is left
+//
+// Returns null when there is nothing to change (the source recorded every
+// slot, or no pressed class skill is off what it recorded), else
+// { fill, kept, slotted, dropped }: `dropped` were pressed and did not fit.
+export function fillFromPresses({ slots = 0, options = [], pressed = [], recorded = [], defaults = [] } = {}) {
+  const kept = [...new Set(recorded)].filter((id) => options.includes(id)).slice(0, slots);
+  const room = slots - kept.length;
+  const fresh = [...new Set(pressed)].filter((id) => options.includes(id) && !kept.includes(id));
+  if (room < 1 || !fresh.length) return null;
+  const slotted = fresh.slice(0, room);
+  const rest = defaults.filter((id) => options.includes(id) && !kept.includes(id) && !slotted.includes(id));
+  return { fill: [...kept, ...slotted, ...rest].slice(0, slots), kept, slotted, dropped: fresh.slice(room) };
+}
+
 // --- which piece of the capture -----------------------------------------------
 // A capture recorded for a purpose is a sequence of labelled blocks - sixty
 // seconds of basic attacks, one skill pressed alone, a rotation, then the same

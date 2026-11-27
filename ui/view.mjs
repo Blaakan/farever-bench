@@ -10,6 +10,7 @@
 
 import { socketsOf, classOf } from '../src/loadout.mjs';
 import { damageReduction } from '../src/model.mjs';
+import { skillNameOf } from '../src/skills.mjs';
 
 // The character-panel rows, in the game's own display order. `more` is the
 // expandable "More Stats" list, `defence` closes the panel with Armor (plus
@@ -291,8 +292,11 @@ function lineIcon(engine, icons, line) {
 }
 
 function skillRef(engine, icons, id) {
-  const s = engine.cdb.byId('skill').get(id);
-  return { id, name: s?.texts?.name ?? id, icon: s?.gfx?.file ? icons.iconRef(s.gfx) : null };
+  const skills = engine.cdb.byId('skill');
+  const s = skills.get(id);
+  // The name the game shows (skillNameOf: filled where the data writes it as
+  // a template), the id where it leaves none.
+  return { id, name: skillNameOf(skills, id) ?? id, icon: s?.gfx?.file ? icons.iconRef(s.gfx) : null };
 }
 
 /**
@@ -607,6 +611,9 @@ export function buildEnvelope({ engine, loadout, options = {}, metrics, ev, pinn
     // engine's default - recorded because the numbers below were computed
     // under it and the envelope is field for field the CLI's.
     tickSource: engine.opts.assume.tickSource,
+    // The frame rate every cast was priced at (damage.mjs `frameCost`), read
+    // back by --build the same way (`ENVELOPE_KEYS`).
+    fps: engine.opts.assume.fps,
     stars: options.stars ?? 'max',
     rank: options.rank ?? 3,
     level: loadout.level,
@@ -614,8 +621,12 @@ export function buildEnvelope({ engine, loadout, options = {}, metrics, ev, pinn
     rarityRoll: options.rarityRoll ?? true,
     fight: engine.opts.fight,
     fights: engine.opts.fights,
+    // With one fight, the timelines a cooldown handed back at a chance was
+    // rolled over (sim.mjs "THE COOLDOWNS HANDED BACK ON A ROLL"), which
+    // --build plays again, as the CLI's envelopes record it.
+    giveBackFights: engine.opts.giveBackFights,
     targets: engine.opts.targets,
-    // OPTIONS FIRST, unlike the three above it. Those are construction-time and
+    // OPTIONS FIRST, unlike the four above it. Those are construction-time and
     // the engine is the only place they exist; this one is per-evaluation, so
     // the engine holds only the default and a caller that overrode it would
     // otherwise record a health its numbers were not computed at. The worker

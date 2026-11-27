@@ -963,6 +963,56 @@ export async function poolAt(path, { source, since = null, until = null, key } =
   return found;
 }
 
+// The frame one actor was played at, off its own state rows: every time the
+// hero goes Free and its next Skill state follows within `heldMs`, the gap is
+// the Free state the client spends before any action - one frame of the
+// sitting (damage.mjs `frameCost` has the read). A longer gap is the player
+// waiting, not the frame. The probe writes `go_state` with the actor as
+// target; a `session` row (a new boot) breaks a pair.
+//
+//   windows   [{ from, to }] in epoch ms (either end null for open), or null
+//             for the whole log
+//
+// Returns { n, meanMs, medianMs, sitting } - n 0 and nulls when the rows hold
+// no pair. `sitting` is the same over every boot sitting (from one `session`
+// row to the next) that the window touches, whole: the frame a window too
+// short to read its own was played at, since a frame belongs to the machine
+// and the sitting rather than to one block of it.
+export async function freeFrame(path, { source, windows = null, heldMs = 60 } = {}) {
+  const gaps = [];
+  const sittings = [];
+  let cur = { gaps: [], touched: false };
+  sittings.push(cur);
+  let freeAt = null;
+  const inside = (ts) => !windows || windows.some((w) => ts >= (w.from ?? -Infinity) && ts <= (w.to ?? Infinity));
+  await streamCapture(path, (r) => {
+    if (r.event === 'session') { freeAt = null; cur = { gaps: [], touched: false }; sittings.push(cur); return; }
+    if (!cur.touched && inside(r.ts)) cur.touched = true;
+    if (r.event !== 'go_state' || r.target !== source) return;
+    const state = parseExtra(r.extra).state;
+    if (state === 'Free') { freeAt = r.ts; return; }
+    if (state === 'Skill' && freeAt !== null) {
+      const gap = r.ts - freeAt;
+      if (gap >= 0 && gap < heldMs) {
+        cur.gaps.push(gap);
+        if (inside(r.ts) && inside(freeAt)) gaps.push(gap);
+      }
+    }
+    freeAt = null;
+  });
+  const stats = (list) => {
+    if (!list.length) return { n: 0, meanMs: null, medianMs: null };
+    const sorted = [...list].sort((a, b) => a - b);
+    const mid = sorted.length >> 1;
+    return {
+      n: list.length,
+      meanMs: list.reduce((a, b) => a + b, 0) / list.length,
+      medianMs: sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2,
+    };
+  };
+  return { ...stats(gaps), sitting: stats(sittings.filter((x) => x.touched).flatMap((x) => x.gaps)) };
+}
+
 // What one actor had set going when a span OPENS: its presses before that
 // moment, and the statuses it had applied that were still up at it.
 //
@@ -1095,6 +1145,124 @@ export async function stretches(path, { source, target = null, windows = null, g
     else cur.pressed[r.skill] = (cur.pressed[r.skill] ?? 0) + 1;
   });
   return { stretches: out };
+}
+
+// THE HITS A STATUS STOOD AT, inside a window: one the ACTOR wears (`on:
+// 'self'`, the default), or one on the target each hit landed on (`on:
+// 'target'`). A ledger over a window recorded block by block compares the
+// model's one fight - which presses a self-buff whenever it is ready - with
+// hits most of which no such buff stood at: the 2026-10-13 Warrior's default
+// window holds Battle Shout on 6-7% of her base attacks' hits, where a fight
+// pressing it on its cooldown holds it about 15% of the time. And a rider
+// gated on a control on the target (Domination) is paid on the hits a
+// control stood at, which the window holds in its own mix. This counts, for
+// each status named, how many of the actor's damage rows landed while it
+// stood - in all, and skill by skill.
+//
+//   source    the actor (exact handle) - the hitter, and on 'self' the wearer
+//   target    count only damage rows on this archetype (null: any target)
+//   windows   [{ from, to }] as `aggregate` takes them (null: the whole log)
+//   statuses  the status ids to follow
+//   groups    { <name>: [ids] } - ids followed as ONE status as well: a hit
+//             at which any of them stood is one hit of the group, however
+//             many stood (a status its script swaps for a twin on a roll is
+//             worn as either - Mystic Empowerment with Cosmic Singularity)
+//   on        'self': the actor's own statuses (applied by anyone to the
+//             actor); 'target': the statuses on the instance each hit lands
+//             on, whoever applied them - the game's own question
+//             (isCrowdControlled asks the target, not who controlled it)
+//
+// A status stands from its `status_on` (an application the row says did not
+// take, `ok=0`, never) until its `status_off` or a `status_stacks` to 0 ends
+// it - the game's own word, which can come after its clock: a script that
+// lengthens a standing status (extendStatusDuration) writes no row of its
+// own, and the 2026-10-13 Mage's 15 s Mystic Empowerment, which Mystic
+// Continuum lengthens each time a weapon skill gets a charge back, stood
+// 15.0, 15.5 and 16.0 s by its off rows with no refresh between. A life no
+// such row ends before the status is applied again, before a `session` row
+// or before the log ends is ended by its own clock - `dur`, renewed by a
+// `status_refresh`'s `refresh_dur` - which is all a log that writes no
+// removal has. A `session` row starts over, as in `openingState`. Statuses
+// are followed through the whole log, so one put up before the window opened
+// still counts at its hits.
+//
+// `applications` are the status_on rows inside the windows - never the rows
+// of a combat log's initial[] (`isInitialRow`): what stood when the recording
+// opened was put up before it, and is counted at its hits, not as an
+// application the window made.
+//
+// Returns { hits, any, statuses: { <id>: { hits, applications } },
+// bySkill: { <skill>: { hits, any, statuses: { <id>: hits } } } } - `any` the
+// hits at which at least one of them stood - and, when `groups` were given,
+// groups: { <name>: { hits, applications } }, its ids' applications summed.
+export async function statusHits(path, { source, target = null, windows = null, statuses = [], groups = null, on = 'self' } = {}) {
+  if (!source) throw new Error('capture: statusHits() needs a source');
+  const inWindows = windowTest(windows);
+  const want = new Set([...statuses, ...Object.values(groups ?? {}).flat()]);
+  // status -> the names of the groups it is one of
+  const groupsOf = new Map();
+  for (const [g, ids] of Object.entries(groups ?? {})) for (const s of new Set(ids)) groupsOf.set(s, [...(groupsOf.get(s) ?? []), g]);
+  // "wearer\tstatus" -> the life standing: `exp` its clock (ms, null for
+  // none), and `late` the hits that landed past that clock while no row had
+  // ended it - counted when its off row comes, dropped when the status is
+  // applied again, a session row comes or the log ends first.
+  const up = new Map();
+  const out = { hits: 0, any: 0, statuses: Object.fromEntries([...want].map((s) => [s, { hits: 0, applications: 0 }])), bySkill: {} };
+  if (groups) out.groups = Object.fromEntries(Object.keys(groups).map((g) => [g, { hits: 0, applications: 0 }]));
+  const seconds = (v) => { const n = num(v ?? ''); return n !== null && n > 0 ? n : null; };
+  const worn = (wearer) => (on === 'target' ? wearer !== source : wearer === source);
+  // One hit, counted under status `s`: as it lands, or when the row that
+  // ends a life it landed late in comes - and once under each group of it.
+  const credit = (h, s) => {
+    out.statuses[s].hits++;
+    h.sk.statuses[s] = (h.sk.statuses[s] ?? 0) + 1;
+    if (!h.any) { h.any = true; out.any++; h.sk.any++; }
+    for (const g of groupsOf.get(s) ?? []) if (!h.groups.has(g)) { h.groups.add(g); out.groups[g].hits++; }
+  };
+  await streamCapture(path, (r) => {
+    if (r.ts === null) return;
+    if (r.event === 'session') { up.clear(); return; }
+    if (r.event === 'inflict') {
+      if (r.source !== source || !inWindows(r.ts) || (target && archetype(r.target) !== target)) return;
+      out.hits++;
+      const sk = (out.bySkill[r.skill] ??= { hits: 0, any: 0, statuses: {} });
+      sk.hits++;
+      const h = { sk, any: false, groups: new Set() };
+      const wearer = on === 'target' ? r.target : source;
+      for (const s of want) {
+        const life = up.get(`${wearer}\t${s}`);
+        if (!life) continue;
+        if (life.exp === null || life.exp > r.ts) credit(h, s);
+        else life.late.push(h);
+      }
+      return;
+    }
+    if (!r.event || !r.event.startsWith('status_') || !worn(r.target) || !want.has(r.skill)) return;
+    const k = `${r.target}\t${r.skill}`;
+    if (r.event === 'status_on') {
+      const x = parseExtra(r.extra);
+      if (x.ok === '0') return;
+      const dur = seconds(x.dur);
+      up.set(k, { exp: dur === null ? null : r.ts + dur * 1000, late: [] });
+      if (inWindows(r.ts) && !isInitialRow(r)) {
+        out.statuses[r.skill].applications++;
+        for (const g of groupsOf.get(r.skill) ?? []) out.groups[g].applications++;
+      }
+      return;
+    }
+    const life = up.get(k);
+    if (!life) return;
+    if (r.event === 'status_off' || (r.event === 'status_stacks' && r.stacks === 0)) {
+      for (const h of life.late) credit(h, r.skill);
+      up.delete(k);
+      return;
+    }
+    if (r.event === 'status_refresh') {
+      const again = seconds(parseExtra(r.extra).refresh_dur);
+      if (again !== null && life.exp !== null) life.exp = Math.max(life.exp, r.ts + again * 1000);
+    }
+  });
+  return out;
 }
 
 // Build snapshots, as bench-probe v3 writes them.

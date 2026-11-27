@@ -9,6 +9,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { acceptedBuild } from './drift.mjs';
+import { skillNameOf } from './skills.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const useColour = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -44,11 +45,20 @@ export function signedPct(v, digits = 2) {
   return v > 0 ? '+' + s : s;
 }
 
-export function header(engine, version) {
+export function header(engine, version, { priced = true } = {}) {
   const m = engine.meta;
+  // ...and the frame rate every cast was priced at, which is the player's
+  // machine and not the install (damage.mjs `frameCost`, --fps). Not on a
+  // command that prices nothing (`bench import`, `bench submit`: they read a
+  // file and pack it; `bench classes`, `slots`, `items`, `rarity`, `targets`,
+  // `talents`, `profiles` and `audit`: they list the data and what the model
+  // assumes - each with an engine that never plays a fight), whose header
+  // would name a rate nothing was priced at.
+  const clock = priced ? engine.combat?.clock : null;
   const lines = [
     `${bold('farever-bench')} ${version}`,
-    dim(`cdb ${m.cdbSha.slice(0, 8)}  boot ${m.bootSha ? m.bootSha.slice(0, 8) : '(absent)'}  game ${m.game}`),
+    dim(`cdb ${m.cdbSha.slice(0, 8)}  boot ${m.bootSha ? m.bootSha.slice(0, 8) : '(absent)'}  game ${m.game}`
+      + (clock ? (clock.fps > 0 ? `  priced at ${+clock.fps.toFixed(1)} frames a second` : '  priced on the authored clock (--fps 0)') : '')),
   ];
   // A number computed on a build the model was not accepted on says so, on
   // every command, before the number.
@@ -386,7 +396,7 @@ export function skillsBlock(engine, loadout, ev, { pinnedSkills = new Set(), ver
   const pools = engine.plan.pools(loadout);
   if (!pools.length) return dim('(nothing equipped that offers a skill choice)');
   const skills = engine.cdb.byId('skill');
-  const name = (id) => skills.get(id)?.texts?.name ?? id;
+  const name = (id) => skillNameOf(skills, id) ?? id;
   const rows = [];
   for (const p of pools) {
     const chosen = loadout.skills?.[p.key] ?? p.options.slice(0, p.slots);
@@ -555,7 +565,7 @@ export function talentBlock(engine, loadout, alloc, cov, { verbose = true } = {}
       // asking it alone printed "nothing readable" beside a talent the fight
       // was already playing.
       v.readable ? (affixSummary(v.affixes) || v.kind)
-        : engine.plan.empowermentIds(1).has(id) ? dim(engine.plan.empowermentLabel(id) ?? "a next-cast register")
+        : engine.plan.empowermentIds(1).has(id) ? dim(engine.plan.empowermentLabel(id, 1, null, rank) ?? "a next-cast register")
           : dim("nothing readable"),
     ];
   });
@@ -630,9 +640,30 @@ export function damageBlock(ev, { verbose = false } = {}) {
 export function throughputBlock(engine, ev, { goal, authored = null }) {
   const t = ev.throughput;
   const s = ev.survivability;
+  // One fight that holds a cooldown handed back on a roll is the mean of the
+  // timelines that rolled it (sim.mjs, "THE COOLDOWNS HANDED BACK ON A ROLL"),
+  // each giver by its skill's name - or by its id where there is no engine
+  // to ask, as a caller that prints a bare fight passes none. So is one that
+  // holds a status applied at a chance (sim.mjs, "THE APPLICATIONS LANDED ON
+  // A ROLL"), each status named the same way, and one that holds a pool a
+  // crit feeds (sim.mjs, "THE POOLS A CRIT FEEDS"), each pool so.
+  const nameOf = (id) => engine?.cdb?.byId('skill')?.get(id)?.texts?.name ?? id;
+  const andList = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}` : xs[0]);
+  const givers = [...new Set((t.giveBack?.rolled ?? []).map(nameOf))];
+  const applied = [...new Set((t.giveBack?.applied ?? []).map(nameOf))];
+  const critFed = [...new Set((t.giveBack?.critFed ?? []).map(nameOf))];
+  const rolledWhat = andList([
+    givers.length ? `the time ${andList(givers)} hand${givers.length === 1 ? 's' : ''} back` : null,
+    applied.length ? `the applications of ${andList(applied)}` : null,
+    critFed.length ? `the crits that feed ${andList(critFed)}` : null,
+  ].filter(Boolean));
   const spread = t.fights > 1 && t.dpsSd > 0
     ? dim(`mean of ${t.fights} fights, sd ${num(t.dpsSd, 1)} (${pct(t.dpsSd / Math.max(t.dps, 1e-9), 1)})`)
-    : dim(`one ${t.fight}s fight, procs at their expected rate`);
+    : dim(`one ${t.fight}s fight, procs at their expected rate`
+      + (t.giveBack ? ` - ${rolledWhat} at a chance rolled, the mean of ${t.giveBack.fights} timelines`
+        // ...and the error of that mean (sim.mjs `giveBack.se`), which
+        // --give-back-fights buys down.
+        + (t.giveBack.se > 0 ? `, +/- ${pct(t.giveBack.se / Math.max(t.dps, 1e-9), 1)} (one standard error)` : '') : ''));
   const lines = [
     table(
       ['METRIC', 'VALUE', ''],

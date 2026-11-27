@@ -157,12 +157,15 @@ export function socketsOf(cat, loadout) {
   return out;
 }
 
-// Assemble the sheet. Returns the computed attributes plus the raw modifier
-// accumulator, so a caller can show where a number came from.
-export function evaluate(cat, loadout, {
-  baseStatsFor, injectFlat = null, injectAddRatio = null, injectMulRatio = null,
-  force = null,
-}) {
+// What the worn pieces and their sockets put on the sheet, before anything a
+// caller injects: the half of `evaluate` that reads the loadout alone. One
+// evaluation asks for a sheet many times over the same pieces - the fight's
+// base, the standing and the averaged sheets, and one for every set of
+// statuses the fight stands in (engine.mjs `restat`) - so it computes this
+// once and hands it to each (`gear`). The accumulators are copied, never
+// written, by `evaluate`, so a sheet built from it is the one built from
+// scratch, entry for entry and in the same order.
+export function gearLayer(cat, loadout) {
   const cls = classOf(cat, loadout);
   const armorReduction = cat.armorReductionFor(cls.aptitude);
   const mods = { flat: new Map(), addRatio: new Map(), mulRatio: new Map() };
@@ -222,6 +225,21 @@ export function evaluate(cat, loadout, {
     const af = cat.slotById.get(sock.slot)?.affixFactor ?? 1;
     cat.applyAffixes(aug.affixes, mods, af, af !== 1);
   }
+  return { cls, armorReduction, mods };
+}
+
+// Assemble the sheet. Returns the computed attributes plus the raw modifier
+// accumulator, so a caller can show where a number came from. `gear` is
+// `gearLayer` of this same loadout, when the caller already has it.
+export function evaluate(cat, loadout, {
+  baseStatsFor, injectFlat = null, injectAddRatio = null, injectMulRatio = null,
+  force = null, gear = null,
+}) {
+  const layer = gear ?? gearLayer(cat, loadout);
+  const { cls, armorReduction } = layer;
+  const mods = gear
+    ? { flat: new Map(gear.mods.flat), addRatio: new Map(gear.mods.addRatio), mulRatio: new Map(gear.mods.mulRatio) }
+    : layer.mods;
 
   // Anything the caller computes outside the gear layer - WeaponPower is the
   // only one today, because the weapon sets it and no budget group carries it.

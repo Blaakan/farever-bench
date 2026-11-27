@@ -229,12 +229,45 @@ is found.
   loses to greedy by ~6% on chain builds (it prices the arm at zero - give
   the rollout the register, the doses and the bank) or stop paying for a
   rollout that never wins.
-- **Phase averaging.** One deterministic timeline has ±2% phase quantisation
-  and is asked to resolve 0.1% differences; the CDR staircase spans 9.14%.
-  Measured: K=5 timelines (190–210s) takes the Mage monotonicity grid 28→9
-  inversions; K=21 (150–250s) takes it to 4. It changes every printed
-  number, so it is a release decision — flag first (`--fights`-like), then
-  default.
+- **A search at 512 timelines is slow.** The UI's default search took
+  1,997 s: 55,730 evaluations at about 16 ms each over 8 timelines, and
+  0.44 s each for the 7,740 raised to 512. Three remedies are open, and
+  none may move a printed number:
+  - stop raising builds that are already out of reach;
+  - share the timelines' common prefix;
+  - the SPEED pass shelved in October, a byte-identical cost pass.
+- **Two October search lanes were shelved, unmerged.**
+  - SEARCH is a finish of the winning build: a start keeps its talent
+    tree unless the cheap allocation beats it, steps cross a valley of
+    near-ties, and rivals are played on the winner's own presses. It was
+    stopped mid-fix with 8 review issues open.
+  - PRESS is a search of what the order does not decide: hold a press
+    until its mark stands, and which press goes first. It was stopped
+    mid-review.
+
+  Both were written on the single timeline. They have to be measured
+  again over 512 timelines before they can land.
+- **The fight's pause does not wake when an armed ultimate's window runs
+  out.** An ultimate armed into a skill's slot (its status's
+  `skillOverride`) frees the slot when its window runs out unpressed.
+  Nothing wakes the fight then: with nothing to press, it stands still
+  until a cooldown comes back or the next income arrives. This costs a
+  plain fight. A 14 s fight gives the freed skill 1 cast and 100 damage,
+  where waking at the window's end gives 3 casts and 300.
+
+  It also misreports the ultimate's record. The window reads lost 0 and
+  open 1 ("still open when the fight ended") though it ran out unpressed,
+  because `open` is counted as charges above zero at the bell.
+
+  The test "a hold that never bites is played all the same where the play
+  that holds nothing slept through a pause a held play wakes in" stands on
+  this gap. A fix must point that test at another fight or retire it, and
+  be checked against the record (lost and open) as well as the damage. How
+  much it moves real builds is not measured: measure it on a build that
+  arms an ultimate into another skill's slot.
+- Phase averaging is settled by the timelines. At 512, one 200 s fight's
+  error against 20,000 rolled fights (0.04-0.13%) is below that of 5 fight
+  lengths (0.12-0.53%), so the final ranking plays one length.
 - Keep the monotonicity harness from the arsenal investigation as a tool:
   single-item upgrade steps must not lower dps; 1.1% of reachable steps
   still invert.
@@ -253,6 +286,31 @@ is found.
   food, flasks) instead of the standing "consumables not captured" caveat.
 - A two-group comparison in verify (two windows of one build against each
   other) is optional and not built.
+- **Hits carry no skill on the client.** The game's `DamageInfo.unserialize`
+  does not read the hit's skill. A capture can still attribute a hit by
+  what the game sends at the same instant:
+  - a script step, just before the hit;
+  - a projectile's hit, just after it;
+  - the cast a press started;
+  - the hit's `attack` flag, for a basic attack.
+
+  On a 2026-11-27 capture this placed 97% of a Warrior's hits and 75% of
+  a Mage's. The rest were periodic Magic ticks (a status's or a summon's).
+  Verify still holds windows by totals. Holding them per skill needs this
+  attribution in `src/capture.mjs`, and the status ticks matched to the
+  status that deals them.
+- **The suite's peak memory varies from run to run.** The group
+  "triggered skills and self-buffs" peaked at 3.0 GB in one run and
+  15.7 GB in the next, on the same tree. The JS heap stayed under 2.5 GB
+  of its 4.3 GB limit. The rest is memory V8 takes outside the heap, most
+  likely its optimising compiler's: the fight's inner function (`runOne`
+  in `src/sim.mjs`) is compiled and deoptimised thousands of times in one
+  search. The tree before the performance work does the same, so that
+  work did not cause it.
+
+  The proposed fix is to split `runOne` into smaller functions with steady
+  object shapes, then measure each group's peak. Until then, run the full
+  suite with nothing else heavy on the machine.
 - Run `tools/timing-audit.mjs` as part of the patch-day pipeline
   (`bench update`) - it is the no-hypothesis lens and it costs seconds.
 - Five row counts the audit quotes from earlier slices of the capture are
