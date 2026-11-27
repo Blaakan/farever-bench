@@ -326,7 +326,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         prof: { id: sp.skill, name: cdb.byId('skill').get(sp.skill)?.texts?.name ?? sp.skill, cooldown: 0 },
         cc: plan.crowdControlOf(sp.from, { rank, runes: ccRunes }).filter((c) => sp.onHit.includes(c.status)),
       })))
-      .filter((e) => e.cc.length);
+      .filter((e) => e.cc.length)
+      // ...each control with every type it counts as, its parents walked
+      // (`statusTypesUp`), as the game's count of a type walks them. All that
+      // reads the fight's controls below asks a type by its name - the share
+      // per type, the windows on the foe and what waits on one there, and the
+      // sentences that say whether anything applies one - so a control typed
+      // under Slow is a Slow to each of them.
+      .map((e) => ({ ...e, cc: e.cc.map((c) => ({ ...c, types: statusTypesUp(c.types) })) }));
     const ccAppliers = ccAll.map((e) => ({ prof: e.prof, cc: e.cc.filter(ccPriced) }))
       .filter((e) => e.cc.length);
     const ccUnpriced = ccAll.flatMap((e) => e.cc.filter((c) => !ccPriced(c) && ccLands(c)).map((c) => ({ prof: e.prof, cc: c })));
@@ -338,7 +345,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // a slowed target), by press id: the fight asks what stands at the hit.
     const ccIf = new Map(rot.active
       .map((e) => [e.prof.id, plan.crowdControlIfOf(e.via ?? String(e.prof.id).split('#')[0], { rank, runes: ccRunes })
-        .map((c) => ({ ...c, lands: ccLands(c) }))])
+        .map((c) => ({ ...c, types: statusTypesUp(c.types), lands: ccLands(c) }))])
       .filter(([, list]) => list.length));
     const evalOpts = {
       ...opts,
@@ -3938,9 +3945,31 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     },
   ];
 
+  /**
+   * THE TYPES A STATUS OF THESE TYPES COUNTS AS: each of its own and every
+   * type above them, the statusType rows' `parent` chain walked - each once,
+   * its own first. The game counts a type this way in both of a script's
+   * spellings: `getStatusTypeCount(StatusType.Slow) > 0` (Pyroclasm's rider)
+   * counts the statuses on the unit that Status.isType says are of that type,
+   * `hasStatusType(StatusType.Slow)` (Riptide's, and Tide Rising Uppercut's
+   * stun on a slowed target) asks isType of each until one says yes, and
+   * isType walks each of a status's types up its parent chain - so a control
+   * typed under Slow is a Slow to each of them, at every hit. The rows are
+   * asked at the call: a patch that adds a type is read as it stands.
+   */
+  function statusTypesUp(types) {
+    const rows = cdb.byId('statusType'), out = [];
+    for (const t of types ?? []) {
+      for (let cur = t, hops = 0; cur != null && hops < 8; cur = rows.get(cur)?.parent ?? null, hops++) {
+        if (!out.includes(cur)) out.push(cur);
+      }
+    }
+    return out;
+  }
+
   return {
     cdb, ctx, cat, combat, plan, talents, profiles, opts, audit,
-    baseStatsFor, evaluate, makeScorer, socketsOf: (l) => socketsOf(cat, l),
+    baseStatsFor, evaluate, makeScorer, statusTypesUp, socketsOf: (l) => socketsOf(cat, l),
     meta: cdb.meta,
   };
 }

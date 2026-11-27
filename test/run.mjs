@@ -14537,6 +14537,69 @@ if (on) try {
     1 + pyroRd[0].amount, 1e-9);
 } catch (e) { crashed(e); }
 
+// --- ...and the fight counts it the same way ------------------------------------
+// Past a cast's own hits, a rider that asks for a Slow reads the windows the
+// fight holds on the foe by a type's name (sim.mjs `ccOver`), and so do the
+// share per type, a control that waits on one (Tide Rising Uppercut's stun on
+// a slowed target) and the sentences that say whether anything applies one.
+// Each is handed every type a control counts as, its parents walked (engine.mjs
+// `statusTypesUp`), as the game's count of a type walks them - and bench
+// verify asks the same walk which statuses a Slow reader's window counts.
+// Held on a fixture like the group above's: every status the data types Slow
+// re-typed to a type under Slow that copies Slow's row. The game counts each
+// as a Slow, so the fights are the ones played as shipped: Radiance hit for
+// hit under the Slow, Clawdius's Uppercut stunning what its eruption slowed.
+group('the fight counts a control typed under a type as one of that type: in its windows, its share, what waits on one and what it says');
+if (on) try {
+  const CHILD = 'BenchTypeUnderSlow';
+  // A fresh engine per fight: the control reader keeps what it read.
+  const play = (retype, cls, item) => {
+    const e = createEngine({ quiet: true });
+    let n = 0;
+    if (retype) {
+      const types = e.cdb.byId('statusType');
+      types.set(CHILD, { ...types.get('Slow'), id: CHILD, parent: 'Slow' });
+      for (const s of e.cdb.byId('skill').values()) {
+        const st = s.props?.status;
+        if (!(st?.types ?? []).some((t) => t.type === 'Slow')) continue;
+        st.types = st.types.map((t) => (t.type === 'Slow' ? { ...t, type: CHILD } : t));
+        n++;
+      }
+    }
+    const l = emptyLoadout(e.cat, cls, 25);
+    l.gear.Slot_Weapon1 = { item, rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    return { e, n, t: e.evaluate(l, { target: e.combat.foe('dummy', 25), rank: 3 }).throughput };
+  };
+  const slowAt = (t) => Object.fromEntries(Object.entries(t.crowdControl?.hits ?? {}).map(([id, h]) => [id, h.byType?.Slow ?? 0]));
+  const as = play(false, 'Mage', 'Staff_Craft'), under = play(true, 'Mage', 'Staff_Craft');
+  ok('(the data types statuses Slow, the fixture re-types them, and Radiance at rank 3 holds a Slow on the dummy at Pyroclasm\'s hits)',
+    !as.e.cdb.byId('statusType').has(CHILD) && under.n > 0 && (slowAt(as.t).Staff_Craft_S1 ?? 0) > 0,
+    JSON.stringify({ retyped: under.n, slowAt: slowAt(as.t) }));
+  const ws = under.t.crowdControl?.windows ?? [];
+  ok('the fight\'s windows carry the type under Slow, and Slow above it',
+    ws.some((w) => w.types.includes(CHILD)) && ws.filter((w) => w.types.includes(CHILD)).every((w) => w.types.includes('Slow')),
+    JSON.stringify([...new Set(ws.map((w) => w.types.join('+')))]));
+  const a = slowAt(as.t), u = slowAt(under.t);
+  ok('...so every line\'s hits under a Slow are the ones it takes as shipped',
+    Object.keys(a).length > 0 && Object.keys({ ...a, ...u }).every((id) => Math.abs((a[id] ?? 0) - (u[id] ?? 0)) < 1e-9),
+    JSON.stringify({ shipped: a, under: u }));
+  near('...and what Radiance deals is what it deals as shipped', under.t.dps, as.t.dps, 1e-9);
+  const said = (t) => (t.unmodelled ?? []).filter((g) => /applies a Slow/.test(g.why ?? '')).map((g) => g.why);
+  ok('...and nothing says the fight applies no Slow', !said(under.t).length && !said(as.t).length, JSON.stringify(said(under.t)));
+  // What waits on a Slow: Clawdius's Uppercut stuns a target its eruption slowed.
+  const cAs = play(false, 'Rogue', 'Fists_WaterUppecut'), cUnder = play(true, 'Rogue', 'Fists_WaterUppecut');
+  const stun = (t) => t.crowdControl?.byType?.Stun ?? 0;
+  ok('a control that waits on a Slow finds one typed under Slow as it finds the Slow: Clawdius\'s Uppercut stuns as much as shipped',
+    stun(cAs.t) > 0 && Math.abs(stun(cUnder.t) - stun(cAs.t)) < 1e-9, JSON.stringify([stun(cAs.t), stun(cUnder.t)]));
+  // ...and the walk itself, which bench verify asks of a window's statuses.
+  const up = under.e.statusTypesUp;
+  ok('the walk goes up and not down, each type once: the type under Slow is itself and a Slow, Slow is a Slow alone',
+    JSON.stringify(up([CHILD])) === JSON.stringify([CHILD, 'Slow']) && JSON.stringify(up(['Slow'])) === '["Slow"]'
+      && JSON.stringify(up([CHILD, 'Slow'])) === JSON.stringify([CHILD, 'Slow']),
+    JSON.stringify([up([CHILD]), up(['Slow']), up([CHILD, 'Slow'])]));
+} catch (e) { crashed(e); }
+
 // --- Pyroclasm's own debuff, in the Slow entry ----------------------------------
 // Pyroclasm puts a status on what its own hit lands on (from onInflictDamage,
 // after that hit's damage), whose onReceiveDamageEval adds its var1 to the

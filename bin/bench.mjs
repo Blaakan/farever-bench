@@ -5646,7 +5646,9 @@ const commands = {
         // controls standing on the instance it landed on (capture.mjs
         // `statusHits`, on the target) - the statuses of the controls the
         // model's fight landed, whoever applied them in the window, as the
-        // game asks the target.
+        // game asks the target: for a reader of one type, a status typed under
+        // it too (`statusTypesUp`, the parents walked as the game's count of a
+        // type walks them).
         // (The controls the build can land, where its fight landed none - a
         // window that pressed nothing plays the chain alone.)
         const runesHeld = new Set(ev.rotation?.runes ?? []);
@@ -5654,7 +5656,7 @@ const commands = {
           ...(cc?.windows ?? []).map((w) => ({ status: w.status, types: w.types ?? [] })),
           ...entries.flatMap((e) => engine.plan.crowdControlOf(e.via ?? String(e.prof.id).split('#')[0], { rank, runes: runesHeld })
             .map((c) => ({ status: c.status, types: c.types ?? [] }))),
-        ].filter((w) => w.status && (!r.ccType || w.types.includes(r.ccType))).map((w) => w.status))];
+        ].filter((w) => w.status && (!r.ccType || engine.statusTypesUp(w.types).includes(r.ccType))).map((w) => w.status))];
         for (const r of cc?.hits ? readers : []) {
           const lines = Object.entries(cc.hits)
             .filter(([id, h]) => (r.lines ? r.lines.includes(id) : true) && inLedger.has(String(id).split('#')[0]) && h.hits > 0)

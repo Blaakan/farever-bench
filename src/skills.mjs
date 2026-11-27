@@ -9565,9 +9565,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * status answers for each of its types and for every type above one of
    * them, the parents walked (`typeCovers`): the game's count of a type,
    * GameObject.getStatusTypeCount, asks Status.isType of each status, and
-   * isType walks each type's parent chain. (The fight's windows still read a
-   * type by its own name - sim.mjs `ccOver` - which differs from this only
-   * for a type that declares a parent; Hemorage, under Bleed, is the one.)
+   * isType walks each type's parent chain. (The fight counts the controls it
+   * holds on the foe the same way: each carries every type it counts as -
+   * engine.mjs `statusTypesUp` - into the windows and the share.)
    * See `crowdControlOf` for what each route is worth and why.
    */
   function ownCrowdControlOf(skillId, opts = {}) {

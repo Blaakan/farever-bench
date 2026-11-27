@@ -181,7 +181,8 @@ function splitOf(s, damage, rolls) {
  *   ccOnFoe,           // Map: entry id -> [{ status, types, duration, at,
  *                      // atInstant }], the crowd controls that entry LANDS
  *                      // on this target (`at`: seconds from the press, or
- *                      // null - at its hit).
+ *                      // null - at its hit; `types`: every type it counts
+ *                      // as, the parents walked - a window answers for each).
  *                      // Given, the fight carries crowd control as state of
  *                      // the foe and every state it prices against says
  *                      // what stands at that hit (`state.cc`); absent, a
