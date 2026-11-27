@@ -20965,10 +20965,16 @@ if (on) try {
 // a merged copy for conflict markers. The lanes groups make their own
 // repositories. Every git they start - their own (laneGit), and the tool's
 // clone, status and ls-files (laneTool) - reads no global or system config,
-// and their own runs with signing and hooks off over a repository's too: a
-// machine that signs every commit, runs a hook on a commit or a checkout, or
-// ignores files everywhere must not decide whether they pass.
-function laneConfig() { return { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }; }
+// nor git's default global ignore and attributes files (git/ignore and
+// git/attributes under XDG_CONFIG_HOME, else ~/.config) or the system
+// attributes file, and their own runs with signing and hooks off over a
+// repository's too: a machine that signs every commit, runs a hook on a
+// commit or a checkout, ignores files everywhere or checks text out with CRLF
+// must not decide whether they pass. XDG_CONFIG_HOME names a folder that is
+// not there.
+function laneConfig() {
+  return { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1', XDG_CONFIG_HOME: join(tmpdir(), `bench-lanes-${process.pid}-no-config`) };
+}
 function laneGit(cwd, ...args) {
   return spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', '-c', 'core.autocrlf=false',
     '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', ...args], { cwd, encoding: 'utf8', env: { ...process.env, ...laneConfig() } });
@@ -21111,6 +21117,79 @@ if (on) try {
       machineClone.status === 1 && /post-checkout hook said no/.test(machineClone.stderr) && machineMarkers.status === 0,
       `${machineClone.status} ${machineClone.stderr} | ${machineMarkers.status} ${machineMarkers.stdout}`);
     ok('the groups\' runs of the tool clone, and markers finds each marker line of the new .mjs', cloned.status === 0
+      && readFileSync(join(lane, 'a.mjs'), 'utf8') === 'export const a = 1;\n' && markers.status === 1
+      && JSON.stringify(markers.stdout.trim().split(/\r?\n/)) === JSON.stringify(['new.mjs:1: <<<<<<< ours', 'new.mjs:3: =======', 'new.mjs:5: >>>>>>> theirs']),
+      `${cloned.status} ${cloned.stderr} | ${markers.status} ${markers.stdout} ${markers.stderr}`);
+  } finally {
+    for (const [k, v] of Object.entries(was)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a fourth review found: kept from the machine's config files, the
+// lanes groups' git still read git's default global ignore and attributes
+// files - git/ignore and git/attributes under XDG_CONFIG_HOME, else under
+// ~/.config, which no config file need name - and the system attributes file
+// (Git for Windows ships one that gives *.doc and *.pdf a diff driver). A
+// machine that ignored every .mjs there failed seven lanes assertions, and
+// one that checked text out with CRLF failed one. The machine is stood in for
+// by a folder XDG_CONFIG_HOME names, with empty global and system config
+// files, so nothing names an ignore or attributes file; set for this block
+// only, and put back as it was.
+group('tools/lanes.mjs: no git the lanes groups start - their own, or the tool\'s clone, status and ls-files - reads git\'s default global ignore or attributes file, or the system attributes file: the machine\'s ignores and line endings decide nothing');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-xdg-'));
+  const was = { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM };
+  try {
+    const xdg = join(dir, 'xdg');
+    mkdirSync(join(xdg, 'git'), { recursive: true });
+    writeFileSync(join(xdg, 'git', 'ignore'), '*.mjs\n');
+    writeFileSync(join(xdg, 'git', 'attributes'), '* text eol=crlf\n');
+    const empty = join(dir, 'empty.gitconfig');
+    writeFileSync(empty, '');
+    process.env.XDG_CONFIG_HOME = xdg;
+    process.env.GIT_CONFIG_GLOBAL = empty;
+    process.env.GIT_CONFIG_SYSTEM = empty;
+    const src = join(dir, 'source');
+    mkdirSync(src);
+    writeFileSync(join(src, 'a.mjs'), 'export const a = 1;\n');
+    const asMachine = (...args) => spawnSync('git', args, { cwd: src, encoding: 'utf8' });
+    asMachine('init', '-q');
+    const hidden = asMachine('check-ignore', '-q', 'a.mjs');
+    const eol = asMachine('check-attr', 'eol', '--', 'a.mjs').stdout.trim();
+    ok('premise: git as the machine has it ignores a.mjs and gives it eol crlf', hidden.status === 0 && eol === 'a.mjs: eol: crlf', `${hidden.status} | ${eol}`);
+    laneGit(src, 'add', '-A');
+    const made = laneGit(src, 'commit', '-q', '-m', 'base');
+    const tracked = laneGit(src, 'ls-files').stdout.trim();
+    const attrs = laneGit(src, 'check-attr', '-a', '--', 'a.mjs', 'x.doc', 'x.pdf', 'x.txt');
+    ok('the groups\' own git takes a.mjs in and commits it, and gives no path an attribute - neither the machine\'s nor the system\'s', made.status === 0 && tracked === 'a.mjs'
+      && attrs.status === 0 && attrs.stdout === '', `${made.status} ${made.stderr} | ${tracked} | ${attrs.stdout}`);
+    // The tool's source is committed by git as the machine has it, a.mjs
+    // added past its ignore, so the tool's runs are told apart from the
+    // groups' own git.
+    const toolSrc = join(dir, 'tool-source');
+    mkdirSync(toolSrc);
+    writeFileSync(join(toolSrc, 'a.mjs'), 'export const a = 1;\n');
+    const inToolSrc = (...args) => spawnSync('git', ['-c', 'user.name=lanes', '-c', 'user.email=lanes@example.invalid', ...args], { cwd: toolSrc, encoding: 'utf8' });
+    inToolSrc('init', '-q');
+    inToolSrc('add', '-f', 'a.mjs');
+    const toolMade = inToolSrc('commit', '-q', '-m', 'base');
+    const machineLane = join(dir, 'machine-lane');
+    const machineClone = toolRun('lanes.mjs', ['clone', toolSrc, machineLane], { FAREVER_DIR: '' });
+    const lane = join(dir, 'lane');
+    const cloned = laneTool(['clone', toolSrc, lane], { FAREVER_DIR: '' });
+    for (const l of [machineLane, lane]) {
+      if (existsSync(l)) writeFileSync(join(l, 'new.mjs'), '<<<<<<< ours\nexport const a = 1;\n=======\nexport const a = 2;\n>>>>>>> theirs\n');
+    }
+    const machineMarkers = toolRun('lanes.mjs', ['markers', machineLane]);
+    const markers = laneTool(['markers', lane]);
+    ok('premise: the tool, run with git as the machine has it, checks a.mjs out with CRLF, and its markers never reads a new .mjs', toolMade.status === 0 && machineClone.status === 0
+      && existsSync(join(machineLane, 'a.mjs')) && readFileSync(join(machineLane, 'a.mjs'), 'utf8') === 'export const a = 1;\r\n' && machineMarkers.status === 0,
+      `${toolMade.status} ${toolMade.stderr} | ${machineClone.status} ${machineClone.stderr} | ${machineMarkers.status} ${machineMarkers.stdout}`);
+    ok('the groups\' runs of the tool clone a.mjs as it was committed, and markers finds each marker line of the new .mjs', cloned.status === 0
       && readFileSync(join(lane, 'a.mjs'), 'utf8') === 'export const a = 1;\n' && markers.status === 1
       && JSON.stringify(markers.stdout.trim().split(/\r?\n/)) === JSON.stringify(['new.mjs:1: <<<<<<< ours', 'new.mjs:3: =======', 'new.mjs:5: >>>>>>> theirs']),
       `${cloned.status} ${cloned.stderr} | ${markers.status} ${markers.stdout} ${markers.stderr}`);
