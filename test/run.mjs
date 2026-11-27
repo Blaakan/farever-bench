@@ -29172,6 +29172,115 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A memory compared BESIDE a play - in a block of its own in the same hook,
+// set at the hook's own level, or in a helper called as a statement - is not
+// a condition over it: the step reads as it does without the memory. The step
+// reader followed every name the play's scope calls, the hook's own header
+// among them, so the whole hook became the play's guard and Power-driven
+// Current's Blast, priced as a rider, was refused as "played behind a test of
+// the hitting skill's kind" its guard never asks. A memory compared over the
+// play, in its guard or in a helper that guard calls, still holds it.
+group('a memory compared beside a step\'s play, not over it, leaves the step as it reads without one, and a memory over the play still holds it');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const MEM = /a memory the script sets as it goes/;
+  const readOf = (id, script) => {
+    const e2 = createEngine({ quiet: true });
+    if (script != null) e2.cdb.byId('skill').get(id).script = script;
+    const { riders, refused } = e2.plan.scriptedRiders(id, e2.combat.profile(id, 3), { rank: 3, runes: new Set() });
+    return {
+      riders: riders.map((r) => ({ step: r.step.stepId, kind: r.rule.kind, chance: r.rule.chance, perCast: r.rule.perCast ?? null, why: r.rule.why })),
+      refused: refused.map((r) => `${r.step} ${r.kind ?? '-'}: ${r.why}`),
+    };
+  };
+  // Power-driven Current: one hook, the Blast played inside its weapon-skill
+  // block, and priced as a rider.
+  const PDC = 'Scepter_Storm_Passive';
+  const row = eng.cdb.byId('skill').get(PDC);
+  const name = row?.texts?.name ?? PDC;
+  const src = String(row?.script ?? '');
+  const PLAY = /playStep\s*\(\s*Steps\.Blast\b[^;]*;/;
+  const OUTER = /if\s*\(\s*hit\.isWeaponSkill\b[^{]*\{/;
+  const LAST = /addStatus\s*\(\s*hit\.target\s*,\s*Mark\b[^;]*;/;
+  const END = /\n\}\s*$/;
+  const shipped = readOf(PDC, null);
+  const blast = (r) => JSON.stringify(r.riders.filter((x) => x.step === 'Blast'));
+  ok(`premise: ${name}'s script is one onInflictHit whose weapon-skill block plays the Blast, and the Blast is priced as a rider`,
+    (src.match(/\bfunction\s+\w+/g) ?? []).length === 1 && /\bfunction\s+onInflictHit\s*\(\s*hit\s*\)/.test(src)
+      && PLAY.test(src) && OUTER.test(src) && LAST.test(src) && END.test(src)
+      && shipped.riders.filter((x) => x.step === 'Blast').length === 1 && !shipped.refused.length, JSON.stringify(shipped));
+  const decl = (s) => `var lastKind = null;\n${s}`;
+  const SIB = 'if (lastKind != hit.skill.kind) {\n\t\t\tlastKind = hit.skill.kind;\n\t\t}';
+  const beside = {
+    'in a block of its own after the play, in the play\'s block': decl(src.replace(LAST, (m) => `${m}\n\t\t${SIB}`)),
+    'in a block of its own in front of the play\'s block': decl(src.replace(OUTER, (m) => `${SIB}\n\t${m}`)),
+    'set at the hook\'s own level after the play and compared in a block of its own':
+      decl(src.replace(END, '\n\tif (lastKind != hit.skill.kind) {\n\t\taddStatus(owner, Skill.Scepter_Storm_Passive_Counter);\n\t}\n\tlastKind = hit.skill.kind;\n}\n')),
+    'compared in a helper called as a statement in front of the play\'s block, in no condition':
+      decl(`function track(sk) {\n\tif (lastKind != sk.kind) {\n\t\tlastKind = sk.kind;\n\t}\n}\n${src.replace(OUTER, (m) => `track(hit.skill);\n\t${m}`)}`),
+  };
+  for (const [how, script] of Object.entries(beside)) {
+    const got = script.includes('lastKind') && script.replace(/^var lastKind = null;\n/, '') !== src ? readOf(PDC, script) : null;
+    ok(`${name}: a memory ${how} leaves the Blast the shipped rider, and nothing refused as a memory`,
+      !!got && blast(got) === blast(shipped) && !got.refused.some((w) => MEM.test(w)),
+      JSON.stringify(got ?? 'the spelling could not be written from this script'));
+  }
+  // A memory compared OVER the play, set where the reader of that rule does
+  // not take it (at the hook's end): still refused as the memory it is.
+  const over = {
+    'in the guard of an if of its own around the play':
+      decl(src.replace(PLAY, (m) => `if (lastKind != hit.skill.kind) {\n\t\t\t\t${m}\n\t\t\t}`).replace(END, '\n\tlastKind = hit.skill.kind;\n}\n')),
+    'in a helper the guard of an if around the play calls':
+      decl(`function isNew(sk) {\n\treturn lastKind != sk.kind;\n}\n${src.replace(PLAY, (m) => `if (isNew(hit.skill)) {\n\t\t\t\t${m}\n\t\t\t}`).replace(END, '\n\tlastKind = hit.skill.kind;\n}\n')}`),
+  };
+  for (const [how, script] of Object.entries(over)) {
+    const got = PLAY.test(src) && END.test(src) ? readOf(PDC, script) : null;
+    ok(`${name}: a memory compared ${how} still holds the Blast - no rider, refused as the memory`,
+      !!got && !got.riders.some((x) => x.step === 'Blast') && got.refused.some((w) => /^Blast /.test(w) && MEM.test(w)),
+      JSON.stringify(got));
+  }
+  // The row the memory's own reader reads (Going With the Flow): its play
+  // taken out of the memory's block and the memory compared in a block of its
+  // own beside it reads as the same play with no memory at all.
+  const topAnd = (text) => {
+    const out = [];
+    let d = 0, from = 0;
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === '(') d++;
+      else if (text[i] === ')') d--;
+      else if (d === 0 && text.startsWith('&&', i)) { out.push(text.slice(from, i).trim()); from = i + 2; i++; }
+    }
+    return [...out, text.slice(from).trim()];
+  };
+  const read = eng.cdb.lines('skill').filter((s) => eng.plan.lastFiredOf(s.id));
+  ok('premise: a row of the sheet has the memory\'s shape', read.length >= 1, read.map((s) => s.id).join(', '));
+  for (const s of read) {
+    const nm = s.texts?.name ?? s.id;
+    const m = eng.plan.lastFiredOf(s.id);
+    const text = String(s.script);
+    const CMP = new RegExp(`\\b${m.memory}\\s*!=\\s*(\\w+)\\.kind\\b|\\b(\\w+)\\.kind\\s*!=\\s*${m.memory}\\b`);
+    const cmp = CMP.exec(text);
+    const who = cmp ? (cmp[1] ?? cmp[2]) : null;
+    const P = `playStep\\s*\\(\\s*Steps\\.${m.step}\\b[^;]*;`, A = `${m.memory}\\s*=\\s*${who}\\.kind\\s*;`;
+    const block = who && new RegExp(`if\\s*\\(([^{};]*?)\\)\\s*\\{\\s*((?:${P}\\s*${A})|(?:${A}\\s*${P}))\\s*\\}`).exec(text);
+    const play = block && new RegExp(P).exec(block[2])?.[0];
+    const rest = block ? topAnd(block[1]).filter((t) => !CMP.test(t)) : [];
+    ok(`${nm}: premise - the shipped play sits in one block whose guard compares the memory`, !!(block && play && rest.length), JSON.stringify({ block: block?.[1] }));
+    if (!(block && play && rest.length)) continue;
+    const alone = `if (${rest.join(' && ')}) {\n\t\t${play}\n\t}`;
+    const mem = `if (${who} != null && ${cmp[0]}) {\n\t\t${m.memory} = ${who}.kind;\n\t}`;
+    const none = readOf(s.id, text.replace(block[0], alone));
+    for (const [how, script] of Object.entries({
+      'after it': text.replace(block[0], `${alone}\n\t${mem}`),
+      'in front of it': text.replace(block[0], `${mem}\n\t${alone}`),
+    })) {
+      const got = readOf(s.id, script);
+      ok(`${nm}: its play out of the memory's block, the memory in a block of its own ${how}, reads as the play with no memory, never as one behind it`,
+        JSON.stringify(got) === JSON.stringify(none) && !got.refused.some((w) => MEM.test(w)), JSON.stringify({ got, none }));
+    }
+  }
+} catch (e) { crashed(e); }
+
 // --- a control a press lands only on a target already controlled -----------------
 // Going With the Flow's eruption slows what it hits from weapon rank 2, and Tide
 // Rising Uppercut's rank-3 onDamage stuns a target that carries a Slow. The slow

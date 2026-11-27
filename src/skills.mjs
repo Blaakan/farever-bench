@@ -6861,10 +6861,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // the hitting skill by a local or by its path, `dmg.skill.kind`; in the
     // guard, or in the body of a helper the guard calls, `isNew(s) { return
     // lastSkillProc != s.kind; }`. Read in the guard alone through one name,
-    // either left the step to "no trigger rate can be derived from the data".)
+    // either left the step to "no trigger rate can be derived from the data".
+    // A helper is followed only where a condition over the play calls it:
+    // the scope also holds the hook's own header and the statements beside
+    // the play, and a name taken from those - the hook itself - brought in
+    // every block of it, so a memory compared beside the play refused the
+    // play as "behind" it.)
     const kindMemory = (scope) => {
       let text = scope;
-      for (const [, name] of scope.matchAll(/(?<![\w.])([a-z]\w*)\s*\(/g)) {
+      for (const [, name] of ifConds(scope).map((c) => c.cond).join('\n').matchAll(/(?<![\w.])([a-z]\w*)\s*\(/g)) {
         if (new RegExp(`function\\s+${name}\\s*\\(`).test(body)) text += `\n${hookBody(body, name)}`;
       }
       return memories.find((v) => new RegExp(`(?<![\\w.])${v}\\s*[!=]=\\s*[\\w.]+\\.kind\\b|\\b[\\w.]+\\.kind\\s*[!=]=\\s*${v}\\b`).test(text)) ?? null;
