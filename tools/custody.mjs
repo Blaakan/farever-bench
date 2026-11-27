@@ -35,8 +35,10 @@
 //
 // Refused, with nothing written: a target that exists, or the same build and
 // manifest already held under another date; a <name>.partial folder of that
-// build and manifest, under any date - a copy that never finished, or a
-// whole one that never took its name, which the run says needs only that; a
+// build and manifest, under any date, said for what its custody.json and its
+// files show - a whole one that never took its name, which needs only that;
+// one changed after its checks; one that failed a check; one that never
+// finished; one whose record is not custody's of it; a
 // source Steam is not done with (an update queued, running or paused, a
 // branch switch); a source whose build or manifest cannot be told - unless
 // --buildid and --manifest say it, for a download_depot folder (no app
@@ -103,28 +105,71 @@ function renameFolder(from, to) {
   }
 }
 
-// Whether a <name>.partial folder holds a whole copy that passed every
-// check: its custody.json names it (`own`, the name without .partial),
-// records no problem, and lists files that are all there at their sizes. A
-// run stopped after the record was written - its rename refused, or killed
-// just before it - leaves one; it needs nothing but its name. A record that
-// does not parse (a run killed while writing it) or names a problem is not.
-function wholeAndChecked(folder, own) {
+// What a <name>.partial folder holds, as its custody.json and its files say
+// (`own` is the name without .partial). It reads and stats only. `whole`: the
+// record names this folder, records no problem, and every file it lists is
+// there at its size - a run stopped after the record was written, its rename
+// refused or killed just before it, left a copy that needs nothing but its
+// name. `changed`: so recorded, but a listed file is gone or another size -
+// changed after it was checked. `failed`: the record lists the checks that
+// failed. `unfinished`: no record, or one that does not parse - a run stopped
+// half way, or killed while writing it. `untold`: a record that cannot be
+// read, or is not custody's record of this folder.
+function partialRecord(folder, own) {
+  let text;
+  try {
+    text = readFileSync(join(folder, 'custody.json'), 'utf8');
+  } catch (e) {
+    return e.code === 'ENOENT' ? { state: 'unfinished', why: 'it holds no custody.json' } : { state: 'untold', why: `cannot be read (${e.code ?? e.message})` };
+  }
   let rec;
   try {
-    rec = JSON.parse(readFileSync(join(folder, 'custody.json'), 'utf8'));
+    rec = JSON.parse(text);
   } catch {
-    return false;
+    return { state: 'unfinished', why: 'its custody.json does not read whole' };
   }
-  if (rec?.tool !== 'tools/custody.mjs' || `${rec.buildid}_${rec.date}_manifest-${rec.manifest}` !== own) return false;
-  if (!Array.isArray(rec.problems) || rec.problems.length || !Array.isArray(rec.list) || !rec.list.length || rec.files !== rec.list.length) return false;
-  return rec.list.every((e) => {
+  if (rec?.tool !== 'tools/custody.mjs') return { state: 'untold', why: rec?.tool ? `was made by ${rec.tool}` : 'names no tool that made it' };
+  const recorded = `${rec.buildid}_${rec.date}_manifest-${rec.manifest}`;
+  if (recorded !== own) return { state: 'untold', why: `records ${recorded}, not this folder` };
+  if (Array.isArray(rec.problems) && rec.problems.length) return { state: 'failed', problems: rec.problems.map(String) };
+  if (!Array.isArray(rec.problems) || !Array.isArray(rec.list) || !rec.list.length || rec.files !== rec.list.length
+    || !rec.list.every((e) => typeof e?.path === 'string' && Number.isInteger(e.size))) {
+    return { state: 'untold', why: 'does not record its checks and files as custody writes them' };
+  }
+  const off = [];
+  for (const e of rec.list) {
     try {
-      return statSync(join(folder, ...String(e.path).split('/'))).size === e.size;
-    } catch {
-      return false;
+      const size = statSync(join(folder, ...e.path.split('/'))).size;
+      if (size !== e.size) off.push({ path: e.path, how: `${size} bytes, recorded ${e.size}` });
+    } catch (err) {
+      off.push({ path: e.path, how: err.code === 'ENOENT' ? 'gone' : `cannot be read: ${err.code ?? err.message}` });
     }
-  });
+  }
+  return off.length ? { state: 'changed', off } : { state: 'whole' };
+}
+
+// A <name>.partial folder said for what it holds, and what to do with it.
+// `here`: it is of the build this run copies, which the install still holds.
+function partialSaid(at, own, r, build, man, here) {
+  const is = `${at} is a copy of build ${build} (manifest ${man})`;
+  const aside = 'Look at it, then move it aside or remove it before trying again';
+  if (r.state === 'whole') {
+    return `${is} that is whole and passed every check - its custody.json says so, and every file it lists is there at its size - but never took its name. `
+      + `It needs only that: rename it ${own} by hand`;
+  }
+  if (r.state === 'changed') {
+    const [first, ...more] = r.off;
+    return `${is} that finished and passed every check - its custody.json says so - but ${first.path} is no longer as recorded (${first.how})`
+      + `${more.length ? `, nor ${more.length === 1 ? 'is 1 more' : `are ${more.length} more`} of the files it lists` : ''}: it was changed after. `
+      + `Look at it before anything else${here ? '; a fresh copy of this build can be made once it is moved aside' : ''}`;
+  }
+  if (r.state === 'failed') {
+    const n = r.problems.length;
+    return `${is} that failed ${n === 1 ? 'a check' : `${n} checks`} when it was made - its custody.json lists ${n === 1 ? 'it' : 'them'}: ${r.problems[0]}`
+      + `${n > 1 ? `, and ${n - 1} more` : ''}. ${aside}`;
+  }
+  if (r.state === 'unfinished') return `${is} that never finished - stopped half way: ${r.why}. ${aside}`;
+  return `${is} whose custody.json ${r.why}, so what it holds cannot be told. Look at it, then move it aside before trying again`;
 }
 
 // --- what is not the game's ------------------------------------------------------
@@ -247,16 +292,12 @@ if (existsSync(root)) {
   if (held.length) refuse(`build ${buildid} (manifest ${manifest}) is already held in ${held.map((n) => join(root, n)).join(', ')}`);
   const unfinished = names.filter((n) => n.endsWith(PARTIAL) && thisBuild(n.slice(0, -PARTIAL.length)));
   if (unfinished.length) {
-    // Each said for what it is: a whole, checked copy is not to be removed -
-    // it may be the only one of a build Steam will not serve again.
+    // Each said for what it holds: a whole, checked copy is not to be
+    // removed, nor one changed after its checks before it is looked at -
+    // either may be the only one of a build Steam will not serve again.
     const each = unfinished.map((n) => {
-      const at = join(root, n);
       const own = n.slice(0, -PARTIAL.length);
-      return wholeAndChecked(at, own)
-        ? `${at} is a copy of build ${buildid} (manifest ${manifest}) that is whole and passed every check - its custody.json says so, and every `
-          + `file it lists is there at its size - but never took its name. It needs only that: rename it ${own} by hand`
-        : `${at} is a copy of build ${buildid} (manifest ${manifest}) that never finished - stopped half way, or failed a check (its custody.json, `
-          + 'when there is one, says which). Look at it, then move it aside or remove it before trying again';
+      return partialSaid(join(root, n), own, partialRecord(join(root, n), own), buildid, manifest, true);
     });
     refuse(`${each.join('.\n  ')}.\n  custody never writes into or over a folder: this run did not start, and nothing was written`);
   }

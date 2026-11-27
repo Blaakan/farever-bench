@@ -20014,7 +20014,8 @@ if (on) try {
     const retry = toolRun('custody.mjs', ['--game', bad.game, '--to', badTo]);
     const retryDry = toolRun('custody.mjs', ['--game', bad.game, '--to', badTo, '--dry-run']);
     ok('...and a run that finds <name>.partial does not start, nor does a dry run: each names it, and nothing is written', [retry, retryDry].every((r) => r.status === 1
-      && r.stderr.includes(`${part} is a copy of build 26790459 (manifest 6270502200469543451) that never finished`)) && treeState(badTo) === partBefore,
+      && r.stderr.includes(`${part} is a copy of build 26790459 (manifest 6270502200469543451) that failed a check when it was made - its custody.json lists it: `
+        + 'src/cdb.mjs cannot load the copy') && /move it aside or remove it/.test(r.stderr) && !/never finished/.test(r.stderr)) && treeState(badTo) === partBefore,
       `${retry.status}: ${retry.stderr} | ${retryDry.status}: ${retryDry.stderr}`);
     // A run killed half way leaves a .partial with no custody.json in it.
     const killedTo = join(dir, 'killed');
@@ -20151,8 +20152,9 @@ if (on) try {
       [next, nextDry].every((r) => r.status === 1 && r.stderr.includes(`${part} is a copy of build 26790459 (manifest 6270502200469543451) that is whole and passed every check`)
         && r.stderr.includes(`rename it ${name} by hand`) && !/never finished|remove it/.test(r.stderr)) && treeState(stuckTo) === kept,
       `${next.status}: ${next.stderr} | ${nextDry.status}: ${nextDry.stderr}`);
-    // Not whole: a file it lists cut short, or a record torn by a run killed
-    // while writing it. A whole one under another date is told its own name.
+    // Not whole: a file it lists cut short after its checks, or a record torn
+    // by a run killed while writing it. A whole one under another date is
+    // told its own name.
     const variant = (to, folder, change) => {
       const at = join(dir, to, folder);
       fsx.cpSync(part, at, { recursive: true });
@@ -20164,8 +20166,12 @@ if (on) try {
     const otherName = '26790459_2026-11-21_manifest-6270502200469543451';
     const otherDay = variant('other-day', `${otherName}.partial`, (at) => writeFileSync(join(at, 'custody.json'),
       JSON.stringify({ ...JSON.parse(readFileSync(join(at, 'custody.json'), 'utf8')), date: '2026-11-21' })));
-    ok('a .partial with a listed file cut short, or a torn custody.json, never finished; a whole one under another date is told to take its own name',
-      [short, torn].every((r) => r.status === 1 && /that never finished/.test(r.stderr) && /move it aside or remove it/.test(r.stderr) && !/whole and passed/.test(r.stderr))
+    ok('a .partial with a listed file cut short after its checks was changed after them, one with a torn custody.json never finished; a whole one under another date is told to take its own name',
+      short.status === 1 && short.stderr.includes(`${join(dir, 'short', `${name}.partial`)} is a copy of build 26790459 (manifest 6270502200469543451) that finished and passed every check - `
+        + `its custody.json says so - but res.pak is no longer as recorded (3 bytes, recorded ${record?.list.find((e) => e.path === 'res.pak')?.size}): it was changed after. Look at it before anything else`)
+        && !/never finished|remove it|whole and passed/.test(short.stderr)
+        && torn.status === 1 && /that never finished - stopped half way: its custody\.json does not read whole\. Look at it, then move it aside or remove it/.test(torn.stderr)
+        && !/(whole|finished) and passed/.test(torn.stderr)
         && otherDay.status === 1 && otherDay.stderr.includes('that is whole and passed every check') && otherDay.stderr.includes(`rename it ${otherName} by hand`),
       [short.stderr, torn.stderr, otherDay.stderr].join(' | '));
     fsx.renameSync(part, join(stuckTo, name));
@@ -20199,6 +20205,76 @@ if (on) try {
     ok('...and the next run says it never finished, to be looked at and moved aside', afterStop.status === 1
       && afterStop.stderr.includes(`${stopPart} is a copy of build 26790459 (manifest 6270502200469543451) that never finished`)
       && /move it aside or remove it/.test(afterStop.stderr), afterStop.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// What a second review of custody's .partial folder found: a folder whose
+// custody.json records a whole, checked copy, but a listed file of which is
+// no longer at its recorded size, was said never to have finished - its own
+// record says it did. Each .partial of the build being copied is now said
+// for what its record and its files show, and only a whole one is said to
+// need just its name.
+group('tools/custody.mjs: a .partial of the build being copied is said for what its custody.json and its files show - changed after its checks, failed one, or recorded for another folder or by another tool - and only a whole one is said to need just its name');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-said-'));
+  try {
+    const { game } = steamFixture(join(dir, 'Steam'));
+    writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+    writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+    writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const custody = (to, ...args) => toolRun('custody.mjs', ['--game', game, '--to', to, ...args]);
+    // A whole, checked copy, as a run whose rename was refused leaves it.
+    const made = custody(join(dir, 'made'));
+    const whole = join(dir, 'made', `${name}.partial`);
+    if (made.status === 0) fsx.renameSync(join(dir, 'made', name), whole);
+    const rec = existsSync(join(whole, 'custody.json')) ? JSON.parse(readFileSync(join(whole, 'custody.json'), 'utf8')) : null;
+    ok('premise: a whole copy, recorded with no problem and five files, stands as <name>.partial', made.status === 0 && rec?.problems.length === 0 && rec.list.length === 5,
+      `${made.status}: ${made.stderr}`);
+    const size = (f) => rec?.list.find((e) => e.path === f)?.size;
+    // Each variant: the whole .partial copied into a --to of its own, then
+    // changed; the run and the dry run on it, and whether it wrote anything.
+    const variant = (to, change) => {
+      const at = join(dir, to, `${name}.partial`);
+      fsx.cpSync(whole, at, { recursive: true });
+      change(at);
+      const kept = treeState(join(dir, to));
+      const runs = [custody(join(dir, to)), custody(join(dir, to), '--dry-run')];
+      return { at, runs, same: runs.every((r) => r.status === 1 && r.stderr === runs[0].stderr) && treeState(join(dir, to)) === kept };
+    };
+    const record = (at, edit) => writeFileSync(join(at, 'custody.json'), JSON.stringify(edit(JSON.parse(readFileSync(join(at, 'custody.json'), 'utf8')))));
+    const is = (at) => `${at} is a copy of build 26790459 (manifest 6270502200469543451) that `;
+    const said = (v) => v.runs[0].stderr;
+
+    const gone = variant('gone', (at) => rmSync(join(at, 'res.pak')));
+    const two = variant('two', (at) => { writeFileSync(join(at, 'libhl.dll'), 'cut'); rmSync(join(at, 'res.pak')); });
+    ok('a listed file gone after the checks: finished and passed every check, but changed after - looked at first, then moved aside for a fresh copy; neither unfinished nor to be removed',
+      gone.same && said(gone).includes(`${is(gone.at)}finished and passed every check - its custody.json says so - but res.pak is no longer as recorded (gone): it was changed after. `
+        + 'Look at it before anything else; a fresh copy of this build can be made once it is moved aside')
+        && !/never finished|remove it|whole and passed/.test(said(gone)), said(gone));
+    ok('...two of them: the first named with how it differs, the other counted', two.same
+      && said(two).includes(`but libhl.dll is no longer as recorded (3 bytes, recorded ${size('libhl.dll')}), nor is 1 more of the files it lists: it was changed after`), said(two));
+
+    const failed = variant('failed', (at) => record(at, (r) => ({ ...r, problems: ['res.pak: changed in the source during the copy', 'no .pak is in the copy'] })));
+    ok('a record with problems failed its checks, says the first and counts the rest, and is to be moved aside or removed - not said whole, nor never finished',
+      failed.same && said(failed).includes(`${is(failed.at)}failed 2 checks when it was made - its custody.json lists them: res.pak: changed in the source during the copy, `
+        + 'and 1 more. Look at it, then move it aside or remove it before trying again') && !/never finished|(whole|finished) and passed/.test(said(failed)), said(failed));
+
+    const foreign = [
+      variant('other-tool', (at) => record(at, (r) => ({ ...r, tool: 'tools/other.mjs' }))),
+      variant('other-folder', (at) => record(at, (r) => ({ ...r, date: '2026-11-19' }))),
+      variant('no-list', (at) => record(at, (r) => ({ ...r, list: [], files: 0 }))),
+      variant('null', (at) => writeFileSync(join(at, 'custody.json'), 'null')),
+    ];
+    const why = ['was made by tools/other.mjs', 'records 26790459_2026-11-19_manifest-6270502200469543451, not this folder',
+      'does not record its checks and files as custody writes them', 'names no tool that made it'];
+    ok('a record made by another tool, for another folder, without its files, or naming no tool: what the folder holds cannot be told, and it is to be moved aside - never removed, said whole or unfinished',
+      foreign.every((v, i) => v.same && said(v).includes(`${v.at} is a copy of build 26790459 (manifest 6270502200469543451) whose custody.json ${why[i]}, `
+        + 'so what it holds cannot be told. Look at it, then move it aside before trying again') && !/never finished|remove it|(whole|finished) and passed/.test(said(v))),
+      foreign.map(said).join(' | '));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
