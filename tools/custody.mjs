@@ -45,7 +45,8 @@
 // branch switch); a source whose build or manifest cannot be told - unless
 // --buildid and --manifest say it, for a download_depot folder (no app
 // manifest stands above one; a value that contradicts Steam's is refused); a
-// --to that is a file or lies under one (exit 2); a
+// --to that is a file or lies under one, that is or lies under a link to what
+// is not there, or that is on a drive that is not there (exit 2); a
 // --to inside the install, inside any steamapps folder above it, inside
 // Steam's own folder or inside a git work tree - where the path really is, a
 // junction or a link followed; too little free space.
@@ -83,7 +84,7 @@
 // there would put it inside that folder, or be refused.
 // ---------------------------------------------------------------------------
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { findGame, isGameDir } from '../src/lib/game.mjs';
 import { steamState } from '../src/lib/steam.mjs';
@@ -328,13 +329,33 @@ if (!isGameDir(game)) refuse(`${game} is not a Farever install (no hlboot.dat an
 const root = resolve(opts.to);
 
 // --- where the copy may go -------------------------------------------------------
-// A --to that is a file, or lies under one, can hold no folder.
+// A --to that is a file, or lies under one, can hold no folder; nor can one
+// that is, or lies under, a link (a junction) to what is not there - a folder
+// since removed, a disk unplugged - nor one on a drive that is not there. It
+// is walked up to the first part of it that is there, a link counted whether
+// its target is there or not: making the folder through such a link would
+// stop on node's own error, or make its removed target again.
+const linkOf = (at) => {
+  try {
+    return lstatSync(at);
+  } catch {
+    return null;
+  }
+};
 for (let at = root; ; at = dirname(at)) {
-  if (existsSync(at)) {
+  const st = linkOf(at);
+  if (st?.isSymbolicLink() && !existsSync(at)) {
+    let target = '?';
+    try {
+      target = readlinkSync(at);
+    } catch { /* said as ? */ }
+    refuse(`${at === root ? `--to ${root} is` : `--to ${root} lies under ${at},`} a link to ${target}, which is not there`, 2);
+  }
+  if (st) {
     if (!statSync(at).isDirectory()) refuse(at === root ? `--to ${root} is a file, not a folder` : `--to ${root} lies under ${at}, a file, not a folder`, 2);
     break;
   }
-  if (dirname(at) === at) break;
+  if (dirname(at) === at) refuse(`--to ${root} is on ${at}, which is not there`, 2);
 }
 if (isInside(root, game)) refuse(`--to ${root} is inside the install ${game} - the copy would land in what it copies`);
 for (const steamapps of steamappsAbove(game)) {

@@ -20886,6 +20886,63 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// What a fourth review found beside it: a --to that is a junction to a folder
+// since removed - a custody folder linked to a disk that is unplugged - or
+// lies under one, or is on a drive that is not there, passed the walk up to
+// the first part that is there, since that walk followed links. Its dry run
+// said it would copy, and the run stopped on node's own error making the
+// folder. The drive is the first letter from Z: down this machine does not
+// have; off Windows every path is on a root that is there, and that case is
+// not run.
+group('tools/custody.mjs: a --to that is, or lies under, a link to what is not there, or is on a drive that is not there, is refused with exit 2 and a sentence - run and dry run alike - and nothing is made; a link to a folder that is there is taken');
+if (on) try {
+  const fsx = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-link-'));
+  try {
+    const { game } = steamFixture(join(dir, 'Steam'));
+    writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+    writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+    writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const both = (to) => [toolRun('custody.mjs', ['--game', game, '--to', to]), toolRun('custody.mjs', ['--game', game, '--to', to, '--dry-run'])];
+    const shown = (runs) => runs.map((r) => `${r.status}: ${r.stdout} ${r.stderr}`).join(' | ');
+    // A junction made to a folder, and the folder then removed.
+    const gone = join(dir, 'gone');
+    const link = join(dir, 'to-gone');
+    mkdirSync(gone);
+    fsx.symlinkSync(gone, link, 'junction');
+    rmSync(gone, { recursive: true });
+    const names = (r, re) => {
+      const m = r.status === 2 && r.stdout === '' ? r.stderr.match(re) : null;
+      return m !== null && resolve(m[1]) === gone;
+    };
+    const isLink = both(link);
+    ok('a --to that is a junction to a folder since removed: exit 2 and one line naming the link and the folder it points to - run and dry run alike',
+      isLink.every((r) => names(r, new RegExp(`^custody: --to ${esc(link)} is a link to (.+), which is not there\\n$`))), shown(isLink));
+    const under = join(link, 'builds');
+    const isUnder = both(under);
+    ok('...and one under it: exit 2, the link named; the removed folder is not made again, and nothing is made beside the link',
+      isUnder.every((r) => names(r, new RegExp(`^custody: --to ${esc(under)} lies under ${esc(link)}, a link to (.+), which is not there\\n$`))) && !existsSync(gone)
+        && JSON.stringify(readdirSync(dir).sort()) === JSON.stringify(['Steam', 'to-gone']), shown(isUnder));
+    const drive = process.platform === 'win32' ? [...'ZYXWVUTSRQPONMLKJIHG'].find((l) => !existsSync(`${l}:\\`)) : null;
+    const onDrive = drive ? both(`${drive}:\\custody`) : [];
+    ok('a --to on a drive that is not there: exit 2 and one line naming the drive - run and dry run alike', (process.platform !== 'win32' || onDrive.length === 2)
+      && onDrive.every((r) => r.status === 2 && r.stdout === '' && r.stderr === `custody: --to ${drive}:\\custody is on ${drive}:\\, which is not there\n`), `${drive}: ${shown(onDrive)}`);
+    // A junction to a folder that is there.
+    const there = join(dir, 'there');
+    const live = join(dir, 'to-there');
+    mkdirSync(there);
+    fsx.symlinkSync(there, live, 'junction');
+    const through = toolRun('custody.mjs', ['--game', game, '--to', live]);
+    ok('a --to that is a junction to a folder that is there is taken, and the copy lands in that folder', through.status === 0
+      && existsSync(join(there, name, 'custody.json')), `${through.status}: ${through.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // tools/lanes.mjs makes the working copies patch work is done in, and checks
 // a merged copy for conflict markers. The lanes groups make their own
 // repositories. Every git they start - their own (laneGit), and the tool's
