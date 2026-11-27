@@ -109,6 +109,38 @@ function renameFolder(from, to) {
   }
 }
 
+// Whether a custody.json that does not parse was cut short - the start of a
+// record, as a write stopped part way leaves it - rather than damaged: some
+// ending closes it into an object. An empty one was cut before its first byte.
+function cutShort(text) {
+  if (!text.trim()) return true;
+  if (!/^\s*\{/.test(text)) return false;
+  const open = [];
+  let quoted = false;
+  let escape = 0; // -1 just after a backslash; n > 0, hex digits a \u escape still needs
+  for (const c of text) {
+    if (!quoted) {
+      if (c === '"') quoted = true;
+      else if (c === '{' || c === '[') open.push(c === '{' ? '}' : ']');
+      else if ((c === '}' || c === ']') && open.pop() !== c) return false;
+    } else if (escape === -1) escape = c === 'u' ? 4 : 0;
+    else if (escape > 0) escape--;
+    else if (c === '\\') escape = -1;
+    else if (c === '"') quoted = false;
+  }
+  const string = quoted ? `${escape === -1 ? 'n' : '0'.repeat(escape)}"` : '';
+  const close = open.reverse().join('');
+  // What the cut may have stopped in: a value, a key, a number or a word.
+  return ['', '0', ':0', '"":0', 'rue', 'ue', 'e', 'alse', 'lse', 'se', 'ull', 'll', 'l'].some((rest) => {
+    try {
+      const o = JSON.parse(`${text}${string}${rest}${close}`);
+      return o !== null && typeof o === 'object' && !Array.isArray(o);
+    } catch {
+      return false;
+    }
+  });
+}
+
 // What a <name>.partial folder holds, as its custody.json and its files say
 // (`own` is the name without .partial). It reads and stats only. `whole`: the
 // record names this folder, records no problem, and every file it lists is
@@ -116,9 +148,11 @@ function renameFolder(from, to) {
 // refused or killed just before it, left a copy that needs nothing but its
 // name. `changed`: so recorded, but a listed file is gone or another size -
 // changed after it was checked. `failed`: the record lists the checks that
-// failed. `unfinished`: no record, or one that does not parse - a run stopped
-// half way, or killed while writing it. `untold`: a record that cannot be
-// read, or is not custody's record of this folder.
+// failed. `unfinished`: no record, or one cut short - a run stopped half way,
+// or killed while writing it. `untold`: a record that cannot be read, does
+// not read as JSON, or is not custody's record of this folder. A record saved
+// again with a byte-order mark - as a Windows editor or PowerShell's
+// Set-Content -Encoding utf8 writes it - is read as it was written.
 function partialRecord(folder, own) {
   let text;
   try {
@@ -126,11 +160,12 @@ function partialRecord(folder, own) {
   } catch (e) {
     return e.code === 'ENOENT' ? { state: 'unfinished', why: 'it holds no custody.json' } : { state: 'untold', why: `cannot be read (${e.code ?? e.message})` };
   }
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   let rec;
   try {
     rec = JSON.parse(text);
   } catch {
-    return { state: 'unfinished', why: 'its custody.json does not read whole' };
+    return cutShort(text) ? { state: 'unfinished', why: 'its custody.json does not read whole' } : { state: 'untold', why: 'does not read as JSON' };
   }
   if (rec?.tool !== 'tools/custody.mjs') return { state: 'untold', why: rec?.tool ? `was made by ${rec.tool}` : 'names no tool that made it' };
   const recorded = `${rec.buildid}_${rec.date}_manifest-${rec.manifest}`;

@@ -20298,6 +20298,89 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// What a third review found: a whole, checked copy whose custody.json was
+// saved again with a byte-order mark - as PowerShell 5.1's Set-Content
+// -Encoding utf8 writes one - was said never to have finished, to be moved
+// aside or removed, and the next build's runs passed it over; and any record
+// that did not parse was taken for one a kill had cut short. A mark is now
+// read past, as the bench's other JSON readers do; a record cut short, empty
+// included, never finished; one that does not read as JSON otherwise cannot
+// be told.
+group('tools/custody.mjs: a .partial whose custody.json opens with a byte-order mark is read as it was written - whole, for its build and in a note for the next - and a record that does not read as JSON is taken for one cut short only when it is');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-bom-'));
+  try {
+    const fill = (game) => {
+      writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+      writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+      return game;
+    };
+    const game = fill(steamFixture(join(dir, 'Steam')).game);
+    const next = fill(steamFixture(join(dir, 'Next'), { buildid: '26954612', manifest: '1111111111111111111' }).game);
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const custody = (from, to, ...args) => toolRun('custody.mjs', ['--game', from, '--to', to, ...args]);
+    const made = custody(game, join(dir, 'made'));
+    const whole = join(dir, 'made', `${name}.partial`);
+    if (made.status === 0) fsx.renameSync(join(dir, 'made', name), whole);
+    ok('premise: a whole copy stands as <name>.partial', made.status === 0 && existsSync(join(whole, 'custody.json')), `${made.status}: ${made.stderr}`);
+    const text = existsSync(join(whole, 'custody.json')) ? readFileSync(join(whole, 'custody.json'), 'utf8') : '';
+    // Each variant: the whole .partial copied into a --to of its own, its
+    // custody.json rewritten; the run and the dry run of its build, and the
+    // next build's dry run.
+    const variant = (to, edit) => {
+      const at = join(dir, to, `${name}.partial`);
+      fsx.cpSync(whole, at, { recursive: true });
+      writeFileSync(join(at, 'custody.json'), edit(readFileSync(join(at, 'custody.json'))));
+      const kept = treeState(join(dir, to));
+      const runs = [custody(game, join(dir, to)), custody(game, join(dir, to), '--dry-run')];
+      const nextDry = custody(next, join(dir, to), '--dry-run');
+      return { at, said: runs[0].stderr, nextDry, same: runs.every((r) => r.status === 1 && r.stderr === runs[0].stderr) && treeState(join(dir, to)) === kept };
+    };
+    const is = (at) => `${at} is a copy of build 26790459 (manifest 6270502200469543451) `;
+    const notes = (r) => r.stderr.split(/\r?\n/).filter((l) => l.startsWith('custody: note: '));
+    const wholeSaid = 'that is whole and passed every check - its custody.json says so, and every file it lists is there at its size - but never took its name. '
+      + `It needs only that: rename it ${name} by hand`;
+
+    const bom = variant('bom', (b) => Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), b]));
+    ok('a whole record saved again with a byte-order mark is whole and checked, and needs only its name - not unfinished, nor to be removed - run and dry run alike',
+      bom.same && bom.said.includes(`${is(bom.at)}${wholeSaid}`) && !/never finished|remove it/.test(bom.said), bom.said);
+    ok('...and the next build\'s dry run names it in a note, whole', bom.nextDry.status === 0
+      && JSON.stringify(notes(bom.nextDry)) === JSON.stringify([`custody: note: ${is(bom.at)}${wholeSaid}.`]), bom.nextDry.stderr);
+
+    // Bytes lost in its middle, as a disk can lose them: nothing a write
+    // stopped part way leaves.
+    const lost = variant('lost', (b) => Buffer.concat([b.subarray(0, 300), Buffer.alloc(3), b.subarray(303)]));
+    ok('a record with bytes lost in its middle does not read as JSON: what the folder holds cannot be told, and it is to be moved aside - not said to have never finished, nor to be removed',
+      lost.same && lost.said.includes(`${is(lost.at)}whose custody.json does not read as JSON, so what it holds cannot be told. Look at it, then move it aside before trying again`)
+        && !/never finished|remove it|whole and passed/.test(lost.said), lost.said);
+
+    // Cut short where a write stopped part way can leave it: before its first
+    // byte, after it, in a key, after a colon, in a word, in a number, after a
+    // comma in the record and in its list, before its last brace - and, where
+    // the source's path has a backslash, between the two that write it. Each
+    // under a day of its own, in one --to. The record is the whole one as
+    // custody writes it for a branch with no description, so a word is in it.
+    const full = text ? `${JSON.stringify({ ...JSON.parse(text), branchDescription: null }, null, 2)}\n` : '';
+    const after = (s, k, i = full.indexOf(s)) => (i < 0 ? NaN : i + k);
+    const cuts = [0, 1, after('"tool"', 3), after('"tool":', 7), after('null', 2), after('"bytes": ', 10), after(',\n  "made"', 1),
+      after('},', 2, full.lastIndexOf('},')), after('}', 0, full.lastIndexOf('}')), ...(full.includes('\\\\') ? [after('\\\\', 1)] : [])];
+    const cutAt = cuts.map((n, i) => {
+      const at = join(dir, 'cut', `26790459_2026-11-${10 + i}_manifest-6270502200469543451.partial`);
+      fsx.cpSync(whole, at, { recursive: true });
+      writeFileSync(join(at, 'custody.json'), full.slice(0, n));
+      return at;
+    });
+    const cut = custody(game, join(dir, 'cut'), '--dry-run');
+    ok('a record cut short at any of those points never finished, and each is said so', cuts.every(Number.isInteger) && new Set(cuts).size === cuts.length
+      && cut.status === 1 && cutAt.every((at) => cut.stderr.includes(`${is(at)}that never finished - stopped half way: its custody.json does not read whole. `
+        + 'Look at it, then move it aside or remove it before trying again')), `${JSON.stringify(cuts)} ${cut.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // What the second review found when Steam moves the install on: a whole copy
 // of the build before, left as .partial - its rename refused for half a
 // minute, or its run killed after the record was written - was passed over
