@@ -66,7 +66,7 @@ export const FLAGS = {
   split: one, replay: one, 'all-instances': one, 'price-as': one,
   // update
   'with-unread-citations': one,
-  accept: one, 'with-stale-citations': one, reanchor: one, write: one, only: one, against: one, row: one,
+  accept: one, 'with-stale-citations': one, reanchor: one, write: one, only: one, against: one, row: one, fn: one,
   preview: one, reread: many, settle: many, evidence: one, void: one, reviewed: many,
   // ui
   open: one, port: one, host: one,

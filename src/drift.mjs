@@ -95,12 +95,17 @@ import {
 import { join, basename, dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { COMBAT_CATEGORIES } from './catalog.mjs';
-import { prefabRecord, releaseStatusOpens, buildSources, heroicLinks, PREFAB_RECIPE } from './sources.mjs';
+import { prefabRecord, releaseStatusOpens, buildSources, heroicLinks, PREFAB_RECIPE, GIVES, SHOP_LINE_READS } from './sources.mjs';
 // Which build an install is, and from which branch (installIdentity).
 import { resolve } from 'node:path';
 import { steamState } from './lib/steam.mjs';
 // Which install the release gate may speak of (knownInstallDir).
 import { isGameDir } from './lib/game.mjs';
+// The bench's own target reader, for what a priced target's row change moves
+// (workList, targetReadings). Neither module imports this one.
+import { Cdb } from './cdb.mjs';
+import { buildContext } from './model.mjs';
+import { buildCombat } from './damage.mjs';
 
 // Every top-level sheet the bench reads anywhere - the model in src/, the
 // commands in bin/ and tools/, and the UI server in ui/. A sheet not listed
@@ -138,6 +143,34 @@ export const SHEETS = [
 ];
 
 const h = (s) => createHash('sha256').update(s).digest('hex').slice(0, 12);
+
+// HOW A ROW IS HASHED, and the number of that recipe, written into every
+// fingerprint (`hashVersion`). Recipe 1 hashed JSON.stringify of the row as
+// stored, which is two facts about the serialiser besides the row: the order
+// its keys were written in, and whether an empty list was written at all. The
+// preview data of November 2026 was re-written by another serialiser - Sword_Start's
+// `faction` key moved in front of `flags` with no column moved - and
+// unit.talentTrees turned optional, after which CastleDB omits the empty list
+// it used to write: 73 item rows and 487 unit rows "changed" with nothing in
+// them changed, and 384 of the unit rows reached the in-game list as targets
+// to re-measure. Recipe 2 hashes the row with its keys sorted at every depth,
+// lists kept in their order, and a key whose value is an empty list left out:
+// to every reader here an absent list and an empty one are the same (they read
+// `row.x ?? []`). Nothing else is folded - an empty object, a null, a value
+// equal to the column's defaultValue: none of them flipped on that build, a
+// null is a value the rows hold, and `{}` is truthy to a presence test.
+export const HASH_VERSION = 2;
+function canonical(v) {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (!v || typeof v !== 'object') return v;
+  const out = {};
+  for (const k of Object.keys(v).sort()) {
+    if (Array.isArray(v[k]) && v[k].length === 0) continue;
+    out[k] = canonical(v[k]);
+  }
+  return out;
+}
+const hashOf = (v, version = HASH_VERSION) => h(JSON.stringify(version >= 2 ? canonical(v) : v));
 
 // The parts of a row no number depends on. Stripped before the second hash,
 // so a renamed skill, a recoloured item or a new hit effect is a note and not
@@ -217,24 +250,83 @@ const coreOf = (cdb, sheetName, row) => {
   return core;
 };
 
-// The schema of every consumed sheet, nested sheets included ("skill@steps" is
-// a sheet of its own in CastleDB's naming), as the raw typeStr per column - an
-// enum's cases live in that string ("5:Damage,Heal,..."), so keeping the text
-// rather than a hash is what lets the diff say WHICH case arrived.
+// The schema of EVERY sheet, nested sheets included ("skill@steps" is a sheet
+// of its own in CastleDB's naming), as the raw typeStr per column - an enum's
+// cases live in that string ("5:Damage,Heal,..."), so keeping the text rather
+// than a hash is what lets the diff say WHICH case arrived. Version 1 of this
+// record held the sheets the bench reads and typeStr alone, and was blind to
+// the rest: the preview build's new shop column element@props@shop.lootTable,
+// a new top-level sheet, unit.talentTrees turning optional (the cause of 487
+// changed rows). So version 2 keeps every sheet, and beside each typeStr
+// (`attrs`) what else a column says about its rows:
+//
+//   opt           rows may leave it out (CastleDB then writes nothing)
+//   kind          localizable, hidden, script
+//   scope         where an id must be unique
+//   shared        (the editor's flag, kept: it is the column's own)
+//   structRef     the column whose definition it borrows - fifteen columns
+//                 of the sheets the bench reads hold no typeStr of their own
+//                 and take one from `types@props` (skillVal, gains,
+//                 releaseStatus...); `type` is that borrowed typeStr, so a
+//                 change there is a change of every column borrowing it
+//   defaultValue  what the editor writes into a new row
+//
+// documentation, display and editor are the editor's and left out. Per sheet,
+// the props that say where its rows live (`dataFiles`) and what it is
+// (`isProps`, `hasIndex`, `hasGroup`); and of data.cdb itself, a hash per
+// top-level key besides sheets and customTypes (`root`).
+//
+// Those are the keys the data carries today, not the ones it may: a record
+// that kept only them was blind to a key nobody had seen - a currency on a
+// merchant's line, the loader's own `enumStr` written into the data, a sheet
+// prop such as `formulas`. So every key a column or a sheet's props carry is
+// recorded, but the editor's own (COLUMN_SKIP: and a column's name and
+// typeStr, kept above; PROPS_SKIP), and a record says so (`everyKey`). Two
+// such records compare every key; one written before is compared on the
+// keys listed here alone, so a key it never recorded is not called new.
+const COLUMN_ATTRS = ['opt', 'kind', 'scope', 'shared', 'structRef', 'defaultValue'];
+const SHEET_PROPS = ['dataFiles', 'isProps', 'hasIndex', 'hasGroup'];
+const COLUMN_SKIP = ['name', 'typeStr', 'documentation', 'display', 'editor'];
+const PROPS_SKIP = ['editor', 'displayIcon', 'displayColumn', 'hide', 'separatorTitles'];
+const attrValue = (v) => (v && typeof v === 'object' ? JSON.stringify(v) : v);
+function borrowedDef(cdb, structRef) {
+  const at = String(structRef).lastIndexOf('@');
+  if (at < 0) return null;
+  return cdb.sheets?.get?.(structRef.slice(0, at))?.columns?.find((c) => c.name === structRef.slice(at + 1)) ?? null;
+}
 export function schemaOf(cdb) {
-  const sheets = {};
+  const sheets = {}, attrs = {}, props = {};
   for (const [name, s] of cdb.sheets ?? []) {
-    if (!SHEETS.includes(name.split('@')[0])) continue;
-    const cols = {};
-    for (const c of s.columns ?? []) cols[c.name] = String(c.typeStr ?? '');
+    const cols = {}, at = {};
+    for (const c of s.columns ?? []) {
+      cols[c.name] = String(c.typeStr ?? '');
+      const a = {};
+      for (const k of Object.keys(c)) {
+        if (COLUMN_SKIP.includes(k) || k === 'type') continue;
+        const v = c[k];
+        if (v == null || ((k === 'opt' || k === 'shared') && v === false)) continue;
+        a[k] = attrValue(v);
+      }
+      if (c.structRef) {
+        const def = borrowedDef(cdb, c.structRef);
+        a.type = def ? String(def.typeStr ?? '') : null;
+      }
+      if (Object.keys(a).length) at[c.name] = a;
+    }
     sheets[name] = cols;
+    if (Object.keys(at).length) attrs[name] = at;
+    const p = {};
+    for (const k of Object.keys(s.props ?? {})) if (!PROPS_SKIP.includes(k) && s.props[k] != null && s.props[k] !== false) p[k] = attrValue(s.props[k]);
+    if (Object.keys(p).length) props[name] = p;
   }
   const customTypes = {};
   for (const [name, t] of cdb.customTypes ?? []) {
     customTypes[name] = (t.cases ?? [])
       .map((c) => `${c.name}(${(c.args ?? []).map((a) => a.name).join(',')})`).join('|');
   }
-  return { sheets, customTypes };
+  const root = {};
+  for (const k of Object.keys(cdb.raw ?? {}).sort()) if (k !== 'sheets' && k !== 'customTypes') root[k] = h(JSON.stringify(cdb.raw[k]));
+  return { version: 2, everyKey: true, sheets, attrs, props, customTypes, root };
 }
 
 // The hook names a script declares: `function onInflictDamage(hit)` and the
@@ -272,6 +364,14 @@ export function talentsOf(cdb) {
     out[u.id] = m;
   }
   return out;
+}
+
+// The cases of the bytecode's own enum of column types (cdb.ColumnType), in
+// order: a typeStr's leading number is an index into it. Null when the
+// bytecode holds no such enum.
+export function columnTypesOf(code) {
+  const t = (code?.types ?? []).find((x) => x?.kind === 18 && /(^|\.)ColumnType$/.test(String(x.name ?? '')) && /^cdb\./.test(String(x.name)));
+  return t?.constructs?.length ? t.constructs.map((c) => c.name) : null;
 }
 
 // A qualified function name is package.Class.method; a dollar marks the
@@ -316,24 +416,46 @@ export function classesOf(code, resolved) {
 // did not -> nothing but a flag or an enum value moved.
 const SHEET_CHECKED = ['constant', 'attribute', 'rarity', 'affix', 'item', 'aptitude'];
 
-export function buildFingerprint(cdb, { code = null, srcDir = null, known = null, prev = null } = {}) {
+// The three hashes of every row of one sheet, by one recipe (see HASH_VERSION):
+// the row as stored, its core (coreOf) and, on the SHEET-checked sheets, its
+// core with the enums left out. Null when the data has no such sheet.
+function sheetHashes(cdb, name, version = HASH_VERSION) {
+  let lines;
+  try { lines = cdb.lines(name); } catch { return null; }
+  const rows = {}, cores = {};
+  const nums = SHEET_CHECKED.includes(name) ? {} : null;
+  for (const r of lines) {
+    // `craft` rows have no id: the item they make is the identity.
+    const id = r?.id ?? (name === 'craft' ? r?.item : null);
+    // A blank id is a row nobody can cite (the July data shipped one).
+    if (typeof id !== 'string' || id === '') continue;
+    rows[id] = hashOf(r, version);
+    cores[id] = hashOf(coreOf(cdb, name, r), version);
+    if (nums) nums[id] = hashOf(stripCosmetic(decodeRow(cdb, name, r, { dropEnums: true })), version);
+  }
+  return { rows, cores, nums };
+}
+
+// Every top-level sheet the bench does not read, hashed whole by one recipe.
+function othersOf(cdb, version = HASH_VERSION) {
+  const others = {};
+  for (const [name, s] of cdb.sheets ?? []) {
+    if (name.includes('@') || SHEETS.includes(name)) continue;
+    others[name] = hashOf(s.lines ?? [], version);
+  }
+  return others;
+}
+
+// `hashVersion` is for reproducing a table an older version wrote (the suite
+// does); a fingerprint for --accept is always hashed by HASH_VERSION.
+export function buildFingerprint(cdb, { code = null, srcDir = null, known = null, prev = null, hashVersion = HASH_VERSION } = {}) {
   const sheets = {}, core = {}, numeric = {};
   for (const name of SHEETS) {
-    let lines;
-    try { lines = cdb.lines(name); } catch { continue; }
-    const rows = {}, cores = {};
-    const nums = SHEET_CHECKED.includes(name) ? (numeric[name] = {}) : null;
-    for (const r of lines) {
-      // `craft` rows have no id: the item they make is the identity.
-      const id = r?.id ?? (name === 'craft' ? r?.item : null);
-      // A blank id is a row nobody can cite (the July data shipped one).
-      if (typeof id !== 'string' || id === '') continue;
-      rows[id] = h(JSON.stringify(r));
-      cores[id] = h(JSON.stringify(coreOf(cdb, name, r)));
-      if (nums) nums[id] = h(JSON.stringify(stripCosmetic(decodeRow(cdb, name, r, { dropEnums: true }))));
-    }
-    sheets[name] = rows;
-    core[name] = cores;
+    const hs = sheetHashes(cdb, name, hashVersion);
+    if (!hs) continue;
+    sheets[name] = hs.rows;
+    core[name] = hs.cores;
+    if (hs.nums) numeric[name] = hs.nums;
   }
   // Script text hashed separately from the row: the readers execute the text,
   // so a script change is a different KIND of event than a stat nudge, and the
@@ -347,15 +469,12 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
   }
   // Every top-level sheet the bench does not read, hashed whole: a system
   // arriving there cannot be modelled, but it can be named.
-  const others = {};
-  for (const [name, s] of cdb.sheets ?? []) {
-    if (name.includes('@') || SHEETS.includes(name)) continue;
-    others[name] = h(JSON.stringify(s.lines ?? []));
-  }
+  const others = othersOf(cdb, hashVersion);
   const out = {
     at: new Date().toISOString(),
     cdbSha: cdb.meta.cdbSha,
     bootSha: cdb.meta.bootSha,
+    ...(hashVersion >= 2 ? { hashVersion } : {}),
     sheets,
     core,
     numeric,
@@ -365,11 +484,20 @@ export function buildFingerprint(cdb, { code = null, srcDir = null, known = null
     others,
     schema: schemaOf(cdb),
   };
+  // The level cap (constant MaxLevel): the update that raises it names the
+  // gear it makes wearable, and needs the old cap for that even where the old
+  // rows are not kept.
+  try { const cap = cdb.constant('MaxLevel'); if (typeof cap === 'number') out.levelCap = cap; } catch { /* no such constant */ }
   // The level files: a Heroic's release status, a merchant's list. Data the
   // search reads and data.cdb does not hold, so neither hash above moves
   // when only they do. Left out when the data names no install to read.
   const prefabs = prefabRecord(cdb);
   if (prefabs) out.prefabs = prefabs;
+  // The column types the game's data loader knows, by name: the numbers a
+  // typeStr starts with are indexes into it, and a new one is a new kind of
+  // value in the data (the preview build's loader gained TFormula).
+  const columnTypes = code ? columnTypesOf(code) : null;
+  if (columnTypes) out.columnTypes = columnTypes;
   if (code && srcDir) {
     const cited = resolveCitations(code, srcDir, { known, deferred: prev?.staleCitations ?? null });
     out.citations = cited.resolved;
@@ -427,7 +555,12 @@ export function modelCitations(resolved, report) {
 // sit beside it. An install folder has its own and they are read; a file
 // leaves the committed fingerprint's record to diff against, and says whose
 // it is (`prefabsSince`), as the code half does.
-export function fingerprintAgainst(oldCdb, committed, label) {
+//
+// The loader's column types are the bytecode's: an install folder's own
+// (`code`, its hlboot.dat) when it has one - the committed fingerprint of
+// the October 2026 acceptance recorded none, so against it a new column
+// type of the loader is seen only this way - else the committed record.
+export function fingerprintAgainst(oldCdb, committed, label, { code = null } = {}) {
   const fp = buildFingerprint(oldCdb);
   fp.at = label;
   if (committed?.code) fp.code = committed.code;
@@ -435,15 +568,77 @@ export function fingerprintAgainst(oldCdb, committed, label) {
     fp.prefabs = committed.prefabs;
     fp.prefabsSince = committed.at ?? 'the accepted build';
   }
+  const own = code ? columnTypesOf(code) : null;
+  if (own) fp.columnTypes = own;
+  else if (committed?.columnTypes) fp.columnTypes = committed.columnTypes;
   return fp;
 }
 
+// Two fingerprints whose rows were hashed by different recipes (HASH_VERSION)
+// compare nothing: under another recipe every row reads as changed. So before
+// the diff the two are brought to one recipe, sheet by sheet, the honest way
+// round first: where the OLD rows are in hand (the copy --accept leaves in
+// .cache/, keyed to the accepted data; or --against), the stored side is
+// hashed again from them by this recipe - the rows are the record, the hashes
+// only a summary of it. Where they are not (a fresh clone, a sheet the copy
+// does not hold, an unread sheet: the copy keeps the sheets the bench reads),
+// the install's side is hashed by the stored recipe instead, which says no
+// more than the stored table can - a row whose keys were only re-ordered, or
+// whose empty list was dropped, reads as changed there, and `downgraded` says
+// where. The fingerprints themselves are not touched: what --accept writes is
+// the install's, by this recipe.
+export function alignHashes(stored, current, { oldCdb = null, cdb = null } = {}) {
+  const was = stored?.hashVersion ?? 1, now = current?.hashVersion ?? 1;
+  // The schema record the same way (schemaOf): a version-1 record held the
+  // sheets the bench reads and their typeStr alone. The kept copy holds
+  // those sheets whole, columns included, so the stored record is read again
+  // from it - and a column that turned optional is said once, as a column -
+  // marked `complete: false`, since it covers no other sheet. (The copy's
+  // own top level is not data.cdb's: no `root` is taken from it.)
+  const schemaFromRows = !!oldCdb && !!stored?.schema && (stored.schema.version ?? 1) < 2 && (current?.schema?.version ?? 1) >= 2;
+  if (!stored || !current || (was === now && !schemaFromRows)) return { stored, current, rehashed: [], downgraded: [], unaligned: [], schemaFromRows: false };
+  const s = { ...stored, sheets: { ...stored.sheets }, core: { ...(stored.core ?? {}) }, numeric: { ...(stored.numeric ?? {}) } };
+  const c = { ...current, sheets: { ...current.sheets }, core: { ...(current.core ?? {}) }, numeric: { ...(current.numeric ?? {}) } };
+  if (schemaFromRows) {
+    const { root, ...sc } = schemaOf(oldCdb);
+    s.schema = { ...sc, complete: false };
+  }
+  if (was === now) return { stored: s, current: c, rehashed: [], downgraded: [], unaligned: [], schemaFromRows };
+  const rehashed = [], downgraded = [], unaligned = [];
+  const has = (db, name) => { try { db?.lines(name); return !!db; } catch { return false; } };
+  for (const name of new Set([...Object.keys(stored.sheets ?? {}), ...Object.keys(current.sheets ?? {})])) {
+    if (!(name in (stored.sheets ?? {})) || !(name in (current.sheets ?? {}))) continue;
+    if (has(oldCdb, name)) {
+      const hs = sheetHashes(oldCdb, name, now);
+      s.sheets[name] = hs.rows;
+      if (stored.core?.[name]) s.core[name] = hs.cores;
+      if (stored.numeric?.[name] && hs.nums) s.numeric[name] = hs.nums;
+      rehashed.push(name);
+    } else if (has(cdb, name)) {
+      const hs = sheetHashes(cdb, name, was);
+      c.sheets[name] = hs.rows;
+      if (current.core?.[name]) c.core[name] = hs.cores;
+      if (current.numeric?.[name] && hs.nums) c.numeric[name] = hs.nums;
+      downgraded.push(name);
+    } else unaligned.push(name);
+  }
+  // The unread sheets are hashed whole and no copy keeps their rows: the
+  // install's side follows the stored recipe.
+  if (stored.others && current.others) {
+    if (cdb) { c.others = othersOf(cdb, was); downgraded.push('(the unread sheets)'); } else unaligned.push('(the unread sheets)');
+  }
+  return { stored: s, current: c, rehashed, downgraded, unaligned, schemaFromRows };
+}
+
 // Where citations live: the model, the commands, the tools, the UI server,
-// the living documents that state formulas as current fact, and the comment
-// lines of the suite. Not the engineering log, the roadmap or the changelog,
-// whose findexes are history and should stay as written.
+// the living documents that state formulas as current fact - the two READMEs
+// among them: the front page quotes $HData.checkStatus, Gear.getSkills and
+// makeLootItem by findex in its sample outputs, and a re-anchor that rewrote
+// every other copy left those stale - and the comment lines of the suite.
+// Not the engineering log, the roadmap or the changelog, whose findexes are
+// history and should stay as written.
 export function citationRoots(repoRoot) {
-  return ['src', 'bin', 'tools', 'ui', 'docs/MODEL.md', 'docs/GROUND-TRUTH.md', 'docs/TODO.md', 'ui/API.md', 'test/run.mjs']
+  return ['src', 'bin', 'tools', 'ui', 'docs/MODEL.md', 'docs/GROUND-TRUTH.md', 'docs/TODO.md', 'ui/API.md', 'README.md', 'ui/README.md', 'test/run.mjs']
     .map((p) => join(repoRoot, p)).filter((p) => existsSync(p));
 }
 
@@ -477,12 +672,21 @@ function citationFiles(roots, { lib = true } = {}) {
       walk(join(dir, e.name), `${label}/${e.name}`, false);
     }
   };
-  for (const root of Array.isArray(roots) ? roots : [roots]) {
-    if (!root || !existsSync(root)) continue;
+  // A file given as a root is labelled by its path from the folder all the
+  // roots share - `docs/MODEL.md`, `ui/README.md`, and `README.md` for the
+  // one at the top - so two files of one name in two folders stay two.
+  const list = (Array.isArray(roots) ? roots : [roots]).filter((r) => r && existsSync(r));
+  const dirsOf = list.map((r) => (statSync(r).isDirectory() ? r : dirname(r)).replace(/\\/g, '/').split('/'));
+  const common = dirsOf.length ? dirsOf.reduce((acc, d) => {
+    let i = 0;
+    while (i < acc.length && i < d.length && acc[i] === d[i]) i++;
+    return acc.slice(0, i);
+  }) : [];
+  for (const root of list) {
     if (statSync(root).isDirectory()) {
       walk(root, basename(root), true);
     } else {
-      push(`${basename(dirname(root))}/${basename(root)}`, root);
+      push(root.replace(/\\/g, '/').split('/').slice(common.length).join('/') || basename(root), root);
     }
   }
   return files;
@@ -810,6 +1014,575 @@ export function bodyShape(code, findex) {
   return out;
 }
 
+// THE CANONICAL LISTING of a function body - the second shape, and what a
+// changed body is diffed by. The version-1 shape names registers by number
+// and lists their types on a line of their own, so a compiler that allocates
+// one more temporary moves every line after it; on the preview build 44 of
+// the 106 CHANGED bodies differed in nothing the source said. Here:
+//
+//   registers   a read names the value it reads: `a0..` the arguments,
+//               `v1:Int`, `v2:dyn`... the values ops make, in the order they
+//               are made, each with the type it is made with; a constant by
+//               its value and a copy by what it copies - not the slot a value
+//               happens to sit in
+//   joins       which value a read sees is decided by the definitions that
+//               REACH it along the jumps (reachingDefs), not by the one last
+//               written in op order: `x = c ? 1.5 : 1.0` sets one register on
+//               two paths, and naming the read by the later store hid the
+//               other constant and the choice itself. A read that more than
+//               one definition reaches names the join as a value of its own,
+//               written once where it is first read - `p1 = phi(#1.5, #1)`,
+//               its arms in the order they are defined - and called p1
+//               wherever else that join is read
+//   jumps       to labels (`L3`), numbered in the order they stand, so an op
+//               folded away does not move every jump after it
+//   the rest    as version 1 resolves it: callees, fields and virtual slots
+//               by name, strings by text, constants by value, the line
+//               number a haxe.PosInfos carries left out
+//
+// LISTING_VERSION is recorded beside every listing shape and every kept
+// listing, and only listings of one version are ever compared. Version 2
+// named a read by the last store in op order and is compared with nothing.
+//
+// And two rewritings the toolchain of the preview build made everywhere,
+// folded: a cast tested as `check(T, x)` then JFalse/JTrue on that result,
+// written now as `downcast(T, x)` then JNull/JNotNull on THAT result (2347
+// calls of the one, then 2780 of the other); and a null passed as the last
+// arguments of a call, which is how a callee that gained an optional
+// parameter is called by code that does not use it (`trailing` lists them,
+// to be said, never hidden). Both are folded only in that exact shape: a
+// cast's result used for anything but its test is left as written.
+const OPERANDS = {
+  Mov: 'dr', Int: 'di', Float: 'df', Bool: 'db', Bytes: 'dB', String: 'ds', Null: 'd',
+  Add: 'drr', Sub: 'drr', Mul: 'drr', SDiv: 'drr', UDiv: 'drr', SMod: 'drr', UMod: 'drr',
+  Shl: 'drr', SShr: 'drr', UShr: 'drr', And: 'drr', Or: 'drr', Xor: 'drr',
+  Neg: 'dr', Not: 'dr', Incr: 'u', Decr: 'u',
+  Call0: 'dF', Call1: 'dFr', Call2: 'dFrr', Call3: 'dFrrr', Call4: 'dFrrrr',
+  StaticClosure: 'dF', InstanceClosure: 'dFr', VirtualClosure: 'drp',
+  GetGlobal: 'dg', SetGlobal: 'gr', Field: 'drk', SetField: 'rkr', GetThis: 'dK', SetThis: 'Kr',
+  DynGet: 'drs', DynSet: 'rsr',
+  JTrue: 'rj', JFalse: 'rj', JNull: 'rj', JNotNull: 'rj',
+  JSLt: 'rrj', JSGte: 'rrj', JSGt: 'rrj', JSLte: 'rrj', JULt: 'rrj', JUGte: 'rrj', JNotLt: 'rrj', JNotGte: 'rrj',
+  JEq: 'rrj', JNotEq: 'rrj', JAlways: 'j',
+  ToDyn: 'dr', ToSFloat: 'dr', ToUFloat: 'dr', ToInt: 'dr', SafeCast: 'dr', UnsafeCast: 'dr', ToVirtual: 'dr',
+  Label: '', Ret: 'r', Throw: 'r', Rethrow: 'r', NullCheck: 'r', Trap: 'dj', EndTrap: 'b',
+  GetI8: 'drr', GetI16: 'drr', GetMem: 'drr', GetArray: 'drr', SetI8: 'rrr', SetI16: 'rrr', SetMem: 'rrr', SetArray: 'rrr',
+  New: 'd', ArraySize: 'dr', Type: 'dt', GetType: 'dr', GetTID: 'dr', Ref: 'dr', Unref: 'dr', Setref: 'rr',
+  EnumAlloc: 'dc', EnumIndex: 'dr', EnumField: 'drci', SetEnumField: 'rir',
+  Assert: '', RefData: 'dr', RefOffset: 'drr', Nop: '', Prefetch: 'rii', Asm: 'iii', Catch: 'g',
+};
+const CAST_TEST = { JFalse: 'JNull', JTrue: 'JNotNull' };
+export const LISTING_VERSION = 3;
+const COND_JUMP = new Set(['JTrue', 'JFalse', 'JNull', 'JNotNull', 'JSLt', 'JSGte', 'JSGt', 'JSLte', 'JULt', 'JUGte', 'JNotLt', 'JNotGte', 'JEq', 'JNotEq']);
+
+// WHICH DEFINITIONS REACH EACH READ: forward reaching definitions over the op
+// graph. The edges are the jumps (both ways out of a conditional one), a
+// Switch's cases and its end, and the handler of a Trap - from every op
+// between the Trap and its handler, since a throw anywhere in the try body
+// lands there with the registers as they are; Ret, Throw and Rethrow end a
+// path. A register's value on entry is a definition of its own: an argument,
+// or nothing yet. Solved over basic blocks, and only for the registers some
+// block reads before writing (a temporary written and read within a block
+// needs no flow), so a body of a hundred thousand ops stays affordable.
+//
+//   readsAt(i)   the registers op i reads
+//   defOf(op)    the register an op writes, or -1
+//
+// Returns, per op, a Map from each register it reads to the definitions that
+// reach that read, ascending: `r` (below nregs) is the register's value on
+// entry, `nregs + j` the value op j wrote. An empty list is a read no path
+// from the entry reaches.
+function reachingDefs(ops, nregs, readsAt, defOf) {
+  const n = ops.length;
+  const uses = new Array(n);
+  if (!n) return uses;
+  const succ = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const o = ops[i], A = o.args, t = (off) => i + 1 + off;
+    if (o.op === 'JAlways') succ[i] = [t(A[0])];
+    else if (COND_JUMP.has(o.op)) succ[i] = [i + 1, t(A[A.length - 1])];
+    else if (o.op === 'Switch') succ[i] = [i + 1, ...(o.extra ?? []).map(t), t(A[1])];
+    else if (o.op === 'Ret' || o.op === 'Throw' || o.op === 'Rethrow') succ[i] = [];
+    else succ[i] = [i + 1];
+  }
+  for (let i = 0; i < n; i++) {
+    if (ops[i].op !== 'Trap') continue;
+    const h = i + 1 + ops[i].args[1];
+    if (h > i && h < n) for (let j = i; j < h; j++) succ[j].push(h);
+  }
+  for (let i = 0; i < n; i++) succ[i] = [...new Set(succ[i])].filter((x) => x >= 0 && x < n);
+  // Basic blocks: an op with anything but a fall-through ends one, and every
+  // place a jump lands starts one.
+  const starts = new Uint8Array(n + 1);
+  starts[0] = 1;
+  for (let i = 0; i < n; i++) {
+    const s = succ[i];
+    if (s.length === 1 && s[0] === i + 1) continue;
+    starts[i + 1] = 1;
+    for (const x of s) starts[x] = 1;
+  }
+  const bStart = [];
+  const blockOf = new Int32Array(n);
+  for (let i = 0; i < n; i++) { if (starts[i]) bStart.push(i); blockOf[i] = bStart.length - 1; }
+  const B = bStart.length;
+  const bEnd = (b) => (b + 1 < B ? bStart[b + 1] : n);
+  const bSucc = new Array(B);
+  for (let b = 0; b < B; b++) bSucc[b] = [...new Set(succ[bEnd(b) - 1].map((x) => blockOf[x]))];
+  const readsOf = new Array(n);
+  for (let i = 0; i < n; i++) readsOf[i] = readsAt(i).filter((r) => r >= 0 && r < nregs);
+  const defs = new Int32Array(n);
+  for (let i = 0; i < n; i++) { const d = defOf(ops[i]); defs[i] = d >= 0 && d < nregs ? d : -1; }
+  // The registers that flow between blocks: read in a block before written there.
+  const global = new Uint8Array(nregs);
+  const seenIn = new Int32Array(nregs).fill(-1);
+  for (let b = 0; b < B; b++) {
+    for (let i = bStart[b]; i < bEnd(b); i++) {
+      for (const r of readsOf[i]) if (seenIn[r] !== b) global[r] = 1;
+      if (defs[i] >= 0) seenIn[defs[i]] = b;
+    }
+  }
+  // One bit per definition of such a register, its entry value first and its
+  // own bits side by side, so a write clears one range.
+  const base = new Int32Array(nregs).fill(-1), span = new Int32Array(nregs);
+  for (let i = 0; i < n; i++) if (defs[i] >= 0 && global[defs[i]]) span[defs[i]]++;
+  let nbits = 0;
+  for (let r = 0; r < nregs; r++) if (global[r]) { base[r] = nbits; span[r] += 1; nbits += span[r]; }
+  const bitOf = new Int32Array(n).fill(-1);
+  const defOfBit = new Int32Array(nbits);
+  const next = new Int32Array(nregs);
+  for (let r = 0; r < nregs; r++) if (global[r]) { defOfBit[base[r]] = r; next[r] = base[r] + 1; }
+  for (let i = 0; i < n; i++) if (defs[i] >= 0 && global[defs[i]]) { bitOf[i] = next[defs[i]]; defOfBit[next[defs[i]]++] = nregs + i; }
+  const W = (nbits + 31) >>> 5;
+  const clearRange = (s, lo, hi) => {
+    while (lo < hi && (lo & 31)) { s[lo >>> 5] &= ~(1 << (lo & 31)); lo++; }
+    while (lo + 32 <= hi) { s[lo >>> 5] = 0; lo += 32; }
+    while (lo < hi) { s[lo >>> 5] &= ~(1 << (lo & 31)); lo++; }
+  };
+  // What each block leaves behind: the last write of each such register in it.
+  const gen = new Array(B);
+  for (let b = 0; b < B; b++) {
+    const last = new Map();
+    for (let i = bStart[b]; i < bEnd(b); i++) if (bitOf[i] >= 0) last.set(defs[i], bitOf[i]);
+    gen[b] = [...last];
+  }
+  const IN = Array.from({ length: B }, () => new Uint32Array(W));
+  for (let r = 0; r < nregs; r++) if (global[r]) IN[0][base[r] >>> 5] |= 1 << (base[r] & 31);
+  const out = new Uint32Array(W);
+  const queued = new Uint8Array(B).fill(1);
+  let queue = Array.from({ length: B }, (_, b) => b), head = 0;
+  while (head < queue.length) {
+    const b = queue[head++];
+    queued[b] = 0;
+    out.set(IN[b]);
+    for (const [r, bit] of gen[b]) { clearRange(out, base[r], base[r] + span[r]); out[bit >>> 5] |= 1 << (bit & 31); }
+    for (const s of bSucc[b]) {
+      const t = IN[s];
+      let moved = false;
+      // (>>> 0: a Uint32Array reads back unsigned and `|` gives a signed int,
+      // so without it a set top bit never compares equal and this never ends.)
+      for (let w = 0; w < W; w++) { const v = (t[w] | out[w]) >>> 0; if (v !== t[w]) { t[w] = v; moved = true; } }
+      if (moved && !queued[s]) { queued[s] = 1; queue.push(s); }
+    }
+    if (head > 4096 && head * 2 > queue.length) { queue = queue.slice(head); head = 0; }
+  }
+  // Each read, in one walk: a write earlier in the same block is the one
+  // definition that reaches it; otherwise the block's entry set says.
+  const lastOp = new Int32Array(nregs).fill(-1), lastBlock = new Int32Array(nregs).fill(-1);
+  for (let b = 0; b < B; b++) {
+    const s = IN[b];
+    for (let i = bStart[b]; i < bEnd(b); i++) {
+      if (readsOf[i].length) {
+        const m = new Map();
+        for (const r of readsOf[i]) {
+          if (m.has(r)) continue;
+          if (lastBlock[r] === b) { m.set(r, [nregs + lastOp[r]]); continue; }
+          const ds = [];
+          for (let k = base[r], hi = base[r] + span[r]; k < hi; k++) if (s[k >>> 5] & (1 << (k & 31))) ds.push(defOfBit[k]);
+          m.set(r, ds);
+        }
+        uses[i] = m;
+      }
+      if (defs[i] >= 0) { lastOp[defs[i]] = i; lastBlock[defs[i]] = b; }
+    }
+  }
+  return uses;
+}
+
+export function bodyListing(code, findex) {
+  const f = code?.byFindex?.get?.(findex);
+  if (!f || !code.types) return null;
+  const cache = memo(code, 'listings', () => new Map());
+  if (!cache.has(findex)) cache.set(findex, listingOf(code, f));
+  return cache.get(findex);
+}
+function listingOf(code, f) {
+  const T = (i) => typeNorm(code, i);
+  const fname = (i) => code.fnNames?.get?.(i) ?? 'fn';
+  const G = (i) => {
+    const s = constantString(code, i);
+    return s != null ? JSON.stringify(s) : `g:${T(code.globals?.[i])}`;
+  };
+  const str = (i) => JSON.stringify(code.strings?.[i] ?? `s${i}`);
+  const ops = f.ops;
+  // Ints that only feed a PosInfos line number (as bodyShape).
+  const lineInts = new Set();
+  for (let i = 0; i < ops.length; i++) {
+    const o = ops[i];
+    const isLine = (o.op === 'DynSet' && code.strings?.[o.args[1]] === 'lineNumber')
+      || (o.op === 'SetField' && fieldNameOf(code, f.regs[o.args[0]], o.args[1]) === 'lineNumber');
+    if (!isLine) continue;
+    for (let j = i - 1; j >= Math.max(0, i - 4); j--) {
+      if (ops[j].op === 'Int' && ops[j].args[0] === o.args[2]) { lineInts.add(j); break; }
+    }
+  }
+  // Every register an op reads, for the folds' "used for nothing else".
+  const reads = (o) => {
+    const kinds = OPERANDS[o.op] ?? '';
+    const out = [];
+    for (let k = 0; k < kinds.length; k++) if (kinds[k] === 'r' || kinds[k] === 'u') out.push(o.args[k]);
+    if (o.extra && /^Call(N|Method|This|Closure)$/.test(o.op)) out.push(...o.extra);
+    if (o.op === 'CallClosure') out.push(o.args[1]);
+    if (o.op === 'MakeEnum') out.push(...(o.extra ?? []));
+    if (o.op === 'Switch') out.push(o.args[0]);
+    return out;
+  };
+  const target = (i, off) => i + 1 + off;
+  const defines = (o) => (OPERANDS[o.op] ?? '').startsWith('d') || /^Call/.test(o.op) || o.op === 'MakeEnum' || (OPERANDS[o.op] ?? '') === 'u';
+  // The reads of the value an op at `i` defines: every op after it that
+  // reads its register, up to the next op that defines that register again.
+  const readersOf = (i) => {
+    const r = ops[i].args[0], out = [];
+    for (let j = i + 1; j < ops.length; j++) {
+      if (reads(ops[j]).includes(r)) out.push(j);
+      if (defines(ops[j]) && ops[j].args[0] === r) break;
+    }
+    return out;
+  };
+  // The cast idiom: Call2 dst = check|downcast(T, x), the next op a test of
+  // dst, and the value read by nothing else - for downcast, by nothing but
+  // an UnsafeCast of it, which is the old code's UnsafeCast of x.
+  const castAt = new Map(), castSource = new Map();
+  for (let i = 0; i + 1 < ops.length; i++) {
+    const o = ops[i], n = ops[i + 1];
+    if (o.op !== 'Call2') continue;
+    const callee = fname(o.args[1]);
+    const kind = /\.BaseType\.check$/.test(callee) ? 'check' : /\.BaseType\.downcast$/.test(callee) ? 'downcast' : null;
+    if (!kind || n.args?.[0] !== o.args[0]) continue;
+    const test = kind === 'check' ? CAST_TEST[n.op] : (n.op === 'JNull' || n.op === 'JNotNull' ? n.op : null);
+    if (!test) continue;
+    const others = readersOf(i).filter((j) => j !== i + 1);
+    if (others.some((j) => kind === 'check' || ops[j].op !== 'UnsafeCast')) continue;
+    castAt.set(i, { test, type: o.args[2], value: o.args[3], to: target(i + 1, n.args[1]) });
+    for (const j of others) castSource.set(j, o.args[3]);
+  }
+  // Labels, in the order their targets stand.
+  const targets = new Set();
+  ops.forEach((o, i) => {
+    const kinds = OPERANDS[o.op] ?? '';
+    for (let k = 0; k < kinds.length; k++) if (kinds[k] === 'j') targets.add(target(i, o.args[k]));
+    if (o.op === 'Switch') { for (const x of o.extra) targets.add(target(i, x)); targets.add(target(i, o.args[1])); }
+  });
+  const label = new Map([...targets].sort((a, b) => a - b).map((t, k) => [t, `L${k + 1}`]));
+  // A constant is named by its value where it is read, and a copy by the
+  // value it copies: where the compiler loads a constant, and how many
+  // copies it makes on the way, is its own business.
+  const constantAt = (i) => {
+    const o = ops[i], A = o.args;
+    return o.op === 'Int' ? (lineInts.has(i) ? '#L' : `#${code.ints?.[A[1]]}`)
+      : o.op === 'Float' ? `#${code.floats?.[A[1]]}` : o.op === 'Bool' ? `#${A[1] !== 0}`
+        : o.op === 'String' ? str(A[1]) : o.op === 'Bytes' ? `#bytes${A[1]}` : o.op === 'Null' ? 'null'
+          : o.op === 'Type' ? `#${T(A[1])}` : o.op === 'GetGlobal' && constantString(code, A[1]) != null ? G(A[1]) : null;
+  };
+  // What reaches each read. The UnsafeCast a folded downcast feeds names the
+  // value the cast tested, as the check it replaced did: a read of it there.
+  const nregs = f.regs.length;
+  const uses = reachingDefs(ops, nregs, (i) => (castSource.has(i) ? [...reads(ops[i]), castSource.get(i)] : reads(ops[i])),
+    (o) => (defines(o) ? o.args[0] : -1));
+  // The values ops make, numbered in the order they are made - a first walk,
+  // so a join can name a value whose own line comes later.
+  const nargs = code.types[f.type]?.args?.length ?? 0;
+  const madeAt = new Map();
+  {
+    let made = 0;
+    for (let i = 0; i < ops.length; i++) {
+      const o = ops[i];
+      if (castAt.has(i)) { i++; continue; }
+      if (constantAt(i) != null || o.op === 'Mov') continue;
+      if (o.op === 'UnsafeCast' && castSource.has(i)) { madeAt.set(i, `v${++made}:${T(f.regs[o.args[0]])}`); continue; }
+      const kinds = OPERANDS[o.op];
+      let dst = null;
+      if (/^Call/.test(o.op) || o.op === 'MakeEnum') dst = o.args[0];
+      else if (o.op !== 'Switch' && kinds != null) for (let k = 0; k < kinds.length; k++) if (kinds[k] === 'd' || kinds[k] === 'u') dst = o.args[k];
+      if (dst != null) madeAt.set(i, `v${++made}:${T(f.regs[dst])}`);
+    }
+  }
+  // The name of one definition: an argument by its position, a constant by
+  // its value, a copy by what reaches the read it makes, a made value by its
+  // number. (A copy of itself round a loop is the one cycle there is.)
+  const defNames = new Map(), naming = new Set();
+  const defName = (d) => {
+    if (d < nregs) return d < nargs ? `a${d}` : 'undef';
+    const i = d - nregs;
+    if (defNames.has(i)) return defNames.get(i);
+    let s = constantAt(i);
+    if (s == null && ops[i].op === 'Mov') {
+      if (naming.has(i)) return 'loop';
+      naming.add(i);
+      s = N(i, ops[i].args[1]);
+      naming.delete(i);
+    }
+    s ??= madeAt.get(i) ?? `?${i}`;
+    defNames.set(i, s);
+    return s;
+  };
+  // A read: the one definition that reaches it, or the join of several - a
+  // value of its own, `pK = phi(...)`, its line written once, in front of the
+  // first line that reads it, and numbered in the order joins are first read.
+  // Never the phi's text inside another name: joins of joins would nest.
+  const joins = new Map();
+  let fresh = [];
+  const N = (i, r) => {
+    const ds = uses[i]?.get(r) ?? [];
+    if (ds.length === 1) return defName(ds[0]);
+    if (!ds.length) return 'unreached';
+    const key = ds.join(',');
+    if (joins.has(key)) return joins.get(key);
+    const p = `p${joins.size + 1}`;
+    joins.set(key, p);
+    fresh.push(`${p} = phi(${ds.map(defName).join(', ')})`);
+    return p;
+  };
+  const lines = [`fn ${T(f.type)}`];
+  const trailing = [];
+  // The joins a line's reads made go in front of it, its label on the first.
+  const write = (lab, s) => {
+    const all = [...fresh, s];
+    fresh = [];
+    lines.push(`${lab}${all[0]}`, ...all.slice(1));
+  };
+  // A label that lands on an op the listing leaves out (a constant, a copy)
+  // goes to the next line that is written.
+  let pending = '';
+  for (let i = 0; i < ops.length; i++) {
+    const o = ops[i];
+    const A = o.args;
+    const lab = `${pending}${label.has(i) ? `${label.get(i)}: ` : ''}`;
+    pending = '';
+    const cast = castAt.get(i);
+    if (cast) {
+      write(lab, `cast ${N(i, cast.value)} ${N(i, cast.type)} ${cast.test} -> ${label.get(cast.to) ?? 'L?'}`);
+      i++;
+      continue;
+    }
+    if (constantAt(i) != null || o.op === 'Mov') {
+      pending = lab;
+      continue;
+    }
+    const kinds = OPERANDS[o.op];
+    const me = madeAt.get(i);
+    let s;
+    // Arguments of a call, with the nulls it ends with set apart.
+    const callArgs = (regs, callee) => {
+      let n = regs.length;
+      while (n > 0 && N(i, regs[n - 1]) === 'null') n--;
+      if (n < regs.length) trailing.push(`${callee}: ${regs.length - n} null${regs.length - n === 1 ? '' : 's'} last`);
+      return regs.slice(0, n).map((r) => N(i, r)).join(', ');
+    };
+    if (o.op === 'UnsafeCast' && castSource.has(i)) {
+      write(lab, `${me} = UnsafeCast ${N(i, castSource.get(i))}`);
+      continue;
+    }
+    if (/^Call[0-4]$/.test(o.op)) {
+      const args = callArgs(A.slice(2), fname(A[1]));
+      s = `${me} = call ${fname(A[1])}(${args})`;
+    } else if (o.op === 'CallN') {
+      const args = callArgs(o.extra, fname(A[1]));
+      s = `${me} = call ${fname(A[1])}(${args})`;
+    } else if (o.op === 'CallMethod' || o.op === 'CallThis') {
+      const recv = o.op === 'CallMethod' ? o.extra[0] : 0;
+      const m = protoNameOf(code, f.regs[recv], A[1]);
+      const args = callArgs(o.op === 'CallMethod' ? o.extra.slice(1) : o.extra, m);
+      s = `${me} = ${o.op === 'CallThis' ? 'this' : N(i, recv)}.${m}(${args})`;
+    } else if (o.op === 'CallClosure') {
+      s = `${me} = ${N(i, A[1])}(${o.extra.map((r) => N(i, r)).join(', ')})`;
+    } else if (o.op === 'MakeEnum') {
+      s = `${me} = MakeEnum ${T(f.regs[A[0]])}#${A[1]}(${(o.extra ?? []).map((r) => N(i, r)).join(', ')})`;
+    } else if (o.op === 'Switch') {
+      s = `switch ${N(i, A[0])} [${o.extra.map((x) => label.get(target(i, x))).join(' ')}] end ${label.get(target(i, A[1]))}`;
+    } else if (kinds != null) {
+      const parts = [];
+      let dst = null;
+      for (let k = 0; k < kinds.length; k++) {
+        const a = A[k];
+        switch (kinds[k]) {
+          case 'd': dst = a; break;
+          case 'r': parts.push(N(i, a)); break;
+          case 'u': parts.push(N(i, a)); dst = a; break;
+          // (An Int's operand indexes the table of ints, and an Int is a
+          // constant, folded above; here it is a field or a mode, as written.)
+          case 'i': parts.push(String(a)); break;
+          case 'f': parts.push(String(code.floats?.[a] ?? a)); break;
+          case 'b': parts.push(String(a)); break;
+          case 'B': parts.push(`bytes${a}`); break;
+          case 's': parts.push(str(a)); break;
+          case 'g': parts.push(G(a)); break;
+          case 'F': parts.push(fname(a)); break;
+          case 'j': parts.push(`-> ${label.get(target(i, a))}`); break;
+          case 't': parts.push(T(a)); break;
+          case 'k': parts.push(fieldNameOf(code, f.regs[A[k - 1]], a)); break;
+          case 'K': parts.push(`this.${fieldNameOf(code, f.regs[0], a)}`); break;
+          case 'p': parts.push(protoNameOf(code, f.regs[A[k - 1]], a)); break;
+          case 'c': parts.push(`#${a}`); break;
+          default: parts.push(String(a));
+        }
+      }
+      s = `${dst != null ? `${me} = ` : ''}${o.op}${parts.length ? ` ${parts.join(' ')}` : ''}`;
+    } else {
+      s = `${o.op} ${A.join(',')}${o.extra ? ` [${o.extra.join(',')}]` : ''}`;
+    }
+    write(lab, s);
+  }
+  if (pending) lines.push(pending.trimEnd());
+  return { lines, trailing, shape: h(lines.join('\n')) };
+}
+
+// The names a listing numbers in the order it makes them (listingOf): a value
+// `v12:Type`, a join `p3`, a label `L4` - never one inside a string, after a
+// dot (a method, a package) or after a colon (a type).
+const LISTED_NAME = /(?<![\w.$:])[vpL]\d+(?![\w$])/g;
+const LISTED_STRING = /"(?:[^"\\]|\\.)*"/g;
+const renameListed = (line, fn) => {
+  let out = '', at = 0;
+  for (const m of line.matchAll(LISTED_STRING)) {
+    out += line.slice(at, m.index).replace(LISTED_NAME, fn) + m[0];
+    at = m.index + m[0].length;
+  }
+  return out + line.slice(at).replace(LISTED_NAME, fn);
+};
+// What a line defines, in order: the labels it carries, then the value or the
+// join it makes.
+const listedDefs = (line) => {
+  const out = [];
+  let rest = line;
+  for (let m; (m = /^(L\d+):(?: |$)/.exec(rest));) { out.push(m[1]); rest = rest.slice(m[0].length); }
+  const d = /^([vp]\d+)(?::\S*)? = /.exec(rest);
+  if (d) out.push(d[1]);
+  return out;
+};
+// The longest common subsequence of two lists of lines, walked: `=` an
+// aligned pair, `-` a line of the first only, `+` one of the second only.
+function lcsWalk(x, y) {
+  const n = x.length, m = y.length;
+  // Lengths of the common subsequence of the suffixes, row by row.
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const steps = [];
+  let i = 0, j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && x[i] === y[j]) { steps.push(['=', i++, j++]); continue; }
+    if (j < m && (i >= n || L[i][j + 1] >= L[i + 1][j])) steps.push(['+', null, j++]);
+    else steps.push(['-', i++, null]);
+  }
+  return steps;
+}
+
+// What changed between two listings: the lines in one and not the other, in
+// the order they stand - an aligned diff, not a set difference - and in two
+// passes, since a listing numbers its values in the order they are made and
+// one op inserted at the top renames every value after it: an exact diff read
+// the whole tail as changed (BaseSkill.start on the preview build: 32 lines
+// out and 33 in, of which two changed). Pass 1 aligns the two by a longest
+// common subsequence with the numbers masked, and pairs the definitions of
+// each aligned pair of lines - its labels, the value or join it makes - into
+// one rename, old name -> new; a name that would pair two ways is left out.
+// Pass 2 writes the old listing through that rename - a name with no partner
+// keeps its own, unless a paired name took it on the new side, and then gets
+// one no line of the new listing can carry - and diffs it EXACTLY against the
+// new one: what is left is what differs by more than numbering, which value
+// a read takes included (`Add v2 v1` -> `Add v2 v2` stays a change). The
+// lines out are given as they were written. `{ same, removed, added, hunks,
+// renamed }`: `same` is the exact verdict on the two listings as they stand,
+// each hunk the lines out and in at one place, `renamed` the number of values
+// and joins renumbered.
+export function listingDiff(a, b) {
+  const x = a ?? [], y = b ?? [];
+  const n = x.length, m = y.length;
+  const same = n === m && x.every((l, i) => l === y[i]);
+  // A body past a few thousand ops (the generated id tables run to a hundred
+  // thousand) is compared as two lists of lines, in one hunk.
+  if (n * m > 2e7) {
+    const left = new Map();
+    for (const l of y) left.set(l, (left.get(l) ?? 0) + 1);
+    const out = x.filter((l) => { const k = left.get(l) ?? 0; if (k) left.set(l, k - 1); return !k; });
+    const inn = [...left].flatMap(([l, k]) => Array(k).fill(l));
+    return { same, removed: out.length, added: inn.length, hunks: out.length || inn.length ? [{ at: 0, out, in: inn }] : [], unaligned: true, renamed: null };
+  }
+  // Pass 1: the names each side defines, masked, and the lines aligned.
+  const defsX = new Set(x.flatMap(listedDefs)), defsY = new Set(y.flatMap(listedDefs));
+  const masked = (defs) => (l) => renameListed(l, (t) => (defs.has(t) ? `${t[0]}#` : t));
+  const toNew = new Map(), toOld = new Map();
+  const pair = (mp, k, v) => (mp.get(k) ?? mp.set(k, new Set()).get(k)).add(v);
+  for (const [op, i, j] of lcsWalk(x.map(masked(defsX)), y.map(masked(defsY)))) {
+    if (op !== '=') continue;
+    const p = listedDefs(x[i]), q = listedDefs(y[j]);
+    for (let k = 0; k < Math.min(p.length, q.length); k++) { pair(toNew, p[k], q[k]); pair(toOld, q[k], p[k]); }
+  }
+  const rename = new Map();
+  for (const [p, qs] of toNew) {
+    const [q] = qs;
+    if (qs.size === 1 && toOld.get(q).size === 1) rename.set(p, q);
+  }
+  const taken = new Set(rename.values());
+  const name = (t) => (rename.has(t) ? rename.get(t) : taken.has(t) ? `${t}'` : t);
+  // Pass 2: the old listing renamed, diffed line for line.
+  const rx = x.map((l) => renameListed(l, (t) => (defsX.has(t) ? name(t) : t)));
+  const hunks = [];
+  let cur = null, removed = 0, added = 0;
+  const flush = () => { if (cur) { hunks.push(cur); cur = null; } };
+  // (`at`: the old line a hunk stands at.)
+  let at = 0;
+  for (const [op, i, j] of lcsWalk(rx, y)) {
+    if (op === '=') { flush(); at++; continue; }
+    cur ??= { at, out: [], in: [] };
+    if (op === '+') { cur.in.push(y[j]); added++; } else { cur.out.push(x[i]); removed++; at++; }
+  }
+  flush();
+  const renamed = [...rename].filter(([p, q]) => p !== q && p[0] !== 'L').length;
+  return { same, removed, added, hunks, renamed };
+}
+
+// The calls a listing ends in nulls (bodyListing's `trailing`, "callee: N
+// null(s) last") on the record against now, callee by callee: [{ callee, was,
+// now }] for each whose counts moved - the distinct counts its calls end in,
+// none when every call passed every argument. Null when the record holds no
+// such list.
+function trailingMoves(was, now) {
+  if (!Array.isArray(was)) return null;
+  const counts = (xs) => {
+    const m = new Map();
+    for (const s of xs ?? []) {
+      const r = /^(.*): (\d+) nulls? last$/.exec(String(s));
+      if (r) (m.get(r[1]) ?? m.set(r[1], []).get(r[1])).push(Number(r[2]));
+    }
+    for (const v of m.values()) v.sort((p, q) => p - q);
+    return m;
+  };
+  const a = counts(was), b = counts(now);
+  const out = [];
+  for (const callee of [...new Set([...a.keys(), ...b.keys()])].sort()) {
+    const x = a.get(callee) ?? [], y = b.get(callee) ?? [];
+    if (x.join() !== y.join()) out.push({ callee, was: x, now: y });
+  }
+  return out;
+}
+
+// One clause per callee whose optional parameters moved under a listing that
+// did not: more nulls last is a parameter gained, fewer one lost.
+export function describeCallees(callees) {
+  const n = (xs) => (xs.length ? `${xs.join(' or ')} null${xs.length === 1 && xs[0] === 1 ? '' : 's'} last` : 'every argument passed');
+  return (callees ?? []).map((c) => `callee ${c.callee} ${Math.max(0, ...c.now) > Math.max(0, ...c.was) ? 'gained' : 'lost'} an optional parameter (called with ${n(c.now)} now, ${n(c.was)} on the accepted build)`).join('; ');
+}
+
 // Resolution is by suffix - `getStackFactor` matches `$HSkill.getStackFactor`,
 // a dollar in either being namespace punctuation, not identity - and a bare
 // method name routinely matches several classes (`reset` matches forty). What
@@ -955,13 +1728,32 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
     rec ??= storedByQualified.get(entry.qualified) ?? null;
     entry.rec = rec;
     if (!hasBodies) return null;
-    const b = bodyShape(code, findex);
+    const b1 = bodyShape(code, findex);
+    // The listing's shape too (bodyListing): a body whose version-1 shape
+    // moved and whose listing did not is the same program, compiled
+    // otherwise - RECOMPILED, not CHANGED - where the stored record holds a
+    // listing shape OF THIS LISTING VERSION to say so. One of another version
+    // was made by other rules and proves nothing either way. And the nulls its
+    // calls end in, which the listing leaves out of its lines (`trailing`),
+    // recorded beside it: the same listing calling a callee with another
+    // count of them is RECOMPILED with `callees` - a callee that gained or
+    // lost an optional parameter - and the report says so, in the warning
+    // colour, on its RECOMPILED line and in --reanchor: the caller's program
+    // is the same, and what the callee does with the parameter left null is
+    // the callee's to read. (Not CHANGED: between the September build and the
+    // preview, 10 of the 19 such citations differed in a logging call's arity
+    // alone.) A record that holds no trailing list says nothing of callees.
+    const listing = b1 ? bodyListing(code, findex) : null;
+    const b = b1 ? { ...b1, shape2: listing?.shape ?? null, trailing: listing ? [...new Set(listing.trailing)].sort() : null } : null;
     const thrown = throwOnly(code, findex);
     if (b) {
       entry.ops = b.ops;
       if (rec?.shape) {
-        entry.body = rec.shape === b.shape ? 'SAME' : 'CHANGED';
-        if (entry.body === 'CHANGED') entry.opsWas = rec.ops ?? null;
+        const listed = rec.shape2 && rec.listing === LISTING_VERSION;
+        entry.body = rec.shape === b.shape ? 'SAME' : listed && rec.shape2 === b.shape2 ? 'RECOMPILED' : 'CHANGED';
+        const callees = entry.body === 'RECOMPILED' ? trailingMoves(rec.trailing, b.trailing) : null;
+        if (callees?.length) entry.callees = callees;
+        if (entry.body !== 'SAME') entry.opsWas = rec.ops ?? null;
       } else {
         entry.body = 'UNHASHED';
         if (tableHasShapes) entry.unrecorded = true;
@@ -998,7 +1790,7 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
   };
   const record = (entry, pick, b) => {
     const out = { findex: pick.findex, qualified: pick.name };
-    if (b) { out.ops = b.ops; out.shape = b.shape; }
+    if (b) { out.ops = b.ops; out.shape = b.shape; if (b.shape2) { out.shape2 = b.shape2; out.listing = LISTING_VERSION; out.trailing = b.trailing ?? []; } }
     // A stub keeps the annotation it was first accepted with; a new one says
     // what the stored record knew of the body, for buildFingerprint to date.
     const rec = entry.rec;
@@ -1151,7 +1943,19 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
         if (predicted != null && predicted !== n) entry.predicted = predicted;
       } else {
         entry.state = 'MISSING';
-        entry.hint = { kind: 'anon', predicted, text: `${found.why} (${rec.ops} ops) - rewritten or gone` };
+        // Where to look: the closures the recorded owner creates now, with
+        // their length and their place in the source. One alone is very
+        // likely the one rewritten; several are listed, the one nearest the
+        // recorded place first, and none is picked - a person reads them.
+        const now = rec.owner ? ownerClosures(code, rec.owner, rec) : [];
+        const one = now.length === 1 ? now[0] : null;
+        entry.hint = {
+          kind: 'anon', predicted,
+          text: `${found.why} (${rec.ops} ops) - rewritten or gone`
+            + (now.length ? `; ${rec.owner} creates ${now.length === 1 ? 'one closure' : `${now.length} closures`} now: ${now.slice(0, 6).map((c) => `fn@${c.findex} (${c.ops} ops, ${c.ops - rec.ops >= 0 ? '+' : ''}${c.ops - rec.ops}${c.at ? `, ${c.at}` : ''})`).join(', ')}${now.length > 6 ? ', ...' : ''}`
+              + (one ? ' - very likely the one rewritten: read it, and cite it by that number if it is' : ' - read them; the sentence says which') : ''),
+          ...(now.length ? { closures: now } : {}), ...(one ? { successor: one.findex } : {}),
+        };
       }
     } else {
       // Never recorded: the number is all there is. `fn@` says closure, so
@@ -1270,7 +2074,32 @@ function closureIdentity(code, findex) {
   if (!b) return {};
   const sibs = closureSiblings(code, owner, b);
   const nth = sibs.indexOf(findex) + 1;
-  return nth ? { owner, nth, of: sibs.length } : {};
+  // And where it stands in the game's source, from the debug info: when the
+  // body is rewritten, this is what tells its successor among the owner's
+  // closures.
+  const at = debugPlace(code, code.byFindex.get(findex)).replace(/^ of /, '');
+  return nth ? { owner, nth, of: sibs.length, ...(at ? { at } : {}) } : {};
+}
+
+// Every closure a named function creates now, with its length and its place
+// in the source - the one nearest the place recorded for `rec` (same file,
+// nearest line) first, then the nearest in length to the recorded body.
+function ownerClosures(code, owner, rec = null) {
+  const byOwner = memo(code, 'closuresByOwner', () => {
+    const m = new Map();
+    for (const f of code.functions ?? []) {
+      if (code.fnNames?.has?.(f.findex)) continue;
+      const o = closureOwner(code, f.findex);
+      if (o) (m.get(o) ?? m.set(o, []).get(o)).push(f.findex);
+    }
+    return m;
+  });
+  const list = (byOwner.get(owner) ?? []).map((i) => ({ findex: i, ops: code.byFindex.get(i)?.ops.length ?? 0, at: debugPlace(code, code.byFindex.get(i)).replace(/^ of /, '') || null }));
+  const place = (s) => { const m = /^(.*):(\d+)$/.exec(String(s ?? '')); return m ? { file: m[1], line: Number(m[2]) } : null; };
+  const was = place(rec?.at);
+  const dist = (c) => { const p = place(c.at); return !was || !p || p.file !== was.file ? Infinity : Math.abs(p.line - was.line); };
+  const len = (c) => (Number.isInteger(rec?.ops) ? Math.abs(c.ops - rec.ops) : 0);
+  return list.sort((a, b) => dist(a) - dist(b) || len(a) - len(b) || a.findex - b.findex);
 }
 
 // Where a recorded closure is on this build: `hit`, or the `candidates` that
@@ -1630,6 +2459,9 @@ export function fingerprintGaps(stored, current, { report = null, code = null, r
   for (const k of ['core', 'numeric', 'hooks', 'talents', 'others', 'schema', 'code']) {
     if (!stored?.[k] && current?.[k]) gaps.push(k);
   }
+  // Rows hashed by an older recipe (HASH_VERSION): the next diff would have to
+  // re-hash them from rows this machine may not keep.
+  if ((stored?.hashVersion ?? 1) !== (current?.hashVersion ?? 1)) gaps.push('hashVersion');
   // The level files: never recorded, recorded unreadable and read now, or
   // recorded by another recipe than this code writes (sources.mjs
   // PREFAB_RECIPE) - not the same kind of record, so nothing to diff against.
@@ -1798,7 +2630,7 @@ export function planReanchor(code, roots, { known = null, only = null, deferred 
         // identity - and the edit says the table holds none of it: the number
         // is rewritten, the sentence is owed a re-read (unreadCitations), as
         // one on a CHANGED body is.
-        body: c.body ?? null, ...(c.unrecorded ? { unrecorded: true } : {}),
+        body: c.body ?? null, ...(c.unrecorded ? { unrecorded: true } : {}), ...(c.callees ? { callees: c.callees } : {}),
         ...(c.qualified && unread?.has(c.qualified) ? { takenUnread: { since: unread.get(c.qualified) ?? null } } : {}), printed: s.printed,
       });
     }
@@ -1853,41 +2685,103 @@ export function applyReanchor(plan) {
   return { written, skipped };
 }
 
+// Two typeStrs of one column, as a change: an enum or flags column case by
+// case, anything else as a type change. Null when they are the same.
+function typeChange(col, from, to) {
+  if (from === to) return null;
+  const eo = enumCases(from), en = enumCases(to);
+  if (eo && en && eo.kind === en.kind) {
+    const o = eo.cases, n = en.cases;
+    const keptOld = o.filter((x) => n.includes(x));
+    const keptNew = n.filter((x) => o.includes(x));
+    return {
+      col, from, to,
+      casesAdded: n.filter((x) => !o.includes(x)),
+      casesRemoved: o.filter((x) => !n.includes(x)),
+      reordered: keptOld.some((x, i) => keptNew[i] !== x),
+      // A case removed from the MIDDLE reorders nothing and still moves
+      // every later case one index down: the kept cases whose number
+      // changed. Rows store the number.
+      shifted: keptOld.filter((x) => o.indexOf(x) !== n.indexOf(x)),
+    };
+  }
+  return { col, from, to };
+}
+
 export function diffSchema(oldSchema, newSchema) {
   // A fingerprint recorded before schemas were tracked has nothing to diff
   // against; say so rather than reporting every column as new.
   if (!oldSchema) return { unknown: true, sheets: {}, customTypes: {} };
+  // What the stored record covers: every sheet from version 2 on (unless it
+  // was read again from a copy that holds only some, `complete: false`);
+  // before that, the sheets the bench reads. A sheet outside it is not new,
+  // it was never recorded - counted, and recorded by the next --accept.
+  const whole = (oldSchema.version ?? 1) >= 2 && oldSchema.complete !== false;
+  const covered = (name) => whole || SHEETS.includes(name.split('@')[0]) || name in (oldSchema.sheets ?? {});
   const sheets = {};
   const a = oldSchema.sheets ?? {}, b = newSchema.sheets ?? {};
+  // Attributes are compared where both sides recorded them (version 2): every
+  // key, where both recorded every key (`everyKey`), else the listed ones.
+  const attrsBoth = !!oldSchema.attrs && !!newSchema.attrs;
+  const aa = oldSchema.attrs ?? {}, ba = newSchema.attrs ?? {};
+  const every = !!oldSchema.everyKey && !!newSchema.everyKey;
+  const keysOf = (listed, x, y) => (every ? [...new Set([...listed, ...Object.keys(x), ...Object.keys(y)])] : listed);
+  let unrecorded = 0;
+  // WHAT THE STORED RECORD COULD NOT COMPARE (`uncompared`): the sheets it
+  // never held - those sources.mjs reads first (sourcesOfSchema, on this
+  // side's record), the merchant's line among them; the columns of the sheets
+  // it holds whose borrowed definition it could not read (a version-1 record
+  // read again from the kept rows: they hold no `types` sheet), or every
+  // borrowing column when it held no attributes at all; and data.cdb's
+  // top-level keys, when it held none. On the live update's default path -
+  // the October 2026 acceptance recorded version 1 - a new column on a
+  // merchant's line, a borrowed definition retyped, a new top-level key are
+  // each invisible but for this; the work list says so in one item.
+  const uncomparedSheets = [];
+  const borrowed = [];
+  // A removed column's type is on the old side only: kept with the removal
+  // (the one it borrowed, where the record holds that), so a reader of the
+  // diff can tell what kind of column left.
+  const typesOf = (name, cols) => Object.fromEntries(cols.map((c) => [c, aa[name]?.[c]?.type ?? a[name]?.[c] ?? null]));
   for (const name of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (!covered(name)) { unrecorded++; uncomparedSheets.push(name); continue; }
     const ac = a[name], bc = b[name];
     if (!ac) { sheets[name] = { newSheet: true, added: Object.keys(bc), removed: [], changed: [] }; continue; }
-    if (!bc) { sheets[name] = { goneSheet: true, added: [], removed: Object.keys(ac), changed: [] }; continue; }
+    if (!bc) { sheets[name] = { goneSheet: true, added: [], removed: Object.keys(ac), changed: [], removedTypes: typesOf(name, Object.keys(ac)) }; continue; }
     const added = Object.keys(bc).filter((c) => !(c in ac));
     const removed = Object.keys(ac).filter((c) => !(c in bc));
     const changed = [];
     for (const col of Object.keys(bc)) {
-      if (!(col in ac) || ac[col] === bc[col]) continue;
-      const eo = enumCases(ac[col]), en = enumCases(bc[col]);
-      if (eo && en && eo.kind === en.kind) {
-        const o = eo.cases, n = en.cases;
-        const keptOld = o.filter((x) => n.includes(x));
-        const keptNew = n.filter((x) => o.includes(x));
-        changed.push({
-          col, from: ac[col], to: bc[col],
-          casesAdded: n.filter((x) => !o.includes(x)),
-          casesRemoved: o.filter((x) => !n.includes(x)),
-          reordered: keptOld.some((x, i) => keptNew[i] !== x),
-          // A case removed from the MIDDLE reorders nothing and still moves
-          // every later case one index down: the kept cases whose number
-          // changed. Rows store the number.
-          shifted: keptOld.filter((x) => o.indexOf(x) !== n.indexOf(x)),
-        });
-      } else {
-        changed.push({ col, from: ac[col], to: bc[col] });
+      if (!(col in ac)) continue;
+      const t = typeChange(col, ac[col], bc[col]);
+      if (t) changed.push(t);
+      // A borrowed definition this side reads and the stored record could not.
+      const now = ba[name]?.[col];
+      if (now?.structRef && now.type != null && (!attrsBoth || (aa[name]?.[col]?.structRef && aa[name][col].type == null))) borrowed.push({ col: `${name}.${col}`, via: now.structRef });
+      if (!attrsBoth) continue;
+      const x = aa[name]?.[col] ?? {}, y = ba[name]?.[col] ?? {};
+      for (const k of keysOf([...COLUMN_ATTRS, 'type'], x, y)) {
+        if ((x[k] ?? null) === (y[k] ?? null)) continue;
+        // A borrowed type, compared like the column's own - where both sides
+        // could read it: a copy that keeps only the sheets the bench reads
+        // does not hold the sheet it is borrowed from (types@props).
+        if (k === 'type') {
+          if (x.type == null || y.type == null) continue;
+          changed.push({ ...typeChange(col, x.type, y.type), attr: 'type', via: y.structRef ?? x.structRef ?? null });
+          continue;
+        }
+        changed.push({ col, attr: k, from: x[k] ?? null, to: y[k] ?? null });
       }
     }
-    if (added.length || removed.length || changed.length) sheets[name] = { added, removed, changed };
+    // Where the sheet's rows live, and what kind of sheet it is.
+    const props = [];
+    if (attrsBoth) {
+      const px = oldSchema.props?.[name] ?? {}, py = newSchema.props?.[name] ?? {};
+      for (const k of keysOf(SHEET_PROPS, px, py)) if ((px[k] ?? null) !== (py[k] ?? null)) props.push({ key: k, from: px[k] ?? null, to: py[k] ?? null });
+    }
+    if (added.length || removed.length || changed.length || props.length) {
+      sheets[name] = { added, removed, changed, ...(props.length ? { props } : {}), ...(removed.length ? { removedTypes: typesOf(name, removed) } : {}) };
+    }
   }
   const customTypes = {};
   const ta = oldSchema.customTypes ?? {}, tb = newSchema.customTypes ?? {};
@@ -1899,7 +2793,26 @@ export function diffSchema(oldSchema, newSchema) {
       newType: !(name in ta), goneType: !(name in tb),
     };
   }
-  return { unknown: false, sheets, customTypes };
+  // data.cdb's own top level besides its sheets and custom types.
+  let root = null;
+  if (oldSchema.root && newSchema.root) {
+    const ra = oldSchema.root, rb = newSchema.root;
+    root = {
+      added: Object.keys(rb).filter((k) => !(k in ra)),
+      removed: Object.keys(ra).filter((k) => !(k in rb)),
+      changed: Object.keys(rb).filter((k) => k in ra && ra[k] !== rb[k]),
+    };
+  }
+  const first = sourcesOfSchema(newSchema);
+  const rank = (n) => (first.has(n.split('@')[0]) ? 0 : 1);
+  uncomparedSheets.sort((p, q) => rank(p) - rank(q) || (p < q ? -1 : p > q ? 1 : 0));
+  return {
+    unknown: false, sheets, customTypes, root,
+    // What the stored record could not speak for: sheets it never held, and
+    // column attributes when it held none.
+    unrecorded, attrsUnknown: !attrsBoth,
+    uncompared: { sheets: uncomparedSheets, borrowed, root: !oldSchema.root && !!newSchema.root },
+  };
 }
 
 // Classes that arrived, left, or changed their method set, in the packages
@@ -2040,10 +2953,20 @@ export function diffFingerprints(oldFp, newFp) {
       if (d.added.length || d.removed.length || d.changed.length) talents[unit] = d;
     }
   }
-  // Sheets nobody reads, changed anyway.
+  // Sheets nobody reads, changed anyway - and, from the same two lists, the
+  // top-level sheets that arrived or left (a sheet the bench reads is in
+  // `sheets` above; every other one is in `others` on both sides, so a sheet
+  // on one side only is new or gone, whatever the schema record holds).
   const others = oldFp.others && newFp.others
     ? Object.keys(newFp.others).filter((s) => s in oldFp.others && oldFp.others[s] !== newFp.others[s])
     : null;
+  const known = (fp) => new Set([...Object.keys(fp.others ?? {}), ...Object.keys(fp.sheets ?? {})]);
+  const othersAdded = oldFp.others && newFp.others ? Object.keys(newFp.others).filter((s) => !known(oldFp).has(s)) : [];
+  const othersRemoved = oldFp.others && newFp.others ? Object.keys(oldFp.others).filter((s) => !known(newFp).has(s)) : [];
+  // The data loader's column types (columnTypesOf), when both sides read them.
+  const ct = oldFp.columnTypes && newFp.columnTypes
+    ? { unknown: false, now: newFp.columnTypes, added: newFp.columnTypes.filter((x) => !oldFp.columnTypes.includes(x)), removed: oldFp.columnTypes.filter((x) => !newFp.columnTypes.includes(x)) }
+    : { unknown: true, now: newFp.columnTypes ?? null, added: [], removed: [] };
   // The level files can move with data.cdb and hlboot.dat both untouched, so
   // "the same build" needs them too when both sides recorded them.
   const prefabs = diffPrefabs(oldFp.prefabs ?? null, newFp.prefabs ?? null);
@@ -2062,8 +2985,13 @@ export function diffFingerprints(oldFp, newFp) {
     talentsUnknown: !(oldFp.talents && newFp.talents),
     othersChanged: others ?? [],
     othersUnknown: others === null,
+    othersAdded,
+    othersRemoved,
+    columnTypes: ct,
     schema: diffSchema(oldFp.schema ?? null, newFp.schema ?? { sheets: {}, customTypes: {} }),
     code: diffCode(oldFp.code ?? null, newFp.code ?? null),
+    // The level cap on each side, where the fingerprint recorded one.
+    levelCap: { was: oldFp.levelCap ?? null, now: newFp.levelCap ?? null },
   };
 }
 
@@ -2113,9 +3041,104 @@ function codeOnly(src) {
     .replace(/(^|[^:'"\`])\/\/.*$/gm, '$1')).join('\n');
 }
 
+// The string, template and regular-expression literals of JavaScript source:
+// where the readers name what they look for in a script's TEXT. A regex is
+// told from a division by what stands before the slash. Read from the source
+// as written, its comments skipped here - in step with the literals, so a
+// `//` inside a regex or a string is neither a comment nor the end of one
+// (codeOnly's line rule cut damage.mjs's comment-stripping regex at its
+// `\//`, the regex then ran on into the next line, and the evalCost reader's
+// own pattern there was read as code). A quoted string or a regex ends at the
+// end of its line: neither can hold a raw newline.
+export function literalsOf(text) {
+  const out = [];
+  const s = String(text ?? '');
+  let last = '';
+  for (let i = 0; i < s.length;) {
+    const c = s[i];
+    // A comment is prose, and `//` or `/*` never opens a regex.
+    if (c === '/' && s[i + 1] === '/') { const e = s.indexOf('\n', i); i = e < 0 ? s.length : e; continue; }
+    if (c === '/' && s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); i = e < 0 ? s.length : e + 2; continue; }
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      // (A backslash before the newline continues the line.)
+      while (j < s.length && s[j] !== c && s[j] !== '\n') j += s[j] === '\\' ? 2 : 1;
+      out.push(s.slice(i + 1, j)); i = j + 1; last = c; continue;
+    }
+    // A template's text, without what its ${...} computes: that part is code.
+    if (c === '`') {
+      let j = i + 1, text = '';
+      while (j < s.length && s[j] !== '`') {
+        if (s[j] === '\\') { text += s.slice(j, j + 2); j += 2; continue; }
+        if (s[j] === '$' && s[j + 1] === '{') {
+          let depth = 1;
+          j += 2;
+          while (j < s.length && depth) { if (s[j] === '{') depth++; else if (s[j] === '}') depth--; j++; }
+          text += ' ';
+          continue;
+        }
+        text += s[j++];
+      }
+      out.push(text); i = j + 1; last = c; continue;
+    }
+    if (c === '/' && (last === '' || /[(,=:[!&|?{};+\-*%<>~^]/.test(last) || /\b(return|typeof|case)$/.test(s.slice(Math.max(0, i - 8), i).trimEnd()))) {
+      let j = i + 1, inClass = false;
+      while (j < s.length && s[j] !== '\n' && (s[j] !== '/' || inClass)) {
+        if (s[j] === '\\' && s[j + 1] !== '\n') j++;
+        else if (s[j] === '[') inClass = true;
+        else if (s[j] === ']') inClass = false;
+        j++;
+      }
+      out.push(s.slice(i + 1, j)); i = j + 1; last = '/'; continue;
+    }
+    if (!/\s/.test(c)) last = c;
+    i++;
+  }
+  return out;
+}
+
 // Rows whose id reads like a developer's scratch entry. They ship in data.cdb
 // like everything else and, unflagged, become candidates the optimiser offers.
 export const DEV_ROW = /^test$|(^|_)test(r|_delete)?$|_Test$|^TODO_|^infusion_test/i;
+
+// The names a list's entries go by, when every entry on both sides has one:
+// the first of these columns an entry holds, as `column=value`. Where a name
+// repeats on either side, the entries that share it go by one more column -
+// the first that tells them apart on both sides, a yes/no column first (a
+// mode, as `heroic` is: the game keeps a unit's stat line for a mode when its
+// `heroic` is unset or that mode's, then keys it by attribute - damage.mjs
+// mergedStats), then a word, each in name order - written
+// `column=value,column=value` (`none` where it is unset). Never a number: a
+// number is what a patch moves (a loot line's level band, an affix's value),
+// and pairing on it reads a moved value as a line out and a line in. Null
+// when an entry has no name, or nothing tells repeated ones apart - the list
+// is then walked by position.
+const IDENTITY_COLS = ['id', 'ref', 'skill', 'item', 'lootTable', 'attribute'];
+function identities(xs, ys) {
+  if (!xs.length && !ys.length) return null;
+  const idOf = (e) => {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) return null;
+    const k = IDENTITY_COLS.find((c) => typeof e[c] === 'string' || typeof e[c] === 'number');
+    return k ? `${k}=${e[k]}` : null;
+  };
+  const ix = xs.map(idOf), iy = ys.map(idOf);
+  if ([...ix, ...iy].some((k) => k == null)) return null;
+  const repeated = (ks) => ks.filter((k, i) => ks.indexOf(k) !== i);
+  const dup = new Set([...repeated(ix), ...repeated(iy)]);
+  if (!dup.size) return { ix, iy };
+  const shared = [...xs.filter((_, i) => dup.has(ix[i])), ...ys.filter((_, i) => dup.has(iy[i]))];
+  const kinds = (c) => new Set(shared.map((e) => e[c]).filter((v) => v != null).map((v) => typeof v));
+  const rank = (c) => (kinds(c).has('boolean') ? 0 : 1);
+  const cols = [...new Set(shared.flatMap((e) => Object.keys(e)))]
+    .filter((c) => !IDENTITY_COLS.includes(c) && kinds(c).size === 1 && (kinds(c).has('boolean') || kinds(c).has('string')))
+    .sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0));
+  for (const c of cols) {
+    const by = (ks, es) => ks.map((k, i) => (dup.has(k) ? `${k},${c}=${es[i][c] ?? 'none'}` : k));
+    const jx = by(ix, xs), jy = by(iy, ys);
+    if (!repeated(jx).length && !repeated(jy).length) return { ix: jx, iy: jy };
+  }
+  return null;
+}
 
 // What changed INSIDE a row, as JSON paths with the old and the new value -
 // the difference between "rarity Epic changed" and "props.iLevelBonus 30 ->
@@ -2128,16 +3151,38 @@ export function rowPaths(oldRow, newRow, { cap = 6 } = {}) {
   let more = 0;
   const brief = (v) => {
     if (v === undefined) return undefined;
-    const s = typeof v === 'string' ? v : JSON.stringify(v);
+    // One line: a unit's script is a value too, and its newlines broke the
+    // report's one-item-per-line listing.
+    const s = (typeof v === 'string' ? v : JSON.stringify(v)).replace(/\s+/g, ' ');
     return s.length > 60 ? `${s.slice(0, 57)}...` : s;
   };
   const isObj = (v) => v !== null && typeof v === 'object';
   const names = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
+  // An absent list and an empty one are the same row (see HASH_VERSION).
+  const none = (v) => v === undefined || (Array.isArray(v) && v.length === 0);
   const walk = (x, y, path) => {
-    if (JSON.stringify(x) === JSON.stringify(y)) return;
+    if (JSON.stringify(x) === JSON.stringify(y) || (none(x) && none(y))) return;
     if (names(x) && names(y)) {
       const gained = y.filter((n) => !x.includes(n)), lost = x.filter((n) => !y.includes(n));
       if (gained.length || lost.length) { push({ path, gained, lost }); return; }
+    }
+    // A list whose entries each name what they are - a loot line its item or
+    // table, a stat line its attribute - is paired by that name, not by
+    // position: a table that dropped its first line read as every line after
+    // it changing into the next one.
+    const keyed = Array.isArray(x) && Array.isArray(y) ? identities(x, y) : null;
+    if (keyed) {
+      const { ix, iy } = keyed;
+      for (let i = 0; i < x.length; i++) {
+        const j = iy.indexOf(ix[i]);
+        walk(x[i], j < 0 ? undefined : y[j], `${path}[${ix[i]}]`);
+      }
+      for (let j = 0; j < y.length; j++) if (!ix.includes(iy[j])) walk(undefined, y[j], `${path}[${iy[j]}]`);
+      // The same entries in another order are a change too: a list's order
+      // can be what the game reads.
+      const kept = ix.filter((k) => iy.includes(k)), keptNew = iy.filter((k) => ix.includes(k));
+      if (kept.some((k, i) => keptNew[i] !== k)) push({ path: `${path} (order)`, from: brief(kept.join(' ')), to: brief(keptNew.join(' ')) });
+      return;
     }
     if (isObj(x) && isObj(y) && Array.isArray(x) === Array.isArray(y)) {
       const keys = Array.isArray(x)
@@ -2179,21 +3224,84 @@ export function scriptDiff(oldScript, newScript) {
   };
 }
 
+// A script as the game's script engine reads it: its tokens, with comments
+// and the space between tokens left out (a string keeps its spaces). Two
+// texts with the same tokens are one program - their hashes differ, and the
+// preview build had nine such scripts: an indent, a comment, a blank line.
+export function scriptTokens(text) {
+  const s = String(text ?? ''), out = [];
+  for (let i = 0; i < s.length;) {
+    const c = s[i];
+    if (c === '/' && s[i + 1] === '/') { while (i < s.length && s[i] !== '\n') i++; continue; }
+    if (c === '/' && s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); i = e < 0 ? s.length : e + 2; continue; }
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < s.length && s[j] !== c) j += s[j] === '\\' ? 2 : 1;
+      out.push(s.slice(i, j + 1)); i = j + 1; continue;
+    }
+    if (/\s/.test(c)) { i++; continue; }
+    if (/[A-Za-z0-9_$]/.test(c)) { let j = i; while (j < s.length && /[A-Za-z0-9_$]/.test(s[j])) j++; out.push(s.slice(i, j)); i = j; continue; }
+    out.push(c); i++;
+  }
+  return out;
+}
+
 // One row, old against new, every path - what `bench update --row` prints.
 // Null when either side has no such row. The paths come from the decode the
 // second hash uses, and that hash leaves a skill's script out (it has a hash
 // and a work item of its own) - so for a skill the script is compared here as
 // well, as one more entry: a row printed in full that left it out said
 // "nothing changed" of the 47 skill rows the October 2026 patch changed in
-// their script alone (counted against a July copy of the data).
+// their script alone (counted against a July copy of the data). Any other
+// row's script (a unit's) is in the decode as a value, and is compared the
+// same way instead: line by line, not as one line cut short.
 export function rowDiff(oldCdb, cdb, sheet, id) {
   let o, n;
   try { o = oldCdb.byId(sheet).get(id); n = cdb.byId(sheet).get(id); } catch { return null; }
   if (!o || !n) return null;
-  const paths = rowPaths(coreOf(oldCdb, sheet, o), coreOf(cdb, sheet, n), { cap: Infinity });
-  const script = sheet === 'skill' ? scriptDiff(o.script, n.script) : null;
+  const scripted = sheet === 'skill' || typeof o.script === 'string' || typeof n.script === 'string';
+  const paths = rowPaths(coreOf(oldCdb, sheet, o), coreOf(cdb, sheet, n), { cap: Infinity }).filter((p) => sheet === 'skill' || !scripted || p.path !== 'script');
+  const script = scripted ? scriptDiff(o.script, n.script) : null;
   if (script) paths.push({ path: 'script', script });
   return paths;
+}
+
+// One row as it stands on one side, for a row the other side does not have
+// (`bench update --row` of an added or a removed row): every path with its
+// value, by the decode the second hash uses - texts and visuals out, enums by
+// name, a list of named entries by those names - and the row's script in full
+// after it, a unit's as a skill's: as a value it broke the one-path-per-line
+// listing at its first newline and was cut mid-statement. A value is one
+// line. Null when the side has no such row.
+export function rowListing(cdb, sheet, id) {
+  let r;
+  try { r = cdb.byId(sheet).get(id); } catch { return null; }
+  if (!r) return null;
+  const lines = [];
+  const value = (v) => { const s = (typeof v === 'string' ? v : JSON.stringify(v)).replace(/\s+/g, ' '); return s.length > 160 ? `${s.slice(0, 157)}...` : s; };
+  const flat = (v, path) => {
+    // The script is listed whole, below.
+    if (path === 'script' && typeof v === 'string') return;
+    if (Array.isArray(v)) {
+      if (!v.length) return;
+      if (v.every((x) => typeof x === 'string')) { lines.push(`${path} ${v.join(' ')}`); return; }
+      const keyed = identities(v, v);
+      v.forEach((x, i) => flat(x, `${path}[${keyed ? keyed.ix[i] : i}]`));
+      return;
+    }
+    if (v && typeof v === 'object') {
+      for (const k of Object.keys(v)) flat(v[k], path ? `${path}.${k}` : k);
+      return;
+    }
+    lines.push(`${path} ${value(v)}`);
+  };
+  flat(coreOf(cdb, sheet, r), '');
+  if (typeof r.script === 'string' && r.script.trim()) {
+    const text = r.script.split(/\r?\n/).filter((l) => l.trim());
+    lines.push(`script, ${text.length} line${text.length === 1 ? '' : 's'}${hooksOf(r.script).length ? `, hooks ${hooksOf(r.script).join(' ')}` : ''}:`);
+    for (const l of text) lines.push(`  ${l}`);
+  }
+  return lines;
 }
 
 const describeScript = (s) => `script ${s.state}`
@@ -2263,23 +3371,52 @@ function skillReach(cdb) {
   const TOKEN = /[A-Za-z_][A-Za-z0-9_]*/g;
   const tipCols = (cdb.sheets?.get?.('skill@texts@refs')?.columns ?? [])
     .filter((c) => String(c.typeStr) === '6:skill').map((c) => c.name);
-  // Every skill id and unit id a row mentions outside its texts, and (`tips`)
+  // Every skill id a row mentions outside its texts; the units it summons, by
+  // the target reader's own rule (summonsOf: a step's summon.unit, a unit a
+  // summon call of its script is handed - the preview build's Spark Golem
+  // is summoned from a script alone) - a script that names `Unit.X` to test
+  // a target's kind summons nothing, and a skill's `specialHit.unit` is a
+  // bonus against that unit, not one it brings; any other row that names a
+  // unit (an item that hands out a pet) is taken at its word; and (`tips`)
   // the skills its tooltip refers to.
+  //
+  // A STATUS TYPE IS NOT A SKILL OF THE SAME NAME. Six ids are both on the
+  // preview build (Stun, Powerless, Slow, Root, Silence, Bleed), and a row
+  // names the status type by them: a column the schema types as a reference
+  // to the statusType sheet (a status's `types`, an affix's target), and in a
+  // script `StatusType.X` or the argument of a status-type test -
+  // `dmg.isStatusType(Bleed)`, which damage.mjs reads as the status type. Read
+  // as the skill, Bloodletting's guard and every Bleed-typed status placed the
+  // Bleed row - damage scaled first on the hit target's MaxHealth - on a
+  // player's kit.
+  const statusTypeCols = new Set();
+  for (const [name, s] of cdb.sheets ?? []) for (const c of s.columns ?? []) if (String(c.typeStr) === '6:statusType') statusTypeCols.add(`${name}.${c.name}`);
+  const statusTypeToken = (text, at) => /StatusType\.\s*$/.test(text.slice(Math.max(0, at - 12), at)) || /StatusType\w*\s*\(\s*$/.test(text.slice(Math.max(0, at - 40), at));
   const refsCache = new Map();
-  const refsOf = (row) => {
+  const refsOf = (row, sheet = null) => {
     if (refsCache.has(row)) return refsCache.get(row);
     const sk = new Set(), un = new Set(), tips = new Set();
-    const walk = (v, k) => {
+    const isSkill = !!row?.id && skills.get(row.id) === row;
+    // `at`: the schema's sheet for the object that holds key `k` (null where
+    // the schema has none).
+    const walk = (v, k, at) => {
       if (typeof v === 'string') {
-        if (k === 'script') { for (const m of v.matchAll(TOKEN)) if (skills.has(m[0])) sk.add(m[0]); return; }
-        if (skills.has(v)) sk.add(v);
-        if (k === 'unit' && units.has(v)) un.add(v);
+        if (k === 'script') {
+          for (const m of v.matchAll(TOKEN)) if (skills.has(m[0]) && !statusTypeToken(v, m.index)) sk.add(m[0]);
+          return;
+        }
+        if (skills.has(v) && !(at && statusTypeCols.has(`${at}.${k}`))) sk.add(v);
+        if (k === 'unit' && !isSkill && units.has(v)) un.add(v);
         return;
       }
-      if (Array.isArray(v)) { for (const x of v) walk(x, k); return; }
-      if (v && typeof v === 'object') for (const kk of Object.keys(v)) { if (kk !== 'texts') walk(v[kk], kk); }
+      if (Array.isArray(v)) { for (const x of v) walk(x, k, at); return; }
+      if (v && typeof v === 'object') {
+        const sub = !k ? at : at && cdb.sheets?.has?.(`${at}@${k}`) ? `${at}@${k}` : null;
+        for (const kk of Object.keys(v)) { if (kk !== 'texts') walk(v[kk], kk, sub); }
+      }
     };
-    walk(row, '');
+    walk(row, '', sheet ?? (isSkill ? 'skill' : row?.id && units.get(row.id) === row ? 'unit' : null));
+    for (const u of summonsOf(row)) if (units.has(u)) un.add(u);
     for (const c of tipCols) { const t = row?.texts?.refs?.[c]; if (typeof t === 'string' && skills.has(t)) tips.add(t); }
     const out = { sk, un, tips };
     refsCache.set(row, out);
@@ -2288,7 +3425,9 @@ function skillReach(cdb) {
   const parentsOf = (u) => (Array.isArray(u?.inherit) ? u.inherit : u?.inherit ? [u.inherit] : [])
     .map((p) => (typeof p === 'string' ? p : p?.ref)).filter((p) => typeof p === 'string');
   const isClass = (u) => (u?.talentTrees ?? []).length > 0;
-  const closure = (roots) => {
+  // `unitsOut`, when given, collects every unit the closure reaches through a
+  // skill: unit id -> the skill that names it.
+  const closure = (roots, unitsOut = null) => {
     // skill id -> { root: 'item X', via: parent skill | null }
     const seen = new Map();
     const queue = [];
@@ -2303,6 +3442,7 @@ function skillReach(cdb) {
         for (const u of un) {
           if (unitsSeen.has(u)) continue;
           unitsSeen.add(u);
+          unitsOut?.set(u, id);
           // What a summoned unit casts belongs to the summoner.
           for (const s of refsOf(units.get(u)).sk) visit(s, seen.get(id).root, `${id} > unit ${u}`);
         }
@@ -2339,14 +3479,21 @@ function skillReach(cdb) {
   }
   const skillRef = (sheet) => [...(cdb.sheets ?? [])].some(([name, s]) => (
     name.split('@')[0] === sheet && (s.columns ?? []).some((c) => String(c.typeStr) === '6:skill')));
+  // A unit a kit row names itself - an item that hands out a pet - is the
+  // kit's summon as much as one a kit skill summons.
+  const kitUnitsDirect = new Map();
   for (const [name, s] of cdb.sheets ?? []) {
     if (name.includes('@') || name === 'skill' || name === 'unit' || !skillRef(name)) continue;
     const into = name === 'item' || name === 'itemType' ? kitRoots : otherRoots;
     for (const row of s.lines ?? []) {
-      const { sk, un } = refsOf(row);
+      const { sk, un } = refsOf(row, name);
       const root = `${name} ${row.id ?? '?'}`;
       if (sk.size) into.push({ ids: [...sk], root });
-      for (const u of un) if (units.has(u)) into.push({ ids: [...refsOf(units.get(u)).sk], root: `${root} > unit ${u}` });
+      for (const u of un) {
+        if (!units.has(u)) continue;
+        into.push({ ids: [...refsOf(units.get(u)).sk], root: `${root} > unit ${u}` });
+        if (into === kitRoots && !kitUnitsDirect.has(u)) kitUnitsDirect.set(u, root);
+      }
     }
   }
   try {
@@ -2359,7 +3506,8 @@ function skillReach(cdb) {
     const name = u.texts?.name ? ` ("${u.texts.name}")` : '';
     foeRoots.push({ ids: [...refsOf(u).sk], root: `unit ${u.id}${name}` });
   }
-  const kit = closure(kitRoots), other = closure(otherRoots), foe = closure(foeRoots);
+  const kitUnits = new Map();
+  const kit = closure(kitRoots, kitUnits), other = closure(otherRoots), foe = closure(foeRoots);
   const chain = (seen, id) => {
     const { root, via } = seen.get(id);
     const hops = [];
@@ -2388,6 +3536,28 @@ function skillReach(cdb) {
   };
   return {
     isClass: (id) => isClass(units.get(id)),
+    // A class, or a unit a class inherits from (BaseHero): the player's own
+    // rows - base stats every character is built on (model.mjs baseStats
+    // walks this chain).
+    onClassChain: (id) => classChain.has(id),
+    // A unit something a player owns summons: the chain to it, or null.
+    kitSummon(id) {
+      if (classChain.has(id)) return null;
+      const by = kitUnits.get(id);
+      if (by && kit.has(by)) return `${chain(kit, by)} > ${by} > unit ${id}`;
+      return kitUnitsDirect.has(id) ? `${kitUnitsDirect.get(id)} > unit ${id}` : null;
+    },
+    // Every unit a unit inherits from, nearest first.
+    ancestors(id) {
+      const out = [], stack = parentsOf(units.get(id)).reverse();
+      while (stack.length) {
+        const cur = stack.pop();
+        if (out.includes(cur) || cur === id || !units.has(cur)) continue;
+        out.push(cur);
+        stack.push(...parentsOf(units.get(cur)).reverse());
+      }
+      return out;
+    },
     // { side: 'kit' | 'other' | 'foe' | 'none', host } - and for 'none', the
     // skill rows that name it (`namedBy`), which may be none either.
     place(id) {
@@ -2448,6 +3618,397 @@ function itemKinds(cdb) {
   };
 }
 
+// WHAT THE MODEL READS OFF A PRICED TARGET, by the bench's own target reader
+// (damage.mjs buildCombat: armourIntent, foe, normalLevelSpan) - not by a
+// list of the columns it is thought to read, which left out a target's
+// Resilience, its type and the census an archetype's immunity is read from.
+// Per mode, the Normal rows and the Heroic rows: each school's reduction
+// intent (S), its levelMultiplier and flat value, the Resilience term,
+// isCCImmune and whether a stun is refused; and the level Normal stands it
+// at. Left out on purpose: the sentences that say why, the census counts
+// (every new heir moves them) and the pools, priced at a striker's level (a
+// new level cap moves them, and has an item of its own). `census` says the
+// immunity was read off the heirs, for the wording only.
+const READING_MODES = [['normal', false], ['heroic', true]];
+function readingOf(combat, id) {
+  const out = { census: false };
+  for (const [mode, heroic] of READING_MODES) {
+    const i = combat.armourIntent(id, heroic);
+    const r = {
+      physS: i.physS, magS: i.magS, physLevelMultiplier: i.physLevelMultiplier ?? null, magLevelMultiplier: i.magLevelMultiplier ?? null,
+      physFlat: i.physFlat ?? 0, magFlat: i.magFlat ?? 0,
+    };
+    try {
+      const f = combat.foe(heroic ? `${id}@heroic` : id, 1);
+      r.resilience = f.resilience;
+      r.ccImmune = f.ccImmune;
+      r.stunImmune = f.stunImmune;
+      // Whether the immunity is a census of the heirs: the reader's field
+      // when it gives one (`censusOf`), else its sentence - and moves()
+      // reads the rows' own census besides, so a sentence reworded names no
+      // fewer heirs.
+      if (f.censusOf != null ? !!f.censusOf : /^assumed from its heirs/.test(f.ccImmuneWhy ?? '')) out.census = true;
+    } catch (e) {
+      // Refused by the reader: why, in a word - its field when it gives one
+      // (`refused`), else read off its sentence (which lists every shortcut
+      // and moves with them).
+      const m = String(e?.message ?? e);
+      r.refused = typeof e?.refused === 'string' ? e.refused
+        : /^unknown target/.test(m) ? 'no armour intent' : /flat armour value/.test(m) ? 'a flat armour value' : /has no \w+ case/.test(m) ? 'no such difficulty' : 'refused';
+    }
+    out[mode] = r;
+  }
+  out.levelSpan = combat.normalLevelSpan(id);
+  return out;
+}
+// The delta field a unit joining the reader's heroic bosses moves on
+// (moves(), below): no field of a reading.
+const HEROIC_JOINED = 'heroicBoss';
+const READING_LABEL = {
+  physS: 'Armor reduction', magS: 'MagicArmor reduction', physLevelMultiplier: 'Armor levelMultiplier',
+  magLevelMultiplier: 'MagicArmor levelMultiplier', physFlat: 'flat Armor', magFlat: 'flat MagicArmor',
+  resilience: 'Resilience', ccImmune: 'crowd-control immune', stunImmune: 'refuses a stun', refused: 'refused by the reader',
+};
+// What moved between two readings, each field once (a field that moved alike
+// in both modes is said once): [{ field, mode, from, to, text }].
+function readingDelta(a, b) {
+  const out = [];
+  const fmt = (k, v) => (v == null ? 'none' : /S$/.test(k) ? `${Math.round((v / (1 + v)) * 1000) / 10}%` : typeof v === 'object' ? JSON.stringify(v) : String(v));
+  const per = new Map();
+  for (const [mode] of READING_MODES) {
+    for (const k of new Set([...Object.keys(a?.[mode] ?? {}), ...Object.keys(b?.[mode] ?? {})])) {
+      const x = a?.[mode]?.[k] ?? null, y = b?.[mode]?.[k] ?? null;
+      if (JSON.stringify(x) === JSON.stringify(y)) continue;
+      (per.get(k) ?? per.set(k, {}).get(k))[mode] = [x, y];
+    }
+  }
+  for (const [k, m] of per) {
+    const alike = m.normal && m.heroic && JSON.stringify(m.normal) === JSON.stringify(m.heroic);
+    for (const [mode, [x, y]] of Object.entries(m)) {
+      if (alike && mode === 'heroic') continue;
+      out.push({ field: k, mode: alike ? null : mode, from: x, to: y,
+        text: `${READING_LABEL[k] ?? k}${alike ? '' : mode === 'heroic' ? ' (Heroic rows)' : ' (Normal rows)'} ${fmt(k, x)} -> ${fmt(k, y)}` });
+    }
+  }
+  if (JSON.stringify(a?.levelSpan ?? null) !== JSON.stringify(b?.levelSpan ?? null)) {
+    const span = (s) => (s == null ? 'the striker\'s level' : s.lo === s.hi ? `level ${s.lo}` : `level ${s.lo}-${s.hi}`);
+    out.push({ field: 'levelSpan', mode: null, from: a?.levelSpan ?? null, to: b?.levelSpan ?? null, text: `the level Normal stands it at, ${span(a?.levelSpan)} -> ${span(b?.levelSpan)}` });
+  }
+  return out;
+}
+
+// WHAT THE READER ABOVE TAKES OFF A UNIT'S ROW: the stat lines readingOf
+// compares (each school's armour intent - Armor, MagicArmor - and
+// Resilience), the flags its immunity is read from (damage.mjs
+// CC_IMMUNE_FLAGS, noStunMask, invulnerableMask; rowCensus reads the same
+// five), and its type, level and heroic table. A path of these that moved
+// while no priced target's reading did, and no unit joined the reader's
+// heroic bosses, is one the reader read on both sides - the heroic table's
+// effect is that membership, which moves() compares on its own.
+const READING_STATS = ['Armor', 'MagicArmor', 'Resilience'];
+const READER_FLAGS = ['Elite', 'Boss', 'Miniboss', 'NoStun', 'Invulnerable'];
+const READER_PATHS = /^(type|lvl|maxLvl|props\.heroicLootTable)$/;
+// Copies of what damage.mjs reads, so the suite holds them to it: each flag
+// flipped and each stat line moved on a priced target of the install must
+// move what the reader reads off it - a flag it stopped reading would leave a
+// flip of it a note that no reading moved.
+export const TARGET_READER_STATS = READING_STATS, TARGET_READER_FLAGS = READER_FLAGS;
+
+// WHAT THE GAME READS OFF A UNIT A HIT LANDS ON IS MORE THAN THAT: the
+// DamageTakenModifier attribute (ent.Unit.computeDamage, through
+// getDamageTakenRatio), the flat reductions an affinity names
+// (ent.GameObject.getAffinityDamageReduction reads `affinity.reductions` off
+// the target - MagicReduction; the reader takes them as 0), a dodge
+// (getDodgeChance) and a block (getBlockDamageReduction), a flag such as
+// NoHit, a shield, and whatever a skill or a script of the target does to a
+// hit. So a priced target's moved path the reader does not read is a
+// re-measure unless it is KNOWN not to touch a hit on it: texts and visuals
+// (rowPaths never lists them), or a stat line of an attribute the model
+// states is no input of one - the target's health pool (Vitality, the stat
+// its health is built from, MaxHealth and HealthRegen: the bench prices a
+// hit and a stated health, never a time to kill), what it aggroes and how
+// much threat it takes, and how it moves (and every attribute the data
+// flags MoveSpeed). On the September 2026 build ent.Unit.computeDamage and
+// ent.GameObject.getAffinityDamageReduction read none of them, and the rest
+// of the client read them elsewhere: Vitality by its index nowhere, the aggro
+// ones in ent.Foe's targeting, the speeds in getBaseMoveSpeed. But a hit can
+// take the target's HEALTH all the same: a Damage row whose first scaling
+// entry is MaxHealth takes every entry off the hit target's sheet
+// ($HSkill.getStepEffectVal; damage.mjs amountOf), and MaxHealth is built
+// from Vitality (attribute.scaling) - so the health pool is held inert only
+// while no such row is one a player deals (targetInert, `dealtBy`).
+const TARGET_INERT = [
+  [['Vitality', 'MaxHealth', 'HealthRegen'], 'its health pool, which the bench does not price (a hit and a stated health, never a time to kill)'],
+  [['AggroRange', 'AggroReleaseRange', 'AggroFacingRange', 'AggroFacingRangeAmplitude', 'AggroFacingSpacingCooldown', 'AggroHeight', 'Threat', 'AggroFactor'], 'whom it aggroes and the threat it takes'],
+  [['MoveSpeedFactor', 'GlideGravityFactor'], 'how it moves'],
+];
+export const TARGET_INERT_ATTRIBUTES = TARGET_INERT.flatMap(([ids]) => ids);
+// The two functions of the client that resolve a hit on the unit it lands
+// on, by name (their numbers move every build), and the accessors a unit's
+// attribute is read through, by its index into the attribute sheet
+// (ent.GameObject.atbVal indexes `attribute.all`).
+const HIT_FUNCTIONS = ['ent.Unit.computeDamage', 'ent.GameObject.getAffinityDamageReduction'];
+const ATTRIBUTE_ACCESSOR = /^ent\.(GameObject|Unit)\.(atb\w*|get\w*Atb\w*)$/;
+// Which attributes the bytecode's HIT_FUNCTIONS - and every function either
+// calls - read off a unit by a constant index: Map attribute -> the
+// functions that read it. Null when neither function is in the build (a
+// rename: nothing can be held to them).
+export function hitReads(code, attributeIds = []) {
+  if (!code?.fnNames || !code.byFindex) return null;
+  const roots = [...code.fnNames].filter(([, n]) => HIT_FUNCTIONS.includes(n));
+  if (!roots.length) return null;
+  const reads = new Map(), seen = new Set();
+  const scan = (findex, depth) => {
+    if (seen.has(findex)) return;
+    seen.add(findex);
+    const f = code.byFindex.get(findex);
+    const name = code.fnNames.get(findex) ?? `fn@${findex}`;
+    const ints = new Map();
+    for (const o of f?.ops ?? []) {
+      if (o.op === 'Int') { ints.set(o.args[0], code.ints?.[o.args[1]]); continue; }
+      const callee = /^Call[0-4]$/.test(o.op) || o.op === 'CallN' ? o.args[1] : o.op === 'StaticClosure' ? o.args[1] : null;
+      if (callee != null && ATTRIBUTE_ACCESSOR.test(code.fnNames.get(callee) ?? '')) {
+        const at = (o.op === 'CallN' ? o.extra : o.args.slice(2))?.[1];
+        const v = ints.get(at);
+        if (typeof v === 'number') {
+          const id = attributeIds[v] ?? `attribute #${v}`;
+          (reads.get(id) ?? reads.set(id, new Set()).get(id)).add(name);
+        }
+      } else if (callee != null && depth === 0) scan(callee, 1);
+      if (o.args?.[0] != null && !/^(J|Set|Ret|NullCheck)/.test(o.op)) ints.delete(o.args[0]);
+    }
+  };
+  for (const [findex] of roots) scan(findex, 0);
+  return { found: roots.map(([, n]) => n), reads };
+}
+// The attributes known inert on this build, each with why: the stated ones
+// and the data's MoveSpeed, less any the build reads - an attribute an
+// affinity names as a resistance or a reduction (the reduction reads it off
+// the target); one a Damage row a player deals takes off the hit target -
+// scaled first on MaxHealth, every scaling entry and what each is built from
+// (attribute.scaling) - where `dealtBy(skillId)` says who deals a row (the
+// chain to a player's kit, or null; left out, every such row counts); and,
+// with the bytecode in hand, one a HIT_FUNCTION reads. `held` says what the
+// claims were held to: the bytecode only when an attribute read was
+// recognised in the hit functions at all (an accessor renamed would read as
+// "none of them"). `gate` says the health pool was held to the rows.
+// `vetoedBy`: the stated attribute -> what reads it.
+export function targetInert(cdb, code = undefined, { dealtBy = undefined } = {}) {
+  const inert = new Map();
+  for (const [ids, why] of TARGET_INERT) for (const a of ids) inert.set(a, why);
+  let ids = [];
+  try { ids = cdb.lines('attribute').map((a) => a.id); } catch { /* no attribute sheet: no index to read */ }
+  try {
+    const bit = cdb.enumValues('attribute', 'flags').indexOf('MoveSpeed');
+    if (bit >= 0) for (const a of cdb.lines('attribute')) if ((a.flags ?? 0) & (1 << bit)) inert.set(a.id, 'how it moves (the data flags it MoveSpeed)');
+  } catch { /* no flags column */ }
+  const read = new Map();
+  try {
+    for (const af of cdb.lines('affinity')) for (const col of ['resistances', 'reductions']) for (const e of af[col] ?? []) if (e?.atb) read.set(e.atb, `affinity ${af.id}.${col}`);
+  } catch { /* no affinity sheet */ }
+  const builtFrom = new Map();
+  try { for (const a of cdb.lines('attribute')) builtFrom.set(a.id, (a.scaling ?? []).map((s) => s?.attribute).filter(Boolean)); } catch { /* no attribute sheet */ }
+  const withSources = (atbs) => {
+    const out = new Set(), stack = [...atbs];
+    while (stack.length) { const a = stack.pop(); if (out.has(a)) continue; out.add(a); stack.push(...(builtFrom.get(a) ?? [])); }
+    return out;
+  };
+  let targetSourced = 0;
+  try {
+    const kinds = cdb.enumValues('skill@steps@effects', 'effect');
+    for (const s of cdb.lines('skill')) {
+      const effs = (s.steps ?? []).flatMap((st) => st?.effects ?? []).filter((e) => kinds[e?.effect] === 'Damage' && e.scaling?.[0]?.atb === 'MaxHealth');
+      if (!effs.length) continue;
+      targetSourced++;
+      const by = dealtBy ? dealtBy(s.id) : 'who deals it is not told here';
+      if (!by) continue;
+      for (const a of withSources(effs.flatMap((e) => e.scaling.map((x) => x?.atb).filter(Boolean)))) {
+        if (!read.has(a)) read.set(a, `${s.id}, a Damage row scaled first on MaxHealth, whose hit takes ${a} off the target's sheet ($HSkill.getStepEffectVal${a === 'MaxHealth' ? '' : `; MaxHealth is built from it, attribute.scaling`}) - dealt by a player: ${by}`);
+      }
+    }
+  } catch { /* no skill sheet, or no effect kinds to tell a Damage row by */ }
+  const hit = code ? hitReads(code, ids) : null;
+  for (const [a, fns] of hit?.reads ?? []) read.set(a, [...fns].join(', '));
+  const vetoed = [], vetoedBy = new Map();
+  for (const [a, by] of read) if (inert.delete(a)) { vetoed.push(`${a} (read by ${by})`); vetoedBy.set(a, by); }
+  const held = code === undefined ? null
+    : !code ? 'not held to this build\'s hit functions: its bytecode could not be read'
+      : !hit ? `not held to this build's hit functions: neither ${HIT_FUNCTIONS.join(' nor ')} is in its bytecode`
+        : !hit.reads.size ? `not held to this build's hit functions: ${hit.found.join(' and ')} ${hit.found.length === 1 ? 'is' : 'are'} in its bytecode, but no read of an attribute was recognised in ${hit.found.length === 1 ? 'it' : 'them'} (an accessor named otherwise reads as none)`
+          : `held to this build's bytecode: ${hit.found.join(' and ')} read none of them`;
+  const gate = [...withSources(['MaxHealth'])].some((a) => inert.has(a))
+    ? `no Damage row a player deals is scaled first on MaxHealth${targetSourced ? ` (${targetSourced} such row${targetSourced === 1 ? ' is' : 's are'} dealt by no player)` : ''}, the one shape whose hit takes the target's health ($HSkill.getStepEffectVal)`
+    : null;
+  return { inert, held, vetoed, vetoedBy, gate, healthPool: withSources(['MaxHealth']) };
+}
+
+// The same census read off the rows, for when a side's reader cannot be
+// built: an archetype - a unit with no lvl that others inherit and nothing
+// summons (damage.mjs isArchetypeBase) - is crowd-control immune when more
+// than half its heirs carry Elite, Boss or Miniboss through their merged
+// flags, and refuses a stun when more than half carry NoStun or Invulnerable,
+// are of type Critter (the type that refuses every status) or are immune.
+// Null for a unit that is no archetype on these rows.
+//
+// WHAT A ROW SUMMONS - one rule, the target reader's (damage.mjs, who summons
+// whom): a step's `summon.unit`, and a unit a summon call of the script API
+// is handed in the row's script - requestSummonFoe and spawnFoe on a skill,
+// summonFoe on a unit (script.SkillScript, script.UnitScript). A script that
+// names `Unit.X` for anything else - `hit.target.kind == Unit.X` - summons
+// nothing. skillReach places a player's summons by it, and the census below
+// leaves out what something summons by it.
+const SUMMON_CALL = /\b(?:requestSummonFoe|summonFoe|spawnFoe)\s*\(\s*Unit\.([A-Za-z_]\w*)/g;
+function summonsOf(row) {
+  const out = new Set();
+  for (const st of row?.steps ?? []) if (typeof st?.props?.summon?.unit === 'string') out.add(st.props.summon.unit);
+  for (const m of String(row?.script ?? '').matchAll(SUMMON_CALL)) out.add(m[1]);
+  return out;
+}
+// Who is built directly on whom (an inherit that is text only left out), and
+// every unit built on a unit - inheriting it, or what inherits it - and the
+// rows that summon one (summonsOf): on one cdb's rows.
+const unitParents = (x) => (x?.inherit ?? []).filter((i) => i && !i.textOnly && i.ref).map((i) => i.ref);
+function unitKids(c) {
+  return memo(c, 'unitKids', () => {
+    const m = new Map();
+    let units = null;
+    try { units = c.byId('unit'); } catch { return m; }
+    for (const x of units.values()) for (const p of unitParents(x)) (m.get(p) ?? m.set(p, []).get(p)).push(x.id);
+    return m;
+  });
+}
+function heirsOf(c, id) {
+  const kids = unitKids(c), out = new Set();
+  const walk = (x) => { for (const k of kids.get(x) ?? []) if (!out.has(k)) { out.add(k); walk(k); } };
+  walk(id);
+  return [...out];
+}
+function summonersOf(c, id) {
+  return memo(c, 'summoners', () => {
+    const m = new Map();
+    const note = (u, by) => (m.get(u) ?? m.set(u, []).get(u)).push(by);
+    try { for (const k of c.lines('skill')) for (const u of summonsOf(k)) note(u, `skill ${k.id}`); } catch { /* no skill sheet: nothing summons by a skill */ }
+    try { for (const x of c.lines('unit')) for (const u of summonsOf(x)) note(u, `unit ${x.id}`); } catch { /* no unit sheet */ }
+    return m;
+  }).get(id) ?? [];
+}
+function rowCensus(c, id) {
+  let units;
+  try { units = c.byId('unit'); } catch { return null; }
+  const row = units.get(id);
+  if (!row || row.lvl != null) return null;
+  const parents = unitParents;
+  if (!unitKids(c).has(id)) return null;
+  if (summonersOf(c, id).length) return null;
+  let names = [];
+  try { names = c.enumValues('unit', 'flags'); } catch { /* no flags column: no heir is flagged */ }
+  const bit = (n) => (names.includes(n) ? 1 << names.indexOf(n) : 0);
+  const flagsOf = (x, seen = new Set()) => {
+    const r = units.get(x);
+    if (!r || seen.has(x)) return 0;
+    seen.add(x);
+    let b = r.flags ?? 0;
+    for (const p of parents(r)) b |= flagsOf(p, seen);
+    return b;
+  };
+  const typeOf = (x, seen = new Set()) => {
+    const r = units.get(x);
+    if (!r || seen.has(x)) return null;
+    if (r.type != null) return r.type;
+    seen.add(x);
+    for (const p of parents(r)) { const t = typeOf(p, seen); if (t != null) return t; }
+    return null;
+  };
+  const immune = bit('Elite') | bit('Boss') | bit('Miniboss');
+  const refuse = immune | bit('NoStun') | bit('Invulnerable');
+  const list = heirsOf(c, id);
+  const flagged = list.filter((x) => flagsOf(x) & immune).length;
+  const refusing = list.filter((x) => (flagsOf(x) & refuse) || typeOf(x) === 'Critter').length;
+  return { heirs: list, ccImmune: flagged * 2 > list.length, stunImmune: refusing * 2 > list.length };
+}
+
+// THE SHEETS sources.mjs READS, from the schema - never a list: a top-level
+// sheet whose rows live in the level files (`props.dataFiles`: the search
+// reads every such row as a typed row of its sheet - merchants, chests,
+// spawners, dungeons), or one any of whose columns - its own, a nested
+// sheet's (`sheet@col`), or a definition one borrows (structRef), followed
+// the way sources.mjs walkRefs follows them - is a reference to an item or
+// a loot table. Map: sheet -> where items come from in it. Read off the
+// schema record (schemaOf), so the same rule names them on either side of a
+// diff: `sourcesOfSchema(fp.schema)` for a fingerprint's.
+export function sourcesSheets(cdb) {
+  return sourcesOfSchema(schemaOf(cdb));
+}
+export function sourcesOfSchema(schema) {
+  const out = new Map();
+  const refs = (name, seen) => {
+    if (seen.has(name)) return false;
+    seen.add(name);
+    for (const [col, typeStr] of Object.entries(schema?.sheets?.[name] ?? {})) {
+      const a = schema?.attrs?.[name]?.[col];
+      // A borrowed definition's type, as the record holds it (null: unread).
+      if (a?.structRef && a.type == null) continue;
+      const t = String(a?.structRef ? a.type : typeStr);
+      if (/^6:(item|lootTable)$/.test(t)) return true;
+      if ((t === '8' || t === '17') && refs(a?.structRef ?? `${name}@${col}`, seen)) return true;
+    }
+    return false;
+  };
+  for (const name of Object.keys(schema?.sheets ?? {})) {
+    if (name.includes('@')) continue;
+    const why = [schema?.props?.[name]?.dataFiles ? 'its rows in the level files' : '', refs(name, new Set()) ? 'its item and loot-table references' : ''].filter(Boolean);
+    if (why.length) out.set(name, why.join(', and '));
+  }
+  return out;
+}
+
+// WHAT THE STORED SCHEMA RECORD COULD NOT COMPARE (diffSchema's
+// `uncompared`), said once: the sheets it never held, sources.mjs's first
+// and the merchant's line named; the definitions the read columns borrow
+// that it could not read, with the columns; data.cdb's top-level keys - and
+// the remedy. `{ text, accessors }`, or null when it compared everything:
+// `accessors` are the live path's own evidence, the generated accessor
+// classes of the bytecode (`_Data.$<Sheet>_Impl_`, the sheet's name with its
+// first letter capitalised and each @ an underscore) whose method set moved
+// since the accepted build, for sheets the record could not compare - a
+// column was likely added or removed there.
+export function uncomparedSchema(diff, cdb) {
+  const u = diff?.schema?.uncompared;
+  if (!u || !(u.sheets?.length || u.borrowed?.length || u.root)) return null;
+  const listed = (xs, n = 6) => `${xs.slice(0, n).join(', ')}${xs.length > n ? `, and ${xs.length - n} more` : ''}`;
+  const fromSources = sourcesSheets(cdb);
+  const top = (s) => s.split('@')[0];
+  const srcTops = [...new Set(u.sheets.map(top))].filter((t) => fromSources.has(t));
+  const read = srcTops.map((t) => {
+    const lines = u.sheets.filter((s) => top(s) === t && /@shop$/.test(s));
+    return lines.length ? `${t}, with the merchant's line ${lines.join(', ')}` : t;
+  });
+  // The borrowed definitions, by the sheet that defines them.
+  const defs = new Map();
+  for (const { col, via } of u.borrowed ?? []) {
+    const at = String(via).lastIndexOf('@');
+    const sheet = String(via).slice(0, at), def = String(via).slice(at + 1);
+    const m = defs.get(sheet) ?? defs.set(sheet, new Map()).get(sheet);
+    (m.get(def) ?? m.set(def, []).get(def)).push(col);
+  }
+  const defsText = [...defs].map(([sheet, m]) => `${sheet} (${[...m].map(([d, cols]) => `${d} for ${listed(cols, 2)}`).join('; ')})`).join(' and ');
+  const parts = [
+    u.sheets.length ? `the columns and attributes of ${u.sheets.length} sheet${u.sheets.length === 1 ? '' : 's'}${read.length ? ` - among them those sources.mjs reads (${read.join(', ')})` : ''}` : '',
+    u.borrowed?.length ? `the definitions ${u.borrowed.length} read column${u.borrowed.length === 1 ? '' : 's'} borrow from ${defsText}` : '',
+    diff.schema.attrsUnknown ? 'the attributes of every column of the sheets it holds (opt, kind, a borrowed type...)' : '',
+    u.root ? 'data.cdb\'s top-level keys' : '',
+  ].filter(Boolean);
+  const joined = parts.length > 1 ? `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}` : parts[0];
+  const accessorOf = new Map(u.sheets.map((s) => [`_Data.$${s[0].toUpperCase()}${s.slice(1).replace(/@/g, '_')}_Impl_`, s]));
+  const accessors = (diff.code?.changed ?? []).filter((c) => !c.cited && accessorOf.has(c.cls))
+    .map((c) => ({ sheet: accessorOf.get(c.cls), cls: c.cls, from: c.from, to: c.to }))
+    .sort((p, q) => u.sheets.indexOf(p.sheet) - u.sheets.indexOf(q.sheet));
+  return {
+    text: `could not compare ${joined}: a new or changed column there is invisible in this report - run \`bench update --against <a kept install of the build before this one>\`; an --accept records the whole schema from then on`,
+    accessors,
+  };
+}
+
 // The work list: every change, mapped to what it invalidates and how it gets
 // re-validated. This is the honest half of the pipeline - the part that says
 // which numbers cannot be trusted until a human logs in.
@@ -2459,7 +4020,7 @@ function itemKinds(cdb) {
 //   oldCdb   the old rows, when there are any - then a changed row says WHAT
 //            changed in it, and a flag flip is no longer sent to a SHEET
 //            check that cannot see a flag
-export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null } = {}) {
+export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null, bytecode = undefined } = {}) {
   const items = [];
   const src = srcDir ? sourceText(srcDir, { lib: false }) : null;
   const stated = roots ? sourceText(roots) : src;
@@ -2467,13 +4028,49 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // "Named" means QUOTED in executed code - 'Area' in a comment, or inside
   // summonOwner, is not a reader knowing the case. "Read" means the column's
   // name occurs in executed code as a property or a quoted key; it errs
-  // towards read, which errs towards model work. A hook is known when its
-  // name occurs in executed code at all.
+  // towards read, which errs towards model work. A hook is known when a
+  // reader names it where readers look for things in a script's text: in a
+  // string or a regular expression of executed code (`/function\s+(onHit|
+  // ...)/`, 'onInflictDamage'). A property of the bench's own objects that
+  // happens to share the name is not that (`b.trigger` is a buff's), and a
+  // name that is a plain word counts only as a pattern names a function - the
+  // whole string, or between `\s+`, `(`, `|`, `)` and the like - never as a
+  // word of a sentence the bench prints or of a tag: the preview build's new
+  // script function `trigger` passed as known on "no trigger rate can be
+  // derived" and on 'per-conduit-trigger'. The literals are read off each
+  // file as written (literalsOf skips the comments itself), not off `code`.
   const named = (word) => !!src && new RegExp(`['"\`]${escapeRe(word)}['"\`]`).test(code);
   const columnRead = (col) => !!src && new RegExp(`[.'"\`]${escapeRe(col)}(?![A-Za-z0-9_])`).test(code);
-  const hookKnown = (name) => !!src && new RegExp(`(^|[^A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`).test(code);
+  let literals = null;
+  const hookKnown = (name) => {
+    if (!src) return false;
+    literals ??= src.filter((f) => !f.prose).flatMap(({ text }) => literalsOf(text));
+    const re = new RegExp(`(^|[^A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`, 'g');
+    const plain = /^[a-z]+$/.test(name);
+    for (const lit of literals) {
+      if (lit === name) return true;
+      re.lastIndex = 0;
+      for (let m; (m = re.exec(lit));) {
+        if (!plain) return true;
+        const after = lit[m.index + m[0].length] ?? '';
+        if (/^[(|+*?\\]$/.test(m[1]) && /^[(|)\\*?+[]$/.test(after)) return true;
+      }
+    }
+    return false;
+  };
   const reach = skillReach(cdb);
   const kindOfItem = itemKinds(cdb);
+  // The level a piece is worn from, by the catalog's rule (catalog.mjs
+  // minLevel): the row's own level, else - for anything under Gear - its
+  // type's props.defaultMinLevel, which the game writes in at load.
+  const wearLevel = (row) => {
+    if (row?.level != null) return row.level;
+    let types = null;
+    try { types = cdb.byId('itemType'); } catch { return null; }
+    const chain = [];
+    for (let cur = types.get(row?.type), n = 0; cur && n < 32; cur = cur.inherit ? types.get(cur.inherit) : null, n++) chain.push(cur.id);
+    return chain.includes('Gear') ? (types.get(row.type)?.props?.defaultMinLevel ?? null) : null;
+  };
   const place = (id) => reach?.place(id) ?? { side: 'kit', host: null };
   // A row no class, item, unit or other sheet reaches. "Named by no data row"
   // is said only when that is what was found; a row some other skill row
@@ -2497,18 +4094,21 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     return ` - declares new hook${fresh.length > 1 ? 's' : ''} ${fresh.join(', ')}`
       + (unknown.length ? ` (never named in src/: ${unknown.join(', ')} - the readers cannot see what it does)` : '');
   };
-  // The old row beside the new one, decoded the way the second hash is.
+  // The old row beside the new one, decoded the way the second hash is. Null
+  // when either row is not in hand; an EMPTY list when both are and nothing a
+  // number depends on differs - the two answers used to be one, so a row
+  // whose hash moved for nothing was told "--against names which" with the
+  // old rows loaded.
   const oldRows = (sheet) => { try { return oldCdb?.byId?.(sheet) ?? null; } catch { return null; } };
   const newRows = (sheet) => { try { return cdb.byId(sheet); } catch { return null; } };
-  const pathsOf = (sheet, id) => {
+  const pathsOf = (sheet, id, cap = 6) => {
     const o = oldRows(sheet)?.get(id), n = newRows(sheet)?.get(id);
     if (!o || !n) return null;
-    const p = rowPaths(coreOf(oldCdb, sheet, o), coreOf(cdb, sheet, n));
-    return p.length ? p : null;
+    return rowPaths(coreOf(oldCdb, sheet, o), coreOf(cdb, sheet, n), { cap });
   };
   const withPaths = (item, sheet, id) => {
     const p = pathsOf(sheet, id);
-    if (p) { item.paths = p; item.why = `${describePaths(p)} - ${item.why}`; }
+    if (p?.length) { item.paths = p; item.why = `${describePaths(p)} - ${item.why}`; }
     return item;
   };
 
@@ -2519,7 +4119,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   // hash cannot say, and then nothing is claimed.
   const skillDiff = diff.sheets?.skill ?? {};
   const skillRowChanged = new Set(skillDiff.coreKnown
-    ? (skillDiff.changed ?? []).filter((id) => !(skillDiff.cosmeticOnly ?? []).includes(id)) : []);
+    ? (skillDiff.changed ?? []).filter((id) => !(skillDiff.cosmeticOnly ?? []).includes(id) && pathsOf('skill', id)?.length !== 0) : []);
   const folded = new Set();
   const skillItem = (kind, id, needs, why, { script = false } = {}) => {
     const at = place(id);
@@ -2539,6 +4139,15 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   };
 
   for (const id of diff.scripts.changed) {
+    // With the old text in hand: one that differs in its layout or its
+    // comments alone is the same program, and a note.
+    const was = oldRows('skill')?.get(id)?.script, now = newRows('skill')?.get(id)?.script;
+    if (typeof was === 'string' && typeof now === 'string' && scriptTokens(was).join(' ') === scriptTokens(now).join(' ')) {
+      // The row's own item, when it moved besides, is still the row's.
+      if (!skillRowChanged.has(id)) folded.add(id);
+      items.push({ kind: 'script-changed', id, needs: 'none', why: 'the text changed in its layout or its comments only - the same program, token for token' });
+      continue;
+    }
     skillItem('script-changed', id, 'in-game',
       (host) => `the script the readers execute changed - re-run the readers, then a dummy session on ${host ?? 'whatever grants it'} to confirm the new reading`,
       { script: true });
@@ -2596,7 +4205,294 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
   const addedClusters = clusters(diff);
   const clusterOf = (id) => addedClusters.find((g) => Object.values(g.sheets).some((ids) => ids.includes(id)))?.token ?? null;
   const unitName = (id) => { const n = newRows('unit')?.get(id)?.texts?.name; return n ? ` ("${n}")` : ''; };
-  // The routing one row earns, beyond what its sheet says.
+  // THE UNITS THE MODEL PRICES AGAINST. A target's mitigation is read off its
+  // row through its inherit chain (damage.mjs armourIntent, mergedStats,
+  // mergedFlags), so a target is: a unit src/ quotes by id in executed code
+  // (the named shortcuts - Dummy, W_Base and the rest), or a heroic boss -
+  // a unit with a heroic loot table (unit.props.heroicLootTable) whose Heroic
+  // the level files do not hold shut (sources.mjs heroicOf, the gate the
+  // `heroic` target is chosen behind) - and every unit one of those inherits
+  // from. Every other unit - foes, and the training and ally dummies too - is
+  // one the bench prices only when someone names it with --target, and then
+  // off the row as it stands (role `unpriced`).
+  let targetsMemo = null;
+  const targets = () => {
+    if (targetsMemo) return targetsMemo;
+    const direct = new Map(), base = new Map();
+    const quoted = new Set(src ? [...code.matchAll(/['"`]([A-Za-z_][A-Za-z0-9_]*)['"`]/g)].map((m) => m[1]) : []);
+    let heroicOf = null;
+    try { heroicOf = buildSources(cdb).heroicOf; } catch { /* no level files: every authored Heroic counts */ }
+    for (const u of newRows('unit')?.values() ?? []) {
+      if (reach?.onClassChain(u.id)) continue;
+      if (quoted.has(u.id)) direct.set(u.id, 'a target the model prices (src/ names it)');
+      else if (u.props?.heroicLootTable) {
+        let st = null;
+        try { st = heroicOf?.(u.id) ?? null; } catch { st = null; }
+        if (st?.known && st.open === false) continue;
+        direct.set(u.id, 'a heroic boss (a heroic loot table, and a Heroic the level files do not hold shut) - a target the model prices in Heroic');
+      }
+    }
+    for (const t of direct.keys()) for (const a of reach?.ancestors(t) ?? []) (base.get(a) ?? base.set(a, []).get(a)).push(t);
+    return (targetsMemo = { direct, base });
+  };
+  const targetOf = (id) => {
+    const t = targets();
+    if (t.direct.has(id)) return t.direct.get(id);
+    const heirs = t.base.get(id);
+    return heirs ? `inherited by ${heirs.length === 1 ? 'the target' : `${heirs.length} targets the model prices, among them`} ${heirs.slice(0, 3).join(', ')}` : null;
+  };
+  // WHAT A UNIT ROW'S CHANGE MOVES, read by the bench's own target reader on
+  // both sides of the diff (readingOf): the priced targets - those above, the
+  // units the reader's own shortcuts point at, its heroic bosses on either
+  // side - whose reading moved, and which changed row CARRIES each of them:
+  // the target's own row, else the nearest changed row it inherits from (one
+  // item for every target built on that row, not one per target), else an
+  // item of the target's own - an archetype whose census of heirs flipped
+  // (one item on the archetype, never one per heir), or a reading that moved
+  // with no row under it changed. The old side is the old rows laid over this
+  // install's other sheets (the kept rows are the sheets the bench reads).
+  // `byReader` false: a side's reader could not be built (`why`, which the
+  // target-reader-failed item and each target's item say), and only the
+  // census is read, off the rows (rowCensus); the paths that moved decide the
+  // rest. Null without old rows: nothing can be compared.
+  const unitDiff = diff.sheets?.unit ?? null;
+  const cosmeticUnits = new Set(unitDiff?.cosmeticOnly ?? []);
+  const unitMoved = new Set([...(unitDiff?.changed ?? []), ...(unitDiff?.added ?? [])].filter((x) => !cosmeticUnits.has(x)));
+  const unitGone = new Set(unitDiff?.removed ?? []);
+  let movesMemo;
+  const moves = () => {
+    if (movesMemo !== undefined) return movesMemo;
+    movesMemo = null;
+    if (!reach || !oldCdb?.raw?.sheets || !cdb?.raw?.sheets) return null;
+    const nowUnits = newRows('unit'), wasUnits = oldRows('unit');
+    if (!nowUnits || !wasUnits) return null;
+    // `why` says on which side the reader could not be built, and what it
+    // threw: the work list says it (target-reader-failed) and every target
+    // routed without it says so.
+    // `failedOn` says which, for what to do about it: 'new' (this build's
+    // rows - the reader must learn them), 'old-laid' (the old rows, laid over
+    // sheets of this install they may not fit - an --against install brings
+    // its own), 'old' (the old build's own rows).
+    let was = null, now = null, why = null, failedOn = null;
+    const first = (e) => String(e?.message ?? e).split('\n')[0];
+    const over = new Set(oldCdb.raw.sheets.map((s) => s.name));
+    const laid = cdb.raw.sheets.some((s) => !over.has(s.name));
+    try {
+      const wasCdb = new Cdb({
+        ...cdb.raw, sheets: [...cdb.raw.sheets.filter((s) => !over.has(s.name)), ...oldCdb.raw.sheets],
+        customTypes: oldCdb.raw.customTypes ?? cdb.raw.customTypes ?? [],
+      }, { ...(cdb.meta ?? {}), cdbSha: oldCdb.meta?.cdbSha ? `${oldCdb.meta.cdbSha}+${cdb.meta?.cdbSha ?? ''}` : null });
+      was = buildCombat(wasCdb, buildContext(wasCdb), {});
+    } catch (e) { why = `on the old rows${laid ? ' (laid over this install\'s other sheets)' : ''}: ${first(e)}`; failedOn = laid ? 'old-laid' : 'old'; }
+    if (!why) {
+      try { now = buildCombat(cdb, buildContext(cdb), {}); } catch (e) { why = `on this build's rows: ${first(e)}`; failedOn = 'new'; }
+    }
+    if (why) was = now = null;
+    const ids = new Set(targets().direct.keys());
+    for (const c of [was, now]) {
+      if (!c) continue;
+      for (const t of Object.values(c.namedTargets ?? {})) if (t?.unit) ids.add(t.unit);
+      for (const b of c.heroicBosses ?? []) ids.add(b);
+    }
+    // WHETHER IT IS A HEROIC BOSS is the reader's too, and no reading says
+    // it: readingOf reads both modes of every unit, heroic boss or not, so a
+    // unit that gains a heroic loot table - or whose Heroic opens in the data
+    // heroicOf reads - reads the same on both sides and was a note, while the
+    // model prices it in Heroic for the first time. Compared on its own: a
+    // unit that joined is a moved target (HEROIC_JOINED); one that left is
+    // said on its note (`left`).
+    const moved = new Map(), census = new Set(), left = new Set();
+    const bossesWas = new Set(was?.heroicBosses ?? []), bossesNow = new Set(now?.heroicBosses ?? []);
+    for (const id of ids) {
+      if (!nowUnits.has(id)) continue;
+      if (!wasUnits.has(id)) { moved.set(id, [{ field: 'new', mode: null, from: null, to: null, text: 'a target the model prices from this build on' }]); continue; }
+      if (was && now) {
+        const a = readingOf(was, id), b = readingOf(now, id);
+        const d = readingDelta(a, b);
+        if (bossesNow.has(id) && !bossesWas.has(id)) d.push({ field: HEROIC_JOINED, mode: 'heroic', from: false, to: true, text: 'a heroic boss from this build on - the model prices it in Heroic for the first time' });
+        else if (bossesWas.has(id) && !bossesNow.has(id)) left.add(id);
+        if (d.length) moved.set(id, d);
+        if (a.census || b.census || rowCensus(oldCdb, id) || rowCensus(cdb, id)) census.add(id);
+      } else {
+        const a = rowCensus(oldCdb, id), b = rowCensus(cdb, id);
+        if (!a || !b) continue;
+        census.add(id);
+        const d = ['ccImmune', 'stunImmune'].filter((k) => a[k] !== b[k]).map((k) => ({ field: k, mode: null, from: a[k], to: b[k], text: `${READING_LABEL[k]} ${a[k]} -> ${b[k]}` }));
+        if (d.length) moved.set(id, d);
+      }
+    }
+    // WHO CARRIES EACH MOVED TARGET: its own changed row; else the nearest
+    // changed row it inherits from whose change is what moved it - read again
+    // with that row's old self put back, the target reads as it did (where
+    // no reader can be built for that, the fields that moved are stat lines
+    // that row's own changed paths hold) - one item for every target built
+    // on it; else an item of the target's own, naming what else moved under
+    // it: heirs that arrived or left (an archetype is read off its heirs, and
+    // a unit with none is not one), what summons it (its level is its
+    // summoner's). Those heirs are notes that say so.
+    const restoredMemo = new Map();
+    const restored = (a) => {
+      if (restoredMemo.has(a)) return restoredMemo.get(a);
+      let r = null;
+      try {
+        const old = wasUnits.get(a);
+        const sheets = cdb.raw.sheets.map((s) => (s.name !== 'unit' ? s
+          : { ...s, lines: old ? (s.lines ?? []).map((x) => (x?.id === a ? old : x)) : (s.lines ?? []).filter((x) => x?.id !== a) }));
+        const c = new Cdb({ ...cdb.raw, sheets }, { ...(cdb.meta ?? {}), cdbSha: `${cdb.meta?.cdbSha ?? ''}~${a}` });
+        r = was && now ? { combat: buildCombat(c, buildContext(c), {}) } : { rows: c };
+      } catch { r = null; }
+      restoredMemo.set(a, r);
+      return r;
+    };
+    const STAT_OF = { physS: 'Armor', physLevelMultiplier: 'Armor', physFlat: 'Armor', magS: 'MagicArmor', magLevelMultiplier: 'MagicArmor', magFlat: 'MagicArmor', resilience: 'Resilience' };
+    const authors = (a, d) => {
+      const p = pathsOf('unit', a, Infinity) ?? [];
+      return !!p.length && d.every((x) => STAT_OF[x.field] && p.some((q) => new RegExp(`^stats\\[attribute=${STAT_OF[x.field]}[\\],]`).test(q.path) || /^stats(\[\d+\]| \(order\)|$)/.test(q.path)));
+    };
+    const explains = (a, t, d) => {
+      const r = restored(a);
+      if (!r) return authors(a, d);
+      if (r.combat) return readingDelta(readingOf(was, t), readingOf(r.combat, t)).length === 0;
+      const x = rowCensus(r.rows, t), y = rowCensus(oldCdb, t);
+      return !x === !y && (!x || (x.ccImmune === y.ccImmune && x.stunImmune === y.stunImmune));
+    };
+    const carriers = new Map(), extra = [], censusHeirs = new Map(), under = new Map(), heirMoves = new Map();
+    const push = (m, k, v) => (m.get(k) ?? m.set(k, []).get(k)).push(v);
+    const gained = (a, b) => b.filter((x) => !a.includes(x));
+    for (const [t, dAll] of moved) {
+      const anc = (reach.ancestors(t) ?? []).filter((a) => unitMoved.has(a));
+      // Joining the heroic bosses is the unit's own: the reader takes a
+      // heroic boss off the unit's own props.heroicLootTable and its Heroic,
+      // never off what it inherits - so no ancestor's change explains it
+      // (put back, the readings would agree and "explain" it every time).
+      // On its own row when that row changed, else an item of its own.
+      const joined = dAll.filter((x) => x.field === HEROIC_JOINED);
+      const d = unitMoved.has(t) ? dAll : dAll.filter((x) => x.field !== HEROIC_JOINED);
+      if (!d.length) {
+        extra.push({ target: t, delta: joined, heirs: [], causes: {}, unexplained: [], joined: true });
+        continue;
+      }
+      const flipped = census.has(t) && d.some((x) => x.field === 'ccImmune' || x.field === 'stunImmune');
+      const heirsWas = heirsOf(oldCdb, t), heirsNow = heirsOf(cdb, t);
+      const heirs = flipped ? [...new Set([...heirsWas, ...heirsNow])].filter((h) => unitMoved.has(h) || unitGone.has(h)) : [];
+      for (const h of heirs) push(censusHeirs, h, t);
+      const entry = { target: t, delta: d, heirs };
+      const by = unitMoved.has(t) ? t : anc.find((a) => explains(a, t, d)) ?? null;
+      if (by) push(carriers, by, { ...entry, how: by === t ? 'own' : 'ancestor' });
+      if (by && by !== t && joined.length) extra.push({ target: t, delta: joined, heirs: [], causes: {}, unexplained: [], joined: true });
+      if (!by) {
+        if (joined.length) entry.delta = [...d, ...joined];
+        // What else moved under it.
+        const sumWas = summonersOf(oldCdb, t), sumNow = summonersOf(cdb, t);
+        const causes = { heirsIn: gained(heirsWas, heirsNow), heirsOut: gained(heirsNow, heirsWas), summonedBy: gained(sumWas, sumNow), notSummonedBy: gained(sumNow, sumWas) };
+        for (const h of [...causes.heirsIn, ...causes.heirsOut]) if (!heirs.includes(h)) push(heirMoves, h, t);
+        extra.push({ ...entry, causes, unexplained: anc });
+      }
+      // Every other changed row it inherits: under a target whose reading
+      // moved - carried by another row, or by none (`by` null). (A target
+      // that only joined the heroic bosses read as it did.)
+      if (d.some((x) => x.field !== HEROIC_JOINED)) for (const a of anc) if (a !== by) push(under, a, { target: t, by });
+    }
+    return (movesMemo = { byReader: !!(was && now), why, failedOn, moved, carriers, extra, censusHeirs, under, heirMoves, left });
+  };
+  const listed = (xs, n = 4) => `${xs.slice(0, n).join(', ')}${xs.length > n ? `, and ${xs.length - n} more` : ''}`;
+  const deltaText = (d) => d.map((x) => x.text).join(', ');
+  // What moved for a target, each said as what it is: its reading, and its
+  // joining the heroic bosses (no reading of it).
+  const movedText = (d) => {
+    const reading = d.filter((x) => x.field !== HEROIC_JOINED), joined = d.filter((x) => x.field === HEROIC_JOINED);
+    return [reading.length ? `the reading the model prices moved: ${deltaText(reading)}` : '', ...joined.map((x) => x.text)].filter(Boolean).join('; and ');
+  };
+  // When the reader cannot be built: what a target's mitigation is read from,
+  // by path - its Armor, MagicArmor and Resilience stat lines (a line paired
+  // by position may be any of them), its flags (crowd-control immunity,
+  // NoHit), its parents, its level and its heroic table - and its type, when
+  // it moves to or from Critter, the type that refuses every status. Any
+  // other path is re-measured too unless it is known inert (pathClass).
+  const MITIGATION = /^(stats\[attribute=(Armor|MagicArmor|Resilience)[\],]|stats\[\d+\]|stats( \(order\))?$|inherit|flags|lvl|maxLvl|props\.heroicLootTable)/;
+  const typeOn = (rows, id, seen = new Set()) => {
+    const r = rows?.get(id);
+    if (!r || seen.has(id)) return null;
+    if (r.type != null) return r.type;
+    seen.add(id);
+    for (const p of (r.inherit ?? []).filter((i) => i && !i.textOnly && i.ref)) { const t = typeOn(rows, p.ref, seen); if (t != null) return t; }
+    return null;
+  };
+  const critterMoved = (id) => !!oldRows('unit') && (typeOn(oldRows('unit'), id) === 'Critter') !== (typeOn(newRows('unit'), id) === 'Critter');
+  const classesInheriting = (id) => [...(newRows('unit')?.values() ?? [])].filter((u) => reach.isClass(u.id) && reach.ancestors(u.id).includes(id)).map((u) => u.id);
+  // WHAT A MOVED PATH OF A PRICED TARGET'S ROW IS TO A HIT ON IT: `read` - a
+  // path the bench's target reader takes (READING_STATS lines, READER_FLAGS,
+  // READER_PATHS); `inert` - a stat line of an attribute known not to touch a
+  // hit (targetInert, held to this build's data and bytecode); `unread` -
+  // anything else: another stat, a flag the reader does not name, its skills,
+  // its script, its props, what it inherits (which the reader reads only in
+  // part - the stats, flags and type a parent hands down, said so in the
+  // item - and a text-only parent not at all: `texts`, below). A stat line
+  // paired by position is any attribute either side holds there. And
+  // `order` - the stat lines
+  // in another order, and nothing else of them, on rows that hold one line
+  // per attribute in each mode: the game keeps a unit's lines for a mode
+  // (`heroic` unset or that mode's), one per attribute - DataCache.initUnits'
+  // closure throws on a second - and takes each by its attribute (damage.mjs
+  // mergedStats), so their order is read by nothing. (The order of `inherit`
+  // is read - an earlier parent beats a later one - and stays `unread`.)
+  const onePerMode = (row) => [false, true].every((heroic) => {
+    const at = (row?.stats ?? []).filter((s) => s?.heroic == null || s.heroic === heroic).map((s) => s?.attribute);
+    return new Set(at).size === at.length;
+  });
+  // `texts` - a text-only parent that came or went, or parents that changed
+  // places only around text-only ones: a text-only parent hands down names
+  // and descriptions, never a number (DataCache.initUnits' closure jumps past
+  // its numeric merge - damage.mjs mergedStats, mergedFlags and mergedType
+  // skip it), so nothing of a hit moved with it.
+  const textParent = (id, path) => {
+    const rows = [oldRows('unit')?.get(id), newRows('unit')?.get(id)];
+    if (path === 'inherit (order)') {
+      const numeric = (r) => JSON.stringify((r?.inherit ?? []).filter((i) => !i?.textOnly).map((i) => i?.ref));
+      return !!(rows[0] && rows[1]) && numeric(rows[0]) === numeric(rows[1]);
+    }
+    const key = /^inherit\[((?:ref=)[^\]]*)\]$/.exec(path)?.[1];
+    if (!key) return false;
+    if (/(^|,)textOnly=true(,|$)/.test(key)) return true;
+    const ref = /^ref=([^,]+)$/.exec(key)?.[1];
+    const held = rows.flatMap((r) => (r?.inherit ?? []).filter((i) => i?.ref === ref));
+    return !!ref && held.length > 0 && held.every((i) => i.textOnly === true);
+  };
+  let inertMemo = null;
+  // Who deals a skill row, for the health pool's gate: the chain to a
+  // player's kit, by the same reach that routes the row's own changes.
+  const dealtBy = reach ? (sid) => { const p = reach.place(sid); return p.side === 'kit' ? p.host : null; } : undefined;
+  const knownInert = () => (inertMemo ??= targetInert(cdb, bytecode, { dealtBy }));
+  const statAttrs = (id, path) => {
+    const named = /^stats\[attribute=([^\]\s,]+)/.exec(path);
+    if (named) return [named[1]];
+    const rows = [oldRows('unit')?.get(id), newRows('unit')?.get(id)].filter(Boolean);
+    const at = /^stats\[(\d+)\]/.exec(path);
+    if (at) return rows.map((r) => r.stats?.[+at[1]]?.attribute).filter(Boolean);
+    if (/^stats( \(order\))?$/.test(path)) return rows.flatMap((r) => (r.stats ?? []).map((s) => s?.attribute)).filter(Boolean);
+    return null;
+  };
+  const pathClass = (id, p) => {
+    if (p.path === 'stats (order)') {
+      const rows = [oldRows('unit')?.get(id), newRows('unit')?.get(id)];
+      if (rows.every((r) => r && onePerMode(r))) return 'order';
+    }
+    if (/^inherit(\[| \()/.test(p.path) && textParent(id, p.path)) return 'texts';
+    const attrs = statAttrs(id, p.path);
+    if (attrs) {
+      if (!attrs.length || !attrs.every((a) => READING_STATS.includes(a) || knownInert().inert.has(a))) return 'unread';
+      return attrs.some((a) => READING_STATS.includes(a)) ? 'read' : 'inert';
+    }
+    if (p.path === 'flags' && (p.gained || p.lost)) return [...p.gained, ...p.lost].every((n) => READER_FLAGS.includes(n)) ? 'read' : 'unread';
+    return READER_PATHS.test(p.path) ? 'read' : 'unread';
+  };
+  // A new row's paths: each of its columns as if it arrived alone.
+  const addedPaths = (id) => {
+    const n = newRows('unit')?.get(id);
+    return n ? rowPaths({}, coreOf(cdb, 'unit', n), { cap: Infinity }).filter((x) => x.path !== 'id') : null;
+  };
+  // The routing one row earns, beyond what its sheet says. A unit's third
+  // element is its role, which the report orders the in-game list by.
   const route = (sheet, id, added) => {
     const [needs, why] = sheetNeeds[sheet] ?? ['model', 'a sheet the model reads changed'];
     if (sheet === 'skill') {
@@ -2607,8 +4503,163 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       return [needs, at.host ? `${why} (on ${at.host})` : why];
     }
     if (sheet === 'unit' && reach) {
-      if (reach.isNpc(id)) return ['none', `unit ${id}${unitName(id)} has no skill anywhere on its inherit chain and no stats of its own - an NPC, not something a build fights`];
-      return [needs, `unit ${id}${unitName(id)}: ${why}`];
+      // An NPC's row is a note - unless the model prices it (a target, or
+      // what one is built on: the reader stands a heroic boss on any unit
+      // with a heroic loot table): then it is routed as the target it is,
+      // and says it has an NPC's row.
+      const npc = reach.isNpc(id) ? 'no skill anywhere on its inherit chain and no stats of its own' : null;
+      if (npc && !targetOf(id)) return ['none', `unit ${id}${unitName(id)} has ${npc} - an NPC, not something a build fights`, 'npc'];
+      // (A changed class row never gets here: it has its own item.)
+      if (reach.isClass(id)) return ['model', 'a new player class - its skills, base stats and talent trees are all unread', 'class'];
+      const p = added ? null : pathsOf('unit', id, Infinity);
+      const all = p?.some((x) => x.more) ? null : p;
+      if (reach.onClassChain(id)) {
+        const heirs = classesInheriting(id);
+        const what = `the base ${heirs.length > 1 ? `classes ${heirs.join(', ')} inherit` : `${heirs.length ? `class ${heirs[0]}` : 'a player class'} inherits`}`;
+        if (all?.length && all.every((x) => /^stats(\[|$| \()/.test(x.path))) {
+          return ['sheet', `unit ${id}: ${what} - player base stats moved: SHEET check ${ON_THIS_BUILD}`, 'class-base'];
+        }
+        return ['model', `unit ${id}: ${what} - ${added ? 'a new row on the class chain' : all ? 'skills, talent trees or a script moved, not base stats alone' : 'what moved cannot be told without the old rows'}: read it`, 'class-base'];
+      }
+      // A player's summon, and a priced target: a unit may be both, and is
+      // then routed by both - in-game when either says so, each role said.
+      const summon = reach.kitSummon(id);
+      const head = `unit ${id}${unitName(id)}: `;
+      const asSummon = ['in-game', `${head}a player summon (${summon}) - what it deals or takes moved: a dummy session with its summoner on this build`, 'summon'];
+      const routed = targetRoute(id, added, all);
+      const res = npc && routed[2] === 'target' ? [routed[0], `${routed[1]}; its row is an NPC's (${npc}), and the model prices it all the same`, routed[2]] : routed;
+      if (!summon) return res;
+      if (res[2] === 'unpriced') return asSummon;
+      if (res[0] === 'in-game') return [res[0], `${res[1]}; and a player summon (${summon})`, res[2]];
+      return [asSummon[0], `${asSummon[1]}; and as a target the model prices: ${res[1].startsWith(head) ? res[1].slice(head.length) : res[1]}`, 'summon'];
+    }
+    return otherRoute(sheet, id, added, needs, why);
+  };
+  // A unit as the model prices it: a target, or what a target is built on,
+  // whose reading moved or did not - or not a target at all (`unpriced`).
+  const targetRoute = (id, added, all) => {
+    {
+      const t = targetOf(id);
+      // (A list's order is said as that: `stats (order)`, not `stats`.)
+      const topsOf = (ps) => [...new Set(ps.map((x) => x.path.replace(/^([A-Za-z0-9_]+(\[[^\]]*\])?)(.*)$/, (m, top, _k, rest) => (rest === ' (order)' ? m : top))))];
+      const pathList = (ps) => topsOf(ps).join(', ');
+      // What the reader makes of paths it does not read whole: none of them,
+      // or - what a unit inherits - the stats, flags and type a parent hands
+      // down (damage.mjs mergedStats, mergedFlags, mergedType), not its
+      // skills or its script.
+      const notReadSaid = (ps) => {
+        const part = ps.filter((x) => /^inherit(\[|$| \()/.test(x.path)), none = ps.filter((x) => !/^inherit(\[|$| \()/.test(x.path));
+        const pron = (xs) => (topsOf(xs).length === 1 ? 'it' : 'them');
+        const handed = 'the stats, flags and type a parent hands down, not its skills or its script';
+        if (!part.length) return `the bench's target reader (damage.mjs) does not read ${pron(none)} and the game may`;
+        if (!none.length) return `the bench's target reader (damage.mjs) reads ${pron(part)} only in part - ${handed} - and the game may read the rest`;
+        return `the bench's target reader (damage.mjs) reads ${pathList(part)} only in part - ${handed} - and the rest not at all, and the game may read them`;
+      };
+      const mv = moves();
+      // Each moved path of the row, as a hit on the target takes it
+      // (pathClass): what the reader reads, what is known to touch no hit,
+      // and what neither.
+      const paths = all ?? (added ? addedPaths(id) : null);
+      const cls = paths?.map((x) => ({ x, c: pathClass(id, x) })) ?? null;
+      const unread = cls?.filter((e) => e.c === 'unread').map((e) => e.x) ?? null;
+      // Without the reader every target's item says so - one routed by its
+      // paths, and one carried as a new row or by the rows' own census.
+      const failed = mv && !mv.byReader && mv.why ? `; routed by its paths - the bench's target reader could not be built ${mv.why}` : '';
+      const failedCarried = mv && !mv.byReader && mv.why ? `; routed without the reader's reading - the bench's target reader could not be built ${mv.why}` : '';
+      // A row that carries a moved reading: in-game, saying what the reader
+      // reads otherwise now and of which target - and, on the target's own
+      // row, what else moved that the reader does not read.
+      const carried = mv?.carriers.get(id) ?? [];
+      if (carried.length) {
+        const own = carried.find((e) => e.how === 'own');
+        const others = carried.filter((e) => e.how !== 'own');
+        const parts = [];
+        // What else moved on the row that the reader does not read - whether
+        // or not the row is a target itself - is said, and re-measured on
+        // every priced target the row reaches: a parent's stat line reaches
+        // every heir without a line of that attribute (damage.mjs
+        // mergedStats, DataCache.initUnits), not only the heirs whose
+        // reading moved. (Not on a new row: its paths are the row itself.)
+        const unreadHere = unread?.length && !(own && own.delta[0].field === 'new') ? unread : null;
+        const unreadSaid = unreadHere ? `${listed(topsOf(unreadHere), 6)} moved: ${notReadSaid(unreadHere)}` : '';
+        if (own) parts.push(`${own.delta[0].field === 'new' ? own.delta[0].text : movedText(own.delta)}${own.heirs.length ? ` - its immunity is a census of its heirs, and ${own.heirs.length} of them changed (${listed(own.heirs)})` : ''}${unreadSaid ? ` - and ${unreadSaid}` : ''}`);
+        if (others.length) parts.push(`${others.length === 1 ? 'a target built on it reads otherwise' : `${others.length} targets built on it read otherwise`} - ${others.slice(0, 4).map((e) => `${e.target}${unitName(e.target)}: ${deltaText(e.delta)}`).join('; ')}${others.length > 4 ? `; and ${others.length - 4} more` : ''}`);
+        if (!own && unreadSaid) parts.push(unreadSaid);
+        const reach = unreadHere ? [...(targets().direct.has(id) ? [id] : []), ...(targets().base.get(id) ?? [])] : [];
+        const whom = [...new Set([...(own ? [id] : []), ...others.map((e) => e.target), ...reach])];
+        return ['in-game', `unit ${id}${unitName(id)}: ${t ?? 'a target the model prices'} - ${parts.join('; and ')}: re-measure ${whom.length === 1 ? whom[0] : listed(whom)} on this build${failedCarried}`, 'target'];
+      }
+      const under = mv?.under.get(id) ?? [];
+      // ...a moved reading this row's change did not make: read again with
+      // its old row put back, the target reads as it does now.
+      const notBy = under.filter((e) => e.by == null).map((e) => e.target), carriedElse = under.filter((e) => e.by != null).map((e) => e.target);
+      const counted = mv?.censusHeirs.get(id) ?? [];
+      const heirOf = mv?.heirMoves?.get(id) ?? [];
+      const said = [
+        carriedElse.length ? `the reading of ${listed(carriedElse)}, built on it, moved - said on ${carriedElse.length === 1 ? 'its' : 'their'} own item` : '',
+        notBy.length ? `the reading of ${listed(notBy)}, built on it, moved, and not by this row - read again with its old row put back, ${notBy.length === 1 ? 'it reads' : 'they read'} as now; said on ${notBy.length === 1 ? 'its' : 'their'} own item` : '',
+        counted.length ? `one of the heirs ${listed(counted)} ${counted.length === 1 ? 'takes its' : 'take their'} immunity from as a census, which flipped - said once, on ${counted.length === 1 ? 'that item' : 'those items'}` : '',
+        heirOf.length ? `${added ? 'a new heir' : 'an heir'} of ${listed(heirOf)}, a priced target whose reading moved with it - said once, on ${heirOf.length === 1 ? 'its' : 'their'} own item` : '',
+      ].filter(Boolean).join('; ');
+      // An unread path is re-measured on every priced target it reaches -
+      // the target itself, or the targets built on this row - whatever the
+      // reader says: the reader not reading it is no evidence the game does
+      // not. A note only when every path is read (and no reading moved) or
+      // known inert, which the note says, with what the claim was held to.
+      const head = `unit ${id}${unitName(id)}: `;
+      const inertAttrs = [...new Set((cls ?? []).filter((e) => e.c === 'read' || e.c === 'inert').flatMap((e) => statAttrs(id, e.x.path) ?? []))].filter((a) => knownInert().inert.has(a));
+      const gateSaid = knownInert().gate && inertAttrs.some((a) => knownInert().healthPool?.has(a)) ? ` - ${knownInert().gate}` : '';
+      const inertSaid = (inertAttrs.length
+        ? `; ${inertAttrs.join(', ')} ${inertAttrs.length === 1 ? 'is' : 'are'} no input of a hit on it: ${[...new Set(inertAttrs.map((a) => knownInert().inert.get(a)))].join('; ')}${gateSaid}${knownInert().held ? ` - ${knownInert().held}` : ''}`
+        : '')
+        + (cls?.some((e) => e.c === 'order') ? '; the order of its stat lines moved, which the game does not read: it keeps one line per attribute in each mode and takes each by its attribute (damage.mjs mergedStats, as DataCache.initUnits\' closure does, which refuses a second)' : '')
+        + (cls?.some((e) => e.c === 'texts') ? `; ${pathList(cls.filter((e) => e.c === 'texts').map((e) => e.x))} moved, which is a text-only parent's alone: it hands down names and descriptions, never a number (DataCache.initUnits' closure jumps past its numeric merge, as damage.mjs mergedStats does)` : '');
+      // The row itself when src/ names it, AND every priced target built on
+      // it: an unread line on a named target that others inherit reaches
+      // them too (W_Base's heirs W_Base_Small, _Big and _Elite).
+      const whom = t ? [...new Set([...(targets().direct.has(id) ? [id] : []), ...(targets().base.get(id) ?? [])])] : [];
+      // An attribute the model states is no input of a hit, which this
+      // build's data or bytecode reads where one lands, says what reads it.
+      const vetoSaid = (ps) => [...new Set(ps.flatMap((x) => statAttrs(id, x.path) ?? []))].filter((a) => knownInert().vetoedBy?.has(a))
+        .map((a) => `; ${a} is read where a hit lands on this build: ${knownInert().vetoedBy.get(a)}`).join('');
+      const remeasure = (ps) => ['in-game', `${head}${t} - ${ps.length ? `${pathList(ps)} moved on a target the model prices; ${notReadSaid(ps)}` : 'what moved cannot be told'} - re-measure ${whom.length === 1 ? whom[0] : listed(whom)} on this build${said ? `; ${said}` : ''}${failed}${vetoSaid(ps)}`, 'target'];
+      if (mv?.byReader) {
+        // The reader read every priced target on both sides, and none built
+        // on this row reads otherwise for it: true by construction - of what
+        // the reader reads.
+        if (t) {
+          if (!unread || unread.length) return remeasure(unread ?? []);
+          // (A path the reader reads is named whole: it reads the heroic
+          // table of a unit's props, not its props.)
+          const read = [...new Set(cls.filter((e) => e.c === 'read').map((e) => (READER_PATHS.test(e.x.path) ? e.x.path : topsOf([e.x])[0])))];
+          const byReader = read.length ? `the bench's target reader (damage.mjs) reads ${read.join(', ')}, and no priced target's reading by it moved` : 'nothing the bench\'s target reader (damage.mjs) reads moved';
+          return ['none', `${head}${t} - ${added ? 'a new row' : `moved ${pathList(paths)}`}; ${under.length ? said : `${byReader}${said ? ` (${said})` : ''}`}${inertSaid}`, 'target'];
+        }
+      } else if (t) {
+        if (all && !all.some((x) => MITIGATION.test(x.path) && !['order', 'texts'].includes(pathClass(id, x))) && !critterMoved(id)) {
+          if (unread.length) return remeasure(unread);
+          return ['none', `${head}${t} - and nothing its mitigation is read from moved (${pathList(all)} only)${said ? `; ${said}` : ''}${inertSaid}${failed}`, 'target'];
+        }
+        return ['in-game', `${head}${t} - its mitigation is read from this row${added ? '' : ' and it moved'}: re-measure it on this build${failed}`, 'target'];
+      }
+      // Not "a foe": the training dummies and the ally dummy land here too.
+      const wasBoss = mv?.left?.has(id) ? '; it was one of the reader\'s heroic bosses on the old rows and is none on these - the model prices it in Heroic no more' : '';
+      return ['none', `unit ${id}${unitName(id)}: not a target the model prices - none is it or inherits from it, and nothing a player owns summons it (\`--target ${id}\` reads its row as it stands)${said ? `; ${said}` : ''}${wasBoss}`, 'unpriced'];
+    }
+  };
+  // Every other sheet's row.
+  const otherRoute = (sheet, id, added, needs, why) => {
+    // A move set is a player's when a weapon type names it (itemType.moveSet,
+    // which the catalog reads) or a class does (unit.moveSetBase on the class
+    // chain); the preview build's Heavy and Ursid are named by foes alone.
+    if (sheet === 'moveSet' && reach) {
+      const player = [], foes = [];
+      for (const t of newRows('itemType')?.values() ?? []) if (t.moveSet === id) player.push(`itemType ${t.id}`);
+      for (const u of newRows('unit')?.values() ?? []) if (u.moveSetBase === id) (reach.onClassChain(u.id) ? player : foes).push(`unit ${u.id}`);
+      if (!player.length) {
+        return ['none', `no weapon type a player wields and no class names this move set${foes.length ? ` - only foes do (${foes.slice(0, 3).join(', ')}${foes.length > 3 ? `, and ${foes.length - 3} more` : ''})` : ''}; the model prices a player's swings`];
+      }
+      return [needs, `${why} (${player.slice(0, 3).join(', ')}${player.length > 3 ? ', ...' : ''})`];
     }
     if (sheet === 'item' && kindOfItem) {
       const k = kindOfItem(newRows('item')?.get(id));
@@ -2617,6 +4668,19 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         return ['model', `not worn, so there is no wearer to SHEET-check: a consumable carrying ${[k.stats.length ? `affixes on ${[...new Set(k.stats)].join(', ')}` : '', k.statuses.length ? `status ${[...new Set(k.statuses)].join(', ')}` : ''].filter(Boolean).join(' and ')} - it reaches a sheet only as a prebuff a snapshot may show`];
       }
       if (k.kind === 'other') return ['none', `not wearable combat gear (${k.type ?? 'no type'}): no slot the model fills, no affixes, no status - nothing a number depends on`];
+      // Worn from a level no character reaches on this build: the catalog
+      // offers a piece only from the level it is worn from (wearLevel), and
+      // the cap is the data's own MaxLevel. 84 of the preview build's SHEET
+      // items sat at 30 to 50 under a cap of 28. The update that raises the
+      // cap over it lists it (below, "the level cap rose").
+      if (k.kind === 'gear') {
+        const lvl = wearLevel(newRows('item')?.get(id));
+        let cap = null;
+        try { cap = cdb.constant('MaxLevel'); } catch { /* no such constant: no cap to hold it to */ }
+        if (typeof lvl === 'number' && typeof cap === 'number' && lvl > cap) {
+          return ['none', `worn from level ${lvl}, above the level cap (MaxLevel ${cap}) - no character can wear it on this build; the update that raises MaxLevel to ${lvl} or above lists it as a SHEET check`];
+        }
+      }
     }
     if (sheet === 'constant' && src && !named(id)) {
       const token = added ? clusterOf(id) : null;
@@ -2650,16 +4714,22 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       if (sheet === 'skill' && folded.has(id)) continue;
       if (cosmetic.has(id)) {
         items.push({ kind: `${sheet}-changed`, id, needs: 'none', why: 'only its texts, names or visuals changed, or the index of an enum it stores - nothing a number depends on' + devNote(id) });
+      } else if (pathsOf(sheet, id)?.length === 0) {
+        // Both rows in hand, and decoded the way the second hash decodes
+        // them they differ in no path: the hash moved on how the row was
+        // written (its keys in another order, an empty list written or left
+        // out - a stored table hashed by an older recipe sees both).
+        items.push({ kind: `${sheet}-changed`, id, needs: 'none', why: 'the old and the new row differ in no path once texts and visuals are left out - the row was written another way (its keys in another order, or an empty list written or left out), nothing a number depends on' + devNote(id) });
       } else if (sheet === 'unit' && reach?.isClass(id)) {
         items.push(blind(withPaths({ kind: 'unit-changed', id, needs: 'model', why: 'a player class row - class skills, base stats or talent trees moved; the talents are listed separately when the fingerprint holds them' }, sheet, id)));
       } else {
-        const [needs, why] = route(sheet, id, false);
-        const item = { kind: `${sheet}-changed`, id, needs: isDev(id) ? 'none' : needs, why: why + devNote(id) };
+        const [needs, why, role] = route(sheet, id, false);
+        const item = { kind: `${sheet}-changed`, id, needs: isDev(id) ? 'none' : needs, why: why + devNote(id), ...(role ? { role } : {}) };
         const p = pathsOf(sheet, id);
         // A row that moved in NOTHING but a flags or enum column is not a
         // SHEET check: the check compares numbers and a flag is not one. What
         // it needs is someone reading what the flag gates.
-        const flagOnly = p && p.every((x) => x.gained || x.lost);
+        const flagOnly = !!p?.length && p.every((x) => x.gained || x.lost);
         if (flagOnly && item.needs === 'sheet') {
           const flipped = p.flatMap((x) => [...x.gained, ...x.lost]);
           const unread = flipped.filter((x) => !named(x));
@@ -2673,7 +4743,7 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
           item.needs = 'model';
           item.why = 'only a flag or an enum value moved (no number did), which a SHEET check cannot see - --against <an older data.cdb> names which; read what it gates';
         }
-        if (p) { item.paths = p; item.why = `${describePaths(p)} - ${item.why}`; }
+        if (p?.length) { item.paths = p; item.why = `${describePaths(p)} - ${item.why}`; }
         // A row the routing itself calls a note stays as worded: "nothing a
         // number depends on" holds whatever moved in it.
         items.push(needs === 'none' ? item : blind(item));
@@ -2681,8 +4751,8 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     }
     for (const id of d.added) {
       if (sheet === 'skill' && folded.has(id)) continue;
-      const [needs, why] = route(sheet, id, true);
-      items.push({ kind: `${sheet}-added`, id, needs: isDev(id) ? 'none' : needs, why: `new row - ${why}${devNote(id)}` });
+      const [needs, why, role] = route(sheet, id, true);
+      items.push({ kind: `${sheet}-added`, id, needs: isDev(id) ? 'none' : needs, why: `new row - ${why}${devNote(id)}`, ...(role ? { role } : {}) });
     }
     for (const id of d.removed) {
       const at = citedAt(stated, id);
@@ -2691,8 +4761,116 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         : { kind: `${sheet}-removed`, id, needs: 'none', why: stated ? 'gone, and nothing in the source or the living docs names it' : 'a row the model may cite no longer exists' });
     }
   }
+  // THE LEVEL CAP ROSE. Gear worn from above the old cap was a note on the
+  // build it arrived on, and nothing else ever raises it: an update that
+  // lifts MaxLevel and leaves those rows alone names the constant and no
+  // piece. So every gear row worn from a level the new cap reaches and the
+  // old one did not is listed here - once: a row with an item of its own in
+  // this list already is routed by it. The old cap from the old rows, else
+  // from the stored fingerprint (`levelCap`).
+  const capItem = items.find((x) => x.kind === 'constant-changed' && x.id === 'MaxLevel');
+  if (capItem) {
+    let capNow = null, capWas = null;
+    try { capNow = cdb.constant('MaxLevel'); } catch { /* no such constant */ }
+    try { capWas = oldCdb?.constant?.('MaxLevel') ?? null; } catch { /* no such constant in the old rows */ }
+    if (typeof capWas !== 'number') capWas = typeof diff.levelCap?.was === 'number' ? diff.levelCap.was : null;
+    if (typeof capNow === 'number' && typeof capWas === 'number') {
+      if (capNow > capWas && kindOfItem) {
+        const own = new Set(items.filter((x) => /^item-/.test(x.kind)).map((x) => x.id));
+        const reached = [];
+        for (const row of newRows('item')?.values() ?? []) {
+          if (kindOfItem(row).kind !== 'gear') continue;
+          const at = wearLevel(row);
+          if (typeof at !== 'number' || at <= capWas || at > capNow) continue;
+          reached.push(row.id);
+          if (own.has(row.id)) continue;
+          items.push({ kind: 'item-within-cap', id: row.id, needs: isDev(row.id) ? 'none' : 'sheet',
+            why: `worn from level ${at}, which MaxLevel ${capWas} -> ${capNow} now reaches: no character could wear it on the build it arrived on, so no SHEET check has covered it - SHEET check on a wearer ${ON_THIS_BUILD}, or the bake log after one login${devNote(row.id)}` });
+        }
+        capItem.why += `; it makes ${reached.length} gear row${reached.length === 1 ? '' : 's'} wearable (worn from level ${capWas + 1} to ${capNow})${reached.length ? ', each listed on its own' : ''}`;
+      }
+    } else if (typeof capNow === 'number') {
+      capItem.why += '; which gear it makes wearable cannot be told - the old cap is on record nowhere here (--against <an older data.cdb> names it)';
+    }
+  }
+
+  // A priced target whose reading moved with no changed row of its own, and
+  // no changed row it inherits from whose change explains it, to say so: an
+  // archetype whose census of heirs flipped - one item, here, never one per
+  // heir - or a reading what else moved under it moved: heirs that arrived or
+  // left, what summons it; or something the reader reads that this cannot
+  // name. The changed rows it inherits from that do not explain it are said.
+  if (unitMoved.size || unitGone.size || Object.values(diff.sheets?.statusType ?? {}).some((x) => Array.isArray(x) && x.length)) {
+    for (const e of moves()?.extra ?? []) {
+      const c = e.causes ?? {};
+      const plural = (xs, one, many) => `${xs.length === 1 ? one : many} ${listed(xs)}`;
+      const causes = [
+        c.heirsIn?.length ? plural(c.heirsIn, 'a new heir,', 'new heirs,') : '',
+        c.heirsOut?.length ? plural(c.heirsOut, 'an heir gone,', 'heirs gone,') : '',
+        c.summonedBy?.length ? `summoned now by ${listed(c.summonedBy)}` : '',
+        c.notSummonedBy?.length ? `no longer summoned by ${listed(c.notSummonedBy)}` : '',
+      ].filter(Boolean);
+      const ancs = e.unexplained ?? [];
+      const notAnc = ancs.length ? `; the changed row${ancs.length === 1 ? '' : 's'} it inherits from (${listed(ancs)}) ${ancs.length === 1 ? 'does' : 'do'} not explain it - read again with ${ancs.length === 1 ? 'its' : 'each one\'s'} old row put back, it still reads so` : '';
+      // Joined the heroic bosses with no row of its own changed: what the
+      // reader takes a heroic boss from moved elsewhere (the Heroic heroicOf
+      // reads, the decode of its table).
+      if (e.joined) {
+        items.push({ kind: 'target-reading-changed', id: e.target, needs: 'in-game', role: 'target',
+          why: `unit ${e.target}${unitName(e.target)}: ${targetOf(e.target) ?? 'a target the model prices'} - ${movedText(e.delta)}, and no row of its own changed: its Heroic opened in what the reader takes a heroic boss from (sources.mjs heroicOf, the decode of its heroic loot table): re-measure it on this build` });
+        continue;
+      }
+      items.push({ kind: 'target-reading-changed', id: e.target, needs: 'in-game', role: 'target',
+        why: `unit ${e.target}${unitName(e.target)}: ${targetOf(e.target) ?? 'a target the model prices'} - ${movedText(e.delta)} - `
+          + (e.heirs.length
+            ? `an archetype, whose immunity the reader takes from a census of its heirs, and ${e.heirs.length} of them changed (${listed(e.heirs)}); said once, here, not on each heir${notAnc}`
+            : causes.length
+              ? `not by a row of its own: what moved under it is ${causes.join('; ')} (an archetype is read off its heirs, a summon at its summoner's level)${notAnc}`
+              : `and no row of its own${ancs.length ? '' : ' or of what it inherits'} changed${notAnc}: something else the reader reads moved (a summoner's level, a status type, the name of a flag)`)
+          + ': re-measure it on this build' });
+    }
+  }
+  // A unit that left as an heir of a priced target whose reading moved with
+  // it says so (its removal item, above).
+  if (unitGone.size) {
+    for (const [h, ts] of moves()?.heirMoves ?? []) {
+      const gone = items.find((x) => x.kind === 'unit-removed' && x.id === h);
+      if (gone) gone.why += `; an heir of ${listed(ts)}, a priced target whose reading moved with it - said once, on ${ts.length === 1 ? 'its' : 'their'} own item`;
+    }
+  }
+  // THE TARGET READER FAILED: when it could not be built on a side, no
+  // priced target's reading was compared, and every target was routed by its
+  // paths and the rows' census - said once, as model work (the reader is the
+  // model's), naming the targets so routed; each of their items says so too.
+  // After every pass that builds it: a removed heir alone builds it there.
+  // What to do depends on the side that failed.
+  if (movesMemo && !movesMemo.byReader && movesMemo.why) {
+    const routed = items.filter((x) => /^unit-/.test(x.kind) && x.role === 'target').map((x) => x.id);
+    const advice = movesMemo.failedOn === 'old-laid'
+      ? 'the old rows may not fit this install\'s other sheets: compare with --against a kept install of the old build, which brings its own'
+      : movesMemo.failedOn === 'old' ? 'the reader cannot read the old build\'s rows: compare with --against a kept install it can read'
+        : 'make the reader read this build, then run bench update again';
+    items.push({ kind: 'target-reader-failed', id: 'buildCombat', needs: 'model', targets: routed,
+      why: `the bench's target reader (damage.mjs buildCombat) could not be built ${movesMemo.why} - no priced target's reading was compared, and ${routed.length
+        ? `the ${routed.length} priced target${routed.length === 1 ? '' : 's'} with a changed row (${listed(routed)}) ${routed.length === 1 ? 'was' : 'were'} routed by ${routed.length === 1 ? 'its' : 'their'} paths and the rows' own census instead`
+        : 'no priced target has a changed row: what moved under them was read off the rows\' own census instead'}; ${advice}` });
+  }
+
+  // A talent whose skill row is new too is one thing to read: it is said on
+  // the skill's own item (the preview build listed each of its 88 new
+  // talents twice). One placed in a tree from a row that already existed
+  // keeps an item of its own.
+  const newSkillItem = new Map(items.filter((w) => (w.kind === 'script-added' || w.kind === 'skill-added') && w.needs !== 'none').map((w) => [w.id, w]));
   for (const [unit, d] of Object.entries(diff.talents ?? {})) {
-    for (const s of d.added) items.push({ kind: 'talent-added', id: `${unit}:${s}`, needs: 'model', why: `a new talent in the ${unit} tree - read it, price it, and a dummy session if it is damage-bearing` });
+    for (const s of d.added) {
+      const own = newSkillItem.get(s);
+      if (own) {
+        own.why += ` - and a new talent in the ${unit} tree: read it, price it, and a dummy session if it is damage-bearing`;
+        own.talentOf = [...(own.talentOf ?? []), unit];
+        continue;
+      }
+      items.push({ kind: 'talent-added', id: `${unit}:${s}`, needs: 'model', why: `a new talent in the ${unit} tree - read it, price it, and a dummy session if it is damage-bearing` });
+    }
     for (const s of d.removed) items.push({ kind: 'talent-removed', id: `${unit}:${s}`, needs: 'model', why: `a talent the ${unit} tree no longer offers - any build pinning it is illegal now` });
     for (const c of d.changed) items.push({ kind: 'talent-moved', id: `${unit}:${c.skill}`, needs: 'model', why: `tier:branch:max ${c.from} -> ${c.to} - the tier thresholds and the point budget the optimiser searches moved with it` });
   }
@@ -2700,10 +4878,132 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     items.push({ kind: 'untracked-sheet-changed', id: s, needs: 'none', why: 'a sheet nothing in the bench reads changed - if a new system lives there, add it to SHEETS and read it' });
   }
 
+  // THE SHAPE OF THE DATA. Names for the numbers a typeStr starts with, from
+  // the game's own loader (columnTypesOf); a number alone where the bytecode
+  // was not read.
+  const typeNames = diff.columnTypes?.now ?? null;
+  const typeLabel = (t) => {
+    const m = /^(\d+)(?::(.*))?$/.exec(String(t ?? ''));
+    if (!m) return t ? String(t) : 'none';
+    const nm = typeNames?.[Number(m[1])];
+    const rest = m[2] ? `:${m[2].length > 40 ? `${m[2].slice(0, 37)}...` : m[2]}` : '';
+    return nm ? `${nm} (${m[1]}${rest})` : `${m[1]}${rest}`;
+  };
+  // A column's type as the rows use it: its own typeStr, or the one it
+  // borrows (structRef).
+  const effectiveType = (sheet, col) => {
+    const c = cdb.sheets?.get?.(sheet)?.columns?.find((x) => x.name === col);
+    if (!c) return null;
+    return c.structRef ? String(borrowedDef(cdb, c.structRef)?.typeStr ?? '') : String(c.typeStr ?? '');
+  };
+  const isFormula = (t) => !!typeNames && /^TFormula$/.test(typeNames[Number(/^(\d+)/.exec(String(t ?? ''))?.[1] ?? -1)] ?? '');
+  // WHO READS A SHEET'S COLUMNS: the bench, when the sheet is one it reads
+  // (SHEETS) - or when a column of such a sheet borrows the definition
+  // (structRef): a change under types@props@skillVal is a change to
+  // skill@steps.duration and range, a loop's tick, a projectile's radius.
+  const readSheet = (name) => SHEETS.includes(String(name).split('@')[0]);
+  const structRefs = [];
+  for (const [name, s] of cdb.sheets ?? []) for (const c of s.columns ?? []) if (c.structRef) structRefs.push({ at: `${name}.${c.name}`, sheet: name, ref: c.structRef });
+  const borrowersOf = (sheet, col) => structRefs
+    .filter((b) => b.ref === `${sheet}@${col}` || b.ref === sheet || sheet.startsWith(`${b.ref}@`))
+    .filter((b) => readSheet(b.sheet)).map((b) => b.at);
+  const readerOf = (sheet, col = '') => (readSheet(sheet) ? { read: true, via: [] } : (() => { const via = borrowersOf(sheet, col); return { read: via.length > 0, via }; })());
+  const viaText = (r) => (r.via.length ? ` (borrowed by ${r.via.slice(0, 3).join(', ')}${r.via.length > 3 ? `, and ${r.via.length - 3} more` : ''})` : '');
+  // A column on a sheet the readers do not read names an item or a loot
+  // table: the search (sources.mjs) follows every such reference column on
+  // its own.
+  const namesItems = (sheet, col) => /^6:(item|lootTable)$/.test(effectiveType(sheet, col) ?? '');
+  // ...anywhere in a sheet, its nested sheets included.
+  const namesItemsAny = (sheet) => [...(cdb.sheets ?? [])].some(([name, s]) => (name === sheet || name.startsWith(`${sheet}@`))
+    && (s.columns ?? []).some((c) => namesItems(name, c.name)));
+  // WHERE ITEMS COME FROM: the sheets sources.mjs reads (sourcesSheets) are
+  // not "read by nothing" - the search takes its sources from them. What it
+  // reads of such a sheet, and why (sourcesReads): a column BY NAME - one of
+  // a merchant's line it takes by name (sources.mjs SHOP_LINE_READS: item,
+  // cost, level and conds), the NPC who sells (`npc.unit`), a release gate
+  // (releaseStatus and heroicReleaseStatus, judged on every sheet's rows);
+  // a loot-table reference, followed as a source wherever it stands; an item
+  // reference on a line that hands the item over (sources.mjs GIVES, by the
+  // path walkRefs writes - an NPC's costume or a price is a mention, not a
+  // source); and the line itself - any other column of a merchant's line is
+  // the line's, a price, a limit or a condition the search does not read.
+  // Any other column of it nobody reads.
+  const fromSources = sourcesSheets(cdb);
+  const topOf = (sheet) => String(sheet).split('@')[0];
+  const onSheet = (sheet) => { const w = fromSources.get(topOf(sheet)); return w ? `on a sheet sources.mjs reads (where items come from: ${w})` : 'on a sheet nothing in the bench reads'; };
+  const unreadCol = (sheet) => `${onSheet(sheet)}${fromSources.has(topOf(sheet)) ? ' - not a column it reads by name' : ''}`;
+  // (A line's price list, `shop[i].cost[]`, is the line's too.)
+  const shopLine = (sheet) => fromSources.has(topOf(sheet)) && /@shop(@|$)/.test(sheet);
+  const andList = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : xs.join(''));
+  const lineReads = `sources.mjs reads ${andList(SHOP_LINE_READS)} by name`;
+  // A column's path in a row of its top-level sheet, as walkRefs writes one
+  // (`props.shop[0].item`), for GIVES: a list column takes an index.
+  const pathShape = (sheet, col) => {
+    const segs = String(sheet).split('@');
+    const path = [];
+    for (let k = 1; k < segs.length; k++) {
+      const c = cdb.sheets?.get?.(segs.slice(0, k).join('@'))?.columns?.find((x) => x.name === segs[k]);
+      const t = String((c?.structRef ? borrowedDef(cdb, c.structRef)?.typeStr : c?.typeStr) ?? '');
+      path.push(`${segs[k]}${t === '8' ? '[0]' : ''}`);
+    }
+    return [...path, col].join('.');
+  };
+  // 'name', 'loot', 'gives', 'line' (a merchant's line, not by name), or null.
+  // (`type` is the column's type on the side that has it: a sheet whose last
+  // item or loot-table reference left is one the search read until now.)
+  const sourcesReads = (sheet, col, type = null) => {
+    const t = String(type ?? effectiveType(sheet, col) ?? '');
+    if (!fromSources.has(topOf(sheet)) && !/^6:(item|lootTable)$/.test(t)) return null;
+    if ((/@shop$/.test(sheet) && SHOP_LINE_READS.includes(col)) || col === 'releaseStatus' || col === 'heroicReleaseStatus' || (/@npc$/.test(sheet) && col === 'unit')) return 'name';
+    if (t === '6:lootTable') return 'loot';
+    if (t === '6:item' && GIVES.test(pathShape(sheet, col))) return 'gives';
+    return shopLine(sheet) ? 'line' : null;
+  };
+  const onLine = (sheet) => (shopLine(sheet) ? ' on a merchant\'s line' : '');
+  const readsWhat = (how, sheet) => ({
+    name: `a column sources.mjs reads by name${onLine(sheet)}`,
+    loot: `a loot-table reference${onLine(sheet)}, which sources.mjs follows as a source`,
+    gives: 'an item reference on a line that hands the item over (sources.mjs GIVES)',
+    line: `a column of a merchant's line (${lineReads}, not this)`,
+  })[how];
+  // Where a column stands, for a note: a sheet nothing reads, or one the
+  // search reads, and then what the search makes of the column - never "not a
+  // column it reads by name" of one it does.
+  const colSaid = (sheet, col, type = null) => {
+    const how = sourcesReads(sheet, col, type);
+    return how ? `${onSheet(sheet)} - ${readsWhat(how, sheet)}` : unreadCol(sheet);
+  };
+  const topNew = new Set(diff.othersAdded ?? []);
+
+  // Top-level sheets that arrived or left. Read from the lists of sheets both
+  // fingerprints keep, so this holds against any stored fingerprint.
+  for (const s of diff.othersAdded ?? []) {
+    const refs = (cdb.sheets?.get?.(s)?.columns ?? []).filter((c) => namesItems(s, c.name)).map((c) => c.name);
+    items.push({ kind: 'sheet-added', id: s, needs: 'model',
+      why: `a new top-level sheet in data.cdb (${(cdb.sheets?.get?.(s)?.lines ?? []).length} rows) - a new system: read what it holds and what reads it`
+        + (refs.length ? `; it names items or loot tables (${refs.join(', ')}), and the search follows those on its own - look at what it offers now` : '') });
+  }
+  for (const s of diff.othersRemoved ?? []) {
+    const at = citedAt(stated, s);
+    items.push({ kind: 'sheet-removed', id: s, needs: at ? 'model' : 'none', why: at ? `a top-level sheet is gone from data.cdb, and the source names it - ${at.join(', ')}` : 'a top-level sheet is gone from data.cdb, and nothing in the source names it' });
+  }
+  // The column types the loader knows.
+  for (const t of diff.columnTypes?.added ?? []) {
+    const users = [];
+    for (const [name, s] of cdb.sheets ?? []) for (const c of s.columns ?? []) if (typeNames?.[Number(/^(\d+)/.exec(effectiveType(name, c.name) ?? '')?.[1] ?? -1)] === t) users.push(`${name}.${c.name}`);
+    items.push({ kind: 'loader-type-added', id: t, needs: 'model',
+      why: `the game's data loader knows a new column type (${t}) - a column of it holds values no reader here was written for; ${users.length ? `${users.length} column${users.length === 1 ? '' : 's'} use${users.length === 1 ? 's' : ''} it: ${users.slice(0, 4).join(', ')}` : 'no column uses it yet'}` });
+  }
+  for (const t of diff.columnTypes?.removed ?? []) items.push({ kind: 'loader-type-removed', id: t, needs: 'model', why: 'the game\'s data loader no longer knows this column type - every typeStr after it is renumbered' });
+
   // Schema: the readers decode enum and flags columns by NAME, so a case none
   // of src/ names is invisible to them until someone reads what it does. A
   // column on a cosmetic path - visuals, sounds, models, icons - is a note:
-  // nothing in it can move a number.
+  // nothing in it can move a number. A column on a sheet the readers do not
+  // read is a note too, unless it names items or loot tables, is a new
+  // column on a merchant's line, or is a column of a merchant's line or one
+  // sources.mjs reads (sourcesReads) that left, changed its type or turned
+  // optional - each said as what it is to the search.
   const COSMETIC = /(^|[@.])(visuals?|gfx|fxs?|sounds?|anims?|models?|prefabs?|icons?|colou?rs?|texts?|camRumble|bellFx|linkFx)([@.]|$)/i;
   const cosmetic = (path) => COSMETIC.test(path) || /^(gameTerm|color|icon|gameBeat|text|faction)([@.]|$)/.test(path);
   const schemaItem = (kind, id, needs, why) => items.push(cosmetic(id)
@@ -2711,23 +5011,126 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     : { kind, id, needs, why });
   const sch = diff.schema ?? { sheets: {}, customTypes: {} };
   for (const [sheet, d] of Object.entries(sch.sheets ?? {})) {
+    const top = sheet.split('@')[0];
+    // The new top-level sheet has its item above; its nested sheets are part of it.
+    if (topNew.has(top)) continue;
+    const r = readerOf(sheet);
     if (d.newSheet) {
-      schemaItem('schema-sheet-added', sheet, 'model', `a new nested sheet with columns ${d.added.join(', ')} - read what drives it before trusting rows that set it`);
+      if (r.read) schemaItem('schema-sheet-added', sheet, 'model', `a new nested sheet with columns ${d.added.join(', ')}${viaText(r)} - read what drives it before trusting rows that set it`);
+      else {
+        const refs = d.added.filter((c) => namesItems(sheet, c));
+        schemaItem('schema-sheet-added', sheet, refs.length ? 'model' : 'none', refs.length
+          ? `a new nested sheet naming items or loot tables (${refs.join(', ')}) - the search (sources.mjs) follows those on its own: look at what it offers now`
+          : `a new nested sheet ${onSheet(sheet)}, with columns ${d.added.join(', ')}`);
+      }
       continue;
     }
     if (d.goneSheet) {
-      schemaItem('schema-sheet-removed', sheet, 'model', 'a nested sheet the readers may walk no longer exists');
+      // A merchant's lines, or what handed items out, gone: the search had
+      // its sources there.
+      const gave = shopLine(sheet) || d.removed.some((c) => sourcesReads(sheet, c, d.removedTypes?.[c]));
+      schemaItem('schema-sheet-removed', sheet, r.read || gave ? 'model' : 'none', r.read ? `a nested sheet the readers may walk no longer exists${viaText(r)}`
+        : gave ? `a nested sheet sources.mjs took sources from no longer exists (${shopLine(sheet) ? 'a merchant\'s lines' : 'it named what hands an item out'}) - what only it handed out has no source left: look at what the search offers now`
+          : `a nested sheet ${onSheet(sheet)} no longer exists`);
       continue;
     }
     for (const col of d.added) {
-      schemaItem('schema-column-added', `${sheet}.${col}`, 'model', 'a column the readers never consume - read what it drives before trusting rows that set it');
+      const t = effectiveType(sheet, col);
+      const rc = readerOf(sheet, col);
+      if (rc.read) {
+        schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `${isFormula(t) ? `a formula column (${typeLabel(t)}): its values are expressions, not numbers; ` : ''}a column the readers never consume (${typeLabel(t)})${viaText(rc)} - read what it drives before trusting rows that set it`);
+      } else if (shopLine(sheet)) {
+        // Where a new way to buy is most likely to land: the merchants' lines.
+        schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `a new column on a merchant's line (${typeLabel(t)}) - a price, a limit or a condition a purchase may be held to; ${sourcesReads(sheet, col, t) === 'name' ? 'sources.mjs reads it by name' : `${lineReads}, not this`}${namesItems(sheet, col) ? ' (it does follow the reference on its own, as a source)' : ''}: read what it holds before trusting what the search says a merchant sells`);
+      } else if (namesItems(sheet, col)) {
+        schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `a new place an item or a loot table is named (${typeLabel(t)}) - the search (sources.mjs) follows every such column on its own: look at what it offers now, and read what the column means (a price, a condition, a gift)`);
+      } else if (sourcesReads(sheet, col, t) === 'name') {
+        // A release gate, or the NPC who sells, arriving where the search
+        // reads such a column on every row that holds one.
+        schemaItem('schema-column-added', `${sheet}.${col}`, 'model', `a new column (${typeLabel(t)}) ${colSaid(sheet, col, t)} - it judges it on every row that holds it: look at what the search offers now`);
+      } else {
+        schemaItem('schema-column-added', `${sheet}.${col}`, 'none', `a new column (${typeLabel(t)}) ${colSaid(sheet, col, t)}`);
+      }
     }
     for (const col of d.removed) {
-      const used = columnRead(col);
-      schemaItem('schema-column-removed', `${sheet}.${col}`, used ? 'model' : 'none', used ? 'a column the readers may consume no longer exists' : 'a column no longer exists, and nothing in src/ reads it');
+      const rc = readerOf(sheet, col);
+      const used = rc.read && columnRead(col);
+      const bySources = rc.read ? null : sourcesReads(sheet, col, d.removedTypes?.[col]);
+      const offered = 'what it offered through it has no source there now: look at what the search offers, and read what took its place';
+      schemaItem('schema-column-removed', `${sheet}.${col}`, used || bySources ? 'model' : 'none', used ? 'a column the readers may consume no longer exists'
+        : bySources === 'name' ? `a column sources.mjs reads by name${onLine(sheet)} no longer exists - what it read there reads nothing now: look at what the search offers, and read what took its place`
+          : bySources === 'loot' ? `a loot-table reference sources.mjs followed as a source${onLine(sheet)} no longer exists - ${offered}`
+            : bySources === 'gives' ? `an item reference on a line that handed the item over (sources.mjs GIVES) no longer exists - ${offered}`
+              : bySources === 'line' ? `a column of a merchant's line no longer exists (${lineReads}, and it is none of them) - a price, a limit or a condition a purchase was held to may have left with it: read what took its place`
+                : rc.read ? 'a column no longer exists, and nothing in src/ reads it' : `a column no longer exists ${unreadCol(sheet)}`);
+    }
+    for (const p of d.props ?? []) {
+      const where = p.key === 'dataFiles';
+      // A prop of a kind no record held before: model work on a sheet the
+      // readers or the search read, a note elsewhere.
+      const unseen = !SHEET_PROPS.includes(p.key);
+      schemaItem('schema-sheet-changed', `${sheet} ${p.key}`, (where && (r.read || namesItemsAny(sheet) || fromSources.has(top))) || (unseen && (r.read || fromSources.has(top))) ? 'model' : 'none',
+        `${p.key} ${p.from ?? 'none'} -> ${p.to ?? 'none'}${where ? ' - where the sheet\'s rows live moved (the level files hold rows of sheets that say so)' : ''}${unseen ? ' - a kind of sheet prop nothing here knows: read what it says of the sheet\'s rows' : ''}${r.read ? '' : ` (${onSheet(sheet)})`}`);
     }
     for (const c of d.changed) {
-      if (c.casesAdded) {
+      // A borrowed type that moved is reported once, where it is defined,
+      // with every column that borrows it named - not again on each of them.
+      if (c.attr === 'type' && c.via) {
+        const at = c.via.lastIndexOf('@');
+        if ((sch.sheets?.[c.via.slice(0, at)]?.changed ?? []).some((x) => x.col === c.via.slice(at + 1) && !x.attr)) continue;
+      }
+      const rc = readerOf(sheet, c.col);
+      if (!rc.read) {
+        const kind = c.attr ? 'schema-column-changed' : c.casesAdded ? 'schema-enum-changed' : 'schema-type-changed';
+        // A column sources.mjs reads that turned optional, or whose type
+        // moved - the readers' own rule for a column they read - and any
+        // column of a merchant's line, worded as what it is to the search.
+        const optional = c.attr === 'opt' && c.to === true;
+        const retyped = c.attr === 'type' || c.attr === 'structRef' || (!c.attr && !c.casesAdded);
+        const how = optional || retyped ? sourcesReads(sheet, c.col) ?? (retyped && c.attr !== 'structRef' ? sourcesReads(sheet, c.col, c.from) : null) : null;
+        if (how) {
+          schemaItem(kind, `${sheet}.${c.col}`, 'model', optional
+            ? `rows may leave it out now (opt ${c.from ?? 'none'} -> true): ${how === 'name' ? `sources.mjs reads it by name${onLine(sheet)}, and a reader that takes it for present reads nothing there - the rows that dropped it are what to look at`
+              : how === 'line' ? `${readsWhat(how, sheet)} - a price, a limit or a condition the rows that dropped it no longer state`
+                : `${readsWhat(how, sheet)} - the rows that dropped it hand nothing out through it`}`
+            : `${c.attr === 'structRef' ? `it borrows another definition now (${c.from ?? 'its own'} -> ${c.to ?? 'its own'})` : `column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}`} - ${readsWhat(how, sheet)}: read what its values are now`);
+          continue;
+        }
+        // A kind of column key nothing here knows, on a sheet the search
+        // reads: model work - it may be a price's currency, a limit, a gate.
+        const unseen = c.attr && c.attr !== 'type' && !COLUMN_ATTRS.includes(c.attr);
+        schemaItem(kind, `${sheet}.${c.col}`, unseen && fromSources.has(top) ? 'model' : 'none',
+          `${c.attr && c.attr !== 'type' ? `${c.attr} ${c.from ?? 'none'} -> ${c.to ?? 'none'}` : c.casesAdded ? [c.casesAdded.length ? `gained ${c.casesAdded.join(', ')}` : '', c.casesRemoved.length ? `lost ${c.casesRemoved.join(', ')}` : ''].filter(Boolean).join('; ') || 'cases moved' : `column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}`}${unseen ? ' - a kind of column key nothing here knows' : ''} ${colSaid(sheet, c.col)}${unseen && fromSources.has(top) ? ': read what it says of the rows before trusting what the search makes of them' : ''}`);
+        continue;
+      }
+      const borrowed = c.attr === 'type' ? ` (borrowed from ${c.via ?? 'another column'})` : '';
+      if (c.attr && c.attr !== 'type') {
+        // What else a column says about its rows.
+        const read = columnRead(c.col);
+        let needs = 'none', why;
+        if (c.attr === 'opt') {
+          const optional = c.to === true;
+          needs = optional && read ? 'model' : 'none';
+          why = optional ? `rows may leave it out now (opt ${c.from ?? 'none'} -> true)${read ? ': a reader that takes it for present reads nothing there - the rows that dropped it are notes, not changes' : ', and nothing in src/ reads it'}`
+            : `rows must hold it now (opt ${c.from} -> ${c.to ?? 'none'})`;
+        } else if (c.attr === 'structRef') {
+          needs = read ? 'model' : 'none';
+          why = `it borrows another definition now (${c.from ?? 'its own'} -> ${c.to ?? 'its own'})${read ? '' : ', and nothing in src/ reads it'}`;
+        } else if (c.attr === 'kind') {
+          needs = read && (c.from === 'script' || c.to === 'script') ? 'model' : 'none';
+          why = `kind ${c.from ?? 'none'} -> ${c.to ?? 'none'}`;
+        } else if (c.attr === 'defaultValue') {
+          why = `defaultValue ${c.from ?? 'none'} -> ${c.to ?? 'none'} - what the editor writes into a new row; the readers read what each row holds`;
+        } else if (!COLUMN_ATTRS.includes(c.attr)) {
+          // A kind of column key nothing here knows, on a column the readers
+          // read: what it says of the rows is unread.
+          needs = 'model';
+          why = `${c.attr} ${c.from ?? 'none'} -> ${c.to ?? 'none'} - a kind of column key nothing here knows, on a column the readers read: read what it says of the rows before trusting what they make of them`;
+        } else {
+          why = `${c.attr} ${c.from ?? 'none'} -> ${c.to ?? 'none'}`;
+        }
+        schemaItem('schema-column-changed', `${sheet}.${c.col}`, needs, why + viaText(rc));
+      } else if (c.casesAdded) {
         const read = columnRead(c.col);
         const unread = c.casesAdded.filter((x) => !named(x));
         const shifted = c.shifted ?? [];
@@ -2742,11 +5145,59 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
         if (c.reordered) parts.push('cases REORDERED - only a by-name decode survives that');
         else if (shifted.length) parts.push(`INDEX SHIFT: ${shifted.join(', ')} kept their names and changed their numbers - every row storing one changed with it, and only a by-name decode survives that`);
         const needs = (read && unread.length) || c.casesRemoved.length || c.reordered || shifted.length ? 'model' : 'none';
-        schemaItem('schema-enum-changed', `${sheet}.${c.col}`, needs, parts.join('; '));
+        schemaItem('schema-enum-changed', `${sheet}.${c.col}`, needs, parts.join('; ') + borrowed + viaText(rc));
       } else {
-        schemaItem('schema-type-changed', `${sheet}.${c.col}`, 'model', `column type ${c.from} -> ${c.to}`);
+        // A formula column's values are source text the game evaluates.
+        const formula = isFormula(c.to) ? 'now a formula column: its values are expressions, not numbers - a reader that takes them for numbers reads them wrong; ' : '';
+        schemaItem('schema-type-changed', `${sheet}.${c.col}`, 'model', `${formula}column type ${typeLabel(c.from)} -> ${typeLabel(c.to)}${borrowed}${viaText(rc)}`);
       }
     }
+  }
+  // What the stored record could not compare: one item, model work - the
+  // --against run it names compares it, and the next --accept records the
+  // whole schema, after which it never arises again. (`acceptCloses`: the
+  // accept is what settles it, so a ledger of open work does not carry it.)
+  const unc = uncomparedSchema(diff, cdb);
+  if (unc) {
+    const ev = unc.accessors.length
+      ? `; generated accessors changed: a column was likely added or removed there - ${unc.accessors.slice(0, 8).map((a) => `${a.sheet} (${a.from === a.to ? `${a.to} methods, another set` : `${a.from} -> ${a.to} methods`})`).join(', ')}${unc.accessors.length > 8 ? `, and ${unc.accessors.length - 8} more` : ''}`
+      : '';
+    items.push({ kind: 'schema-uncompared', id: 'schema', needs: 'model', acceptCloses: true, uncompared: sch.uncompared, ...(unc.accessors.length ? { accessors: unc.accessors } : {}),
+      why: `the stored schema record ${unc.text}${ev}` });
+  }
+  // data.cdb's own top level: a key beside sheets and customTypes.
+  for (const k of sch.root?.added ?? []) items.push({ kind: 'schema-root-added', id: k, needs: 'model', why: 'data.cdb gained a top-level key beside its sheets and custom types - nothing here reads it: read what the game does with it' });
+  for (const k of sch.root?.removed ?? []) items.push({ kind: 'schema-root-removed', id: k, needs: 'none', why: 'a top-level key of data.cdb is gone - nothing here read it' });
+  for (const k of sch.root?.changed ?? []) items.push({ kind: 'schema-root-changed', id: k, needs: 'none', why: 'a top-level key of data.cdb beside its sheets changed - nothing here reads it' });
+
+  // VALUES THE READERS CANNOT READ. A step's duration, range, tick, radius or
+  // count is a TDynamic column (its own type, or one borrowed from
+  // types@props@skillVal): a number, or the name of one of the skill's vars,
+  // which the readers look up (damage.mjs skillVal). Anything else - a
+  // formula's text, a name the skill has no var for - is read as the
+  // column's fallback without a word, so it is said here. A step column that
+  // turned into a formula column is said the same way. Only what this data
+  // brought: nothing when data.cdb is the stored side's, and with the old rows
+  // in hand not a value the old row held at the same place.
+  const valueAt = (row, path) => path.split(/\.|(?=\[)/).reduce((v, k) => {
+    if (v == null) return undefined;
+    const m = /^\[(\d+)\]$/.exec(k);
+    return m ? v[Number(m[1])] : v[k];
+  }, row);
+  const standing = (x) => {
+    const o = oldRows('skill')?.get(x.id);
+    return !!o && JSON.stringify(valueAt(o, x.path)) === JSON.stringify(x.value);
+  };
+  const shapes = diff.cdbChanged === false ? [] : unreadableValues(cdb, typeNames)
+    .map((v) => ({ ...v, rows: v.rows.filter((x) => !standing(x)) })).filter((v) => v.rows.length);
+  for (const v of shapes) {
+    const shown = v.rows.slice(0, 4).map((x) => `${x.id} ${x.path} ${JSON.stringify(x.value)}`).join('; ');
+    const n = `${v.rows.length} value${v.rows.length === 1 ? '' : 's'}`;
+    items.push({ kind: 'data-shape', id: v.column, needs: 'model',
+      why: v.formula ? `a formula column the readers take for numbers (${typeLabel(v.type)}): ${v.rows.length} values - ${shown}`
+        : v.rule === 'number'
+          ? `${n} the reader takes for a number only (${v.reader ?? 'no reader here resolves a var name in this column'}) - a var name or anything else there is read as nothing, not as the var's value: ${shown}${v.rows.length > 4 ? ', ...' : ''}`
+          : `${n} the readers cannot read (a number, or the name of a var holding one on the skill or on a skill that names it - ${v.rule === 'skillVal' ? 'damage.mjs skillVal' : v.reader} - and anything else is read as the column's fallback): ${shown}${v.rows.length > 4 ? ', ...' : ''}` });
   }
   for (const [type, d] of Object.entries(sch.customTypes ?? {})) {
     const unread = (d.added ?? []).map((x) => x.replace(/\(.*$/, '')).filter((x) => !named(x));
@@ -3098,6 +5549,90 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
     }
   }
   return items;
+}
+
+// How the readers take the step columns that are TDynamic of their own, not
+// typed skillVal: an effect's `duration` is the lifetime of the status it
+// applies, a number or a vars key (skills.mjs, the effect route, resolved
+// through varsOf); a projectile generation's `count` is a number and nothing
+// else (damage.mjs, projectiles per hit, `g.count > 0`), so a var name there
+// counts as no projectile at all. A TDynamic step column in neither list is
+// held to the stricter rule, a number. The count's entry is held to
+// damage.mjs itself by the suite (a skill of the install priced with its
+// count moved into a var): when the reader comes to resolve a var name
+// there, the suite fails until this says `vars: true`.
+const STEP_DYNAMIC_READERS = {
+  'skill@steps@effects.duration': { vars: true, reader: 'skills.mjs, the effect route (varsOf)' },
+  'skill@steps@props@projectile@generation.count': { vars: false, reader: 'damage.mjs, projectiles per hit (`g.count > 0`)' },
+};
+
+// The step values the readers would read as their fallback without a word.
+// Every column of a sheet under skill@steps whose type - its own, or the one
+// it borrows - is the loader's TDynamic is held to the reader that reads it:
+// a column typed skillVal (borrowed from types@props@skillVal) holds a number
+// or the name of one of the skill's vars (damage.mjs skillVal looks it up
+// there), and so does one whose reader resolves vars the same way
+// (STEP_DYNAMIC_READERS); any other holds a number. A blank string is
+// nothing. Anything else is listed, with `rule` saying which it was held to:
+// a name the skill has no number for, a var name where a number is read, an
+// object, a formula's text. A column of the loader's TFormula type is listed
+// whole. `typeNames` is the loader's list (columnTypesOf); without it the
+// columns are found by CastleDB's own number for Dynamic, 16.
+export function unreadableValues(cdb, typeNames = null) {
+  let skills;
+  try { skills = cdb.lines('skill'); } catch { return []; }
+  // A status reads the vars of what applies it (skills.mjs varsOf, by host):
+  // a name counts when the row, or a skill row that names it, holds it.
+  const ids = new Set(skills.map((s) => s.id));
+  const varsFrom = new Map();
+  const mentions = (v, out) => {
+    if (typeof v === 'string') { if (ids.has(v)) out.add(v); return; }
+    if (Array.isArray(v)) { for (const x of v) mentions(x, out); return; }
+    if (v && typeof v === 'object') for (const k of Object.keys(v)) if (k !== 'texts') mentions(v[k], out);
+  };
+  for (const s of skills) {
+    const names = Object.keys(s.vars ?? {}).filter((k) => typeof s.vars[k] === 'number');
+    if (!names.length) continue;
+    const named = new Set();
+    mentions(s, named);
+    for (const m of String(s.script ?? '').matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) if (ids.has(m[0])) named.add(m[0]);
+    for (const id of named) if (id !== s.id) { const set = varsFrom.get(id) ?? varsFrom.set(id, new Set()).get(id); for (const n of names) set.add(n); }
+  }
+  const typeOf = (c) => (c.structRef ? String(borrowedDef(cdb, c.structRef)?.typeStr ?? '') : String(c.typeStr ?? ''));
+  const nameOf = (t) => {
+    const n = Number(/^(\d+)/.exec(t)?.[1] ?? -1);
+    return typeNames ? typeNames[n] ?? null : n === 16 ? 'TDynamic' : null;
+  };
+  const found = new Map();
+  // skillVal | vars | number - what the column is held to (above).
+  const ruleOf = (sheet, c) => (/@skillVal$/.test(c.structRef ?? '') ? 'skillVal' : STEP_DYNAMIC_READERS[`${sheet}.${c.name}`]?.vars ? 'vars' : 'number');
+  const bad = (sheet, c, row, path, value, formula) => {
+    const k = `${sheet}.${c.name}`;
+    const e = found.get(k) ?? found.set(k, { column: k, type: typeOf(c), formula, rule: formula ? null : ruleOf(sheet, c), reader: STEP_DYNAMIC_READERS[k]?.reader ?? null, rows: [] }).get(k);
+    e.rows.push({ id: row.id, path, value });
+  };
+  const walk = (row, v, sheet, path) => {
+    const s = cdb.sheets?.get?.(sheet);
+    if (!s || !v || typeof v !== 'object') return;
+    for (const c of s.columns ?? []) {
+      const x = v[c.name];
+      if (x == null) continue;
+      const t = typeOf(c), name = nameOf(t);
+      const sub = c.structRef ?? `${sheet}@${c.name}`;
+      const p = path ? `${path}.${c.name}` : c.name;
+      if (/^8(:|$)/.test(t) && Array.isArray(x)) { x.forEach((e, i) => walk(row, e, sub, `${p}[${i}]`)); continue; }
+      if (/^17(:|$)/.test(t)) { walk(row, x, sub, p); continue; }
+      if (!sheet.startsWith('skill@steps')) continue;
+      if (name === 'TFormula') { bad(sheet, c, row, p, x, true); continue; }
+      if (name !== 'TDynamic') continue;
+      if (typeof x === 'number') continue;
+      if (typeof x === 'string' && !x.trim()) continue;
+      if (typeof x === 'string' && ruleOf(sheet, c) !== 'number' && (typeof row.vars?.[x] === 'number' || varsFrom.get(row.id)?.has(x))) continue;
+      bad(sheet, c, row, p, x, false);
+    }
+  };
+  for (const r of skills) walk(r, r, 'skill', '');
+  return [...found.values()];
 }
 
 // A heuristic, and labelled as one: ids ADDED in the same patch that share a
@@ -5498,6 +8033,168 @@ export function settleItem(log, key, { note, evidence = null, fp, build = null, 
   delete e.provisional;
   e.settled = settled;
   return settled;
+}
+
+// The BODIES the model was accepted on, as their canonical listings
+// (bodyListing), kept beside the rows and for the same reason: the
+// fingerprint holds a body's shape, which can say it changed and never what
+// changed in it. Keyed by the qualified name the citation table records;
+// this machine only, like the rows - the repository ships no game code.
+export function acceptedBodiesPath(repoRoot) {
+  return join(repoRoot, '.cache', 'accepted-bodies.json.gz');
+}
+
+export function saveAcceptedBodies(repoRoot, code, citations, bootSha) {
+  const bodies = {};
+  for (const rec of Object.values(citations ?? {})) {
+    if (!rec?.qualified || rec.anon || rec.stub || bodies[rec.qualified]) continue;
+    const l = bodyListing(code, rec.findex);
+    if (l) bodies[rec.qualified] = l.lines;
+  }
+  const p = acceptedBodiesPath(repoRoot);
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, gzipSync(Buffer.from(JSON.stringify({ bootSha: bootSha ?? null, listing: LISTING_VERSION, bodies }))));
+  return p;
+}
+
+// The kept listings, or null when there are none for that boot. They are
+// returned whatever listing version wrote them (`listing`, absent = 2):
+// whoever compares them holds them to LISTING_VERSION and says why not.
+export function loadAcceptedBodies(repoRoot, bootSha) {
+  const p = acceptedBodiesPath(repoRoot);
+  if (!existsSync(p) || !bootSha) return null;
+  try {
+    const raw = JSON.parse(gunzipSync(readFileSync(p)).toString('utf8'));
+    return raw.bootSha === bootSha ? raw : null;
+  } catch { return null; }
+}
+
+// WHAT A CHANGED BODY CHANGED: the accepted body beside the one on this build,
+// both as canonical listings, diffed. The accepted body comes from an older
+// install's bytecode (`bench update --against <install>`) when the function
+// of that name there has the very shape the fingerprint recorded - then it IS
+// the accepted body - or from the listings the last --accept kept on this
+// machine. Each CHANGED entry of the report gets `bodyDiff`: where the
+// accepted body came from, whether the two are one program (`same`: they
+// differ in register allocation, constant loads, copies, the cast idiom or
+// trailing nulls alone - see bodyListing), the lines out and in once the
+// values a change renumbered are paired again (listingDiff: an op inserted
+// at the top is one line in, not the whole tail), how many values were
+// renumbered, the first hunks - each of them a change, not a renumbering -
+// and the calls that end in nulls (a callee that gained an optional
+// parameter) - or `{ none }` saying why there is nothing to diff against.
+export function explainChanged(report, code, { oldCode = null, oldLabel = null, accepted = null, known = null } = {}) {
+  for (const c of report ?? []) {
+    if (c.body !== 'CHANGED' || !c.qualified) continue;
+    const now = bodyListing(code, c.now ?? c.cached);
+    if (!now) continue;
+    const got = acceptedBodyOf(c.qualified, { rec: recordedBody(known, c.qualified, `${c.name}@${c.cached}`), oldCode, oldLabel, accepted });
+    if (!got.lines) {
+      c.bodyDiff = { none: got.none };
+      continue;
+    }
+    const d = listingDiff(got.lines, now.lines);
+    c.bodyDiff = { from: got.from, same: d.same, removed: d.removed, added: d.added, renamed: d.renamed, hunks: d.hunks.slice(0, 8), trailing: [...new Set(now.trailing)] };
+  }
+  return report;
+}
+
+// The record a fingerprint holds of a function's body: the citation's own
+// (`key`, name@findex as written), else any record of that function with a
+// shape.
+export function recordedBody(known, qualified, key = null) {
+  const own = key ? known?.[key] : null;
+  if (own && typeof own === 'object' && own.qualified === qualified) return own;
+  return Object.values(known ?? {}).find((r) => r && typeof r === 'object' && r.qualified === qualified && r.shape) ?? null;
+}
+
+// THE ACCEPTED BODY of a function, as a listing, and where it came from: the
+// --against install's function of that name when its version-1 shape is the
+// one the fingerprint recorded (`rec`) - then it IS the accepted body - or
+// the listing the last --accept kept (bootSha-keyed, so the accepted build's
+// own), when this listing version wrote it. With neither, `none` says why;
+// and when the --against install holds a function of that name with another
+// shape, `other` is its listing - a body of ANOTHER build, which diffs in
+// whatever changed between that build and the accepted one, already absorbed.
+export function acceptedBodyOf(qualified, { rec = null, oldCode = null, oldLabel = null, accepted = null } = {}) {
+  const label = oldLabel ?? 'the older install';
+  const byName = oldCode?.fnNames ? memo(oldCode, 'byQualified', () => {
+    const m = new Map();
+    for (const [i, n] of oldCode.fnNames) if (!m.has(String(n))) m.set(String(n), i);
+    return m;
+  }) : null;
+  const oi = byName?.get(qualified);
+  const there = oi != null ? bodyListing(oldCode, oi)?.lines ?? null : null;
+  if (there && rec?.shape && bodyShape(oldCode, oi)?.shape === rec.shape) return { lines: there, from: label };
+  const keptVersion = accepted?.listing ?? 2;
+  const kept = accepted?.bodies?.[qualified] ?? null;
+  if (kept && keptVersion === LISTING_VERSION) return { lines: kept, from: 'the accepted bodies kept in .cache/' };
+  const why = [];
+  if (byName) {
+    why.push(!there ? `${label} holds no ${qualified}`
+      : rec?.shape ? `${label} holds no ${qualified} with the shape the fingerprint recorded`
+        : `the fingerprint recorded no shape of ${qualified} to tell ${label}'s body for the accepted one`);
+  }
+  if (kept) why.push(`the listing kept of it in .cache/ was written by listing version ${keptVersion}, which names a read by other rules, and is compared with nothing`);
+  else if (byName) why.push('no listing of it was kept here');
+  return {
+    none: why.length ? why.join(', and ') : 'no accepted body on hand - pass --against <an older install> whose bytecode holds it; from the next --accept on, the listings are kept in .cache/',
+    ...(there ? { other: { lines: there, from: label } } : {}),
+  };
+}
+
+// WHICH FUNCTION `bench update --fn <want>` MEANS. <want> is a citation as it
+// is written (name@findex, fn@N for a closure), a citation's name, or a
+// qualified function name - or the tail of one, when one function alone ends
+// in it. Returns { findex, qualified, cited } for a body on this build; {
+// missing, rec } for a citation nothing on this build answers to (MISSING,
+// or a closure's number left unresolved), with the record the fingerprint
+// holds of it - its number now lands on some other function, which is never
+// listed under its name; { refuse } when several cited functions, or several
+// functions of this build, answer to <want> (the candidates named, none
+// picked: a bare `fn` is every closure cited), or none does.
+export function fnTarget(want, { report = [], code = null, known = null } = {}) {
+  const list = (xs, n = 12) => `${xs.slice(0, n).join(', ')}${xs.length > n ? `, and ${xs.length - n} more` : ''}`;
+  const written = /^(.+)@(\d+)$/.exec(String(want));
+  const hits = (report ?? []).filter((c) => (written ? c.name === written[1] && c.cached === Number(written[2]) : c.qualified === want || c.name === want));
+  const distinct = [...new Map(hits.map((c) => [c.qualified ?? `${c.name}@${c.cached}`, c])).values()];
+  if (distinct.length > 1) {
+    return { refuse: `${want} names ${distinct.length} cited functions - give one as it is written: ${list(distinct.map((c) => `${c.name}@${c.cached}${c.qualified && c.qualified !== c.name ? ` (${c.qualified})` : ''}`))}` };
+  }
+  const cited = distinct[0] ?? null;
+  if (cited && (cited.state === 'MISSING' || cited.state === 'ANON')) {
+    const rec = known?.[`${cited.name}@${cited.cached}`];
+    return { missing: cited, rec: rec && typeof rec === 'object' ? rec : null };
+  }
+  if (cited) return { findex: cited.now ?? cited.cached, qualified: cited.qualified ?? want, cited };
+  if (written) {
+    // Not cited that way: a function of this build by its number - the one
+    // name a closure has.
+    const n = Number(written[2]);
+    const at = code?.fnNames?.get?.(n) ?? (code?.byFindex?.has?.(n) ? 'fn' : null);
+    if (at == null || (written[1] !== 'fn' && written[1] !== at && !String(at).endsWith(`.${written[1]}`))) return { refuse: `no function ${want} on this build` };
+    return { findex: n, qualified: at, cited: null };
+  }
+  const names = [...(code?.fnNames ?? [])];
+  const exact = names.filter(([, n]) => n === want);
+  const found = exact.length ? exact : names.filter(([, n]) => String(n).endsWith(`.${want}`));
+  if (found.length > 1) return { refuse: `${want} names ${found.length} functions on this build - qualify it: ${list(found.map(([i, n]) => `${n}@${i}`))}` };
+  if (!found.length) return { refuse: `no function named ${want} on this build (a citation as it is written, a citation's name, or a qualified name)` };
+  return { findex: found[0][0], qualified: found[0][1], cited: null };
+}
+
+// One line saying what a CHANGED body changed, from `bodyDiff`.
+export function describeBodyDiff(d) {
+  if (!d) return '';
+  if (d.none) return d.none;
+  if (d.same) return `the same program as the accepted body (${d.from}), compiled otherwise - register allocation, where constants are loaded, copies, the cast idiom${d.trailing.length ? `, and calls that now end in nulls: ${d.trailing.slice(0, 3).join('; ')}` : ''}`;
+  const renamed = d.renamed ? `; ${d.renamed} value${d.renamed === 1 ? '' : 's'} renumbered` : '';
+  const trailing = d.trailing.length ? `; calls that now end in nulls: ${d.trailing.slice(0, 3).join('; ')}` : '';
+  // (Not the same and nothing out or in: the lines are the accepted body's,
+  // numbered otherwise - listingDiff pairs values in order, so it does not
+  // happen; said as what it would be.)
+  if (!d.removed && !d.added) return `the accepted body's lines (${d.from}), numbered otherwise${renamed}${trailing}`;
+  return `${d.removed} line${d.removed === 1 ? '' : 's'} out and ${d.added} in against the accepted body (${d.from})${renamed}${trailing}`;
 }
 
 // --- the release gate that needs no game -------------------------------------

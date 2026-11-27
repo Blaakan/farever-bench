@@ -74,6 +74,9 @@ import {
   acceptedRowsPath, saveAcceptedRows, loadAcceptedRows,
   deferredCitations, rowLines, fingerprintAgainst,
   levelsOfRecord,
+  installLevelsSha, alignHashes, rowListing,
+  explainChanged, describeBodyDiff, saveAcceptedBodies, loadAcceptedBodies, bodyListing, listingDiff,
+  LISTING_VERSION, acceptedBodyOf, recordedBody, describeCallees, fnTarget, uncomparedSchema,
 } from '../src/drift.mjs';
 // The front and the back of `bench update`: which build this is and on whose
 // word, and what an acceptance records of it.
@@ -3697,7 +3700,7 @@ const commands = {
     // changed in it: --against has them, and so does the copy --accept leaves
     // in .cache/ on the machine that accepted.
     const committed = loadFingerprint(repoRoot);
-    let stored = committed, oldCdb = null;
+    let stored = committed, oldCdb = null, oldCode = null, oldCodeError = null;
     if (args.flags.against) {
       if (typeof args.flags.against !== 'string') throw new Error('--against needs a path: a data.cdb file or an install folder');
       const p = args.flags.against;
@@ -3705,9 +3708,16 @@ const commands = {
       oldCdb = statSync(p).isDirectory()
         ? loadCdb({ game: p, quiet: true })
         : new Cdb(JSON.parse(readFileSync(p, 'utf8')), { game: p, cdbSha: null, bootSha: null });
+      // An install folder has its bytecode beside its data: a CHANGED body
+      // is then diffed against the function of that name there, when it has
+      // the shape the fingerprint recorded (explainChanged).
+      if (statSync(p).isDirectory() && existsSync(join(p, 'hlboot.dat'))) {
+        try { oldCode = readHlb(join(p, 'hlboot.dat')); } catch (e) { oldCodeError = e.message; }
+      }
       // The data of the old copy, and the code half of the committed
-      // fingerprint: an old data.cdb has no bytecode beside it.
-      stored = fingerprintAgainst(oldCdb, committed, `${p} (--against)`);
+      // fingerprint: an old data.cdb has no bytecode beside it. (An install
+      // folder's loader column types are its own bytecode's.)
+      stored = fingerprintAgainst(oldCdb, committed, `${p} (--against)`, { code: oldCode });
     } else if (committed) {
       const raw = loadAcceptedRows(repoRoot, committed.cdbSha);
       if (raw) oldCdb = new Cdb(raw, { game: acceptedRowsPath(repoRoot), cdbSha: raw.cdbSha, bootSha: null });
@@ -3880,6 +3890,70 @@ const commands = {
     };
     // What the last acceptance deferred, against what the source says today.
     const deferred = code ? deferredCitations(committed, cites.report) : [];
+    // What each CHANGED body changed, against the accepted body where one is
+    // on hand: the older install's bytecode, or the listings kept in .cache/.
+    const acceptedBodies = loadAcceptedBodies(repoRoot, committed?.bootSha ?? null);
+    const oldLabel = args.flags.against ? `${basename(String(args.flags.against))} (--against)` : null;
+    if (code) explainChanged(cites.report, code, { oldCode, oldLabel, accepted: acceptedBodies, known });
+
+    // --fn <name>: one function's body, the accepted listing against this
+    // build's, line by line. <name> is a citation as it is written
+    // (name@findex, fn@N for a closure), a citation's name, or a qualified
+    // function name; a name that several cited functions answer to, or that
+    // several functions end in, is refused with the candidates - never one of
+    // them picked.
+    if (args.flags.fn) {
+      if (!code) die(`--fn needs the bytecode, and it is unreadable: ${codeError}`);
+      const want = String(args.flags.fn);
+      const pick = fnTarget(want, { report: cites.report, code, known });
+      if (pick.refuse) die(`--fn: ${pick.refuse}`);
+      // A citation nothing on this build answers to: said, with its hint,
+      // and the accepted body by the name the fingerprint recorded for it,
+      // where one is on hand. Never the function its number lands on now.
+      if (pick.missing) {
+        const c = pick.missing, key = `${c.name}@${c.cached}`;
+        console.log(f.warn(`--fn ${want}: ${key} is ${c.state} on this build - ${c.state === 'MISSING' ? c.hint?.text ?? 'no function of that name on this build' : anonWhy(c)}`));
+        if (c.hint?.successor != null) console.log(f.dim(`  \`bench update --fn fn@${c.hint.successor}\` lists the closure named there`));
+        if (pick.rec?.qualified) {
+          const got = acceptedBodyOf(pick.rec.qualified, { rec: pick.rec, oldCode, oldLabel, accepted: acceptedBodies });
+          const was = got.lines ?? got.other?.lines ?? null;
+          if (was) {
+            console.log((got.lines ? f.dim : f.warn)(`  the fingerprint recorded it as ${pick.rec.qualified}; ${got.lines ? `the accepted body (${got.from})` : `${got.other.from}'s body, NOT the accepted one (${got.none})`}:`));
+            for (const l of was) console.log(`    ${l}`);
+          } else console.log(f.dim(`  the fingerprint recorded it as ${pick.rec.qualified}; ${got.none}`));
+        } else console.log(f.dim('  the fingerprint recorded no function under it'));
+        process.exitCode = 1;
+        return;
+      }
+      const { findex, qualified, cited } = pick;
+      const now = bodyListing(code, findex);
+      if (!now) die(`--fn: ${qualified}@${findex} has no body on this build to list (a native)`);
+      // The accepted body by the rule explainChanged holds it to: the
+      // --against install's function only when it has the shape the
+      // fingerprint recorded, else the listing --accept kept. (A closure
+      // taken by its number has no name to find one by.)
+      const got = qualified === 'fn' ? { none: 'a closure taken by its number has no name to find the accepted body by' }
+        : acceptedBodyOf(qualified, { rec: recordedBody(known, qualified, cited ? `${cited.name}@${cited.cached}` : null), oldCode, oldLabel, accepted: acceptedBodies });
+      console.log(f.bold(`${qualified}@${findex}`) + f.dim(`  ${now.lines.length} lines on this build${cited?.body ? `, body ${cited.body}` : ''}; reads named by the values that reach them (a join as pK = phi(...)), constants by value, jumps to labels`));
+      const was = got.lines ?? got.other?.lines ?? null;
+      if (!was) {
+        console.log(f.dim(`  ${got.none}; this build's listing:`));
+        for (const l of now.lines) console.log(`    ${l}`);
+        return;
+      }
+      const d = listingDiff(was, now.lines);
+      const against = got.lines ? `the accepted body (${got.from})`
+        : `${got.other.from}'s body, NOT the accepted one (${got.none}) - what it shows includes whatever changed between that build and the accepted one`;
+      // The lines out and in are what differs by more than numbering: the
+      // values a change renumbered are paired again first (listingDiff).
+      console.log((got.lines ? f.dim : f.warn)(`  against ${against}: ${d.same ? 'the same program' : `${d.removed} line${d.removed === 1 ? '' : 's'} out, ${d.added} in`}${!d.same && d.renamed ? `, ${d.renamed} value${d.renamed === 1 ? '' : 's'} renumbered` : ''}${now.trailing.length ? `; calls that now end in nulls: ${[...new Set(now.trailing)].join('; ')}` : ''}`));
+      for (const hk of d.hunks) {
+        console.log(f.dim(`  @${hk.at}`));
+        for (const l of hk.out) console.log(`  - ${l}`);
+        for (const l of hk.in) console.log(`  + ${l}`);
+      }
+      return;
+    }
 
     // --reanchor: the mechanical half, on its own. A dry run unless --write.
     if (args.flags.reanchor) {
@@ -3897,6 +3971,7 @@ const commands = {
           + (e.body === 'CHANGED' ? f.warn('  BODY CHANGED since the accepted build - the number moves, the sentence still needs a re-read') : '')
           + (e.unrecorded ? f.warn('  BODY NEVER RECORDED - cited after the last --accept, and the table holds no body for it: nothing on the record says which body the sentence was read against; the number moves, the sentence still needs a re-read') : '')
           + (e.takenUnread ? f.warn(`  BODY TAKEN IN UNREAD - the acceptance of ${String(e.takenUnread.since).slice(0, 10)} took it in unread (--with-unread-citations), and no re-read is on the record since: the number moves, the sentence still needs a re-read`) : '')
+          + (e.body === 'RECOMPILED' ? f.warn(`  BODY RECOMPILED since the accepted build - the same program by its listing, compiled otherwise; the number moves, and \`bench update --fn\` shows the body${e.callees?.length ? ` - but ${describeCallees(e.callees)}: what it does with that parameter left null is the callee's to read` : ''}`) : '')
           + (e.printed ? f.warn('  [printed to the user]') : ''));
       }
       if (plan.manual.length) {
@@ -3907,9 +3982,11 @@ const commands = {
         }
       }
       if (args.flags.json) {
+        // A bare --json names a file in the current folder - git ignores the
+        // name wherever it lands - and says where that is.
         const out = typeof args.flags.json === 'string' ? args.flags.json : 'bench-reanchor.json';
         writeFileSync(out, JSON.stringify({ edits: plan.edits, manual: plan.manual }, null, 1));
-        console.log(f.dim(`\nfull plan -> ${out}`));
+        console.log(f.dim(`\nfull plan -> ${resolvePath(out)}`));
       }
       if (args.flags.write) {
         const done = applyReanchor(plan);
@@ -3928,13 +4005,32 @@ const commands = {
       const [sheet, ...rest] = String(args.flags.row).split(':');
       const id = rest.join(':');
       if (!sheet || !id) die('--row needs <sheet>:<id>, e.g. --row rarity:Epic');
+      const oldSide = stored?.at ?? 'the stored side';
+      const here = rowListing(cdb, sheet, id);
+      // An added or a removed row has nothing to diff, and is printed whole:
+      // the row as the side that has it holds it. One the stored table never
+      // held is new whether or not the old rows are in hand.
+      const listed = (label, lines, side) => {
+        console.log(f.bold(`${sheet} ${id}  ${label}`) + f.dim(`  ${side}; texts and visuals left out, enums by name${lines.some((l) => /^script, \d+ lines?/.test(l)) ? ', the script in full' : ''}`));
+        for (const l of lines) console.log(`  ${l}`);
+      };
+      const storedHas = stored?.sheets?.[sheet] ? Object.hasOwn(stored.sheets[sheet], id) : null;
+      if (!oldCdb && here && storedHas === false) {
+        listed('ADDED', here, `not in the table of ${oldSide} - the row as this install holds it`);
+        return;
+      }
       if (!oldCdb) {
         die('--row needs the old rows, and the fingerprint keeps hashes only. Either pass --against <an older data.cdb or install folder>,\n'
           + `or run it on the machine that ran the last --accept (it keeps the accepted rows in ${acceptedRowsPath(repoRoot)}; there is no such file for the accepted build here).`);
       }
       const paths = rowDiff(oldCdb, cdb, sheet, id);
-      if (paths == null) die(`--row: ${sheet}:${id} is not a row on both sides (old side: ${stored.at}) - an added or a removed row has nothing to diff`);
-      console.log(f.bold(`${sheet} ${id}`) + f.dim(`  ${stored.at} -> this install; texts and visuals left out, enums by name${sheet === 'skill' ? ', the script on a line of its own' : ''}`));
+      if (paths == null) {
+        const there = rowListing(oldCdb, sheet, id);
+        if (here && !there) { listed('ADDED', here, `not on ${oldSide} - the row as this install holds it`); return; }
+        if (there && !here) { listed('REMOVED', there, `gone from this install - the row as ${oldSide} held it`); return; }
+        die(`--row: no ${sheet} row "${id}" on either side (old side: ${oldSide})`);
+      }
+      console.log(f.bold(`${sheet} ${id}`) + f.dim(`  ${oldSide} -> this install; texts and visuals left out, enums by name${sheet === 'skill' || paths.some((p) => p.script) ? ', the script on a line of its own' : ''}`));
       const out = rowLines(sheet, paths);
       for (const l of out) console.log(paths.length ? `  ${l}` : f.dim(`  ${l}`));
       return;
@@ -4001,6 +4097,10 @@ const commands = {
         return;
       }
       try { saveAcceptedRows(repoRoot, cdb); } catch (e) { console.log(f.warn(`  the accepted rows could not be kept on this machine (${e.message}) - the next report cannot say what changed inside a row`)); }
+      if (code) {
+        try { saveAcceptedBodies(repoRoot, code, current.citations, current.bootSha); }
+        catch (e) { console.log(f.warn(`  the accepted bodies could not be kept on this machine (${e.message}) - the next CHANGED cannot say what moved in it`)); }
+      }
       console.log(`No fingerprint existed. Recorded the current build as the baseline:`);
       console.log(`  cdb ${current.cdbSha.slice(0, 12)}  boot ${current.bootSha?.slice(0, 12)}  - ${describeSteamRecord(current.steam)}${last.note ? f.dim(`; ${last.note}`) : ''}`);
       console.log(`  ${Object.keys(current.sheets).length} sheets, ${Object.keys(current.scripts).length} scripts, ${Object.keys(current.citations ?? {}).length} citations; ${owedCounts(worklog)?.server ?? 0} server-only rules owed an in-game check (model/worklog.json)${sum.settledKept ? `, ${sum.settledKept} earlier item${sum.settledKept === 1 ? '' : 's'} settled and kept` : ''}`);
@@ -4038,12 +4138,28 @@ const commands = {
         + (ambiguous.length ? f.dim(`  (${ambiguous.length} of the moved names match several functions - each placed by the shift its nearest unambiguous neighbour measured`) + (suspect.length ? f.warn(`, ${suspect.length} SUSPECT`) : '') + f.dim(')') : ''));
       // What a findex cannot say: whether the function under the name is still
       // the function the sentence read.
-      console.log(f.dim(`  bodies   ${rep.filter((c) => c.body === 'SAME' && !c.acceptedUnread).length} same as accepted, ${changed.length} CHANGED, ${rep.filter((c) => c.body === 'STRIPPED').length} STRIPPED to a stub`
+      const recompiled = rep.filter((c) => c.body === 'RECOMPILED' && c.state !== 'STUB');
+      // (A RECOMPILED body calling a callee with another count of nulls last:
+      // a callee that gained or lost an optional parameter, said by name.)
+      const calleesMoved = recompiled.filter((c) => c.callees?.length).length;
+      const sameProgram = changed.filter((c) => c.bodyDiff?.same).length;
+      console.log(f.dim(`  bodies   ${rep.filter((c) => c.body === 'SAME' && !c.acceptedUnread).length} same as accepted, ${changed.length} CHANGED${sameProgram ? ` (${sameProgram} of them the same program compiled otherwise, by the accepted body on hand)` : ''}${recompiled.length ? `, ${recompiled.length} RECOMPILED (the same program, by the listing shape the fingerprint recorded${calleesMoved ? `; ${calleesMoved} of them calling a callee whose optional parameters moved` : ''})` : ''}, ${rep.filter((c) => c.body === 'STRIPPED').length} STRIPPED to a stub`
         + (takenSame ? `, ${takenSame} the same as the body an acceptance took in unread - nothing on the record compared it with what the sentence read (UNREAD below)` : '')
         + (unhashed ? `, ${unhashed} not comparable - the stored fingerprint predates body hashes, so MOVED says where a function is and nothing about what is in it; recorded on --accept` : '')
         + (!unrecorded.length ? ''
           : sameBoot ? `, ${unrecorded.length} cited since the last --accept and never recorded - --accept on this build records the body each sentence was read against`
             : `, ${unrecorded.length} never recorded - cited after the last --accept, and the table holds no body for them: nothing on the record says which body each sentence was read against (${unreadCites.length} citation${unreadCites.length === 1 ? '' : 's'} of ${neverRecorded.length} function${neverRecorded.length === 1 ? '' : 's'} UNREAD below, one line per function)`)));
+      // Each by name: a verdict nobody can see is one nobody can check.
+      for (const c of recompiled) {
+        const head = `  RECOMPILED ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.opsWas ?? '?'} -> ${c.ops} ops - its listing (listing version ${LISTING_VERSION}: reads named by the values that reach them) is the one the fingerprint recorded`;
+        // ...and the nulls its calls end in, which the listing leaves out:
+        // a callee that gained or lost an optional parameter is said.
+        if (c.callees?.length) console.log(f.warn(`${head}, but ${describeCallees(c.callees)} - the caller is the same program, and what the callee does with that parameter left null is the callee's to read; ${(c.at ?? c.in ?? []).slice(0, 2).join(', ')}`));
+        else console.log(f.dim(`${head}, and so are the nulls its calls end in, so the program is the same; ${(c.at ?? c.in ?? []).slice(0, 2).join(', ')}`));
+      }
+      if (oldCodeError) console.log(f.warn(`  the bytecode beside --against could not be read (${oldCodeError}): no CHANGED body is diffed against it`));
+      const noBody = changed.filter((c) => c.bodyDiff?.none);
+      if (noBody.length) console.log(f.dim(`  ${noBody.length} CHANGED, and nothing says what moved in them: ${noBody[0].bodyDiff.none}`));
       for (const c of moved.filter((x) => !x.suspect).slice(0, 20)) {
         console.log(`  MOVED    ${c.name}  @${c.cached} -> @${c.now}  ${f.dim(c.qualified ?? '')}`
           + (c.ambiguous || c.via ? f.dim(`  via ${c.via}`) : '')
@@ -4053,9 +4169,13 @@ const commands = {
       }
       if (moved.length > 20) console.log(f.dim(`  ...and ${moved.length - 20} more moved (all in --json)`));
       for (const c of changed) {
+        // With the accepted body on hand, what moved in it - and the same
+        // program compiled otherwise is said as that, not as a re-read.
+        const what = c.bodyDiff && !c.bodyDiff.none ? ` - ${describeBodyDiff(c.bodyDiff)}` : '';
         const read = rereadOf(worklog.rereads, bodies.find((b) => b.qualified === c.qualified) ?? {});
-        if (read) console.log(f.dim(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.opsWas ?? '?'} -> ${c.ops} ops - re-read ${String(read.at).slice(0, 10)} (model/worklog.json)`));
-        else console.log(f.warn(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: the body is not the one the fingerprint recorded (${c.opsWas ?? '?'} -> ${c.ops} ops) - re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}`));
+        if (c.bodyDiff?.same) console.log(f.dim(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.opsWas ?? '?'} -> ${c.ops} ops${what}`));
+        else if (read) console.log(f.dim(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.opsWas ?? '?'} -> ${c.ops} ops - re-read ${String(read.at).slice(0, 10)} (model/worklog.json)`));
+        else console.log(f.warn(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: the body is not the one the fingerprint recorded (${c.opsWas ?? '?'} -> ${c.ops} ops) - re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}${what}${c.bodyDiff && !c.bodyDiff.none ? ` (\`--fn ${c.qualified}\` prints it)` : ''}`));
       }
       // The re-reads: how many changed functions have one, and every one
       // recorded and not yet reviewed - before its acceptance and after it,
@@ -4173,7 +4293,12 @@ const commands = {
       console.log(f.warn('CITATIONS  UNCHECKED - every formula anchored in the bytecode is unverified until the reader parses this build'));
     }
 
-    const diff = diffFingerprints(stored, current);
+    // One recipe for the row hashes on both sides (drift.mjs HASH_VERSION):
+    // the stored table re-hashed from the rows .cache keeps, or the install's
+    // hashed the stored way where no rows are kept. `current` is untouched -
+    // it is what --accept writes.
+    const aligned = alignHashes(stored, current, { oldCdb, cdb });
+    const diff = diffFingerprints(aligned.stored, aligned.current);
     // What the last acceptance left owed (model/worklog.json), read back on
     // every run - each item judged against this install: still open, settled,
     // or raised on rows that have moved since.
@@ -4274,9 +4399,10 @@ const commands = {
         // The changed functions and the re-reads on the record, and what the
         // ledger holds owed, each item with its state on this install.
         bodies, rereads: worklog.rereads, owed: owed.items, owedCounts: owed.counts,
+        hashes: { stored: stored.hashVersion ?? 1, current: current.hashVersion ?? 1, rehashed: aligned.rehashed, downgraded: aligned.downgraded },
         ...extra,
       }, null, 1));
-      console.log(f.dim(`\nfull report -> ${out}`));
+      console.log(f.dim(`\nfull report -> ${resolvePath(out)}`));
     };
     // The one place a fingerprint is written. Gated: see acceptGate - and
     // gated again just before the write (finalGate), so that a folder Steam
@@ -4320,6 +4446,10 @@ const commands = {
       // kept leaves the acceptance standing, and is said.
       let kept = null;
       try { kept = saveAcceptedRows(repoRoot, cdb); } catch (e) { console.log(f.warn(`\n  the accepted rows could not be kept on this machine (${e.message}) - the next report cannot say what changed inside a row`)); }
+      if (code) {
+        try { saveAcceptedBodies(repoRoot, code, current.citations, current.bootSha); }
+        catch (e) { console.log(f.warn(`  the accepted bodies could not be kept on this machine (${e.message}) - the next CHANGED cannot say what moved in it`)); }
+      }
       const left = owedItems(worklog, current).counts;
       const stubbed = Object.values(current.citations ?? {}).filter((r) => r.stub).length;
       console.log(f.bold(`\nAccepted: ${what}`)
@@ -4419,6 +4549,14 @@ const commands = {
     console.log(f.bold(`DRIFT since ${stored.at}`)
       + f.dim(`  cdb ${diff.cdbChanged ? 'CHANGED' : 'same'}, boot ${stored.bootSha == null ? 'n/a' : diff.bootChanged ? 'CHANGED' : 'same'}`
         + `, level files ${diff.prefabs.unknown && !diff.prefabs.changed ? 'n/a' : diff.prefabsChanged ? 'CHANGED' : 'same'}`));
+    // The row hashes of the two sides, brought to one recipe (alignHashes).
+    const readSheets = aligned.downgraded.filter((s) => !s.startsWith('('));
+    if (aligned.rehashed.length) {
+      console.log(f.dim(`  ${'rows'.padEnd(12)} the stored table hashed rows by recipe ${stored.hashVersion ?? 1}, which counts the order of a row's keys and an empty list as changes; ${aligned.rehashed.length} sheets re-hashed by recipe ${current.hashVersion} from the accepted rows kept in .cache/`));
+    }
+    if (readSheets.length) {
+      console.log(f.warn(`  ${'rows'.padEnd(12)} no accepted rows on this machine for ${readSheets.join(', ')}: compared by the stored table's recipe ${stored.hashVersion ?? 1}, so a row whose keys were only re-ordered, or whose empty list was left out, reads as changed there - --against <an older install> compares them row by row`));
+    }
     // A skill row's script has its own hash and its own line, so a row that
     // changed in its script alone is neither "changed in substance" nor
     // "cosmetic": it is counted with the scripts.
@@ -4448,6 +4586,16 @@ const commands = {
       console.log(f.dim(`  ${'unread'.padEnd(12)} sheets nothing reads are not in the stored fingerprint - recorded on --accept`));
     } else if (diff.othersChanged.length) {
       console.log(`  ${'unread'.padEnd(12)} sheets nothing in the bench reads changed: ${diff.othersChanged.join(', ')}`);
+    }
+    // Top-level sheets that arrived or left, and the column types the
+    // game's data loader knows.
+    if (diff.othersAdded?.length || diff.othersRemoved?.length) {
+      console.log(`  ${'sheets'.padEnd(12)} ${diff.othersAdded.length ? `+${diff.othersAdded.join(' +')}` : ''}${diff.othersAdded.length && diff.othersRemoved.length ? '  ' : ''}${diff.othersRemoved.length ? `-${diff.othersRemoved.join(' -')}` : ''}  (top-level sheets of data.cdb)`);
+    }
+    if (diff.columnTypes?.added?.length || diff.columnTypes?.removed?.length) {
+      console.log(`  ${'loader'.padEnd(12)} column types the game's data loader knows: ${[...diff.columnTypes.added.map((x) => `+${x}`), ...diff.columnTypes.removed.map((x) => `-${x}`)].join(' ')}`);
+    } else if (diff.columnTypes?.unknown && code) {
+      console.log(f.dim(`  ${'loader'.padEnd(12)} the column types the data loader knows are not in the stored fingerprint - recorded on --accept (a new kind of value in the data is invisible in this report)`));
     }
     // The level files: what the search reads there and data.cdb does not
     // hold - a Heroic's release, a merchant's list. Every gate that moved is
@@ -4529,11 +4677,13 @@ const commands = {
           for (const c of d.added) console.log(`    + ${sheet}.${c}`);
           for (const c of d.removed) console.log(`    - ${sheet}.${c}`);
           for (const c of d.changed) {
+            const what = c.attr && c.attr !== 'type' ? `${c.attr} ` : c.attr === 'type' ? `(borrowed from ${c.via}) ` : '';
             console.log(c.casesAdded
-              ? `    ~ ${sheet}.${c.col}  ${c.casesAdded.length ? 'gained ' + c.casesAdded.join(', ') : ''}${c.casesRemoved.length ? ' lost ' + c.casesRemoved.join(', ') : ''}${c.reordered ? ' REORDERED' : ''}`
+              ? `    ~ ${sheet}.${c.col}  ${what}${c.casesAdded.length ? 'gained ' + c.casesAdded.join(', ') : ''}${c.casesRemoved.length ? ' lost ' + c.casesRemoved.join(', ') : ''}${c.reordered ? ' REORDERED' : ''}`
                 + (!c.reordered && c.shifted?.length ? f.warn(`  INDEX SHIFT ${c.shifted.join(', ')} - only a by-name decode survives`) : '')
-              : `    ~ ${sheet}.${c.col}  ${c.from} -> ${c.to}`);
+              : `    ~ ${sheet}.${c.col}  ${what}${c.from ?? 'none'} -> ${c.to ?? 'none'}`);
           }
+          for (const p of d.props ?? []) console.log(`    ~ ${sheet}  ${p.key} ${p.from ?? 'none'} -> ${p.to ?? 'none'}`);
         }
         if (sheetChanges.length > 40) console.log(f.dim(`    ...and ${sheetChanges.length - 40} more sheets (all in --json)`));
         for (const [t, d] of typeChanges) {
@@ -4541,6 +4691,11 @@ const commands = {
             : `    ~ customType ${t}  ${d.added.length ? 'gained ' + d.added.join(', ') : ''}${d.removed.length ? ' lost ' + d.removed.join(', ') : ''}`);
         }
       }
+      // What the stored record could not compare - on the live update's
+      // default path, a new column on a merchant's line, a borrowed
+      // definition retyped or a new top-level key - and what would.
+      const unc = uncomparedSchema(diff, cdb);
+      if (unc) console.log(f.warn(`  ${''.padEnd(12)} the stored record of the schema ${unc.text}`));
     }
 
     // New code: the classes that arrived in the packages the model cites, and
@@ -4583,7 +4738,9 @@ const commands = {
       if (kinds.length > 12) console.log(f.dim(`  ...and ${kinds.length - 12} more kinds`));
     }
 
-    const work = workList(diff, cdb, { srcDir, roots, oldCdb });
+    // The bytecode holds a priced target's known-inert attributes to the
+    // functions that resolve a hit on it (null: it could not be read).
+    const work = workList(diff, cdb, { srcDir, roots, oldCdb, bytecode: code });
     const needsGame = work.filter((w) => w.needs === 'in-game');
     const needsSheet = work.filter((w) => w.needs === 'sheet');
     const needsModel = work.filter((w) => w.needs === 'model');
@@ -4604,25 +4761,35 @@ const commands = {
     if (!oldCdb) {
       console.log(f.dim(`  a changed row is named, not described: the fingerprint keeps hashes. --against <an older data.cdb> (or the rows a previous --accept kept on this machine) lets each item say what changed; --row <sheet>:<id> prints one row in full.`));
     }
+    const readerFailed = work.find((w) => w.kind === 'target-reader-failed');
+    if (readerFailed) console.log(f.warn(`  ${readerFailed.why}`));
     const show = (list, cap = 25) => {
       for (const w of list.slice(0, cap)) console.log(`  [${w.needs}] ${w.kind.padEnd(22)} ${w.id}\n${f.dim('           ' + w.why)}`);
       if (list.length > cap) console.log(f.dim(`  ...and ${list.length - cap} more (all in --json)`));
     };
-    // The SHEET bucket in the order a sheet is built: the tables every item
-    // goes through first (a rarity row prices every item of that rarity),
-    // then the items themselves.
-    const SHEET_ORDER = ['rarity', 'attribute', 'aptitude', 'affix', 'constant', 'item'];
+    // The SHEET bucket in the order a sheet is built: the player base every
+    // class inherits (a unit on the class chain), then the tables every item
+    // goes through (a rarity row prices every item of that rarity), then the
+    // items themselves.
+    const SHEET_ORDER = ['unit', 'rarity', 'attribute', 'aptitude', 'affix', 'constant', 'item'];
     const rank = (w) => { const i = SHEET_ORDER.indexOf(w.kind.split('-')[0]); return i < 0 ? SHEET_ORDER.length : i; };
     const sheetOrdered = [...needsSheet].sort((a, b) => rank(a) - rank(b));
-    // Schema items first among the model re-reads: each one is a whole kind of
-    // thing the readers cannot see yet. The level files' items next, each one
-    // moving what the search offers - though on a real patch the schema items
-    // alone fill the twenty lines (they did on every pair of builds there are
-    // copies of), which is why the levels line above names every gate,
-    // merchant's list and level that moved.
-    const lead = (w) => (w.kind.startsWith('schema-') ? 0 : /^prefabs?-/.test(w.kind) ? 1 : 2);
+    // Schema items first among the model re-reads: they are few, and each one
+    // is a whole kind of thing the readers cannot see yet. The level files'
+    // items next: as few, and each one moves what the search offers.
+    // (What the stored schema record could not compare leads them all: it
+    // says which of the rest this report cannot hold. So does a target
+    // reader that could not be built: no priced target was routed by it.)
+    // (On a real patch the schema items alone fill the twenty lines - they did
+    // on every pair of builds there are copies of - which is why the levels
+    // line above names every gate, merchant's list and level that moved.)
+    const lead = (w) => (w.kind === 'schema-uncompared' || w.kind === 'target-reader-failed' ? -1 : w.kind.startsWith('schema-') ? 0 : /^prefabs?-/.test(w.kind) ? 1 : 2);
     const modelOrdered = [...needsModel].sort((a, b) => lead(a) - lead(b));
-    show(needsGame); show(sheetOrdered, 10); show(modelOrdered, 20);
+    // The in-game bucket: the targets every session is measured on first,
+    // then what a player summons, then the rest.
+    const gameLead = (w) => (w.role === 'target' ? 0 : w.role === 'summon' ? 1 : 2);
+    const gameOrdered = [...needsGame].sort((a, b) => gameLead(a) - gameLead(b));
+    show(gameOrdered); show(sheetOrdered, 10); show(modelOrdered, 20);
     const dev = work.filter((w) => / dev\/test row/.test(w.why));
     if (dev.length) console.log(f.warn(`  ${dev.length} rows read like dev/test rows: ${dev.map((w) => w.id).join(', ')}`));
     const todo = work.filter((w) => /named TODO_/.test(w.why));
@@ -7169,7 +7336,13 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    older copy instead of the fingerprint (the code still
                    against the fingerprint), and then says what changed
                    inside each row; --row <sheet>:<id> prints one row's
-                   changes in full, a skill's script among them
+                   changes in full, a skill's script among them (an added
+                   or a removed row is printed whole); --fn <name> (a
+                   citation as it is written, or a qualified name) prints a
+                   function's body against the accepted one (the --against
+                   install's when its shape is the recorded one, or the
+                   listings --accept keeps; else against the --against
+                   install's own body, labelled as not the accepted one)
   bench audit      every assumption and gap in the model
   bench import     what a character sheet or a combat log says, as the bench
                    reads it: kept, dropped and why (--check for an

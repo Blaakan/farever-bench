@@ -26946,7 +26946,8 @@ if (on) await (async () => { try {
     const byRoot = new Map();
     for (const c of cites.report) {
       for (const at of c.at ?? []) {
-        const root = at.split('/')[0];
+        // (A file at the top of the repository, README.md, is a root of its own.)
+        const root = at.includes('/') ? at.split('/')[0] : at.replace(/:\d+$/, '');
         const r = byRoot.get(root) ?? byRoot.set(root, { n: 0, bad: [] }).get(root);
         r.n++;
         if (why(c)) r.bad.push(`${why(c)} ${c.closure === false ? '' : c.name}@${c.cached}${c.now ? ' now @' + c.now : ''} (${at})`);
@@ -26954,7 +26955,7 @@ if (on) await (async () => { try {
     }
     ok('the gate reads what bench update reads: the source, the living docs and the comments of this file', ['src', 'docs', 'test'].every((r) => byRoot.has(r)), [...byRoot.keys()].join(', '));
     for (const [root, r] of byRoot) {
-      ok(`every bytecode citation in ${root}/ resolves - name, number and body (${r.n} sites)`, r.bad.length === 0, r.bad.join('; '));
+      ok(`every bytecode citation in ${root}${/\./.test(root) ? '' : '/'} resolves - name, number and body (${r.n} sites)`, r.bad.length === 0, r.bad.join('; '));
     }
   }
 
@@ -27269,6 +27270,422 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- drift: the schema of every sheet ---------------------------------------------
+// The schema record held the sheets the bench reads, typeStr alone: the
+// preview build's new shop column element@props@shop.lootTable, a new top-level
+// sheet, a new column type in the data loader (TFormula) and unit.talentTrees
+// turning optional - the cause of 487 changed rows - were all invisible.
+group('drift: the schema of every sheet is recorded - a new sheet, a new column anywhere, an attribute, a borrowed type and a new column type are routed work');
+if (on) try {
+  const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
+  const NAMES = ['TId', 'TString', 'TBool', 'TInt', 'TFloat', 'TEnum', 'TRef', 'TImage', 'TList', 'TCustom', 'TFlags', 'TColor', 'TLayer', 'TFile', 'TTilePos', 'TTileLayer', 'TDynamic', 'TProperties', 'TGradient', 'TCurve', 'TGuid', 'TPolymorph'];
+  const data = ({ late = false } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('steps', '8'), col('vars', '17')], lines: [
+        { id: 'Zap', vars: { dur1: 2 }, steps: [{ duration: 'dur1', props: { loop: { tick: late ? 'speed * 2' : 0.5 } } }, { duration: 'nope' }] },
+        { id: 'Zap_Status', steps: [{ duration: 'dur1' }, { duration: ' ' }] },
+        { id: 'Caster', vars: { dur1: 3 }, steps: [{ status: 'Zap_Status' }] },
+      ] },
+      { name: 'skill@steps', columns: [col('duration', '', { structRef: 'types@props@skillVal' }), col('status', '6:skill'), col('props', '17')] },
+      { name: 'skill@steps@props', columns: [col('loop', '17')] },
+      { name: 'skill@steps@props@loop', columns: [col('tick', '', { structRef: 'types@props@skillVal' })] },
+      { name: 'unit', columns: [col('id', '0'), col('talentTrees', '8', late ? { opt: true } : {}), col('cosmetics', '8', late ? { opt: true } : {})], lines: [{ id: 'Hero' }] },
+      { name: 'types', columns: [col('id', '0'), col('props', '17')], lines: [] },
+      { name: 'types@props', columns: [col('skillVal', late ? '22' : '16')] },
+      { name: 'element', columns: [col('id', '0'), col('props', '17')], lines: [], props: late ? { dataFiles: 'x' } : {} },
+      { name: 'element@props', columns: [col('shop', '8'), col('mood', '3')] },
+      { name: 'element@props@shop', columns: [col('item', '6:item'), ...(late ? [col('lootTable', '6:lootTable'), col('jingle', '1')] : [])] },
+      ...(late ? [{ name: 'offer', columns: [col('id', '0'), col('item', '6:item')], lines: [{ id: 'O1', item: 'Sword' }] }] : [{ name: 'oldSystem', columns: [col('id', '0')], lines: [] }]),
+    ],
+    customTypes: [],
+    ...(late ? { compress: false, formulas: {} } : { compress: false }),
+  }, { cdbSha: `schema-${late}`, bootSha: null });
+  const older = data(), newer = data({ late: true });
+  const s2 = drift.schemaOf(newer);
+  ok('the record holds every sheet, the attributes of each column, the type a column borrows, where a sheet\'s rows live and data.cdb\'s other keys',
+    s2.version === 2 && s2.sheets['element@props@shop']?.lootTable === '6:lootTable' && s2.attrs.unit?.talentTrees?.opt === true
+      && s2.attrs['skill@steps']?.duration?.structRef === 'types@props@skillVal' && s2.attrs['skill@steps'].duration.type === '22'
+      && s2.props.element?.dataFiles === 'x' && Object.keys(s2.root).join() === 'compress,formulas', JSON.stringify({ attrs: s2.attrs, props: s2.props, root: s2.root }));
+  const fpOld = { ...buildFingerprint(older), columnTypes: NAMES };
+  const fpNew = { ...buildFingerprint(newer), columnTypes: [...NAMES, 'TFormula'] };
+  const d = diffFingerprints(fpOld, fpNew);
+  ok('a top-level sheet that arrived or left is named, whatever the schema record holds; a new loader column type too',
+    d.othersAdded.join() === 'offer' && d.othersRemoved.join() === 'oldSystem' && d.columnTypes.added.join() === 'TFormula', JSON.stringify([d.othersAdded, d.othersRemoved, d.columnTypes]));
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-schema-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const t = u.talentTrees ?? [];\n");
+    const w = workList(d, newer, { srcDir: sdir });
+    const it = (id) => w.find((x) => x.id === id);
+    ok('a new top-level sheet is a new system to read, and says it names items',
+      it('offer')?.kind === 'sheet-added' && it('offer').needs === 'model' && /a new top-level sheet in data\.cdb \(1 rows\)/.test(it('offer').why) && /names items or loot tables \(item\)/.test(it('offer').why),
+      JSON.stringify(it('offer')));
+    ok('a new column on a merchant\'s line is model work, whatever it holds - one naming a loot table says the search follows it as a source',
+      it('element@props@shop.lootTable')?.needs === 'model' && /a new column on a merchant's line \(TRef \(6:lootTable\)\)/.test(it('element@props@shop.lootTable').why) && /follow the reference on its own, as a source/.test(it('element@props@shop.lootTable').why)
+        && it('element@props@shop.jingle')?.needs === 'model' && /a new column on a merchant's line \(TString \(1\)\) - a price, a limit or a condition a purchase may be held to; sources\.mjs reads item, cost, level and conds by name, not this/.test(it('element@props@shop.jingle').why),
+      JSON.stringify([it('element@props@shop.lootTable'), it('element@props@shop.jingle')]));
+    ok('a column the readers read turning optional is said once, as model work; one nothing reads is a note',
+      it('unit.talentTrees')?.needs === 'model' && /rows may leave it out now \(opt none -> true\)/.test(it('unit.talentTrees').why)
+        && it('unit.cosmetics')?.needs === 'none' && /nothing in src\/ reads it/.test(it('unit.cosmetics').why), JSON.stringify([it('unit.talentTrees'), it('unit.cosmetics')]));
+    ok('a type borrowed by the columns the readers read is reported where it is defined, naming them - a formula column by its loader name',
+      it('types@props.skillVal')?.needs === 'model' && /now a formula column/.test(it('types@props.skillVal').why) && /TDynamic \(16\) -> TFormula \(22\)/.test(it('types@props.skillVal').why)
+        && /borrowed by skill@steps\.duration, skill@steps@props@loop\.tick/.test(it('types@props.skillVal').why)
+        && !w.some((x) => x.id === 'skill@steps.duration' && /^schema-/.test(x.kind)), JSON.stringify(it('types@props.skillVal')));
+    ok('the loader\'s new column type, where the rows sit, and a new top-level key of data.cdb are each work',
+      it('TFormula')?.kind === 'loader-type-added' && it('TFormula').needs === 'model' && /types@props\.skillVal/.test(it('TFormula').why)
+        && it('element dataFiles')?.needs === 'model' && it('formulas')?.kind === 'schema-root-added' && it('formulas').needs === 'model',
+      JSON.stringify([it('TFormula'), it('element dataFiles'), it('formulas')]));
+    // Values the readers resolve as a skill value, on the data as it stands.
+    const bad = drift.unreadableValues(older, NAMES);
+    ok('a step value the readers cannot read is listed - a name no skill holds; a var of the skill, of one that applies it, and a blank are not',
+      bad.length === 1 && bad[0].column === 'skill@steps.duration' && bad[0].rows.map((r) => `${r.id} ${r.path} ${r.value}`).join() === 'Zap steps[1].duration nope',
+      JSON.stringify(bad));
+    ok('...and a formula column is listed whole, as one the readers take for numbers',
+      drift.unreadableValues(newer, [...NAMES, 'TFormula']).every((v) => v.formula) && drift.unreadableValues(newer, [...NAMES, 'TFormula']).length === 2
+        && w.filter((x) => x.kind === 'data-shape').length === 2, JSON.stringify(drift.unreadableValues(newer, [...NAMES, 'TFormula']).map((v) => v.column)));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+  // A stored record of version 1 - the sheets the bench reads, typeStr alone
+  // - is read again from the rows kept, columns and all; the sheets it never
+  // held are counted, not reported new.
+  {
+    const v1 = { ...buildFingerprint(older), schema: { sheets: { unit: { id: '0', talentTrees: '8', cosmetics: '8' } }, customTypes: {} } };
+    const plain = diffSchema(v1.schema, buildFingerprint(newer).schema);
+    ok('a version-1 schema record covers the sheets the bench reads: the others are counted as never recorded, and its attributes as unknown',
+      !plain.sheets.element && !plain.sheets['element@props@shop'] && plain.unrecorded > 3 && plain.attrsUnknown === true && !plain.sheets.unit, JSON.stringify(plain));
+    const a = drift.alignHashes(v1, buildFingerprint(newer), { oldCdb: older, cdb: newer });
+    const up = diffSchema(a.stored.schema, buildFingerprint(newer).schema);
+    ok('...read again from the old rows, the column that turned optional is seen',
+      a.schemaFromRows === true && a.stored.schema.complete === false && a.stored.schema.root === undefined && up.sheets.unit?.changed?.some((c) => c.col === 'talentTrees' && c.attr === 'opt' && c.to === true),
+      JSON.stringify(up.sheets.unit));
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a kind of column key or sheet prop nobody has seen is recorded -----
+// The record kept a column's keys and a sheet's props by a list of the ones
+// the data carried: a currency on a merchant's line, the loader's enumStr
+// written into a column, a new sheet prop each gave no item at all - even
+// between two version-2 records, the steady state after the next --accept.
+group('drift: every key a column or a sheet\'s props carry is recorded but the editor\'s - a kind nobody has seen is model work on a sheet the readers or the search read and a note elsewhere, and a record written by the old list is not read as missing it');
+if (on) try {
+  const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
+  const data = ({ cost = {}, level = {}, elementProps = {}, odd = {}, oddProps = {}, tag = '' } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0')], lines: [] },
+      { name: 'unit', columns: [col('id', '0')], lines: [] },
+      { name: 'item', columns: [col('id', '0'), col('level', '3', level)], lines: [] },
+      { name: 'element', columns: [col('id', '0'), col('props', '17')], lines: [], props: { dataFiles: 'Level/*.prefab', hide: true, ...elementProps } },
+      { name: 'element@props', columns: [col('shop', '8')] },
+      { name: 'element@props@shop', columns: [col('item', '6:item'), col('cost', '8', cost)] },
+      { name: 'oddSheet', columns: [col('id', '0'), col('mood', '3', odd)], lines: [], props: { ...oddProps } },
+    ], customTypes: [],
+  }, { cdbSha: `keys-${tag}`, bootSha: null });
+  const older = data({ tag: 'old' });
+  const route = (newer, fpOld = buildFingerprint(older)) => workList(diffFingerprints(fpOld, buildFingerprint(newer)), newer, { oldCdb: older });
+  const it = (w, id) => w.find((x) => x.id === id);
+  const w = route(data({ cost: { currency: 'ShopCurrency' }, level: { enumStr: 'Low,High' }, elementProps: { purchasable: true, hide: false, displayIcon: 'gfx' }, odd: { currency: 'Gold', documentation: 'how it feels' }, oddProps: { formulas: '{}' }, tag: 'new' }));
+  ok('a merchant\'s line column gaining a key nobody has seen (a currency) is model work, said as such',
+    it(w, 'element@props@shop.cost')?.needs === 'model' && /currency none -> ShopCurrency - a kind of column key nothing here knows/.test(it(w, 'element@props@shop.cost').why), JSON.stringify(it(w, 'element@props@shop.cost')));
+  ok('...as is a column the readers read gaining one (the loader\'s enumStr written into the data)',
+    it(w, 'item.level')?.needs === 'model' && /enumStr none -> Low,High - a kind of column key nothing here knows, on a column the readers read/.test(it(w, 'item.level').why), JSON.stringify(it(w, 'item.level')));
+  ok('...and a sheet the search reads gaining a prop nobody has seen',
+    it(w, 'element purchasable')?.needs === 'model' && /purchasable none -> true - a kind of sheet prop nothing here knows/.test(it(w, 'element purchasable').why), JSON.stringify(it(w, 'element purchasable')));
+  ok('on a sheet nothing reads, the same are notes that say what moved',
+    it(w, 'oddSheet.mood')?.needs === 'none' && /currency none -> Gold/.test(it(w, 'oddSheet.mood').why) && it(w, 'oddSheet formulas')?.needs === 'none', JSON.stringify([it(w, 'oddSheet.mood'), it(w, 'oddSheet formulas')]));
+  ok('the editor\'s own keys - a column\'s documentation, a sheet hidden or shown, its icon - are no item',
+    !w.some((x) => /\b(documentation|hide|displayIcon)\b/.test(`${x.id} ${x.why}`)), JSON.stringify(w.map((x) => x.id)));
+  // A record written by the old list (no `everyKey`, the listed keys only)
+  // against one that records every key: a key the old record never held is
+  // not called new.
+  const withCurrency = data({ cost: { currency: 'ShopCurrency' }, tag: 'cur' });
+  const fp = buildFingerprint(withCurrency);
+  const { everyKey, ...oldList } = fp.schema;
+  const stored = { ...fp, schema: { ...oldList, attrs: { ...oldList.attrs, 'element@props@shop': { ...oldList.attrs['element@props@shop'], cost: {} } } } };
+  ok('a record written by the old list is compared on the listed keys alone: a key it never recorded is not called new',
+    everyKey === true && !Object.keys(diffFingerprints(stored, fp).schema.sheets).length, JSON.stringify(diffFingerprints(stored, fp).schema.sheets));
+  // On this install the data carries no key beyond the listed ones: the
+  // record is what the old list wrote, so nothing stored moves.
+  const real = drift.schemaOf(cdb);
+  const listed = new Set(['opt', 'kind', 'scope', 'shared', 'structRef', 'defaultValue', 'type']), listedProps = new Set(['dataFiles', 'isProps', 'hasIndex', 'hasGroup']);
+  const extra = [...Object.values(real.attrs).flatMap((cols) => Object.values(cols).flatMap((a) => Object.keys(a))), ...Object.values(real.props).flatMap((p) => Object.keys(p))].filter((k) => !listed.has(k) && !listedProps.has(k));
+  ok('on this install the record holds the keys the old list held and no other', !extra.length, JSON.stringify([...new Set(extra)]));
+} catch (e) { crashed(e); }
+
+// --- drift: what the stored schema record could not compare is work ---------
+// The fingerprint the live build will be diffed against records the schema at
+// version 1: the sheets the bench reads, typeStr alone. Read again from the
+// rows --accept kept, it holds those sheets' attributes - and no `types`
+// sheet, so no borrowed definition, no other sheet and no top-level key. A
+// new column on a merchant's line, skillVal retyped, a new key of data.cdb:
+// each was invisible, and the report said so in a dim line naming no remedy.
+group('drift: what the stored schema record could not compare is one model item - the sheets it never held with the merchant\'s line, the definitions read columns borrow, data.cdb\'s keys - naming the --against that compares them');
+if (on) try {
+  const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
+  const data = ({ late = false } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('steps', '8')], lines: [{ id: 'Zap', steps: [{ duration: 2 }] }] },
+      { name: 'skill@steps', columns: [col('duration', '', { structRef: 'types@props@skillVal' })] },
+      { name: 'unit', columns: [col('id', '0')], lines: [{ id: 'Hero' }] },
+      { name: 'item', columns: [col('id', '0')], lines: [{ id: 'Sword' }] },
+      { name: 'types', columns: [col('id', '0'), col('props', '17')], lines: [] },
+      { name: 'types@props', columns: [col('skillVal', late ? '22' : '16')] },
+      { name: 'element', columns: [col('id', '0'), col('props', '17')], lines: [], props: { dataFiles: 'Level/*.prefab' } },
+      { name: 'element@props', columns: [col('shop', '8')] },
+      { name: 'element@props@shop', columns: [col('item', '6:item'), col('cost', '8'), ...(late ? [col('price', '3')] : [])] },
+    ],
+    customTypes: [],
+    ...(late ? { compress: false, vendors: [] } : { compress: false }),
+  }, { cdbSha: `uncompared-${late}`, bootSha: null });
+  const older = data(), newer = data({ late: true });
+  // What --accept keeps (saveAcceptedRows): the sheets the bench reads.
+  const kept = new Cdb({ sheets: older.raw.sheets.filter((s) => SHEETS.includes(s.name.split('@')[0])), customTypes: [] }, { cdbSha: 'uncompared-kept', bootSha: null });
+  const v1 = { ...buildFingerprint(older), schema: { sheets: { skill: { id: '0', steps: '8' }, 'skill@steps': { duration: '' }, unit: { id: '0' }, item: { id: '0' } }, customTypes: {} } };
+  const fpNew = buildFingerprint(newer);
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-uncompared-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), '// nothing here reads these sheets\n');
+    const a = drift.alignHashes(v1, fpNew, { oldCdb: kept, cdb: newer });
+    const d = diffFingerprints(a.stored, a.current);
+    // The accepted build's generated accessors, against this build's.
+    d.code = { unknown: false, added: [], removed: [], changed: [{ cls: '_Data.$Element_props_shop_Impl_', from: 6, to: 8, cited: false }] };
+    const w = workList(d, newer, { srcDir: sdir, oldCdb: kept });
+    const gap = w.filter((x) => x.kind === 'schema-uncompared');
+    ok('premise: the stored record read again from the kept rows holds no types sheet, no element and no top-level key',
+      a.schemaFromRows && !a.stored.schema.sheets.types && !a.stored.schema.sheets.element && !a.stored.schema.root, JSON.stringify(Object.keys(a.stored.schema.sheets)));
+    ok('against a version-1 record: exactly one model item, naming the merchant\'s line, the column that borrows and the --against that compares them',
+      gap.length === 1 && gap[0].needs === 'model' && gap[0].id === 'schema' && /with the merchant's line element@props@shop/.test(gap[0].why)
+        && /the definitions 1 read column borrow from types@props \(skillVal for skill@steps\.duration\)/.test(gap[0].why) && /data\.cdb's top-level keys/.test(gap[0].why)
+        && /invisible in this report - run `bench update --against <a kept install of the build before this one>`/.test(gap[0].why), JSON.stringify(gap));
+    ok('...with the bytecode\'s own evidence: the generated accessors of a sheet it could not compare moved',
+      /generated accessors changed: a column was likely added or removed there - element@props@shop \(6 -> 8 methods\)/.test(gap[0]?.why ?? ''), gap[0]?.why);
+    ok('...and no item per column it cannot see: the line\'s new column, the borrowed type and the new key are not claimed either way',
+      !w.some((x) => ['element@props@shop.price', 'types@props.skillVal', 'vendors', 'skill@steps.duration'].includes(x.id)), JSON.stringify(w.filter((x) => /^schema-/.test(x.kind))));
+    // A version-2 record compares all of it.
+    const whole = workList(diffFingerprints(buildFingerprint(older), fpNew), newer, { srcDir: sdir, oldCdb: older });
+    const it = (id) => whole.find((x) => x.id === id);
+    ok('against a version-2 record: no such item, and the column, the borrowed type and the key are each their own',
+      !whole.some((x) => x.kind === 'schema-uncompared') && it('element@props@shop.price')?.needs === 'model' && it('types@props.skillVal')?.kind === 'schema-type-changed'
+        && it('vendors')?.kind === 'schema-root-added', JSON.stringify(whole.filter((x) => /^schema-/.test(x.kind))));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: --against an install reads the loader's column types off it ------
+// The fingerprint the model was accepted on records no loader column types,
+// and --against an install took them from it even with that install's
+// hlboot.dat read for the bodies: a new column type (the preview build's
+// TFormula) stayed unknown on the one path that could see it.
+group('drift: --against an install takes the loader\'s column types from that install\'s own bytecode, so a new column type is seen against a fingerprint that recorded none');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const NAMES = ['TId', 'TString', 'TBool', 'TInt', 'TFloat', 'TEnum', 'TRef', 'TImage', 'TList', 'TCustom', 'TFlags', 'TColor', 'TLayer', 'TFile', 'TTilePos', 'TTileLayer', 'TDynamic', 'TProperties', 'TGradient', 'TCurve', 'TGuid', 'TPolymorph'];
+  const loader = (names) => ({ types: [{ kind: 18, name: 'cdb.ColumnType', constructs: names.map((name) => ({ name })) }] });
+  const data = (tag) => new Cdb({ sheets: [{ name: 'skill', columns: [col('id', '0')], lines: [] }, { name: 'unit', columns: [col('id', '0')], lines: [] }], customTypes: [] }, { cdbSha: `loader-${tag}`, bootSha: null });
+  const committed = { ...buildFingerprint(data('accepted')), at: 'accepted' };
+  delete committed.columnTypes;
+  const now = { ...buildFingerprint(data('now')), columnTypes: [...NAMES, 'TFormula'] };
+  const withCode = drift.fingerprintAgainst(data('old'), committed, 'an old install (--against)', { code: loader(NAMES) });
+  const d = diffFingerprints(withCode, now);
+  ok('the install\'s own loader enum is the stored side\'s: the new TFormula is a column type that arrived',
+    withCode.columnTypes?.join() === NAMES.join() && d.columnTypes.unknown === false && d.columnTypes.added.join() === 'TFormula', JSON.stringify(d.columnTypes));
+  const w = workList(d, data('now'));
+  ok('...and a work item', w.some((x) => x.kind === 'loader-type-added' && x.id === 'TFormula' && x.needs === 'model'), JSON.stringify(w.filter((x) => /^loader-/.test(x.kind))));
+  ok('a bare data.cdb (no bytecode beside it) keeps the committed record, which here says nothing: unknown, not "none arrived"',
+    diffFingerprints(drift.fingerprintAgainst(data('old'), committed, 'a bare copy (--against)'), now).columnTypes.unknown === true);
+} catch (e) { crashed(e); }
+
+// --- drift: a step value is held to the reader that reads it -----------------
+// The data-shape guard took a var name for readable in every TDynamic step
+// column, citing damage.mjs skillVal - and damage.mjs reads a projectile
+// generation's count as `g.count > 0`, no skillVal: two rows of the preview
+// build count "var1" there (3 and 12), and the bench prices one projectile.
+group('drift: a step value is held to the reader that reads its column - a var name is readable where the reader looks it up, and listed where a number is read');
+if (on) try {
+  const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
+  const data = new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('steps', '8'), col('vars', '17')], lines: [
+        { id: 'Bolt', vars: { n: 3 }, steps: [
+          { props: { projectile: { generation: { count: 'n' } } } },
+          { props: { projectile: { generation: { count: 2 } } } },
+          { effects: [{ status: 'Stun', duration: 'n' }] },
+          { duration: 'n', props: { projectile: { generation: { count: ' ' } } } },
+        ] },
+      ] },
+      { name: 'skill@steps', columns: [col('duration', '', { structRef: 'types@props@skillVal' }), col('effects', '8'), col('props', '17')] },
+      { name: 'skill@steps@effects', columns: [col('status', '6:skill'), col('duration', '16')] },
+      { name: 'skill@steps@props', columns: [col('projectile', '17')] },
+      { name: 'skill@steps@props@projectile', columns: [col('generation', '17')] },
+      { name: 'skill@steps@props@projectile@generation', columns: [col('count', '16')] },
+      { name: 'types', columns: [col('id', '0'), col('props', '17')], lines: [] },
+      { name: 'types@props', columns: [col('skillVal', '16')] },
+    ], customTypes: [],
+  }, { cdbSha: 'step-readers', bootSha: null });
+  const bad = drift.unreadableValues(data);
+  const gen = bad.find((v) => v.column === 'skill@steps@props@projectile@generation.count');
+  ok('a var name in a projectile generation\'s count is listed - damage.mjs reads a number there; the number and the blank are not',
+    gen?.rule === 'number' && /damage\.mjs/.test(gen.reader) && gen.rows.map((r) => `${r.path} ${r.value}`).join() === 'steps[0].props.projectile.generation.count n', JSON.stringify(gen));
+  ok('...and the same var name as a step\'s duration (typed skillVal) or an effect\'s duration (looked up in the vars) is read, not listed',
+    bad.length === 1, JSON.stringify(bad.map((v) => v.column)));
+  const w = workList({ sheets: {}, scripts: { added: [], removed: [], changed: [] }, schema: { sheets: {}, customTypes: {} } }, data);
+  const item = w.find((x) => x.kind === 'data-shape');
+  ok('the work item says which reader takes a number there, and that a var name is read as nothing',
+    item?.needs === 'model' && /the reader takes for a number only \(damage\.mjs, projectiles per hit/.test(item.why) && /read as nothing, not as the var's value/.test(item.why), JSON.stringify(item));
+} catch (e) { crashed(e); }
+
+// --- drift: the rule a step column is held to is its reader's own -------------
+// The table that says a projectile generation's count is read as a number
+// only is a copy of damage.mjs's rule, and its test restated the table: once
+// damage.mjs resolves a var name there, the work list would go on saying "a
+// var name is read as nothing" and nothing would catch it. So the reader
+// itself prices a skill of the install whose count is moved into a var.
+group('drift: the rule a step column is held to is its reader\'s own - damage.mjs prices a projectile count named by a var of the skill as the work list says it reads it');
+if (on) try {
+  const { buildCombat } = await import('../src/damage.mjs');
+  const reader = buildCombat(cdb, buildContext(cdb), {});
+  let probe = null;
+  for (const s of cdb.lines('skill')) {
+    const step = (s.steps ?? []).findIndex((st) => typeof st?.props?.projectile?.generation?.count === 'number' && st.props.projectile.generation.count >= 2);
+    if (step < 0) continue;
+    const n = s.steps[step].props.projectile.generation.count;
+    const effect = (reader.profile(s.id, 1)?.effects ?? []).findIndex((x) => x.projectiles === n);
+    if (effect >= 0) { probe = { id: s.id, step, n, effect }; break; }
+  }
+  ok('premise: a skill of the install whose projectile count damage.mjs prices as that many projectiles', !!probe, JSON.stringify(probe));
+  const raw = structuredClone(cdb.raw);
+  // A var name is written only where the column is CastleDB's Dynamic (16),
+  // as the preview build made the count; a build that types it Int (3) holds
+  // no name there, so its copy is given the preview's type.
+  const countCol = raw.sheets.find((s) => s.name === 'skill@steps@props@projectile@generation')?.columns?.find((c) => c.name === 'count');
+  ok('premise: the install has a projectile generation\'s count column', !!countCol, JSON.stringify(countCol ?? null));
+  if (countCol && !/^16(:|$)/.test(String(countCol.typeStr ?? ''))) { countCol.typeStr = '16'; delete countCol.structRef; }
+  const row = raw.sheets.find((s) => s.name === 'skill').lines.find((s) => s.id === probe.id);
+  row.vars = { ...(row.vars ?? {}), probe_count: probe.n };
+  row.steps[probe.step].props.projectile.generation.count = 'probe_count';
+  const moved = new Cdb(raw, { ...cdb.meta, cdbSha: 'count-by-var' });
+  const priced = buildCombat(moved, buildContext(moved), {}).profile(probe.id, 1)?.effects?.[probe.effect]?.projectiles;
+  const listed = drift.unreadableValues(moved).find((v) => v.column === 'skill@steps@props@projectile@generation.count')?.rows.some((r) => r.id === probe.id && r.value === 'probe_count') ?? false;
+  ok(`a count named by a var of the skill (${probe.id}: probe_count = ${probe.n}) is listed as read as nothing exactly when damage.mjs prices it as nothing - one projectile, not ${probe.n}`,
+    (priced === probe.n || priced === 1) && listed === (priced !== probe.n), JSON.stringify({ priced, listed }));
+} catch (e) { crashed(e); }
+
+// --- drift: where items come from is a sheet something reads -----------------
+// element, activity and spawner are declared empty in data.cdb because their
+// rows live in the level files, where sources.mjs reads every merchant, chest
+// and dungeon gate; ach, gatherable, unitType and types name items or loot
+// tables. The schema items of those sheets said "a sheet nothing in the bench
+// reads", and a shop line that may now hold no item was a note.
+group('drift: the sheets the search takes its sources from are computed from the schema - a merchant\'s line is read, and their other columns are said to be read by nothing by name');
+if (on) try {
+  const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
+  const data = ({ late = false } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0')], lines: [] },
+      { name: 'unit', columns: [col('id', '0')], lines: [] },
+      { name: 'item', columns: [col('id', '0')], lines: [{ id: 'Sword' }] },
+      { name: 'element', columns: [col('id', '0'), col('props', '17')], lines: [], props: { dataFiles: 'Level/*.prefab' } },
+      { name: 'element@props', columns: [col('shop', '8'), col('npc', '17'), col('track', '17'), col('releaseStatus', '', { structRef: 'types@props@releaseStatus' })] },
+      { name: 'element@props@shop', columns: [col('item', '6:item', late ? { opt: true } : {}), col('cost', '8', late ? { opt: true } : {}), col('level', '3'), ...(late ? [col('limit', '3')] : [])] },
+      { name: 'element@props@shop@cost', columns: [col('kind', '6:item'), col('amount', '3')] },
+      { name: 'element@props@npc', columns: [...(late ? [] : [col('unit', '6:unit')]), col('npcGear', '17')] },
+      { name: 'element@props@npc@npcGear', columns: [col('helmet', '6:item', late ? { opt: true } : {})] },
+      { name: 'element@props@track', columns: [col('speed', '4'), ...(late ? [col('startOffset', '4')] : [])] },
+      { name: 'spawner', columns: [col('id', '0'), col('props', '17')], lines: [], props: { dataFiles: 'Level/*.prefab' } },
+      { name: 'spawner@props', columns: [col('unit', '6:unit'), ...(late ? [col('includePlatforms', '2')] : [])] },
+      { name: 'types', columns: [col('id', '0'), col('props', '17')], lines: [] },
+      { name: 'types@props', columns: [col('releaseStatus', '5:Disabled,Development,Release'), col('gains', '8')] },
+      { name: 'types@props@gains', columns: [col('item', '6:item')] },
+      { name: 'ach', columns: [col('id', '0'), col('reward', '', { structRef: 'types@props@gains' })], lines: [] },
+      { name: 'biome', columns: [col('id', '0'), col('ground', '1'), ...(late ? [col('floor', '13')] : [])], lines: [] },
+    ], customTypes: [],
+  }, { cdbSha: `sources-${late}`, bootSha: null });
+  const older = data(), newer = data({ late: true });
+  ok('which sheets the search reads is computed: rows in the level files, or an item or loot-table reference - own, nested or borrowed',
+    [...drift.sourcesSheets(newer).keys()].sort().join() === 'ach,element,spawner,types' && drift.sourcesSheets(newer).get('spawner') === 'its rows in the level files'
+      && drift.sourcesSheets(newer).get('element') === 'its rows in the level files, and its item and loot-table references', JSON.stringify([...drift.sourcesSheets(newer)]));
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-sources-schema-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), '// nothing here reads these sheets\n');
+    const w = workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { srcDir: sdir });
+    const it = (id) => w.find((x) => x.id === id);
+    ok('a new number on a merchant\'s line is model work: a price, a limit or a condition a purchase may be held to',
+      it('element@props@shop.limit')?.needs === 'model' && /a new column on a merchant's line \(3\)/.test(it('element@props@shop.limit').why), JSON.stringify(it('element@props@shop.limit')));
+    ok('a merchant\'s line that may now leave out its item or its cost is model work - sources.mjs reads both by name',
+      ['element@props@shop.item', 'element@props@shop.cost'].every((k) => it(k)?.needs === 'model' && /rows may leave it out now \(opt none -> true\): sources\.mjs reads it by name on a merchant's line/.test(it(k).why)),
+      JSON.stringify([it('element@props@shop.item'), it('element@props@shop.cost')]));
+    ok('the column naming the NPC who sells, gone, is model work; an NPC\'s costume turning optional is not - it is no source',
+      it('element@props@npc.unit')?.needs === 'model' && /a column sources\.mjs reads by name no longer exists/.test(it('element@props@npc.unit').why)
+        && it('element@props@npc@npcGear.helmet')?.needs === 'none', JSON.stringify([it('element@props@npc.unit'), it('element@props@npc@npcGear.helmet')]));
+    ok('another new column on such a sheet is a note that says the search reads the sheet, and not that column',
+      [['element@props@track.startOffset', 'its rows in the level files, and its item and loot-table references'], ['spawner@props.includePlatforms', 'its rows in the level files']]
+        .every(([k, where]) => it(k)?.needs === 'none' && !/nothing in the bench reads/.test(it(k).why) && it(k).why.includes(`on a sheet sources.mjs reads (where items come from: ${where}) - not a column it reads by name`)),
+      JSON.stringify([it('element@props@track.startOffset'), it('spawner@props.includePlatforms')]));
+    ok('a sheet the search does not read keeps its wording', it('biome.floor')?.needs === 'none' && /on a sheet nothing in the bench reads$/.test(it('biome.floor').why), JSON.stringify(it('biome.floor')));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a column of a merchant's line is said as what it is to the search -
+// Every column of a merchant's line was "a column sources.mjs reads by name"
+// when it left, retyped or turned optional - the preview's shop lootTable
+// among them, a loot-table reference sources.mjs follows by its type - while
+// the same column arriving was said to be read by name by nothing; and the
+// lines that hand an item over were a hand copy of sources.mjs GIVES that had
+// lost its `parts.` branch.
+group('drift: a merchant\'s line keeps its model routing, each column said as what the search makes of it - read by name, followed as a source, handed over, or the line\'s own - by the lists sources.mjs exports');
+if (on) try {
+  const { SHOP_LINE_READS, GIVES } = await import('../src/sources.mjs');
+  const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
+  const data = ({ late = false } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0')], lines: [] },
+      { name: 'unit', columns: [col('id', '0')], lines: [] },
+      { name: 'item', columns: [col('id', '0')], lines: [{ id: 'Sword' }] },
+      { name: 'element', columns: [col('id', '0'), col('props', '17')], lines: [], props: { dataFiles: 'Level/*.prefab' } },
+      { name: 'element@props', columns: [col('shop', '8')] },
+      { name: 'element@props@shop', columns: [col('item', '6:item', late ? {} : { opt: true }), col('cost', '8'), col('level', late ? '4' : '3'), col('conds', '8'),
+        col('jingle', '1', late ? { opt: true } : {}), ...(late ? [] : [col('lootTable', '6:lootTable'), col('limit', '3')])] },
+      { name: 'element@props@shop@cost', columns: [col('kind', '6:item'), col('amount', '3')] },
+      { name: 'element@props@shop@conds', columns: [col('rep', '3')] },
+      { name: 'quest', columns: [col('id', '0'), col('reward', '8'), col('props', '17')], lines: [] },
+      { name: 'quest@reward', columns: late ? [col('amount', '3')] : [col('item', '6:item'), col('amount', '3')] },
+      { name: 'quest@props', columns: [col('costume', '6:item'), ...(late ? [col('releaseStatus', '5:Disabled,Release')] : [col('badge', '6:item')])] },
+      { name: 'bundle', columns: [col('id', '0'), col('parts', '17')], lines: [] },
+      { name: 'bundle@parts', columns: late ? [col('count', '3')] : [col('item', '6:item'), col('count', '3')] },
+    ], customTypes: [],
+  }, { cdbSha: `merchant-line-${late}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-merchant-line-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), '// nothing here reads these sheets\n');
+    const w = workList(diffFingerprints(buildFingerprint(data()), buildFingerprint(data({ late: true }))), data({ late: true }), { srcDir: sdir });
+    const it = (id) => w.find((x) => x.id === id);
+    const reads = `sources.mjs reads ${SHOP_LINE_READS.slice(0, -1).join(', ')} and ${SHOP_LINE_READS.at(-1)} by name`;
+    ok('premise: the line sources.mjs reads by name, and the lines it says hand an item over, are its own exports',
+      SHOP_LINE_READS.join() === 'item,cost,level,conds' && GIVES.test('reward[0].item') && GIVES.test('parts.item') && !GIVES.test('props.costume'));
+    ok('a column of the line read by name, retyped: model work, a column sources.mjs reads by name on a merchant\'s line',
+      it('element@props@shop.level')?.needs === 'model' && /column type 3 -> 4 - a column sources\.mjs reads by name on a merchant's line/.test(it('element@props@shop.level').why), JSON.stringify(it('element@props@shop.level')));
+    ok('the line\'s loot table gone: model work, a loot-table reference sources.mjs followed as a source - not a column read by name',
+      it('element@props@shop.lootTable')?.needs === 'model' && /^a loot-table reference sources\.mjs followed as a source on a merchant's line no longer exists/.test(it('element@props@shop.lootTable').why)
+        && !/reads by name/.test(it('element@props@shop.lootTable').why), JSON.stringify(it('element@props@shop.lootTable')));
+    ok('any other column of the line, gone or turned optional: still model work, said as the line\'s, naming what is read by name',
+      it('element@props@shop.limit')?.needs === 'model' && it('element@props@shop.limit').why.startsWith(`a column of a merchant's line no longer exists (${reads}, and it is none of them)`)
+        && it('element@props@shop.jingle')?.needs === 'model' && it('element@props@shop.jingle').why.includes(`a column of a merchant's line (${reads}, not this)`) && !/sources\.mjs reads it by name/.test(it('element@props@shop.jingle').why),
+      JSON.stringify([it('element@props@shop.limit'), it('element@props@shop.jingle')]));
+    ok('an item a line hands over, gone - a reward, and the parts. branch GIVES has - is model work said as that; an item a line only mentions is a note',
+      ['quest@reward.item', 'bundle@parts.item'].every((k) => it(k)?.needs === 'model' && /^an item reference on a line that handed the item over \(sources\.mjs GIVES\) no longer exists/.test(it(k).why))
+        && it('quest@props.badge')?.needs === 'none', JSON.stringify(['quest@reward.item', 'bundle@parts.item', 'quest@props.badge'].map(it)));
+    ok('a note on a column the search reads by name says so - the line\'s item that rows must hold now - never "not a column it reads by name"',
+      it('element@props@shop.item')?.needs === 'none' && /opt true -> none .* - a column sources\.mjs reads by name on a merchant's line$/.test(it('element@props@shop.item').why)
+        && !/not a column it reads by name/.test(it('element@props@shop.item').why), JSON.stringify(it('element@props@shop.item')));
+    ok('...and a release gate arriving on a sheet the search reads is model work: it is judged on every row that holds it',
+      it('quest@props.releaseStatus')?.needs === 'model' && /a column sources\.mjs reads by name - it judges it on every row that holds it/.test(it('quest@props.releaseStatus').why), JSON.stringify(it('quest@props.releaseStatus')));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: what a cited function IS ------------------------------------------
 // A findex says where a function sits. It cannot say whether the function under
 // the name is still the one the citing sentence read - and the October 2026
@@ -27340,10 +27757,12 @@ if (on) await (async () => { try {
       // A real body that ENDS in the throw: the last three ops are the stub's,
       // and one path returns. Not a stub.
       fn(base + 4, [{ op: 'JTrue', args: [3, 2] }, { op: 'Field', args: [3, 0, pad] }, { op: 'Ret', args: [3] }, ...stub]),
+      // (The constant is returned, and the line number set from a register of
+      // its own: a constant nothing reads is no part of what the body does.)
       fn(base + 5, strip ? stub : [
         { op: 'Field', args: [3, 0, pad + 1] },
         { op: 'Int', args: [3, pad] },
-        { op: 'Int', args: [3, pad + 1] }, { op: 'DynSet', args: [1, S('lineNumber'), 3] },
+        { op: 'Int', args: [2, pad + 1] }, { op: 'DynSet', args: [1, S('lineNumber'), 2] },
         { op: 'Call1', args: [1, base + 4, 0] },
         { op: 'CallMethod', args: [1, pad + 2], extra: [0] },
         { op: 'Ret', args: [3] },
@@ -28365,6 +28784,352 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- drift: a changed body says what changed ------------------------------------
+// On the preview build 115 cited functions read CHANGED with nothing but an op
+// count, and 44 of them differed in what the compiler did alone: another
+// register allocation, a constant loaded elsewhere, a cast written as
+// downcast + JNull where it was check + JFalse, a null passed to a callee's new
+// optional parameter. The listing names values instead of registers and folds
+// those two idioms; a body whose listing did not move is RECOMPILED, and one
+// that did is diffed against the accepted body when one is on hand.
+group('drift: a changed body is diffed against the accepted one, and the same program compiled otherwise is told from a rewrite');
+if (on) try {
+  const types = [{ kind: 0, kindName: 'void' }, { kind: 10, kindName: 'fun', args: [3], ret: 3 }, { kind: 9, kindName: 'dyn' }, { kind: 3, kindName: 'i32' },
+    { kind: 13, kindName: 'type' }, { kind: 11, name: 'a.Obj', fields: [], protos: [], super: -1 }, { kind: 7, kindName: 'bool' }];
+  // One cited function, x.F.a, written four ways; the callees it may call.
+  const build = (ops, regs) => {
+    const functions = [
+      { findex: 100, type: 1, regs, ops },
+      { findex: 900, type: 1, regs: [2], ops: [{ op: 'Ret', args: [0] }] },
+      { findex: 901, type: 1, regs: [2], ops: [{ op: 'Ret', args: [0] }] },
+      { findex: 902, type: 1, regs: [2], ops: [{ op: 'Ret', args: [0] }] },
+    ];
+    return { version: 6, strings: [], ints: [7, 8], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[100, 'x.F.a'], [900, 'hl.BaseType.check'], [901, 'hl.BaseType.downcast'], [902, 'x.G.log']]), byFindex: new Map(functions.map((fn) => [fn.findex, fn])), debugFiles: [] };
+  };
+  // Accepted: x + 7 copied, a cast tested by check + JFalse, a call with one argument.
+  const accepted = build([
+    { op: 'Int', args: [1, 0] }, { op: 'Add', args: [2, 0, 1] }, { op: 'Mov', args: [3, 2] },
+    { op: 'Type', args: [4, 5] }, { op: 'Call2', args: [5, 900, 4, 0] }, { op: 'JFalse', args: [5, 1] }, { op: 'Ret', args: [3] },
+    { op: 'Call1', args: [6, 902, 3] }, { op: 'Ret', args: [6] },
+  ], [3, 3, 3, 3, 4, 6, 3]);
+  // The same program from another compiler: the constant in another register,
+  // no copy, downcast + JNull, and the call passing a null last.
+  const recompiled = build([
+    { op: 'Int', args: [2, 0] }, { op: 'Add', args: [1, 0, 2] },
+    { op: 'Type', args: [3, 5] }, { op: 'Call2', args: [4, 901, 3, 0] }, { op: 'JNull', args: [4, 1] }, { op: 'Ret', args: [1] },
+    { op: 'Null', args: [5] }, { op: 'Call2', args: [6, 902, 1, 5] }, { op: 'Ret', args: [6] },
+  ], [3, 3, 3, 4, 2, 2, 3]);
+  // A rewrite: + 8.
+  const rewritten = build([
+    { op: 'Int', args: [1, 1] }, { op: 'Add', args: [2, 0, 1] }, { op: 'Mov', args: [3, 2] },
+    { op: 'Type', args: [4, 5] }, { op: 'Call2', args: [5, 900, 4, 0] }, { op: 'JFalse', args: [5, 1] }, { op: 'Ret', args: [3] },
+    { op: 'Call1', args: [6, 902, 3] }, { op: 'Ret', args: [6] },
+  ], [3, 3, 3, 3, 4, 6, 3]);
+  const la = drift.bodyListing(accepted, 100), lr = drift.bodyListing(recompiled, 100), lw = drift.bodyListing(rewritten, 100);
+  ok('the listing names values, not registers: another allocation, a hoisted constant and a copy are the same program',
+    la.lines.join('\n') === lr.lines.join('\n') && la.shape === lr.shape && drift.bodyShape(accepted, 100).shape !== drift.bodyShape(recompiled, 100).shape,
+    JSON.stringify([la.lines, lr.lines]));
+  ok('...the cast written as downcast + JNull reads as the check + JFalse it replaced, and a null passed last is said, not hidden',
+    la.lines.some((l) => /^cast a0 #a\.Obj JNull -> L1$/.test(l)) && lr.trailing.join() === 'x.G.log: 1 null last' && la.trailing.length === 0, JSON.stringify([la.lines, lr.trailing]));
+  ok('a constant that moved is a different program', lw.shape !== la.shape && drift.listingDiff(la.lines, lw.lines).removed === 1 && drift.listingDiff(la.lines, lw.lines).added === 1,
+    JSON.stringify(drift.listingDiff(la.lines, lw.lines)));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-bodies-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// x.F.a@100\n');
+    const known = drift.resolveCitations(accepted, dir).resolved;
+    ok('a citation is recorded with both shapes', typeof known['x.F.a@100']?.shape === 'string' && known['x.F.a@100'].shape2 === la.shape, JSON.stringify(known));
+    const r1 = drift.resolveCitations(recompiled, dir, { known }).report.find((c) => c.name === 'x.F.a');
+    const r2 = drift.resolveCitations(rewritten, dir, { known }).report.find((c) => c.name === 'x.F.a');
+    ok('the same program compiled otherwise is RECOMPILED, which blocks nothing; a rewrite is CHANGED',
+      r1?.body === 'RECOMPILED' && r2?.body === 'CHANGED' && drift.staleCitations([r1, r2]).length === 0, JSON.stringify([r1?.body, r2?.body]));
+    // A table written before listing shapes: every rewrite and every
+    // recompile reads CHANGED - and the accepted body on hand tells them apart.
+    const old = JSON.parse(JSON.stringify(known));
+    delete old['x.F.a@100'].shape2;
+    const rep = [drift.resolveCitations(recompiled, dir, { known: old }).report.find((c) => c.name === 'x.F.a'), drift.resolveCitations(rewritten, dir, { known: old }).report.find((c) => c.name === 'x.F.a')];
+    ok('...without a listing shape on record both read CHANGED', rep.every((c) => c.body === 'CHANGED'));
+    drift.explainChanged([rep[0]], recompiled, { oldCode: accepted, oldLabel: 'an older install', known: old });
+    drift.explainChanged([rep[1]], rewritten, { oldCode: accepted, oldLabel: 'an older install', known: old });
+    ok('the older install\'s body with the recorded shape IS the accepted body: one is the same program, the other says what moved',
+      rep[0].bodyDiff?.same === true && rep[0].bodyDiff.from === 'an older install' && /^the same program as the accepted body \(an older install\)/.test(drift.describeBodyDiff(rep[0].bodyDiff))
+        && rep[1].bodyDiff?.same === false && rep[1].bodyDiff.removed === 1 && /#7/.test(rep[1].bodyDiff.hunks[0].out[0]) && /#8/.test(rep[1].bodyDiff.hunks[0].in[0]),
+      JSON.stringify(rep.map((c) => c.bodyDiff)));
+    const kept = { listing: drift.LISTING_VERSION, bodies: { 'x.F.a': la.lines } };
+    const rep3 = drift.resolveCitations(rewritten, dir, { known: old }).report.find((c) => c.name === 'x.F.a');
+    drift.explainChanged([rep3], rewritten, { accepted: kept, known: old });
+    ok('...and so are the listings an --accept keeps; with neither on hand, the report says what would tell',
+      rep3.bodyDiff?.from === 'the accepted bodies kept in .cache/' && rep3.bodyDiff.removed === 1
+        && /--against <an older install>/.test(drift.explainChanged([{ ...rep3, bodyDiff: undefined }], rewritten, { known: old })[0].bodyDiff.none), JSON.stringify(rep3.bodyDiff));
+    // Kept on this machine, keyed to the boot they are the bodies of.
+    const tmp = mkdtempSync(join(tmpdir(), 'bench-kept-'));
+    try {
+      drift.saveAcceptedBodies(tmp, accepted, known, 'boot-a');
+      ok('the accepted bodies are kept under .cache/ and read back for the boot they belong to',
+        drift.loadAcceptedBodies(tmp, 'boot-a')?.bodies?.['x.F.a']?.join('\n') === la.lines.join('\n') && drift.loadAcceptedBodies(tmp, 'boot-b') === null);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a changed body's diff is what changed, not what was renumbered ---
+// A listing numbers its values in the order they are made, so one call
+// inserted at the top renamed every value after it, and the aligned diff read
+// the whole tail as changed: BaseSkill.start on the preview build said "32
+// lines out, 33 in" of a body where a constructor call gained an argument and
+// one call arrived.
+group('drift: a changed body\'s diff pairs the values a change renumbered - one call inserted is one line in, and a read that takes another value is still a change');
+if (on) try {
+  const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [1], ret: 1 }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
+  const mk = (ops, regs) => {
+    const functions = [{ findex: 100, type: 2, regs, ops }, { findex: 900, type: 2, regs: [1], ops: [{ op: 'Ret', args: [0] }] },
+      { findex: 901, type: 3, regs: [1], ops: [{ op: 'Int', args: [0, 0] }, { op: 'Ret', args: [0] }] }];
+    return { version: 6, strings: [], ints: [7], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[100, 'x.F.a'], [900, 'x.G.log'], [901, 'x.G.tick']]), byFindex: new Map(functions.map((fn) => [fn.findex, fn])), debugFiles: [] };
+  };
+  // x + 7, a branch past one call to log, and log again at the label.
+  const body = [{ op: 'Int', args: [1, 0] }, { op: 'Add', args: [2, 0, 1] }, { op: 'JSLt', args: [2, 0, 1] }, { op: 'Call1', args: [3, 900, 2] }, { op: 'Call1', args: [4, 900, 2] }, { op: 'Ret', args: [4] }];
+  const accepted = mk(body, [1, 1, 1, 1, 1]);
+  const inserted = mk([{ op: 'Call0', args: [5, 901] }, ...body], [1, 1, 1, 1, 1, 1]);
+  const la = drift.bodyListing(accepted, 100), li = drift.bodyListing(inserted, 100);
+  const d = drift.listingDiff(la.lines, li.lines);
+  ok('premise: the inserted call renumbers every value after it, so no line but the first stands as it was', li.lines.filter((l) => la.lines.includes(l)).length === 1, JSON.stringify([la.lines, li.lines]));
+  ok('one call inserted at the top is 0 lines out and 1 in, the values after it renumbered - and not the same program',
+    d.removed === 0 && d.added === 1 && d.hunks.length === 1 && d.hunks[0].in[0] === 'v1:i32 = call x.G.tick()' && d.renamed === 3 && d.same === false, JSON.stringify(d));
+  // The same through a citation and the report's sentence.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-renumbered-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// x.F.a@100\n');
+    const known = drift.resolveCitations(accepted, dir).resolved;
+    const rep = drift.resolveCitations(inserted, dir, { known }).report.find((c) => c.name === 'x.F.a');
+    drift.explainChanged([rep], inserted, { oldCode: accepted, oldLabel: 'an older install', known });
+    ok('...and the CHANGED line says so: "0 lines out and 1 in", with the renumbered values counted apart',
+      rep?.body === 'CHANGED' && /^0 lines out and 1 in against the accepted body \(an older install\); 3 values renumbered$/.test(drift.describeBodyDiff(rep.bodyDiff)),
+      JSON.stringify([rep?.body, drift.describeBodyDiff(rep?.bodyDiff)]));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // `Add v2 v1` becoming `Add v2 v2`: masked, the two lines are one.
+  const sum = (b) => mk([{ op: 'Call0', args: [1, 901] }, { op: 'Call0', args: [2, 901] }, { op: 'Add', args: [3, 2, b] }, { op: 'Ret', args: [3] }], [1, 1, 1, 1]);
+  const ds = drift.listingDiff(drift.bodyListing(sum(1), 100).lines, drift.bodyListing(sum(2), 100).lines);
+  ok('a read that takes another value is 1 line out and 1 in, never nothing: the numbers are paired, not ignored',
+    ds.removed === 1 && ds.added === 1 && ds.hunks[0].out[0] === 'v3:i32 = Add v2:i32 v1:i32' && ds.hunks[0].in[0] === 'v3:i32 = Add v2:i32 v2:i32' && ds.renamed === 0 && ds.same === false, JSON.stringify(ds));
+  ok('a name inside a string is text, never renumbered',
+    drift.listingDiff(['v1:String = call x.G.say("v1 p1 L1")'], ['v1:i32 = call x.G.tick()', 'v2:String = call x.G.say("v1 p1 L1")']).removed === 0);
+} catch (e) { crashed(e); }
+
+// --- drift: a callee's optional parameter is not hidden by the same listing ---
+// The listing leaves out the nulls a call ends in - how code that does not
+// use a callee's new optional parameter calls it - so a body whose callee
+// gained one read RECOMPILED, "so the program is the same", and nothing was
+// said: 15 of the 54 RECOMPILED functions of the September build against the
+// preview called a callee with another count of nulls (BaseSkill.initData's
+// applyMasteries among them).
+group('drift: a body whose listing is the recorded one but whose calls end in other nulls is RECOMPILED with the callee named - one that gained or lost an optional parameter - never silently');
+if (on) try {
+  const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [1], ret: 1 }, { kind: 9, kindName: 'dyn' }];
+  const mk = (ops, regs) => {
+    const functions = [{ findex: 100, type: 2, regs, ops }, { findex: 902, type: 2, regs: [1], ops: [{ op: 'Ret', args: [0] }] }];
+    return { version: 6, strings: [], ints: [], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[100, 'x.F.a'], [902, 'x.G.log']]), byFindex: new Map(functions.map((fn) => [fn.findex, fn])), debugFiles: [] };
+  };
+  const accepted = mk([{ op: 'Call1', args: [1, 902, 0] }, { op: 'Ret', args: [1] }], [1, 1]);
+  // The same, its result in another register: compiled otherwise.
+  const moved = mk([{ op: 'Call1', args: [2, 902, 0] }, { op: 'Ret', args: [2] }], [1, 1, 1]);
+  // The same call, a null passed last: x.G.log gained an optional parameter.
+  const gained = mk([{ op: 'Null', args: [2] }, { op: 'Call2', args: [1, 902, 0, 2] }, { op: 'Ret', args: [1] }], [1, 1, 3]);
+  ok('premise: the three listings are one, and only the last calls x.G.log with a null last',
+    [moved, gained].every((c) => drift.bodyListing(c, 100).shape === drift.bodyListing(accepted, 100).shape) && drift.bodyListing(gained, 100).trailing.join() === 'x.G.log: 1 null last' && !drift.bodyListing(moved, 100).trailing.length);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-callees-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// x.F.a@100\n');
+    const known = drift.resolveCitations(accepted, dir).resolved;
+    const at = (code, k) => drift.resolveCitations(code, dir, { known: k }).report.find((c) => c.name === 'x.F.a');
+    ok('the record keeps the nulls its calls end in beside the listing shape', Array.isArray(known['x.F.a@100']?.trailing) && known['x.F.a@100'].trailing.length === 0, JSON.stringify(known));
+    ok('compiled otherwise with every call as it was: RECOMPILED, and no callee named', at(moved, known)?.body === 'RECOMPILED' && !at(moved, known).callees);
+    const g = at(gained, known);
+    ok('the same listing calling a callee with a null last more: RECOMPILED, the callee named as having gained an optional parameter',
+      g?.body === 'RECOMPILED' && g.callees?.length === 1 && g.callees[0].callee === 'x.G.log'
+        && drift.describeCallees(g.callees) === 'callee x.G.log gained an optional parameter (called with 1 null last now, every argument passed on the accepted build)', JSON.stringify(g));
+    const l = at(accepted, drift.resolveCitations(gained, dir).resolved);
+    ok('...and one null fewer is a parameter lost', l?.body === 'RECOMPILED' && /^callee x\.G\.log lost an optional parameter/.test(drift.describeCallees(l.callees)), JSON.stringify(l));
+    // And --reanchor carries it to the line it marks.
+    const tmp = mkdtempSync(join(tmpdir(), 'bench-callees-moved-'));
+    try {
+      writeFileSync(join(tmp, 'x.mjs'), '// x.F.a@110\n');
+      const plan = drift.planReanchor(gained, tmp, { known: { 'x.F.a@110': { ...known['x.F.a@100'], findex: 110 } } });
+      ok('...and the re-anchor of its citation carries the callee with the RECOMPILED mark',
+        plan.edits.length === 1 && plan.edits[0].body === 'RECOMPILED' && plan.edits[0].callees?.[0]?.callee === 'x.G.log', JSON.stringify(plan.edits));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+    const bare = JSON.parse(JSON.stringify(known));
+    delete bare['x.F.a@100'].trailing;
+    ok('a record that holds no such list claims no callee either way', at(gained, bare)?.body === 'RECOMPILED' && !at(gained, bare).callees);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a read is named by what reaches it -------------------------------
+// A register set on two paths - a ternary, an if-assign, a clamp - was named
+// by the store last in op order: the other constant and the choice itself
+// left the listing, and a real change to them read RECOMPILED, which blocks
+// nothing. Each pair below is one function on the accepted build and on the
+// next, with one constant (or one argument) changed on one path only.
+group('drift: a read is named by the definitions that reach it - a constant on one of two paths is part of the program, a re-allocated one is not');
+if (on) try {
+  const types = [
+    { kind: 0, kindName: 'void' }, { kind: 6, kindName: 'f64' }, { kind: 7, kindName: 'bool' },
+    { kind: 10, kindName: 'fun', args: [2], ret: 1 }, { kind: 10, kindName: 'fun', args: [1, 1], ret: 1 },
+    { kind: 10, kindName: 'fun', args: [2, 1, 1, 1], ret: 1 }, { kind: 10, kindName: 'fun', args: [1], ret: 1 },
+    { kind: 10, kindName: 'fun', args: [2, 1], ret: 1 }, { kind: 10, kindName: 'fun', args: [], ret: 1 },
+    { kind: 9, kindName: 'dyn' },
+  ];
+  const mk = (type, regs, ops, floats) => {
+    const functions = [{ findex: 100, type, regs, ops }, { findex: 900, type: 6, regs: [1], ops: [{ op: 'Ret', args: [0] }] },
+      { findex: 901, type: 8, regs: [1], ops: [{ op: 'Float', args: [0, 0] }, { op: 'Ret', args: [0] }] }];
+    return { version: 6, strings: [], ints: [], floats, types, globals: [], constants: [], functions,
+      fnNames: new Map([[100, 'x.F.a'], [900, 'x.G.f'], [901, 'x.G.g']]), byFindex: new Map(functions.map((fn) => [fn.findex, fn])), debugFiles: [] };
+  };
+  // m = K; try { m = M; return g(); } catch (e) { return m; } - the handler
+  // sees either, since a throw may come before or after the store.
+  const tried = (K, M) => mk(8, [1, 9, 1], [{ op: 'Float', args: [0, 0] }, { op: 'Trap', args: [1, 3] }, { op: 'Float', args: [0, 1] }, { op: 'Call0', args: [2, 901] }, { op: 'Ret', args: [2] }, { op: 'Ret', args: [0] }], [K, M]);
+  // What the source says; the accepted build's value and the new one.
+  const pairs = {
+    'm = c ? K : 1.0 (a ternary)': [1.5, 9.0, (K) => mk(3, [2, 1], [{ op: 'JFalse', args: [0, 2] }, { op: 'Float', args: [1, 0] }, { op: 'JAlways', args: [1] }, { op: 'Float', args: [1, 1] }, { op: 'Ret', args: [1] }], [K, 1.0])],
+    'm = B; if (c) m = 1.5 (an if-assign)': [1.0, 2.0, (B) => mk(3, [2, 1], [{ op: 'Float', args: [1, 0] }, { op: 'JFalse', args: [0, 1] }, { op: 'Float', args: [1, 1] }, { op: 'Ret', args: [1] }], [B, 1.5])],
+    'x / (r < 0.5 ? F : r) (a clamp: the compare kept, the floor moved)': [0.5, 0.75, (F) => mk(4, [1, 1, 1, 1, 1], [{ op: 'Float', args: [2, 0] }, { op: 'JNotLt', args: [1, 2, 2] }, { op: 'Float', args: [3, 1] }, { op: 'JAlways', args: [1] }, { op: 'Mov', args: [3, 1] }, { op: 'SDiv', args: [4, 0, 3] }, { op: 'Ret', args: [4] }], [0.5, F])],
+    'm = c ? a1 : a2, copied at the join (another argument on one path)': [1, 3, (S) => mk(5, [2, 1, 1, 1, 1], [{ op: 'JFalse', args: [0, 2] }, { op: 'Mov', args: [4, S] }, { op: 'JAlways', args: [1] }, { op: 'Mov', args: [4, 2] }, { op: 'Ret', args: [4] }], [])],
+    'm = c ? K : f(x) (a constant arm against a call arm)': [1.5, 3.0, (K) => mk(7, [2, 1, 1], [{ op: 'JFalse', args: [0, 2] }, { op: 'Float', args: [2, 0] }, { op: 'JAlways', args: [1] }, { op: 'Call1', args: [2, 900, 1] }, { op: 'Ret', args: [2] }], [K])],
+    'm = K; if (c) return m; m = 2.0; return m * m (the early return)': [1.5, 9.0, (K) => mk(3, [2, 1, 1], [{ op: 'Float', args: [1, 0] }, { op: 'JTrue', args: [0, 3] }, { op: 'Float', args: [1, 1] }, { op: 'Mul', args: [2, 1, 1] }, { op: 'Ret', args: [2] }, { op: 'Ret', args: [1] }], [K, 2.0])],
+    'm = K before a try whose handler returns m (the value from before the try)': [1.0, 4.0, (K) => tried(K, 2.0)],
+    'm = M inside a try whose handler returns m (a value the try body sets, read only by the handler)': [2.0, 3.0, (M) => tried(1.0, M)],
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'bench-joins-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// x.F.a@100\n');
+    const verdict = (a, b) => {
+      const known = drift.resolveCitations(a, dir).resolved;
+      return { known, rep: drift.resolveCitations(b, dir, { known }).report.find((c) => c.name === 'x.F.a') };
+    };
+    for (const [what, [was, now, make]] of Object.entries(pairs)) {
+      const a = make(was), b = make(now);
+      const la = drift.bodyListing(a, 100), lb = drift.bodyListing(b, 100);
+      const { rep } = verdict(a, b);
+      ok(`${what}: the value that moved is in the listing, and the body is CHANGED, not RECOMPILED`,
+        drift.bodyShape(a, 100).shape !== drift.bodyShape(b, 100).shape && la.shape !== lb.shape
+          && drift.listingDiff(la.lines, lb.lines).same === false && rep?.body === 'CHANGED',
+        JSON.stringify({ accepted: la.lines, now: lb.lines, body: rep?.body }));
+    }
+    // A join is a value of its own, written once where it is first read,
+    // its arms in the order they are defined - and the same ternary with
+    // its value in another register is the same program.
+    const tern = (R) => mk(3, R === 1 ? [2, 1] : [2, 1, 1], [{ op: 'JFalse', args: [0, 2] }, { op: 'Float', args: [R, 0] }, { op: 'JAlways', args: [1] }, { op: 'Float', args: [R, 1] }, { op: 'Ret', args: [R] }], [1.5, 1.0]);
+    const lt = drift.bodyListing(tern(1), 100).lines;
+    ok('a join is written once, as pK = phi(...) with its arms in the order they are defined, and read by its name',
+      lt.filter((l) => / = phi\(/.test(l)).length === 1 && lt.some((l) => /p1 = phi\(#1\.5, #1\)$/.test(l)) && lt.at(-1) === 'Ret p1', JSON.stringify(lt));
+    const { known: kt, rep: rt } = verdict(tern(1), tern(2));
+    ok('the same ternary with its value in another register is RECOMPILED: the join names values, not registers',
+      drift.bodyShape(tern(1), 100).shape !== drift.bodyShape(tern(2), 100).shape && rt?.body === 'RECOMPILED', JSON.stringify(rt?.body));
+    // The listing's own version is recorded beside its shape, and a shape
+    // of another version proves nothing.
+    const unversioned = JSON.parse(JSON.stringify(kt));
+    delete unversioned['x.F.a@100'].listing;
+    const ru = drift.resolveCitations(tern(2), dir, { known: unversioned }).report.find((c) => c.name === 'x.F.a');
+    ok('a citation records the listing version with the listing shape; one recorded without it (version 2) reads CHANGED, never RECOMPILED',
+      kt['x.F.a@100'].listing === drift.LISTING_VERSION && drift.LISTING_VERSION >= 3 && ru?.body === 'CHANGED', JSON.stringify([kt['x.F.a@100'], ru?.body]));
+    const kept = { bootSha: 'boot-a', bodies: { 'x.F.a': lt } };
+    drift.explainChanged([ru], tern(2), { accepted: kept, known: unversioned });
+    ok('...and listings kept by another version are compared with nothing: the report says which version wrote them',
+      !ru.bodyDiff?.lines && /listing version 2/.test(ru.bodyDiff?.none ?? ''), JSON.stringify(ru.bodyDiff));
+    // A big body stays affordable: 4,000 ternaries summed, each through the
+    // one temporary a compiler reuses for them.
+    const ops = [];
+    for (let k = 0; k < 4000; k++) {
+      ops.push({ op: 'JFalse', args: [0, 2] }, { op: 'Float', args: [1, 0] }, { op: 'JAlways', args: [1] }, { op: 'Float', args: [1, 1] }, { op: 'Add', args: [2, 2, 1] });
+    }
+    ops.push({ op: 'Ret', args: [2] });
+    const t0 = Date.now();
+    const big = drift.bodyListing(mk(3, [2, 1, 1], ops, [1.5, 1.0]), 100);
+    const took = Date.now() - t0;
+    ok('a body of 20,000 ops with 4,000 joins is listed in seconds, each join its own value', big.lines.filter((l) => / = phi\(/.test(l)).length === 4000 && took < 20000, `${took} ms, ${big.lines.length} lines`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: the --against install's body is the accepted one only by its shape
+// --fn diffed against whatever function of that name the older install held:
+// for a body that changed between that build and the accepted one, the diff
+// mixed in what the model had already absorbed.
+group('drift: an older install\'s body is the accepted one only when it has the shape the fingerprint recorded - otherwise it is labelled as another build\'s');
+if (on) try {
+  const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [1], ret: 1 }];
+  const mk = (k) => {
+    const functions = [{ findex: 100, type: 2, regs: [1, 1, 1], ops: [{ op: 'Int', args: [1, k] }, { op: 'Add', args: [2, 0, 1] }, { op: 'Ret', args: [2] }] }];
+    return { version: 6, strings: [], ints: [7, 8, 9], floats: [], types, globals: [], constants: [], functions,
+      fnNames: new Map([[100, 'x.F.a']]), byFindex: new Map(functions.map((fn) => [fn.findex, fn])), debugFiles: [] };
+  };
+  // The accepted build added 8; an older install added 7; this build adds 9.
+  const accepted = mk(1), older = mk(0), now = mk(2);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-fnrule-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// x.F.a@100\n');
+    const known = drift.resolveCitations(accepted, dir).resolved;
+    const rec = drift.recordedBody(known, 'x.F.a', 'x.F.a@100');
+    const same = drift.acceptedBodyOf('x.F.a', { rec, oldCode: accepted, oldLabel: 'install A' });
+    const other = drift.acceptedBodyOf('x.F.a', { rec, oldCode: older, oldLabel: 'install B' });
+    ok('an install holding the recorded shape gives the accepted body, by that install\'s name',
+      same.lines?.join('\n') === drift.bodyListing(accepted, 100).lines.join('\n') && same.from === 'install A' && !same.none, JSON.stringify(same));
+    ok('one holding another shape gives no accepted body - it says why, and hands its own body over as another build\'s',
+      !other.lines && /install B holds no x\.F\.a with the shape the fingerprint recorded/.test(other.none ?? '')
+        && other.other?.from === 'install B' && other.other.lines.some((l) => /#7/.test(l)), JSON.stringify(other));
+    const kept = drift.acceptedBodyOf('x.F.a', { rec, oldCode: older, oldLabel: 'install B', accepted: { listing: drift.LISTING_VERSION, bodies: { 'x.F.a': drift.bodyListing(accepted, 100).lines } } });
+    ok('...and the listing --accept kept is the accepted body before another build\'s', kept.from === 'the accepted bodies kept in .cache/' && kept.lines.some((l) => /#8/.test(l)), JSON.stringify(kept));
+    const rep = drift.resolveCitations(now, dir, { known }).report.find((c) => c.name === 'x.F.a');
+    drift.explainChanged([rep], now, { oldCode: older, oldLabel: 'install B', known });
+    ok('explainChanged holds the older install to the same rule: no diff against another build\'s body', rep.body === 'CHANGED' && /install B holds no x\.F\.a/.test(rep.bodyDiff?.none ?? ''), JSON.stringify(rep.bodyDiff));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: --fn lists the function a citation names, or says it cannot ------
+// A MISSING citation was listed by its number - on the preview build the
+// accepted build's number for BaseSkill.onInflictDamageEval printed
+// h3d.prim.Instanced.render under the cited name - and its accepted body was
+// looked for by the short name, so
+// an older install that held st.skill.BaseSkill.onInflictDamageEval was said
+// to hold none; `--fn fn` listed whichever closure was cited first.
+group('drift: --fn takes a citation as it is written - a MISSING one is said with its hint and its recorded name, never listed by its number, and a name several functions answer to is refused with them');
+if (on) try {
+  const fns = [[100, 'x.F.a'], [200, 'y.G.a'], [300, 'x.H.b'], [150, 'h3d.prim.Instanced.render'], [600, 'p.Q.run'], [700, 'r.S.run']];
+  const code = { fnNames: new Map(fns), byFindex: new Map([...fns.map(([i]) => [i, {}]), [401, {}], [500, {}]]) };
+  const report = [
+    { name: 'a', cached: 100, state: 'OK', qualified: 'x.F.a' }, { name: 'a', cached: 200, state: 'OK', qualified: 'y.G.a' },
+    { name: 'Gone.c', cached: 150, state: 'MISSING', hint: { text: 'no function of that name on this build' } },
+    { name: 'fn', cached: 400, state: 'MISSING', hint: { kind: 'anon', successor: 401 } }, { name: 'fn', cached: 500, state: 'OK' },
+  ];
+  const known = { 'Gone.c@150': { findex: 150, qualified: 'z.Gone.c', shape: 's' } };
+  const t = (want) => drift.fnTarget(want, { report, code, known });
+  ok('a MISSING citation is that, with the name the fingerprint recorded for it - never the function its number lands on now',
+    t('Gone.c').missing?.name === 'Gone.c' && t('Gone.c').rec?.qualified === 'z.Gone.c' && t('Gone.c').findex == null && t('Gone.c@150').missing?.state === 'MISSING', JSON.stringify(t('Gone.c')));
+  ok('a name two cited functions answer to is refused, both named as they are written',
+    /^a names 2 cited functions - give one as it is written: a@100 \(x\.F\.a\), a@200 \(y\.G\.a\)$/.test(t('a').refuse ?? ''), JSON.stringify(t('a')));
+  ok('...and so is a bare fn, every closure cited', /^fn names 2 cited functions/.test(t('fn').refuse ?? '') && /fn@400, fn@500/.test(t('fn').refuse), JSON.stringify(t('fn')));
+  ok('a citation as it is written picks it: name@findex, and a closure by fn@N',
+    t('a@200').findex === 200 && t('a@200').qualified === 'y.G.a' && t('fn@500').findex === 500 && t('x.F.a').findex === 100, JSON.stringify([t('a@200'), t('fn@500')]));
+  ok('a closure cited MISSING is said, and the successor its hint names is listed by its own number',
+    t('fn@400').missing?.hint?.successor === 401 && t('fn@401').findex === 401 && t('fn@401').qualified === 'fn', JSON.stringify([t('fn@400'), t('fn@401')]));
+  ok('a name nothing cites: the one function ending in it, or a refusal naming every one',
+    t('b').findex === 300 && t('b').qualified === 'x.H.b' && /^run names 2 functions on this build - qualify it: p\.Q\.run@600, r\.S\.run@700$/.test(t('run').refuse ?? '') && /^no function named nope/.test(t('nope').refuse ?? ''),
+    JSON.stringify([t('b'), t('run'), t('nope')]));
+} catch (e) { crashed(e); }
+
 // --- drift: citations as they are written ------------------------------------
 // The scanner only knew `name@N`. Twenty-odd living citations were spelled
 // some other way and were never checked; three of the four "the cited
@@ -28600,6 +29365,41 @@ if (on) await (async () => { try {
   rmSync(cdir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// --- drift: a rewritten closure points at its successor --------------------------
+// On the preview build four cited closures were MISSING with "rewritten or
+// gone", and three of the recorded owners create exactly one closure now -
+// $DataCache.initUnits's has 446 ops where 413 were recorded, at
+// DataCache.hx:323. The report did not say so.
+group('drift: a closure whose body was rewritten is MISSING with the closures its owner creates now, the likely successor named');
+if (on) try {
+  // An owner, its closures, each with a body and a place in the source.
+  const mk = (kids) => {
+    const types = [{ kind: 0, kindName: 'void' }, { kind: 10, kindName: 'fun', args: [], ret: 0 }, { kind: 9, kindName: 'dyn' }];
+    const functions = [], fnNames = new Map();
+    const fn = (ops, name, line = 1) => { const findex = 100 + functions.length; functions.push({ findex, type: 1, regs: [2], ops, debug: [0, line] }); if (name) fnNames.set(findex, name); return findex; };
+    const owner = fn([], 'a.A.make');
+    const at = kids.map(({ n, line }) => fn([...Array(n).keys()].map((i) => ({ op: 'Int', args: [0, i % 2] })).concat([{ op: 'Ret', args: [0] }]), null, line));
+    functions[owner - 100].ops = [...at.map((k) => ({ op: 'StaticClosure', args: [0, k] })), { op: 'Ret', args: [0] }];
+    return { version: 6, strings: [], ints: [7, 8], floats: [], types, globals: [], constants: [], functions, fnNames, byFindex: new Map(functions.map((f) => [f.findex, f])), debugFiles: ['src/A.hx'], at };
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'bench-successor-'));
+  try {
+    const was = mk([{ n: 4, line: 30 }]);
+    writeFileSync(join(dir, 'x.mjs'), `// fn@${was.at[0]}\n`);
+    const rec = drift.resolveCitations(was, dir).resolved;
+    ok('a closure is recorded with its place in the game\'s source', rec[`fn@${was.at[0]}`]?.at === 'src/A.hx:30' && rec[`fn@${was.at[0]}`].owner === 'a.A.make', JSON.stringify(rec));
+    const one = drift.resolveCitations(mk([{ n: 6, line: 31 }]), dir, { known: rec }).report.find((c) => c.name === 'fn');
+    ok('the owner\'s one closure now is named as the likely successor, with its length, the change in it and its place',
+      one?.state === 'MISSING' && one.hint?.successor === 101 && /creates one closure now: fn@101 \(7 ops, \+2, src\/A\.hx:31\) - very likely the one rewritten/.test(one.hint.text), JSON.stringify(one));
+    const two = drift.resolveCitations(mk([{ n: 9, line: 90 }, { n: 6, line: 31 }]), dir, { known: rec }).report.find((c) => c.name === 'fn');
+    ok('several are listed, the one nearest the recorded place first, and none is picked',
+      two?.state === 'MISSING' && two.hint.successor === undefined && /creates 2 closures now: fn@102 \(7 ops, \+2, src\/A\.hx:31\), fn@101 \(10 ops, \+5, src\/A\.hx:90\) - read them/.test(two.hint.text),
+      JSON.stringify(two));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- drift: the walk reaches every folder ------------------------------------
 // The citation scanner and the work list read a root's top-level .mjs files
 // and its lib/ folder and nothing deeper: a reader moved into a new folder of
@@ -28639,6 +29439,38 @@ if (on) await (async () => { try {
   ok('a removed row named in a deep folder is model work naming that line',
     gone?.needs === 'model' && gone.why.includes(`${label}/model/deep/reader.mjs:3`), JSON.stringify(gone));
 } catch (e) { crashed(e); } })();
+
+// --- drift: the READMEs are citation roots ---------------------------------------
+// The front page quotes $HData.checkStatus, Gear.getSkills, canGiveSlotSkills,
+// GainItem.onStartStep and makeLootItem by findex in its sample outputs, and
+// nothing scanned it: on the preview build all five moved, and --reanchor
+// --write would have rewritten every copy but those.
+group('drift: the READMEs are scanned for citations like the living docs, and re-anchored with them');
+if (on) try {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const roots = citationRoots(repoRoot);
+  ok('the citation roots hold README.md and ui/README.md where they exist',
+    ['README.md', join('ui', 'README.md')].every((f) => !existsSync(join(repoRoot, f)) || roots.includes(join(repoRoot, f))), roots.join(', '));
+  const readme = drift.scanCitationSites(roots).filter((s) => /^README\.md$/.test(s.file));
+  ok(`the front page's citations are scanned under its own name, as prose nobody is printed (${readme.length})`,
+    !existsSync(join(repoRoot, 'README.md')) || (readme.length > 0 && readme.every((s) => s.printed === false)), readme.map((s) => `${s.file}:${s.line}`).join(' '));
+  // A synthetic repository: one function moved, cited in the source and on
+  // the front page; the plan rewrites both, and labels ui/README.md apart.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-readme-'));
+  try {
+    mkdirSync(join(dir, 'src')); mkdirSync(join(dir, 'ui'));
+    writeFileSync(join(dir, 'src', 'x.mjs'), '// a.B.frob@100\n');
+    writeFileSync(join(dir, 'README.md'), 'The sample reads `a.B.frob@100`.\n');
+    writeFileSync(join(dir, 'ui', 'README.md'), 'And so does a.B.frob@100 here.\n');
+    const fake = { fnNames: new Map([[140, 'a.B.frob']]) };
+    const plan = drift.planReanchor(fake, citationRoots(dir));
+    const files = plan.edits.map((e) => `${e.file} ${e.from} -> ${e.to}`).sort();
+    ok('a citation that moved is re-anchored on the front page and in the UI\'s README as in the source, each under its own label',
+      files.join(' | ') === 'README.md a.B.frob@100 -> a.B.frob@140 | src/x.mjs a.B.frob@100 -> a.B.frob@140 | ui/README.md a.B.frob@100 -> a.B.frob@140', files.join(' | '));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
 
 // --- drift: re-anchoring -----------------------------------------------------
 group('drift: re-anchoring rewrites what moved and nothing else');
@@ -30530,14 +31362,15 @@ if (on) await (async () => { try {
         { id: 'Class_Strike', texts: { name: 'Strike', refs: { ref: 'Tip_Status' } } }, { id: 'Talent_Poison' }, { id: 'Tip_Status' },
         { id: 'Sword_Slash', steps: [{ status: 'Sword_Slash_Status' }], script: 'function onHit(h) { addStatus(h.target, Skill.Script_Named); }' },
         { id: 'Sword_Slash_Status' }, { id: 'Script_Named' }, { id: 'Sword_Upgrade' },
-        { id: 'Infusion_A', steps: [{ summon: { unit: 'Pet' } }] }, { id: 'Pet_Bite' },
+        // (A step summons through props.summon.unit, as the game's rows do.)
+        { id: 'Infusion_A', steps: [{ props: { summon: { unit: 'Pet' } } }] }, { id: 'Pet_Bite' },
         { id: 'Faction_Buff' }, { id: 'Boss_Slam' }, { id: 'Orphan' },
         // A skill nothing owns, and the status only its step names.
         { id: 'Ghost_Cast', steps: [{ status: 'Ghost_Status' }] }, { id: 'Ghost_Status' },
       ]),
-      sheet('skill@steps', [col('status', '6:skill'), col('summon', '17')]),
+      sheet('skill@steps', [col('status', '6:skill'), col('props', '17')]),
       sheet('skill@texts', [col('name', '1'), col('refs', '17')]), sheet('skill@texts@refs', [col('ref', '6:skill'), col('ref2', '6:skill')]),
-      sheet('skill@steps@summon', [col('unit', '6:unit')]),
+      sheet('skill@steps@props', [col('summon', '17')]), sheet('skill@steps@props@summon', [col('unit', '6:unit')]),
       sheet('unit', [col('id', '0'), col('skills', '8'), col('talentTrees', '8'), col('stats', '8')], [
         { id: 'Hero', skills: [{ skill: 'Class_Strike' }], talentTrees: [{ root: 'Talent_Poison', talents: [{ skill: 'Talent_Poison', tier: 0, branch: 1 }] }] },
         // Fights, with no stats list of its own: most units inherit theirs.
@@ -30556,9 +31389,10 @@ if (on) await (async () => { try {
       ]),
       sheet('item@skills', [col('skill', '6:skill')]),
       sheet('item@props', [col('ref', '17')]), sheet('item@props@ref', [col('skill', '6:skill')]),
-      sheet('itemType', [col('id', '0'), col('inherit', '6:itemType'), col('slot', '17'), col('flags', flags)], [
+      sheet('itemType', [col('id', '0'), col('inherit', '6:itemType'), col('slot', '17'), col('flags', flags), col('moveSet', '6:moveSet')], [
         { id: 'Slot_Weapon', slot: { isSlot: true, displayCategory: 2 } },
-        { id: 'Sword', slot: { equippableOn: [{ ref: 'Slot_Weapon' }] }, flags: swordFlags },
+        // (A weapon type names the move set it swings: that is what makes one a player's.)
+        { id: 'Sword', slot: { equippableOn: [{ ref: 'Slot_Weapon' }] }, flags: swordFlags, moveSet: 'TODO_Axe' },
         { id: 'Pattern' }, { id: 'Currency' }, { id: 'Usable' },
       ]),
       sheet('itemType@slot', [col('isSlot', '2'), col('displayCategory', '5:Left,Right,Weapons,Other'), col('equippableOn', '8')]),
@@ -30630,8 +31464,10 @@ if (on) await (async () => { try {
     const w = workList(d1, both).find((x) => x.id === 'Tip_Status');
     ok('...and a row a step also names is placed by the step, not by the tooltip', /\(on item Sword_Iron > Sword_Slash\)$/.test(w.why), w.why);
   }
-  ok('a unit that fights is re-measured even with no stats list of its own; one with no skill and no stats is an NPC',
-    one('Boss', 'unit').needs === 'in-game' && /unit Boss \("The Boss"\)/.test(one('Boss', 'unit').why)
+  // (Which units are re-measured - the targets the model prices, a player's
+  // summons, the class chain - is its own group below.)
+  ok('a unit that fights and that no priced target is or inherits from is a note naming it; one with no skill and no stats is an NPC',
+    one('Boss', 'unit').needs === 'none' && /^new row - unit Boss \("The Boss"\): not a target the model prices - none is it or inherits from it/.test(one('Boss', 'unit').why)
       && one('Merchant', 'unit').needs === 'none' && /an NPC/.test(one('Merchant', 'unit').why), JSON.stringify([one('Boss', 'unit'), one('Merchant', 'unit')]));
   ok('worn gear goes to the SHEET check - on a snapshot of THIS build',
     one('Sword_Iron').needs === 'sheet' && /taken on THIS build/.test(one('Sword_Iron').why), JSON.stringify(one('Sword_Iron')));
@@ -30922,6 +31758,1216 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- drift: a unit is routed by what it is to the model ------------------------
+// The preview build's work list sent 494 unit rows in-game as "target
+// mitigation or base stats moved - re-measure it": the player base every class
+// inherits (BaseHero) at #608, the Mage's new Spark Golem at #624, the Dummy
+// every session stands on at #226, among Z4 foes no target inherits from.
+group('drift: a unit is routed by what it is to the model - the class chain, a player summon, a priced target and what it inherits, or a foe');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = ({ heroVit = 1, mobVit = 1.8, mobArmour = 0.3, dummyArmour = 0.4, gruntVit = 1, bossScript = 'function onEnterPhase(p) {}', golem = true } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('script', '1'), col('steps', '8')], lines: [
+        { id: 'Class_Strike' },
+        { id: 'Talent_Golem', script: 'function onStart() { requestSummonFoe(Unit.Golem, 1); }' },
+        { id: 'Grunt_Hit' }, { id: 'Boss_Slam' }, ...(golem ? [{ id: 'Golem_Zap' }] : []),
+      ] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('talentTrees', '8'), col('stats', '8'), col('inherit', '8'), col('props', '17'), col('script', '1')], lines: [
+        { id: 'BaseHero', stats: [{ attribute: 'Vitality', value: heroVit }] },
+        { id: 'Hero', inherit: [{ ref: 'BaseHero' }], skills: [{ skill: 'Class_Strike' }], talentTrees: [{ root: 'Talent_Golem', talents: [{ skill: 'Talent_Golem', tier: 0 }] }] },
+        { id: 'BaseMob', stats: [{ attribute: 'Vitality', multiplier: mobVit }, { attribute: 'Armor', specScaling: { armorReduction: mobArmour } }] },
+        { id: 'Dummy', inherit: [{ ref: 'BaseMob' }], stats: [{ attribute: 'Armor', specScaling: { armorReduction: dummyArmour } }] },
+        { id: 'Grunt', inherit: [{ ref: 'BaseMob' }], skills: [{ skill: 'Grunt_Hit' }], stats: [{ attribute: 'Vitality', multiplier: gruntVit }] },
+        { id: 'Queen', inherit: [{ ref: 'BaseMob' }], skills: [{ skill: 'Boss_Slam' }], props: { heroicLootTable: 'Queen_HM' }, script: bossScript },
+        ...(golem ? [{ id: 'Golem', skills: [{ skill: 'Golem_Zap' }], stats: [{ attribute: 'Vitality', multiplier: 0 }] }] : []),
+      ] },
+      { name: 'unit@talentTrees', columns: [col('root', '6:skill'), col('talents', '8')] },
+      { name: 'unit@talentTrees@talents', columns: [col('skill', '6:skill'), col('tier', '3')] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+    ], customTypes: [],
+  }, { cdbSha: `units-${heroVit}-${mobVit}-${mobArmour}-${dummyArmour}-${gruntVit}-${golem}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-units-'));
+  try {
+    // The model's own shortcut table, as src/ writes it: a unit id quoted.
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' } };\n");
+    const older = world({ golem: false });
+    const newer = world({ heroVit: 2, mobVit: 2, dummyArmour: 0.5, gruntVit: 2, bossScript: 'function onEnterPhase(p) { slam(); }' });
+    const d = diffFingerprints(buildFingerprint(older), buildFingerprint(newer));
+    const w = workList(d, newer, { oldCdb: older, srcDir: sdir });
+    const u = (id) => w.find((x) => x.id === id && x.kind.startsWith('unit-'));
+    ok('a unit every class inherits is the player base: base stats that moved are a SHEET check, first in its bucket',
+      u('BaseHero')?.needs === 'sheet' && u('BaseHero').role === 'class-base' && /the base class Hero inherits - player base stats moved: SHEET check from a snapshot taken on THIS build/.test(u('BaseHero').why),
+      JSON.stringify(u('BaseHero')));
+    ok('a unit a player\'s skill summons by script (Unit.<id>) is the player\'s: in-game on a dummy session with its summoner, the chain named',
+      u('Golem')?.needs === 'in-game' && u('Golem').role === 'summon' && /a player summon \(Hero talent tree > Talent_Golem > unit Golem\)/.test(u('Golem').why), JSON.stringify(u('Golem')));
+    ok('...and what it casts is on the player\'s side too, not "a foe skill"',
+      /\(on Hero talent tree > Talent_Golem > unit Golem\)$/.test(w.find((x) => x.id === 'Golem_Zap')?.why ?? '') && w.find((x) => x.id === 'Golem_Zap').needs !== 'none',
+      JSON.stringify(w.find((x) => x.id === 'Golem_Zap')));
+    ok('a target the model prices whose armour moved is re-measured, first in the in-game bucket',
+      u('Dummy')?.needs === 'in-game' && u('Dummy').role === 'target' && /a target the model prices \(src\/ names it\) - its mitigation is read from this row and it moved/.test(u('Dummy').why), JSON.stringify(u('Dummy')));
+    ok('a unit a target inherits from, where only a stat known to touch no hit moved, is a note that says what moved and why it touches none',
+      u('BaseMob')?.needs === 'none' && /inherited by 2 targets the model prices, among them Dummy, Queen/.test(u('BaseMob').why)
+        && /\(stats\[attribute=Vitality\] only\); Vitality is no input of a hit on it: its health pool/.test(u('BaseMob').why),
+      JSON.stringify(u('BaseMob')));
+    ok('a heroic boss is a target, and one whose script alone moved is re-measured: the bench\'s target reader does not read a script, and the game may',
+      u('Queen')?.needs === 'in-game' && u('Queen').role === 'target' && /a heroic boss/.test(u('Queen').why)
+        && /script moved on a target the model prices; the bench's target reader \(damage\.mjs\) does not read it and the game may - re-measure Queen on this build/.test(u('Queen').why), JSON.stringify(u('Queen')));
+    ok('a foe nothing prices and nothing a player owns summons is a note: not a target the model prices',
+      u('Grunt')?.needs === 'none' && u('Grunt').role === 'unpriced' && /not a target the model prices - none is it or inherits from it, and nothing a player owns summons it/.test(u('Grunt').why), JSON.stringify(u('Grunt')));
+    // The same armour change on the base every target inherits: in-game.
+    const armour = workList(diffFingerprints(buildFingerprint(older), buildFingerprint(world({ golem: false, mobArmour: 0.35 }))), world({ golem: false, mobArmour: 0.35 }), { oldCdb: older, srcDir: sdir });
+    ok('...but an Armor line that moves on that base moves every target built on it: in-game',
+      armour.find((x) => x.id === 'BaseMob')?.needs === 'in-game' && /its mitigation is read from this row and it moved/.test(armour.find((x) => x.id === 'BaseMob').why), JSON.stringify(armour.find((x) => x.id === 'BaseMob')));
+    // Without the old rows nothing can say what moved: a target is re-measured
+    // and the class chain is read, never waved through.
+    const blind = workList(d, newer, { srcDir: sdir });
+    const b = (id) => blind.find((x) => x.id === id && x.kind.startsWith('unit-'));
+    ok('without the old rows a target and its bases are re-measured, and the class chain is a model read, saying why',
+      b('BaseMob')?.needs === 'in-game' && b('Queen')?.needs === 'in-game' && b('BaseHero')?.needs === 'model' && /cannot be told without the old rows/.test(b('BaseHero').why) && b('Grunt')?.needs === 'none',
+      JSON.stringify([b('BaseMob'), b('BaseHero')]));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a player's summon is what a player's row summons -----------------
+// Every `Unit.<id>` in a player's script made that unit "a player summon": the
+// preview build's scripts test a target's kind that way ten times, three of
+// them in player kits, and one such test was enough to make the target the
+// bench prices as `boss` a summon of the player's, its whole kit the player's.
+group('drift: a unit is a player\'s summon only when a player\'s row summons it - a script that tests a target\'s kind, or a bonus against a unit, summons nothing - and a summon that is also a priced target is routed as both');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (v) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('script', '1'), col('steps', '8'), col('props', '17')], lines: [
+        { id: 'Class_Strike', script: 'function onDamageEval(hit) { if (hit.target != null && hit.target.kind == Unit.Grunt) hit.dmgMult += 0.1; }' },
+        { id: 'Class_Pet', steps: [{ props: { summon: { unit: 'Pet' } } }] },
+        { id: 'Class_Decoy', script: 'function onStart() { spawnFoe(Unit.Dummy, 1); }' },
+        { id: 'Class_Bane', props: { specialHit: { unit: 'Ogre' } } },
+        { id: 'Grunt_Hit', steps: [{ duration: v }] }, { id: 'Ogre_Smash', steps: [{ duration: v }] }, { id: 'Pet_Bite', steps: [{ duration: v }] },
+      ] },
+      { name: 'skill@steps', columns: [col('duration', '4'), col('props', '17')] },
+      { name: 'skill@steps@props', columns: [col('summon', '17')] },
+      { name: 'skill@steps@props@summon', columns: [col('unit', '6:unit')] },
+      { name: 'skill@props', columns: [col('specialHit', '17')] },
+      { name: 'skill@props@specialHit', columns: [col('unit', '6:unit')] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('talentTrees', '8'), col('stats', '8')], lines: [
+        { id: 'Hero', skills: ['Class_Strike', 'Class_Pet', 'Class_Decoy', 'Class_Bane'].map((skill) => ({ skill })), talentTrees: [{ root: 'Class_Strike', talents: [] }] },
+        { id: 'Grunt', skills: [{ skill: 'Grunt_Hit' }], stats: [{ attribute: 'Vitality', multiplier: v }] },
+        { id: 'Ogre', skills: [{ skill: 'Ogre_Smash' }], stats: [{ attribute: 'Vitality', multiplier: v }] },
+        { id: 'Pet', skills: [{ skill: 'Pet_Bite' }], stats: [{ attribute: 'Vitality', multiplier: v }] },
+        { id: 'Dummy', stats: [{ attribute: 'Vitality', multiplier: v }] },
+      ] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@talentTrees', columns: [col('root', '6:skill'), col('talents', '8')] },
+      { name: 'unit@talentTrees@talents', columns: [col('skill', '6:skill')] },
+    ], customTypes: [],
+  }, { cdbSha: `summons-${v}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-summons-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' } };\n");
+    const older = world(1), newer = world(2);
+    const w = workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir });
+    const u = (id) => w.find((x) => x.id === id && x.kind.startsWith('unit-'));
+    const s = (id) => w.find((x) => x.id === id && x.kind.startsWith('skill-'));
+    ok('a unit a player\'s script only tests the kind of is no summon: not a target the model prices, and its skills are a foe\'s',
+      u('Grunt')?.needs === 'none' && u('Grunt').role === 'unpriced' && /nothing a player owns summons it/.test(u('Grunt').why) && s('Grunt_Hit')?.needs === 'none' && / - a foe skill - named by unit Grunt and by nothing a player can own/.test(s('Grunt_Hit').why),
+      JSON.stringify([u('Grunt'), s('Grunt_Hit')]));
+    ok('...nor is a unit a player\'s skill strikes harder (specialHit.unit)', u('Ogre')?.role === 'unpriced' && s('Ogre_Smash')?.needs === 'none', JSON.stringify([u('Ogre'), s('Ogre_Smash')]));
+    ok('a unit a player\'s step summons is the player\'s summon, and what it casts is on the player\'s side',
+      u('Pet')?.needs === 'in-game' && u('Pet').role === 'summon' && /a player summon \(class Hero > Class_Pet > unit Pet\)/.test(u('Pet').why) && /\(on class Hero > Class_Pet > unit Pet\)$/.test(s('Pet_Bite')?.why ?? ''),
+      JSON.stringify([u('Pet'), s('Pet_Bite')]));
+    ok('a priced target a player\'s script also summons is routed as both: in-game as the summon, its reading as a target said too',
+      u('Dummy')?.needs === 'in-game' && u('Dummy').role === 'summon' && /a player summon \(class Hero > Class_Decoy > unit Dummy\)/.test(u('Dummy').why) && /; and as a target the model prices: a target the model prices \(src\/ names it\)/.test(u('Dummy').why),
+      JSON.stringify(u('Dummy')));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a unit nothing prices is not called a foe -------------------------
+// The preview build's two new punching bags and the ally dummy were routed as
+// "a foe": what they share with a foe is only that no target the model prices
+// is them or is built on them.
+group('drift: a unit no priced target is or is built on is said to be that - not a target the model prices - and never called a foe, training and ally dummies included');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (vit) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Bag_Slam' }, { id: 'Heal' }] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8')], lines: [
+        { id: 'BaseMob', stats: [{ attribute: 'Vitality', value: 1 }] },
+        { id: 'BaseHero', stats: [{ attribute: 'Vitality', value: 1 }] },
+        { id: 'PunchingBag', inherit: [{ ref: 'BaseMob' }], stats: [{ attribute: 'Vitality', multiplier: vit }] },
+        { id: 'PunchingBag_AOE', inherit: [{ ref: 'BaseMob' }], skills: [{ skill: 'Bag_Slam' }], stats: [{ attribute: 'Vitality', multiplier: vit }] },
+        { id: 'Dummy_Ally', inherit: [{ ref: 'BaseHero' }], skills: [{ skill: 'Heal' }], stats: [{ attribute: 'Vitality', multiplier: vit }] },
+      ] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+    ], customTypes: [],
+  }, { cdbSha: `unpriced-${vit}`, bootSha: null });
+  const older = world(1), newer = world(2);
+  const w = workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older });
+  const bags = ['PunchingBag', 'PunchingBag_AOE', 'Dummy_Ally'].map((id) => w.find((x) => x.id === id));
+  ok('a training dummy, one that casts and an ally dummy are each a note: not a target the model prices, role unpriced - and no unit item calls anything a foe',
+    bags.every((x) => x?.needs === 'none' && x.role === 'unpriced' && /: not a target the model prices - none is it or inherits from it/.test(x.why))
+      && !w.some((x) => /^unit-/.test(x.kind) && /\ba foe\b/.test(x.why)), JSON.stringify(bags));
+} catch (e) { crashed(e); }
+
+// --- drift: a priced target is routed by what the target reader reads ---------
+// The rule was a list of the columns a target's mitigation is read from, and
+// the reader reads more: Resilience (foe: the term is there so the first foe
+// that gains it moves the answer), the type a status is refused by (Critter),
+// and an archetype's immunity, a census of the units built from it. Each case
+// twice: on rows the reader cannot be built from (the rows' own census and
+// paths decide), and on this install's rows through the reader itself.
+group('drift: a priced target is routed by what the bench\'s target reader reads off it - Resilience, a type that refuses every status, an archetype\'s census of heirs - and a row that moves none of it is a note');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const FLAGS = 'Elite,Boss,Miniboss,NoStun,Invulnerable';
+  const NOSTUN = 1 << 3;
+  const world = ({ dummy = {}, dummyStats = [], heirFlags = [], tag = '' } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('script', '1'), col('steps', '8')], lines: [{ id: 'Hit' }] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('type', '6:unitType'), col('flags', `10:${FLAGS}`), col('lvl', '3')], lines: [
+        { id: 'BaseMob', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }] },
+        { id: 'Dummy', inherit: [{ ref: 'BaseMob' }], type: 'Environment', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.4 } }, ...dummyStats], ...dummy },
+        // An archetype: no level, built on, summoned by nothing.
+        { id: 'W_Base_Big', inherit: [{ ref: 'BaseMob' }] },
+        ...[0, 1, 2, 3].map((k) => ({ id: `Brute${k}`, inherit: [{ ref: 'W_Base_Big' }], skills: [{ skill: 'Hit' }], lvl: 10, type: 'Ogre', flags: heirFlags[k] ?? 0 })),
+      ] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+      { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17')] },
+    ], customTypes: [],
+  }, { cdbSha: `reader-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-reader-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' }, big: { unit: 'W_Base_Big' } };\n");
+    const older = world({ tag: 'old' });
+    const route = (newer) => workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir });
+    const item = (w, id) => w.find((x) => x.id === id);
+    const res = item(route(world({ dummyStats: [{ attribute: 'Resilience', value: 30 }], tag: 'res' })), 'Dummy');
+    ok('rows only: the Dummy gaining a Resilience line goes in-game - the reader takes Resilience off a target',
+      res?.needs === 'in-game' && res.role === 'target', JSON.stringify(res));
+    const crit = item(route(world({ dummy: { type: 'Critter' }, tag: 'crit' })), 'Dummy');
+    ok('rows only: the Dummy\'s type becoming Critter, the type that refuses every status, goes in-game', crit?.needs === 'in-game', JSON.stringify(crit));
+    const spirit = item(route(world({ dummy: { type: 'Spirit' }, tag: 'spirit' })), 'Dummy');
+    ok('rows only: a type change between two types that refuse nothing stays a note', spirit?.needs === 'none' && spirit.role === 'target', JSON.stringify(spirit));
+    const flip = route(world({ heirFlags: [NOSTUN, NOSTUN, NOSTUN], tag: 'flip' }));
+    const arche = flip.filter((x) => x.id === 'W_Base_Big');
+    ok('rows only: heirs that flip an archetype\'s census give ONE in-game item, on the archetype, naming them',
+      arche.length === 1 && arche[0].needs === 'in-game' && arche[0].kind === 'target-reading-changed' && /refuses a stun false -> true/.test(arche[0].why) && /3 of them changed \(Brute0, Brute1, Brute2\)/.test(arche[0].why)
+        && ['Brute0', 'Brute1', 'Brute2'].every((h) => item(flip, h)?.needs === 'none' && /W_Base_Big takes its immunity from as a census, which flipped/.test(item(flip, h).why)), JSON.stringify(flip));
+    const noFlip = route(world({ heirFlags: [NOSTUN], tag: 'one' }));
+    ok('rows only: an heir that moves without flipping the census stays a note, and the archetype gets no item',
+      item(noFlip, 'Brute0')?.needs === 'none' && !item(noFlip, 'W_Base_Big') && !noFlip.some((x) => x.needs === 'in-game'), JSON.stringify(noFlip));
+
+    // The install's own rows, through the reader (damage.mjs buildCombat on
+    // both sides): the training dummy gains Resilience; every unit built
+    // directly on an archetype shortcut whose census refuses no stun comes to
+    // carry NoStun; the named boss changes to another type that refuses
+    // nothing.
+    const { buildCombat } = await import('../src/damage.mjs');
+    const reader = buildCombat(cdb, buildContext(cdb), {});
+    const dummyId = reader.namedTargets.dummy?.unit, bossId = reader.namedTargets.boss?.unit;
+    const archetype = ['small', 'trash', 'big', 'dungeon', 'elite'].map((k) => reader.namedTargets[k]?.unit)
+      .find((u) => u && /^assumed from its heirs/.test(reader.foe(u, 1).ccImmuneWhy) && reader.foe(u, 1).stunImmune === false);
+    ok('premise: the install has a training dummy, a named boss and an archetype shortcut whose census refuses no stun', !!(dummyId && bossId && archetype), JSON.stringify({ dummyId, bossId, archetype }));
+    const raw = structuredClone(cdb.raw);
+    const units = raw.sheets.find((s) => s.name === 'unit').lines;
+    const row = (id) => units.find((u) => u.id === id);
+    const noStun = 1 << cdb.enumValues('unit', 'flags').indexOf('NoStun');
+    row(dummyId).stats.push({ attribute: 'Resilience', value: 30, levelScaling: [], flags: 0 });
+    const flagged = units.filter((u) => (u.inherit ?? []).some((i) => i?.ref === archetype && !i.textOnly) && !((u.flags ?? 0) & noStun));
+    for (const u of flagged) u.flags = (u.flags ?? 0) | noStun;
+    const otherType = row(bossId).type === 'Spirit' ? 'Human' : 'Spirit';
+    row(bossId).type = otherType;
+    const mutated = new Cdb(raw, { ...cdb.meta, cdbSha: 'reader-mutated' });
+    const real = workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(mutated)), mutated, { oldCdb: cdb, srcDir: fileURLToPath(new URL('../src', import.meta.url)) });
+    const r = (id) => item(real, id);
+    ok(`the install's rows: ${dummyId} gaining Resilience 30 goes in-game, saying the reading moved and how`,
+      r(dummyId)?.needs === 'in-game' && /the reading the model prices moved: Resilience 0 -> 30/.test(r(dummyId).why), JSON.stringify(r(dummyId)));
+    // A flagged heir that is a priced target itself is in-game for its own reading.
+    ok(`...${archetype}, whose heirs now refuse a stun, is one in-game item on the archetype, and its heirs are notes`,
+      real.filter((x) => x.id === archetype).length === 1 && r(archetype).needs === 'in-game' && /refuses a stun false -> true/.test(r(archetype).why)
+        && flagged.every((u) => r(u.id)?.needs === 'none' || (r(u.id)?.role === 'target' && /the reading the model prices moved/.test(r(u.id).why)))
+        && flagged.filter((u) => r(u.id)?.needs === 'none').length > flagged.length / 2, JSON.stringify([r(archetype), r(flagged[0]?.id)]));
+    ok(`...and ${bossId} changing to type ${otherType} moves nothing the reader reads: a note that says so`,
+      r(bossId)?.needs === 'none' && /the bench's target reader \(damage\.mjs\) reads type, and no priced target's reading by it moved/.test(r(bossId).why), JSON.stringify(r(bossId)));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: what the target reader does not read is re-measured ---------------
+// A priced target whose row moved in a path the reader does not read was a
+// note, "no priced target's reading changed" - true of the reader, not of the
+// game: the Dummy gaining a DamageTakenModifier line (computeDamage takes it
+// off the unit a hit lands on), a dodge, the NoHit flag, a skill and a script,
+// or BlockMitigation moving on what it is built on, each left the in-game
+// bucket as it was. A note is right only when every path is one the reader
+// read or one known to touch no hit - and that claim is held to the data (an
+// affinity's resistances and reductions) and to the bytecode's hit functions.
+group('drift: a priced target\'s moved path the bench\'s target reader does not read is re-measured - another stat, a flag it does not name, a skill or a script - and a note only when every path is read or known to touch no hit, held to the data and the bytecode');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const UNIT_FLAGS = 'Elite,Boss,Miniboss,NoStun,Invulnerable,NoHit';
+  const NOHIT = 1 << 5;
+  const ATTRS = ['Vitality', 'Armor', 'MagicArmor', 'Resilience', 'DamageTakenModifier', 'DodgeChance', 'BlockMitigation', 'RunSpeed', 'MagicReduction'];
+  const world = ({ dummy = {}, dummyStats = [], baseStats = [], reductions = [{ atb: 'MagicReduction' }], extra = [], tag = '' } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('script', '1'), col('steps', '8')], lines: [{ id: 'Hit' }, { id: 'Shield_Self' }] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('type', '6:unitType'), col('flags', `10:${UNIT_FLAGS}`), col('lvl', '3'), col('script', '1'), col('props', '17')], lines: [
+        { id: 'BaseMob', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }, { attribute: 'BlockMitigation', value: 80 }, ...baseStats] },
+        { id: 'Dummy', inherit: [{ ref: 'BaseMob' }], type: 'Environment', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.4 } }, { attribute: 'Vitality', value: 1 }, ...dummyStats], ...dummy },
+        { id: 'Grunt', inherit: [{ ref: 'BaseMob' }], skills: [{ skill: 'Hit' }], lvl: 10 },
+        ...extra,
+      ] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+      { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17')] },
+      { name: 'attribute', columns: [col('id', '0'), col('flags', '10:Display,MoveSpeed')], lines: ATTRS.map((id) => ({ id, flags: id === 'RunSpeed' ? 2 : 0 })) },
+      { name: 'affinity', columns: [col('id', '0'), col('resistances', '8'), col('reductions', '8')], lines: [{ id: 'Magic', resistances: [{ atb: 'MagicArmor' }], reductions }] },
+      { name: 'affinity@resistances', columns: [col('atb', '6:attribute')] },
+      { name: 'affinity@reductions', columns: [col('atb', '6:attribute')] },
+    ], customTypes: [],
+  }, { cdbSha: `unread-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-unread-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' } };\n");
+    const older = world({ tag: 'old' });
+    const route = (newer, older2 = older, opts = {}) => workList(diffFingerprints(buildFingerprint(older2), buildFingerprint(newer)), newer, { oldCdb: older2, srcDir: sdir, ...opts });
+    const item = (w, id) => w.find((x) => x.id === id && /^unit-/.test(x.kind));
+    // `from`'s rows with one edit to its units.
+    const edited = (fn, tag, from = older) => {
+      const raw = structuredClone(from.raw);
+      fn((id) => raw.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === id));
+      return new Cdb(raw, { cdbSha: `unread-${tag}`, bootSha: null });
+    };
+    const unread = /moved on a target the model prices; the bench's target reader \(damage\.mjs\) does not read (it|them) and the game may - re-measure Dummy on this build/;
+    // Rows only: these fixtures carry none of what the reader is built from.
+    const dtm = route(world({ dummyStats: [{ attribute: 'DamageTakenModifier', value: 0.25 }], tag: 'dtm' }));
+    ok('rows only: the Dummy gaining a DamageTakenModifier line is re-measured, saying the reader does not read it',
+      item(dtm, 'Dummy')?.needs === 'in-game' && item(dtm, 'Dummy').role === 'target' && /stats\[attribute=DamageTakenModifier\] moved on a target/.test(item(dtm, 'Dummy').why) && unread.test(item(dtm, 'Dummy').why),
+      JSON.stringify(item(dtm, 'Dummy')));
+    const dodge = item(route(world({ dummyStats: [{ attribute: 'DodgeChance', value: 0.3 }], tag: 'dodge' })), 'Dummy');
+    ok('rows only: ...and so is a DodgeChance line', dodge?.needs === 'in-game' && unread.test(dodge.why), JSON.stringify(dodge));
+    const kit = item(route(world({ dummy: { skills: [{ skill: 'Shield_Self' }], script: 'function onEnterCombat() { useSkillById("Shield_Self"); }' }, tag: 'kit' })), 'Dummy');
+    ok('rows only: ...and a skill and a script it gained', kit?.needs === 'in-game' && /skills, script moved on a target/.test(kit.why) && unread.test(kit.why), JSON.stringify(kit));
+    const noHit = item(route(world({ dummy: { flags: NOHIT }, tag: 'nohit' })), 'Dummy');
+    ok('rows only: ...and a flag (NoHit)', noHit?.needs === 'in-game', JSON.stringify(noHit));
+    // An NPC's row - no skill on its chain, no stats of its own - that the
+    // model prices all the same (a heroic loot table: the reader stands a
+    // heroic boss on any unit with one) is the target it is; one nothing
+    // prices is still an NPC's note.
+    const npcOld = world({ extra: [{ id: 'Entrance', inherit: [{ ref: 'BaseMob' }], props: { heroicLootTable: 'Entrance_HM' } }, { id: 'Merchant' }], tag: 'npc-old' });
+    const npcW = route(edited((row) => { row('Entrance').flags = NOHIT; row('Merchant').flags = NOHIT; }, 'npc', npcOld), npcOld);
+    ok('rows only: a unit with an NPC\'s row that the model prices all the same (a heroic loot table) is re-measured as a target, saying its row is an NPC\'s',
+      item(npcW, 'Entrance')?.needs === 'in-game' && item(npcW, 'Entrance').role === 'target' && /: a heroic boss/.test(item(npcW, 'Entrance').why)
+        && /its row is an NPC's \(no skill anywhere on its inherit chain and no stats of its own\), and the model prices it all the same/.test(item(npcW, 'Entrance').why), JSON.stringify(item(npcW, 'Entrance')));
+    ok('rows only: ...and one nothing prices is still a note: an NPC, not something a build fights',
+      item(npcW, 'Merchant')?.needs === 'none' && item(npcW, 'Merchant').role === 'npc' && /an NPC, not something a build fights/.test(item(npcW, 'Merchant').why), JSON.stringify(item(npcW, 'Merchant')));
+    const blockMoved = route(edited((row) => { row('BaseMob').stats.find((x) => x.attribute === 'BlockMitigation').value = 90; }, 'block'));
+    ok('rows only: BlockMitigation moving on what the Dummy is built on is re-measured on that row, naming the Dummy',
+      item(blockMoved, 'BaseMob')?.needs === 'in-game' && /stats\[attribute=BlockMitigation\] moved on a target the model prices; the bench's target reader \(damage\.mjs\) does not read it and the game may - re-measure Dummy on this build/.test(item(blockMoved, 'BaseMob').why),
+      JSON.stringify(item(blockMoved, 'BaseMob')));
+    const vit = route(edited((row) => {
+      row('Dummy').stats.find((x) => x.attribute === 'Vitality').value = 3;
+      row('Dummy').stats.push({ attribute: 'RunSpeed', value: 2 });
+    }, 'vit'));
+    ok('rows only: Vitality and a speed the data flags MoveSpeed are a note, each said to touch no hit and why - and not held to a bytecode nobody gave',
+      item(vit, 'Dummy')?.needs === 'none' && /Vitality, RunSpeed are no input of a hit on it: its health pool, which the bench does not price \(a hit and a stated health, never a time to kill\); how it moves \(the data flags it MoveSpeed\)/.test(item(vit, 'Dummy').why)
+        && !/held to/.test(item(vit, 'Dummy').why), JSON.stringify(item(vit, 'Dummy')));
+    // The reader could not be built on these rows: said once, as model work, and on each target.
+    const failed = dtm.filter((x) => x.kind === 'target-reader-failed');
+    ok('rows only: a target reader that could not be built is ONE model item naming the targets routed by their paths, and each says so',
+      failed.length === 1 && failed[0].needs === 'model' && /the bench's target reader \(damage\.mjs buildCombat\) could not be built on the old rows/.test(failed[0].why)
+        && /the 1 priced target with a changed row \(Dummy\) was routed by its paths/.test(failed[0].why) && /routed by its paths - the bench's target reader could not be built on the old rows/.test(item(dtm, 'Dummy').why)
+        && item(vit, 'Dummy') && /routed by its paths - the bench's target reader could not be built/.test(item(vit, 'Dummy').why), JSON.stringify(failed));
+    // Held to the data: an affinity that reduces by Vitality reads it off the target.
+    // The Dummy's Vitality line moving, and nothing else, on a world whose
+    // affinity reduces by `reductions`: [old, new].
+    const vitOnly = (reductions, tag) => {
+      const from = world({ reductions, tag: `${tag}-old` });
+      return [from, edited((row) => { row('Dummy').stats.find((x) => x.attribute === 'Vitality').value = 3; }, tag, from)];
+    };
+    const routeVit = (reductions, tag, opts) => { const [from, to] = vitOnly(reductions, tag); return item(route(to, from, opts), 'Dummy'); };
+    const byAffinity = routeVit([{ atb: 'Vitality' }], 'aff');
+    ok('held to the data: when an affinity names Vitality among its reductions, a Vitality line is re-measured',
+      byAffinity?.needs === 'in-game' && unread.test(byAffinity.why), JSON.stringify(byAffinity));
+    // Held to the bytecode: computeDamage reading an attribute by its index
+    // (through the unit's atbVal) takes it out of the inert set.
+    const vIndex = ATTRS.indexOf('Vitality'), dIndex = ATTRS.indexOf('DamageTakenModifier');
+    const codeReading = (index) => ({
+      ints: [index],
+      fnNames: new Map([[1, 'ent.Unit.computeDamage'], [2, 'ent.GameObject.getDamageTakenRatio'], [3, 'ent.GameObject.atbVal']]),
+      byFindex: new Map([
+        [1, { findex: 1, ops: [{ op: 'Call1', args: [2, 2, 0] }, { op: 'Ret', args: [0] }] }],
+        [2, { findex: 2, ops: [{ op: 'Int', args: [1, 0] }, { op: 'Null', args: [2] }, { op: 'Call3', args: [3, 3, 0, 1, 2] }, { op: 'Ret', args: [3] }] }],
+      ]),
+    });
+    const hr = drift.hitReads(codeReading(dIndex), ATTRS);
+    ok('hitReads: an attribute a hit function\'s callee reads by its index is named, with the function that reads it',
+      JSON.stringify(hr?.found) === '["ent.Unit.computeDamage"]' && [...(hr?.reads?.keys() ?? [])].join() === 'DamageTakenModifier' && hr.reads.get('DamageTakenModifier').has('ent.GameObject.getDamageTakenRatio'), JSON.stringify(hr && [...hr.reads]));
+    const vitReadByCode = routeVit([], 'code-v', { bytecode: codeReading(vIndex) });
+    ok('held to the bytecode: when computeDamage reads Vitality off the unit, a Vitality line is re-measured',
+      vitReadByCode?.needs === 'in-game' && unread.test(vitReadByCode.why), JSON.stringify(vitReadByCode));
+    const vitHeld = routeVit([], 'code-d', { bytecode: codeReading(dIndex) });
+    ok('...and when it reads another attribute, the note says the claim was held to this build\'s bytecode',
+      vitHeld?.needs === 'none' && /held to this build's bytecode: ent\.Unit\.computeDamage read none of them/.test(vitHeld.why), JSON.stringify(vitHeld));
+    const vitBlind = routeVit([], 'code-n', { bytecode: null });
+    ok('...and when the bytecode could not be read, the note says it was not held to it',
+      vitBlind?.needs === 'none' && /not held to this build's hit functions: its bytecode could not be read/.test(vitBlind.why), JSON.stringify(vitBlind));
+
+    // The install's rows, through the reader on both sides.
+    const { buildCombat } = await import('../src/damage.mjs');
+    const reader = buildCombat(cdb, buildContext(cdb), {});
+    const dummyId = reader.namedTargets.dummy?.unit, bossId = reader.namedTargets.boss?.unit;
+    const units = cdb.byId('unit');
+    const base = dummyId ? (units.get(dummyId)?.inherit ?? []).find((i) => i?.ref && !i.textOnly)?.ref ?? null : null;
+    const noHitBit = cdb.enumValues('unit', 'flags').indexOf('NoHit');
+    const skillId = cdb.lines('skill').find((k) => k.id && !/^(test|TODO_)/i.test(k.id))?.id;
+    ok('premise: the install has a training dummy built on a unit, a named boss, a NoHit flag and a skill', !!(dummyId && base && bossId && bossId !== dummyId && noHitBit >= 0 && skillId),
+      JSON.stringify({ dummyId, base, bossId, noHitBit, skillId }));
+    const mutate = (fn, tag) => {
+      const raw = structuredClone(cdb.raw);
+      const rows = raw.sheets.find((s) => s.name === 'unit').lines;
+      fn((id) => rows.find((u) => u.id === id));
+      const m = new Cdb(raw, { ...cdb.meta, cdbSha: `unread-${tag}` });
+      return workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(m)), m, { oldCdb: cdb, srcDir: fileURLToPath(new URL('../src', import.meta.url)) });
+    };
+    const realUnread = (whom) => new RegExp(`moved on a target the model prices; the bench's target reader \\(damage\\.mjs\\) does not read (it|them) and the game may - re-measure ${whom} on this build`);
+    const a = mutate((row) => {
+      row(dummyId).stats.push({ attribute: 'DamageTakenModifier', value: 0.25, levelScaling: [], flags: 0 });
+      row(bossId).flags = (row(bossId).flags ?? 0) | (1 << noHitBit);
+      const vit = (row(base).stats ??= []).find((s) => s.attribute === 'Vitality' && s.heroic == null);
+      if (vit) vit.value = (vit.value ?? 0) + 3;
+      else row(base).stats.push({ attribute: 'Vitality', value: 3, levelScaling: [], flags: 0 });
+    }, 'a');
+    const ra = (id) => item(a, id);
+    ok(`the install's rows: ${dummyId} gaining a DamageTakenModifier line is re-measured - the reader read it on both sides and reads no such line`,
+      ra(dummyId)?.needs === 'in-game' && realUnread(dummyId).test(ra(dummyId).why) && !a.some((x) => x.kind === 'target-reader-failed'), JSON.stringify(ra(dummyId)));
+    ok(`...${bossId} gaining NoHit, a flag the reader does not name, is re-measured`,
+      ra(bossId)?.needs === 'in-game' && /flags moved on a target the model prices/.test(ra(bossId).why) && realUnread(bossId).test(ra(bossId).why), JSON.stringify(ra(bossId)));
+    ok(`...and ${base} gaining a Vitality line is a note: Vitality touches no hit, and the reader saw nothing move`,
+      ra(base)?.needs === 'none' && /moved stats\[attribute=Vitality\]; nothing the bench's target reader \(damage\.mjs\) reads moved; Vitality is no input of a hit on it: its health pool/.test(ra(base).why), JSON.stringify(ra(base)));
+    // A heroic boss of the install with a kit of its own (not one of the
+    // above) and a loot table it does not drop in Heroic: the reader reads
+    // whether a boss has one.
+    const heroicId = (reader.heroicBosses ?? []).find((id) => ![dummyId, base, bossId].includes(id) && units.get(id)?.props?.heroicLootTable && units.get(id)?.skills?.length) ?? null;
+    const otherTable = heroicId ? cdb.lines('lootTable').map((t) => t.id).find((t) => t && t !== units.get(heroicId).props.heroicLootTable) ?? null : null;
+    ok('premise: the install has a heroic boss that authors its heroic loot table, and another loot table', !!(heroicId && otherTable), JSON.stringify({ heroicId, otherTable }));
+    const b = mutate((row) => {
+      row(dummyId).skills = [...(row(dummyId).skills ?? []), { skill: skillId, phaseBlacklist: [], flags: 0 }];
+      row(dummyId).script = `function onEnterCombat() { useSkillById("${skillId}"); }`;
+      (row(base).stats ??= []).push({ attribute: 'DodgeChance', value: 0.3, levelScaling: [], flags: 0 });
+      if (heroicId) row(heroicId).props.heroicLootTable = otherTable;
+    }, 'b');
+    ok(`the install's rows: ${dummyId} gaining a skill and a script is re-measured`,
+      item(b, dummyId)?.needs === 'in-game' && /skills\[skill=[^\]]+\], script moved on a target/.test(item(b, dummyId).why), JSON.stringify(item(b, dummyId)));
+    ok(`...and ${base} gaining a DodgeChance line is re-measured on that row, naming the priced targets built on it`,
+      item(b, base)?.needs === 'in-game' && /stats\[attribute=DodgeChance\] moved on a target the model prices; the bench's target reader \(damage\.mjs\) does not read it and the game may - re-measure /.test(item(b, base).why)
+        && new RegExp(`re-measure [^;]*\\b${dummyId}\\b|and \\d+ more on this build`).test(item(b, base).why), JSON.stringify(item(b, base)));
+    ok(`...and ${heroicId}'s heroic loot table moving to another is a note naming what the reader read whole - its heroic table, never all its props`,
+      item(b, heroicId)?.needs === 'none' && item(b, heroicId).role === 'target'
+        && /the bench's target reader \(damage\.mjs\) reads props\.heroicLootTable, and no priced target's reading by it moved/.test(item(b, heroicId).why), JSON.stringify(item(b, heroicId)));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a unit that becomes a heroic boss is a target priced anew ---------
+// The reader reads both modes of every unit, heroic boss or not, so a unit
+// that gains a heroic loot table reads the same on both sides - and was a
+// note, "reads props.heroicLootTable, and no priced target's reading by it
+// moved", while the model prices it in Heroic for the first time: against
+// the September build SpongeBlob and Golcano, which gained their tables on
+// the preview, were notes so.
+// An unread path on a row that priced targets are built on reaches every one
+// of them: the game merges a parent's stat line into each heir that holds no
+// line of that attribute (damage.mjs mergedStats, DataCache.initUnits). Named
+// alone, W_Base's DamageTakenModifier re-measured W_Base and none of the 11
+// priced heirs it reaches (W_Base_Small, _Big, _Elite among them); carried
+// by a flag that moved a reading, BaseMob's was not said at all.
+group('drift: an unread path on a row priced targets are built on is said and re-measured on every priced target the row reaches - itself when named, its heirs too, and beside a reading it carries');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (wbaseStats, baseFlags, baseExtra, tag) => new Cdb({ sheets: [
+    { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Hit' }] },
+    { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('flags', '10:Elite,Boss,Miniboss,NoStun,Invulnerable'), col('lvl', '3')], lines: [
+      { id: 'BaseMob', flags: baseFlags, stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }, ...baseExtra] },
+      { id: 'W_Base', inherit: [{ ref: 'BaseMob' }], stats: wbaseStats },
+      { id: 'W_Base_Small', inherit: [{ ref: 'W_Base' }], skills: [{ skill: 'Hit' }], lvl: 3, stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.2 } }] },
+    ] },
+    { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+    { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+    { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17')] },
+  ], customTypes: [] }, { cdbSha: `heirs-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-heirs-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { wbase: { unit: 'W_Base' }, small: { unit: 'W_Base_Small' } };\n");
+    const route = (older, newer) => workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir });
+    const item = (w, id) => w.find((x) => x.id === id && /^unit-/.test(x.kind));
+    const DTM = [{ attribute: 'DamageTakenModifier', value: 0.25 }];
+    const named = item(route(world([], 0, [], 'a0'), world(DTM, 0, [], 'a1')), 'W_Base');
+    ok('a named target that a named target inherits, gaining a line the reader does not read: both are re-measured',
+      named?.needs === 'in-game' && /DamageTakenModifier/.test(named.why) && /re-measure [^;]*W_Base_Small/.test(named.why) && /re-measure [^;]*\bW_Base\b/.test(named.why),
+      JSON.stringify(named));
+    const carrier = item(route(world([], 0, [], 'b0'), world([], 4, DTM, 'b1')), 'BaseMob');
+    ok('a row that carries a moved reading and gains a line the reader does not read: the line is said, and every priced target built on it re-measured',
+      carrier?.needs === 'in-game' && /DamageTakenModifier/.test(carrier.why) && /re-measure [^;]*W_Base_Small/.test(carrier.why) && /re-measure [^;]*\bW_Base\b/.test(carrier.why),
+      JSON.stringify(carrier));
+  } finally { rmSync(sdir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); }
+
+group('drift: a unit that joins the bench\'s target reader\'s heroic bosses is re-measured as a target priced in Heroic for the first time - its reading is no evidence - and one that leaves them says so');
+if (on) try {
+  const { buildCombat } = await import('../src/damage.mjs');
+  const reader = buildCombat(cdb, buildContext(cdb), {});
+  const units = cdb.byId('unit');
+  const bossBit = cdb.enumValues('unit', 'flags').indexOf('Boss');
+  const named = new Set(Object.values(reader.namedTargets ?? {}).map((t) => t?.unit).filter(Boolean));
+  // A Boss-flagged unit of the install with a kit, no heroic loot table, and
+  // nothing src/ names: the shape SpongeBlob had before the preview.
+  const candidate = [...units.values()].find((u) => !u.props?.heroicLootTable && ((u.flags ?? 0) & (1 << bossBit)) && u.skills?.length
+    && !(reader.heroicBosses ?? []).includes(u.id) && !named.has(u.id))?.id ?? null;
+  const table = cdb.lines('lootTable').map((t) => t.id).find((t) => /_HM$/.test(t ?? '')) ?? null;
+  ok('premise: the install has a Boss-flagged unit with a kit and no heroic loot table, and a heroic loot table', !!(bossBit >= 0 && candidate && table), JSON.stringify({ candidate, table }));
+  const raw = structuredClone(cdb.raw);
+  const row = raw.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === candidate);
+  row.props = { ...(row.props ?? {}), heroicLootTable: table };
+  const joined = new Cdb(raw, { ...cdb.meta, cdbSha: 'heroic-joined' });
+  ok(`premise: given ${table}, ${candidate} is one of the reader's heroic bosses`,
+    buildCombat(joined, buildContext(joined), {}).heroicBosses.includes(candidate));
+  const srcDir = fileURLToPath(new URL('../src', import.meta.url));
+  const w = workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(joined)), joined, { oldCdb: cdb, srcDir });
+  const it = w.find((x) => x.id === candidate && /^unit-/.test(x.kind));
+  ok(`the install's rows: ${candidate} gaining a heroic loot table and nothing else is re-measured - a heroic boss from this build on, said as that and not as a moved reading`,
+    it?.needs === 'in-game' && it.role === 'target'
+      && new RegExp(`a heroic boss from this build on - the model prices it in Heroic for the first time: re-measure ${candidate} on this build$`).test(it.why)
+      && !/no priced target's reading by it moved|the reading the model prices moved/.test(it.why), JSON.stringify(it));
+  ok('...and no row it inherits from says its reading moved',
+    !w.some((x) => /^unit-/.test(x.kind) && x.id !== candidate && new RegExp(`the reading of [^;]*\\b${candidate}\\b`).test(x.why)),
+    JSON.stringify(w.filter((x) => /^unit-/.test(x.kind) && x.id !== candidate).map((x) => x.why.slice(0, 300))));
+  // The other way: the table taken away again.
+  const back = workList(diffFingerprints(buildFingerprint(joined), buildFingerprint(cdb)), cdb, { oldCdb: joined, srcDir });
+  const gone = back.find((x) => x.id === candidate && /^unit-/.test(x.kind));
+  ok(`...and ${candidate} losing it again is a note that says the model prices it in Heroic no more`,
+    gone?.needs === 'none' && /it was one of the reader's heroic bosses on the old rows and is none on these - the model prices it in Heroic no more/.test(gone.why), JSON.stringify(gone));
+} catch (e) { crashed(e); }
+
+// --- drift: a target reader that could not be built is said every time ------
+// The item was pushed before the pass that builds the reader for a removed
+// heir, so a failure with nothing but an heir gone was silent; it named new
+// priced targets as routed by their paths while their own items said
+// nothing of it; and it told the owner to make the reader read this build
+// when only the old rows had failed.
+group('drift: a target reader that could not be built is one model item whatever unit moved - an heir gone alone too - every target it names says so, and what to do follows the side that failed');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (extra, tag) => new Cdb({ sheets: [
+    { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Hit' }] },
+    { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('flags', '10:Elite,Boss,Miniboss,NoStun,Invulnerable'), col('lvl', '3'), col('props', '17')], lines: [
+      { id: 'BaseMob', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }] },
+      { id: 'Dummy', inherit: [{ ref: 'BaseMob' }], stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.4 } }] },
+      ...extra,
+    ] },
+    { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+    { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+    { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17')] },
+  ], customTypes: [] }, { cdbSha: `failed-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-failed-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' } };\n");
+    const grunt = { id: 'Grunt', inherit: [{ ref: 'BaseMob' }], skills: [{ skill: 'Hit' }], lvl: 3 };
+    const older = world([grunt], 'old');
+    const route = (newer) => workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir });
+    const gone = route(world([], 'gone'));
+    const f1 = gone.filter((x) => x.kind === 'target-reader-failed');
+    ok('rows only: an heir removed and nothing else - the reader could not be built, and that is ONE model item, saying no priced target has a changed row',
+      f1.length === 1 && f1[0].needs === 'model' && /no priced target has a changed row/.test(f1[0].why), JSON.stringify(gone));
+    // A new priced target (a heroic boss: a heroic loot table) is routed as new, and says the reader was not there.
+    const arrived = route(world([grunt, { id: 'Ogre', inherit: [{ ref: 'BaseMob' }], skills: [{ skill: 'Hit' }], lvl: 9, props: { heroicLootTable: 'Ogre_HM' } }], 'new'));
+    const f2 = arrived.find((x) => x.kind === 'target-reader-failed');
+    const own = (id) => arrived.find((x) => x.id === id && /^unit-/.test(x.kind));
+    ok('rows only: a new priced target the failed item names says on its own item that the reader could not be built',
+      f2?.targets?.includes('Ogre') && own('Ogre')?.needs === 'in-game' && /the bench's target reader could not be built on the old rows/.test(own('Ogre').why), JSON.stringify([f2, own('Ogre')]));
+    ok('...and so does every target it names', !!f2 && f2.targets.every((id) => /the bench's target reader could not be built/.test(own(id)?.why ?? '')), JSON.stringify(f2?.targets));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+  // The install's rows: they build; old rows whose unit.flags lost a case the
+  // reader reads by name (Invulnerable) do not.
+  const srcDir = fileURLToPath(new URL('../src', import.meta.url));
+  const oldRows = (keep) => {
+    const raw = structuredClone(cdb.raw);
+    raw.sheets = raw.sheets.filter((s) => keep(s.name));
+    const flags = raw.sheets.find((s) => s.name === 'unit').columns.find((c) => c.name === 'flags');
+    flags.typeStr = String(flags.typeStr).replace(/\bInvulnerable\b/, 'Invulnerable_Old');
+    return new Cdb(raw, { ...cdb.meta, cdbSha: 'failed-old-rows' });
+  };
+  const raw = structuredClone(cdb.raw);
+  raw.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === 'Dummy')?.stats?.push({ attribute: 'DamageTakenModifier', value: 0.25, levelScaling: [], flags: 0 });
+  const newer = new Cdb(raw, { ...cdb.meta, cdbSha: 'failed-new-rows' });
+  const failedAgainst = (older) => workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir }).find((x) => x.kind === 'target-reader-failed');
+  const whole = failedAgainst(oldRows(() => true));
+  ok('the install\'s rows: when the old build\'s own rows are what the reader cannot read, the item says so and points at --against, never at this build',
+    /could not be built on the old rows: unit\.flags no longer has a "Invulnerable" case/.test(whole?.why ?? '') && /the reader cannot read the old build's rows: compare with --against a kept install it can read/.test(whole.why)
+      && !/make the reader read this build/.test(whole.why), JSON.stringify(whole));
+  // (The sheets the accepted rows keep, as `bench update` diffs against them.)
+  const laid = failedAgainst(oldRows((name) => drift.SHEETS.includes(name.split('@')[0])));
+  ok('...and when the old rows were laid over this install\'s other sheets, it says that and names --against a kept install of the old build',
+    /could not be built on the old rows \(laid over this install's other sheets\)/.test(laid?.why ?? '') && /compare with --against a kept install of the old build, which brings its own/.test(laid.why)
+      && !/make the reader read this build/.test(laid.why), JSON.stringify(laid));
+} catch (e) { crashed(e); }
+
+// --- drift: stat lines in another order are no change to the game -----------
+// The game keeps a unit's stat lines for a mode, one per attribute
+// (DataCache.initUnits' closure throws on a second), and takes each by its
+// attribute (damage.mjs mergedStats) - so the same lines in another order are
+// read by nothing. A base whose lines were reversed went in-game all the
+// same, "stats moved ... re-measure 26 targets", and the Dummy's note said the
+// reader "reads stats" and named lines that had only changed places.
+group('drift: a priced target\'s stat lines in another order are a note - the game keeps one per attribute in each mode and reads none by its place - unless a mode holds two lines of one attribute');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (baseStats, tag) => new Cdb({ sheets: [
+    { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Hit' }] },
+    { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('flags', '10:Elite,Boss,Miniboss,NoStun,Invulnerable'), col('lvl', '3')], lines: [
+      { id: 'BaseMob', stats: baseStats },
+      { id: 'Dummy', inherit: [{ ref: 'BaseMob' }], stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.4 } }] },
+    ] },
+    { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+    { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+    { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17'), col('heroic', '2')] },
+  ], customTypes: [] }, { cdbSha: `order-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-order-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' } };\n");
+    const route = (older, newer) => workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir })
+      .find((x) => x.id === 'BaseMob' && /^unit-/.test(x.kind));
+    const lines = [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }, { attribute: 'BlockMitigation', value: 80 }, { attribute: 'Vitality', value: 1 }];
+    const flipped = route(world(lines, 'old'), world([...lines].reverse(), 'new'));
+    ok('rows only: the stat lines of what the Dummy is built on, reversed and nothing else, are a note that says the game does not read their order',
+      flipped?.needs === 'none' && flipped.role === 'target' && /the order of its stat lines moved, which the game does not read: it keeps one line per attribute in each mode/.test(flipped.why)
+        && !/re-measure/.test(flipped.why), JSON.stringify(flipped));
+    // Two Vitality lines in Heroic (one unset, one heroic-only): the game refuses that unit, and the order is not known to be nothing.
+    const twice = [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }, { attribute: 'Vitality', value: 1 }, { attribute: 'Vitality', value: 2, heroic: true }];
+    const dup = route(world(twice, 'dup-old'), world([...twice].reverse(), 'dup-new'));
+    ok('rows only: ...but when a mode holds two lines of one attribute, the reorder is re-measured', dup?.needs === 'in-game' && /stats \(order\)/.test(dup.why), JSON.stringify(dup));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+  // The install's rows, through the reader: the Dummy's lines and its base's, reversed.
+  const { buildCombat } = await import('../src/damage.mjs');
+  const dummyId = buildCombat(cdb, buildContext(cdb), {}).namedTargets.dummy?.unit;
+  const base = dummyId ? (cdb.byId('unit').get(dummyId)?.inherit ?? []).find((i) => i?.ref && !i.textOnly)?.ref ?? null : null;
+  const raw = structuredClone(cdb.raw);
+  const row = (id) => raw.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === id);
+  ok('premise: the install\'s training dummy and what it is built on each hold two stat lines or more', (row(dummyId)?.stats?.length ?? 0) > 1 && (row(base)?.stats?.length ?? 0) > 1, JSON.stringify({ dummyId, base }));
+  row(dummyId).stats.reverse();
+  row(base).stats.reverse();
+  const m = new Cdb(raw, { ...cdb.meta, cdbSha: 'order-install' });
+  const w = workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(m)), m, { oldCdb: cdb, srcDir: fileURLToPath(new URL('../src', import.meta.url)) });
+  const r = (id) => w.find((x) => x.id === id && /^unit-/.test(x.kind));
+  ok(`the install's rows: ${base}'s stat lines reversed are a note, not a re-measure of the targets built on it`,
+    r(base)?.needs === 'none' && /the order of its stat lines moved, which the game does not read/.test(r(base).why), JSON.stringify(r(base)));
+  ok(`...and ${dummyId}'s note neither says the reader reads its stats nor names a line that only changed places as no input of a hit`,
+    r(dummyId)?.needs === 'none' && /moved stats \(order\); nothing the bench's target reader \(damage\.mjs\) reads moved/.test(r(dummyId).why)
+      && !/reads stats|no input of a hit/.test(r(dummyId).why), JSON.stringify(r(dummyId)));
+} catch (e) { crashed(e); }
+
+// --- drift: what a unit inherits is read in part, and a text-only parent not at all
+// Every inherit path went in-game as one "the bench's target reader does not
+// read" - yet the reader merges the stats, flags and type of every parent
+// that is not text-only (damage.mjs mergedStats, mergedFlags, mergedType, as
+// DataCache.initUnits' closure does), and a text-only parent hands down
+// names and descriptions alone: the Dummy gaining one went in-game.
+group('drift: a text-only parent coming or going on a priced target is a note - it hands down no number - and a parent that hands down numbers is re-measured, saying the reader reads what it inherits only in part');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (inherit, tag) => new Cdb({ sheets: [
+    { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Hit' }] },
+    { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('flags', '10:Elite,Boss,Miniboss,NoStun,Invulnerable'), col('lvl', '3')], lines: [
+      { id: 'BaseMob', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }] },
+      { id: 'Grunt', inherit: [{ ref: 'BaseMob' }], skills: [{ skill: 'Hit' }], lvl: 3 },
+      { id: 'Dummy', inherit, stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.4 } }] },
+    ] },
+    { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+    { name: 'unit@inherit', columns: [col('ref', '6:unit'), col('textOnly', '2')] },
+    { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17')] },
+  ], customTypes: [] }, { cdbSha: `inherit-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-inherit-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' } };\n");
+    const older = world([{ ref: 'BaseMob' }], 'old');
+    const dummy = (newer) => workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir })
+      .find((x) => x.id === 'Dummy' && /^unit-/.test(x.kind));
+    const text = dummy(world([{ ref: 'BaseMob' }, { ref: 'Grunt', textOnly: true }], 'text'));
+    ok('rows only: the Dummy gaining a text-only parent is a note that says such a parent hands down no number',
+      text?.needs === 'none' && /inherit\[ref=Grunt\] moved, which is a text-only parent's alone: it hands down names and descriptions, never a number/.test(text.why), JSON.stringify(text));
+    const real = dummy(world([{ ref: 'BaseMob' }, { ref: 'Grunt' }], 'real'));
+    ok('rows only: ...and gaining one that hands down numbers is re-measured', real?.needs === 'in-game', JSON.stringify(real));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+  // The install's rows, through the reader on both sides.
+  const { buildCombat } = await import('../src/damage.mjs');
+  const reader = buildCombat(cdb, buildContext(cdb), {});
+  const dummyId = reader.namedTargets.dummy?.unit;
+  const units = cdb.byId('unit');
+  const parent = [...units.values()].find((u) => u.id !== dummyId && u.skills?.length && u.lvl && !(units.get(dummyId)?.inherit ?? []).some((i) => i?.ref === u.id))?.id ?? null;
+  ok('premise: the install has a training dummy, and a unit with a kit it does not inherit', !!(dummyId && parent), JSON.stringify({ dummyId, parent }));
+  const srcDir = fileURLToPath(new URL('../src', import.meta.url));
+  const gaining = (textOnly, tag) => {
+    const raw = structuredClone(cdb.raw);
+    const row = raw.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === dummyId);
+    row.inherit = [...(row.inherit ?? []), { ref: parent, ...(textOnly ? { textOnly: true } : {}) }];
+    const m = new Cdb(raw, { ...cdb.meta, cdbSha: `inherit-${tag}` });
+    return workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(m)), m, { oldCdb: cdb, srcDir }).find((x) => x.id === dummyId && /^unit-/.test(x.kind));
+  };
+  const t = gaining(true, 'text');
+  ok(`the install's rows: ${dummyId} gaining ${parent} as a text-only parent is a note - nothing the reader reads moved, and such a parent hands down no number`,
+    t?.needs === 'none' && /nothing the bench's target reader \(damage\.mjs\) reads moved/.test(t.why) && /which is a text-only parent's alone/.test(t.why), JSON.stringify(t));
+  const n = gaining(false, 'numbers');
+  ok(`...and gaining it as a parent that hands down numbers is re-measured, saying the reader reads what it inherits only in part - never that it does not read it`,
+    n?.needs === 'in-game' && /reads it only in part - the stats, flags and type a parent hands down, not its skills or its script - and the game may read the rest/.test(n.why)
+      && !new RegExp(`inherit\\[ref=${parent}\\] moved on a target the model prices; the bench's target reader \\(damage\\.mjs\\) does not read it`).test(n.why), JSON.stringify(n));
+} catch (e) { crashed(e); }
+
+// --- drift: the health pool is no input of a hit only while no player's hit takes it
+// "MaxHealth is no input of a hit on it ... held to this build's bytecode"
+// was printed on a build whose own rows say otherwise: a Damage row scaled
+// first on MaxHealth takes every scaling entry off the HIT TARGET's sheet
+// ($HSkill.getStepEffectVal, damage.mjs amountOf), and MaxHealth is built
+// from Vitality (attribute.scaling). And "held" was said of hit functions in
+// which no attribute read was recognised at all - an accessor renamed.
+group('drift: a target\'s health pool is known inert only while no Damage row a player deals is scaled first on MaxHealth, held to the rows and what MaxHealth is built from - and "held to the bytecode" only where a read of an attribute was recognised');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  // Rend, a Damage row scaled first on MaxHealth; the class's tree holds it,
+  // or holds Hit only - whose script and status may name Rend, which is a
+  // status type's id too.
+  const world = ({ root = 'Hit', vit = 1, hit = {}, tag = '' } = {}) => new Cdb({ sheets: [
+    { name: 'skill', columns: [col('id', '0'), col('steps', '8'), col('script', '1'), col('props', '17')], lines: [{ id: 'Hit', ...hit }, { id: 'Rend', steps: [{ effects: [{ effect: 0, scaling: [{ atb: 'MaxHealth', ratio: 0.1 }] }] }] }] },
+    { name: 'skill@steps', columns: [col('effects', '8')] },
+    { name: 'skill@steps@effects', columns: [col('effect', '5:Damage,Heal,Shield'), col('scaling', '8')] },
+    { name: 'skill@props', columns: [col('status', '17')] },
+    { name: 'skill@props@status', columns: [col('types', '8')] },
+    { name: 'skill@props@status@types', columns: [col('type', '6:statusType')] },
+    { name: 'statusType', columns: [col('id', '0')], lines: [{ id: 'Rend' }] },
+    { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('flags', '10:Elite,Boss,Miniboss,NoStun,Invulnerable'), col('lvl', '3'), col('talentTrees', '8')], lines: [
+      { id: 'Hero', skills: [{ skill: 'Hit' }], talentTrees: [{ root }] },
+      { id: 'BaseMob', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }] },
+      { id: 'Dummy', inherit: [{ ref: 'BaseMob' }], stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.4 } }, { attribute: 'Vitality', value: vit }] },
+    ] },
+    { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+    { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+    { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17')] },
+    { name: 'unit@talentTrees', columns: [col('root', '6:skill')] },
+    { name: 'attribute', columns: [col('id', '0'), col('flags', '10:Display,MoveSpeed'), col('scaling', '8')], lines: [{ id: 'Armor' }, { id: 'Vitality' }, { id: 'MaxHealth', scaling: [{ attribute: 'Vitality', scale: 3 }] }] },
+    { name: 'attribute@scaling', columns: [col('attribute', '6:attribute'), col('scale', '4')] },
+  ], customTypes: [] }, { cdbSha: `health-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-health-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { dummy: { unit: 'Dummy' } };\n");
+    const dummy = (root, tag, opts = {}, hit = {}) => {
+      const older = world({ root, hit, tag: `${tag}-old` }), newer = world({ root, hit, vit: 3, tag });
+      return workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir, ...opts }).find((x) => x.id === 'Dummy' && /^unit-/.test(x.kind));
+    };
+    const dealt = dummy('Rend', 'dealt');
+    ok('rows only: when a class\'s tree holds a Damage row scaled first on MaxHealth, the Dummy\'s Vitality moving is re-measured, saying what takes it and from whom',
+      dealt?.needs === 'in-game' && /Vitality is read where a hit lands on this build: Rend, a Damage row scaled first on MaxHealth, whose hit takes Vitality off the target's sheet \(\$HSkill\.getStepEffectVal; MaxHealth is built from it, attribute\.scaling\) - dealt by a player: Hero talent tree/.test(dealt.why),
+      JSON.stringify(dealt));
+    const notDealt = dummy('Hit', 'not-dealt');
+    ok('rows only: ...and when no player deals it, Vitality is a note that says the rows were looked at - one such row, dealt by no player',
+      notDealt?.needs === 'none' && /Vitality is no input of a hit on it: its health pool[^;]* - no Damage row a player deals is scaled first on MaxHealth \(1 such row is dealt by no player\), the one shape whose hit takes the target's health \(\$HSkill\.getStepEffectVal\)/.test(notDealt.why),
+      JSON.stringify(notDealt));
+    // The player's skill names Rend only as the status type of that name: a
+    // status-type test in its script, a status's `types` (typed statusType),
+    // StatusType.Rend. That deals nothing; `Skill.Rend` does.
+    const asType = { script: 'function onInflictDamageEval(dmg) { if (dmg.isStatusType(Rend) || dmg.target.hasStatusType(StatusType.Rend)) dmg.dmgMult += 1; }', props: { status: { types: [{ type: 'Rend' }] } } };
+    const typed = dummy('Hit', 'as-type', {}, asType);
+    ok('rows only: a player\'s row that names Rend only as the status type of that name deals nothing - Vitality stays a note',
+      typed?.needs === 'none' && /no Damage row a player deals is scaled first on MaxHealth/.test(typed.why), JSON.stringify(typed));
+    const asSkill = dummy('Hit', 'as-skill', {}, { script: 'function onHit(hit) { addStatus(hit.target, Skill.Rend); }' });
+    ok('rows only: ...and one whose script names Skill.Rend deals it: Vitality is re-measured', asSkill?.needs === 'in-game' && /Rend, a Damage row scaled first on MaxHealth/.test(asSkill.why), JSON.stringify(asSkill));
+    // Hit functions in which no attribute read is recognised: an accessor the
+    // bench does not know by name reads Vitality.
+    const renamed = {
+      ints: [1],
+      fnNames: new Map([[1, 'ent.Unit.computeDamage'], [3, 'ent.GameObject.statVal']]),
+      byFindex: new Map([[1, { findex: 1, ops: [{ op: 'Int', args: [1, 0] }, { op: 'Call2', args: [2, 3, 0, 1] }, { op: 'Ret', args: [2] }] }]]),
+    };
+    const blind = dummy('Hit', 'renamed', { bytecode: renamed });
+    ok('rows only: hit functions in which no read of an attribute is recognised hold nothing - the note says not held, never "held to this build\'s bytecode"',
+      blind?.needs === 'none' && /not held to this build's hit functions: ent\.Unit\.computeDamage is in its bytecode, but no read of an attribute was recognised in it/.test(blind.why)
+        && !/held to this build's bytecode/.test(blind.why), JSON.stringify(blind));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+  // The install: the rows of this shape, and where the work list's reach places them.
+  const kinds = cdb.enumValues('skill@steps@effects', 'effect');
+  const shaped = cdb.lines('skill').filter((s) => (s.steps ?? []).some((st) => (st.effects ?? []).some((e) => kinds[e.effect] === 'Damage' && e.scaling?.[0]?.atb === 'MaxHealth'))).map((s) => s.id);
+  const inert = drift.targetInert(cdb, undefined, { dealtBy: () => null });
+  const all = drift.targetInert(cdb);
+  ok(`the install: ${shaped.length} Damage rows are scaled first on MaxHealth, MaxHealth is built from Vitality, and with none of them dealt both stay inert - with every one dealt, neither does`,
+    shaped.length > 0 && inert.healthPool.has('Vitality') && inert.inert.has('Vitality') && inert.inert.has('MaxHealth') && !all.inert.has('Vitality') && !all.inert.has('MaxHealth'),
+    JSON.stringify({ shaped, pool: [...inert.healthPool] }));
+  // Through the work list's own reach: a Vitality line moving on a priced target.
+  const { buildCombat } = await import('../src/damage.mjs');
+  const dummyId = buildCombat(cdb, buildContext(cdb), {}).namedTargets.dummy?.unit;
+  const raw = structuredClone(cdb.raw);
+  const drow = raw.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === dummyId);
+  (drow.stats ??= []).push({ attribute: 'MaxHealth', value: 500, levelScaling: [], flags: 0 });
+  const m = new Cdb(raw, { ...cdb.meta, cdbSha: 'health-install' });
+  const it = workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(m)), m, { oldCdb: cdb, srcDir: fileURLToPath(new URL('../src', import.meta.url)) })
+    .find((x) => x.id === dummyId && /^unit-/.test(x.kind));
+  const dealtHere = /MaxHealth is read where a hit lands on this build: (\w+), a Damage row scaled first on MaxHealth/.exec(it?.why ?? '')?.[1];
+  ok(`the install's rows: ${dummyId} gaining a MaxHealth line says which way the rows go - a note naming the ${shaped.length} rows no player deals, or a re-measure naming the one a player does`,
+    (it?.needs === 'none' && new RegExp(`MaxHealth is no input of a hit on it: [^;]* - no Damage row a player deals is scaled first on MaxHealth \\(${shaped.length} such rows are dealt by no player\\)`).test(it.why))
+      || (it?.needs === 'in-game' && shaped.includes(dealtHere)), JSON.stringify(it));
+} catch (e) { crashed(e); }
+
+// --- drift: the reader's flags and stats, as the work list lists them, are the reader's
+// Which moved paths of a priced target count as read is decided by two hand
+// copies in drift.mjs - of damage.mjs's CC_IMMUNE_FLAGS, noStunMask and
+// invulnerableMask, and of what armourIntent and foe() take - which nothing
+// held. A flag the reader stopped reading would still count as read, and a
+// flip of it be a note that no reading moved.
+group('drift: every flag and stat line the work list counts as read by the bench\'s target reader moves what the reader reads off a priced target of the install');
+if (on) try {
+  const { buildCombat } = await import('../src/damage.mjs');
+  const reader = buildCombat(cdb, buildContext(cdb), {});
+  const dummyId = reader.namedTargets.dummy?.unit;
+  const look = (c) => {
+    const f = c.foe(dummyId, 1), n = c.armourIntent(dummyId, false);
+    return JSON.stringify({ cc: f.ccImmune, stun: f.stunImmune, resilience: f.resilience, physS: n.physS, magS: n.magS });
+  };
+  const before = look(reader);
+  ok('premise: the install\'s training dummy is neither crowd-control immune nor refuses a stun, and the work list names flags and stats as read',
+    !reader.foe(dummyId, 1).ccImmune && !reader.foe(dummyId, 1).stunImmune && drift.TARGET_READER_FLAGS?.length > 0 && drift.TARGET_READER_STATS?.length > 0, before);
+  const flagNames = cdb.enumValues('unit', 'flags');
+  const after = (edit, tag) => {
+    const raw = structuredClone(cdb.raw);
+    edit(raw.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === dummyId));
+    const m = new Cdb(raw, { ...cdb.meta, cdbSha: `reader-lists-${tag}` });
+    return look(buildCombat(m, buildContext(m), {}));
+  };
+  const deaf = drift.TARGET_READER_FLAGS.filter((name) => {
+    const bit = flagNames.indexOf(name);
+    return bit < 0 || after((u) => { u.flags = (u.flags ?? 0) | (1 << bit); }, name) === before;
+  });
+  ok(`each flag the work list counts as read (${drift.TARGET_READER_FLAGS.join(', ')}), set on ${dummyId}, moves what the reader reads off it`, deaf.length === 0, deaf.join(', '));
+  const line = (a) => (a === 'Resilience' ? { attribute: a, value: 37, levelScaling: [], flags: 0 } : { attribute: a, specScaling: { armorReduction: 0.77 }, levelScaling: [], flags: 0 });
+  const unmoved = drift.TARGET_READER_STATS.filter((a) => after((u) => { u.stats = [...(u.stats ?? []).filter((s) => s.attribute !== a), line(a)]; }, a) === before);
+  ok(`...and each stat it counts as read (${drift.TARGET_READER_STATS.join(', ')}), a line of it moved on ${dummyId}, does too`, unmoved.length === 0, unmoved.join(', '));
+} catch (e) { crashed(e); }
+
+// --- drift: a moved reading is carried by the row whose change moved it ------
+// A priced target's moved reading was pinned on the nearest changed row it
+// inherits from, whatever that change was: a new unit built on the Dummy -
+// which makes the Dummy an archetype the reader stands at the striker's
+// level - was said on BaseMob, whose Vitality lines had moved, as "a target
+// built on it reads otherwise", while the new heir was a note saying no
+// priced target is it or inherits from it.
+group('drift: a moved reading is pinned on an ancestor only when that ancestor\'s change, put back, restores it - otherwise the target\'s own item names the heirs that arrived or left, and they are notes that say so');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const FLAGS = 'Elite,Boss,Miniboss,NoStun,Invulnerable';
+  const NOSTUN = 1 << 3;
+  // An archetype (no level, built on, summoned by nothing) over four brutes,
+  // two of which refuse a stun: not more than half.
+  const world = ({ baseFlags = 0, baseVit = 1, fifth = false, tag = '' } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('script', '1'), col('steps', '8')], lines: [{ id: 'Hit' }] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('type', '6:unitType'), col('flags', `10:${FLAGS}`), col('lvl', '3')], lines: [
+        { id: 'BaseMob', flags: baseFlags, stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }, { attribute: 'Vitality', value: baseVit }] },
+        { id: 'W_Base_Big', inherit: [{ ref: 'BaseMob' }] },
+        ...[0, 1, 2, 3, ...(fifth ? [4] : [])].map((k) => ({ id: `Brute${k}`, inherit: [{ ref: 'W_Base_Big' }], skills: [{ skill: 'Hit' }], lvl: 10, type: 'Ogre', flags: k === 0 || k === 1 || k === 4 ? NOSTUN : 0 })),
+      ] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
+      { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('value', '4'), col('specScaling', '17')] },
+    ], customTypes: [],
+  }, { cdbSha: `carrier-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-carrier-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { big: { unit: 'W_Base_Big' } };\n");
+    const older = world({ tag: 'old' });
+    const route = (newer) => workList(diffFingerprints(buildFingerprint(older), buildFingerprint(newer)), newer, { oldCdb: older, srcDir: sdir });
+    const item = (w, id) => w.find((x) => x.id === id);
+    // A fifth brute that refuses a stun flips the census; BaseMob's Vitality moved too, and explains nothing.
+    const heir = route(world({ fifth: true, baseVit: 2, tag: 'heir' }));
+    ok('rows only: a new heir that flips the census is said on the archetype, naming it - and the changed row it inherits from is said not to explain it',
+      item(heir, 'W_Base_Big')?.kind === 'target-reading-changed' && item(heir, 'W_Base_Big').needs === 'in-game' && /refuses a stun false -> true/.test(item(heir, 'W_Base_Big').why)
+        && /1 of them changed \(Brute4\)/.test(item(heir, 'W_Base_Big').why) && /the changed row it inherits from \(BaseMob\) does not explain it - read again with its old row put back, it still reads so/.test(item(heir, 'W_Base_Big').why),
+      JSON.stringify(item(heir, 'W_Base_Big')));
+    ok('...and that row is a note that says the reading built on it moved, and not by it',
+      item(heir, 'BaseMob')?.needs === 'none' && /the reading of W_Base_Big, built on it, moved, and not by this row/.test(item(heir, 'BaseMob').why) && !heir.some((x) => x.needs === 'in-game' && x.id !== 'W_Base_Big'),
+      JSON.stringify(item(heir, 'BaseMob')));
+    // BaseMob gaining NoStun hands it to every brute: its own change is what moved the census.
+    const own = route(world({ baseFlags: NOSTUN, tag: 'own' }));
+    ok('rows only: an ancestor whose own change, put back, restores the reading carries it - in-game on that row, for every target built on it',
+      item(own, 'BaseMob')?.needs === 'in-game' && /a target built on it reads otherwise - W_Base_Big: refuses a stun false -> true/.test(item(own, 'BaseMob').why) && !item(own, 'W_Base_Big'),
+      JSON.stringify(own.filter((x) => /BaseMob|W_Base_Big/.test(x.id))));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+  // The install's rows, through the reader: a unit built on the Dummy, and a
+  // Vitality line more on what the Dummy is built on.
+  const { buildCombat } = await import('../src/damage.mjs');
+  const reader = buildCombat(cdb, buildContext(cdb), {});
+  const dummyId = reader.namedTargets.dummy?.unit;
+  const units = cdb.byId('unit');
+  const parentOf = (id) => (units.get(id)?.inherit ?? []).find((i) => i?.ref && !i.textOnly)?.ref ?? null;
+  const base = dummyId ? parentOf(dummyId) : null;
+  const heirs = [...units.values()].filter((u) => (u.inherit ?? []).some((i) => i?.ref === dummyId)).length;
+  ok('premise: the install\'s training dummy stands at a level of its own, has no heir, and is built on a unit', !!(dummyId && base && reader.normalLevelSpan(dummyId) && heirs === 0),
+    JSON.stringify({ dummyId, base, span: dummyId && reader.normalLevelSpan(dummyId), heirs }));
+  const raw = structuredClone(cdb.raw);
+  const lines = raw.sheets.find((s) => s.name === 'unit').lines;
+  lines.push({ id: `${dummyId}_Heir`, inherit: [{ ref: dummyId }], stats: [{ attribute: 'Vitality', value: 2, levelScaling: [], flags: 0 }] });
+  lines.find((u) => u.id === base).stats.push({ attribute: 'Vitality', value: 3, levelScaling: [], flags: 0 });
+  const mutated = new Cdb(raw, { ...cdb.meta, cdbSha: 'carrier-heir' });
+  const real = workList(diffFingerprints(buildFingerprint(cdb), buildFingerprint(mutated)), mutated, { oldCdb: cdb, srcDir: fileURLToPath(new URL('../src', import.meta.url)) });
+  const r = (id) => real.find((x) => x.id === id);
+  ok(`the install's rows: ${dummyId} gaining an heir is its own in-game item, naming the heir - not ${base}'s, whose Vitality line explains nothing`,
+    r(dummyId)?.kind === 'target-reading-changed' && r(dummyId).needs === 'in-game' && new RegExp(`a new heir, ${dummyId}_Heir`).test(r(dummyId).why)
+      && new RegExp(`the changed row it inherits from \\(${base}\\) does not explain it`).test(r(dummyId).why) && r(base)?.needs === 'none',
+    JSON.stringify([r(dummyId), r(base)]));
+  ok('...and the new heir is a note that says it moved a priced target\'s reading',
+    r(`${dummyId}_Heir`)?.needs === 'none' && new RegExp(`a new heir of ${dummyId}, a priced target whose reading moved with it`).test(r(`${dummyId}_Heir`).why), JSON.stringify(r(`${dummyId}_Heir`)));
+} catch (e) { crashed(e); }
+
+// --- drift: what a patch moves without changing anything -----------------------
+// The preview build's work list held nine scripts that differ only in an
+// indent, a comment or a blank line (in-game, each), every new talent twice,
+// a hook taken as known because its name is an English word in a sentence the
+// bench prints, and move sets only foes swing sent to "every swing cadence on
+// that weapon type".
+group('drift: a script re-indented or re-commented, a talent counted twice, a hook known by a word in a sentence, a move set only foes swing - none of them is work');
+if (on) try {
+  ok('a script\'s tokens leave out comments and the space between tokens, and keep a string\'s',
+    drift.scriptTokens('function onHit(h) {\n  // twice\n  h.damage *= 2; /* note */\n}').join(' ') === drift.scriptTokens('function onHit( h ){ h.damage*=2; }').join(' ')
+      && drift.scriptTokens("say('a b')").join(' ') !== drift.scriptTokens("say('a  b')").join(' ')
+      && drift.scriptTokens('h.damage *= 2;').join(' ') !== drift.scriptTokens('h.damage *= 3;').join(' '));
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (late) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('script', '1')], lines: [
+        { id: 'Class_Strike' }, { id: 'Talent_Old' },
+        { id: 'Gust', script: late ? 'function onHit(h) {\n\t// the wind\n\th.damage *= 2;\n}\n' : 'function onHit(h) { h.damage *= 2; }' },
+        { id: 'Bolt', script: late ? 'function onHit(h) { trigger(h); }\nfunction trigger(h) { h.damage *= 3; }' : 'function onHit(h) { h.damage *= 2; }' },
+        ...(late ? [{ id: 'Talent_New', script: 'function onSkillProc(ctx) {}' }] : []),
+      ] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('talentTrees', '8'), col('moveSetBase', '6:moveSet')], lines: [
+        { id: 'Hero', skills: [{ skill: 'Class_Strike' }, { skill: 'Gust' }, { skill: 'Bolt' }],
+          talentTrees: [{ root: 'Class_Strike', talents: late ? [{ skill: 'Talent_New', tier: 0 }, { skill: 'Talent_Old', tier: 1 }] : [{ skill: 'Class_Strike', tier: 0 }] }] },
+        { id: 'Beast', skills: [{ skill: 'Class_Strike' }], moveSetBase: 'Ursid' },
+      ] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@talentTrees', columns: [col('root', '6:skill'), col('talents', '8')] },
+      { name: 'unit@talentTrees@talents', columns: [col('skill', '6:skill'), col('tier', '3')] },
+      { name: 'itemType', columns: [col('id', '0'), col('moveSet', '6:moveSet')], lines: [{ id: 'Sword', moveSet: 'Blade' }] },
+      { name: 'moveSet', columns: [col('id', '0'), col('comboLength', '3')], lines: late ? [{ id: 'Blade', comboLength: 3 }, { id: 'Ursid', comboLength: 0 }] : [] },
+    ], customTypes: [],
+  }, { cdbSha: `noise-${late}`, bootSha: null });
+  const older = world(false), newer = world(true);
+  const d = diffFingerprints(buildFingerprint(older), buildFingerprint(newer));
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-noise-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const why = 'no trigger rate can be derived, and onHit is read';\nconst re = /function\\s+onHit/;\n");
+    const w = workList(d, newer, { oldCdb: older, srcDir: sdir });
+    const of = (id) => w.filter((x) => x.id === id);
+    ok('a script that changed in its layout and comments alone is one note: the same program',
+      of('Gust').length === 1 && of('Gust')[0].needs === 'none' && /the same program, token for token/.test(of('Gust')[0].why), JSON.stringify(of('Gust')));
+    ok('...one whose code changed is still a dummy session',
+      of('Bolt').length === 1 && of('Bolt')[0].needs === 'in-game' && of('Bolt')[0].kind === 'script-changed', JSON.stringify(of('Bolt')));
+    ok('a new talent whose skill row is new is ONE item, that says it is a talent',
+      of('Talent_New').length === 1 && !w.some((x) => x.id === 'Hero:Talent_New') && /a new talent in the Hero tree/.test(of('Talent_New')[0].why) && of('Talent_New')[0].talentOf?.join() === 'Hero',
+      JSON.stringify([...of('Talent_New'), ...of('Hero:Talent_New')]));
+    ok('...a row that already existed and is placed in a tree keeps an item of its own',
+      w.find((x) => x.id === 'Hero:Talent_Old')?.kind === 'talent-added' && w.find((x) => x.id === 'Hero:Talent_Old').needs === 'model');
+    ok('a new hook named by a plain word is not known for standing in a sentence the bench prints; one a pattern names is',
+      /never named in src\/: trigger/.test(of('Bolt')[0].why), of('Bolt')[0].why);
+    writeFileSync(join(sdir, 'x.mjs'), "const re = new RegExp('function\\\\s+(onHit|trigger)\\\\s*\\\\(');\n");
+    ok('...and named in a pattern the readers match scripts with, it is known',
+      /declares new hook trigger/.test(workList(d, newer, { oldCdb: older, srcDir: sdir }).find((x) => x.id === 'Bolt').why)
+        && !/never named/.test(workList(d, newer, { oldCdb: older, srcDir: sdir }).find((x) => x.id === 'Bolt').why));
+    const blade = w.find((x) => x.id === 'Blade'), ursid = w.find((x) => x.id === 'Ursid');
+    ok('a move set a weapon type names is the player\'s swings; one only foes swing is a note naming them',
+      blade?.needs === 'in-game' && /\(itemType Sword\)$/.test(blade.why) && ursid?.needs === 'none' && /only foes do \(unit Beast\)/.test(ursid.why), JSON.stringify([blade, ursid]));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+  // Gear worn from a level above the cap: 84 of the preview build's SHEET
+  // items sat at 30 to 50 under a MaxLevel of 28.
+  {
+    const gear = new Cdb({
+      sheets: [
+        { name: 'skill', columns: [col('id', '0')], lines: [] },
+        { name: 'unit', columns: [col('id', '0')], lines: [] },
+        { name: 'constant', columns: [col('id', '0'), col('v', '17')], lines: [{ id: 'MaxLevel', v: { int: 28 } }] },
+        { name: 'itemType', columns: [col('id', '0'), col('slot', '17')], lines: [
+          { id: 'Slot_Weapon', slot: { isSlot: true, displayCategory: 2 } }, { id: 'Sword', slot: { equippableOn: [{ ref: 'Slot_Weapon' }] } }] },
+        { name: 'itemType@slot', columns: [col('isSlot', '2'), col('displayCategory', '5:Left,Right,Weapons,Other'), col('equippableOn', '8')] },
+        { name: 'item', columns: [col('id', '0'), col('type', '6:itemType'), col('level', '3')], lines: [
+          { id: 'Sword_28', type: 'Sword', level: 28 }, { id: 'Sword_40', type: 'Sword', level: 40 }] },
+      ], customTypes: [],
+    }, { cdbSha: 'gear-cap', bootSha: null });
+    const gw = workList({ sheets: { item: { added: ['Sword_28', 'Sword_40'], removed: [], changed: [] } }, scripts: { added: [], removed: [], changed: [] }, schema: { sheets: {}, customTypes: {} } }, gear);
+    const at = (id) => gw.find((x) => x.id === id);
+    ok('worn gear at the level cap is a SHEET check; gear worn from above it is a note that says so',
+      at('Sword_28')?.needs === 'sheet' && at('Sword_40')?.needs === 'none' && /worn from level 40, above the level cap \(MaxLevel 28\)/.test(at('Sword_40').why),
+      JSON.stringify([at('Sword_28'), at('Sword_40')]));
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a hook a reader's pattern names is known, whatever stands before it
+// The literals were read off src/ after a comment strip that cut every line at
+// a `//` - and damage.mjs strips a script's comments with a regex ending in
+// `\//`: the cut regex ran on into the next line, where the reader's own
+// pattern for evalCost stands, and a hook the bench reads was reported as
+// "never named in src/".
+group('drift: a hook a reader\'s pattern names is known whatever stands before it - a regex ending in an escaped slash, a string holding //, and a comment naming a hook is prose');
+if (on) try {
+  const text = String.raw`const body = String(s.script).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+const fn = /function\s+evalCost\s*\(([^)]*)\)/.exec(body);
+// a comment quoting 'onFakeHook' is prose
+const url = 'http://example'; /* 'notAHook' */ const tail = 'after//both';
+`;
+  const lits = drift.literalsOf(text);
+  ok('the literals are read off the source as written: a regex ending in \\// ends there, the next line\'s pattern is a literal of its own, and a string keeps its //',
+    lits.includes(String.raw`\/\*[\s\S]*?\*\/`) && lits.includes(String.raw`function\s+evalCost\s*\(([^)]*)\)`) && lits.includes('http://example') && lits.includes('after//both')
+      && !lits.some((l) => /\n/.test(l)), JSON.stringify(lits));
+  ok('...and a comment, line or block, holds no literal', !lits.some((l) => /onFakeHook|notAHook/.test(l)), JSON.stringify(lits));
+  const col = (name, typeStr) => ({ name, typeStr });
+  const data = new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('script', '1')], lines: [{ id: 'Strike', script: 'function evalCost(c) { return 0; }\nfunction onFakeHook() {}' }] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('talentTrees', '8')], lines: [{ id: 'Hero', skills: [{ skill: 'Strike' }], talentTrees: [{ root: 'Strike', talents: [] }] }] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+      { name: 'unit@talentTrees', columns: [col('root', '6:skill'), col('talents', '8')] },
+    ], customTypes: [],
+  }, { cdbSha: 'hooks-known', bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-hooks-known-'));
+  try {
+    writeFileSync(join(sdir, 'reader.mjs'), text);
+    const diff = { sheets: {}, scripts: { added: [], removed: [], changed: ['Strike'], hooksAdded: { Strike: ['evalCost', 'onFakeHook'] } }, schema: { sheets: {}, customTypes: {} } };
+    const item = workList(diff, data, { srcDir: sdir }).find((x) => x.id === 'Strike');
+    ok('a hook a reader\'s regex names after one ending in \\// is known; one named in a comment alone is not',
+      /declares new hooks evalCost, onFakeHook \(never named in src\/: onFakeHook - /.test(item?.why ?? ''), JSON.stringify(item));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: the update that raises the level cap lists the gear it reaches ---
+// Gear worn from above the cap is a note on the build it arrives on ("until
+// the cap reaches it"), and nothing ever raised it again: the update that
+// lifted MaxLevel and left the rows alone named the constant only, and the
+// pieces it made wearable never got their SHEET check.
+group('drift: the update that raises MaxLevel lists every piece of gear it makes wearable, once, with both caps - and one that keeps or lowers the cap raises nothing');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const world = (cap, items, tag) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0')], lines: [] },
+      { name: 'unit', columns: [col('id', '0')], lines: [] },
+      { name: 'constant', columns: [col('id', '0'), col('v', '17')], lines: [{ id: 'MaxLevel', v: { float: cap } }] },
+      { name: 'constant@v', columns: [col('float', '4')] },
+      { name: 'itemType', columns: [col('id', '0'), col('slot', '17'), col('inherit', '6:itemType'), col('props', '17')], lines: [
+        { id: 'Slot_Weapon', slot: { isSlot: true, displayCategory: 2 } }, { id: 'Slot_Head', slot: { isSlot: true, displayCategory: 0 } },
+        { id: 'Gear' }, { id: 'Sword', inherit: 'Gear', slot: { equippableOn: [{ ref: 'Slot_Weapon' }] } },
+        // A head piece authors no level: the game gives it its type's.
+        { id: 'Head', inherit: 'Gear', slot: { equippableOn: [{ ref: 'Slot_Head' }] }, props: { defaultMinLevel: 35 } }] },
+      { name: 'itemType@slot', columns: [col('isSlot', '2'), col('displayCategory', '5:Left,Right,Weapons,Other'), col('equippableOn', '8')] },
+      { name: 'item', columns: [col('id', '0'), col('type', '6:itemType'), col('level', '3'), col('affixes', '8')], lines: items },
+    ], customTypes: [],
+  }, { cdbSha: `cap-${tag}`, bootSha: null });
+  const base = [{ id: 'Sword_28', type: 'Sword', level: 28 }];
+  const high = [{ id: 'Sword_40', type: 'Sword', level: 40 }, { id: 'Helm', type: 'Head' }, { id: 'Sword_50', type: 'Sword', level: 50 }];
+  const n0 = world(28, base, 'n0'), n1 = world(28, [...base, ...high], 'n1');
+  const route = (a, b, opts = {}) => workList(diffFingerprints(buildFingerprint(a), buildFingerprint(b)), b, { oldCdb: a, ...opts });
+  const pN = route(n0, n1);
+  const of = (w, id) => w.filter((x) => x.id === id);
+  ok('patch N: a piece worn from above the cap is a note that says which update lists it',
+    of(pN, 'Sword_40')[0]?.needs === 'none' && /the update that raises MaxLevel to 40 or above lists it as a SHEET check/.test(of(pN, 'Sword_40')[0].why)
+      && of(pN, 'Helm')[0]?.needs === 'none' && /worn from level 35/.test(of(pN, 'Helm')[0].why), JSON.stringify([of(pN, 'Sword_40'), of(pN, 'Helm')]));
+  const n2 = world(40, [...base, ...high], 'n2');
+  const pN1 = route(n1, n2);
+  const cap = of(pN1, 'MaxLevel')[0];
+  ok('patch N+1 raises the cap 28 -> 40 and leaves the rows alone: each piece it reaches is one SHEET check naming both caps',
+    of(pN1, 'Sword_40').length === 1 && of(pN1, 'Sword_40')[0].kind === 'item-within-cap' && of(pN1, 'Sword_40')[0].needs === 'sheet'
+      && /worn from level 40, which MaxLevel 28 -> 40 now reaches/.test(of(pN1, 'Sword_40')[0].why)
+      && of(pN1, 'Helm')[0]?.kind === 'item-within-cap' && /worn from level 35/.test(of(pN1, 'Helm')[0].why)
+      && !of(pN1, 'Sword_50').length && !of(pN1, 'Sword_28').length
+      && /it makes 2 gear rows wearable \(worn from level 29 to 40\)/.test(cap?.why ?? ''), JSON.stringify(pN1));
+  // The same, with the old cap known only from the stored fingerprint.
+  const byRecord = workList(diffFingerprints(buildFingerprint(n1), buildFingerprint(n2)), n2);
+  ok('...the old cap is taken from the stored fingerprint when the old rows are not kept', of(byRecord, 'Sword_40')[0]?.kind === 'item-within-cap', JSON.stringify(of(byRecord, 'Sword_40')));
+  const changed = world(40, [...base, { ...high[0], affixes: [{ target: { attribute: 'Power' } }] }, ...high.slice(1)], 'n2b');
+  const pN1b = route(n1, changed);
+  ok('a row that changed too and falls inside the new window is listed once, by its own item',
+    of(pN1b, 'Sword_40').length === 1 && of(pN1b, 'Sword_40')[0].kind === 'item-changed' && of(pN1b, 'Sword_40')[0].needs === 'sheet' && of(pN1b, 'Helm')[0]?.kind === 'item-within-cap',
+    JSON.stringify(of(pN1b, 'Sword_40')));
+  const lower = route(n2, world(30, [...base, ...high], 'n3'));
+  ok('a cap that falls raises nothing', !lower.some((x) => x.kind === 'item-within-cap'), JSON.stringify(lower.filter((x) => /^item-/.test(x.kind))));
+  const fpOld = buildFingerprint(n1);
+  delete fpOld.levelCap;
+  const blind = workList(diffFingerprints(fpOld, buildFingerprint(n2)), n2);
+  ok('with neither old rows nor an old cap on record, the MaxLevel item says it cannot tell which gear became wearable',
+    !blind.some((x) => x.kind === 'item-within-cap') && /which gear it makes wearable cannot be told/.test(of(blind, 'MaxLevel')[0]?.why ?? ''), JSON.stringify(of(blind, 'MaxLevel')));
+} catch (e) { crashed(e); }
+
+// --- drift: a list's entries by name, and a row the other side lacks ------------
+// The preview build split Demon_Sigils into four tables per class: paired by
+// position, its first line read as an item "removed" and a table "added" at
+// [0], [1], [2]... for every line. And --row refused every added row - 395
+// skill rows, the scripts behind 169 in-game items - with "nothing to diff".
+group('drift: a list is paired by what its entries name, and --row prints an added or a removed row whole');
+if (on) try {
+  const p = drift.rowPaths(
+    { loot: [{ item: 'Sigil_A', weight: 1 }, { item: 'Sigil_B', weight: 1 }, { item: 'Sigil_C', weight: 2 }] },
+    { loot: [{ item: 'Sigil_B', weight: 1 }, { item: 'Sigil_C', weight: 3 }, { lootTable: 'Sigils_Warrior', weight: 1 }] }, { cap: Infinity });
+  ok('a loot line is paired by its item or its table: one removed, one changed, one added - not every line moved one slot',
+    drift.describePaths(p) === 'loot[item=Sigil_A] REMOVED (was {"item":"Sigil_A","weight":1}); loot[item=Sigil_C].weight 2 -> 3; loot[lootTable=Sigils_Warrior] ADDED {"lootTable":"Sigils_Warrior","weight":1}',
+    drift.describePaths(p));
+  ok('a stat line is paired by its attribute',
+    drift.describePaths(drift.rowPaths({ stats: [{ attribute: 'Vitality', value: 1 }, { attribute: 'Armor', specScaling: { armorReduction: 0.3 } }] },
+      { stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.4 } }, { attribute: 'Vitality', value: 1 }] }))
+      === 'stats[attribute=Armor].specScaling.armorReduction 0.3 -> 0.4; stats (order) attribute=Vitality attribute=Armor -> attribute=Armor attribute=Vitality');
+  ok('the same entries in another order are said to be reordered, never "nothing changed"',
+    drift.rowPaths({ skills: [{ skill: 'A' }, { skill: 'B' }] }, { skills: [{ skill: 'B' }, { skill: 'A' }] }).map((x) => x.path).join() === 'skills (order)');
+  ok('two entries under one name go by the yes/no column that tells them apart (a mode); with nothing but a number to tell them apart, or an entry with no name, a list falls back to position',
+    drift.describePaths(drift.rowPaths({ s: [{ attribute: 'Armor', heroic: true, v: 1 }, { attribute: 'Armor', v: 2 }] }, { s: [{ attribute: 'Armor', heroic: true, v: 1 }, { attribute: 'Armor', v: 3 }] })) === 's[attribute=Armor,heroic=none].v 2 -> 3'
+      && drift.describePaths(drift.rowPaths({ s: [{ attribute: 'Armor', v: 1 }, { attribute: 'Armor', v: 2 }] }, { s: [{ attribute: 'Armor', v: 1 }, { attribute: 'Armor', v: 3 }] })) === 's[1].v 2 -> 3'
+      && drift.describePaths(drift.rowPaths({ s: [{ v: 1 }] }, { s: [{ v: 2 }] })) === 's[0].v 1 -> 2');
+  // An added or a removed row, printed whole by the decode the paths use.
+  const col = (name, typeStr) => ({ name, typeStr });
+  const data = new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0'), col('type', '5:Active,Passive'), col('script', '1'), col('steps', '8'), col('texts', '17')], lines: [
+        { id: 'Talent_New', type: 1, texts: { name: 'New' }, steps: [{ status: 'S1', duration: 4 }, { status: 'S2' }], script: 'function onHit(h) {\n  h.damage *= 2;\n}\n' },
+      ] },
+      { name: 'skill@steps', columns: [col('status', '6:skill'), col('duration', '4')] },
+    ], customTypes: [],
+  }, { cdbSha: 'listing', bootSha: null });
+  const lines = drift.rowListing(data, 'skill', 'Talent_New');
+  ok('a row printed whole: every path with its value, enums by name, texts left out, and the script in full with its hooks',
+    lines?.join('\n') === 'id Talent_New\ntype Passive\nsteps[0].status S1\nsteps[0].duration 4\nsteps[1].status S2\nscript, 3 lines, hooks onHit:\n  function onHit(h) {\n    h.damage *= 2;\n  }'
+      && drift.rowListing(data, 'skill', 'Nope') === null && drift.rowListing(data, 'nosheet', 'x') === null, JSON.stringify(lines));
+  // The command, on the install: a copy of its data.cdb without one skill
+  // row is the old side, so that row is ADDED and is printed, script and all.
+  {
+    const withScript = cdb.lines('skill').find((s) => typeof s.script === 'string' && s.script.trim() && s.steps?.length);
+    const dir = mkdtempSync(join(tmpdir(), 'bench-row-'));
+    try {
+      writeFileSync(join(dir, 'data.cdb'), JSON.stringify({ ...cdb.raw, sheets: cdb.raw.sheets.map((s) => (s.name === 'skill' ? { ...s, lines: s.lines.filter((l) => l !== withScript) } : s)) }));
+      const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+      const run = spawnSync(process.execPath, [join(repoRoot, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game, '--against', join(dir, 'data.cdb'), '--row', `skill:${withScript.id}`],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+      const out = String(run.stdout);
+      ok(`bench update --row prints a row the old side lacks as ADDED, whole (${withScript.id})`,
+        run.status === 0 && new RegExp(`^skill ${withScript.id}  ADDED  not on .*--against.* - the row as this install holds it`, 'm').test(out)
+          && /^ {2}steps\[/m.test(out) && /^ {2}script, \d+ lines?/m.test(out) && !/nothing to diff/.test(out),
+        `exit ${run.status}: ${out.split('\n').filter((l) => /ADDED|REMOVED|script,|nothing/.test(l)).join(' | ')} ${String(run.stderr).slice(0, 300)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a stat line per mode is paired by its attribute and its mode -------
+// The preview build split two bosses' Vitality into a Normal and a Heroic line.
+// The attribute repeated, so their stat lists were paired by position, and
+// --row said "stats[1].attribute Armor -> Vitality ... specScaling REMOVED" of
+// an armour that never moved, while SpecialEnergyRegen 5 -> 1 was said of no
+// line at all. The game keeps a stat line for a mode when its `heroic` is
+// unset or that mode's, then keys it by attribute (damage.mjs mergedStats).
+group('drift: a stat line repeated per mode is paired by its attribute and its mode - --row says what moved, never that an armour line became another stat - and a number never pairs two lines');
+if (on) try {
+  const was = { stats: [
+    { attribute: 'Vitality', multiplier: 10 }, { attribute: 'Armor', specScaling: { armorReduction: 0.4 } },
+    { attribute: 'MagicArmor', specScaling: { magicReduction: 0.4 } }, { attribute: 'SpecialEnergyRegen', value: 5 },
+  ] };
+  const now = { stats: [
+    { attribute: 'Vitality', heroic: false, multiplier: 12.5 }, { attribute: 'Vitality', heroic: true, multiplier: 30 },
+    { attribute: 'FoePower', heroic: true, multiplier: 1.5 }, { attribute: 'Armor', specScaling: { armorReduction: 0.4 } },
+    { attribute: 'MagicArmor', specScaling: { magicReduction: 0.4 } }, { attribute: 'SpecialEnergyRegen', value: 1 },
+  ] };
+  const said = drift.rowLines('unit', drift.rowPaths(was, now, { cap: Infinity }));
+  ok('a Vitality line split into a Normal and a Heroic one, a FoePower line added and SpecialEnergyRegen 5 -> 1 are said as exactly that, and no armour line is said to move',
+    said.join('\n') === [
+      'stats[attribute=Vitality,heroic=none] REMOVED (was {"attribute":"Vitality","multiplier":10})',
+      'stats[attribute=SpecialEnergyRegen].value 5 -> 1',
+      'stats[attribute=Vitality,heroic=false] ADDED {"attribute":"Vitality","heroic":false,"multiplier":12.5}',
+      'stats[attribute=Vitality,heroic=true] ADDED {"attribute":"Vitality","heroic":true,"multiplier":30}',
+      'stats[attribute=FoePower] ADDED {"attribute":"FoePower","heroic":true,"multiplier":1.5}',
+    ].join('\n'), said.join('\n'));
+  const heroicMoved = drift.rowPaths(now, { stats: now.stats.map((s) => (s.attribute === 'Vitality' && s.heroic ? { ...s, multiplier: 35 } : s)) });
+  ok('with a line per mode on both sides, the mode whose line moved is the one said',
+    drift.describePaths(heroicMoved) === 'stats[attribute=Vitality,heroic=true].multiplier 30 -> 35', drift.describePaths(heroicMoved));
+  const bands = drift.rowPaths({ loot: [{ item: 'Gold', minLvl: 1, itemMax: 7 }, { item: 'Gold', minLvl: 13, itemMax: 80 }] },
+    { loot: [{ item: 'Gold', minLvl: 1, itemMax: 9 }, { item: 'Gold', minLvl: 13, itemMax: 80 }] });
+  ok('two loot lines of one item told apart only by numbers are walked by position: a moved count reads as a moved count',
+    drift.describePaths(bands) === 'loot[0].itemMax 7 -> 9', drift.describePaths(bands));
+  const col = (name, typeStr) => ({ name, typeStr });
+  const listed = drift.rowListing(new Cdb({ sheets: [{ name: 'unit', columns: [col('id', '0'), col('stats', '8')], lines: [{ id: 'Boss', ...now }] }], customTypes: [] }, { cdbSha: 'per-mode', bootSha: null }), 'unit', 'Boss');
+  ok('--row prints a row with a line per mode by those names', listed?.includes('stats[attribute=Vitality,heroic=true].multiplier 30') && listed.includes('stats[attribute=Armor].specScaling.armorReduction 0.4'), JSON.stringify(listed));
+  // The routing reads the attribute off such a path: a priced target whose
+  // Vitality split per mode, and nothing else, is a note that says Vitality
+  // touches no hit; a FoePower line arriving beside it is re-measured.
+  const world = (stats, tag) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Hit' }] },
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8')], lines: [{ id: 'Boss', skills: [{ skill: 'Hit' }], stats }] },
+      { name: 'unit@skills', columns: [col('skill', '6:skill')] },
+    ], customTypes: [],
+  }, { cdbSha: `per-mode-${tag}`, bootSha: null });
+  const sdir = mkdtempSync(join(tmpdir(), 'bench-per-mode-'));
+  try {
+    writeFileSync(join(sdir, 'x.mjs'), "const NAMED = { boss: { unit: 'Boss' } };\n");
+    const route = (a, b) => workList(diffFingerprints(buildFingerprint(a), buildFingerprint(b)), b, { oldCdb: a, srcDir: sdir }).find((x) => x.id === 'Boss');
+    const split = route(world(was.stats, 'a'), world([...now.stats.filter((s) => s.attribute !== 'FoePower' && s.attribute !== 'SpecialEnergyRegen'), was.stats[3]], 'b'));
+    ok('a priced target whose Vitality split per mode, and nothing else, is a note: Vitality touches no hit on it',
+      split?.needs === 'none' && /Vitality is no input of a hit on it/.test(split.why) && !/stats\[\d/.test(split.why), JSON.stringify(split));
+    const power = route(world(was.stats, 'a'), world(now.stats, 'c'));
+    ok('...and one that gained a FoePower line beside it is re-measured, the line named',
+      power?.needs === 'in-game' && /stats\[attribute=SpecialEnergyRegen\], stats\[attribute=FoePower\] moved on a target the model prices/.test(power.why), JSON.stringify(power));
+  } finally {
+    rmSync(sdir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: --row prints a unit's script as it prints a skill's ---------------
+// A unit's script is a value in its row, and --row printed it as one: its
+// newlines broke the one-path-per-line listing, and it was cut at 157
+// characters, mid-statement - a skill's was printed in full, indented.
+group('drift: --row prints any row\'s script as a skill\'s - in full after an added row\'s paths, line by line in a changed one - and every other value on one line');
+if (on) try {
+  const col = (name, typeStr) => ({ name, typeStr });
+  const long = Array.from({ length: 12 }, (_, k) => `\taddStatus(Skill.Boss_Phase_${k}, 1, null, owner);`).join('\n');
+  const data = (script, note) => new Cdb({ sheets: [
+    { name: 'unit', columns: [col('id', '0'), col('lvl', '3'), col('script', '1'), col('note', '1')], lines: [{ id: 'Boss', lvl: 28, note, script }] },
+  ], customTypes: [] }, { cdbSha: `row-script-${script.length}`, bootSha: null });
+  const was = data(`var lanes = [\n\t"LaneA",\n\t"LaneB"\n];\n\nfunction onEnterCombat() {\n${long}\n}`, 'one\ntwo');
+  const lines = drift.rowListing(was, 'unit', 'Boss');
+  ok('an added unit\'s script is listed whole after its paths, a line each, with its hooks - and no path is the script',
+    lines.every((l) => !/\n/.test(l)) && lines.some((l) => /^script, 18 lines, hooks onEnterCombat:$/.test(l)) && lines.includes('  \taddStatus(Skill.Boss_Phase_11, 1, null, owner);')
+      && !lines.some((l) => /^script /.test(l)) && lines.includes('lvl 28') && lines.includes('note one two'), JSON.stringify(lines));
+  const now = data(was.raw.sheets[0].lines[0].script.replace('Boss_Phase_3,', 'Boss_Phase_3b,'), 'one\ntwo');
+  const p = drift.rowDiff(was, now, 'unit', 'Boss');
+  ok('...and a changed one is compared line by line, as a skill\'s is: one line out, one in, not a value cut short',
+    p.length === 1 && p[0].path === 'script' && p[0].script.removed.join() === 'addStatus(Skill.Boss_Phase_3, 1, null, owner);' && p[0].script.added.join() === 'addStatus(Skill.Boss_Phase_3b, 1, null, owner);',
+    JSON.stringify(p));
+} catch (e) { crashed(e); }
+
 // --- drift: what --accept will record ------------------------------------------
 group('drift: the fingerprint records what the next patch needs');
 if (on) await (async () => { try {
@@ -31119,6 +33165,98 @@ if (on) try {
       && /copied \.cache\/accepted-rows\/ \(the rows of 1 build accepted before\)/.test(c.stdout), `${c.status}: ${c.stdout} ${c.stderr}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// --- drift: a row is hashed by what it holds ------------------------------------
+// The November 2026 preview data was written by another serialiser (an item's
+// `faction` key moved in front of `flags`) and unit.talentTrees turned optional,
+// after which the empty list is left out: 73 item rows and 487 unit rows
+// "changed" with nothing in them changed, and 384 of the unit rows reached the
+// in-game list. The fingerprint now records which recipe hashed its rows; a
+// table an older recipe wrote is re-hashed from the old rows where they are
+// kept, or the install's side is hashed the old way where they are not.
+group('drift: a row is hashed by what it holds, not by how it was written - an older table is re-hashed from the rows kept, or compared its own way');
+if (on) try {
+  const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
+  const data = ({ order = 'faction-first', trees = true, armour = 0.3 } = {}) => new Cdb({
+    sheets: [
+      { name: 'skill', columns: [col('id', '0')], lines: [] },
+      { name: 'item', columns: [col('id', '0'), col('faction', '6:faction'), col('flags', '10:A,B'), col('level', '3')], lines: [
+        order === 'faction-first' ? { id: 'Sword_Start', faction: 'Guild', flags: 1, level: 1 } : { id: 'Sword_Start', flags: 1, level: 1, faction: 'Guild' },
+      ] },
+      { name: 'unit', columns: [col('id', '0'), col('talentTrees', '8', trees ? {} : { opt: true }), col('stats', '8')], lines: [
+        { id: 'Dummy', ...(trees ? { talentTrees: [] } : {}), stats: [{ attribute: 'Armor', specScaling: { armorReduction: armour } }] },
+        { id: 'Imp', ...(trees ? { talentTrees: [] } : {}), stats: [] },
+      ] },
+      { name: 'unit@stats', columns: [col('attribute', '6:attribute'), col('specScaling', '17')] },
+      { name: 'unit@talentTrees', columns: [col('root', '6:skill')] },
+      { name: 'faction', columns: [col('id', '0')], lines: [{ id: 'Guild' }] },
+      { name: 'widget', columns: [col('id', '0'), col('parts', '8')], lines: [{ id: 'W', parts: [] }] },
+    ],
+    customTypes: [],
+  }, { cdbSha: `rows-${order}-${trees}-${armour}`, bootSha: null });
+  const older = data(), newer = data({ order: 'flags-first', trees: false, armour: 0.4 });
+  const v2 = diffFingerprints(buildFingerprint(older), buildFingerprint(newer));
+  ok('a row whose keys were only re-ordered, or whose empty list was left out, is not a changed row; a number that moved is',
+    !v2.sheets.item && v2.sheets.unit?.changed?.join() === 'Dummy' && buildFingerprint(newer).hashVersion === drift.HASH_VERSION,
+    JSON.stringify(v2.sheets));
+  // The same data, hashed as a table written before the recipe was recorded.
+  const v1Old = buildFingerprint(older, { hashVersion: 1 });
+  ok('a table written by recipe 1 says so by carrying no hashVersion, and reads every such row as changed',
+    v1Old.hashVersion === undefined && diffFingerprints(v1Old, buildFingerprint(older, { hashVersion: 1 })).sheets.unit === undefined
+      && diffFingerprints(v1Old, buildFingerprint(newer, { hashVersion: 1 })).sheets.unit?.changed?.join() === 'Dummy,Imp'
+      && diffFingerprints(v1Old, buildFingerprint(newer, { hashVersion: 1 })).sheets.item?.changed?.join() === 'Sword_Start');
+  const now = buildFingerprint(newer);
+  ok('compared unaligned, two recipes disagree about rows that did not change - which is why they never are compared so',
+    diffFingerprints(v1Old, now).sheets.unit?.changed?.join() === 'Dummy,Imp' && diffFingerprints(v1Old, now).sheets.item?.changed?.join() === 'Sword_Start'
+      && diffFingerprints(v1Old, now).othersChanged.join() === 'widget');
+  const re = drift.alignHashes(v1Old, now, { oldCdb: older, cdb: newer });
+  const dr = diffFingerprints(re.stored, re.current);
+  ok('with the old rows in hand the stored side is re-hashed by this recipe: only the row that moved is changed',
+    re.rehashed.join() === 'skill,item,unit,faction' && !dr.sheets.item && !dr.sheets.faction && dr.sheets.unit?.changed?.join() === 'Dummy' && dr.sheets.unit.cosmeticOnly.length === 0,
+    JSON.stringify({ rehashed: re.rehashed, sheets: dr.sheets }));
+  const down = drift.alignHashes(v1Old, now, { cdb: newer });
+  const dd = diffFingerprints(down.stored, down.current);
+  ok('with no old rows the install\'s side is hashed the stored way - the stored table cannot tell more - and the unread sheets too',
+    down.downgraded.join() === 'skill,item,unit,faction,(the unread sheets)' && dd.sheets.unit?.changed?.join() === 'Dummy,Imp' && dd.sheets.item?.changed?.join() === 'Sword_Start'
+      && dd.othersChanged.length === 0, JSON.stringify({ downgraded: down.downgraded, sheets: dd.sheets, others: dd.othersChanged }));
+  ok('...and neither fingerprint passed in is touched: the one --accept writes stays this recipe\'s',
+    re.current !== now && down.current !== now && now.sheets.unit.Imp === buildFingerprint(newer).sheets.unit.Imp && JSON.stringify(now.others) === JSON.stringify(buildFingerprint(newer).others)
+      && v1Old.hashVersion === undefined && v1Old.sheets.unit.Imp === buildFingerprint(older, { hashVersion: 1 }).sheets.unit.Imp);
+  // The work list's second line of defence: rows that moved in their hash and
+  // in no path, with the old rows in hand, are notes that say so.
+  const w = workList(dd, newer, { oldCdb: older });
+  const imp = w.find((x) => x.id === 'Imp'), sword = w.find((x) => x.id === 'Sword_Start'), dummy = w.find((x) => x.id === 'Dummy');
+  ok('a row whose hash moved and whose old and new rows differ in no path is a note, and says how it was written',
+    imp?.needs === 'none' && /differ in no path/.test(imp.why) && sword?.needs === 'none' && /keys in another order/.test(sword.why)
+      && !/differ in no path/.test(dummy?.why ?? '') && /^stats\[attribute=Armor\]\.specScaling\.armorReduction 0\.3 -> 0\.4 - /.test(dummy?.why ?? ''), JSON.stringify([imp, sword, dummy]));
+  ok('rowPaths reads an absent list and an empty one as the same, and key order as nothing',
+    drift.rowPaths({ a: [], b: 1, c: { x: 1, y: 2 } }, { c: { y: 2, x: 1 }, b: 1 }).length === 0
+      && drift.rowPaths({ a: [] }, { a: [1] }).length === 1);
+  ok('a fingerprint hashed by an older recipe is a gap: --accept on the same build re-hashes it',
+    drift.fingerprintGaps(v1Old, now).includes('hashVersion') && !drift.fingerprintGaps(now, buildFingerprint(newer)).includes('hashVersion'));
+  // On the install's own data: every row of the sheets the bench reads,
+  // re-written with its keys reversed and its empty lists left out, hashes
+  // the same by recipe 2 - and not by recipe 1.
+  {
+    const rewrite = (v) => {
+      if (Array.isArray(v)) return v.map(rewrite);
+      if (!v || typeof v !== 'object') return v;
+      const out = {};
+      for (const k of Object.keys(v).reverse()) if (!(Array.isArray(v[k]) && v[k].length === 0)) out[k] = rewrite(v[k]);
+      return out;
+    };
+    const keep = new Set(SHEETS);
+    const raw = { ...cdb.raw, sheets: cdb.raw.sheets.map((s) => (keep.has(s.name.split('@')[0]) ? { ...s, lines: (s.lines ?? []).map(rewrite) } : s)) };
+    const twin = new Cdb(raw, { ...cdb.meta });
+    const a = buildFingerprint(cdb), b = buildFingerprint(twin);
+    const moved = (x, y) => Object.keys(x.sheets).reduce((n, s) => n + Object.keys(x.sheets[s]).filter((id) => x.sheets[s][id] !== y.sheets[s]?.[id]).length, 0);
+    const rows = Object.values(a.sheets).reduce((n, s) => n + Object.keys(s).length, 0);
+    ok(`on the installed data, a re-written copy hashes the same by recipe 2 (${rows} rows) and differs by recipe 1`,
+      rows > 1000 && moved(a, b) === 0 && JSON.stringify(a.core) === JSON.stringify(b.core) && JSON.stringify(a.numeric) === JSON.stringify(b.numeric)
+        && moved(buildFingerprint(cdb, { hashVersion: 1 }), buildFingerprint(twin, { hashVersion: 1 })) > rows / 2,
+      `${moved(a, b)} moved`);
   }
 } catch (e) { crashed(e); }
 
