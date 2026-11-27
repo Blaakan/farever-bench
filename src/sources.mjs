@@ -1943,8 +1943,11 @@ export function acquisitionRecord(cdb, { branch = null, levelFiles = null, code:
 // files' third read state (`parsed`, `gate`: parsed, with a release status no
 // rule judges) moved no version: a print carries it only in that state, so
 // every other print is what it was, and one without it parsed them exactly
-// when it read them (drift.mjs diffAcquisition).
-const ACQUISITION_VERSION = 3;
+// when it read them (drift.mjs diffAcquisition); so did the level files there
+// and not parsed (`levelsUnread`, carried in that state only), and level
+// files in JSON text, which print as the same files in HBSON do. bench update
+// reads this version to tell a stored record it cannot diff.
+export const ACQUISITION_VERSION = 3;
 export function acquisitionPrint(rec) {
   if (!rec) return null;
   const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));

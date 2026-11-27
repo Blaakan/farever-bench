@@ -24329,6 +24329,60 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// Once the reader's version moves, the record the committed fingerprint holds
+// was written by another version: no update diffs it until the next --accept,
+// and the line names --acquisition-from <a kept copy> as what would. That
+// remedy must work there too - the committed record replaced, and said to be.
+// Here a sandbox holding src/ and bin/ and a fingerprint whose record of how
+// items are obtained is this install's, marked v2.
+group('bench update --acquisition-from replaces a committed record another version of the reader wrote, and says so, where a record this reader diffs is still what is diffed');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const { acquisitionPrintOf, acquisitionRecord, ACQUISITION_VERSION } = await import('../src/sources.mjs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
+  const print = acquisitionPrintOf(cdb);
+  ok('premise: a committed fingerprint, and a record of how items are obtained this reader writes for this data, of a version above 2',
+    !!committedFp && !!print && !print.error && print.v === ACQUISITION_VERSION && ACQUISITION_VERSION > 2, JSON.stringify({ fp: !!committedFp, v: print?.v, error: print?.error }));
+  if (committedFp && print && !print.error) {
+    const parent = mkdtempSync(join(tmpdir(), 'bench-acq-stale-'));
+    try {
+      const dir = join(parent, 'repo');
+      for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+      mkdirSync(join(dir, 'model'), { recursive: true });
+      const store = (acquisition) => writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, acquisition }, null, 1) + '\n');
+      const kept = join(parent, '26000001_2026-11-20_manifest-1');
+      mkdirSync(kept);
+      writeFileSync(join(kept, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(cdb.raw)]]));
+      const saved = join(parent, 'shops-before.json');
+      writeFileSync(saved, JSON.stringify({ install: { buildid: '26000001', branch: 'public', verdict: 'live' }, ...acquisitionRecord(cdb) }));
+      const update = (...a) => spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game, ...a],
+        { cwd: parent, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+      const acqLines = (r) => String(r.stdout).split('\n').filter((l) => /^ {2}acquisition /.test(l));
+      store({ ...print, v: 2 });
+      const plain = update();
+      ok('plain bench update with the committed record of v2: not diffed, and the line names a kept copy under --acquisition-from as what reads it with this version',
+        plain.status === 0 && acqLines(plain).some((l) => l.includes(`another version of the reader (v2, now v${ACQUISITION_VERSION})`) && l.includes('`--acquisition-from <a kept copy of that build>` reads it with this version')),
+        `exit ${plain.status}: ${acqLines(plain).join(' | ').slice(0, 400)} ${String(plain.stderr).slice(0, 300)}`);
+      const fromKept = update('--acquisition-from', kept);
+      ok('...and that remedy runs: the kept copy\'s record, built by this reader, is diffed in place of the committed one, and the line says it replaced a record of v2',
+        fromKept.status === 0 && acqLines(fromKept).some((l) => l.includes(`diffed from the kept copy ${kept} (build 26000001), read by this reader, in place of the stored record, which another version of the reader wrote (v2) (--acquisition-from)`))
+          && !acqLines(fromKept).some((l) => /another version of the reader \(v2, now/.test(l)),
+        `exit ${fromKept.status}: ${acqLines(fromKept).join(' | ').slice(0, 400)} ${String(fromKept.stderr).slice(0, 300)}`);
+      const fromSaved = update('--acquisition-from', saved);
+      ok('...as does a record this version saved with bench shops --json',
+        fromSaved.status === 0 && acqLines(fromSaved).some((l) => l.includes(`diffed from the record saved in ${saved} (build 26000001), in place of the stored record, which another version of the reader wrote (v2) (--acquisition-from)`)),
+        `exit ${fromSaved.status}: ${acqLines(fromSaved).join(' | ').slice(0, 400)} ${String(fromSaved.stderr).slice(0, 300)}`);
+      store(print);
+      const current = update('--acquisition-from', kept);
+      ok('a committed record this reader diffs is what is diffed: --acquisition-from is refused, saying so',
+        current.status !== 0 && /the committed fingerprint has one this reader diffs - it is what is diffed/.test(current.stderr), `exit ${current.status}: ${String(current.stderr).trim().slice(0, 300)}`);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  }
+} catch (e) { crashed(e); }
+
 // The acquisition reader can fail on data it was not written for (sources.mjs
 // acquisitionPrintOf gives {v, error}), and `bench update` builds no engine,
 // so nothing else in it would fail: the failure is one model item, and the

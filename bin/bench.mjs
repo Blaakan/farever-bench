@@ -63,7 +63,7 @@ import { readDump, toLoadout, listCharacters, fromSnapshot } from '../src/invent
 import { requireGame, requireBoot } from '../src/lib/game.mjs';
 import { readHlb } from '../src/lib/hl.mjs';
 import { steamState } from '../src/lib/steam.mjs';
-import { acquisitionRecord, acquisitionPrint, acquisitionPrintOf, referenceSheets } from '../src/sources.mjs';
+import { acquisitionRecord, acquisitionPrint, acquisitionPrintOf, referenceSheets, ACQUISITION_VERSION } from '../src/sources.mjs';
 import { loadCdb, Cdb } from '../src/cdb.mjs';
 import {
   buildFingerprint, diffFingerprints, resolveCitations, workList, loadFingerprint, fingerprintPath,
@@ -667,7 +667,9 @@ function acquisitionLines(ad, cdb) {
     // --acquisition-from first: it stands in for the record alone, and the
     // rest of the report stays the stored fingerprint's; --against replaces
     // the stored data side, so its report is another one.
-    // A kept copy is read by this reader, whatever version saved what.
+    // A kept copy is read by this reader, whatever version saved what, and
+    // --acquisition-from replaces a stored record another version wrote -
+    // the committed one included - so the remedy holds wherever it came from.
     const remedy = /records none/.test(ad?.why ?? '')
       ? ' (`--acquisition-from <a kept copy of the previous build, or the bench shops --json saved on it>` diffs it, the rest of this report unchanged; '
         + '`--against <a kept copy of the previous build>` diffs it too, but replaces the stored data side as well - an extra run, never instead)'
@@ -3917,6 +3919,11 @@ const commands = {
     //     copy and the update stands between it and the diff;
     //   the record `bench shops --json <file>` saved on it: diffed only by the
     //     reader version that wrote it (diffAcquisition).
+    // A stored record another version of the reader wrote is one the stored
+    // side lacks as well: nothing diffs it (diffAcquisition), and after the
+    // reader's version moves that is the committed record on every update
+    // until the next --accept. It is replaced, and the line says so.
+    let staleAcq = null;
     if (args.flags['acquisition-from'] != null) {
       const file = args.flags['acquisition-from'];
       if (typeof file !== 'string') {
@@ -3924,8 +3931,10 @@ const commands = {
       }
       if (!existsSync(file)) throw new Error(`--acquisition-from: ${file} does not exist`);
       if (!stored) throw new Error('--acquisition-from stands in for one part of a stored fingerprint, and there is no stored fingerprint');
-      if (stored.acquisition) {
-        throw new Error(`--acquisition-from stands in for a record of how items are obtained that the stored side lacks, and ${args.flags.against ? `the --against copy (${args.flags.against})` : 'the committed fingerprint'} has one - it is what is diffed`);
+      if (stored.acquisition && stored.acquisition.v !== ACQUISITION_VERSION) {
+        staleAcq = `, in place of the stored record, which another version of the reader wrote (v${stored.acquisition.v ?? '?'})`;
+      } else if (stored.acquisition) {
+        throw new Error(`--acquisition-from stands in for a record of how items are obtained that the stored side lacks, and ${args.flags.against ? `the --against copy (${args.flags.against})` : 'the committed fingerprint'} has one this reader diffs - it is what is diffed`);
       }
       if (statSync(file).isDirectory()) {
         let kept;
@@ -3941,7 +3950,7 @@ const commands = {
         // routes that as work, and says nothing was compared.
         const print = acquisitionPrintOf(kept);
         if (!print) throw new Error(`--acquisition-from: ${file} holds no item sheet to read`);
-        stored = { ...stored, acquisition: { ...print, baseline: `the kept copy ${file}${build ? ` (build ${build})` : ''}, read by this reader` } };
+        stored = { ...stored, acquisition: { ...print, baseline: `the kept copy ${file}${build ? ` (build ${build})` : ''}, read by this reader${staleAcq ?? ''}` } };
       }
     }
     if (args.flags['acquisition-from'] != null && !statSync(args.flags['acquisition-from']).isDirectory()) {
@@ -3962,7 +3971,7 @@ const commands = {
       // Marked as another build's (`baseline`): everything else in this report
       // runs from the stored fingerprint's build, and the diffs must not mix
       // the two (drift.mjs diffFingerprints, workList's walked notes).
-      stored = { ...stored, acquisition: { ...acquisitionPrint(saved), baseline: `the record saved in ${file}${saved.install?.buildid ? ` (build ${saved.install.buildid})` : ''}` } };
+      stored = { ...stored, acquisition: { ...acquisitionPrint(saved), baseline: `the record saved in ${file}${saved.install?.buildid ? ` (build ${saved.install.buildid})` : ''}${staleAcq ?? ''}` } };
     }
     // The qualified names, body shapes and stub annotations a previous
     // --accept recorded. They describe the bytecode, not the data, so they
@@ -6737,8 +6746,10 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    inside each row; --row <sheet>:<id> prints one row's
                    changes in full, a skill's script among them;
                    --acquisition-from <dir or file> diffs how items are
-                   obtained, where the stored side holds no record of it,
-                   against a kept copy of the previous build (an install
+                   obtained, where the stored side holds no record of it
+                   this reader can diff (none, or one another version of
+                   the reader wrote), against a kept copy of the previous
+                   build (an install
                    folder, read by this reader) or a record
                    \`bench shops --json\` saved on it (with no --branch); the
                    rest of the report stays the stored side's
