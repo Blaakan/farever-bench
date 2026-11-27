@@ -20382,6 +20382,60 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// What a fourth review found: a custody.json that is there but cannot be read
+// - another program holding it, as a virus scanner or a sync client can - had
+// no test, so a custody that said such a folder never finished, and to remove
+// it, passed. Its record may say it is whole. The fault is planted as in the
+// rename group: a file node preloads into custody's process makes reading a
+// .partial's custody.json throw EBUSY, and touches nothing else.
+group('tools/custody.mjs: a .partial whose custody.json is there but cannot be read is said to hold what cannot be told, to be moved aside - by the run of its build and in a note for the next - and is never said unfinished, nor to be removed');
+if (on) try {
+  const fsx = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-custody-unreadable-'));
+  try {
+    const fill = (game) => {
+      writeFileSync(join(game, 'libhl.dll'), 'MZ libhl');
+      writeFileSync(join(game, 'res.light.pak'), tinyPak([['data.cdb', Buffer.from('{"sheets":[]}')]]));
+      writeFileSync(join(game, 'res.pak'), tinyPak([['a.bin', 'payload']]));
+      return game;
+    };
+    const game = fill(steamFixture(join(dir, 'Steam')).game);
+    const next = fill(steamFixture(join(dir, 'Next'), { buildid: '26954612', manifest: '1111111111111111111' }).game);
+    const name = '26790459_2026-11-20_manifest-6270502200469543451';
+    const to = join(dir, 'custody');
+    const at = join(to, `${name}.partial`);
+    const made = toolRun('custody.mjs', ['--game', game, '--to', to]);
+    if (made.status === 0) fsx.renameSync(join(to, name), at);
+    ok('premise: a whole copy stands as <name>.partial, its custody.json there', made.status === 0 && existsSync(join(at, 'custody.json')), `${made.status}: ${made.stderr}`);
+    const busy = join(dir, 'busy.cjs');
+    writeFileSync(busy, [
+      "const fs = require('node:fs');",
+      "const { basename, dirname } = require('node:path');",
+      'const real = fs.readFileSync;',
+      'fs.readFileSync = (path, ...rest) => {',
+      "  if (basename(String(path)) === 'custody.json' && dirname(String(path)).endsWith('.partial')) {",
+      "    throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${path}'`), { code: 'EBUSY', syscall: 'open', path: String(path) });",
+      '  }',
+      '  return real(path, ...rest);',
+      '};',
+      "require('node:module').syncBuiltinESMExports();",
+      '',
+    ].join('\n'));
+    const kept = treeState(to);
+    const own = [toolRun('custody.mjs', ['--game', game, '--to', to], {}, ['--require', busy]), toolRun('custody.mjs', ['--game', game, '--to', to, '--dry-run'], {}, ['--require', busy])];
+    const nextDry = toolRun('custody.mjs', ['--game', next, '--to', to, '--dry-run'], {}, ['--require', busy]);
+    const untold = `${at} is a copy of build 26790459 (manifest 6270502200469543451) whose custody.json cannot be read (EBUSY), so what it holds cannot be told. `;
+    ok('the run of its build, dry run or not, says its custody.json cannot be read and what it holds cannot be told, to be moved aside - not that it never finished, nor to remove it - and writes nothing',
+      own.every((r) => r.status === 1 && r.stderr.includes(`custody: ${untold}Look at it, then move it aside before trying again.\n`) && !/never finished|remove it|passed every check/.test(r.stderr))
+        && treeState(to) === kept, own.map((r) => `${r.status}: ${r.stderr}`).join(' | '));
+    ok('...and the next build\'s dry run names it so in a note, and in nothing else', nextDry.status === 0
+      && JSON.stringify(nextDry.stderr.split(/\r?\n/).filter((l) => l.startsWith('custody: note: '))) === JSON.stringify([`custody: note: ${untold}Look at it before anything else.`])
+      && !/never finished|remove it/.test(nextDry.stderr) && treeState(to) === kept, `${nextDry.status}: ${nextDry.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // What the second review found when Steam moves the install on: a whole copy
 // of the build before, left as .partial - its rename refused for half a
 // minute, or its run killed after the record was written - was passed over
