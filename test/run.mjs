@@ -14387,7 +14387,9 @@ if (on) try {
   ok('Blazing Beam lands a status from its onHit behind a rank and one named step', !!bm, beam.script);
   const beamRank = Number(bm[1]), beamStep = bm[2];
   const slowRow = eng.plan.crowdControlOf('Staff_Craft_S2', { rank: beamRank }).find((c) => c.status === bm[3]);
-  ok('...a Slow, and no Stun', !!slowRow && slowRow.types.includes('Slow') && !slowRow.types.includes('Stun'), JSON.stringify(slowRow));
+  // A Slow as the reader below counts one, its types' parents walked.
+  const slowUp = eng.statusTypesUp(slowRow?.types ?? []);
+  ok('...a Slow, and no Stun', !!slowRow && slowUp.includes('Slow') && !slowUp.includes('Stun'), JSON.stringify(slowRow));
   // THE READER, BY TYPE.
   ok('the reader answers by type: the beam\'s Blast for a Slow, nothing for a Stun',
     typed(beamRank)('Staff_Craft_S2', 'Slow')?.has?.(beamStep) === true && typed(beamRank)('Staff_Craft_S2', 'Stun') === null,
