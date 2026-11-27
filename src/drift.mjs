@@ -4019,7 +4019,12 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       return [needs, at.host ? `${why} (on ${at.host})` : why];
     }
     if (sheet === 'unit' && reach) {
-      if (reach.isNpc(id)) return ['none', `unit ${id}${unitName(id)} has no skill anywhere on its inherit chain and no stats of its own - an NPC, not something a build fights`, 'npc'];
+      // An NPC's row is a note - unless the model prices it (a target, or
+      // what one is built on: the reader stands a heroic boss on any unit
+      // with a heroic loot table): then it is routed as the target it is,
+      // and says it has an NPC's row.
+      const npc = reach.isNpc(id) ? 'no skill anywhere on its inherit chain and no stats of its own' : null;
+      if (npc && !targetOf(id)) return ['none', `unit ${id}${unitName(id)} has ${npc} - an NPC, not something a build fights`, 'npc'];
       // (A changed class row never gets here: it has its own item.)
       if (reach.isClass(id)) return ['model', 'a new player class - its skills, base stats and talent trees are all unread', 'class'];
       const p = added ? null : pathsOf('unit', id, Infinity);
@@ -4037,7 +4042,8 @@ export function workList(diff, cdb, { srcDir = null, roots = null, oldCdb = null
       const summon = reach.kitSummon(id);
       const head = `unit ${id}${unitName(id)}: `;
       const asSummon = ['in-game', `${head}a player summon (${summon}) - what it deals or takes moved: a dummy session with its summoner on this build`, 'summon'];
-      const res = targetRoute(id, added, all);
+      const routed = targetRoute(id, added, all);
+      const res = npc && routed[2] === 'target' ? [routed[0], `${routed[1]}; its row is an NPC's (${npc}), and the model prices it all the same`, routed[2]] : routed;
       if (!summon) return res;
       if (res[2] === 'unpriced') return asSummon;
       if (res[0] === 'in-game') return [res[0], `${res[1]}; and a player summon (${summon})`, res[2]];

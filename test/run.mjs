@@ -23451,13 +23451,14 @@ if (on) try {
   const UNIT_FLAGS = 'Elite,Boss,Miniboss,NoStun,Invulnerable,NoHit';
   const NOHIT = 1 << 5;
   const ATTRS = ['Vitality', 'Armor', 'MagicArmor', 'Resilience', 'DamageTakenModifier', 'DodgeChance', 'BlockMitigation', 'RunSpeed', 'MagicReduction'];
-  const world = ({ dummy = {}, dummyStats = [], baseStats = [], reductions = [{ atb: 'MagicReduction' }], tag = '' } = {}) => new Cdb({
+  const world = ({ dummy = {}, dummyStats = [], baseStats = [], reductions = [{ atb: 'MagicReduction' }], extra = [], tag = '' } = {}) => new Cdb({
     sheets: [
       { name: 'skill', columns: [col('id', '0'), col('script', '1'), col('steps', '8')], lines: [{ id: 'Hit' }, { id: 'Shield_Self' }] },
-      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('type', '6:unitType'), col('flags', `10:${UNIT_FLAGS}`), col('lvl', '3'), col('script', '1')], lines: [
+      { name: 'unit', columns: [col('id', '0'), col('skills', '8'), col('stats', '8'), col('inherit', '8'), col('type', '6:unitType'), col('flags', `10:${UNIT_FLAGS}`), col('lvl', '3'), col('script', '1'), col('props', '17')], lines: [
         { id: 'BaseMob', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.3 } }, { attribute: 'BlockMitigation', value: 80 }, ...baseStats] },
         { id: 'Dummy', inherit: [{ ref: 'BaseMob' }], type: 'Environment', stats: [{ attribute: 'Armor', specScaling: { armorReduction: 0.4 } }, { attribute: 'Vitality', value: 1 }, ...dummyStats], ...dummy },
         { id: 'Grunt', inherit: [{ ref: 'BaseMob' }], skills: [{ skill: 'Hit' }], lvl: 10 },
+        ...extra,
       ] },
       { name: 'unit@skills', columns: [col('skill', '6:skill')] },
       { name: 'unit@inherit', columns: [col('ref', '6:unit')] },
@@ -23492,6 +23493,17 @@ if (on) try {
     ok('rows only: ...and a skill and a script it gained', kit?.needs === 'in-game' && /skills, script moved on a target/.test(kit.why) && unread.test(kit.why), JSON.stringify(kit));
     const noHit = item(route(world({ dummy: { flags: NOHIT }, tag: 'nohit' })), 'Dummy');
     ok('rows only: ...and a flag (NoHit)', noHit?.needs === 'in-game', JSON.stringify(noHit));
+    // An NPC's row - no skill on its chain, no stats of its own - that the
+    // model prices all the same (a heroic loot table: the reader stands a
+    // heroic boss on any unit with one) is the target it is; one nothing
+    // prices is still an NPC's note.
+    const npcOld = world({ extra: [{ id: 'Entrance', inherit: [{ ref: 'BaseMob' }], props: { heroicLootTable: 'Entrance_HM' } }, { id: 'Merchant' }], tag: 'npc-old' });
+    const npcW = route(edited((row) => { row('Entrance').flags = NOHIT; row('Merchant').flags = NOHIT; }, 'npc', npcOld), npcOld);
+    ok('rows only: a unit with an NPC\'s row that the model prices all the same (a heroic loot table) is re-measured as a target, saying its row is an NPC\'s',
+      item(npcW, 'Entrance')?.needs === 'in-game' && item(npcW, 'Entrance').role === 'target' && /: a heroic boss/.test(item(npcW, 'Entrance').why)
+        && /its row is an NPC's \(no skill anywhere on its inherit chain and no stats of its own\), and the model prices it all the same/.test(item(npcW, 'Entrance').why), JSON.stringify(item(npcW, 'Entrance')));
+    ok('rows only: ...and one nothing prices is still a note: an NPC, not something a build fights',
+      item(npcW, 'Merchant')?.needs === 'none' && item(npcW, 'Merchant').role === 'npc' && /an NPC, not something a build fights/.test(item(npcW, 'Merchant').why), JSON.stringify(item(npcW, 'Merchant')));
     const blockMoved = route(edited((row) => { row('BaseMob').stats.find((x) => x.attribute === 'BlockMitigation').value = 90; }, 'block'));
     ok('rows only: BlockMitigation moving on what the Dummy is built on is re-measured on that row, naming the Dummy',
       item(blockMoved, 'BaseMob')?.needs === 'in-game' && /stats\[attribute=BlockMitigation\] moved on a target the model prices; the bench's target reader \(damage\.mjs\) does not read it and the game may - re-measure Dummy on this build/.test(item(blockMoved, 'BaseMob').why),
