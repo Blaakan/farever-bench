@@ -14545,34 +14545,53 @@ if (on) try {
 // Each is handed every type a control counts as, its parents walked (engine.mjs
 // `statusTypesUp`), as the game's count of a type walks them - and bench
 // verify asks the same walk which statuses a Slow reader's window counts.
-// Held on a fixture like the group above's: every status the data types Slow
-// re-typed to a type under Slow that copies Slow's row. The game counts each
-// as a Slow, so the fights are the ones played as shipped: Radiance hit for
-// hit under the Slow, Clawdius's Uppercut stunning what its eruption slowed.
+// Held on fixtures like those of 'a reader that asks for one crowd-control
+// type takes a control typed under that type', each new type copying the row
+// of the type it stands under: every status the data types Slow re-typed to a
+// type under Slow; again, to a type under that one - isType walks a type's
+// parents until there is none, so two hops up is a Slow as one is; and every
+// status typed Stun re-typed to a type under Stun, which reaches the stun
+// Tide Rising Uppercut lands only on a slowed target (`crowdControlIfOf`), a
+// control the fight reads apart from the rest. The game counts each as the
+// type above it, so the fights are the ones played as shipped: Radiance hit
+// for hit under the Slow, Clawdius's Uppercut stunning what its eruption slowed.
 group('the fight counts a control typed under a type as one of that type: in its windows, its share, what waits on one and what it says');
 if (on) try {
-  const CHILD = 'BenchTypeUnderSlow';
-  // A fresh engine per fight: the control reader keeps what it read.
-  const play = (retype, cls, item) => {
-    const e = createEngine({ quiet: true });
+  const CHILD = 'BenchTypeUnderSlow', GRANDCHILD = 'BenchTypeUnderTheTypeUnderSlow', STUNCHILD = 'BenchTypeUnderStun';
+  // A type under `parent` that copies the row of `like`; every status the data
+  // types `from` re-typed to `to`, and how many were.
+  const typeUnder = (e, id, parent, like) => {
+    const types = e.cdb.byId('statusType');
+    types.set(id, { ...types.get(like), id, parent });
+  };
+  const retype = (e, from, to) => {
     let n = 0;
-    if (retype) {
-      const types = e.cdb.byId('statusType');
-      types.set(CHILD, { ...types.get('Slow'), id: CHILD, parent: 'Slow' });
-      for (const s of e.cdb.byId('skill').values()) {
-        const st = s.props?.status;
-        if (!(st?.types ?? []).some((t) => t.type === 'Slow')) continue;
-        st.types = st.types.map((t) => (t.type === 'Slow' ? { ...t, type: CHILD } : t));
-        n++;
-      }
+    for (const s of e.cdb.byId('skill').values()) {
+      const st = s.props?.status;
+      if (!(st?.types ?? []).some((t) => t.type === from)) continue;
+      st.types = st.types.map((t) => (t.type === from ? { ...t, type: to } : t));
+      n++;
     }
+    return n;
+  };
+  const underSlow = (e) => { typeUnder(e, CHILD, 'Slow', 'Slow'); return retype(e, 'Slow', CHILD); };
+  const twoUnderSlow = (e) => {
+    typeUnder(e, CHILD, 'Slow', 'Slow');
+    typeUnder(e, GRANDCHILD, CHILD, 'Slow');
+    return retype(e, 'Slow', GRANDCHILD);
+  };
+  const underStun = (e) => { typeUnder(e, STUNCHILD, 'Stun', 'Stun'); return retype(e, 'Stun', STUNCHILD); };
+  // A fresh engine per fight: the control reader keeps what it read.
+  const play = (fixture, cls, item) => {
+    const e = createEngine({ quiet: true });
+    const n = fixture ? fixture(e) : 0;
     const l = emptyLoadout(e.cat, cls, 25);
     l.gear.Slot_Weapon1 = { item, rarity: 'Legendary', stars: 5 };
     e.plan.pruneSelection(l);
     return { e, n, t: e.evaluate(l, { target: e.combat.foe('dummy', 25), rank: 3 }).throughput };
   };
   const slowAt = (t) => Object.fromEntries(Object.entries(t.crowdControl?.hits ?? {}).map(([id, h]) => [id, h.byType?.Slow ?? 0]));
-  const as = play(false, 'Mage', 'Staff_Craft'), under = play(true, 'Mage', 'Staff_Craft');
+  const as = play(null, 'Mage', 'Staff_Craft'), under = play(underSlow, 'Mage', 'Staff_Craft');
   ok('(the data types statuses Slow, the fixture re-types them, and Radiance at rank 3 holds a Slow on the dummy at Pyroclasm\'s hits)',
     !as.e.cdb.byId('statusType').has(CHILD) && under.n > 0 && (slowAt(as.t).Staff_Craft_S1 ?? 0) > 0,
     JSON.stringify({ retyped: under.n, slowAt: slowAt(as.t) }));
@@ -14587,17 +14606,50 @@ if (on) try {
   near('...and what Radiance deals is what it deals as shipped', under.t.dps, as.t.dps, 1e-9);
   const said = (t) => (t.unmodelled ?? []).filter((g) => /applies a Slow/.test(g.why ?? '')).map((g) => g.why);
   ok('...and nothing says the fight applies no Slow', !said(under.t).length && !said(as.t).length, JSON.stringify(said(under.t)));
+  // Two hops up: every Slow re-typed to a type under the type under Slow. A
+  // walk that stops a hop short leaves the fight holding no Slow at all.
+  const deep = play(twoUnderSlow, 'Mage', 'Staff_Craft');
+  const dws = deep.t.crowdControl?.windows ?? [];
+  ok('two types under Slow, the fight\'s windows carry the type, the type above it and Slow',
+    deep.n === under.n && dws.some((w) => w.types.includes(GRANDCHILD))
+      && dws.filter((w) => w.types.includes(GRANDCHILD)).every((w) => w.types.includes(CHILD) && w.types.includes('Slow')),
+    JSON.stringify({ retyped: [under.n, deep.n], types: [...new Set(dws.map((w) => w.types.join('+')))] }));
+  const d = slowAt(deep.t);
+  ok('...so, two types down, every line\'s hits under a Slow are the ones it takes as shipped',
+    Object.keys({ ...a, ...d }).every((id) => Math.abs((a[id] ?? 0) - (d[id] ?? 0)) < 1e-9),
+    JSON.stringify({ shipped: a, deep: d }));
+  near('...and, two types down, what Radiance deals is what it deals as shipped', deep.t.dps, as.t.dps, 1e-9);
+  ok('...and, two types down, nothing says the fight applies no Slow', !said(deep.t).length, JSON.stringify(said(deep.t)));
   // What waits on a Slow: Clawdius's Uppercut stuns a target its eruption slowed.
-  const cAs = play(false, 'Rogue', 'Fists_WaterUppecut'), cUnder = play(true, 'Rogue', 'Fists_WaterUppecut');
+  const cAs = play(null, 'Rogue', 'Fists_WaterUppecut'), cUnder = play(underSlow, 'Rogue', 'Fists_WaterUppecut');
   const stun = (t) => t.crowdControl?.byType?.Stun ?? 0;
   ok('a control that waits on a Slow finds one typed under Slow as it finds the Slow: Clawdius\'s Uppercut stuns as much as shipped',
     stun(cAs.t) > 0 && Math.abs(stun(cUnder.t) - stun(cAs.t)) < 1e-9, JSON.stringify([stun(cAs.t), stun(cUnder.t)]));
+  const cDeep = play(twoUnderSlow, 'Rogue', 'Fists_WaterUppecut');
+  ok('...and one two types under Slow: Clawdius\'s Uppercut stuns as much as shipped',
+    Math.abs(stun(cDeep.t) - stun(cAs.t)) < 1e-9, JSON.stringify([stun(cAs.t), stun(cDeep.t)]));
+  // ...and the stun it lands there typed under Stun: a control the fight reads
+  // apart (`crowdControlIfOf`), walked as every other, so the share per type
+  // counts it a Stun as the game does.
+  const cStun = play(underStun, 'Rogue', 'Fists_WaterUppecut');
+  const ifs = cStun.e.plan.crowdControlIfOf('Fists_WaterUppercut_S1', { rank: 3, runes: new Set() });
+  ok('(the fixture types under Stun every status typed Stun, the stun the Uppercut lands only on a slowed target among them)',
+    cStun.n > 0 && ifs.length > 0 && ifs.every((c) => c.types.includes(STUNCHILD)),
+    JSON.stringify({ retyped: cStun.n, ifs }));
+  ok('a stun typed under Stun that waits on a Slow is a Stun in the fight\'s share: Clawdius stuns as much as shipped',
+    Math.abs(stun(cStun.t) - stun(cAs.t)) < 1e-9, JSON.stringify([stun(cAs.t), stun(cStun.t)]));
   // ...and the walk itself, which bench verify asks of a window's statuses.
   const up = under.e.statusTypesUp;
   ok('the walk goes up and not down, each type once: the type under Slow is itself and a Slow, Slow is a Slow alone',
     JSON.stringify(up([CHILD])) === JSON.stringify([CHILD, 'Slow']) && JSON.stringify(up(['Slow'])) === '["Slow"]'
       && JSON.stringify(up([CHILD, 'Slow'])) === JSON.stringify([CHILD, 'Slow']),
     JSON.stringify([up([CHILD]), up(['Slow']), up([CHILD, 'Slow'])]));
+  const up2 = deep.e.statusTypesUp;
+  ok('...and up the whole chain: a type two under Slow is itself, the type above it and a Slow, each once',
+    JSON.stringify(up2([GRANDCHILD])) === JSON.stringify([GRANDCHILD, CHILD, 'Slow'])
+      && JSON.stringify(up2([GRANDCHILD, CHILD])) === JSON.stringify([GRANDCHILD, CHILD, 'Slow'])
+      && JSON.stringify(up2([CHILD])) === JSON.stringify([CHILD, 'Slow']),
+    JSON.stringify([up2([GRANDCHILD]), up2([GRANDCHILD, CHILD]), up2([CHILD])]));
 } catch (e) { crashed(e); }
 
 // --- Pyroclasm's own debuff, in the Slow entry ----------------------------------
