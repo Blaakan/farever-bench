@@ -457,6 +457,90 @@ function replayCombatLog(path, onRow) {
 // per data line. Returns the counts that let a caller trust the read - a
 // capture with malformed rows is a capture with a broken probe - and the
 // file's session rows, which every reader passes on in its receipt.
+// A hit the game sends names no skill on build 26954612: the client's
+// DamageInfo.unserialize reads source, amount, affinity, blocker, critical,
+// attack and log, and never the skill, so a probe's `inflict` row carries an
+// empty skill_id there. What the game sends around the hit still names it.
+// Since v12 the probe writes those signals, and this puts the skill back:
+// - `attack=1` on the hit is a basic attack or a combo. It is named by the
+//   next skill of the source to end, within SWING_END_MS, that no press
+//   started.
+// - a `hit` row (v13: the client's BaseSkill.onHit) of the source on the
+//   same target, within SAME_INSTANT_MS, names the skill whose step landed
+//   it, a pressed skill's own steps among them.
+// - a `proj_hit` row of the source on the same target, within
+//   SAME_INSTANT_MS, comes just after its hit. It names the projectile's
+//   skill.
+// - a `step` row of the source on the same target, within SAME_INSTANT_MS,
+//   comes just before its hit. It names the skill whose step dealt it: a
+//   passive's damage step, a talent's.
+// - otherwise, a hit while a pressed skill is casting (from its `press` to
+//   its `skill_end`, plus CAST_TAIL_MS for what is in flight) is that skill's.
+// Each signal names one hit: a step or projectile row is used once.
+// What none of them names (a status's tick, a summon's hit) stays empty.
+// `row.by` says which signal named the hit. A capture whose hits carry their
+// skill passes through unchanged.
+const SAME_INSTANT_MS = 3;
+const CAST_TAIL_MS = 150;
+const SWING_END_MS = 600;
+const ATTRIBUTION_HORIZON_MS = SWING_END_MS + 100;
+// A press whose end the log never wrote (cut by a death, a log restart)
+// stops naming hits this long after it started.
+const MAX_CAST_MS = 8000;
+
+export function hitAttributor(onRow) {
+  const buf = [];               // rows not yet handed on, in file order
+  const recent = [];            // hit, step and proj_hit rows handed on in the last SAME_INSTANT_MS
+  const casts = new Map();      // source -> Map(skill -> { start, end })
+  const pressed = new Map();    // source -> Set(skill)
+  const counts = { attack: 0, hit: 0, proj: 0, step: 0, cast: 0, none: 0 };
+  const sameInstant = (q, r) => !q.used && q.source === r.source && q.target === r.target
+    && Math.abs(q.ts - r.ts) <= SAME_INSTANT_MS;
+  function place(r) {
+    if (parseExtra(r.extra).attack === '1') {
+      const before = pressed.get(r.source);
+      const end = buf.find((q) => q.event === 'skill_end' && q.target === r.source
+        && q.ts >= r.ts && q.ts - r.ts <= SWING_END_MS && !before?.has(q.skill)
+        && !buf.some((p) => p.event === 'press' && p.source === r.source && p.skill === q.skill && p.ts <= q.ts));
+      return ['attack', end?.skill ?? null];
+    }
+    const pool = [...recent, ...buf];
+    for (const [kind, by] of [['hit', 'hit'], ['proj_hit', 'proj'], ['step', 'step']]) {
+      const q = pool.find((x) => x.event === kind && sameInstant(x, r));
+      if (q) { q.used = true; return [by, q.skill]; }
+    }
+    let best = null;
+    for (const [skill, w] of casts.get(r.source) ?? []) {
+      if (w.start <= r.ts && r.ts <= Math.min(w.end, w.start + MAX_CAST_MS) + CAST_TAIL_MS && (!best || w.start > best.start)) best = { skill, start: w.start };
+    }
+    return best ? ['cast', best.skill] : [null, null];
+  }
+  function handOn(r) {
+    if (r.event === 'press' && r.ts != null) {
+      if (!casts.has(r.source)) { casts.set(r.source, new Map()); pressed.set(r.source, new Set()); }
+      casts.get(r.source).set(r.skill, { start: r.ts, end: Infinity });
+      pressed.get(r.source).add(r.skill);
+    } else if (r.event === 'skill_end') {
+      const w = casts.get(r.target)?.get(r.skill);
+      if (w) w.end = r.ts;
+    } else if (r.event === 'inflict' && r.skill === '' && r.ts != null) {
+      const [by, skill] = place(r);
+      if (by) { r.by = by; if (skill) r.skill = skill; counts[by]++; } else counts.none++;
+    }
+    if ((r.event === 'step' || r.event === 'proj_hit' || r.event === 'hit') && r.ts != null) recent.push(r);
+    while (recent.length && r.ts != null && r.ts - recent[0].ts > SAME_INSTANT_MS) recent.shift();
+    onRow(r);
+  }
+  return {
+    push(r) {
+      buf.push(r);
+      while (buf.length > 1 && r.ts != null && buf[0].ts != null && r.ts - buf[0].ts > ATTRIBUTION_HORIZON_MS) handOn(buf.shift());
+      while (buf.length > 1 && buf[0].ts == null) handOn(buf.shift());
+    },
+    end() { while (buf.length) handOn(buf.shift()); return counts; },
+  };
+}
+
 export async function streamCapture(path, onRow) {
   if (!existsSync(path)) throw new Error(`capture: no such file ${path}`);
   // A combat log (gzip, or JSON on its first line): see the block above.
@@ -471,6 +555,7 @@ export async function streamCapture(path, onRow) {
   let rows = 0;
   let malformed = 0;
   const sessionRows = [];
+  const attributor = hitAttributor(onRow);
 
   for await (const line of rl) {
     lineNo++;
@@ -506,10 +591,11 @@ export async function streamCapture(path, onRow) {
       extra: p[9],
     };
     if (row.event === 'session') sessionRows.push(parseSession(row));
-    onRow(row);
+    attributor.push(row);
   }
+  const attributed = attributor.end();
 
-  return { header, lines: lineNo, rows, malformed, sessionRows };
+  return { header, lines: lineNo, rows, malformed, sessionRows, attributed };
 }
 
 // A player handle carries no instance suffix; a creature's name does

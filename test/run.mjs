@@ -30310,6 +30310,56 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// On build 26954612 a hit's own row names no skill: the client's
+// DamageInfo.unserialize never reads it. The reader puts the skill back from
+// what the game sent at the same instant, and says which signal named it.
+group('capture: a hit that names no skill is named by what the game sent at the same instant');
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-attribution-'));
+  const path = join(dir, 'v13.csv');
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    '1000,inflict,Emsai,Dummy#1,,49,0,,,affinity=Physical;attack=1',
+    '1000,step,Emsai,Dummy#1,Mace_Ice_Passive,,,,,k=Damage;i=;g=',
+    '1000,inflict,Emsai,Dummy#1,,67,0,,,affinity=Physical;attack=0',
+    '1060,skill_end,,Emsai,Mace_Base_Attack,,,,,',
+    '2000,press,Emsai,?,Warrior_Rage_Strike,,,,,kind=Warrior_Rage_Strike',
+    '2300,hit,Emsai,Dummy#1,Warrior_Rage_Strike,,,,,n=1',
+    '2300,inflict,Emsai,Dummy#1,,361,0,,,affinity=Physical;attack=0',
+    '2350,inflict,Emsai,Dummy#1,,97,0,,,affinity=Physical;attack=0',
+    '2400,skill_end,,Emsai,Warrior_Rage_Strike,,,,,',
+    '3000,inflict,Emsay,Dummy#1,,133,0,,,affinity=Magic;attack=0',
+    '3000,proj_hit,Emsay,Dummy#1,Mage_Conduit_Projectile,,,,,step=0;n=1',
+    '9000,inflict,Emsai,Dummy#1,,69,0,,,affinity=Raw;attack=0',
+    '9500,inflict,Emsai,Dummy#1,Warrior_Charge,180,0,,,affinity=Physical',
+    '20000,press,Emsai,?,Warrior_Rage_Strike,,,,,kind=Warrior_Rage_Strike',
+    '29000,inflict,Emsai,Dummy#1,,23,0,,,affinity=Raw;attack=0',
+    '',
+  ].join('\n'));
+  const got = [];
+  const order = [];
+  const r = await streamCapture(path, (row) => {
+    order.push(row.line);
+    if (row.event === 'inflict') got.push(`${row.amount}:${row.skill}:${row.by ?? '-'}`);
+  });
+  ok('a swing is named by the next skill to end that no press started', got[0] === '49:Mace_Base_Attack:attack', got[0]);
+  ok('a passive\'s step names the hit on its target at its instant', got[1] === '67:Mace_Ice_Passive:step', got[1]);
+  ok('a hit row names a pressed skill\'s own hit', got[2] === '361:Warrior_Rage_Strike:hit', got[2]);
+  ok('...and is used once: a hit in the cast with no row of its own is the cast\'s, and says so',
+    got[3] === '97:Warrior_Rage_Strike:cast', got[3]);
+  ok('a projectile row just after its hit names it', got[4] === '133:Mage_Conduit_Projectile:proj', got[4]);
+  ok('a tick nothing names stays empty', got[5] === '69::-', got[5]);
+  ok('a hit whose row names its skill passes through as written', got[6] === '180:Warrior_Charge:-', got[6]);
+  ok('a press the log never ended stops naming hits once it has run 8 s', got[7] === '23::-', got[7]);
+  ok('every row reaches the caller, in the file\'s order',
+    order.length === 15 && order.every((n, i) => i === 0 || n > order[i - 1]), order.join(','));
+  ok('the reader counts what each signal named',
+    JSON.stringify(r.attributed) === JSON.stringify({ attack: 1, hit: 1, proj: 1, step: 1, cast: 1, none: 2 }),
+    JSON.stringify(r.attributed));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 // --- which log, and which build ---------------------------------------------
 // A log is evidence about the build it was recorded on, and only that one.
 // The probe's file is rotated when the game is patched, and from probe v10 on
