@@ -7029,15 +7029,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // and so is a closure, a gate or a spend it does not read (`said`).
           if (site.unread) {
             if (weaponTargets.length && !unmodelled.some((u) => u.id === hostId && u.roll === site.unread)) {
-              const when = site.on === 'spend' ? `on a ${site.atb ?? 'resource'} spend`
-                : site.on === 'attack-or-combo' ? 'on a swing or combo finisher' : site.on === 'combo' ? 'on a combo finisher' : 'on a swing';
+              const when = site.on === 'spend' ? ` on a ${site.atb ?? 'resource'} spend`
+                : site.on === 'attack-or-combo' ? ' on a swing or combo finisher' : site.on === 'combo' ? ' on a combo finisher' : ' on a swing';
               sayClause({
                 id: hostId, name: hostName, kind: 'conditional', roll: site.unread,
                 why: site.walk
                   // (A walk whose closure is not read is not said to reach
                   // every weapon skill: what it reaches is what is not read.)
-                  ? `${hostName} hands back cooldown through ${site.walk} ${when}, but ${site.said} - not priced`
-                  : `${hostName} gives back ${site.seconds}s of every weapon skill's cooldown at once ${when}, `
+                  ? `${hostName} hands back cooldown through ${site.walk}${when}, but ${site.said} - not priced`
+                  : `${hostName} gives back ${site.seconds}s of every weapon skill's cooldown at once${when}, `
                     + `but ${site.said ?? `behind a roll its script writes as ${site.unread}, which this reader cannot evaluate`} - not priced`,
               });
             }
@@ -9114,14 +9114,16 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * walk, and the owner's own `doAllSkills` with an `isWeaponSkill()` test
    * the same walk. The rune and rank tests in front of it are read as the
    * press's are (`lostBuildGates`, `gateHelpersOf`: a way out, an `else`, a
-   * function of the script's own). A site on one of the two hooks this does
-   * NOT read - a closure handing cooldown back any other way (rolling for
-   * each skill, a charge, every skill but this one), a walk of every skill
-   * and status, a guard or a roll it cannot answer, a spend it cannot share
-   * out by the point - is returned with `unread` and no chance (`said` the
-   * clause where it is not a roll, `walk` the call where its closure is not
-   * read): the fight names it and prices nothing for it. Unread, the bare
-   * `s ->` dropped Nimble Fingers without a word.
+   * function of the script's own), before anything is said of the walk: a
+   * site the build switches off is not returned, read or not. A site on one
+   * of the two hooks this does NOT read - a closure handing cooldown back any
+   * other way (rolling for each skill, a charge, every skill but this one), a
+   * walk of every skill and status, a guard or a roll it cannot answer, a
+   * spend it cannot share out by the point (another roll, the points added up
+   * from spend to spend, no roll at all) - is returned with `unread` and no
+   * chance (`said` the clause where it is not a roll, `walk` the call where
+   * its closure is not read): the fight names it and prices nothing for it.
+   * Unread, the bare `s ->` dropped Nimble Fingers without a word.
    */
   function allWeaponSkillCdOf(hostId, rank = 1, runes = null, talents = null) {
     const body = liveScript(skills.get(hostId)?.script ?? '');
@@ -9131,9 +9133,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const WALK = new RegExp(FOR_ALL_SKILLS.source, 'g');
     for (let m; (m = WALK.exec(body));) {
       const [, recv, which] = m;
-      const hook = hookAt(body, m.index);
       // (A walk of the class skills is a press's - `pressCooldownRead`.)
-      if (which === 'Class' || (hook !== 'onSkillProc' && hook !== 'onOwnerConsumeResource')) continue;
+      if (which === 'Class') continue;
       const callName = which ? 'forAllWeaponSkills' : 'doAllSkills';
       const open = m.index + m[0].length - 1, end = closeAt(body, open);
       const args = end < 0 ? '' : body.slice(open + 1, end);
@@ -9148,42 +9149,47 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (which ? (recv && recv !== 'this') || who !== 'owner' : recv !== 'owner') continue;
       const r = which ? closureCall(args.slice(cut + 1)) : closureCall(args, true);
       if (!which && r.of === 'class') continue;
+      // (A walk that hands no cooldown back - Shadow Blades' `s ->
+      // s.script.onShadowBladeThrown(..)` - is not this reader's.)
+      const handsBack = /\b(?:reset|reduce)Cooldown\s*\(/.test(args);
+      const hook = hookAt(body, m.index);
+      if (hook !== 'onSkillProc' && hook !== 'onOwnerConsumeResource') continue;
       const scope = enclosingBlock(body.slice(0, m.index));
       const upTo = hookUpTo(body, m.index);
       // THE EVENT: a swing or a finisher, or a spend of a resource.
-      let on = 'spend', atb = null, pv = null;
+      let on = 'spend', atb = null, pv = null, amountP = null;
       if (hook === 'onSkillProc') {
         const ev = eventsOf(scope);
         if (ev.has('weapon-skill') || !(ev.has('attack') || ev.has('combo'))) continue;
         on = ev.has('attack') && ev.has('combo') ? 'attack-or-combo' : ev.has('combo') ? 'combo' : 'attack';
       } else {
-        const [attrP, amountP] = fnParams(body, hook) ?? [];
+        let attrP;
+        [attrP, amountP] = fnParams(body, hook) ?? [];
         atb = (attrP ? new RegExp(`\\b${attrP}\\s*==\\s*Attribute\\.(\\w+)`).exec(scope)?.[1] : null) ?? null;
         pv = amountP
           ? new RegExp(`\\bvar\\s+(\\w+)\\s*=\\s*-\\s*1\\s*\\*\\s*${amountP}\\s*\\*\\s*vars\\.(\\w+)\\s*;`).exec(scope) : null;
-        if (rankVeto(scope, rank)) continue;
       }
+      // THE GATE, read as the press's is - before anything is said of the
+      // walk: one the build switches off hands nothing back, read or not. A
+      // rank test that does (`rankVeto`) does so whatever else is unread.
+      const lost = lostBuildGates(upTo, body);
+      const own = r.guard ? lostBuildGates(r.guard, body) : { extra: '', unread: null };
+      const hs = gateHelpersOf(scope, body), hg = r.guard ? gateHelpersOf(r.guard, body) : { text: '', unread: null };
+      const g = guardOf(hs.text + lost.extra + own.extra + (r.guard ? ' ' + hg.text : ''), { rank, runes, talents });
+      const unreadGate = lost.unread ?? own.unread ?? hs.unread ?? hg.unread ?? (g.unread ? `${g.unread}()` : null);
+      if (rankVeto(hs.text, rank) || (!unreadGate && !g.fires)) continue;
       // WHAT THE CLOSURE DOES to each weapon skill.
       const notRead = r.why
         ?? (!which && r.of !== 'weapon' ? 'its closure is handed every skill and status you hold' : null)
         ?? (r.call !== 'reduceCooldown' ? `its closure hands each skill back a charge (\`${r.call}\`), not seconds` : null)
         ?? (r.exceptSelf ? 'its closure leaves this skill out' : null);
-      // (A walk that hands no cooldown back - Shadow Blades' `s ->
-      // s.script.onShadowBladeThrown(..)` - is not this reader's.)
-      if (notRead && !/\b(?:reset|reduce)Cooldown\s*\(/.test(args)) continue;
+      if (notRead && !handsBack) continue;
       if (notRead) {
         out.push({ seconds: null, chance: null, perPoint: null, atb, on, unread: notRead, walk: callName, said: `it hands ${callName} a closure this reader does not take (${notRead})` });
         continue;
       }
       const seconds = r.secVar ? hv[r.secVar] : r.secLit;
       if (!(typeof seconds === 'number' && seconds > 0)) continue;
-      // THE GATE, read as the press's is.
-      const lost = lostBuildGates(upTo, body);
-      const own = r.guard ? lostBuildGates(r.guard, body) : { extra: '', unread: null };
-      const hs = gateHelpersOf(scope, body), hg = r.guard ? gateHelpersOf(r.guard, body) : { text: '', unread: null };
-      const g = guardOf(hs.text + lost.extra + own.extra + (r.guard ? ' ' + hg.text : ''), { rank, runes, talents });
-      const unreadGate = lost.unread ?? own.unread ?? hs.unread ?? hg.unread ?? (g.unread ? `${g.unread}()` : null);
-      if (!unreadGate && !g.fires) continue;
       if (unreadGate) {
         out.push({ seconds, chance: null, perPoint: null, atb, on, unread: unreadGate, said: `only while \`${unreadGate}\` holds, which this reader does not answer` });
         continue;
@@ -9199,10 +9205,21 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         continue;
       }
       if (!atb || !pv || !new RegExp(`checkProba\\s*\\(\\s*${pv[1]}\\s*\\)`).test(scope)) {
+        // (Said as what the script writes in place of the roll on each point
+        // spent: another roll; the points spent added up in a var of the
+        // script's own from spend to spend - Combat Focus' `accum` - and
+        // tested against a mark; or no test of the spend at all. A roll is
+        // said only where a roll is written.)
+        const rolls = /\bcheckProba\s*\(/.test(markHelperRolls(upTo, [...helperTestsOf(body)].filter(([, x]) => x.roll).map(([n]) => n)));
+        const kept = !atb || rolls || !amountP ? null : [...upTo.matchAll(new RegExp(`(?<![\\w.$])([A-Za-z_]\\w*)\\s*(?:[-+]?=)(?!=)[^;]*(?<![\\w.$])${amountP}(?!\\w)`, 'g'))]
+          .map((x) => x[1]).find((v) => !localsOf(fnTail(upTo)).has(v) && ifConds(upTo).some((c) => new RegExp(`(?<![\\w.$])${v}(?!\\w)`).test(c.cond)));
         out.push({
-          seconds, chance: null, perPoint: null, atb, on, unread: !atb ? 'a spend of any resource' : 'its roll on the spend',
+          seconds, chance: null, perPoint: null, atb, on,
+          unread: !atb ? 'a spend of any resource' : rolls ? 'its roll on the spend' : kept ? `the points spent it adds up in \`${kept}\`` : 'a spend with no roll on its points',
           said: !atb ? 'on a spend its script does not tie to one resource this reader tells'
-            : 'behind a roll on the spend this reader does not read as a share of the points spent',
+            : rolls ? 'behind a roll on the spend this reader does not read as a share of the points spent'
+              : kept ? `once the ${atb} spent, added up in \`${kept}\` from spend to spend, passes a mark its script tests - a count this reader does not keep`
+                : `on every spend whatever its size, where this reader prices a hand-back on a spend only as a roll at a share for each ${atb} point spent`,
         });
         continue;
       }

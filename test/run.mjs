@@ -15140,6 +15140,92 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// A walk this does not read was named before its gate was asked: behind a
+// rank or a talent the build lacks, the line said the talent hands back
+// cooldown, where for that build the script hands nothing back (the readable
+// walk behind the same test returned nothing, in silence). And a spend this
+// does not share out by the point was said to stand "behind a roll" whatever
+// the script wrote - Combat Focus counts the Rage spent and rolls nothing.
+group('a walk of every weapon skill is named only where the build lets it run, and a spend not shared out is said as the script writes it: Nimble Fingers, Combat Focus');
+if (on) try {
+  const NF = 'Mage_Talent_NimbleFingers', CF = 'Warrior_Talent_Combat_Focus', HELD = 'Mage_Talent_Chaincast', LACKED = 'Mage_Talent_HighVoltage';
+  const NF_WALK = 'forAllWeaponSkills(owner, (s) -> reduceCooldown(s.kind, vars.time));';
+  const CF_WALK = 'owner.doAllSkills(s -> if (s.isActiveSkill()) reduceCooldown(s.kind, vars.time));';
+  const ref = createEngine({ quiet: true });
+  ok('premise: the two talents the build holds and lacks are Mage talents of the data',
+    [HELD, LACKED].every((id) => ref.cdb.byId('skill').get(id)?.texts?.name), [HELD, LACKED].map((id) => ref.cdb.byId('skill').get(id)?.texts?.name));
+  ok('premise: Nimble Fingers and Combat Focus write their walks so', ref.cdb.byId('skill').get(NF).script.includes(NF_WALK) && ref.cdb.byId('skill').get(CF).script.includes(CF_WALK));
+  const respelled = (id, from, to) => {
+    const e = createEngine({ quiet: true });
+    const row = e.cdb.byId('skill').get(id);
+    const before = row.script;
+    row.script = typeof to === 'function' ? to(before) : before.replace(from, to);
+    ok(`(the fixture respelled ${id})`, row.script !== before);
+    return e;
+  };
+  const mage = (e) => {
+    const l = emptyLoadout(e.cat, 'Mage', 25);
+    l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Legendary', stars: 5 };
+    l.talents = { [HELD]: 1, [NF]: 2 };
+    e.plan.pruneSelection(l);
+    return l;
+  };
+  const nfSaid = (e) => (e.plan.resolve(mage(e), 3).unmodelled ?? []).filter((u) => u.id === NF).map((u) => u.why);
+  const mine = new Set([HELD, NF]);
+  const NOT_READ = 'forAllWeaponSkills(owner, (s) -> if (s.isActiveSkill()) reduceCooldown(s.kind, vars.time));';
+  for (const [what, test] of [['a rank this talent does not reach', 'rank >= 5'], ['a talent the build does not hold', `hasTalent(Talent.${LACKED})`]]) {
+    const e = respelled(NF, NF_WALK, `if (${test}) ${NOT_READ}`);
+    const got = [1, 2].map((r) => e.plan.allWeaponSkillCdOf(NF, r, new Set(), mine));
+    ok(`a walk not read behind ${what}: nothing returned at any point`, got.every((x) => !x.length), JSON.stringify(got));
+    ok(`...and the fight says nothing of it (${what})`, !nfSaid(e).length, JSON.stringify(nfSaid(e)));
+    const r = respelled(NF, NF_WALK, `if (${test}) ${NF_WALK}`);
+    ok(`...as the walk read behind the same test (${what})`, [1, 2].every((k) => !r.plan.allWeaponSkillCdOf(NF, k, new Set(), mine).length) && !nfSaid(r).length,
+      JSON.stringify([1, 2].map((k) => r.plan.allWeaponSkillCdOf(NF, k, new Set(), mine))));
+  }
+  {
+    const e = respelled(NF, NF_WALK, `if (hasTalent(Talent.${HELD})) ${NOT_READ}`);
+    const [s] = e.plan.allWeaponSkillCdOf(NF, 2, new Set(), mine);
+    ok('a walk not read behind a talent the build holds is named', s?.chance == null && /isActiveSkill/.test(s?.unread ?? ''), JSON.stringify(s));
+    ok('...and the fight names it', nfSaid(e).length === 1 && /isActiveSkill/.test(nfSaid(e)[0]), JSON.stringify(nfSaid(e)));
+  }
+  // Combat Focus: its own walk as installed, and the same Rage count handed
+  // to forAllWeaponSkills - no roll in either, so none is said.
+  const warrior = (e) => {
+    const l = emptyLoadout(e.cat, 'Warrior', 25);
+    l.gear.Slot_Weapon1 = { item: 'GS_Nova', rarity: 'Legendary', stars: 5 };
+    e.plan.pruneSelection(l);
+    l.talents = { [CF]: 1 };
+    return l;
+  };
+  const cfSaid = (e) => (e.plan.resolve(warrior(e), 3).unmodelled ?? []).filter((u) => u.id === CF).map((u) => u.why);
+  ok('premise: Combat Focus counts the Rage spent and rolls nothing', /accum\s*-=\s*amount/.test(ref.cdb.byId('skill').get(CF).script)
+    && !/checkProba/.test(ref.cdb.byId('skill').get(CF).script));
+  {
+    const said = cfSaid(ref);
+    ok('Combat Focus as installed: one line, naming the closure it does not take, and no roll', said.length === 1 && /isActiveSkill/.test(said[0])
+      && /doAllSkills/.test(said[0]) && !/\broll/.test(said[0]), JSON.stringify(said));
+  }
+  {
+    const e = respelled(CF, CF_WALK, NF_WALK);
+    const [s] = e.plan.allWeaponSkillCdOf(CF, 1);
+    const said = cfSaid(e);
+    ok('Combat Focus\' count handed to forAllWeaponSkills: not priced, said as the Rage it adds up, and no roll',
+      s?.chance == null && /`accum`/.test(s?.unread ?? '') && said.length === 1 && /`accum`/.test(said[0]) && /Rage/.test(said[0]) && !/\broll/.test(said[0]),
+      JSON.stringify({ s, said }));
+  }
+  {
+    const e = respelled(CF, null, (x) => x.replace(CF_WALK, NF_WALK).replace(/accum -= amount;\s*if \(accum >= vars\.var1\) \{\s*accum -= vars\.var1;/, '{'));
+    const [s] = e.plan.allWeaponSkillCdOf(CF, 1);
+    ok('...on every Rage spend with no count and no roll: not priced, and no roll is said', s?.chance == null && !/\broll on the spend\b|behind a roll/.test(s?.said ?? '')
+      && /every spend/.test(s?.said ?? ''), JSON.stringify(s));
+  }
+  {
+    const e = respelled(CF, CF_WALK, `if (checkProba(0.5)) ${NF_WALK}`);
+    const [s] = e.plan.allWeaponSkillCdOf(CF, 1);
+    ok('...behind a roll it writes: the roll is said', s?.chance == null && /roll/.test(s?.said ?? ''), JSON.stringify(s));
+  }
+} catch (e) { crashed(e); }
+
 // --- a press's rune test read whole -----------------------------------------------
 // The press and the conduit refund read the rune by guardOf over
 // enclosingBlock, which loses an `if` that closed before the call with its
