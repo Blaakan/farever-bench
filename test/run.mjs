@@ -27415,12 +27415,14 @@ if (on) try {
 // (`hitsAPress`). A step on any other event, or on ProjectileHit in a row
 // that throws nothing, plays as often as its event comes in a press, which
 // the row does not say and which may be never: it is listed in `unread`
-// whatever its canRepeat, and the count is NaN, not a guess.
+// whatever its canRepeat, and the count is NaN, not a guess. A status the
+// caller did not find (undefined or null) is laid by no step: matched as it
+// is, it would take every step that lays no status at all.
 function stacksAPress(steps, status, onName, hitsAPress, typeName = []) {
   const event = (st) => onName[st.on];
   const throws = (steps ?? []).some((st) => typeName[st.type] === 'Projectile');
   const inPress = (st) => event(st) === 'Hit' || (event(st) === 'ProjectileHit' && throws);
-  const laying = (steps ?? []).filter((st) => st.props?.status?.ref === status);
+  const laying = status == null ? [] : (steps ?? []).filter((st) => st.props?.status?.ref === status);
   const unread = laying.filter((st) => !inPress(st));
   // (Of canRepeat's three branches only the one for Hit and ProjectileHit is
   // left to count by: a step on any other event is in `unread`.)
@@ -27475,6 +27477,10 @@ if (on) try {
   // 49 of the rest refreshed it at the cap). A count filed once a hit doubled
   // n and shortened the ramp together, and a band built on it moved with it.
   const cascade = (ev.throughput.stackBuffs ?? []).find((s) => /getStatus\(Skill\.(\w+)\)/.exec(axe.script)?.[1] === s.status);
+  // (Asked of a status the fight does not count, `stacksAPress` finds no
+  // step, and the checks below fail without saying why: this one says it.)
+  ok('premise: the fight counts the status Cascade\'s Axe asks about', !!cascade,
+    `the script asks about ${/getStatus\(Skill\.(\w+)\)/.exec(axe.script)?.[1] ?? 'no status it names'}; the fight counts ${(ev.throughput.stackBuffs ?? []).map((s) => s.status).join(', ') || 'none'}`);
   const fin = ev.throughput.lines.filter((x) => x.kind === 'filler').find((x) => eng.plan.typeOf(x.id) === 'AttackCombo');
   const presses = ev.throughput.elapsed / fin.interval;
   const onName = eng.cdb.enumValues('skill@steps', 'on');
@@ -27536,6 +27542,24 @@ if (on) try {
     !!own && embers.steps.some((st) => typeName[st.type] === 'Projectile') && thrown.join() === '3,1', `${own}: ${thrown.join()}`);
   const bare = count(embers.steps.filter((st) => typeName[st.type] !== 'Projectile'), own);
   ok('...and in that row without its Projectile step, it is named and not counted', Number.isNaN(bare.perPress) && bare.unread.length === 1, String(bare.perPress));
+} catch (e) { crashed(e); }
+
+// `stacksAPress` asked of a status its caller did not find - the fight no
+// longer counts Cascade, or a rewritten script hides it from the caller's
+// regex. Matched as it is, undefined took every step of the finisher that
+// lays no status (its dash, its visuals, its two hits), and both Cascade
+// checks named those steps as laying Cascade.
+group('a status its caller did not find is laid by no step, not by every step that lays none');
+if (on) try {
+  const eng = createEngine({ quiet: true });
+  const onName = eng.cdb.enumValues('skill@steps', 'on'), typeName = eng.cdb.enumValues('skill@steps', 'type');
+  const fin = eng.cdb.byId('skill').get('DA_Water_Combo');
+  const bare = fin.steps.filter((st) => !st.props?.status?.ref);
+  ok('premise: the finisher has steps that lay no status', bare.length > 0, String(bare.length));
+  const asked = [undefined, null].map((status) => stacksAPress(fin.steps, status, onName, 3, typeName));
+  ok('none of them is taken, and nothing is named or counted',
+    asked.every((c) => !c.laying.length && !c.unread.length && c.perPress === 0),
+    asked.map((c) => `${c.laying.map((st) => typeName[st.type]).join('+') || 'none'}: ${c.perPress}`).join('; '));
 } catch (e) { crashed(e); }
 
 // A rider that rolls only while its owner's status stands at its cap
@@ -27680,6 +27704,8 @@ if (on) try {
   // since the row does not say how often a press fires that event) - as in
   // "a counter the build fills itself", never the fight's own count.)
   const cascade = (ev.throughput.stackBuffs ?? []).find((s) => /getStatus\(Skill\.(\w+)\)/.exec(own.script)?.[1] === s.status);
+  ok('premise: the fight counts the status Cascade\'s Axe asks about', !!cascade,
+    `the script asks about ${/getStatus\(Skill\.(\w+)\)/.exec(own.script)?.[1] ?? 'no status it names'}; the fight counts ${(ev.throughput.stackBuffs ?? []).map((s) => s.status).join(', ') || 'none'}`);
   const granter = [...skills.values()].find((s) => (s.props?.rankPassives ?? []).some((r) => (r.passives ?? []).some((p) => p.ref === own.id)));
   const onName = eng.cdb.enumValues('skill@steps', 'on');
   const { unread, perPress } = stacksAPress(granter?.steps, cascade?.status, onName, fin.hits / presses, eng.cdb.enumValues('skill@steps', 'type'));
