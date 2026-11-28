@@ -4200,6 +4200,141 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return null;
   }
 
+  /**
+   * A CAST THAT SPENDS WHAT YOUR OTHER HITS LEFT ON THE TARGET. Ice Lance
+   * (Winterwaker's Skill 1) is the row, and its whole onDamageEval is the
+   * reading (Staff_Magefrost_Skill1.onDamageEval@39992, build 26954612):
+   *
+   *   var stacks = getStatusCount(hit.target, Stacks);        // ops 0-3
+   *   var stacksConsumed = 0;                                 // op 4
+   *   if (hadProc) { stacksConsumed += round(vars.var2);      // ops 5-16
+   *                  stacks += round(vars.var2); }            // ops 17-27
+   *   while (stacksConsumed < vars.var1 && stacksConsumed < stacks)
+   *     { stacksConsumed += 1; consumeStatus(hit.target, Stacks, 1); }  // ops 28-49
+   *   hit.dmgMult += stacksConsumed * vars.damage;            // ops 50-63
+   *   if (rank >= 3 && stacksConsumed >= vars.var2) hit.critChance = 1;  // ops 64-81
+   *
+   * with `hadProc` written by its onProc (Staff_Magefrost_Skill1.onProc@39991: ops 0-11 `hadProc =
+   * hasStatus(owner, Proc)`, ops 12-24 remove it when it stood). The count
+   * is the target's stacks of one status that the caster laid
+   * (SkillScript.getStatusCount@38981 op 10 hands the owner to
+   * GameObject.getStatusCount@12653, which asks getStatus for that
+   * instigator's), up to var1 of them spent - and a register on the caster
+   * counts as var2 spent and spends none: at rank 2 and up var1 is 10
+   * (props.rankOverride) and var2 is 10, so the loop never runs. The add is
+   * the one additive dmgMult bracket; the literal crit chance of 1 crits on
+   * every roll (HitData.criticalRoll@48198 ops 9-13: critChance >= random).
+   * onProc is the use itself, before the cast's hits exist
+   * (Skill.tryConsumeCharge@16745 ops 122-124, once per use behind the
+   * triggeredCD latch of ops 0-7).
+   *
+   * Returns `{ spender, name, status, statusName, cap, most, per, critAt,
+   * critRank, register }` - `most` the stacks one hit spends at most, `per`
+   * the add each spent stack is worth, `critAt` the count that makes the hit
+   * a certain critical strike (null below `critRank`), `register` the status
+   * on the caster that stands for `counts` spent and the seconds it lasts -
+   * or null where the row is not written so. Read whole or not at all: any
+   * other statement in the hook, another test, another spend, is not this.
+   */
+  const targetSpendCache = new Map();
+  function targetStackSpendOf(spenderId, rank = 1, runes = null) {
+    const key = `${spenderId}@${rank}@${runes?.size ? [...runes].sort().join('+') : '-'}`;
+    if (targetSpendCache.has(key)) return targetSpendCache.get(key);
+    const read = (() => {
+      const row = skills.get(spenderId);
+      const body = liveScript(row?.script ?? '');
+      const head = /function\s+onDamageEval\s*\(\s*(\w+)\s*\)/.exec(body);
+      if (!head) return null;
+      const H = head[1];
+      const ev = hookBody(body, 'onDamageEval').replace(/\s+/g, '');
+      const m = new RegExp('^var(\\w+)=getStatusCount\\(' + H + '\\.target,(?:Skill\\.)?(\\w+)\\);'
+        + 'var(\\w+)=0;'
+        + '(?:if\\((\\w+)\\)\\{\\3\\+=(?:Math\\.)?round\\(vars\\.(\\w+)\\);\\1\\+=(?:Math\\.)?round\\(vars\\.\\5\\);\\})?'
+        + 'while\\(\\3<vars\\.(\\w+)&&\\3<\\1\\)\\{\\3(?:\\+=1|\\+\\+);consumeStatus\\(' + H + '\\.target,(?:Skill\\.)?\\2,1\\);\\}'
+        + H + '\\.dmgMult\\+=\\3\\*vars\\.(\\w+);'
+        + '(?:if\\(rank>=(\\d+)&&\\3>=vars\\.(\\w+)\\)\\{' + H + '\\.critChance=1;\\})?$').exec(ev);
+      if (!m) return null;
+      const alias = new Map();
+      SKILL_ALIAS.lastIndex = 0;
+      for (let am; (am = SKILL_ALIAS.exec(body));) alias.set(am[1], am[2]);
+      const status = alias.get(m[2]) ?? m[2];
+      if (!skills.get(status)?.props?.status) return null;
+      const v = varsOf(spenderId, rank, runes);
+      const most = v[m[6]], per = v[m[7]];
+      if (!(typeof most === 'number' && most > 0) || !(typeof per === 'number' && per > 0)) return null;
+      // The crit clause tests the same count var the register stands for,
+      // or it is another shape.
+      if (m[9] && m[4] && m[9] !== m[5]) return null;
+      const critRank = m[8] ? Number(m[8]) : null;
+      const critN = m[9] ? v[m[9]] : null;
+      // The register: its onProc sets the flag from the caster's status and
+      // takes the status off, and nothing else.
+      let register = null;
+      if (m[4]) {
+        const proc = hookBody(body, 'onProc').replace(/\s+/g, '');
+        const pm = new RegExp(`^${m[4]}=hasStatus\\(owner,(?:Skill\\.)?(\\w+)\\);if\\(${m[4]}\\)\\{removeStatus\\(owner,(?:Skill\\.)?\\1\\);\\}$`).exec(proc);
+        if (!pm) return null;
+        const reg = alias.get(pm[1]) ?? pm[1];
+        const counts = Math.round(v[m[5]]);
+        if (!skills.get(reg)?.props?.status || !(counts > 0)) return null;
+        const life = Number(skills.get(reg).duration);
+        register = { status: reg, name: skillNameOf(skills, reg) ?? reg, counts, life: life > 0 ? life : Infinity };
+      }
+      return {
+        spender: spenderId, name: skillNameOf(skills, spenderId) ?? spenderId,
+        status, statusName: skillNameOf(skills, status) ?? status,
+        // The status takes its instigator's rank (Status.get_rank) - the
+        // weapon's, whose passive lays it - and its cap with it.
+        cap: maxStacksOf(status, rank),
+        most, per,
+        critRank, critAt: critRank != null && rank >= critRank && typeof critN === 'number' ? critN : null,
+        register,
+      };
+    })();
+    targetSpendCache.set(key, read);
+    return read;
+  }
+
+  /**
+   * WHAT LAYS THAT STATUS ON THE TARGET, read off a row the build holds.
+   * Freezing Cold (Winterwaker's passive) is the row
+   * (Staff_Magefrost_Passive.onInflictDamage@39999):
+   *
+   *   if (dmg.isWeaponSkill && dmg.skillId != Skill.<spender>) {   // ops 0-9
+   *     addStatus(dmg.target, Skill.<Stacks>);                      // op 15
+   *     if (rank >= 3 && checkProba(vars.chance)) {                 // ops 16-30
+   *       addStatus(owner, Skill.<Register>);                       // op 44
+   *       resetCooldown(Skill.<spender>);                           // op 46
+   *     } }
+   *
+   * - one stack for every damage instance of a weapon skill
+   * (BaseSkill.isWeaponSkill@12085: skill types 7 and 8) but the spender's,
+   * on what it hit; and, from rank 3, the register on the caster on the same
+   * roll that hands the spender's cooldown back. The roll and the reset are
+   * the cooldown reader's (`cdMutations`); this says what the roll also puts
+   * up. Returns `{ host, except, registerRank, register }` or null.
+   */
+  function targetStackFeedOf(hostId, spend, rank = 1) {
+    const body = liveScript(skills.get(hostId)?.script ?? '');
+    const head = /function\s+onInflictDamage\s*\(\s*(\w+)\s*\)/.exec(body);
+    if (!head) return null;
+    const D = head[1];
+    const fn = hookBody(body, 'onInflictDamage').replace(/\s+/g, '');
+    const m = new RegExp('^if\\(' + D + '\\.isWeaponSkill&&' + D + '\\.skillId!=Skill\\.(\\w+)\\)\\{'
+      + 'addStatus\\(' + D + '\\.target,(?:Skill\\.)?(\\w+)\\);'
+      + '(?:if\\(rank>=(\\d+)&&checkProba\\(vars\\.\\w+\\)\\)\\{addStatus\\(owner,(?:Skill\\.)?(\\w+)\\);resetCooldown\\(Skill\\.(\\w+)\\);\\})?'
+      + '\\}$').exec(fn);
+    if (!m) return null;
+    const alias = new Map();
+    SKILL_ALIAS.lastIndex = 0;
+    for (let am; (am = SKILL_ALIAS.exec(body));) alias.set(am[1], am[2]);
+    const id = (x) => alias.get(x) ?? x;
+    if (id(m[2]) !== spend.status) return null;
+    const reg = m[4] && id(m[5]) === spend.spender && spend.register && id(m[4]) === spend.register.status
+      ? { minRank: Number(m[3]) } : null;
+    return { host: hostId, except: [id(m[1])], registerRank: reg?.minRank ?? null, register: !!reg && rank >= reg.minRank };
+  }
+
   // --- the rotation --------------------------------------------------------
   /**
    * Turn a loadout into the buckets the throughput model needs.
@@ -8519,10 +8654,20 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               return new RegExp('addStatus\\s*\\(\\s*owner\\s*,\\s*(?:' + names.join('|') + ')\\s*\\)')
                 .test(blockAround(body, site.index)) ? instantOf(targetId, st) : null;
             })();
+        // A guard that leaves ONE skill's hits out, `<dmg>.skillId !=
+        // Skill.X` in a plain conjunction, leaves that skill's events out of
+        // the roll. Freezing Cold is the row: `dmg.isWeaponSkill &&
+        // dmg.skillId != Skill.Staff_Magefrost_Skill1`
+        // (Staff_Magefrost_Passive.onInflictDamage@39999 ops 5-9 leave on the
+        // skill's kind), so Ice Lance's own hit never hands Ice Lance back -
+        // read as every weapon skill, each hit of Ice Lance rolled the reset of itself.
+        const except = /\|\|/.test(scope) ? []
+          : [...new Set([...scope.matchAll(/\b\w+\.skillId\s*!=\s*Skill\.(\w+)/g)].map((x) => x[1]))];
         cdMutations.push({
           host: hostId, target: targetId,
           on: subHit ? 'skill-hit' : ownHit ? 'host' : magicCrit ? 'magic-crit' : ev.has('combo') && ev.has('attack') ? 'attack-or-combo'
             : ev.has('combo') ? 'combo' : ev.has('attack') ? 'attack' : 'weapon-skill',
+          ...(except.length ? { except } : {}),
           // ...and how many times that event raises the hook (`hookCountOf`):
           // Chaos Bolts' onDamage once per bolt, four a finisher, where it was
           // rolled once per finisher. A magic crit carries its own count.
@@ -8562,6 +8707,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             + (critGated ? (subHit ? ' that critically strikes' : ' on a critical strike') : '')
             + (magicCrit ? ' when a Magic hit of yours critically strikes' : '')
             + (needsTargets ? ` when the cast hits ${needsTargets.op} ${needsTargets.n} enemies` : '')
+            + (except.length
+              ? (!ownHit && !subHit && !magicCrit && !ev.has('combo') && !ev.has('attack')
+                ? ' on the hits of your weapon skills other than ' : ' (not on the hits of ')
+                + except.map((x) => skillNameOf(skills, x) ?? x).join(', ')
+                + (!ownHit && !subHit && !magicCrit && !ev.has('combo') && !ev.has('attack') ? '' : ')')
+              : '')
             + rollSaid(chance, roll.floor)
             + (alt ? ` (${alt.seconds}s when the target does not carry ${alt.absentName})` : '')
             + (instant
@@ -8708,6 +8859,44 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // reason of its own keeps it.
     for (let i = unmodelled.length - 1; i >= 0; i--) {
       if (unmodelled[i].blanket && cdMutations.some((mu) => mu.host === unmodelled[i].id)) unmodelled.splice(i, 1);
+    }
+
+    // THE TARGET'S STACKS A PRESS SPENDS (`targetStackSpendOf`), what lays
+    // them (`targetStackFeedOf`) and the register that stands for a full
+    // spend. Ice Lance spends the Freezing Cold stacks your other weapon
+    // skills leave on the target, +20% each up to ten and a certain
+    // critical strike at ten (rank 3), and Freezing Cold's roll that hands
+    // Ice Lance back puts up Hand of Frost, which counts as ten spent. The
+    // fight keeps the count on the target (sim.mjs `tBank`): it was a
+    // clause named "not read", and Ice Lance was priced bare - 207 a hit
+    // where the 2026-11-28 capture logs 832 to 839 on 59 casts of 70.
+    let targetBank = null;
+    for (const a of active) {
+      if (a.recast || !activeIds.has(a.prof.id)) continue;
+      const sp = targetStackSpendOf(a.prof.id, rank, runes);
+      if (!sp) continue;
+      const feeds = [...seen].filter((id) => id !== sp.spender)
+        .map((id) => targetStackFeedOf(id, sp, rank)).filter(Boolean);
+      // The register rides the cooldown reader's roll - the reset of the
+      // spender in the feeder's own block - and nothing else puts it up.
+      let armedBy = null;
+      for (const f of feeds) {
+        if (!f.register) continue;
+        const mu = cdMutations.find((x) => x.host === f.host && x.target === sp.spender && x.kind === 'reset');
+        if (mu) { mu.arms = sp.register.status; armedBy ??= f.host; }
+      }
+      if (sp.register && feeds.some((f) => f.register) && !armedBy) {
+        sayClause({ id: sp.spender, name: sp.name, kind: 'rider not read',
+          why: `${sp.register.name}, which ${sp.name} reads as ${sp.register.counts} stacks spent, is put up on the roll that `
+            + `hands ${sp.name}'s cooldown back, and that roll is not read here - no cast of ${sp.name} is priced with it` });
+      }
+      targetBank = {
+        ...sp,
+        feeds: feeds.map((f) => ({ host: f.host, name: skillNameOf(skills, f.host) ?? f.host, except: f.except })),
+        except: [...new Set(feeds.flatMap((f) => f.except))],
+        armedBy,
+      };
+      break;
     }
 
     // A FOLLOW-UP THAT THROWS ONE PROJECTILE PER CHARGE IT HOLDS. Expulse's
@@ -9330,6 +9519,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       summons,
       chargeDump,
       stackMult,
+      // The target's stacks a press spends, and the register that stands
+      // for a full spend (Ice Lance) - see `targetStackSpendOf`.
+      targetBank,
       // A press's shots of its sub-skill (Void Fangs) - see `shots`.
       shots,
       // Abyssal Rise's Tide, its spheres and Expulse's charges - see where
@@ -14459,6 +14651,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // literal on a status's own step (Depth Shield's last pulse).
           if (OWN_STACK_MULT.test(body) && /getStatusCount\s*\(\s*owner\s*,/.test(rhs)) continue;
           if (/^\w+\s*\*\s*vars\.\w+$/.test(rhs) && /for\s*\(\s*\w+\s+in\s+\w+\.target\.statuses\s*\)/.test(body)) continue;
+          // ...the target's stacks a press spends, with its forced crit
+          // (`targetStackSpendOf`, which reads the whole hook: Ice Lance).
+          if (hook === 'onDamageEval' && (field === 'dmgMult' || field === 'critChance')
+            && targetStackSpendOf(skillId, rank, runes)) continue;
           // ...and the count of one status type on the target, on a
           // damage-over-time (`hitHooksOf`, its `per-typed` shape: Intent to
           // Kill's `dmgMult += vars.damage * <poisons on the target>`), which

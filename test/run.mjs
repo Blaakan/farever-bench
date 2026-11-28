@@ -49348,6 +49348,158 @@ if (on) await (async () => { try {
     banked(bunched) > 0 && banked(bunched) <= 2, String(banked(bunched)));
 } catch (e) { crashed(e); } })();
 
+// --- a cast that spends what your other hits left on the target -------------
+// Ice Lance (Winterwaker's Skill 1) adds vars.damage for each Freezing Cold
+// stack it takes off its target, up to var1, and crits for certain at var2
+// from rank 3; Hand of Frost, which Freezing Cold's roll puts up with the
+// reset of Ice Lance, counts as var2 taken and takes none. Both clauses were
+// named "not read" and Ice Lance was priced bare: 207 a hit against 774 on
+// the 70 hits of Emsay's 2026-11-28 window, 838 on most of them.
+group('Ice Lance spends the Freezing Cold stacks on its target, and Hand of Frost counts as ten of them');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const sk = cdb.byId('skill');
+  const lance = sk.get('Staff_Magefrost_Skill1'), stack = sk.get('Staff_Magefrost_Passive_Stack');
+  const proc = sk.get('Staff_Magefrost_Passive_Proc'), passive = sk.get('Staff_Magefrost_Passive');
+  // The rows still spell what the readers read, whole.
+  ok('Ice Lance still adds a count of the target\'s stacks and crits at var2',
+    /hit\.dmgMult \+= stacksConsumed \* vars\.damage/.test(lance.script) && /stacksConsumed >= vars\.var2\) \{\s*hit\.critChance = 1;/.test(lance.script)
+      && /hadProc = hasStatus\(owner, Proc\)/.test(lance.script), lance.script.slice(0, 160));
+  ok('...and Freezing Cold still lays them on every weapon skill but Ice Lance, and rolls the register with the reset',
+    /dmg\.isWeaponSkill && dmg\.skillId != Skill\.Staff_Magefrost_Skill1/.test(passive.script)
+      && /addStatus\(owner, Skill\.Staff_Magefrost_Passive_Proc\);\s*resetCooldown\(Skill\.Staff_Magefrost_Skill1\)/.test(passive.script), passive.script.slice(0, 160));
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Staff_Magefrost', rarity: 'Rare', stars: 0 };
+  eng.plan.pruneSelection(l);
+  const target = eng.combat.foe('Dummy', 35);
+  const ev3 = eng.evaluate(l, { target, rank: 3 });
+  const tb = ev3.rotation.targetBank;
+  ok('the spend is read', tb?.spender === 'Staff_Magefrost_Skill1' && tb.status === 'Staff_Magefrost_Passive_Stack', JSON.stringify(tb ?? null));
+  // The rank's numbers, off the rows: var1 through its rankOverride, the
+  // status's cap through its own.
+  const var1At = (rank) => (lance.props.rankOverride ?? []).filter((o) => (o.minRank ?? 0) <= rank && o.vars?.var1 != null)
+    .reduce((v, o) => o.vars.var1, lance.vars.var1);
+  const capAt = (rank) => (stack.props.rankOverride ?? []).filter((o) => (o.minRank ?? 0) <= rank && o.props?.maxStacks != null)
+    .reduce((v, o) => o.props.maxStacks, stack.props.status.maxStacks);
+  near('...up to var1 at the rank (its rankOverride)', tb.most, var1At(3), 1e-12);
+  near('...each worth vars.damage', tb.per, lance.vars.damage, 1e-12);
+  near('...a certain crit at var2, from rank 3', tb.critAt, lance.vars.var2, 1e-12);
+  ok('...on stacks capped where the status caps them at the rank', tb.cap === capAt(3) && capAt(3) > stack.props.status.maxStacks, `${tb.cap} / ${capAt(3)}`);
+  ok('Hand of Frost counts as var2 spent, for its row\'s own life',
+    tb.register?.status === proc.id && tb.register.counts === Math.round(lance.vars.var2) && tb.register.life === proc.duration, JSON.stringify(tb.register));
+  ok('Freezing Cold is what lays them, and it leaves Ice Lance out',
+    tb.feeds.length === 1 && tb.feeds[0].host === passive.id && tb.except.join() === lance.id, JSON.stringify(tb.feeds));
+  const mu = ev3.rotation.cdMutations.find((m) => m.host === passive.id && m.target === lance.id);
+  ok('the roll that hands Ice Lance back puts Hand of Frost up, and Ice Lance\'s own hits do not roll it',
+    mu?.kind === 'reset' && mu.arms === proc.id && mu.except?.join() === lance.id, JSON.stringify(mu ?? null));
+  ok('...and the reset says whose hits it rides', /other than Ice Lance/.test(mu?.why ?? ''), mu?.why);
+  ok('neither of Ice Lance\'s clauses is named as not read', !(ev3.rotation.unmodelled ?? []).some((u) => u.id === lance.id),
+    JSON.stringify((ev3.rotation.unmodelled ?? []).filter((u) => u.id === lance.id)));
+  // In the fight: casts with the register, the rest on the target's stacks,
+  // and the line says both.
+  const line = ev3.throughput.lines.find((x) => x.id === lance.id);
+  const m = /([0-9.]+) of its ([0-9.]+) casts found Hand of Frost up/.exec(line?.why ?? '');
+  ok('the line says how many casts found Hand of Frost', !!m && Number(m[1]) > 0 && Number(m[1]) <= Number(m[2]), line?.why);
+  ok('...and how many were certain critical strikes', /reached 10 and were certain critical strikes/.test(line?.why ?? ''), line?.why);
+  // A rank-1 Winterwaker: five stacks at most, no crit, no Hand of Frost.
+  const ev1 = eng.evaluate(l, { target, rank: 1 });
+  const tb1 = ev1.rotation.targetBank;
+  ok('at rank 1 the spend is var1\'s own, with no certain crit, on the status\'s own cap',
+    tb1?.most === lance.vars.var1 && tb1.critAt === null && tb1.cap === stack.props.status.maxStacks, JSON.stringify(tb1 ?? null));
+  ok('...and nothing puts Hand of Frost up', !ev1.rotation.cdMutations.some((x) => x.arms) && !/Hand of Frost/.test(ev1.throughput.lines.find((x) => x.id === lance.id)?.why ?? ''),
+    ev1.throughput.lines.find((x) => x.id === lance.id)?.why);
+  // Its line at rank 3 is the bare hit times what the stacks add: more per
+  // cast than rank 1's, and more of its hits critical than the sheet's chance.
+  const line1 = ev1.throughput.lines.find((x) => x.id === lance.id);
+  ok('rank 3 prices Ice Lance above rank 1, with more of its hits critical',
+    line.perCast.damage > line1.perCast.damage && line.split.cHits / line.hits > line1.split.cHits / line1.hits,
+    `${line.perCast.damage.toFixed(1)} against ${line1.perCast.damage.toFixed(1)}; ${(line.split.cHits / line.hits).toFixed(3)} against ${(line1.split.cHits / line1.hits).toFixed(3)} critical`);
+  // From the arsenal, without its passive, nothing lays a stack: the line
+  // says so and Ice Lance is its bare hit.
+  const a = emptyLoadout(eng.cat, 'Mage', 35);
+  a.gear.Slot_Weapon1 = { item: 'Staff_Censer', rarity: 'Rare', stars: 0 };
+  a.gear.Slot_Weapon2 = { item: 'Staff_Magefrost', rarity: 'Rare', stars: 0 };
+  a.skills = { Slot_Weapon2: [lance.id] };
+  eng.plan.pruneSelection(a);
+  const evA = eng.evaluate(a, { target, rank: 3 });
+  const la = evA.throughput.lines.find((x) => x.id === lance.id);
+  ok('(the arsenal holds Ice Lance without its passive)', a.skills.Slot_Weapon2.join() === lance.id && !!la, JSON.stringify(a.skills.Slot_Weapon2));
+  ok('without Freezing Cold no stack is laid, no cast spends one, and the line says so',
+    evA.rotation.targetBank?.feeds.length === 0 && /nothing in this build lays Freezing Cold/.test(la?.why ?? '')
+      && !/spent [1-9]/.test(la?.why ?? '') && la.split.cHits / la.hits < 0.5, la?.why);
+} catch (e) { crashed(e); } })();
+
+// The mechanics on a schedule this test controls: a stack for each damage
+// instance of a weapon skill the feeder does not leave out, kept to the cap
+// and until a spend; a spend takes up to `most` for `per` each and crits at
+// `critAt`; the register counts as `counts`, takes none, and is gone after
+// its life or its one spend.
+group('the target\'s stacks: laid by weapon-skill hits but the spender\'s, capped, kept until spent; the register stands for a full spend');
+if (on) await (async () => { try {
+  const P = (id, type, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type, costs: [] });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const bank = {
+    spender: 'Spend', name: 'Spend', status: 'S', statusName: 'S', cap: 15, most: 10, per: 0.2, critRank: 3, critAt: 10,
+    register: { status: 'R', name: 'R', counts: 10, life: 6 }, feeds: [{ host: 'Pas', name: 'Pas', except: ['Spend'] }], except: ['Spend'],
+  };
+  // A swing a second moves the clock between the presses, and lays nothing:
+  // it is not a weapon skill.
+  const hitsOf = { Spend: 1, Feed: 3, Class: 5, Swing: 1 };
+  // `plan` is the order: [t, id] presses, each at its time or as soon after as it is ready.
+  const play = (plan, { arms = false } = {}) => {
+    const spends = [];
+    let started = false;   // (the prices asked before the fight's first pick are not presses)
+    const r = simulate({
+      rotation: {
+        active: [entry(P('Spend', 'WeaponSkill', 0.5)), entry(P('Feed', 'WeaponSkill', 0.5)), entry(P('Class', 'ClassSkill', 0.5))],
+        filler: [{ prof: { ...P('Swing', 'Attack', 0), occupancy: 1, isFiller: true }, applies: { self: [], target: [] } }],
+        triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+        targetBank: bank,
+        cdMutations: arms ? [{ host: 'Feed', target: 'Spend', on: 'host', per: 'cast', supply: null, chance: 1, critGated: false, kind: 'reset',
+          seconds: 0, alt: null, via: null, instant: null, arms: 'R', why: '' }] : [],
+      },
+      cast: (p, st, xr) => {
+        const b = typeof xr === 'number' ? xr : (xr?.bank ?? 0);
+        if (started && p.id === 'Spend') spends.push({ bank: +b.toFixed(6), crit: xr?.crit === true });
+        return { damage: 1, heal: 0, shield: 0, hits: hitsOf[p.id] };
+      },
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 40,
+      policy: ({ ready, actives, t }) => {
+        started = true;
+        const next = plan.find((x) => !x.done && x.t <= t + 1e-9);
+        if (!next) return -1;
+        const i = ready.find((k) => actives[k].prof.id === next.id);
+        if (i == null) return -1;
+        next.done = true;
+        return i;
+      },
+    });
+    return { r, spends };
+  };
+  const at = (list) => list.map(([t, id]) => ({ t, id }));
+  // Two Feeds (six stacks) then a spend; a Class press between lays none.
+  const a = play(at([[0, 'Feed'], [1, 'Feed'], [2, 'Class'], [3, 'Spend']]));
+  near('a spend takes what the weapon-skill hits laid, and no class skill\'s', a.spends[0]?.bank, 6 * 0.2, 1e-9);
+  ok('...short of the count, no certain crit', a.spends[0]?.crit === false, JSON.stringify(a.spends));
+  // Six Feeds lay eighteen, fifteen kept at the cap; a spend takes ten and
+  // crits; the next takes the five left, and the spender's own hit lays
+  // nothing back.
+  const b = play(at([[0, 'Feed'], [1, 'Feed'], [2, 'Feed'], [3, 'Feed'], [4, 'Feed'], [5, 'Feed'], [6, 'Spend'], [8, 'Spend'], [10, 'Spend']]));
+  ok('to the cap, ten taken and a certain crit; then the five left; then none',
+    b.spends.length === 3 && b.spends[0].bank === 2 && b.spends[0].crit && b.spends[1].bank === 1 && !b.spends[1].crit && b.spends[2].bank === 0,
+    JSON.stringify(b.spends));
+  // Stacks do not run out: a spend thirty seconds on finds them all.
+  const c = play(at([[0, 'Feed'], [30, 'Spend']]));
+  near('...and they stand until a spend takes them', c.spends[0]?.bank, 3 * 0.2, 1e-9);
+  // The register: up on the Feed's roll, counted as ten, taking none.
+  const d = play(at([[0, 'Feed'], [1, 'Spend'], [2, 'Spend']]), { arms: true });
+  ok('the register counts as ten spent and crits, and leaves the stacks standing for the next',
+    d.spends.length === 2 && d.spends[0].bank === 2 && d.spends[0].crit && d.spends[1].bank === +(3 * 0.2).toFixed(6) && !d.spends[1].crit,
+    JSON.stringify(d.spends));
+  const e = play(at([[0, 'Feed'], [7, 'Spend']]), { arms: true });
+  ok('...and is gone after its life', e.spends[0]?.bank === +(3 * 0.2).toFixed(6) && !e.spends[0].crit, JSON.stringify(e.spends));
+} catch (e) { crashed(e); } })();
+
 // --- a script is not its defensive half --------------------------------------
 // "It fires when you block or when you are hit, and the simulated foe never
 // attacks" was decided by asking whether a DEFENSIVE hook appears in the script

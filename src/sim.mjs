@@ -2755,6 +2755,44 @@ function runFight(spec) {
     // when the gap since the last application exceeds the status's duration.
     const bankAt = (at) => (!stackMult || at - stackMult.last > stackMult.window
       ? 0 : Math.min(stackMult.cap, stackMult.value));
+    // --- THE TARGET'S STACKS A PRESS SPENDS (`targetBank`, skills.mjs
+    // targetStackSpendOf): Freezing Cold on the target, one for each damage
+    // instance of a weapon skill but Ice Lance's (Freezing Cold's
+    // onInflictDamage), up to its cap and with no duration of its own - the
+    // 2026-11-28 capture's stacks stand until a spend takes them (its one
+    // status_off that no spend explains is at the window's end, all fifteen
+    // at once). Each lands at its hit (a
+    // Frozen Orb's seven over six seconds), and a spend first takes in what
+    // landed by its own hit. Ice Lance spends up to `most` for +`per` each in
+    // its own dmgMult bracket, and crits for certain at `critAt` - unless
+    // Hand of Frost stands at the press: its onProc takes the register off
+    // and counts `counts` spent, which spends none of the target's.
+    // The register is put up by the roll that hands Ice Lance back
+    // (`mu.arms`), its life from there; the reset and it are one roll.
+    const tBank = rotation.targetBank
+      ? {
+        ...rotation.targetBank, value: 0, pending: [], procUntil: -Infinity, except: new Set(rotation.targetBank.except ?? []),
+        // (Only a row the build holds lays a stack: no feeder, no stacks.)
+        fed: (rotation.targetBank.feeds ?? []).length > 0,
+        presses: 0, spent: 0, withProc: 0, forced: 0, armed: 0, laid: 0, capped: 0,
+      }
+      : null;
+    // What stands on the target at `at`: the stacks landed by then, each
+    // capped as it lands.
+    const tBankAt = (at) => {
+      if (!tBank) return 0;
+      if (tBank.pending.length) {
+        tBank.pending.sort((x, y) => x.at - y.at);
+        while (tBank.pending.length && tBank.pending[0].at <= at + 1e-9) {
+          const p = tBank.pending.shift();
+          const room = Math.max(0, tBank.cap - tBank.value);
+          tBank.value += Math.min(room, p.n);
+          tBank.laid += p.n;
+          tBank.capped += Math.max(0, p.n - room);
+        }
+      }
+      return tBank.value;
+    };
     // The next-weapon-skill register: armed by the finisher, by a named cast
     // or by any cast that applies a named status, and spent by the next
     // weapon-skill press. HOW it is spent is the register's own hook:
@@ -5057,6 +5095,15 @@ function runFight(spec) {
       // roll per cast: the guard is `skillId == Skill.X && isFirstHit`.
       if (wasCast && !ev.subUse && ev.landed !== false) put(onCastOf.get(skillId) ?? [], at, 1, ev.spent ?? null);
       if (weaponSkill) put(onWeaponSkill, at, hits);
+      // Freezing Cold's stack on the target (`tBank`): one a damage instance
+      // of a weapon skill the feeder does not leave out, landed at its hit -
+      // the press hands its hits' times (`hitAt`), a use without them lands
+      // them at the event.
+      if (tBank?.fed && weaponSkill && ev.landed !== false && !tBank.except.has(skillId) && (ev.hits ?? 0) > 0) {
+        const n = Math.round(ev.hits);
+        if (Array.isArray(ev.hitAt) && ev.hitAt.length === n) for (const x of ev.hitAt) tBank.pending.push({ at: x, n: 1 });
+        else tBank.pending.push({ at, n });
+      }
       // A stack the fight counts (`selfStacks`), on the event its hook names
       // and as many times as the event raises that hook (`sb.per`): Raclette
       // Pan on each damage instance of a swing or a finisher, Devote on each
@@ -5208,6 +5255,9 @@ function runFight(spec) {
         // ('spend' is a pool's event, raised where the pool is paid -
         // `spendCooldowns` - and not by a cast; 'conduit' is a conduit
         // trigger's, raised in `fireConduits`.)
+        // A skill the guard leaves out (`except`: Freezing Cold's
+        // `dmg.skillId != Skill.Staff_Magefrost_Skill1`) raises nothing here.
+        if (mu.except && mu.except.includes(skillId)) continue;
         const hit = mu.on === 'spend' || mu.on === 'conduit' ? false
           : mu.on === 'host' ? (skillId === mu.host)
             : mu.on === 'skill-hit' ? ((wasCast || ev.subUse === true) && skillId === mu.of && (ev.hits ?? 1) > 0)
@@ -5265,6 +5315,12 @@ function runFight(spec) {
         // applied whether or not there was a cooldown to hand back, and it
         // waits its own duration for the cast it speeds up.
         if (mu.instant) mu.instantUntil = at + mu.instant.window;
+        // ...and the register the same roll puts up (`arms`: Hand of Frost),
+        // re-applied for its whole life whether or not a cooldown was given.
+        if (mu.arms && tBank?.register && mu.arms === tBank.register.status) {
+          tBank.procUntil = at + tBank.register.life;
+          tBank.armed++;
+        }
         const stT = state[mu.targetIdx];
         const aT = actives[mu.targetIdx];
         if (stT.charges >= aT.maxCharges) continue;   // nothing to give back
@@ -5913,6 +5969,24 @@ function runFight(spec) {
           stackMult.presses++;
           bank = stackMult.per * k;
         }
+        // ...and the target's stacks (`tBank`): the register read and taken
+        // off at the press (onProc), the stacks counted at the hit.
+        let tBankCrit = false;
+        if (tBank && a.prof.id === tBank.spender) {
+          const had = tBank.register != null && t <= tBank.procUntil;
+          if (had) tBank.procUntil = -Infinity;
+          const counts = had ? tBank.register.counts : 0;
+          let k = counts;
+          const stand = tBankAt(t + execOffset) + counts;
+          while (k < tBank.most && k < stand) k++;
+          tBank.value -= k - counts;
+          tBank.presses++;
+          tBank.spent += k - counts;
+          if (had) tBank.withProc++;
+          bank += tBank.per * k;
+          tBankCrit = tBank.critAt != null && k >= tBank.critAt;
+          if (tBankCrit) tBank.forced++;
+        }
         // ...and so is an armed next-weapon-skill register. One arm buys one
         // press: the status stops itself in the same hook that spends it.
         // One written on a HIT (level 'hit', onInflictDamageEval) waits for a
@@ -5937,7 +6011,7 @@ function runFight(spec) {
         // ...and the object bank's throws' stacks, spent by a weapon skill's use.
         const stageAdd = bk && weaponSkillIds.has(a.prof.id) ? bkStage(t) : 0;
         const ctxAdd = wsSpent.reduce((sum, w) => sum + (w.r.level === 'ctx' ? w.r.amount : 0), 0) + instantAdd + poolAdd + rampAdd + stageAdd;
-        const ctxCrit = wsSpent.some((w) => w.r.level === 'ctx' && w.r.forcedCrit === true);
+        const ctxCrit = wsSpent.some((w) => w.r.level === 'ctx' && w.r.forcedCrit === true) || tBankCrit;
         const tyA = typedRiders(a.prof, t);
         // What the cast's own Hit-step statuses put on the target is there
         // for the hit that lays them (`withHit`, skills.mjs statusesOf): the
@@ -6291,6 +6365,11 @@ function runFight(spec) {
           signature: a.prof.type === 'SignatureSkill',
           hits: out.hits ?? 1,
           landings: out.landings ?? null,
+          // When each of its hits lands, where the profile schedules one a
+          // hit (`tBank`'s stacks land there; an instant cast's are brought
+          // forward with its exec).
+          hitAt: tBank && (a.prof.hitTimes ?? []).length
+            ? a.prof.hitTimes.map((h) => t + h.at - (isInstant ? a.execOffset - execOffset : 0)) : null,
           // Did the cast land a hit of ITS OWN on the enemy? A press whose
           // payload is a status it applies (the status is then the hitting
           // skill, and has no skill type) lands none.
@@ -7019,6 +7098,12 @@ function runFight(spec) {
           per: stackMult.per, cap: stackMult.cap, window: stackMult.window,
           statusName: stackMult.statusName }
         : null,
+      // ...and what the target's stacks were worth to the press that spends
+      // them (`tBank`).
+      targetBank: tBank
+        ? { spender: tBank.spender, presses: tBank.presses, spent: tBank.spent, withProc: tBank.withProc, forced: tBank.forced,
+          armed: tBank.armed, laid: tBank.laid, capped: tBank.capped }
+        : null,
       // ...and what the sphere bank held at each step, for the recast's line.
       sphereBank: sphereSt
         ? { rises: sphereSt.rises, spawned: sphereSt.spawned, gathers: sphereSt.gathers, gathered: sphereSt.gathered,
@@ -7280,6 +7365,11 @@ function runFight(spec) {
       const e = acc.stackMult ?? { ...last.stackMult, spent: 0, presses: 0 };
       e.spent += last.stackMult.spent; e.presses += last.stackMult.presses;
       acc.stackMult = e;
+    }
+    if (last.targetBank) {
+      const e = acc.targetBank ?? Object.fromEntries(Object.entries(last.targetBank).map(([k, v]) => [k, typeof v === 'number' ? 0 : v]));
+      for (const [k, v] of Object.entries(last.targetBank)) if (typeof v === 'number') e[k] += v;
+      acc.targetBank = e;
     }
     if (last.sphereBank) {
       const e = acc.sphereBank ?? { rises: 0, spawned: 0, gathers: 0, gathered: 0, recasts: 0, thrown: 0, comboSpheres: 0, landSpheres: 0 };
@@ -7634,6 +7724,31 @@ function runFight(spec) {
               + `on the first target it hits. Every OTHER active press and every use of a weapon sub-skill banks one, to a cap of `
               + `${acc.stackMult.cap}, and the whole bank is lost if ${acc.stackMult.window}s pass `
               + 'between presses',
+          };
+        })()
+        : {}),
+      // ...and one that spends the TARGET's stacks says what they and its
+      // register made of it (`tBank`).
+      ...(acc.targetBank && rotation.targetBank?.spender === a.prof.id && acc.targetBank.presses > 0
+        ? (() => {
+          const tb = rotation.targetBank, e = acc.targetBank;
+          const n = (x) => +(x / rolls).toFixed(1);
+          const bare = e.presses - e.withProc;
+          const feeds = (tb.feeds ?? []).map((f) => f.name);
+          if (!feeds.length) return { why: `nothing in this build lays ${tb.statusName} on the target, so each cast is its bare hit` };
+          return {
+            why: [
+              tb.register && e.withProc > 0
+                ? `${n(e.withProc)} of its ${n(e.presses)} casts found ${tb.register.name} up (put up on the roll that hands it back, `
+                  + `${tb.register.life}s), which counts as ${tb.register.counts} stacks of ${tb.statusName} spent and spends none` : null,
+              bare > 0
+                ? `${tb.register && e.withProc > 0 ? 'the other' : 'its'} ${n(bare)} spent ${(e.spent / bare).toFixed(1)} of the target's ${tb.statusName} stacks on average, `
+                  + `up to ${tb.most}` : null,
+              `+${Math.round(tb.per * 100)}% each in its own bracket`
+                + (tb.critAt != null ? `; ${n(e.forced)} reached ${tb.critAt} and were certain critical strikes` : ''),
+              `${feeds.join(' and ')} lays a stack on the target for every damage instance of your weapon skills but ${tb.name}'s, `
+                + `to a cap of ${tb.cap}, and nothing takes them off but a spend`,
+            ].filter(Boolean).join('; '),
           };
         })()
         : {}),
