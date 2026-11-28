@@ -61,7 +61,7 @@ import {
   compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
   sideShare, swingFactors, sayMissing, pointsSpent,
 } from '../src/verify.mjs';
-import { readDump, toLoadout, listCharacters, fromSnapshot } from '../src/inventory.mjs';
+import { readDump, toLoadout, listCharacters, fromSnapshot, classFromSnapshot } from '../src/inventory.mjs';
 import { skillNameOf } from '../src/skills.mjs';
 import { requireGame, requireBoot } from '../src/lib/game.mjs';
 import { readHlb } from '../src/lib/hl.mjs';
@@ -6157,13 +6157,22 @@ const commands = {
       // a --build file (loadBuild).
       built = builtFromSheet(imported.imported, loadBuild(args, engine, wantLevel, imported));
     } else if (snap) {
-      // The snapshot has no runes, so the class still comes from the dump when
-      // there is one - same character, and the class does not change.
+      // The class is named by what the snapshot itself holds: the trees its
+      // talents are nodes of and the class skills its slotted runes belong
+      // to (`classFromSnapshot`). Where they name none, it comes from the
+      // dump's rune list when there is one - same character, and the class
+      // does not change.
       let unit = wantClass;
-      if (!unit) {
+      const snapClass = unit ? null : classFromSnapshot(engine.cat, engine.talents, snap);
+      unit ??= snapClass?.unit ?? null;
+      if (!unit && !(snapClass?.named.length > 1)) {
         try { unit = toLoadout(engine.cat, readDump(game, character)).unit; } catch { unit = null; }
       }
-      if (!unit) die(`${character} has a capture snapshot but no rune list to name the class - pass --class.`);
+      if (!unit) {
+        die(snapClass?.named.length > 1
+          ? `${character}'s capture snapshot holds talents or runes of more than one class (${snapClass.named.join(', ')}) - pass --class.`
+          : `${character} has a capture snapshot whose talents and runes name no class, and no rune list to name it - pass --class.`);
+      }
       built = fromSnapshot(engine.cat, snap, { level: wantLevel, unit });
       // Runes: a v5 snapshot carries the SLOTTED set (per-skill masteries,
       // what hasMastery answers) and stands alone. Only when the capture

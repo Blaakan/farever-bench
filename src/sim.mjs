@@ -1677,6 +1677,14 @@ function runFight(spec) {
       // The last press on which another rider's fire (re)applied the status
       // this one is played from - see the per-event loop.
       reappliedAt: -Infinity,
+      // A CHAIN A SWING'S HIT SETS OFF (skills.mjs `swingChainOf`: Luminescent
+      // Cleave): `out` is its hit per unit of the hit that set it off, and
+      // each swing pays it `share` of what that swing dealt, on a finisher's
+      // hits (`combo`) and at the chance node's roll on a base attack's
+      // (`attack`), while the state `while` stands. Its mean per play is the
+      // fight's own, not `out`'s.
+      chain: tr.rule.chain ?? null,
+      ...(tr.rule.chain ? { meanPerCast: true } : {}),
       fires: 0, damage: 0, heal: 0, shield: 0,
     });
   }
@@ -5560,7 +5568,17 @@ function runFight(spec) {
         // A hook raised per HIT counts the swing's hits, which are fewer
         // than its damage instances when one step carries two effects.
         if (g.perLanding && ev.landings != null) swingHits = Math.min(swingHits, Math.max(1, ev.landings));
-        const share = (rand ? (rand() < g.chance ? 1 : 0) : g.chance) * (g.perHit ? swingHits : 1) * thrownBy(g, at) * atCap;
+        // A CHAIN A SWING'S HIT SETS OFF (`g.chain`) plays on a swing's hits
+        // alone - the site hands their damage - while its state stands, at
+        // the finisher's chance or the base attack's, for its share of each
+        // hit: the hit as it landed, so everything it carried is in it.
+        let chainEach = 0;
+        if (g.chain) {
+          if (!(ev.swingDamage > 0) || !(upUntil(g.chain.while) > at)) continue;
+          chainEach = g.chain.share * ev.swingDamage / Math.max(1, ev.hits ?? 1);
+        }
+        const pFire = g.chain ? (combo ? g.chain.combo : g.chain.attack) : g.chance;
+        const share = (rand ? (rand() < pFire ? 1 : 0) : pFire) * (g.perHit ? swingHits : 1) * thrownBy(g, at) * atCap;
         if (!share) continue;
         // A step the finisher's OWN script plays is a hit of that same cast,
         // so it copies what the gate wrote into the cast's context
@@ -5602,6 +5620,21 @@ function runFight(spec) {
         const xr = { add: (ownStep ? ev.ctxAdd : 0) + subAdd, ...(subBracket ? { bracket: subBracket } : {}), ...(subCrit ? { crit: true } : {}) };
         let out = ownStep ? hit(g.prof, now, xr)
           : subBracket || subAdd || subCrit ? hit(g.prof, stateFor(g), xr) : hit(g.prof, stateFor(g));
+        // The chain's own hit: per unit of the hit, at the fight's rest state
+        // with what stands on the target (see `chain` above and skills.mjs
+        // `swingChainOf` for the measurement), scaled to its share of the hit.
+        if (g.chain) {
+          const st = stateFor(g);
+          const o = hit(g.prof, stateOf([], st.target, st.cc ?? null));
+          const k = chainEach;
+          out = {
+            ...o,
+            damage: (o.damage ?? 0) * k, singleTargetDamage: (o.singleTargetDamage ?? 0) * k,
+            totalMagic: (o.totalMagic ?? 0) * k, totalPhysical: (o.totalPhysical ?? 0) * k,
+            critMagic: (o.critMagic ?? 0) * k, critPhysical: (o.critPhysical ?? 0) * k,
+            ...(o.critRoll ? { critRoll: { ...o.critRoll, fixed: (o.critRoll.fixed ?? 0) * k, base: (o.critRoll.base ?? 0) * k } } : {}),
+          };
+        }
         for (const w of wsSub) if (w.r.level !== 'ctx') out = { ...out, damage: out.damage * (1 + w.r.amount / share) };
         if (subUse && stackMult && g.prof.id !== stackMult.skill) {
           stackMult.value = bankAt(at) + 1;
@@ -7169,6 +7202,8 @@ function runFight(spec) {
         ctxAdd: gateAdd,
         landed: (swingOut.hits ?? 0) > 0,
         magicCrits: swingOut.magicCrits ?? 0, magicCritHits: swingOut.magicCritHits ?? 0,
+        // What the swing dealt, for a chain its hits set off (`g.chain`).
+        swingDamage: swingOut.damage * roll,
       });
       // ...and a gate this swing shortens (`gateRelief`): once per swing, the
       // critical amount at the swing's own crit chance. After the trigger

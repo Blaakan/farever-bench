@@ -300,6 +300,30 @@ export function classFromRunes(cat, runes = []) {
   return [...votes.entries()].sort((a, b) => b[1] - a[1])[0][0];
 }
 
+// Which class a capture snapshot is of, from what the snapshot itself
+// carries: each talent it holds is a node of one class's trees
+// (`talents.treeFor`), and each rune it has slotted is a mastery of a skill
+// one class's unit row lists. By the data, not by a prefix. A level-35
+// snapshot of 2026-11-28 holds both and the character had no modkit rune
+// list, and `verify` refused it for want of one. Returns { unit, named }:
+// `unit` the one class they name, or null where they name none or more
+// than one; `named` every class they name.
+export function classFromSnapshot(cat, talents, snap) {
+  const skills = cat.cdb.byId('skill');
+  const units = cat.cdb.byId('unit');
+  const named = [];
+  for (const c of cat.classes) {
+    let tree = null;
+    try { tree = talents?.treeFor(c.unit) ?? null; } catch { tree = null; }
+    const hosted = new Set();
+    for (const s of units.get(c.unit)?.skills ?? []) {
+      for (const m of skills.get(s.skill)?.mastery ?? []) if (m?.id) hosted.add(m.id);
+    }
+    if ((snap?.talents ?? []).some((t) => tree?.byId?.has(t.id)) || (snap?.runes ?? []).some((r) => hosted.has(r.id))) named.push(c.unit);
+  }
+  return { unit: named.length === 1 ? named[0] : null, named };
+}
+
 // The modkit's own index for a weapon's rolled rarity - kNames[] in
 // farever-mods host/src/hl_reader.cpp `rarity_index`. It is the WRITER's list
 // and not the rarity sheet's row order, so it is spelled here and each name is

@@ -484,6 +484,86 @@ and judged by `bench update`.
   +49.7% to +6.8%, and Demonic Bite from -13.1% to -9.4%. On the dummy it
   goes from 94.3% to 100.0%. Emsai's, Emsay's and Emsei's verifies do not
   change by a digit.
+- **Another player's rows on the hero's target count only while the hero
+  is fighting that instance.** `verify` names the other players who hit the
+  same target inside the window, since what they put on it was there for
+  the hero's hits too. It counted every row on an instance the hero hit
+  anywhere in the window. A window left open to the end of the log took in
+  an instance id the game had handed out again hours later: on Emsei's
+  Crabgantua window of 2026-11-28 it said "1 567 hits by 1 other player
+  ... (Emsey 1567)", all of them the next character of the same owner on
+  Crabgantua#1 and its fellows. A row counts now only inside a stretch of
+  the hero's own rows on that instance, a gap of more than 30 s ending one
+  (the break the time in play is taken on). Emsei's windows name no other
+  player, and nothing else in them moves.
+- **`verify` reads the class off what a capture snapshot holds.** A
+  level-35 snapshot of 2026-11-28 carries the character's talents and
+  slotted runes, but the character had no modkit rune list. So `verify`
+  stopped with "no rune list to name the class - pass --class", though every
+  talent Emsei held was a Priest's and every rune a Priest skill's (Emsey's
+  the Rogue's). The class is now the one the snapshot's own rows name, by
+  the data: the trees its talents are nodes of, and the class skills whose
+  runes it has slotted (`classFromSnapshot`). The dump's rune list is asked
+  only where they name none. A snapshot whose rows name two classes is
+  refused with both named. Emsei's and Emsey's windows read the same with
+  and without `--class`.
+- **Piercing Light's armour ignore is taken off Sunlight's hits.** Its
+  script writes `dmg.magicArmorIgnore += vars.damage` for Sunlight's hits
+  alone: 50%, and 100% at rank 2. The profile read it, but the category
+  router takes no clause scoped to one row, so it was said and not played.
+  It is now carried to the row it names, as a weapon passive's is, and
+  `mitigate` takes it off that row's hits and no other's. Once its numbers
+  were no longer Purging Strikes' (the entry on a step a script plays at
+  once), Sunlight read 26% short on Emsei's Crabgantua fights of 2026-11-28
+  (rank 2): 120.2 an ordinary hit against a logged 160.9 on 76. It now
+  reads 160.3, and 170.5 a hit
+  against 173.7 overall; on Cleodora 170.5 against 169.1. Emsai's and
+  Emsay's verifies do not change.
+- **Luminescent Cleave's chain is played.** It was read and not played,
+  and on Emsei's Crabgantua fights of 2026-11-28 it was 5.3% of her damage,
+  with no line. Its script sets off the chain on every hit of a combo
+  finisher while Ascendancy stands. It also does so on a base attack, at
+  Radiant Annihilation's chance where that node is held (25% at rank 2).
+  The chain hits for 80% of that hit as it landed, first on the enemy hit,
+  then on up to 2 more within 15. The rows agree: 84 of 304 base attacks
+  under Ascendancy set it off on Crabgantua, 71 of 71 finishers, and none
+  outside it. The fight now pays each such hit its share
+  (`swingChainOf`). The chain's own hit is priced at the build's rest,
+  with what stands on the target. Its context's bracket is a server-only
+  stub here, so this was measured on the rows. Held to the swing that set
+  it off, the chain's first number reads 0.8 x the swing x her resting
+  bracket (1.0497) x the target's Magic reduction, to +0.6% on both bosses
+  (77 ordinary chains of swings of 60 or more). It does not move with
+  Blessing of Fervor or Crusader standing on her: x1.035 and x1.034 with
+  them, x1.041 without. Coverage goes from 94.3% to 99.5% on Crabgantua and
+  from 93.9% to 99.8% on Cleodora. The chain reads 65.1 a hit against 71.1
+  on Crabgantua, as short as the swings it is a share of, and 65.1 against
+  61.4 on Cleodora. Ascendant Blame, which rides the chain's hits, still
+  lays nothing, and says so. Emsai's and Emsay's verifies do not change.
+- **A number at the instant of a step a script plays at once is that
+  step's, before a hit row another number left.** A talent's or a status's
+  step played straight from its hook lands its number at its step row's
+  instant, and the client's hit row for it comes 0-10 ms after the number:
+  on Emsei's rows of 2026-11-28, 691 of Purging Strikes' 789 within 3 ms
+  and 96 more within 10. That is past the hit-row window, so the number fell
+  to the next signal. Sometimes that was a hit row another skill's number
+  had left unused 20 ms earlier: Swirling Embers' tick took Purging
+  Strikes' 36, and Purging Strikes took the tick's 152. Sometimes it was
+  the Light Chain's step row at the same instant. Which steps land at once
+  is read from each row's script (`playStep` or `chainStep` in a hook, not
+  from onStep and not inside a wait) and from each step's own Damage
+  effects, so a Trigger that deals nothing names nothing. Such a step's row
+  now names the number at its instant first, and its own hit row goes with
+  it. A chain lands at once only on the unit it starts from
+  (SkillScript.chainStep@39038 op 146); its links come from a wait
+  (op 174), 37-39 ms after their rows, and keep their hit rows. So does
+  Sunlight's Damage, played from onStep, 29-38 ms after its row. On
+  Crabgantua, Purging Strikes read 50.5 a hit with 39 of its 359 numbers
+  over 120; it now reads 37.3, inside its band of 25-40 (44-60 critical).
+  Sunlight read 125.7, 28 of its 86 numbers Purging Strikes'; it now reads
+  173.7. Emsey's Envenom had 108 of its 3 606 ordinary numbers outside
+  50-100; it now has 1 of 3 514. Coverage moves by less than 0.3% for both.
+  Emsai's and Emsay's verifies do not change by a digit.
 - **A damage-over-time tick that lands during a press is named after its
   own status, by the status's clock.** On build 26954612 a hit's own row
   names no skill, and a tick has no hit row at all. So a poison's tick that

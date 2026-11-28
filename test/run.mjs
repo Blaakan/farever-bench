@@ -2648,9 +2648,12 @@ if (on) await (async () => { try {
 
   // The nodes read and not played say what they do and what is missing.
   const said = (id) => eng.talents.readableValue(id, 1).said;
-  ok('the chain is named as what it is: a hit on the enemy the finisher hit too, with its reach and share, and why it is not played',
-    /on the enemy it hit, then on up to 2 more within 15 of it \(3 in all\), each for 80% of that hit/.test(said(ids.chain)?.why ?? '')
-      && /not compute/.test(said(ids.chain)?.why ?? '') && !/OTHER|one target, and plays no chain/.test(said(ids.chain)?.why ?? ''), JSON.stringify(said(ids.chain)));
+  // (The chain is played now - see the group on the chain a finisher's hit
+  // sets off - and its node is priced, with its reach and its share.)
+  const chainV = eng.talents.readableValue(ids.chain, 1, { have: new Set([root, ids.chain]) });
+  ok('the chain is priced as what it is: a share of the finisher\'s hit while the state stands, on the enemy it hit and the ones in its reach',
+    chainV.readable && !chainV.said && /80% of each hit of your combo finisher while Ascendancy stands, as a Magic hit on the enemy hit and up to 2 more within 15/.test(chainV.kind),
+    JSON.stringify({ kind: chainV.kind, said: chainV.said }));
   const unnamed = tree.nodes.filter((n) => !eng.talents.readableValue(n.skill, 1, { have: new Set([root, n.skill]) }).readable && !said(n.skill));
   ok('every node of the tree is priced or named', unnamed.length === 0, unnamed.map((n) => n.name).join(', '));
 
@@ -2672,6 +2675,97 @@ if (on) await (async () => { try {
   ok('a status a block puts up behind a roll is said with its roll', blocks.length > 0
     && blocks.every((x) => !/checkProba\s*\(/.test(eng.cdb.byId('skill').get(x.n.skill)?.script ?? '') || /of the time/.test(x.v.said.why)),
     blocks.map((x) => `${x.n.name}: ${x.v.said.why}`).join(' | '));
+} catch (e) { crashed(e); } })();
+
+// Luminescent Cleave's chain was read and not played - "an amount its script
+// sets from the hit, which this fight does not compute" - and on Emsei's
+// Crabgantua rows of 2026-11-28 it was 5.3% of her damage, MISSING. Each hit
+// of a combo finisher, and of a base attack on Radiant Annihilation's roll,
+// sets it off while Ascendancy stands, for 80% of that hit as it landed
+// (skills.mjs `swingChainOf`; sim.mjs, the triggered riders' `chain`).
+group('a chain a swing\'s hit sets off while a state stands is paid its share of each hit, at the finisher\'s and the base attack\'s chance: Luminescent Cleave');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const LC = 'Priest_Talent_LuminescentCleave', RA = 'Priest_Talent_RadiantAnnihilation', BL = 'Priest_Talent_AscendantBlame';
+  const lc = skills.get(LC), ra = skills.get(RA);
+  const raAt2 = (ra.props?.rankOverride ?? []).find((o) => o.minRank === 2)?.vars?.chance;
+  const held = eng.plan.swingChainOf(LC, 1, { [RA]: 2 });
+  ok('read: the share and the reach are the row\'s vars, the state is the one its guard names, and a base attack\'s chance is Radiant Annihilation\'s at its rank',
+    held?.share === lc.vars.damage && held.count === lc.vars.var1 && held.range === lc.vars.range
+      && held.while === 'Priest_Talent_Ascendancy_Status' && held.combo === 1 && held.attack === raAt2 && held.by === RA
+      && held.stepId === 'Lightchain' && held.affinity === 'Magic', JSON.stringify(held));
+  ok('...its rank-1 chance at rank 1, and none where Radiant Annihilation is not held',
+    eng.plan.swingChainOf(LC, 1, { [RA]: 1 })?.attack === ra.vars.chance && eng.plan.swingChainOf(LC, 1, {})?.attack === 0);
+  ok('...and a row of another shape is no chain', eng.plan.swingChainOf('Priest_Talent_PurgingStrikes', 1) === null
+    && eng.plan.swingChainOf(RA, 2) === null && eng.plan.swingChainOf('Priest_Talent_UndyingWill', 2) === null);
+
+  // The fight, on a controlled schedule: a releaser that finds three prayers
+  // ready enters the state, which outlasts the fight; a swing deals 10, a
+  // finisher 100, and the chain 0.5 per unit of the hit that sets it off.
+  const Pr = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type: 'ClassSkill', ...extra });
+  const rotOf = (chain) => ({
+    active: [{ prof: Pr('Release', 10), source: 'class', applies: { self: [], target: [] }, releases: true }],
+    filler: [
+      { prof: { ...Pr('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } },
+      { prof: { ...Pr('Finish', 0), type: 'AttackCombo', isFiller: true, isCombo: true }, applies: { self: [], target: [] } },
+    ],
+    triggered: [
+      ...['A', 'B', 'C'].map((x) => ({ prof: Pr(x, 0), source: 't', rule: { kind: 'per-parent-cast', parent: 'Release', chance: 1, divisor: 1,
+        window: { opensOn: { combo: true }, duration: Infinity, charges: 1 } } })),
+      { prof: { ...Pr('Chain', 0), type: 'Talent', occupancy: 0 }, source: 'talent', rule: { kind: 'per-attack-or-combo', perHit: true, chain } },
+    ],
+    passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+  });
+  const cast = (prof) => ({ damage: prof.id === 'Chain' ? 0.5 : prof.id === 'Finish' ? 100 : prof.id === 'Swing' ? 10 : 1, heal: 0, shield: 0, hits: 1 });
+  const state = { status: 'State', duration: 1000, affixes: [], stacks: 1 };
+  const run = (chain, entered = true) => simulate({
+    rotation: rotOf(chain), cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 100, timedBuffs: [],
+    stateBuffs: {
+      routes: entered ? [{ cast: 'Release', buff: state, trigger: { readyPrayers: { op: '>=', n: 3 }, every: { n: 1, within: 30 } } }] : [],
+      gains: [], resets: [], extends: [],
+    },
+  });
+  const line = (r, id) => r.lines.find((x) => x.id === id);
+  const combos = run({ share: 0.8, combo: 1, attack: 0, while: 'State' });
+  const both = run({ share: 0.8, combo: 1, attack: 0.25, while: 'State' });
+  const fin = line(combos, 'Finish')?.hits ?? 0, sw = line(combos, 'Swing')?.hits ?? 0;
+  const cA = line(combos, 'Chain'), cB = line(both, 'Chain');
+  ok('on the schedule: every finisher hit inside the state pays 80% of its 100 at the chain\'s 0.5, and none before the state is entered',
+    !!cA && Math.abs(cA.total.damage - 0.8 * 0.5 * 100 * cA.hits) < 1e-6 && cA.hits <= fin && cA.hits >= fin - 2 && Number.isInteger(cA.hits),
+    `${cA?.total.damage} over ${cA?.hits} chains, ${fin} finisher hits`);
+  const extra = (cB?.hits ?? 0) - (cA?.hits ?? 0);
+  ok('...and the base attacks a quarter of theirs, at the chance node\'s 25%',
+    !!cB && Math.abs((cB.total.damage - cA.total.damage) - 0.8 * 0.5 * 10 * extra) < 1e-6
+      && extra <= 0.25 * sw + 1e-9 && extra >= 0.25 * (sw - 2) - 1e-9 && line(both, 'Finish').hits === fin,
+    `${extra} more chains over ${sw} base attack hits`);
+  ok('...and nothing where the state is never entered', !line(run({ share: 0.8, combo: 1, attack: 0.25, while: 'State' }, false), 'Chain'));
+
+  // ...and in the fight the build plays: a line of its own, which the
+  // chance node lengthens, and which the state's absence takes away.
+  const P = (talents) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Scepter_Flamie', rarity: 'Rare', stars: 3, level: 35 };
+    l.gear.Slot_Weapon2 = { item: 'Mace_Benediction', rarity: 'Rare', stars: 3, level: 35 };
+    l.talents = talents;
+    return eng.evaluate(l, { target: eng.combat.foe('none', 35), rank: 3 });
+  };
+  const root = 'Priest_Talent_Ascendancy';
+  const chainLine = (e) => e.throughput.lines.find((x) => x.id === `${LC}#Lightchain`);
+  const a = P({ [root]: 1, [LC]: 1 }), b = P({ [root]: 1, [LC]: 1, [RA]: 2 }), none = P({ [LC]: 1 });
+  ok('with the state\'s root held the chain is a line, and Radiant Annihilation adds the base attacks\' chains to it',
+    (chainLine(a)?.hits ?? 0) > 0 && (chainLine(b)?.hits ?? 0) > chainLine(a).hits && b.throughput.dps > a.throughput.dps,
+    `${chainLine(a)?.hits} -> ${chainLine(b)?.hits} chains; ${a.throughput.dps.toFixed(1)} -> ${b.throughput.dps.toFixed(1)}`);
+  ok('...and without it there is no chain to pay', !chainLine(none));
+  const said = (e, id) => e.throughput.unmodelled.filter((u) => u.id === id || u.id === `${id}#Lightchain`);
+  ok('the chain is not said to be unplayed, nor its step to have no rate, nor the chance node to be unread',
+    said(b, LC).length === 0 && said(b, RA).length === 0, JSON.stringify([...said(b, LC), ...said(b, RA)]));
+  const blame = eng.talents.readableValue(BL, 1, { have: new Set([root, LC, BL]) });
+  ok('Ascendant Blame says the chain\'s hits are booked and what rides them is not played',
+    /the fight books those hits, and plays nothing that rides them/.test(blame.said?.why ?? ''), JSON.stringify(blame.said));
+  const raV = eng.talents.readableValue(RA, 2, { have: new Set([root, LC, RA]) });
+  ok('Radiant Annihilation held with the chain reads as its roll', raV.readable && !raV.said
+    && new RegExp(`${raAt2 * 100}% of your base attacks set off Luminescent Cleave's chain while Ascendancy stands`).test(raV.kind), raV.kind);
 } catch (e) { crashed(e); } })();
 
 // --- Sunlight is worn when something puts it up, and spent when it fires ------------
@@ -2742,8 +2836,46 @@ if (on) await (async () => { try {
     return !v.readable && !v.said;
   });
   ok('every node of the Sunlight tree is priced or named', !!sunTree && unnamed.length === 0, unnamed.map((n) => n.name).join(', '));
-  ok('...and a rider on Sunlight\'s hit says which', /MagicArmor ignored on Sunlight's hits/.test(eng.talents.readableValue('Priest_Talent_PiercingLight', 1).said?.why ?? ''),
-    JSON.stringify(eng.talents.readableValue('Priest_Talent_PiercingLight', 1).said));
+  ok('...and a rider on Sunlight\'s hit the fight does not carry says which', /crit chance on Sunlight's hits - the fight prices/.test(eng.talents.readableValue('Priest_Talent_OppressiveRays', 1).said?.why ?? ''),
+    JSON.stringify(eng.talents.readableValue('Priest_Talent_OppressiveRays', 1).said));
+  ok('...and the one it carries, Piercing Light\'s armour ignore, is priced and said as that',
+    /^50% of the target's MagicArmor ignored on Sunlight's hits/.test(eng.talents.readableValue('Priest_Talent_PiercingLight', 1).kind)
+      && !eng.talents.readableValue('Priest_Talent_PiercingLight', 1).said, eng.talents.readableValue('Priest_Talent_PiercingLight', 1).kind);
+} catch (e) { crashed(e); } })();
+
+// Piercing Light writes `dmg.magicArmorIgnore += vars.damage` behind
+// `dmg.skillId == Skill.Priest_Talent_Sunlight_Status` (50%, 100% at rank
+// 2), and it was read and not played: the category router takes no clause
+// scoped to one row. Carried to the row it names, `mitigate` takes it off
+// Sunlight's hits alone. On Emsei's Crabgantua rows of 2026-11-28 (rank 2)
+// Sunlight logged 160.9 ordinary where it was priced at 120.2.
+group('a talent\'s armour ignore on one named row\'s hits is carried to that row alone: Piercing Light on Sunlight');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const PL = 'Priest_Talent_PiercingLight', SUN = 'Priest_Talent_Sunlight_Status';
+  const pl = eng.cdb.byId('skill').get(PL);
+  const at2 = (pl.props?.rankOverride ?? []).find((o) => o.minRank === 2)?.vars?.damage;
+  const ai = (r) => eng.combat.profile(PL, r).armorIgnores;
+  ok('read: the ignore is the row\'s var at its rank, on Sunlight\'s hits, and the router has nothing for it',
+    ai(1).length === 1 && ai(1)[0].skill === SUN && ai(1)[0].field === 'magicArmorIgnore' && ai(1)[0].amount === pl.vars.damage
+      && ai(2)[0].amount === at2 && eng.plan.talentModifiers(PL, 2).length === 0, JSON.stringify([ai(1), ai(2)]));
+  const priest = (talents, foe) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Scepter_Flamie', rarity: 'Rare', stars: 3, level: 35 };
+    l.talents = talents;
+    return eng.evaluate(l, { target: eng.combat.foe(foe, 35), rank: 3 });
+  };
+  const per = (e, id) => { const x = e.throughput.lines.find((l) => l.id === id); return x && x.hits > 0 ? (x.total?.damage ?? x.damage) / x.hits : null; };
+  const base = { Priest_Talent_Sunlight: 1, Priest_Talent_PurgingStrikes: 1 };
+  const bare = priest(base, 'boss'), half = priest({ ...base, [PL]: 1 }, 'boss'), whole = priest({ ...base, [PL]: 2 }, 'boss');
+  const open = priest(base, 'none');
+  const S = `${SUN}#Damage`, PS = 'Priest_Talent_PurgingStrikes_Status#Damage';
+  ok('at rank 2 Sunlight\'s hit on a boss is its hit on a target that mitigates nothing, and at rank 1 it lies between',
+    Math.abs(per(whole, S) / per(open, S) - 1) < 1e-6 && per(half, S) > per(bare, S) && per(half, S) < per(whole, S),
+    `${per(bare, S)?.toFixed(2)} / ${per(half, S)?.toFixed(2)} / ${per(whole, S)?.toFixed(2)}; unmitigated ${per(open, S)?.toFixed(2)}`);
+  ok('...and no other line\'s hit moves', Math.abs(per(whole, PS) / per(bare, PS) - 1) < 1e-9, `${per(bare, PS)} / ${per(whole, PS)}`);
+  ok('...and it is no longer said to be read and not played', !whole.throughput.unmodelled.some((u) => u.id === PL),
+    JSON.stringify(whole.throughput.unmodelled.filter((u) => u.id === PL)));
 } catch (e) { crashed(e); } })();
 
 // --- "a skill lands on an ally" is a hit, of a skill, on the hero ----------------------
@@ -41474,6 +41606,102 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// A step a script plays at once lands its number at its step row's instant,
+// and the client's hit row for it comes up to 10 ms AFTER the number - past
+// the hit-row window. On Emsei's rows of 2026-11-28 Purging Strikes' numbers
+// fell to a hit row another skill's number had left unused (Swirling Embers'
+// tick) or to the Light Chain's step row at the same instant, and its line
+// read 50.5 a hit against a band of 25-40. Such a step's row names the number
+// at its instant first, and takes its own hit row with it; a chain's later
+// links and a step played from onStep land a frame later and keep their hit
+// rows (capture.mjs hitAttributor, damage.mjs hitAffinities `atOnce`).
+group('capture: a number at the instant of a step a script plays at once is that step\'s, before a hit row another number left, and takes the step\'s own hit row with it');
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const affinities = eng.combat.hitAffinities();
+  const PS = 'Priest_Talent_PurgingStrikes_Status', LC = 'Priest_Talent_LuminescentCleave', SUN = 'Priest_Talent_Sunlight_Status';
+  const EMB = 'Spear_Eruption_Skill1_Status', SWARM = 'Sword_Swarm_Passive_Swarm';
+  ok('premise: Purging Strikes\' status plays its Damage step at once from onInflictDamage, Luminescent Cleave its Light Chain by chainStep',
+    affinities.atOnce.get(`${PS}\tDamage`) === 'play' && affinities.atOnce.get(`${LC}\tLightchain`) === 'chain'
+      && affinities.steps.get(`${PS}\tDamage`)?.has('Magic') && affinities.steps.get(`${LC}\tLightchain`)?.has('Magic'),
+    `${affinities.atOnce.get(`${PS}\tDamage`)} ${affinities.atOnce.get(`${LC}\tLightchain`)}`);
+  ok('...while Sunlight\'s Damage, played from onStep, is not at once, and its Trigger deals nothing',
+    !affinities.atOnce.has(`${SUN}\tDamage`) && affinities.steps.get(`${SUN}\tTrigger`)?.size === 0
+      && affinities.steps.get(`${SUN}\tDamage`)?.has('Magic'));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-step-at-once-'));
+  const path = join(dir, 'v14.csv');
+  const mag = (ts, target, amount) => `${ts},inflict,Emsei,${target},,${amount},0,,,affinity=Magic;attack=0`;
+  const swing = (ts, target, amount) => `${ts},inflict,Emsei,${target},,${amount},0,,,affinity=Physical;attack=1`;
+  const step = (ts, target, skill, k) => `${ts},step,Emsei,${target},${skill},,,,,k=${k};i=;g=`;
+  const hit = (ts, target, skill) => `${ts},hit,Emsei,${target},${skill},,,,,n=1`;
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    // A tick's hit row 20 ms ahead of its number, and a swing whose hook plays
+    // Purging Strikes' step at the same instant: its number comes first.
+    hit(980, 'Boss#1', EMB),
+    hit(985, 'Boss#1', 'Sword_Base_Attack3'),
+    step(1000, 'Boss#1', PS, 'Damage'),
+    swing(1000, 'Boss#1', 24),
+    mag(1000, 'Boss#1', 36),
+    mag(1000, 'Boss#1', 152),
+    hit(1004, 'Boss#1', PS),
+    // A swing on two units that sets off a chain from the first: the chain
+    // lands on it at once and on its links a frame later.
+    hit(2986, 'Boss#1', 'Sword_Base_Attack3'),
+    hit(2987, 'Add#2', 'Sword_Base_Attack3'),
+    step(3000, 'Boss#1', LC, 'Lightchain'),
+    step(3000, 'Boss#1', PS, 'Damage'),
+    swing(3000, 'Boss#1', 23),
+    step(3000, 'Add#2', PS, 'Damage'),
+    swing(3000, 'Add#2', 42),
+    mag(3000, 'Boss#1', 16),
+    step(3000, 'Add#2', LC, 'Lightchain'),
+    step(3000, 'Add#4', LC, 'Lightchain'),
+    mag(3000, 'Boss#1', 30),
+    mag(3000, 'Add#2', 29),
+    hit(3001, 'Boss#1', LC),
+    hit(3002, 'Add#2', LC),
+    hit(3003, 'Add#4', LC),
+    hit(3004, 'Boss#1', PS),
+    hit(3004, 'Add#2', PS),
+    mag(3039, 'Add#2', 15),
+    mag(3039, 'Add#4', 17),
+    // Sunlight's Damage step at the finisher's instant lands a frame later;
+    // a swarm tick on the same instant keeps its own hit row.
+    hit(4980, 'Boss#1', SWARM),
+    step(5000, 'Boss#1', SUN, 'Trigger'),
+    step(5000, 'Boss#1', SUN, 'Damage'),
+    mag(5000, 'Boss#1', 55),
+    hit(5003, 'Boss#1', SUN),
+    mag(5033, 'Boss#1', 175),
+    '',
+  ].join('\n'));
+  const read = async (opts) => {
+    const got = [];
+    const r = await streamCapture(path, (row) => {
+      if (row.event === 'inflict' && row.extra.includes('attack=0')) got.push(`${row.target}:${row.amount}:${row.skill || '-'}:${row.by ?? '-'}`);
+    }, opts);
+    return { got, counts: r.attributed };
+  };
+  const before = await read({ affinities: { of: affinities.of, root: affinities.root } });
+  ok('control: without the steps, the tick\'s row takes Purging Strikes\' 36 and its step row the tick\'s 152',
+    before.got[0] === `Boss#1:36:${EMB}:hit` && before.got[1] === `Boss#1:152:${PS}:step`, before.got.slice(0, 2).join(' '));
+  ok('...the chain\'s hit row on its link takes Purging Strikes\' 29 there, and Purging Strikes\' row the chain\'s 15',
+    before.got[4] === `Add#2:29:${LC}:hit` && before.got[5] === `Add#2:15:${PS}:hit`, before.got.slice(2, 6).join(' '));
+  const { got, counts } = await read({ affinities });
+  ok('the number at Purging Strikes\' step is its own, and the tick keeps its hit row',
+    got[0] === `Boss#1:36:${PS}:step` && got[1] === `Boss#1:152:${EMB}:hit`, got.slice(0, 2).join(' '));
+  ok('the chain\'s first number is the chain\'s, then Purging Strikes\' on each unit the swing hit, each by its step, in the order their steps were played',
+    got[2] === `Boss#1:16:${LC}:step` && got[3] === `Boss#1:30:${PS}:step` && got[4] === `Add#2:29:${PS}:step`, got.slice(2, 5).join(' '));
+  ok('...and the links, a frame later, are named by their hit rows: the step took only its own',
+    got[5] === `Add#2:15:${LC}:hit` && got[6] === `Add#4:17:${LC}:hit`, got.slice(5, 7).join(' '));
+  ok('a step played from onStep names nothing at its instant: the tick keeps its row and Sunlight\'s number its own',
+    got[7] === `Boss#1:55:${SWARM}:hit` && got[8] === `Boss#1:175:${SUN}:hit`, got.slice(7).join(' '));
+  ok('the reader counts what the steps named', counts?.step === 4 && counts?.hit === 5, JSON.stringify(counts));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 // Three rows at one millisecond that named the wrong number on Emsey's
 // Crabgantua fights of 2026-11-28. Acidic Splatter's Area deals nothing (the
 // poison it lays does), and its step and hit rows took the Finisher's own
@@ -44190,6 +44418,142 @@ if (on) await (async () => { try {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+} catch (e) { crashed(e); } })();
+
+// A level-35 snapshot of 2026-11-28 carries the character's talents and
+// slotted runes but no modkit rune list, and `verify` refused it ("no rune
+// list to name the class") though every talent it held was a Priest's.
+// The class is now read off what the snapshot holds, by the data: the trees
+// its talents are nodes of, the class skills its runes belong to
+// (inventory.mjs `classFromSnapshot`).
+group('verify: the class is read off the snapshot\'s own talents and runes');
+if (on) await (async () => { try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { classFromSnapshot } = await import('../src/inventory.mjs');
+  const { dirname } = await import('node:path');
+  const engine = createEngine({ quiet: true });
+  const node = (cls) => [...engine.talents.treeFor(cls).byId.keys()][0];
+  const runeOf = (cls) => {
+    const skills = engine.cdb.byId('skill');
+    for (const s of engine.cdb.byId('unit').get(cls)?.skills ?? []) {
+      const m = (skills.get(s.skill)?.mastery ?? []).find((x) => x?.id);
+      if (m) return m.id;
+    }
+    return null;
+  };
+  const W = node('Warrior'), P = node('Priest'), WR = runeOf('Warrior');
+  ok('premise: a Warrior tree node, a Priest one and a Warrior class skill\'s rune', !!W && !!P && !!WR, `${W} ${P} ${WR}`);
+  const of = (snap) => classFromSnapshot(engine.cat, engine.talents, snap);
+  ok('a snapshot\'s talents name its class', of({ talents: [{ id: W, rank: 1 }] }).unit === 'Warrior');
+  ok('...and so do its slotted runes', of({ runes: [{ id: WR, host: 'spec' }] }).unit === 'Warrior');
+  ok('...two classes\' name none, and say both', of({ talents: [{ id: W, rank: 1 }, { id: P, rank: 1 }] }).unit === null
+    && JSON.stringify(of({ talents: [{ id: W, rank: 1 }, { id: P, rank: 1 }] }).named) === JSON.stringify(['Warrior', 'Priest']));
+  ok('...and nothing names nothing', of({ talents: [], runes: [] }).unit === null && of({}).named.length === 0);
+
+  const game = dirname(requireBoot());
+  const boot = bootFacts(game);
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const HEADER = 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra';
+  const snapRows = (ts, talents) => [
+    `${ts},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${ts},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    ...talents.map((t) => `${ts},snap_talent,Tester,,${t},,,1,,`),
+  ];
+  const hit = (ts, source, amount) => `${ts},inflict,${source},Dummy#3,Not_A_Model_Skill,${amount},0,,,affinity=Physical;hits=1;tlvl=1`;
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-class-'));
+  const write = (name, talents) => {
+    const log = join(dir, name);
+    writeFileSync(log, [
+      HEADER,
+      `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+      ...snapRows(t0 + 500, talents),
+      hit(t0 + 1000, 'Tester', 90),
+      hit(t0 + 2000, 'Stranger', 500),
+      hit(t0 + 5000, 'Tester', 91),
+      // The same instance id, minutes after the hero's last row on it.
+      hit(t0 + 300_000, 'Stranger', 700),
+      hit(t0 + 301_000, 'Stranger', 700),
+      '',
+    ].join('\n'));
+    return log;
+  };
+  const bench = (log, ...args) => spawnSync(process.execPath,
+    [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--capture', log, '--target', 'Dummy',
+      '--since', String(t0 + 1000), ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' } });
+  const json = (run) => { try { return JSON.parse(run.stdout); } catch { return null; } };
+  const tail = (run) => (run.stderr || run.stdout || '').trim().split('\n').slice(-3).join(' | ');
+  try {
+    const named = bench(write('named.csv', [W]), '--json');
+    const j = json(named);
+    ok('verify with no --class prices the class the snapshot\'s talent names', named.status === 0 && j?.unit === 'Warrior', tail(named));
+    const mixed = bench(write('mixed.csv', [W, P]));
+    ok('a snapshot holding two classes\' talents is refused, with both named', mixed.status !== 0
+      && /holds talents or runes of more than one class \(Warrior, Priest\) - pass --class/.test(mixed.stderr + mixed.stdout), tail(mixed));
+    const none = bench(write('none.csv', []));
+    ok('...and one holding none, when no dump names it either, is refused as before', none.status !== 0
+      && /whose talents and runes name no class, and no rune list to name it - pass --class/.test(none.stderr + none.stdout), tail(none));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); } })();
+
+// A window left open to the end of the log counted another player's rows on
+// the same instance id hours later as company - "1 567 hits by 1 other
+// player ... (Emsey 1567)" on Emsei's Crabgantua window of 2026-11-28, where
+// the game had handed Crabgantua#1 out again to the next character of the
+// same owner. Only rows that land while the hero is fighting that instance
+// count now: inside a stretch of the hero's own rows on it, a gap of more
+// than the 30 s break ending one (capture.mjs aggregate, `foughtSpans`).
+group('verify: another player\'s rows on the hero\'s target count only while the hero is fighting that instance');
+if (on) await (async () => { try {
+  const { bootFacts, aggregate } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const engine = createEngine({ quiet: true });
+  const W = [...engine.talents.treeFor('Warrior').byId.keys()][0];
+  const game = dirname(requireBoot());
+  const boot = bootFacts(game);
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const hit = (ts, source, amount, target = 'Dummy#3') => `${ts},inflict,${source},${target},Not_A_Model_Skill,${amount},0,,,affinity=Physical;hits=1;tlvl=1`;
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-company-'));
+  const log = join(dir, 'company.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    `${t0 + 500},snap_talent,Tester,,${W},,,1,,`,
+    hit(t0 + 1000, 'Tester', 90),
+    hit(t0 + 2000, 'Stranger', 500),
+    hit(t0 + 5000, 'Tester', 91),
+    // The hero's next sitting on that instance, after a break of over 30 s:
+    // a second stretch, and a row of the stranger's inside it.
+    hit(t0 + 60_000, 'Tester', 92),
+    hit(t0 + 61_000, 'Stranger', 300),
+    hit(t0 + 62_000, 'Tester', 93),
+    // The same instance id, minutes after the hero's last row on it.
+    hit(t0 + 300_000, 'Stranger', 700),
+    hit(t0 + 301_000, 'Stranger', 700),
+    '',
+  ].join('\n'));
+  try {
+    const a = await aggregate(log, { source: 'Tester', target: 'Dummy', since: t0 + 1000 });
+    ok('the stranger counts only while the hero fought that instance: in each of its two stretches, not after',
+      a.foreign.length === 1 && a.foreign[0].source === 'Stranger' && a.foreign[0].hits === 2 && a.foreign[0].total === 800, JSON.stringify(a.foreign));
+    const run = spawnSync(process.execPath,
+      [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log,
+        '--target', 'Dummy', '--since', String(t0 + 1000), '--json'],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' } });
+    let j = null; try { j = JSON.parse(run.stdout); } catch { j = null; }
+    ok('...and verify, its window open to the end of the log, says the same', run.status === 0 && j?.until == null
+      && j?.foreign?.length === 1 && j.foreign[0].hits === 2, (run.stderr || '').trim().split('\n').slice(-2).join(' | ') || JSON.stringify(j?.foreign));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 } catch (e) { crashed(e); } })();
 

@@ -47,7 +47,7 @@
 
 import { budget, resistForReduction, damageReduction } from './model.mjs';
 import { simulate, GIVE_BACK_FIGHTS } from './sim.mjs';
-import { enclosingBlock, skillNameOf } from './skills.mjs';
+import { enclosingBlock, skillNameOf, liveScript } from './skills.mjs';
 import { buildSources } from './sources.mjs';
 import { addRateProvenance } from './rate-record.mjs';
 
@@ -294,6 +294,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // own - on Emsey's rows of 2026-11-28 the blasts went under the Acidic
   // Splatter area, the Finisher's, Shadowstep's and Knives Tempest's presses,
   // 607 numbers at a mean of about 466.
+  // And per STEP (`steps`, "<row>\t<step id>"): the roots that step's own
+  // Damage effects deal, none for a step that deals nothing (Sunlight's
+  // Trigger, Eruption's ApplyStun) - and which steps a script plays AT ONCE
+  // (`atOnce`): a `playStep(Steps.<id>` or `chainStep(Steps.<id>` in the row's
+  // own script, in a hook other than onStep and not inside a `wait(`, of a
+  // step that deals damage and is not a Projectile, whose number therefore
+  // lands at its step row's instant ('chain' for a chainStep: only its first
+  // target's does). A step any call site plays otherwise is left out, and so
+  // is named as before (capture.mjs hitAttributor, a step a script plays at
+  // once).
   let hitAffinitiesMemo = null;
   function hitAffinities() {
     if (hitAffinitiesMemo) return hitAffinitiesMemo;
@@ -319,21 +329,23 @@ export function buildCombat(cdb, ctx, assume = {}) {
         .map((t) => new RegExp(`^${hook[1]}\\.skillId\\s*==\\s*(?:Skill\\.)?(\\w+)$`).exec(t)?.[1]).find(Boolean);
       if (by) marks.push({ status: hook[3], skill: by, from: row.id });
     }
+    const steps = new Map();
+    const atOnce = new Map();
     for (const row of cdb.lines('skill')) {
       const roots = new Set();
       let other = false;
       for (const st of row.steps ?? []) {
         let deals = false;
-        const here = new Set();
+        const own = new Set();
         for (const e of st.effects ?? []) {
           if (effectNames[e.effect ?? -1] === 'Damage') {
             deals = true;
-            const root = e.affinity ? affinityOf(e.affinity).root : 'Physical';
-            roots.add(root);
-            here.add(root);
+            own.add(e.affinity ? affinityOf(e.affinity).root : 'Physical');
           }
         }
-        if (here.size > 1) multi.add(row.id);
+        for (const x of own) roots.add(x);
+        if (own.size > 1) multi.add(row.id);
+        if (st.id) steps.set(`${row.id}\t${st.id}`, own);
         if (st.props?.stepGlobal || /^(SkillObject|Summon)$/.test(stepTypes[st.type] ?? '')) other = true;
         const duration = st.duration == null ? 0 : skillVal(st.duration, row, 0);
         if (deals && st.props?.loop?.tick != null && duration !== 0 && !tick.has(row.id)) {
@@ -344,9 +356,28 @@ export function buildCombat(cdb, ctx, assume = {}) {
       if (roots.size) of.set(row.id, roots);
       else if ((row.steps ?? []).length && !other
         && !elsewhere.test(String(row.script ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' '))) none.add(row.id);
+      const body = liveScript(row.script ?? '');
+      if (!/\b(?:playStep|chainStep)\s*\(/.test(body)) continue;
+      const refused = new Set();
+      for (const m of body.matchAll(/\b(playStep|chainStep)\s*\(\s*Steps\.([A-Za-z0-9_]+)/g)) {
+        const key = `${row.id}\t${m[2]}`;
+        const st = (row.steps ?? []).find((x) => x.id === m[2]);
+        if (!st || !steps.get(key)?.size || (stepTypeNames[st.type ?? -1] ?? '') === 'Projectile') { refused.add(key); continue; }
+        const before = body.slice(0, m.index);
+        const fn = [...before.matchAll(/\bfunction\s+(\w+)\s*\(/g)].pop();
+        // Inside a `wait(` the call runs later: count the parentheses the
+        // nearest one opened in this function and has not closed.
+        const inFn = fn ? before.slice(fn.index) : '';
+        const w = inFn.lastIndexOf('wait(');
+        let open = 0;
+        if (w >= 0) for (const ch of inFn.slice(w + 4)) open += ch === '(' ? 1 : ch === ')' ? -1 : 0;
+        if (!fn || fn[1] === 'onStep' || open > 0) { refused.add(key); continue; }
+        atOnce.set(key, m[1] === 'chainStep' ? 'chain' : atOnce.get(key) ?? 'play');
+      }
+      for (const k of refused) atOnce.delete(k);
     }
     hitAffinitiesMemo = {
-      of, tick, none, multi, root: (id) => affinityOf(id).root,
+      of, tick, none, multi, steps, atOnce, root: (id) => affinityOf(id).root,
       marks: marks.filter((m) => laid.get(m.status) === 1),
     };
     return hitAffinitiesMemo;

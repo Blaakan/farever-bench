@@ -558,6 +558,29 @@ function replayCombatLog(path, onRow) {
 // Raging Smash, Glacial Sash and Battle Shout - unless an unused hit row of
 // its target comes up to TRAIL_MS after it: Raging Smash's own number comes
 // 7-9 ms ahead of its row now and then, and stays the cast's.
+// A STEP A SCRIPT PLAYS AT ONCE, where `affinities` carries `atOnce` and
+// `steps` (damage.mjs `hitAffinities`: each step a row's script plays with
+// playStep or chainStep in a hook - not from onStep, not inside a wait - that
+// deals damage and is not a projectile; and what each step's own Damage
+// effects deal). Such a step's number lands at its step row's instant, and
+// the client's hit row for it comes 0-10 ms AFTER the number: on Emsei's rows
+// of 2026-11-28, 691 of Purging Strikes' 789 within 3 ms, 96 more within 10.
+// That is past the hit-row window, so the number fell to the next signal - a
+// hit row another skill's number had left unused 20 ms before it (Swirling
+// Embers' tick took Purging Strikes' 36, and Purging Strikes the tick's 152),
+// or the first step row at its instant, the Light Chain's played from the
+// same swing - and Purging Strikes' line read 50.5 a hit with 39 of its 359
+// numbers over 120, where its own band is 25-40 (44-60 critical). So a number
+// at the instant of such a step row on its target, of a type that step deals,
+// is that step's (`by: 'step'`), before any hit row, and the step's own hit
+// row - the first of its skill on that target from the step to
+// STEP_HIT_TRAIL_MS after it - is used with it. A chain plays its step on the
+// unit it starts from at once and on the others from a wait
+// (SkillScript.chainStep@39038 op 146 against the wait at op 174): those land
+// 37-39 ms after their step rows, so only the first row of a chain's burst at
+// one instant is taken this way, and the others' numbers are left to their
+// hit rows as before. So is Sunlight's Damage step, played from onStep when
+// its Trigger plays: it lands 29-38 ms after its row.
 const TRAIL_MS = 20;
 const SAME_INSTANT_MS = 3;
 const HIT_LEAD_MS = 100;
@@ -567,6 +590,7 @@ const ATTRIBUTION_HORIZON_MS = SWING_END_MS + 100;
 const DOT_JITTER_MS = 75;
 const FIRST_TICK_LEAD_MS = 85;
 const FIRST_TICK_EARLY_MS = 150;
+const STEP_HIT_TRAIL_MS = 10;
 // A press whose end the log never wrote (cut by a death, a log restart)
 // stops naming hits this long after it started.
 const MAX_CAST_MS = 8000;
@@ -694,6 +718,21 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     && Math.abs(q.ts - r.ts) <= SAME_INSTANT_MS;
   const leading = (q, r, root) => free(q, root) && q.source === r.source && q.target === r.target
     && q.ts >= r.ts - HIT_LEAD_MS && q.ts <= r.ts + SAME_INSTANT_MS;
+  // A step row's step, as the data keys it: "<skill>\t<step id>".
+  const stepKeys = new WeakMap();
+  const stepKey = (q) => {
+    let k = stepKeys.get(q);
+    if (k === undefined) { k = `${q.skill}\t${parseExtra(q.extra).k ?? ''}`; stepKeys.set(q, k); }
+    return k;
+  };
+  const atOnce = affinities?.atOnce ?? null;
+  // An earlier row of the same chain at the same instant, on another unit:
+  // this row is one of the chain's later links, which land a frame later.
+  const chainLink = (q, pool) => {
+    const at = pool.indexOf(q);
+    return pool.some((y, i) => i < at && y.event === 'step' && y.source === q.source && y.target !== q.target
+      && q.ts - y.ts <= SAME_INSTANT_MS && stepKey(y) === stepKey(q));
+  };
   function place(r) {
     const extra = parseExtra(r.extra);
     const root = affinities && extra.affinity ? affinities.root(extra.affinity) : null;
@@ -707,6 +746,18 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       if (r.lead.some((s) => summonMark.has(s))) return summonHit(r);
     }
     const pool = [...recent, ...buf];
+    if (atOnce?.size && extra.attack !== '1') {
+      const stepDeals = (q) => !root || !!affinities.steps?.get(stepKey(q))?.has(root);
+      const q = pool.find((x) => x.event === 'step' && sameInstant(x, r, root) && atOnce.has(stepKey(x)) && stepDeals(x) && deals(x.skill)
+        && !(atOnce.get(stepKey(x)) === 'chain' && chainLink(x, pool)));
+      if (q) {
+        spend(q, root);
+        const own = pool.find((x) => x.event === 'hit' && free(x, root) && x.source === q.source && x.target === q.target
+          && x.skill === q.skill && x.ts >= q.ts && x.ts - q.ts <= STEP_HIT_TRAIL_MS);
+        if (own) spend(own, root);
+        return ['step', q.skill];
+      }
+    }
     if (extra.attack === '1') {
       const own = pool.find((x) => x.event === 'hit' && leading(x, r, root) && deals(x.skill));
       if (own) { spend(own, root); return ['attack', own.skill]; }
@@ -1071,9 +1122,24 @@ export async function aggregate(path, {
   let unattributed = 0;
   // Other players' rows that pass every filter but the source one, kept per
   // target INSTANCE until the end - which instances count is only known once
-  // the source's own rows are in.
-  const foreign = new Map();   // "handle	instance" -> { source, target, hits, total }
+  // the source's own rows are in - with each row's time and amount: what
+  // counts is a row that landed while the source was fighting that instance.
+  const foreign = new Map();   // "handle	instance" -> { source, target, rows: [[ts, amount]] }
   const hitInstances = new Set();
+  // WHILE THE SOURCE FOUGHT IT: per instance, the stretches of the source's
+  // own matched rows on it, a gap of more than `gapCeilMs` ending one (the
+  // break the time in play is taken on). An instance id the game hands out
+  // again is another unit: Emsei's Crabgantua#1 of 2026-11-28 was Emsey's
+  // hours later in the same log, and a window left open to the end of the
+  // log read all 1 567 of Emsey's rows on it as company.
+  const foughtSpans = new Map();    // instance -> [[from, to], ...]
+  const foughtAt = (inst, ts) => {
+    const l = foughtSpans.get(inst) ?? [];
+    const last = l[l.length - 1];
+    if (last && ts - last[1] <= gapCeilMs) last[1] = Math.max(last[1], ts);
+    else l.push([ts, ts]);
+    foughtSpans.set(inst, l);
+  };
   const inWindows = windowTest(windows);
   // The span of what matched - the window a caller actually read, which is
   // what captureEra needs when `until` was left open.
@@ -1128,7 +1194,7 @@ export async function aggregate(path, {
   // play on each, its first hit to its last, breaks left out.
   const instancePlay = new Map();   // instance -> { ms, hits, prevTs, prevRange }
   const take = (r) => {
-    if (source) hitInstances.add(r.target);
+    if (source) { hitInstances.add(r.target); if (r.ts != null) foughtAt(r.target, r.ts); }
     if (source && r.ts != null) {
       const e = instancePlay.get(r.target) ?? { ms: 0, hits: 0, prevTs: null, prevRange: -1 };
       const range = rangeOf(r.ts);
@@ -1212,8 +1278,8 @@ export async function aggregate(path, {
       // is not company worth reporting.
       if (isPlayerHandle(r.source)) {
         const k = `${r.source}	${r.target}`;
-        const f = foreign.get(k) ?? { source: r.source, target: r.target, hits: 0, total: 0 };
-        f.hits++; f.total += r.amount ?? 0;
+        const f = foreign.get(k) ?? { source: r.source, target: r.target, rows: [] };
+        f.rows.push([r.ts, r.amount ?? 0]);
         foreign.set(k, f);
       }
       return;
@@ -1252,14 +1318,23 @@ export async function aggregate(path, {
     instancePlay: [...instancePlay].map(([instance, e]) => ({ instance, ms: e.ms, hits: e.hits }))
       .sort((a, b) => b.ms - a.ms || (a.instance < b.instance ? -1 : 1)),
     // Other players' rows on the target instances the source itself hit in
-    // this read, per player, most rows first. Empty when no source was asked
-    // for: with nobody singled out, nobody is "other".
+    // this read, landed while the source was fighting each (`foughtSpans`;
+    // a row or a fight with no time counts, as it always did), per player,
+    // most rows first. Empty when no source was asked for: with nobody
+    // singled out, nobody is "other".
     foreign: (() => {
       const by = new Map();
       for (const f of foreign.values()) {
         if (!hitInstances.has(f.target)) continue;
+        const spans = foughtSpans.get(f.target) ?? [];
+        let hits = 0, total = 0;
+        for (const [ts, amount] of f.rows) {
+          if (ts != null && spans.length && !spans.some(([a, b]) => ts >= a && ts <= b)) continue;
+          hits++; total += amount;
+        }
+        if (!hits) continue;
         const e = by.get(f.source) ?? { source: f.source, hits: 0, total: 0 };
-        e.hits += f.hits; e.total += f.total;
+        e.hits += hits; e.total += total;
         by.set(f.source, e);
       }
       return [...by.values()].sort((a, b) => b.hits - a.hits || (a.source < b.source ? -1 : 1));
