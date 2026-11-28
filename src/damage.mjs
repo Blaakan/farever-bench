@@ -6416,6 +6416,35 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'sheet\'s 22.1% plus the script\'s 15%, added to the chance (it was a factor on the finished ' +
            'swing). The dummy\'s level-1 pool holds for a pet\'s hit as for its owner\'s. Swarmstrike ' +
            'Accord\'s bonus hit on a summon\'s swing and Mad Buzz\'s roll were not in the capture.' },
+    { severity: 'assumption', what: 'the Spark Golem casts on its authored clock, picks a cooldown cast the moment it is ready, and hears each of its own hits once through your proxy hooks',
+      why: 'READ: Mage_Talent_SparkGolem\'s onStart summons Unit.Mage_SparkGolem for good (and again on its ' +
+           'death), so the fight plays it on a timeline of its own (skills.mjs sparkGolemOf, sim.mjs). Its hits ' +
+           'are priced on YOUR sheet: $HSkill.getStepEffectScaling@3850 ops 102-112 read every scaling ' +
+           'attribute off `skill.owner.resolveProxy()` and Foe.getDamageRatio@20073 hands the bracket to the ' +
+           'summoner whenever it is a hero (Foe.useSummonerStats@20077). Its attack is the unit row\'s one ' +
+           'AI skill with no cooldown, its Cast step 1.5s less Feed the Core\'s `time` a stack at the use; ' +
+           'Charged Bolt\'s status is spent at the use (onSkillProc) and its explosion is a step in a context ' +
+           'of its own (playStepNewCtx), so neither the charge nor Static Affliction rides it; Overload\'s ' +
+           'chain goes only to OTHER enemies in range. NOT READ, and these are the assumptions: the AI\'s ' +
+           'pick (the cooldown cast is taken as soon as the cast in hand ends - aiProps.pickPrio 1 on the ' +
+           'beam and the nova) and the pause it takes between casts, both the server\'s; that onProxyDamage ' +
+           'fires once per damage event of the golem\'s (the same assumption as the entry above); that ' +
+           'your Cooldown Reduction does not shorten the golem\'s own cooldowns; and which unit ' +
+           '`toUnit(dmg.sourceObject).isRanged()` asks for Symbiotic Charge - your main hand, on the rows. ' +
+           'MEASURED 2026-11-27 (Emsay, three snapshots, probe v13): the attack ended every 1577 / 1393 / ' +
+           '1180 / 1001 ms at a median under 0 / 1 / 2 / 3 stacks of Feed the Core (n 53 / 51 / 47 / 448), ' +
+           'so 80-100 ms a cast slower than the authored 1.5 / 1.3 / 1.1 / 0.9 s - the pause, which the fight ' +
+           'does not have, so it casts the attack up to a tenth more often than the game; the beam came ' +
+           'every 10.05 to 10.99 s (p10-p90, n 83), its cooldown of 10 unreduced; Cadence Surge fired 27, 85 ' +
+           'and 59 times for 107, 340 and 236 attacks, one in four; Symbiotic Charge was the Armor shred ' +
+           'while a gauntlet led and the MagicArmor one while a scepter or a staff did. The golem\'s hits ' +
+           'stand where your sheet puts them: an ordinary bolt 97-98 on the dummy, charged 109-119 with its ' +
+           'explosion 55-60, overloaded 194-195, a beam tick 81 (its 1 x Intellect over four ticks), a burn ' +
+           'tick 42-45 (0.6 over four), beside your own beam\'s 148 a tick for 2 x Intellect. Those hits are ' +
+           'logged under you with no skill and no hit row of their own; the capture names them by the ' +
+           'statuses your proxy hooks lay just before each (capture.mjs hitAttributor, `marks`). ' +
+           'TO SETTLE the pause: one minute on the dummy with Feed the Core held at three stacks and no ' +
+           'Ethereal Tether - 60 attacks is the authored clock, about 54 is the pause the rows show.' },
     { severity: 'unmodelled', what: 'most of what a rune or a talent does, pending the script kernel',
       why: 'Most talent nodes and most runes declare nothing this model reads, but they DO ship hscript ' +
            'bodies calling a small, closed set of host functions - so the gap is the script kernel, not ' +
