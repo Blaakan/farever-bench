@@ -9894,6 +9894,37 @@ if (on) await (async () => { try {
   ok('...and with a cap never reached it is never up', uncapped.length > 6 && uncapped.every(([, up]) => !up), JSON.stringify(uncapped.map(([, up]) => up)));
 } catch (e) { crashed(e); } })();
 
+// A step a cast plays on a roll is folded into the cast at its chance - its
+// damage and its count of hits alike. Counted whole, Void Fangs' rank-3 splash
+// (30% a fang) made every throw two events, and the line's figure for a hit
+// read two thirds of a fang: 81.1 against 113-114 on Emsey's 2026-11-28 dummy
+// rows.
+group('a step a cast plays on a roll is that share of a hit: Void Fangs\' splash');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const VF = 'Daggers_Demondash_Skill2';
+  const row = eng.cdb.byId('skill').get(VF);
+  ok('premise: from rank 3 each fang\'s hit plays the splash on a roll of the row\'s chance',
+    /if\s*\(\s*rank\s*>=\s*3\s*\)\s*\{\s*if\s*\(\s*checkProba\(vars\.chance\)\s*\)\s*\{\s*playStep\(Steps\.AOEDamage/.test(row.script) && row.vars.chance > 0 && row.vars.chance < 1);
+  const prof = eng.combat.profile(VF, 3);
+  const l = emptyLoadout(eng.cat, 'Rogue', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
+  eng.plan.pruneSelection(l);
+  const press = eng.plan.resolve(l, 3).active.find((a) => a.prof.id === VF).prof;
+  const splash = press.effects.find((e) => e.eventShare != null);
+  const fang = press.effects.find((e) => e.kind === 'Damage' && e.eventShare == null);
+  ok('the folded splash carries the chance as its share of an event', Math.abs((splash?.eventShare ?? 0) - row.vars.chance) < 1e-12, JSON.stringify(splash?.eventShare));
+  ok('...and its scalings at the same share of the fang\'s', !!fang && splash.scaling.every((sc, i) => Math.abs(sc.ratio - fang.scaling[i].ratio * row.vars.chance) < 1e-12));
+  ok('premise: the bare profile holds the fang alone', prof.effects.filter((e) => e.kind === 'Damage').length === 1);
+  const ev = eng.evaluate(l, { rank: 3, target: eng.combat.foe('none', 25), fight: 70, holdChain: true,
+    policy: ({ ready, actives }) => { for (const i of ready) if (actives[i].prof.id === VF) return i; return -1; } });
+  const x = ev.throughput.lines.find((y) => y.id === VF);
+  const shots = Math.round(x.hits / (1 + row.vars.chance) / x.casts);
+  near('a press lands (1 + chance) events a fang it throws', x.hits / x.casts, shots * (1 + row.vars.chance), 1e-9);
+  ok('...so a hit of the line is a fang\'s hit, not two thirds of one', shots >= 2 && x.split.ncDamage / x.split.ncHits > 0,
+    `${shots} fangs a press, ${(x.split.ncDamage / x.split.ncHits).toFixed(2)} a hit`);
+} catch (e) { crashed(e); } })();
+
 // Gash counts every status of the owner's on the target, and the 2026-10-13
 // rows counted a Stun among them; since the fight holds the owner's controls
 // on the foe (`ccOnFoe`), a tick inside one counts it. By hand: S lays G at 0

@@ -4019,22 +4019,29 @@ export function buildCombat(cdb, ctx, assume = {}) {
         // can never crit - contributes nothing to it. A SPREAD channel logs
         // one row per tick - RayOfSpark's cast is four 84s, not one 368 - so
         // its event count is the tick count, not the effect's single "hit".
-        hitCount += (e.spread ? Math.max(1, e.ticks ?? 1) : (e.hits ?? 1)) * landed;
+        // A step the cast plays only on a roll (a rider folded into it at its
+        // chance, skills.mjs `foldRider`) is that share of an event: its
+        // damage was folded at the chance, and so is its count. Counted
+        // whole, Void Fangs' rank-3 splash (30% a fang) made every throw two
+        // events, and the line's figure a hit read two thirds of a fang:
+        // 81.1 on Emsey's 2026-11-28 dummy rows, where each logged 113-114.
+        const share = e.eventShare ?? 1;
+        hitCount += (e.spread ? Math.max(1, e.ticks ?? 1) : (e.hits ?? 1)) * landed * share;
         {
           // An effect that does not say its step (a profile built by hand) is
           // a hit of its own, as it always was.
           const step = e.stepAt ?? e;
-          const events = (e.spread ? Math.max(1, e.ticks ?? 1) : (e.hits ?? 1)) * landed;
+          const events = (e.spread ? Math.max(1, e.ticks ?? 1) : (e.hits ?? 1)) * landed * share;
           if (events > (landingsByStep.get(step) ?? 0)) landingsByStep.set(step, events);
         }
         // Physical, non-tick events specifically: that is what a stack counter
         // keyed on `!dmg.isDoT && dmg.isPhysical` arms on.
-        if (aff.root === 'Physical' && !statusTick) hitCountPhysical += (e.hits ?? 1) * landed;
+        if (aff.root === 'Physical' && !statusTick) hitCountPhysical += (e.hits ?? 1) * landed * share;
         // ...and Magic ones, each a logged event: what a counter keyed on
         // `dmg.isMagic && !dmg.isDoT` climbs on (Flame Bomb).
-        if (aff.root === 'Magic' && !statusTick) hitCountMagic += (e.spread ? Math.max(1, e.ticks ?? 1) : (e.hits ?? 1)) * landed;
+        if (aff.root === 'Magic' && !statusTick) hitCountMagic += (e.spread ? Math.max(1, e.ticks ?? 1) : (e.hits ?? 1)) * landed * share;
         if (aff.root === 'Magic' && localCrit > 1) {
-          const events = (e.spread ? Math.max(1, e.ticks ?? 1) : (e.hits ?? 1)) * landed;
+          const events = (e.spread ? Math.max(1, e.ticks ?? 1) : (e.hits ?? 1)) * landed * share;
           magicCrits += events * pLocal;
           magicCritHits += events;
         }

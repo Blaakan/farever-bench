@@ -10959,6 +10959,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       ...e,
       baseVal: (e.baseVal ?? 0) * scale,
       scaling: (e.scaling ?? []).map((sc) => ({ ...sc, ratio: (sc.ratio ?? 0) * scale })),
+      // ...and the events it lands, at the same share (damage.mjs, where a
+      // cast's events are counted): a 30% splash is 0.3 of a hit a cast.
+      eventShare: (e.eventShare ?? 1) * scale,
     }));
   }
 

@@ -333,6 +333,14 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **A step a cast plays on a roll counts as that share of a hit.** A step
+  the cast's own script plays at a chance is folded into the cast at that
+  chance. Its damage was folded at the chance, but each one still counted
+  as a whole hit. Void Fangs' rank-3 splash (30% a fang) made every throw
+  two hits, so the line's figure for one hit read two thirds of a fang. On
+  Emsey's rows of 2026-11-28 the fang read -33.1% on the dummy and -36.1%
+  on Crabgantua; it now reads +2.7% and -2.0%. A press is now 1.3 hits a
+  fang. Emsai's and Emsay's verifies do not change by a digit.
 - **Gash's bonus stands on the Rogue while a Gash of hers holds its cap.**
   From rank 3 Sharpen Fangs' onUpdate keeps Gash (the buff: +10
   ArmorPenetration) on its owner while any Gash she laid is max-stacked,
