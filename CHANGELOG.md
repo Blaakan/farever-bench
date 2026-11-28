@@ -369,6 +369,31 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **Judgment's Alacrity is played, and Judgment waits for its three
+  prayers.** The rune's script counts the charged prayers in Judgment's
+  onRegUpdate and gives Judgment 2 s back for each one gained. The bench
+  said it declared only a description. In the fight a prayer Judgment
+  fires is a window its own condition opens: a finisher for Smite, a
+  main-hand weapon skill for Life, an arsenal one for Virtue. So a prayer
+  readied is one of those windows opening, and Judgment's cooldown takes the
+  time back there (`prayerReadyGiftOf`, `on: 'prayer-ready'`).
+  - Pressed as soon as its cooldown came back, Judgment released 35 times
+    in 200 s with 3 entries of Ascendancy.
+  - On Emsei's rows of 2026-11-28, 59 of her 61 releases on Crabgantua
+    were of three prayers, and 43 of her 44 on Cleodora. So a releaser that
+    takes its time back this way now waits for the count its state rides,
+    as one with a reset on entering it already did.
+  - Her model fight now holds Ascendancy on 72.5% of its time. Her
+    Crabgantua window held it on 71.4% of its hits, where the fight held it
+    on 43.8%.
+
+  Replaying her Crabgantua window, 221 of 279 presses are found ready, with
+  5 Judgments refused where 23 were. Its per-hit lines go from 4 / 7 / 4 to
+  2 / 12 / 1. In her own model fight they go from 3 / 12 / 0 to 7 / 6 / 2
+  on Crabgantua, and from 2 / 11 / 2 to 3 / 5 / 7 on Cleodora. The
+  remaining misses are lines she pressed mostly outside Ascendancy: Hive's
+  Sunder 25 of 38 presses, Radiant Verdict 9 of 13. Emsai's, Emsay's and
+  Emsey's verifies do not change.
 - **What a talent does on another row's hits is done where that row's line
   fires.** Three of Emsei's talents act on the hits of a row the fight plays
   as a line of its own, and none was played: a triggered line carried no

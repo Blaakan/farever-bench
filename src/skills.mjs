@@ -6148,7 +6148,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         || (s?.affixes ?? []).some((a) => a.conds?.mastery === m.id)
         || runeStatusesOf(id, m.id, { rank, talents, talentRanks }).length > 0
         || JSON.stringify(pressCooldownsOf(id, rank, new Set([m.id]), talents)) !== JSON.stringify(pressCooldownsOf(id, rank, new Set(), talents))
-        || (!!conduitCooldownOf(id, rank, new Set([m.id]), talents) && !conduitCooldownOf(id, rank, new Set(), talents));
+        || (!!conduitCooldownOf(id, rank, new Set([m.id]), talents) && !conduitCooldownOf(id, rank, new Set(), talents))
+        // ...or the time a prayer readied hands back (`prayerReadyGiftOf`: Alacrity).
+        || prayerReadyGiftOf(id)?.rune === m.id;
       const slottedRune = (s?.mastery ?? []).find((m) => runes?.has(m.id)) ?? null;
       const unreadRunes = (s?.mastery ?? []).filter((m) => !readsRune(m) && (m.text?.desc ?? '').trim());
       const runePromises = unreadRunes.map((m) => ({
@@ -8945,6 +8947,31 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // as the rune column's `conduitCooldownOf` asks them; a test this does
         // not answer is named as a clause of the conduit trigger, the event it
         // is - not as one this fight does not produce.
+        // A PRAYER READIED is an event this fight plays (`prayerReadyGiftOf`,
+        // sim.mjs `on: 'prayer-ready'`). Alacrity is the row: Judgment's
+        // onRegUpdate, behind its rune, counts the charged prayers against
+        // the count it read last and hands vars.time back once for each one
+        // gained. The fight holds each prayer a releaser fires as a window
+        // its own condition opens (a finisher for Smite, a main-hand weapon
+        // skill for Life, an arsenal one for Virtue), so a prayer readied is
+        // one of those windows opening; the hook's own polling beat is not
+        // read, and the time is handed back where the window opens. Without
+        // its rune the hook does nothing.
+        if (hook === 'onRegUpdate' && call === 'reduceCooldown') {
+          const pg = prayerReadyGiftOf(hostId);
+          if (pg && pg.target === targetId) {
+            if (!runes?.has(pg.rune)) continue;
+            const runeName = (hs.mastery ?? []).find((m) => m.id === pg.rune)?.text?.name ?? pg.rune;
+            cdMutations.push({
+              host: hostId, target: targetId, on: 'prayer-ready', of: hostId, per: 'event', supply: null, mark: null,
+              chance: 1, critGated: false, kind: 'reduce', seconds,
+              alt: null, via: null, instant: null,
+              why: `${runeName} gives back ${seconds}s of ${targetId === hostId ? 'its own cooldown' : `${targetName}'s cooldown`} `
+                + 'for each prayer it releases that becomes ready',
+            });
+            continue;
+          }
+        }
         if (hook === 'onConduitTriggers') {
           const lost = lostGatesVia(body, from, site.index);
           const g = guardOf(scope + lost.extra, { rank: hostRank, runes, talents });
@@ -17916,6 +17943,29 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return out;
   }
 
+  /**
+   * A RELEASER THAT GIVES ITSELF TIME BACK FOR EACH PRAYER READIED (Alacrity,
+   * Judgment's second rune):
+   *
+   *   onRegUpdate(dt) { if (hasMastery(Mastery.M)) { var priest = ...;
+   *     if (priest != null) { var ready = priest.getChargedPrayerCount();
+   *       var gain = ready - last; if (gain > 0) { for (i in 0...gain)
+   *         reduceCooldown(Skill.X, vars.t); } last = ready; } } }
+   *
+   * The hook polls the count of charged prayers and hands the time back once
+   * for each prayer gained since the last poll. Returns { rune: M, target: X,
+   * secondsVar: t } or null for any other spelling.
+   */
+  function prayerReadyGiftOf(skillId) {
+    const body = liveScript(skills.get(skillId)?.script ?? '');
+    const fn = stateHook(body, 'onRegUpdate');
+    if (!fn) return null;
+    const t = fn.text.replace(/\s+/g, '');
+    const m = /^if\(hasMastery\(Mastery\.(\w+)\)\)\{var\w+=[^;]+;if\(\w+!=null\)\{var(\w+)=\w+\.getChargedPrayerCount\(\);var(\w+)=\2-(\w+);if\(\3>0\)\{for\(\w+in0\.\.\.\3\)\{reduceCooldown\(Skill\.(\w+),vars\.(\w+)\);\}\}\4=\2;\}\}$/.exec(t);
+    if (!m || !skills.has(m[5])) return null;
+    return { rune: m[1], target: m[5], secondsVar: m[6] };
+  }
+
   function swingChainOf(skillId, rank = 1, held = {}) {
     const s = skills.get(skillId);
     const body = liveScript(s?.script ?? '');
@@ -18264,7 +18314,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     ccStepOf, triggerRule, sparkGolemOf, golemNodeOf,
     releaseCounterOf: memoState('release', releaseCounterOf), companionsOf: memoState('companions', companionsOf),
     gainRidersOf: memoState('gain', gainRidersOf), stateExtendsOf: memoState('extends', stateExtendsOf),
-    swingChainOf, hitRidersOf,
+    swingChainOf, hitRidersOf, prayerReadyGiftOf,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
     // (A rule with a condition over the play this does not read is not one the
     // audit can call read: null, as for a row without the shape.)

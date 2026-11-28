@@ -1773,12 +1773,20 @@ function runFight(spec) {
   // count with its own 12 s cooldown between presses and no reset, the same
   // rig lost 1.0 dps, so a hold is not a rule for every build. (A policy of
   // the fight's, not the game's.)
+  // ...and one that takes its own time back for each prayer readied
+  // (`on: 'prayer-ready'`, Alacrity) waits for them too: the wait is paid
+  // back by the prayers it waits for. Pressed as soon as its cooldown came
+  // back, Emsei's build of 2026-11-28 released 35 times in 200 s for 3
+  // entries of the state, where on her rows 59 of 61 releases on
+  // Crabgantua, and 43 of 44 on Cleodora, were of three prayers (the
+  // counter laid or the state entered on each).
   const holdReady = new Map();
   for (const r of stateBuffs?.routes ?? []) {
     const k = r.trigger?.every ? r.trigger?.readyPrayers?.n : null;
     const i = actives.findIndex((a) => a.prof.id === r.cast && a.releases);
     if (!(k > 1) || i < 0) continue;
-    if (!(stateBuffs.resets ?? []).some((rs) => rs.of === r.buff.status && rs.targets.includes(r.cast))) continue;
+    if (!(stateBuffs.resets ?? []).some((rs) => rs.of === r.buff.status && rs.targets.includes(r.cast))
+      && !(rotation.cdMutations ?? []).some((m) => m.on === 'prayer-ready' && m.of === r.cast)) continue;
     const rows = new Set(triggers.filter((g) => g.on === 'parent' && g.parent === r.cast && g.window?.charges).map((g) => g.row));
     if (rows.size >= k) holdReady.set(i, Math.max(holdReady.get(i) ?? 0, k));
   }
@@ -2330,6 +2338,23 @@ function runFight(spec) {
       else if (mu.kind === 'reset') pg.charges++;
       else pg.seconds += mu.seconds;
       pressGiven.set(mu.host, pg);
+    };
+    // A PRAYER READIED (`on: 'prayer-ready'`, skills.mjs `prayerReadyGiftOf`:
+    // Alacrity). A prayer a releaser fires is held as a window its own
+    // condition opens, counted (`charges`) and spent when released; one that
+    // opens while it was not open is a prayer readied, and the releaser's
+    // cooldown takes the time back - nothing where it is not running.
+    const readyGifts = cdMutations.filter((m) => m.on === 'prayer-ready');
+    const openNow = (g, at) => at < g.openUntil && (!g.window?.charges || g.left > 0);
+    const prayerReadied = (g, at, was) => {
+      if (was || !readyGifts.length || g.on !== 'parent' || !g.window?.charges) return;
+      for (const mu of readyGifts) {
+        if (mu.of !== g.parent) continue;
+        const stT = state[mu.targetIdx];
+        if (stT.charges >= actives[mu.targetIdx].maxCharges) continue;   // nothing to give back
+        noteGiven(mu);
+        stT.nextCharge -= mu.seconds;
+      }
     };
     // THE ULTIMATES' COUNTERS (`ults`), kept in the fight from a cold start.
     // Hysteria's is GS_Nova_Passive.onInflictDamage: a stack on each non-DoT
@@ -5497,8 +5522,10 @@ function runFight(spec) {
       if (combo) {
         for (const g of triggers) {
           if (!g.window?.opensOn?.combo) continue;
+          const was = openNow(g, at);
           g.openUntil = at + g.window.duration;
           if (g.window.charges) g.left = g.window.charges;
+          prayerReadied(g, at, was);
         }
       }
       for (const g of fireOrder) {
@@ -5714,11 +5741,13 @@ function runFight(spec) {
             if (!opens) continue;
             const until = at + h.window.duration;
             const added = Math.max(0, Math.min(until, fight) - Math.max(at, h.openUntil));
+            const was = openNow(h, at);
             h.openSeconds += added;
             h.openUntil = Math.max(h.openUntil, until);
             if (lands) noteLanding(h, g.prof, added);
             if (!lands) h.reappliedAt = at;
             if (h.window.charges) h.left = h.window.charges;
+            prayerReadied(h, at, was);
           }
         }
         // ...and what this fire lands on the foe beyond its damage: the
@@ -6803,12 +6832,14 @@ function runFight(spec) {
           // (`charges`) is armed once per press, as before.
           const until = t + g.window.duration + (lands?.lasts ?? 0);
           const added = Math.max(0, Math.min(until, fight) - Math.max(t, g.openUntil));
+          const was = openNow(g, t);
           g.openSeconds += added;
           g.openUntil = Math.max(g.openUntil, until);
           if (lands) noteLanding(g, a.prof, added);
           // Re-arming REPLACES what was left (the passive removes the status
           // before it adds the new stacks), it does not add to it.
           if (g.window.charges) g.left = g.window.charges;
+          prayerReadied(g, t, was);
         }
         // A weapon skill's first hit, while the window stands (Fueled by
         // Anger: `hit.isFirstHit && hit.isWeaponSkill`, at the hit).
@@ -6880,11 +6911,13 @@ function runFight(spec) {
               }
               if (w.on === kind) {
                 const until = t + w.duration;
+                const was = openNow(g, t);
                 g.openSeconds += Math.max(0, Math.min(until, fight) - Math.max(t, g.openUntil));
                 g.openUntil = Math.max(g.openUntil, until);
                 // Re-arming REPLACES what was left (the passive removes the
                 // status before it adds the new stacks), it does not add to it.
                 if (w.charges) g.left = w.charges;
+                prayerReadied(g, t, was);
               }
             }
           }

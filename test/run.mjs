@@ -2950,6 +2950,81 @@ if (on) await (async () => { try {
     && !blame.throughput.unmodelled.some((u) => u.id === BL), JSON.stringify(rule(blame, `${LC}#Lightchain`)?.lays?.map((d) => d.trigger)));
 } catch (e) { crashed(e); } })();
 
+// Judgment's Alacrity gives it 2 s back for each prayer readied - its
+// onRegUpdate counts the charged prayers and reduces its own cooldown once
+// for each one gained - and it was said to declare only a description. On
+// Emsei's rows of 2026-11-28 she pressed Judgment 61 times on Crabgantua,
+// and 59 of those released three prayers. A prayer readied is a window its
+// own condition opens in the fight (skills.mjs `prayerReadyGiftOf`, sim.mjs
+// `on: 'prayer-ready'`), and a releaser that takes its time back that way
+// waits for the count its state rides (`holdReady`).
+group('a releaser that takes its time back for each prayer readied is played, and waits for the count its state rides: Alacrity');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const J = 'Priest_Sig_DivineIntervention';
+  const pg = eng.plan.prayerReadyGiftOf(J);
+  const rune = (skills.get(J).mastery ?? []).find((m) => m.id === pg?.rune);
+  ok('read: Judgment\'s onRegUpdate, behind its second rune, hands its own cooldown back once a prayer gained',
+    pg?.target === J && !!rune && typeof rune.vars?.[pg.secondsVar] === 'number' && rune.vars[pg.secondsVar] > 0, JSON.stringify({ pg, vars: rune?.vars }));
+  ok('...and no other row reads that way', eng.cdb.lines('skill').filter((r) => r.id !== J && eng.plan.prayerReadyGiftOf(r.id)).length === 0);
+
+  // On a controlled schedule: a releaser on a 12 s cooldown fires three
+  // prayers - one readied by a finisher, one by a weapon skill on 20 s and
+  // one by another on 25 s - and a state is entered on every second release
+  // of three.
+  const Pr = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type: 'ClassSkill', ...extra });
+  const opens = [{ combo: true }, { sources: ['Slot_Weapon1'] }, { sources: ['Slot_Weapon2'] }];
+  const rot = (gift) => ({
+    active: [
+      { prof: Pr('Release', 12), source: 'class', applies: { self: [], target: [] }, releases: true },
+      { prof: Pr('WS1', 20, { type: 'WeaponSkill' }), source: 'Slot_Weapon1', applies: { self: [], target: [] } },
+      { prof: Pr('WS2', 25, { type: 'WeaponSkill' }), source: 'Slot_Weapon2', applies: { self: [], target: [] } },
+    ],
+    filler: [
+      { prof: { ...Pr('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } },
+      { prof: { ...Pr('Finish', 0), type: 'AttackCombo', isFiller: true, isCombo: true }, applies: { self: [], target: [] } },
+    ],
+    triggered: ['A', 'B', 'C'].map((x, i) => ({ prof: Pr(x, 0), source: 't', rule: { kind: 'per-parent-cast', parent: 'Release', chance: 1, divisor: 1,
+      window: { opensOn: opens[i], duration: Infinity, charges: 1 } } })),
+    cdMutations: gift ? [{ host: 'Release', target: 'Release', on: 'prayer-ready', of: 'Release', per: 'event', chance: 1, critGated: false, kind: 'reduce', seconds: 2 }] : [],
+    passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+  });
+  const state = { status: 'State', duration: 10, affixes: [], stacks: 1 };
+  const run = (gift) => simulate({
+    rotation: rot(gift), cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 200, timedBuffs: [],
+    stateBuffs: { routes: [{ cast: 'Release', buff: state, trigger: { readyPrayers: { op: '>=', n: 3 }, every: { n: 2, within: 30 } } }], gains: [], resets: [], extends: [] },
+  });
+  const line = (r, id) => r.lines.find((x) => x.id === id);
+  const plain = run(false), gifted = run(true);
+  const fired = (r) => ['A', 'B', 'C'].reduce((s, x) => s + (line(r, x)?.hits ?? 0), 0);
+  ok('without the gift the releaser is pressed on its own clock, whatever is ready', (line(plain, 'Release')?.casts ?? 0) > 0 && fired(plain) < 3 * line(plain, 'Release').casts,
+    `${line(plain, 'Release')?.casts} releases of ${fired(plain)} prayers`);
+  ok('with it, each release waits for its three and finds them', (line(gifted, 'Release')?.casts ?? 0) > 0 && fired(gifted) === 3 * line(gifted, 'Release').casts,
+    `${line(gifted, 'Release')?.casts} releases of ${fired(gifted)} prayers`);
+  const stood = (r) => (r.selfBuffs ?? []).find((s) => s.status === 'State')?.casts ?? 0;
+  ok('...so the state is entered more often', stood(gifted) > stood(plain), `${stood(plain)} -> ${stood(gifted)} entries`);
+
+  // ...and in the fight the build plays, with the rune slotted.
+  const P = (runes) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Scepter_Flamie', rarity: 'Rare', stars: 3, level: 35 };
+    l.gear.Slot_Weapon2 = { item: 'Mace_Benediction', rarity: 'Rare', stars: 3, level: 35 };
+    l.talents = { Priest_Talent_Ascendancy: 1 };
+    l.runes = runes;
+    return eng.evaluate(l, { target: eng.combat.foe('none', 35), rank: 3 });
+  };
+  const none = P({}), alac = P({ [pg.rune]: pg.rune });
+  const mut = (e) => (e.rotation.cdMutations ?? []).find((m) => m.on === 'prayer-ready');
+  ok('the slotted rune is a cooldown mutation on a prayer readied, of its rune\'s seconds, and none without it',
+    mut(alac)?.target === J && mut(alac).seconds === rune.vars[pg.secondsVar] && !mut(none), JSON.stringify(mut(alac)));
+  const asc = (e) => (e.throughput.selfBuffs ?? []).find((s) => s.status === 'Priest_Talent_Ascendancy_Status')?.casts ?? 0;
+  ok('...worth more entries of Ascendancy, and damage', asc(alac) > asc(none) && alac.throughput.dps > none.throughput.dps,
+    `${asc(none)} -> ${asc(alac)} entries; ${none.throughput.dps.toFixed(1)} -> ${alac.throughput.dps.toFixed(1)}`);
+  ok('...and neither the rune nor Judgment\'s own cooldown is said to be unread', !alac.throughput.unmodelled.some((u) => u.id === J
+    && /declares only a description|onRegUpdate/.test(u.why ?? '')), JSON.stringify(alac.throughput.unmodelled.filter((u) => u.id === J)));
+} catch (e) { crashed(e); } })();
+
 // --- "a skill lands on an ally" is a hit, of a skill, on the hero ----------------------
 // The window was opened by any press that healed, shielded or put a status on
 // you. The hook behind it is onInflictHit: a status a script hands the owner
