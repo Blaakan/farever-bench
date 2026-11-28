@@ -258,6 +258,28 @@ export function buildCombat(cdb, ctx, assume = {}) {
     return hit;
   }
 
+  // WHAT EACH ROW CAN DEAL, for naming a capture's hits (capture.mjs
+  // `hitAttributor`): the root of every Damage effect on the row's steps - a
+  // script's damage plays the row's own steps, so they are in it - an effect
+  // naming none being Physical ($HSkill.getDamageType, ops 0-9). A row with no
+  // Damage effect is left out, and so is not judged.
+  let hitAffinitiesMemo = null;
+  function hitAffinities() {
+    if (hitAffinitiesMemo) return hitAffinitiesMemo;
+    const of = new Map();
+    for (const row of cdb.lines('skill')) {
+      const roots = new Set();
+      for (const st of row.steps ?? []) {
+        for (const e of st.effects ?? []) {
+          if (effectNames[e.effect ?? -1] === 'Damage') roots.add(e.affinity ? affinityOf(e.affinity).root : 'Physical');
+        }
+      }
+      if (roots.size) of.set(row.id, roots);
+    }
+    hitAffinitiesMemo = { of, root: (id) => affinityOf(id).root };
+    return hitAffinitiesMemo;
+  }
+
   // A number field that may instead hold a vars key. About 60 sites do, and
   // silently reading those as 0 was costing real damage: `Priest_RadiantVerdict`
   // step 3 runs for `dur2` = 8 seconds at one tick every 2, and a zero duration
@@ -7838,7 +7860,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       const s = skills.get(skillId);
       return s ? runeDamage(s, rank, runes, profile(skillId, rank, runes)?.vars ?? s.vars ?? {}, flags) : [];
     },
-    castOutput, rollCrit, throughput, survivability, affinityOf, weaponPowerFor, primaryAtbFor,
+    castOutput, rollCrit, throughput, survivability, affinityOf, hitAffinities, weaponPowerFor, primaryAtbFor,
     primaryBudgetFor, attributeBudgets, itemBudgets, audit,
     // The one pricing of a scaling entry, and the data-derived numbers in it,
     // for the readers that walk raw rows (ui/api.mjs) and for the suite.

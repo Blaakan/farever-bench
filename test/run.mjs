@@ -40485,6 +40485,65 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// A status's tick has no hit row of its own, and the oldest unused hit row
+// before it took it: on Emsai's rows of 2026-11-28 Hemorrhage's Raw bleed was
+// filed under Rage Strike and the Katana's thrust, and Chasm-Carver's Magic
+// passive under Physical base attacks. With what each skill can deal handed
+// in (damage.mjs `hitAffinities`), no signal names a number after a skill
+// that cannot deal its type, and a status the hero laid on that target takes
+// the tick nothing else names.
+group('capture: a number is named only after a skill that can deal its damage type, and the hero\'s own status takes the tick nothing else names');
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const affinities = eng.combat.hitAffinities();
+  const types = (id) => [...(affinities.of.get(id) ?? [])].sort().join('/');
+  ok('premise: Hemorrhage deals Raw only, Rage Strike Physical only, Chasm-Carver\'s passive Magic only (the data\'s Damage effects)',
+    types('Warrior_Hemorrhage_Status') === 'Raw' && types('Warrior_Rage_Strike') === 'Physical'
+      && types('GM_Winter_Passive_Buff') === 'Magic',
+    `${types('Warrior_Hemorrhage_Status')} | ${types('Warrior_Rage_Strike')} | ${types('GM_Winter_Passive_Buff')}`);
+  // An effect that names no affinity is Physical ($HSkill.getDamageType).
+  const damageKind = eng.cdb.enumValues('skill@steps@effects', 'effect').indexOf('Damage');
+  const untyped = eng.cdb.lines('skill').find((row) => (row.steps ?? []).some((st) => (st.effects ?? [])
+    .some((e) => e.effect === damageKind && !e.affinity)));
+  ok('a Damage effect that names no affinity counts as Physical', !!untyped && affinities.of.get(untyped.id)?.has('Physical'),
+    untyped ? `${untyped.id}: ${types(untyped.id)}` : 'no such row');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-affinity-'));
+  const path = join(dir, 'v14.csv');
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    '1000,status_on,Emsai,Dummy#1,Warrior_Hemorrhage_Status,,,1,,ok=1;dur=8;refresh_dur=8',
+    '2000,press,Emsai,?,Warrior_Rage_Strike,,,,,kind=Warrior_Rage_Strike',
+    '2280,hit,Emsai,Dummy#1,Warrior_Rage_Strike,,,,,n=1',
+    '2290,inflict,Emsai,Dummy#1,,120,0,,,affinity=Raw;attack=0',
+    '2300,inflict,Emsai,Dummy#1,,361,0,,,affinity=Physical;attack=0',
+    '2400,skill_end,,Emsai,Warrior_Rage_Strike,,,,,',
+    '5000,status_off,,Dummy#1,Warrior_Hemorrhage_Status,,,,,reason=?',
+    '6000,inflict,Emsai,Dummy#1,,118,0,,,affinity=Raw;attack=0',
+    '7000,status_on,Emsay,Dummy#1,Warrior_Hemorrhage_Status,,,1,,ok=1;dur=8;refresh_dur=8',
+    '7500,inflict,Emsai,Dummy#1,,117,0,,,affinity=Raw;attack=0',
+    '',
+  ].join('\n'));
+  const read = async (opts) => {
+    const got = [];
+    const r = await streamCapture(path, (row) => {
+      if (row.event === 'inflict') got.push(`${row.amount}:${row.skill}:${row.by ?? '-'}`);
+    }, opts);
+    return { got, counts: r.attributed };
+  };
+  const plain = await read({});
+  ok('control: without the types, the bleed tick takes Rage Strike\'s hit row and the strike falls to its cast',
+    plain.got[0] === '120:Warrior_Rage_Strike:hit' && plain.got[1] === '361:Warrior_Rage_Strike:cast', plain.got.join(' '));
+  const typed = await read({ affinities });
+  ok('with them, the Raw tick passes over the Physical hit row and the cast, and is the bleed the hero laid',
+    typed.got[0] === '120:Warrior_Hemorrhage_Status:status', typed.got[0]);
+  ok('...so the hit row is left for the Physical number it leads', typed.got[1] === '361:Warrior_Rage_Strike:hit', typed.got[1]);
+  ok('a tick after the status ended stays empty', typed.got[2] === '118::-', typed.got[2]);
+  ok('a status another source laid names none of this source\'s ticks', typed.got[3] === '117::-', typed.got[3]);
+  ok('the reader counts the ticks a status named', typed.counts?.status === 1, JSON.stringify(typed.counts));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 // The Spark Golem's hits reach the log as the Mage's own - source the owner,
 // no skill, no hit/proj/step row of their own - and on the 2026-11-27
 // sessions two thirds of them took a spare hit row of the Mage's (by=hit) or

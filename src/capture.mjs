@@ -483,7 +483,11 @@ function replayCombatLog(path, onRow) {
 // - otherwise, a hit while a pressed skill is casting (from its `press` to
 //   its `skill_end`, plus CAST_TAIL_MS for what is in flight) is that skill's.
 // Each signal names one hit: a hit, step or projectile row is used once.
-// What none of them names (a status's tick, a summon's hit) stays empty.
+// What none of them names (a status's tick, a summon's hit) stays empty -
+// unless the caller handed `affinities` (below): then a number none of them
+// names, while a status the source laid on that target stands and that
+// status can deal the number's type, is that status's tick (`by: 'status'`;
+// the latest laid where two stand).
 //
 // A SUMMON'S HIT, where the caller hands the marks its owner's build lays
 // (`marks`, skills.mjs `sparkGolemOf`). The Spark Golem's hits reach the log
@@ -513,6 +517,16 @@ function replayCombatLog(path, onRow) {
 // These come first: a summon's hit is never a hit row's, and left to them
 // it took one (by=hit) - on 2026-11-27 two thirds of the golem's hits were
 // filed under the Mage's own skills.
+// THE NUMBER'S OWN DAMAGE TYPE, where the caller hands what each skill can
+// deal (`affinities`: `of`, a Map from a skill to the roots its Damage
+// effects carry, and `root`, the root of a logged affinity). Every signal
+// above skips a skill that cannot deal the type the number was logged with,
+// so the number goes to the next signal that can. A status's tick has no hit
+// row of its own, and the oldest unused hit row before it - another skill's
+// - took it: on Emsai's rows of 2026-11-28 Hemorrhage's Raw bleed ticks were
+// filed under Rage Strike and the Katana's thrust, and Chasm-Carver's Magic
+// passive under base attacks that deal Physical only. A skill `of` does not
+// list is not judged.
 // `row.by` says which signal named the hit. A capture whose hits carry their
 // skill passes through unchanged.
 const SAME_INSTANT_MS = 3;
@@ -525,7 +539,7 @@ const DOT_JITTER_MS = 75;
 // stops naming hits this long after it started.
 const MAX_CAST_MS = 8000;
 
-export function hitAttributor(onRow, { marks = null } = {}) {
+export function hitAttributor(onRow, { marks = null, affinities = null } = {}) {
   const buf = [];               // rows not yet handed on, in file order
   const recent = [];            // hit, step and proj_hit rows handed on in the last HIT_LEAD_MS
   const casts = new Map();      // source -> Map(skill -> { start, end })
@@ -538,6 +552,7 @@ export function hitAttributor(onRow, { marks = null } = {}) {
   const summonMark = new Set(marks?.summon ?? []);
   const dotOf = new Map((marks?.dots ?? []).map((d) => [d.status, d]));
   const clocks = new Map();     // "<status>\t<target>" -> next tick's ms
+  const standing = new Map();   // "<target>\t<status>" -> { source, at }: what a source laid, until it ends
   const MARKED = new Set(['status_on', 'status_refresh']);
   const summonsOwn = (q) => q.event === 'inflict' && q.skill === '' && q.lead
     && q.lead.some((s) => summonMark.has(s)) && !q.lead.some((s) => skillMark.has(s));
@@ -568,26 +583,45 @@ export function hitAttributor(onRow, { marks = null } = {}) {
       if (r.lead.some((s) => summonMark.has(s))) return summonHit(r);
     }
     const pool = [...recent, ...buf];
-    if (parseExtra(r.extra).attack === '1') {
-      const own = pool.find((x) => x.event === 'hit' && leading(x, r));
+    const extra = parseExtra(r.extra);
+    const root = affinities && extra.affinity ? affinities.root(extra.affinity) : null;
+    const fits = (skill) => !root || !affinities.of.has(skill) || affinities.of.get(skill).has(root);
+    if (extra.attack === '1') {
+      const own = pool.find((x) => x.event === 'hit' && leading(x, r) && fits(x.skill));
       if (own) { own.used = true; return ['attack', own.skill]; }
       const before = pressed.get(r.source);
       const end = buf.find((q) => q.event === 'skill_end' && q.target === r.source
-        && q.ts >= r.ts && q.ts - r.ts <= SWING_END_MS && !before?.has(q.skill)
+        && q.ts >= r.ts && q.ts - r.ts <= SWING_END_MS && !before?.has(q.skill) && fits(q.skill)
         && !buf.some((p) => p.event === 'press' && p.source === r.source && p.skill === q.skill && p.ts <= q.ts));
       return ['attack', end?.skill ?? null];
     }
     for (const [kind, by, near] of [['hit', 'hit', leading], ['proj_hit', 'proj', sameInstant], ['step', 'step', sameInstant]]) {
-      const q = pool.find((x) => x.event === kind && near(x, r));
+      const q = pool.find((x) => x.event === kind && near(x, r) && fits(x.skill));
       if (q) { q.used = true; return [by, q.skill]; }
     }
     let best = null;
     for (const [skill, w] of casts.get(r.source) ?? []) {
+      if (!fits(skill)) continue;
       if (w.start <= r.ts && r.ts <= Math.min(w.end, w.start + MAX_CAST_MS) + CAST_TAIL_MS && (!best || w.start > best.start)) best = { skill, start: w.start };
     }
-    return best ? ['cast', best.skill] : [null, null];
+    if (best) return ['cast', best.skill];
+    if (root) {
+      let tick = null;
+      for (const [key, s] of standing) {
+        const [target, status] = key.split('\t');
+        if (target !== r.target || s.source !== r.source || !affinities.of.get(status)?.has(root)) continue;
+        if (!tick || s.at > tick.at) tick = { status, at: s.at };
+      }
+      if (tick) return ['status', tick.status];
+    }
+    return [null, null];
   }
   function handOn(r) {
+    if (affinities && r.ts != null && (r.event === 'status_on' || r.event === 'status_off')) {
+      const key = `${r.target}\t${r.skill}`;
+      if (r.event === 'status_off') standing.delete(key);
+      else if (r.source) standing.set(key, { source: r.source, at: r.ts });
+    }
     if (r.event === 'press' && r.ts != null) {
       if (!casts.has(r.source)) { casts.set(r.source, new Map()); pressed.set(r.source, new Set()); }
       casts.get(r.source).set(r.skill, { start: r.ts, end: Infinity });
@@ -604,7 +638,7 @@ export function hitAttributor(onRow, { marks = null } = {}) {
       else if (!d.source || archetype(r.source) === d.source) clocks.set(key, r.ts + d.tick * 1000);
     } else if (r.event === 'inflict' && r.skill === '' && r.ts != null) {
       const [by, skill] = place(r);
-      if (by) { r.by = by; if (skill) r.skill = skill; counts[by]++; } else counts.none++;
+      if (by) { r.by = by; if (skill) r.skill = skill; counts[by] = (counts[by] ?? 0) + 1; } else counts.none++;
     }
     if ((r.event === 'step' || r.event === 'proj_hit' || r.event === 'hit') && r.ts != null) recent.push(r);
     while (recent.length && r.ts != null && r.ts - recent[0].ts > HIT_LEAD_MS) recent.shift();
@@ -632,7 +666,7 @@ export function hitAttributor(onRow, { marks = null } = {}) {
   };
 }
 
-export async function streamCapture(path, onRow, { marks = null } = {}) {
+export async function streamCapture(path, onRow, { marks = null, affinities = null } = {}) {
   if (!existsSync(path)) throw new Error(`capture: no such file ${path}`);
   // A combat log (gzip, or JSON on its first line): see the block above.
   if (sniffCombatLog(path)) return replayCombatLog(path, onRow);
@@ -646,7 +680,7 @@ export async function streamCapture(path, onRow, { marks = null } = {}) {
   let rows = 0;
   let malformed = 0;
   const sessionRows = [];
-  const attributor = hitAttributor(onRow, { marks });
+  const attributor = hitAttributor(onRow, { marks, affinities });
 
   for await (const line of rl) {
     lineNo++;
@@ -882,6 +916,9 @@ export async function aggregate(path, {
   follow = null,
   // The statuses a summon's hits lay, for naming them (`hitAttributor`).
   marks = null,
+  // What each skill can deal, so a number is never named after a skill that
+  // cannot deal its type (`hitAttributor`).
+  affinities = null,
 } = {}) {
   if ((instance || follow) && !source) throw new Error('capture: aggregate() holds rows to an instance for one source only');
   if (follow && !target) throw new Error('capture: aggregate() follows the fought instance of one target unit');
@@ -1027,7 +1064,7 @@ export async function aggregate(path, {
     if (instance && r.target !== instance) { leave(r); return; }
     if (follow) { pending.push(r); return; }
     take(r);
-  }, { marks });
+  }, { marks, affinities });
   if (follow) settle();
 
   return {

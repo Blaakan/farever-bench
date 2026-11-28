@@ -6426,6 +6426,8 @@ const commands = {
       marks: (() => {
         try { return engine.plan.sparkGolemOf(built.loadout, { wield: engine.plan.wieldOf(built.loadout) })?.marks ?? null; } catch { return null; }
       })(),
+      // A number is never named after a skill that cannot deal its damage type.
+      affinities: engine.combat.hitAffinities(),
     });
     // A GIVEN WINDOW WITH NOTHING IN IT IS NOT A LEDGER. It used to print one:
     // `--since 1 --until 2` dated the window from the numbers that were typed

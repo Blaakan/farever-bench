@@ -273,6 +273,16 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **`bench verify` names a hit only after a skill that can deal its damage
+  type.** A status's tick has no hit row of its own, so the oldest unused hit
+  row before it took it: a Warrior's Raw bleed was filed under Rage Strike
+  and the Katana's thrust, and a Magic weapon passive under Physical base
+  attacks. Each logged number's affinity is now checked against the damage
+  effects of the skill a signal would name it after, and a tick nothing else
+  names goes to a status of the hero's own standing on that target that can
+  deal its type. On one Warrior fight the bleed's line went from no rows to
+  62 (its rate within 7%), and the share of damage with a model line from
+  81.7% to 84.5%.
 - **A two-aptitude piece pays three quarters of each primary, not half.**
   Since build 26790459 the data's `GearStats_BiAptitudesScale` (0.75) scales
   a primary line on an item naming two aptitudes, where every other line is
