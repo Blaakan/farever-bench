@@ -598,6 +598,18 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
             + `to let a base attack set off its chain too, and this fight plays no chain`,
         };
       }
+      // ...or one another row's script asks for by name (`hasSkill(Skill.<it>)`)
+      // to play an area that leaves its main target out: one target here.
+      const ASK = new RegExp(`hasSkill\\s*\\(\\s*Skill\\.${skillId}\\s*\\)\\s*\\)\\s*\\{?\\s*playStep\\s*\\(\\s*Steps\\.(\\w+)`);
+      const asker = cdb.lines('skill').find((o) => o.id !== skillId && ASK.test(liveScript(o.script ?? '')));
+      const stepId = asker ? ASK.exec(liveScript(asker.script))[1] : null;
+      const st = stepId ? (asker.steps ?? []).find((x) => x.id === stepId) : null;
+      if (st?.props?.area?.ignoreMainTarget) {
+        return {
+          kind: 'off at this target count',
+          why: `${sn(asker.id)}'s ${stepId} plays for it: an area of ${st.range} around the target that leaves the target out - nobody else stands in this fight`,
+        };
+      }
       return null;
     }
     // A stack laid on every prayer released while a state stands, spent by a
@@ -654,6 +666,40 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
             + `${stateName(g.on)} - the fight holds it for its ${skills.get(g.status)?.duration}s, and an absorb is worth nothing against a foe that never attacks`,
         };
       }
+    }
+    // A RIDER ON ANOTHER STATUS'S OWN HITS - one the fight plays as a hit on
+    // your swings (a `swingPlay` status: Sunlight) - of a kind the fight does
+    // not carry onto that hit (it carries a heal share, Soothing Rays, and the
+    // damage of the statuses you wear, Radiance). The Sunlight tree's right
+    // branch and Melting Faith are this shape (`dmg.skillId == Skill.<it>`, or
+    // `dmg.status.kind == Skill.<it>`); a share or a scoped modifier another
+    // reader takes never reaches here (the node is readable then).
+    const on = /\b\w+\.(?:skillId|status\.kind)\s*==\s*Skill\.(\w+)/.exec(body)?.[1] ?? null;
+    if (on && combat.profile(on, 1)?.swingPlay) {
+      const field = /\.(magicArmorIgnore|armorIgnore|critChance|dmgMult)\s*\+=\s*vars\.(\w+)/.exec(body);
+      const debuff = /addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)\s*\)/.exec(body)?.[1] ?? null;
+      const cdr = /reduceWeaponsCooldown\s*\(\s*vars\.(\w+)/.exec(body);
+      const burn = /\.critical\b[\s\S]*?addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)\s*\)[\s\S]*?setDynVal\s*\(\s*\d+\s*,\s*\w+\.amount\s*\*\s*vars\.(\w+)/.exec(body);
+      const words = { magicArmorIgnore: 'of the target\'s MagicArmor ignored', armorIgnore: 'of the target\'s Armor ignored', critChance: 'crit chance', dmgMult: 'damage' };
+      const what = field ? `+${pc(vars[field[2]])} ${words[field[1]]} on ${sn(on)}'s hits`
+        : burn ? `a burn (${sn(burn[1])}) of ${pc(vars[burn[2]])} of a critical ${sn(on)} hit`
+          : debuff ? `${sn(debuff)} (${gives(skills.get(debuff)?.affixes)}, ${skills.get(debuff)?.duration}s) on the enemy ${sn(on)} hits`
+            : cdr ? `${vars[cdr[1]]}s off your weapon skills each time ${sn(on)} deals damage`
+              : null;
+      if (what) {
+        return { kind: notPlayed, why: `${what} - the fight prices ${sn(on)}'s hit on your swings, and carries no rider of this kind onto it` };
+      }
+    }
+    // A status a block puts up: the simulated foe never attacks.
+    const block = /function\s+onGameBeat[\s\S]*?GameBeat\.AttackBlock[\s\S]*?addStatus\s*\(\s*owner\s*,\s*Skill\.(\w+)\s*\)/.exec(body);
+    if (block) return { kind: 'foe is passive', why: `blocking puts ${sn(block[1])} up, and the simulated foe never attacks` };
+    // A status readying a prayer puts up, at a chance.
+    const charged = /function\s+onPrayerCharged[\s\S]*?checkProba\s*\(\s*vars\.(\w+)\s*\)[\s\S]*?addStatus\s*\(\s*owner\s*,\s*Skill\.(\w+)\s*\)/.exec(body);
+    if (charged) {
+      return {
+        kind: notPlayed,
+        why: `readying a prayer puts ${sn(charged[2])} up ${pc(vars[charged[1]])} of the time - the fight readies prayers on their own events, and raises no hook on it`,
+      };
     }
     // What a status's end sets off.
     const end = /function\s+onStatusEnd\s*\(\s*(\w+)[^)]*\)\s*\{\s*if\s*\(\s*\1\.kind\s*==\s*Skill\.(\w+)\s*\)\s*\{\s*setDynVal\s*\(\s*\d+\s*,\s*(\w+)\s*\*\s*vars\.(\w+)\s*\)\s*;\s*playStep\s*\(\s*Steps\.(\w+)/.exec(body);

@@ -2637,6 +2637,17 @@ if (on) await (async () => { try {
   ok('...and not at all without Sunlight to open it',
     hits(priest({ Priest_Talent_PurgingStrikes: 1 }), PURGE) === 0);
   ok('each rule says when the status is worn', /worn only after/.test(rule(plain, SUN).why) && /worn only after/.test(rule(plain, PURGE).why));
+  // Every node of the Sunlight tree is priced, or named with what the fight
+  // lacks to play it - a rider on Sunlight's hit of a kind the fight does not
+  // carry, a block, a readied prayer, an area that leaves the target out.
+  const sunTree = eng.talents.treeFor('Priest').trees.find((t) => t.root === 'Priest_Talent_Sunlight');
+  const unnamed = (sunTree?.nodes ?? []).filter((n) => {
+    const v = eng.talents.readableValue(n.skill, 1, { have: new Set([sunTree.root, n.skill]) });
+    return !v.readable && !v.said;
+  });
+  ok('every node of the Sunlight tree is priced or named', !!sunTree && unnamed.length === 0, unnamed.map((n) => n.name).join(', '));
+  ok('...and a rider on Sunlight\'s hit says which', /MagicArmor ignored on Sunlight's hits/.test(eng.talents.readableValue('Priest_Talent_PiercingLight', 1).said?.why ?? ''),
+    JSON.stringify(eng.talents.readableValue('Priest_Talent_PiercingLight', 1).said));
 } catch (e) { crashed(e); } })();
 
 // --- "a skill lands on an ally" is a hit, of a skill, on the hero ----------------------
