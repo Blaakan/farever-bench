@@ -41077,6 +41077,71 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// A status's tick has no row, and where it fell inside a press it took the
+// press's name: on Emsey's rows of 2026-11-28 the ticks of the three Raw
+// poisons standing on Crabgantua went under Void Fangs' channel (3 874 numbers
+// of every type, 13.6% of her damage). Each status ticks on its own clock from
+// where it was laid (damage.mjs `hitAffinities().tick`, the loop step's
+// `props.loop.tick`), so a number due on one is that status's tick, whatever
+// press it falls in (capture.mjs hitAttributor, `by: 'dot'`).
+group('capture: a status\'s tick is named by its own clock, before the press it falls in');
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const affinities = eng.combat.hitAffinities();
+  const VM = 'Rogue_Talent_VirulentMagic_Status', DP = 'Daggers_DuplicatePoison_Skill1_Status', SHOOT = 'Daggers_Demondash_Skill2_Shoot';
+  ok('premise: Virulent Magic and Duplicate Poison\'s status each deal Raw on a 2 s loop, and Void Fangs\' shot deals nothing of its own',
+    affinities.tick.get(VM) === 2 && affinities.tick.get(DP) === 2 && affinities.of.get(VM)?.has('Raw')
+      && affinities.of.get(DP)?.has('Raw') && !affinities.of.has(SHOOT),
+    `${affinities.tick.get(VM)} ${affinities.tick.get(DP)} ${affinities.of.has(SHOOT)}`);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-dot-clock-'));
+  const path = join(dir, 'v14.csv');
+  const raw = (ts, amount) => `${ts},inflict,Emsey,Dummy#1,,${amount},0,,,affinity=Raw;attack=0`;
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `1000,status_on,Emsey,Dummy#1,${VM},,,1,,ok=1;dur=6;refresh_dur=6`,
+    `1500,status_on,Emsey,Dummy#1,${DP},,,1,,ok=1;dur=8;refresh_dur=8`,
+    `2000,press,Emsey,T:Dummy#1,${SHOOT},,,,,kind=${SHOOT}`,
+    raw(2915, 150),                       // VM's first tick, 85 ms ahead of its row + 2 s
+    raw(3420, 265),                       // DP's first tick
+    '3600,inflict,Emsey,Dummy#1,,300,0,,,affinity=Physical;attack=0',
+    raw(4915, 150),
+    `5300,status_refresh,,Dummy#1,${DP},,,1,,dur=8;refresh_dur=8`,
+    raw(5420, 265),                       // on DP's old clock: this refresh kept the loop
+    `5500,skill_end,,Emsey,${SHOOT},,,,,`,
+    raw(6000, 99),                        // due on neither clock
+    `6500,status_off,,Dummy#1,${DP},,,,,reason=?`,
+    raw(6915, 150),
+    `7500,status_refresh,,Dummy#1,${VM},,,1,,dur=6;refresh_dur=6`,
+    raw(9415, 150),                       // on the refresh's phase: this one restarted the loop
+    raw(11415, 150),
+    `12000,status_off,,Dummy#1,${VM},,,,,reason=?`,
+    raw(13415, 150),
+    '',
+  ].join('\n'));
+  const read = async (opts) => {
+    const got = [];
+    const r = await streamCapture(path, (row) => {
+      if (row.event === 'inflict') got.push(`${row.ts}:${row.skill || '-'}:${row.by ?? '-'}`);
+    }, opts);
+    return { got, counts: r.attributed };
+  };
+  const untimed = await read({ affinities: { of: affinities.of, root: affinities.root } });
+  ok('control: with no clocks the press takes both first ticks',
+    untimed.got[0] === `2915:${SHOOT}:cast` && untimed.got[1] === `3420:${SHOOT}:cast`, untimed.got.slice(0, 2).join(' '));
+  const { got, counts } = await read({ affinities });
+  ok('each first tick is its own status\'s, 85 ms ahead of row + tick',
+    got[0] === `2915:${VM}:dot` && got[1] === `3420:${DP}:dot`, got.slice(0, 2).join(' '));
+  ok('a number due on no clock inside the press is still the press\'s', got[2] === `3600:${SHOOT}:cast`, got[2]);
+  ok('the clocks run on from the ticks they named', got[3] === `4915:${VM}:dot` && got[4] === `5420:${DP}:dot`, `${got[3]} ${got[4]}`);
+  ok('a number due on neither clock falls to the standing status, as before', got[5] === `6000:${DP}:status`, got[5]);
+  ok('a refresh that restarts the loop moves the clock to its own phase',
+    got[6] === `6915:${VM}:dot` && got[7] === `9415:${VM}:dot` && got[8] === `11415:${VM}:dot`, got.slice(6, 9).join(' '));
+  ok('a status that ended names no tick', got[9] === '13415:-:-', got[9]);
+  ok('the reader counts the ticks the clocks named', counts?.dot === 7, JSON.stringify(counts));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 // The Spark Golem's hits reach the log as the Mage's own - source the owner,
 // no skill, no hit/proj/step row of their own - and on the 2026-11-27
 // sessions two thirds of them took a spare hit row of the Mage's (by=hit) or

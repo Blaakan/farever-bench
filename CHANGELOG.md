@@ -333,6 +333,21 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **A damage-over-time tick that lands during a press is named after its
+  own status, by the status's clock.** On build 26954612 a hit's own row
+  names no skill, and a tick has no hit row at all. So a poison's tick that
+  fell inside a press went under that press: on Emsey's Crabgantua fights
+  of 2026-11-28, Void Fangs' channel took 3 874 numbers of every damage
+  type, 13.6% of her damage, and the Finisher, Infernal Plunge, Knives
+  Tempest and the dash took more. Each looping status now ticks on the
+  period its data gives (`props.loop.tick`) from the row that laid it. The
+  first tick comes up to 150 ms early: 4 108 of 5 094 first ticks of her
+  2 s poisons came 75-100 ms ahead of the row plus the period. Each tick
+  then sets the clock again, and a refresh that restarts the loop moves it.
+  A number due on such a clock is that status's tick. Emsey's coverage on
+  Crabgantua goes from 72.7% to 87.0%, and the poisons' own hits now read
+  within 2-6% of the model. Emsei's goes from 93.5% to 94.1%. Emsai's and
+  Emsay's verifies do not change by a digit.
 - **What a closure captures no longer makes a cited function read as
   rewritten.** A closure keeps its captured values in an enum with no name
   of its own, and the bytecode names it by the first string of its table:

@@ -263,20 +263,31 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // script's damage plays the row's own steps, so they are in it - an effect
   // naming none being Physical ($HSkill.getDamageType, ops 0-9). A row with no
   // Damage effect is left out, and so is not judged.
+  // And the clock of each row whose Damage plays on a loop (`tick`, seconds):
+  // the step's `props.loop.tick` (a number, or a key into the row's vars; the
+  // column's default 0.5), from the first such step. A status ticks on it from
+  // where it was laid, and a number due on that clock is its tick.
   let hitAffinitiesMemo = null;
   function hitAffinities() {
     if (hitAffinitiesMemo) return hitAffinitiesMemo;
     const of = new Map();
+    const tick = new Map();
     for (const row of cdb.lines('skill')) {
       const roots = new Set();
       for (const st of row.steps ?? []) {
+        let deals = false;
         for (const e of st.effects ?? []) {
-          if (effectNames[e.effect ?? -1] === 'Damage') roots.add(e.affinity ? affinityOf(e.affinity).root : 'Physical');
+          if (effectNames[e.effect ?? -1] === 'Damage') { deals = true; roots.add(e.affinity ? affinityOf(e.affinity).root : 'Physical'); }
+        }
+        const duration = st.duration == null ? 0 : skillVal(st.duration, row, 0);
+        if (deals && st.props?.loop?.tick != null && duration !== 0 && !tick.has(row.id)) {
+          const t = skillVal(st.props.loop.tick, row, 0.5);
+          if (t > 0) tick.set(row.id, t);
         }
       }
       if (roots.size) of.set(row.id, roots);
     }
-    hitAffinitiesMemo = { of, root: (id) => affinityOf(id).root };
+    hitAffinitiesMemo = { of, tick, root: (id) => affinityOf(id).root };
     return hitAffinitiesMemo;
   }
 

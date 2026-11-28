@@ -527,6 +527,21 @@ function replayCombatLog(path, onRow) {
 // filed under Rage Strike and the Katana's thrust, and Chasm-Carver's Magic
 // passive under base attacks that deal Physical only. A skill `of` does not
 // list is not judged.
+// A STATUS'S TICK BY ITS CLOCK, where `affinities` carries `tick` (the period
+// of each row whose Damage plays on a loop). A status ticks on its own clock
+// from where its source laid it, and its tick has no row: on Emsey's rows of
+// 2026-11-28 three Raw poisons of 2 s each stood on the target together,
+// their ticks 2 s apart each and out of step with one another. A number none
+// of the rows above named, due on one of their clocks (within DOT_JITTER_MS),
+// is that status's (`by: 'dot'`) - before the cast window, which had filed
+// them under the press they fell in (Void Fangs' channel took 3 874 of them,
+// Raw, Magic and Physical alike, 13.6% of the Rogue's damage). The nearest
+// due clock takes it, and a later number of its type still in hand nearer
+// that due time is the tick instead. The clock is set again from each tick
+// it names, so it follows the game's own (the first tick can come up to
+// 50 ms early on the status_on row). A refresh may restart the loop or keep
+// it: the reader holds both phases until a tick says which. A number due on
+// no clock goes on to the cast window as before.
 // A THROW THAT BOUNCES IN A GROUND, where the caller hands the build's
 // (`bounces`, skills.mjs `groundBounceOf`: Steel Storm on Electrified Ground
 // at rank 3). Its tornado holds a ground of its source's - one standing at its
@@ -550,6 +565,8 @@ const CAST_TAIL_MS = 150;
 const SWING_END_MS = 600;
 const ATTRIBUTION_HORIZON_MS = SWING_END_MS + 100;
 const DOT_JITTER_MS = 75;
+const FIRST_TICK_LEAD_MS = 85;
+const FIRST_TICK_EARLY_MS = 150;
 // A press whose end the log never wrote (cut by a death, a log restart)
 // stops naming hits this long after it started.
 const MAX_CAST_MS = 8000;
@@ -608,6 +625,45 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
   const dotOf = new Map((marks?.dots ?? []).map((d) => [d.status, d]));
   const clocks = new Map();     // "<status>\t<target>" -> next tick's ms
   const standing = new Map();   // "<target>\t<status>" -> { source, at }: what a source laid, until it ends
+  // "<target>\t<status>" -> { source, tick (ms), next, alt }: a looping
+  // status's clock, `alt` the phase a refresh would restart it on.
+  const dotClocks = new Map();
+  // How far a number sits from a due tick, or null where it is not that tick.
+  // A clock set from a tick it named holds DOT_JITTER_MS either side; one set
+  // from a status row has not seen its tick yet, and the first tick comes
+  // FIRST_TICK_LEAD_MS ahead of row + tick or on it (on 2026-11-28, of 5 094
+  // first ticks of Emsey's 2 s poisons 4 108 came 75-100 ms early; the
+  // Priest's swarm poison came on time), so it holds back to FIRST_TICK_EARLY_MS.
+  const tickCost = (off, anchored) => (anchored
+    ? (Math.abs(off) <= DOT_JITTER_MS ? Math.abs(off) : null)
+    : (off >= -FIRST_TICK_EARLY_MS && off <= DOT_JITTER_MS ? Math.min(Math.abs(off), Math.abs(off + FIRST_TICK_LEAD_MS)) : null));
+  const tickOf = affinities?.tick ?? null;
+  if (tickOf) counts.dot = 0;
+  function dotDue(r, root) {
+    let best = null;
+    for (const [key, c] of dotClocks) {
+      if (c.source !== r.source || !key.startsWith(`${r.target}\t`)) continue;
+      const status = key.slice(r.target.length + 1);
+      if (!affinities.of.get(status)?.has(root)) continue;
+      for (const phase of ['next', 'alt']) {
+        if (c[phase] == null) continue;
+        while (r.ts - c[phase] > DOT_JITTER_MS) c[phase] += c.tick;
+        const anchored = phase === 'next' && c.anchored;
+        const cost = tickCost(r.ts - c[phase], anchored);
+        if (cost != null && (!best || cost < best.cost)) best = { c, status, cost, due: c[phase], anchored };
+      }
+    }
+    if (!best) return null;
+    // A later number of that type still in hand, nearer the due time, is the
+    // tick, and this one is not.
+    if (buf.some((q) => q.event === 'inflict' && q.skill === '' && q.source === r.source && q.target === r.target
+      && q.ts > r.ts && (tickCost(q.ts - best.due, best.anchored) ?? Infinity) < best.cost
+      && affinities.root(parseExtra(q.extra).affinity ?? '') === root)) return null;
+    best.c.next = r.ts + best.c.tick;
+    best.c.anchored = true;
+    best.c.alt = null;
+    return best.status;
+  }
   const MARKED = new Set(['status_on', 'status_refresh']);
   const summonsOwn = (q) => q.event === 'inflict' && q.skill === '' && q.lead
     && q.lead.some((s) => summonMark.has(s)) && !q.lead.some((s) => skillMark.has(s));
@@ -660,6 +716,10 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
         && x.ts >= r.ts && x.ts - r.ts <= TRAIL_MS);
       if (w && !trailing) return ['bounce', w.skill];
     }
+    if (root && tickOf && dotClocks.size) {
+      const status = dotDue(r, root);
+      if (status) return ['dot', status];
+    }
     let best = null;
     for (const [skill, w] of casts.get(r.source) ?? []) {
       if (!fits(skill)) continue;
@@ -682,6 +742,14 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       const key = `${r.target}\t${r.skill}`;
       if (r.event === 'status_off') standing.delete(key);
       else if (r.source) standing.set(key, { source: r.source, at: r.ts });
+    }
+    if (tickOf && r.ts != null && tickOf.has(r.skill)
+      && (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off')) {
+      const key = `${r.target}\t${r.skill}`;
+      const tick = tickOf.get(r.skill) * 1000;
+      if (r.event === 'status_off') dotClocks.delete(key);
+      else if (r.event === 'status_on' && r.source) dotClocks.set(key, { source: r.source, tick, next: r.ts + tick, anchored: false, alt: null });
+      else if (r.event === 'status_refresh' && dotClocks.has(key)) dotClocks.get(key).alt = r.ts + tick;
     }
     if (r.event === 'press' && r.ts != null) {
       if (bounces?.length) bounceSeen(r);
