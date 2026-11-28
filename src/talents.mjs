@@ -940,7 +940,13 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       readable: affixes.length > 0 || buffs.length > 0 || effects.length > 0
         || dots.length > 0 || readMods.length > 0 || gains.length > 0 || fightLabels.length > 0
         || !!register || swingRiders.length > 0,
-      kind: affixes.length ? 'affix' : buffs.length ? 'status'
+      // (A status a node puts up on another skill's press - Ascendant Crusader
+      // on Crusader - is what the fight holds it as: a state entered on that
+      // press, not a buff worn.)
+      kind: affixes.length ? 'affix'
+        : buffs.length ? (buffs.every((b) => b.trigger?.on === 'cast-of' && b.duration > 0)
+          ? buffs.map((b) => `enters ${stateName(b.status)} for ${b.duration}s on every ${skills.get(b.trigger.skill)?.texts?.name ?? b.trigger.skill} you cast (${gives(b.affixes)})`).join(', ')
+          : 'status')
         : dots.length ? `${Math.round(dots[0].pool.fraction * 100)}% of `
           + `${dots[0].pool.magic ? 'magic' : dots[0].pool.physical ? 'physical' : 'its'} `
           + `${dots[0].pool.weaponSkill ? 'weapon-skill ' : ''}`

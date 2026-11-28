@@ -3204,6 +3204,33 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'whether every finisher of its 10s procs Sunlight (the looping read, which would lift the ' +
            'floor that is left) or only the first (what is priced).',
     },
+    {
+      severity: 'assumption',
+      what: 'Ascendancy is entered on every second Judgment that releases three prayers, and on Crusader with Ascendant Crusader; what rides it stands, resets or lengthens with it as its scripts say',
+      why: 'READ (build 26954612, the first to open the tree): the root\'s onPrayerTrigger counts the prayers ' +
+           'released in one frame, and on the var1-th (3) raises a counter status (Priest_Talent_Ascendancy_Accum_Status, ' +
+           '30s) by one; the var2-th (2) such release removes it and enters the state fresh (10s: +15% ' +
+           'DamageModifier, -10% DamageTakenModifier, +10% MoveSpeedFactor). PriestComponent.divineInterventionProc@21223 ' +
+           'skips a prayer in cooldown and raises the hook once per prayer it starts, on every skill and status of ' +
+           'the hero, so the count is the ready count the fight keeps press by press. Ascendant Crusader adds the ' +
+           'state on every Crusader you cast; Divine Aura\'s area and Awaken Mind\'s and Unstoppable Zealot\'s ' +
+           'enforceStatus stand exactly while it (or Luon Shield\'s 10s shield, laid on its entry) does; ' +
+           'Transcendance, Nova of Absolution and Luminous Path hand back every main-hand skill, Judgment and ' +
+           'Faithful Winds on its entry (Skill.resetCooldown@16729: one charge); Undying Will adds 0.5s (1s at rank 2) ' +
+           'a combo finisher while it stands. ASSUMED, each server-only on this client (GameObject.addStatus@12659, ' +
+           'addStacks@12660 and Status.extendDuration@12251 are stubs): a second application renews the state to a ' +
+           'whole 10s rather than stacking or extending it; Undying Will\'s time is uncapped; the counter runs out ' +
+           'after its row\'s 30s; Divine Aura\'s aura is laid on every entry - its script plays it in the EVAL hook ' +
+           'behind hasStatus(the state), which on a fresh entry may not yet hold - and its buff goes when the ' +
+           'state does; the prayers of the entering release, and Smite\'s area after it, are priced as before the ' +
+           'state. A Judgment handed back by Nova is held until three prayers are ready (a policy of the fight\'s, ' +
+           'not the game\'s). The state is on no sheet before the fight puts it up, so survivability does not ' +
+           'count its -10%. NOT PLAYED, and named on each node: the Light Chain to OTHER enemies and its riders ' +
+           '(Luminescent Cleave, Supremacy, Ascendant Blame, Radiant Annihilation - one target), the prayer stacks a ' +
+           'finisher, a weapon skill or a hit taken spends (Hysterical, Skillful, Protective Prayer), Ascendant ' +
+           'Verdict\'s Radiant Verdict, Miraculous Surge\'s swing turned finisher, Shattered Smite\'s hit when the shield ' +
+           'ends, Ascended Fortitude\'s block. No Priest was captured on this build: none of it is measured.',
+    },
     // (Built from this install's read, as the world-loot entry is: where what
     // the flags need is not read they are refused, and the entry says so
     // first - the reading below is then the accepted build's. Each flag is

@@ -2588,7 +2588,8 @@ if (on) await (async () => { try {
   const skills = eng.cdb.byId('skill');
   const sun = skills.get('Priest_Talent_Sunlight_Status');
   ok('Sunlight\'s status spends itself on the finisher it rides, unless Solar Devotion is held',
-    /if\s*\(hit\.isFinalCombo\)\s*\{\s*playStep\(Steps\.Trigger,\s*hit\.target\);\s*if\s*\(owner\s*!=\s*status\.instigator\s*\|\|\s*!hasSkill\(Skill\.Priest_Talent_SolarDevotion\)\)\s*\{\s*owner\.tryConsumeStatus\(Skill\.Priest_Talent_Sunlight_Status/.test(sun.script.replace(/\s+/g, ' ').replace(/\( /g, '(')),
+    // (Build 26954612 spells the instigator `sourceObject`.)
+    /if\s*\(hit\.isFinalCombo\)\s*\{\s*playStep\(Steps\.Trigger,\s*hit\.target\);\s*if\s*\(owner\s*!=\s*(?:status\.instigator|sourceObject)\s*\|\|\s*!hasSkill\(Skill\.Priest_Talent_SolarDevotion\)\)\s*\{\s*owner\.tryConsumeStatus\(Skill\.Priest_Talent_Sunlight_Status/.test(sun.script.replace(/\s+/g, ' ').replace(/\( /g, '(')),
     sun.script);
   const play = eng.combat.profile('Priest_Talent_Sunlight_Status', 1).swingPlay;
   ok('...read as that', play?.on === 'combo' && play.consumesWhole === true && play.keptBy === 'Priest_Talent_SolarDevotion', JSON.stringify(play));
