@@ -81,7 +81,7 @@
 // ---------------------------------------------------------------------------
 
 import { judgeReleaseStatus } from './sources.mjs';
-import { ADD_STATUS, SKILL_ALIAS, liveScript } from './skills.mjs';
+import { ADD_STATUS, SKILL_ALIAS, liveScript, skillNameOf } from './skills.mjs';
 
 // ---------------------------------------------------------------------------
 // THE RULE is the client's, transcribed from its bytecode and cited by name,
@@ -526,6 +526,251 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     const kept = combat.profile(row.id, 1)?.swingPlay?.keptBy;
     if (kept) keeps.set(kept, row.texts?.name ?? row.id);
   }
+  // A status's rows in words: "+15% DamageModifier, +5 MagicMastery".
+  const gives = (affixes) => (affixes ?? []).map((a) => {
+    const kind = ctx.affix.kindOf(a.ref);
+    const v = kind === 'flat' ? +(a.val ?? 0).toFixed(2) : +((a.val ?? 0) * 100).toFixed(2);
+    return `${v >= 0 ? '+' : ''}${v}${kind === 'flat' ? '' : '%'} ${a.target?.attribute}`;
+  }).join(', ');
+  // A state is named as the nodes' own texts name it: "Under ::ref_name::"
+  // links the root that enters it. Its own row is named ::ref_name:: too, but
+  // linked to Ascendant Crusader, one of the nodes that puts it up - which is
+  // the name the buff bar would show, and not the one a node's text uses.
+  const stateNames = new Map();
+  const stateName = (statusId) => {
+    if (stateNames.has(statusId)) return stateNames.get(statusId);
+    let name = null;
+    for (const u of cdb.lines('unit')) {
+      for (const tr of u.talentTrees ?? []) {
+        if (!name && plan.releaseCounterOf(tr.root, 1)?.status === statusId) name = skills.get(tr.root)?.texts?.name ?? null;
+      }
+    }
+    name ??= skillNameOf(skills, statusId) ?? statusId;
+    stateNames.set(statusId, name);
+    return name;
+  };
+  /**
+   * A NODE OF A STATE'S TREE THAT IS READ AND NOT PLAYED, in its own words:
+   * what its script does, and what this fight lacks to play it. Shapes, never
+   * ids - a chain a finisher's hit sets off, a rider on such a chain, a node
+   * whose chance another node's script rolls for it, a stack a prayer lays
+   * while a state stands and a later press spends, time added on a block, a
+   * status a block puts up (at its roll), a second cast started
+   * from a press, a swing a status replaces, a shield's absorb and what its
+   * end sets off. Returns { kind, why } or null.
+   */
+  const stateSaid = (skillId, rank) => {
+    const s = skills.get(skillId);
+    const body = liveScript(s?.script ?? '');
+    const vars = combat.profile(skillId, rank)?.vars ?? s?.vars ?? {};
+    const pc = (x) => `${+(x * 100).toFixed(2)}%`;
+    const nm = (id) => skills.get(id)?.texts?.name ?? id;
+    const sn = (id) => skillNameOf(skills, id) ?? id;
+    const val = (x) => { const m = /^\s*vars\.(\w+)\s*$/.exec(x ?? ''); return m ? vars[m[1]] : Number(x); };
+    const alias = new Map([...body.matchAll(new RegExp(SKILL_ALIAS.source, 'g'))].map((m) => [m[1], m[2]]));
+    const idOf = (tok) => { const t = String(tok ?? '').replace(/^Skill\./, ''); return skills.has(t) ? t : (alias.get(t) ?? null); };
+    const under = idOf(/hasStatus\s*\(\s*owner\s*,\s*((?:Skill\.)?\w+)\s*\)/.exec(body)?.[1]);
+    const whileUp = under ? ` while ${stateName(under)} stands` : '';
+    const notPlayed = 'read, not played';
+    // A CHAIN SET OFF BY A FINISHER'S HIT, from the enemy it landed on:
+    //   function onInflictDamage(dmg) { ... (!dmg.isFinalCombo && ...) return; ...
+    //     setDynVal(1, dmg.amount * vars.damage);
+    //     chainStep(Steps.S, targets, dmg.targetUnit, dmg.target.position, vars.range, vars.var1, ...); }
+    // SkillScript.chainStep@39038 plays the step FIRST on the unit it is
+    // passed as `from` (ops 143-148: playStep on it, then it is taken out of
+    // the list), then link by link on the targets it picked within the range -
+    // the wounded before the unhurt, then the nearest (ops 48-133) - cut to the
+    // count (ops 136-141), which the hit enemy, wounded and nearest, heads. So
+    // a chain passed the hit's own enemy hits it too: at one target it is an
+    // extra hit on it, not nothing. Its amount is a share of the hit its
+    // script sets (setDynVal) - the shape Castigate's Splash is said for in
+    // skills.mjs, a number the fight does not compute - so it is named, not
+    // priced. Read only in this shape (the hit's enemy as `from`, the guard a
+    // finisher's, the share a var); any other chain is not said.
+    const ch = /chainStep\s*\(\s*Steps\.(\w+)\s*,([^;]*)\)\s*;/.exec(body);
+    if (ch) {
+      const a = ch[2].split(',').map((x) => x.trim());
+      const p = /function\s+onInflictDamage\s*\(\s*(\w+)\s*\)/.exec(body)?.[1] ?? null;
+      const share = p ? new RegExp(`setDynVal\\s*\\(\\s*\\d+\\s*,\\s*${p}\\.amount\\s*\\*\\s*vars\\.(\\w+)\\s*\\)`).exec(body) : null;
+      const count = val(a[4]), range = val(a[3]);
+      if (!p || a[1] !== `${p}.targetUnit` || !new RegExp(`\\b${p}\\.isFinalCombo\\b`).test(body) || !share
+        || !(vars[share[1]] > 0) || !(count > 0) || !(range > 0)) return null;
+      return {
+        kind: notPlayed,
+        why: `every hit of a combo finisher${whileUp} sets off its chain: on the enemy it hit, then on up to ${count - 1} more within ${range} of it `
+          + `(${count} in all), each for ${pc(vars[share[1]])} of that hit - so at one target an extra hit on it, for an amount its script sets from the hit, `
+          + 'which this fight does not compute',
+      };
+    }
+    // A RIDER ON ANOTHER NODE'S CHAIN HITS: a test on the hit's skill naming
+    // a row whose every damage step is played only by a chainStep of its own
+    // script (Luminescent Cleave's one step). A row with a damage step played
+    // any other way - Spark Bolt's two projectiles beside its chain - is not
+    // ridden "only" on a chain, and is not said.
+    const rides = /\b\w+\.skillId\s*==\s*Skill\.(\w+)/.exec(body);
+    if (rides) {
+      const host = skills.get(rides[1]);
+      const hostBody = liveScript(host?.script ?? '');
+      const EFFECT = (() => { try { return cdb.enumValues('skill@steps@effects', 'effect'); } catch { return null; } })();
+      const damaging = (host?.steps ?? []).filter((st) => (st.effects ?? []).some((e) => EFFECT?.[e.effect] === 'Damage'));
+      const chained = new Set([...hostBody.matchAll(/chainStep\s*\(\s*Steps\.(\w+)/g)].map((m) => m[1]));
+      const playedElse = (id) => new RegExp(`(?:playStep\\w*|fireProjectile\\w*)\\s*\\(\\s*Steps\\.${id}\\b`).test(hostBody);
+      if (damaging.length && damaging.every((st) => chained.has(st.id) && !playedElse(st.id))) {
+        return { kind: notPlayed, why: `it rides only ${nm(rides[1])}'s chain hits, and this fight books no hit of that chain (see ${nm(rides[1])})` };
+      }
+    }
+    // A node with no script, whose chance another node's script reads to let
+    // a base attack set off that node's chain: `var x = getSkill(Skill.<it>);
+    // ... if (dmg.isBaseAttack && ... !checkProba(x.vars.<k>)) return; ...
+    // chainStep(...)` (Radiant Annihilation, read by Luminescent Cleave).
+    // What another script does with the vars is the whole of what the node
+    // does, so only that shape is said.
+    if (!body) {
+      let reader = null, k = null;
+      for (const o of cdb.lines('skill')) {
+        if (o.id === skillId) continue;
+        const ob = liveScript(o.script ?? '');
+        const got = new RegExp(`var\\s+(\\w+)\\s*=\\s*getSkill\\s*\\(\\s*Skill\\.${skillId}\\s*\\)`).exec(ob);
+        if (!got || !/chainStep\s*\(/.test(ob)) continue;
+        const roll = new RegExp(`if\\s*\\([^)]*\\bisBaseAttack\\b[^)]*checkProba\\s*\\(\\s*${got[1]}\\.vars\\.(\\w+)\\s*\\)`).exec(ob);
+        if (roll && vars[roll[1]] > 0) { reader = o; k = roll[1]; break; }
+      }
+      if (reader) {
+        return {
+          kind: notPlayed,
+          why: `it has no script: ${nm(reader.id)} reads its ${k} (${pc(vars[k])}) to let a base attack set off ${nm(reader.id)}'s chain too, `
+            + `and this fight books no hit of that chain (see ${nm(reader.id)})`,
+        };
+      }
+      // ...or one another row's script asks for by name (`hasSkill(Skill.<it>)`)
+      // to play an area that leaves its main target out: one target here.
+      const ASK = new RegExp(`hasSkill\\s*\\(\\s*Skill\\.${skillId}\\s*\\)\\s*\\)\\s*\\{?\\s*playStep\\s*\\(\\s*Steps\\.(\\w+)`);
+      const asker = cdb.lines('skill').find((o) => o.id !== skillId && ASK.test(liveScript(o.script ?? '')));
+      const stepId = asker ? ASK.exec(liveScript(asker.script))[1] : null;
+      const st = stepId ? (asker.steps ?? []).find((x) => x.id === stepId) : null;
+      if (st?.props?.area?.ignoreMainTarget) {
+        return {
+          kind: 'off at this target count',
+          why: `${sn(asker.id)}'s ${stepId} plays for it: an area of ${st.range} around the target that leaves the target out - nobody else stands in this fight`,
+        };
+      }
+      return null;
+    }
+    // A stack laid on every prayer released while a state stands, spent by a
+    // later press - or by the next damage you take.
+    const pr = /function\s+onPrayerTrigger[\s\S]*?addStatus\s*\(\s*owner\s*,\s*((?:Skill\.)?\w+)\s*\)/.exec(body);
+    if (pr && under) {
+      const buff = idOf(pr[1]);
+      const bb = liveScript(skills.get(buff)?.script ?? '');
+      const spender = /function\s+(onSkillProc|onReceiveDamageEval)\s*\(\s*(\w+)\s*\)\s*\{\s*(?:if\s*\(\s*\2\.(isFinalCombo|isWeaponSkill)\s*\))?/.exec(bb);
+      const free = /startSkill(?:AtPosition)?\s*\(\s*Skill\.(\w+)/.exec(bb)?.[1] ?? null;
+      const per = combat.profile(buff, rank)?.vars?.damage;
+      const cap = plan.maxStacksOf(buff, rank);
+      if (spender && per > 0) {
+        const taken = spender[1] === 'onReceiveDamageEval';
+        const what = taken ? 'the next damage you take' : spender[3] === 'isWeaponSkill' ? 'your next weapon skill' : 'your next combo finisher';
+        return {
+          kind: taken ? 'foe is passive' : notPlayed,
+          why: `a stack of ${sn(buff)} for every prayer released${whileUp} (up to ${cap}), spent whole by ${what} `
+            + `for ${taken ? '-' : '+'}${pc(per)} of ${taken ? 'it' : 'its damage'} a stack`
+            + (free ? `, and at ${cap} stacks it casts ${nm(free)} as well` : '')
+            + (taken ? ' - the simulated foe never attacks' : ' - this fight holds no stack a release lays and a later press spends'),
+        };
+      }
+    }
+    // Time added on a perfectly timed block.
+    const beat = /function\s+onGameBeat[\s\S]*?GameBeat\.BlockWellTimed[\s\S]*?extendStatusDuration\s*\(\s*owner\s*,\s*((?:Skill\.)?\w+)\s*,\s*vars\.(\w+)\s*\)/.exec(body);
+    if (beat) {
+      return { kind: 'foe is passive', why: `it adds ${vars[beat[2]]}s to ${stateName(idOf(beat[1]))} on a perfectly timed block, and the simulated foe never attacks` };
+    }
+    // A second cast started from a press, while a state stands.
+    const start = /\w+\.skillId\s*==\s*Skill\.(\w+)\s*&&\s*hasStatus[\s\S]*?var\s+(\w+)\s*=\s*startSkill(?:AtPosition)?\s*\(\s*Skill\.(\w+)[\s\S]*?\2\.dmgMult\s*\*=\s*vars\.(\w+)/.exec(body);
+    if (start) {
+      return {
+        kind: notPlayed,
+        why: `every ${nm(start[1])} you cast${whileUp} also casts ${nm(start[3])} at ${pc(vars[start[4]])} of its damage - `
+          + 'this fight starts no cast of another skill from a press',
+      };
+    }
+    // What its entry hands over that the fight does not play.
+    for (const g of plan.gainRidersOf(skillId).statuses) {
+      const gs = liveScript(skills.get(g.status)?.script ?? '');
+      if (g.via === 'addStatus' && /function\s+replaceSkillUse\b[\s\S]*?isBasicAttack\s*\(\s*\)[\s\S]*?AttackCombo/.test(gs)) {
+        return {
+          kind: notPlayed,
+          why: `entering ${stateName(g.on)} turns your next swing into your combo finisher (${sn(g.status)}, spent by that finisher) - `
+            + 'this fight\'s chain has no swing a status replaces',
+        };
+      }
+      if (g.via === 'step' && /function\s+onInflictStatus\b[\s\S]*?setDynVal\s*\([^;]*maxHealth/.test(body)) {
+        const health = combat.profile(g.status, rank)?.vars?.health ?? skills.get(g.status)?.vars?.health;
+        return {
+          kind: 'foe is passive',
+          why: `${sn(g.status)} absorbs ${health > 0 ? pc(health) : 'a share'} of your MaxHealth for you and the allies around you, on entering `
+            + `${stateName(g.on)} - the fight holds it for its ${skills.get(g.status)?.duration}s, and an absorb is worth nothing against a foe that never attacks`,
+        };
+      }
+    }
+    // A RIDER ON ANOTHER STATUS'S OWN HITS - one the fight plays as a hit on
+    // your swings (a `swingPlay` status: Sunlight) - of a kind the fight does
+    // not carry onto that hit (it carries a heal share, Soothing Rays, and the
+    // damage of the statuses you wear, Radiance). The Sunlight tree's right
+    // branch and Melting Faith are this shape (`dmg.skillId == Skill.<it>`, or
+    // `dmg.status.kind == Skill.<it>`); a share or a scoped modifier another
+    // reader takes never reaches here (the node is readable then).
+    const on = /\b\w+\.(?:skillId|status\.kind)\s*==\s*Skill\.(\w+)/.exec(body)?.[1] ?? null;
+    if (on && combat.profile(on, 1)?.swingPlay) {
+      const field = /\.(magicArmorIgnore|armorIgnore|critChance|dmgMult)\s*\+=\s*vars\.(\w+)/.exec(body);
+      const debuff = /addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)\s*\)/.exec(body)?.[1] ?? null;
+      const cdr = /reduceWeaponsCooldown\s*\(\s*vars\.(\w+)/.exec(body);
+      const burn = /\.critical\b[\s\S]*?addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)\s*\)[\s\S]*?setDynVal\s*\(\s*\d+\s*,\s*\w+\.amount\s*\*\s*vars\.(\w+)/.exec(body);
+      const words = { magicArmorIgnore: 'of the target\'s MagicArmor ignored', armorIgnore: 'of the target\'s Armor ignored', critChance: 'crit chance', dmgMult: 'damage' };
+      const what = field ? `+${pc(vars[field[2]])} ${words[field[1]]} on ${sn(on)}'s hits`
+        : burn ? `a burn (${sn(burn[1])}) of ${pc(vars[burn[2]])} of a critical ${sn(on)} hit`
+          : debuff ? `${sn(debuff)} (${gives(skills.get(debuff)?.affixes)}, ${skills.get(debuff)?.duration}s) on the enemy ${sn(on)} hits`
+            : cdr ? `${vars[cdr[1]]}s off your weapon skills each time ${sn(on)} deals damage`
+              : null;
+      if (what) {
+        return { kind: notPlayed, why: `${what} - the fight prices ${sn(on)}'s hit on your swings, and carries no rider of this kind onto it` };
+      }
+    }
+    // A status a block puts up: the simulated foe never attacks.
+    const block = /function\s+onGameBeat[\s\S]*?GameBeat\.AttackBlock[\s\S]*?addStatus\s*\(\s*owner\s*,\s*Skill\.(\w+)\s*\)/.exec(body);
+    if (block) {
+      // ...at the roll it is written behind, where there is one: one var, or
+      // `(beat == GameBeat.AttackBlock ? vars.a : vars.b)` - a block's chance
+      // and a perfectly timed one's (Stonewall Stance). A roll written any
+      // other way is said as a roll, not as certain.
+      const fn = /function\s+onGameBeat[\s\S]*$/.exec(body)[0];
+      const pick = /\?\s*vars\.(\w+)\s*:\s*vars\.(\w+)/.exec(fn);
+      const one = /checkProba\s*\(\s*vars\.(\w+)\s*\)/.exec(fn);
+      const rolled = /checkProba\s*\(/.test(fn);
+      const odds = pick && /GameBeat\.AttackBlock\s*\?/.test(fn) && vars[pick[1]] > 0 && vars[pick[2]] > 0
+        ? ` ${pc(vars[pick[1]])} of the time (${pc(vars[pick[2]])} on a perfectly timed block)`
+        : one && vars[one[1]] > 0 ? ` ${pc(vars[one[1]])} of the time` : rolled ? ' behind a roll' : '';
+      const poise = /\bowner\.poise\s*=\s*owner\.maxPoise\b/.test(fn) ? ' and refills your poise' : '';
+      return { kind: 'foe is passive', why: `blocking puts ${sn(block[1])} up${odds}${poise}, and the simulated foe never attacks` };
+    }
+    // A status readying a prayer puts up, at a chance.
+    const charged = /function\s+onPrayerCharged[\s\S]*?checkProba\s*\(\s*vars\.(\w+)\s*\)[\s\S]*?addStatus\s*\(\s*owner\s*,\s*Skill\.(\w+)\s*\)/.exec(body);
+    if (charged) {
+      return {
+        kind: notPlayed,
+        why: `readying a prayer puts ${sn(charged[2])} up ${pc(vars[charged[1]])} of the time - the fight readies prayers on their own events, and raises no hook on it`,
+      };
+    }
+    // What a status's end sets off.
+    const end = /function\s+onStatusEnd\s*\(\s*(\w+)[^)]*\)\s*\{\s*if\s*\(\s*\1\.kind\s*==\s*Skill\.(\w+)\s*\)\s*\{\s*setDynVal\s*\(\s*\d+\s*,\s*(\w+)\s*\*\s*vars\.(\w+)\s*\)\s*;\s*playStep\s*\(\s*Steps\.(\w+)/.exec(body);
+    if (end && new RegExp(`\\b${end[3]}\\s*=\\s*\\w+\\.getShield\\s*\\(`).test(body)) {
+      const range = (s.steps ?? []).find((x) => x.id === end[5])?.range;
+      return {
+        kind: notPlayed,
+        why: `when ${sn(end[2])} ends, an area of ${pc(vars[end[4]])} of the shield's absorb hits the enemies within ${range} of its wearer - `
+          + 'this fight books no hit off a status\'s end',
+      };
+    }
+    return null;
+  };
   function readableValue(skillId, rank = 1, { have = null } = {}) {
     const key = skillId + '@' + rank + (have?.size ? '%' + [...have].sort().join('+') : '');
     let v = valueCache.get(key);
@@ -569,10 +814,17 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     // in its unmet dependencies, which `needs` below reports. Divine Aura,
     // without the Ascendancy root, was +5 to both masteries.
     const deadSteps = new Set((statuses.unmetDeps ?? []).filter((d) => d.stepId).map((d) => d.stepId));
+    // ...nor does one it lays only WHILE another status stands (skills.mjs
+    // `companionsOf`): Divine Aura's aura, from the entry of Ascendancy to its
+    // end, was +5 to both masteries for the whole fight once the root was
+    // held. It rides that status in the fight (engine.mjs, "A STATE THE HERO
+    // ENTERS"), and is a companion here.
+    const companions = plan.companionsOf(skillId, rank);
+    const riding = new Set(companions.map((c) => c.status));
     const granted = [
       ...(s?.props?.subskills ?? []).map((x) => x.skill),
       ...(s?.steps ?? [])
-        .filter((st) => st.props?.status?.ref && isBuff(st.props.status.ref) && !deadSteps.has(st.id))
+        .filter((st) => st.props?.status?.ref && isBuff(st.props.status.ref) && !deadSteps.has(st.id) && !riding.has(st.props.status.ref))
         .map((st) => st.props.status.ref),
     ].filter((x, i, arr) => x && arr.indexOf(x) === i);
     // A talent has no cast, so a damage step it declares is very often an
@@ -716,8 +968,32 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     // (`plan.golemNodeOf`): what the fight plays for it on the golem's own
     // timeline, or what it waits for that this fight never has.
     const golemNode = plan.golemNodeOf(skillId, rank);
+    // A STATE THE HERO ENTERS, and what rides it (skills.mjs, "A STATE THE
+    // HERO ENTERS"; the fight plays them, engine.mjs): the root's count of
+    // prayer releases, a status that stands while the state does, a cooldown
+    // or a status its entry hands over, time a finisher adds to it. The state
+    // is named as the nodes' own texts name it (`stateName`).
+    const entered = plan.releaseCounterOf(skillId, rank);
+    const gain = plan.gainRidersOf(skillId);
+    const lengthens = plan.stateExtendsOf(skillId, rank);
+    const nth = (n) => (n === 2 ? 'second' : n === 3 ? 'third' : `${n}th`);
+    const stateLabels = [
+      ...(entered ? [`enters ${stateName(entered.status)} for ${entered.duration}s on every ${nth(entered.trigger.every.n)} `
+        + `release of ${entered.trigger.readyPrayers.n} prayers at once (${gives(entered.affixes)})`] : []),
+      // (An aura its script lays in the Eval hook behind hasStatus(the state)
+      // is laid only when the state is added while it already stands: that
+      // hook runs before the state lands, so a fresh entry - the count's -
+      // lays none. Said with it: the fight plays it so, sim.mjs `auraLay`.)
+      ...companions.filter((c) => c.affixes.length).map((c) => `${gives(c.affixes)} while ${stateName(c.while)} stands`
+        + (c.evalGated ? `, laid only when ${stateName(c.while)} is added while it already stands (never on the count's fresh entry)` : '')),
+      ...gain.resets.map((r) => `resets ${r.mainWeapon ? 'your main-hand weapon skills' : (skills.get(r.target)?.texts?.name ?? r.target)} on entering ${stateName(r.on)}`),
+      ...gain.statuses.filter((g) => g.via === 'step' && skills.get(g.status)?.duration > 0)
+        .map((g) => `${skillNameOf(skills, g.status) ?? g.status} for ${skills.get(g.status).duration}s on entering ${stateName(g.on)}`),
+      ...lengthens.map((x) => `+${x.amount}s to ${stateName(x.status)} per combo finisher while it stands`),
+    ];
     const fightLabels = [
       ...(golemNode?.read === 'priced' && golemNode.label ? [golemNode.label] : []),
+      ...stateLabels,
       ...evented.map((d) => (d.trigger.on === 'dose-gate'
         ? `${d.name} at ${d.trigger.gate.need} doses`
           + (hooks.some((h) => h.kind === 'reapply' && h.status === d.status) ? ', a direct hit when re-applied' : '')
@@ -785,7 +1061,13 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       readable: golemNode?.read !== 'named' && (affixes.length > 0 || buffs.length > 0 || effects.length > 0
         || dots.length > 0 || readMods.length > 0 || gains.length > 0 || fightLabels.length > 0
         || !!register || swingRiders.length > 0),
-      kind: affixes.length ? 'affix' : buffs.length ? 'status'
+      // (A status a node puts up on another skill's press - Ascendant Crusader
+      // on Crusader - is what the fight holds it as: a state entered on that
+      // press, not a buff worn.)
+      kind: affixes.length ? 'affix'
+        : buffs.length ? (buffs.every((b) => b.trigger?.on === 'cast-of' && b.duration > 0)
+          ? buffs.map((b) => `enters ${stateName(b.status)} for ${b.duration}s on every ${skills.get(b.trigger.skill)?.texts?.name ?? b.trigger.skill} you cast (${gives(b.affixes)})`).join(', ')
+          : 'status')
         : dots.length ? `${Math.round(dots[0].pool.fraction * 100)}% of `
           + `${dots[0].pool.magic ? 'magic' : dots[0].pool.physical ? 'physical' : 'its'} `
           + `${dots[0].pool.weaponSkill ? 'weapon-skill ' : ''}`
@@ -808,6 +1090,13 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       named: golemNode?.read === 'named' ? golemNode.why : null,
       hasScript: !!s?.script,
       desc: s?.texts?.desc ?? '',
+      // What rides a state, as the fight takes it, and a node of that tree
+      // that is read and not played, in its own words (`stateSaid`).
+      state: { entered, companions, gain, lengthens },
+      // (Never beside what another reader prices: a sentence of this family
+      // on such a node would contradict the price it prints.)
+      said: affixes.length || buffs.length || dots.length || readMods.length || gains.length || register
+        || swingRiders.length || fightLabels.length > stateLabels.length ? null : stateSaid(skillId, rank),
     };
     valueCache.set(key, v);
     // The key carries the allocation set, so a long talent search mints
@@ -1437,6 +1726,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     treeFor, readableValue, illegalAllocation, suggest, coverage, pointsAt,
     runesFor, runePools, gatedSteps, runeFacts, runeCoverage, runableSkillIds,
     thresholds, unlockLevel, branchNames,
+    // A state a tree's root enters, named as the nodes' texts name it.
+    stateName,
     // The points at the cap, for display - every budget is `pointsAt` the
     // level asked about - and each node's release gate.
     pointsAtCap: rules.pointsAtCap, maxLevel: rules.maxLevel, gateOf, maxPointsOf,

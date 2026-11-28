@@ -910,6 +910,38 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // ...and the talent statuses this sheet holds whole, which a window the
     // fight holds must not carry a second time (`fightView`, below).
     const talentFolded = new Set();
+    // A STATE THE HERO ENTERS (skills.mjs, "A STATE THE HERO ENTERS"). A
+    // talent's status that rides a press this fight plays - the root's count
+    // of prayer releases, on every press that releases (`releaseCounterOf`),
+    // or every press of one named skill (a `cast-of` trigger: Ascendant
+    // Crusader on Crusader) - is put up by the fight on that press for its
+    // row's life (sim.mjs `stateUp`), and is on no sheet before it: it was
+    // refused as "declares no cooldown" when it rode another skill's press,
+    // and not read at all when it rode the count. What rides it is collected
+    // after the loop, off the same allocation. ONE buff object a status,
+    // whatever route puts it up, so two routes renew one life.
+    const pressedIds = new Set((rot.active ?? []).map((a) => a.prof.id));
+    const stateHeld = new Map();
+    const stateBuffs = { routes: [], gains: [], resets: [], extends: [], auras: [] };
+    const stateGaps = [];
+    const heldState = (b) => {
+      let x = stateHeld.get(b.status);
+      if (!x) stateHeld.set(b.status, (x = { ...b, affixes: [...(b.affixes ?? [])], stacks: 1, riders: [] }));
+      return x;
+    };
+    const rowName = (sid) => cdb.byId('skill').get(sid)?.texts?.name ?? sid;
+    // (A state named as the nodes' texts name it - the root's name - not as
+    // its own row's ::ref_name::, which links Ascendant Crusader.)
+    const stName = (sid) => talents.stateName(sid);
+    for (const [id, rank] of Object.entries(loadout.talents ?? {})) {
+      const rc = plan.releaseCounterOf(id, rank);
+      if (!rc) continue;
+      const releasers = (rot.active ?? []).filter((a) => a.releases);
+      for (const a of releasers) stateBuffs.routes.push({ cast: a.prof.id, buff: heldState(rc), trigger: rc.trigger, from: id });
+      if (!releasers.length) {
+        stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} enters ${stName(rc.status)} on a release of ${rc.trigger.readyPrayers.n} prayers at once, and nothing in this build releases prayers` });
+      }
+    }
     for (const [id, rank] of Object.entries(loadout.talents ?? {})) {
       const v = talents.readableValue(id, rank, { have: allocated });
       for (const n of v.needs ?? []) talentDepGaps.push({ ...n, from: id });
@@ -920,6 +952,18 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           talentOffGaps.push({ from: id, name: b.name, needsName: cdb.byId('skill').get(dep)?.texts?.name ?? dep });
           continue;
         }
+        // (Only a trigger that is certain on every press: no roll, no guard
+        // the reader could not answer, once a cast. Anything else keeps the
+        // refusal below, which names it.)
+        if (b.trigger?.on === 'cast-of' && b.trigger.skill && b.duration > 0
+          && b.trigger.chance === 1 && !b.trigger.unread && (b.trigger.per ?? 'cast') === 'cast') {
+          if (pressedIds.has(b.trigger.skill)) {
+            stateBuffs.routes.push({ cast: b.trigger.skill, buff: heldState(b), trigger: b.trigger, from: id });
+          } else {
+            stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} puts ${stName(b.status)} up on every ${rowName(b.trigger.skill)} you cast, and this build does not press ${rowName(b.trigger.skill)}` });
+          }
+          continue;
+        }
         const src = combat.profile(b.from, rank, new Set(rot.runes ?? []));
         const timed = b.duration > 0 && !(src?.cooldown > 0);
         if (timed) {
@@ -928,6 +972,86 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         }
         for (const a of b.affixes) applyAffix(a, b.stacks);
         if (b.affixes.length) talentFolded.add(b.status);
+      }
+    }
+    // ...and what rides a state the fight now holds, read off the nodes held:
+    //   * a status its entry lays on you with a life of its own (Luon
+    //     Shield's shield, 10 s; `gainRidersOf`), held by the fight too;
+    //   * a status that stands exactly while one of those does
+    //     (`companionsOf`: Awaken Mind's Cooldown Reduction while Ascendancy
+    //     does, Unstoppable Zealot's damage while the shield does) - its rows
+    //     join the host's, so they come and go with it and are on no sheet
+    //     before; and one its script lays only on an application that finds
+    //     the state standing (Divine Aura's masteries) - a buff of its own,
+    //     laid and ended by the fight (sim.mjs `auraLay`);
+    //   * cooldowns its entry hands back (`gainRidersOf`: one named skill, or
+    //     every skill of the main-hand weapon);
+    //   * time a finisher adds to it while it stands (`stateExtendsOf`).
+    // A rider whose state nothing here enters is worth nothing, and said.
+    if (Object.keys(loadout.talents ?? {}).length) {
+      const held = Object.entries(loadout.talents ?? {});
+      for (const [id] of held) {
+        for (const g of plan.gainRidersOf(id).statuses) {
+          const row = cdb.byId('skill').get(g.status);
+          // (An area with a hitFilter of its own, laying a Buff - which never
+          // goes on an enemy, the rule Path 1 of statusesOf holds a Status
+          // step to: so it lands on you, in the area at its centre.)
+          const buffType = (row?.props?.status?.types ?? []).some((x) => x.type === 'Buff');
+          if (g.via !== 'step' || !stateHeld.has(g.on) || !(row?.duration > 0) || g.hitFilter == null || !buffType) continue;
+          if (stateHeld.has(g.status)) continue;
+          const buff = heldState({ status: g.status, from: id, name: skillNameOf(cdb.byId('skill'), g.status) ?? g.status, duration: row.duration, affixes: [], to: 'Self', trigger: { on: 'gain-of', status: g.on } });
+          stateBuffs.gains.push({ of: g.on, buff, from: id });
+        }
+      }
+      for (const [id, rank] of held) {
+        for (const c of plan.companionsOf(id, rank)) {
+          const host = stateHeld.get(c.while);
+          const what = skillNameOf(cdb.byId('skill'), c.status) ?? c.status;
+          if (!host) {
+            stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} holds ${what} only while ${stName(c.while)} stands, and nothing in this build puts that up` });
+            continue;
+          }
+          // An aura its script lays in the Eval hook behind hasStatus(the
+          // state) is laid only by an application that finds the state
+          // standing (sim.mjs `auraLay`): its own buff, timed by the fight,
+          // never on an entry the count makes fresh. Where nothing but that
+          // count puts the state up, it is never laid, and said.
+          if (c.evalGated) {
+            const readds = stateBuffs.routes.some((r) => r.buff === host && r.trigger?.reapply !== 'fresh');
+            if (!readds) {
+              stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} lays ${what} only when ${stName(c.while)} is added while it already stands - `
+                + `its script plays it behind a test that the state is up, in a hook read as running before the state lands - and in this build only `
+                + `the count of prayer releases enters it, which removes it first: nothing adds it to a state that stands` });
+              continue;
+            }
+            const buff = { status: c.status, from: id, name: what, duration: null, affixes: [...c.affixes], to: 'Self', stacks: 1, trigger: { on: 'aura-of', status: c.while } };
+            stateBuffs.auras.push({ of: c.while, buff, from: id });
+            host.riders.push({ from: id, status: c.status, how: c.how, evalGated: true });
+            continue;
+          }
+          host.affixes.push(...c.affixes);
+          host.riders.push({ from: id, status: c.status, how: c.how, evalGated: c.evalGated });
+        }
+        for (const r of plan.gainRidersOf(id).resets) {
+          const what = r.mainWeapon ? 'your main-hand weapon skills' : rowName(r.target);
+          if (!stateHeld.has(r.on)) {
+            stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} hands back ${what} on entering ${stName(r.on)}, and nothing in this build puts that up` });
+            continue;
+          }
+          const targets = r.mainWeapon
+            ? (rot.active ?? []).filter((a) => a.source === 'Slot_Weapon1' && a.prof.cooldown > 0).map((a) => a.prof.id)
+            : [r.target].filter((t) => pressedIds.has(t));
+          if (targets.length) stateBuffs.resets.push({ of: r.on, targets, from: id });
+          else {
+            stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} hands back ${what} on entering ${stName(r.on)}, and this build presses `
+              + (r.mainWeapon ? 'no main-hand weapon skill with a cooldown' : `no ${what}`) });
+          }
+        }
+        for (const x of plan.stateExtendsOf(id, rank)) {
+          const host = stateHeld.get(x.status);
+          if (host) stateBuffs.extends.push({ ...x, buff: host });
+          else stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} adds ${x.amount}s to ${stName(x.status)} a combo finisher while it stands, and nothing in this build puts that up` });
+        }
       }
     }
 
@@ -1712,7 +1836,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       return { ...fightRot, selfWindow: { ...w, affixes, best } };
     })();
     const tp = combat.throughput(fightView, combatBase.sheet, tgt, evalOpts,
-      { restat, timedBuffs: timed, stackBuffs: tracked, averagedSheet: averaged.sheet, mods, policy, goal });
+      { restat, timedBuffs: timed, stackBuffs: tracked, averagedSheet: averaged.sheet, mods, policy, goal ,
+        stateBuffs: stateBuffs.routes.length ? stateBuffs : null });
     // ...and the averaged sheet takes a counted stack at the mean the fight
     // held it at, not at the cap it was folded in at: it is what the fight
     // saw, on average. The fight priced every cast, tick and feed against the
@@ -1792,6 +1917,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         why: `${g.name} is held only while ${g.needsName} is on an enemy, and nothing this fight fires `
           + `applies ${g.needsName} - see its own entry for what the build is missing`,
       })),
+      // A state's route or rider this build cannot play (engine "A STATE THE
+      // HERO ENTERS"), and each held node of such a tree that is read and
+      // not played, in its own words (talents.mjs `stateSaid`).
+      ...stateGaps.map((g) => ({ id: g.id, name: rowName(g.id), source: 'talent', kind: g.kind, why: g.why })),
+      ...Object.entries(loadout.talents ?? {}).flatMap(([id, rank]) => {
+        const v = talents.readableValue(id, rank, { have: allocated });
+        return v.said ? [{ id, name: rowName(id), source: 'talent', kind: v.said.kind, why: v.said.why }] : [];
+      }),
     ];
     // ...and what each attached infusion's fight parts came to: a sentence on
     // the set, and a line for a part this build never raised the event for.
@@ -3136,6 +3269,55 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'Devotion; and, standing in your own Faithful Winds without Solar Devotion, ' +
            'whether every finisher of its 10s procs Sunlight (the looping read, which would lift the ' +
            'floor that is left) or only the first (what is priced).',
+    },
+    {
+      severity: 'assumption',
+      what: 'Ascendancy is entered on every second Judgment that releases three prayers, and on Crusader with Ascendant Crusader; what rides it stands, resets or lengthens with it as its scripts say',
+      why: 'READ (build 26954612, the first to open the tree): the root\'s onPrayerTrigger counts the prayers ' +
+           'released in one frame, and on the var1-th (3) raises a counter status (Priest_Talent_Ascendancy_Accum_Status, ' +
+           '30s) by one; the var2-th (2) such release removes it and enters the state fresh (10s: +15% ' +
+           'DamageModifier, -10% DamageTakenModifier, +10% MoveSpeedFactor). PriestComponent.divineInterventionProc@21223 ' +
+           'skips a prayer in cooldown and raises the hook once per prayer it starts, on every skill and status of ' +
+           'the hero, so the count is the ready count the fight keeps press by press. Ascendant Crusader adds the ' +
+           'state on every Crusader you cast; Awaken Mind\'s and Unstoppable Zealot\'s enforceStatus stand exactly ' +
+           'while it (or Luon Shield\'s 10s shield, laid on its entry) does; Divine Aura\'s area is laid from its ' +
+           'onReceiveStatusEval behind hasStatus(the state) and stopped when the state ends - that hook takes the ' +
+           'application\'s st.StatusApplyContext before the stacks land (Mokshi_ChrysalisStatus.onReceiveStatusEval@41006 ' +
+           'refuses one by writing its stackAmount to 0), so the aura is laid only by an application that finds the ' +
+           'state standing: never on the count\'s fresh entry, only on Crusader (with Ascendant Crusader) pressed ' +
+           'while the state stands, until the state ends or the count re-enters it fresh; ' +
+           'Transcendance, Nova of Absolution and Luminous Path hand back every main-hand skill, Judgment and ' +
+           'Faithful Winds on its entry (Skill.resetCooldown@16729: one charge); Undying Will adds 0.5s (1s at rank 2) ' +
+           'a combo finisher while it stands. Luminescent Cleave\'s chain is played by SkillScript.chainStep@39038, ' +
+           'which plays the step first on the unit it is passed as `from` (ops 143-148) - here the enemy the ' +
+           'finisher hit - so at one target it is an extra hit on that enemy, not nothing. ' +
+           'MEASURED, on the status rows of three other players\' Priests in the 2026-11-28 probe capture (their ' +
+           'allocations cannot be seen): every one of 42 entries is the count\'s and fresh - the state goes on in the ' +
+           'same or the next millisecond as the counter goes off, and the 4 entries made while it stood are its ' +
+           'status_off and status_on in one millisecond; 5 counter windows that met no second release end at ' +
+           '29.98-30.05s, the counter\'s row\'s 30s (one more ended at 8.00s for a reason the rows do not show); ' +
+           'Luon Shield is laid within 1 ms of every entry of the two that hold it and lives 10.0s, and laid again ' +
+           'at the 2 entries made while it stood it was renewed to a whole 10s from then (refresh rows dur=19.16 and ' +
+           '29.03, off 10.0s after the last); Unstoppable Zealot goes on within 1 ms of the shield and off one frame (21-42 ms) after it, 10 ' +
+           'of 10; Awaken Mind follows the state 0-0.5s late at both ends, its onRegUpdate cadence, so its uptime is ' +
+           'the state\'s; Divine Aura\'s buff appears on none of the 42, none of which added the state to one that ' +
+           'stood. The state lives 10-15s there, one wearer\'s mostly 11 or 12, lengthened in whole seconds by a ' +
+           'source the rows do not name (Undying Will at rank 2 and Ascended Fortitude at rank 2 both add 1s). ' +
+           'ASSUMED, each server-only on this client (GameObject.addStatus@12659, addStacks@12660 and ' +
+           'Status.extendDuration@12251 are stubs): a second application renews the state to a whole 10s rather than ' +
+           'stacking or extending it (as Luon Shield\'s did, a row with the same status props; not seen on the state ' +
+           'itself) and sets its entry riders off again; Undying Will\'s time is uncapped; Divine Aura\'s buff goes ' +
+           'when the state does; the prayers of the entering release, and Smite\'s area after it, are priced as ' +
+           'before the state. With Nova of Absolution held, EVERY Judgment waits for three ready prayers, not only ' +
+           'the one Nova hands back (a policy of the fight\'s, not the game\'s: on the 2026-11-28 rig Nova reads ' +
+           '+7.23 dps over the root so, +6.29 held only after a reset). The state is on no sheet before the fight ' +
+           'puts it up, so survivability does not count its -10%. NOT PLAYED, and named on each node: Luminescent ' +
+           'Cleave\'s chain (an amount its script sets from the hit, which the fight does not compute) and its riders ' +
+           '(Supremacy, Ascendant Blame, Radiant Annihilation), the prayer stacks a finisher, a weapon skill or a hit ' +
+           'taken spends (Hysterical, Skillful, Protective Prayer), Ascendant Verdict\'s Radiant Verdict, Miraculous ' +
+           'Surge\'s swing turned finisher, Shattered Smite\'s hit when the shield ends, Ascended Fortitude\'s block. ' +
+           'No capture of a character whose allocation is known holds the tree, so nothing above is measured against ' +
+           'a known build.',
     },
     // (Built from this install's read, as the world-loot entry is: where what
     // the flags need is not read they are refused, and the entry says so

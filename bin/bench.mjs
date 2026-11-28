@@ -3042,6 +3042,17 @@ const commands = {
             const wanted = neededBy.get(n.skill);
             // A node's own gate, where it is not its tree's (that one is said above).
             const g = n.skill === t.root ? null : T.gateOf(n.skill);
+            // A node read and not played says so, with what it does and what
+            // the fight lacks to play it (talents.mjs `stateSaid`), where it
+            // would otherwise print "nothing" or a declared effect the fight
+            // never prices.
+            if (v.said && !(v.readable && v.kind !== 'effect')) {
+              return ["  " + n.tier, n.branch, n.name, f.dim(v.said.kind),
+                (g && g.open !== true ? f.warn(`${g.open === false ? 'shut' : 'not judged'} on this build (${g.status ?? 'its release gate'}); `) : '')
+                + (n.waitsOn ? f.dim(`only while ${n.waitsOn} is up; `) : '')
+                + (wanted ? f.dim(`${wanted.join(' and ')} need${wanted.length > 1 ? '' : 's'} it; `) : '')
+                + f.dim(v.said.why)];
+            }
             return ["  " + n.tier, n.branch, n.name,
               v.readable ? f.bold(v.kind) : f.dim("nothing"),
               (g && g.open !== true ? f.warn(`${g.open === false ? 'shut' : 'not judged'} on this build (${g.status ?? 'its release gate'}); `) : '')
@@ -3049,6 +3060,7 @@ const commands = {
               + (wanted ? f.dim(`${wanted.join(' and ')} need${wanted.length > 1 ? '' : 's'} it; `) : '')
               // A node its reader names says what it waits for, whatever its
               // row declares (the Spark Golem's tree: plan.golemNodeOf).
+              + (v.said ? f.dim(v.said.why + '; ') : '')
               + (v.named ? f.dim(`its script: ${v.named}`)
                 : v.affixes.length ? f.affixSummary(v.affixes)
                   : v.buffs.length ? v.buffs.map((x) => x.name + " x" + x.stacks).join(", ")

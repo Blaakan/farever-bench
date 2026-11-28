@@ -477,13 +477,18 @@ export function skillsBlock(engine, loadout, ev, { pinnedSkills = new Set(), ver
       // them", which is false of a build whose own totem or bees are the
       // recipients.)
       ['lands on an ally', 'its script hands it to an ally or a summon, not to you or to your target'],
+      // A talent read off its script, in a shape the fight does not play (a
+      // chain a finisher's hit sets off, a stack a release lays and a press
+      // spends):
+      // what it does and what is missing is the whole content, so it is shown.
+      ['read, not played', 'read off its script, in a shape this fight does not play - what it does and what is missing are under each'],
       ['script', 'everything it does lives in its hscript body'],
       ['nothing declared', 'no effect, no affix and no status anywhere in the row'],
     ];
     // The kinds whose per-row reason is printed under the row - see the note
     // where it is used.
     const WHY_SHOWN = new Set(['off at this target health', 'half of it fires',
-      'off against this target', 'off at this target count', 'off in this build', 'not pressed']);
+      'off against this target', 'off at this target count', 'off in this build', 'not pressed', 'read, not played']);
     const byKind = new Map();
     for (const u of un) {
       const k = u.kind ?? 'script';

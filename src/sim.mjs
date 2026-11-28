@@ -549,6 +549,9 @@ function runFight(spec) {
     ccIfOnFoe = null,
     holdSpender = 0,
     stackBuffs = [],
+    // A state the hero enters and what rides it (engine.mjs, "A STATE THE
+    // HERO ENTERS"): { routes, gains, resets, extends, auras }, or null.
+    stateBuffs = null,
     // The least a press or a link holds the hero. The engine passes the
     // profile's own (two frames at --fps, 0.1s on the authored clock - see
     // HOLD_FLOOR in damage.mjs); 0.05s is only for a caller with no clock.
@@ -1729,6 +1732,31 @@ function runFight(spec) {
   const opensAnother = (g) => (openerHosts.has(String(g.prof.id).split('#')[0]) ? 0 : 1);
   const fireOrder = openerHosts.size ? [...triggers].sort((a, b) => opensAnother(a) - opensAnother(b)) : triggers;
 
+  // A RELEASER HELD FOR THE COUNT A STATE RIDES (engine.mjs, "A STATE THE
+  // HERO ENTERS"): the Ascendancy root counts only a release of k prayers at
+  // once, so a press made with fewer spends what was ready, counts nothing
+  // and starts the releaser's cooldown. Where the state's own entry hands the
+  // releaser back (Nova of Absolution resets Judgment) it comes back with
+  // nothing ready, and pressed at once on one prayer it put the next count a
+  // whole cooldown off - the node read as a loss (-0.83 dps on the 2026-11-28
+  // Priest rig). So that releaser, in a build that can make k ready together
+  // (k distinct prayers, each readied by an event this fight plays - the rows
+  // `readyNow` counts), waits for them on EVERY press, as a player who wants
+  // the state does - not only on the press after a reset: held only then,
+  // the same rig's Nova of Absolution was worth +6.29 dps over the root, held
+  // on every press +7.23. Any other releaser presses as it did: held for the
+  // count with its own 12 s cooldown between presses and no reset, the same
+  // rig lost 1.0 dps, so a hold is not a rule for every build. (A policy of
+  // the fight's, not the game's.)
+  const holdReady = new Map();
+  for (const r of stateBuffs?.routes ?? []) {
+    const k = r.trigger?.every ? r.trigger?.readyPrayers?.n : null;
+    const i = actives.findIndex((a) => a.prof.id === r.cast && a.releases);
+    if (!(k > 1) || i < 0) continue;
+    if (!(stateBuffs.resets ?? []).some((rs) => rs.of === r.buff.status && rs.targets.includes(r.cast))) continue;
+    const rows = new Set(triggers.filter((g) => g.on === 'parent' && g.parent === r.cast && g.window?.charges).map((g) => g.row));
+    if (rows.size >= k) holdReady.set(i, Math.max(holdReady.get(i) ?? 0, k));
+  }
   // Cooldown mutations: "reset Bonethrow when Tear crits". Resolved to the
   // active they mutate; one whose target is not in the rotation is inert.
   // A deterministic run played once thins the applications the way `put`
@@ -2220,6 +2248,11 @@ function runFight(spec) {
     // How many times a returning weapon-skill charge extended a status
     // (`extendOn`), by status - for the build's report.
     const chargeExtends = new Map();
+    // What entering a state handed back, by the node that hands it (`stEntered`):
+    // the entries, and how many of them found a cooldown to give.
+    const stateResets = new Map();
+    // ...and how often a combo finisher lengthened one (`stateBuffs.extends`).
+    const stateExtends = new Map();
     // What a press handed the other cooldowns as it started (`atPress`), and
     // what a conduit trigger handed back (`on: 'conduit'`), by host.
     const pressGiven = new Map();
@@ -3267,6 +3300,104 @@ function runFight(spec) {
       if (s.until > at) { s.until = until; return; }
       s.seconds += Math.max(0, Math.min(s.until, fight) - Math.min(s.start, fight));
       s.start = at; s.until = until;
+    };
+    // A STATE THE HERO ENTERS (engine.mjs, and skills.mjs "A STATE THE HERO
+    // ENTERS"): a status a talent puts up on a press this fight plays - on
+    // the n-th release of k prayers at once (the Ascendancy root), or on every
+    // press of one named skill (Ascendant Crusader) - and what rides its
+    // entry: another status put up with it (Luon Shield's shield), cooldowns
+    // handed back (Transcendance, Nova of Absolution, Luminous Path). ONE buff
+    // object a status, whatever route put it up, so a second route renews the
+    // same life rather than stacking a second copy of its rows; the root's
+    // entry is fresh (it removes the state before it adds it), so a whole
+    // life either way. The count a route keeps lives in this timeline and
+    // starts at nought - a fight starts cold - and is dropped when the
+    // counter's own row would have run out.
+    const stRoutes = new Map();
+    for (const r of stateBuffs?.routes ?? []) {
+      if (!stRoutes.has(r.cast)) stRoutes.set(r.cast, []);
+      stRoutes.get(r.cast).push({ r, n: 0, until: -Infinity });
+    }
+    const stEntered = (status, at) => {
+      for (const g of stateBuffs?.gains ?? []) {
+        if (g.of !== status) continue;
+        upSelf.set(g.buff, at + lifeOf(g.buff));
+        stateDirty = true;
+        selfSpan(g.buff, at);
+      }
+      for (const rs of stateBuffs?.resets ?? []) {
+        if (rs.of !== status) continue;
+        for (const id of rs.targets) {
+          const i = actives.findIndex((a) => a.prof.id === id);
+          if (i < 0) continue;
+          const tl = stateResets.get(rs.from) ?? { entries: 0, given: 0 };
+          tl.entries++;
+          if (state[i].charges < actives[i].maxCharges) {
+            if (state[i].nextCharge > at) state[i].nextCharge = at;
+            tl.given++;
+          }
+          stateResets.set(rs.from, tl);
+        }
+      }
+    };
+    // AN AURA LAID ONLY ON A STATE THAT ALREADY STANDS (engine.mjs: a
+    // companion its script plays in onReceiveStatusEval behind
+    // hasStatus(the state) - Divine Aura). That hook takes the application's
+    // context before the stacks land (script.skills.Priest_Talent_DivineAura.
+    // onReceiveStatusEval@40571 takes an st.StatusApplyContext, and
+    // Mokshi_ChrysalisStatus.onReceiveStatusEval@41006 refuses one by writing
+    // its stackAmount to 0), as the attempt hook does (THE GATE CONVERTS,
+    // below): so hasStatus holds only when the state stood before. A fresh
+    // entry - the root removes the state, which ends the aura (onStatusEnd
+    // stops its areas), and adds it - lays none; an application to a state
+    // that stands lays it, and it then lasts as long as the state does.
+    const stAuras = stateBuffs?.auras ?? [];
+    const auraSync = (host, at) => {
+      for (const a of stAuras) {
+        if (a.of !== host.status || !(upSelf.get(a.buff) > at)) continue;
+        upSelf.set(a.buff, upSelf.get(host));
+        const sp = selfSpans.get(a.buff.status);
+        if (sp) sp.until = upUntil(a.buff.status);
+      }
+    };
+    const auraEnd = (host, at) => {
+      for (const a of stAuras) {
+        if (a.of !== host.status || !(upSelf.get(a.buff) > at)) continue;
+        upSelf.delete(a.buff);
+        stateDirty = true;
+        const sp = selfSpans.get(a.buff.status);
+        if (sp && sp.until > at) sp.until = at;
+      }
+    };
+    const auraLay = (host, at) => {
+      for (const a of stAuras) {
+        if (a.of !== host.status) continue;
+        upSelf.set(a.buff, upSelf.get(host));
+        stateDirty = true;
+        selfSpan(a.buff, at);
+      }
+    };
+    const stateUp = (castId, at, ready) => {
+      for (const x of stRoutes.get(castId) ?? []) {
+        const { r } = x;
+        if (!readyAllows(r, ready)) continue;
+        const every = r.trigger?.every;
+        if (every) {
+          if (!(x.until > at)) x.n = 0;
+          x.n += 1;
+          if (x.n < every.n) { x.until = every.within > 0 ? at + every.within : Infinity; continue; }
+          x.n = 0;
+          x.until = -Infinity;
+        }
+        const fresh = r.trigger?.reapply === 'fresh';
+        const standing = upSelf.get(r.buff) > at;
+        if (fresh) auraEnd(r.buff, at);
+        upSelf.set(r.buff, at + lifeOf(r.buff));
+        stateDirty = true;
+        selfSpan(r.buff, at);
+        if (!fresh && standing) auraLay(r.buff, at);
+        stEntered(r.buff.status, at);
+      }
     };
     // What a cast puts up. Only the TIMED buffs: the permanent ones are already
     // in the sheet the fight started from, and applying them again would count
@@ -4574,6 +4705,21 @@ function runFight(spec) {
       // roll their chance on every damage instance the event landed - a
       // dual-dagger swing rolls twice.
       const hits = Math.max(1, ev.hits ?? 1);
+      // A state a finisher lengthens while it stands (skills.mjs
+      // `stateExtendsOf`: Undying Will, once a finisher on its first hit) -
+      // added to what is left, uncapped: the cap is the server's.
+      if (combo && ev.landed !== false && !ev.subUse) {
+        for (const x of stateBuffs?.extends ?? []) {
+          const exp = upSelf.get(x.buff);
+          if (x.on !== 'combo' || !(exp > at)) continue;
+          upSelf.set(x.buff, exp + x.amount);
+          stateExtends.set(x.from, (stateExtends.get(x.from) ?? 0) + 1);
+          const sp = selfSpans.get(x.buff.status);
+          if (sp) sp.until = upUntil(x.buff.status);
+          // (An aura laid on it lasts as long as it does: `auraSync`.)
+          auraSync(x.buff, at);
+        }
+      }
       if (!ev.subUse) put(onCast.get(skillId) ?? [], at);
       // ...and what rides THIS skill's cast from someone else's script. One
       // roll per cast: the guard is `skillId == Skill.X && isFirstHit`.
@@ -5176,6 +5322,9 @@ function runFight(spec) {
         // Nothing ready to release: the press is refused.
         if (actives[i].releases && !triggers.some((g) => g.on === 'parent' && g.parent === actives[i].prof.id
           && (!g.window || t < g.openUntil))) continue;
+        // ...and one held for the count a state rides waits for it (`holdReady`).
+        if (holdReady.has(i) && new Set(triggers.filter((g) => g.on === 'parent' && g.parent === actives[i].prof.id
+          && g.window?.charges && t < g.openUntil).map((g) => g.row)).size < holdReady.get(i)) continue;
         if (t + actives[i].occupancy > fight) continue;
         if (!canPay(actives[i].prof)) continue;
         // A spender held for a number of points while a window answers its
@@ -5709,6 +5858,7 @@ function runFight(spec) {
             && g.window?.charges && t < g.openUntil).map((g) => g.row)).size
           : null;
         setUp(a.applies, t, readyNow, out.hits ?? 1);
+        if (stRoutes.size) stateUp(a.prof.id, t, readyNow);
         // (Where its row says the step that lands it plays, else at its hit.)
         ccLand(a.prof.id, hitAt, 1, t, isInstant);
         // ...and a control it lands only where one of a named type already
@@ -6375,6 +6525,9 @@ function runFight(spec) {
       swings, combos, busy, fillerTime, voidedTime, physicalHits, elapsed: fight,
       // How often a returning charge extended each status that takes it.
       chargeExtends,
+      // What entering a state handed back, and how often a finisher
+      // lengthened one (`stateUp`), by the node.
+      stateResets, stateExtends,
       // What each press handed the other cooldowns (`pressGiven`).
       pressGiven,
       // Each control a press lands only on a controlled target: its presses,

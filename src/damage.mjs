@@ -400,7 +400,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // [ComboAttack] consum[es] Sunlight" - with the one skill that keeps it
     // ("You can trigger Sunlight effects without consuming it anymore") named
     // in the guard. `keptBy` is that skill, for the owner's own status.
-    const whole = /^(?:if\s*\(([^{]*)\)\s*\{\s*)?(?:owner\.)?(?:tryConsumeStatus|consumeStatus)\s*\(\s*(?:owner\s*,\s*)?(?:Skill\.)?(\w+)\s*(?:,\s*status\.instigator\s*)?\)/
+    // Build 26954612 spells the instigator `sourceObject` (`if (owner !=
+    // sourceObject || !hasSkill(...)) owner.tryConsumeStatus(<it>,
+    // sourceObject)`) - the status's source object, which is its instigator -
+    // and the reader read neither, so Sunlight was never spent and Solar
+    // Devotion read as nothing.
+    const whole = /^(?:if\s*\(([^{]*)\)\s*\{\s*)?(?:owner\.)?(?:tryConsumeStatus|consumeStatus)\s*\(\s*(?:owner\s*,\s*)?(?:Skill\.)?(\w+)\s*(?:,\s*(?:status\.instigator|sourceObject)\s*)?\)/
       .exec(rest.slice(play[0].length));
     const spendsWhole = !!whole && isSelf(whole[2]);
     const keptBy = spendsWhole ? /!\s*hasSkill\s*\(\s*Skill\.(\w+)\s*\)/.exec(whole[1] ?? '')?.[1] ?? null : null;
@@ -4784,6 +4789,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       timedBuffs: live?.timedBuffs ?? [],
       // The stacks the fight counts (engine.mjs `trackStack`).
       stackBuffs: live?.stackBuffs ?? [],
+      // A state the hero enters and what rides it (engine.mjs).
+      stateBuffs: live?.stateBuffs ?? null,
       fight: opts.fight ?? 200,
       chainFeeds: opts.chainFeeds ?? [],
       useFeeds: opts.useFeeds ?? [],
