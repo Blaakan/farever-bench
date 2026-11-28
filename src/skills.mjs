@@ -15323,6 +15323,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     }
     return out;
   }
+  // Each reads one row at one rank and nothing of the build, and the engine
+  // asks them on every evaluation of every held node: kept per row and rank.
+  // (Their answers are shared - a caller copies what it changes.)
+  const stateMemo = new Map();
+  const memoState = (name, fn) => (skillId, rank = 1) => {
+    const key = `${name}|${skillId}|${rank}`;
+    if (!stateMemo.has(key)) stateMemo.set(key, fn(skillId, rank));
+    return stateMemo.get(key);
+  };
 
   return {
     pools, defaultSelection, pruneSelection, resolve, selfBuffs, selfBuffsOf, statusesOf, crowdControlOf,
@@ -15333,7 +15342,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     empowermentsOf, empowermentIds, empowermentLabel, scriptGapsOf, stackProcsOf, markProcsOf, detonationsOf, magicCountersOf,
     slotOpeners, cooldownWindowOf, comboPointGainsOf,
     ccStepOf, triggerRule,
-    releaseCounterOf, companionsOf, gainRidersOf, stateExtendsOf,
+    releaseCounterOf: memoState('release', releaseCounterOf), companionsOf: memoState('companions', companionsOf),
+    gainRidersOf: memoState('gain', gainRidersOf), stateExtendsOf: memoState('extends', stateExtendsOf),
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
     // (A rule with a condition over the play this does not read is not one the
     // audit can call read: null, as for a row without the shape.)
