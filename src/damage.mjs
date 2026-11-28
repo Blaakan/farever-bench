@@ -4781,6 +4781,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       timedBuffs: live?.timedBuffs ?? [],
       // The stacks the fight counts (engine.mjs `trackStack`).
       stackBuffs: live?.stackBuffs ?? [],
+      // A state the hero enters and what rides it (engine.mjs).
+      stateBuffs: live?.stateBuffs ?? null,
       fight: opts.fight ?? 200,
       chainFeeds: opts.chainFeeds ?? [],
       holdChain: opts.holdChain === true,

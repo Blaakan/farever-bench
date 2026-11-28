@@ -906,6 +906,35 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       || [...(rot.active ?? []), ...(rot.filler ?? [])]
         .some((e) => (e.applies?.target ?? []).some((x) => x.status === statusId));
     const talentOffGaps = [];
+    // A STATE THE HERO ENTERS (skills.mjs, "A STATE THE HERO ENTERS"). A
+    // talent's status that rides a press this fight plays - the root's count
+    // of prayer releases, on every press that releases (`releaseCounterOf`),
+    // or every press of one named skill (a `cast-of` trigger: Ascendant
+    // Crusader on Crusader) - is put up by the fight on that press for its
+    // row's life (sim.mjs `stateUp`), and is on no sheet before it: it was
+    // refused as "declares no cooldown" when it rode another skill's press,
+    // and not read at all when it rode the count. What rides it is collected
+    // after the loop, off the same allocation. ONE buff object a status,
+    // whatever route puts it up, so two routes renew one life.
+    const pressedIds = new Set((rot.active ?? []).map((a) => a.prof.id));
+    const stateHeld = new Map();
+    const stateBuffs = { routes: [], gains: [], resets: [], extends: [] };
+    const stateGaps = [];
+    const heldState = (b) => {
+      let x = stateHeld.get(b.status);
+      if (!x) stateHeld.set(b.status, (x = { ...b, affixes: [...(b.affixes ?? [])], stacks: 1, riders: [] }));
+      return x;
+    };
+    const rowName = (sid) => cdb.byId('skill').get(sid)?.texts?.name ?? sid;
+    for (const [id, rank] of Object.entries(loadout.talents ?? {})) {
+      const rc = plan.releaseCounterOf(id, rank);
+      if (!rc) continue;
+      const releasers = (rot.active ?? []).filter((a) => a.releases);
+      for (const a of releasers) stateBuffs.routes.push({ cast: a.prof.id, buff: heldState(rc), trigger: rc.trigger, from: id });
+      if (!releasers.length) {
+        stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} enters ${rc.name} on a release of ${rc.trigger.readyPrayers.n} prayers at once, and nothing in this build releases prayers` });
+      }
+    }
     for (const [id, rank] of Object.entries(loadout.talents ?? {})) {
       const v = talents.readableValue(id, rank, { have: allocated });
       for (const n of v.needs ?? []) talentDepGaps.push({ ...n, from: id });
@@ -916,6 +945,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           talentOffGaps.push({ from: id, name: b.name, needsName: cdb.byId('skill').get(dep)?.texts?.name ?? dep });
           continue;
         }
+        if (b.trigger?.on === 'cast-of' && b.trigger.skill && b.duration > 0) {
+          if (pressedIds.has(b.trigger.skill)) {
+            stateBuffs.routes.push({ cast: b.trigger.skill, buff: heldState(b), trigger: b.trigger, from: id });
+          } else {
+            stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} puts ${b.name} up on every ${rowName(b.trigger.skill)} you cast, and this build does not press ${rowName(b.trigger.skill)}` });
+          }
+          continue;
+        }
         const src = combat.profile(b.from, rank, new Set(rot.runes ?? []));
         const timed = b.duration > 0 && !(src?.cooldown > 0);
         if (timed) {
@@ -923,6 +960,56 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           continue;
         }
         for (const a of b.affixes) applyAffix(a, b.stacks);
+      }
+    }
+    // ...and what rides a state the fight now holds, read off the nodes held:
+    //   * a status its entry lays on you with a life of its own (Luon
+    //     Shield's shield, 10 s; `gainRidersOf`), held by the fight too;
+    //   * a status that stands exactly while one of those does
+    //     (`companionsOf`: Awaken Mind's Cooldown Reduction and Divine Aura's
+    //     masteries while Ascendancy does, Unstoppable Zealot's damage while
+    //     the shield does) - its rows join the host's, so they come and go
+    //     with it and are on no sheet before;
+    //   * cooldowns its entry hands back (`gainRidersOf`: one named skill, or
+    //     every skill of the main-hand weapon);
+    //   * time a finisher adds to it while it stands (`stateExtendsOf`).
+    // A rider whose state nothing here enters is worth nothing, and said.
+    if (Object.keys(loadout.talents ?? {}).length) {
+      const held = Object.entries(loadout.talents ?? {});
+      for (const [id] of held) {
+        for (const g of plan.gainRidersOf(id).statuses) {
+          const row = cdb.byId('skill').get(g.status);
+          // (An area with a hitFilter of its own, laying a Buff - which never
+          // goes on an enemy, the rule Path 1 of statusesOf holds a Status
+          // step to: so it lands on you, in the area at its centre.)
+          const buffType = (row?.props?.status?.types ?? []).some((x) => x.type === 'Buff');
+          if (g.via !== 'step' || !stateHeld.has(g.on) || !(row?.duration > 0) || g.hitFilter == null || !buffType) continue;
+          if (stateHeld.has(g.status)) continue;
+          const buff = heldState({ status: g.status, from: id, name: skillNameOf(cdb.byId('skill'), g.status) ?? g.status, duration: row.duration, affixes: [], to: 'Self', trigger: { on: 'gain-of', status: g.on } });
+          stateBuffs.gains.push({ of: g.on, buff, from: id });
+        }
+      }
+      for (const [id, rank] of held) {
+        for (const c of plan.companionsOf(id, rank)) {
+          const host = stateHeld.get(c.while);
+          if (!host) {
+            stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} holds ${skillNameOf(cdb.byId('skill'), c.status) ?? c.status} only while ${skillNameOf(cdb.byId('skill'), c.while) ?? c.while} stands, and nothing in this build puts that up` });
+            continue;
+          }
+          host.affixes.push(...c.affixes);
+          host.riders.push({ from: id, status: c.status, how: c.how, evalGated: c.evalGated });
+        }
+        for (const r of plan.gainRidersOf(id).resets) {
+          if (!stateHeld.has(r.on)) continue;
+          const targets = r.mainWeapon
+            ? (rot.active ?? []).filter((a) => a.source === 'Slot_Weapon1' && a.prof.cooldown > 0).map((a) => a.prof.id)
+            : [r.target].filter((t) => pressedIds.has(t));
+          if (targets.length) stateBuffs.resets.push({ of: r.on, targets, from: id });
+        }
+        for (const x of plan.stateExtendsOf(id, rank)) {
+          const host = stateHeld.get(x.status);
+          if (host) stateBuffs.extends.push({ ...x, buff: host });
+        }
       }
     }
 
@@ -1683,7 +1770,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       };
     })();
     const tp = combat.throughput(fightRot, combatBase.sheet, tgt, evalOpts,
-      { restat, timedBuffs: timed, stackBuffs: tracked, averagedSheet: averaged.sheet, mods, policy, goal });
+      { restat, timedBuffs: timed, stackBuffs: tracked, averagedSheet: averaged.sheet, mods, policy, goal,
+        stateBuffs: stateBuffs.routes.length ? stateBuffs : null });
     // ...and the averaged sheet takes a counted stack at the mean the fight
     // held it at, not at the cap it was folded in at: it is what the fight
     // saw, on average. The fight priced every cast, tick and feed against the
@@ -1763,6 +1851,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         why: `${g.name} is held only while ${g.needsName} is on an enemy, and nothing this fight fires `
           + `applies ${g.needsName} - see its own entry for what the build is missing`,
       })),
+      // A state's route or rider this build cannot play (engine "A STATE THE
+      // HERO ENTERS"), and each held node of such a tree that is read and
+      // not played, in its own words (talents.mjs `stateSaid`).
+      ...stateGaps.map((g) => ({ id: g.id, name: rowName(g.id), source: 'talent', kind: g.kind, why: g.why })),
+      ...Object.entries(loadout.talents ?? {}).flatMap(([id, rank]) => {
+        const v = talents.readableValue(id, rank, { have: allocated });
+        return v.said ? [{ id, name: rowName(id), source: 'talent', kind: v.said.kind, why: v.said.why }] : [];
+      }),
     ];
     // ...and what each attached infusion's fight parts came to: a sentence on
     // the set, and a line for a part this build never raised the event for.

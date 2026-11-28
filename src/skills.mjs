@@ -15089,6 +15089,241 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return out;
   }
 
+  // ---------------------------------------------------------------------------
+  // A STATE THE HERO ENTERS, AND WHAT RIDES IT. The Priest's Ascendancy tree,
+  // opened on build 26954612 (its root's props.talent.feature was Development
+  // on 26790459), is one status - Priest_Talent_Ascendancy_Status, 10 s of
+  // +15% DamageModifier, -10% DamageTakenModifier and +10% MoveSpeedFactor -
+  // and nodes that put it up, ride its entry, stand while it does, or lengthen
+  // it. Each shape below is read off the node's own script, never by its id,
+  // and handed to the fight (engine.mjs, "A STATE THE HERO ENTERS").
+  // ---------------------------------------------------------------------------
+  const stateAffixes = (statusId, rank) => (skills.get(statusId)?.affixes ?? []).filter((a) => a.target?.attribute
+    && !(a.conds?.minRank != null && rank < a.conds.minRank)
+    && !(a.conds?.maxRank != null && rank > a.conds.maxRank)
+    && !(a.conds?.equalRank != null && rank !== a.conds.equalRank));
+  const stateAlias = (body) => {
+    const m = new Map();
+    for (const x of body.matchAll(new RegExp(SKILL_ALIAS.source, 'g'))) m.set(x[1], x[2]);
+    return m;
+  };
+  const stateNamed = (alias, tok) => {
+    const id = String(tok ?? '').replace(/^Skill\./, '');
+    return skills.has(id) ? id : (alias.get(id) ?? null);
+  };
+  // The body of `function <hook>(<p>) { ... }`, braces balanced, or null.
+  const stateHook = (body, hook) => {
+    const m = new RegExp(`function\\s+${hook}\\s*\\(([^)]*)\\)\\s*\\{`).exec(body);
+    if (!m) return null;
+    let depth = 1, i = m.index + m[0].length;
+    for (; i < body.length && depth > 0; i++) depth += body[i] === '{' ? 1 : body[i] === '}' ? -1 : 0;
+    return { params: m[1].split(',').map((x) => x.trim()).filter(Boolean), text: body.slice(m.index + m[0].length, i - 1) };
+  };
+  // The block of `if (<p>.kind == Skill.X) { ... }` (or `<p>.status.kind`), or
+  // the one statement after it, for each X such a test names.
+  const kindBlocks = (text, param, alias) => {
+    const out = [];
+    const re = new RegExp(`if\\s*\\(\\s*${param}(?:\\.status)?\\.kind\\s*==\\s*((?:Skill\\.)?\\w+)\\s*\\)\\s*`, 'g');
+    for (let m; (m = re.exec(text));) {
+      const id = stateNamed(alias, m[1]);
+      let i = m.index + m[0].length, inner;
+      if (text[i] === '{') {
+        let depth = 1, j = i + 1;
+        for (; j < text.length && depth > 0; j++) depth += text[j] === '{' ? 1 : text[j] === '}' ? -1 : 0;
+        inner = text.slice(i + 1, j - 1);
+      } else inner = text.slice(i, text.indexOf(';', i) + 1);
+      if (id) out.push({ status: id, text: inner });
+    }
+    return out;
+  };
+
+  /**
+   * A STATUS ENTERED ON EVERY N-TH RELEASE OF K PRAYERS AT ONCE. The
+   * Ascendancy root, whole:
+   *
+   *   function onPrayerTrigger(prayer) {
+   *     if (!owner.isInCombat) return;
+   *     if (time.now != lastTrigger) { lastTrigger = time.now; triggered = 0; }
+   *     triggered++;
+   *     if (triggered != vars.var1) return;
+   *     var stacks = getStatusCount(owner, Accum) + 1;
+   *     if (stacks < vars.var2) setStatus(owner, Accum, stacks);
+   *     else { removeStatus(owner, Accum); removeStatus(owner, State); addStatus(owner, State); }
+   *   }
+   *
+   * The hook is raised once per prayer released, all in one frame:
+   * PriestComponent.divineInterventionProc@21223 ops 10-90 walk the prayer
+   * sequence, skip a prayer in cooldown (op 26, Skill.isInCooldown) and, for
+   * each one it starts (op 32, rpcStart), raise proto 100 on every skill of the
+   * hero (ops 33-58) and every status (ops 59-89). So `triggered` reaches k on
+   * a release of at least k prayers - the ready count the fight keeps press by
+   * press - and a counter status holds how many such releases have been made;
+   * the n-th enters the state, fresh (it is removed before it is added).
+   * The counter's own row lasts `within` seconds: a release that comes after
+   * it ran out starts the count again. Whether setStatus re-times the counter
+   * when it raises the count is server-only (GameObject.addStatus@12659 is a
+   * stub here); at n = 2 the counter is only ever set once, so no count of
+   * this build reads it.
+   */
+  function releaseCounterOf(skillId, rank = 1) {
+    const s = skills.get(skillId);
+    const body = liveScript(s?.script ?? '');
+    const fn = stateHook(body, 'onPrayerTrigger');
+    if (!fn) return null;
+    const vars = varsOf(skillId, rank) ?? s.vars ?? {};
+    const alias = stateAlias(body);
+    const frame = /if\s*\(\s*time\.now\s*!=\s*(\w+)\s*\)\s*\{\s*\1\s*=\s*time\.now\s*;\s*(\w+)\s*=\s*0\s*;\s*\}\s*\2\s*\+\+\s*;\s*if\s*\(\s*\2\s*!=\s*vars\.(\w+)\s*\)\s*\{?\s*return\s*;/.exec(fn.text);
+    const count = /var\s+(\w+)\s*=\s*getStatusCount\s*\(\s*owner\s*,\s*((?:Skill\.)?\w+)\s*\)\s*\+\s*1\s*;\s*if\s*\(\s*\1\s*<\s*vars\.(\w+)\s*\)\s*\{?\s*setStatus\s*\(\s*owner\s*,\s*((?:Skill\.)?\w+)\s*,\s*\1\s*\)\s*;\s*\}?\s*else\s*\{([^}]*)\}/.exec(fn.text);
+    if (!frame || !count) return null;
+    const k = vars[frame[3]], n = vars[count[3]];
+    const counter = stateNamed(alias, count[2]);
+    if (!counter || stateNamed(alias, count[4]) !== counter || !(k > 0) || !(n > 0)) return null;
+    const added = /addStatus\s*\(\s*owner\s*,\s*((?:Skill\.)?\w+)\s*\)/.exec(count[5]);
+    const state = added ? stateNamed(alias, added[1]) : null;
+    if (!state || state === counter) return null;
+    const fresh = [...count[5].matchAll(/removeStatus\s*\(\s*owner\s*,\s*((?:Skill\.)?\w+)\s*\)/g)].some((x) => stateNamed(alias, x[1]) === state);
+    const row = skills.get(state);
+    const within = skills.get(counter)?.duration > 0 ? skills.get(counter).duration : null;
+    const name = skillNameOf(skills, state) ?? state;
+    return {
+      from: skillId, status: state, name, stacks: 1,
+      duration: row?.duration > 0 ? row.duration : null,
+      types: (row?.props?.status?.types ?? []).map((x) => x.type),
+      to: 'Self', affixes: stateAffixes(state, rank),
+      trigger: {
+        on: 'release', hook: 'onPrayerTrigger', chance: 1, per: 'cast', unread: null, reapply: fresh ? 'fresh' : null,
+        readyPrayers: { op: '>=', n: k },
+        every: { n, counter, within },
+        inCombat: /if\s*\(\s*!\s*owner\.isInCombat\s*\)/.test(fn.text),
+        why: `entered on every ${n === 2 ? 'second' : `${n}th`} release of ${k} prayers at once`
+          + (within ? `, the count held ${within}s` : ''),
+      },
+    };
+  }
+
+  /**
+   * A STATUS THAT STANDS EXACTLY WHILE ANOTHER OF YOURS DOES. Two spellings:
+   *
+   *   enforceStatus(owner, Skill.A, hasStatus(owner, Skill.X))   in onUpdate or
+   *     onRegUpdate - SkillScript.enforceStatus adds A while the flag is true
+   *     and takes it off when it is false (Awaken Mind, Unstoppable Zealot);
+   *   onReceiveStatus[Eval](s) { if (s[.status].kind == Skill.X) { [if
+   *     (hasStatus(owner, Skill.X))] playStep(Steps.S); } } with
+   *     onStatusEnd(s, e) { if (s.kind == Skill.X) stopAreas(owner, ...); } -
+   *     an area that follows you and lays A (S's Status step) from the entry
+   *     of X to its end (Divine Aura).
+   *
+   * Returns [{ status: A, while: X, how, affixes, evalGated }]. `evalGated`
+   * is the second spelling written in the Eval hook behind hasStatus(X): the
+   * order of that hook and the status landing is server-only (addStatus@12659
+   * and addStacks@12660 are stubs here), so it is said.
+   */
+  function companionsOf(skillId, rank = 1) {
+    const s = skills.get(skillId);
+    const body = liveScript(s?.script ?? '');
+    if (!body) return [];
+    const alias = stateAlias(body);
+    const out = [];
+    const re = /enforceStatus\s*\(\s*owner\s*,\s*((?:Skill\.)?\w+)\s*,\s*hasStatus\s*\(\s*owner\s*,\s*((?:Skill\.)?\w+)\s*\)\s*\)/g;
+    for (let m; (m = re.exec(body));) {
+      const hook = [...body.slice(0, m.index).matchAll(/function\s+(on\w+)/g)].pop()?.[1] ?? null;
+      const a = stateNamed(alias, m[1]), x = stateNamed(alias, m[2]);
+      if (!a || !x || !/^on(?:Reg)?Update$/.test(hook ?? '')) continue;
+      out.push({ status: a, while: x, how: 'enforceStatus', hook, affixes: stateAffixes(a, rank), evalGated: false });
+    }
+    const end = stateHook(body, 'onStatusEnd');
+    for (const hook of ['onReceiveStatus', 'onReceiveStatusEval']) {
+      const fn = stateHook(body, hook);
+      if (!fn?.params[0]) continue;
+      for (const blk of kindBlocks(fn.text, fn.params[0], alias)) {
+        const step = /playStep\s*\(\s*Steps\.(\w+)\s*\)/.exec(blk.text)?.[1];
+        const st = step ? (s.steps ?? []).find((x) => x.id === step) : null;
+        const a = st?.props?.status?.ref ?? null;
+        if (!a || !(st.duration < 0)) continue;
+        const stops = end?.params[0] && kindBlocks(end.text, end.params[0], alias)
+          .some((e) => e.status === blk.status && /\bstopAreas\s*\(/.test(e.text));
+        if (!stops) continue;
+        const gate = /if\s*\(\s*hasStatus\s*\(\s*owner\s*,\s*((?:Skill\.)?\w+)\s*\)\s*\)/.exec(blk.text);
+        out.push({
+          status: a, while: blk.status, how: 'aura', hook, stepId: step, affixes: stateAffixes(a, rank),
+          evalGated: hook === 'onReceiveStatusEval' && !!gate && stateNamed(alias, gate[1]) === blk.status,
+        });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * WHAT ENTERING A STATUS SETS OFF: `onReceiveStatus(s) { if (s.kind ==
+   * Skill.X) { ... } }`. Read inside that block:
+   *   resetCooldown(Skill.Y)                    - Y's cooldown handed back
+   *     (Skill.resetCooldown@16729: one charge, capped at maxCharges);
+   *   owner.doAllSkills(s -> { if (isMainWeaponSkill(s)) resetCooldown(s.kind); })
+   *                                             - every skill of the main-hand
+   *     weapon (SkillScript.isMainWeaponSkill@39062 ops 1-7: the skill's item
+   *     is the hero's weapon1; GameObject.doAllSkills@12643 walks every skill);
+   *   playStep(Steps.S), S a step that lays a status on you (hitFilter with
+   *     Self) - that status, at its own row's life (Luon Shield's shield);
+   *   addStatus(owner, Skill.Z)                 - Z.
+   * Returns { resets: [{ on, target | mainWeapon }], statuses: [{ on, status,
+   * via }] }; nothing else in the block is read.
+   */
+  function gainRidersOf(skillId) {
+    const s = skills.get(skillId);
+    const body = liveScript(s?.script ?? '');
+    const fn = stateHook(body, 'onReceiveStatus');
+    const out = { resets: [], statuses: [] };
+    if (!fn?.params[0]) return out;
+    const alias = stateAlias(body);
+    for (const blk of kindBlocks(fn.text, fn.params[0], alias)) {
+      for (const m of blk.text.matchAll(/(?<![\w.])resetCooldown\s*\(\s*((?:Skill\.)?\w+)\s*\)/g)) {
+        const id = stateNamed(alias, m[1]);
+        if (id) out.resets.push({ on: blk.status, target: id });
+      }
+      if (/doAllSkills\s*\(\s*(\w+)\s*->\s*\{\s*if\s*\(\s*isMainWeaponSkill\s*\(\s*\1\s*\)\s*\)\s*\{?\s*resetCooldown\s*\(\s*\1\.kind\s*\)/.test(blk.text)) {
+        out.resets.push({ on: blk.status, mainWeapon: true });
+      }
+      for (const m of blk.text.matchAll(/playStep\s*\(\s*Steps\.(\w+)\s*\)/g)) {
+        const st = (s.steps ?? []).find((x) => x.id === m[1]);
+        for (const e of st?.effects ?? []) {
+          if (e.status && skills.has(e.status)) out.statuses.push({ on: blk.status, status: e.status, via: 'step', stepId: m[1], hitFilter: st.props?.area?.hitFilter ?? null });
+        }
+      }
+      for (const m of blk.text.matchAll(/addStatus\s*\(\s*owner\s*,\s*((?:Skill\.)?\w+)\s*\)/g)) {
+        const id = stateNamed(alias, m[1]);
+        if (id) out.statuses.push({ on: blk.status, status: id, via: 'addStatus' });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * TIME ADDED TO A STATUS SOMETHING ELSE PUTS UP, on an event the fight
+   * raises: `onInflictDamage(dmg) { if (dmg.isFirstHit && dmg.isFinalCombo)
+   * extendStatusDuration(owner, Skill.X, vars.t); }` - once a combo finisher
+   * (Undying Will). SkillScript.extendStatusDuration@38935 hands it to
+   * Status.extendDuration@12251 on the server only, so whether the time is
+   * capped is not on this client; the reader takes it uncapped, added to what
+   * is left, and only while X stands (getStatus returns null otherwise, op 5).
+   */
+  function stateExtendsOf(skillId, rank = 1) {
+    const s = skills.get(skillId);
+    const body = liveScript(s?.script ?? '');
+    const fn = stateHook(body, 'onInflictDamage');
+    if (!fn?.params[0]) return [];
+    const p = fn.params[0];
+    const vars = varsOf(skillId, rank) ?? s.vars ?? {};
+    const alias = stateAlias(body);
+    const out = [];
+    const re = new RegExp(`if\\s*\\(\\s*${p}\\.isFirstHit\\s*&&\\s*${p}\\.isFinalCombo\\s*\\)\\s*\\{?\\s*extendStatusDuration\\s*\\(\\s*owner\\s*,\\s*((?:Skill\\.)?\\w+)\\s*,\\s*vars\\.(\\w+)\\s*\\)`, 'g');
+    for (let m; (m = re.exec(fn.text));) {
+      const id = stateNamed(alias, m[1]);
+      const amount = vars[m[2]];
+      if (id && amount > 0) out.push({ status: id, on: 'combo', amount, from: skillId });
+    }
+    return out;
+  }
+
   return {
     pools, defaultSelection, pruneSelection, resolve, selfBuffs, selfBuffsOf, statusesOf, crowdControlOf,
     ownCrowdControlOf, crowdControlIfOf, refusalOf, wieldOf, recastOf, recastUsesOf, runeStatusesOf, conduitRefundOf, sparkRefundOf, allWeaponSkillCdOf, selfCritProcsOf, sparkSurgeOf,
@@ -15098,6 +15333,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     empowermentsOf, empowermentIds, empowermentLabel, scriptGapsOf, stackProcsOf, markProcsOf, detonationsOf, magicCountersOf,
     slotOpeners, cooldownWindowOf, comboPointGainsOf,
     ccStepOf, triggerRule,
+    releaseCounterOf, companionsOf, gainRidersOf, stateExtendsOf,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
     // (A rule with a condition over the play this does not read is not one the
     // audit can call read: null, as for a row without the shape.)
