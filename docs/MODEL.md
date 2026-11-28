@@ -3887,7 +3887,11 @@ pressed` (a slotted skill the fight was played with and without and was
 better without, both numbers given); and `lands on an ally` (a status a
 script hands to an ally or a summon, not to you or your target - a status
 handed out in a loop over the caster's party is the caster's, and is priced:
-Mystic Empowerment).
+Mystic Empowerment); and `where you stand` (read, and it lands only where
+you, your blades or other enemies stand on the ground, which this fight does
+not place: a Shadow Blades blade picked up by walking onto it, a bounce or an
+area to another enemy, an area cast where each blade lies, the shield a
+thrown blade hands whoever it passes through and the nodes that wait on it).
 
 ### What the capture corrected
 
