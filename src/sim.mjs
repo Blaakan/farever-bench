@@ -2359,7 +2359,13 @@ function runFight(spec) {
     const ownStatusesOnFoe = (at, except) => {
       foeIds.clear();
       for (const [od, os] of live) if (od !== except && os.expires > at && wornByFoe(od)) foeIds.add(od.status);
-      for (const [b, exp] of upFoe) if (exp > at && b.status !== except.status) foeIds.add(b.status ?? b);
+      // (A status the object bank keeps on the target counts at the share of
+      // the fight it stands in now - `bkFoeShare`.)
+      let banked = 0;
+      for (const [b, exp] of upFoe) {
+        if (!(exp > at) || b.status === except.status) continue;
+        if (b.bankFoe) banked += bkFoeShare(b, at); else foeIds.add(b.status ?? b);
+      }
       for (const p of poolDots) if (p.owed > 0 && p.expires > at && wornByFoe(p)) foeIds.add(p.status);
       // A mark a cooldown reset is waiting for is a status of the owner's on
       // the target while it stands (the Chaos Mark: Demonic Bite's own hit
@@ -2390,7 +2396,7 @@ function runFight(spec) {
         }
         for (const miss of ccMiss.values()) held += 1 - miss;
       }
-      return foeIds.size + held;
+      return foeIds.size + held + banked;
     };
     const ccMiss = new Map();
     // A talent rider on your own casts that holds only while the TARGET
@@ -3775,22 +3781,25 @@ function runFight(spec) {
     // before the shots land; each shot's hit raises the bank's hit hooks.
     // What is not on the client (how a status already up takes another
     // application, server-only) is the stacks' rule the fight keeps
-    // everywhere: the stacks add to the row's cap and the life starts again.
+    // everywhere: the stacks add to the row's cap and the life starts again -
+    // which another Rogue's status rows on build 26954612 show for the
+    // orbiting stacks, the debuff, the counter, the marks and the bleed (each
+    // below, and the audit's entry on the bank).
     // The rolls are carried at their expectation (a shot crits at the share
     // its own price gives; a chance is that share of a shot), so a count can
     // be a fraction; a test against a count (`>= 5`) is asked of it as it
     // stands - exact while nothing rolled fed it.
     const ob = objectBank?.shot ? objectBank : null;
     const bk = ob ? {
-      lying: [], orbit: 0, orbitUntil: -Infinity, urgeNext: Infinity, urgeUntil: -Infinity, urgeEvery: 0,
+      lying: [], orbit: 0, orbitUntil: -Infinity, urgeNext: Infinity, urgeUntil: -Infinity, urgeEvery: 0, grants: [],
       laid: 0, trimmed: 0, expired: 0, throws: 0, thrown: 0, emptyThrows: 0, phantoms: 0, shots: 0, hits: 0, damage: 0, heal: 0,
-      orbitAdded: 0, relaid: 0, created: 0, casts: 0, castDamage: 0, castHeal: 0,
+      orbitAdded: 0, relaid: 0, created: 0, casts: 0, castDamage: 0, castHeal: 0, castSlotted: 0, castStatuses: 0, castGains: {},
       stage: { stacks: 0, until: -Infinity, spent: 0, presses: 0, added: 0 },
-      marks: { stacks: 0, until: -Infinity, fires: 0, spent: 0, damage: 0, heal: 0 },
+      marks: { stacks: 0, up: 0, until: -Infinity, fires: 0, spent: 0, damage: 0, heal: 0 },
       counter: { count: 0, until: -Infinity, fires: 0, damage: 0, hits: 0 },
       dot: { runs: [], since: 0, apps: 0, damage: 0 },
       opens: new Map(), resets: 0, resetsGiven: 0,
-      healSeen: 0,
+      healSeen: 0, foe: new Map(),
     } : null;
     const bkObjs = new Map();
     const bkObj = (x) => {
@@ -3803,14 +3812,48 @@ function runFight(spec) {
       bk.lying = bk.lying.filter((x) => { if (x.until > at) { n += x.n; return true; } bk.expired += x.n; return false; });
       return n;
     };
+    // What a named cast hands out (`onCast`: Urge To Slice off Urge to
+    // Kill) lands with that cast's status, not at the press: its objects,
+    // its orbiting stacks, and the clock it starts. MEASURED (build
+    // 26954612, another Rogue's status rows, two Urge to Kill windows): the
+    // three Orbiting Blade stacks and Rogue_UrgeToKill_Status went up on the
+    // same millisecond both times - the status's step plays 0.55 s into the
+    // cast (its row's delay), and the fight hands the grant there.
+    const bkGrant = (c, at) => {
+      bkLay(c.blades, at);
+      if (ob.orbit && c.charges > 0) {
+        const before = bk.orbitUntil > at ? bk.orbit : 0;
+        bk.orbit = Math.min(ob.orbit.cap, before + c.charges);
+        bk.orbitAdded += bk.orbit - before;
+        if (ob.orbit.life > 0) bk.orbitUntil = at + ob.orbit.life;
+      }
+      if (c.whileStatus && c.every > 0) {
+        bk.urgeEvery = c.every;
+        bk.urgeNext = at + c.every;
+        bk.urgeUntil = at + c.statusLife;
+      }
+    };
     const bkAdvance = (at) => {
       // The clock a cast's status runs on hands an orbiting stack each
-      // `every` seconds it stands (strictly past it: `timer > vars.time`).
-      while (bk.urgeNext < bk.urgeUntil && bk.urgeNext <= at) {
-        const before = bk.orbitUntil > bk.urgeNext ? bk.orbit : 0;
+      // `every` seconds it stands (`timer > vars.time`, the timer adding each
+      // frame's dt while the status is up) - the last one at the status's
+      // own end included. MEASURED (build 26954612, the same two windows):
+      // ten stacks in each ten-second status, the first +0.97 s after it went
+      // up and the last +9.98 s and +9.99 s, the status ending at +10.05 s and
+      // +9.99 s (the second on the last stack's own millisecond) - so the k-th
+      // crossing lands inside the life whenever k x every reaches no further
+      // than its end. Each stack starts the counted status's life again
+      // (`refresh_dur` 30 on every one; three that were never thrown went
+      // 30.0 s after the last of them).
+      for (;;) {
+        const tick = bk.urgeNext <= bk.urgeUntil + 1e-9 ? bk.urgeNext : Infinity;
+        const grant = bk.grants.length ? bk.grants[0].at : Infinity;
+        if (!(Math.min(tick, grant) <= at)) break;
+        if (grant <= tick) { const g = bk.grants.shift(); bkGrant(g.c, g.at); continue; }
+        const before = bk.orbitUntil > tick ? bk.orbit : 0;
         bk.orbit = Math.min(ob.orbit.cap, before + 1);
         bk.orbitAdded += bk.orbit - before;
-        if (ob.orbit.life > 0) bk.orbitUntil = bk.urgeNext + ob.orbit.life;
+        if (ob.orbit.life > 0) bk.orbitUntil = tick + ob.orbit.life;
         bk.urgeNext += bk.urgeEvery;
       }
       if (bk.orbitUntil <= at) bk.orbit = 0;
@@ -3818,13 +3861,58 @@ function runFight(spec) {
     // The dot a shot's critical hit puts on the target: one stack, its life
     // started again by each application (the mass of the fight whose last
     // application is each one, as a counted stack is kept), paying its
-    // authored total over that life at its own rate.
+    // authored total over that life at the rate the throw that put it up
+    // priced (each run keeps its own).
+    // MEASURED (build 26954612, another Rogue's status rows): one stack;
+    // 23 of 24 went 6.0 s after the last application, and each of the six
+    // re-applications wrote its life as the time elapsed plus 6.
     const bkDotSettle = (h, at) => {
       const end = Math.min(at, fight), D = h.duration;
-      if (!(end > bk.dot.since) || !h.rate) { bk.dot.since = Math.max(bk.dot.since, end); return; }
-      for (const r of bk.dot.runs) bk.dot.damage += r.mass * h.rate * Math.max(0, Math.min(end, r.start + D) - Math.max(bk.dot.since, r.start));
+      if (!(end > bk.dot.since)) { bk.dot.since = Math.max(bk.dot.since, end); return; }
+      for (const r of bk.dot.runs) bk.dot.damage += r.mass * r.rate * Math.max(0, Math.min(end, r.start + D) - Math.max(bk.dot.since, r.start));
       bk.dot.since = end;
       bk.dot.runs = bk.dot.runs.filter((r) => r.start + D > end);
+    };
+    // THE BANK'S STATUSES ON THE TARGET - the counter its hits climb, the
+    // marks they leave, the bleed a critical one puts on - are the owner's
+    // there, like the debuff: each script adds them with
+    // addStatus(dmg.target, ...) from the hero's own row, so their source
+    // skill is the hero's (SkillScript.addStatus@6879 ops 13-16). Each joins
+    // the foe's statuses while it may stand (`upFoe`, for every reader of
+    // them), until its own life ends or it is spent; it carries no affix, so
+    // no price moves for it. A count of the owner's statuses on the target
+    // (Gash) takes each at the share of the fight it stands in at that
+    // instant (`bkFoeShare`): the counter whole while any of it is left, the
+    // marks at the chance one was laid since the last spend, the bleed at the
+    // mass of the runs still inside their life.
+    // MEASURED (build 26954612, another Rogue's rows): the counter's life is
+    // 10 s from the last blade hit (`refresh_dur=10` on all 61 applications),
+    // it goes on the millisecond of its fifth stack (5 times) and otherwise
+    // 10.0 s after the last hit (14 of 15); a mark's is 12 s from the last
+    // application (84 of 85), and one nothing spent went 12.0 s after it
+    // (11 times).
+    const bkFoeSet = (h, until) => {
+      let o = bk.foe.get(h.status);
+      if (!o) {
+        bk.foe.set(h.status, (o = { status: h.status, name: h.statusName ?? h.status, affixes: [], duration: h.duration ?? h.life,
+          types: h.types ?? [], stacks: 1, objectBank: true, bankFoe: h.kind, life: h.duration ?? h.life }));
+      }
+      if (!upFoe.has(o)) stateDirty = true;
+      upFoe.set(o, until);
+    };
+    const bkFoeDrop = (h) => {
+      const o = bk.foe.get(h.status);
+      if (o && upFoe.delete(o)) stateDirty = true;
+    };
+    const bkFoeShare = (o, at) => {
+      if (o.bankFoe === 'counter') return bk.counter.until > at && bk.counter.count > 1e-9 ? 1 : 0;
+      if (o.bankFoe === 'mark') return bk.marks.until > at ? Math.min(1, bk.marks.up) : 0;
+      if (o.bankFoe === 'dot') {
+        let s = 0;
+        for (const r of bk.dot.runs) if (r.start <= at && r.start + o.life > at) s += r.mass;
+        return Math.min(1, s);
+      }
+      return 1;
     };
     const bkShots = (n, at, st) => {
       if (!(n > 0)) return;
@@ -3842,22 +3930,25 @@ function runFight(spec) {
           upFoe.set(bkObj(h), at + (h.duration > 0 ? h.duration : fight)); stateDirty = true;
           bk.opens.set(h.status, (bk.opens.get(h.status) ?? 0) + 1);
         } else if (h.kind === 'dot' && h.prof) {
-          if (h.rate == null) {
-            const d = hit(h.prof, st);
-            h.rate = h.duration > 0 ? d.damage / h.duration : 0;
-          }
           bkDotSettle(h, at);
           const q = 1 - (1 - pc) ** k;
           if (q > 0) {
+            const d = hit(h.prof, st);
             for (const r of bk.dot.runs) r.mass *= 1 - q;
-            bk.dot.runs.push({ start: at, mass: q });
+            bk.dot.runs.push({ start: at, mass: q, rate: h.duration > 0 ? d.damage / h.duration : 0 });
             bk.dot.apps += q;
+            bkFoeSet(h, at + (h.duration > 0 ? h.duration : fight));
           }
         } else if (h.kind === 'mark') {
           const m = bk.marks;
-          if (!(m.until > at)) m.stacks = 0;
+          if (!(m.until > at)) { m.stacks = 0; m.up = 0; }
           const add = h.chance * k;
-          if (add > 0) { m.stacks = Math.min(h.cap, m.stacks + add); if (h.life > 0) m.until = at + h.life; else m.until = Infinity; }
+          if (add > 0) {
+            m.stacks = Math.min(h.cap, m.stacks + add);
+            m.up = 1 - (1 - m.up) * (1 - Math.min(1, h.chance)) ** k;
+            if (h.life > 0) m.until = at + h.life; else m.until = Infinity;
+            bkFoeSet(h, m.until);
+          }
         } else if (h.kind === 'counter' && h.prof) {
           const c = bk.counter;
           if (!(c.until > at)) c.count = 0;
@@ -3871,6 +3962,7 @@ function runFight(spec) {
             damageEvents += (a.hits ?? 1) * f;
             if (a.damage > 0) landed((a.hits ?? 1) * f);
           }
+          if (c.count > 1e-9) bkFoeSet(h, c.until); else bkFoeDrop(h);
         } else if (h.kind === 'relay') {
           bk.relaid += h.chance * pc * k;
           bkLay(h.chance * pc * k, at);
@@ -3888,17 +3980,25 @@ function runFight(spec) {
         if (!(x.n > 1e-12)) bk.lying.shift();
       }
       // Each object laid raises the bank's created hook: a counter that
-      // casts a skill at its cap casts it here, priced as its row's cast.
+      // casts a skill at its cap casts it here, priced as its row's cast -
+      // and its Status steps put up what a press of it puts up (`setUp`,
+      // the statuses the build's slotted skill carries, pressed or not; its
+      // hit priced with those that land with it, as a press is), so a cast
+      // the build does not slot plays none.
       for (const c of ob.onCreate) {
         if (c.kind !== 'cast' || !c.prof) continue;
         bk.created += n;
         while (bk.created >= c.cap - 1e-9) {
           bk.created -= c.cap;
-          const out = hit(c.prof, now);
+          const a = rotation.active.find((x) => x.prof.id === c.cast && !x.via);
+          const own = (a?.applies?.target ?? []).filter((d) => d.withHit === true && !upFoe.has(d) && !d.trigger?.readyPrayers);
+          const out = hit(c.prof, own.length ? stateOf(now.self, [...now.target, ...own], now.cc ?? null) : now);
           bk.casts++; bk.castDamage += out.damage; bk.castHeal += out.heal ?? 0;
           damageEvents += out.hits ?? 0;
           if (out.damage > 0) landed(out.hits ?? 0);
-          for (const g of out.gains ?? []) earn(g.atb, g.amount, false);
+          for (const g of out.gains ?? []) { earn(g.atb, g.amount, false); bk.castGains[g.atb] = (bk.castGains[g.atb] ?? 0) + g.amount; }
+          if (a) bk.castSlotted++;
+          if ((a?.applies?.self?.length ?? 0) + (a?.applies?.target?.length ?? 0) > 0) { setUp(a.applies, at, null, out.hits ?? 1); bk.castStatuses++; }
         }
       }
     }
@@ -3911,18 +4011,10 @@ function runFight(spec) {
       if (ob.movers.includes(id) || ob.laidBy.includes(id)) bkLay(1, at);
       for (const c of ob.onCast) {
         if (c.cast !== id) continue;
-        bkLay(c.blades, at);
-        if (ob.orbit && c.charges > 0) {
-          const before = bk.orbitUntil > at ? bk.orbit : 0;
-          bk.orbit = Math.min(ob.orbit.cap, before + c.charges);
-          bk.orbitAdded += bk.orbit - before;
-          if (ob.orbit.life > 0) bk.orbitUntil = at + ob.orbit.life;
-        }
-        if (c.whileStatus && c.every > 0) {
-          bk.urgeEvery = c.every;
-          bk.urgeNext = at + c.delay + c.every;
-          bk.urgeUntil = at + c.delay + c.statusLife;
-        }
+        // (with the cast's status, where the reader found the step that
+        // plays it - `bkGrant`)
+        const g = at + (c.whileStatus && c.delay > 0 ? c.delay : 0);
+        if (g > at) bk.grants.push({ at: g, c }); else bkGrant(c, at);
       }
       for (const h of ob.onHit) {
         if (h.kind !== 'mark' || h.spender !== id || !h.prof) continue;
@@ -3931,7 +4023,11 @@ function runFight(spec) {
         const o = hit(h.prof, now);
         const dmg = o.damage * m.stacks;
         m.fires++; m.spent += m.stacks; m.damage += dmg;
-        m.heal += h.heal * dmg * (ob.healGiven ?? 1);
+        // (An Unmodifiable heal takes no HealGivenMultiplier - see the
+        // audit's entry on the bank.)
+        m.heal += h.heal * dmg * (h.healUnmodifiable ? 1 : (ob.healGiven ?? 1));
+        m.up = 0;
+        bkFoeDrop(h);
         damageEvents += o.hits ?? 1;
         if (o.damage > 0) landed(o.hits ?? 1);
         m.stacks = 0; m.until = -Infinity;
@@ -6084,7 +6180,7 @@ function runFight(spec) {
           laid: bk.laid, trimmed: bk.trimmed, expired: bk.expired, throws: bk.throws, thrown: bk.thrown, emptyThrows: bk.emptyThrows,
           phantoms: bk.phantoms, shots: bk.shots, hits: bk.hits, shotDamage: bk.damage, healShare: bk.heal,
           orbitAdded: bk.orbitAdded, relaid: bk.relaid, casts: bk.casts, castDamage: bk.castDamage, castHeal: bk.castHeal,
-          stage: { ...stage }, marks: { ...marks }, counter: { ...counter }, dot: { apps: bk.dot.apps, damage: bk.dot.damage },
+          castSlotted: bk.castSlotted, castStatuses: bk.castStatuses, castGains: { ...bk.castGains }, stage: { ...stage }, marks: { ...marks }, counter: { ...counter }, dot: { apps: bk.dot.apps, damage: bk.dot.damage },
           opens: Object.fromEntries(bk.opens), resets: bk.resets, resetsGiven: bk.resetsGiven,
           damage: bk.damage + marks.damage + counter.damage + bk.dot.damage + bk.castDamage,
           heal: bk.heal + marks.heal + bk.castHeal,
@@ -6883,9 +6979,12 @@ function runFight(spec) {
         perCast: { damage: per(B.marks.damage) / fires, heal: per(B.marks.heal) / fires, shield: 0 },
         total: { damage: per(B.marks.damage), heal: per(B.marks.heal), shield: 0 },
         hits: fires, interval: elapsed / fires, share: 0,
-        why: `${r2(mark.chance * 100)}% of ${ob.name}'s hits mark the target, to ${mark.cap}, ${mark.life}s from the last; each ${mark.spenderName} spends `
+        why: `${r2(mark.chance * 100)}% of ${ob.name}'s hits mark the target, to ${mark.cap}, ${mark.life}s from the last (one of your statuses there, `
+          + `at the chance one stands); each ${mark.spenderName} spends `
           + `them for its ${mark.step} step once per mark (ScaleWithStacks): ${r2(per(B.marks.spent) / fires)} marks a spend on average, `
-          + `and ${r2(mark.heal * 100)}% of that healed back (the step's dynamic value; its own ${mark.healScaling.map((s) => `${s.ratio} x ${s.atb}`).join(' + ') || 'scaling'} is not added)`,
+          + `and ${r2(mark.heal * 100)}% of that healed back (the step's dynamic value - getStepEffectVal@3848 returns one before its `
+          + `scaling path, so its own ${mark.healScaling.map((s) => `${s.ratio} x ${s.atb}`).join(' + ') || 'scaling'} is not added`
+          + `${mark.healUnmodifiable ? '; the effect is Unmodifiable, so the sheet\'s HealGivenMultiplier is not applied either' : ', at the sheet\'s HealGivenMultiplier'})`,
       });
     }
     const counter = ob.onHit.find((h) => h.kind === 'counter');
@@ -6897,7 +6996,7 @@ function runFight(spec) {
         total: { damage: per(B.counter.damage), heal: 0, shield: 0 },
         hits: per(B.counter.hits), interval: elapsed / fires, share: 0,
         why: `one ${counter.statusName} stack a ${ob.name} hit, ${counter.need} of them spent for its ${counter.step} at the target `
-          + `(${counter.life}s from the last hit, or the count starts over)`,
+          + `(${counter.life}s from the last hit, or the count starts over); while any of it is left it is one of your statuses on the target`,
       });
     }
     const dot = ob.onHit.find((h) => h.kind === 'dot');
@@ -6908,7 +7007,7 @@ function runFight(spec) {
         total: { damage: per(B.dot.damage), heal: 0, shield: 0 },
         hits: per(B.dot.apps), interval: elapsed / Math.max(1e-9, per(B.dot.apps)), share: 0,
         why: `put on the target by a throw any of whose shots crits (${r1(per(B.dot.apps))} times in the fight), its ${dot.duration}s started again by each: `
-          + 'what it ticks while it stands, at the state of the throw that put it up',
+          + 'what it ticks while it stands, at the state of the throw that put it up; and one of your statuses on the target, at the share of the fight it stands in',
       });
     }
     const cast = ob.onCreate.find((c) => c.kind === 'cast');
@@ -6919,7 +7018,12 @@ function runFight(spec) {
         perCast: { damage: per(B.castDamage) / n, heal: per(B.castHeal ?? 0) / n, shield: 0 },
         total: { damage: per(B.castDamage), heal: per(B.castHeal ?? 0), shield: 0 },
         hits: n, interval: elapsed / n, share: 0,
-        why: `a ${cast.castName} cast for every ${cast.cap} blades laid (${r1(n)} in the fight), at no cooldown of its own, priced as its cast is in this fight`,
+        why: `a ${cast.castName} cast for every ${cast.cap} blades laid (${r1(n)} in the fight), at no cooldown of its own, priced as its cast is in this fight, `
+          + (Object.keys(B.castGains ?? {}).length ? `what it gains paid (${Object.keys(B.castGains).join(', ')}) and ` : '')
+          + ((B.castStatuses ?? 0) > 0 ? 'the statuses a press of it puts up in this build put up with each'
+            : (B.castSlotted ?? 0) > 0 ? 'no status put up: a press of it puts up none in this build'
+              : `no status put up: ${cast.castName} is not slotted, so what a press of it would put up is not read`)
+          + ' - how the free cast is charged runs on the server, and is assumed (the audit)',
       });
     }
   }

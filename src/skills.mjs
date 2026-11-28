@@ -14881,6 +14881,20 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // not read: the fight puts its life back and adds the stacks, to the
   // row's cap, which is the rule measured on the 2026-10-13 dummy for the
   // stacks the fight counts - and says so on the lines that hang on it.
+  // What the capture says of the shield a thrown blade hands whoever it
+  // passes through. MEASURED (build 26954612; another Rogue's status rows,
+  // none of that Rogue's damage rows): it came onto the thrower on 40 of the
+  // 76 throws - put up 27 times and put back 70, each on the millisecond of a
+  // throw's blade hits - and Kinetic Energy's buff went up with it all 40
+  // times it was not already up. So in melee a blade passes through you
+  // often; what puts you in its area is not read, nor is a rate fitted to
+  // those rows, so these nodes are priced at nothing (the audit's entry on
+  // the bank says what settles it).
+  const bladeShieldSeen = (status) => (status === 'Rogue_Talent_Spiritual_Blade_Shield'
+    ? `. A capture of another Rogue on build 26954612 shows ${nameOf0(status)} landing on the thrower on 40 of 76 throws, and Kinetic `
+      + 'Energy\'s buff with it whenever it was not already up - how often it lands in melee is not read, so it is priced at nothing'
+    : '');
+  const nameOf0 = (id) => skills.get(id)?.texts?.name ?? id;
   const objectBankCache = new Map();
   function objectBankOf(ownedIds, { rank = 1, runes = null, points = null } = {}) {
     ownedIds = [...new Set(ownedIds)];
@@ -15019,7 +15033,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           } else if ((m = new RegExp(`^if\\((\\w+)\\.skillId==Skill\\.${RR}&&\\1\\.critical\\)\\{addStatus\\(\\1\\.target,Skill\\.(\\w+)\\);\\}$`).exec(hit))) {
             const st = (skills.get(m[2])?.steps ?? []).find((s) => s.props?.loop?.tick > 0 && (s.effects ?? []).some((e) => effKinds[e.effect] === 'Damage'));
             if (st && lifeOf(m[2])) {
-              take(bank.onHit, { kind: 'dot', status: m[2], statusName: nameOf(m[2]), duration: lifeOf(m[2]), rank: p2, crit: true });
+              take(bank.onHit, { kind: 'dot', status: m[2], statusName: nameOf(m[2]), duration: lifeOf(m[2]), types: typesOf(m[2]), rank: p2, crit: true });
               bank.ids.add(m[2]);
             }
           } else if ((m = new RegExp(`^if\\((\\w+)\\.skillId==Skill\\.${RR}\\)\\{if\\(checkProba\\(vars\\.(\\w+)\\)\\)\\{addStatus\\(\\1\\.target,Skill\\.(\\w+)\\);\\}\\}$`).exec(hit))) {
@@ -15030,10 +15044,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             const scales = (dmgStep?.effects ?? []).every((e) => effFlags.filter((_, i) => ((e.flags ?? 0) >> i) & 1).includes('ScaleWithStacks'));
             if (mk && dmgStep && scales && skills.has(mk[2]) && Number.isFinite(maxStacksOf(M))) {
               const healFx = (healStep?.effects ?? []).filter((e) => effKinds[e.effect] === 'Heal' && e.dynVal === Number(mk[4]));
+              // (An effect flagged Unmodifiable takes nothing on top of its
+              // value: the Spark Surge mark's Consume, measured - see the
+              // audit. The heal's line says it is not multiplied.)
+              const unmod = healFx.length > 0 && healFx.every((e) => effFlags.filter((_, i) => ((e.flags ?? 0) >> i) & 1).includes('Unmodifiable'));
               take(bank.onHit, {
                 kind: 'mark', status: M, statusName: nameOf(M), chance: v2[m[2]] ?? 0, cap: maxStacksOf(M), life: lifeOf(M),
                 spender: mk[2], spenderName: nameOf(mk[2]), step: mk[3], heal: healFx.length ? varsAt(M, p2)[mk[5]] ?? 0 : 0,
-                healStep: mk[6], healScaling: healFx.flatMap((e) => e.scaling ?? []), rank: p2,
+                healStep: mk[6], healScaling: healFx.flatMap((e) => e.scaling ?? []), healUnmodifiable: unmod, types: typesOf(M), rank: p2,
               });
               bank.ids.add(M);
             }
@@ -15041,7 +15059,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             const st = stepOf(id, m[4]);
             if (stepTypes[st?.type] === 'Area' && (st.effects ?? []).some((e) => effKinds[e.effect] === 'Damage') && v2[m[3]] > 0) {
               take(bank.onHit, { kind: 'counter', status: m[2], statusName: nameOf(m[2]), need: v2[m[3]], cap: maxStacksOf(m[2]),
-                life: lifeOf(m[2]), step: m[4], rank: p2 });
+                life: lifeOf(m[2]), step: m[4], types: typesOf(m[2]), rank: p2 });
               bank.ids.add(m[2]);
             }
           } else if (new RegExp(`^if\\((\\w+)\\.ctx\\.projectile!=null&&\\1\\.skillId==Skill\\.${RR}\\)\\{\\1\\.ctx\\.projectile\\.skillContext\\.scriptData=\\{critical:\\1\\.critical\\};\\}$`).test(hit) && G) {
@@ -15091,7 +15109,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           const fx = (skills.get(id).steps ?? []).flatMap((s) => s.effects ?? []).find((e) => e.status);
           why = `each ${bank.name} blade thrown carries an area that hands ${fx ? nameOf(fx.status) : 'a status'} to you or an ally it `
             + 'passes through on its way to the target - whether it passes through anyone is where you stand between the blade and the '
-            + 'target, which this fight does not place';
+            + `target, which this fight does not place${bladeShieldSeen(fx?.status)}`;
         } else {
           why = `its script names ${bank.name}'s blades in a shape this reader does not take, so it is in no number`;
         }
@@ -15119,7 +15137,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         bank.named.push({
           id, name: nameOf(id), kind: 'where you stand',
           why: `it acts when you take or lose ${nameOf(keys[0])}, which only ${nameOf(via)} hands out - `
-            + (owned.has(via) ? 'and that is where you stand (its own line)' : 'which this build does not hold, and which is where you stand when it does'),
+            + (owned.has(via) ? 'and that is where you stand (its own line)' : 'which this build does not hold, and which is where you stand when it does')
+            + bladeShieldSeen(keys[0]),
         });
       }
       return bank;

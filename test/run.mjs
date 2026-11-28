@@ -8912,14 +8912,35 @@ if (on) await (async () => { try {
     const perMark = ml.perCast.damage / marks, perShot = line(ev, SHOT).perCast.damage;
     near('...its step a mark: 0.5 against the blade\'s 0.6 x Dexterity, in the same bracket', perMark / perShot,
       st.steps.find((s) => s.id === 'Damage').effects[0].scaling[0].ratio / row.steps.find((s) => s.id === 'ShootBlade').effects[0].scaling[0].ratio, 0.03);
-    near('...and the dynamic value\'s share of it healed back', ml.total.heal, st.vars.var1 * ml.total.damage * (ev.sheet.get('HealGivenMultiplier') ?? 100) / 100, 1e-6);
+    // (Its Heal effect is flagged Unmodifiable, and takes nothing on top -
+    // no HealGivenMultiplier: see the audit's entry on the bank.)
+    const flags = eng.cdb.enumValues('skill@steps@effects', 'flags');
+    const heal = st.steps.find((s) => s.id === 'Heal').effects[0];
+    ok('...its heal effect is the flagged Unmodifiable one', flags.filter((_, i) => ((heal.flags ?? 0) >> i) & 1).includes('Unmodifiable'), String(heal.flags));
+    near('...and the dynamic value\'s share of it healed back, no HealGivenMultiplier on it', ml.total.heal, st.vars.var1 * ml.total.damage, 1e-6);
   }
+  // --- what the blades leave on the target is one of the owner's statuses there ---
+  // Gash, the dagger's own dot, takes +10% for each OTHER status of the
+  // owner's on the target, so it reads every one the bank puts there.
+  // Weak Points' debuff, put back by every shot, is the measure of one
+  // status standing nearly all fight.
+  const GASH = 'Daggers_DuplicatePoison_PassiveStatus';
+  const perTick = (ev) => dmg(ev, GASH) / Math.max(1e-9, line(ev, GASH)?.hits ?? 0);
+  const whole = perTick(at('Rogue_Talent_Weak_Points'));
+  ok('Weak Points\' debuff raises Gash on a target with no armour: a status of the owner\'s there', whole > perTick(root) * 1.05, `${whole.toFixed(2)} vs ${perTick(root).toFixed(2)} a tick`);
   {
     const ev = at('Rogue_Talent_Oppressive_Shadows');
     const need = eng.combat.profile('Rogue_Talent_Oppressive_Shadows', 2).vars.var1;
     const al = line(ev, 'Rogue_Talent_Oppressive_Shadows#Area');
     const fires = al ? al.total.damage / al.perCast.damage : 0;
     ok('Oppressive Shadows: an area for every vars.var1 blade hits, at most', fires > 0 && fires <= line(ev, SHOT).hits / need + 1e-9, `${fires} areas, ${line(ev, SHOT).hits} hits, need ${need}`);
+    ok('...and its counter, standing on the target between areas, raises Gash there too - by less than the debuff that never lapses',
+      perTick(ev) > perTick(root) * 1.02 && perTick(ev) < whole + 1e-9, `${perTick(ev).toFixed(2)} vs ${perTick(root).toFixed(2)} a tick, ${whole.toFixed(2)} under Weak Points`);
+  }
+  for (const id of ['Rogue_Talent_Vampiric_Mark', 'Rogue_Talent_Sharpened_Metal']) {
+    const ev = at(id);
+    ok(`${skill(id).texts.name}'s status on the target raises Gash at the share of the fight it stands in`, perTick(ev) > perTick(root) * 1.001
+      && perTick(ev) < whole, `${perTick(ev).toFixed(2)} vs ${perTick(root).toFixed(2)} a tick, ${whole.toFixed(2)} under Weak Points`);
   }
   {
     const off = at('Rogue_Talent_Weak_Points');
@@ -8950,6 +8971,22 @@ if (on) await (async () => { try {
     ok('Thousand Blades: a Knives Tempest for every ten blades laid', tb?.hits === Math.floor(said(ev, /\(([\d.]+) in the fight/) / cap + 1e-9), `${tb?.hits} casts, ${said(ev, /\(([\d.]+) in the fight/)} laid`);
     const u = (ev.throughput.unmodelled ?? []).find((x) => x.id === 'Rogue_Talent_Thousand_Blades');
     ok('...priced as that cast is in this fight, and saying what that leaves out', !(dmg(ev, 'Rogue_KnivesTempest') > 0) ? /Knives Tempest/.test(u?.why ?? '') : true, u?.why ?? '(absent)');
+    ok('...with no status of its own where the build\'s Knives Tempest puts up none', /no status put up: a press of it puts up none/.test(tb?.why ?? ''), tb?.why ?? '(no line)');
+    // ...and with the mastery that puts Shred on its Hit, each free cast puts it
+    // on the target too: worth more against armour than the same free casts
+    // without it.
+    const KT = 'Rogue_KnivesTempest';
+    const shred = (skill(KT).mastery ?? []).find((m) => skill(KT).steps.some((s) => s.cond?.mastery === m.id && s.props?.status?.ref === 'Rogue_KnivesTempest_Status2'))?.id;
+    const withRune = (talents) => {
+      const l = build(talents);
+      l.runes = { [KT]: shred };
+      return eng.evaluate(l, { target: boss, rank: 3 });
+    };
+    const gain0 = run({ [ROOT]: 1, 'Rogue_Talent_Thousand_Blades': 1 }, boss).throughput.dps / run({ [ROOT]: 1 }, boss).throughput.dps;
+    const r0 = withRune({ [ROOT]: 1 }), r1 = withRune({ [ROOT]: 1, 'Rogue_Talent_Thousand_Blades': 1 });
+    const gain1 = r1.throughput.dps / r0.throughput.dps;
+    ok('...and Shred with each where the mastery puts it on a press: worth more on armour', !!shred && /statuses a press of it puts up in this build put up/.test(line(r1, 'Rogue_Talent_Thousand_Blades')?.why ?? '')
+      && gain1 > gain0 + 0.001, `x${gain1.toFixed(4)} with ${shred}, x${gain0.toFixed(4)} without`);
   }
   {
     const ru = at('Rogue_Talent_Ramping_Up');
@@ -8964,6 +9001,16 @@ if (on) await (async () => { try {
     const us = at(URGE);
     ok('Urge To Slice: Urge to Kill lays blades and orbiting stacks, and more is thrown', line(us, SHOT).hits > line(root, SHOT).hits
       && /Urge To Slice: [\d.]+ Orbiting Blade stacks/.test(line(us, SHOT).why), line(us, SHOT).why);
+    // The grant comes with Urge to Kill's status - the step its row plays it
+    // from, at that step's delay - and the clock runs the status's life, a
+    // stack each vars.time, the last at its end (ten, as another Rogue's
+    // rows on build 26954612 show twice).
+    const uc = bank?.onCast.find((c) => c.id === URGE);
+    const stStep = skill('Rogue_UrgeToKill').steps.find((s) => s.props?.status?.ref === uc?.whileStatus);
+    ok('...its grant read at the delay of the step that puts Urge to Kill\'s status up, its clock over that status\'s life',
+      uc?.cast === 'Rogue_UrgeToKill' && stStep && uc.delay === stStep.delay && uc.delay > 0
+      && uc.statusLife === skill(uc.whileStatus).duration && uc.every === skill(URGE).vars.time && Math.floor(uc.statusLife / uc.every + 1e-9) === 10,
+      JSON.stringify(uc && { delay: uc.delay, life: uc.statusLife, every: uc.every }));
     for (const id of ['Rogue_Talent_Shadow_Infusion', 'Rogue_Talent_Phantom_Blades']) {
       near(`${skill(id).texts.name} is worth nothing with nothing orbiting`, at(id).throughput.dps, root.throughput.dps, 1e-9);
       ok('...and something once Urge To Slice hands out stacks', at(id, none, { [URGE]: 1 }).throughput.dps > us.throughput.dps * 1.0005);
@@ -8976,6 +9023,9 @@ if (on) await (async () => { try {
     const u = (ev.throughput.unmodelled ?? []).find((x) => x.id === id);
     ok(`${skill(id).texts.name} is named where it stands and moves no number`, u?.kind === 'where you stand'
       && Math.abs(ev.throughput.dps - root.throughput.dps) < 1e-9, `${u?.kind}: ${u?.why ?? '(absent)'}`);
+    // ...and the three that hang on the shield a blade hands out say what
+    // the capture shows of it, which no number is fitted to.
+    if (/Spiritual|Kinetic/.test(id)) ok('...saying the capture shows the shield on the thrower at many throws', /on 40 of 76 throws/.test(u?.why ?? ''), u?.why ?? '(absent)');
   }
   // --- the tree table ---------------------------------------------------------
   const blind = tree.nodes.filter((n) => !eng.talents.readableValue(n.skill, 1).bank).map((n) => n.skill);
