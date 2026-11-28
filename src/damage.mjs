@@ -4777,7 +4777,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // ...and an object bank (skills.mjs objectBankOf: Shadow Blades): each
       // step it plays is its row's own scripted step, priced as a hit of that
       // row - the fight prices it again at the state it lands in. A heal
-      // share takes the sheet's HealGivenMultiplier on the amount it shares.
+      // share takes the sheet's HealGivenMultiplier on the amount it shares,
+      // unless its effect is Unmodifiable (the audit's entry on the bank).
       objectBank: (() => {
         const b = opts.objectBank;
         if (!b) return null;
@@ -6023,7 +6024,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'were held until spent: on other players\' rows Demonic Bite\'s status ended 6.0 s or more after it was ' +
            'last put up 96 times of 362, Killer Instinct\'s 27 of 128. WHAT SETTLES IT: Bladeleaf at rank 3 on a dummy - two finishers then the Signature, ten ' +
            'times: two projectile rows each (more on the roll); and two finishers, 7 s of nothing, the Signature: none.' },
-    { severity: 'assumption', what: 'Shadow Blades is a bank of blades the fight keeps: laid by movement presses and the Finisher, thrown by the chain\'s finisher - read off the scripts, no Rogue captured on build 26954612',
+    { severity: 'assumption', what: 'Shadow Blades is a bank of blades the fight keeps: laid by movement presses and the Finisher, thrown by the chain\'s finisher - read off the scripts, its statuses measured on another player\'s Rogue on build 26954612 (status rows only)',
       why: 'READ (build 26954612, skills.mjs objectBankOf): the root\'s onUseSkill plays its SkillObject step at the ' +
            'hero\'s feet, in combat, on a use of a skill whose row carries the IsMovement flag (BaseSkill.isMovement@12090, ' +
            'flags & 16: Shadowstep, Infernal Plunge, Shadow Jump, Dash) or of the Finisher; the step lives vars.dur1 (15 s); ' +
@@ -6036,18 +6037,39 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'a critical hit, a mark the Finisher spends, a counter that plays an area, a blade laid again off a critical ' +
            'one, a share healed back - each on every blade\'s hit - a Knives Tempest every ten laid (Thousand Blades), Urge ' +
            'to Kill laying five and three orbiting stacks and one a second under its status (Urge To Slice), a rider per ' +
-           'orbiting stack on attacks (Shadow Infusion) and a throw off one on an attack (Phantom Blades). ASSUMED, not on ' +
-           'this client (GameObject.addStatus@12659, addStacks@12660 and Status.refresh@12255 throw): a status already up ' +
-           'takes the new stacks to its cap and starts its life again; a blade is laid from the first press (the guard asks ' +
-           'isInCombat); every blade thrown reaches the target and hits once; the mark\'s heal is its dynamic value alone ' +
-           '(the step also authors 0.4 x Dexterity); a counter-cast Knives Tempest costs no charge of the skill. Rolls are ' +
-           'their expectation, so a count can be a fraction. NOT PRICED, each on its own line (`where you stand`): a blade ' +
-           'picked up by walking onto it (Orbiting Blades), a bounce or an area to another enemy (Umbral Ricochet, Serrated ' +
-           'Bladestorm), each blade casting Knives Tempest\'s area where it lies (Knives Storm), the shield a blade hands ' +
-           'whoever it passes through and the two nodes that wait on it (Spiritual Blade, Kinetic Energy, Spiritual ' +
-           'Shrapnel). The fight never presses Dash, so it lays no blade. WHAT SETTLES IT: a Rogue holding the root on the ' +
-           'dummy, Shadowstep then three swing chains, five times - one ShootBlade row per blade laid since the last ' +
-           'finisher (one per Shadowstep and Finisher), on the finisher\'s own millisecond, each the same amount.' },
+           'orbiting stack on attacks (Shadow Infusion) and a throw off one on an attack (Phantom Blades). The counter, the ' +
+           'marks and the bleed the blades leave are the owner\'s statuses on the target (each script adds them with ' +
+           'addStatus(dmg.target, ...) from the hero\'s row) and stand there for whatever counts them - Gash\'s +10% a status ' +
+           '- the counter while any of it is left, the marks and the bleed at the share of the fight they stand in. The ' +
+           'mark\'s heal is its dynamic value alone: $HSkill.getStepEffectBaseVal@3845 reads it (getDynVal, the effect\'s ' +
+           'dynVal 1) and $HSkill.getStepEffectVal@3848 returns that at ops 10-39, before its scaling path (op 40 on), so the ' +
+           'step\'s own 0.4 x Dexterity is not in it. MEASURED (the probe ' +
+           'capture of 2026-11-27, build 26954612: status rows of another player\'s Rogue holding the tree - none of that ' +
+           'Rogue\'s damage rows): each Orbiting Blade stack starts its 30 s life again (refresh_dur 30 on every one; three ' +
+           'never thrown went 30.0 s after the last of them) and a throw takes them all; Urge to Kill\'s three stacks land on ' +
+           'the millisecond of its status (both windows), and the clock hands ten more inside the ten-second status, +0.97 s ' +
+           'to +9.99 s after it; Weak Points lives 10 s from the last blade hit; Oppressive Shadows\' counter 10 s from the ' +
+           'last hit, gone on its fifth stack (5 times; 14 of the 15 others 10.0 s after the last hit); Vampiric Mark 12 s ' +
+           'from the last application (11 nothing spent went 12.0 s after it); Sharpened Metal one stack, 6 s from the last ' +
+           'critical blade (23 of 24); one throw of eight - five lying, three orbiting - put up Set the Stage at 8 stacks, ' +
+           'Ramping Up for 10 s and Skillfull Tricks for 8 s on one millisecond, and every Set the Stage (1 to 5 stacks, and ' +
+           '8) went well inside its life. ASSUMED, not on this client (GameObject.addStatus@12659, addStacks@12660 and ' +
+           'Status.refresh@12255 throw) and not in those rows: every blade thrown reaches the target and hits once, and what ' +
+           'each hit is worth (none of that Rogue\'s damage rows are in the capture); a blade is laid from the first press ' +
+           '(the guard asks isInCombat); a counter-cast Knives Tempest costs no charge of the skill and plays what a press of ' +
+           'it plays - its Combo Point, and its Status steps where the build\'s masteries hold them (Shred, Silent Storm); an ' +
+           'Unmodifiable heal takes no HealGivenMultiplier (Vampiric Mark\'s: the reading measured on the Spark Surge mark\'s ' +
+           'Consume, a damage effect, never on a heal). Rolls are their expectation, so a count can be a fraction. NOT PRICED, ' +
+           'each on its own line (`where you stand`): a blade picked up by walking onto it (Orbiting Blades), a bounce or an ' +
+           'area to another enemy (Umbral Ricochet, Serrated Bladestorm), each blade casting Knives Tempest\'s area where it ' +
+           'lies (Knives Storm), the shield a blade hands whoever it passes through and the two nodes that wait on it ' +
+           '(Spiritual Blade, Kinetic Energy, Spiritual Shrapnel) - though the same rows show that shield on the thrower on ' +
+           '40 of 76 throws (put up 27 times and put back 70, each on a throw\'s millisecond), with Kinetic Energy\'s buff ' +
+           'every time it was not already up: what puts you in the blade\'s area is not read, and no rate is fitted to them. ' +
+           'The fight never presses Dash, so it lays no blade. WHAT SETTLES IT: a Rogue holding the root on the dummy, ' +
+           'Shadowstep then three swing chains, five times - one ShootBlade row per blade laid since the last finisher (one ' +
+           'per Shadowstep and Finisher), on the finisher\'s own millisecond, each the same amount; and with Spiritual Blade ' +
+           'and Kinetic Energy, standing in melee, the Spiritual Blades shields counted against the throws.' },
     { severity: 'assumption', what: 'Flame Bomb (Radiance) is a counter every non-periodic Magic hit of yours climbs on the target, popping at its cap - measured on other players',
       why: 'It was filed "everything it does lives in its hscript body" and priced at nothing. READ: the passive\'s ' +
            'onInflictDamage puts a stack of Staff_Craft_Passive_Status on the target for each damage instance with ' +
