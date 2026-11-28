@@ -735,6 +735,11 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       const debuff = /addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)\s*\)/.exec(body)?.[1] ?? null;
       const cdr = /reduceWeaponsCooldown\s*\(\s*vars\.(\w+)/.exec(body);
       const burn = /\.critical\b[\s\S]*?addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)\s*\)[\s\S]*?setDynVal\s*\(\s*\d+\s*,\s*\w+\.amount\s*\*\s*vars\.(\w+)/.exec(body);
+      // (An armour ignore the profile carries for that row is played - the
+      // fight takes it off that row's hits, skills.mjs "ARMOUR A TALENT TAKES
+      // OFF ONE NAMED ROW'S HITS" - and labelled by readableValue.)
+      if (field && /armorIgnore$/i.test(field[1])
+        && (combat.profile(skillId, rank)?.armorIgnores ?? []).some((a) => a.skill === on && a.field === field[1])) return null;
       const words = { magicArmorIgnore: 'of the target\'s MagicArmor ignored', armorIgnore: 'of the target\'s Armor ignored', critChance: 'crit chance', dmgMult: 'damage' };
       const what = field ? `+${pc(vars[field[2]])} ${words[field[1]]} on ${sn(on)}'s hits`
         : burn ? `a burn (${sn(burn[1])}) of ${pc(vars[burn[2]])} of a critical ${sn(on)} hit`
@@ -1074,6 +1079,12 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
         + (chainOwn.by && have?.has(chainOwn.by) ? `, and of a base attack on ${skills.get(chainOwn.by)?.texts?.name ?? chainOwn.by}'s roll,` : '')
         + ` while ${stateName(chainOwn.while)} stands, as a ${chainOwn.affinity ?? 'Physical'} hit on the enemy hit and up to ${chainOwn.count - 1} more within ${chainOwn.range}`] : []),
       ...(chainBy ? [`${pcOf(chainBy.c.byChance)} of your base attacks set off ${skills.get(chainBy.x)?.texts?.name ?? chainBy.x}'s chain while ${stateName(chainBy.c.while)} stands`] : []),
+      // ...and the armour a talent takes off one named row's hits, which the
+      // fight carries to that row (skills.mjs, Piercing Light on Sunlight).
+      ...(s?.type != null && (cdb.enumValues('skill', 'type')[s.type] ?? '') === 'Talent'
+        ? (combat.profile(skillId, rank)?.armorIgnores ?? []).filter((a) => a.skill && a.skill !== skillId)
+          .map((a) => `${pcOf(a.amount)} of the target's ${a.field === 'armorIgnore' ? 'Armor' : 'MagicArmor'} ignored on ${skillNameOf(skills, a.skill) ?? a.skill}'s hits`)
+        : []),
     ];
     const fightLabels = [
       ...(golemNode?.read === 'priced' && golemNode.label ? [golemNode.label] : []),

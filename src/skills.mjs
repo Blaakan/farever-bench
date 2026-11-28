@@ -6506,6 +6506,21 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // false of a node whose whole job is to grant something.
         accountedLate.add(id);
       }
+      // ARMOUR A TALENT TAKES OFF ONE NAMED ROW'S HITS (`profile().armorIgnores`,
+      // damage.mjs `armourIgnoresOf`): Piercing Light writes
+      // `dmg.magicArmorIgnore += vars.damage` behind `dmg.skillId ==
+      // Skill.Priest_Talent_Sunlight_Status`, 50% and 100% at rank 2. The
+      // category router takes no clause scoped to one row (talentModifiers
+      // has nothing for it), so it is carried here to the row it names, as a
+      // non-talent row's is (`noteOwnerRiders`), and `mitigate` applies it to
+      // that row's hits alone. MEASURED 2026-11-28 (Emsei, rank 2): Sunlight's
+      // hit on Crabgantua logs 160.9 ordinary on 76 where it was priced at the
+      // target's Magic reduction at 120.2; the reduction left out, 160.
+      if (!talentModifiers(id, nodeRank).some((m) => m.field === 'armorIgnore' || m.field === 'magicArmorIgnore')) {
+        for (const ai of combat.profile(id, nodeRank, runes)?.armorIgnores ?? []) {
+          if (ai.skill && ai.skill !== id) armorIgnores.push({ ...ai, from: id, name: nodeName });
+        }
+      }
       // A CHAIN A SWING'S HIT SETS OFF while a state stands (`swingChainOf`:
       // Luminescent Cleave, under Ascendancy). Its one step's amount is a
       // share of the hit (setDynVal), so it is priced per unit of that hit -

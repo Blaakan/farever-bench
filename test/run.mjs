@@ -2836,8 +2836,46 @@ if (on) await (async () => { try {
     return !v.readable && !v.said;
   });
   ok('every node of the Sunlight tree is priced or named', !!sunTree && unnamed.length === 0, unnamed.map((n) => n.name).join(', '));
-  ok('...and a rider on Sunlight\'s hit says which', /MagicArmor ignored on Sunlight's hits/.test(eng.talents.readableValue('Priest_Talent_PiercingLight', 1).said?.why ?? ''),
-    JSON.stringify(eng.talents.readableValue('Priest_Talent_PiercingLight', 1).said));
+  ok('...and a rider on Sunlight\'s hit the fight does not carry says which', /crit chance on Sunlight's hits - the fight prices/.test(eng.talents.readableValue('Priest_Talent_OppressiveRays', 1).said?.why ?? ''),
+    JSON.stringify(eng.talents.readableValue('Priest_Talent_OppressiveRays', 1).said));
+  ok('...and the one it carries, Piercing Light\'s armour ignore, is priced and said as that',
+    /^50% of the target's MagicArmor ignored on Sunlight's hits/.test(eng.talents.readableValue('Priest_Talent_PiercingLight', 1).kind)
+      && !eng.talents.readableValue('Priest_Talent_PiercingLight', 1).said, eng.talents.readableValue('Priest_Talent_PiercingLight', 1).kind);
+} catch (e) { crashed(e); } })();
+
+// Piercing Light writes `dmg.magicArmorIgnore += vars.damage` behind
+// `dmg.skillId == Skill.Priest_Talent_Sunlight_Status` (50%, 100% at rank
+// 2), and it was read and not played: the category router takes no clause
+// scoped to one row. Carried to the row it names, `mitigate` takes it off
+// Sunlight's hits alone. On Emsei's Crabgantua rows of 2026-11-28 (rank 2)
+// Sunlight logged 160.9 ordinary where it was priced at 120.2.
+group('a talent\'s armour ignore on one named row\'s hits is carried to that row alone: Piercing Light on Sunlight');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const PL = 'Priest_Talent_PiercingLight', SUN = 'Priest_Talent_Sunlight_Status';
+  const pl = eng.cdb.byId('skill').get(PL);
+  const at2 = (pl.props?.rankOverride ?? []).find((o) => o.minRank === 2)?.vars?.damage;
+  const ai = (r) => eng.combat.profile(PL, r).armorIgnores;
+  ok('read: the ignore is the row\'s var at its rank, on Sunlight\'s hits, and the router has nothing for it',
+    ai(1).length === 1 && ai(1)[0].skill === SUN && ai(1)[0].field === 'magicArmorIgnore' && ai(1)[0].amount === pl.vars.damage
+      && ai(2)[0].amount === at2 && eng.plan.talentModifiers(PL, 2).length === 0, JSON.stringify([ai(1), ai(2)]));
+  const priest = (talents, foe) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Scepter_Flamie', rarity: 'Rare', stars: 3, level: 35 };
+    l.talents = talents;
+    return eng.evaluate(l, { target: eng.combat.foe(foe, 35), rank: 3 });
+  };
+  const per = (e, id) => { const x = e.throughput.lines.find((l) => l.id === id); return x && x.hits > 0 ? (x.total?.damage ?? x.damage) / x.hits : null; };
+  const base = { Priest_Talent_Sunlight: 1, Priest_Talent_PurgingStrikes: 1 };
+  const bare = priest(base, 'boss'), half = priest({ ...base, [PL]: 1 }, 'boss'), whole = priest({ ...base, [PL]: 2 }, 'boss');
+  const open = priest(base, 'none');
+  const S = `${SUN}#Damage`, PS = 'Priest_Talent_PurgingStrikes_Status#Damage';
+  ok('at rank 2 Sunlight\'s hit on a boss is its hit on a target that mitigates nothing, and at rank 1 it lies between',
+    Math.abs(per(whole, S) / per(open, S) - 1) < 1e-6 && per(half, S) > per(bare, S) && per(half, S) < per(whole, S),
+    `${per(bare, S)?.toFixed(2)} / ${per(half, S)?.toFixed(2)} / ${per(whole, S)?.toFixed(2)}; unmitigated ${per(open, S)?.toFixed(2)}`);
+  ok('...and no other line\'s hit moves', Math.abs(per(whole, PS) / per(bare, PS) - 1) < 1e-9, `${per(bare, PS)} / ${per(whole, PS)}`);
+  ok('...and it is no longer said to be read and not played', !whole.throughput.unmodelled.some((u) => u.id === PL),
+    JSON.stringify(whole.throughput.unmodelled.filter((u) => u.id === PL)));
 } catch (e) { crashed(e); } })();
 
 // --- "a skill lands on an ally" is a hit, of a skill, on the hero ----------------------

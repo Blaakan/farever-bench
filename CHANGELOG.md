@@ -333,6 +333,17 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **Piercing Light's armour ignore is taken off Sunlight's hits.** Its
+  script writes `dmg.magicArmorIgnore += vars.damage` for Sunlight's hits
+  alone: 50%, and 100% at rank 2. The profile read it, but the category
+  router takes no clause scoped to one row, so it was said and not played.
+  It is now carried to the row it names, as a weapon passive's is, and
+  `mitigate` takes it off that row's hits and no other's. Once its numbers
+  were no longer Purging Strikes' (the entry below), Sunlight read 26% short
+  on Emsei's Crabgantua fights of 2026-11-28 (rank 2): 120.2 an ordinary
+  hit against a logged 160.9 on 76. It now reads 160.3, and 170.5 a hit
+  against 173.7 overall; on Cleodora 170.5 against 169.1. Emsai's and
+  Emsay's verifies do not change.
 - **Luminescent Cleave's chain is played.** It was read and not played,
   and on Emsei's Crabgantua fights of 2026-11-28 it was 5.3% of her damage,
   with no line. Its script sets off the chain on every hit of a combo
