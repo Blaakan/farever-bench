@@ -333,6 +333,30 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **A number at the instant of a step a script plays at once is that
+  step's, before a hit row another number left.** A talent's or a status's
+  step played straight from its hook lands its number at its step row's
+  instant, and the client's hit row for it comes 0-10 ms after the number:
+  on Emsei's rows of 2026-11-28, 691 of Purging Strikes' 789 within 3 ms
+  and 96 more within 10. That is past the hit-row window, so the number fell
+  to the next signal. Sometimes that was a hit row another skill's number
+  had left unused 20 ms earlier: Swirling Embers' tick took Purging
+  Strikes' 36, and Purging Strikes took the tick's 152. Sometimes it was
+  the Light Chain's step row at the same instant. Which steps land at once
+  is read from each row's script (`playStep` or `chainStep` in a hook, not
+  from onStep and not inside a wait) and from each step's own Damage
+  effects, so a Trigger that deals nothing names nothing. Such a step's row
+  now names the number at its instant first, and its own hit row goes with
+  it. A chain lands at once only on the unit it starts from
+  (SkillScript.chainStep@39038 op 146); its links come from a wait
+  (op 174), 37-39 ms after their rows, and keep their hit rows. So does
+  Sunlight's Damage, played from onStep, 29-38 ms after its row. On
+  Crabgantua, Purging Strikes read 50.5 a hit with 39 of its 359 numbers
+  over 120; it now reads 37.3, inside its band of 25-40 (44-60 critical).
+  Sunlight read 125.7, 28 of its 86 numbers Purging Strikes'; it now reads
+  173.7. Emsey's Envenom had 108 of its 3 606 ordinary numbers outside
+  50-100; it now has 1 of 3 514. Coverage moves by less than 0.3% for both.
+  Emsai's and Emsay's verifies do not change by a digit.
 - **A damage-over-time tick that lands during a press is named after its
   own status, by the status's clock.** On build 26954612 a hit's own row
   names no skill, and a tick has no hit row at all. So a poison's tick that

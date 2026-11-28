@@ -41142,6 +41142,102 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// A step a script plays at once lands its number at its step row's instant,
+// and the client's hit row for it comes up to 10 ms AFTER the number - past
+// the hit-row window. On Emsei's rows of 2026-11-28 Purging Strikes' numbers
+// fell to a hit row another skill's number had left unused (Swirling Embers'
+// tick) or to the Light Chain's step row at the same instant, and its line
+// read 50.5 a hit against a band of 25-40. Such a step's row names the number
+// at its instant first, and takes its own hit row with it; a chain's later
+// links and a step played from onStep land a frame later and keep their hit
+// rows (capture.mjs hitAttributor, damage.mjs hitAffinities `atOnce`).
+group('capture: a number at the instant of a step a script plays at once is that step\'s, before a hit row another number left, and takes the step\'s own hit row with it');
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const affinities = eng.combat.hitAffinities();
+  const PS = 'Priest_Talent_PurgingStrikes_Status', LC = 'Priest_Talent_LuminescentCleave', SUN = 'Priest_Talent_Sunlight_Status';
+  const EMB = 'Spear_Eruption_Skill1_Status', SWARM = 'Sword_Swarm_Passive_Swarm';
+  ok('premise: Purging Strikes\' status plays its Damage step at once from onInflictDamage, Luminescent Cleave its Light Chain by chainStep',
+    affinities.atOnce.get(`${PS}\tDamage`) === 'play' && affinities.atOnce.get(`${LC}\tLightchain`) === 'chain'
+      && affinities.steps.get(`${PS}\tDamage`)?.has('Magic') && affinities.steps.get(`${LC}\tLightchain`)?.has('Magic'),
+    `${affinities.atOnce.get(`${PS}\tDamage`)} ${affinities.atOnce.get(`${LC}\tLightchain`)}`);
+  ok('...while Sunlight\'s Damage, played from onStep, is not at once, and its Trigger deals nothing',
+    !affinities.atOnce.has(`${SUN}\tDamage`) && affinities.steps.get(`${SUN}\tTrigger`)?.size === 0
+      && affinities.steps.get(`${SUN}\tDamage`)?.has('Magic'));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-step-at-once-'));
+  const path = join(dir, 'v14.csv');
+  const mag = (ts, target, amount) => `${ts},inflict,Emsei,${target},,${amount},0,,,affinity=Magic;attack=0`;
+  const swing = (ts, target, amount) => `${ts},inflict,Emsei,${target},,${amount},0,,,affinity=Physical;attack=1`;
+  const step = (ts, target, skill, k) => `${ts},step,Emsei,${target},${skill},,,,,k=${k};i=;g=`;
+  const hit = (ts, target, skill) => `${ts},hit,Emsei,${target},${skill},,,,,n=1`;
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    // A tick's hit row 20 ms ahead of its number, and a swing whose hook plays
+    // Purging Strikes' step at the same instant: its number comes first.
+    hit(980, 'Boss#1', EMB),
+    hit(985, 'Boss#1', 'Sword_Base_Attack3'),
+    step(1000, 'Boss#1', PS, 'Damage'),
+    swing(1000, 'Boss#1', 24),
+    mag(1000, 'Boss#1', 36),
+    mag(1000, 'Boss#1', 152),
+    hit(1004, 'Boss#1', PS),
+    // A swing on two units that sets off a chain from the first: the chain
+    // lands on it at once and on its links a frame later.
+    hit(2986, 'Boss#1', 'Sword_Base_Attack3'),
+    hit(2987, 'Add#2', 'Sword_Base_Attack3'),
+    step(3000, 'Boss#1', LC, 'Lightchain'),
+    step(3000, 'Boss#1', PS, 'Damage'),
+    swing(3000, 'Boss#1', 23),
+    step(3000, 'Add#2', PS, 'Damage'),
+    swing(3000, 'Add#2', 42),
+    mag(3000, 'Boss#1', 16),
+    step(3000, 'Add#2', LC, 'Lightchain'),
+    step(3000, 'Add#4', LC, 'Lightchain'),
+    mag(3000, 'Boss#1', 30),
+    mag(3000, 'Add#2', 29),
+    hit(3001, 'Boss#1', LC),
+    hit(3002, 'Add#2', LC),
+    hit(3003, 'Add#4', LC),
+    hit(3004, 'Boss#1', PS),
+    hit(3004, 'Add#2', PS),
+    mag(3039, 'Add#2', 15),
+    mag(3039, 'Add#4', 17),
+    // Sunlight's Damage step at the finisher's instant lands a frame later;
+    // a swarm tick on the same instant keeps its own hit row.
+    hit(4980, 'Boss#1', SWARM),
+    step(5000, 'Boss#1', SUN, 'Trigger'),
+    step(5000, 'Boss#1', SUN, 'Damage'),
+    mag(5000, 'Boss#1', 55),
+    hit(5003, 'Boss#1', SUN),
+    mag(5033, 'Boss#1', 175),
+    '',
+  ].join('\n'));
+  const read = async (opts) => {
+    const got = [];
+    const r = await streamCapture(path, (row) => {
+      if (row.event === 'inflict' && row.extra.includes('attack=0')) got.push(`${row.target}:${row.amount}:${row.skill || '-'}:${row.by ?? '-'}`);
+    }, opts);
+    return { got, counts: r.attributed };
+  };
+  const before = await read({ affinities: { of: affinities.of, root: affinities.root } });
+  ok('control: without the steps, the tick\'s row takes Purging Strikes\' 36 and its step row the tick\'s 152',
+    before.got[0] === `Boss#1:36:${EMB}:hit` && before.got[1] === `Boss#1:152:${PS}:step`, before.got.slice(0, 2).join(' '));
+  ok('...the chain\'s hit row on its link takes Purging Strikes\' 29 there, and Purging Strikes\' row the chain\'s 15',
+    before.got[4] === `Add#2:29:${LC}:hit` && before.got[5] === `Add#2:15:${PS}:hit`, before.got.slice(2, 6).join(' '));
+  const { got, counts } = await read({ affinities });
+  ok('the number at Purging Strikes\' step is its own, and the tick keeps its hit row',
+    got[0] === `Boss#1:36:${PS}:step` && got[1] === `Boss#1:152:${EMB}:hit`, got.slice(0, 2).join(' '));
+  ok('the chain\'s first number is the chain\'s, then Purging Strikes\' on each unit the swing hit, each by its step, in the order their steps were played',
+    got[2] === `Boss#1:16:${LC}:step` && got[3] === `Boss#1:30:${PS}:step` && got[4] === `Add#2:29:${PS}:step`, got.slice(2, 5).join(' '));
+  ok('...and the links, a frame later, are named by their hit rows: the step took only its own',
+    got[5] === `Add#2:15:${LC}:hit` && got[6] === `Add#4:17:${LC}:hit`, got.slice(5, 7).join(' '));
+  ok('a step played from onStep names nothing at its instant: the tick keeps its row and Sunlight\'s number its own',
+    got[7] === `Boss#1:55:${SWARM}:hit` && got[8] === `Boss#1:175:${SUN}:hit`, got.slice(7).join(' '));
+  ok('the reader counts what the steps named', counts?.step === 4 && counts?.hit === 5, JSON.stringify(counts));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 // The Spark Golem's hits reach the log as the Mage's own - source the owner,
 // no skill, no hit/proj/step row of their own - and on the 2026-11-27
 // sessions two thirds of them took a spare hit row of the Mage's (by=hit) or

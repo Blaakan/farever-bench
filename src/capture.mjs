@@ -558,6 +558,29 @@ function replayCombatLog(path, onRow) {
 // Raging Smash, Glacial Sash and Battle Shout - unless an unused hit row of
 // its target comes up to TRAIL_MS after it: Raging Smash's own number comes
 // 7-9 ms ahead of its row now and then, and stays the cast's.
+// A STEP A SCRIPT PLAYS AT ONCE, where `affinities` carries `atOnce` and
+// `steps` (damage.mjs `hitAffinities`: each step a row's script plays with
+// playStep or chainStep in a hook - not from onStep, not inside a wait - that
+// deals damage and is not a projectile; and what each step's own Damage
+// effects deal). Such a step's number lands at its step row's instant, and
+// the client's hit row for it comes 0-10 ms AFTER the number: on Emsei's rows
+// of 2026-11-28, 691 of Purging Strikes' 789 within 3 ms, 96 more within 10.
+// That is past the hit-row window, so the number fell to the next signal - a
+// hit row another skill's number had left unused 20 ms before it (Swirling
+// Embers' tick took Purging Strikes' 36, and Purging Strikes the tick's 152),
+// or the first step row at its instant, the Light Chain's played from the
+// same swing - and Purging Strikes' line read 50.5 a hit with 39 of its 359
+// numbers over 120, where its own band is 25-40 (44-60 critical). So a number
+// at the instant of such a step row on its target, of a type that step deals,
+// is that step's (`by: 'step'`), before any hit row, and the step's own hit
+// row - the first of its skill on that target from the step to
+// STEP_HIT_TRAIL_MS after it - is used with it. A chain plays its step on the
+// unit it starts from at once and on the others from a wait
+// (SkillScript.chainStep@39038 op 146 against the wait at op 174): those land
+// 37-39 ms after their step rows, so only the first row of a chain's burst at
+// one instant is taken this way, and the others' numbers are left to their
+// hit rows as before. So is Sunlight's Damage step, played from onStep when
+// its Trigger plays: it lands 29-38 ms after its row.
 const TRAIL_MS = 20;
 const SAME_INSTANT_MS = 3;
 const HIT_LEAD_MS = 100;
@@ -567,6 +590,7 @@ const ATTRIBUTION_HORIZON_MS = SWING_END_MS + 100;
 const DOT_JITTER_MS = 75;
 const FIRST_TICK_LEAD_MS = 85;
 const FIRST_TICK_EARLY_MS = 150;
+const STEP_HIT_TRAIL_MS = 10;
 // A press whose end the log never wrote (cut by a death, a log restart)
 // stops naming hits this long after it started.
 const MAX_CAST_MS = 8000;
@@ -687,6 +711,21 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     && Math.abs(q.ts - r.ts) <= SAME_INSTANT_MS;
   const leading = (q, r) => !q.used && q.source === r.source && q.target === r.target
     && q.ts >= r.ts - HIT_LEAD_MS && q.ts <= r.ts + SAME_INSTANT_MS;
+  // A step row's step, as the data keys it: "<skill>\t<step id>".
+  const stepKeys = new WeakMap();
+  const stepKey = (q) => {
+    let k = stepKeys.get(q);
+    if (k === undefined) { k = `${q.skill}\t${parseExtra(q.extra).k ?? ''}`; stepKeys.set(q, k); }
+    return k;
+  };
+  const atOnce = affinities?.atOnce ?? null;
+  // An earlier row of the same chain at the same instant, on another unit:
+  // this row is one of the chain's later links, which land a frame later.
+  const chainLink = (q, pool) => {
+    const at = pool.indexOf(q);
+    return pool.some((y, i) => i < at && y.event === 'step' && y.source === q.source && y.target !== q.target
+      && q.ts - y.ts <= SAME_INSTANT_MS && stepKey(y) === stepKey(q));
+  };
   function place(r) {
     if (r.lead?.length) {
       const sk = r.lead.map((s) => skillMark.get(s)).find(Boolean);
@@ -697,6 +736,18 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     const extra = parseExtra(r.extra);
     const root = affinities && extra.affinity ? affinities.root(extra.affinity) : null;
     const fits = (skill) => !root || !affinities.of.has(skill) || affinities.of.get(skill).has(root);
+    if (atOnce?.size && extra.attack !== '1') {
+      const deals = (q) => !root || !!affinities.steps?.get(stepKey(q))?.has(root);
+      const q = pool.find((x) => x.event === 'step' && sameInstant(x, r) && atOnce.has(stepKey(x)) && deals(x) && fits(x.skill)
+        && !(atOnce.get(stepKey(x)) === 'chain' && chainLink(x, pool)));
+      if (q) {
+        q.used = true;
+        const own = pool.find((x) => x.event === 'hit' && !x.used && x.source === q.source && x.target === q.target
+          && x.skill === q.skill && x.ts >= q.ts && x.ts - q.ts <= STEP_HIT_TRAIL_MS);
+        if (own) own.used = true;
+        return ['step', q.skill];
+      }
+    }
     if (extra.attack === '1') {
       const own = pool.find((x) => x.event === 'hit' && leading(x, r) && fits(x.skill));
       if (own) { own.used = true; return ['attack', own.skill]; }
