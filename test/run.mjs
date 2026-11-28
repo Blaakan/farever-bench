@@ -11392,15 +11392,15 @@ if (on) await (async () => { try {
     }
     return n;
   };
-  let more = 0, moreRuns = [];
-  for (const extra of [4, 6, 8]) {
-    more = T.pointsAt(25, null) + extra;
-    moreRuns = [];
-    walkedBlind = 0;
+  // The searches at `points`: every tree whose walk buys a point blind there,
+  // its first two main hands.
+  const searchAt = (points) => {
+    const out = [];
+    let blind = 0;
     for (const cls of eng.cat.classes) {
-      const walk = T.suggest(cls.unit, { level: 25, points: more });
+      const walk = T.suggest(cls.unit, { level: 25, points });
       if (!walk.blind.length) continue;
-      walkedBlind += walk.blind.length;
+      blind += walk.blind.length;
       const seen = new Set();
       for (const c of eng.cat.candidates('Slot_Weapon1', { aptitude: cls.aptitude, charLevel: 25 })) {
         if (seen.has(c.item.id)) continue;
@@ -11410,19 +11410,43 @@ if (on) await (async () => { try {
         l.gear.Slot_Weapon1 = { item: c.item.id, rarity: c.rarity, stars: 3, level: 25 };
         eng.plan.pruneSelection(l);
         const res = optimize(eng, {
-          loadout: l, goal: 'dps', target, rank: 3, restarts: 1, talentPoints: more,
+          loadout: l, goal: 'dps', target, rank: 3, restarts: 1, talentPoints: points,
           pinnedGear: new Set(eng.cat.combatSlots().map((s) => s.id)),
         });
-        moreRuns.push({ unit: cls.unit, item: c.item.id, walk, res });
+        out.push({ unit: cls.unit, item: c.item.id, walk, res });
       }
     }
+    return { runs: out, blind };
+  };
+  const EXTRA = [4, 6, 8, 10, 12];
+  let more = 0, moreRuns = [];
+  for (const extra of EXTRA.slice(0, 3)) {
+    more = T.pointsAt(25, null) + extra;
+    ({ runs: moreRuns, blind: walkedBlind } = searchAt(more));
     if (moreRuns.some((r) => handedBackOf(r) > 0)) break;
   }
   ok(`premise: at ${more} points, on some tree the walk alone buys a point in a node that reads as nothing`, walkedBlind > 0, String(walkedBlind));
+  // THE GATE is asked the same way, at a budget of its own: a search that
+  // stands a tier on a point that reads as nothing. Which budget does is the
+  // prices' to say, as the hand-back's is - on build 26954612, once the four
+  // new trees were priced, none at the hand-back's 22 points does, and at 24
+  // the Rogue's (Knives Storm) and the Priest's (Swift Justice, Oppressive
+  // Rays) do. Asked only when no search above stands one.
+  const hasGate = (r) => (r.res.talentAlloc.blind ?? []).length > 0;
+  let gateAt = null, gateRuns = [];
+  if (![...runs, ...moreRuns].some(hasGate)) {
+    for (const extra of EXTRA) {
+      const points = T.pointsAt(25, null) + extra;
+      if (points <= more) continue;
+      gateRuns = searchAt(points).runs;
+      if (gateRuns.some(hasGate)) { gateAt = points; break; }
+    }
+  }
+  const allRuns = [...runs, ...moreRuns, ...gateRuns];
 
   let wasted = 0, gates = 0, handedBack = 0;
   const offBook = [];
-  for (const { unit, item, walk, res } of [...runs, ...moreRuns]) {
+  for (const { unit, item, walk, res } of allRuns) {
     const a = res.talentAlloc, ranks = res.loadout.talents ?? {};
     const granted = new Set(a.granted ?? []);
     const legalWithout = (id) => !T.illegalAllocation(unit, lose(ranks, id), { level: 25, points: a.budget, granted });
@@ -11459,9 +11483,10 @@ if (on) await (async () => { try {
   // at one point only, so a two-point node printed nothing beside it.) At
   // the level-25 budget the Warrior's Enrage tree held the last such gates
   // until its nodes were priced (build 26954612), so the searches at more
-  // points are asked too, as the count above asks them.
-  const gated = [...runs, ...moreRuns].find((r) => (r.res.talentAlloc.blind ?? []).length);
-  ok('premise: some build stands a tier on a point that reads as nothing', !!gated && gates > 0, String(gates));
+  // points are asked too, the gate's own budget among them.
+  const gated = allRuns.find(hasGate);
+  ok('premise: some build stands a tier on a point that reads as nothing', !!gated && gates > 0,
+    `${gates}${gateAt ? ` (asked at ${gateAt} points)` : ''}`);
   if (gated) {
     const { res } = gated;
     const id = res.talentAlloc.blind[0];
