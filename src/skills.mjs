@@ -3293,10 +3293,13 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   //                item type (Two-handed Master.onRegUpdate@40225: `isType(
   //                ItemType.THWeapon) && hasStatus(...)` -> setStatus), whose
   //                vars the proc reads and whose onInflictDamageEval writes
-  //                the proc's own hits (`skillId == Skill.<the proc's row>`);
+  //                the proc's own hits (`skillId == Skill.<the proc's row>`)
+  //                or every link of the chain (One-handed Master:
+  //                `dmg.isBaseAttack || dmg.isFinalCombo || ...`);
   //                and a status put up when it is received and taken down when
   //                it ends (onReceiveStatus / onStatusEnd): Combat Science's
-  //                pair of attributes, picked by the sheet - `best` - and
+  //                pair of attributes, picked by its script's own sort at each
+  //                application - `best`, which the fight runs - and
   //                Indomitable Spirit's.
   // The registers its nodes arm off a named cast (Havoc Reaper, Unbroken
   // Streak) and Combat Focus's spend counter are read beside it, and belong to
@@ -3492,13 +3495,28 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (m) {
           const cs = compactScript(m[2]);
           const ev = compactFn(cs, 'onInflictDamageEval');
-          // Its rider on the proc's own hits: one field, one row named.
-          const rm = ev ? new RegExp(`^if\\(${ev.param}\\.skillId==Skill\\.(\\w+)\\)\\{${ev.param}\\.(critDmgMult|dmgMult|critChance)\\+=vars\\.(\\w+);\\}$`).exec(ev.body) : null;
+          // Its rider on the hits it names: one field, the test an `||` of
+          // the hit's own flags and the rows it names - `hit.skillId ==
+          // Skill.<row>` (Two-handed Master's crit damage on Slam), and
+          // `dmg.isBaseAttack || dmg.isFinalCombo || ...` (One-handed
+          // Master's crit chance on swings, finishers and Slam). isBaseAttack
+          // asks the hit's step (ScriptHitData.get_isBaseAttack@6292,
+          // SkillStep.isBaseAttack@6027: the step's flag or a skill of type
+          // 0-4, the finisher in), so it is every link of the chain.
+          const rm = ev ? new RegExp(`^if\\((.+)\\)\\{${ev.param}\\.(critDmgMult|dmgMult|critChance)\\+=vars\\.(\\w+);\\}$`).exec(ev.body) : null;
+          const terms = rm ? rm[1].split('||').map((x) => x.replace(/^\((.*)\)$/, '$1')) : [];
+          const on = { skills: [], attacks: false, combos: false };
+          const termsRead = terms.length > 0 && terms.every((x) => {
+            if (x === `${ev.param}.isBaseAttack`) return (on.attacks = true);
+            if (x === `${ev.param}.isFinalCombo`) return (on.combos = true);
+            const s = new RegExp(`^${ev.param}\\.skillId==Skill\\.(\\w+)$`).exec(x);
+            return s && skills.has(s[1]) ? !!on.skills.push(s[1]) : false;
+          });
           const cv = varsOf(m[2], pts);
+          const rider = termsRead && cv[rm[3]] > 0 ? { ...on, field: rm[2], amount: cv[rm[3]] } : null;
           companions.push({
             status: m[2], name: nameOfRow(m[2]), from: tid, fromName: nameOfRow(tid), needs: m[1], held: mh.has(m[1]),
-            vars: cv, rider: rm && cv[rm[3]] > 0 ? { skill: rm[1], field: rm[2], amount: cv[rm[3]] } : null,
-            riderUnread: !!ev && !rm,
+            vars: cv, rider, riderUnread: !!ev && !rider,
             affixes: (skills.get(m[2])?.affixes ?? []).filter((a) => affixAtRank(a, pts)),
           });
         }
@@ -3519,9 +3537,40 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (rec && end && pairs.length && listed && new RegExp(`^if\\(${rec.param}\\.kind==Skill\\.${status}\\)\\{attributes\\.sort\\(`).test(rec.body)
           && /var(\w+)=find\(atbStatuses,a->\(a\.atb\[0\]==attributes\[0\]\|\|a\.atb\[0\]==attributes\[1\]\)&&\(a\.atb\[1\]==attributes\[0\]\|\|a\.atb\[1\]==attributes\[1\]\)\);/.test(rec.body)
           && new RegExp(`^if\\(${end.param.split(',')[0]}\\.kind==Skill\\.${status}\\)\\{for\\(asinatbStatuses\\)removeStatus\\(owner,as\\.status\\);\\}$`).test(end.body)) {
-          companions.push({
-            from: tid, fromName: nameOfRow(tid), best: { among: [...listed[1].matchAll(/Attribute\.(\w+)/g)].map((x) => x[1]), pairs },
-          });
+          // ...and the ORDER its sort leaves, read test by test, for the fight
+          // to run at every application (onReceiveStatus is raised on a
+          // refresh too: the capture's pair rows follow every Enraged
+          // status_on and status_refresh row). `attributes` is a script-level
+          // array the sort mutates in place, so each application starts from
+          // the order the last one left. hl.types.ArrayObj.sort@28263 hands
+          // it to haxe.ds.$ArraySort.sort@27388, and under 12 elements
+          // $ArraySort.rec@27389 is an insertion sort that moves a[j] ahead of
+          // a[j-1] only while cmp(a[j], a[j-1]) < 0 (ops 3-31). The
+          // comparator's value tests come first, in their own order (this
+          // build's are `c1 > c2 -> -1` and `c2 < c1 -> 1`, the same test
+          // twice, so a LOWER value never answers 1 by value), then
+          // `checkItem` on each weapon it names: -1 where the first attribute
+          // is one of the item's primaries and the second is not, 1 the other
+          // way round (getItemPrimaryAttributes@39063: the endAtb of the first
+          // statGroup-0 atbScaling row of each of the item's aptitudes),
+          // otherwise the next weapon, then 0.
+          const cmp = new RegExp(`attributes\\.sort\\(function\\((\\w+),(\\w+)\\)\\{var(\\w+)=getAtb\\(owner,\\1\\);var(\\w+)=getAtb\\(owner,\\2\\);((?:if\\(\\w+[<>]\\w+\\)return-?1;)*)`
+            + 'functioncheckItem\\((\\w+)(?::[\\w.]+)?\\)\\{if\\(\\6==null\\)return0;var(\\w+)=getItemPrimaryAttributes\\(\\6\\.inf\\);'
+            + 'if\\(find\\(\\7,(\\w+)->\\8\\.id==\\1\\)!=null&&find\\(\\7,(\\w+)->\\9\\.id==\\2\\)==null\\)return-1;'
+            + 'if\\(find\\(\\7,(\\w+)->\\10\\.id==\\1\\)==null&&find\\(\\7,(\\w+)->\\11\\.id==\\2\\)!=null\\)return1;return0;\\}'
+            + '((?:var(\\w+)=checkItem\\(ownerHero\\?\\.(?:activeWeapon|activeOffhand)\\);if\\(\\13!=0\\)return\\13;)+)return0;\\}\\);').exec(rec.body);
+          const side = (x) => (cmp && x === cmp[3] ? 'a' : cmp && x === cmp[4] ? 'b' : null);
+          const tests = cmp ? [...cmp[5].matchAll(/if\((\w+)([<>])(\w+)\)return(-?1);/g)]
+            .map((t) => ({ l: side(t[1]), op: t[2], r: side(t[3]), ret: Number(t[4]) })) : [];
+          // activeWeapon is the first weapon slot (Hero.get_activeWeapon@13282
+          // is get_weapon1@13280), activeOffhand the off-hand slot
+          // (get_activeOffhand@13284).
+          const slots = cmp ? [...cmp[12].matchAll(/checkItem\(ownerHero\?\.(activeWeapon|activeOffhand)\)/g)]
+            .map((s) => (s[1] === 'activeWeapon' ? 'Slot_Weapon1' : 'Slot_OffhandWeapon')) : [];
+          const among = [...listed[1].matchAll(/Attribute\.(\w+)/g)].map((x) => x[1]);
+          companions.push(cmp && tests.every((t) => t.l && t.r)
+            ? { from: tid, fromName: nameOfRow(tid), best: { among, pairs, tests, slots } }
+            : { from: tid, fromName: nameOfRow(tid), bestUnread: true, among });
         }
       }
     }
@@ -3532,11 +3581,20 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       proc.plusName = comp?.name ?? nameOfRow(proc.plusFrom);
       proc.plusHeld = !!comp?.held;
       proc.plusNeeds = comp?.needs ?? null;
-      // ...and what that companion writes on the proc's own hits.
-      proc.rider = comp?.held && comp.rider?.skill === proc.from ? { field: comp.rider.field, amount: comp.rider.amount, from: comp.status } : null;
+      // ...and what a held companion writes on the proc's own hits (`skillId
+      // == Skill.<the proc's row>`: Two-handed Master's crit damage, One-handed
+      // Master's crit chance), which the fight prices into those hits.
+      proc.riders = companions.filter((x) => x.held && x.rider?.skills.includes(proc.from))
+        .map((x) => ({ field: x.rider.field, amount: x.rider.amount, from: x.status, fromName: x.fromName }));
     }
+    // ...and what a held companion writes on every link of the chain while it
+    // stands (One-handed Master: `dmg.isBaseAttack || dmg.isFinalCombo`), for
+    // the fight to add at each swing's hit - a crit chance or a damage share;
+    // a crit damage on a swing is no write the swing takes, and is named.
+    const swingRiders = companions.filter((x) => x.held && (x.rider?.attacks || x.rider?.combos))
+      .map((x) => ({ field: x.rider.field, amount: x.rider.amount, attacks: x.rider.attacks, combos: x.rider.combos, from: x.status, fromName: x.name, node: x.from, nodeName: x.fromName }));
     return {
-      status, name: nameOfRow(status), duration, tick, appliers, extenders, gains, proc, companions, unread,
+      status, name: nameOfRow(status), duration, tick, appliers, extenders, gains, proc, companions, unread, swingRiders,
       // Every node the window reads, for the lists that say what a node does.
       nodes: [...new Set([...appliers, ...extenders, ...gains, ...(proc ? [proc] : []), ...companions].map((x) => x.from))],
     };
@@ -3697,11 +3755,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       for (const c of w.companions.filter(mine)) {
         if (c.best) {
           const a = c.best.pairs[0]?.affixes?.[0];
-          labels.push(`+${a ? pct(a.val) : '?'} to your two best of ${c.best.among.join(', ')} while ${w.name}`);
+          labels.push(`+${a ? pct(a.val) : '?'} to two of ${c.best.among.join(', ')} while ${w.name}, the pair its sort leaves at each application`);
+        } else if (c.bestUnread) {
+          labels.push(`a pair of ${c.among.join(', ')} while ${w.name}, picked by a sort this reader does not take (not priced)`);
         } else if (c.needs) {
           const plus = w.proc?.plusFrom === c.status ? c.vars?.[w.proc.plusVar] : null;
+          const field = { critDmgMult: 'crit damage', critChance: 'crit chance', dmgMult: 'damage' }[c.rider?.field] ?? c.rider?.field;
+          const on = c.rider ? [...(c.rider.attacks ? ['attacks'] : []), ...(c.rider.combos ? ['finishers'] : []), ...c.rider.skills.map(nameOfRow)] : [];
           labels.push([plus > 0 ? `+${pct(plus)} ${w.proc.fromName} chance` : null,
-            c.rider ? `+${pct(c.rider.amount)} ${c.rider.field === 'critDmgMult' ? 'crit damage' : c.rider.field} on ${nameOfRow(c.rider.skill)}` : null,
+            c.rider ? `+${pct(c.rider.amount)} ${field} on ${on.length > 1 ? `${on.slice(0, -1).join(', ')} and ${on[on.length - 1]}` : on[0]}` : null,
             c.riderUnread ? 'a rider on its hits this reader does not take (not priced)' : null]
             .filter(Boolean).join(', ') + ` while ${w.name}, with a ${c.needs === 'THWeapon' ? 'two' : c.needs === 'OHWeapon' ? 'one' : c.needs}-handed main hand`);
         } else if (c.affixes?.length) labels.push(`${c.name} while ${w.name}`);
@@ -8800,6 +8862,22 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     if (selfWindow?.proc) {
       accountedLate.add(selfWindow.proc.prof.id);
       accountedLate.add(selfWindow.proc.from);
+    }
+    // What a node of the window writes that the fight does not take is said,
+    // the node's other clauses priced: a held companion's rider in a shape
+    // the reader does not take, a crit damage on every swing (no write the
+    // swing's price carries), and a pair picked by a sort not read.
+    for (const c of selfWindow?.companions ?? []) {
+      if (c.held && c.riderUnread) {
+        sayClause({ id: c.from, name: c.fromName, kind: 'rider not read',
+          why: `${c.name}, which ${c.fromName} holds while ${selfWindow.name} stands, writes on its hits in a shape this reader does not take - not priced` });
+      } else if (c.held && c.rider && (c.rider.attacks || c.rider.combos) && c.rider.field === 'critDmgMult') {
+        sayClause({ id: c.from, name: c.fromName, kind: 'rider not read',
+          why: `${c.name}, which ${c.fromName} holds while ${selfWindow.name} stands, adds crit damage to every swing, and a swing's price takes no crit damage of the fight's - not priced on the swings` });
+      } else if (c.bestUnread) {
+        sayClause({ id: c.from, name: c.fromName, kind: 'rider not read',
+          why: `${c.fromName} puts up a pair of ${c.among.join(', ')} while ${selfWindow.name} stands, picked by a sort written in a shape this reader does not take - not priced` });
+      }
     }
     const finisherBanks = filler.some((x) => x.prof.isCombo) ? talentRegs.combo : [];
     for (const b of finisherBanks) accountedLate.add(b.from);

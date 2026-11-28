@@ -537,7 +537,7 @@ function runFight(spec) {
     rotation, cast, dotOutput, rollCrit = null, cooldownMult = 1, weaponSkillRefund = 0, fight = 200, fights = 1,
     timedBuffs = [], lookahead = 0, seed = 0x9e3779b9, resources = null,
     poolMultiplier = 1, poolHealShare = 0, critChance = 0, policy = null,
-    poolScale = null, poolFactor = null, poolContext = null, goal = null, chainResets = true, wsReset = null,
+    poolScale = null, poolFactor = null, poolContext = null, sheetOf = null, goal = null, chainResets = true, wsReset = null,
     swingVariance = 0, comboWindow = 0.6, empowerments = [], stackProcs = [], markProcs = [], chainFeeds = [], useFeeds = [],
     holdChain = false,
     statusHitScale = null, whileTyped = [],
@@ -2032,11 +2032,13 @@ function runFight(spec) {
   // its row's life by a second application while it stands, stretched by its
   // extenders, and gone when its time runs out. While it stands it is a
   // status in the state every cast is priced against (`swObj`, which carries
-  // the affixes of the statuses its companions hold with it: Combat Science's
-  // pair), the swing rider it gates is paid (`chainStrike`), its own loop pays
-  // its Rage, its gains are paid, and its proc rolls on every damage instance
-  // of a base attack. The proc's stacks are counted, and the named skill's use
-  // at the cap spends them on the area its script starts.
+  // the affixes of the statuses its companions hold with it, and beside it
+  // the pair Combat Science's sort puts up, `swBest`), the swing rider it
+  // gates is paid (`chainStrike`) and so are its companions' (`swSwing`,
+  // `swProcProf`), its own loop pays its Rage, its gains are paid, and its
+  // proc rolls on every damage instance of a base attack. The proc's stacks
+  // are counted, and the named skill's use at the cap spends them on the
+  // area its script starts.
   //
   // THE SERVER'S HALF IS NOT READ, AND THE CAPTURE HOLDS IT. addStatus,
   // Status.refresh@12255 and Status.extendDuration@12251 are server-only stubs
@@ -2054,7 +2056,7 @@ function runFight(spec) {
   // so the fight pays one at the application and one every `every` after it
   // while the window stands. And 131 Slam steps were played on 374
   // base-attack hits under it with Two-handed Master's status up: 0.350, the
-  // row's 0.25 and the status's 0.10 (on 74 such hits of a Great Mace, 26).
+  // row's 0.25 and the status's 0.10 (on 74 such hits with GM_Winter, 26).
   //
   // ROLLED ON THE TIMELINES' DIE (`back`, "THE APPLICATIONS LANDED ON A
   // ROLL"): each roll its scripts make - the proc on each damage instance,
@@ -2068,8 +2070,28 @@ function runFight(spec) {
     affixes: swSpec.affixes ?? [], stacks: 1, duration: swSpec.duration,
   } : null;
   const swProc = swSpec?.proc?.prof ? swSpec.proc : null;
+  // What a companion held with it writes on the proc's own hits (Two-handed
+  // Master's `hit.critDmgMult += vars.damage` on Slam, One-handed Master's
+  // crit chance): a rider of the hit like any its row carries (`runeDamage`,
+  // priced at the hit's crit and damage brackets in damage.mjs). The proc
+  // plays only while the window stands, and the companion stands with it.
+  const swProcProf = swProc?.riders?.length
+    ? { ...swProc.prof, runeDamage: [...(swProc.prof.runeDamage ?? []), ...swProc.riders.map((r) => ({ field: r.field, amount: r.amount, from: r.from }))] }
+    : swProc?.prof ?? null;
+  // ...and what one writes on every link of the chain while it stands
+  // (One-handed Master): a crit chance, or a damage share into the swing's
+  // one bracket, at the swing's hit.
+  const swSwing = (swSpec?.swingRiders ?? []).filter((r) => r.field === 'critChance' || r.field === 'dmgMult');
+  // COMBAT SCIENCE'S PAIR (`swBest`, skills.mjs reads its sort and engine.mjs
+  // the primaries of the weapons its comparator asks about): one status of a
+  // set, the one the script's sort leaves first, put up at every application
+  // and gone with the window. Each pair is one object on the hero, so a state
+  // under one is priced apart from a state under another.
+  const swBest = (swSpec?.best ?? []).map((c) => ({
+    c, objs: new Map(c.best.pairs.map((p) => [p, { status: p.status, name: p.status, from: c.from, affixes: p.affixes, stacks: 1, duration: swSpec.duration }])),
+  }));
   // Its damage lines, booked as a trigger's are.
-  const swProcLine = swProc ? { prof: swProc.prof, source: swProc.from, fires: 0, damage: 0, heal: 0, shield: 0, hits: 0, split: null } : null;
+  const swProcLine = swProc ? { prof: swProcProf, source: swProc.from, fires: 0, damage: 0, heal: 0, shield: 0, hits: 0, split: null } : null;
   const swSpendLine = swProc?.spend?.prof
     ? { prof: swProc.spend.prof, source: swProc.from, fires: 0, damage: 0, heal: 0, shield: 0, hits: 0, split: null } : null;
   const swLines = [swProcLine, swSpendLine].filter(Boolean);
@@ -3107,9 +3129,53 @@ function runFight(spec) {
       credit: new Map(),
       applied: 0, refreshed: 0, by: new Map(), extended: 0, extendedBy: 0,
       ticks: 0, tickPaid: 0, procs: 0, spends: 0, lapsed: 0, gainPaid: new Map(),
+      // each sorting companion's array, in the order its script lists it at
+      // the fight's start (the script's own `final attributes = [...]`), the
+      // pair standing, and how often each pair went up; and the presses the
+      // schedule refused that were uses all the same
+      order: new Map(swBest.map((b) => [b, [...b.c.best.among]])), pairOn: new Map(), pairs: new Map(), refusedUses: 0,
     } : null;
     for (const l of swLines) { l.fires = 0; l.damage = 0; l.heal = 0; l.shield = 0; l.hits = 0; l.split = null; }
     const swUp = (at) => !!sw && at < sw.until;
+    // ONE APPLICATION'S SORT (`swBest`): the client's insertion sort over the
+    // script's array as the last application left it, the comparator's value
+    // tests on the live sheet - the window and the pair standing in it - and
+    // then each weapon's primaries; the pair of its first two goes up, and
+    // every other pair of the set comes down (the script's loop over them).
+    const swPick = (at) => {
+      if (!swBest.length) return;
+      const sh = sheetOf ? sheetOf(refresh(at)) : null;
+      const val = (atb) => sh?.get(atb) ?? 0;
+      for (const b of swBest) {
+        const { tests, slots } = b.c.best;
+        const cmp = (a1, a2) => {
+          const v = { a: val(a1), b: val(a2) };
+          for (const t of tests) if (t.op === '>' ? v[t.l] > v[t.r] : v[t.l] < v[t.r]) return t.ret;
+          for (const s of slots) {
+            const prim = b.c.primaries?.[s];
+            if (!prim) continue;
+            const h1 = prim.includes(a1), h2 = prim.includes(a2);
+            if (h1 && !h2) return -1;
+            if (!h1 && h2) return 1;
+          }
+          return 0;
+        };
+        const ord = sw.order.get(b);
+        for (let i = 1; i < ord.length; i++) {
+          for (let j = i; j > 0 && cmp(ord[j], ord[j - 1]) < 0; j--) [ord[j - 1], ord[j]] = [ord[j], ord[j - 1]];
+        }
+        const pair = b.c.best.pairs.find((p) => (p.atbs[0] === ord[0] || p.atbs[0] === ord[1]) && (p.atbs[1] === ord[0] || p.atbs[1] === ord[1]));
+        const obj = pair ? b.objs.get(pair) : null;
+        const was = sw.pairOn.get(b) ?? null;
+        if (was && was !== obj) upSelf.delete(was);
+        if (obj) {
+          upSelf.set(obj, sw.until);
+          sw.pairs.set(obj.status, (sw.pairs.get(obj.status) ?? 0) + 1);
+        }
+        sw.pairOn.set(b, obj);
+        stateDirty = true;
+      }
+    };
     // One of its scripts' rolls: rolled, on the timelines' die, or thinned.
     const swRoll = (key, p) => {
       if (!(p > 0)) return false;
@@ -3123,6 +3189,7 @@ function runFight(spec) {
     // The window's clock on the hero, and its span for the report.
     const swHold = () => {
       upSelf.set(swObj, sw.until);
+      for (const o of sw.pairOn.values()) if (o && upSelf.has(o)) upSelf.set(o, sw.until);
       stateDirty = true;
       const sp = selfSpans.get(swObj.status);
       if (sp) sp.until = upUntil(swObj.status);
@@ -3163,6 +3230,8 @@ function runFight(spec) {
         selfSpan(swObj, at);
       }
       sw.by.set(from, tl);
+      // (onReceiveStatus, on a new life and on a refresh alike.)
+      swPick(at);
       swTicks(at);
     };
     // A stretch, while it stands.
@@ -3196,7 +3265,8 @@ function runFight(spec) {
     // A line of its own, booked as a trigger's is - and its hits are the
     // owner's damage instances like any other: they feed the pools, the
     // crit-gated Rage of an onInflictDamage script (Seasoned Soldier), and
-    // what counts instances.
+    // what counts instances - every damage event, the physical ones a stack
+    // counter or an ultimate's counter arms on, and a Magic counter's.
     const critGains = (rotation.resources?.gains ?? [])
       .filter((g) => g.critGated && g.hook === 'onInflictDamage' && !g.needsSkill && pools.has(g.atb));
     const swBook = (line, o, at, share = 1) => {
@@ -3206,7 +3276,11 @@ function runFight(spec) {
       line.shield += (o.shield ?? 0) * share;
       line.hits += (o.hits ?? 1) * share;
       damageEvents += (o.hits ?? 1) * share;
+      physicalHits += (o.hitsPhysical ?? 0) * share;
+      if (ults.length) ultFeed((o.hitsPhysical ?? 0) * share, at);
       if (o.damage > 0) landed((o.hits ?? 1) * share);
+      mcFeed(o, share, at, line.prof.id);
+      noteCrits(at, o.magicCrits ?? 0, o.magicCritHits ?? 0, share);
       splitAdd(line, o, share);
       feedPools(o, at, line.prof.id, share);
       for (const g of critGains) {
@@ -3251,7 +3325,7 @@ function runFight(spec) {
       for (let i = 0; i < whole; i++) if (swRoll(swProc.from, p)) k++;
       if (n - whole > 1e-9 && swRoll(swProc.from, p * (n - whole))) k++;
       if (!k) return;
-      const o = hit(swProc.prof, now);
+      const o = hit(swProcProf, now);
       const st = swProc.stack;
       for (let i = 0; i < k; i++) {
         swBook(swProcLine, o, at);
@@ -4933,6 +5007,21 @@ function runFight(spec) {
           remains: (i) => Math.max(0, state[i].nextCharge - t),
         });
         if (pressed >= 0 && !ready.includes(pressed)) pressed = -1;
+        // A recorded press the schedule refused as not ready was a use in
+        // game all the same (verify.mjs `refusedSince`): the window's use
+        // counter, a named use's roll and the proc's spend hear it, and so
+        // do the finisher's banks - as the press would, at the fight's clock.
+        // Its cast is not played.
+        const refusedNow = policy.refusedSince ? policy.refusedSince() : [];
+        if (refusedNow.length && (sw || fbState.length)) {
+          for (const r of refusedNow) {
+            const a = actives[r.i];
+            if (!a || a.recast) continue;
+            if (sw) { swUse(a.prof, t); sw.refusedUses++; }
+            if (fbState.length) fbArm(a.prof.id, t);
+          }
+          if (sw && stateDirty) refresh(t);
+        }
       } else if (ready.length === 1 || (!lookahead && ready.length)) {
         pressed = ready[0];
       } else if (ready.length) {
@@ -5812,12 +5901,23 @@ function runFight(spec) {
           gateAdd += g.gateComboAdd;
         }
       }
+      // ...and what a companion of the window writes on every link while it
+      // stands at the swing's hit (`swSwing`: One-handed Master's crit chance
+      // on attacks and finishers), into the same two fields.
+      let swCrit = 0, swAdd = 0;
+      if (swSwing.length && swUp(linkHitAt)) {
+        for (const r of swSwing) {
+          if (!(link.prof.isCombo ? r.attacks || r.combos : r.attacks)) continue;
+          if (r.field === 'critChance') swCrit += r.amount; else swAdd += r.amount;
+        }
+      }
       // Chain Strike, the bank, the mark, the gate and the typed riders are
       // all `+=` into the one scalar, so they are one sum and one re-pricing.
-      const swingAdd = (struck ? cs.amount : 0) + bankAdd + markAdd + gateAdd + tyS.add + fbAdd;
-      let swingOut = swingAdd || tyS.critAdd || tyS.critAddBy
-        ? hit(link.prof, linkState, tyS.critAdd || tyS.critAddBy
-          ? { add: swingAdd, critAdd: tyS.critAdd, ...(tyS.critAddBy ? { critAddBy: tyS.critAddBy } : {}) } : { add: swingAdd })
+      const swingAdd = (struck ? cs.amount : 0) + bankAdd + markAdd + gateAdd + tyS.add + fbAdd + swAdd;
+      const swingCrit = tyS.critAdd + swCrit;
+      let swingOut = swingAdd || swingCrit || tyS.critAddBy
+        ? hit(link.prof, linkState, swingCrit || tyS.critAddBy
+          ? { add: swingAdd, critAdd: swingCrit, ...(tyS.critAddBy ? { critAddBy: tyS.critAddBy } : {}) } : { add: swingAdd })
         : hit(link.prof, linkState);
       // The combo registers spend HERE: the finisher's own cast is the
       // consumer (onUseSkill isFinalAttack -> critChance += 1, consume). Same
@@ -6107,6 +6207,7 @@ function runFight(spec) {
         by: [...sw.by].map(([from, tl]) => ({ from, ...tl })),
         extended: sw.extended, extendedBy: sw.extendedBy, ticks: sw.ticks, tickPaid: sw.tickPaid,
         procs: sw.procs, spends: sw.spends, gainPaid: [...sw.gainPaid].map(([from, paid]) => ({ from, paid })),
+        pairs: [...sw.pairs].map(([status, n]) => ({ status, n })), refusedUses: sw.refusedUses,
       } : null,
       finisherBanks: fbState.map((f) => ({ status: f.b.status, arms: f.arms, spent: f.spent, combos: f.combos })),
       spendBanks: sbState.map((s) => ({ from: s.b.from, fires: s.fires, given: s.given })),
@@ -6392,8 +6493,9 @@ function runFight(spec) {
     // The window's tallies, summed like the lines.
     if (last.selfWindow) {
       const s = last.selfWindow;
-      const e = (acc.selfWin ??= { applied: 0, refreshed: 0, upSeconds: 0, extended: 0, extendedBy: 0, ticks: 0, tickPaid: 0, procs: 0, spends: 0, by: new Map(), gainPaid: new Map() });
-      for (const k of ['applied', 'refreshed', 'upSeconds', 'extended', 'extendedBy', 'ticks', 'tickPaid', 'procs', 'spends']) e[k] += s[k];
+      const e = (acc.selfWin ??= { applied: 0, refreshed: 0, upSeconds: 0, extended: 0, extendedBy: 0, ticks: 0, tickPaid: 0, procs: 0, spends: 0, refusedUses: 0, by: new Map(), gainPaid: new Map(), pairs: new Map() });
+      for (const k of ['applied', 'refreshed', 'upSeconds', 'extended', 'extendedBy', 'ticks', 'tickPaid', 'procs', 'spends', 'refusedUses']) e[k] += s[k];
+      for (const p of s.pairs) e.pairs.set(p.status, (e.pairs.get(p.status) ?? 0) + p.n);
       for (const b of s.by) {
         const x = e.by.get(b.from) ?? { on: 0, refresh: 0 };
         x.on += b.on; x.refresh += b.refresh;
@@ -7248,7 +7350,9 @@ function runFight(spec) {
           : `played on ${Math.round((proc.chance + (proc.plus ?? 0)) * 100)}% of the damage instances of your base attacks and finishers `
             + `while ${swSpec.name} stands (${Math.round(proc.chance * 100)}%`
             + (proc.plus > 0 ? ` and ${Math.round(proc.plus * 100)}% more while ${proc.plusName} stands with it` : '')
-            + `), each a stack of ${proc.stack.name} - ${swSpec.name} stood ${per(sw?.upSeconds ?? 0)}s of the ${+elapsed.toFixed(1)}s`,
+            + `), each a stack of ${proc.stack.name}`
+            + (proc.riders ?? []).map((r) => `, each hit at +${+(r.amount * 100).toFixed(2)}% ${r.field === 'critDmgMult' ? 'crit damage' : r.field === 'critChance' ? 'crit chance' : 'damage'} (${r.fromName})`).join('')
+            + ` - ${swSpec.name} stood ${per(sw?.upSeconds ?? 0)}s of the ${+elapsed.toFixed(1)}s`,
       });
     }
   }
@@ -7418,6 +7522,9 @@ function runFight(spec) {
         tickAtb: swSpec.tick?.atb ?? null, procFrom: swSpec.proc?.from ?? null,
         procs: per(e.procs), spends: per(e.spends),
         gainPaid: [...e.gainPaid].map(([from, paid]) => ({ from, paid: per(paid) })),
+        // Which pair Combat Science's sort put up, how often, and the presses
+        // the schedule refused that were heard as uses.
+        pairs: [...e.pairs].map(([status, n]) => ({ status, n: per(n) })), pairsFrom: swBest[0]?.c.fromName ?? null, refusedUses: per(e.refusedUses),
       };
     })() : null,
     finisherBanks: [...(acc.fb?.values() ?? [])].map((x) => ({ ...x, arms: x.arms / rolls, spent: x.spent / rolls, combos: x.combos / rolls })),

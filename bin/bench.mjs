@@ -7113,6 +7113,7 @@ const commands = {
             ...(b.twins?.length ? { twins: b.twins } : {}),
             from: b.from, fromName: b.from ? nameOf(b.from) : null,
             hits: got.groups[b.status]?.hits ?? 0, of: got.hits, applications: got.groups[b.status]?.applications ?? 0,
+            refreshes: got.groups[b.status]?.refreshes ?? 0,
             capture: (got.groups[b.status]?.hits ?? 0) / got.hits, model: b.uptime,
           }));
         }
@@ -7135,14 +7136,23 @@ const commands = {
     const winNote = winFacts ? (() => {
       const nm = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
       const n1 = (x) => String(+x.toFixed(1));
+      // The capture's own count of its applications (status_on and
+      // status_refresh rows, `statusHits`), from the line above.
+      const live = selfBuffFacts.find((b) => b.status === winFacts.status);
       return `${winFacts.name.toUpperCase()}, a window the talents open, in the model's fight: up ${n1(winFacts.upSeconds)}s `
-        + `(${pct1(winFacts.share)}), ${n1(winFacts.applied)} lives and ${n1(winFacts.refreshed)} refreshes - `
+        + `(${pct1(winFacts.share)}), ${n1(winFacts.applied)} lives and ${n1(winFacts.refreshed)} refreshes`
+        + (live ? ` (the window: ${live.applications} lives and ${live.refreshes} refreshes)` : '') + ' - '
         + winFacts.by.map((b) => `${nm(b.from)} ${n1(b.on + b.refresh)}`).join(', ')
+        + (winFacts.refusedUses > 0 ? `, counting ${n1(winFacts.refusedUses)} presses the replay refused as not ready as the uses they were` : '')
         + `; stretched ${n1(winFacts.extended)} times (+${n1(winFacts.extendedBy)}s)`
         + (winFacts.tickAtb ? `; its own loop paid ${n1(winFacts.tickPaid)} ${winFacts.tickAtb}` : '')
         + winFacts.gainPaid.map((g) => `, ${nm(g.from)} ${n1(g.paid)}`).join('')
         + (winFacts.procs > 0 ? `; ${nm(winFacts.procFrom)} played ${n1(winFacts.procs)} times, and its stacks were spent ${n1(winFacts.spends)} times` : '')
-        + '. Every number in it is the mean of the timelines played.';
+        + ((winFacts.pairs ?? []).length ? `; ${winFacts.pairsFrom}'s sort put up ${winFacts.pairs.map((p) => `${p.status.replace(/^.*_Status_/, '')} ${n1(p.n)}`).join(', ')}` : '')
+        + '. Every number in it is the mean of the timelines played.'
+        + (live && winFacts.share < live.capture - 0.05
+          ? ' It stood less of the model\'s fight than of the window\'s hits - the one a share of the clock, the other of the hits, and a use '
+            + 'the game made that the model never plays is one its counter never heard - and every line it rides reads below the rows by that mix.' : '');
     })() : null;
     // THE SAME BUILD, WRITTEN AGAIN. The probe writes a snapshot at every
     // login as well as at every change, so the span of the snapshot chosen

@@ -550,6 +550,10 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   while (seq.length && fight !== null && seq[seq.length - 1].t >= fight) { seq.length--; beyond++; }
   const tally = { total: seq.length, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond, cut: { voided: 0, kept: 0 }, fights: 0 };
   let cursor = 0;
+  // The presses refused as not ready since the fight last asked: each was a
+  // use in game all the same, and what counts uses hears it (sim.mjs, a
+  // window's use counter and a finisher's bank).
+  let refused = [];
   const policy = ({ ready, actives, t }) => {
     while (cursor < seq.length && seq[cursor].t <= t + 0.05) {
       const want = seq[cursor].id;
@@ -557,7 +561,7 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
       // under its PRESSER's id in the live log.
       const i = actives.findIndex((a) => a.prof.id === want || a.via === want);
       if (i < 0) { cursor++; tally.unknown++; continue; }
-      if (!ready.includes(i)) { cursor++; tally.notReady++; continue; }
+      if (!ready.includes(i)) { refused.push({ i, t: seq[cursor].t }); cursor++; tally.notReady++; continue; }
       cursor++;
       tally.replayed++;
       if (t - seq[cursor - 1].t > 1) tally.pressedLate++;
@@ -578,8 +582,12 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   // hit stood and the swing ended at the press). (The fight also says which
   // link and how far into it; the tally keeps the two counts.)
   policy.cut = (kind) => { tally.cut[kind]++; };
+  // ...and the presses it refused since the last call, by index into the
+  // fight's actives, each with its recorded time.
+  policy.refusedSince = () => { const r = refused; refused = []; return r; };
   policy.reset = () => {
     cursor = 0;
+    refused = [];
     tally.replayed = 0; tally.notReady = 0; tally.unknown = 0; tally.pressedLate = 0;
     tally.cut = { voided: 0, kept: 0 };
     tally.fights++;

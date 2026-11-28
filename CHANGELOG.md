@@ -214,14 +214,21 @@ and judged by `bench update`.
   window. Enrage puts it up at 3 class or weapon skill uses, Rapid Assault
   on Raging Smash, and Infinite Rage at a full Rage bar. Unstoppable
   Momentum stretches it. While it stands its own loop pays Rage, Flurry of
-  Fury adds damage to attacks, Fueled by Anger pays Rage, Combat Science
-  raises the two best attributes, and Slam plays on base-attack hits.
-  Slam's stacks start its area on a Raging Smash. Havoc Reaper, Unbroken
-  Streak and Combat Focus are read beside it. Every number comes from the
-  rows. What the server decides was held to Emsai's 2026-11-27 dummy
-  sessions: a refresh puts the window back to 5 s, and a stretch is 0.15 s
-  with no cap seen. `bench verify` says what put the window up and how
-  often, and `bench talents` says what each node does.
+  Fury adds damage to attacks, Fueled by Anger pays Rage, and Slam plays on
+  base-attack hits. Two-handed Master adds crit damage to Slam's hits, and
+  One-handed Master crit chance to attacks, finishers and Slam. Combat
+  Science raises a pair of attributes, picked at every application by its
+  script's own sort. That sort starts from the order the last application
+  left and asks the weapons' primary attributes, so with Mace_Ice and
+  Shield_Avalanche the pair alternates Strength-Faith and
+  Strength-Intellect, as the rows did. Slam's stacks start its area on a
+  Raging Smash. Havoc Reaper, Unbroken Streak and Combat Focus are read
+  beside it. Every number comes from the rows. What the server decides was
+  held to Emsai's 2026-11-27 dummy sessions: a refresh puts the window back
+  to 5 s, and a stretch is 0.15 s with no cap seen. `bench verify` says
+  what put the window up and how often, beside the window's own lives and
+  refreshes, and a press its replay refused as not ready counts as the use
+  it was. `bench talents` says what each node does.
 - `--incomplete` on `bench submit`, read with `--send` only.
 - `complete`, `missing` and `refusal` (`kind`, `headline`, `reasons`) in
   `/api/submit/preview`'s answer; `complete` and `missing` in a bundle's
@@ -274,13 +281,19 @@ and judged by `bench update`.
 - **Radiant Verdict (Priest) reads 3.7% below the rolled fights at every
   count of timelines**: 494.65 a hit against 512.09, on the same casts and
   hits. That is 0.05% of the build. The rule behind the gap was not found.
-- **Not read in the Enrage tree.** One-handed Master's crit chance on
-  attacks and Slam is named and not priced. Stonewall Stance, Second Breath
-  and Hardened Aegis answer a block or a hit, which the fight never raises.
+- **Not read in the Enrage tree.** Stonewall Stance, Second Breath and
+  Hardened Aegis answer a block or a hit, which the fight never raises.
   Indomitable Spirit's status is still folded into the sheet whole, not
-  only while Enraged stands. Which pair Combat Science picks on a tie is not
-  read: its script's sort compares the same thing twice, so the pick is the
-  two highest attributes on the sheet.
+  only while Enraged stands. One-handed Master's crit chance is paid on the
+  base-attack chain and Slam only, not on a weapon skill's step flagged as
+  an attack.
+- **Slam's area reads 7 to 25 points further below the game** than the
+  other lines of the same window, on its ordinary hits. The rule behind the
+  gap was not found.
+- **Enraged stands less of a replayed fight than of the window's hits**:
+  74 to 81% of the model's clock against 87 to 92% of the hits, with about
+  as many applications. Every line it rides reads below the rows by that
+  mix.
 
 ## [0.6.0] - 2026-10-20
 

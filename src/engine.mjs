@@ -907,6 +907,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       || [...(rot.active ?? []), ...(rot.filler ?? [])]
         .some((e) => (e.applies?.target ?? []).some((x) => x.status === statusId));
     const talentOffGaps = [];
+    // ...and the talent statuses this sheet holds whole, which a window the
+    // fight holds must not carry a second time (`fightView`, below).
+    const talentFolded = new Set();
     for (const [id, rank] of Object.entries(loadout.talents ?? {})) {
       const v = talents.readableValue(id, rank, { have: allocated });
       for (const n of v.needs ?? []) talentDepGaps.push({ ...n, from: id });
@@ -924,6 +927,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           continue;
         }
         for (const a of b.affixes) applyAffix(a, b.stacks);
+        if (b.affixes.length) talentFolded.add(b.status);
       }
     }
 
@@ -1684,31 +1688,28 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       };
     })();
     // THE WINDOW THE TALENTS OPEN (skills.mjs `selfWindowOf`) carries, while
-    // it stands, the affixes of the statuses its companions hold with it. One
-    // is picked by the sheet: Combat Science's pair of the owner's two best
-    // attributes among the four its script lists. Its script sorts them with
-    // `if (c1 > c2) return -1; if (c2 < c1) return 1;` - the second test is
-    // the first again, so a lower value never sorts after a higher one by
-    // value, only by the weapons' primary attributes, and what the sort leaves
-    // is the sort's own algorithm's to say (not read). The pair taken here is
-    // the two highest on the sheet the fight starts from, a tie to the
-    // script's own order - an assumption the audit names; on Emsai's
-    // 2026-11-27 sessions the status that went up was the one this picks
-    // (Strength and Dexterity, 23 of 23).
+    // it stands, the affixes of the statuses its companions hold with it - not
+    // one this sheet already holds whole (Indomitable Spirit's, folded in by
+    // the talent pass above), which would stand twice. One is picked at each
+    // application by the script's own sort, which the fight runs (sim.mjs
+    // `swBest`): Combat Science's pair. Its comparator asks the weapons the
+    // hero holds for their primary attributes, so each weapon slot it names
+    // is read here: getItemPrimaryAttributes@39063, the endAtb of the first
+    // statGroup-0 atbScaling row of each aptitude the item lists.
     const fightView = (() => {
       const w = rot.selfWindow;
       if (!w) return fightRot;
-      const affixes = [], picked = [];
+      const aptRows = cdb.byId('aptitude');
+      const primariesOf = (slot) => {
+        const it = loadout.gear?.[slot]?.item ? cat.itemById.get(loadout.gear[slot].item) : null;
+        return it ? (it.aptitudes ?? []).map((id) => (aptRows.get(id)?.atbScaling ?? []).find((e) => (e.statGroup ?? 0) === 0)?.endAtb).filter(Boolean) : null;
+      };
+      const affixes = [], best = [];
       for (const c of w.companions ?? []) {
-        if (c.best) {
-          const order = c.best.among.map((atb, i) => ({ atb, i, v: combatBase.sheet.get(atb) ?? 0 }))
-            .sort((a, b) => b.v - a.v || a.i - b.i);
-          const top = new Set(order.slice(0, 2).map((x) => x.atb));
-          const pair = c.best.pairs.find((p) => p.atbs.every((x) => top.has(x)));
-          if (pair) { affixes.push(...pair.affixes); picked.push({ from: c.from, status: pair.status, atbs: pair.atbs }); }
-        } else if ((c.affixes ?? []).length && (c.needs == null || c.held)) affixes.push(...c.affixes);
+        if (c.best) best.push({ ...c, primaries: Object.fromEntries(c.best.slots.map((s) => [s, primariesOf(s)])) });
+        else if (c.status && !talentFolded.has(c.status) && (c.affixes ?? []).length && (c.needs == null || c.held)) affixes.push(...c.affixes);
       }
-      return { ...fightRot, selfWindow: { ...w, affixes, picked } };
+      return { ...fightRot, selfWindow: { ...w, affixes, best } };
     })();
     const tp = combat.throughput(fightView, combatBase.sheet, tgt, evalOpts,
       { restat, timedBuffs: timed, stackBuffs: tracked, averagedSheet: averaged.sheet, mods, policy, goal });

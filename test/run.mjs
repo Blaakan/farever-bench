@@ -19293,14 +19293,20 @@ if (on) await (async () => { try {
   const p = w.proc;
   ok('Slam: vars.chance a base-attack hit, plus Two-handed Master\'s rank-2 chance with a two-handed main hand, its crit damage on Slam\'s own hits',
     p?.chance === sk.get('Warrior_Talent_Slam').vars.chance && p.plus === varsAt('Warrior_Talent_Two_Handed_Master_Status', 2).chance
-      && p.rider?.field === 'critDmgMult' && p.rider.amount === varsAt('Warrior_Talent_Two_Handed_Master_Status', 2).damage
+      && p.riders?.length === 1 && p.riders[0].field === 'critDmgMult' && p.riders[0].amount === varsAt('Warrior_Talent_Two_Handed_Master_Status', 2).damage
       && p.stack.cap === sk.get('Warrior_Talent_Slam_Stack').props.status.maxStacks && p.spend?.skill === 'Warrior_Rage_Strike'
       && p.spend.prof?.id === 'Warrior_Talent_Slam_SmashAoe', JSON.stringify({ ...p, prof: p?.prof?.id, spend: p?.spend && { ...p.spend, prof: p.spend.prof?.id } }));
   const sci = w.companions.find((c) => c.best);
   ok('Combat Science: the pairs of its four attributes, each its status\'s rank-2 affixes', sci?.best.among.length === 4 && sci.best.pairs.length === 6
     && sci.best.pairs.every((x) => x.affixes.length === 2 && x.affixes.every((a) => a.val === 0.04)), JSON.stringify(sci?.best.pairs.map((x) => x.status)));
+  // Its comparator, read test by test: `c1 > c2 -> -1`, then `c2 < c1 -> 1`
+  // (the same test again), then the main hand's primaries and the off hand's.
+  ok('...and its sort\'s comparator: the two value tests as written, then the main hand and the off hand', JSON.stringify(sci?.best.tests)
+    === JSON.stringify([{ l: 'a', op: '>', r: 'b', ret: -1 }, { l: 'b', op: '<', r: 'a', ret: 1 }])
+    && JSON.stringify(sci.best.slots) === JSON.stringify(['Slot_Weapon1', 'Slot_OffhandWeapon']), JSON.stringify(sci?.best && { tests: sci.best.tests, slots: sci.best.slots }));
   const one = e.plan.resolve(build(e, 'Mace_Ice'), 3).selfWindow;
-  ok('...and with a one-handed main hand Two-handed Master adds nothing to the roll', one?.proc?.plus === 0 && one.proc.rider == null, JSON.stringify(one?.proc && { plus: one.proc.plus, rider: one.proc.rider }));
+  ok('...and with a one-handed main hand Two-handed Master adds nothing to the roll', one?.proc?.plus === 0 && !(one.proc.riders ?? []).length,
+    JSON.stringify(one?.proc && { plus: one.proc.plus, riders: one.proc.riders }));
   ok('Havoc Reaper is a next-weapon-skill register armed by Raging Smash; Unbroken Streak a finisher bank, to its maxStacks; Combat Focus a spend counter',
     rot.wsRiders.some((r) => r.status === 'Warrior_Talent_Havoc_Reaper_Status' && r.armedBy.has('Warrior_Rage_Strike') && r.amount === varsAt('Warrior_Talent_Havoc_Reaper_Status', 2).damage)
       && rot.finisherBanks.some((b) => b.status === 'Warrior_Talent_Unbroken_Streak_Status' && b.cap === sk.get('Warrior_Talent_Unbroken_Streak_Status').props.status.maxStacks)
@@ -19348,6 +19354,88 @@ if (on) await (async () => { try {
   const none = e.evaluate(build(e, 'Katana_Hasaki', { Warrior_Talent_Slam: 1 }), { target, rank: 3 });
   ok('Slam with nothing that puts Enraged up: no window and no Slam', !none.throughput.selfWindow && !none.throughput.lines.some((x) => /Warrior_Talent_Slam/.test(x.id)),
     JSON.stringify(none.throughput.lines.map((x) => x.id)));
+
+  // WHAT THE MASTERS WRITE ON THE HITS IS PAID IN THE FIGHT. Two-handed
+  // Master's crit damage rides Slam's own hits, so Slam's hit is worth more at
+  // each rank with a two-handed main hand and the same with a one-handed one;
+  // One-handed Master's crit chance rides every link of the chain and Slam's
+  // hits with a one-handed main hand, and nothing with a two-handed one.
+  const T0 = (id) => e.talents.readableValue(id, 2).kind;
+  const slamAt = (weapon, talents) => {
+    const r = e.evaluate(build(e, weapon, talents), { target, rank: 3 });
+    return { per: r.throughput.lines.find((x) => x.id === 'Warrior_Talent_Slam#SlamDamage')?.perCast.damage ?? null,
+      combo: r.throughput.lines.find((x) => x.id === 'Mace_Ice_Combo')?.perCast.damage ?? null,
+      why: r.throughput.lines.find((x) => x.id === 'Warrior_Talent_Slam#SlamDamage')?.why ?? '' };
+  };
+  const thm = (n) => (n ? { ...held, Warrior_Talent_Two_Handed_Master: n } : Object.fromEntries(Object.entries(held).filter(([k]) => k !== 'Warrior_Talent_Two_Handed_Master')));
+  const k2 = { per: slam.perCast.damage, why: slam.why }, k1 = slamAt('Katana_Hasaki', thm(1)), k0 = slamAt('Katana_Hasaki', thm(0));
+  ok('Two-handed Master on a two-handed main hand: Slam\'s hit is worth more at each rank, and its line says the crit damage it takes',
+    k2.per > k1.per + 1e-6 && k1.per > k0.per + 1e-6 && /crit damage \(Two-handed Master\)/.test(k2.why) && !/Two-handed Master\)/.test(k0.why),
+    JSON.stringify({ k2: k2.per, k1: k1.per, k0: k0.per, why: k2.why }));
+  const m2 = slamAt('Mace_Ice', thm(2)), m0 = slamAt('Mace_Ice', thm(0));
+  ok('...and on a one-handed main hand it changes nothing on Slam', m2.per > 0 && Math.abs(m2.per - m0.per) < 1e-9, JSON.stringify({ m2: m2.per, m0: m0.per }));
+  const ohm = { ...thm(0), Warrior_Talent_One_Handed_Master: 2 };
+  const ohmW = e.plan.resolve(build(e, 'Mace_Ice', ohm), 3).selfWindow;
+  const ohmV = varsAt('Warrior_Talent_One_Handed_Master_Status', 2).var1;
+  ok('One-handed Master: its rank-2 crit chance read on attacks and finishers, and on Slam\'s own hits', ohmW.swingRiders.some((r) => r.field === 'critChance'
+    && r.amount === ohmV && r.attacks && r.combos) && ohmW.proc.riders.some((r) => r.field === 'critChance' && r.amount === ohmV),
+    JSON.stringify({ swing: ohmW.swingRiders, proc: ohmW.proc.riders }));
+  const o2 = slamAt('Mace_Ice', ohm);
+  ok('...paid in the fight with a one-handed main hand: Slam\'s hit and the finisher\'s are worth more', o2.per > m0.per + 1e-6 && o2.combo > m0.combo + 1e-6,
+    JSON.stringify({ slam: [o2.per, m0.per], combo: [o2.combo, m0.combo] }));
+  const ok2 = slamAt('Katana_Hasaki', { ...thm(0), Warrior_Talent_One_Handed_Master: 2 });
+  ok('...and nothing with a two-handed one', Math.abs(ok2.per - k0.per) < 1e-9, JSON.stringify({ ohm: ok2.per, none: k0.per }));
+  ok('...and the talent table says it', /crit chance on attacks, finishers and Slam while Enraged, with a one-handed main hand/.test(T0('Warrior_Talent_One_Handed_Master')),
+    T0('Warrior_Talent_One_Handed_Master'));
+
+  // COMBAT SCIENCE'S PAIR IS THE ONE ITS SORT LEAVES, AT EVERY APPLICATION. A
+  // Fighter mace (Strength its primary) with a Fighter and Cleric shield
+  // (Strength and Faith) and Fighter-and-Wizard armour: Strength stands
+  // highest, then Intellect, and Faith, lower, is the off hand's primary. The
+  // client's insertion sort, starting each application from the order the
+  // last one left, then alternates the pair - Strength and Faith, Strength and
+  // Intellect - as the 2026-11-27 capture's rows did on such a build (17 and
+  // 17 in one sitting). The mace alone leaves Strength and Intellect every
+  // time.
+  const s13 = (pieces) => {
+    const l = emptyLoadout(e.cat, 'Warrior', 35);
+    for (const id of pieces) {
+      const it = e.cat.itemById.get(id);
+      const slot = it.slots.includes('Slot_OffhandWeapon') ? 'Slot_OffhandWeapon' : it.slots.find((s) => !l.gear[s]?.item);
+      l.gear[slot] = { item: id, rarity: 'Rare', stars: 0, level: 35 };
+    }
+    e.plan.pruneSelection(l);
+    l.talents = { Warrior_Talent_Enrage: 1, Warrior_Talent_Combat_Science: 2, Warrior_Talent_Slam: 1 };
+    const r = e.evaluate(l, { target, rank: 3 });
+    return { sw: r.throughput.selfWindow, sheet: r.sheet };
+  };
+  const shaped = s13(['Mace_Ice', 'Shield_Avalanche', 'Chest_RSwarowl_FigWiz', 'Feet_RSwarowl_FigWiz']);
+  const nOf = (x, s) => x.sw?.pairs?.find((p) => p.status === `Warrior_Talent_Combat_Science_Status_${s}`)?.n ?? 0;
+  ok('premise: on that build Strength stands highest, Intellect above Faith', shaped.sheet.get('Strength') > shaped.sheet.get('Intellect')
+    && shaped.sheet.get('Intellect') > shaped.sheet.get('Faith'), JSON.stringify(['Strength', 'Dexterity', 'Intellect', 'Faith'].map((a) => shaped.sheet.get(a))));
+  ok('a Fighter mace with a Fighter and Cleric shield: Combat Science alternates Strength-Faith and Strength-Intellect, one pair at each application',
+    nOf(shaped, 'StrFai') > 0 && nOf(shaped, 'StrInt') > 0 && Math.abs(nOf(shaped, 'StrFai') - nOf(shaped, 'StrInt')) <= 1
+      && Math.abs(nOf(shaped, 'StrFai') + nOf(shaped, 'StrInt') - shaped.sw.applied - shaped.sw.refreshed) < 1e-6, JSON.stringify(shaped.sw?.pairs));
+  const bare = s13(['Mace_Ice', 'Chest_RSwarowl_FigWiz', 'Feet_RSwarowl_FigWiz']);
+  ok('...and the mace alone: Strength and Intellect every time', nOf(bare, 'StrInt') > 0 && bare.sw.pairs.length === 1, JSON.stringify(bare.sw?.pairs));
+
+  // A PRESS THE REPLAY REFUSED AS NOT READY WAS A USE IN GAME ALL THE SAME,
+  // and Enrage's counter hears it: one weapon skill pressed three times inside
+  // its own cooldown is one cast and two refusals, and three uses put Enraged
+  // up. Its cast is not played.
+  {
+    const { replaySchedule } = await import('../src/verify.mjs');
+    const lo = build(e, 'Katana_Hasaki', { Warrior_Talent_Enrage: 1 });
+    const wsId = e.plan.resolve(lo, 3).active.find((a) => a.prof.type === 'WeaponSkill' && a.prof.cooldown > 2)?.prof.id;
+    const s = replaySchedule([{ t: 0.5, id: wsId }, { t: 1, id: wsId }, { t: 1.5, id: wsId }], { fight: 6 });
+    const r = e.evaluate(lo, { target, rank: 3, policy: s.policy, fight: s.fight });
+    const x = r.throughput.selfWindow;
+    ok('premise: a weapon skill with a cooldown longer than the presses\' span', !!wsId, String(wsId));
+    ok('a weapon skill replayed inside its cooldown: two presses refused, heard as uses, and the third use puts Enraged up', s.tally.notReady === 2
+      && s.tally.replayed === 1 && x?.refusedUses === 2 && x.applied >= 1 && x.by.some((b) => b.from === 'Warrior_Talent_Enrage' && b.on >= 1),
+    JSON.stringify({ tally: s.tally, sw: x && { refused: x.refusedUses, applied: x.applied, by: x.by } }));
+  }
+
   // The talent table says what each node is.
   const T = e.talents;
   for (const [id, re] of [['Warrior_Talent_Enrage', /Enraged at \d+ class or weapon skill uses/], ['Warrior_Talent_Flurry_Of_Fury', /damage on attacks and finishers while Enraged/],
