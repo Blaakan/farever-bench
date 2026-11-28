@@ -71,6 +71,8 @@
 // ledger instead of a list of complaints.
 // ---------------------------------------------------------------------------
 
+import { damageReduction } from './model.mjs';
+
 // --- what a capture is evidence OF -------------------------------------------
 // A capture is a record of what ONE BUILD of the game did. Held against the
 // data of another build it still produces a ledger, and every row the patch
@@ -1018,4 +1020,134 @@ export function compare({ modelLines = [], captureGroups = [], only = null, pres
       },
     },
   };
+}
+
+// --- which side of the target a window's swings landed on ---------------------
+// A swing's number is its front price times the roll (WeaponAttack_RandomRange:
+// x in [1 - roll, 1 + roll], uniform) times (1 + `behind`) from behind - the
+// weapons' upgrade perks summed - and the log writes the CEILING of that
+// (INTEGER_STREAM). The two bands overlap only between 1.08 and 1.10 of the
+// front price at the daggers' 0.2 and 0.1, so a window's own ordinary swings,
+// each divided by what stood on it (`factorOf`: the target's armour and
+// taken-riders, the hero's penetration, as the model reads those statuses),
+// say how many landed from behind. Read here as a mixture of the two bands
+// over one unknown front price `F0`: the price and the share that make the
+// rows most likely (a grid over F0, the share by EM at each). A number no
+// band can hold - a hit the reader misnamed - weighs as a floor, not as a
+// side. Returns { share, n, f0 } or null below `min` swings.
+// MEASURED 2026-11-28 (Emsey): on Crabgantua 3 735 ordinary swings, 63% from
+// behind; on the dummy 25, 88%.
+export function sideShare(hits = [], { factorOf = () => 1, roll = 0.1, behind = 0.2, min = 20, near = null, slack = 0.06 } = {}) {
+  const xs = [];
+  for (const h of hits) {
+    const g = factorOf(h);
+    if (!(g > 0) || !(h.amount > 0)) continue;
+    xs.push({ x: (h.amount - 0.5) / g, blur: 0.5 / g });
+  }
+  if (xs.length < min) return null;
+  const lo = 1 - roll, hi = 1 + roll, k = 1 + behind;
+  // A uniform band widened by the ceiling's half point either side.
+  const dens = (x, a, b, w) => (x >= a - w && x <= b + w ? 1 / (b - a + 2 * w) : 0);
+  const sorted = xs.map((e) => e.x).sort((a, b) => a - b);
+  const q = (p) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(p * (sorted.length - 1))))];
+  // A window whose swings sit in ONE band reads as all front at one price or
+  // all behind at that price over (1 + behind), and the rows alone cannot say
+  // which: `near`, the model's own front price of a bare swing, holds the fit
+  // to within `slack` of it - less than half the gap between the two.
+  const fMin = near > 0 ? near * (1 - slack) : q(0.02) / (hi * k);
+  const fMax = near > 0 ? near * (1 + slack) : q(0.98) / lo;
+  let best = null;
+  for (let s = 0; s <= 400 && fMax > fMin; s++) {
+    const f0 = fMin * Math.pow(fMax / fMin, s / 400);
+    const floor = 1e-3 / f0;
+    let share = 0.5;
+    let ll = -Infinity;
+    for (let it = 0; it < 30; it++) {
+      let post = 0, held = 0;
+      ll = 0;
+      for (const e of xs) {
+        const df = (1 - share) * dens(e.x, lo * f0, hi * f0, e.blur);
+        const db = share * dens(e.x, k * lo * f0, k * hi * f0, e.blur);
+        const tot = df + db;
+        ll += Math.log(tot + floor);
+        if (tot > 0) { post += db / tot; held++; }
+      }
+      const next = held ? post / held : share;
+      if (Math.abs(next - share) < 1e-6) { share = next; break; }
+      share = next;
+    }
+    if (!best || ll > best.ll) best = { ll, f0, share };
+  }
+  return best ? { share: best.share, n: xs.length, f0: best.f0 } : null;
+}
+
+// What stood on a swing, as a factor on its front price, from the statuses
+// the model reads (`rot`, a resolved rotation): on the target, an Armor
+// addRatio and a taken-rider (`scriptTaken`: Death Mark); on the hero, flat
+// ArmorPenetration (Gash's bonus at its cap). The armour law is the model's
+// (model.mjs damageReduction, at the striker's level). A status the model does not read moves nothing here.
+export function swingFactors(rot, { armor = 0, pen = 0, attackerLevel, formula, kindOf } = {}) {
+  const reduction = (resist, penetrationPct) => damageReduction({ resist, penetrationPct, attackerLevel, formula });
+  const onTarget = new Map(), onSelf = new Map();
+  const note = (m, x) => {
+    if (!x?.status || m.has(x.status)) return;
+    let armorAdd = 0, penAdd = 0;
+    for (const a of x.affixes ?? []) {
+      const kind = kindOf(a.ref);
+      if (a.target?.attribute === 'Armor' && kind === 'addRatio') armorAdd += a.val ?? 0;
+      if (a.target?.attribute === 'ArmorPenetration' && kind === 'flat') penAdd += a.val ?? 0;
+    }
+    if (armorAdd || penAdd || x.scriptTaken) m.set(x.status, { armorAdd, penAdd, taken: x.scriptTaken ?? 0 });
+  };
+  for (const a of [...(rot.active ?? []), ...(rot.filler ?? []), ...(rot.triggered ?? [])]) {
+    for (const x of a.applies?.target ?? []) note(onTarget, x);
+    for (const x of a.applies?.self ?? []) note(onSelf, x);
+  }
+  for (const d of rot.dots ?? []) { note(onTarget, d.debuff); note(onSelf, d.atCap); }
+  const factorOf = (h) => {
+    let armorAdd = 0, penAdd = 0, taken = 0;
+    for (const [id, n] of h.target ?? []) {
+      const e = onTarget.get(id);
+      if (e) { armorAdd += e.armorAdd * (n || 1); taken += e.taken * (n || 1); }
+    }
+    for (const [id, n] of h.self ?? []) { const e = onSelf.get(id); if (e) penAdd += e.penAdd * (n || 1); }
+    return (1 + taken) * (1 - reduction(Math.max(0, armor * (1 + armorAdd)), pen + penAdd));
+  };
+  return { factorOf, onTarget, onSelf };
+}
+
+// A MISSING ROW THE MODEL LEAVES OUT ON PURPOSE. The plan names every step it
+// refuses and why (`unmodelled`, `<row>#<step>` or the row: Toxic Miasmas'
+// Area is played from onKill, a death the one-target fight never produces).
+// A MISSING row of such a row keeps its status - damage with no line - and
+// carries the reason (`said`), which the ledger prints beside its share.
+// Returns the rows it said.
+// (A row the fight DOES price where its own fight plays it - a dot of the
+// rotation's, `priced` - is not one it leaves out, whatever else is said of
+// it: Chaotic Flames is priced on the third Infernal Plunge inside five
+// seconds, and a fight that never pressed three is a rotation, not a gap.)
+export function sayMissing(rows = [], unmodelled = [], priced = new Set()) {
+  const said = new Map();
+  for (const u of unmodelled ?? []) {
+    const id = String(u.id ?? '').split('#')[0];
+    if (id && u.why && !said.has(id) && !priced.has(id)) said.set(id, u.why);
+  }
+  const out = [];
+  for (const r of rows) {
+    if (r.status !== 'MISSING' || !said.has(r.skill ?? r.id)) continue;
+    r.said = said.get(r.skill ?? r.id);
+    out.push(r);
+  }
+  return out;
+}
+
+// WHAT A SPENDER FOUND IN ITS POOL, where the log writes no count: a status
+// it lays at `chance` a point spent comes up on min(1, chance x points) of
+// its presses, so the mean points are at least `plays / presses / chance` -
+// and that is all a rate of 1 can say. { plays, presses, rate, atLeast } or
+// null with no press.
+export function pointsSpent({ plays = 0, presses = 0, chance } = {}) {
+  if (!(presses > 0) || !(chance > 0)) return null;
+  const rate = Math.min(1, plays / presses);
+  return { plays, presses, rate, atLeast: rate / chance };
 }

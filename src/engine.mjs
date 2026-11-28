@@ -47,11 +47,11 @@ export const DEFAULT_ASSUME = {
   // for the weapon upgrade perks that pay there. The predicate (read from
   // Daggers_Upgrade's script) is a full 180 degrees of "behind", so 1.0 is
   // the claim for a build that repositions every swing - Shadowstep teleports
-  // there - but nobody sustains it: the 2026-08 capture sweep measured the
-  // player's realized behind-share at ~0.41 across sessions, and the one
-  // dummy session that watched a drifting melee read 0.68-0.85. The default
-  // is the measured number; --behind-fraction 1 restores the optimist.
-  behindFraction: 0.41,
+  // there. Left null, the share is the one the owner's own swings read on
+  // the kind of target the fight stands against (`BEHIND_SHARE`, below);
+  // --behind-fraction names one outright. (It was 0.41, a 2026-08 sweep of
+  // sessions that held no swing roll to split them by.)
+  behindFraction: null,
   // The share of a passive's ground drops the hero walks into, for a cast
   // that is armed by collecting them (the Censer's Hidden Power: a cloud
   // every 3 s at a random spot 3 to 10 units off, lying 6 s, seven to arm).
@@ -107,6 +107,26 @@ export const DEFAULT_ASSUME = {
   // frame the capture itself ran at.
   fps: 60,
 };
+
+// WHICH SIDE OF THE TARGET A SWING LANDS ON, as the owner's own rows read
+// it (verify.mjs `sideShare`: each ordinary swing over what stood on it, the
+// swing roll's two bands told apart, held near the model's own front price):
+// per kind of target, a training dummy and anything else, over every window
+// of build 26954612 whose build holds a behind perk - the mean over the
+// swings, which is the share that puts the model's mean swing nearest the
+// windows' own. MEASURED 2026-11-28 (Emsey, snapshots of 14:16 and 17:28):
+//   dummy   25 swings, 85% (one window; the dummy session of 11:41 holds 89
+//           more, under a snapshot whose build holds no behind perk)
+//   other   7 432 swings over six windows: Crabgantua 3 735 at 63% and 1 811
+//           at 65%, its Crab Summons 779 at 68% and 598 at 84%, and the Crabs of the
+//           Lost City 265 at 0.5% and 244 at 0%, swung from the front
+// The fight bills the daggers' behind perks at it unless told otherwise
+// (--behind-fraction), and bench verify reads a window's own.
+export const BEHIND_SHARE = Object.freeze({
+  dummy: Object.freeze({ share: 0.85, swings: 25, windows: 1 }),
+  other: Object.freeze({ share: 0.61, swings: 7432, windows: 6 }),
+});
+export const behindShareFor = (target) => (target?.unit === 'Dummy' ? BEHIND_SHARE.dummy : BEHIND_SHARE.other).share;
 
 export function createEngine({ game, assume = {}, fight = {}, quiet = false, classSkillSlots } = {}) {
   const cdb = loadCdb({ game, quiet });
@@ -268,10 +288,15 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
   }
 
   /** Full evaluation: stat sheet, throughput, survivability, rotation lines. */
-  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, useFeeds = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null } = {}) {
+  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, useFeeds = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null, behindFraction = null } = {}) {
     checkTargetHealth(targetHealth);
     const cls = classOf(cat, loadout);
     const tgt = target ?? combat.foe('reference', loadout.level);
+    // The share of swings from behind: this call's own (a verify window's
+    // read), the engine's (--behind-fraction), else the owner's on this kind
+    // of target (`BEHIND_SHARE`).
+    const side = behindFraction ?? assumeAll.behindFraction ?? behindShareFor(tgt);
+    const sideFrom = behindFraction != null ? 'asked' : assumeAll.behindFraction != null ? 'engine' : (tgt?.unit === 'Dummy' ? 'dummy' : 'other');
     const weaponPower = combat.weaponPowerFor(cat, loadout, cls);
     const rot = rotationFor(loadout, rank);
     // WeaponPower's other half: every read of it adds the mean of the ITEM's
@@ -1189,8 +1214,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // instance's hook into one additive bracket - and billed at the
       // assumed behind-fraction. 1.0 is the Shadowstep claim; the measured
       // dummy fraction was 0.68-0.85 for a player who repositions.
-      basicAttackBehind: upgradeBehind.reduce((s, p) => s + p.damage, 0)
-        * (assumeAll.behindFraction ?? 1),
+      basicAttackBehind: upgradeBehind.reduce((s, p) => s + p.damage, 0) * side,
     };
     // Armour a script takes off ONE skill's hits by name - the Censer's
     // rank-2 "Ignores [MagicArmor]" on its Ultimate, Infernal Plunge's own
@@ -2721,7 +2745,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // and the share of base attacks they were billed on. A ledger reads it:
       // a window fought from one side holds those swings in another mix than
       // the fight does, and the rows cannot say which side it was.
-      sidePerks: { perks: upgradeBehind, fraction: assumeAll.behindFraction ?? 1 },
+      sidePerks: { perks: upgradeBehind, fraction: side, from: sideFrom },
     };
   }
 

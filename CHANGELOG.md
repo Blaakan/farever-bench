@@ -24,6 +24,42 @@ and judged by `bench update`.
 
 ### Changed
 
+- **The share of swings that land from behind is read off the swings
+  themselves.** The daggers' upgrade perks pay a swing from behind (+20%
+  on Emsey's pair), and where the hero stands is in no data. The fight
+  billed 41% of swings, a 2026-08 figure with no swing roll to split them
+  by. Now bench verify reads a window's own share. Each ordinary swing is
+  divided by what stood on it, as the model reads those statuses: the
+  target's armour breaks and Death Mark's taken-rider, and the hero's
+  penetration. The result falls in one of the swing roll's two bands
+  (WeaponAttack_RandomRange ±10%): the front one, or the one 20% above it.
+  The share and the front price are fitted to the rows, the price held
+  near the model's own, since a window of one band is otherwise all front
+  or all behind at a sixth less. The ledger prints the share and its
+  sample. Elsewhere the fight takes the owner's share for the kind of
+  target, from every window of build 26954612 whose build holds a perk:
+  85% on a training dummy (25 swings, one window) and 61% on anything
+  else (7 432 swings over six windows: Crabgantua 63% and 65%, its Crab
+  Summons 68% and 84%, the Crabs of the Lost City 0.5% and 0%).
+  `--behind-fraction` still names one outright. Emsey's base attacks on
+  Crabgantua go from -4.7..-8.1% to -1.1..-4.6% per hit (63% of 3 735
+  swings). On the dummy they go from -4.7% to +2.9% over the four links
+  together (84% of 25).
+- **A window of many instances of its target is priced as one fight of
+  the mean time in play on one.** The model fights one target from a cold
+  start, and what builds up on it builds for as long as that fight runs:
+  Venom Infusion's stacks, which a Lethal Poison blast adds to, and Gash's.
+  A window of many instances fought one after another is many shorter
+  fights: Emsey's Crabgantua window of 2026-11-28 holds 73, a mean of
+  125.2 s in play on each. A followed window of two or more instances is
+  now priced at that mean, and the ledger says so with the count; a
+  replay keeps its own length and `--fight` still names one. On Emsey's
+  window, against the 200 s fight, Lethal Poison's blast goes from +15.1%
+  to +11.1% per hit, its tick from +17.0% to +13.2%, Gash's tick from
+  +12.6% to +11.4% and Demonic Bite from -2.6% to -0.8%; the Finisher goes
+  the other way, from -18.9% to -22.6%. Emsei's Crabgantua window (4
+  instances, 175.4 s) goes from 407.5 to 411.6 a second. Emsai's and
+  Emsay's replays do not change by a digit.
 - **A fight is the mean of 512 timelines.** Each chance the game rolls
   during a fight, where the roll changes what comes next, is rolled over
   512 seeded timelines of the one fight, each roll dealt once in each
@@ -356,6 +392,23 @@ and judged by `bench update`.
   the order is the rotation's to find, and Chaotic Flames stays MISSING
   in the free fight. Emsai's and Emsay's verifies do
   not change by a digit.
+- **A MISSING row of a step the model refuses says why, beside its share.**
+  The plan names every step it leaves out and why. Toxic Miasmas
+  explodes when an enemy carrying Lethal Poison dies, and the one-target
+  fight produces no such death, so its 181 hits on Crabgantua (1.1% of
+  Emsey's damage) were as silent as a hole the model does not know of.
+  Such a row stays MISSING and the ledger now prints the reason with its
+  share. A status the rotation prices as a dot where its fight plays it is
+  not one it leaves out, and says nothing.
+- **The ledger says how many Combo Points a window's Finishers spent.** The
+  probe writes Rage and Spark on a press row and no Combo Point. A status
+  the spender lays at a chance per point spent says it on average: Acidic
+  Splatter's poison came up on 1 008 of Emsey's 1 062 Finishers at 20% a
+  point, so they spent at least 4.7 points each. The ledger prints that
+  beside what the model's Finisher found: 2.7 in the free fight on
+  Crabgantua, 5.0 in the dummy's replay. The pool holds 5 in data
+  (Rogue_ComboMax, 6 only with Combo Ruler).
+
 - **A step a cast plays on a roll counts as that share of a hit.** A step
   the cast's own script plays at a chance is folded into the cast at that
   chance. Its damage was folded at the chance, but each one still counted

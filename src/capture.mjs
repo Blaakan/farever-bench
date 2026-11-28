@@ -1124,8 +1124,21 @@ export async function aggregate(path, {
     }
   };
 
+  // ...and the same clock per target INSTANCE the source hit: the time in
+  // play on each, its first hit to its last, breaks left out.
+  const instancePlay = new Map();   // instance -> { ms, hits, prevTs, prevRange }
   const take = (r) => {
     if (source) hitInstances.add(r.target);
+    if (source && r.ts != null) {
+      const e = instancePlay.get(r.target) ?? { ms: 0, hits: 0, prevTs: null, prevRange: -1 };
+      const range = rangeOf(r.ts);
+      if (e.prevTs !== null && range === e.prevRange) {
+        const d = r.ts - e.prevTs;
+        if (d >= 0 && d <= gapCeilMs) e.ms += d;
+      }
+      e.hits++; e.prevTs = r.ts; e.prevRange = range;
+      instancePlay.set(r.target, e);
+    }
 
     matched++;
     if (r.ts != null) {
@@ -1234,6 +1247,10 @@ export async function aggregate(path, {
     // The target INSTANCES the source's own rows landed on ("Dummy#2180"),
     // when one source was asked for.
     instances: [...hitInstances],
+    // ...and the time in play on each of them (`activeMs`'s clock, per
+    // instance), most first.
+    instancePlay: [...instancePlay].map(([instance, e]) => ({ instance, ms: e.ms, hits: e.hits }))
+      .sort((a, b) => b.ms - a.ms || (a.instance < b.instance ? -1 : 1)),
     // Other players' rows on the target instances the source itself hit in
     // this read, per player, most rows first. Empty when no source was asked
     // for: with nobody singled out, nobody is "other".
@@ -1404,6 +1421,45 @@ export async function freeFrame(path, { source, windows = null, heldMs = 60 } = 
 // Returns { lastPress: { skill, ts } | null, pressed: { <skill>: last ts },
 // standing: [{ status, wearer, self, since, lastAt, stacks, expires, initial? }] } -
 // `expires` null for a status with no clock.
+// THE SWINGS OF A WINDOW, WITH WHAT STOOD ON EACH: every ordinary hit of
+// `source` on `target` (a unit id) that the reader names one of `swings` (the
+// base-attack links), with the statuses its target and the source wore when
+// it landed - for reading which side of the target a swing landed on
+// (verify.mjs `sideShare`). A status the probe writes on an instance it has
+// not resolved yet (`#-1`: half of Death Mark's on 2026-11-28) is the next
+// instance of that unit the source hits, until that instance's own row ends
+// it.
+export async function swingStates(path, { source, target, windows = null, swings, affinities = null } = {}) {
+  const inWindows = windowTest(windows);
+  const worn = new Map();       // wearer -> Map(status -> stacks)
+  const pending = new Map();    // unit -> Map(status -> stacks)
+  const on = (w) => { let m = worn.get(w); if (!m) worn.set(w, (m = new Map())); return m; };
+  const out = [];
+  await streamCapture(path, (r) => {
+    if (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_stacks') {
+      const n = r.stacks === '' || r.stacks == null ? 1 : Number(r.stacks);
+      if (r.event === 'status_on' && /#-1$/.test(r.target ?? '')) {
+        const u = archetype(r.target);
+        if (!pending.has(u)) pending.set(u, new Map());
+        pending.get(u).set(r.skill, n);
+        return;
+      }
+      if (r.event === 'status_stacks' && n === 0) on(r.target).delete(r.skill);
+      else on(r.target).set(r.skill, n);
+      return;
+    }
+    if (r.event === 'status_off') { on(r.target).delete(r.skill); return; }
+    if (r.event !== 'inflict') return;
+    const p = pending.get(archetype(r.target));
+    if (p?.size && r.source === source) { for (const [k, v] of p) on(r.target).set(k, v); p.clear(); }
+    if (r.source !== source || archetype(r.target) !== target || !swings.has(r.skill)) return;
+    if (r.ts == null || !inWindows(r.ts) || (r.crit && r.crit !== '0')) return;
+    if (parseExtra(r.extra).attack !== '1') return;
+    out.push({ ts: r.ts, skill: r.skill, amount: Number(r.amount), target: new Map(on(r.target)), self: new Map(on(source)) });
+  }, { affinities });
+  return out;
+}
+
 export async function openingState(path, { source, at, wearers = null } = {}) {
   let lastPress = null;
   const pressed = {};

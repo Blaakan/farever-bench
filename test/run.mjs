@@ -10003,6 +10003,93 @@ if (on) await (async () => { try {
   ok('a line another row deals is compared with that row\'s', r.rows.length === 1 && r.rows[0].id === VF && r.rows[0].status === 'BOTH', JSON.stringify(r.rows.map((x) => [x.id, x.status])));
 } catch (e) { crashed(e); } })();
 
+// The model's Finisher could be held against what the window's own
+// Finishers found in the pool only by its rate: the probe writes Rage and
+// Spark on a press row and no Combo Point. Acidic Splatter lays its poison at
+// 20% a point the Finisher spends, so its plays over the Finisher's presses
+// say how many points they spent on average - at least.
+group('verify: the points a spender found are read off a status it lays at a chance per point');
+if (on) await (async () => { try {
+  const { pointsSpent } = await import('../src/verify.mjs');
+  const eng = createEngine({ quiet: true });
+  const l = emptyLoadout(eng.cat, 'Rogue', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
+  l.talents = { Rogue_Talent_LethalPoison: 1, Rogue_Talent_AcidicSplatter: 1 };
+  eng.plan.pruneSelection(l);
+  const d = eng.plan.resolve(l, 3).dots.find((x) => x.perPoint);
+  ok('premise: Acidic Splatter rolls 20% a point the Finisher consumes, off its own vars', d?.castOf === 'Rogue_Sig_Finisher' && d.perPoint.atb === 'ComboPoint'
+    && d.perPoint.chance === eng.cdb.byId('skill').get('Rogue_Talent_AcidicSplatter').vars.chance, JSON.stringify(d?.perPoint));
+  const half = pointsSpent({ plays: 50, presses: 100, chance: 0.2 });
+  near('half its presses lit it: at least 2.5 points a press', half.atLeast, 2.5, 1e-12);
+  const all = pointsSpent({ plays: 1008, presses: 1062, chance: 0.2 });
+  near('Emsey\'s window of 2026-11-28: 1 008 of 1 062, at least 4.75', all.atLeast, 1008 / 1062 / 0.2, 1e-12);
+  ok('...a rate of one is all the roll can say, and no press says nothing', pointsSpent({ plays: 9, presses: 8, chance: 0.2 }).atLeast === 5
+    && pointsSpent({ plays: 3, presses: 0, chance: 0.2 }) === null);
+  const ev = eng.evaluate(l, { rank: 3, target: eng.combat.foe('none', 25), fight: 60 });
+  const fin = ev.throughput.lines.find((x) => x.id === 'Rogue_Sig_Finisher');
+  ok('the model\'s Finisher says what it found, beside it', fin?.poolSpent > 0 && fin.poolSpent <= 5, JSON.stringify(fin?.poolSpent));
+} catch (e) { crashed(e); } })();
+
+// Which side of the target a swing lands on is in no data, and the daggers'
+// upgrade perks pay from behind. A window's own swings say it: each one's
+// number over what stood on it falls in one of the swing roll's two bands,
+// the front one or the one (1 + the perks) above it. On Emsey's rows of
+// 2026-11-28, 63% of 3 735 on Crabgantua and 85% of 25 on the dummy - where
+// the fight billed 41%.
+group('the share of swings from behind is read off a window\'s swing roll, and is the owner\'s by kind of target otherwise');
+if (on) await (async () => { try {
+  const { sideShare, swingFactors } = await import('../src/verify.mjs');
+  const { BEHIND_SHARE, behindShareFor } = await import('../src/engine.mjs');
+  // By hand: a front price of 30, the roll 0.1, the perks 0.2, two states a
+  // factor 1 and 0.8 apart; 70% from behind, logged as the ceiling.
+  let seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const hits = [];
+  for (let i = 0; i < 2000; i++) {
+    const g = i % 2 ? 1 : 0.8, behind = rnd() < 0.7;
+    hits.push({ amount: Math.ceil(30 * g * (1 + (rnd() * 2 - 1) * 0.1) * (behind ? 1.2 : 1)), g });
+  }
+  const got = sideShare(hits, { factorOf: (h) => h.g });
+  near('the share comes back off the rows', got.share, 0.7, 0.03);
+  near('...and the front price too', got.f0, 30, 0.6);
+  ok('...and fewer rows than the floor read nothing', sideShare(hits.slice(0, 5), { factorOf: (h) => h.g }) === null);
+  // One band only: all from the front. Free, the fit cannot tell it from all
+  // behind at a sixth less; held near the model's own front price, it can.
+  const front = hits.map((h) => ({ ...h, amount: Math.ceil(30 * h.g * (1 + (rnd() * 2 - 1) * 0.1)) }));
+  const held = sideShare(front, { factorOf: (h) => h.g, near: 30.5 });
+  ok('a window of one band is read as the side the model\'s own price puts it on', held.share < 0.05, JSON.stringify(held));
+  // What stood on a swing, as the model reads it, for a Rogue holding
+  // Nibsham's Liberators and Death Mark - and, in the other hand of another
+  // build, Twin Fangs of Ratsar, whose Gash keeps a buff on her at its cap.
+  const eng = createEngine({ quiet: true });
+  const fx = (rot) => swingFactors(rot, { armor: 1000, pen: 20, attackerLevel: 25, formula: eng.ctx.consts.resistFormula, kindOf: (r) => eng.ctx.affix.kindOf(r) });
+  const l = emptyLoadout(eng.cat, 'Rogue', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
+  eng.plan.pruneSelection(l);
+  l.skills = { ...(l.skills ?? {}), 'class/ClassSkill': ['Rogue_DeathMark'] };
+  const rot = eng.plan.resolve(l, 3);
+  const { factorOf, onTarget } = fx(rot);
+  const l2 = emptyLoadout(eng.cat, 'Rogue', 25);
+  l2.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Epic', stars: 3, level: 25 };
+  eng.plan.pruneSelection(l2);
+  const { onSelf } = fx(eng.plan.resolve(l2, 3));
+  ok('the statuses that move a swing are the ones the model reads: the mark\'s taken-rider, the armour break, Gash\'s penetration',
+    onTarget.get('Rogue_AssassinMark_Status')?.taken > 0 && onTarget.get('Daggers_Demondash_Passive_Debuff')?.armorAdd < 0
+      && onSelf.get('Daggers_DuplicatePoison_Passive_Bonus')?.penAdd > 0, JSON.stringify([...onTarget.keys(), ...onSelf.keys()]));
+  const bare = factorOf({ target: new Map(), self: new Map() });
+  near('under the mark alone a swing is (1 + its rider) of the bare one', factorOf({ target: new Map([['Rogue_AssassinMark_Status', 1]]), self: new Map() }) / bare,
+    1 + onTarget.get('Rogue_AssassinMark_Status').taken, 1e-12);
+  ok('...and an armour break makes it more', factorOf({ target: new Map([['Daggers_Demondash_Passive_Debuff', 1]]), self: new Map() }) > bare);
+  // Otherwise, by the kind of target.
+  ok('the owner\'s shares are a dummy\'s and everything else\'s, each with its sample', BEHIND_SHARE.dummy.swings > 0 && BEHIND_SHARE.other.swings > 0
+    && behindShareFor(eng.combat.foe('dummy', 25)) === BEHIND_SHARE.dummy.share && behindShareFor(eng.combat.foe('boss', 25)) === BEHIND_SHARE.other.share);
+  const side = (e, target, extra = {}) => e.evaluate(l, { rank: 3, target, fight: 20, ...extra }).sidePerks;
+  ok('the fight bills a dummy at the dummy\'s and a boss at the other', side(eng, eng.combat.foe('dummy', 25)).fraction === BEHIND_SHARE.dummy.share
+    && side(eng, eng.combat.foe('boss', 25)).fraction === BEHIND_SHARE.other.share);
+  ok('...a call\'s own share stands over both', side(eng, eng.combat.foe('boss', 25), { behindFraction: 0.3 }).fraction === 0.3);
+  ok('...and so does --behind-fraction', side(createEngine({ quiet: true, assume: { behindFraction: 1 } }), eng.combat.foe('dummy', 25)).fraction === 1);
+} catch (e) { crashed(e); } })();
+
 // Gash counts every status of the owner's on the target, and the 2026-10-13
 // rows counted a Stun among them; since the fight holds the owner's controls
 // on the foe (`ccOnFoe`), a tick inside one counts it. By hand: S lays G at 0
@@ -41453,6 +41540,65 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// A window of many instances of its target is many short fights, and what
+// builds up on a target - Venom Infusion's stacks, a poison's doses - builds
+// for as long as the model's one fight runs: Emsey's Crabgantua window of
+// 2026-11-28 holds 73 instances, priced as one 200 s fight. The time in play
+// on each instance says how long one fight was.
+group('verify: a window of many instances of its target is priced as one fight of the mean time in play on one');
+if (on) await (async () => { try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-instance-play-'));
+  const path = join(dir, 'v14.csv');
+  const hit = (ts, inst) => `${ts},inflict,Emsey,Dummy#${inst},Daggers_Base_Attack,20,0,,,affinity=Physical;attack=1`;
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    hit(1000, 1), hit(2000, 1), hit(11000, 1),            // 10 s on #1
+    hit(60000, 2), hit(61000, 2), hit(101000, 2), hit(105000, 2),   // 1 s, a 40 s break, then 4 s: 5 s on #2
+    '',
+  ].join('\n'));
+  const cap = await aggregate(path, { source: 'Emsey', target: 'Dummy', groupBy: 'skill' });
+  const play = new Map((cap.instancePlay ?? []).map((x) => [x.instance, x]));
+  ok('each instance\'s time in play is its own clock, a break of more than 30 s left out', play.get('Dummy#1')?.ms === 10000 && play.get('Dummy#2')?.ms === 1000 + 4000
+    && play.get('Dummy#1').hits === 3 && play.get('Dummy#2').hits === 4, JSON.stringify(cap.instancePlay));
+  rmSync(dir, { recursive: true, force: true });
+  // The verify command takes that mean for its fight, says so, and leaves a
+  // replay and a given --fight alone (bin/bench.mjs, read as written).
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('verify prices a followed window of two or more instances at their mean time in play, unless replayed or told --fight',
+    /if \(!args\.flags\.replay && args\.flags\.fight === undefined && followInstance && \(cap\.instancePlay\?\.length \?\? 0\) >= 2\)/.test(src)
+      && /fightLen = mean;/.test(src) && /fought one after another: the model is priced as one fight/.test(src));
+} catch (e) { crashed(e); } })();
+
+// A MISSING row the model leaves out on purpose - Toxic Miasmas explodes when
+// a poisoned enemy dies, a death the one-target fight never produces - was
+// as silent as a hole the model does not know of. It keeps its status and
+// says why, beside its share.
+group('verify: a MISSING row of a step the model refuses says why');
+if (on) await (async () => { try {
+  const { sayMissing } = await import('../src/verify.mjs');
+  const eng = createEngine({ quiet: true });
+  const l = emptyLoadout(eng.cat, 'Rogue', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
+  l.talents = { Rogue_Talent_LethalPoison: 1, Rogue_Talent_RegeneratingMiasmas: 1 };
+  eng.plan.pruneSelection(l);
+  const ev = eng.evaluate(l, { rank: 3, target: eng.combat.foe('none', 25), fight: 20 });
+  const u = (ev.throughput.unmodelled ?? []).find((x) => String(x.id).startsWith('Rogue_Talent_RegeneratingMiasmas'));
+  ok('premise: the model refuses Toxic Miasmas\' Area for the death it is played on', /onKill/.test(u?.why ?? ''), u?.why);
+  const rows = [
+    { id: 'Rogue_Talent_RegeneratingMiasmas', status: 'MISSING', liveHits: 181, liveShare: 0.011 },
+    { id: 'Something_Else', status: 'MISSING', liveHits: 3, liveShare: 0.001 },
+    { id: 'Rogue_Sig_Finisher', status: 'BOTH' },
+  ];
+  const said = sayMissing(rows, ev.throughput.unmodelled);
+  ok('its MISSING row carries the reason and stays MISSING', said.length === 1 && rows[0].said === u.why && rows[0].status === 'MISSING');
+  ok('...a row the model says nothing of stays silent, and a priced row is left alone', rows[1].said === undefined && rows[2].said === undefined);
+  // A status the rotation prices as a dot where its fight plays it (Chaotic
+  // Flames, on a third Plunge inside five seconds) is not one it leaves out.
+  const flames = [{ id: 'Daggers_Demondash_Skill1_Status', status: 'MISSING' }];
+  sayMissing(flames, [{ id: 'Daggers_Demondash_Skill1_Status', why: 'no line here prices it' }], new Set(['Daggers_Demondash_Skill1_Status']));
+  ok('...and nor is a row the rotation prices as a dot of its own', flames[0].said === undefined);
+} catch (e) { crashed(e); } })();
+
 // The Spark Golem's hits reach the log as the Mage's own - source the owner,
 // no skill, no hit/proj/step row of their own - and on the 2026-11-27
 // sessions two thirds of them took a spare hit row of the Mage's (by=hit) or
@@ -44002,12 +44148,15 @@ if (on) await (async () => { try {
       const weaponName = cdb.byId('item').get(sided.c.item.id)?.texts?.name;
       ok('the ledger runs on the build that holds the perk', !!b.j, b.tail);
       near('its JSON carries the perk at the amount the upgrade row gives', mix?.amount ?? NaN, amount, 1e-12);
-      ok('...billed on the engine\'s own share of swings from behind', mix?.fraction === engine.opts.assume.behindFraction && mix.fraction > 0 && mix.fraction < 1,
-        `${mix?.fraction} / ${engine.opts.assume.behindFraction}`);
+      // (A window of one swing reads no side of its own: the dummy's share.)
+      const { BEHIND_SHARE } = await import('../src/engine.mjs');
+      const fDummy = BEHIND_SHARE.dummy.share;
+      ok('...billed on the owner\'s own share of swings from behind on a dummy', mix?.fraction === fDummy && mix.fraction > 0 && mix.fraction < 1,
+        `${mix?.fraction} / ${fDummy}`);
       ok('...under the weapon\'s own name', !!weaponName && mix?.weapons.length === 1 && mix.weapons[0].name === weaponName, JSON.stringify(mix?.weapons ?? null));
       ok('the closing paragraph names it and the flag', b.text.includes('What this build holds of that kind')
         && b.text.includes(`takes +${Math.round(amount * 100)}% (the upgrade perk of ${weaponName})`)
-        && b.text.includes(`bills it on ${Math.round(engine.opts.assume.behindFraction * 100)}% of the swings`)
+        && b.text.includes(`bills it on ${Math.round(fDummy * 100)}% of the swings`)
         && b.text.includes('--behind-fraction 1 from behind, 0 from the front'),
         b.text.split('\n').filter((x) => /upgrade perk|behind-fraction/.test(x)).join(' | '));
       // The flag moves the swing by the perk and nothing else: every swing
@@ -44015,7 +44164,7 @@ if (on) await (async () => { try {
       // (other riders share the bracket), and more than the default's.
       const b1 = ledger(sided, 3, 'side', [], '--behind-fraction', '1');
       const swing = (x) => (x.j?.rows ?? []).find((r) => r.id === x.chain)?.modelMean;
-      const f0 = engine.opts.assume.behindFraction;
+      const f0 = fDummy;
       ok('--behind-fraction 1 bills it on every swing', (b1.j?.stateMixes ?? []).find((m) => m.kind === 'side')?.fraction === 1);
       ok('...and the swing is larger by the perk\'s part, no more', swing(b1) > swing(b) * (1 + 1e-9)
         && swing(b1) <= swing(b) * (1 + amount) / (1 + amount * f0) * (1 + 1e-9), `${swing(b)} -> ${swing(b1)}`);
@@ -44035,7 +44184,7 @@ if (on) await (async () => { try {
           && /--replay/.test(c.text) && /--fight <s>/.test(c.text) && /--since \/ --until/.test(c.text));
       const help = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), '--help'],
         { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 60_000 }).stdout;
-      ok('--help lists --behind-fraction, at the engine\'s default', new RegExp(`^  --behind-fraction <f>\\s+0\\.\\.1\\s+\\(default ${esc(String(f0))}\\)$`, 'm').test(help),
+      ok('--help lists --behind-fraction, at the owner\'s two defaults', new RegExp(`^  --behind-fraction <f>\\s+0\\.\\.1\\s+\\(default ${esc(String(f0))} on a dummy, ${esc(String(BEHIND_SHARE.other.share))} elsewhere\\)$`, 'm').test(help),
         help.split('\n').find((x) => /behind-fraction <f>/.test(x)) ?? 'not listed');
       ok('...and under verify, as the side a window was fought from', /--behind-fraction <0\.\.1> says which side of the target a\s+window was fought from/.test(help));
     } finally {

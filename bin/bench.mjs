@@ -43,7 +43,7 @@ import { unlinkSync, chmodSync } from 'node:fs';
 // What --zip may write over (a bundle the bench saved).
 import { readZipDirectory, zipEntryProblem, MAX_ZIP_BYTES } from '../src/submission-public.mjs';
 import { resolve as resolvePath, dirname } from 'node:path';
-import { createEngine, GOALS, FERVOR_SCOPES, TICK_SOURCES } from '../src/engine.mjs';
+import { createEngine, GOALS, FERVOR_SCOPES, TICK_SOURCES, BEHIND_SHARE } from '../src/engine.mjs';
 import { GIVE_BACK_FIGHTS } from '../src/sim.mjs';
 import { emptyLoadout, classOf } from '../src/loadout.mjs';
 import { optimize, rankSlot } from '../src/optimize.mjs';
@@ -55,10 +55,11 @@ import {
   aggregate, sessions, snapshots, streamCapture, resolveCapture, captureEra, bootFacts,
   describeMissingCapture, describeOtherCaptures, buildDiff, snapshotAt, mechanicEvidence, poolAt, openingState, stretches, parseExtra,
   freeFrame,
-  statusHits,
+  statusHits, swingStates,
 } from '../src/capture.mjs';
 import {
   compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
+  sideShare, swingFactors, sayMissing, pointsSpent,
 } from '../src/verify.mjs';
 import { readDump, toLoadout, listCharacters, fromSnapshot } from '../src/inventory.mjs';
 import { skillNameOf } from '../src/skills.mjs';
@@ -6790,6 +6791,25 @@ const commands = {
     } else if (nothingPressed) {
       policy = () => -1;
     }
+    // ONE FIGHT OF AN INSTANCE'S LENGTH, when the window held many. The
+    // model fights one target from a cold start, and what builds up on it -
+    // a stack its own hits feed, a poison's dose count - builds for as long
+    // as that fight runs. A window of many instances fought one after
+    // another is that many short fights: Emsey's 2026-11-28 Crabgantua
+    // window holds 73, and over the default 200 s Venom Infusion's stacks
+    // stood well past what any one of them reached. So such a window is
+    // priced as one fight of the mean time in play on an instance (capture
+    // aggregate, `instancePlay`); --fight still says otherwise, and a replay
+    // keeps its own length.
+    let instanceFight = null;
+    if (!args.flags.replay && args.flags.fight === undefined && followInstance && (cap.instancePlay?.length ?? 0) >= 2) {
+      const spans = cap.instancePlay.map((x) => x.ms / 1000);
+      const mean = spans.reduce((a, b) => a + b, 0) / spans.length;
+      if (mean > 0) {
+        instanceFight = { seconds: mean, instances: spans.length };
+        fightLen = mean;
+      }
+    }
     // THE CHAIN, when the window never swung it. A block of isolated presses
     // holds no base attack at all, and a model that fills the gaps with its
     // chain prices those presses inside Brutal Frenzy, Devote and whatever
@@ -6843,7 +6863,37 @@ const commands = {
     }
     // Where a combat log leaves the fight to the model: no press recorded, no gauge carried (logPlayNotes).
     const logPlay = logPlayNotes(engine, combatLog, built, { rank, poolStart, replay: !!args.flags.replay });
-    const ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, holdChain: holdChain || nothingToPlay, poolStart });
+    let ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, holdChain: holdChain || nothingToPlay, poolStart });
+    // THE SIDE THE WINDOW'S OWN SWINGS LANDED ON, where the build holds a perk
+    // that pays from behind and the window holds the swings to read it from
+    // (verify.mjs `sideShare`): the model is priced at that share, and
+    // --behind-fraction still names one outright.
+    let sideRead = null;
+    if ((ev.sidePerks?.perks?.length ?? 0) > 0 && args.flags['behind-fraction'] == null && wantArchetype && verifyTarget) {
+      try {
+        const rotS = engine.plan.resolve(built.loadout, rank);
+        const swings = new Set((rotS.filler ?? []).filter((x) => !x.prof.isCombo).map((x) => x.prof.id));
+        const hits = await swingStates(capturePath, { source: character, target: wantArchetype, windows, swings, affinities: engine.combat.hitAffinities() });
+        const { factorOf } = swingFactors(rotS, {
+          armor: verifyTarget.armor ?? 0, pen: ev.sheet.get('ArmorPenetration') ?? 0,
+          attackerLevel: built.level, formula: engine.ctx.consts.resistFormula,
+          kindOf: (ref) => engine.ctx.affix.kindOf(ref),
+        });
+        const behind = ev.sidePerks.perks.reduce((n, x) => n + (x.damage ?? 0), 0);
+        const roll = engine.cdb.byId('constant').get('WeaponAttack_RandomRange')?.v?.float ?? 0.1;
+        // The model's own bare swing from the front: the chain alone against
+        // a target with no armour, nothing pressed, no swing from behind.
+        const bare = engine.evaluate(built.loadout, { rank, mix, target: engine.combat.foe('none', built.level), fight: 10, policy: () => -1, behindFraction: 0 });
+        const link = (bare.throughput.lines ?? []).find((x) => swings.has(x.id) && x.split?.ncHits > 0);
+        const near = link ? link.split.ncDamage / link.split.ncHits : null;
+        sideRead = sideShare(hits, { factorOf, behind, roll, near });
+        if (sideRead) {
+          sideRead.was = ev.sidePerks.fraction;
+          sideRead.wasFrom = ev.sidePerks.from;
+          ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, holdChain: holdChain || nothingToPlay, poolStart, behindFraction: sideRead.share });
+        }
+      } catch { sideRead = null; }
+    }
     // Both clocks, for the RATE: the model's fight as it was played, and the
     // capture's time in play over the rows read.
     const clocks = { modelSeconds: ev.throughput.fight ?? fightLen ?? fightSetup.seconds, liveSeconds: cap.activeMs > 0 ? cap.activeMs / 1000 : null };
@@ -6925,6 +6975,33 @@ const commands = {
       } else if (rowsIn.length) {
         carriedNote = `carried in: ${rowsIn.length} line${rowsIn.length > 1 ? 's' : ''} of skills this window did not press and the build has a line for when it does. `
           + 'They are out of MISSING and out of coverage.';
+      }
+    }
+    // A MISSING ROW THE MODEL ALREADY SAYS IT LEAVES OUT. The plan names
+    // every step it refuses and why (`unmodelled`: Toxic Miasmas' Area is
+    // played from onKill, a death the one-target fight never produces). A
+    // row of that skill is still MISSING - damage with no line - but not a
+    // silent one: the ledger says the reason beside its share.
+    sayMissing(cmp.rows, ev.throughput.unmodelled, new Set((ev.rotation?.dots ?? []).map((d) => d.status)));
+    // THE POINTS A SPENDER FOUND. The probe writes a hero's Rage and Spark on
+    // its press rows, and no Combo Point, so a press says nothing of what the
+    // pool held. A status its spender lays at a chance PER POINT spent
+    // (`perPoint`: Acidic Splatter, 20% a Combo Point the Finisher consumes)
+    // says it on average: its plays over the spender's presses are the mean
+    // of min(1, chance x points), so the points are at least that over the
+    // chance - all of them once it reaches 1. Said beside what the model's
+    // spender found in its own fight.
+    let pointsRead = null;
+    {
+      const d = (ev.rotation?.dots ?? []).find((x) => x.perPoint && x.castOf && pressed.has(x.castOf));
+      const spend = d && (ev.throughput.lines ?? []).find((l) => l.id === d.castOf && l.poolSpent != null);
+      if (d && spend) {
+        const steps = await aggregate(capturePath, { source: character, event: 'step', groupBy: 'skill', windows });
+        const plays = steps.groups.find((g) => g.key === d.from)?.hits ?? 0;
+        const presses = pressAgg.groups.find((g) => g.key === d.castOf)?.hits ?? 0;
+        const cap = (ev.rotation?.active ?? []).find((a) => a.prof.id === d.castOf)?.prof.poolRider?.full ?? null;
+        const read = pointsSpent({ plays, presses, chance: d.perPoint.chance });
+        if (read) pointsRead = { ...read, spender: d.castOf, by: d.from, chance: d.perPoint.chance, name: d.perPoint.name ?? d.perPoint.atb, model: spend.poolSpent, cap };
       }
     }
 
@@ -7384,6 +7461,22 @@ const commands = {
     console.log(f.dim(`target: capture rows on ${wantInstance ?? wantArchetype ?? 'every target'}`
       + (followInstance ? `, held to the instance being fought${cap.instances.length ? ` (${cap.instances.slice(0, 4).join(', ')}${cap.instances.length > 4 ? ', ...' : ''})` : ''}` : '')
       + `; model priced against ${pricedLabel ?? '(none)'}`));
+    if (sideRead) {
+      console.log(f.dim(`side: ${Math.round(sideRead.share * 100)}% of the window's ${sideRead.n.toLocaleString()} ordinary swings landed from behind, `
+        + `read off the swing roll's two bands over what stood on each; the model is priced at that share`
+        + ` (otherwise ${Math.round(sideRead.was * 100)}%, ${sideRead.wasFrom === 'dummy' ? 'your share on a training dummy' : sideRead.wasFrom === 'other' ? 'your share off the dummy' : 'as given'}; --behind-fraction says another)`));
+    }
+    if (pointsRead) {
+      const p = pointsRead, nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+      console.log(f.dim(`${p.name}s: the probe writes none on a press. ${nameOf(p.by)} came up on ${p.plays.toLocaleString()} of the window's `
+        + `${p.presses.toLocaleString()} ${nameOf(p.spender)} presses (${Math.round(p.chance * 100)}% a point), so they spent at least `
+        + `${p.atLeast.toFixed(1)} a press on average${p.rate >= 0.999 ? ' - the most its roll can tell' : ''}; `
+        + `the model's spent ${p.model.toFixed(1)}${p.cap != null ? ` (the pool holds ${p.cap})` : ''}`));
+    }
+    if (instanceFight) {
+      console.log(f.dim(`  the window holds ${instanceFight.instances} instances of ${wantArchetype}, fought one after another: the model is priced as one fight `
+        + `of the mean time in play on one, ${instanceFight.seconds.toFixed(1)}s (--fight <s> says otherwise)`));
+    }
     if (cap.leftOut.hits > 0) {
       const lo = cap.leftOut;
       console.log(f.warn(`  left out: ${lo.hits.toLocaleString()} hit${lo.hits === 1 ? '' : 's'}, ${Math.round(lo.total).toLocaleString()} damage, that ${character} landed on `
@@ -7554,6 +7647,10 @@ f.dim('SKILL'.padEnd(38) + 'STATUS'.padEnd(9) + 'MODEL'.padStart(8) + 'LIVE'.pad
       else if (r.status === 'NOT-PRESSED' || r.status === 'CARRIED-IN') console.log(f.dim(line));
       else console.log(line);
     }
+    // ...and what the model says of a MISSING row it leaves out on purpose.
+    for (const r of cmp.rows.filter((x) => x.said)) {
+      console.log(f.dim(`  said: ${r.id}, ${pctOf(r.liveShare)} of the window's damage (${Math.round(r.liveHits)} hits) - ${r.said}`));
+    }
 
     // THE TWO HALVES OF THE DIE (--split). PER-HIT above is a mean over
     // whatever the window happened to roll; here the ordinary hits are held
@@ -7688,7 +7785,7 @@ f.dim('SKILL'.padEnd(38) + 'STATUS'.padEnd(9) + 'MODEL'.padStart(8) + 'LIVE'.pad
               + `  of presses that found it and presses that did not - ${+m.spent.toFixed(1)} of ${+m.presses.toFixed(1)} in the model's fight, and the capture's mix is its own.\n`
             : m.kind === 'side'
               ? `  A base attack landed from behind the target takes +${Math.round(m.amount * 100)}% (the upgrade perk of ${m.weapons.map((w) => w.name).join(' and of ')}), and the model\n`
-                + `  bills it on ${Math.round(m.fraction * 100)}% of the swings: a window fought from one side holds all of them or none - --behind-fraction 1 from behind, 0 from the front.\n`
+                + `  bills it on ${Math.round(m.fraction * 100)}% of the swings${sideRead ? ", the share this window's own swings read" : ''}: a window fought from one side holds all of them or none - --behind-fraction 1 from behind, 0 from the front.\n`
               : m.kind === 'counted'
                 ? `  ${m.name} is counted: each hit is priced at the count the model's fight holds when it lands, ${m.mean.toFixed(m.cap > 1 ? 1 : 2)} of its ${m.cap} stack${m.cap === 1 ? '' : 's'}\n`
                   + `  on average over that fight, from cold - a window whose hits stood at another count (several cold starts, a long press) reads the difference.\n`
@@ -8233,13 +8330,15 @@ Common flags
                           previous build measured)
   --chain-persists        let the base-attack chain hold its place through a
                           skill cast (reported from play: it does not)
-  --behind-fraction <f>   0..1   (default 0.41)
+  --behind-fraction <f>   0..1   (default ${BEHIND_SHARE.dummy.share} on a dummy, ${BEHIND_SHARE.other.share} elsewhere)
                           the share of base attacks that land from behind the
                           target. The daggers' upgrade perk pays only there
                           (+8% on its row, more with the weapon's rarity) and
-                          where you stand is not in the game data: 0.41 is
-                          what a player's sessions measured. 1 is every swing
-                          from behind, 0 none
+                          where you stand is not in the game data. The
+                          default is what the owner's own swings read on
+                          build 26954612 (${BEHIND_SHARE.dummy.swings} on a dummy, ${BEHIND_SHARE.other.swings.toLocaleString('en-US')}
+                          elsewhere), and bench verify reads a window's own
+                          off its swings. 1 is every swing from behind, 0 none
   --pickups <f>           0..1   (default 1)
                           the share of a weapon passive's ground drops you
                           walk into, for a cast armed by collecting them (the
