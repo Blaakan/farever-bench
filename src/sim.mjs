@@ -5101,6 +5101,18 @@ function runFight(spec) {
           upFoe.set(d.debuff, at + (d.debuff.duration > 0 ? d.debuff.duration : fight));
           stateDirty = true;
         }
+        // ...and a buff the applier keeps on the HERO while this status holds
+        // its cap (skills.mjs `keptAtCapOf`: Gash's +10 ArmorPenetration).
+        // It goes up on the application that fills the cap and stands until
+        // that instance runs out - its stacks never fall before it ends - so
+        // each application at the cap carries it to the new expiry.
+        if (d.atCap) {
+          const now2 = live.get(d);
+          if (now2 && now2.stacks >= (d.stacks ?? 1) && !(upSelf.get(d.atCap) >= now2.expires)) {
+            upSelf.set(d.atCap, now2.expires);
+            stateDirty = true;
+          }
+        }
       }
     };
     // A SHIELD SET ON THE HERO raises onShield on the hero's own scripts

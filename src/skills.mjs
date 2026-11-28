@@ -4903,6 +4903,42 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
       return null;
     };
+    // A BUFF ON YOU WHILE A DOT OF YOURS STANDS AT ITS CAP. Sharpen Fangs'
+    // onUpdate is the shape, read whole or not at all:
+    //
+    //   if (rank >= 3) {
+    //     var any = false;
+    //     owner.forAllInstigatedStatuses(Skill.<dot>, s -> {
+    //       if (hasStatusMaxStacked(s.owner, Skill.<dot>)) { any = true; } });
+    //     var have = owner?.getStatusCount(Skill.<buff>) > 0;
+    //     if (any) { if (!have) { owner.addStatus(Skill.<buff>); } }
+    //     else { if (have) { removeStatus(owner, Skill.<buff>); } } }
+    //
+    // - so <buff> stands on the hero exactly while some <dot> of hers holds
+    // its maxStacks: from the application that fills it to the moment that
+    // dot runs out (a status's stacks never fall on a timer, it ends whole -
+    // see `put` in sim.mjs). Gash is the dot and its buff +10 ArmorPenetration
+    // (flat points). MEASURED 2026-11-28 (Emsey, Crabgantua): the buff stood
+    // on 48.5% of her hits there, and Infernal Plunge, Gaping Wound,
+    // Shadowstep and Envenom read within 0.1-0.9% of the game's own numbers
+    // with it priced in and the rest of what stood on each hit.
+    const keptAtCapOf = (id, d, rank) => {
+      const body = liveScript(skills.get(id)?.script ?? '');
+      const upd = hookBody(body, 'onUpdate') || hookBody(body, 'onRegUpdate');
+      if (!upd) return null;
+      const D = d.status;
+      const m = new RegExp(String.raw`^if\(rank>=(\d+)\)\{var(\w+)=false;owner\.forAllInstigatedStatuses\(Skill\.${D},(\w+)->\{`
+        + String.raw`if\(hasStatusMaxStacked\(\3\.owner,Skill\.${D}\)\)\{\2=true;\}\}\);var(\w+)=owner\??\.getStatusCount\(Skill\.(\w+)\)>0;`
+        + String.raw`if\(\2\)\{if\(!\4\)\{owner\.addStatus\(Skill\.\5\);\}\}else\{if\(\4\)\{removeStatus\(owner,Skill\.\5\);\}\}\}$`)
+        .exec(upd.replace(/\s+/g, '').replace(/^if\(owner==null\)\{return;\}/, ''));
+      if (!m || rank < Number(m[1]) || !(d.stacks > 1)) return null;
+      const row = skills.get(m[5]);
+      if (!row) return null;
+      const affixes = (row.affixes ?? []).filter((a) => a.target?.attribute
+        && !(a.conds?.minRank != null && rank < a.conds.minRank) && !(a.conds?.maxRank != null && rank > a.conds.maxRank));
+      if (!affixes.length || affixes.some((a) => a.mod?.dynVal)) return null;
+      return { status: m[5], name: row.texts?.name ?? m[5], stacks: 1, affixes, to: 'Self', keptAtCapOf: D, from: id, minRank: Number(m[1]) };
+    };
     const noteDots = (id, st, extra = {}) => {
       for (const d of st.dots ?? []) {
         // A roll with no predicate in a damage hook is rolled on every damage
@@ -4933,6 +4969,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           debuff: extra.source === 'talent'
             ? (st.onTarget ?? []).find((x) => x.status === d.status) ?? null
             : companionDebuffOf(d, st),
+          // A buff on the hero while this dot holds its cap (`keptAtCapOf`).
+          atCap: keptAtCapOf(id, d, rank),
         });
       }
     };

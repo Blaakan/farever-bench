@@ -333,6 +333,16 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **Gash's bonus stands on the Rogue while a Gash of hers holds its cap.**
+  From rank 3 Sharpen Fangs' onUpdate keeps Gash (the buff: +10
+  ArmorPenetration) on its owner while any Gash she laid is max-stacked,
+  and takes it off when none is. The bench now reads that shape, whole or
+  not at all. The fight puts the buff up on the application that fills the
+  cap, and keeps it until that Gash runs out. A status's stacks never fall
+  before it ends. On Emsey's Crabgantua rows the buff stood on 48.5% of her
+  hits. With it, her direct hits gain 1-3%: Infernal Plunge goes from
+  -6.8% to -4.7%, base attacks from -10.8% to -8.3%, and Shadow Blades
+  from -4.6% to -2.2%.
 - **Knives Tempest deals its damage again, and lays its Shred.** Build
   26790459 moved its damage into an Area step that its script plays.
   Its Trigger, a Visuals step `on: CastEnd`, starts, and onStep plays the

@@ -9836,6 +9836,64 @@ if (on) await (async () => { try {
   ok('a cast lands one Area hit on one target', x?.casts > 1 && Math.abs(x.hits - x.casts) < 1e-9 && x.total.damage > 0, JSON.stringify(x && { casts: x.casts, hits: x.hits }));
 } catch (e) { crashed(e); } })();
 
+// Sharpen Fangs keeps Gash's bonus - +10 ArmorPenetration - on its owner
+// while a Gash of hers holds its cap (its onUpdate, from rank 3). On Emsey's
+// Crabgantua rows of 2026-11-28 it stood on 48.5% of her hits, and the model
+// had no reading of it.
+group('Sharpen Fangs keeps Gash\'s bonus on you while a Gash of yours holds its cap');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const GASH = 'Daggers_DuplicatePoison_PassiveStatus', BONUS = 'Daggers_DuplicatePoison_Passive_Bonus';
+  ok('premise: the passive\'s onUpdate adds the bonus while some Gash it laid is max-stacked and takes it off otherwise',
+    /forAllInstigatedStatuses\(Skill\.Daggers_DuplicatePoison_PassiveStatus[\s\S]*hasStatusMaxStacked[\s\S]*owner\.addStatus\(Skill\.Daggers_DuplicatePoison_Passive_Bonus\)[\s\S]*removeStatus\(owner, Skill\.Daggers_DuplicatePoison_Passive_Bonus\)/
+      .test(row('Daggers_DuplicatePoison_Passive').script));
+  const l = emptyLoadout(eng.cat, 'Rogue', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Epic', stars: 3, level: 25 };
+  eng.plan.pruneSelection(l);
+  const at = (rank) => eng.plan.resolve(l, rank).dots.find((d) => d.status === GASH);
+  const g3 = at(3);
+  const pen = g3?.atCap?.affixes?.find((a) => a.target.attribute === 'ArmorPenetration');
+  ok('at rank 3 the Gash the fight lays carries the bonus for its cap, with its row\'s own ArmorPenetration',
+    g3?.atCap?.status === BONUS && g3.stacks > 1 && pen?.val === row(BONUS).affixes.find((a) => a.target.attribute === 'ArmorPenetration').val && pen.val > 0,
+    JSON.stringify(g3?.atCap && { s: g3.atCap.status, pen: pen?.val, cap: g3.stacks }));
+  ok('...and below rank 3 it carries none', !at(2)?.atCap, JSON.stringify(at(2)?.atCap ?? null));
+  // By hand: S lays G (cap 2, six seconds) on each press; the fight presses S
+  // twice and then Q only. The bonus is up from the press that fills the cap
+  // until that Gash runs out, and never on a cap that is not reached.
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const B = { status: 'B', name: 'B', stacks: 1, affixes: [], to: 'Self' };
+  const run = (cap) => {
+    const seen = [];
+    let presses = 0;
+    simulate({
+      rotation: {
+        active: [{ prof: P('S', 1), source: 't', applies: { self: [], target: [] } }, { prof: P('Q', 1), source: 't', applies: { self: [], target: [] } }],
+        filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+        dots: [{ status: 'G', name: 'G', from: 'S', fromName: 'S', to: 'Target', on: 'cast', chance: 1, duration: 6, tick: 2, stacks: cap,
+          scaleByStacks: false, types: ['Bleed'], prof: { id: 'G', effects: [] }, atCap: B }],
+      },
+      // (A dot that deals nothing is not in the fight at all.)
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 1, heal: 0 }), fight: 14,
+      policy: ({ ready, actives, t, buffs }) => {
+        const s = ready.find((i) => actives[i].prof.id === 'S');
+        if (presses < 2 && s != null) { presses++; return s; }
+        const q = ready.find((i) => actives[i].prof.id === 'Q');
+        if (q != null) seen.push([t, buffs.has(B)]);
+        return q ?? -1;
+      },
+    });
+    return seen;
+  };
+  const capped = run(2), uncapped = run(3);
+  const end = 1 + 6;   // the second press is at 1 s at the latest, its Gash lasts six
+  ok('with the cap filled the bonus is down before the press that fills it, up at every press after it until that Gash runs out, and down after that',
+    capped.length > 6 && capped.every(([t, up]) => (t < 1 ? !up : t < end - 0.6 ? up : t > end + 0.6 ? !up : true))
+      && capped.some(([t]) => t > end + 0.6),
+    JSON.stringify(capped.map(([t, up]) => `${t.toFixed(1)}${up ? '+' : '-'}`)));
+  ok('...and with a cap never reached it is never up', uncapped.length > 6 && uncapped.every(([, up]) => !up), JSON.stringify(uncapped.map(([, up]) => up)));
+} catch (e) { crashed(e); } })();
+
 // Gash counts every status of the owner's on the target, and the 2026-10-13
 // rows counted a Stun among them; since the fight holds the owner's controls
 // on the foe (`ccOnFoe`), a tick inside one counts it. By hand: S lays G at 0
