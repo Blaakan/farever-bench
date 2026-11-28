@@ -239,6 +239,17 @@ and judged by `bench update`.
   that instant. After each cast the golem waits 0.093 s before the next,
   the pause Emsay's 2026-11-27 rows show after every bolt and beam; no
   field authors it.
+- **The Priest's Ascendancy tree is priced** (build 26954612). Ascendancy
+  is entered on every second Judgment that releases three prayers, and on
+  each Crusader with Ascendant Crusader. Awaken Mind, Unstoppable Zealot,
+  Transcendance, Nova of Absolution, Luminous Path, Undying Will and Divine
+  Aura ride it. Sunlight is spent by the finisher that plays it again, and
+  Solar Devotion keeps it. Every node of both Priest trees is priced, or
+  says what the fight lacks to play it.
+- **The Rogue's Shadow Blades tree is priced** (build 26954612). The fight
+  keeps a bank of blades: one for each movement press and Finisher, the
+  newest five thrown by the chain's finisher. Every node of the tree is
+  priced on those blades, or named where it depends on where you stand.
 - **An affix row from bench-probe v14 is read.** Build 26954612 names no
   enum constructor, so v13 wrote `?` for every affix row's target and
   source, and `bench verify` had no sheet to check. v14 writes the
@@ -309,6 +320,12 @@ and judged by `bench update`.
   its affix rows name no target. Its hits read 13 to 29% low on most lines
   of Emsai's and Emsay's windows, crits lower still. A v14 capture is what
   says which attributes the model's sheet lacks.
+- **Assumed on the new trees, not measured.** Fulminating Mark's free
+  conduit volley rests on two functions this client ships only as stubs.
+  Spark-Link Resonance's Static Nova assumes the golem closes to its 6 m.
+  Divine Aura's aura is laid only when Ascendancy is added while it stands.
+  Luminescent Cleave is named, not priced. Thousand Blades' free Knives
+  Tempest pays its Combo Point and spends no charge. Each line says so.
 - **The golem's Spark Bolt lands 12 to 43% more often in a replay than in
   the game**, after its pause. The rule behind the rest was not found.
 - **Enraged stands less of a replayed fight than of the window's hits**:
