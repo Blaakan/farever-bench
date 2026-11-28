@@ -2886,20 +2886,38 @@ function runFight(spec) {
           + `${L.casts} casts of ${g.attack.castTime}s`
           + (g.feed ? `, less ${g.feed.per}s a stack of ${nm(g.feed.status)} standing at the use (a combo finisher adds one, up to ${g.feed.cap}, for ${g.feed.duration}s)` : ''));
         if (g.castAdd) parts.push(`+${+(g.castAdd.amount * 100).toFixed(2)}% on each from ${nm(g.castAdd.from)}`);
-        if (g.charge) parts.push(`${golSt.chargedCasts} charged by ${nm(g.charge.from)} (every ${g.charge.every} of your attacks: +${+(g.charge.add * 100).toFixed(2)}%`
-          + (golemProfs.explosion ? ` and its ${g.charge.step} in a context of its own` : '') + ')');
+        // (The charge counts the HERO's attacks, so this line's hit rate
+        // follows the fight's swings: more swings than the game, more
+        // charged bolts and explosions.)
+        if (g.charge) parts.push(`${golSt.chargedCasts} charged by ${nm(g.charge.from)} (every ${g.charge.every} of your ${g.charge.on === 'combo' ? 'combo finishers' : 'attacks'}: +${+(g.charge.add * 100).toFixed(2)}%`
+          + (golemProfs.explosion ? ` and its ${g.charge.step} in a context of its own` : '')
+          + `; it counts every ${g.charge.on === 'combo' ? 'finisher' : 'swing'} of yours, so a fight that ${g.charge.on === 'combo' ? 'finishes' : 'swings'} more than the game charges${golemProfs.explosion ? ' and explodes' : ''} more)`);
         if (g.overload) parts.push(`${golSt.overloadedCasts} under ${nm(g.overload.from)} (every ${g.overload.every} finishers, ${g.overload.duration}s: the overloaded step`
           + (g.overload.chain ? `; its ${g.overload.chain} goes only to OTHER enemies in range, and this fight has one` : '') + ')');
         if (g.cadence) parts.push(`${golSt.cadenceGiven} x ${g.cadence.seconds}s off your weapon skills from ${nm(g.cadence.from)} (every ${g.cadence.every} of these casts)`);
         if (g.debuffs.length) parts.push(`each hit puts ${g.debuffs.map((d) => nm(d.d.status)).join(', ')} on the target`);
-        if (g.burn) parts.push(`${golSt.marksSpent} ${nm(g.burn.mark)} spent by the golem's hits for ${nm(g.burn.dot.status)}`);
-        if (g.conduitBurst) parts.push(`${golSt.bursts} free conduit volleys from ${nm(g.conduitBurst.from)}`);
+        if (g.burn) parts.push(`${golSt.marksSpent} ${nm(g.burn.mark)} spent by the golem's hits for ${nm(g.burn.dot.status)} (laid by each hit of a weapon skill of yours, a sub-skill's whole play included)`);
+        // (Fulminating Mark's volley rests on two server-side bodies: see
+        // skills.mjs `sparkGolemOf` (g) and the audit.)
+        if (g.conduitBurst) parts.push(`${golSt.bursts} free conduit volleys from ${nm(g.conduitBurst.from)} (every ${g.conduitBurst.every} ${nm(g.conduitBurst.mark)} spent: `
+          + `each slotted conduit once at +${+(g.conduitBurst.add * 100).toFixed(2)}% in its own dmgMult, paying what a conduit trigger pays on onConduitTriggers - Conduit Residues' Spark, a cooldown handed back; `
+          + 'ASSUMED: this client ships neither the consume that raises its onStatusConsumed nor the volley (GameObject.consumeStatus and MageComponent.triggerConduits are server-side), taken as builds 24452851 and 25632706 ship them)');
         if (g.heal) parts.push(`${+(g.heal.share * 100).toFixed(2)}% of the golem's damage healed back (${nm(g.heal.from)})`);
       } else {
+        const c = g.casts.find((x) => x.id === L.key);
         parts.push(`your ${g.name}'s ${L.name} (${nm(L.from)}), cast the moment its cooldown is up and the golem's cast in hand ends: ${L.casts} casts`
           + (g.castAdd ? `, +${+(g.castAdd.amount * 100).toFixed(2)}% from ${nm(g.castAdd.from)}` : ''));
+        if (c?.nearer) {
+          parts.push(`its AI casts it from within ${c.range} m (aiProps.castMaxRange; the ${g.attack.name}'s is ${g.attack.range}), so the ${c.cooldown}s cadence ASSUMES the golem closes to ${c.range} m of the target, which its AI decides on the server`);
+        }
       }
-      parts.push('priced on your sheet as a summon\'s hit, which none of your onInflictDamageEval riders reach; the pause the golem\'s AI takes between casts is the server\'s and not read, so the cadence is the authored clock');
+      parts.push('priced on your sheet as a summon\'s hit, which none of your onInflictDamageEval riders reach');
+      // The pause between its casts: Foe.getSkillRecoveryTime@20089 is read
+      // (skills.mjs `sparkGolemOf`, `recovery`); what the rows show beyond
+      // it is not.
+      parts.push(g.recovery?.authored?.length
+        ? `a recovery time is authored on ${g.recovery.authored.join(', ')} (Foe.getSkillRecoveryTime@20089) and the fight does not play it, so the cadence is the authored clock`
+        : 'no recovery time applies between its casts (Foe.getSkillRecoveryTime@20089: none authored on its skills or its unit, and 0 for a hero\'s summon), so the cadence is the authored clock; the 80-100 ms a cast the 2026-11-27 rows show beyond it is not read');
       return parts.join('; ');
     };
     const advanceSummons = (until) => {
@@ -3759,6 +3777,11 @@ function runFight(spec) {
     let conduitEvents = 0;
     // `add`: a dmgMult the trigger hands every conduit it fires (Fulminating
     // Mark's `triggerConduits(..., function(ctx) { ctx.dmgMult += x; })`).
+    // Such a volley pays (below) what any trigger pays: on build 26954612
+    // MageComponent.triggerConduits@21171 is a stub (ops 4-6 throw), and the
+    // body it was split from on build 25632706 (triggerAllConduits@30760 ops
+    // 55-131) raised onConduitTriggers once after the conduits - taken as
+    // such for this build, an assumption the audit names.
     const fireConduits = (at, add = 0) => {
       conduitEvents++;
       for (const g of conduitTriggers) {
@@ -4566,6 +4589,14 @@ function runFight(spec) {
         if (out.damage > 0) landed((out.hits ?? 1) * share);
         mcFeed(out, share, at, g.prof.id);
         g.damage += out.damage * share;
+        // A weapon sub-skill's damage marks the target for the golem as a
+        // press's does (Magic Burn Mark's `dmg.isWeaponSkill`: type 7 or 8,
+        // BaseSkill.isWeaponSkill@12085 ops 0-14):
+        // a whole play only - a mark is up or it is not.
+        if (golemBurnDot && share >= 1 && weaponSkillIds.has(g.prof.id) && out.damage > 0) {
+          const hitAt = (g.prof.hitTimes ?? []).length ? g.prof.hitTimes.map((h) => h.at) : [g.prof.execOffset ?? 0];
+          for (const x of hitAt) if (at + x <= fight) golemOwnerEvent({ t: at + x, kind: 'mark' });
+        }
         // (One first hit for each play of `share`: each orb a recast throws
         // is a context of its own - measured, see THE GAUGE.)
         if (surge && g.on === 'parent' && isWeaponSkill(g.prof) && (out.hits ?? 0) > 0) surgeGain(at, share);
@@ -5977,7 +6008,7 @@ function runFight(spec) {
       // ...and the Spark Golem's, one line a skill it casts, each with what
       // its timeline played (`golemWhy`). Its heal rides its attack's line.
       ...(golSt ? [...golSt.lines.values()].map((L, i) => ({
-        from: L.from, unit: golem.unit, prof: L.prof, hits: L.hits, damage: L.damage, critRoll: null,
+        from: L.from, unit: golem.unit, prof: L.prof, name: L.name, hits: L.hits, damage: L.damage, critRoll: null,
         trigger: null, fires: L.casts, life: fight, split: L.split, golem: true,
         heal: i === 0 ? golSt.heal : 0,
         why: golemWhy(L, i === 0),
@@ -6268,9 +6299,16 @@ function runFight(spec) {
         trigger: p2.trigger ?? null, life: p2.life, critRoll: p2.critRoll ?? null,
       };
       e.hits += p2.hits; e.damage += p2.damage; e.fires += p2.fires ?? 0; e.heal += p2.heal ?? 0;
-      // A golem line carries its own sentence and its own crit halves (the
-      // last fight's, which `splitOf` holds to the line).
-      if (p2.golem) { e.golem = true; e.why = p2.why; e.split = p2.split; }
+      // A golem line carries its own name and sentence, and its crit halves
+      // summed over the timelines like its damage (`splitOf` holds their
+      // mean to the line's; one timeline that books none withholds them).
+      if (p2.golem) {
+        e.golem = true; e.why = p2.why; e.name = p2.name;
+        if (!p2.split) { if (p2.damage > 0) e.splitLost = true; } else if (!e.splitLost) {
+          const s = (e.splitSum ??= { ncDamage: 0, ncHits: 0, cDamage: 0, cHits: 0 });
+          for (const k of Object.keys(s)) s[k] += p2.split[k] ?? 0;
+        }
+      }
       acc.pet.set(p2.from, e);
     }
     if (last.stackMult) {
@@ -6861,13 +6899,14 @@ function runFight(spec) {
       // The Spark Golem's (`golemWhy`): logged under the owner on build
       // 26954612 with no skill on the row, and named by capture.mjs from the
       // statuses its owner's proxy hooks lay on the hit's own instant.
+      const split = e.splitSum && !e.splitLost ? Object.fromEntries(Object.entries(e.splitSum).map(([k, v]) => [k, v / rolls])) : null;
       lines.push({
-        id: `${from}#pets`, name: `${e.prof?.name ?? e.unit} (summon)`, kind: 'summon', source: from,
+        id: `${from}#pets`, name: `${e.name ?? e.prof?.name ?? e.unit} (summon)`, kind: 'summon', source: from,
         perCast: { damage: hits > 0 ? (e.damage / rolls) / hits : 0, heal: 0, shield: 0 },
         total: { damage: e.damage / rolls, heal: e.heal / rolls, shield: 0 },
         hits, interval: hits > 0 ? elapsed / hits : Infinity, share: 0,
         postHoc: true, petSource: true, petSkill: e.prof?.id ?? null, affinity: affinitiesOf(e.prof),
-        ...splitOf({ split: e.split }, e.damage / rolls, fightsRolled),
+        ...splitOf({ split }, e.damage / rolls, fightsRolled),
         why: e.why,
       });
       continue;

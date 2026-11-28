@@ -3329,18 +3329,27 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (gate && !held.has(gate)) continue;
       const prof = combat.profile(sid, 1);
       if (!prof) continue;
+      // `range`: how near its AI casts it from (aiProps.castMaxRange). Whether
+      // the golem walks in that near is its AI's, on the server.
       const entry = {
         id: sid, name: s.texts?.name ?? nameOf(skills.get(gate)?.texts?.refs?.ref ?? sid), prof,
         cooldown: Number(s.cooldown) > 0 ? Number(s.cooldown) : 0, castTime: castTimeOf(sid), from: gate ?? root,
+        range: Number(s.aiProps?.castMaxRange) > 0 ? Number(s.aiProps.castMaxRange) : null,
       };
       if (!entry.cooldown && !attack) attack = entry;
       else if (entry.cooldown) casts.push(entry);
-      if (gate) {
-        said(gate, 'priced', `your ${unitRow.texts?.name ?? unit} casts a ${entry.name} every ${entry.cooldown}s `
-          + `(${scalingText(prof)} over ${entry.castTime}s)`);
-      }
     }
     if (!attack) return null;
+    // A cast its AI takes only from nearer than its attack's range (Static
+    // Nova's 6 against the Spark Bolt's 20) is priced on its cooldown all the
+    // same: that the golem closes in is the assumption, said on the node.
+    for (const c of casts) {
+      c.nearer = c.range != null && attack.range != null && c.range < attack.range;
+      if (c.from === root) continue;
+      said(c.from, 'priced', `your ${unitRow.texts?.name ?? unit} casts a ${c.name} every ${c.cooldown}s `
+        + `(${scalingText(c.prof)} over ${c.castTime}s)`
+        + (c.nearer ? `, assumed within ${c.range} m of its target (its castMaxRange; the ${attack.name}'s is ${attack.range}): its AI moves it, on the server` : ''));
+    }
     // The attack's steps a STATUS on the golem picks between
     // (`cond.status.{status, have}`): the Bolt and its Overload twin.
     const condOf = (sid, stepId) => (skills.get(sid)?.steps ?? []).find((st) => st.id === stepId)?.cond?.status ?? null;
@@ -3356,10 +3365,29 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const st = (prof.scripted ?? []).find((x) => x.stepId === stepId);
       return st?.effects?.length ? { ...prof, id: prof.id, effects: st.effects, scripted: [] } : null;
     };
+    // THE PAUSE BETWEEN ITS CASTS, as the client reads it:
+    // Foe.getSkillRecoveryTime@20089 takes the skill's aiProps.recoveryTime
+    // (ops 0-15), else the unit's props.foe.skillRecupTime (ops 16-34), else 0
+    // for a summon whose owner's standaloneSummons() is false (ops 35-44:
+    // GameObject.standaloneSummons@12723 is false, and only an Element
+    // overrides it) - a hero's golem - before Skill_RecoveryTime. `authored`
+    // names the fields a patch writes, which the fight does not play.
+    const recupOf = (u, seen = new Set()) => {
+      if (!u || seen.has(u.id)) return null;
+      seen.add(u.id);
+      const v = u.props?.foe?.skillRecupTime;
+      return typeof v === 'number' ? v : recupOf(cdb.byId('unit').get(u.inherit?.[0]?.ref), seen);
+    };
+    const recovery = {
+      authored: [
+        ...[attack, ...casts].filter((c) => typeof skills.get(c.id)?.aiProps?.recoveryTime === 'number').map((c) => c.name),
+        ...(recupOf(unitRow) != null ? [`the ${unitRow.texts?.name ?? unit}`] : []),
+      ],
+    };
     const golem = {
       from: root, unit, name: unitRow.texts?.name ?? unit, heldBack: rootInfo.heldBack,
       attack, casts, castAdd: null, feed: null, charge: null, overload: null, cadence: null,
-      debuffs: [], burn: null, heal: null, conduitBurst: null, nodes,
+      debuffs: [], burn: null, heal: null, conduitBurst: null, nodes, recovery,
     };
     const atkBody = liveScript(skills.get(attack.id)?.script ?? '');
     for (const tid of held) {
@@ -3506,7 +3534,19 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
     }
     // (g) Fulminating Mark, read once the mark it counts is known: N marks
-    // spent, then every conduit fires free with a dmgMult.
+    // spent, then every conduit fires free with a dmgMult. Its script is
+    // read; the two bodies it rests on are server-side on build 26954612,
+    // and the fight takes them as older builds ship them (the audit):
+    // SkillScript.consumeStatus@38972 hands off to GameObject.consumeStatus
+    // @12662, a stub here (ops 4-6 throw), whose body on build 24452851
+    // (@4564 ops 22-72) raised onStatusConsumed on every skill and status of
+    // the consumer - your hero, for a talent's script (getSource@38909 ops
+    // 24-33); and MageComponent.triggerConduits@21171, a stub here, is the
+    // part of triggerAllConduits that on build 25632706 (@30760 ops 55-131)
+    // played each conduit's onStartConduit and then raised onConduitTriggers
+    // once on every skill and status script of the hero. getAllConduits(true)
+    // is read: every slotted conduit, its trigger test skipped (@21169 ops
+    // 8-17, fn@21167 ops 1-2).
     for (const tid of held) {
       if (nodes.has(tid)) continue;
       const consumed = hookBody(liveScript(skills.get(tid)?.script ?? ''), 'onStatusConsumed');
@@ -3517,7 +3557,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const fire = /triggerConduits\s*\(\s*ownerHero\.mage\.getAllConduits\s*\(\s*true\s*\)\s*,\s*0\s*,\s*function\s*\(\s*(\w+)\s*\)\s*\{\s*\1\.dmgMult\s*\+=\s*vars\.(\w+)\s*;\s*\}\s*\)/.exec(consumed);
       if (fm && cm && fire && vars[cm[3]] > 0 && typeof vars[fire[2]] === 'number' && golem.burn?.mark === fm[1]) {
         golem.conduitBurst = { mark: fm[1], every: vars[cm[3]], add: vars[fire[2]], from: tid };
-        said(tid, 'priced', `every ${vars[cm[3]]} ${nameOf(fm[1])} spent, every conduit you slot fires free at +${+(vars[fire[2]] * 100).toFixed(2)}% damage`);
+        said(tid, 'priced', `every ${vars[cm[3]]} ${nameOf(fm[1])} spent, every conduit you slot fires free at +${+(vars[fire[2]] * 100).toFixed(2)}% damage`
+          + ' - assumed: the consume that raises it and the volley are server-side, taken as older builds ship them');
       } else if (fm) {
         said(tid, 'named', null, golem.burn?.mark === fm[1]
           ? `counts ${nameOf(fm[1])} spent and pays in a shape this reader does not take`

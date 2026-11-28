@@ -44930,6 +44930,33 @@ if (on) await (async () => { try {
   ok('the attack\'s line says what its timeline played and what it does not read',
     /casts of 1\.5s/.test(bolt?.why ?? '') && /charged by/.test(bolt.why) && /under Overload/.test(bolt.why) && /not read/.test(bolt.why),
     bolt?.why);
+  // What each line rests on is said on it.
+  ok('...that its charges follow your swings, and that the pause is Foe.getSkillRecoveryTime\'s read answer: none authored, none applied',
+    /counts every swing of yours/.test(bolt?.why ?? '') && /no recovery time applies/.test(bolt.why) && /getSkillRecoveryTime@20089/.test(bolt.why)
+      && g.recovery?.authored?.length === 0,
+    bolt?.why);
+  ok('the golem\'s lines carry the names the reader resolved, not the rows\' ids',
+    bolt?.name === `${g.attack.name} (summon)` && ray?.name === `${g.casts[0].name} (summon)` && !/Mage_SparkGolem_/.test(ray.name),
+    `${bolt?.name} / ${ray?.name}`);
+  ok('...and crit halves that add up to their damage over the timelines',
+    [bolt, ray].every((l) => l?.split && Math.abs(l.split.ncDamage + l.split.cDamage - l.total.damage) <= 1e-6 * l.total.damage && l.split.cHits > 0),
+    JSON.stringify([bolt?.split, ray?.split]));
+  const NOVA = 'Mage_SparkGolem_StaticNova';
+  const novaRange = row(NOVA).aiProps.castMaxRange;
+  const gNova = eng.plan.sparkGolemOf({ talents: { ...held, Mage_Talent_SparkLinkResonance: 1 }, gear: {} });
+  const nova = line(fightOf({ ...held, Mage_Talent_SparkLinkResonance: 1 }), 'Mage_Talent_SparkLinkResonance#pets');
+  ok('Static Nova is cast from nearer than the bolt, and its node and line say its cadence assumes the golem closes in',
+    novaRange < row(g.attack.id).aiProps.castMaxRange && gNova.casts.find((c) => c.id === NOVA)?.nearer === true
+      && new RegExp(`assumed within ${novaRange} m`).test(eng.plan.golemNodeOf('Mage_Talent_SparkLinkResonance', 1)?.label ?? '')
+      && new RegExp(`ASSUMES the golem closes to ${novaRange} m`).test(nova?.why ?? '') && nova.total.damage > 0,
+    `${eng.plan.golemNodeOf('Mage_Talent_SparkLinkResonance', 1)?.label} | ${nova?.why}`);
+  const fulm = line(fightOf({ ...held, Mage_Talent_FulminatingMark: 1 }), `${ROOT}#pets`);
+  const fulmAudit = [...(eng.combat.audit ?? []), ...(eng.audit ?? [])].find((a) => /^Fulminating Mark fires every slotted conduit/.test(a.what));
+  ok('Fulminating Mark\'s node, the bolt line and the audit say its volley rests on two server-side bodies',
+    /assumed: the consume that raises it and the volley are server-side/.test(eng.plan.golemNodeOf('Mage_Talent_FulminatingMark', 1)?.label ?? '')
+      && /free conduit volleys/.test(fulm?.why ?? '') && /ASSUMED: this client ships neither/.test(fulm.why)
+      && /GameObject\.consumeStatus@12662/.test(fulmAudit?.why ?? '') && /triggerConduits@21171/.test(fulmAudit.why) && /TO SETTLE/.test(fulmAudit.why),
+    `${fulm?.why} | ${fulmAudit?.what}`);
 } catch (e) { crashed(e); } })();
 
 // --- which swings a guard names ----------------------------------------------
