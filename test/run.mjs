@@ -6165,6 +6165,74 @@ if (on) await (async () => { try {
     [...mixedOn].every((a) => curves.get(a) > 0), [...mixedOn].filter((a) => !(curves.get(a) > 0)).join(', '));
 } catch (e) { crashed(e); } })();
 
+// --- an arsenal weapon's skills read their own weapon's WeaponPower -------------
+// The item a WeaponPower entry is priced off is the skill's own: getStepEffectVal
+// hands getStepEffectScaling the skill's getSourceItem, its originItem, which
+// Weapon.applySkills sets to the weapon that grants it and a status copies from
+// the skill that laid it; the flat is that item's aptitudes' budget, and the
+// attribute half the mean of THEIR primaries. The fight priced every cast off
+// the main hand's. Stalagmite Ripper (Assassin and Wizard) behind Winterwaker
+// (Wizard) is the case: Snow Dance read Intellect alone where the game reads the
+// mean of Dexterity and Intellect - 676.2 a critical hit against 547.9 logged on
+// Emsay's 2026-11-28 session, 547.9 priced off its own weapon.
+group('an arsenal weapon\'s skills read their own weapon\'s WeaponPower: its flat and its aptitudes\' attributes');
+if (on) await (async () => { try {
+  const { readHlb, disasm } = await import('../src/lib/hl.mjs');
+  const { findBoot } = await import('../src/lib/game.mjs');
+  const code = readHlb(findBoot([]));
+  const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
+  // The slot getSourceItem sits at on BaseSkill, by name: a patch that moves it
+  // moves the number the listing calls.
+  let sourceSlot = null;
+  for (let t = code.types.find((x) => x.name === 'st.skill.BaseSkill'); t && sourceSlot == null; t = t.super != null ? code.types[t.super] : null) {
+    sourceSlot = (t.protos ?? []).find((p) => p.name === 'getSourceItem')?.pindex ?? null;
+  }
+  ok('the effect\'s value is priced off the skill\'s source item',
+    sourceSlot != null && new RegExp(`\\.proto${sourceSlot}\\(\\)`).test(listing('$HSkill.getStepEffectVal'))
+      && /\$HSkill\.getStepEffectScaling@/.test(listing('$HSkill.getStepEffectVal')), String(sourceSlot));
+  ok('...which is the skill\'s originItem', /this\.originItem/.test(listing('st.skill.BaseSkill.getSourceItem')));
+  ok('...set to the weapon that grants it', /set_originItem@/.test(listing('st.item.Weapon.applySkills')));
+  ok('...and copied by a status from the skill that laid it',
+    /\.originItem/.test(listing('st.skill.$Status.__constructor__')) && /set_originItem@/.test(listing('st.skill.$Status.__constructor__')));
+  ok('...and the attribute half is the mean over THAT item\'s aptitudes',
+    /\.aptitudes/.test(listing('$HSkill.convertWeaponPowerScaling')) && /\.aptitudes/.test(listing('$HSkill.getStepEffectItemScaling')));
+
+  const eng = createEngine({ quiet: true });
+  const items = eng.cat.itemById;
+  const primaries = (id) => items.get(id).aptitudes.map((a) => eng.combat.primaryAtbFor({ aptitude: a })).filter(Boolean);
+  ok('premise: Stalagmite Ripper names two aptitudes and Winterwaker one, with other primaries',
+    primaries('Crescent_Dance').length === 2 && primaries('Staff_Magefrost').length === 1
+      && primaries('Crescent_Dance').some((a) => !primaries('Staff_Magefrost').includes(a)),
+    `${primaries('Crescent_Dance')} / ${primaries('Staff_Magefrost')}`);
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Staff_Magefrost', rarity: 'Rare', stars: 0, level: 35 };
+  l.gear.Slot_Weapon2 = { item: 'Crescent_Dance', rarity: 'Rare', stars: 0, level: 35 };
+  l.skills = { Slot_Weapon2: ['Crescent_Dance_Skill1', 'Crescent_Dance_Skill2'] };
+  const ev = eng.evaluate(l, { rank: 3, fight: 60 });
+  const cls = eng.cat.classes.find((c) => c.unit === 'Mage');
+  const own = ev.itemPower?.get('Crescent_Dance_Skill1');
+  ok('the arsenal\'s press reads the arsenal weapon', own?.item === 'Crescent_Dance' && own.attrs.join() === primaries('Crescent_Dance').join(), JSON.stringify(own));
+  near('...its flat, the weapon\'s own', own.flat, eng.combat.weaponPowerFor(eng.cat, l, cls, 'Slot_Weapon2'), 1e-9);
+  ok('...and so do its other press, the links of its chain and the status its catch lays',
+    ['Crescent_Dance_Skill2', 'Crescent_Dance_Skill1_Recast_1', 'Crescent_Dance_Skill1_Recast_2', 'Crescent_Dance_Skill2_Buff#Projectiles']
+      .every((id) => ev.itemPower.get(id) === own), [...ev.itemPower.keys()].join(', '));
+  ok('...where the main hand\'s own casts keep the sheet\'s', !ev.itemPower.has('Staff_Magefrost_Skill1') && !ev.itemPower.has('Staff_Base_Attack'));
+
+  // The price, by hand: R x (flat + keep x the mean of the item's primaries),
+  // on a sheet with no crit, no mastery, against no armour.
+  const p = eng.combat.profile('Crescent_Dance_Skill1', 3);
+  const R = p.effects.find((e) => e.kind === 'Damage').scaling.find((s) => s.atb === 'WeaponPower').ratio;
+  const sheet = new Map([['WeaponPower', ev.weaponPower], ['Intellect', 250], ['Dexterity', 90], ['CritChance', 0], ['CritDamage', 150]]);
+  const dummy = { name: 'dummy', level: 35, armor: 0, magicArmor: 0 };
+  const opts = (ip) => ({ assume: { fervorScope: 'skills', mastery: true }, targets: 1, swingAttrs: primaries('Staff_Magefrost'), ...(ip ? { itemPower: ip } : {}) });
+  const keep = eng.combat.scaling.weaponPowerKeep;
+  const read = eng.combat.castOutput(p, sheet, dummy, opts(new Map([[p.id, { flat: 40, attrs: ['Dexterity', 'Intellect'] }]]))).damage;
+  const main = eng.combat.castOutput(p, sheet, dummy, opts(null)).damage;
+  near('priced off its own weapon: R x (its flat + keep x the mean of Dexterity and Intellect)', read / main,
+    (40 + keep * (90 + 250) / 2) / (ev.weaponPower + keep * 250), 1e-9);
+  ok('...not off the main hand\'s Intellect alone', Math.abs(read - main) > 1e-6);
+} catch (e) { crashed(e); } })();
+
 // --- the base-attack rule, held to a block that was in two states ------------------
 // The audit entry printed the staff as agreement on a block mean: "28.8
 // against 27.5-28.9 over 42", "each in the buff state the block was in". The
@@ -49371,6 +49439,237 @@ if (on) await (async () => { try {
   ok('...and the cooldown restarts at the second, so the first presses do not outnumber the plain ones',
     casts(twice, 'Spin') <= casts(plain, 'Spin') && casts(twice, 'Spin') >= casts(plain, 'Spin') - 2,
     `${casts(plain, 'Spin')} -> ${casts(twice, 'Spin')}`);
+} catch (e) { crashed(e); } })();
+
+// --- a key handed down a chain of sub-skills ---------------------------------------
+// Snow Dance hands its key to its second link while the status its press lays
+// stands, and the second link lays the one that hands it to the third: three
+// presses of three rows, each with its own hits, the second and third open only
+// for the life of the status before them, the parent's cooldown running from
+// its own press - and at rank 3 the third link's hit gives the parent six
+// seconds of it back ("If all recasts hit a target"). The fight priced the dash
+// alone; on Emsay's 2026-11-28 session the other two links landed 85 hits the
+// bench had no line for.
+group('a key handed down a chain of sub-skills is a press a link: Snow Dance, its spin and its smash');
+if (on) await (async () => { try {
+  const { readHlb, disasm } = await import('../src/lib/hl.mjs');
+  const { findBoot } = await import('../src/lib/game.mjs');
+  const code = readHlb(findBoot([]));
+  const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
+  ok('the key presses its effective skill, which asks the script\'s own override first',
+    /Skill\.getEffectiveSkill@/.test(listing('client.UnitController.updateSkillInput'))
+      && /\.proto\d+\(\)/.test(listing('st.skill.Skill.getEffectiveSkill')) && /getSkill@/.test(listing('st.skill.Skill.getEffectiveSkill')));
+  ok('...and Snow Dance\'s override is its two statuses, asked in turn',
+    (listing('script.skills.Crescent_Dance_Skill1.getOverrideSkill').match(/SkillScript\.hasStatus@/g) ?? []).length === 2
+      && /this\.Hit2/.test(listing('script.skills.Crescent_Dance_Skill1.getOverrideSkill'))
+      && /this\.Hit3/.test(listing('script.skills.Crescent_Dance_Skill1.getOverrideSkill')));
+
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const root = skills.get('Crescent_Dance_Skill1');
+  const subs = (root.props?.subskills ?? []).map((x) => x.skill);
+  const chain = eng.plan.subRecastChainOf(root.id, 3);
+  ok('Snow Dance lists two sub-skills, and both are read as links of its chain',
+    subs.length === 2 && !chain.unread && chain.links.length === 2 && chain.links.every((x, i) => x.skill === subs[i]), JSON.stringify(chain));
+  ok('...the first opened by Snow Dance, the second by the first',
+    chain.links[0].opener === root.id && chain.links[1].opener === chain.links[0].skill);
+  ok('...each for the life of the status its opener lays, the status row\'s own duration',
+    chain.links.every((x) => skills.get(x.status)?.props?.status && x.window === skills.get(x.status).duration && x.window > 0),
+    chain.links.map((x) => `${x.status} ${x.window}`).join(', '));
+  ok('...laid in the opener\'s onProc and taken off in the link\'s',
+    /function onProc\(ctx\)\s*\{\s*addStatus\(owner,\s*Skill\.Crescent_Dance_Skill1_Recast1_Proc\);/.test(root.script)
+      && /removeStatus\(owner,\s*Skill\.Crescent_Dance_Skill1_Recast1_Proc\);\s*addStatus\(owner,\s*Skill\.Crescent_Dance_Skill1_Recast2_Proc\);/.test(skills.get(subs[0]).script)
+      && /removeStatus\(owner,\s*Skill\.Crescent_Dance_Skill1_Recast2_Proc\);/.test(skills.get(subs[1]).script));
+  // Every other row that hands its key over asks something else, and is not
+  // taken for this shape - nor said unread, as if it were one written another way.
+  const others = eng.cdb.lines('skill').filter((s) => s.id !== root.id && /function\s+getOverrideSkill\b/.test(String(s.script ?? '')));
+  ok('every other row with an override of its own is not read as a chain, and none is said unread',
+    others.length >= 3 && others.every((s) => { const c = eng.plan.subRecastChainOf(s.id, 3); return !c.links.length && !c.unread; }),
+    others.map((s) => `${s.id}: ${JSON.stringify(eng.plan.subRecastChainOf(s.id, 3))}`).join(' | '));
+  // A spelling the reader does not follow is said, never a press of one link.
+  {
+    const { buildSkillPlan } = await import('../src/skills.mjs');
+    const cdb = eng.cdb;
+    const respelled = (l) => (l.id === subs[0]
+      ? { ...l, script: l.script.replace('removeStatus(owner, Skill.Crescent_Dance_Skill1_Recast1_Proc);', 'if (rank >= 2) { removeStatus(owner, Skill.Crescent_Dance_Skill1_Recast1_Proc); }') } : l);
+    const sheets = new Map([...cdb.sheets].map(([k, s]) => (k === 'skill' ? [k, { ...s, lines: s.lines.map(respelled) }] : [k, s])));
+    const moved = Object.create(cdb, { sheets: { value: sheets }, _byId: { value: new Map() },
+      meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-link-takes-its-window-behind-a-test` } } });
+    ok('premise: in the copy the link takes its window off behind a rank test', /if \(rank >= 2\) \{ removeStatus/.test(moved.byId('skill').get(subs[0]).script));
+    const c = buildSkillPlan(moved, eng.ctx, eng.cat, eng.combat).subRecastChainOf(root.id, 3);
+    ok('...and that is said, and no link is read: one press a window is not what it says',
+      !c.links.length && /does not take Crescent_Dance_Skill1_Recast1_Proc off in a plain statement/.test(c.unread ?? ''), JSON.stringify(c));
+  }
+
+  // The rotation of an arsenal build: Winterwaker in the hand, Stalagmite
+  // Ripper in the arsenal with its two weapon skills, as Emsay wore them.
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Staff_Magefrost', rarity: 'Rare', stars: 0, level: 35 };
+  l.gear.Slot_Weapon2 = { item: 'Crescent_Dance', rarity: 'Rare', stars: 0, level: 35 };
+  l.skills = { Slot_Weapon2: ['Crescent_Dance_Skill1', 'Crescent_Dance_Skill2'] };
+  const rot = eng.plan.resolve(l, 3);
+  const links = rot.active.filter((a) => a.recast?.sub);
+  ok('the fight holds both links as presses of their own rows, the arsenal\'s',
+    links.length === 2 && links.every((a, i) => a.prof.id === subs[i] && a.source === 'Slot_Weapon2'
+      && a.prof.type === 'WeaponSubSkill' && a.recast.parent === root.id && a.recast.window === chain.links[i].window),
+    links.map((a) => `${a.prof.id}<${a.recast?.of}`).join(', '));
+  ok('...not as follow-ups the fight plays off every Snow Dance', !(rot.triggered ?? []).some((t) => subs.includes(t.prof.id)));
+  ok('...each with hits of its own', links.every((a) => a.prof.effects.some((e) => e.kind === 'Damage')));
+  const minCost = eng.cdb.constant('Mage_Spark_SpellMinCost');
+  ok('...and each pays a weapon sub-skill\'s Spark, the class passive\'s floor (no cooldown of its own)',
+    typeof minCost === 'number' && links.every((a) => a.prof.costs.some((c) => c.atb === 'Spark' && c.amount === Math.round(minCost))),
+    links.map((a) => JSON.stringify(a.prof.costs)).join(' | '));
+  // The rank-3 refund.
+  const refund = (r) => eng.plan.resolve(l, r).cdMutations.filter((m) => m.target === root.id && m.host === subs[1]);
+  const rf = refund(3);
+  ok('at rank 3 the last link hands Snow Dance vars.time of its cooldown back, once a chain',
+    rf.length === 1 && rf[0].kind === 'reduce' && rf[0].seconds === root.vars.time && rf[0].on === 'host' && rf[0].per === 'cast', JSON.stringify(rf));
+  ok('...read off the script: a count of the three rows\' first hits, zeroed at the press, reaching three',
+    /comboSequence\+\+;\s*if \(comboSequence == 3\) \{\s*reduceCooldown\(Hit1, vars\.time\);/.test(root.script)
+      && /if \(ctx\.skillId == Hit1\) \{\s*comboSequence = 0;/.test(root.script)
+      && JSON.stringify(eng.plan.chainRefundOf(root.id, subs, 3)) === JSON.stringify({ seconds: root.vars.time, count: 3 }));
+  ok('...and at ranks 1 and 2 it is not there', refund(1).length === 0 && refund(2).length === 0);
+  ok('...nor for a chain the count does not match', /are not the 2 rows/.test(eng.plan.chainRefundOf(root.id, [subs[0]], 3)?.unread ?? ''));
+
+  // The fight, on a controlled schedule.
+  const P = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type: 'WeaponSkill', ...extra });
+  const one = () => ({ damage: 1, heal: 0, shield: 0, hits: 1 });
+  const rotOf = ({ cd = 16, withChain = true, give = 0 } = {}) => ({
+    active: [
+      { prof: P('Dance', cd, { occupancy: 3 }), source: 't', applies: { self: [], target: [] } },
+      ...(withChain ? [
+        { prof: P('Spin', 0, { type: 'WeaponSubSkill', occupancy: 1 }), source: 't', applies: { self: [], target: [] }, recast: { of: 'Dance', window: 5, sub: true, parent: 'Dance' } },
+        { prof: P('Smash', 0, { type: 'WeaponSubSkill', occupancy: 1 }), source: 't', applies: { self: [], target: [] }, recast: { of: 'Spin', window: 5, sub: true, parent: 'Dance' } },
+      ] : []),
+    ],
+    filler: [{ prof: { ...P('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } }],
+    triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    cdMutations: give ? [{ host: 'Smash', target: 'Dance', on: 'host', per: 'cast', supply: null, mark: null, chance: 1, critGated: false, kind: 'reduce', seconds: give, alt: null, via: null, instant: null, why: 'test' }] : [],
+  });
+  const run = (o) => simulate({ rotation: rotOf(o), cast: one, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 160 });
+  const casts = (r, id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+  const plain = run({ withChain: false }), chained = run({}), given = run({ give: 6 });
+  ok('each press of the root is followed by one press of each link',
+    casts(chained, 'Dance') >= 9 && casts(chained, 'Spin') === casts(chained, 'Dance') && casts(chained, 'Smash') === casts(chained, 'Spin'),
+    ['Dance', 'Spin', 'Smash'].map((id) => casts(chained, id)).join(' / '));
+  ok('...and the links leave the root\'s cooldown where its own press started it',
+    casts(chained, 'Dance') === casts(plain, 'Dance'), `${casts(plain, 'Dance')} -> ${casts(chained, 'Dance')}`);
+  ok('...where the refund the last link fires brings the root back sooner',
+    casts(given, 'Dance') > casts(chained, 'Dance') && casts(given, 'Dance') <= Math.floor(160 / 10) + 1,
+    `${casts(chained, 'Dance')} -> ${casts(given, 'Dance')}`);
+  // The root's key answers with the link while a window stands: a root that
+  // is ready again at once is not pressed over its open links.
+  const quick = run({ cd: 0.2 });
+  ok('a root ready again at once is not pressed while a link of its chain stands open',
+    casts(quick, 'Dance') > 20 && Math.abs(casts(quick, 'Spin') - casts(quick, 'Dance')) <= 1 && Math.abs(casts(quick, 'Smash') - casts(quick, 'Dance')) <= 1,
+    ['Dance', 'Spin', 'Smash'].map((id) => casts(quick, id)).join(' / '));
+} catch (e) { crashed(e); } })();
+
+// --- a status caught off a throw ---------------------------------------------------
+// Spinning Crescent bounces off what it hit and lands 1.5 s later a few units
+// off; walked into, it sets Snowballs to three stacks, and each weapon-skill use
+// after it spends one and throws twenty snowballs around the hero (twelve at
+// rank 1). The bench had no line for them: on Emsay's 2026-11-28 session they
+// were 799 hits, a fifth of her damage. Whether the hero walks into the catch
+// and how many of a ring thrown around her reach the target are her feet, in no
+// row: --catches and --volley-lands, measured on that session by default.
+group('a status caught off a throw is spent a volley at a time: Spinning Crescent\'s Snowballs');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const sc = skills.get('Crescent_Dance_Skill2'), buff = skills.get('Crescent_Dance_Skill2_Buff');
+  const v = eng.plan.catchVolleyOf(sc.id, 3);
+  ok('Spinning Crescent lays Snowballs on its catch, setting the count', v?.status === buff.id && v.catchStep === 'Catch' && v.setsTo === true, JSON.stringify(v && { ...v, prof: null }));
+  ok('...from onHit behind the Catch step, to its own vars.var1',
+    /if \(hit\.stepId == Steps\.Catch\) \{\s*setStatus\(owner, Skill\.Crescent_Dance_Skill2_Buff, vars\.var1\);/.test(sc.script) && v.laid === sc.vars.var1);
+  const sp = eng.combat.profile(sc.id, 3);
+  ok('...the Catch a step its script plays whose hit lands on its caster', sp.casterHits.some((c) => c.stepId === 'Catch' && c.by === 'script'));
+  near('...landing the Catch area\'s travel time after the throw\'s hit', v.catchAt,
+    sp.hitTimes[0].at + sc.steps.find((st) => st.id === 'Catch').props.area.travelTime, 1e-9);
+  ok('the status spends one of its own stacks and throws its step on each weapon-skill use',
+    /function onSkillProc\(ctx\) \{\s*if \(ctx\.isWeaponSkill\) \{\s*consumeStatus\(owner, skill\.kind, 1\);\s*playStep\(Steps\.Projectiles\);/.test(buff.script) && v.step === 'Projectiles');
+  const counts = [1, 2, 3].map((r) => eng.plan.catchVolleyOf(sc.id, r)?.count);
+  ok('a volley is the status\'s own var1 at the rank: its row\'s, then its rank override\'s',
+    counts[0] === buff.vars.var1 && counts[1] === buff.props.rankOverride.find((o) => o.minRank === 2).vars.var1 && counts[2] === counts[1]
+      && buff.steps.find((st) => st.id === 'Projectiles').props.projectile.generation.count === 'var1', counts.join(' / '));
+  ok('...each snowball the step\'s own damage', v.prof.effects.length === 1
+    && v.prof.effects[0].scaling.some((s) => s.atb === 'WeaponPower' && s.ratio === buff.steps.find((st) => st.id === 'Projectiles').effects[0].scaling[0].ratio));
+  const others = eng.cdb.lines('skill').filter((s) => s.id !== sc.id && eng.plan.catchVolleyOf(s.id, 3));
+  ok('no other row of the install is read as this shape', others.length === 0, others.map((s) => s.id).join(', '));
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Staff_Magefrost', rarity: 'Rare', stars: 0, level: 35 };
+  l.gear.Slot_Weapon2 = { item: 'Crescent_Dance', rarity: 'Rare', stars: 0, level: 35 };
+  l.skills = { Slot_Weapon2: ['Crescent_Dance_Skill1', 'Crescent_Dance_Skill2'] };
+  ok('the arsenal build holds it, the arsenal\'s', eng.plan.resolve(l, 3).catchVolleys.map((x) => `${x.status}@${x.source}`).join() === `${buff.id}@Slot_Weapon2`);
+  ok('the default shares are the session\'s: 22 catches of 28 throws, 822 of 1,200 snowballs',
+    eng.opts.assume.catchShare === 22 / 28 && eng.opts.assume.volleyLands === 822 / 1200, `${eng.opts.assume.catchShare} / ${eng.opts.assume.volleyLands}`);
+
+  // The fight, on a controlled schedule: a throw every ten seconds, a weapon
+  // skill every two, and the volley priced at one a snowball.
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type: 'WeaponSkill' });
+  const V = (o = {}) => ({ from: 'Throw', status: 'Buff', laid: 3, setsTo: true, cap: 10, catchAt: 1.65, step: 'P', count: 20, name: 'Snow', source: 't', fromName: 'Throw',
+    prof: { id: 'Buff#P', name: 'Snow', effects: [], occupancy: 0, cooldown: 0, charges: 1, costs: [] }, ...o });
+  const rotOf = (v) => ({
+    active: [{ prof: P('Throw', 10), source: 't', applies: { self: [], target: [] } }, { prof: P('Use', 2), source: 't', applies: { self: [], target: [] } }],
+    filler: [{ prof: { ...P('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } }],
+    triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, catchVolleys: v ? [v] : [],
+  });
+  const run = (v, extra = {}) => simulate({ rotation: rotOf(v), cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 100, ...extra });
+  const line = (r) => r.lines.find((x) => x.id === 'Buff#P');
+  const casts = (r, id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+  const full = run(V(), { catchShare: 1, volleyLands: 1 });
+  const throws = casts(full, 'Throw');
+  ok('each caught throw buys a volley on each of the next three uses, twenty snowballs each',
+    throws >= 9 && Math.abs(line(full).hits - 20 * 3 * throws) <= 20 * 3, `${throws} throws, ${line(full)?.hits} snowballs`);
+  ok('...with no line at all for a build that never catches', !line(run(V(), { catchShare: 0, volleyLands: 1 })));
+  near('...and the snowballs that reach the target scale a volley, not the volleys',
+    line(run(V(), { catchShare: 1, volleyLands: 0.5 })).hits, line(full).hits * 0.5, 1e-9);
+  const half = run(V(), { catchShare: 0.5, volleyLands: 1 });
+  ok('a throw caught half the time sets the stacks to the count on that half: fewer volleys, not none',
+    line(half).hits > 0 && line(half).hits < line(full).hits, `${line(half)?.hits} of ${line(full).hits}`);
+  ok('a catch that lands after the fight\'s end buys nothing', !line(run(V({ catchAt: 1000 }), { catchShare: 1, volleyLands: 1 })));
+  const capped = line(run(V({ setsTo: false, cap: 2 }), { catchShare: 1, volleyLands: 1 }))?.hits ?? 0;
+  ok('a status a catch adds to holds no more than its cap: two volleys a throw where three are laid',
+    capped > 0 && Math.abs(capped - line(full).hits * 2 / 3) <= 20 * 2, `${capped} of ${line(full).hits}`);
+} catch (e) { crashed(e); } })();
+
+// --- a refused press still moves the Mage chain counter ----------------------------
+// A recorded press `bench verify`'s replay refuses as not ready was a use in
+// game all the same, and Chaincast's counter heard it: its onSkillProc counts
+// every active-skill use. The replay let the window's use counter, a named
+// use's roll and the finisher's banks hear such a press, and not the chain
+// counter, so the arms of a replayed Mage fell on other presses than the
+// game's - and a weapon skill the game had reset by taking an arm was refused
+// in turn. On Emsay's 2026-11-28 window the replay refused 78 presses; it
+// refuses 53 now.
+group('a press the replay refuses as not ready still moves the Mage chain counter');
+if (on) await (async () => { try {
+  const { replaySchedule } = await import('../src/verify.mjs');
+  const P = (id, cooldown, type) => ({ id, name: id, cooldown, occupancy: 0.4, charges: 1, isCombo: false, type });
+  const rotation = {
+    active: [
+      { prof: P('Lance', 10, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } },
+      { prof: P('Shield', 1, 'ClassSkill'), source: 't', applies: { self: [], target: [] } },
+      { prof: P('Dance', 10, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } },
+    ],
+    filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+    triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+  };
+  // Four active uses arm the chain; the next weapon skill takes it and has its
+  // cooldown handed back. The second Lance is pressed on its cooldown: the
+  // game took it, the replay refuses it.
+  const chainReg = { consume: 'combo', chance: 0, armEveryActiveCasts: 4, chainSpend: { resetsCooldown: true, freeSpark: false }, armWindow: 15, conduitVolleys: 0 };
+  const presses = [{ t: 0, id: 'Lance' }, { t: 0.5, id: 'Lance' }, { t: 1.5, id: 'Shield' }, { t: 3, id: 'Shield' }, { t: 4, id: 'Dance' }, { t: 5, id: 'Dance' }];
+  const sched = replaySchedule(presses, { fight: 10 });
+  const r = simulate({ rotation, cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 10, policy: sched.policy, empowerments: [chainReg] });
+  const casts = (id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+  ok('the refused Lance is the fourth use counted before the second Shield arms the chain: Dance takes it, and is pressed again',
+    casts('Dance') === 2 && sched.tally.notReady === 1, `Dance ${casts('Dance')}, refused ${sched.tally.notReady}`);
+  // Without the counter there is nothing to arm, and the second Dance is refused.
+  const sched2 = replaySchedule(presses, { fight: 10 });
+  const r2 = simulate({ rotation, cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 10, policy: sched2.policy, empowerments: [{ ...chainReg, armEveryActiveCasts: 5 }] });
+  ok('...where a counter one use longer arms nothing in time, and the second Dance is refused',
+    (r2.lines.find((x) => x.id === 'Dance')?.casts ?? 0) === 1 && sched2.tally.notReady === 2, `refused ${sched2.tally.notReady}`);
 } catch (e) { crashed(e); } })();
 
 // --- a rider that is not a bare var is named ---------------------------------------

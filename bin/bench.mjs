@@ -1312,6 +1312,17 @@ function commonSetup(args) {
     assume.pickupShare = args.flags.pickups === true ? NaN : Number(args.flags.pickups);
     if (!(assume.pickupShare >= 0 && assume.pickupShare <= 1)) die('--pickups needs 0..1 (the share of the drops you walk into)');
   }
+  // The share of a thrown weapon's landings the hero catches, and of a volley
+  // thrown around the hero that reaches the target (Spinning Crescent's
+  // Snowballs). Defaults measured on one session (engine.mjs DEFAULT_ASSUME).
+  if (args.flags.catches != null) {
+    assume.catchShare = args.flags.catches === true ? NaN : Number(args.flags.catches);
+    if (!(assume.catchShare >= 0 && assume.catchShare <= 1)) die('--catches needs 0..1 (the share of the throws you catch)');
+  }
+  if (args.flags['volley-lands'] != null) {
+    assume.volleyLands = args.flags['volley-lands'] === true ? NaN : Number(args.flags['volley-lands']);
+    if (!(assume.volleyLands >= 0 && assume.volleyLands <= 1)) die('--volley-lands needs 0..1 (the share of a volley thrown around you that reaches the target)');
+  }
   // Spark Surge: pressed whenever its gauge is full, and/or one Spark Cube at
   // the pull. Neither is in a number unless asked (engine.mjs DEFAULT_ASSUME;
   // `bench audit` says why).
@@ -8228,6 +8239,17 @@ Common flags
                           lands and is not a measurement - a build that holds
                           such a passive says what rides on it, and bench
                           audit names the rows and their numbers
+  --catches <f>           0..1   (default 0.786)
+                          the share of a thrown weapon's landings you walk
+                          into, for a status the catch lays (Spinning
+                          Crescent's Snowballs). Where it lands is random and
+                          whether you reach it is not in the game data: 0.786
+                          is 22 catches of 28 throws on one session
+  --volley-lands <f>      0..1   (default 0.685)
+                          the share of a volley thrown all around you that
+                          reaches the target (Snowballs' twenty a weapon
+                          skill). Where you stand is not in the game data:
+                          0.685 is 822 of 1,200 snowballs on one session
   --spark-surge           play Spark Surge, pressed the moment its gauge is
                           full: 10 particles a first hit to 100, then 20s
                           that bank 20% of your damage and pay it back as Raw

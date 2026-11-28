@@ -62,6 +62,19 @@ export const DEFAULT_ASSUME = {
   // nothing subtracted, and the audit and the build both say it is an input.
   // --pickups states another.
   pickupShare: 1,
+  // The share of a thrown weapon's landings the hero walks into, for a
+  // status laid on the catch (Spinning Crescent's Snowballs: the crescent
+  // bounces off what it hit and lands 1.5 s later 3 to 5 units off), and
+  // the share of a volley thrown all around the hero that reaches the one
+  // target (Snowballs' twenty a use). Both are the player's feet and where
+  // they stand, in no row. MEASURED 2026-11-28 on Emsay's v14 session at a
+  // training dummy: 22 catches of 28 throws, and 822 of the 1,200
+  // snowballs of 60 volleys landing (3 to 20 a volley). One player, one
+  // session, the same rows `bench verify` holds the line against - the
+  // default is that measurement, and --catches and --volley-lands state
+  // another (1 is every catch, every snowball).
+  catchShare: 22 / 28,
+  volleyLands: 822 / 1200,
   // Spark Surge, pressed whenever its gauge is full (--spark-surge), and one
   // Spark Cube used at the pull (--spark-cube). Neither is in a number unless
   // asked: the gauge's skill is listed on no class's own unit row, and a
@@ -431,6 +444,36 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       swingAttrs: mainItem
         ? mainItem.aptitudes.map((a) => combat.primaryAtbFor({ aptitude: a })).filter(Boolean)
         : null,
+      // ...and what a skill of the ARSENAL weapon reads in their place: that
+      // weapon's own flat and its own aptitudes' attributes, by the profile
+      // id the fight prices it under. getStepEffectScaling@3850 is handed
+      // the skill's source item (getStepEffectVal@3848 ops 64-106), its
+      // originItem - the arsenal weapon for the skills it grants and for
+      // the statuses they lay (Status.__constructor__@12233 op 19) - and both
+      // halves are read off it: getStepEffectItemScaling@3854 ops 49-115 the
+      // flat over its aptitudes, convertWeaponPowerScaling@3851 ops 6-82 the
+      // mean of their attributes, on build 26954612. Priced off the main
+      // hand's, Stalagmite Ripper's Snow Dance behind Winterwaker read
+      // Intellect alone where the game reads the mean of Dexterity and
+      // Intellect: 676.2 a critical hit against 547.9 logged (2026-11-28,
+      // Emsay), 547.9 with the arsenal's own. A weapon in another slot, or
+      // one whose chain never reaches MainhandWeapon (a shield), is not
+      // read here (that rule is getStepEffectScaling's other branch).
+      itemPower: (() => {
+        const slot = 'Slot_Weapon2';
+        const item = loadout.gear[slot]?.item ? cat.itemById.get(loadout.gear[slot].item) : null;
+        if (!item || !item.chain?.includes('MainhandWeapon')) return null;
+        const attrs = (item.aptitudes ?? []).map((a) => combat.primaryAtbFor({ aptitude: a })).filter(Boolean);
+        const own = { slot, item: item.id, flat: combat.weaponPowerFor(cat, loadout, cls, slot), attrs };
+        const grants = new Set(item.skills ?? []);
+        const ids = [
+          ...[...rot.active, ...rot.filler, ...(rot.triggered ?? [])].filter((x) => x.source === slot).map((x) => x.prof.id),
+          ...(rot.dots ?? []).filter((d) => d.source === slot).map((d) => d.status),
+          ...(rot.catchVolleys ?? []).filter((v) => v.source === slot).map((v) => v.prof.id),
+          ...stackProcs.filter((sp) => grants.has(sp.from)).map((sp) => sp.skill),
+        ];
+        return ids.length ? new Map(ids.map((id) => [id, own])) : null;
+      })(),
       // The mix has NO slot gate - getStepEffectItemScaling@21779 checks only
       // isWeaponBased on the skill type - so the arsenal's weapon skills mix
       // exactly like the mainhand's. Class skills (type 9) stay pure
@@ -2648,6 +2691,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     return {
       ...r, target: tgt, weaponPower, profile, rotation: rot, buffs,
       throughput: tp, survivability: sv, ccPending,
+      // What the arsenal weapon's own casts read in place of the sheet's
+      // WeaponPower (`itemPower` above), by profile id, or null.
+      itemPower: evalOpts.itemPower ?? null,
       // ...and on the pass that closed it (`evaluate`), what it was closed
       // on: the interval the first pass played each applier at. Null on a
       // pass that priced the gate off cooldowns - which is every evaluation
@@ -3296,6 +3342,56 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'a recast written another way (Chaotic Distorsion, Blink) is named as unread. MEASURE: presses ' +
            'of Zealous Spins in 60s on a dummy (cooldown 10: twelve presses = two per cooldown from the ' +
            'first press, about eleven = from the second).',
+    },
+    {
+      severity: 'verified',
+      what: 'a key handed down a chain of sub-skills is a press a link, each opened by the press before it for the life of the status that press lays, and the parent\'s cooldown runs from its own press',
+      why: 'READ on build 26954612: the key presses its effective skill (client.UnitController.updateSkillInput op 17, ' +
+           'Skill.getEffectiveSkill@16759), which asks the script\'s getOverrideSkill first; Snow Dance\'s answers ' +
+           'Recast_1 while Recast1_Proc stands and Recast_2 while Recast2_Proc does (Crescent_Dance_Skill1.' +
+           'getOverrideSkill@39793), Snow Dance\'s onProc lays the first, the first link\'s onProc swaps it for the ' +
+           'second, the second link\'s takes it off; each status lives 3 s (its row). The links are rows of their own ' +
+           'with no cooldown, so a link pays a weapon sub-skill\'s Spark and a chain arm it takes resets the link ' +
+           '(Mage_Talent_Chaincast\'s closure resets ctx.skill), not Snow Dance. At rank 3 the count of the three ' +
+           'rows\' first hits, zeroed at Snow Dance\'s use, reaches three at the last link\'s hit and gives Snow Dance ' +
+           'vars.time (6 s) back. MEASURED 2026-11-28 (Emsay, probe v14, a training dummy): 45 Snow Dance presses, ' +
+           '44 and 45 of its links, every status on and off at the presses and hits the script says; between two ' +
+           'Snow Dances that took no chain arm and stood under no Mystic Empowerment, the gap plus the 6 s refund ' +
+           'plus Cadence Surge\'s seconds is never under 15.6 s and 16.6 s at the median (n 17): the 16 s cooldown ' +
+           'run from the first press, Nimble Fingers\' half-seconds besides. Run from the last link\'s hit the same ' +
+           'sum reads 14.1 s at the median, under the cooldown. NOT READ: the key queued during a cast - one press of ' +
+           'Snow Dance in the window went off 0.4 s after another, its chain arm having reset it, while the first ' +
+           'link\'s window stood; the fight answers that key with the link.',
+    },
+    {
+      severity: 'assumption',
+      what: 'a throw the hero catches, and a volley thrown around the hero, land on the session\'s shares: Spinning Crescent caught 22 of 28 times, 822 of 1,200 Snowballs reaching the target',
+      why: 'READ on build 26954612: Spinning Crescent\'s throw that hits plays its Catch area 1.5 s later (travelTime) ' +
+           '3 to 5 units from the impact toward its owner (getRandomPosInRangeTowards), whose filter admits its owner; ' +
+           'its hit sets Snowballs to vars.var1 (3) stacks, and each weapon-skill use spends one and throws ' +
+           'vars.var1 (12, 20 from rank 2) snowballs from a ring around the hero (generation shape Circle). ' +
+           'Whether the hero walks into the catch and how many of the ring reach the target are where the player ' +
+           'stands - in no row. MEASURED 2026-11-28 on Emsay\'s session at a training dummy: 22 catches of 28 ' +
+           'throws (27 hit), 60 volleys and 822 snowballs landing of 1,200 thrown (3 to 20 a volley). Those are the ' +
+           'defaults (--catches, --volley-lands); one player, one session, and the same rows bench verify holds the ' +
+           'Snowballs line against, so that line\'s RATE cannot test them. A press bench verify\'s replay refused as ' +
+           'not ready still spends a stack and throws: it was a weapon-skill use in game. MEASURE: the shares on ' +
+           'another session, standing where the player usually stands.',
+    },
+    {
+      severity: 'verified',
+      what: 'an arsenal weapon\'s skills read their own weapon\'s WeaponPower: its flat and the mean of its own aptitudes\' attributes',
+      why: 'READ on build 26954612: getStepEffectVal@3848 ops 64-106 hand getStepEffectScaling@3850 the skill\'s ' +
+           'getSourceItem@12037 - its originItem, which Weapon.applySkills@47031 sets to the weapon that grants it ' +
+           'and Status.__constructor__@12233 copies from the skill that laid the status - and the WeaponPower entry ' +
+           'is that item\'s flat (getStepEffectItemScaling@3854) plus the keep of the mean of its aptitudes\' ' +
+           'primaries (convertWeaponPowerScaling@3851 ops 6-82). The fight priced every cast off the main hand. ' +
+           'MEASURED 2026-11-28 (Emsay: Winterwaker, Wizard, in the hand; Stalagmite Ripper, Assassin and Wizard, ' +
+           'in the arsenal; Intellect 259, Dexterity 93): Snow Dance\'s critical hit read 676.2 off Intellect alone ' +
+           'and 547.9 off the mean, logged 547.9 (n 15); Snow Dance 3 a critical hit 1347.7 against 1351.8 (n 12), ' +
+           'a plain Snowball 86.1 (86.6 with the ceiling\'s half point) against the 87 most of them logged. A shield or another off-hand piece takes the ' +
+           'other branch (an item ratio of 0: no flat, the active weapon\'s attributes at the whole ratio) and is not ' +
+           'read here.',
     },
     {
       severity: 'assumption',

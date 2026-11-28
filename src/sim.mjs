@@ -546,6 +546,9 @@ function runFight(spec) {
     objectBank = null,
     placing = null, orderOnly = false,
     pickupShare = 1, cooldownFactor = null, sparkSurge = null,
+    // The share of a throw's catches the hero makes and of a volley that
+    // lands, for a status laid on the catch (`cvState`).
+    catchShare = 1, volleyLands = 1,
     ccOnFoe = null,
     ccIfOnFoe = null,
     holdSpender = 0,
@@ -1865,6 +1868,9 @@ function runFight(spec) {
    * `pick = -1` means "swing instead", which is how holding a cooldown for a
    * window is expressed.
    */
+  // The links of each chain of sub-skills by its root's index (`chainLinks`
+  // in runOne, which sets this when the order is final), for the rollout.
+  let rollChainLinks = new Map();
   function rollout(pick, t0, state0, self0, foe0, live0, chainIdx0 = 0, timeCursors = null, memory0 = null) {
     const horizon = Math.min(t0 + lookahead, fight);
     // Cheap copies: the horizon is short and these are all small.
@@ -1986,6 +1992,10 @@ function runFight(spec) {
             const j = actives.indexOf(u);
             return u.ult.slot === actives[i].prof.type && cd[j].charges > 0 && t < state0[j].openUntil;
           })) continue;
+          // (A link of a chain of sub-skills only inside the window the fight
+          // has open, once, and its root's key answering with it meanwhile.)
+          if (actives[i].recast?.sub && !(t < state0[i].openUntil)) continue;
+          if (rollChainLinks.get(i)?.some((j) => cd[j].charges > 0 && t < state0[j].openUntil)) continue;
           if (t + actives[i].occupancy > horizon) continue;
           if (!affordable(actives[i].prof)) continue;
           chose = i; break;
@@ -2010,6 +2020,8 @@ function runFight(spec) {
           }
           cd[chose].cdScale = scale;
           cd[chose].charges--;
+          // (A chain's link has no clock to come back on: once a window.)
+          if (a.recast?.sub) { cd[chose].charges = 0; cd[chose].nextCharge = Infinity; }
         }
         // (What the press itself hands the other cooldowns as it starts -
         // `atPress`: Chrono Reset's charge back to every weapon skill - is
@@ -2203,11 +2215,24 @@ function runFight(spec) {
 
     // Which entry is whose second press, by index, now that the order is final.
     const recastChild = new Map(), recastParent = new Map();
+    // ...and, for a link of a chain of sub-skills (`recast.sub`, skills.mjs
+    // subRecastChainOf), the press that opens it may be a link itself, and
+    // the row whose key they all answer is the chain's root: that row is not
+    // pressed while a link of its chain stands open (`chainOpen`) - the key
+    // presses the link (getOverrideSkill asks the link's status first).
+    const chainRoot = new Map();
     actives.forEach((a, i) => {
       if (!a.recast) return;
-      const pi = actives.findIndex((p) => !p.recast && p.prof.id === a.recast.of);
+      const pi = actives.findIndex((p, j) => j !== i && (a.recast.sub || !p.recast) && p.prof.id === a.recast.of);
       if (pi >= 0) { recastChild.set(pi, i); recastParent.set(i, pi); }
+      if (a.recast.sub) {
+        const ri = actives.findIndex((p) => !p.recast && p.prof.id === a.recast.parent);
+        if (ri >= 0) chainRoot.set(i, ri);
+      }
     });
+    const chainLinks = new Map();
+    for (const [i, ri] of chainRoot) chainLinks.set(ri, [...(chainLinks.get(ri) ?? []), i]);
+    rollChainLinks = chainLinks;
     // A skill opens the fight with its full bank of charges - that is exactly
     // what a charge is - and regains one per cooldown thereafter. A recast
     // opens with none: only its first press hands it one.
@@ -2882,6 +2907,55 @@ function runFight(spec) {
         damageEvents += (o.hits ?? 1) * k;
         if (o.damage > 0) landed((o.hits ?? 1) * k);
         noteCrits(at, o.magicCrits ?? 0, o.magicCritHits ?? 0, k);
+      }
+    };
+    // A STATUS CAUGHT OFF A THROW, SPENT A VOLLEY AT A TIME (`catchVolleys`,
+    // skills.mjs catchVolleyOf: Spinning Crescent's Snowballs). The throw's
+    // press schedules its catch `catchAt` later; what the hero walks into of
+    // it (`catchShare`) sets the stacks to the count the catch lays (an
+    // expectation: the share of the throws caught take the stacks to it, the
+    // rest leave them where they stood); each weapon-skill use after it
+    // spends one, up to what stands, and throws the volley - `count`
+    // projectiles, of which `volleyLands` reach the target - priced at the
+    // state of the use. A use the catch has not landed by finds none.
+    const cvState = (rotation.catchVolleys ?? []).filter((v) => v.prof)
+      .map((v) => ({ v, stacks: 0, due: [], throws: 0, caught: 0, uses: 0, volleys: 0, thrown: 0, damage: 0, hits: 0, split: null }));
+    const cvSettle = (at) => {
+      for (const s of cvState) {
+        while (s.due.length && s.due[0] <= at + 1e-9) {
+          s.due.shift();
+          const q = catchShare;
+          s.stacks = s.v.setsTo ? q * s.v.laid + (1 - q) * s.stacks : Math.min(s.v.cap ?? Infinity, s.stacks + q * s.v.laid);
+          s.caught += q;
+        }
+      }
+    };
+    const cvThrow = (id, at) => {
+      for (const s of cvState) {
+        if (s.v.from !== id) continue;
+        s.due.push(at + s.v.catchAt);
+        s.throws++;
+      }
+    };
+    const cvUse = (at, weight = 1) => {
+      if (!cvState.length || !(weight > 0)) return;
+      cvSettle(at);
+      for (const s of cvState) {
+        s.uses += weight;
+        if (!(s.stacks > 1e-9)) continue;
+        const k = Math.min(1, s.stacks) * weight;
+        s.stacks = Math.max(0, s.stacks - k);
+        const o = hit(s.v.prof, now);
+        const n = s.v.count * volleyLands * k;
+        s.volleys += k;
+        s.thrown += n;
+        s.damage += o.damage * n;
+        s.hits += (o.hits ?? 1) * n;
+        splitTally(s, o, n);
+        damageEvents += (o.hits ?? 1) * n;
+        if (o.damage > 0) landed((o.hits ?? 1) * n);
+        mcFeed(o, n, at);
+        noteCrits(at, o.magicCrits ?? 0, o.magicCritHits ?? 0, n);
       }
     };
     // The passive's own cooldown is a cooldown like any other: it opens the
@@ -5484,6 +5558,8 @@ function runFight(spec) {
           stackMult.value = bankAt(at) + 1;
           stackMult.last = at;
         }
+        // (...and spends a stack of a status caught off a throw, `cvState`.)
+        if (subUse && cvState.length) cvUse(at);
         g.fires += share;
         noteCrits(at, out.magicCrits ?? 0, out.magicCritHits ?? 0, share);
         // (Its rows are damage instances of the owner's, like the press's.)
@@ -5724,6 +5800,8 @@ function runFight(spec) {
         // The slot an armed ultimate takes (its status's skillOverride: the
         // Signature slot) answers with the ultimate, not with its own skill.
         if (!actives[i].ult && ults.length && ults.some((u, k) => u.ult.slot === actives[i].prof.type && ultArmed(k, t))) continue;
+        // ...and the key of a chain's root answers with the link standing open.
+        if ((chainLinks.get(i) ?? []).some((j) => state[j].charges > 0 && t < state[j].openUntil)) continue;
         // Nothing ready to release: the press is refused.
         if (actives[i].releases && !triggers.some((g) => g.on === 'parent' && g.parent === actives[i].prof.id
           && (!g.window || t < g.openUntil))) continue;
@@ -5793,6 +5871,23 @@ function runFight(spec) {
           }
           if (sw && stateDirty) refresh(t);
         }
+        // ...and a status caught off a throw hears every weapon-skill use the
+        // recording holds, a link of a chain among them (`cvState`): it spends
+        // a stack and throws. The throw such a press would make is its cast's,
+        // and is not played.
+        if (refusedNow.length && cvState.length) {
+          for (const r of refusedNow) if (actives[r.i] && weaponSkillIds.has(actives[r.i].prof.id)) cvUse(t);
+        }
+        // ...and so does the Mage chain counter: Chaincast's onSkillProc
+        // counts every active-skill use (`countActiveUse`, frozen while an
+        // arm stands), and a press the game took moved it whatever the
+        // fight's own clock said of it. Left out, a replayed Mage's arms
+        // fell on other presses than the game's, and a weapon skill the
+        // game had handed its cooldown back by taking one was refused in
+        // turn: on Emsay's 2026-11-28 window 78 presses were refused, 53 now.
+        if (refusedNow.length && comboRegs.length) {
+          for (const r of refusedNow) if (actives[r.i] && ACTIVE_SKILL_TYPES.has(actives[r.i].prof.type)) countActiveUse(t);
+        }
       } else if (ready.length === 1 || (!lookahead && ready.length)) {
         pressed = ready[0];
       } else if (ready.length) {
@@ -5861,7 +5956,10 @@ function runFight(spec) {
           st.charges = 0;
           st.openUntil = -Infinity;
           const pi = recastParent.get(pressed);
-          if (pi != null) {
+          // (A link of a chain of sub-skills is its own row with no cooldown
+          // of its own: what it spends is its window, and the parent's
+          // cooldown runs on from the parent's own press.)
+          if (pi != null && !a.recast.sub) {
             state[pi].charges = Math.max(0, state[pi].charges - 1);
             state[pi].cdScale = cdScaleNow;
             state[pi].nextCharge = t + actives[pi].execOffset
@@ -5969,6 +6067,13 @@ function runFight(spec) {
         if (sw) swUse(a.prof, t);
         if (fbState.length) fbArm(a.prof.id, t);
         if (sw && stateDirty) refresh(t);
+        // ...and as a status caught off a throw hears it (`cvState`): a
+        // weapon skill's use spends a stack and throws its volley, at the
+        // use's proc; then the throw this press makes, if it is one.
+        if (cvState.length) {
+          if (weaponSkillIds.has(a.prof.id)) cvUse(t + execOffset);
+          cvThrow(a.prof.id, t);
+        }
         // ...and a GUARANTEED critical strike with the same probability. The
         // cast decomposes as `fixed + base x (1 + p(cd-1))`, so lifting the
         // effective crit chance to `p + (1-p) x base` is exactly what a forced
@@ -6415,6 +6520,7 @@ function runFight(spec) {
           for (let k = 0; k < ru.plays; k++) {
             if (subSkillSpend(ru.prof, t)) ru.chains++;
             if (surge && ru.throwHits) surgeGain(t);
+            if (cvState.length) cvUse(t);
             ru.fires++;
             subSkillUses++;
           }
@@ -7088,6 +7194,10 @@ function runFight(spec) {
       // ...and what each counted register's second spender fired.
       volleys: wsRegs.filter((w) => w.until !== undefined)
         .map((w) => ({ status: w.r.status, from: w.r.from, volleys: w.volleys, thrown: w.thrown, damage: w.damage, hits: w.hits })),
+      catchVolleys: cvState.map((s) => ({
+        id: s.v.prof.id, throws: s.throws, caught: s.caught, uses: s.uses, volleys: s.volleys, thrown: s.thrown,
+        damage: s.damage, hits: s.hits, split: s.split,
+      })),
       comboMarkFires: comboMark ? comboMark.fires : 0,
       detonations: detoState.map((s) => ({ status: s.d.status, fires: s.fires, stacks: s.stacks, damage: s.damage })),
       magicCounters: mcState.map((s) => ({ status: s.c.status, fires: s.fires, fed: s.fed, damage: s.damage, hits: s.hits })),
@@ -7430,6 +7540,15 @@ function runFight(spec) {
       const e = (acc.volley ??= new Map()).get(v.status) ?? { ...v, volleys: 0, thrown: 0, damage: 0, hits: 0 };
       e.volleys += v.volleys; e.thrown += v.thrown; e.damage += v.damage; e.hits += v.hits;
       acc.volley.set(v.status, e);
+    }
+    for (const v of last.catchVolleys ?? []) {
+      damage += v.damage;
+      const e = (acc.catchVolley ??= new Map()).get(v.id)
+        ?? { throws: 0, caught: 0, uses: 0, volleys: 0, thrown: 0, damage: 0, hits: 0, split: { ncDamage: 0, ncHits: 0, cDamage: 0, cHits: 0 }, whole: true };
+      for (const k of ['throws', 'caught', 'uses', 'volleys', 'thrown', 'damage', 'hits']) e[k] += v[k];
+      if (v.split) for (const k of Object.keys(e.split)) e.split[k] += v.split[k];
+      else if (v.damage > 0) e.whole = false;
+      acc.catchVolley.set(v.id, e);
     }
     for (const mc of last.magicCounters ?? []) {
       damage += mc.damage;
@@ -7922,6 +8041,27 @@ function runFight(spec) {
         + `, up to ${os.cap}, all gone ${os.duration}s after the last - fired at the target by each Signature press while they stand, `
         + `one projectile a stack: ${+n.toFixed(1)} volleys of ${+(e.thrown / e.volleys).toFixed(2)} on average. `
         + `The next weapon skill takes the +${Math.round(w.amount * 100)}% and ends them instead whenever it comes first`,
+    });
+  }
+
+  // A STATUS CAUGHT OFF A THROW: one line for the volleys its stacks bought
+  // (`cvState`), with its crit halves where every fight kept them.
+  for (const v of rotation.catchVolleys ?? []) {
+    const e = acc.catchVolley?.get(v.prof.id);
+    if (!e || !(e.volleys > 0)) continue;
+    const per = (x) => x / rolls, r1 = (x) => +(+x).toFixed(1), pct = (x) => Math.round(x * 100);
+    const sp = e.whole ? Object.fromEntries(Object.entries(e.split).map(([k, x]) => [k, x / rolls])) : null;
+    const whole = sp && Math.abs(sp.ncDamage + sp.cDamage - e.damage / rolls) <= 1e-6 * (e.damage / rolls);
+    lines.push({
+      id: v.prof.id, name: v.name ?? v.prof.name ?? v.status, kind: 'triggered', source: v.source ?? v.from,
+      perCast: { damage: e.damage / e.thrown, heal: 0, shield: 0 },
+      total: { damage: per(e.damage), heal: 0, shield: 0 },
+      hits: per(e.hits), interval: elapsed / per(e.volleys), share: 0,
+      ...(whole ? { split: sp } : {}),
+      why: `${v.fromName ?? v.from} thrown ${r1(per(e.throws))} times and caught ${r1(per(e.caught))} of them (${pct(catchShare)}% of the throws taken as walked into, --catches), `
+        + `each catch setting ${v.name} to ${v.laid} stack${v.laid === 1 ? '' : 's'}; ${r1(per(e.volleys))} of the ${r1(per(e.uses))} weapon-skill uses after them `
+        + `spent one and threw ${v.count} projectiles, ${pct(volleyLands)}% of them taken to reach the target (--volley-lands): `
+        + `${r1(e.thrown / e.volleys)} a volley`,
     });
   }
 
