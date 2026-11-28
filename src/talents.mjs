@@ -616,7 +616,14 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       const chained = new Set([...hostBody.matchAll(/chainStep\s*\(\s*Steps\.(\w+)/g)].map((m) => m[1]));
       const playedElse = (id) => new RegExp(`(?:playStep\\w*|fireProjectile\\w*)\\s*\\(\\s*Steps\\.${id}\\b`).test(hostBody);
       if (damaging.length && damaging.every((st) => chained.has(st.id) && !playedElse(st.id))) {
-        return { kind: notPlayed, why: `it rides only ${nm(rides[1])}'s chain hits, and this fight books no hit of that chain (see ${nm(rides[1])})` };
+        // (Where the fight plays that chain - skills.mjs `swingChainOf` - its
+        // hits are booked, and what rides them is still not played.)
+        return {
+          kind: notPlayed,
+          why: plan.swingChainOf(rides[1], 1)
+            ? `it rides only ${nm(rides[1])}'s chain hits: the fight books those hits, and plays nothing that rides them`
+            : `it rides only ${nm(rides[1])}'s chain hits, and this fight books no hit of that chain (see ${nm(rides[1])})`,
+        };
       }
     }
     // A node with no script, whose chance another node's script reads to let
@@ -636,10 +643,14 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
         if (roll && vars[roll[1]] > 0) { reader = o; k = roll[1]; break; }
       }
       if (reader) {
+        // (Where the fight plays that chain - skills.mjs `swingChainOf` - the
+        // roll is played with it, and only where the chain's node is held;
+        // a build that holds both reads the roll as a fight label instead.)
+        const played = !!plan.swingChainOf(reader.id, 1);
         return {
-          kind: notPlayed,
+          kind: played ? `with ${nm(reader.id)} only` : notPlayed,
           why: `it has no script: ${nm(reader.id)} reads its ${k} (${pc(vars[k])}) to let a base attack set off ${nm(reader.id)}'s chain too, `
-            + `and this fight books no hit of that chain (see ${nm(reader.id)})`,
+            + (played ? `which the fight plays where ${nm(reader.id)} is held` : `and this fight books no hit of that chain (see ${nm(reader.id)})`),
         };
       }
       // ...or one another row's script asks for by name (`hasSkill(Skill.<it>)`)
@@ -1048,9 +1059,26 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
         .map((g) => `${skillNameOf(skills, g.status) ?? g.status} for ${skills.get(g.status).duration}s on entering ${stateName(g.on)}`),
       ...lengthens.map((x) => `+${x.amount}s to ${stateName(x.status)} per combo finisher while it stands`),
     ];
+    // A CHAIN A SWING'S HIT SETS OFF, which the fight plays (skills.mjs
+    // `swingChainOf`: Luminescent Cleave), and the node with no script whose
+    // chance that chain's script rolls to let a base attack set it off
+    // (Radiant Annihilation) - said where the chain's node is held too.
+    const heldRanks = have?.size ? Object.fromEntries([...have].map((x) => [x, 1])) : {};
+    const chainOwn = plan.swingChainOf(skillId, rank, heldRanks);
+    const chainBy = !chainOwn && !s?.script && have?.size
+      ? [...have].map((x) => ({ x, c: plan.swingChainOf(x, 1, { ...heldRanks, [skillId]: rank }) })).find((e) => e.c?.by === skillId) ?? null
+      : null;
+    const pcOf = (x) => `${+(x * 100).toFixed(2)}%`;
+    const chainLabels = [
+      ...(chainOwn ? [`${pcOf(chainOwn.share)} of each hit of your combo finisher`
+        + (chainOwn.by && have?.has(chainOwn.by) ? `, and of a base attack on ${skills.get(chainOwn.by)?.texts?.name ?? chainOwn.by}'s roll,` : '')
+        + ` while ${stateName(chainOwn.while)} stands, as a ${chainOwn.affinity ?? 'Physical'} hit on the enemy hit and up to ${chainOwn.count - 1} more within ${chainOwn.range}`] : []),
+      ...(chainBy ? [`${pcOf(chainBy.c.byChance)} of your base attacks set off ${skills.get(chainBy.x)?.texts?.name ?? chainBy.x}'s chain while ${stateName(chainBy.c.while)} stands`] : []),
+    ];
     const fightLabels = [
       ...(golemNode?.read === 'priced' && golemNode.label ? [golemNode.label] : []),
       ...stateLabels,
+      ...chainLabels,
       ...evented.map((d) => (d.trigger.on === 'dose-gate'
         ? `${d.name} at ${d.trigger.gate.need} doses`
           + (hooks.some((h) => h.kind === 'reapply' && h.status === d.status) ? ', a direct hit when re-applied' : '')

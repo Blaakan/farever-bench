@@ -6332,6 +6332,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // only on ClassSkill / SignatureSkill rows, with no row carrying both. So
     // resolving a talent at the weapon's rank asks a two-point node whether it
     // is at rank 3, and every `minRank: 2` rider on it passes for free.
+    // The talents whose chain the fight plays (`swingChainOf`, below): their
+    // step is not a rider with no rate.
+    const chainsPlayed = new Set();
     for (const [id, nodeRank] of Object.entries(loadout.talents ?? {})) {
       const tst = statusesOf(id, { runes, rank: nodeRank, talents, talentRanks });
       noteDots(id, tst, { source: 'talent' });
@@ -6503,6 +6506,57 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // false of a node whose whole job is to grant something.
         accountedLate.add(id);
       }
+      // A CHAIN A SWING'S HIT SETS OFF while a state stands (`swingChainOf`:
+      // Luminescent Cleave, under Ascendancy). Its one step's amount is a
+      // share of the hit (setDynVal), so it is priced per unit of that hit -
+      // a Damage effect of 1, of the step's own affinity, landing on the hit
+      // enemy and on the others up to the chain's count - and the fight pays
+      // it the share of each finisher's hit, and of each base attack's on the
+      // chance node's roll, while the state stands (sim.mjs, the triggered
+      // riders' `chain`). The hit is the finished one, its own buffs in it;
+      // the chain's own hit is priced at the fight's rest state with what
+      // stands on the target, crit at the build's chance: on Emsei's rows of
+      // 2026-11-28 the chain's first number held to the swing that set it off
+      // reads 0.8 x the swing x her resting bracket (1.0497) x the target's
+      // Magic reduction to +0.6% on both bosses (77 ordinary chains of swings
+      // of 60 or more), and moves with none of Blessing of Fervor (+10
+      // Fervor) or Crusader (+10% DamageModifier) standing on her: x1.035 and
+      // x1.034 with, x1.041 without. What lays the chance node's roll on a
+      // base attack is the node's own vars at its held rank (none when it is
+      // not held); 84 of 304 base attacks under Ascendancy set it off on
+      // Crabgantua at Radiant Annihilation's 25%, and 71 of 71 finishers.
+      {
+        const sc = swingChainOf(id, nodeRank, loadout.talents ?? {});
+        const sp0 = sc ? profileOf(id, nodeRank) : null;
+        const eff0 = sp0?.scripted?.find((x) => x.stepId === sc.stepId)?.effects?.find((e) => e.kind === 'Damage') ?? null;
+        if (sc && eff0) {
+          chainsPlayed.add(id);
+          accountedLate.add(id);
+          if (sc.by && sc.attack > 0) accountedLate.add(sc.by);
+          const prof = {
+            ...sp0, id: `${id}#${sc.stepId}`, scripted: [],
+            occupancy: 0, cooldown: 0, charges: 1, costs: [], isFiller: false, isCombo: false,
+            effects: [{
+              ...eff0, baseVal: 1, scaling: [], hasDynVal: false,
+              area: { shape: 'Circle', range: sc.range, targetRange: null, maxTargets: sc.count, hitStrategy: null, ignoreMainTarget: false },
+            }],
+          };
+          const byName = sc.by ? (skills.get(sc.by)?.texts?.name ?? sc.by) : null;
+          triggered.push({
+            prof, source: 'talent',
+            rule: {
+              kind: 'per-attack-or-combo', perHit: true,
+              chain: { share: sc.share, combo: sc.combo, attack: sc.attack, while: sc.while },
+              accountsFor: [id, ...(sc.by && sc.attack > 0 ? [sc.by] : [])],
+              why: `${nodeName}'s ${sc.stepId}: ${Math.round(sc.share * 100)}% of each hit of your combo finisher`
+                + (sc.attack > 0 ? `, and of ${Math.round(sc.attack * 100)}% of your base attacks' (${byName})` : '')
+                + ` while ${skillNameOf(skills, sc.while) ?? sc.while} stands, on the enemy it hit and up to ${sc.count - 1} more within ${sc.range}`
+                + ' - the hit as it landed, the chain priced at rest with what stands on the target',
+            },
+          });
+          continue;
+        }
+      }
       // A talent's damage step is very often an `on: Code` one - the node has no
       // cast, so a step it plays HAS to come from its script - and `profileOf`
       // parks those for the rider pass below with the guard already read.
@@ -6593,6 +6647,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // when that was written; the finisher's at 25% on build 25782799).
     for (const r of pendingRiders) {
       if (r.refusal) {
+        if (chainsPlayed.has(r.host)) continue;
         // The HOST's own refusal is the better sentence when there is one:
         // "it fires when you block and the simulated foe never attacks" says
         // more than "one of its steps has no rate", and printing both makes the
@@ -17621,6 +17676,76 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     }
     return out;
   }
+
+  /**
+   * A CHAIN A SWING'S HIT SETS OFF WHILE A STATE STANDS (Luminescent Cleave):
+   *
+   *   onInflictDamage(dmg) {
+   *     if (dmg.skillId == skill.kind || dmg.isDoT || (!dmg.isFinalCombo && !dmg.isBaseAttack)) return;
+   *     if (!hasStatus(owner, X)) return;
+   *     var from = dmg.targetUnit; if (from == null) return;
+   *     var a = getSkill(Skill.Y);
+   *     if (a == null && dmg.isBaseAttack && !dmg.isFinalCombo) return;
+   *     if (dmg.isBaseAttack && !dmg.isFinalCombo && !checkProba(a.vars.k)) return;
+   *     setDynVal(n, dmg.amount * vars.share);
+   *     chainStep(Steps.S, targets, dmg.targetUnit, dmg.target.position, vars.range, vars.count, ...);
+   *   }
+   *
+   * Every hit of a combo finisher, and of a base attack on Y's roll where Y
+   * is held (none where it is not), while X stands, sets off the chain for
+   * `share` of that hit. SkillScript.chainStep@39038 plays S first on the unit
+   * passed as `from` (op 146, then op 148 takes it out of the list) and on the
+   * others from a wait (op 174), the targets cut to `count` (op 140) with the
+   * hit enemy at their head: at one target an extra hit on it, at several up
+   * to `count` in all. Read in this shape only; any other spelling is null.
+   * Returns { from, stepId, slot, share, while: X, combo: 1, attack, by: Y,
+   * byChance, range, count }; `attack` is Y's chance at the rank `held` gives
+   * it, 0 where Y is not held.
+   */
+  function swingChainOf(skillId, rank = 1, held = {}) {
+    const s = skills.get(skillId);
+    const body = liveScript(s?.script ?? '');
+    const fn = stateHook(body, 'onInflictDamage');
+    if (!fn?.params[0]) return null;
+    const p = fn.params[0];
+    const t = fn.text.replace(/\s+/g, '');
+    const vars = varsOf(skillId, rank) ?? s.vars ?? {};
+    const alias = stateAlias(body);
+    const val = (x) => { const m = /^vars\.(\w+)$/.exec(x ?? ''); return m ? vars[m[1]] : Number(x); };
+    const ev = new RegExp(`if\\(${p}\\.skillId==skill\\.kind\\|\\|${p}\\.isDoT\\|\\|\\(!${p}\\.isFinalCombo&&!${p}\\.isBaseAttack\\)\\)\\{?return;\\}?`);
+    const up = /if\(!hasStatus\(owner,((?:Skill\.)?\w+)\)\)\{?return;\}?/.exec(t);
+    const share = new RegExp(`setDynVal\\((\\d+),${p}\\.amount\\*vars\\.(\\w+)\\);`).exec(t);
+    const ch = new RegExp(`chainStep\\(Steps\\.(\\w+),\\w+,${p}\\.targetUnit,[^,]+,(vars\\.\\w+|[\\d.]+),(vars\\.\\w+|[\\d.]+)[,)]`).exec(t);
+    const state = up ? stateNamed(alias, up[1]) : null;
+    if (!ev.test(t) || !state || !share || !ch) return null;
+    // The base attack's roll, if the row reads another node's chance.
+    const gs = /var(\w+)=getSkill\(Skill\.(\w+)\);/.exec(t);
+    let attack = 1, by = null, byChance = null;
+    const isAtk = `${p}\\.isBaseAttack&&!${p}\\.isFinalCombo`;
+    if (gs) {
+      const none = new RegExp(`if\\(${gs[1]}==null&&${isAtk}\\)\\{?return;\\}?`).test(t);
+      const roll = new RegExp(`if\\(${isAtk}&&!checkProba\\(${gs[1]}\\.vars\\.(\\w+)\\)\\)\\{?return;\\}?`).exec(t);
+      if (!none || !roll || !skills.has(gs[2])) return null;
+      by = gs[2];
+      byChance = (varsOf(by, held[by] ?? 1) ?? skills.get(by)?.vars ?? {})[roll[1]];
+      if (!(typeof byChance === 'number' && byChance >= 0 && byChance <= 1)) return null;
+      attack = held[by] ? byChance : 0;
+    } else if (new RegExp(`${p}\\.isBaseAttack`).test(t.replace(ev, ''))) return null;
+    // Nothing else may leave: the returns read above, and `from == null`.
+    const fromNull = new RegExp(`var(\\w+)=${p}\\.targetUnit;if\\(\\1==null\\)\\{?return;\\}?`).test(t) ? 1 : 0;
+    const returns = (t.match(/return;/g) ?? []).length;
+    if (returns !== 2 + fromNull + (gs ? 2 : 0)) return null;
+    const step = (s.steps ?? []).find((x) => x.id === ch[1]);
+    const slot = Number(share[1]);
+    const effects = (step?.effects ?? []).filter((e) => (cdb.enumValues('skill@steps@effects', 'effect')[e.effect] ?? '') === 'Damage');
+    if (!effects.length || !effects.every((e) => e.dynVal === slot && !(e.scaling ?? []).length && !e.baseVal)) return null;
+    const amount = vars[share[2]], range = val(ch[2]), count = val(ch[3]);
+    if (!(amount > 0) || !(range > 0) || !(count >= 1)) return null;
+    return {
+      from: skillId, stepId: ch[1], slot, share: amount, while: state, combo: 1, attack, by, byChance,
+      range, count: Math.round(count), affinity: effects[0].affinity ?? null,
+    };
+  }
   // Each reads one row at one rank and nothing of the build, and the engine
   // asks them on every evaluation of every held node: kept per row and rank.
   // (Their answers are shared - a caller copies what it changes.)
@@ -17925,6 +18050,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     ccStepOf, triggerRule, sparkGolemOf, golemNodeOf,
     releaseCounterOf: memoState('release', releaseCounterOf), companionsOf: memoState('companions', companionsOf),
     gainRidersOf: memoState('gain', gainRidersOf), stateExtendsOf: memoState('extends', stateExtendsOf),
+    swingChainOf,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
     // (A rule with a condition over the play this does not read is not one the
     // audit can call read: null, as for a row without the shape.)

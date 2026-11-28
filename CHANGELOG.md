@@ -333,6 +333,27 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **Luminescent Cleave's chain is played.** It was read and not played,
+  and on Emsei's Crabgantua fights of 2026-11-28 it was 5.3% of her damage,
+  with no line. Its script sets off the chain on every hit of a combo
+  finisher while Ascendancy stands. It also does so on a base attack, at
+  Radiant Annihilation's chance where that node is held (25% at rank 2).
+  The chain hits for 80% of that hit as it landed, first on the enemy hit,
+  then on up to 2 more within 15. The rows agree: 84 of 304 base attacks
+  under Ascendancy set it off on Crabgantua, 71 of 71 finishers, and none
+  outside it. The fight now pays each such hit its share
+  (`swingChainOf`). The chain's own hit is priced at the build's rest,
+  with what stands on the target. Its context's bracket is a server-only
+  stub here, so this was measured on the rows. Held to the swing that set
+  it off, the chain's first number reads 0.8 x the swing x her resting
+  bracket (1.0497) x the target's Magic reduction, to +0.6% on both bosses
+  (77 ordinary chains of swings of 60 or more). It does not move with
+  Blessing of Fervor or Crusader standing on her: x1.035 and x1.034 with
+  them, x1.041 without. Coverage goes from 94.3% to 99.5% on Crabgantua and
+  from 93.9% to 99.8% on Cleodora. The chain reads 65.1 a hit against 71.1
+  on Crabgantua, as short as the swings it is a share of, and 65.1 against
+  61.4 on Cleodora. Ascendant Blame, which rides the chain's hits, still
+  lays nothing, and says so. Emsai's and Emsay's verifies do not change.
 - **A number at the instant of a step a script plays at once is that
   step's, before a hit row another number left.** A talent's or a status's
   step played straight from its hook lands its number at its step row's

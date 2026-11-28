@@ -2648,9 +2648,12 @@ if (on) await (async () => { try {
 
   // The nodes read and not played say what they do and what is missing.
   const said = (id) => eng.talents.readableValue(id, 1).said;
-  ok('the chain is named as what it is: a hit on the enemy the finisher hit too, with its reach and share, and why it is not played',
-    /on the enemy it hit, then on up to 2 more within 15 of it \(3 in all\), each for 80% of that hit/.test(said(ids.chain)?.why ?? '')
-      && /not compute/.test(said(ids.chain)?.why ?? '') && !/OTHER|one target, and plays no chain/.test(said(ids.chain)?.why ?? ''), JSON.stringify(said(ids.chain)));
+  // (The chain is played now - see the group on the chain a finisher's hit
+  // sets off - and its node is priced, with its reach and its share.)
+  const chainV = eng.talents.readableValue(ids.chain, 1, { have: new Set([root, ids.chain]) });
+  ok('the chain is priced as what it is: a share of the finisher\'s hit while the state stands, on the enemy it hit and the ones in its reach',
+    chainV.readable && !chainV.said && /80% of each hit of your combo finisher while Ascendancy stands, as a Magic hit on the enemy hit and up to 2 more within 15/.test(chainV.kind),
+    JSON.stringify({ kind: chainV.kind, said: chainV.said }));
   const unnamed = tree.nodes.filter((n) => !eng.talents.readableValue(n.skill, 1, { have: new Set([root, n.skill]) }).readable && !said(n.skill));
   ok('every node of the tree is priced or named', unnamed.length === 0, unnamed.map((n) => n.name).join(', '));
 
@@ -2672,6 +2675,97 @@ if (on) await (async () => { try {
   ok('a status a block puts up behind a roll is said with its roll', blocks.length > 0
     && blocks.every((x) => !/checkProba\s*\(/.test(eng.cdb.byId('skill').get(x.n.skill)?.script ?? '') || /of the time/.test(x.v.said.why)),
     blocks.map((x) => `${x.n.name}: ${x.v.said.why}`).join(' | '));
+} catch (e) { crashed(e); } })();
+
+// Luminescent Cleave's chain was read and not played - "an amount its script
+// sets from the hit, which this fight does not compute" - and on Emsei's
+// Crabgantua rows of 2026-11-28 it was 5.3% of her damage, MISSING. Each hit
+// of a combo finisher, and of a base attack on Radiant Annihilation's roll,
+// sets it off while Ascendancy stands, for 80% of that hit as it landed
+// (skills.mjs `swingChainOf`; sim.mjs, the triggered riders' `chain`).
+group('a chain a swing\'s hit sets off while a state stands is paid its share of each hit, at the finisher\'s and the base attack\'s chance: Luminescent Cleave');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const LC = 'Priest_Talent_LuminescentCleave', RA = 'Priest_Talent_RadiantAnnihilation', BL = 'Priest_Talent_AscendantBlame';
+  const lc = skills.get(LC), ra = skills.get(RA);
+  const raAt2 = (ra.props?.rankOverride ?? []).find((o) => o.minRank === 2)?.vars?.chance;
+  const held = eng.plan.swingChainOf(LC, 1, { [RA]: 2 });
+  ok('read: the share and the reach are the row\'s vars, the state is the one its guard names, and a base attack\'s chance is Radiant Annihilation\'s at its rank',
+    held?.share === lc.vars.damage && held.count === lc.vars.var1 && held.range === lc.vars.range
+      && held.while === 'Priest_Talent_Ascendancy_Status' && held.combo === 1 && held.attack === raAt2 && held.by === RA
+      && held.stepId === 'Lightchain' && held.affinity === 'Magic', JSON.stringify(held));
+  ok('...its rank-1 chance at rank 1, and none where Radiant Annihilation is not held',
+    eng.plan.swingChainOf(LC, 1, { [RA]: 1 })?.attack === ra.vars.chance && eng.plan.swingChainOf(LC, 1, {})?.attack === 0);
+  ok('...and a row of another shape is no chain', eng.plan.swingChainOf('Priest_Talent_PurgingStrikes', 1) === null
+    && eng.plan.swingChainOf(RA, 2) === null && eng.plan.swingChainOf('Priest_Talent_UndyingWill', 2) === null);
+
+  // The fight, on a controlled schedule: a releaser that finds three prayers
+  // ready enters the state, which outlasts the fight; a swing deals 10, a
+  // finisher 100, and the chain 0.5 per unit of the hit that sets it off.
+  const Pr = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type: 'ClassSkill', ...extra });
+  const rotOf = (chain) => ({
+    active: [{ prof: Pr('Release', 10), source: 'class', applies: { self: [], target: [] }, releases: true }],
+    filler: [
+      { prof: { ...Pr('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } },
+      { prof: { ...Pr('Finish', 0), type: 'AttackCombo', isFiller: true, isCombo: true }, applies: { self: [], target: [] } },
+    ],
+    triggered: [
+      ...['A', 'B', 'C'].map((x) => ({ prof: Pr(x, 0), source: 't', rule: { kind: 'per-parent-cast', parent: 'Release', chance: 1, divisor: 1,
+        window: { opensOn: { combo: true }, duration: Infinity, charges: 1 } } })),
+      { prof: { ...Pr('Chain', 0), type: 'Talent', occupancy: 0 }, source: 'talent', rule: { kind: 'per-attack-or-combo', perHit: true, chain } },
+    ],
+    passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+  });
+  const cast = (prof) => ({ damage: prof.id === 'Chain' ? 0.5 : prof.id === 'Finish' ? 100 : prof.id === 'Swing' ? 10 : 1, heal: 0, shield: 0, hits: 1 });
+  const state = { status: 'State', duration: 1000, affixes: [], stacks: 1 };
+  const run = (chain, entered = true) => simulate({
+    rotation: rotOf(chain), cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 100, timedBuffs: [],
+    stateBuffs: {
+      routes: entered ? [{ cast: 'Release', buff: state, trigger: { readyPrayers: { op: '>=', n: 3 }, every: { n: 1, within: 30 } } }] : [],
+      gains: [], resets: [], extends: [],
+    },
+  });
+  const line = (r, id) => r.lines.find((x) => x.id === id);
+  const combos = run({ share: 0.8, combo: 1, attack: 0, while: 'State' });
+  const both = run({ share: 0.8, combo: 1, attack: 0.25, while: 'State' });
+  const fin = line(combos, 'Finish')?.hits ?? 0, sw = line(combos, 'Swing')?.hits ?? 0;
+  const cA = line(combos, 'Chain'), cB = line(both, 'Chain');
+  ok('on the schedule: every finisher hit inside the state pays 80% of its 100 at the chain\'s 0.5, and none before the state is entered',
+    !!cA && Math.abs(cA.total.damage - 0.8 * 0.5 * 100 * cA.hits) < 1e-6 && cA.hits <= fin && cA.hits >= fin - 2 && Number.isInteger(cA.hits),
+    `${cA?.total.damage} over ${cA?.hits} chains, ${fin} finisher hits`);
+  const extra = (cB?.hits ?? 0) - (cA?.hits ?? 0);
+  ok('...and the base attacks a quarter of theirs, at the chance node\'s 25%',
+    !!cB && Math.abs((cB.total.damage - cA.total.damage) - 0.8 * 0.5 * 10 * extra) < 1e-6
+      && extra <= 0.25 * sw + 1e-9 && extra >= 0.25 * (sw - 2) - 1e-9 && line(both, 'Finish').hits === fin,
+    `${extra} more chains over ${sw} base attack hits`);
+  ok('...and nothing where the state is never entered', !line(run({ share: 0.8, combo: 1, attack: 0.25, while: 'State' }, false), 'Chain'));
+
+  // ...and in the fight the build plays: a line of its own, which the
+  // chance node lengthens, and which the state's absence takes away.
+  const P = (talents) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Scepter_Flamie', rarity: 'Rare', stars: 3, level: 35 };
+    l.gear.Slot_Weapon2 = { item: 'Mace_Benediction', rarity: 'Rare', stars: 3, level: 35 };
+    l.talents = talents;
+    return eng.evaluate(l, { target: eng.combat.foe('none', 35), rank: 3 });
+  };
+  const root = 'Priest_Talent_Ascendancy';
+  const chainLine = (e) => e.throughput.lines.find((x) => x.id === `${LC}#Lightchain`);
+  const a = P({ [root]: 1, [LC]: 1 }), b = P({ [root]: 1, [LC]: 1, [RA]: 2 }), none = P({ [LC]: 1 });
+  ok('with the state\'s root held the chain is a line, and Radiant Annihilation adds the base attacks\' chains to it',
+    (chainLine(a)?.hits ?? 0) > 0 && (chainLine(b)?.hits ?? 0) > chainLine(a).hits && b.throughput.dps > a.throughput.dps,
+    `${chainLine(a)?.hits} -> ${chainLine(b)?.hits} chains; ${a.throughput.dps.toFixed(1)} -> ${b.throughput.dps.toFixed(1)}`);
+  ok('...and without it there is no chain to pay', !chainLine(none));
+  const said = (e, id) => e.throughput.unmodelled.filter((u) => u.id === id || u.id === `${id}#Lightchain`);
+  ok('the chain is not said to be unplayed, nor its step to have no rate, nor the chance node to be unread',
+    said(b, LC).length === 0 && said(b, RA).length === 0, JSON.stringify([...said(b, LC), ...said(b, RA)]));
+  const blame = eng.talents.readableValue(BL, 1, { have: new Set([root, LC, BL]) });
+  ok('Ascendant Blame says the chain\'s hits are booked and what rides them is not played',
+    /the fight books those hits, and plays nothing that rides them/.test(blame.said?.why ?? ''), JSON.stringify(blame.said));
+  const raV = eng.talents.readableValue(RA, 2, { have: new Set([root, LC, RA]) });
+  ok('Radiant Annihilation held with the chain reads as its roll', raV.readable && !raV.said
+    && new RegExp(`${raAt2 * 100}% of your base attacks set off Luminescent Cleave's chain while Ascendancy stands`).test(raV.kind), raV.kind);
 } catch (e) { crashed(e); } })();
 
 // --- Sunlight is worn when something puts it up, and spent when it fires ------------
