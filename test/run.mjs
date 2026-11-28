@@ -2460,6 +2460,18 @@ if (on) await (async () => { try {
   ok('a release skips a prayer in cooldown and raises one hook per prayer it starts, on every skill and status of the hero',
     /Skill\.isInCooldown@/.test(proc) && /BaseSkill\.rpcStart@/.test(proc) && (proc.match(/\.proto100\(/g) ?? []).length === 2, proc.slice(0, 400));
   ok('"main weapon skill" is a skill of the item in weapon1', /get_weapon1@/.test(listing('script.SkillScript.isMainWeaponSkill')));
+  // The Eval hook of a status received takes the application before its
+  // stacks land - one script refuses an application there - so Divine Aura's
+  // hasStatus(the state) in it holds only when the state already stood.
+  ok('onReceiveStatusEval takes the application\'s context, which a script can refuse before the stacks land',
+    /st\.StatusApplyContext/.test(listing('script.skills.Priest_Talent_DivineAura.onReceiveStatusEval'))
+      && /\.stackAmount = r\d+/.test(listing('script.skills.Mokshi_ChrysalisStatus.onReceiveStatusEval')));
+  // chainStep plays its step first on the unit it is passed as `from`, then
+  // takes it out of the list: a chain from the enemy a hit landed on hits it.
+  const chainFn = listing('script.SkillScript.chainStep');
+  ok('a chain is played first on the unit it starts from',
+    /if r3 == null -> \d+[^\n]*\n(?:[^\n]*\n){0,3}[^\n]*SkillScript\.playStep@\d+\(r0, r1, r3,/.test(chainFn)
+      && /ArrayObj\.remove@\d+\(r\d+, r3\)/.test(chainFn), chainFn.slice(0, 300));
 
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
@@ -2519,10 +2531,21 @@ if (on) await (async () => { try {
     && crusOff.throughput.unmodelled.some((u) => u.id === ids.crusader && u.kind === 'off in this build'),
     JSON.stringify(crusOff.throughput.unmodelled.filter((u) => u.source === 'talent')));
 
+  // Divine Aura is laid from the Eval hook behind hasStatus(the state): only
+  // by an application that finds the state standing. The count enters it
+  // fresh (it removes it first), so with the root alone it is never laid.
+  ok('Divine Aura\'s aura is read as laid in the Eval hook behind the state', eng.plan.companionsOf(ids.aura, 1).find((c) => c.how === 'aura')?.evalGated === true);
   const aura = P({ [root]: 1, [ids.aura]: 1 });
-  ok('Divine Aura\'s masteries stand while the state does: worth damage, and on no sheet',
-    aura.throughput.dps > rooted.throughput.dps && ['PhysicalMastery', 'MagicMastery'].every((a) => aura.sheet.get(a) === rooted.sheet.get(a)),
-    `${rooted.throughput.dps.toFixed(2)} -> ${aura.throughput.dps.toFixed(2)}; MagicMastery ${rooted.sheet.get('MagicMastery')} / ${aura.sheet.get('MagicMastery')}`);
+  const auraGap = (e) => e.throughput.unmodelled.find((u) => u.id === ids.aura && u.kind === 'off in this build');
+  ok('...so with the root alone it is worth nothing, on no sheet, and said',
+    aura.throughput.dps === rooted.throughput.dps && ['PhysicalMastery', 'MagicMastery'].every((a) => aura.sheet.get(a) === rooted.sheet.get(a))
+      && /only when .* is added while it already stands/.test(auraGap(aura)?.why ?? ''),
+    `${rooted.throughput.dps.toFixed(2)} -> ${aura.throughput.dps.toFixed(2)}; ${auraGap(aura)?.why}`);
+  const crusAura = P({ [root]: 1, [ids.crusader]: 1, [ids.aura]: 1 });
+  ok('...and with Ascendant Crusader, which can add it to a state that stands, it is not said to be off', !auraGap(crusAura),
+    JSON.stringify(crusAura.throughput.unmodelled.filter((u) => u.id === ids.aura)));
+  ok('...and its line says when it is laid', /laid only when .* is added while it already stands/.test(eng.talents.readableValue(ids.aura, 1, { have: new Set([root, ids.aura]) }).kind),
+    eng.talents.readableValue(ids.aura, 1, { have: new Set([root, ids.aura]) }).kind);
   const awaken = eng.plan.companionsOf(ids.awaken, 2)[0];
   ok('Awaken Mind\'s Cooldown Reduction is its rank\'s row of the status it switches on', awaken.affixes.length === 1
     && awaken.affixes[0].target.attribute === 'CooldownReduction'
@@ -2538,6 +2561,13 @@ if (on) await (async () => { try {
   const mainCasts = (e) => e.rotation.active.filter((a) => a.source === 'Slot_Weapon1' && a.prof.cooldown > 0)
     .reduce((s, a) => s + (e.throughput.lines.find((x) => x.id === a.prof.id)?.casts ?? 0), 0);
   ok('Transcendance hands the main hand\'s weapon skills back on each entry', mainCasts(main) > mainCasts(rooted), `${mainCasts(rooted)} -> ${mainCasts(main)}`);
+  // A reset of one named skill this build does not press (Luminous Path's
+  // Faithful Winds, on this rig) is worth nothing, and said - not silently.
+  const pathId = tree.nodes.find((n) => eng.plan.gainRidersOf(n.skill).resets.some((r) => r.target && !rooted.rotation.active.some((a) => a.prof.id === r.target)))?.skill;
+  const path = pathId ? P({ [root]: 1, [pathId]: 1 }) : null;
+  ok('a reset whose skill the build does not press is worth nothing, and said', !!path && path.throughput.dps === rooted.throughput.dps
+    && path.throughput.unmodelled.some((u) => u.id === pathId && u.kind === 'off in this build' && /this build presses no /.test(u.why)),
+    JSON.stringify(path?.throughput.unmodelled.filter((u) => u.id === pathId)));
 
   const und = P({ [root]: 1, [ids.undying]: 2 });
   ok('Undying Will lengthens the state by its rank\'s time a finisher while it stands',
@@ -2570,12 +2600,61 @@ if (on) await (async () => { try {
     `${releases(two)} releases, ${stood(two).casts} entries`);
   ok('...and a counter that runs out between them starts again, so none does', stood(short).casts === 0, `${releases(short)} releases, ${stood(short).casts} entries`);
 
+  // An aura laid only on a state that stands, on the schedule: a fresh entry
+  // every 30 s ('Enter', which removes the state first) and a second route
+  // every 20 s ('Again') that adds to it as it stands. The state, 1000 s long,
+  // never runs out.
+  const auraRot = {
+    ...rot,
+    active: [
+      { prof: Pr('Enter', 30), source: 'class', applies: { self: [], target: [] } },
+      { prof: Pr('Again', 20), source: 'class', applies: { self: [], target: [] } },
+    ],
+    triggered: [],
+  };
+  const runAura = (routes) => {
+    const host = { status: 'State', duration: 1000, affixes: [], stacks: 1 };
+    const aur = { status: 'Aura', duration: null, affixes: [], stacks: 1, trigger: { on: 'aura-of', status: 'State' } };
+    return simulate({
+      rotation: auraRot, cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 100, timedBuffs: [],
+      stateBuffs: { routes: routes.map((c) => ({ cast: c, buff: host, trigger: { reapply: c === 'Enter' ? 'fresh' : null } })),
+        gains: [], resets: [], extends: [], auras: [{ of: 'State', buff: aur, from: 'node' }] },
+    });
+  };
+  const span = (r, s) => (r.selfBuffs ?? []).find((x) => x.status === s) ?? { casts: 0, seconds: 0 };
+  const freshOnly = runAura(['Enter']), both = runAura(['Enter', 'Again']);
+  ok('on the schedule: entered only fresh, the aura is never laid', span(freshOnly, 'State').casts > 0 && span(freshOnly, 'Aura').casts === 0,
+    JSON.stringify([span(freshOnly, 'State'), span(freshOnly, 'Aura')]));
+  ok('...added to while it stands, it is laid, and each fresh entry ends it until the next',
+    span(both, 'Aura').casts > 0 && span(both, 'Aura').seconds > 0 && span(both, 'Aura').seconds < span(both, 'State').seconds - 5,
+    JSON.stringify([span(both, 'State'), span(both, 'Aura')]));
+
   // The nodes read and not played say what they do and what is missing.
   const said = (id) => eng.talents.readableValue(id, 1).said;
-  ok('the chain is named with its reach and its share, and why it is not played',
-    /up to 3 OTHER enemies within 15/.test(said(ids.chain)?.why ?? '') && /one target/.test(said(ids.chain)?.why ?? ''), JSON.stringify(said(ids.chain)));
+  ok('the chain is named as what it is: a hit on the enemy the finisher hit too, with its reach and share, and why it is not played',
+    /on the enemy it hit, then on up to 2 more within 15 of it \(3 in all\), each for 80% of that hit/.test(said(ids.chain)?.why ?? '')
+      && /not compute/.test(said(ids.chain)?.why ?? '') && !/OTHER|one target, and plays no chain/.test(said(ids.chain)?.why ?? ''), JSON.stringify(said(ids.chain)));
   const unnamed = tree.nodes.filter((n) => !eng.talents.readableValue(n.skill, 1, { have: new Set([root, n.skill]) }).readable && !said(n.skill));
   ok('every node of the tree is priced or named', unnamed.length === 0, unnamed.map((n) => n.name).join(', '));
+
+  // ...and the readers that name them say nothing false of another class's
+  // nodes: a rider on a skill that hits other than by its chain (Spark Bolt's
+  // projectiles) is not "only its chain hits", a node whose vars another
+  // script reads for something that is no chain (Shadow Blades' throw) is
+  // not a chain, a node another reader prices carries no sentence of this
+  // family, and a block's status is said with the roll it is behind.
+  const others = ['Mage', 'Rogue', 'Warrior'].flatMap((c) => eng.talents.treeFor(c).trees.flatMap((t) => t.nodes.map((n) => ({ ...n, cls: c }))));
+  const otherSaid = others.map((n) => ({ n, v: eng.talents.readableValue(n.skill, 1) })).filter((x) => x.v.said);
+  ok('no node of another class is said to ride or be a chain', !otherSaid.some((x) => /chain/i.test(x.v.said.why)),
+    otherSaid.map((x) => `${x.n.name}: ${x.v.said.why}`).join(' | '));
+  const everySaid = [...others, ...eng.talents.treeFor('Priest').trees.flatMap((t) => t.nodes)]
+    .map((n) => ({ n, v: eng.talents.readableValue(n.skill, 1) })).filter((x) => x.v.said);
+  ok('no node another reader prices carries one', !everySaid.some((x) => x.v.affixes.length || x.v.buffs.length || x.v.dots.length || x.v.gains.length
+    || x.v.mods.some((m) => m.scope !== 'one-skill-per-count')), everySaid.filter((x) => x.v.affixes.length || x.v.mods.length).map((x) => x.n.name).join(', '));
+  const blocks = otherSaid.filter((x) => /^blocking puts/.test(x.v.said.why));
+  ok('a status a block puts up behind a roll is said with its roll', blocks.length > 0
+    && blocks.every((x) => !/checkProba\s*\(/.test(eng.cdb.byId('skill').get(x.n.skill)?.script ?? '') || /of the time/.test(x.v.said.why)),
+    blocks.map((x) => `${x.n.name}: ${x.v.said.why}`).join(' | '));
 } catch (e) { crashed(e); } })();
 
 // --- Sunlight is worn when something puts it up, and spent when it fires ------------

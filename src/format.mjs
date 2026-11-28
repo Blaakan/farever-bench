@@ -478,7 +478,8 @@ export function skillsBlock(engine, loadout, ev, { pinnedSkills = new Set(), ver
       // recipients.)
       ['lands on an ally', 'its script hands it to an ally or a summon, not to you or to your target'],
       // A talent read off its script, in a shape the fight does not play (a
-      // chain to other enemies, a stack a release lays and a press spends):
+      // chain a finisher's hit sets off, a stack a release lays and a press
+      // spends):
       // what it does and what is missing is the whole content, so it is shown.
       ['read, not played', 'read off its script, in a shape this fight does not play - what it does and what is missing are under each'],
       ['script', 'everything it does lives in its hscript body'],

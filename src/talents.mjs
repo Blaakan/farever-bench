@@ -552,9 +552,10 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
   /**
    * A NODE OF A STATE'S TREE THAT IS READ AND NOT PLAYED, in its own words:
    * what its script does, and what this fight lacks to play it. Shapes, never
-   * ids - a chain to other enemies, a rider on such a chain, a node whose vars
-   * another node's script reads, a stack a prayer lays while a state stands
-   * and a later press spends, time added on a block, a second cast started
+   * ids - a chain a finisher's hit sets off, a rider on such a chain, a node
+   * whose chance another node's script rolls for it, a stack a prayer lays
+   * while a state stands and a later press spends, time added on a block, a
+   * status a block puts up (at its roll), a second cast started
    * from a press, a swing a status replaces, a shield's absorb and what its
    * end sets off. Returns { kind, why } or null.
    */
@@ -571,31 +572,74 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     const under = idOf(/hasStatus\s*\(\s*owner\s*,\s*((?:Skill\.)?\w+)\s*\)/.exec(body)?.[1]);
     const whileUp = under ? ` while ${stateName(under)} stands` : '';
     const notPlayed = 'read, not played';
-    // A chain from the enemy a hit landed on to others around it.
+    // A CHAIN SET OFF BY A FINISHER'S HIT, from the enemy it landed on:
+    //   function onInflictDamage(dmg) { ... (!dmg.isFinalCombo && ...) return; ...
+    //     setDynVal(1, dmg.amount * vars.damage);
+    //     chainStep(Steps.S, targets, dmg.targetUnit, dmg.target.position, vars.range, vars.var1, ...); }
+    // SkillScript.chainStep@39038 plays the step FIRST on the unit it is
+    // passed as `from` (ops 143-148: playStep on it, then it is taken out of
+    // the list), then link by link on the targets it picked within the range -
+    // the wounded before the unhurt, then the nearest (ops 48-133) - cut to the
+    // count (ops 136-141), which the hit enemy, wounded and nearest, heads. So
+    // a chain passed the hit's own enemy hits it too: at one target it is an
+    // extra hit on it, not nothing. Its amount is a share of the hit its
+    // script sets (setDynVal) - the shape Castigate's Splash is said for in
+    // skills.mjs, a number the fight does not compute - so it is named, not
+    // priced. Read only in this shape (the hit's enemy as `from`, the guard a
+    // finisher's, the share a var); any other chain is not said.
     const ch = /chainStep\s*\(\s*Steps\.(\w+)\s*,([^;]*)\)\s*;/.exec(body);
     if (ch) {
       const a = ch[2].split(',').map((x) => x.trim());
-      const share = /setDynVal\s*\(\s*\d+\s*,\s*\w+\.amount\s*\*\s*vars\.(\w+)\s*\)/.exec(body);
+      const p = /function\s+onInflictDamage\s*\(\s*(\w+)\s*\)/.exec(body)?.[1] ?? null;
+      const share = p ? new RegExp(`setDynVal\\s*\\(\\s*\\d+\\s*,\\s*${p}\\.amount\\s*\\*\\s*vars\\.(\\w+)\\s*\\)`).exec(body) : null;
+      const count = val(a[4]), range = val(a[3]);
+      if (!p || a[1] !== `${p}.targetUnit` || !new RegExp(`\\b${p}\\.isFinalCombo\\b`).test(body) || !share
+        || !(vars[share[1]] > 0) || !(count > 0) || !(range > 0)) return null;
       return {
         kind: notPlayed,
-        why: `a chain from the enemy a combo finisher hits to up to ${val(a[4])} OTHER enemies within ${val(a[3])} of it, `
-          + `for ${share ? pc(vars[share[1]]) : 'a share'} of that hit${whileUp} - this fight has one target, and plays no chain at any --targets`,
+        why: `every hit of a combo finisher${whileUp} sets off its chain: on the enemy it hit, then on up to ${count - 1} more within ${range} of it `
+          + `(${count} in all), each for ${pc(vars[share[1]])} of that hit - so at one target an extra hit on it, for an amount its script sets from the hit, `
+          + 'which this fight does not compute',
       };
     }
-    // A rider on another node's chain hits.
+    // A RIDER ON ANOTHER NODE'S CHAIN HITS: a test on the hit's skill naming
+    // a row whose every damage step is played only by a chainStep of its own
+    // script (Luminescent Cleave's one step). A row with a damage step played
+    // any other way - Spark Bolt's two projectiles beside its chain - is not
+    // ridden "only" on a chain, and is not said.
     const rides = /\b\w+\.skillId\s*==\s*Skill\.(\w+)/.exec(body);
-    if (rides && /chainStep\s*\(/.test(liveScript(skills.get(rides[1])?.script ?? ''))) {
-      return { kind: notPlayed, why: `it rides only ${nm(rides[1])}'s chain hits, and this fight plays no chain` };
+    if (rides) {
+      const host = skills.get(rides[1]);
+      const hostBody = liveScript(host?.script ?? '');
+      const EFFECT = (() => { try { return cdb.enumValues('skill@steps@effects', 'effect'); } catch { return null; } })();
+      const damaging = (host?.steps ?? []).filter((st) => (st.effects ?? []).some((e) => EFFECT?.[e.effect] === 'Damage'));
+      const chained = new Set([...hostBody.matchAll(/chainStep\s*\(\s*Steps\.(\w+)/g)].map((m) => m[1]));
+      const playedElse = (id) => new RegExp(`(?:playStep\\w*|fireProjectile\\w*)\\s*\\(\\s*Steps\\.${id}\\b`).test(hostBody);
+      if (damaging.length && damaging.every((st) => chained.has(st.id) && !playedElse(st.id))) {
+        return { kind: notPlayed, why: `it rides only ${nm(rides[1])}'s chain hits, and this fight books no hit of that chain (see ${nm(rides[1])})` };
+      }
     }
-    // A node with no script, whose vars another node's script reads.
+    // A node with no script, whose chance another node's script reads to let
+    // a base attack set off that node's chain: `var x = getSkill(Skill.<it>);
+    // ... if (dmg.isBaseAttack && ... !checkProba(x.vars.<k>)) return; ...
+    // chainStep(...)` (Radiant Annihilation, read by Luminescent Cleave).
+    // What another script does with the vars is the whole of what the node
+    // does, so only that shape is said.
     if (!body) {
-      const reader = cdb.lines('skill').find((o) => o.id !== skillId
-        && new RegExp(`getSkill\\s*\\(\\s*Skill\\.${skillId}\\s*\\)`).test(liveScript(o.script ?? '')));
+      let reader = null, k = null;
+      for (const o of cdb.lines('skill')) {
+        if (o.id === skillId) continue;
+        const ob = liveScript(o.script ?? '');
+        const got = new RegExp(`var\\s+(\\w+)\\s*=\\s*getSkill\\s*\\(\\s*Skill\\.${skillId}\\s*\\)`).exec(ob);
+        if (!got || !/chainStep\s*\(/.test(ob)) continue;
+        const roll = new RegExp(`if\\s*\\([^)]*\\bisBaseAttack\\b[^)]*checkProba\\s*\\(\\s*${got[1]}\\.vars\\.(\\w+)\\s*\\)`).exec(ob);
+        if (roll && vars[roll[1]] > 0) { reader = o; k = roll[1]; break; }
+      }
       if (reader) {
         return {
           kind: notPlayed,
-          why: `it has no script: ${nm(reader.id)}'s reads its vars (${Object.entries(vars).map(([k, x]) => `${k} ${x}`).join(', ')}) `
-            + `to let a base attack set off its chain too, and this fight plays no chain`,
+          why: `it has no script: ${nm(reader.id)} reads its ${k} (${pc(vars[k])}) to let a base attack set off ${nm(reader.id)}'s chain too, `
+            + `and this fight books no hit of that chain (see ${nm(reader.id)})`,
         };
       }
       // ...or one another row's script asks for by name (`hasSkill(Skill.<it>)`)
@@ -692,7 +736,21 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     }
     // A status a block puts up: the simulated foe never attacks.
     const block = /function\s+onGameBeat[\s\S]*?GameBeat\.AttackBlock[\s\S]*?addStatus\s*\(\s*owner\s*,\s*Skill\.(\w+)\s*\)/.exec(body);
-    if (block) return { kind: 'foe is passive', why: `blocking puts ${sn(block[1])} up, and the simulated foe never attacks` };
+    if (block) {
+      // ...at the roll it is written behind, where there is one: one var, or
+      // `(beat == GameBeat.AttackBlock ? vars.a : vars.b)` - a block's chance
+      // and a perfectly timed one's (Stonewall Stance). A roll written any
+      // other way is said as a roll, not as certain.
+      const fn = /function\s+onGameBeat[\s\S]*$/.exec(body)[0];
+      const pick = /\?\s*vars\.(\w+)\s*:\s*vars\.(\w+)/.exec(fn);
+      const one = /checkProba\s*\(\s*vars\.(\w+)\s*\)/.exec(fn);
+      const rolled = /checkProba\s*\(/.test(fn);
+      const odds = pick && /GameBeat\.AttackBlock\s*\?/.test(fn) && vars[pick[1]] > 0 && vars[pick[2]] > 0
+        ? ` ${pc(vars[pick[1]])} of the time (${pc(vars[pick[2]])} on a perfectly timed block)`
+        : one && vars[one[1]] > 0 ? ` ${pc(vars[one[1]])} of the time` : rolled ? ' behind a roll' : '';
+      const poise = /\bowner\.poise\s*=\s*owner\.maxPoise\b/.test(fn) ? ' and refills your poise' : '';
+      return { kind: 'foe is passive', why: `blocking puts ${sn(block[1])} up${odds}${poise}, and the simulated foe never attacks` };
+    }
     // A status readying a prayer puts up, at a chance.
     const charged = /function\s+onPrayerCharged[\s\S]*?checkProba\s*\(\s*vars\.(\w+)\s*\)[\s\S]*?addStatus\s*\(\s*owner\s*,\s*Skill\.(\w+)\s*\)/.exec(body);
     if (charged) {
@@ -917,7 +975,12 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     const stateLabels = [
       ...(entered ? [`enters ${stateName(entered.status)} for ${entered.duration}s on every ${nth(entered.trigger.every.n)} `
         + `release of ${entered.trigger.readyPrayers.n} prayers at once (${gives(entered.affixes)})`] : []),
-      ...companions.filter((c) => c.affixes.length).map((c) => `${gives(c.affixes)} while ${stateName(c.while)} stands`),
+      // (An aura its script lays in the Eval hook behind hasStatus(the state)
+      // is laid only when the state is added while it already stands: that
+      // hook runs before the state lands, so a fresh entry - the count's -
+      // lays none. Said with it: the fight plays it so, sim.mjs `auraLay`.)
+      ...companions.filter((c) => c.affixes.length).map((c) => `${gives(c.affixes)} while ${stateName(c.while)} stands`
+        + (c.evalGated ? `, laid only when ${stateName(c.while)} is added while it already stands (never on the count's fresh entry)` : '')),
       ...gain.resets.map((r) => `resets ${r.mainWeapon ? 'your main-hand weapon skills' : (skills.get(r.target)?.texts?.name ?? r.target)} on entering ${stateName(r.on)}`),
       ...gain.statuses.filter((g) => g.via === 'step' && skills.get(g.status)?.duration > 0)
         .map((g) => `${skillNameOf(skills, g.status) ?? g.status} for ${skills.get(g.status).duration}s on entering ${stateName(g.on)}`),
@@ -1015,7 +1078,10 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       // What rides a state, as the fight takes it, and a node of that tree
       // that is read and not played, in its own words (`stateSaid`).
       state: { entered, companions, gain, lengthens },
-      said: stateSaid(skillId, rank),
+      // (Never beside what another reader prices: a sentence of this family
+      // on such a node would contradict the price it prints.)
+      said: affixes.length || buffs.length || dots.length || readMods.length || gains.length || register
+        || swingRiders.length || fightLabels.length > stateLabels.length ? null : stateSaid(skillId, rank),
     };
     valueCache.set(key, v);
     // The key carries the allocation set, so a long talent search mints
@@ -1645,6 +1711,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     treeFor, readableValue, illegalAllocation, suggest, coverage, pointsAt,
     runesFor, runePools, gatedSteps, runeFacts, runeCoverage, runableSkillIds,
     thresholds, unlockLevel, branchNames,
+    // A state a tree's root enters, named as the nodes' texts name it.
+    stateName,
     // The points at the cap, for display - every budget is `pointsAt` the
     // level asked about - and each node's release gate.
     pointsAtCap: rules.pointsAtCap, maxLevel: rules.maxLevel, gateOf, maxPointsOf,

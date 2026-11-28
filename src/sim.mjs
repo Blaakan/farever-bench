@@ -550,7 +550,7 @@ function runFight(spec) {
     holdSpender = 0,
     stackBuffs = [],
     // A state the hero enters and what rides it (engine.mjs, "A STATE THE
-    // HERO ENTERS"): { routes, gains, resets, extends }, or null.
+    // HERO ENTERS"): { routes, gains, resets, extends, auras }, or null.
     stateBuffs = null,
     // The least a press or a link holds the hero. The engine passes the
     // profile's own (two frames at --fps, 0.1s on the authored clock - see
@@ -1724,10 +1724,13 @@ function runFight(spec) {
   // whole cooldown off - the node read as a loss (-0.83 dps on the 2026-11-28
   // Priest rig). So that releaser, in a build that can make k ready together
   // (k distinct prayers, each readied by an event this fight plays - the rows
-  // `readyNow` counts), waits for them, as a player who wants the state does.
-  // Any other releaser presses as it did: held for the count with its own
-  // 12 s cooldown between presses, the same rig lost 1.0 dps, so a hold is
-  // not a rule for every press. (A policy of the fight's, not the game's.)
+  // `readyNow` counts), waits for them on EVERY press, as a player who wants
+  // the state does - not only on the press after a reset: held only then,
+  // the same rig's Nova of Absolution was worth +6.29 dps over the root, held
+  // on every press +7.23. Any other releaser presses as it did: held for the
+  // count with its own 12 s cooldown between presses and no reset, the same
+  // rig lost 1.0 dps, so a hold is not a rule for every build. (A policy of
+  // the fight's, not the game's.)
   const holdReady = new Map();
   for (const r of stateBuffs?.routes ?? []) {
     const k = r.trigger?.every ? r.trigger?.readyPrayers?.n : null;
@@ -3063,6 +3066,43 @@ function runFight(spec) {
         }
       }
     };
+    // AN AURA LAID ONLY ON A STATE THAT ALREADY STANDS (engine.mjs: a
+    // companion its script plays in onReceiveStatusEval behind
+    // hasStatus(the state) - Divine Aura). That hook takes the application's
+    // context before the stacks land (script.skills.Priest_Talent_DivineAura.
+    // onReceiveStatusEval@40571 takes an st.StatusApplyContext, and
+    // Mokshi_ChrysalisStatus.onReceiveStatusEval@41006 refuses one by writing
+    // its stackAmount to 0), as the attempt hook does (THE GATE CONVERTS,
+    // below): so hasStatus holds only when the state stood before. A fresh
+    // entry - the root removes the state, which ends the aura (onStatusEnd
+    // stops its areas), and adds it - lays none; an application to a state
+    // that stands lays it, and it then lasts as long as the state does.
+    const stAuras = stateBuffs?.auras ?? [];
+    const auraSync = (host, at) => {
+      for (const a of stAuras) {
+        if (a.of !== host.status || !(upSelf.get(a.buff) > at)) continue;
+        upSelf.set(a.buff, upSelf.get(host));
+        const sp = selfSpans.get(a.buff.status);
+        if (sp) sp.until = upUntil(a.buff.status);
+      }
+    };
+    const auraEnd = (host, at) => {
+      for (const a of stAuras) {
+        if (a.of !== host.status || !(upSelf.get(a.buff) > at)) continue;
+        upSelf.delete(a.buff);
+        stateDirty = true;
+        const sp = selfSpans.get(a.buff.status);
+        if (sp && sp.until > at) sp.until = at;
+      }
+    };
+    const auraLay = (host, at) => {
+      for (const a of stAuras) {
+        if (a.of !== host.status) continue;
+        upSelf.set(a.buff, upSelf.get(host));
+        stateDirty = true;
+        selfSpan(a.buff, at);
+      }
+    };
     const stateUp = (castId, at, ready) => {
       for (const x of stRoutes.get(castId) ?? []) {
         const { r } = x;
@@ -3075,9 +3115,13 @@ function runFight(spec) {
           x.n = 0;
           x.until = -Infinity;
         }
+        const fresh = r.trigger?.reapply === 'fresh';
+        const standing = upSelf.get(r.buff) > at;
+        if (fresh) auraEnd(r.buff, at);
         upSelf.set(r.buff, at + lifeOf(r.buff));
         stateDirty = true;
         selfSpan(r.buff, at);
+        if (!fresh && standing) auraLay(r.buff, at);
         stEntered(r.buff.status, at);
       }
     };
@@ -4113,6 +4157,8 @@ function runFight(spec) {
           stateExtends.set(x.from, (stateExtends.get(x.from) ?? 0) + 1);
           const sp = selfSpans.get(x.buff.status);
           if (sp) sp.until = upUntil(x.buff.status);
+          // (An aura laid on it lasts as long as it does: `auraSync`.)
+          auraSync(x.buff, at);
         }
       }
       if (!ev.subUse) put(onCast.get(skillId) ?? [], at);
