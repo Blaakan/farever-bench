@@ -43961,6 +43961,86 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// A level-35 snapshot of 2026-11-28 carries the character's talents and
+// slotted runes but no modkit rune list, and `verify` refused it ("no rune
+// list to name the class") though every talent it held was a Priest's.
+// The class is now read off what the snapshot holds, by the data: the trees
+// its talents are nodes of, the class skills its runes belong to
+// (inventory.mjs `classFromSnapshot`).
+group('verify: the class is read off the snapshot\'s own talents and runes');
+if (on) await (async () => { try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { classFromSnapshot } = await import('../src/inventory.mjs');
+  const { dirname } = await import('node:path');
+  const engine = createEngine({ quiet: true });
+  const node = (cls) => [...engine.talents.treeFor(cls).byId.keys()][0];
+  const runeOf = (cls) => {
+    const skills = engine.cdb.byId('skill');
+    for (const s of engine.cdb.byId('unit').get(cls)?.skills ?? []) {
+      const m = (skills.get(s.skill)?.mastery ?? []).find((x) => x?.id);
+      if (m) return m.id;
+    }
+    return null;
+  };
+  const W = node('Warrior'), P = node('Priest'), WR = runeOf('Warrior');
+  ok('premise: a Warrior tree node, a Priest one and a Warrior class skill\'s rune', !!W && !!P && !!WR, `${W} ${P} ${WR}`);
+  const of = (snap) => classFromSnapshot(engine.cat, engine.talents, snap);
+  ok('a snapshot\'s talents name its class', of({ talents: [{ id: W, rank: 1 }] }).unit === 'Warrior');
+  ok('...and so do its slotted runes', of({ runes: [{ id: WR, host: 'spec' }] }).unit === 'Warrior');
+  ok('...two classes\' name none, and say both', of({ talents: [{ id: W, rank: 1 }, { id: P, rank: 1 }] }).unit === null
+    && JSON.stringify(of({ talents: [{ id: W, rank: 1 }, { id: P, rank: 1 }] }).named) === JSON.stringify(['Warrior', 'Priest']));
+  ok('...and nothing names nothing', of({ talents: [], runes: [] }).unit === null && of({}).named.length === 0);
+
+  const game = dirname(requireBoot());
+  const boot = bootFacts(game);
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const HEADER = 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra';
+  const snapRows = (ts, talents) => [
+    `${ts},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${ts},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    ...talents.map((t) => `${ts},snap_talent,Tester,,${t},,,1,,`),
+  ];
+  const hit = (ts, source, amount) => `${ts},inflict,${source},Dummy#3,Not_A_Model_Skill,${amount},0,,,affinity=Physical;hits=1;tlvl=1`;
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-class-'));
+  const write = (name, talents) => {
+    const log = join(dir, name);
+    writeFileSync(log, [
+      HEADER,
+      `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+      ...snapRows(t0 + 500, talents),
+      hit(t0 + 1000, 'Tester', 90),
+      hit(t0 + 2000, 'Stranger', 500),
+      hit(t0 + 5000, 'Tester', 91),
+      // The same instance id, minutes after the hero's last row on it.
+      hit(t0 + 300_000, 'Stranger', 700),
+      hit(t0 + 301_000, 'Stranger', 700),
+      '',
+    ].join('\n'));
+    return log;
+  };
+  const bench = (log, ...args) => spawnSync(process.execPath,
+    [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--capture', log, '--target', 'Dummy',
+      '--since', String(t0 + 1000), ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' } });
+  const json = (run) => { try { return JSON.parse(run.stdout); } catch { return null; } };
+  const tail = (run) => (run.stderr || run.stdout || '').trim().split('\n').slice(-3).join(' | ');
+  try {
+    const named = bench(write('named.csv', [W]), '--json');
+    const j = json(named);
+    ok('verify with no --class prices the class the snapshot\'s talent names', named.status === 0 && j?.unit === 'Warrior', tail(named));
+    const mixed = bench(write('mixed.csv', [W, P]));
+    ok('a snapshot holding two classes\' talents is refused, with both named', mixed.status !== 0
+      && /holds talents or runes of more than one class \(Warrior, Priest\) - pass --class/.test(mixed.stderr + mixed.stdout), tail(mixed));
+    const none = bench(write('none.csv', []));
+    ok('...and one holding none, when no dump names it either, is refused as before', none.status !== 0
+      && /whose talents and runes name no class, and no rune list to name it - pass --class/.test(none.stderr + none.stdout), tail(none));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); } })();
+
 // --- the ledger, end to end ----------------------------------------------------------
 group('verify: the command, pointed at one piece of a capture');
 if (on) await (async () => { try {

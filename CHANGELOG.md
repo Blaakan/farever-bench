@@ -333,15 +333,27 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **`verify` reads the class off what a capture snapshot holds.** A
+  level-35 snapshot of 2026-11-28 carries the character's talents and
+  slotted runes, but the character had no modkit rune list. So `verify`
+  stopped with "no rune list to name the class - pass --class", though every
+  talent Emsei held was a Priest's and every rune a Priest skill's (Emsey's
+  the Rogue's). The class is now the one the snapshot's own rows name, by
+  the data: the trees its talents are nodes of, and the class skills whose
+  runes it has slotted (`classFromSnapshot`). The dump's rune list is asked
+  only where they name none. A snapshot whose rows name two classes is
+  refused with both named. Emsei's and Emsey's windows read the same with
+  and without `--class`.
 - **Piercing Light's armour ignore is taken off Sunlight's hits.** Its
   script writes `dmg.magicArmorIgnore += vars.damage` for Sunlight's hits
   alone: 50%, and 100% at rank 2. The profile read it, but the category
   router takes no clause scoped to one row, so it was said and not played.
   It is now carried to the row it names, as a weapon passive's is, and
   `mitigate` takes it off that row's hits and no other's. Once its numbers
-  were no longer Purging Strikes' (the entry below), Sunlight read 26% short
-  on Emsei's Crabgantua fights of 2026-11-28 (rank 2): 120.2 an ordinary
-  hit against a logged 160.9 on 76. It now reads 160.3, and 170.5 a hit
+  were no longer Purging Strikes' (the entry on a step a script plays at
+  once), Sunlight read 26% short on Emsei's Crabgantua fights of 2026-11-28
+  (rank 2): 120.2 an ordinary hit against a logged 160.9 on 76. It now
+  reads 160.3, and 170.5 a hit
   against 173.7 overall; on Cleodora 170.5 against 169.1. Emsai's and
   Emsay's verifies do not change.
 - **Luminescent Cleave's chain is played.** It was read and not played,
