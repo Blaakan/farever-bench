@@ -6444,6 +6444,36 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '(2) stand in your own Hot, hot, hot! and press again: two separate hits means the zone ' +
            'made a second Flamie and the floor is low by one burst for those 8 seconds; one hit means ' +
            'the floor is the solo truth.' },
+    { severity: 'verified', what: 'Ice Lance spends the Freezing Cold stacks your other weapon skills leave on its target, and Hand of Frost counts as ten of them',
+      why: 'READ (build 26954612, the rows and their compiled twins agree): Freezing Cold\'s onInflictDamage '
+        + '(Staff_Magefrost_Passive.onInflictDamage@39999) lays one Freezing Cold stack on what was hit for every '
+        + 'damage instance of a weapon skill - BaseSkill.isWeaponSkill@12085, skill types 7 and 8 - except Ice '
+        + 'Lance\'s own (ops 5-9 leave on its kind), and from rank 3 rolls vars.chance (0.2) for Hand of Frost on '
+        + 'you with a reset of Ice Lance on the same roll (ops 16-46). The stack has no duration and caps at '
+        + 'its rankOverride\'s 15 from rank 2. Ice Lance\'s onProc (Staff_Magefrost_Skill1.onProc@39991) reads '
+        + 'Hand of Frost and takes it off; its onDamageEval (Staff_Magefrost_Skill1.onDamageEval@39992) counts 10 '
+        + '(var2) spent when it stood, else takes up to var1 (10 from rank 2) of the target\'s stacks the caster '
+        + 'laid (SkillScript.getStatusCount@38981 -> '
+        + 'GameObject.getStatusCount@12653, the owner\'s status), adds vars.damage (0.2) a stack to the hit\'s '
+        + 'dmgMult and, from rank 3, sets critChance = 1 at 10 - a crit on every roll '
+        + '(HitData.criticalRoll@48198 ops 9-13). The fight keeps the count on the target and the register '
+        + '(sim.mjs `tBank`); both clauses had been named "not read" and Ice Lance priced bare. MEASURED on '
+        + 'Emsay\'s 2026-11-28 window (snapshot 21, Dummy, probe v14): 70 Ice Lance hits with their own row at '
+        + 'the projectile\'s instant. The 46 pressed with Hand of Frost up all crit, at 824-839, and took no '
+        + 'stack off (no Freezing Cold row moved at the hit); of the 24 without it, the 13 that took 10 off a '
+        + 'target holding 10 or more all crit at 832/838, and the 11 that took fewer read the bare hit x (1 + '
+        + '0.2n) at each count they took - 217 at one, 393 at six, 463 at eight; 449, 563, 673 and 783 '
+        + 'critical at three, five, seven and nine. The fight prices ten at 837.7 and 831.4 in the window\'s '
+        + 'two states, 392.0 at six and 462.0 at eight (the log is the ceiling). Of the window\'s 290 Freezing '
+        + 'Cold applications, 287 came within 100 ms after a weapon skill\'s own row - Frozen Orb 133, '
+        + 'Stalagmite Ripper\'s Snow Dance 41, its two recasts 86, Spinning Crescent 27 - and none at one of '
+        + 'Ice Lance\'s; 62 Hand of Frost applications came with them, 21%; and the stacks stood until a spend '
+        + 'took them. ASSUMED, not measured: a cast\'s hits roll Hand of Frost and the reset at the press, as '
+        + 'every cooldown handed back on an event\'s hits is, where the game rolls each at its own hit - a '
+        + 'Frozen Orb\'s seven over six seconds put it up as early as the press; the stacks themselves land at '
+        + 'each hit. One target: the fight holds one, and a stack is the target\'s. WHAT IS STILL A FLOOR: the '
+        + 'window\'s Ice Lance found Hand of Frost on 46 of 70 casts and the replay\'s on about half, because '
+        + 'Snow Dance\'s two recasts - 86 of the 290 applications - are not lines of this fight.' },
     { severity: 'verified', what: 'a damage multiplier scaled by a status COUNT is a bank, and the fight now keeps one',
       why: 'Tide Rising Uppercut is the shape and it was worth NOTHING - not refused, not named, absent '
         + 'from every channel at once. DMG_FIELD is the only regex that finds a damage rider in a '

@@ -294,6 +294,20 @@ and judged by `bench update`.
   deal its type. On one Warrior fight the bleed's line went from no rows to
   62 (its rate within 7%), and the share of damage with a model line from
   81.7% to 84.5%.
+- **Ice Lance spends the Freezing Cold stacks on its target** (Winterwaker,
+  build 26954612). Freezing Cold lays a stack on the target for every hit
+  of a weapon skill but Ice Lance, up to 15. Ice Lance takes up to 10 of
+  them, +20% each, and at 10 it always crits. Hand of Frost counts as 10
+  taken and takes none. Freezing Cold's roll puts it up as it hands Ice
+  Lance back. The bench had named both clauses "not read" and priced Ice
+  Lance bare: 207 a hit, where Emsay's 2026-11-28 window logs 832 to 839
+  on 59 of its 70 casts. The fight now keeps the count on the target and
+  the register. It prices ten stacks at 837.7 and 831.4 in the window's
+  two states, where the rows log 838 and 832 (the log rounds up), and
+  each smaller count the window took within one of those two states. Ice
+  Lance's own hits no longer hand Ice Lance back, as Freezing Cold's
+  script leaves them out. The line says how many casts found Hand of Frost
+  and how many stacks the rest took.
 - **A two-aptitude piece pays three quarters of each primary, not half.**
   Since build 26790459 the data's `GearStats_BiAptitudesScale` (0.75) scales
   a primary line on an item naming two aptitudes, where every other line is
@@ -357,6 +371,13 @@ and judged by `bench update`.
   Tempest pays its Combo Point and spends no charge. Each line says so.
 - **The golem's Spark Bolt lands 12 to 43% more often in a replay than in
   the game**, after its pause. The rule behind the rest was not found.
+- **Ice Lance finds Hand of Frost on fewer casts than in the game**: on
+  about half of a replay of Emsay's 2026-11-28 window, where the rows show
+  46 casts of 70. Snow Dance's two recasts lay 86 of the window's 290
+  stacks and are not lines of the fight, so it rolls Hand of Frost less
+  often. A cast's hits roll it at the press, not each at its own hit.
+  Blizzard's Ice Stakes, which your weapon skills' critical hits store, are
+  named and not priced.
 - **Enraged stands less of a replayed fight than of the window's hits**:
   74 to 81% of the model's clock against 87 to 92% of the hits, with about
   as many applications. Every line it rides reads below the rows by that
