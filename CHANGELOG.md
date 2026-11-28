@@ -493,9 +493,9 @@ and judged by `bench update`.
   Crabgantua window of 2026-11-28 it said "1 567 hits by 1 other player
   ... (Emsey 1567)", all of them the next character of the same owner on
   Crabgantua#1 and its fellows. A row counts now only inside a stretch of
-  the hero's own rows on that instance, a gap of more than 30 s ending one
-  (the break the time in play is taken on). Emsei's windows name no other
-  player, and nothing else in them moves.
+  the hero's own rows on that instance, or within 30 s of one: a gap of
+  more than 30 s ends a stretch (the break the time in play is taken on).
+  Emsei's windows name no other player, and nothing else in them moves.
 - **`verify` reads the class off what a capture snapshot holds.** A
   level-35 snapshot of 2026-11-28 carries the character's talents and
   slotted runes, but the character had no modkit rune list. So `verify`

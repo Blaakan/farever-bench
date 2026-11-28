@@ -1128,10 +1128,13 @@ export async function aggregate(path, {
   const hitInstances = new Set();
   // WHILE THE SOURCE FOUGHT IT: per instance, the stretches of the source's
   // own matched rows on it, a gap of more than `gapCeilMs` ending one (the
-  // break the time in play is taken on). An instance id the game hands out
-  // again is another unit: Emsei's Crabgantua#1 of 2026-11-28 was Emsey's
-  // hours later in the same log, and a window left open to the end of the
-  // log read all 1 567 of Emsey's rows on it as company.
+  // break the time in play is taken on). Another player's row within that
+  // gap of a stretch is in it: a hit 100 ms after the source's last one in
+  // the window landed on the unit the source was fighting. An instance id
+  // the game hands out again is another unit: Emsei's Crabgantua#1 of
+  // 2026-11-28 was Emsey's hours later in the same log, and a window left
+  // open to the end of the log read all 1 567 of Emsey's rows on it as
+  // company.
   const foughtSpans = new Map();    // instance -> [[from, to], ...]
   const foughtAt = (inst, ts) => {
     const l = foughtSpans.get(inst) ?? [];
@@ -1329,7 +1332,7 @@ export async function aggregate(path, {
         const spans = foughtSpans.get(f.target) ?? [];
         let hits = 0, total = 0;
         for (const [ts, amount] of f.rows) {
-          if (ts != null && spans.length && !spans.some(([a, b]) => ts >= a && ts <= b)) continue;
+          if (ts != null && spans.length && !spans.some(([a, b]) => ts >= a - gapCeilMs && ts <= b + gapCeilMs)) continue;
           hits++; total += amount;
         }
         if (!hits) continue;
