@@ -208,6 +208,20 @@ and judged by `bench update`.
   v12 and v13. A hit with none of these is named by the cast it fell in.
   Each hit says which signal named it. A hit whose row names its skill
   passes through unchanged.
+- **The Warrior's Enrage tree is priced** (build 26954612). Enraged is a
+  status its nodes put up, stretch and test before they do anything, so 14
+  of the tree's 22 nodes read as nothing. The fight now holds it as a
+  window. Enrage puts it up at 3 class or weapon skill uses, Rapid Assault
+  on Raging Smash, and Infinite Rage at a full Rage bar. Unstoppable
+  Momentum stretches it. While it stands its own loop pays Rage, Flurry of
+  Fury adds damage to attacks, Fueled by Anger pays Rage, Combat Science
+  raises the two best attributes, and Slam plays on base-attack hits.
+  Slam's stacks start its area on a Raging Smash. Havoc Reaper, Unbroken
+  Streak and Combat Focus are read beside it. Every number comes from the
+  rows. What the server decides was held to Emsai's 2026-11-27 dummy
+  sessions: a refresh puts the window back to 5 s, and a stretch is 0.15 s
+  with no cap seen. `bench verify` says what put the window up and how
+  often, and `bench talents` says what each node does.
 - `--incomplete` on `bench submit`, read with `--send` only.
 - `complete`, `missing` and `refusal` (`kind`, `headline`, `reasons`) in
   `/api/submit/preview`'s answer; `complete` and `missing` in a bundle's
@@ -260,6 +274,13 @@ and judged by `bench update`.
 - **Radiant Verdict (Priest) reads 3.7% below the rolled fights at every
   count of timelines**: 494.65 a hit against 512.09, on the same casts and
   hits. That is 0.05% of the build. The rule behind the gap was not found.
+- **Not read in the Enrage tree.** One-handed Master's crit chance on
+  attacks and Slam is named and not priced. Stonewall Stance, Second Breath
+  and Hardened Aegis answer a block or a hit, which the fight never raises.
+  Indomitable Spirit's status is still folded into the sheet whole, not
+  only while Enraged stands. Which pair Combat Science picks on a tie is not
+  read: its script's sort compares the same thing twice, so the pick is the
+  two highest attributes on the sheet.
 
 ## [0.6.0] - 2026-10-20
 

@@ -5705,6 +5705,21 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'final combo 96 / 140 and 106 / 150; the trinket\'s Raw curse under Powerful Toxins 44 and ' +
            '49 (1.35 / 1.2). Alone on a hit it is the plain x1.15: Gaping Wound 172 -> 197, the curse ' +
            '37 -> 42. Every status read this way (`scriptTaken`) is priced so; Sentence is another.' },
+    { severity: 'assumption', what: 'Enraged (the Warrior\'s Enrage tree): what the server does to the window is held to a capture, not read',
+      why: 'The tree puts Enraged up, puts it up again while it stands, and stretches it - addStatus, Status.refresh@12255 and ' +
+           'Status.extendDuration@12251 (through SkillScript.extendStatusDuration@38935), all server-only stubs on this client. ' +
+           'MEASURED 2026-11-27 (Emsai, build 26954612, 23 lives of it, 45 refreshes): each refresh row reads `dur` = the time it had ' +
+           'stood + 5 (within 0.06 s), so a second application puts the remaining time back to 5 s; and each life ended 5 s after its last ' +
+           'application plus 0.15 s - Unstoppable Momentum\'s dur1 - for each finisher used and each Slam Fury stack received since ' +
+           '(within -0.04..+0.05 s, up to nine stretches in one life), so no cap was met. ASSUMED: an application that finds MORE than ' +
+           '5 s left keeps it (no life stood that long when one came); Enrage\'s use counter, which `setStatus` sets again at every use ' +
+           '(its refresh rows read the same `dur`), lapses its row\'s 5 s after the LAST use; Two-handed Master\'s status, held by an ' +
+           'onRegUpdate (it went up 0.27 s after Enraged on the first life of the capture), stands for the whole of every life, so the ' +
+           'fight pays its +0.10 on the base-attack hits of that first quarter second too; and Combat Science picks the two highest of ' +
+           'its four attributes on the sheet the fight starts from - its script sorts them with a comparator whose second test repeats ' +
+           'the first, so the order it leaves is its sort\'s to say, not read (on Emsai the pick, Strength and Dexterity, is the one the ' +
+           'capture put up 23 times of 23). Slam\'s rate held: 131 plays on 374 base-attack hits under Enraged with a two-handed main ' +
+           'hand (0.350 = 0.25 + 0.10), 26 on 74 with a Great Mace, 46 on 150 with a one-handed Mace (0.307 against 0.25).' },
     { severity: 'assumption', what: 'Nibsham\'s Liberators: the Chaos Mark, Chaotic Flames and the armour break are in the fight as read and measured; the fight still presses Infernal Plunge too eagerly',
       why: 'Three readings of this weapon\'s kit were wrong and are measured now (2026-10-13, Rogue). ' +
            '(1) THE CHAOS MARK is laid by the chain\'s own finisher - Demonic Bite\'s hit effect carries ' +
