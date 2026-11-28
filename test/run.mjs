@@ -9758,6 +9758,47 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// Build 26790459 respelled Death Mark's guard: `dmg.sourceObject ==
+// status.instigator` became `dmg.sourceObject == sourceObject`. Read in the old
+// spelling only, the mark was nothing and Death Mark left the rotation - and
+// on Emsey's Crabgantua fights of 2026-11-28 it stood on 52% of her hits.
+group('Death Mark\'s mark is read in the spelling build 26790459 gives its guard: a status script\'s sourceObject is its instigator');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const DM = 'Rogue_DeathMark', MARK = 'Rogue_AssassinMark_Status', PLUNGE = 'Daggers_Demondash_Skill1';
+  ok('premise: the mark\'s guard compares the hit\'s source with the script\'s own sourceObject',
+    /if\s*\(\s*dmg\.sourceObject\s*==\s*sourceObject\s*\)\s*\{\s*dmg\.dmgMult\s*\+=\s*vars\.var1/.test(row(MARK).script), row(MARK).script.split('\n')[1]);
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const code = readHlb(requireBoot([]));
+  const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
+  const protoOf = (cls, slot) => (code.types ?? []).find((t) => t.name === cls)?.protos?.find((p) => String(p.pindex) === String(slot))?.name;
+  const slot = /= r\d+\.proto(\d+)\(\)/.exec(listing('script.SkillScript.get_sourceObject'))?.[1];
+  ok('a script\'s sourceObject is its skill\'s getSourceObject - the virtual a Status overrides',
+    slot != null && protoOf('st.skill.BaseSkill', slot) === 'getSourceObject' && protoOf('st.skill.Status', slot) === 'getSourceObject', String(slot));
+  ok('...and a Status answers it with its instigator', /Instigator/.test(listing('st.skill.Status.getSourceObject')));
+  const dm = eng.plan.statusesOf(DM, { rank: 3 }).onTarget.find((d) => d.status === MARK);
+  ok('the mark reads as +var1 on what its instigator deals to its wearer', dm?.scriptTaken === row(MARK).vars.var1 && dm.scriptTaken > 0,
+    JSON.stringify(dm?.scriptTaken));
+  const l = emptyLoadout(eng.cat, 'Rogue', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
+  eng.plan.pruneSelection(l);
+  l.skills = { ...(l.skills ?? {}), 'class/ClassSkill': [DM] };
+  const rot = eng.plan.resolve(l, 3);
+  ok('Death Mark is pressed, putting the mark up', rot.active.some((a) => a.prof.id === DM && (a.applies?.target ?? []).some((x) => x.status === MARK && x.scriptTaken > 0)),
+    rot.active.map((a) => a.prof.id).join(', '));
+  // Infernal Plunge alone, the chain held (no Demonic Bite on it), against a
+  // target with no armour: under the mark its hit is (1 + 0.15) of the bare one.
+  const none = eng.combat.foe('none', 25);
+  const plunge = (first) => {
+    const ev = eng.evaluate(l, { rank: 3, target: none, fight: 25, holdChain: true,
+      policy: ({ ready, actives }) => { for (const id of first) for (const i of ready) if (actives[i].prof.id === id) return i; return -1; } });
+    const x = ev.throughput.lines.find((y) => y.id === PLUNGE);
+    return x.split.ncDamage / x.split.ncHits;
+  };
+  near('Infernal Plunge under the mark is the bare hit at +var1', plunge([DM, PLUNGE]) / plunge([PLUNGE]), 1 + dm.scriptTaken, 1e-9);
+} catch (e) { crashed(e); } })();
+
 // Gash counts every status of the owner's on the target, and the 2026-10-13
 // rows counted a Stun among them; since the fight holds the owner's controls
 // on the foe (`ccOnFoe`), a tick inside one counts it. By hand: S lays G at 0

@@ -333,6 +333,19 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **Death Mark's mark is read in the spelling build 26790459 gave its
+  guard.** The mark's onReceiveDamageEval went from
+  `dmg.sourceObject == status.instigator` to
+  `dmg.sourceObject == sourceObject`. A status script's bare
+  `sourceObject` is the same unit: SkillScript.get_sourceObject@38770
+  returns its skill's getSourceObject (proto 57), and a Status answers
+  with its instigator (Status.getSourceObject@12240). The bench read only
+  the old spelling, so the mark was nothing and Death Mark left the
+  rotation. On Emsey's Crabgantua rows it stood on 52% of her hits. (Half
+  of its status_on rows name the target `#-1`, its later rows the real
+  instance.) With it read, Infernal Plunge goes from -9.2% to -4.7% per
+  hit, base attacks from -12.8% to -8.3%, Envenom from -9.7% to -4.6%,
+  Shadow Blades from -8.6% to -2.2% and Shadowstep from -3.4% to +1.2%.
 - **A row that deals nothing names no number in a capture; a hit row
   names one number of each damage type its step deals; and a status a
   damage hook lays names the number it rode.** Three rows at one

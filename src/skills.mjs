@@ -13778,13 +13778,23 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // the var is read at the applier's). Any OTHER guard in front of the
       // statement - a skill id, an affinity, a stack count - is not this
       // shape and is left to the reader that owns it.
+      //
+      // The instigator is spelt two ways. Build 26790459 rewrote Death Mark's
+      // guard from `dmg.sourceObject == status.instigator` to
+      // `dmg.sourceObject == sourceObject`, and a status script's bare
+      // `sourceObject` is the same unit: SkillScript.get_sourceObject@38770
+      // returns `this.skill.getSourceObject()` (proto 57), which a Status
+      // answers with its instigator (Status.getSourceObject@12240). Read in
+      // the old spelling only, the mark was nothing, Death Mark dropped out of
+      // the rotation, and on Emsey's Crabgantua fights of 2026-11-28 - where
+      // it stood on 52% of her hits - every hit read 15% short.
       {
         const stRow = skills.get(statusId);
         const recvBody = hookBody(liveScript(stRow?.script ?? ''), 'onReceiveDamageEval');
         const recv = /\bdmgMult\s*\+=\s*vars\.([A-Za-z0-9_]+)\s*;/.exec(recvBody);
         const lead = recv ? recvBody.slice(0, recv.index) : '';
         const instigatorGated = !!recv
-          && /^\s*if\s*\(\s*\w+\.sourceObject\s*==\s*status\.instigator\s*\)\s*\{?\s*\w+\.$/.test(lead);
+          && /^\s*if\s*\(\s*\w+\.sourceObject\s*==\s*(?:status\.instigator|sourceObject)\s*\)\s*\{?\s*\w+\.$/.test(lead);
         const bare = !!recv && /^\s*\w+\.$/.test(lead);
         const v = recv ? (sp?.vars ?? stRow?.vars)?.[recv[1]] : null;
         if (recv && (instigatorGated || bare) && typeof v === 'number' && v > 0 && wearer !== 'Self') {
