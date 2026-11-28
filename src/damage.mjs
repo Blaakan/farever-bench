@@ -5853,9 +5853,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'both ways), stopped by Storm\'s use; so the slot is one cooldown pressed Thrust, Storm, Thrust... (13 and 12 presses alternating ' +
            'in the window, each Storm 3.2-5.4 s after its Thrust). It had been a follow-up the Thrust\'s own cast played at the same instant, ' +
            'which twice-counted the slot in a free fight and spent no Havoc Reaper. ' +
-           '(2) WEAPON POWER: an arsenal weapon\'s rows read their OWN weapon\'s aptitudes ($HSkill.getStepEffectVal@3848 ops 64-117, ' +
-           'getStepEffectScaling@3850 ops 224-232): Strength and Dexterity for the Katana, not Chasm-Carver\'s Strength and Intellect, ' +
-           'which priced every Katana hit 5-6% high and Electrified Ground\'s 2 x WeaponPower at 407.6 against 369 logged. ' +
+           '(2) WEAPON POWER: an arsenal weapon\'s rows read their OWN weapon\'s (the verified entry on an arsenal weapon\'s WeaponPower, ' +
+           'engine.mjs `itemPower`), Energy Accumulation among them: Strength and Dexterity for the Katana, not Chasm-Carver\'s Strength ' +
+           'and Intellect, which priced every Katana hit 5-6% high and Electrified Ground\'s 2 x WeaponPower at 407.6 against 369 logged. ' +
            '(3) THE TORNADO: at rank 3 bounceInArea@39036 holds the nearest of your Electrified Grounds - one standing at its spawn or one ' +
            'put down while it lives (the centre it first holds is its own position, moved in place by set_posx@12335) - reflects off the ' +
            'ground\'s 10 m edge at 15 m/s and calls resetLife@48304, which restarts its 2 s life and clears its hit map, so the 5 s wait ' +
