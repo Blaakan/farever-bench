@@ -6023,6 +6023,31 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'were held until spent: on other players\' rows Demonic Bite\'s status ended 6.0 s or more after it was ' +
            'last put up 96 times of 362, Killer Instinct\'s 27 of 128. WHAT SETTLES IT: Bladeleaf at rank 3 on a dummy - two finishers then the Signature, ten ' +
            'times: two projectile rows each (more on the roll); and two finishers, 7 s of nothing, the Signature: none.' },
+    { severity: 'assumption', what: 'Shadow Blades is a bank of blades the fight keeps: laid by movement presses and the Finisher, thrown by the chain\'s finisher - read off the scripts, no Rogue captured on build 26954612',
+      why: 'READ (build 26954612, skills.mjs objectBankOf): the root\'s onUseSkill plays its SkillObject step at the ' +
+           'hero\'s feet, in combat, on a use of a skill whose row carries the IsMovement flag (BaseSkill.isMovement@12090, ' +
+           'flags & 16: Shadowstep, Infernal Plunge, Shadow Jump, Dash) or of the Finisher; the step lives vars.dur1 (15 s); ' +
+           'its Spawn event keeps the newest vars.var1 (5: limitSkillObjects@39059 shifts the oldest off); its onSkillProc on ' +
+           'a use isFinalCombo calls one (the chain\'s AttackCombo link, get_isFinalCombo@48151) fires one ShootBlade - ' +
+           '0.6 x Dexterity Physical - per blade lying and per Orbiting Blade stack, and raises onShadowBladeThrown with ' +
+           'the count before they land. Each node of the tree is one shape on those: a status at a count of five (Ramping ' +
+           'Up\'s Cooldown Reduction, latched by the cooldowns that start under it; Skillfull Tricks\' dodge), a reset at ' +
+           'five (Overwhelming Shadows), stacks by the count for the next weapon skill (Set the Stage), a debuff, a bleed on ' +
+           'a critical hit, a mark the Finisher spends, a counter that plays an area, a blade laid again off a critical ' +
+           'one, a share healed back - each on every blade\'s hit - a Knives Tempest every ten laid (Thousand Blades), Urge ' +
+           'to Kill laying five and three orbiting stacks and one a second under its status (Urge To Slice), a rider per ' +
+           'orbiting stack on attacks (Shadow Infusion) and a throw off one on an attack (Phantom Blades). ASSUMED, not on ' +
+           'this client (GameObject.addStatus@12659, addStacks@12660 and Status.refresh@12255 throw): a status already up ' +
+           'takes the new stacks to its cap and starts its life again; a blade is laid from the first press (the guard asks ' +
+           'isInCombat); every blade thrown reaches the target and hits once; the mark\'s heal is its dynamic value alone ' +
+           '(the step also authors 0.4 x Dexterity); a counter-cast Knives Tempest costs no charge of the skill. Rolls are ' +
+           'their expectation, so a count can be a fraction. NOT PRICED, each on its own line (`where you stand`): a blade ' +
+           'picked up by walking onto it (Orbiting Blades), a bounce or an area to another enemy (Umbral Ricochet, Serrated ' +
+           'Bladestorm), each blade casting Knives Tempest\'s area where it lies (Knives Storm), the shield a blade hands ' +
+           'whoever it passes through and the two nodes that wait on it (Spiritual Blade, Kinetic Energy, Spiritual ' +
+           'Shrapnel). The fight never presses Dash, so it lays no blade. WHAT SETTLES IT: a Rogue holding the root on the ' +
+           'dummy, Shadowstep then three swing chains, five times - one ShootBlade row per blade laid since the last ' +
+           'finisher (one per Shadowstep and Finisher), on the finisher\'s own millisecond, each the same amount.' },
     { severity: 'assumption', what: 'Flame Bomb (Radiance) is a counter every non-periodic Magic hit of yours climbs on the target, popping at its cap - measured on other players',
       why: 'It was filed "everything it does lives in its hscript body" and priced at nothing. READ: the passive\'s ' +
            'onInflictDamage puts a stack of Staff_Craft_Passive_Status on the target for each damage instance with ' +
