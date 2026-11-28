@@ -8370,8 +8370,23 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // is not "an event this fight does not produce": onSkillProc is raised
         // once per skill USE (tryConsumeCharge@9631) and the guard keeps the
         // host's own. It is the host being pressed.
-        const ownPress = hook === 'onSkillProc' && /\b\w+\.skill\s*==\s*skill\b/.test(scope);
+        // So is the host's own `onProc`, which the same function raises on the
+        // PRESSED skill's script, once per use (Skill.tryConsumeCharge, ops
+        // 122-124 - see the damage audit's onProc entry): Freezing Blast's
+        // `if (rank >= 3 && checkProba(vars.chance)) resetCooldown(Skill.
+        // GM_Winter_Skill2)`. Its rank and build tests are asked here as the
+        // conduit trigger's are below.
+        const ownPress = (hook === 'onSkillProc' && /\b\w+\.skill\s*==\s*skill\b/.test(scope)) || hook === 'onProc';
         if (ownPress && call === 'resetCooldown' && activeIds.has(hostId)) {
+          const g = guardOf(scope, { rank: hostRank, runes, talents });
+          if (!g.fires && !g.unread) continue;
+          if (g.unread) {
+            sayClause({
+              id: hostId, name: hs.texts?.name ?? hostId, kind: 'conditional',
+              why: `its script resets ${targetName}'s cooldown when it is pressed, behind \`${g.unread}\`, which this reader does not answer`,
+            });
+            continue;
+          }
           if (rollRefused()) continue;
           if (!(roll.chance > 0)) continue;
           cdMutations.push({

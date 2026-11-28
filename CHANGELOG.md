@@ -273,6 +273,14 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **A reset in the pressed skill's own `onProc` is a reset on each press.**
+  The game raises `onProc` on the used skill's script once a use, as it
+  does `onSkillProc` with an own-skill test; the bench named it an event
+  the fight does not produce. Freezing Blast (Chasm-Carver) resets Glacial
+  Sash there at rank 3, half the time, behind its rank test. On one Warrior
+  fight the Glacial Sash presses the replay refused went from 6 to 3.
+- `bench verify --replay` names the skill behind each press it refused as
+  not ready or left outside the model's rotation.
 - **Discipline's PhysicalMastery is half the MagicMastery.** The affix
   authors a value of 1 that the talent's script fills each regeneration tick
   from the owner's finished MagicMastery; the bench read the raw 1. The

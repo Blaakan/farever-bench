@@ -6921,6 +6921,30 @@ if (on) await (async () => { try {
     `${swingsOf(tp).toFixed(1)} Imp swings against ${swingsOf(once1).toFixed(1)} (${impsOf(tp)} presses against ${impsOf(once1)})`);
 } catch (e) { crashed(e); } })();
 
+// A pressed skill's own onProc is raised once per use (Skill.tryConsumeCharge,
+// ops 122-124), as onSkillProc with its own-skill test is. Freezing Blast
+// (Chasm-Carver) resets Glacial Sash there at rank 3, half the time: the
+// reader had named it "an event this fight does not produce", and Emsai's
+// rows of 2026-11-28 press Glacial Sash 2 to 12 s apart on its 15 s cooldown.
+group('a reset in the pressed skill\'s own onProc is a reset on each press, behind its rank test');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  ok('premise: Freezing Blast resets Glacial Sash in onProc, behind rank >= 3 and a roll',
+    /function\s+onProc[\s\S]*rank\s*>=\s*3\s*&&\s*checkProba\s*\(\s*vars\.chance\s*\)[\s\S]*resetCooldown\s*\(\s*Skill\.GM_Winter_Skill2\s*\)/
+      .test(eng.cdb.byId('skill').get('GM_Winter_Skill1')?.script ?? ''));
+  const muAt = (rank) => {
+    const l = emptyLoadout(eng.cat, 'Warrior', 35);
+    l.gear.Slot_Weapon1 = { item: 'GM_Winter', rarity: 'Rare', stars: 0 };
+    eng.plan.pruneSelection(l);
+    return (eng.plan.resolve(l, rank).cdMutations ?? []).find((m) => m.host === 'GM_Winter_Skill1') ?? null;
+  };
+  const m3 = muAt(3);
+  ok('at rank 3 it resets Glacial Sash once per press, at the row\'s chance',
+    m3?.target === 'GM_Winter_Skill2' && m3.kind === 'reset' && m3.per === 'cast' && m3.on === 'host'
+      && m3.chance === eng.cdb.byId('skill').get('GM_Winter_Skill1').vars.chance, JSON.stringify(m3));
+  ok('...and below rank 3 there is no such reset', muAt(2) === null && muAt(1) === null, JSON.stringify([muAt(2), muAt(1)]));
+} catch (e) { crashed(e); } })();
+
 // --- how often a clause rolls, by the guard's structure -----------------------
 // The count is the first-hit test standing as a term of the conjunction in
 // every alternative of the guard, un-negated, or as the way out in front of
