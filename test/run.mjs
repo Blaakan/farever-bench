@@ -26158,10 +26158,19 @@ if (on) await (async () => { try {
 
   // (1) ONE ROUND PER TARGET ATTRIBUTE. Two aptitudes both paying MaxHealth are
   // two rows on one line; rounding each before adding loses up to a point.
-  const axe = bake('Axe_Boomerang', 'Rare', 290, 'Slot_Weapon1');
-  for (const [k, v] of Object.entries({ Vitality: 36, Strength: 15, Dexterity: 18,
-    CritChanceRating: 39, ArmorPenetrationRating: 39 })) {
-    near(`the live axe at iLevel 290 pays ${k} ${v}`, axe.get(k) ?? 0, v, 1e-9);
+  // The axe's figures are each build's own. The September build halved a
+  // two-aptitude item's primaries; from build 26790459 the data carries
+  // GearStats_BiAptitudesScale (0.75) and the game pays three quarters
+  // instead, so there the axe is pinned off the bake log of 2026-11-28
+  // (build 26954612, the game's own generateItemAffixes return).
+  const bi = eng.ctx.consts.biAptitudesScale != null;
+  const axeAt = bi ? 360 : 290;
+  const axe = bake('Axe_Boomerang', 'Rare', axeAt, 'Slot_Weapon1');
+  const axeWant = bi
+    ? { Vitality: 58, Strength: 38, Dexterity: 45, CritChanceRating: 51, ArmorPenetrationRating: 51 }
+    : { Vitality: 36, Strength: 15, Dexterity: 18, CritChanceRating: 39, ArmorPenetrationRating: 39 };
+  for (const [k, v] of Object.entries(axeWant)) {
+    near(`the live axe at iLevel ${axeAt} pays ${k} ${v}`, axe.get(k) ?? 0, v, 1e-9);
   }
   const ga = bake('GA_Craft', 'Epic', 320, 'Slot_Weapon1');
   const GA = { Vitality: 49, Strength: 38, ArmorPenetrationRating: 87 };

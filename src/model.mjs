@@ -298,6 +298,11 @@ export function loadConstants(cdb) {
     // The SECOND curve the gear bake runs, on its own bounds, scaling every row
     // an item pays that is not flagged `gearOnly`. See catalog's `contribute`.
     gearStatsBounds: cdb.constantFloats('GearStatsRatio_Scaling_Bounds'),
+    // What a PRIMARY line on an item naming exactly two aptitudes is scaled
+    // by, in place of halving it (computeAtbScaling, L497-503): 0.75 from
+    // build 26790459 on. The September build had no such row; null there,
+    // and the line is halved like every other.
+    biAptitudesScale: cdb.has('constant', 'GearStats_BiAptitudesScale') ? cdb.constant('GearStats_BiAptitudesScale') : null,
     resistFormula: cdb.constantFloats('ResistanceScalableReductionFormula'),
     gearUpgradeILevelBonus: cdb.constant('Item_GearUpgradeILevelBonus'),
     flawlessILevelBonus: cdb.constant('Item_FlawlessILevelBonus'),

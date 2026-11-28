@@ -1031,7 +1031,11 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
     //   2. THE APTITUDE DIVISOR. Every row is divided by the number of
     //      aptitudes the ITEM names. A dual-aptitude item therefore pays the
     //      MEAN of its two aptitudes rather than their sum, and the model was
-    //      reading exactly double on every one of them.
+    //      reading exactly double on every one of them. Except a PRIMARY row
+    //      on an item that names exactly two: that one is scaled by
+    //      GearStats_BiAptitudesScale instead (0.75 from build 26790459 on),
+    //      so each primary of a two-aptitude piece pays three quarters of a
+    //      one-aptitude piece's, not half.
     //   3. ARMOUR TAKES THE ITEM'S APTITUDE MEAN, not the wearer's. A
     //      Fighter+Cleric belt resolves 0.325, not the Warrior's 0.4 - the
     //      difference between 219 Armor and the measured 158.
@@ -1073,7 +1077,18 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
           : budget(effLevel, e.start, e.end, ctx.consts.earlyMaxLevel);
         if (!total) continue;
         if (!e.gearOnly) total *= gearRatio;
-        total /= aptCount;
+        // computeAtbScaling (build 26954612: @3817, ops 132-152, HItem.hx
+        // L497-503): with the divide flag set, an item naming exactly two
+        // aptitudes scales a statGroup-0 (primary) line by
+        // GearStats_BiAptitudesScale; any other line, or any other count, is
+        // divided by the count. Measured too: the bake log of 2026-11-28
+        // (899 signatures) read every two-aptitude primary 1.5x the halved
+        // figure and every other line as before.
+        if (aptCount === 2 && (e.statGroup ?? 0) === 0 && ctx.consts.biAptitudesScale != null) {
+          total *= ctx.consts.biAptitudesScale;
+        } else {
+          total /= aptCount;
+        }
 
         const target = e.sourceAtb ?? e.endAtb;
         // ONE ROUND PER TARGET ATTRIBUTE, not one per row. Two aptitudes both

@@ -273,6 +273,14 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **A two-aptitude piece pays three quarters of each primary, not half.**
+  Since build 26790459 the data's `GearStats_BiAptitudesScale` (0.75) scales
+  a primary line on an item naming two aptitudes, where every other line is
+  still divided by the count; the bench halved it. Every such piece read its
+  Strength, Dexterity, Intellect or Faith at two thirds of the game's: on the
+  game's own bake log of build 26954612, 692 of 3,176 lines were off, and 4
+  are now (the two starter weapons, already off before). A Warrior's sheet
+  read Strength 158 where the game shows 202.
 - **An area hits the same target again only after its wait.** Since build
   26790459 the data writes the wait as `{ cd, perArea }` instead of a
   number, and the bench compared the object as a number. So no area was

@@ -5567,7 +5567,13 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'the fully geared character the sheet went from Vit 226 / Armor 1576 to the measured ' +
            'Vit 213 / Armor 1949. Still open from the same trace: the Uncommon statGroup rules ' +
            '(Vitality dropped off a dual-aptitude Uncommon, Primary off a single-aptitude one), which ' +
-           'no measurement here touches.' },
+           'no measurement here touches. From build 26790459 on, the divisor has one exception, read ' +
+           'in computeAtbScaling (HItem.hx:497-503) and authored in the data: on an item naming ' +
+           'exactly two aptitudes, a PRIMARY line is scaled by GearStats_BiAptitudesScale (0.75) ' +
+           'instead of halved, so each of its two primaries pays three quarters of a one-aptitude ' +
+           'piece\'s. MEASURED on build 26954612\'s bake log of 2026-11-28: 3,172 of 3,176 lines ' +
+           'exact over 899 item/rarity/iLevel signatures (692 two-aptitude primaries were off by ' +
+           'exactly the 1.5x before), and Emsai\'s and Emsay\'s sheets 12/12 and 11/12 within 1%.' },
     { severity: 'verified', what: 'a damage-over-time ticks once per stack, and the count is live',
       why: 'Read from getStackFactor@21771, which runs as the LAST line of getStepEffectVal@21774 - ' +
            'after the scaling, after the spread division, after the damage variance - and multiplies ' +
