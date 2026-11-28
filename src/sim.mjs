@@ -5805,6 +5805,16 @@ function runFight(spec) {
         if (refusedNow.length && cvState.length) {
           for (const r of refusedNow) if (actives[r.i] && weaponSkillIds.has(actives[r.i].prof.id)) cvUse(t);
         }
+        // ...and so does the Mage chain counter: Chaincast's onSkillProc
+        // counts every active-skill use (`countActiveUse`, frozen while an
+        // arm stands), and a press the game took moved it whatever the
+        // fight's own clock said of it. Left out, a replayed Mage's arms
+        // fell on other presses than the game's, and a weapon skill the
+        // game had handed its cooldown back by taking one was refused in
+        // turn: on Emsay's 2026-11-28 window 78 presses were refused, 53 now.
+        if (refusedNow.length && comboRegs.length) {
+          for (const r of refusedNow) if (actives[r.i] && ACTIVE_SKILL_TYPES.has(actives[r.i].prof.type)) countActiveUse(t);
+        }
       } else if (ready.length === 1 || (!lookahead && ready.length)) {
         pressed = ready[0];
       } else if (ready.length) {

@@ -320,6 +320,14 @@ and judged by `bench update`.
   critical hit read 676.2 against 547.9 logged, and reads 547.9 now;
   Spinning Crescent's read 460.2 and reads 372.8, against 375.9. A weapon
   whose aptitudes' attributes are the main hand's prices as it did.
+- **A press `bench verify`'s replay refuses as not ready still moves the
+  Mage's chain counter.** The game took the press, and Chaincast counts
+  every active-skill use. The replay let the other use counters hear such a
+  press but not this one, so a replayed Mage's chain arms fell on other
+  presses than the game's. A weapon skill the game had reset by taking an
+  arm was then refused in turn. On Emsay's 2026-11-28 window the replay
+  refused 78 presses of 293; it refuses 53, and Snow Dance's 13 refused of
+  45 are 6.
 - A Wink summary given alone was said to file its rows under the skill that
   started each hit; the first real one filed them under the ids that dealt
   them - a status's own, a pet's own skill - and the note, the report's
@@ -373,14 +381,15 @@ and judged by `bench update`.
   74 to 81% of the model's clock against 87 to 92% of the hits, with about
   as many applications. Every line it rides reads below the rows by that
   mix.
-- **Snow Dance and its links land about a fifth less often in a replay
-  than in the game.** On Emsay's 2026-11-28 window the replay refuses 13 of
-  45 Snow Dance presses as not ready, and with each the two links it would
-  have opened. Mystic Empowerment, whose Cooldown Reduction shortens Snow
-  Dance, stands 20% of the model's fight against 29% of the window's hits,
-  and the Chaincast arm that resets Snow Dance falls on another press. The
-  snowballs follow Spinning Crescent's throws, 21 of the window's 28 in the
-  replay.
+- **Snow Dance and its links land 13 to 19% less often in a replay than in
+  the game.** On Emsay's 2026-11-28 window the replay refuses 6 of 45 Snow
+  Dance presses as not ready, and with each the two links it would have
+  opened. Mystic Empowerment, whose Cooldown Reduction shortens Snow Dance,
+  stands 20% of the model's fight against 29% of the window's hits. One
+  Snow Dance went off 0.4 s after another while its first link stood: the
+  key was queued during the first cast, before the status came, and the
+  fight answers that key with the link. The snowballs follow Spinning
+  Crescent's throws, and the replay refuses 7 of its 28.
 - **Ice-infused Blades is not priced.** Stalagmite Ripper's passive, held
   when the weapon is in the hand or the passive is one of the arsenal's two
   skills, puts up a stack for each weapon-skill use, and the next attack

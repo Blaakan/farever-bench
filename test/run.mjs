@@ -49126,6 +49126,45 @@ if (on) await (async () => { try {
     capped > 0 && Math.abs(capped - line(full).hits * 2 / 3) <= 20 * 2, `${capped} of ${line(full).hits}`);
 } catch (e) { crashed(e); } })();
 
+// --- a refused press still moves the Mage chain counter ----------------------------
+// A recorded press `bench verify`'s replay refuses as not ready was a use in
+// game all the same, and Chaincast's counter heard it: its onSkillProc counts
+// every active-skill use. The replay let the window's use counter, a named
+// use's roll and the finisher's banks hear such a press, and not the chain
+// counter, so the arms of a replayed Mage fell on other presses than the
+// game's - and a weapon skill the game had reset by taking an arm was refused
+// in turn. On Emsay's 2026-11-28 window the replay refused 78 presses; it
+// refuses 53 now.
+group('a press the replay refuses as not ready still moves the Mage chain counter');
+if (on) await (async () => { try {
+  const { replaySchedule } = await import('../src/verify.mjs');
+  const P = (id, cooldown, type) => ({ id, name: id, cooldown, occupancy: 0.4, charges: 1, isCombo: false, type });
+  const rotation = {
+    active: [
+      { prof: P('Lance', 10, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } },
+      { prof: P('Shield', 1, 'ClassSkill'), source: 't', applies: { self: [], target: [] } },
+      { prof: P('Dance', 10, 'WeaponSkill'), source: 't', applies: { self: [], target: [] } },
+    ],
+    filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+    triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+  };
+  // Four active uses arm the chain; the next weapon skill takes it and has its
+  // cooldown handed back. The second Lance is pressed on its cooldown: the
+  // game took it, the replay refuses it.
+  const chainReg = { consume: 'combo', chance: 0, armEveryActiveCasts: 4, chainSpend: { resetsCooldown: true, freeSpark: false }, armWindow: 15, conduitVolleys: 0 };
+  const presses = [{ t: 0, id: 'Lance' }, { t: 0.5, id: 'Lance' }, { t: 1.5, id: 'Shield' }, { t: 3, id: 'Shield' }, { t: 4, id: 'Dance' }, { t: 5, id: 'Dance' }];
+  const sched = replaySchedule(presses, { fight: 10 });
+  const r = simulate({ rotation, cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 10, policy: sched.policy, empowerments: [chainReg] });
+  const casts = (id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+  ok('the refused Lance is the fourth use counted before the second Shield arms the chain: Dance takes it, and is pressed again',
+    casts('Dance') === 2 && sched.tally.notReady === 1, `Dance ${casts('Dance')}, refused ${sched.tally.notReady}`);
+  // Without the counter there is nothing to arm, and the second Dance is refused.
+  const sched2 = replaySchedule(presses, { fight: 10 });
+  const r2 = simulate({ rotation, cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 10, policy: sched2.policy, empowerments: [{ ...chainReg, armEveryActiveCasts: 5 }] });
+  ok('...where a counter one use longer arms nothing in time, and the second Dance is refused',
+    (r2.lines.find((x) => x.id === 'Dance')?.casts ?? 0) === 1 && sched2.tally.notReady === 2, `refused ${sched2.tally.notReady}`);
+} catch (e) { crashed(e); } })();
+
 // --- a rider that is not a bare var is named ---------------------------------------
 // `<field> += vars.X;` was the only shape either gap look could see, so a
 // rider that multiplies by a count, reads an attribute or assigns a literal
