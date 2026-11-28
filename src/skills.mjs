@@ -3225,6 +3225,498 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return loadout;
   }
 
+  // --- A WINDOW ON YOU THAT THE TALENTS OPEN, STRETCH AND ASK ABOUT ---------
+  //
+  // The Warrior's Enrage tree (build 26954612) is one system around one status
+  // on the hero, Enraged (Warrior_Talent_Enrage_Status: 5 s, a loop step paying
+  // 1 Rage every dur1 = 1 s). Its nodes put it up, stretch it, and test
+  // `hasStatus(owner, <it>)` before they do anything at all, so none of them
+  // was a number: 14 of the tree's 22 read "nothing", and the 2026-11-27 dummy
+  // sessions held it up for 87% of their time in play. This reads the system
+  // node by node, every number out of the rows at the node's points, and the
+  // fight holds the status as a window (sim.mjs `selfWin`). The compiled
+  // twins agree with the text on every script read here
+  // (script.skills.Warrior_Talent_*@40209-40259).
+  //
+  // WHAT PUTS IT UP, one shape a node:
+  //   uses      Enrage.onSkillProc@40209: a use of a class skill
+  //             (BaseSkill.isClassSkill@12082: type 9) or of a weapon skill
+  //             (BaseSkill.isWeaponSkill@12085: types 7 and 8) in combat adds
+  //             one to a counter status (ops 22-47: getStatusCount, setStatus)
+  //             and at vars.var1 removes the counter and adds the window (ops
+  //             59-73). The counter is a status with its row's duration, set
+  //             again at every use - MEASURED 2026-11-27 (Emsai, 47
+  //             completions): each refresh row reads `dur` = the time since it
+  //             went up + 5 - so it lapses that long after the last use.
+  //   use-of    Rapid Assault.onSkillProc@40259: the named skill's first use
+  //             in combat, and vars.chance of every later one.
+  //   pool-full Infinite Rage.onUpdate@40233: the pool at its cap in combat,
+  //             while no cooldown status stands; the cooldown is that row's
+  //             duration, and the cap the attribute it names.
+  // An add of the window in any other spelling, or on a hook the fight does
+  // not raise (Stonewall Stance blocks), is named in `unread` and puts nothing
+  // up.
+  //
+  // WHAT STRETCHES IT: `extendStatusDuration(owner, <it>, vars.x)`, on a
+  // finisher's use (onSkillProc isFinalAttack@12078) or on a named status
+  // being received (onReceiveStatus `s.kind == ...`), either through one
+  // function of the script's own (Unstoppable Momentum.doProc@40231).
+  // SkillScript.extendStatusDuration@38935 hands it to
+  // Status.extendDuration@12251, a server-only stub on this client: how far a
+  // stretch can go is NOT READ, and the fight takes it uncapped, held to the
+  // capture (sim.mjs).
+  //
+  // WHAT ASKS ABOUT IT, each read where its own shape is:
+  //   chainStrike  the swing rider (`hit.skill.isBaseAttack() && hasStatus(
+  //                owner, <it>) -> hit.dmgMult += vars.x`) is the Mage's
+  //                Chain Strike shape, read by that reader; the fight pays it
+  //                while this window stands as well as while the chain's arm
+  //                does (Flurry of Fury).
+  //   gains        Rage paid while it stands: on a weapon skill's first hit
+  //                (Fueled by Anger.onInflictHit@40241 - its script names the
+  //                status bare, `hasStatus(owner, Warrior_Talent_Enrage_Status)`,
+  //                and the compiled twin loads the same string constant,
+  //                global@17343, that every `Skill.` spelling of it does), or
+  //                on a named status received, at a roll (Flurry of Fury
+  //                .onReceiveStatus@40215).
+  //   proc         a step played on every damage instance of a base attack
+  //                (BaseSkill.isBaseAttack@12077: types 0-4, the finisher in)
+  //                while it stands, at vars.chance plus the chance of a
+  //                companion status where one stands (Slam.onInflictDamage
+  //                @40211 ops 27-46: `getStatus(owner, M)` then `chance +=
+  //                M.vars.chance`), each play adding a stack of a counter;
+  //                and the named skill's use, with the counter at its cap,
+  //                consumes it and starts a skill of its own (Slam
+  //                .onSkillProc@40212: hasStatusMaxStacked, tryConsumeStatus,
+  //                startSkill).
+  //   companions   a status held while it stands and the main hand is of an
+  //                item type (Two-handed Master.onRegUpdate@40225: `isType(
+  //                ItemType.THWeapon) && hasStatus(...)` -> setStatus), whose
+  //                vars the proc reads and whose onInflictDamageEval writes
+  //                the proc's own hits (`skillId == Skill.<the proc's row>`);
+  //                and a status put up when it is received and taken down when
+  //                it ends (onReceiveStatus / onStatusEnd): Combat Science's
+  //                pair of attributes, picked by the sheet - `best` - and
+  //                Indomitable Spirit's.
+  // The registers its nodes arm off a named cast (Havoc Reaper, Unbroken
+  // Streak) and Combat Focus's spend counter are read beside it, and belong to
+  // no window (`talentArmedRegisters`, `spendBanksOf`).
+  const compactScript = (id) => liveScript(skills.get(id)?.script ?? '').replace(/\s+/g, '');
+  // A status row's own life, in seconds, or null.
+  const lifeOf = (id) => (Number(skills.get(id)?.duration) > 0 ? Number(skills.get(id).duration) : null);
+  const nameOfRow = (id) => skillNameOf(skills, id) ?? id;
+  // The function a position of a compact script sits in.
+  const compactHookAt = (c, i) => [...c.slice(0, i).matchAll(/function(\w+)\(/g)].pop()?.[1] ?? '';
+  // The body of one function of a compact script, by name.
+  const compactFn = (c, fn) => {
+    const m = new RegExp(`function${fn}\\(([^)]*)\\)\\{`).exec(c);
+    if (!m) return null;
+    let d = 1, i = m.index + m[0].length;
+    const start = i;
+    for (; i < c.length && d > 0; i++) { if (c[i] === '{') d++; else if (c[i] === '}') d--; }
+    return { param: m[1], body: c.slice(start, i - 1) };
+  };
+  // The hooks a function is raised from: itself when it is one, else every
+  // hook of the script whose body calls it (one hop).
+  const raisingHooks = (c, fn) => {
+    if (/^on[A-Z]/.test(fn)) return [fn];
+    const out = [];
+    for (const m of c.matchAll(/function(on[A-Z]\w*)\(/g)) {
+      const f = compactFn(c, m[1]);
+      if (f && new RegExp(`(?<![\\w.])${fn}\\(\\)`).test(f.body)) out.push(m[1]);
+    }
+    return out;
+  };
+  // The item types a main hand is of, its parents walked.
+  const mainhandTypes = (loadout) => {
+    const it = cat.itemById.get(loadout?.gear?.Slot_Weapon1?.item);
+    return new Set(it ? cat.chain(it.type) : []);
+  };
+  // The shapes that put a window up, read off one held node. Returns
+  // { applies: [{ status, ...applier }], unread: [{ status, why }] }.
+  function windowAppliersOf(tid, pts) {
+    const c = compactScript(tid);
+    const applies = [];
+    if (!c) return { applies, unread: [] };
+    const v = varsOf(tid, pts);
+    const covered = new Set();
+    // uses
+    {
+      const f = compactFn(c, 'onSkillProc');
+      const p = f?.param;
+      const m = p ? new RegExp(`^if\\(\\(((?:${p}\\.skill\\.is(?:Class|Weapon)Skill\\(\\)\\|\\|)*${p}\\.skill\\.is(?:Class|Weapon)Skill\\(\\))\\)&&isInCombat\\(\\)\\)\\{`
+        + `var(\\w+)=getStatusCount\\(owner,Skill\\.(\\w+)\\);\\2\\+\\+;if\\(\\2<vars\\.(\\w+)\\)\\{setStatus\\(owner,Skill\\.\\3,\\2\\);\\}`
+        + `else\\{removeStatus\\(owner,Skill\\.\\3\\);addStatus\\(owner,Skill\\.(\\w+)\\);\\}\\}$`).exec(f.body) : null;
+      const count = m ? v[m[4]] : null;
+      const within = m ? lifeOf(m[3]) : null;
+      if (m && Number.isInteger(count) && count > 0 && within) {
+        const types = new Set();
+        if (/isClassSkill/.test(m[1])) types.add('ClassSkill');
+        if (/isWeaponSkill/.test(m[1])) { types.add('WeaponSkill'); types.add('WeaponSubSkill'); }
+        applies.push({ status: m[5], kind: 'uses', from: tid, fromName: nameOfRow(tid), types: [...types], count, within, counter: m[3] });
+        covered.add(m[5]);
+      }
+    }
+    // use-of, the first in combat and a roll on the rest
+    {
+      const f = compactFn(c, 'onSkillProc');
+      const p = f?.param;
+      const m = p ? new RegExp(`^if\\(${p}\\.skillId==Skill\\.(\\w+)&&isInCombat\\(\\)\\)\\{if\\((\\w+)==0\\|\\|checkProba\\(vars\\.(\\w+)\\)\\)\\{addStatus\\(owner,Skill\\.(\\w+)\\);\\}\\2\\+\\+;\\}$`).exec(f.body) : null;
+      // (The count must start at zero and go back to it out of combat.)
+      const reset = m && new RegExp(`(?:^|[;}])var${m[2]}=0;`).test(c)
+        && new RegExp(`functiononUpdate\\(\\w+\\)\\{if\\(!isInCombat\\(\\)\\)${m[2]}=0;\\}`).test(c);
+      const chance = m ? v[m[3]] : null;
+      if (m && reset && typeof chance === 'number' && chance >= 0 && chance <= 1) {
+        applies.push({ status: m[4], kind: 'use-of', from: tid, fromName: nameOfRow(tid), skill: m[1], skillName: nameOfRow(m[1]), first: true, chance });
+        covered.add(m[4]);
+      }
+    }
+    // pool-full, behind a cooldown status
+    {
+      const f = compactFn(c, 'onUpdate');
+      const m = f ? new RegExp('^if\\(isInCombat\\(\\)&&getAtb\\(owner,Attribute\\.(\\w+)\\)>=getAtb\\(owner,Attribute\\.(\\w+)\\)\\)\\{'
+        + 'if\\(!hasStatus\\(owner,Skill\\.(\\w+)\\)\\)\\{addStatus\\(owner,Skill\\.(\\w+)\\);addStatus\\(owner,Skill\\.\\3\\);\\}\\}$').exec(f.body) : null;
+      const cd = m ? lifeOf(m[3]) : null;
+      if (m && cd) {
+        applies.push({ status: m[4], kind: 'pool-full', from: tid, fromName: nameOfRow(tid), atb: m[1], capAtb: m[2], cooldown: cd, cdStatus: m[3] });
+        covered.add(m[4]);
+      }
+    }
+    // Every other add of a status on you, by the hook it sits in.
+    const unread = [];
+    for (const m of c.matchAll(/addStatus\(owner,Skill\.(\w+)\)/g)) {
+      if (covered.has(m[1])) continue;
+      unread.push({ status: m[1], from: tid, fromName: nameOfRow(tid), hook: compactHookAt(c, m.index) || null });
+    }
+    return { applies, unread };
+  }
+  /**
+   * The window this build's held talents put up, or null - see the block
+   * above. `loadout` is read for its talents and its main hand only.
+   */
+  function selfWindowOf(loadout) {
+    const held = Object.entries(loadout?.talents ?? {}).filter(([, pts]) => pts > 0);
+    if (!held.length) return null;
+    const read = held.map(([tid, pts]) => ({ tid, pts, ...windowAppliersOf(tid, pts) }));
+    // The window is the status the most nodes put up.
+    const byStatus = new Map();
+    for (const r of read) for (const a of r.applies) byStatus.set(a.status, [...(byStatus.get(a.status) ?? []), a]);
+    if (!byStatus.size) return null;
+    const [status, appliers] = [...byStatus].sort((a, b) => b[1].length - a[1].length)[0];
+    const row = skills.get(status);
+    const duration = lifeOf(status);
+    if (!row || !duration) return null;
+    const asks = new RegExp(`hasStatus\\(owner,(?:Skill\\.)?${status}\\)`);
+    const unread = read.flatMap((r) => r.unread.filter((u) => u.status === status)).map((u) => ({
+      from: u.from, fromName: u.fromName,
+      why: u.hook === 'onGameBeat'
+        ? `${u.fromName} puts ${nameOfRow(status)} up on a block (onGameBeat), and the simulated foe never attacks`
+        : `${u.fromName} puts ${nameOfRow(status)} up from ${u.hook ?? 'its script'} in a shape this reader does not take - not in the window`,
+    }));
+    // Its own loop step: the Rage it pays while it stands.
+    let tick = null;
+    for (const st of row.steps ?? []) {
+      const every = typeof st.props?.loop?.tick === 'string' ? row.vars?.[st.props.loop.tick] : st.props?.loop?.tick;
+      const gain = (st.effects ?? []).filter((e) => cdb.enumName('skill@steps@effects', 'effect', e.effect) === 'GainAtb' && e.target?.atb && e.baseVal > 0 && !(e.scaling ?? []).length);
+      if (every > 0 && gain.length === 1 && st.duration === -1) tick = { atb: gain[0].target.atb, amount: gain[0].baseVal, every };
+    }
+    const mh = mainhandTypes(loadout);
+    const extenders = [], gains = [], companions = [];
+    let proc = null;
+    for (const { tid, pts } of read) {
+      const c = compactScript(tid);
+      if (!c) continue;
+      const v = varsOf(tid, pts);
+      // Stretches.
+      for (const m of c.matchAll(new RegExp(`extendStatusDuration\\(owner,Skill\\.${status},vars\\.(\\w+)\\)`, 'g'))) {
+        const by = v[m[1]];
+        if (!(by > 0)) continue;
+        const fn = compactHookAt(c, m.index);
+        for (const h of raisingHooks(c, fn)) {
+          const f = compactFn(c, h);
+          const call = /^on/.test(fn) ? null : `${fn}()`;
+          if (h === 'onSkillProc' && new RegExp(`^if\\(${f.param}\\.isFinalCombo\\)${call ? call.replace(/[()]/g, '\\$&') : ''};?$`).test(f.body)) {
+            extenders.push({ from: tid, fromName: nameOfRow(tid), by, on: 'combo' });
+          } else if (h === 'onReceiveStatus') {
+            const s = new RegExp(`^if\\(${f.param}\\.kind==Skill\\.(\\w+)\\)${call ? call.replace(/[()]/g, '\\$&') : ''};?$`).exec(f.body);
+            if (s) extenders.push({ from: tid, fromName: nameOfRow(tid), by, on: 'status', status: s[1], statusName: nameOfRow(s[1]) });
+          }
+        }
+      }
+      // Rage on a weapon skill's first hit while it stands.
+      {
+        const f = compactFn(c, 'onInflictHit');
+        const p = f?.param;
+        const m = p ? new RegExp(`^if\\(${p}\\.isFirstHit&&${p}\\.isWeaponSkill\\)\\{if\\(hasStatus\\(owner,(?:Skill\\.)?${status}\\)\\)\\{addAtb\\(owner,Attribute\\.(\\w+),vars\\.(\\w+)\\);\\}\\}$`).exec(f.body) : null;
+        if (m && v[m[2]] > 0) gains.push({ from: tid, fromName: nameOfRow(tid), atb: m[1], amount: v[m[2]], on: 'weapon-skill-first-hit', chance: 1, addAtb: true });
+      }
+      // Rage on a named status received while it stands, at a roll.
+      {
+        const f = compactFn(c, 'onReceiveStatus');
+        const p = f?.param;
+        const m = p ? new RegExp(`^if\\(${p}\\.kind==Skill\\.(\\w+)&&hasStatus\\(owner,Skill\\.${status}\\)&&checkProba\\(vars\\.(\\w+)\\)\\)\\{addAtb\\(owner,Attribute\\.(\\w+),vars\\.(\\w+)\\);\\}$`).exec(f.body) : null;
+        if (m && v[m[2]] > 0 && v[m[4]] > 0) gains.push({ from: tid, fromName: nameOfRow(tid), atb: m[3], amount: v[m[4]], on: 'status', status: m[1], chance: v[m[2]], addAtb: true });
+      }
+      // The proc on base-attack damage, and its spend.
+      {
+        const f = compactFn(c, 'onInflictDamage');
+        const p = f?.param;
+        const m = p ? new RegExp(`^if\\(${p}\\.skill\\.isBaseAttack\\(\\)&&hasStatus\\(owner,Skill\\.${status}\\)\\)\\{var(\\w+)=vars\\.(\\w+);`
+          + 'var(\\w+)=getStatus\\(owner,Skill\\.(\\w+)\\);if\\(\\3!=null\\)\\1\\+=\\3\\.vars\\.(\\w+);'
+          + `if\\(checkProba\\(\\1\\)\\)\\{playStep\\(Steps\\.(\\w+),${p}\\.target\\);addStatus\\(owner,Skill\\.(\\w+)\\);\\}\\}$`).exec(f.body) : null;
+        const sp = compactFn(c, 'onSkillProc');
+        const sm = m && sp ? new RegExp(`^if\\(${sp.param}\\.skillId==Skill\\.(\\w+)\\)\\{if\\(hasStatusMaxStacked\\(owner,Skill\\.${m[7]}\\)\\)\\{`
+          + `owner\\.tryConsumeStatus\\(Skill\\.${m[7]},owner\\);startSkill\\(Skill\\.(\\w+)\\);\\}\\}$`).exec(sp.body) : null;
+        const prof = m ? combat.profile(tid, pts) : null;
+        const step = prof ? (prof.scripted ?? []).find((st) => st.stepId === m[6]) : null;
+        const base = m ? v[m[2]] : null;
+        if (m && step && (step.effects ?? []).some((e) => e.kind === 'Damage') && typeof base === 'number' && base > 0) {
+          const cap = maxStacksOf(m[7], pts);
+          const spendProf = sm ? combat.profile(sm[2], pts) : null;
+          proc = {
+            from: tid, fromName: nameOfRow(tid), prof: riderProf(prof, step), chance: base,
+            // The companion whose vars add to the roll, by its own var name.
+            plusFrom: m[4], plusVar: m[5],
+            stack: { status: m[7], name: nameOfRow(m[7]), cap: Number.isFinite(cap) ? cap : null, duration: lifeOf(m[7]) },
+            spend: sm && spendProf?.effects?.some((e) => e.kind === 'Damage')
+              ? { skill: sm[1], skillName: nameOfRow(sm[1]), prof: spendProf } : null,
+            ...(sm ? {} : { spendUnread: true }),
+          };
+        }
+      }
+      // A companion held while it stands and the main hand is of a type.
+      {
+        const f = compactFn(c, 'onRegUpdate');
+        const m = f ? new RegExp(`^varshouldHave=\\(ownerHero\\?\\.activeWeapon\\?\\.isType\\(ItemType\\.(\\w+)\\)\\?\\?false\\)&&hasStatus\\(owner,Skill\\.${status}\\);`
+          + 'varhas=hasStatus\\(owner,Skill\\.(\\w+)\\);if\\(has&&!shouldHave\\)removeStatus\\(owner,Skill\\.\\2\\);if\\(!has&&shouldHave\\)setStatus\\(owner,Skill\\.\\2\\);$').exec(f.body) : null;
+        if (m) {
+          const cs = compactScript(m[2]);
+          const ev = compactFn(cs, 'onInflictDamageEval');
+          // Its rider on the proc's own hits: one field, one row named.
+          const rm = ev ? new RegExp(`^if\\(${ev.param}\\.skillId==Skill\\.(\\w+)\\)\\{${ev.param}\\.(critDmgMult|dmgMult|critChance)\\+=vars\\.(\\w+);\\}$`).exec(ev.body) : null;
+          const cv = varsOf(m[2], pts);
+          companions.push({
+            status: m[2], name: nameOfRow(m[2]), from: tid, fromName: nameOfRow(tid), needs: m[1], held: mh.has(m[1]),
+            vars: cv, rider: rm && cv[rm[3]] > 0 ? { skill: rm[1], field: rm[2], amount: cv[rm[3]] } : null,
+            riderUnread: !!ev && !rm,
+            affixes: (skills.get(m[2])?.affixes ?? []).filter((a) => affixAtRank(a, pts)),
+          });
+        }
+      }
+      // A companion put up when it is received and taken down when it ends.
+      {
+        const rec = compactFn(c, 'onReceiveStatus');
+        const end = compactFn(c, 'onStatusEnd');
+        const one = rec && end ? new RegExp(`^if\\(${rec.param}\\.kind==Skill\\.${status}\\)addStatus\\(owner,Skill\\.(\\w+)\\);$`).exec(rec.body) : null;
+        if (one && new RegExp(`^if\\(${end.param.split(',')[0]}\\.kind==Skill\\.${status}\\)removeStatus\\(owner,Skill\\.${one[1]}\\);$`).test(end.body)) {
+          companions.push({ status: one[1], name: nameOfRow(one[1]), from: tid, fromName: nameOfRow(tid),
+            affixes: (skills.get(one[1])?.affixes ?? []).filter((a) => affixAtRank(a, pts)) });
+        }
+        // ...or one of a set of them, the pair of the owner's best attributes.
+        const pairs = [...c.matchAll(/\{atb:\[Attribute\.(\w+),Attribute\.(\w+)\],status:Skill\.(\w+)\}/g)]
+          .map((x) => ({ atbs: [x[1], x[2]], status: x[3], affixes: (skills.get(x[3])?.affixes ?? []).filter((a) => affixAtRank(a, pts)) }));
+        const listed = /finalattributes=\[((?:Attribute\.\w+,?)+)\];/.exec(c);
+        if (rec && end && pairs.length && listed && new RegExp(`^if\\(${rec.param}\\.kind==Skill\\.${status}\\)\\{attributes\\.sort\\(`).test(rec.body)
+          && /var(\w+)=find\(atbStatuses,a->\(a\.atb\[0\]==attributes\[0\]\|\|a\.atb\[0\]==attributes\[1\]\)&&\(a\.atb\[1\]==attributes\[0\]\|\|a\.atb\[1\]==attributes\[1\]\)\);/.test(rec.body)
+          && new RegExp(`^if\\(${end.param.split(',')[0]}\\.kind==Skill\\.${status}\\)\\{for\\(asinatbStatuses\\)removeStatus\\(owner,as\\.status\\);\\}$`).test(end.body)) {
+          companions.push({
+            from: tid, fromName: nameOfRow(tid), best: { among: [...listed[1].matchAll(/Attribute\.(\w+)/g)].map((x) => x[1]), pairs },
+          });
+        }
+      }
+    }
+    // The proc's companion: the one whose vars it adds, where it is held.
+    if (proc) {
+      const comp = companions.find((x) => x.status === proc.plusFrom);
+      proc.plus = comp?.held && typeof comp.vars?.[proc.plusVar] === 'number' ? comp.vars[proc.plusVar] : 0;
+      proc.plusName = comp?.name ?? nameOfRow(proc.plusFrom);
+      proc.plusHeld = !!comp?.held;
+      proc.plusNeeds = comp?.needs ?? null;
+      // ...and what that companion writes on the proc's own hits.
+      proc.rider = comp?.held && comp.rider?.skill === proc.from ? { field: comp.rider.field, amount: comp.rider.amount, from: comp.status } : null;
+    }
+    return {
+      status, name: nameOfRow(status), duration, tick, appliers, extenders, gains, proc, companions, unread,
+      // Every node the window reads, for the lists that say what a node does.
+      nodes: [...new Set([...appliers, ...extenders, ...gains, ...(proc ? [proc] : []), ...companions].map((x) => x.from))],
+    };
+  }
+  // An affix row's rank condition, at `pts`.
+  const affixAtRank = (a, pts) => (a.conds?.minRank == null || pts >= a.conds.minRank)
+    && (a.conds?.maxRank == null || pts <= a.conds.maxRank);
+  /**
+   * REGISTERS A TALENT ARMS OFF A NAMED CAST. Havoc Reaper and Unbroken Streak
+   * are the shape (onSkillProc@40235 and @40217):
+   *
+   *   function onSkillProc(ctx) {
+   *     if (ctx.skillId == Skill.Warrior_Rage_Strike && isInCombat())
+   *       addStatus(owner, Skill.<register>);
+   *   }
+   *
+   * and the register's own script is the one-use shape `riderShape` reads
+   * (`ctx.isWeaponSkill -> ctx.dmgMult += vars.damage * stacks; stop()`,
+   * Havoc_Reaper_Status.onSkillProc@40237), or the same on the finisher
+   * (`ctx.isFinalCombo`, Unbroken_Streak_Status.onSkillProc@40219 - op 3
+   * BaseSkill.isFinalAttack@12078). `stacks` is the register's own count: one
+   * an arm to its row's maxStacks, put back to its life by every arm (the
+   * capture's rows: Unbroken Streak climbs 1, 2, 3 on Rage Strikes; Havoc
+   * Reaper, with no maxStacks, is never above 1). The amount is the
+   * register's vars at the node's points (a status takes its instigator's
+   * rank). Returns { ws: [...], combo: [...] }: weapon-skill registers in the
+   * shape the fight's `wsRiders` carry, and finisher banks.
+   */
+  function talentArmedRegisters(loadout) {
+    const ws = [], combo = [];
+    for (const [tid, pts] of Object.entries(loadout?.talents ?? {})) {
+      if (!(pts > 0)) continue;
+      const c = compactScript(tid);
+      const f = c ? compactFn(c, 'onSkillProc') : null;
+      const m = f ? new RegExp(`^if\\(${f.param}\\.skillId==Skill\\.(\\w+)&&isInCombat\\(\\)\\)\\{addStatus\\(owner,Skill\\.(\\w+)\\);\\}$`).exec(f.body) : null;
+      if (!m) continue;
+      const rc = compactScript(m[2]);
+      const rf = rc ? compactFn(rc, 'onSkillProc') : null;
+      const rm = rf ? new RegExp(`^if\\(${rf.param}\\.(isWeaponSkill|isFinalCombo)\\)\\{${rf.param}\\.dmgMult\\+=vars\\.(\\w+)\\*stacks;stop\\(\\);\\}$`).exec(rf.body) : null;
+      const amount = rm ? varsOf(m[2], pts)[rm[2]] : null;
+      if (!rm || !(amount > 0)) continue;
+      const cap = maxStacksOf(m[2], pts);
+      const r = {
+        status: m[2], name: nameOfRow(m[2]), from: tid, fromName: nameOfRow(tid), armedBy: m[1], armedByName: nameOfRow(m[1]),
+        per: amount, cap: Number.isFinite(cap) ? cap : 1, life: lifeOf(m[2]),
+      };
+      if (rm[1] === 'isWeaponSkill') ws.push(r); else combo.push(r);
+    }
+    return { ws, combo };
+  }
+  /**
+   * COOLDOWN HANDED BACK EVERY SO MANY POINTS SPENT. Combat Focus
+   * (onOwnerConsumeResource@40239, build 26954612):
+   *
+   *   var accum = 0.;
+   *   function onOwnerConsumeResource(k, amount) {
+   *     if (k == Attribute.Rage) {
+   *       accum -= amount;
+   *       if (accum >= vars.var1) {
+   *         accum -= vars.var1;
+   *         owner.doAllSkills(s -> if (s.isActiveSkill()) reduceCooldown(s.kind, vars.time));
+   *       }
+   *       setStatus(owner, Skill.<counter>, accum);
+   *     }
+   *   }
+   *
+   * The hook is raised with what the pool lost, negative on a spend
+   * (Unit.addResource@4885, post - prev), so `accum` climbs by the points
+   * spent; one `if`, not a loop, so a spend hands back once at most. The walk
+   * hands every skill BaseSkill.isActiveSkill@12080 passes - types 7, 9 and
+   * 17: weapon, class and signature skills, not a weapon sub-skill - `time`
+   * seconds off what is left of its recharge (Skill.reduceCooldown: nothing
+   * for one that is ready). MEASURED 2026-11-27 (Emsai): its counter status
+   * reads 10, 20, then 0 - three Rage Strikes of 10, every 30.
+   */
+  function spendBanksOf(loadout) {
+    const out = [];
+    for (const [tid, pts] of Object.entries(loadout?.talents ?? {})) {
+      if (!(pts > 0)) continue;
+      const c = compactScript(tid);
+      const f = c ? compactFn(c, 'onOwnerConsumeResource') : null;
+      const [k, amt] = (f?.param ?? '').split(',');
+      if (!f || !amt) continue;
+      const m = new RegExp(`^if\\(${k}==Attribute\\.(\\w+)\\)\\{(\\w+)-=${amt};if\\(\\2>=vars\\.(\\w+)\\)\\{\\2-=vars\\.\\3;`
+        + 'owner\\.doAllSkills\\((\\w+)->if\\(\\4\\.isActiveSkill\\(\\)\\)reduceCooldown\\(\\4\\.kind,vars\\.(\\w+)\\)\\);\\}'
+        + `setStatus\\(owner,Skill\\.\\w+,\\2\\);\\}$`).exec(f.body);
+      if (!m || !new RegExp(`(?:^|[;}])var${m[2]}=0\\.?;`).test(c)) continue;
+      const v = varsOf(tid, pts);
+      const every = v[m[3]], seconds = v[m[5]];
+      if (!(every > 0) || !(seconds > 0)) continue;
+      out.push({ from: tid, fromName: nameOfRow(tid), atb: m[1], every, seconds, types: ['WeaponSkill', 'ClassSkill', 'SignatureSkill'] });
+    }
+    return out;
+  }
+  /**
+   * WHAT ONE NODE DOES TO THE WINDOW, OR THROUGH IT, in the talent table's
+   * words - read by the readers above, as the fight reads it, on a tree that
+   * holds every node that puts a window up beside this one at its points
+   * (the table has no allocation). `{ labels, unread }`: what the fight
+   * prices for it, and what it puts up on an event the fight never raises.
+   */
+  let windowRows = null;
+  function selfWindowNodeOf(skillId, rank = 1) {
+    // The talents that put a window up, and every talent that names one.
+    if (!windowRows) {
+      const talentRows = cdb.lines('skill').filter((r) => r.id && typeOf(r.id) === 'Talent');
+      const put = new Set(talentRows.flatMap((r) => windowAppliersOf(r.id, 1).applies.map((a) => a.status)));
+      windowRows = talentRows.filter((r) => [...put].some((s) => compactScript(r.id).includes(s))).map((r) => r.id);
+    }
+    const talents = Object.fromEntries(windowRows.map((id) => [id, 1]));
+    talents[skillId] = rank;
+    const lo = { talents, gear: {} };
+    const w = selfWindowOf(lo);
+    const pct = (x) => `${+(x * 100).toFixed(2)}%`;
+    const labels = [];
+    const unread = [], defensive = [];
+    const mine = (x) => x.from === skillId;
+    // A node whose every hook answers being hit or a block (`foeGating`'s
+    // reading, and the last-eval hook it does not list) does nothing in a
+    // fight the foe never attacks in.
+    {
+      const c = compactScript(skillId);
+      const hooks = [...c.matchAll(/function(on\w+)\(/g)].map((m) => m[1]);
+      const def = hooks.filter((h) => /^onReceive(?:Damage|Hit)/.test(h) || /^onBlock/.test(h));
+      if (/GameBeat\.(?:AttackBlock|BlockWellTimed)/.test(c)) def.push('a block');
+      const rest = hooks.filter((h) => !def.includes(h) && h !== 'onGameBeat' && h !== 'onRegUpdate');
+      if (def.length && !rest.length) {
+        defensive.push(`${nameOfRow(skillId)} answers ${[...new Set(def)].join(' and ')}, and the simulated foe never attacks`
+          + (hooks.includes('onRegUpdate') && /maxHealth/.test(c) ? ' - nor is the hero ever below full health' : ''));
+      }
+    }
+    if (w) {
+      // The swing rider the window gates (`chainStrike`'s shape: Flurry of Fury).
+      {
+        const tb = liveScript(skills.get(skillId)?.script ?? '');
+        const m = /function\s+onInflictDamageEval\s*\(\s*(\w+)\s*\)\s*\{\s*if\s*\(\s*\1\.skill\??\.(isBaseAttack|isBasicAttack)\s*\(\s*\)\s*&&\s*hasStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*\)\s*\)\s*\{\s*\1\.dmgMult\s*\+=\s*vars\.(\w+)\s*;\s*\}\s*\}/.exec(tb);
+        const v = m && m[3] === w.status ? varsOf(skillId, rank)[m[4]] : null;
+        if (v > 0) labels.push(`+${pct(v)} damage on attacks${m[2] === 'isBaseAttack' ? ' and finishers' : ''} while ${w.name}`);
+      }
+      for (const a of w.appliers.filter(mine)) {
+        labels.push(a.kind === 'uses' ? `${w.name} at ${a.count} class or weapon skill uses, each inside ${a.within}s of the last`
+          : a.kind === 'use-of' ? `${w.name} on your first ${a.skillName} in combat and ${pct(a.chance)} of the rest`
+            : `${w.name} at full ${a.atb}, once every ${a.cooldown}s`);
+      }
+      const ext = w.extenders.filter(mine);
+      if (ext.length) {
+        labels.push(`${w.name} +${ext[0].by}s on each ${ext.map((x) => (x.on === 'combo' ? 'finisher' : `${x.statusName} stack`)).join(' and each ')}`);
+      }
+      for (const g of w.gains.filter(mine)) {
+        labels.push(g.on === 'weapon-skill-first-hit' ? `+${g.amount} ${g.atb} on a weapon skill's first hit while ${w.name}`
+          : `+${g.amount} ${g.atb} on ${pct(g.chance)} of ${nameOfRow(g.status)} stacks while ${w.name}`);
+      }
+      if (w.proc && mine(w.proc)) {
+        const p = w.proc;
+        labels.push(`${p.fromName} on ${pct(p.chance)} of base-attack hits while ${w.name}, its ${p.stack.cap}th ${p.stack.name} stack`
+          + (p.spend ? ` an area on the next ${p.spend.skillName}` : ' spent on nothing this reader takes'));
+      }
+      for (const c of w.companions.filter(mine)) {
+        if (c.best) {
+          const a = c.best.pairs[0]?.affixes?.[0];
+          labels.push(`+${a ? pct(a.val) : '?'} to your two best of ${c.best.among.join(', ')} while ${w.name}`);
+        } else if (c.needs) {
+          const plus = w.proc?.plusFrom === c.status ? c.vars?.[w.proc.plusVar] : null;
+          labels.push([plus > 0 ? `+${pct(plus)} ${w.proc.fromName} chance` : null,
+            c.rider ? `+${pct(c.rider.amount)} ${c.rider.field === 'critDmgMult' ? 'crit damage' : c.rider.field} on ${nameOfRow(c.rider.skill)}` : null,
+            c.riderUnread ? 'a rider on its hits this reader does not take (not priced)' : null]
+            .filter(Boolean).join(', ') + ` while ${w.name}, with a ${c.needs === 'THWeapon' ? 'two' : c.needs === 'OHWeapon' ? 'one' : c.needs}-handed main hand`);
+        } else if (c.affixes?.length) labels.push(`${c.name} while ${w.name}`);
+      }
+      unread.push(...w.unread.filter(mine).map((u) => u.why));
+    }
+    const regs = talentArmedRegisters(lo);
+    for (const r of [...regs.ws, ...regs.combo].filter(mine)) {
+      labels.push(`+${pct(r.per)} on the next ${regs.ws.includes(r) ? 'weapon skill' : 'finisher'} per ${r.armedByName}`
+        + (r.cap > 1 ? `, ${r.cap} stacks` : '') + (r.life ? `, ${r.life}s` : ''));
+    }
+    for (const b of spendBanksOf(lo).filter(mine)) labels.push(`${b.seconds}s off every active skill per ${b.every} ${b.atb} spent`);
+    return { labels, unread: unread.length ? unread : defensive };
+  }
+
   // --- the rotation --------------------------------------------------------
   /**
    * Turn a loadout into the buckets the throughput model needs.
@@ -3245,6 +3737,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // getStatusMaxStacks hook (no row does on build 25782799 - see
     // `maxStacksOf`).
     const talentRanks = new Map(Object.entries(loadout.talents ?? {}));
+    // Cooldown handed back every so many points spent (Combat Focus).
+    const spendBanks = spendBanksOf(loadout);
     // `owned` is every row the build holds, filled as the passes below push
     // them (it is `seen`, live): a guard asking about a status one of those
     // rows applies is asking about this build, not about live state.
@@ -6440,6 +6934,22 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         uncounted: [...new Set(uncounted)],
       });
     }
+    // THE FOURTH ARMER: a TALENT that lays the register on a named cast's use
+    // (`talentArmedRegisters`: Havoc Reaper on Rage Strike). One stack is all
+    // the fight's register carries - a spend is its amount once - so a
+    // register its row stacks above one is left to the bank that counts
+    // (`finisherBanks`) or named, not read at one stack.
+    const talentRegs = talentArmedRegisters(loadout);
+    for (const r of talentRegs.ws) {
+      if (wsRiders.some((w) => w.status === r.status)) continue;
+      if (r.cap !== 1) {
+        unmodelled.push({ id: r.from, name: r.fromName, kind: 'rider not read',
+          why: `${r.fromName} lays ${r.name} on each ${r.armedByName}, and it stacks to ${r.cap}: the fight's next-weapon-skill register carries one stack - not priced` });
+        continue;
+      }
+      wsRiders.push({ amount: r.per, level: 'ctx', forcedCrit: false, status: r.status, from: r.from, armedBy: new Set([r.armedBy]),
+        otherSpend: null, ...(r.life > 0 ? { life: r.life } : {}) });
+    }
     // THE MIRROR IMAGE: a mark a weapon skill's hit puts on the TARGET, which
     // the next finisher's hit spends. Thrill of the Hunter (Horns of the
     // Wind's passive) is the shape, and it was refused whole as "everything
@@ -7615,12 +8125,16 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     {
       const weaponTargets = active.filter((a) => !a.recast && activeIds.has(a.prof.id)
         && (a.prof.type === 'WeaponSkill' || a.prof.type === 'WeaponSubSkill'));
+      // (A walk the spend counter reads - `spendBanksOf`, Combat Focus - is
+      // that reader's, and the fight plays it.)
+      const banked = new Set(spendBanks.map((b) => b.from));
       for (const hostId of new Set([...seen, ...Object.keys(loadout.talents ?? {})])) {
         const hostRank = talentRanks.has(hostId) || typeOf(hostId) === 'Talent' ? (talentRanks.get(hostId) ?? 1) : rank;
         const hostName = skills.get(hostId)?.texts?.name ?? hostId;
         allWeaponSkillCdOf(hostId, hostRank, runes, talents).forEach((site, k) => {
           // A roll the reader cannot evaluate is named, and no time priced -
           // and so is a closure, a gate or a spend it does not read (`said`).
+          if (site.unread && banked.has(hostId) && site.on === 'spend') return;
           if (site.unread) {
             if (weaponTargets.length && !unmodelled.some((u) => u.id === hostId && u.roll === site.unread)) {
               // (A walk in a function no hook calls directly has no event
@@ -8278,9 +8792,26 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (u.critStep) accountedLate.add(u.critStep.prof.id);
     }
 
+    // The window the talents open on you (`selfWindowOf`), and the banks the
+    // finisher spends that a talent arms off a named cast (`talentArmedRegisters`).
+    // A step the window's proc plays is the window's to price, not "a question
+    // about live state", and nor is the proc's host.
+    const selfWindow = selfWindowOf(loadout);
+    if (selfWindow?.proc) {
+      accountedLate.add(selfWindow.proc.prof.id);
+      accountedLate.add(selfWindow.proc.from);
+    }
+    const finisherBanks = filler.some((x) => x.prof.isCombo) ? talentRegs.combo : [];
+    for (const b of finisherBanks) accountedLate.add(b.from);
+    for (const b of spendBanks) accountedLate.add(b.from);
+
     return {
       useRiders,
       filler, active, triggered, passive, dots: liveDots,
+      // A status on you its talents put up and stretch, which the fight holds
+      // as a window (sim.mjs `selfWin`); the finisher's banks armed off a
+      // named cast; cooldown handed back every so many points spent.
+      selfWindow, finisherBanks, spendBanks,
       // `accountedLate` is filled by passes that run after `accounted` is
       // built, so it is applied here rather than folded in above. Neither
       // drops a clause refused where it would be priced (`clauseRefusals`).
@@ -15096,7 +15627,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     weaponSlotsAt, arsenalSlotsAt, typeOf, isBaseAttack, baseChain, resourceGainsOf, talentModifiers, maxStacksOf,
     doseGateOf, hitHooksOf, scriptedRiders, stepIsDead, cooldownGiftsOf, pressCooldownsOf, pressCooldownMissesOf, conduitCooldownOf,
     empowermentsOf, empowermentIds, empowermentLabel, scriptGapsOf, stackProcsOf, markProcsOf, detonationsOf, magicCountersOf,
-    slotOpeners, cooldownWindowOf, comboPointGainsOf,
+    slotOpeners, cooldownWindowOf, comboPointGainsOf, selfWindowNodeOf,
     ccStepOf, triggerRule,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
     // (A rule with a condition over the play this does not read is not one the

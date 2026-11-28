@@ -3053,7 +3053,10 @@ const commands = {
                     // A node read off its SCRIPT declares none of the three, and
                     // the column must not say "nothing" beside what it reads as.
                     : f.dim(v.readable ? "its script - no affix, effect or Status step in the row"
-                      : "no affix, no effect, no status"))];
+                      // (A node that answers only an event the fight never
+                      // raises says which: a block, being hit.)
+                      : /^nothing this fight raises: /.test(v.kind) ? v.kind.replace(/^nothing this fight raises: /, '')
+                        : "no affix, no effect, no status"))];
           })));
       }
       console.log("");
@@ -6626,6 +6629,7 @@ const commands = {
     let policy = null;
     let fightLen = null;
     let chainFeeds = null;
+    let useFeeds = null;
     let divergence = null;
     let replayOpens = null;
     let replayOpensFrom = null;
@@ -6690,6 +6694,19 @@ const commands = {
         chainFeeds = seq
           .filter((p) => !knownIds.has(p.id) && activeish.has(engine.plan.typeOf(p.id)))
           .map((p) => p.t);
+        // ...and they are USES for a window the talents open on one (skills.mjs
+        // `selfWindowOf`: Enrage counts every class and weapon skill used, a
+        // weapon sub-skill among them - BaseSkill.isWeaponSkill@12085 is types
+        // 7 and 8). The arsenal's Stormtongue Infusion is pressed and is no
+        // active of the model's, and the 2026-11-27 rows count it: Enrage's
+        // counter climbed on 21 of its presses. A follow-up the model plays
+        // off its parent's cast is that cast's, and is not fed twice.
+        if (rotR.selfWindow) {
+          const played = new Set([...knownIds, ...(rotR.triggered ?? []).map((g) => String(g.prof?.id ?? '').split('#')[0])]);
+          const uses = new Set(['WeaponSkill', 'WeaponSubSkill', 'ClassSkill']);
+          useFeeds = seq.filter((p) => !played.has(p.id) && uses.has(engine.plan.typeOf(p.id)))
+            .map((p) => ({ t: p.t, id: p.id, type: engine.plan.typeOf(p.id) }));
+        }
       } catch { /* no feeds - replay still runs */ }
       // The tally is the schedule's own and is the RETURNED fight's: it starts
       // over with every fight the evaluation plays.
@@ -6767,7 +6784,7 @@ const commands = {
     }
     // Where a combat log leaves the fight to the model: no press recorded, no gauge carried (logPlayNotes).
     const logPlay = logPlayNotes(engine, combatLog, built, { rank, poolStart, replay: !!args.flags.replay });
-    const ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, holdChain: holdChain || nothingToPlay, poolStart });
+    const ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, holdChain: holdChain || nothingToPlay, poolStart });
     // Both clocks, for the RATE: the model's fight as it was played, and the
     // capture's time in play over the rows read.
     const clocks = { modelSeconds: ev.throughput.fight ?? fightLen ?? fightSetup.seconds, liveSeconds: cap.activeMs > 0 ? cap.activeMs / 1000 : null };
@@ -7109,6 +7126,24 @@ const commands = {
         + '.' + (selfBuffFacts.some((b) => b.model > b.capture * 1.5 + 0.02)
           ? ' Where the fight holds a buff longer than the window did, every line it rides reads above the rows by that mix.' : '')
       : null;
+    // THE WINDOW THE TALENTS OPEN (sim.mjs `selfWindow`: Enraged), as the
+    // model's fight played it - what put it up and how often, its stretches,
+    // its own loop's points and its gains', its proc and the proc's spends -
+    // for the capture's own status rows to be held against (the line above
+    // gives the share of the window's hits it stood at, and its lives).
+    const winFacts = ev.throughput?.selfWindow ?? null;
+    const winNote = winFacts ? (() => {
+      const nm = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+      const n1 = (x) => String(+x.toFixed(1));
+      return `${winFacts.name.toUpperCase()}, a window the talents open, in the model's fight: up ${n1(winFacts.upSeconds)}s `
+        + `(${pct1(winFacts.share)}), ${n1(winFacts.applied)} lives and ${n1(winFacts.refreshed)} refreshes - `
+        + winFacts.by.map((b) => `${nm(b.from)} ${n1(b.on + b.refresh)}`).join(', ')
+        + `; stretched ${n1(winFacts.extended)} times (+${n1(winFacts.extendedBy)}s)`
+        + (winFacts.tickAtb ? `; its own loop paid ${n1(winFacts.tickPaid)} ${winFacts.tickAtb}` : '')
+        + winFacts.gainPaid.map((g) => `, ${nm(g.from)} ${n1(g.paid)}`).join('')
+        + (winFacts.procs > 0 ? `; ${nm(winFacts.procFrom)} played ${n1(winFacts.procs)} times, and its stacks were spent ${n1(winFacts.spends)} times` : '')
+        + '. Every number in it is the mean of the timelines played.';
+    })() : null;
     // THE SAME BUILD, WRITTEN AGAIN. The probe writes a snapshot at every
     // login as well as at every change, so the span of the snapshot chosen
     // above can stop where the same build goes on: the Warrior's second
@@ -7170,6 +7205,8 @@ const commands = {
         // the window's hits it stood at in the capture against the share of
         // the model's fight it stood (`capture`, `model`).
         selfBuffs: selfBuffFacts,
+        // The window the talents open, as the model's fight played it (sim.mjs `selfWindow`).
+        selfWindow: winFacts,
         // Neighbouring snapshots that are the same build as the one whose
         // span is the window, with the rows each holds: not in this ledger.
         sameBuild,
@@ -7413,6 +7450,7 @@ const commands = {
     const sd = (x) => (x === null || x === undefined ? '-' : `${x > 0 ? '+' : ''}${(100 * x).toFixed(1)}%`);
     if (spanNote) console.log(f.warn(spanNote) + '\n');
     if (selfBuffNote) console.log((selfBuffFacts.some((b) => b.model > b.capture * 1.5 + 0.02) ? f.warn(selfBuffNote) : f.dim(selfBuffNote)) + '\n');
+    if (winNote) console.log(f.dim(winNote) + '\n');
     console.log(
 f.dim('SKILL'.padEnd(38) + 'STATUS'.padEnd(9) + 'MODEL'.padStart(8) + 'LIVE'.padStart(8)
         + 'PER-HIT'.padStart(9) + 'SHARE'.padStart(8) + 'RATE'.padStart(8) + 'HITS'.padStart(8) + 'CRIT'.padStart(7))

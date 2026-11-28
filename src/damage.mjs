@@ -4783,6 +4783,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       stackBuffs: live?.stackBuffs ?? [],
       fight: opts.fight ?? 200,
       chainFeeds: opts.chainFeeds ?? [],
+      useFeeds: opts.useFeeds ?? [],
       holdChain: opts.holdChain === true,
       // The crowd controls each entry lands on this target, for the fight to
       // carry as state of the foe (sim.mjs "CROWD CONTROL ON THE FOE").

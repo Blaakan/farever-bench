@@ -711,6 +711,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       && ['dose-gate', 'cast-of', 'apply-of'].includes(d.trigger?.on));
     const hooks = plan.hitHooksOf(skillId, rank).filter((h) => h.kind !== 'companion');
     const gifts = plan.cooldownGiftsOf(skillId, rank);
+    const win = plan.selfWindowNodeOf(skillId, rank);
     const fightLabels = [
       ...evented.map((d) => (d.trigger.on === 'dose-gate'
         ? `${d.name} at ${d.trigger.gate.need} doses`
@@ -729,6 +730,10 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       // A status your crits of one root put on you (`plan.selfCritProcsOf`,
       // Power Circuit), held by the fight on its own clock.
       ...((sp) => (sp ? [`+${pct(sp.amount)} crit chance on ${sp.affinity} hits for ${sp.duration}s after each ${sp.on} critical strike`] : []))(plan.selfCritProcsOf(skillId, rank)),
+      // What the node does to a window the talents open on you, or through
+      // it (`plan.selfWindowNodeOf`: the Enrage tree), and the registers a
+      // named cast arms and the spend counter beside it.
+      ...win.labels,
       ...gifts.map((g) => (g.call === 'resetCooldown' ? `resets ${g.targetName}` : `${g.seconds}s off ${g.targetName}`)
         + (g.events.includes('combo') && g.events.includes('attack') ? ' per attack or combo finisher'
           : g.events.includes('combo') ? ' per combo finisher' : g.events.includes('attack') ? ' per attack' : '')
@@ -783,6 +788,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
             || (granted.length && effects.length ? 'grants a skill' : effects.length ? 'effect' : '')
             || register || riderLabel
             || (needs.length ? `nothing without ${needs[0].needsName}` : '')
+            || (win.unread.length ? `nothing this fight raises: ${win.unread.join('; ')}` : '')
             || (unpaidGains.length
               ? `nothing this fight pays: ${unpaidGains.map(unpaidLabel).join(', ')}`
               : 'none'),

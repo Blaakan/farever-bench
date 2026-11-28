@@ -214,7 +214,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
   }
 
   /** Full evaluation: stat sheet, throughput, survivability, rotation lines. */
-  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null } = {}) {
+  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, useFeeds = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null } = {}) {
     checkTargetHealth(targetHealth);
     const cls = classOf(cat, loadout);
     const tgt = target ?? combat.foe('reference', loadout.level);
@@ -364,6 +364,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // timelines a give-back is rolled over (optimize.mjs, SEARCH_GIVE_BACK_FIGHTS).
       ...(giveBackFights > 0 ? { giveBackFights } : {}),
       ...(chainFeeds ? { chainFeeds } : {}),
+      ...(useFeeds ? { useFeeds } : {}),
       // A fight in which the base-attack chain is never swung: what a
       // recorded window of isolated presses was (`bench verify` asks for it
       // when a window holds no hit of the build's own chain). The fight
@@ -1682,7 +1683,34 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         foeDebuffs: f.foeDebuffs, eventProcs: f.eventProcs, castEvents, foeRefuses,
       };
     })();
-    const tp = combat.throughput(fightRot, combatBase.sheet, tgt, evalOpts,
+    // THE WINDOW THE TALENTS OPEN (skills.mjs `selfWindowOf`) carries, while
+    // it stands, the affixes of the statuses its companions hold with it. One
+    // is picked by the sheet: Combat Science's pair of the owner's two best
+    // attributes among the four its script lists. Its script sorts them with
+    // `if (c1 > c2) return -1; if (c2 < c1) return 1;` - the second test is
+    // the first again, so a lower value never sorts after a higher one by
+    // value, only by the weapons' primary attributes, and what the sort leaves
+    // is the sort's own algorithm's to say (not read). The pair taken here is
+    // the two highest on the sheet the fight starts from, a tie to the
+    // script's own order - an assumption the audit names; on Emsai's
+    // 2026-11-27 sessions the status that went up was the one this picks
+    // (Strength and Dexterity, 23 of 23).
+    const fightView = (() => {
+      const w = rot.selfWindow;
+      if (!w) return fightRot;
+      const affixes = [], picked = [];
+      for (const c of w.companions ?? []) {
+        if (c.best) {
+          const order = c.best.among.map((atb, i) => ({ atb, i, v: combatBase.sheet.get(atb) ?? 0 }))
+            .sort((a, b) => b.v - a.v || a.i - b.i);
+          const top = new Set(order.slice(0, 2).map((x) => x.atb));
+          const pair = c.best.pairs.find((p) => p.atbs.every((x) => top.has(x)));
+          if (pair) { affixes.push(...pair.affixes); picked.push({ from: c.from, status: pair.status, atbs: pair.atbs }); }
+        } else if ((c.affixes ?? []).length && (c.needs == null || c.held)) affixes.push(...c.affixes);
+      }
+      return { ...fightRot, selfWindow: { ...w, affixes, picked } };
+    })();
+    const tp = combat.throughput(fightView, combatBase.sheet, tgt, evalOpts,
       { restat, timedBuffs: timed, stackBuffs: tracked, averagedSheet: averaged.sheet, mods, policy, goal });
     // ...and the averaged sheet takes a counted stack at the mean the fight
     // held it at, not at the cap it was folded in at: it is what the fight
