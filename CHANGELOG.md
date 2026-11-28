@@ -333,6 +333,37 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **A row that deals nothing names no number in a capture; a hit row
+  names one number of each damage type its step deals; and a status a
+  damage hook lays names the number it rode.** Three rows at one
+  millisecond named the wrong number on Emsey's Crabgantua fights of
+  2026-11-28:
+  - Acidic Splatter's Area carries no effect; the poison it lays does the
+    damage. Its step and hit rows took the Finisher's own number, whose
+    hit row comes up to 10 ms after it. They also took the Lethal Poison
+    blast beside it: 626 numbers, 5.9% of her damage, MISSING under a row
+    the model has no line for. A row whose steps deal nothing, and which
+    reaches nothing that could (`stepGlobal`, a SkillObject, a Summon,
+    `applyDamage`, a step played on another skill), no longer names one.
+  - The blast has no row of its own, and it went under the presses it
+    fell in. Venom Infusion's hook (`onInflictDamage`, guarded
+    `dmg.skillId == Skill.Rogue_Talent_LethalPoison_Status`) lays its
+    stack on the target as the blast is worked out, so the stack's row
+    comes up in front of the blast. A status that such a hook alone lays,
+    guarded by one skill's id, now names the number behind it after that
+    skill (`hitAffinities().marks`): 926 blasts at a mean of 465.5, where
+    the line held 47.
+  - Demonic Bite's one step deals a Physical and a Magic effect: two
+    numbers under one hit row. The second went unnamed, 367 numbers at a
+    mean of 91. A row whose one step deals two damage types now names one
+    number of each.
+
+  Emsey's coverage on Crabgantua goes from 87.0% to 94.7%. Lines that took
+  the wrong numbers now read close to the model: Shadowstep from -48.2% to
+  -9.1%, Shadow Blades from -23.6% to -10.9%, Lethal Poison's blast from
+  +49.7% to +6.8%, and Demonic Bite from -13.1% to -9.4%. On the dummy it
+  goes from 94.3% to 100.0%. Emsai's, Emsay's and Emsei's verifies do not
+  change by a digit.
 - **A damage-over-time tick that lands during a press is named after its
   own status, by the status's clock.** On build 26954612 a hit's own row
   names no skill, and a tick has no hit row at all. So a poison's tick that

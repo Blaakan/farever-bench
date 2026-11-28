@@ -267,18 +267,74 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // the step's `props.loop.tick` (a number, or a key into the row's vars; the
   // column's default 0.5), from the first such step. A status ticks on it from
   // where it was laid, and a number due on that clock is its tick.
+  // And the rows that deal NOTHING (`none`), so a hit or step row the client
+  // writes under one is never a number's source. Acidic Splatter is the
+  // shape: its talent row plays an Area (`on: Code`, from its onInflictHit
+  // on the Finisher's first hit) that carries no effect, and the poison the
+  // Area lays deals the damage, on a clock of its own. That Area's hit and
+  // step rows sit in the millisecond of the Finisher's own number - whose hit
+  // row the client writes up to 10 ms after it - and of the Lethal Poison
+  // blast beside it, and they named both. A row that may still deal through
+  // something its steps do not author is not in it: one with a step of
+  // another object (`stepGlobal`, a SkillObject, a Summon), and one whose
+  // script applies damage or plays a step on another skill.
+  // And the rows one of whose steps deals two damage effects of different
+  // roots (`multi`): one hit, two numbers in the log, and the client writes
+  // ONE hit row for the two (Demonic Bite: 0.425 x Dexterity Physical and
+  // 0.425 x Intellect Magic, in one Area step).
+  // And the statuses a damage hook lays on the TARGET of one skill's hits
+  // (`marks`, { status, skill }): a row whose script is
+  //   function onInflictDamage(dmg) { if (.. dmg.skillId == Skill.<X> ..) {
+  //     addStatus(dmg.target, Skill.<Y>); } }
+  // where no other row lays <Y>. The hook runs as the number is worked out,
+  // so <Y>'s row reaches the log in the number's millisecond and ahead of
+  // it, and a number with <Y> among the rows just before it is <X>'s (the
+  // capture's `lead`). Venom Infusion is the shape: its stack comes up in
+  // front of every Lethal Poison blast, and the blast has no hit row of its
+  // own - on Emsey's rows of 2026-11-28 the blasts went under the Acidic
+  // Splatter area, the Finisher's, Shadowstep's and Knives Tempest's presses,
+  // 607 numbers at a mean of about 466.
   let hitAffinitiesMemo = null;
   function hitAffinities() {
     if (hitAffinitiesMemo) return hitAffinitiesMemo;
     const of = new Map();
     const tick = new Map();
+    const none = new Set();
+    const multi = new Set();
+    const stepTypes = cdb.enumValues('skill@steps', 'type');
+    const elsewhere = /\bapplyDamage\s*\(|\bplayStep\w*OnSkill\s*\(/;
+    const marks = [];
+    const laid = new Map();
+    const bare = (s) => String(s ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
+    for (const row of cdb.lines('skill')) {
+      const body = bare(row.script);
+      for (const m of body.matchAll(/\baddStatus\s*\(\s*[\w.?]+\s*,\s*(?:Skill\.)?(\w+)/g)) laid.set(m[1], (laid.get(m[1]) ?? 0) + 1);
+      for (const st of row.steps ?? []) {
+        const ref = st.props?.status?.ref;
+        if (ref) laid.set(ref, (laid.get(ref) ?? 0) + 1);
+        for (const e of st.effects ?? []) if (e.status) laid.set(e.status, (laid.get(e.status) ?? 0) + 1);
+      }
+      const hook = /function\s+onInflictDamage\s*\(\s*(\w+)\s*\)\s*\{\s*if\s*\(([^{}]*)\)\s*\{\s*addStatus\s*\(\s*\1\.target\s*,\s*(?:Skill\.)?(\w+)\s*\)\s*;\s*\}\s*\}/.exec(body);
+      const by = hook && hook[2].split('&&').map((t) => t.trim())
+        .map((t) => new RegExp(`^${hook[1]}\\.skillId\\s*==\\s*(?:Skill\\.)?(\\w+)$`).exec(t)?.[1]).find(Boolean);
+      if (by) marks.push({ status: hook[3], skill: by, from: row.id });
+    }
     for (const row of cdb.lines('skill')) {
       const roots = new Set();
+      let other = false;
       for (const st of row.steps ?? []) {
         let deals = false;
+        const here = new Set();
         for (const e of st.effects ?? []) {
-          if (effectNames[e.effect ?? -1] === 'Damage') { deals = true; roots.add(e.affinity ? affinityOf(e.affinity).root : 'Physical'); }
+          if (effectNames[e.effect ?? -1] === 'Damage') {
+            deals = true;
+            const root = e.affinity ? affinityOf(e.affinity).root : 'Physical';
+            roots.add(root);
+            here.add(root);
+          }
         }
+        if (here.size > 1) multi.add(row.id);
+        if (st.props?.stepGlobal || /^(SkillObject|Summon)$/.test(stepTypes[st.type] ?? '')) other = true;
         const duration = st.duration == null ? 0 : skillVal(st.duration, row, 0);
         if (deals && st.props?.loop?.tick != null && duration !== 0 && !tick.has(row.id)) {
           const t = skillVal(st.props.loop.tick, row, 0.5);
@@ -286,8 +342,13 @@ export function buildCombat(cdb, ctx, assume = {}) {
         }
       }
       if (roots.size) of.set(row.id, roots);
+      else if ((row.steps ?? []).length && !other
+        && !elsewhere.test(String(row.script ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' '))) none.add(row.id);
     }
-    hitAffinitiesMemo = { of, tick, root: (id) => affinityOf(id).root };
+    hitAffinitiesMemo = {
+      of, tick, none, multi, root: (id) => affinityOf(id).root,
+      marks: marks.filter((m) => laid.get(m.status) === 1),
+    };
     return hitAffinitiesMemo;
   }
 

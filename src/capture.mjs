@@ -620,7 +620,9 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       if (w) w.rowed = true;
     }
   }
-  const skillMark = new Map((marks?.skill ?? []).map((m) => [m.status, m.skill]));
+  // (The data's own hook marks first, the summon's after them: where both
+  // name a status, the summon's reading stands.)
+  const skillMark = new Map([...(affinities?.marks ?? []), ...(marks?.skill ?? [])].map((m) => [m.status, m.skill]));
   const summonMark = new Set(marks?.summon ?? []);
   const dotOf = new Map((marks?.dots ?? []).map((d) => [d.status, d]));
   const clocks = new Map();     // "<status>\t<target>" -> next tick's ms
@@ -683,23 +685,31 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     }
     return ['summon', marks.rest ?? null];
   }
-  const sameInstant = (q, r) => !q.used && q.source === r.source && q.target === r.target
+  // A row is spent once it named a number - unless one step of its skill
+  // deals two roots (`affinities.multi`): then it names one number of each.
+  const multi = affinities?.multi ?? null;
+  const free = (q, root) => !q.used || (!!root && multi?.has(q.skill) === true && !q.roots?.has(root));
+  const spend = (q, root) => { q.used = true; if (root) (q.roots ??= new Set()).add(root); };
+  const sameInstant = (q, r, root) => free(q, root) && q.source === r.source && q.target === r.target
     && Math.abs(q.ts - r.ts) <= SAME_INSTANT_MS;
-  const leading = (q, r) => !q.used && q.source === r.source && q.target === r.target
+  const leading = (q, r, root) => free(q, root) && q.source === r.source && q.target === r.target
     && q.ts >= r.ts - HIT_LEAD_MS && q.ts <= r.ts + SAME_INSTANT_MS;
   function place(r) {
+    const extra = parseExtra(r.extra);
+    const root = affinities && extra.affinity ? affinities.root(extra.affinity) : null;
+    const fits = (skill) => !root || !affinities.of.has(skill) || affinities.of.get(skill).has(root);
+    // ...and a hit, step or projectile row of a row that deals nothing is
+    // never a number's (`affinities.none`).
+    const deals = (skill) => fits(skill) && !affinities?.none?.has(skill);
     if (r.lead?.length) {
-      const sk = r.lead.map((s) => skillMark.get(s)).find(Boolean);
+      const sk = r.lead.map((s) => skillMark.get(s)).find((x) => x && fits(x));
       if (sk) return ['mark', sk];
       if (r.lead.some((s) => summonMark.has(s))) return summonHit(r);
     }
     const pool = [...recent, ...buf];
-    const extra = parseExtra(r.extra);
-    const root = affinities && extra.affinity ? affinities.root(extra.affinity) : null;
-    const fits = (skill) => !root || !affinities.of.has(skill) || affinities.of.get(skill).has(root);
     if (extra.attack === '1') {
-      const own = pool.find((x) => x.event === 'hit' && leading(x, r) && fits(x.skill));
-      if (own) { own.used = true; return ['attack', own.skill]; }
+      const own = pool.find((x) => x.event === 'hit' && leading(x, r, root) && deals(x.skill));
+      if (own) { spend(own, root); return ['attack', own.skill]; }
       const before = pressed.get(r.source);
       const end = buf.find((q) => q.event === 'skill_end' && q.target === r.source
         && q.ts >= r.ts && q.ts - r.ts <= SWING_END_MS && !before?.has(q.skill) && fits(q.skill)
@@ -707,8 +717,8 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       return ['attack', end?.skill ?? null];
     }
     for (const [kind, by, near] of [['hit', 'hit', leading], ['proj_hit', 'proj', sameInstant], ['step', 'step', sameInstant]]) {
-      const q = pool.find((x) => x.event === kind && near(x, r) && fits(x.skill));
-      if (q) { q.used = true; return [by, q.skill]; }
+      const q = pool.find((x) => x.event === kind && near(x, r, root) && deals(x.skill));
+      if (q) { spend(q, root); return [by, q.skill]; }
     }
     if (bounces?.length && held.has(r.source)) {
       const w = held.get(r.source).filter((x) => x.rowed && x.from <= r.ts && r.ts <= x.until && fits(x.skill)).pop();
@@ -780,7 +790,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       // The statuses written just before an unnamed hit, within
       // SAME_INSTANT_MS and on its target, back to the previous hit: its own
       // hooks' (above).
-      if (marks && r.event === 'inflict' && r.skill === '' && r.ts != null) {
+      if ((marks || skillMark.size) && r.event === 'inflict' && r.skill === '' && r.ts != null) {
         const lead = [];
         for (let j = buf.length - 1; j >= 0; j--) {
           const q = buf[j];

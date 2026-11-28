@@ -41142,6 +41142,72 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// Three rows at one millisecond that named the wrong number on Emsey's
+// Crabgantua fights of 2026-11-28. Acidic Splatter's Area deals nothing (the
+// poison it lays does), and its step and hit rows took the Finisher's own
+// number and the Lethal Poison blast beside it: 626 numbers, 5.9% of her
+// damage, under a row the model has no line for. The blast has no row of its
+// own, and Venom Infusion's stack - laid by a hook on the blast's damage -
+// comes up in front of it. And Demonic Bite's one step deals Physical and
+// Magic, two numbers under one hit row, and the second went unnamed.
+group('capture: a row that deals nothing names no number, a hit row names one number of each root its step deals, and a status a damage hook lays names the number it rode');
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const affinities = eng.combat.hitAffinities();
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const AS = 'Rogue_Talent_AcidicSplatter', FIN = 'Rogue_Sig_Finisher', LP = 'Rogue_Talent_LethalPoison_Status',
+    VI = 'Rogue_Talent_VenomInfusion_Status', BITE = 'Daggers_Demondash_Combo';
+  const effects = eng.cdb.enumValues('skill@steps@effects', 'effect');
+  ok('premise: Acidic Splatter\'s row deals nothing - its Area carries no effect - and the reader lists it so',
+    row(AS).steps.length > 0 && !row(AS).steps.some((st) => (st.effects ?? []).some((e) => effects[e.effect] === 'Damage'))
+      && affinities.none.has(AS) && !affinities.of.has(AS), JSON.stringify(row(AS).steps.map((st) => st.effects?.length ?? 0)));
+  ok('...where a row that deals through another object\'s step is not listed (Frozen Ground\'s, a stepGlobal)',
+    !affinities.none.has('Book_Frozenground_Passive') && row('Book_Frozenground_Passive')?.steps?.some((st) => st.props?.stepGlobal) === true);
+  ok('premise: Demonic Bite\'s one damage step deals a Physical and a Magic effect',
+    affinities.multi.has(BITE) && row(BITE).steps.some((st) => new Set((st.effects ?? []).map((e) => e.affinity)).size === 2));
+  const vi = affinities.marks.find((m) => m.status === VI);
+  ok('Venom Infusion\'s hook lays its stack on what Lethal Poison\'s blast hits, guarded by the blast\'s skill id, and nothing else lays it',
+    vi?.skill === LP && /dmg\.skillId\s*==\s*Skill\.Rogue_Talent_LethalPoison_Status/.test(row(vi.from).script), JSON.stringify(vi));
+  ok('...and a hook whose guard names no skill marks nothing (Bruise lays its status on any critical Physical hit)',
+    !affinities.marks.some((m) => m.status === 'Warrior_Talent_Bruise_Status'));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-no-damage-rows-'));
+  const path = join(dir, 'v14.csv');
+  const T = 'Dummy#1';
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `1000,press,Emsey,T:${T},${FIN},,,,,kind=${FIN}`,
+    `1199,step,Emsey,${T},${AS},,,,,k=Area;i=;g=`,
+    `1200,inflict,Emsey,${T},,514,0,,,affinity=Physical;attack=0`,         // the Finisher's own
+    `1200,status_on,Emsey,${T},Rogue_Talent_AcidicSplatter_Status,,,1,,ok=1;dur=6;refresh_dur=6`,
+    `1200,status_refresh,,${T},${VI},,,8,,dur=45;refresh_dur=45`,
+    `1200,inflict,Emsey,${T},,430,0,,,affinity=Physical;attack=0`,         // the blast
+    `1201,hit,Emsey,${T},${AS},,,,,n=1`,
+    `1209,hit,Emsey,${T},${FIN},,,,,n=1`,
+    `1500,skill_end,,Emsey,${FIN},,,,,`,
+    `3000,hit,Emsey,${T},${BITE},,,,,n=1`,
+    `3001,inflict,Emsey,${T},,132,0,,,affinity=Physical;attack=1`,
+    `3001,inflict,Emsey,${T},,92,0,,,affinity=Magic;attack=1`,
+    `3002,inflict,Emsey,${T},,95,0,,,affinity=Magic;attack=1`,            // a second Magic number: not the row's
+    '',
+  ].join('\n'));
+  const read = async (opts) => {
+    const got = [];
+    await streamCapture(path, (r) => { if (r.event === 'inflict') got.push(`${r.amount}:${r.skill || '-'}:${r.by ?? '-'}`); }, opts);
+    return got;
+  };
+  const before = await read({ affinities: { of: affinities.of, root: affinities.root, tick: affinities.tick } });
+  ok('control: read without them, the Area\'s rows take both numbers and the Magic half goes unnamed',
+    before[0] === `514:${AS}:hit` && before[1] === `430:${AS}:step` && before[3] === '92:-:attack', before.join(' '));
+  const got = await read({ affinities });
+  ok('the Finisher\'s number falls to its own press, its hit row being 9 ms behind it', got[0] === `514:${FIN}:cast`, got[0]);
+  ok('the blast is named by the stack its hook laid in front of it', got[1] === `430:${LP}:mark`, got[1]);
+  ok('one hit row of Demonic Bite names its Physical number and its Magic one', got[2] === `132:${BITE}:attack` && got[3] === `92:${BITE}:attack`,
+    got.slice(2, 4).join(' '));
+  ok('...and not a second number of a root it already named', got[4] === '95:-:attack', got[4]);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 // The Spark Golem's hits reach the log as the Mage's own - source the owner,
 // no skill, no hit/proj/step row of their own - and on the 2026-11-27
 // sessions two thirds of them took a spare hit row of the Mage's (by=hit) or
