@@ -13601,6 +13601,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // instigator is not its own proxy (ops 9-13). Whatever its guard
         // says, it is not a modifier on anything the owner casts.
         if (PROXY_HOOK.test(hookAt(body, m.index))) continue;
+        // ...nor is one written on a CLOSURE'S PARAMETER: that is the context
+        // of a step the script plays and hands the closure to, not the hit
+        // the hook evaluates. Knives Storm writes `newCtx.dmgMult =
+        // vars.damage` in the closure it hands playGlobalStep for each blade's
+        // Knives Tempest area - the share of the damage that copy deals - and
+        // it was read as +50% on every hit of the build (one row on build
+        // 26954612; what it does is named with the blades, `objectBankOf`).
+        const written = /^(\w+)\./.exec(m[0])?.[1];
+        if (written && new RegExp(`\\(\\s*${written}\\s*\\)\\s*->|(?<![\\w.])${written}\\s*->`).test(body)) continue;
         const guard = enclosingBlock(body.slice(0, m.index));
         const sc2 = scopeOf(guard, asTalent ? null : rank);
         if (!sc2) continue;
