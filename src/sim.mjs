@@ -5837,9 +5837,10 @@ function runFight(spec) {
     // --- A STATUS THAT STRIKES PER STACK ON ITS OWN LOOP (skills.mjs
     // `stackBoltsOf`) --------------------------------------------------------
     // Energy Accumulation: a stack laid on a status that is down puts it up
-    // and strikes at once, the next strike 1.05 x tick later (SkillStep.start
-    // @48481 ops 158-174), then every tick while it stands; a stack laid on a
-    // standing one refreshes its life to the row's own and leaves the clock,
+    // and strikes at once, the next strike 1.05 x tick later
+    // (SkillStep.start@48481 ops 158-174), then every tick while it stands;
+    // a stack laid on a standing one refreshes its life to the row's own and
+    // leaves the clock,
     // and at the cap strikes at once (onStatusRefresh, from its rank); a use
     // of a movement skill starts the loop over, a strike now (onUseSkill,
     // from its rank). A strike is the bolt priced at the hero's state as it
