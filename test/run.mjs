@@ -9799,6 +9799,43 @@ if (on) await (async () => { try {
   near('Infernal Plunge under the mark is the bare hit at +var1', plunge([DM, PLUNGE]) / plunge([PLUNGE]), 1 + dm.scriptTaken, 1e-9);
 } catch (e) { crashed(e); } })();
 
+// Build 26790459 moved Knives Tempest's damage into a step its script plays:
+// the cast's own Trigger (a Visuals step `on: CastEnd`) starts, onStep plays
+// the Area at the caster. Read as "an event this fight does not produce", the
+// press dealt nothing and laid no Shred - 305 numbers on Emsey's rows of
+// 2026-11-28 MISSING, and the Shred standing on 31% of her hits.
+group('Knives Tempest\'s Area is played once a cast, when the cast\'s own Trigger step starts');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const KT = 'Rogue_KnivesTempest';
+  const row = eng.cdb.byId('skill').get(KT);
+  const on_ = eng.cdb.enumValues('skill@steps', 'on'), types = eng.cdb.enumValues('skill@steps', 'type');
+  const trig = row.steps.find((s) => s.id === 'Trigger'), area = row.steps.find((s) => s.id === 'Area');
+  ok('premise: onStep plays the Area when the Trigger step starts, Trigger is a Visuals step the cast plays at its end, the Area one only a script plays',
+    /if\s*\(\s*s\.kind\s*==\s*Steps\.Trigger\s*\)\s*\{\s*playStep\(Steps\.Area,/.test(row.script)
+      && on_[trig?.on] === 'CastEnd' && types[trig?.type] === 'Visuals' && on_[area?.on] === 'Code' && (area?.effects ?? []).length === 1,
+    JSON.stringify([on_[trig?.on], types[trig?.type], on_[area?.on]]));
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const code = readHlb(requireBoot([]));
+  const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
+  const protoOf = (cls, slot) => (code.types ?? []).find((t) => t.name === cls)?.protos?.find((p) => String(p.pindex) === String(slot))?.name;
+  const start = /r\d+ = r\d+\.proto(\d+)\(r0\)/.exec(listing('st.skill.SkillStep.start'))?.[1];
+  ok('every step a skill starts is handed to the skill\'s onStartStep', start != null && protoOf('st.skill.BaseSkill', start) === 'onStartStep', String(start));
+  const hand = /= r\d+\.proto(\d+)\(r1\)/.exec(listing('st.skill.BaseSkill.onStartStep'))?.[1];
+  ok('...which hands it to its script\'s onStep', hand != null && protoOf('script.SkillScript', hand) === 'onStep', String(hand));
+  const l = emptyLoadout(eng.cat, 'Rogue', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
+  eng.plan.pruneSelection(l);
+  l.skills = { ...(l.skills ?? {}), 'class/ClassSkill': [KT] };
+  const rot = eng.plan.resolve(l, 3);
+  ok('the Area is no longer named as played from an event the fight does not produce', !rot.unmodelled.some((u) => String(u.id ?? '').startsWith(`${KT}#`)),
+    rot.unmodelled.filter((u) => String(u.id ?? '').startsWith(KT)).map((u) => u.why).join(' | '));
+  const ev = eng.evaluate(l, { rank: 3, target: eng.combat.foe('none', 25), fight: 70, holdChain: true,
+    policy: ({ ready, actives }) => { for (const i of ready) if (actives[i].prof.id === KT) return i; return -1; } });
+  const x = ev.throughput.lines.find((y) => y.id === KT);
+  ok('a cast lands one Area hit on one target', x?.casts > 1 && Math.abs(x.hits - x.casts) < 1e-9 && x.total.damage > 0, JSON.stringify(x && { casts: x.casts, hits: x.hits }));
+} catch (e) { crashed(e); } })();
+
 // Gash counts every status of the owner's on the target, and the 2026-10-13
 // rows counted a Stun among them; since the fight holds the owner's controls
 // on the foe (`ccOnFoe`), a tick inside one counts it. By hand: S lays G at 0

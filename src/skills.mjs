@@ -10365,6 +10365,25 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               scope = enclosingBlock(before2) + ' ' + scope.replace(kindGate[0], ' ');
               rollHook = hookUpTo(body, site.index) + ' ' + rollHook;
             }
+          } else if (parentStep) {
+            // ...or the step the gate names is one the CAST plays, which no
+            // script plays: Knives Tempest's shape since build 26790459 -
+            // its Trigger is a Visuals step `on: CastEnd`, and onStep plays
+            // the Area at the caster when Trigger starts. Every step a skill
+            // starts raises its script's onStep (SkillStep.start@48481 op 36
+            // calls the skill's onStartStep, proto 76, and
+            // BaseSkill.onStartStep@12162 op 4 hands the step to
+            // script.onStep, SkillScript proto 10), so the Area is played
+            // when the cast's own Trigger is - once a cast, on the event
+            // its `on` names. MEASURED 2026-11-28 (Emsey): 312 presses of
+            // Knives Tempest, 300 Area step rows. Read refused, the press
+            // dealt nothing and laid no Shred.
+            const own = (s?.steps ?? []).find((x) => x.id === parentStep);
+            const castHook = { Start: 'onStart', CastEnd: 'onCastEnd' }[stepOnNames[own?.on ?? -1] ?? ''] ?? null;
+            if (castHook) {
+              hook = castHook;
+              scope = scope.replace(kindGate[0], ' ');
+            }
           }
         }
         if (!hook || !RIDER_HOOKS.test(hook)) {

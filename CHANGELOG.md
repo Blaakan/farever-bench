@@ -333,6 +333,19 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **Knives Tempest deals its damage again, and lays its Shred.** Build
+  26790459 moved its damage into an Area step that its script plays.
+  Its Trigger, a Visuals step `on: CastEnd`, starts, and onStep plays the
+  Area at the caster. The bench refused it as "an event this fight does
+  not produce", so the press dealt nothing and laid no Shred (-20%
+  Armor). Every step a skill starts is handed to its script's onStep:
+  SkillStep.start@48481 op 36 calls the skill's onStartStep (proto 76),
+  and BaseSkill.onStartStep@12162 op 4 calls script.onStep (proto 10). So
+  a step that onStep plays, gated on a step the cast plays at Start or
+  CastEnd, is played once a cast. Emsey pressed it 312 times on
+  2026-11-28 and the log holds 300 Area steps. Her line now reads -4.8%
+  against 218 hits that were MISSING, and her coverage on Crabgantua goes
+  from 94.7% to 95.9%.
 - **Death Mark's mark is read in the spelling build 26790459 gave its
   guard.** The mark's onReceiveDamageEval went from
   `dmg.sourceObject == status.instigator` to
