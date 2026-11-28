@@ -1946,6 +1946,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
           // ops 66-74) - so those are kept apart, named, and not counted.
           knockBack: knockForce(e.sideEffects?.knockBack),
           knockNoForce: !!e.sideEffects?.knockBack && !knockForce(e.sideEffects.knockBack),
+          // ...and whether that force LIFTS (a knockUpForce above zero): what
+          // a passive's onTryApplyKnockUp hears, the Katana's Energy
+          // Accumulation among them (skills.mjs `stackBoltsOf`).
+          knockUp: !!e.sideEffects?.knockBack && num(e.sideEffects.knockBack.knockUpForce) > 0,
         });
       }
       // A script-played step is kept, whole, under the id the script names it

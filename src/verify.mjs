@@ -537,6 +537,23 @@ export function chooseSnapshot({ snaps = [], windows = null, want = null, differ
 // the first pass, and on every build that takes a second one the returned
 // fight found the sequence spent - the 2026-10-13 Warrior's rotation came back
 // with every pressed line MISSING under "45/48 presses replayed".
+// How long a recorded press on a key two skills share waits for the slot to
+// come back before it is refused (`replaySchedule`, ONE KEY, TWO SKILLS): a
+// tolerance of the replay's for a fight that runs a few frames apart from
+// the game's, not a number of the game's.
+export const HAND_GRACE = 0.5;
+// The parent and the sub-skill a status hands its slot, of a fight's active
+// `i` (either of the two), as indices into `actives` - or null.
+function handPair(actives, i) {
+  const a = actives[i];
+  if (a?.recast?.after === 'parent') {
+    const p = actives.findIndex((x) => !x.recast && x.prof.id === a.recast.of);
+    return p >= 0 ? { parent: p, child: i } : null;
+  }
+  const c = actives.findIndex((x) => x.recast?.after === 'parent' && x.recast.of === a?.prof.id);
+  return c >= 0 ? { parent: i, child: c } : null;
+}
+
 export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: asked = null, opens = null } = {}) {
   const seq = presses.map((p) => ({ t: p.t, id: p.id })).sort((a, b) => a.t - b.t);
   let cutAtSilence = false;
@@ -558,13 +575,27 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   // use in game all the same, and what counts uses hears it (sim.mjs, a
   // window's use counter and a finisher's bank).
   let refused = [];
-  const policy = ({ ready, actives, t }) => {
+  const policy = ({ ready, actives, t, charges = null, remains = null }) => {
     while (cursor < seq.length && seq[cursor].t <= t + 0.05) {
       const want = seq[cursor].id;
       // A via-granted active (the orb status rides its S1 cast) is pressed
       // under its PRESSER's id in the live log.
-      const i = actives.findIndex((a) => a.prof.id === want || a.via === want);
+      let i = actives.findIndex((a) => a.prof.id === want || a.via === want);
       if (i < 0) { cursor++; tally.unknown++; bump(tally.unknownBy, want); continue; }
+      // ONE KEY, TWO SKILLS. A sub-skill a status hands its parent's slot
+      // (skills.mjs `slotHandOf`: Steel Storm in Steel Thrust's) is pressed
+      // on the parent's key, and the row the game logged is what the slot
+      // held then. The model's slot can hold the other where its fight runs
+      // a hair apart, so the key is pressed for whichever the slot holds, and
+      // a press whose slot comes back within HAND_GRACE waits for it instead
+      // of being refused: refused, one Storm 30 ms early kept the slot from
+      // every Thrust and Storm after it in 147 of 512 timelines.
+      const pair = handPair(actives, i);
+      if (pair && charges && remains && !ready.includes(i)) {
+        const holds = charges(pair.child) > 0 ? pair.child : pair.parent;
+        if (ready.includes(holds)) i = holds;
+        else if (remains(pair.parent) <= HAND_GRACE) return -1;
+      }
       if (!ready.includes(i)) { refused.push({ i, t: seq[cursor].t }); cursor++; tally.notReady++; bump(tally.notReadyBy, want); continue; }
       cursor++;
       tally.replayed++;

@@ -1030,7 +1030,7 @@ function runFight(spec) {
   // where they are its recast uses, each shot's `hold` otherwise. The order's
   // density divides by that time too, as it does a recast use's.
   const shotsPer = new Map((rotation.shots ?? []).map((s) => [s.parent, s]));
-  for (const { prof, source, applies, via, recast, releases, needsReady, landsOnCaster } of rotation.active) {
+  for (const { prof, source, applies, via, recast, groundBounce, releases, needsReady, landsOnCaster } of rotation.active) {
     const shotOf0 = shotsPer.get(prof.id);
     const out0 = cast(prof, bare), shotK = shotOf0?.perPress ?? 1, shotTime = shotOf0 ? shotOf0.perPress * (shotOf0.hold ?? 0) : 0;
     const out = shotK === 1 ? out0
@@ -1200,6 +1200,10 @@ function runFight(spec) {
       // It has no clock of its own: its first press opens it, for `window`
       // seconds, once.
       recast: recast ?? null,
+      // ...and a throw that bounces in a ground of the build's own while one
+      // stands - `groundBounceOf` in skills.mjs (Steel Storm on Electrified
+      // Ground, played in "A THROW THAT BOUNCES IN A GROUND" below).
+      groundBounce: groundBounce ?? null,
       // Whether a press lands a hit of the pressed skill on the hero, and
       // for how long it keeps landing - `landsOnCaster` in skills.mjs.
       landsOnCaster: landsOnCaster ?? null,
@@ -1524,6 +1528,12 @@ function runFight(spec) {
   ] : [];
   const golemBurnDot = golem?.burn ? dots.find((d) => d.golemBurn && d.status === golem.burn.dot.status) ?? null : null;
   const skillName = (id) => golem?.names?.[id] ?? id;
+  // A status that strikes per stack on its own loop (skills.mjs
+  // `stackBoltsOf`: Energy Accumulation): a line each, booked by its
+  // timeline in the run ("A STATUS THAT STRIKES PER STACK").
+  const boltLines = (rotation.stackBolts ?? []).filter((b) => b.prof && !b.unread).map((b) => ({
+    b, prof: b.prof, damage: 0, heal: 0, shield: 0, hits: 0, fires: 0, split: null,
+  }));
   // Which dots have riders the fight has to read off live state at each hit
   // (see `liveRiders` in the run), and which set something off when they
   // land. Constants of the build, so the tick lane pays one flag test.
@@ -1996,6 +2006,15 @@ function runFight(spec) {
           // has open, once, and its root's key answering with it meanwhile.)
           if (actives[i].recast?.sub && !(t < state0[i].openUntil)) continue;
           if (rollChainLinks.get(i)?.some((j) => cd[j].charges > 0 && t < state0[j].openUntil)) continue;
+          // (A press a status hands its parent's slot: inside its window,
+          // once the parent's cooldown is back, the parent off the bar
+          // meanwhile - `slotHandOf`, the fight's own rules.)
+          if (actives[i].recast?.after === 'parent') {
+            const pi = actives.findIndex((p) => !p.recast && p.prof.id === actives[i].recast.of);
+            if (pi < 0 || !(cd[pi].charges > 0) || !(t < state0[i].openUntil)) continue;
+          }
+          if (actives.some((c, j) => c.recast?.blocks && c.recast.of === actives[i].prof.id && !actives[i].recast
+            && cd[j].charges > 0 && t < state0[j].openUntil)) continue;
           if (t + actives[i].occupancy > horizon) continue;
           if (!affordable(actives[i].prof)) continue;
           chose = i; break;
@@ -2196,7 +2215,8 @@ function runFight(spec) {
     // replayed" - the count of the pass that was thrown away.
     if (policy?.reset) policy.reset();
     for (const a of actives) { a.casts = 0; a.hits = 0; a.damage = 0; a.heal = 0; a.shield = 0; a.instantCasts = 0; a.instantSaved = 0; a.poolPresses = 0; a.poolHeld = 0; a.split = null; }
-    for (const a of actives) a.heldPast = 0;
+    for (const a of actives) { a.heldPast = 0; a.reHits = 0; a.latched = 0; }
+    for (const L of boltLines) { L.damage = 0; L.hits = 0; L.fires = 0; L.split = null; L.stats = { applied: 0, refreshed: 0, capProcs: 0, restarts: 0, stackSum: 0, by: {} }; }
     for (const d of dots) { d.damage = 0; d.heal = 0; d.ticks = 0; d.credit = 0; d.split = null; d.splitUnknown = false; }
     for (const w of dotChannels) w.credit = 0;
     for (const g of triggers) {
@@ -2239,6 +2259,15 @@ function runFight(spec) {
     const state = actives.map((a) => (a.recast || a.ult
       ? { charges: 0, nextCharge: Infinity, openUntil: -Infinity }
       : { charges: a.maxCharges, nextCharge: a.cooldown }));
+    // A parent whose slot a status hands to its sub-skill (`slotHandOf`) is
+    // off the bar while that status stands; the status is laid by the
+    // parent's hit once a counter of `every` presses fills, inside the
+    // counter's life (`handCount`: its stacks, and when they lapse).
+    const handHeld = (i, at) => {
+      const ci = recastChild.get(i);
+      return ci != null && !!actives[ci].recast?.blocks && state[ci].charges > 0 && at < state[ci].openUntil;
+    };
+    const handCount = new Map();
     const live = new Map();   // dot -> { expires, nextTick, out }
     const upSelf = new Map(); // buff -> expires
     const upFoe = new Map();  // debuff -> expires
@@ -3154,8 +3183,11 @@ function runFight(spec) {
         : `no recovery time applies between its casts (Foe.getSkillRecoveryTime@20089: none authored on its skills or its unit, and 0 for a hero's summon), so the cadence is the authored clock${paused}`);
       return parts.join('; ');
     };
+    // (Energy Accumulation's timeline, set below: "A STATUS THAT STRIKES PER STACK".)
+    let advanceBolts = () => {};
     const advanceSummons = (until) => {
       advanceGolem(until);
+      advanceBolts(until);
       if (!(until > summonCursor)) return;
       const dt = until - summonCursor;
       if (chargeBank && chargeBank.timerPeriod > 0) {
@@ -5735,6 +5767,192 @@ function runFight(spec) {
     };
     if (surge?.viaCube) { surgeOut.cubes++; surgeOpen(0); }
 
+    // --- A THROW THAT BOUNCES IN A GROUND (skills.mjs `groundBounceOf`) -----
+    // Steel Storm at rank 3 on Electrified Ground: the tornado holds a ground
+    // of the hero's - one standing when it spawns, or one put down while it
+    // lives - and bounces in it until the ground ends; each pass over the
+    // target after a bounce is a hit of the cast's own, its context riding
+    // every one (what the press spent: Havoc Reaper's +0.20 is on all of a
+    // Storm's hits in the 2026-11-28 rows, 443 against the Electrified Ground
+    // 369 beside it). The passes are the reader's rate - `rate` a second from
+    // the hit or the hold, and `tail` after the ground ends - priced with the
+    // press's own output (a cast's hits are priced at its press here, as every
+    // long area is) and booked on the press's line, as the game logs them.
+    const groundHosts = new Map();   // the ground's skill -> the throws that bounce in it
+    for (const a of actives) {
+      if (!a.groundBounce) continue;
+      const g = a.groundBounce.ground;
+      if (!groundHosts.has(g)) groundHosts.set(g, []);
+      groundHosts.get(g).push(a);
+    }
+    const groundsUp = [];            // { host, from, until }
+    let throwsOut = [];              // a throw no ground holds yet: { a, out, dies }
+    const strikesAgain = (a, from, until) => {
+      const gb = a.groundBounce;
+      return Math.max(0, Math.min(until, fight) - from) * gb.rate + (until < fight ? gb.tail : 0);
+    };
+    const bookStruck = (a, out, n, at) => {
+      if (!(n > 0) || !out) return;
+      a.hits = (a.hits ?? 0) + (out.hits ?? 0) * n;
+      a.damage += out.damage * n;
+      a.heal += (out.heal ?? 0) * n;
+      splitAdd(a, out, n);
+      damageEvents += (out.hits ?? 0) * n;
+      physicalHits += (out.hitsPhysical ?? 0) * n;
+      if (ults.length) ultFeed((out.hitsPhysical ?? 0) * n, at);
+      if (out.damage > 0) landed((out.hits ?? 0) * n);
+      mcFeed(out, n, at, a.prof.id);
+      feedPools(out, at, a.prof.id, n);
+      for (const g of critGains) {
+        if (g.affinity === 'Physical' && !((out.hitsPhysical ?? 0) > 0)) continue;
+        const k = g.affinity === 'Physical' ? (out.hitsPhysical ?? 0) : (out.hits ?? 1);
+        earn(g.atb, g.amount * (g.chance ?? 1) * (out.critRoll?.p ?? critChance) * k * n, g.liveFactor !== false);
+      }
+      boltKnock(a.prof, at, n);
+      a.reHits += n;
+      a.latched++;
+    };
+    const groundPressed = (host, at) => {
+      for (const a of groundHosts.get(host) ?? []) {
+        const gb = a.groundBounce;
+        const from = at + gb.delay, until = from + gb.life;
+        groundsUp.push({ host, from, until });
+        throwsOut = throwsOut.filter((w) => {
+          if (w.a !== a) return true;
+          if (w.dies >= from) bookStruck(a, w.out, strikesAgain(a, from, until), from);
+          return false;
+        });
+      }
+    };
+    const throwOut = (a, out, at) => {
+      const gb = a.groundBounce;
+      const dies = at + gb.throwLife;
+      throwsOut = throwsOut.filter((w) => w.dies >= at);
+      let held = null;
+      for (const g of groundsUp) if (g.host === gb.ground && g.from <= dies && g.until >= at) held = g;
+      if (held) bookStruck(a, out, strikesAgain(a, Math.max(at, held.from), held.until), Math.max(at, held.from));
+      else throwsOut.push({ a, out, dies });
+    };
+
+    // --- A STATUS THAT STRIKES PER STACK ON ITS OWN LOOP (skills.mjs
+    // `stackBoltsOf`) --------------------------------------------------------
+    // Energy Accumulation: a stack laid on a status that is down puts it up
+    // and strikes at once, the next strike 1.05 x tick later (SkillStep.start
+    // @48481 ops 158-174), then every tick while it stands; a stack laid on a
+    // standing one refreshes its life to the row's own and leaves the clock,
+    // and at the cap strikes at once (onStatusRefresh, from its rank); a use
+    // of a movement skill starts the loop over, a strike now (onUseSkill,
+    // from its rank). A strike is the bolt priced at the hero's state as it
+    // lands, times the stacks standing, a hit of the hero's own: it feeds
+    // what a hit feeds. What lays a stack is queued at its own time and
+    // played in order with the strikes, a stack before a strike at one
+    // instant (on Emsai's 2026-11-28 rows the second stack's strike read two
+    // stacks). A strike due as the status runs out still lands.
+    const FIRST_TICK = 1.05;
+    const boltSt = boltLines.map((L) => ({ L, b: L.b, stacks: 0, expires: -Infinity, next: Infinity, queue: [], sorted: true, credit: 0, grounds: [] }));
+    const boltQueue = (bs, e) => { bs.queue.push(e); bs.sorted = false; };
+    const boltStrike = (bs, at) => {
+      const st = stateDirty ? stateOf([...upSelf.keys()], [...upFoe.keys()], now.cc ?? null) : now;
+      const o = hit(bs.b.prof, st);
+      const k = Math.max(1, bs.stacks);
+      const L = bs.L;
+      L.fires++;
+      L.hits += o.hits ?? 1;
+      L.damage += o.damage * k;
+      L.stats.stackSum += k;
+      damageEvents += o.hits ?? 1;
+      physicalHits += o.hitsPhysical ?? 0;
+      if (ults.length) ultFeed(o.hitsPhysical ?? 0, at);
+      if (o.damage > 0) landed(o.hits ?? 1);
+      splitAdd(L, o, 1, k);
+      feedPools(o, at, bs.b.status, k);
+      for (const g of critGains) {
+        if (g.affinity === 'Physical' && !((o.hitsPhysical ?? 0) > 0)) continue;
+        const n = g.affinity === 'Physical' ? (o.hitsPhysical ?? 0) : (o.hits ?? 1);
+        earn(g.atb, g.amount * (g.chance ?? 1) * (o.critRoll?.p ?? critChance) * n, g.liveFactor !== false);
+      }
+    };
+    const boltAdd = (bs, at, by) => {
+      const { b, L } = bs;
+      L.stats.by[by] = (L.stats.by[by] ?? 0) + 1;
+      if (bs.stacks > 0 && bs.expires >= at) {
+        bs.stacks = Math.min(b.cap, bs.stacks + 1);
+        bs.expires = at + b.life;
+        L.stats.refreshed++;
+        if (b.atCap != null && bs.stacks >= b.cap) { boltStrike(bs, at); L.stats.capProcs++; }
+        return;
+      }
+      bs.stacks = 1;
+      bs.expires = at + b.life;
+      L.stats.applied++;
+      boltStrike(bs, at);
+      bs.next = at + b.tick * FIRST_TICK;
+    };
+    const boltEvent = (bs, e) => {
+      if (e.kind === 'restart') {
+        if (!(bs.stacks > 0)) return;
+        boltStrike(bs, e.t);
+        bs.next = e.t + bs.b.tick * FIRST_TICK;
+        bs.L.stats.restarts++;
+        return;
+      }
+      bs.credit += e.n;
+      while (bs.credit >= 1 - 1e-9) { bs.credit -= 1; boltAdd(bs, e.t, e.by); }
+    };
+    advanceBolts = (until) => {
+      const end = Math.min(until, fight);
+      for (const bs of boltSt) {
+        if (!bs.sorted) { bs.queue.sort((x, y) => x.t - y.t); bs.sorted = true; }
+        for (let guard = 0; guard < 1e6; guard++) {
+          const tq = bs.queue.length ? bs.queue[0].t : Infinity;
+          const up = bs.stacks > 0;
+          const tn = up ? bs.next : Infinity;
+          const te = up ? bs.expires + 1e-9 : Infinity;
+          const tm = Math.min(tq, tn, te);
+          if (!(tm <= end)) break;
+          // (A stack laid at a strike's instant comes first: the two clocks
+          // are sums of their own steps and can sit an ulp apart.)
+          if (tq <= tm + 1e-9) { boltEvent(bs, bs.queue.shift()); continue; }
+          if (tn <= te) { boltStrike(bs, tn); bs.next = tn + bs.b.tick; continue; }
+          bs.stacks = 0; bs.next = Infinity; bs.expires = -Infinity;
+        }
+      }
+    };
+    // What a press of the hero's lays (the ground's status and its loop, a
+    // movement skill's use), and what a hit that lifts lays.
+    const boltPressed = (id, at) => {
+      for (const bs of boltSt) {
+        for (const f of bs.b.feeds) {
+          if (f.kind !== 'ground' || f.host !== id) continue;
+          const s0 = at + f.delay, s1 = s0 + f.life;
+          bs.grounds.push({ from: s0, until: s1 });
+          for (let k = 0; k < 1000; k++) {
+            const when = k === 0 ? s0 : s0 + f.tick * (FIRST_TICK + k - 1);
+            if (!(when < s1 - 1e-9) || when > fight) break;
+            boltQueue(bs, { t: when, kind: 'add', n: 1, by: 'ground' });
+          }
+        }
+        if (bs.b.movers.includes(id)) boltQueue(bs, { t: at, kind: 'restart' });
+      }
+    };
+    function boltKnock(prof, at, scale = 1) {
+      if (!boltSt.length || !prof) return;
+      let n = 0;
+      for (const e of prof.effects ?? []) if (e.kind === 'Damage' && e.knockUp) n += e.hits ?? 1;
+      if (!(n > 0)) return;
+      for (const bs of boltSt) {
+        if (bs.b.feeds.some((f) => f.kind === 'knock')) boltQueue(bs, { t: at, kind: 'add', n: n * scale, by: 'knock' });
+      }
+    }
+    const boltCombo = (id, at) => {
+      for (const bs of boltSt) {
+        for (const f of bs.b.feeds) {
+          if (f.kind !== 'combo' || f.from !== id) continue;
+          if (bs.grounds.some((g) => g.from <= at && at < g.until)) boltQueue(bs, { t: at, kind: 'add', n: 1, by: 'combo' });
+        }
+      }
+    };
+
     while (t < fight) {
       if (surge) surgeSettle(t);
       if (ults.length) ultClock(t);
@@ -5797,6 +6015,14 @@ function runFight(spec) {
           ultSt[ultIdx.indexOf(i)].lost++;
         }
         if (state[i].charges <= 0) continue;
+        // A press a status hands its parent's slot (skills.mjs `slotHandOf`):
+        // ready once the parent's own cooldown is back, which it takes over
+        // (CopyCDIn) - and the parent is off the bar while it stands.
+        if (actives[i].recast?.after === 'parent') {
+          const pi = recastParent.get(i);
+          if (pi == null || !(state[pi].charges > 0)) continue;
+        }
+        if (handHeld(i, t)) continue;
         // The slot an armed ultimate takes (its status's skillOverride: the
         // Signature slot) answers with the ultimate, not with its own skill.
         if (!actives[i].ult && ults.length && ults.some((u, k) => u.ult.slot === actives[i].prof.type && ultArmed(k, t))) continue;
@@ -5962,7 +6188,12 @@ function runFight(spec) {
           if (pi != null && !a.recast.sub) {
             state[pi].charges = Math.max(0, state[pi].charges - 1);
             state[pi].cdScale = cdScaleNow;
-            state[pi].nextCharge = t + actives[pi].execOffset
+            // (A press a status handed the parent's slot hands the parent its
+            // own charge as the status leaves - CopyCDOut, on the use's
+            // onAfterSkillProc - spent at that use, so the parent's clock runs
+            // from the press. MEASURED 2026-11-28: a Steel Thrust 2.86 s after
+            // the Steel Storm before it, under Combat Focus.)
+            state[pi].nextCharge = t + (a.recast.after === 'parent' ? 0 : actives[pi].execOffset)
               + scaledCooldown(actives[pi], cdScaleNow);
           }
         } else if (!a.poolGated) {
@@ -5985,8 +6216,20 @@ function runFight(spec) {
         {
           const ci = recastChild.get(pressed);
           if (ci != null) {
-            state[ci].charges = 1;
-            state[ci].openUntil = t + execOffset + actives[ci].recast.window;
+            // (A slot a status hands over opens on the press whose hit fills
+            // its counter: every one at a cap of one.)
+            const rc = actives[ci].recast;
+            let open = true;
+            if (rc.every > 1) {
+              const c = handCount.get(ci);
+              const n = (c && c.until > t + execOffset ? c.n : 0) + 1;
+              open = n >= rc.every;
+              handCount.set(ci, { n: open ? 0 : n, until: t + execOffset + (rc.counterLife > 0 ? rc.counterLife : Infinity) });
+            }
+            if (open) {
+              state[ci].charges = 1;
+              state[ci].openUntil = t + execOffset + rc.window;
+            }
           }
         }
         // An ultimate's use stops the status that armed it (its onSkillProc),
@@ -6378,6 +6621,11 @@ function runFight(spec) {
         // in ordinary columns and needs the sheet, so it arrives with the cast.
         for (const g of out.gains ?? []) earn(g.atb, g.amount, false);
         feedPools(out, t, a.prof.id);
+        // A ground put down, a throw that bounces in one, and what lays a stack
+        // of a status that strikes per stack (the blocks above the loop).
+        if (groundHosts.has(a.prof.id)) groundPressed(a.prof.id, t);
+        if (a.groundBounce) throwOut(a, out, hitAt);
+        if (boltSt.length) { boltPressed(a.prof.id, t); boltKnock(a.prof, hitAt); }
         // How many prayers this press finds ready - counted here, before the
         // release below spends them. One prayer can be several riders (one
         // per payload), so they are counted by the row they are released as;
@@ -6877,6 +7125,7 @@ function runFight(spec) {
       link.heal = (link.heal ?? 0) + swingOut.heal * roll;
       link.shield = (link.shield ?? 0) + swingOut.shield * roll;
       feedPools(swingOut, t, link.prof.id, roll);
+      if (boltSt.length) { boltKnock(link.prof, linkHitAt); if (link.prof.isCombo) boltCombo(link.prof.id, linkHitAt); }
       setUp(link.applies, t, null, swingOut.hits ?? 1);
       ccLand(link.prof.id, linkHitAt, 1, t);
       applyDots(link.prof.id, t, {
@@ -7360,7 +7609,7 @@ function runFight(spec) {
     for (const link of chain) { link.damage = 0; link.heal = 0; link.shield = 0; link.hits = 0; link.fires = 0; link.split = null; }
     last = runOne(rand, backs > 1 ? giveBackDie(seed, i, backs, backShared) : null);
     if (splitSum) {
-      for (const s of [...actives, ...dots, ...triggers, ...swLines, ...chain]) {
+      for (const s of [...actives, ...dots, ...triggers, ...swLines, ...chain, ...boltLines]) {
         if (s.split) {
           const e = splitSum.get(s) ?? { ncDamage: 0, ncHits: 0, cDamage: 0, cHits: 0 };
           for (const k of Object.keys(e)) e[k] += s.split[k] ?? 0;
@@ -7411,7 +7660,17 @@ function runFight(spec) {
       e.heldPast = (e.heldPast ?? 0) + (a.heldPast ?? 0);
       e.poolPresses += a.poolPresses ?? 0; e.poolHeld += a.poolHeld ?? 0;
       e.damage += a.damage; e.heal += a.heal; e.shield += a.shield;
+      e.reHits = (e.reHits ?? 0) + (a.reHits ?? 0); e.latched = (e.latched ?? 0) + (a.latched ?? 0);
       acc.active.set(a, e);
+    }
+    // A status that strikes per stack: its own line (`boltLines`).
+    for (const L of boltLines) {
+      damage += L.damage;
+      const e = (acc.bolt ??= new Map()).get(L) ?? { damage: 0, hits: 0, fires: 0, applied: 0, refreshed: 0, capProcs: 0, restarts: 0, stackSum: 0, by: {} };
+      e.damage += L.damage; e.hits += L.hits; e.fires += L.fires;
+      for (const k of ['applied', 'refreshed', 'capProcs', 'restarts', 'stackSum']) e[k] += L.stats[k];
+      for (const [k, v] of Object.entries(L.stats.by)) e.by[k] = (e.by[k] ?? 0) + v;
+      acc.bolt.set(L, e);
     }
     for (const link of chain) {
       damage += link.damage; heal += link.heal; shield += link.shield;
@@ -7576,7 +7835,7 @@ function runFight(spec) {
     totals.push({ damage, heal, shield, ...last });
   }
   if (splitSum) {
-    for (const s of [...actives, ...dots, ...triggers, ...swLines, ...chain]) {
+    for (const s of [...actives, ...dots, ...triggers, ...swLines, ...chain, ...boltLines]) {
       const e = splitSum.get(s);
       s.split = e ? Object.fromEntries(Object.entries(e).map(([k, v]) => [k, v / rolls])) : null;
       if (splitLost.has(s)) s.splitUnknown = true;
@@ -7889,6 +8148,19 @@ function runFight(spec) {
         })()
         : {}),
     });
+    // A press a status hands its parent's slot says so, and a throw that
+    // bounces in a ground says how often it found one and what that added.
+    if (a.recast?.after === 'parent' || a.groundBounce) {
+      const l = lines[lines.length - 1];
+      const gb = a.groundBounce;
+      const extra = gb && e.latched > 0
+        ? `${+(e.latched / rolls).toFixed(1)} of its ${+casts.toFixed(1)} throws held ${gb.groundName}'s ground and bounced in it (rank ${gb.minRank}), `
+          + `${+(e.reHits / rolls).toFixed(1)} hits more on the target: ASSUMED one pass over it every ${+(1 / gb.rate).toFixed(2)}s on average while the `
+          + `ground stands - a diameter through the target, ${gb.speed} m/s across ${gb.range} m - and half a pass after it ends; each bounce `
+          + 'clears the throw\'s wait on the target, and each pass is priced as the press\'s own hit'
+        : gb ? `none of its throws found ${gb.groundName}'s ground` : null;
+      l.why = [l.why, a.recast?.after === 'parent' ? a.recast.why : null, extra].filter(Boolean).join('; ');
+    }
     // A press whose status its script hands every hero of the caster's party
     // in range (`party`, skills.mjs): this fight has one hero, so it is hers -
     // and what it would give the others of a party is in no number.
@@ -8426,6 +8698,33 @@ function runFight(spec) {
               + `a cast lays its dose only if it lands a hit of its own); ${re.toFixed(0)} of those found it already up`;
           })()
           : ''),
+    });
+  }
+  // A status that strikes per stack on its own loop (`boltLines`, skills.mjs
+  // `stackBoltsOf`), on a line of its own under the status's id - the row the
+  // game's hit rows name.
+  for (const L of boltLines) {
+    const e = acc.bolt?.get(L);
+    if (!e || !(e.damage > 0)) continue;
+    const b = L.b;
+    const n = (x) => +(x / rolls).toFixed(1);
+    const said = (f) => (f.kind === 'ground'
+      ? `${f.statusName ?? f.status} while you stand on ${f.hostName}'s ground (one every ${f.tick}s, the first as it goes down; ASSUMED that you stand on it all ${f.life}s)`
+      : f.kind === 'knock' ? `each hit of yours that knocks up (${f.fromName}'s onTryApplyKnockUp - read, not measured)`
+        : `${f.fromName} while ${f.statusName} stands (its onFirstHit - read, not measured)`);
+    lines.push({
+      id: b.status, name: b.name, kind: 'over time', source: b.feeds[0]?.host ?? b.feeds[0]?.from ?? null,
+      affinity: affinitiesOf(L.prof),
+      perCast: { damage: e.damage / rolls, heal: 0, shield: 0 },
+      total: { damage: e.damage / rolls, heal: 0, shield: 0 },
+      hits: e.hits / rolls,
+      ...splitOf(L, e.damage / rolls, fightsRolled),
+      interval: elapsed, share: 0,
+      why: `${n(e.fires)} strikes at ${e.fires > 0 ? (e.stackSum / e.fires).toFixed(1) : 0} stacks on average of ${b.cap}: one as it goes up, `
+        + `the next ${+(b.tick * 1.05).toFixed(2)}s on, then every ${b.tick}s while it stands (${b.life}s from the last stack)`
+        + (b.atCap != null ? `, and one at once on each stack laid at its cap (${n(e.capProcs)})` : '')
+        + (b.movers.length ? `; a use of ${b.movers.join(', ')} starts its loop over (${n(e.restarts)} times)` : '')
+        + `. Stacked by ${b.feeds.map(said).join('; ')}: put up ${n(e.applied)} times, ${n(e.refreshed)} stacks laid on it standing`,
     });
   }
   for (const p of poolDots) {

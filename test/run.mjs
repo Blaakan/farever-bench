@@ -41145,6 +41145,288 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// --- the Blade of the Four Winds (Katana_Hasaki, build 26954612) -----------
+// Four readers the Katana needed, each read by its shape (skills.mjs
+// `slotHandOf`, `groundBounceOf`, `stackBoltsOf`; engine.mjs
+// `weaponPowerOf`), and the capture reader's name for a bouncing tornado's
+// passes. Each fight below is a hand-built rotation whose answer is
+// arithmetic; the premises hold the data and the bytecode to the shapes.
+const katanaLoadout = (eng, rank = 3, picks = ['Katana_Hasaki_Skill1', 'Katana_Hasaki_Skill2']) => {
+  const l = emptyLoadout(eng.cat, 'Warrior', 35);
+  l.gear.Slot_Weapon1 = { item: 'GM_Winter', rarity: 'Rare', stars: 0, level: 35 };
+  l.gear.Slot_Weapon2 = { item: 'Katana_Hasaki', rarity: 'Rare', stars: 0, level: 35 };
+  eng.plan.pruneSelection(l);
+  l.skills.Slot_Weapon2 = picks;
+  return { l, rot: eng.plan.resolve(l, rank) };
+};
+const liveScriptOf = (r) => String(r?.script ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
+const katanaProf = (id, cooldown, occupancy, execOffset, type = 'WeaponSkill') => ({
+  id, name: id, cooldown, occupancy, execOffset, charges: 1, isCombo: false, type, effects: [],
+});
+const katanaCast = (damage) => (p) => ({ damage: damage[p.id] ?? 0, heal: 0, shield: 0, hits: damage[p.id] ? 1 : 0, hitsPhysical: damage[p.id] ? 1 : 0 });
+const katanaFight = async (rotation, damage, presses = null, fight = 60) => {
+  const { replaySchedule } = await import('../src/verify.mjs');
+  const s = presses ? replaySchedule(presses.map(([t, id]) => ({ t, id })), { fight }) : null;
+  return simulate({
+    rotation: { filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, ...rotation },
+    cast: katanaCast(damage), dotOutput: () => ({ damage: 0, heal: 0 }), fight: s ? s.fight : fight, ...(s ? { policy: s.policy } : {}),
+  });
+};
+
+group('a sub-skill a status hands to its parent\'s slot is a press of its own: Steel Storm in Steel Thrust\'s');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const T = 'Katana_Hasaki_Skill1', S = 'Katana_Hasaki_Skill1_B', P = 'Katana_Hasaki_Skill1_Status_Proc', C = 'Katana_Hasaki_Skill1_Status';
+  const thrust = liveScriptOf(row(T));
+  ok('premise: Steel Thrust\'s first hit lays its counter, and at the counter\'s cap the proc status in its place',
+    /function\s+onFirstHit[\s\S]*addStatus\s*\(\s*owner\s*,\s*buff\s*\)[\s\S]*hasStatusMaxStacked\s*\(\s*owner\s*,\s*buff\s*\)[\s\S]*addStatus\s*\(\s*owner\s*,\s*skillProc\s*\)[\s\S]*removeStatus\s*\(\s*owner\s*,\s*buff\s*\)/.test(thrust)
+      && new RegExp(`var\\s+buff\\s*=\\s*Skill\\.${C}\\b`).test(thrust) && new RegExp(`var\\s+skillProc\\s*=\\s*Skill\\.${P}\\b`).test(thrust));
+  const ov = (row(P).props?.status?.skillOverride ?? [])[0];
+  ok('premise: the proc status puts Steel Storm in Steel Thrust\'s own place, its charges copied in and out',
+    ov?.skill === S && ov?.target?.skill === T
+      && eng.cdb.flagNames('skill@props@status@skillOverride', 'flags', ov.flags ?? 0).join('+') === 'CopyCDIn+CopyCDOut',
+    JSON.stringify(ov));
+  ok('premise: a use of Steel Storm stops it, and it stands its row\'s life',
+    new RegExp(`skillId\\s*==\\s*Skill\\.${S}\\s*\\)\\s*\\{\\s*stop\\s*\\(\\s*\\)`).test(liveScriptOf(row(P))) && row(P).duration > 0);
+  const code = readHlb(requireBoot([]));
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const aso = disasm(code, [...code.fnNames].find(([, n]) => n === 'st.skill.Status.applySkillOverride')?.[0]);
+  ok('the override hands the charges across: set_charges once on entry, once on exit, behind flag bits 1 and 2',
+    (aso.match(/set_charges@/g) ?? []).length === 2 && /And \d+, \d+, \d+[\s\S]*And \d+, \d+, \d+/.test(aso), '');
+  for (const rank of [1, 3]) {
+    const { rot } = katanaLoadout(eng, rank);
+    const a = rot.active.find((x) => x.prof.id === S);
+    const cap = rank >= 2 ? 1 : 2;
+    ok(`rank ${rank}: Steel Storm is a press, opened by every ${cap === 1 ? '' : 'second '}Steel Thrust for the proc's life, the parent off the bar meanwhile`,
+      a?.recast?.after === 'parent' && a.recast.of === T && a.recast.blocks === true && a.recast.every === cap
+        && a.recast.window === row(P).duration && a.recast.counterLife === row(C).duration,
+      JSON.stringify(a?.recast ?? null));
+    ok(`rank ${rank}: ...and no longer a follow-up the Thrust's cast plays`, !(rot.triggered ?? []).some((x) => x.prof.id === S));
+  }
+  // The fight: the slot is one cooldown. Thrust at 0 opens Storm, which is
+  // ready when Thrust's 3 s are back from its exec step (0.2 + 3); Storm's
+  // use hands Thrust its clock from the press: 3.2, 6.2, 9.4, 12.4 ...
+  // a pair every 6.2 s, so ten of each in 60 s.
+  const thrustP = katanaProf('T', 3, 0.3, 0.2), stormP = katanaProf('S', 3, 0.4, 0.3, 'WeaponSubSkill');
+  const slot = (every) => ({
+    active: [
+      { prof: thrustP, source: 'w', applies: { self: [], target: [] } },
+      { prof: stormP, source: 'w', applies: { self: [], target: [] }, recast: { of: 'T', window: 10, after: 'parent', blocks: true, every, counterLife: 12 } },
+    ],
+  });
+  const casts = (r, id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+  const one = await katanaFight(slot(1), { T: 100, S: 200 });
+  ok('a free fight presses the slot Thrust, Storm, Thrust ...: ten of each in 60 s',
+    casts(one, 'T') === 10 && casts(one, 'S') === 10, `${casts(one, 'T')} / ${casts(one, 'S')}`);
+  const two = await katanaFight(slot(2), { T: 100, S: 200 });
+  ok('at a counter of two, a Storm for every second Thrust', casts(two, 'S') >= Math.floor(casts(two, 'T') / 2) - 1 && casts(two, 'S') <= Math.ceil(casts(two, 'T') / 2),
+    `${casts(two, 'T')} / ${casts(two, 'S')}`);
+} catch (e) { crashed(e); } })();
+
+group('a replay presses the key two skills share for whichever the slot holds, and waits half a second for it rather than refuse it');
+if (on) await (async () => { try {
+  const { replaySchedule, HAND_GRACE } = await import('../src/verify.mjs');
+  const actives = [{ prof: { id: 'T' } }, { prof: { id: 'S' }, recast: { of: 'T', after: 'parent' } }, { prof: { id: 'X' } }];
+  const ask = (id, { ready, held, due }) => {
+    const s = replaySchedule([{ t: 1, id }]);
+    const i = s.policy({ ready, actives, t: 1, charges: (k) => (k === 1 ? (held ? 1 : 0) : 1), remains: () => due });
+    return { i, tally: s.tally };
+  };
+  ok('a Thrust recorded while the model\'s slot holds Storm presses Storm', ask('T', { ready: [1], held: true, due: 0 }).i === 1);
+  ok('a Storm recorded while the model\'s slot holds Thrust presses Thrust', ask('S', { ready: [0], held: false, due: 0 }).i === 0);
+  const wait = ask('S', { ready: [], held: true, due: HAND_GRACE - 0.1 });
+  ok('a press whose slot comes back inside the grace waits for it, refused nowhere', wait.i === -1 && wait.tally.notReady === 0, JSON.stringify(wait.tally));
+  const late = ask('S', { ready: [], held: true, due: HAND_GRACE + 0.1 });
+  ok('...and one further off is refused as before', late.i === -1 && late.tally.notReady === 1, JSON.stringify(late.tally));
+  ok('a key no status shares is refused as before', ask('X', { ready: [], held: false, due: 0.1 }).tally.notReady === 1);
+  near('the grace is the replay\'s tolerance, half a second', HAND_GRACE, 0.5);
+} catch (e) { crashed(e); } })();
+
+group('an arsenal weapon\'s rows read their own weapon\'s power: the Katana\'s Strength and Dexterity behind Chasm-Carver\'s Strength and Intellect');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const code = readHlb(requireBoot([]));
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const listing = (name) => disasm(code, [...code.fnNames].find(([, n]) => n === name)?.[0]);
+  const val = listing('$HSkill.getStepEffectVal');
+  ok('premise: the scaling is handed the row\'s own item (BaseSkill proto55) when the row is weapon-based',
+    /isWeaponBased@/.test(val) && /proto55\(\)\s+\/\/ item/.test(val) && /getStepEffectScaling@\d+\(/.test(val));
+  const sc = listing('$HSkill.getStepEffectScaling');
+  ok('premise: a WeaponPower entry\'s attribute half is converted off that item, the active weapon only for a row no item grants',
+    /get_activeWeapon@/.test(sc) && /convertWeaponPowerScaling@\d+\(/.test(sc) && /\/\/ mainWeapon/.test(sc));
+  const katana = eng.cat.itemById.get('Katana_Hasaki'), winter = eng.cat.itemById.get('GM_Winter');
+  const prim = (it) => it.aptitudes.map((a) => eng.combat.primaryAtbFor({ aptitude: a }));
+  ok('premise: the two weapons name different primaries',
+    prim(katana).join('+') === 'Strength+Dexterity' && prim(winter).join('+') === 'Strength+Intellect', `${prim(katana)} / ${prim(winter)}`);
+  const { l } = katanaLoadout(eng);
+  const ev = eng.evaluate(l, { rank: 3 });
+  const p = eng.combat.profile('Katana_Hasaki_Skill2', 3);
+  const R = p.effects.find((e) => e.kind === 'Damage').scaling.find((s) => s.atb === 'WeaponPower').ratio;
+  const sheet = new Map(ev.sheet);
+  sheet.set('Strength', 200); sheet.set('Dexterity', 80); sheet.set('Intellect', 120); sheet.set('PhysicalMastery', 0);
+  const dummy = { name: 'dummy', level: 35, armor: 0, magicArmor: 0 };
+  const keep = eng.ctx.attrTable.byId.get('WeaponPower').flags.has('ItemScaling') ? 0.6 : 1;
+  const critMult = 1 + Math.min(1, sheet.get('CritChance') / 100) * (sheet.get('CritDamage') / 100 - 1);
+  const opts = { assume: { fervorScope: 'skills', mastery: true }, targets: 1, swingAttrs: prim(winter) };
+  const flat = 42;
+  const own = eng.combat.castOutput(p, sheet, dummy, { ...opts, weaponPowerOf: new Map([[p.id, { attrs: prim(katana), flat }]]) });
+  const hand = eng.combat.castOutput(p, sheet, dummy, opts);
+  ok('premise: Electrified Ground\'s hit scales on WeaponPower alone', R === 2 && p.effects.filter((e) => e.kind === 'Damage').length === 1
+    && !(p.effects.find((e) => e.kind === 'Damage').baseVal > 0), String(R));
+  // (Everything else on the hit - Fervor, the crit, the dummy - multiplies
+  // both alike, so the two prices stand in the ratio of their weapon powers.)
+  near('a row its own weapon grants reads that weapon\'s flat and the mean of its primaries, where the hand\'s reads the hand\'s',
+    own.damage / hand.damage, (flat + keep * (200 + 80) / 2) / (ev.weaponPower + keep * (200 + 120) / 2), 1e-9);
+  ok('...and both are priced', own.damage > 0 && hand.damage > 0 && critMult >= 1);
+} catch (e) { crashed(e); } })();
+
+group('a throw that bounces in a ground of its own: Steel Storm\'s tornado on Electrified Ground at rank 3');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const storm = liveScriptOf(row('Katana_Hasaki_Skill1_B')).replace(/\s+/g, '');
+  ok('premise: from rank 3 the tornado bounces in the owner\'s Electrified Ground and every bounce resets its life',
+    /if\(rank>=3\)\{bounceInArea\(area,Skill\.Katana_Hasaki_Skill2,vars\.speed,owner,40,\(\)->\{area\.resetLife\(\);\}\);\}/.test(storm), storm.slice(0, 200));
+  const code = readHlb(requireBoot([]));
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const listing = (name) => disasm(code, [...code.fnNames].find(([, n]) => n === name)?.[0]);
+  ok('resetLife clears the area\'s hit map, so its wait on a target starts over', /lastHitTime/.test(listing('st.skill.SkillArea.resetLife'))
+    && /ObjectMap\.clear@/.test(listing('st.skill.SkillArea.resetLife')));
+  ok('the nearest own area is asked with no distance in it', !/getRange|range/.test(listing('script.SkillScript.getNearestOwnArea')));
+  ok('a position is moved in place, so the centre the closure first holds is the tornado\'s own',
+    /r\d+ = this\.position[\s\S]*r\d+\.x = r1/.test(listing('ent.Entity.set_posx')));
+  const below = katanaLoadout(eng, 2).rot.active.find((x) => x.prof.id === 'Katana_Hasaki_Skill1_B');
+  const gb = katanaLoadout(eng, 3).rot.active.find((x) => x.prof.id === 'Katana_Hasaki_Skill1_B')?.groundBounce;
+  ok('below rank 3 it does not bounce', !!below && !below.groundBounce);
+  const g = row('Katana_Hasaki_Skill2').steps.find((s) => s.props?.loop && s.props?.status);
+  ok('at rank 3 it reads the ground\'s life, delay and range and its own speed and life off the rows',
+    gb?.ground === 'Katana_Hasaki_Skill2' && gb.life === row('Katana_Hasaki_Skill2').vars[g.duration] && gb.delay === g.delay && gb.range === g.range
+      && gb.speed === row('Katana_Hasaki_Skill1_B').vars.speed && gb.throwLife === 2 && gb.throwDelay === 0.32, JSON.stringify(gb));
+  near('...and passes its target speed / (2 x range) a second: a diameter through it', gb.rate, gb.speed / (2 * gb.range));
+  // The fight: the ground at its press + 0.05 for 10 s; a throw at its exec
+  // step, 0.32 after its press, lives 2 s unless a ground holds it.
+  const rot = {
+    active: [
+      { prof: katanaProf('G', 30, 0.3, 0.2), source: 'w', applies: { self: [], target: [] } },
+      { prof: katanaProf('B', 30, 0.4, 0.32, 'WeaponSubSkill'), source: 'w', applies: { self: [], target: [] }, groundBounce: { ...gb, ground: 'G' } },
+    ],
+  };
+  const hits = async (presses) => (await katanaFight(rot, { G: 1, B: 100 }, presses)).lines.find((x) => x.id === 'B')?.hits ?? 0;
+  near('a throw on a standing ground: its hit, then (10.05 - 2.32) x 0.75 passes and half a pass after', await hits([[0, 'G'], [2, 'B']]),
+    1 + (10.05 - 2.32) * 0.75 + 0.5, 1e-6);
+  near('a ground put down while the throw lives holds it from there: (11.55 - 1.55) x 0.75 + 0.5', await hits([[0, 'B'], [1.5, 'G']]),
+    1 + 10 * 0.75 + 0.5, 1e-6);
+  near('a ground that comes after the throw is gone holds nothing', await hits([[0, 'B'], [3, 'G']]), 1, 1e-9);
+  near('nor does a ground that ended before it', await hits([[0, 'G'], [11, 'B']]), 1, 1e-9);
+} catch (e) { crashed(e); } })();
+
+group('a status that strikes per stack on its own loop: Energy Accumulation, stacked on Electrified Ground');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const ea = row('Katana_Hasaki_EnergyAccumulation');
+  const stepTypes = eng.cdb.enumValues('skill@steps', 'type'), stepOn = eng.cdb.enumValues('skill@steps', 'on');
+  const loop = ea.steps.find((s) => s.id === 'Loop'), bolt = ea.steps.find((s) => s.id === 'Bolt');
+  ok('premise: a Visuals loop on Start, a Code step, and a stack-scaled bolt on its hit',
+    stepTypes[loop?.type] === 'Visuals' && stepOn[loop.on] === 'Start' && loop.props.loop.tick === 'time'
+      && stepOn[ea.steps.find((s) => s.id === 'Proc')?.on] === 'Code' && stepOn[bolt?.on] === 'Hit' && ((bolt.effects[0].flags ?? 0) & 1) === 1);
+  const code = readHlb(requireBoot([]));
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const listing = (name) => disasm(code, [...code.fnNames].find(([, n]) => n === name)?.[0]);
+  ok('premise: a Visuals step applies on start (SkillStep.shouldApplyOnStart: type 11)', / = 11 ;/.test(listing('st.skill.SkillStep.shouldApplyOnStart')));
+  ok('premise: the next tick after one that applied on start is 1.05 x the tick', /0\.05/.test(listing('st.skill.SkillStep.start')));
+  const s2s = row('Katana_Hasaki_Skill2_Status').steps[0];
+  ok('premise: Electrified Ground\'s status lays a stack every `time` from rank 3', stepTypes[s2s.type] === 'SelfEffect' && s2s.cond?.minRank === 3
+    && s2s.effects[0].status === 'Katana_Hasaki_EnergyAccumulation');
+  const at3 = katanaLoadout(eng, 3).rot.stackBolts;
+  const b = at3.find((x) => x.status === 'Katana_Hasaki_EnergyAccumulation');
+  ok('at rank 3 it is read whole: its tick, life and cap, the cap strike (rank 2), the restart on a movement skill (rank 3)',
+    b && b.tick === ea.vars.time && b.life === ea.duration && b.cap === ea.props.status.maxStacks && b.atCap === 2 && b.onMove === 3
+      && b.movers.includes('Warrior_Charge'), JSON.stringify(b ? { ...b, prof: undefined } : null));
+  ok('...stacked by the ground while you stand on it', b?.feeds.length === 1 && b.feeds[0].kind === 'ground' && b.feeds[0].host === 'Katana_Hasaki_Skill2' && b.feeds[0].life === 10);
+  ok('below rank 3 the ground lays none', !katanaLoadout(eng, 2).rot.stackBolts.length);
+  const held = katanaLoadout(eng, 3, ['Katana_Hasaki_Skill2', 'Katana_Hasaki_Passive']).rot.stackBolts[0];
+  ok('a held passive\'s knock-ups stack it too', held?.feeds.some((f) => f.kind === 'knock' && f.from === 'Katana_Hasaki_Passive'));
+  ok('...and it is not also a status the passive puts up with no rate', !katanaLoadout(eng, 3, ['Katana_Hasaki_Skill2', 'Katana_Hasaki_Passive'])
+    .rot.unmodelled.some((u) => u.id === 'Katana_Hasaki_EnergyAccumulation'));
+  // The fight: a bolt of 10 a stack; the ground at its press + 0.05 lays a
+  // stack then, 2.1 s later, and every 2 s while it stands (5 in its 10 s).
+  const bolts = (extra = {}) => ({
+    active: [
+      { prof: katanaProf('G', 9, 0.3, 0.2), source: 'w', applies: { self: [], target: [] } },
+      { prof: katanaProf('Dash', 30, 0.1, 0, 'ClassSkill'), source: 'c', applies: { self: [], target: [] } },
+    ],
+    stackBolts: [{ status: 'E', name: 'E', tick: 2, life: 10, cap: 10, atCap: 2, onMove: 3, movers: ['Dash'], prof: { id: 'E', name: 'E', effects: [] },
+      feeds: [{ kind: 'ground', host: 'G', hostName: 'G', status: 'GS', statusName: 'GS', delay: 0.05, life: 10, tick: 2 }], ...extra }],
+  });
+  const line = async (presses) => (await katanaFight(bolts(), { E: 10, G: 1, Dash: 1 }, presses)).lines.find((x) => x.id === 'E');
+  const one = await line([[0, 'G']]);
+  near('one ground: strikes at 1, 2, 3, 4 and 5 stacks, then five more at 5 until 10 s after the last stack, that one included',
+    one.total.damage, 10 * (1 + 2 + 3 + 4 + 5 + 5 * 5), 1e-6);
+  near('...ten strikes', one.hits, 10, 1e-9);
+  const dash = await line([[0, 'G'], [5, 'Dash']]);
+  near('a movement skill\'s use strikes at once and starts the loop over: 1, 2, 3, then 3, 4, 5 and four more at 5',
+    dash.total.damage, 10 * (1 + 2 + 3 + 3 + 4 + 5 + 5 * 4), 1e-6);
+  const cap = await line([[0, 'G'], [10, 'G']]);
+  near('two grounds: 1 to 9, then the tenth stack strikes at once beside its tick, and five more at 10',
+    cap.total.damage, 10 * (45 + 10 + 10 + 10 * 5), 1e-6);
+} catch (e) { crashed(e); } })();
+
+// A Steel Storm cast on Electrified Ground lands its first hit with a client
+// hit row and its passes after with none: on Emsai's 2026-11-28 rows 39
+// such numbers, each inside a held tornado's life (capture.mjs, `bounces`).
+group('capture: a pass of a throw that bounces in a ground is named after the throw, and a number its own row trails is not');
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const affinities = eng.combat.hitAffinities();
+  const dir = mkdtempSync(join(tmpdir(), 'bench-bounce-'));
+  const path = join(dir, 'v14.csv');
+  const S = 'Katana_Hasaki_Skill1_B', G = 'Katana_Hasaki_Skill2';
+  const lines = (withRows) => [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `1000,press,Emsai,?,${G},,,,,kind=${G}`,
+    `1200,hit,Emsai,Dummy#1,${G},,,,,n=1`,
+    '1220,inflict,Emsai,Dummy#1,,369,0,,,affinity=Physical;attack=0',
+    `1300,skill_end,,Emsai,${G},,,,,`,
+    `3000,press,Emsai,?,${S},,,,,kind=${S}`,
+    ...(withRows ? [`3340,hit,Emsai,Dummy#1,${S},,,,,n=1`] : []),
+    '3341,inflict,Emsai,Dummy#1,,443,0,,,affinity=Physical;attack=0',
+    `3450,skill_end,,Emsai,${S},,,,,`,
+    '4240,inflict,Emsai,Dummy#1,,443,0,,,affinity=Physical;attack=0',
+    '5940,inflict,Emsai,Dummy#1,,958,1,,,affinity=Physical;attack=0',
+    '7000,press,Emsai,?,Warrior_Rage_Strike,,,,,kind=Warrior_Rage_Strike',
+    '7300,inflict,Emsai,Dummy#1,,336,0,,,affinity=Physical;attack=0',
+    ...(withRows ? ['7308,hit,Emsai,Dummy#1,Warrior_Rage_Strike,,,,,n=1'] : []),
+    '7400,skill_end,,Emsai,Warrior_Rage_Strike,,,,,',
+    '7500,inflict,Emsai,Dummy#1,,120,0,,,affinity=Raw;attack=0',
+    '12900,inflict,Emsai,Dummy#1,,443,0,,,affinity=Physical;attack=0',
+    '13500,inflict,Emsai,Dummy#1,,443,0,,,affinity=Physical;attack=0',
+    '',
+  ].join('\n');
+  const bounces = [{ skill: S, ground: G, groundDelay: 0.05, groundLife: 10, throwDelay: 0.32, throwLife: 2 }];
+  const read = async (withRows, b) => {
+    writeFileSync(path, lines(withRows));
+    const got = [];
+    const r = await streamCapture(path, (row) => { if (row.event === 'inflict') got.push(`${row.ts}:${row.skill}:${row.by ?? '-'}`); }, { affinities, bounces: b });
+    return { got, counts: r.attributed };
+  };
+  const plain = await read(true, null);
+  ok('control: without the bounces, a pass with no row and no cast stays empty', plain.got[2] === '4240::-', plain.got.join(' '));
+  const { got, counts } = await read(true, bounces);
+  ok('the throw\'s first hit is its row\'s', got[1] === `3341:${S}:hit`, got[1]);
+  ok('a pass on the target while the ground holds the throw is the throw\'s', got[2] === `4240:${S}:bounce` && got[3] === `5940:${S}:bounce`, `${got[2]} ${got[3]}`);
+  ok('a number whose own row comes 8 ms after it stays the cast\'s, the pass rule notwithstanding', got[4] === '7300:Warrior_Rage_Strike:cast', got[4]);
+  ok('a type the throw cannot deal is not one of its passes', !got[5].endsWith(':bounce'), got[5]);
+  ok('a pass up to the throw\'s own life after the ground ends is still its own', got[6] === `12900:${S}:bounce`, got[6]);
+  ok('...and none after that', got[7] === '13500::-', got[7]);
+  ok('the reader counts the passes it named', counts.bounce === 3, JSON.stringify(counts));
+  const rowless = await read(false, bounces);
+  ok('a capture that writes no hit rows (a probe before v13) names no pass', !rowless.got.some((x) => x.endsWith(':bounce')), rowless.got.join(' '));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 // --- which log, and which build ---------------------------------------------
 // A log is evidence about the build it was recorded on, and only that one.
 // The probe's file is rotated when the game is patched, and from probe v10 on

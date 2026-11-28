@@ -527,8 +527,23 @@ function replayCombatLog(path, onRow) {
 // filed under Rage Strike and the Katana's thrust, and Chasm-Carver's Magic
 // passive under base attacks that deal Physical only. A skill `of` does not
 // list is not judged.
-// `row.by` says which signal named the hit. A capture whose hits carry their
-// skill passes through unchanged.
+// A THROW THAT BOUNCES IN A GROUND, where the caller hands the build's
+// (`bounces`, skills.mjs `groundBounceOf`: Steel Storm on Electrified Ground
+// at rank 3). Its tornado holds a ground of its source's - one standing at its
+// spawn or one put down while it lives - and lands a pass over its target
+// every bounce until the ground ends, then flies on for what is left of its
+// life; the client logs a hit row for its first hit and none for the passes
+// after (on Emsai's rows of 2026-11-28, 39 numbers of 2 x WeaponPower with no
+// row, each inside such a life, at the 0.9 / 1.7 s spacing of a diameter's
+// passes). Nothing else the data gives deals a number there with no row:
+// Electrified Ground's damage is one Area step at its start, and its ground
+// carries no Damage effect. So a number no row names, of a type the throw
+// can deal, from a held throw's latch to its end is the throw's (`by:
+// 'bounce'`) - before the cast window, which filed eleven of the 39 under
+// Raging Smash, Glacial Sash and Battle Shout - unless an unused hit row of
+// its target comes up to TRAIL_MS after it: Raging Smash's own number comes
+// 7-9 ms ahead of its row now and then, and stays the cast's.
+const TRAIL_MS = 20;
 const SAME_INSTANT_MS = 3;
 const HIT_LEAD_MS = 100;
 const CAST_TAIL_MS = 150;
@@ -539,15 +554,55 @@ const DOT_JITTER_MS = 75;
 // stops naming hits this long after it started.
 const MAX_CAST_MS = 8000;
 
-export function hitAttributor(onRow, { marks = null, affinities = null } = {}) {
+export function hitAttributor(onRow, { marks = null, affinities = null, bounces = null } = {}) {
   const buf = [];               // rows not yet handed on, in file order
   const recent = [];            // hit, step and proj_hit rows handed on in the last HIT_LEAD_MS
   const casts = new Map();      // source -> Map(skill -> { start, end })
   const pressed = new Map();    // source -> Set(skill)
-  // (The summon's three signals are counted where marks were handed in.)
+  // (The summon's three signals are counted where marks were handed in, and
+  // a bouncing throw's where bounces were.)
   const counts = marks
     ? { attack: 0, hit: 0, proj: 0, step: 0, cast: 0, mark: 0, tick: 0, summon: 0, none: 0 }
     : { attack: 0, hit: 0, proj: 0, step: 0, cast: 0, none: 0 };
+  if (bounces?.length) counts.bounce = 0;
+  // Each source's grounds ({ ground, from, until }) and its throws that hold
+  // one ({ skill, from, until }), in ms; and its throws no ground holds yet.
+  const grounds = new Map(), held = new Map(), loose = new Map();
+  const listOf = (m, k) => { if (!m.has(k)) m.set(k, []); return m.get(k); };
+  function bounceSeen(r) {
+    for (const b of bounces ?? []) {
+      if (r.skill === b.ground) {
+        const g = { ground: b.ground, from: r.ts + b.groundDelay * 1000, until: r.ts + (b.groundDelay + b.groundLife) * 1000 };
+        listOf(grounds, r.source).push(g);
+        const free = listOf(loose, r.source);
+        for (let i = free.length - 1; i >= 0; i--) {
+          const w = free[i];
+          if (w.skill !== b.skill || w.dies < g.from) continue;
+          listOf(held, r.source).push({ skill: b.skill, from: g.from, until: g.until + b.throwLife * 1000, rowed: w.rowed });
+          free.splice(i, 1);
+        }
+      }
+      if (r.skill === b.skill) {
+        const spawn = r.ts + b.throwDelay * 1000, dies = spawn + b.throwLife * 1000;
+        const g = (grounds.get(r.source) ?? []).filter((x) => x.ground === b.ground && x.from <= dies && x.until >= spawn).pop();
+        if (g) listOf(held, r.source).push({ skill: b.skill, from: Math.max(spawn, g.from), until: g.until + b.throwLife * 1000, rowed: false });
+        else {
+          const free = listOf(loose, r.source).filter((w) => w.dies >= r.ts);
+          free.push({ skill: b.skill, dies, rowed: false });
+          loose.set(r.source, free);
+        }
+      }
+    }
+  }
+  // A throw's own first hit is logged with a hit row; a capture that writes
+  // none (a probe before v13) names no pass, so a throw counts only once its
+  // row is seen.
+  function bounceRow(r) {
+    for (const m of [held, loose]) {
+      const w = (m.get(r.source) ?? []).filter((x) => x.skill === r.skill).pop();
+      if (w) w.rowed = true;
+    }
+  }
   const skillMark = new Map((marks?.skill ?? []).map((m) => [m.status, m.skill]));
   const summonMark = new Set(marks?.summon ?? []);
   const dotOf = new Map((marks?.dots ?? []).map((d) => [d.status, d]));
@@ -599,6 +654,12 @@ export function hitAttributor(onRow, { marks = null, affinities = null } = {}) {
       const q = pool.find((x) => x.event === kind && near(x, r) && fits(x.skill));
       if (q) { q.used = true; return [by, q.skill]; }
     }
+    if (bounces?.length && held.has(r.source)) {
+      const w = held.get(r.source).filter((x) => x.rowed && x.from <= r.ts && r.ts <= x.until && fits(x.skill)).pop();
+      const trailing = w && buf.some((x) => x.event === 'hit' && !x.used && x.source === r.source && x.target === r.target
+        && x.ts >= r.ts && x.ts - r.ts <= TRAIL_MS);
+      if (w && !trailing) return ['bounce', w.skill];
+    }
     let best = null;
     for (const [skill, w] of casts.get(r.source) ?? []) {
       if (!fits(skill)) continue;
@@ -623,6 +684,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null } = {}) {
       else if (r.source) standing.set(key, { source: r.source, at: r.ts });
     }
     if (r.event === 'press' && r.ts != null) {
+      if (bounces?.length) bounceSeen(r);
       if (!casts.has(r.source)) { casts.set(r.source, new Map()); pressed.set(r.source, new Set()); }
       casts.get(r.source).set(r.skill, { start: r.ts, end: Infinity });
       pressed.get(r.source).add(r.skill);
@@ -640,6 +702,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null } = {}) {
       const [by, skill] = place(r);
       if (by) { r.by = by; if (skill) r.skill = skill; counts[by] = (counts[by] ?? 0) + 1; } else counts.none++;
     }
+    if (bounces?.length && r.event === 'hit' && r.ts != null && bounces.some((b) => b.skill === r.skill)) bounceRow(r);
     if ((r.event === 'step' || r.event === 'proj_hit' || r.event === 'hit') && r.ts != null) recent.push(r);
     while (recent.length && r.ts != null && r.ts - recent[0].ts > HIT_LEAD_MS) recent.shift();
     onRow(r);
@@ -666,7 +729,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null } = {}) {
   };
 }
 
-export async function streamCapture(path, onRow, { marks = null, affinities = null } = {}) {
+export async function streamCapture(path, onRow, { marks = null, affinities = null, bounces = null } = {}) {
   if (!existsSync(path)) throw new Error(`capture: no such file ${path}`);
   // A combat log (gzip, or JSON on its first line): see the block above.
   if (sniffCombatLog(path)) return replayCombatLog(path, onRow);
@@ -680,7 +743,7 @@ export async function streamCapture(path, onRow, { marks = null, affinities = nu
   let rows = 0;
   let malformed = 0;
   const sessionRows = [];
-  const attributor = hitAttributor(onRow, { marks, affinities });
+  const attributor = hitAttributor(onRow, { marks, affinities, bounces });
 
   for await (const line of rl) {
     lineNo++;
@@ -919,6 +982,9 @@ export async function aggregate(path, {
   // What each skill can deal, so a number is never named after a skill that
   // cannot deal its type (`hitAttributor`).
   affinities = null,
+  // A throw of the build's that bounces in a ground, for naming its passes
+  // (`hitAttributor`).
+  bounces = null,
 } = {}) {
   if ((instance || follow) && !source) throw new Error('capture: aggregate() holds rows to an instance for one source only');
   if (follow && !target) throw new Error('capture: aggregate() follows the fought instance of one target unit');
@@ -1064,7 +1130,7 @@ export async function aggregate(path, {
     if (instance && r.target !== instance) { leave(r); return; }
     if (follow) { pending.push(r); return; }
     take(r);
-  }, { marks, affinities });
+  }, { marks, affinities, bounces });
   if (follow) settle();
 
   return {

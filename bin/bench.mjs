@@ -6453,6 +6453,16 @@ const commands = {
       })(),
       // A number is never named after a skill that cannot deal its damage type.
       affinities: engine.combat.hitAffinities(),
+      // ...and a pass of a throw of the build's that bounces in a ground of
+      // its own is named after the throw (skills.mjs `groundBounceOf`).
+      bounces: (() => {
+        try {
+          return (engine.plan.resolve(built.loadout, rank).active ?? []).filter((a) => a.groundBounce).map((a) => ({
+            skill: a.prof.id, ground: a.groundBounce.ground, groundDelay: a.groundBounce.delay, groundLife: a.groundBounce.life,
+            throwDelay: a.groundBounce.throwDelay, throwLife: a.groundBounce.throwLife,
+          }));
+        } catch { return null; }
+      })(),
     });
     // A GIVEN WINDOW WITH NOTHING IN IT IS NOT A LEDGER. It used to print one:
     // `--since 1 --until 2` dated the window from the numbers that were typed

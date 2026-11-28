@@ -3340,6 +3340,261 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const it = cat.itemById.get(loadout?.gear?.Slot_Weapon1?.item);
     return new Set(it ? cat.chain(it.type) : []);
   };
+
+  // --- A SLOT A STATUS HANDS TO A SUB-SKILL, A GROUND A THROW BOUNCES IN, AND
+  // A STATUS THAT STRIKES PER STACK ON ITS OWN LOOP --------------------------
+  // The Blade of the Four Winds (Katana_Hasaki, build 26954612) is the weapon
+  // all three were read for; each is read by its shape, not by its ids.
+  const katanaVal = (v, vars) => (typeof v === 'number' ? v : typeof v === 'string' ? vars?.[v] ?? null : null);
+  const skillAliasesOf = (c) => new Map([...c.matchAll(/(?<=^|[;{}])var(\w+)=Skill\.(\w+);/g)].map((m) => [m[1], m[2]]));
+  const skillTok = (tok, alias) => (tok.startsWith('Skill.') ? tok.slice(6) : alias.get(tok) ?? null);
+  /**
+   * A SUB-SKILL A STATUS HANDS TO ITS PARENT'S SLOT. Steel Thrust and Steel
+   * Storm are the shape:
+   *
+   *   Katana_Hasaki_Skill1          onFirstHit: addStatus(owner, buff); if
+   *                                 (hasStatusMaxStacked(owner, buff)) {
+   *                                 addStatus(owner, skillProc);
+   *                                 removeStatus(owner, buff); }
+   *   ..._Skill1_Status_Proc        props.status.skillOverride: Skill1_B in
+   *                                 Skill1's own place (target.skill), flags
+   *                                 CopyCDIn | CopyCDOut; onAfterSkillProc: a
+   *                                 use of Skill1_B stop()s it; 10 s
+   *
+   * Status.applySkillOverride@12262 copies the charges across: on entry the
+   * sub-skill takes the parent's (CopyCDIn, ops 39-46 and 86-90), on exit the
+   * parent takes the sub-skill's (CopyCDOut, ops 47-54 and 92-95). So the
+   * slot is ONE cooldown pressed Skill1, Skill1_B, Skill1 ... - the sub-skill
+   * a press of its own once the parent's cooldown is back, the parent kept
+   * off the bar while the status stands - where `props.subskills` alone read
+   * it as a follow-up the parent's cast plays at the same instant. MEASURED
+   * 2026-11-28 (Emsai, snapshot 18): 13 Steel Thrusts and 12 Steel Storms,
+   * alternating, each Storm 3.3-5.6 s after the Thrust before it. The counter
+   * takes its rank's maxStacks (one from rank 2, two below) and lapses on its
+   * row's life. Null where any part reads otherwise.
+   */
+  function slotHandOf(subId, parentId, rank = 1) {
+    if (!parentId || typeOf(subId) !== 'WeaponSubSkill') return null;
+    const c = compactScript(parentId);
+    const f = c ? compactFn(c, 'onFirstHit') : null;
+    if (!f) return null;
+    const alias = skillAliasesOf(c);
+    const m = /^addStatus\(owner,((?:Skill\.)?\w+)\);if\(hasStatusMaxStacked\(owner,\1\)\)\{addStatus\(owner,((?:Skill\.)?\w+)\);removeStatus\(owner,\1\);\}$/.exec(f.body);
+    if (!m) return null;
+    const counter = skillTok(m[1], alias), proc = skillTok(m[2], alias);
+    if (!skills.has(counter) || !skills.has(proc)) return null;
+    const prow = skills.get(proc);
+    const ov = (prow.props?.status?.skillOverride ?? []).find((o) => o?.skill === subId && o.target?.skill === parentId);
+    if (!ov) return null;
+    let flags = [];
+    try { flags = cdb.flagNames('skill@props@status@skillOverride', 'flags', ov.flags ?? 0); } catch { return null; }
+    if (!flags.includes('CopyCDIn') || !flags.includes('CopyCDOut')) return null;
+    const window = lifeOf(proc);
+    const stop = compactFn(compactScript(proc), 'onAfterSkillProc');
+    const stops = !!stop && new RegExp(`^if\\(${stop.param}\\.skillId==Skill\\.${subId}\\)\\{stop\\(\\);`).test(stop.body);
+    const cap = maxStacksOf(counter, rank);
+    if (!(window > 0) || !stops || !Number.isFinite(cap) || cap < 1) return null;
+    return {
+      parent: parentId, sub: subId, counter, counterName: nameOfRow(counter), every: cap, counterLife: lifeOf(counter),
+      proc, procName: nameOfRow(proc), window,
+    };
+  }
+  /**
+   * A THROW THAT BOUNCES IN ANOTHER SKILL'S GROUND. Steel Storm at rank 3:
+   *
+   *   onAreaStart(area) { ...; if (rank >= 3) bounceInArea(area,
+   *     Skill.Katana_Hasaki_Skill2, vars.speed, owner, 40, () -> { area.resetLife(); }); }
+   *
+   * SkillScript.bounceInArea@39036 waits on a closure (@39035) every frame
+   * of the tornado's life: it holds the nearest of the owner's areas of the
+   * named skill (getNearestOwnArea@39054 - no distance in it), once the
+   * tornado stands within the held centre's range, and the centre it first
+   * holds is the tornado's own position, which set_posx@12335 moves in place
+   * - so it takes a ground that stands at its spawn or comes up while it
+   * lives. Each frame it moves `speed` along its heading (moveTowards@38703);
+   * on reaching the ground's edge (SkillArea.getRange@48313: the step's range,
+   * no AutoScale on this row) it reflects the heading off the edge, sets it
+   * back inside and calls the closure: resetLife@48304 restarts its life AND
+   * clears its lastHitTime map, so the area's 5 s wait on a target starts over
+   * at every bounce. It lives while the ground does, then flies on for what
+   * is left of its own life. Each pass over the target after a bounce is a
+   * hit. HOW OFTEN IT PASSES is where it and the target stand, which no row
+   * holds: ASSUMED that it runs a diameter through the target - cast from the
+   * ground's centre at it, as a dummy fight is played - which passes the
+   * target twice a round trip of 4 x range / speed, `speed / (2 x range)` a
+   * second, and half a pass on average after the ground ends (the chord it
+   * is on, 2 x range at most, is shorter than its life). Null where the shape
+   * reads otherwise or the ground is not this build's.
+   */
+  function groundBounceOf(subId, rank, owned) {
+    const c = compactScript(subId);
+    const f = c ? compactFn(c, 'onAreaStart') : null;
+    if (!f) return null;
+    const p = f.param;
+    const m = new RegExp(`if\\(rank>=(\\d+)\\)\\{bounceInArea\\(${p},Skill\\.(\\w+),vars\\.(\\w+),owner,[\\d.]+,\\(\\)->\\{${p}\\.resetLife\\(\\);\\}\\);\\}`).exec(f.body);
+    if (!m || rank < Number(m[1])) return null;
+    const ground = m[2];
+    if (!owned.has(ground) || !skills.has(ground)) return null;
+    const speed = varsOf(subId, rank)?.[m[3]];
+    const g = skills.get(ground);
+    const gVars = varsOf(ground, rank);
+    const flagsOf = (row) => cdb.flagNames('skill', 'flags', row.flags ?? 0);
+    if (flagsOf(g).includes('AutoScale')) return null;
+    // The ground: the row's Area step that loops and lasts.
+    const gStep = (g.steps ?? []).find((s) => stepTypeNames[s.type] === 'Area' && s.props?.loop?.tick != null
+      && (katanaVal(s.duration, gVars) ?? 0) > 0);
+    // The throw: the sub-skill's own Area step that deals its damage.
+    const dmgKind = cdb.enumValues('skill@steps@effects', 'effect').indexOf('Damage');
+    const tStep = (skills.get(subId).steps ?? []).find((s) => stepTypeNames[s.type] === 'Area'
+      && (s.effects ?? []).some((e) => e.effect === dmgKind));
+    const life = gStep ? katanaVal(gStep.duration, gVars) : null;
+    const range = gStep ? katanaVal(gStep.range, gVars) : null;
+    const tLife = tStep ? katanaVal(tStep.duration, varsOf(subId, rank)) : null;
+    if (!(speed > 0) || !(life > 0) || !(range > 0) || !(tLife > 0)) return null;
+    return {
+      ground, groundName: nameOfRow(ground), minRank: Number(m[1]),
+      delay: Number(gStep.delay ?? 0), life, range, speed,
+      throwDelay: Number(tStep.delay ?? 0), throwLife: tLife, step: tStep.id ?? null,
+      rate: speed / (2 * range), tail: 0.5,
+    };
+  }
+  /**
+   * A STATUS THAT STRIKES PER STACK ON ITS OWN LOOP. Energy Accumulation
+   * (Katana_Hasaki_EnergyAccumulation) is the shape:
+   *
+   *   steps    Loop   Visuals, on Start, loop.tick = vars.time, duration -1
+   *            Proc   on Code: a Mono step (a random enemy in range)
+   *            Bolt   on Hit: Damage, flagged ScaleWithStacks
+   *   script   onStepTick(step) { if (step.kind == Steps.Loop) playStep(Steps.Proc); }
+   *            onStatusRefresh() { if (rank >= 2 && stacks >= maxStacks) playStep(Steps.Proc); }
+   *            onUseSkill(ctx) { if (rank >= 3 && ctx.skill.isDash()) playStep(Steps.Loop); }
+   *
+   * A Visuals step applies on start (SkillStep.shouldApplyOnStart@48553 ops
+   * 50-58), and SkillStep.start@48481 then schedules the next tick at 1.05 x
+   * tick (ops 158-174): so a bolt the moment the status goes up, the next 2.1 s
+   * later, then every 2 s. A stack put on a standing status refreshes its life
+   * and leaves the loop's clock alone; playStep(Loop) starts it over, a bolt
+   * now. isDash@12092 is the row's IsMovement flag (flags & 16). The bolt is
+   * priced at the hero's state when it strikes, times the stacks standing
+   * ($HSkill.getStackFactor: ScaleWithStacks). MEASURED 2026-11-28 (Emsai):
+   * the bolts read 10, 19, 28, 37, 47 a stack apart at a 9.25 base (ceil),
+   * 1.2x under Berserk while it stood whatever the stacks' age; the loop ran
+   * 2.12 s then 1.97-2.02 s; a Charge put it back to a bolt at once and 2.1 s
+   * on; the tenth stack struck at once.
+   *
+   * What lays a stack, each read to the letter:
+   *   ground   a status a held skill's looping Area step puts on its caster
+   *            (Electrified Ground's Skill2_Status), whose own SelfEffect step
+   *            lays one every `tick` while it stands, at the cond's rank - the
+   *            first at once (a SelfEffect on a status that is no DoT or HoT
+   *            applies on start), then 1.05 x tick, then every tick. ASSUMED
+   *            that the hero stands on the ground for its whole life: on each
+   *            of Emsai's six it ended 10.08-10.11 s after the press, as the
+   *            ground did, five stacks a ground.
+   *   knock    a held passive's `onTryApplyKnockUp(t) { addStatus(owner,
+   *            Skill.<it>, 1, skill); }` (Katana_Hasaki_Passive): one per hit
+   *            of an effect that lifts (knockUpForce above 0). Who raises the
+   *            hook is server-only; READ, not measured (no capture holds the
+   *            passive).
+   *   combo    the finisher's `onFirstHit(hit) { if (rank >= N && hasStatus(owner,
+   *            Skill.<ground status>)) addStatus(owner, Skill.<it>); }` (Tense
+   *            Slash): one while the ground's status stands. READ, not measured.
+   * Returns one entry per such status the build can stack, or an `unread`
+   * line where a part reads otherwise.
+   */
+  function stackBoltsOf(owned, rank, { heldPassives = [], comboIds = [] } = {}) {
+    const effKinds = cdb.enumValues('skill@steps@effects', 'effect');
+    const feeds = new Map();
+    const feed = (status, f) => { if (!feeds.has(status)) feeds.set(status, []); feeds.get(status).push(f); };
+    const inRank = (cond) => !(cond?.minRank != null && rank < cond.minRank) && !(cond?.maxRank != null && rank > cond.maxRank);
+    // ground: an owned row's looping Area step lays a status whose own
+    // SelfEffect step lays the strike status on its loop.
+    const groundStatus = new Map();
+    for (const host of owned) {
+      const row = skills.get(host);
+      const hv = varsOf(host, rank);
+      for (const st of row?.steps ?? []) {
+        if (stepTypeNames[st.type] !== 'Area' || st.props?.loop?.tick == null || !st.props?.status?.ref) continue;
+        const life = katanaVal(st.duration, hv);
+        if (!(life > 0)) continue;
+        const S = st.props.status.ref;
+        const srow = skills.get(S);
+        if (!srow || (srow.steps ?? []).length !== 1) continue;
+        const ss = srow.steps[0];
+        if (stepTypeNames[ss.type] !== 'SelfEffect' || stepOnNames[ss.on] !== 'Start' || Number(ss.duration) !== -1) continue;
+        const ef = (ss.effects ?? []).filter((e) => effKinds[e.effect] === 'Status' && e.status);
+        if (ef.length !== 1 || (ss.effects ?? []).length !== 1 || !inRank(ss.cond)) continue;
+        const tick = katanaVal(ss.props?.loop?.tick, varsOf(S, rank));
+        if (!(tick > 0)) continue;
+        groundStatus.set(S, { host, life });
+        feed(ef[0].status, { kind: 'ground', host, hostName: nameOfRow(host), status: S, statusName: nameOfRow(S),
+          delay: Number(st.delay ?? 0), life, tick });
+      }
+    }
+    for (const pid of heldPassives) {
+      const f = compactFn(compactScript(pid), 'onTryApplyKnockUp');
+      const m = f ? new RegExp(`^addStatus\\(owner,Skill\\.(\\w+),1,skill\\);$`).exec(f.body) : null;
+      if (m && compactScript(pid).replace(/function\w+\([^)]*\)\{[^{}]*\}/, '') === '') {
+        feed(m[1], { kind: 'knock', from: pid, fromName: nameOfRow(pid) });
+      }
+    }
+    for (const cid of comboIds) {
+      const f = compactFn(compactScript(cid), 'onFirstHit');
+      const m = f ? /^if\(rank>=(\d+)&&hasStatus\(owner,Skill\.(\w+)\)\)\{?addStatus\(owner,Skill\.(\w+)\);\}?$/.exec(f.body) : null;
+      if (m && rank >= Number(m[1]) && groundStatus.has(m[2])) {
+        feed(m[3], { kind: 'combo', from: cid, fromName: nameOfRow(cid), status: m[2], statusName: nameOfRow(m[2]) });
+      }
+    }
+    const out = [];
+    for (const [E, fs] of feeds) {
+      const row = skills.get(E);
+      if (!row) continue;
+      const ev = varsOf(E, rank);
+      const steps = row.steps ?? [];
+      const loop = steps.find((s) => s.id && stepTypeNames[s.type] === 'Visuals' && stepOnNames[s.on] === 'Start'
+        && s.props?.loop?.tick != null && Number(s.duration) === -1);
+      const proc = steps.find((s) => s.id && stepOnNames[s.on] === 'Code');
+      const bolt = steps.find((s) => stepOnNames[s.on] === 'Hit' && (s.effects ?? []).some((e) => effKinds[e.effect] === 'Damage' && (e.flags ?? 0) & 1));
+      const c = compactScript(E);
+      const tick = loop ? katanaVal(loop.props.loop.tick, ev) : null;
+      const life = lifeOf(E);
+      const cap = maxStacksOf(E, rank);
+      const unread = (why) => out.push({ status: E, name: nameOfRow(E), unread: why, feeds: fs });
+      if (!loop || !proc || !bolt || !(tick > 0) || !(life > 0) || !Number.isFinite(cap)) {
+        unread('its steps are not a looping Visuals step, a Code step and a stack-scaled bolt on its hit, or it has no life or cap');
+        continue;
+      }
+      const stepTick = compactFn(c, 'onStepTick');
+      if (!stepTick || !new RegExp(`^if\\(${stepTick.param}\\.kind==Steps\\.${loop.id}\\)\\{?playStep\\(Steps\\.${proc.id}\\);\\}?$`).test(stepTick.body)) {
+        unread('its onStepTick does not play its Code step on the loop\'s tick in the shape this reader takes');
+        continue;
+      }
+      const refresh = compactFn(c, 'onStatusRefresh');
+      const rm = refresh ? new RegExp(`^if\\(rank>=(\\d+)&&stacks>=maxStacks\\)\\{?playStep\\(Steps\\.${proc.id}\\);\\}?$`).exec(refresh.body) : null;
+      const use = compactFn(c, 'onUseSkill');
+      const um = use ? new RegExp(`^if\\(rank>=(\\d+)&&${use.param}\\.skill\\.isDash\\(\\)\\)\\{?playStep\\(Steps\\.${loop.id}\\);\\}?$`).exec(use.body) : null;
+      // Nothing else in the script: three hooks, each read whole or absent.
+      const rest = ['onStepTick', 'onStatusRefresh', 'onUseSkill'].reduce((s, h) => {
+        const fn = compactFn(s, h);
+        return fn ? s.replace(new RegExp(`function${h}\\([^)]*\\)\\{`), '\u0000').replace(`\u0000${fn.body}}`, '') : s;
+      }, c);
+      if ((refresh && !rm) || (use && !um) || rest !== '') {
+        unread('its script holds a hook this reader does not take whole');
+        continue;
+      }
+      const moveBit = cdb.enumValues('skill', 'flags').indexOf('IsMovement');
+      out.push({
+        status: E, name: nameOfRow(E), tick, life, cap,
+        procStep: proc.id, boltStep: bolt.id ?? null,
+        atCap: rm && rank >= Number(rm[1]) ? Number(rm[1]) : null,
+        onMove: um && rank >= Number(um[1]) ? Number(um[1]) : null,
+        movers: um && rank >= Number(um[1]) ? [...owned].filter((id) => moveBit >= 0 && ((skills.get(id)?.flags ?? 0) >> moveBit) & 1) : [],
+        prof: combat.profile(E, rank),
+        feeds: fs,
+      });
+    }
+    return out;
+  }
   // The shapes that put a window up, read off one held node. Returns
   // { applies: [{ status, ...applier }], unread: [{ status, why }] }.
   function windowAppliersOf(tid, pts) {
@@ -5296,6 +5551,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // own, not a follow-up of every parent press: `subRecastChainOf`,
         // pressed below.)
         if (parent && subRecastChainOf(parent, rank, runes).links.some((l) => l.skill === id)) continue;
+        // (...and so is one a status the parent lays hands the parent's
+        // slot, which the parent's press opens: `slotHandOf`, the recast it
+        // is played as set below.)
+        const hand = slotHandOf(id, parent, rank);
+        if (hand) { push(active, id, { source: p.key, chosen: true, slotHand: hand }); continue; }
         pushTriggered(id, p.key, { followUp: true, parent });
       }
       for (const id of orphanSubSkills(all, chosen)) {
@@ -8065,6 +8325,28 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         },
       });
     }
+    // --- a sub-skill a status hands to its parent's slot ---------------------
+    // See `slotHandOf`. It is played as a recast of a kind of its own: its
+    // parent's press opens it (every `every` presses inside the counter's
+    // life), for the status's life; it is ready only once the parent's
+    // cooldown is back (CopyCDIn); the parent is off the bar while it stands;
+    // and its use hands the parent a cooldown that starts there (CopyCDOut).
+    // Its own throw may bounce in a ground of the build (`groundBounceOf`).
+    // (One whose parent is not pressed is never opened, and so never pressed.)
+    for (const a of active) {
+      const h = a.slotHand;
+      if (!h) continue;
+      const parentName = nameOfRow(h.parent);
+      a.recast = {
+        of: h.parent, window: h.window, after: 'parent', blocks: true, every: h.every, counterLife: h.counterLife,
+        handedBy: h.proc,
+        why: `${parentName}'s ${h.every === 1 ? 'every' : `every ${h.every}th`} hit hands its slot to ${a.prof.name} for ${h.window}s `
+          + `(${h.proc}: props.status.skillOverride, CopyCDIn | CopyCDOut), so the slot is pressed ${parentName}, ${a.prof.name}, `
+          + `${parentName} ... on one cooldown - read, and measured on Emsai's 2026-11-28 rows`,
+      };
+      const gb = groundBounceOf(a.prof.id, rank, new Set(active.map((x) => x.prof.id)));
+      if (gb) a.groundBounce = gb;
+    }
 
     // --- cooldown mutations -------------------------------------------------
     // "Reset Bonethrow when Tear crits" is worth more than most damage riders
@@ -9609,14 +9891,39 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const golem = sparkGolemOf(loadout, { wield });
     const golemDots = golem?.burn && !liveDots.some((d) => d.status === golem.burn.dot.status)
       ? [{ ...golem.burn.dot, golemBurn: true }] : [];
+    // A status that strikes per stack on its own loop (`stackBoltsOf`): the
+    // Katana's Energy Accumulation, stacked by Electrified Ground, a held
+    // passive's knock-ups and Tense Slash. The fight keeps its stacks and its
+    // clock (sim.mjs `bolts`). One this reader cannot take whole is said.
+    const stackBolts = [];
+    {
+      const owned = new Set([...active, ...filler].map((x) => x.prof.id));
+      const heldPassives = [...seen].filter((id) => typeOf(id) === 'WeaponPassive');
+      const comboIds = filler.filter((x) => x.prof.isCombo === true).map((x) => x.prof.id);
+      for (const b of stackBoltsOf(owned, rank, { heldPassives, comboIds })) {
+        for (const f of b.feeds) if (f.from) accountedLate.add(f.from);
+        if (b.unread) {
+          unmodelled.push({ id: `${b.status}#bolts`, name: b.name, kind: 'rider not read',
+            why: `${b.feeds.map((f) => f.hostName ?? f.fromName).join(', ')} stack ${b.name}, and ${b.unread} - not priced` });
+          continue;
+        }
+        // Its own clock prices it: not also a status a cast or a passive
+        // puts up (the dot reader takes Tense Slash's guarded addStatus for
+        // one on every cast, and finds no rate for the passive's).
+        accountedLate.add(b.status);
+        stackBolts.push(b);
+      }
+    }
+    const boltDots = stackBolts.length ? liveDots.filter((d) => !stackBolts.some((b) => b.status === d.status)) : liveDots;
     return {
       useRiders,
-      filler, active, triggered, passive, dots: golemDots.length ? [...liveDots, ...golemDots] : liveDots,
+      filler, active, triggered, passive, dots: golemDots.length ? [...boltDots, ...golemDots] : boltDots,
       // A status on you its talents put up and stretch, which the fight holds
       // as a window (sim.mjs `selfWin`); the finisher's banks armed off a
       // named cast; cooldown handed back every so many points spent.
       selfWindow, finisherBanks, spendBanks,
       golem,
+      stackBolts,
       // `accountedLate` is filled by passes that run after `accounted` is
       // built, so it is applied here rather than folded in above. Neither
       // drops a clause refused where it would be priced (`clauseRefusals`).
