@@ -31802,6 +31802,145 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- drift: an enum a closure captures in is its structure, a declared one its name
+// Build 26954612 writes string 0 of its table as "" where 26790459 wrote
+// "String", and the enums a closure captures its values in (no global, one
+// constructor) are named by string 0 - so every cited function holding one
+// read as rewritten across that patch, and before it all of them read as
+// one type. A bytecode here is the shape bodyShape reads: the build's own
+// naming of those enums is the only thing two builds differ in.
+function enumBuild(o = {}) {
+  const env = o.env ?? 'String', cons = o.cons ?? env;
+  const types = [
+    { kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 6, kindName: 'f64' },
+    { kind: 11, kindName: 'obj', name: 'x.Obj', super: -1, fields: [], protos: [], bindings: [] },
+    { kind: 18, kindName: 'enum', name: env, global: 0, constructs: [{ name: cons, params: o.captured ?? [1, 3] }] },
+    { kind: 10, kindName: 'fun', args: [4], ret: 1 },
+    { kind: 18, kindName: 'enum', name: o.kindName ?? 'x.Kind', global: 9, constructs: (o.kinds ?? ['A', 'B']).map((name) => ({ name, params: [] })) },
+    { kind: 10, kindName: 'fun', args: [6], ret: 6 },
+  ];
+  // x.F.a reads the first value its closure captured; x.F.b hands a Kind back.
+  const functions = [
+    { findex: 100, type: 5, regs: [4, 1], ops: [{ op: 'EnumField', args: [1, 0, 0, o.field ?? 0] }, { op: 'Ret', args: [1] }] },
+    { findex: 101, type: 7, regs: [6], ops: [{ op: 'Ret', args: [0] }] },
+  ];
+  return { version: o.version ?? 6, strings: [env], ints: [], floats: [], types, globals: [], constants: [], functions,
+    fnNames: new Map([[100, 'x.F.a'], [101, 'x.F.b']]), byFindex: new Map(functions.map((fn) => [fn.findex, fn])), debugFiles: [] };
+}
+group('drift: an enum a closure captures its values in is named by its structure, so the same function hashes the same on a build that names it "String" and one that names it ""; a declared enum is its name');
+if (on) await (async () => { try {
+  const named = enumBuild(), nameless = enumBuild({ env: '', version: 7 });
+  ok('the premise: by listing version 3 (an enum by its name) the one function reads as two',
+    drift.bodyShape(named, 100, 3).shape !== drift.bodyShape(nameless, 100, 3).shape && drift.bodyShape(nameless, 100, 3).nameless === 1 && !drift.bodyShape(named, 100, 3).nameless,
+    JSON.stringify([drift.bodyShape(named, 100, 3), drift.bodyShape(nameless, 100, 3)]));
+  ok('a nameless enum and a named one of the same structure are one type, written as that structure',
+    drift.typeNorm(named, 4) === 'enum{i32,x.Obj}' && drift.typeNorm(nameless, 4) === 'enum{i32,x.Obj}', JSON.stringify([drift.typeNorm(named, 4), drift.typeNorm(nameless, 4)]));
+  ok('...so both shapes of the function are the same on the two builds',
+    drift.bodyShape(named, 100).shape === drift.bodyShape(nameless, 100).shape && drift.bodyListing(named, 100).shape === drift.bodyListing(nameless, 100).shape,
+    JSON.stringify([drift.bodyListing(named, 100).lines, drift.bodyListing(nameless, 100).lines]));
+  const other = enumBuild({ env: '', captured: [2, 3] });
+  ok('two enums of different structure are not: a closure that captures an f64 where it captured an i32 is another body',
+    drift.typeNorm(other, 4) === 'enum{f64,x.Obj}' && drift.bodyShape(other, 100).shape !== drift.bodyShape(nameless, 100).shape
+      && drift.bodyListing(other, 100).shape !== drift.bodyListing(nameless, 100).shape);
+  ok('...nor are two of one constructor\'s parameters in another order',
+    drift.bodyShape(enumBuild({ captured: [3, 1] }), 100).shape !== drift.bodyShape(named, 100).shape);
+  const gained = enumBuild({ kinds: ['A', 'B', 'C'] });
+  ok('a declared enum is its name: a constructor it gains does not move a body that only holds it',
+    drift.typeNorm(gained, 6) === 'x.Kind' && drift.bodyShape(gained, 101).shape === drift.bodyShape(named, 101).shape);
+  ok('...and two declared enums written alike are still two types', drift.bodyShape(enumBuild({ kindName: 'x.Other' }), 101).shape !== drift.bodyShape(named, 101).shape);
+  const stripped = enumBuild({ kindName: '' });
+  ok('a declared enum a build leaves nameless is its structure, which no record of its name matches',
+    drift.typeNorm(stripped, 6) === 'enum{|}' && drift.bodyShape(stripped, 101).shape !== drift.bodyShape(named, 101).shape, drift.typeNorm(stripped, 6));
+} catch (e) { crashed(e); } })();
+if (on) await (async () => { try {
+  // A structure that holds itself, and two that hold each other: named by
+  // how far out the type is, never by a type index - one enum written at
+  // other indexes, or read in another order, is the same text.
+  const rec = (order) => {
+    const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }];
+    const at = {};
+    for (const k of order) at[k] = types.push(null) - 1;
+    types[at.E] = { kind: 18, kindName: 'enum', name: '', global: 0, constructs: [{ name: '', params: [1] }, { name: '', params: [at.NE, at.F] }] };
+    types[at.NE] = { kind: 19, kindName: 'null', type: at.E };
+    types[at.F] = { kind: 18, kindName: 'enum', name: '', global: 0, constructs: [{ name: '', params: [at.E] }] };
+    return { code: { types, functions: [], byFindex: new Map(), fnNames: new Map() }, at };
+  };
+  const a = rec(['E', 'NE', 'F']), b = rec(['F', 'E', 'NE']);
+  const ta = drift.typeNorm(a.code, a.at.E), tb = drift.typeNorm(b.code, b.at.E);
+  ok('a recursive enum names itself by how far out it is, never by a type index', ta === 'enum{i32|null<^2>,enum{^2}}' && ta === tb, JSON.stringify([ta, tb]));
+  const c = rec(['E', 'NE', 'F']), d = rec(['E', 'NE', 'F']);
+  const fwd = [c.at.E, c.at.NE, c.at.F].map((i) => drift.typeNorm(c.code, i));
+  const bwd = [d.at.F, d.at.NE, d.at.E].map((i) => drift.typeNorm(d.code, i)).reverse();
+  ok('...and two enums that hold each other read the same whichever is read first', fwd.join() === bwd.join(), JSON.stringify([fwd, bwd]));
+} catch (e) { crashed(e); } })();
+
+// --- drift: a record is compared by the rules it was made by ------------------
+// The committed fingerprint's records name no listing version: their
+// version-1 shape was made with an enum by its name. Compared with a shape
+// made by structure, a match would be a verdict of neither's rules.
+group('drift: a record of an older listing version is compared by its own rules - never SAME or RECOMPILED by this version\'s - and re-derived from an older install that holds the accepted body');
+if (on) await (async () => { try {
+  const accepted = enumBuild(), now = enumBuild({ env: '', version: 7 });
+  const dir = mkdtempSync(join(tmpdir(), 'bench-enumrec-'));
+  try {
+    writeFileSync(join(dir, 'x.mjs'), '// x.F.a@100 x.F.b@101\n');
+    const fresh = drift.resolveCitations(accepted, dir).resolved;
+    ok('--accept records the listing version beside the version-1 shape, and both shapes by it',
+      fresh['x.F.a@100']?.listing === drift.LISTING_VERSION && drift.LISTING_VERSION === 4 && fresh['x.F.a@100'].shape === drift.bodyShape(accepted, 100).shape
+        && fresh['x.F.a@100'].shape2 === drift.bodyListing(accepted, 100).shape, JSON.stringify(fresh['x.F.a@100']));
+    const body = (known, code, extra = {}) => drift.resolveCitations(code, dir, { known, ...extra }).report.find((c) => c.name === 'x.F.a');
+    ok('a record of this version is compared as it stands: the same function on the build that names its closure "" is SAME', body(fresh, now)?.body === 'SAME');
+    // What the committed fingerprint holds: the version-1 shape by names, no
+    // version - and what listing version 3 recorded, with its own listing.
+    const v1 = { 'x.F.a@100': { findex: 100, qualified: 'x.F.a', ops: 2, shape: drift.bodyShape(accepted, 100, 3).shape } };
+    const v3 = { 'x.F.a@100': { ...v1['x.F.a@100'], shape2: drift.bodyListing(accepted, 100, 3).shape, listing: 3, trailing: [] } };
+    const r1 = body(v1, now), r3 = body(v3, now);
+    ok('by its own rules a record made by names reads the build that writes them otherwise as CHANGED, said as maybe the names alone',
+      r1?.body === 'CHANGED' && r1.byNames === 1 && r3?.body === 'CHANGED' && r3.byNames === 1, JSON.stringify([r1, r3].map((c) => [c?.body, c?.byNames])));
+    ok('...on a build that names them as the record\'s did, the same rules give SAME, as they always did', body(v1, accepted)?.body === 'SAME' && body(v3, accepted)?.body === 'SAME');
+    // A record of version 3 that happens to hold this version's hashes - the
+    // shapes a structure-named body has - is still read by version 3's rules.
+    const forged = { 'x.F.a@100': { ...v3['x.F.a@100'], shape: drift.bodyShape(now, 100).shape, shape2: drift.bodyListing(now, 100).shape } };
+    const rf = body(forged, now);
+    ok('a record of the old listing version is never compared as if it were the new one: holding this version\'s hashes, it is neither SAME nor RECOMPILED',
+      rf?.body === 'CHANGED', JSON.stringify(rf?.body));
+    const recompiledOnly = { 'x.F.a@100': { ...v3['x.F.a@100'], shape: 'not-this-body', shape2: drift.bodyListing(now, 100).shape } };
+    ok('...nor RECOMPILED by this version\'s listing shape under a record of version 3', body(recompiledOnly, now)?.body === 'CHANGED');
+    // The older install holds the accepted body: its shapes by this version
+    // stand in for the record's, which it matches by the record's rules.
+    const rd = body(v1, now, { oldCode: accepted, oldLabel: 'install A' });
+    ok('re-derived from an older install whose body has the recorded shape by the record\'s rules, the body is SAME, and the report says through which install',
+      rd?.body === 'SAME' && rd.rederived === 'install A' && !rd.byNames, JSON.stringify(rd));
+    const changedSince = enumBuild({ env: '', captured: [2, 3] });
+    const rc = body(v1, changedSince, { oldCode: accepted, oldLabel: 'install A' });
+    ok('...and a body that changed since is CHANGED by this version\'s rules', rc?.body === 'CHANGED' && rc.rederived === 'install A', JSON.stringify(rc));
+    const notIt = body(v1, now, { oldCode: enumBuild({ field: 1 }), oldLabel: 'install B' });
+    ok('an older install whose body has another shape by the record\'s rules re-derives nothing', notIt?.body === 'CHANGED' && !notIt.rederived && notIt.byNames === 1, JSON.stringify(notIt));
+    // As far as those rules can tell: version 3 read every closure's values
+    // as one type, so an install whose closure captured others is taken for
+    // the accepted body - and its captures are then compared by structure.
+    const asFar = body(v1, now, { oldCode: enumBuild({ captured: [2, 3] }), oldLabel: 'install D' });
+    ok('...while one that differs only in what a closure captures, which version 3 cannot see, is taken as the accepted body and compared by structure',
+      asFar?.rederived === 'install D' && asFar.body === 'CHANGED', JSON.stringify(asFar));
+    ok('...nor does one that names its closures "" as this build does: by version 3 it holds no body with the recorded shape',
+      !body(v1, now, { oldCode: enumBuild({ env: '', version: 7 }), oldLabel: 'install C' })?.rederived);
+    // The accepted body for a diff is held to the same rule, and a listing
+    // kept by version 3 is compared with nothing.
+    const got = drift.acceptedBodyOf('x.F.a', { rec: v1['x.F.a@100'], oldCode: accepted, oldLabel: 'install A' });
+    ok('acceptedBodyOf finds the accepted body by the record\'s rules and hands back this version\'s listing of it',
+      got.from === 'install A' && got.lines?.join('\n') === drift.bodyListing(accepted, 100).lines.join('\n'), JSON.stringify(got));
+    const kept = drift.acceptedBodyOf('x.F.a', { rec: v1['x.F.a@100'], accepted: { listing: 3, bodies: { 'x.F.a': drift.bodyListing(accepted, 100, 3).lines } } });
+    ok('a listing kept by version 3 is compared with nothing, and the report says it named an enum by its name',
+      !kept.lines && /listing version 3, which names an enum by its name/.test(kept.none ?? ''), JSON.stringify(kept));
+    // A body with no enum in it reads the same by either rule.
+    const vb = { 'x.F.b@101': { findex: 101, qualified: 'x.F.b', ops: 1, shape: drift.bodyShape(accepted, 101, 3).shape } };
+    ok('a body holding no enum without a name is SAME by a record of either version', drift.resolveCitations(now, dir, { known: vb }).report.find((c) => c.name === 'x.F.b')?.body === 'SAME');
+    ok('a record of a version this file does not apply is compared with nothing', body({ 'x.F.a@100': { ...fresh['x.F.a@100'], listing: 99 } }, now)?.body === 'CHANGED');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); } })();
+
 // --- drift: --fn lists the function a citation names, or says it cannot ------
 // A MISSING citation was listed by its number - on the preview build the
 // accepted build's number for BaseSkill.onInflictDamageEval printed

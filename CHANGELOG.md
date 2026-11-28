@@ -273,6 +273,28 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **What a closure captures no longer makes a cited function read as
+  rewritten.** A closure keeps its captured values in an enum with no name
+  of its own, and the bytecode names it by the first string of its table:
+  "String" up to build 26790459, "" on 26954612. So `bench update` read
+  every cited function that holds one as CHANGED across that patch. Both
+  body shapes now name such an enum by what it holds: its constructors in
+  order, each with its parameter types. An enum the source declares keeps
+  its name, so a constructor it gains still moves no body that only holds
+  it. Of the cited functions on both builds, those whose body shape differs
+  between 26790459 and 26954612 went from 51 to 26, and those whose listing
+  differs from 41 to 16. Between 25632706 and 26790459 nothing moved.
+  - These are the rules of listing version 4, now recorded beside both
+    shapes.
+  - A record made before is compared by its own rules, never SAME or
+    RECOMPILED by the new ones. With `--against <install>`, a record is
+    re-derived from that install where it holds the accepted body. Without
+    it, the record is compared by names, and a CHANGED over a nameless
+    enum says it may be the names alone.
+  - Against the committed fingerprint, `--against` the 26790459 copy turns
+    15 CHANGED citations into SAME and 3 into RECOMPILED.
+  - Listings kept in `.cache/` by version 3 are compared with nothing
+    until the next `--accept`.
 - **A reset in the pressed skill's own `onProc` is a reset on each press.**
   The game raises `onProc` on the used skill's script once a use, as it
   does `onSkillProc` with an own-skill test; the bench named it an event
