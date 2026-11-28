@@ -44041,6 +44041,62 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// A window left open to the end of the log counted another player's rows on
+// the same instance id hours later as company - "1 567 hits by 1 other
+// player ... (Emsey 1567)" on Emsei's Crabgantua window of 2026-11-28, where
+// the game had handed Crabgantua#1 out again to the next character of the
+// same owner. Only rows that land while the hero is fighting that instance
+// count now: inside a stretch of the hero's own rows on it, a gap of more
+// than the 30 s break ending one (capture.mjs aggregate, `foughtSpans`).
+group('verify: another player\'s rows on the hero\'s target count only while the hero is fighting that instance');
+if (on) await (async () => { try {
+  const { bootFacts, aggregate } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const engine = createEngine({ quiet: true });
+  const W = [...engine.talents.treeFor('Warrior').byId.keys()][0];
+  const game = dirname(requireBoot());
+  const boot = bootFacts(game);
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const hit = (ts, source, amount, target = 'Dummy#3') => `${ts},inflict,${source},${target},Not_A_Model_Skill,${amount},0,,,affinity=Physical;hits=1;tlvl=1`;
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-company-'));
+  const log = join(dir, 'company.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    `${t0 + 500},snap_talent,Tester,,${W},,,1,,`,
+    hit(t0 + 1000, 'Tester', 90),
+    hit(t0 + 2000, 'Stranger', 500),
+    hit(t0 + 5000, 'Tester', 91),
+    // The hero's next sitting on that instance, after a break of over 30 s:
+    // a second stretch, and a row of the stranger's inside it.
+    hit(t0 + 60_000, 'Tester', 92),
+    hit(t0 + 61_000, 'Stranger', 300),
+    hit(t0 + 62_000, 'Tester', 93),
+    // The same instance id, minutes after the hero's last row on it.
+    hit(t0 + 300_000, 'Stranger', 700),
+    hit(t0 + 301_000, 'Stranger', 700),
+    '',
+  ].join('\n'));
+  try {
+    const a = await aggregate(log, { source: 'Tester', target: 'Dummy', since: t0 + 1000 });
+    ok('the stranger counts only while the hero fought that instance: in each of its two stretches, not after',
+      a.foreign.length === 1 && a.foreign[0].source === 'Stranger' && a.foreign[0].hits === 2 && a.foreign[0].total === 800, JSON.stringify(a.foreign));
+    const run = spawnSync(process.execPath,
+      [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log,
+        '--target', 'Dummy', '--since', String(t0 + 1000), '--json'],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' } });
+    let j = null; try { j = JSON.parse(run.stdout); } catch { j = null; }
+    ok('...and verify, its window open to the end of the log, says the same', run.status === 0 && j?.until == null
+      && j?.foreign?.length === 1 && j.foreign[0].hits === 2, (run.stderr || '').trim().split('\n').slice(-2).join(' | ') || JSON.stringify(j?.foreign));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); } })();
+
 // --- the ledger, end to end ----------------------------------------------------------
 group('verify: the command, pointed at one piece of a capture');
 if (on) await (async () => { try {

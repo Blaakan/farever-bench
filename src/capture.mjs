@@ -1112,9 +1112,24 @@ export async function aggregate(path, {
   let unattributed = 0;
   // Other players' rows that pass every filter but the source one, kept per
   // target INSTANCE until the end - which instances count is only known once
-  // the source's own rows are in.
-  const foreign = new Map();   // "handle	instance" -> { source, target, hits, total }
+  // the source's own rows are in - with each row's time and amount: what
+  // counts is a row that landed while the source was fighting that instance.
+  const foreign = new Map();   // "handle	instance" -> { source, target, rows: [[ts, amount]] }
   const hitInstances = new Set();
+  // WHILE THE SOURCE FOUGHT IT: per instance, the stretches of the source's
+  // own matched rows on it, a gap of more than `gapCeilMs` ending one (the
+  // break the time in play is taken on). An instance id the game hands out
+  // again is another unit: Emsei's Crabgantua#1 of 2026-11-28 was Emsey's
+  // hours later in the same log, and a window left open to the end of the
+  // log read all 1 567 of Emsey's rows on it as company.
+  const foughtSpans = new Map();    // instance -> [[from, to], ...]
+  const foughtAt = (inst, ts) => {
+    const l = foughtSpans.get(inst) ?? [];
+    const last = l[l.length - 1];
+    if (last && ts - last[1] <= gapCeilMs) last[1] = Math.max(last[1], ts);
+    else l.push([ts, ts]);
+    foughtSpans.set(inst, l);
+  };
   const inWindows = windowTest(windows);
   // The span of what matched - the window a caller actually read, which is
   // what captureEra needs when `until` was left open.
@@ -1166,7 +1181,7 @@ export async function aggregate(path, {
   };
 
   const take = (r) => {
-    if (source) hitInstances.add(r.target);
+    if (source) { hitInstances.add(r.target); if (r.ts != null) foughtAt(r.target, r.ts); }
 
     matched++;
     if (r.ts != null) {
@@ -1240,8 +1255,8 @@ export async function aggregate(path, {
       // is not company worth reporting.
       if (isPlayerHandle(r.source)) {
         const k = `${r.source}	${r.target}`;
-        const f = foreign.get(k) ?? { source: r.source, target: r.target, hits: 0, total: 0 };
-        f.hits++; f.total += r.amount ?? 0;
+        const f = foreign.get(k) ?? { source: r.source, target: r.target, rows: [] };
+        f.rows.push([r.ts, r.amount ?? 0]);
         foreign.set(k, f);
       }
       return;
@@ -1276,14 +1291,23 @@ export async function aggregate(path, {
     // when one source was asked for.
     instances: [...hitInstances],
     // Other players' rows on the target instances the source itself hit in
-    // this read, per player, most rows first. Empty when no source was asked
-    // for: with nobody singled out, nobody is "other".
+    // this read, landed while the source was fighting each (`foughtSpans`;
+    // a row or a fight with no time counts, as it always did), per player,
+    // most rows first. Empty when no source was asked for: with nobody
+    // singled out, nobody is "other".
     foreign: (() => {
       const by = new Map();
       for (const f of foreign.values()) {
         if (!hitInstances.has(f.target)) continue;
+        const spans = foughtSpans.get(f.target) ?? [];
+        let hits = 0, total = 0;
+        for (const [ts, amount] of f.rows) {
+          if (ts != null && spans.length && !spans.some(([a, b]) => ts >= a && ts <= b)) continue;
+          hits++; total += amount;
+        }
+        if (!hits) continue;
         const e = by.get(f.source) ?? { source: f.source, hits: 0, total: 0 };
-        e.hits += f.hits; e.total += f.total;
+        e.hits += hits; e.total += total;
         by.set(f.source, e);
       }
       return [...by.values()].sort((a, b) => b.hits - a.hits || (a.source < b.source ? -1 : 1));

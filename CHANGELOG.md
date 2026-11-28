@@ -333,6 +333,18 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **Another player's rows on the hero's target count only while the hero
+  is fighting that instance.** `verify` names the other players who hit the
+  same target inside the window, since what they put on it was there for
+  the hero's hits too. It counted every row on an instance the hero hit
+  anywhere in the window. A window left open to the end of the log took in
+  an instance id the game had handed out again hours later: on Emsei's
+  Crabgantua window of 2026-11-28 it said "1 567 hits by 1 other player
+  ... (Emsey 1567)", all of them the next character of the same owner on
+  Crabgantua#1 and its fellows. A row counts now only inside a stretch of
+  the hero's own rows on that instance, a gap of more than 30 s ending one
+  (the break the time in play is taken on). Emsei's windows name no other
+  player, and nothing else in them moves.
 - **`verify` reads the class off what a capture snapshot holds.** A
   level-35 snapshot of 2026-11-28 carries the character's talents and
   slotted runes, but the character had no modkit rune list. So `verify`
