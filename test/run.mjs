@@ -45643,9 +45643,12 @@ if (on) await (async () => { try {
   const wsCasts = (e) => e.throughput.lines.filter((x) => x.kind === 'active' && /Scepter_Storm_Skill/.test(x.id)).reduce((s, x) => s + (x.casts ?? 0), 0);
   ok('Cadence Surge\'s seconds buy weapon-skill casts', wsCasts(ev) >= wsCasts(fightOf({ ...held, Mage_Talent_CadenceSurge: undefined })),
     `${wsCasts(ev)} against ${wsCasts(fightOf({ ...held, Mage_Talent_CadenceSurge: undefined }))}`);
-  ok('the attack\'s line says what its timeline played and what it does not read',
-    /casts of 1\.5s/.test(bolt?.why ?? '') && /charged by/.test(bolt.why) && /under Overload/.test(bolt.why) && /not read/.test(bolt.why),
+  ok('the attack\'s line says what its timeline played, and the pause it waits after each cast',
+    /casts of 1\.5s/.test(bolt?.why ?? '') && /charged by/.test(bolt.why) && /under Overload/.test(bolt.why) && /0\.093s after each cast/.test(bolt.why),
     bolt?.why);
+  // The pause is the rows' (2026-11-27, 1,212 bolt-to-bolt intervals), waited
+  // after every cast: no field authors it.
+  ok('...and the golem waits the measured pause after each cast', g.recovery?.pause === 0.093, String(g.recovery?.pause));
   // What each line rests on is said on it.
   ok('...that its charges follow your swings, and that the pause is Foe.getSkillRecoveryTime\'s read answer: none authored, none applied',
     /counts every swing of yours/.test(bolt?.why ?? '') && /no recovery time applies/.test(bolt.why) && /getSkillRecoveryTime@20089/.test(bolt.why)

@@ -2861,7 +2861,9 @@ function runFight(spec) {
     // hero's: it casts back to back - a cooldown cast (a Spark Beam) the
     // moment one is ready, its attack (the Spark Bolt) otherwise - each on
     // the authored clock, its attack's Cast step shortened by Feed the Core's
-    // stacks at the use (`castTimeFactor = 1 - stacks x time / castTime`).
+    // stacks at the use (`castTimeFactor = 1 - stacks x time / castTime`),
+    // and the next one after the pause the game's rows show after each
+    // (`golem.recovery.pause`, measured).
     // What it hears of yours - an attack, a finisher, a weapon skill's mark -
     // is queued at its own time and played in order with its casts, so a
     // counter armed after a cast started reaches the next one, as in the
@@ -2878,6 +2880,7 @@ function runFight(spec) {
       lines: new Map(golemLines.map((L) => [L.key, { ...L, hits: 0, damage: 0, casts: 0, split: null }])),
       heal: 0, chargedCasts: 0, overloadedCasts: 0,
     } : null;
+    const golemPause = golem?.recovery?.pause ?? 0;
     const golemOwnerEvent = (e) => { if (!golSt) return; golSt.queue.push(e); golSt.sorted = false; };
     const golemDamaged = (at, out, fromAttack) => {
       for (const db of golem.debuffs) {
@@ -2929,7 +2932,7 @@ function runFight(spec) {
         const delay = c.prof.execOffset > 0 ? Math.min(c.prof.execOffset, c.castTime) : 0;
         const step = n > 1 ? (c.castTime - delay) / n : 0;
         for (let i = 0; i < n; i++) golSt.hits.push({ t: at + delay + i * step, line: L, out, share: 1 / n, attack: false });
-        return at + c.castTime;
+        return at + c.castTime + golemPause;
       }
       // The attack: its use spends a charge and counts toward Cadence Surge.
       const stacks = g.feed && golSt.feedUntil > at ? golSt.feedStacks : 0;
@@ -2947,7 +2950,7 @@ function runFight(spec) {
       }
       golSt.lines.get(g.attack.id).casts++;
       golSt.hits.push({ t: at + castTime, line: golSt.lines.get(g.attack.id), attack: true, charged });
-      return at + castTime;
+      return at + castTime + golemPause;
     };
     const golemHit = (h) => {
       const g = golem;
@@ -3029,11 +3032,14 @@ function runFight(spec) {
       }
       parts.push('priced on your sheet as a summon\'s hit, which none of your onInflictDamageEval riders reach');
       // The pause between its casts: Foe.getSkillRecoveryTime@20089 is read
-      // (skills.mjs `sparkGolemOf`, `recovery`); what the rows show beyond
-      // it is not.
+      // (skills.mjs `sparkGolemOf`, `recovery`), and what the rows show
+      // beyond it is waited after every cast, measured.
+      const paused = g.recovery?.pause > 0
+        ? `, and ${+g.recovery.pause.toFixed(3)}s after each cast before the next, the pause the 2026-11-27 rows show (MEASURED: 1,212 bolt-to-bolt intervals, the cast time plus 0.093s on average; no field authors it)`
+        : '';
       parts.push(g.recovery?.authored?.length
-        ? `a recovery time is authored on ${g.recovery.authored.join(', ')} (Foe.getSkillRecoveryTime@20089) and the fight does not play it, so the cadence is the authored clock`
-        : 'no recovery time applies between its casts (Foe.getSkillRecoveryTime@20089: none authored on its skills or its unit, and 0 for a hero\'s summon), so the cadence is the authored clock; the 80-100 ms a cast the 2026-11-27 rows show beyond it is not read');
+        ? `a recovery time is authored on ${g.recovery.authored.join(', ')} (Foe.getSkillRecoveryTime@20089) and the fight does not play it, so the cadence is the authored clock${paused}`
+        : `no recovery time applies between its casts (Foe.getSkillRecoveryTime@20089: none authored on its skills or its unit, and 0 for a hero's summon), so the cadence is the authored clock${paused}`);
       return parts.join('; ');
     };
     const advanceSummons = (until) => {

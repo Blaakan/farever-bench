@@ -62,6 +62,11 @@ const ACTIVE_TYPES = new Set([
 // class-skill bar is where a class's whole identity sits.
 const CLASS_SKILL_SLOTS = 4;
 
+// The Spark Golem's pause after each cast it ends, in seconds: measured on the
+// probe's rows, authored nowhere (`sparkGolemOf`, "WHAT THE GAME WAITS BEYOND
+// IT").
+export const GOLEM_CAST_PAUSE = 0.093;
+
 // The per-class mechanic skills. Each is chosen from a pool and each fires on
 // an event rather than on a cooldown.
 // `repeats` says whether the SAME option may fill more than one slot. Nothing
@@ -3932,11 +3937,22 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const v = u.props?.foe?.skillRecupTime;
       return typeof v === 'number' ? v : recupOf(cdb.byId('unit').get(u.inherit?.[0]?.ref), seen);
     };
+    // WHAT THE GAME WAITS BEYOND IT, which no client function shows: the
+    // golem's next cast starts a little after the last one ends. MEASURED
+    // 2026-11-27 (Emsay, build 26954612, the probe's skill_end rows of
+    // Mage_SparkGolem_Bolt): 1,212 bolt-to-bolt intervals at one Feed the Core
+    // count read its cast time plus 0.093 s on average (0.088 / 0.086 / 0.081
+    // / 0.096 at 0-3 stacks, p10-p90 0.06-0.12), and 135 bolts after a Spark
+    // Beam its cast time plus 0.103 s after the beam's end - the same pause
+    // after either cast, of no length the data authors. The fight waits it
+    // after every cast (sim.mjs `golemStart`); the server's tick is the likely
+    // cause and is not read.
     const recovery = {
       authored: [
         ...[attack, ...casts].filter((c) => typeof skills.get(c.id)?.aiProps?.recoveryTime === 'number').map((c) => c.name),
         ...(recupOf(unitRow) != null ? [`the ${unitRow.texts?.name ?? unit}`] : []),
       ],
+      pause: GOLEM_CAST_PAUSE,
     };
     const golem = {
       from: root, unit, name: unitRow.texts?.name ?? unit, heldBack: rootInfo.heldBack,

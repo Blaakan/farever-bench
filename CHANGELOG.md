@@ -229,6 +229,16 @@ and judged by `bench update`.
   what put the window up and how often, beside the window's own lives and
   refreshes, and a press its replay refused as not ready counts as the use
   it was. `bench talents` says what each node does.
+- **The Mage's Spark Golem tree is priced** (build 26954612). The root's
+  golem fights beside the Mage for the whole fight, on its own timeline: a
+  Spark Beam whenever one is ready, a Spark Bolt otherwise. Feed the Core
+  shortens the bolt, Spark-charged Bolt charges it every 3 of your attacks,
+  Overload and Cadence Surge ride its casts, and its hits spend Magic Burn
+  Mark's mark for Spark Burn. Its hits are priced on your sheet as a
+  summon's. A capture names a golem hit by the statuses your hooks laid at
+  that instant. After each cast the golem waits 0.093 s before the next,
+  the pause Emsay's 2026-11-27 rows show after every bolt and beam; no
+  field authors it.
 - **An affix row from bench-probe v14 is read.** Build 26954612 names no
   enum constructor, so v13 wrote `?` for every affix row's target and
   source, and `bench verify` had no sheet to check. v14 writes the
@@ -299,6 +309,8 @@ and judged by `bench update`.
   its affix rows name no target. Its hits read 13 to 29% low on most lines
   of Emsai's and Emsay's windows, crits lower still. A v14 capture is what
   says which attributes the model's sheet lacks.
+- **The golem's Spark Bolt lands 12 to 43% more often in a replay than in
+  the game**, after its pause. The rule behind the rest was not found.
 - **Enraged stands less of a replayed fight than of the window's hits**:
   74 to 81% of the model's clock against 87 to 92% of the hits, with about
   as many applications. Every line it rides reads below the rows by that
