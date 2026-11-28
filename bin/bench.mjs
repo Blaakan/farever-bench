@@ -7377,6 +7377,11 @@ const commands = {
         + (divergence.notReady ? `, ${divergence.notReady} the model refused as not ready` : '')
         + (divergence.unknown ? `, ${divergence.unknown} outside the model's rotation` : '')
         + (divergence.pressedLate ? `, ${divergence.pressedLate} landed >1s late` : '')));
+      // Which skills they were, so each refusal can be traced to its row.
+      const bySkill = (by) => Object.entries(by ?? {}).sort((a, b) => b[1] - a[1])
+        .map(([id, n]) => `${engine.cdb.byId('skill').get(id)?.texts?.name ?? id} (${id}) x${n}`).join(', ');
+      if (divergence.notReady) console.log(f.dim(`  refused as not ready: ${bySkill(divergence.notReadyBy)}`));
+      if (divergence.unknown) console.log(f.dim(`  outside the model's rotation: ${bySkill(divergence.unknownBy)}`));
     }
     if (mixedNote) console.log(f.warn(mixedNote));
     if (window?.given) {

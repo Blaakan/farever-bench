@@ -15592,9 +15592,13 @@ if (on) await (async () => { try {
   // At 50% the spender's own cooldown is 4 s; inside the window a press 0.6 s
   // after the last is refused and one 1.1 s after goes off.
   {
-    const s = replaySchedule([{ t: 0, id: 'F' }, { t: 1, id: 'U' }, { t: 1.6, id: 'F' }, { t: 2.2, id: 'F' }, { t: 2.7, id: 'F' }], { fight: 4 });
+    const s = replaySchedule([{ t: 0, id: 'F' }, { t: 1, id: 'U' }, { t: 1.6, id: 'F' }, { t: 2.2, id: 'F' }, { t: 2.7, id: 'F' }, { t: 3, id: 'Z' }], { fight: 4 });
     simulate({ rotation: rotation(W), cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 4, cooldownMult: 0.5, resources: { CP: { max: 5, start: 0 } }, policy: s.policy });
     ok('Cooldown Reduction does not shorten the window\'s answer', s.tally.replayed === 4 && s.tally.notReady === 1, JSON.stringify(s.tally));
+    // ...and the tally says which skill each refusal fell on, so verify can
+    // name them (a press of a skill the fight holds no slot for is `unknown`).
+    ok('...and the tally names the skill each refusal fell on', s.tally.notReadyBy?.F === 1 && Object.keys(s.tally.notReadyBy).length === 1
+      && s.tally.unknown === 1 && s.tally.unknownBy?.Z === 1, JSON.stringify(s.tally));
   }
   // Ramp-up: the k-th press inside the window takes +10% x k in its bracket.
   const ramp = play({ ...W, rampUp: { target: 'F', rune: 'M1', status: 'S2', name: 'R', per: 0.1, cap: 100 } });

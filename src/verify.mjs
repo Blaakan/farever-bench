@@ -548,7 +548,11 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   // A press at or after the bell is not in the fight.
   let beyond = 0;
   while (seq.length && fight !== null && seq[seq.length - 1].t >= fight) { seq.length--; beyond++; }
-  const tally = { total: seq.length, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond, cut: { voided: 0, kept: 0 }, fights: 0 };
+  const tally = { total: seq.length, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond, cut: { voided: 0, kept: 0 }, fights: 0,
+    // ...and the same two counts by the skill pressed, so a refusal can be
+    // traced to the row it fell on: { id: count }.
+    notReadyBy: {}, unknownBy: {} };
+  const bump = (by, id) => { by[id] = (by[id] ?? 0) + 1; };
   let cursor = 0;
   // The presses refused as not ready since the fight last asked: each was a
   // use in game all the same, and what counts uses hears it (sim.mjs, a
@@ -560,8 +564,8 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
       // A via-granted active (the orb status rides its S1 cast) is pressed
       // under its PRESSER's id in the live log.
       const i = actives.findIndex((a) => a.prof.id === want || a.via === want);
-      if (i < 0) { cursor++; tally.unknown++; continue; }
-      if (!ready.includes(i)) { refused.push({ i, t: seq[cursor].t }); cursor++; tally.notReady++; continue; }
+      if (i < 0) { cursor++; tally.unknown++; bump(tally.unknownBy, want); continue; }
+      if (!ready.includes(i)) { refused.push({ i, t: seq[cursor].t }); cursor++; tally.notReady++; bump(tally.notReadyBy, want); continue; }
       cursor++;
       tally.replayed++;
       if (t - seq[cursor - 1].t > 1) tally.pressedLate++;
@@ -590,6 +594,7 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
     refused = [];
     tally.replayed = 0; tally.notReady = 0; tally.unknown = 0; tally.pressedLate = 0;
     tally.cut = { voided: 0, kept: 0 };
+    tally.notReadyBy = {}; tally.unknownBy = {};
     tally.fights++;
   };
   return { seq, fight, policy, tally };
