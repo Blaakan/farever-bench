@@ -1072,13 +1072,24 @@ if (on) await (async () => { try {
   // aptitude divisor and level 10 is where those two errors happened to
   // cancel. That is the shape of a circular fit, and it hid a 25% error on
   // every geared character for as long as it stood.
-  const INSTANCE_LEVEL = 25;
-  const INSTANCE_STARS = 3;
   ok('a level-25 Rare instance at 3 stars is effective level 29',
-    cat.effectiveLevel({ ...spear, iLevel: null },
-      { charLevel: 25, stars: INSTANCE_STARS, level: INSTANCE_LEVEL }) === 29);
+    cat.effectiveLevel({ ...spear, iLevel: null }, { charLevel: 25, stars: 3, level: 25 }) === 29);
 
-  const OBSERVED = {
+  // EACH BUILD'S OWN READING. The photographs below are of the September
+  // build, which halved a two-aptitude item's primaries. From build 26790459
+  // the data's GearStats_BiAptitudesScale (0.75) pays three quarters
+  // instead, and there the same rows are held to the game's own bakes of
+  // build 26954612 (generateItemAffixes, logged 2026-11-28): the spear at
+  // iLevel 90, the axe at 360, the belt at 1. The arsenal has no reading on
+  // that build; it is the main hand's through the ceil(v x 0.4) the
+  // photographs settled.
+  const bi = engine.ctx.consts.biAptitudesScale != null;
+  const INSTANCE_LEVEL = bi ? 8 : 25;
+  const INSTANCE_STARS = bi ? 0 : 3;
+  const OBSERVED = bi ? {
+    mainHand: { Vitality: 9, Dexterity: 7, Faith: 6, CritChanceRating: 18, ArmorPenetrationRating: 18 },
+    arsenal: { Vitality: 4, Dexterity: 3, Faith: 3, CritChanceRating: 8, ArmorPenetrationRating: 8 },
+  } : {
     mainHand: { Vitality: 36, Dexterity: 18, Faith: 15, CritChanceRating: 39, ArmorPenetrationRating: 39 },
     arsenal: { Vitality: 15, Dexterity: 8, Faith: 6, CritChanceRating: 16, ArmorPenetrationRating: 16 },
   };
@@ -1124,16 +1135,18 @@ if (on) await (async () => { try {
   {
     const axe = cat.itemById.get('Axe_Boomerang');
     const mods = { flat: new Map(), addRatio: new Map(), mulRatio: new Map() };
+    const AXE = bi ? { level: 35, stars: 0, Vitality: 58, Strength: 38, Dexterity: 45, rating: 51 }
+      : { level: 25, stars: 3, Vitality: 36, Strength: 15, Dexterity: 18, rating: 39 };
     cat.contribute(axe, 'Slot_Weapon1', {
-      aptitude: 'Fighter', charLevel: 25, stars: 3, level: 25,
+      aptitude: 'Fighter', charLevel: 25, stars: AXE.stars, level: AXE.level,
       rarity: 'Rare', armorReduction: cat.armorReductionFor('Fighter'),
     }, mods);
-    near('the Warrior receives the axe\'s Vitality line', mods.flat.get('Vitality') ?? 0, 36, 1e-9);
-    near('...its Strength line', mods.flat.get('Strength') ?? 0, 15, 1e-9);
-    near('...and the Assassin\'s Dexterity line too', mods.flat.get('Dexterity') ?? 0, 18, 1e-9);
+    near('the Warrior receives the axe\'s Vitality line', mods.flat.get('Vitality') ?? 0, AXE.Vitality, 1e-9);
+    near('...its Strength line', mods.flat.get('Strength') ?? 0, AXE.Strength, 1e-9);
+    near('...and the Assassin\'s Dexterity line too', mods.flat.get('Dexterity') ?? 0, AXE.Dexterity, 1e-9);
     near('...and both ratings, which are gearOnly and so skip the gear ratio',
-      mods.flat.get('CritChanceRating') ?? 0, 39, 1e-9);
-    near('...both of them', mods.flat.get('ArmorPenetrationRating') ?? 0, 39, 1e-9);
+      mods.flat.get('CritChanceRating') ?? 0, AXE.rating, 1e-9);
+    near('...both of them', mods.flat.get('ArmorPenetrationRating') ?? 0, AXE.rating, 1e-9);
   }
 
   // A DUAL-APTITUDE BELT, measured on the same character in four states
@@ -1144,15 +1157,19 @@ if (on) await (async () => { try {
   {
     const belt = cat.itemById.get('Waist_RDemon_FigCle');
     const mods = { flat: new Map(), addRatio: new Map(), mulRatio: new Map() };
+    // (On build 26954612 the bake was logged at iLevel 1, the row's own: the
+    // instance level handed in net of Rare's +10, as tools/bake-diff.mjs does.)
+    const BELT = bi ? { level: (1 - 10) / 10, Strength: 1, Faith: 1, Vitality: 1, Armor: 21 }
+      : { level: 25, Strength: 4, Faith: 4, Vitality: 8, Armor: 158 };
     cat.contribute({ ...belt, iLevel: null }, 'Slot_Waist', {
-      aptitude: 'Fighter', charLevel: 25, stars: 0, level: 25,
+      aptitude: 'Fighter', charLevel: 25, stars: 0, level: BELT.level,
       rarity: 'Rare', armorReduction: cat.armorReductionFor('Fighter'),
     }, mods);
-    near('a dual-aptitude belt pays the Fighter half', mods.flat.get('Strength') ?? 0, 4, 1e-9);
-    near('...and the Cleric half', mods.flat.get('Faith') ?? 0, 4, 1e-9);
-    near('...and the Vitality both of them carry, once', mods.flat.get('Vitality') ?? 0, 8, 1e-9);
+    near('a dual-aptitude belt pays the Fighter half', mods.flat.get('Strength') ?? 0, BELT.Strength, 1e-9);
+    near('...and the Cleric half', mods.flat.get('Faith') ?? 0, BELT.Faith, 1e-9);
+    near('...and the Vitality both of them carry, once', mods.flat.get('Vitality') ?? 0, BELT.Vitality, 1e-9);
     near('...with Armour off the ITEM\'s aptitude mean, not the wearer\'s',
-      mods.flat.get('Armor') ?? 0, 158, 1e-9);
+      mods.flat.get('Armor') ?? 0, BELT.Armor, 1e-9);
   }
 
   // The two aptitudes read the same faction differently, which is what produces
