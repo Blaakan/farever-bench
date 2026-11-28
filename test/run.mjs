@@ -63,7 +63,7 @@ import {
   makePolicy, derivedApl, repairApl, searchApl, vocabularyFor, condLabel, conjoin, contradictory,
 } from '../src/rotation.mjs';
 import { slugOf, normalize, translate, commandLine } from '../src/questlog.mjs';
-import { compare } from '../src/verify.mjs';
+import { compare, replaySchedule } from '../src/verify.mjs';
 import { parseExtra, archetype, snapshots, aggregate } from '../src/capture.mjs';
 import { fromSnapshot } from '../src/inventory.mjs';
 import { mkdtempSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync } from 'node:fs';
@@ -41151,27 +41151,28 @@ if (on) await (async () => { try {
 // `weaponPowerOf`), and the capture reader's name for a bouncing tornado's
 // passes. Each fight below is a hand-built rotation whose answer is
 // arithmetic; the premises hold the data and the bytecode to the shapes.
-const katanaLoadout = (eng, rank = 3, picks = ['Katana_Hasaki_Skill1', 'Katana_Hasaki_Skill2']) => {
+function katanaLoadout(eng, rank = 3, picks = ['Katana_Hasaki_Skill1', 'Katana_Hasaki_Skill2']) {
   const l = emptyLoadout(eng.cat, 'Warrior', 35);
   l.gear.Slot_Weapon1 = { item: 'GM_Winter', rarity: 'Rare', stars: 0, level: 35 };
   l.gear.Slot_Weapon2 = { item: 'Katana_Hasaki', rarity: 'Rare', stars: 0, level: 35 };
   eng.plan.pruneSelection(l);
   l.skills.Slot_Weapon2 = picks;
   return { l, rot: eng.plan.resolve(l, rank) };
-};
-const liveScriptOf = (r) => String(r?.script ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
-const katanaProf = (id, cooldown, occupancy, execOffset, type = 'WeaponSkill') => ({
-  id, name: id, cooldown, occupancy, execOffset, charges: 1, isCombo: false, type, effects: [],
-});
-const katanaCast = (damage) => (p) => ({ damage: damage[p.id] ?? 0, heal: 0, shield: 0, hits: damage[p.id] ? 1 : 0, hitsPhysical: damage[p.id] ? 1 : 0 });
-const katanaFight = async (rotation, damage, presses = null, fight = 60) => {
-  const { replaySchedule } = await import('../src/verify.mjs');
+}
+function liveScriptOf(r) { return String(r?.script ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' '); }
+function katanaProf(id, cooldown, occupancy, execOffset, type = 'WeaponSkill') {
+  return { id, name: id, cooldown, occupancy, execOffset, charges: 1, isCombo: false, type, effects: [] };
+}
+function katanaCast(damage) {
+  return (p) => ({ damage: damage[p.id] ?? 0, heal: 0, shield: 0, hits: damage[p.id] ? 1 : 0, hitsPhysical: damage[p.id] ? 1 : 0 });
+}
+function katanaFight(rotation, damage, presses = null, fight = 60) {
   const s = presses ? replaySchedule(presses.map(([t, id]) => ({ t, id })), { fight }) : null;
   return simulate({
     rotation: { filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, ...rotation },
     cast: katanaCast(damage), dotOutput: () => ({ damage: 0, heal: 0 }), fight: s ? s.fight : fight, ...(s ? { policy: s.policy } : {}),
   });
-};
+}
 
 group('a sub-skill a status hands to its parent\'s slot is a press of its own: Steel Storm in Steel Thrust\'s');
 if (on) await (async () => { try {
