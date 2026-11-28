@@ -4136,7 +4136,10 @@ const commands = {
     // ...and with them what the last acceptance deferred: where each of
     // those citations was estimated to be when it was let through.
     const deferredList = committed?.staleCitations ?? null;
-    const cites = code ? resolveCitations(code, roots, { known, deferred: deferredList }) : { resolved: {}, report: [], sites: [] };
+    // The --against install's bytecode too: a record made by another listing
+    // version's rules is re-derived from it where it holds the accepted body.
+    const oldLabel = args.flags.against ? `${basename(String(args.flags.against))} (--against)` : null;
+    const cites = code ? resolveCitations(code, roots, { known, deferred: deferredList, oldCode, oldLabel }) : { resolved: {}, report: [], sites: [] };
     // The ledger (model/worklog.json): the re-reads of changed formulas, and
     // what the last acceptance left owed. A changed body blocks --accept
     // until a re-read of the body it has now is on the record.
@@ -4293,7 +4296,6 @@ const commands = {
     // What each CHANGED body changed, against the accepted body where one is
     // on hand: the older install's bytecode, or the listings kept in .cache/.
     const acceptedBodies = loadAcceptedBodies(repoRoot, committed?.bootSha ?? null);
-    const oldLabel = args.flags.against ? `${basename(String(args.flags.against))} (--against)` : null;
     if (code) explainChanged(cites.report, code, { oldCode, oldLabel, accepted: acceptedBodies, known });
 
     // --fn <name>: one function's body, the accepted listing against this
@@ -4543,15 +4545,27 @@ const commands = {
       // a callee that gained or lost an optional parameter, said by name.)
       const calleesMoved = recompiled.filter((c) => c.callees?.length).length;
       const sameProgram = changed.filter((c) => c.bodyDiff?.same).length;
-      console.log(f.dim(`  bodies   ${rep.filter((c) => c.body === 'SAME' && !c.acceptedUnread).length} same as accepted, ${changed.length} CHANGED${sameProgram ? ` (${sameProgram} of them the same program compiled otherwise, by the accepted body on hand)` : ''}${recompiled.length ? `, ${recompiled.length} RECOMPILED (the same program, by the listing shape the fingerprint recorded${calleesMoved ? `; ${calleesMoved} of them calling a callee whose optional parameters moved` : ''})` : ''}, ${rep.filter((c) => c.body === 'STRIPPED').length} STRIPPED to a stub`
+      // Records made by another listing version's rules (bodyVerdict): how
+      // many were compared through the --against install's body, and how many
+      // read CHANGED by the record's own rules over enums this build leaves
+      // nameless.
+      const rederived = rep.filter((c) => c.rederived && c.body);
+      const byNames = changed.filter((c) => c.byNames).length;
+      console.log(f.dim(`  bodies   ${rep.filter((c) => c.body === 'SAME' && !c.acceptedUnread).length} same as accepted, ${changed.length} CHANGED${sameProgram ? ` (${sameProgram} of them the same program compiled otherwise, by the accepted body on hand)` : ''}`
+        + (byNames ? ` (${byNames} of them by records that name an enum by its name, over enums this build leaves nameless - maybe the names alone; ${oldLabel ? `${oldLabel} holds no body with the shape those records hold, and an install that holds the accepted bodies would compare them by structure` : '--against <an older install> that holds the accepted bodies compares them by structure'})` : '')
+        + `${recompiled.length ? `, ${recompiled.length} RECOMPILED (the same program, by the listing shape the fingerprint recorded${rederived.some((c) => c.body === 'RECOMPILED') ? ' or the one the accepted body --against holds has' : ''}${calleesMoved ? `; ${calleesMoved} of them calling a callee whose optional parameters moved` : ''})` : ''}, ${rep.filter((c) => c.body === 'STRIPPED').length} STRIPPED to a stub`
         + (takenSame ? `, ${takenSame} the same as the body an acceptance took in unread - nothing on the record compared it with what the sentence read (UNREAD below)` : '')
         + (unhashed ? `, ${unhashed} not comparable - the stored fingerprint predates body hashes, so MOVED says where a function is and nothing about what is in it; recorded on --accept` : '')
         + (!unrecorded.length ? ''
           : sameBoot ? `, ${unrecorded.length} cited since the last --accept and never recorded - --accept on this build records the body each sentence was read against`
             : `, ${unrecorded.length} never recorded - cited after the last --accept, and the table holds no body for them: nothing on the record says which body each sentence was read against (${unreadCites.length} citation${unreadCites.length === 1 ? '' : 's'} of ${neverRecorded.length} function${neverRecorded.length === 1 ? '' : 's'} UNREAD below, one line per function)`)));
+      if (rederived.length) {
+        const n = (b) => rederived.filter((c) => c.body === b).length;
+        console.log(f.dim(`  re-derived ${rederived.length} citation${rederived.length === 1 ? '' : 's'} whose records name an enum by its name (listing version 3 and before) compared by version ${LISTING_VERSION}'s rules through ${oldLabel}, whose body has the shape each record holds by its own: ${n('SAME')} same, ${n('RECOMPILED')} RECOMPILED, ${n('CHANGED')} CHANGED`));
+      }
       // Each by name: a verdict nobody can see is one nobody can check.
       for (const c of recompiled) {
-        const head = `  RECOMPILED ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.opsWas ?? '?'} -> ${c.ops} ops - its listing (listing version ${LISTING_VERSION}: reads named by the values that reach them) is the one the fingerprint recorded`;
+        const head = `  RECOMPILED ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.opsWas ?? '?'} -> ${c.ops} ops - its listing (listing version ${LISTING_VERSION}: reads named by the values that reach them) is the one ${c.rederived ? `${c.rederived}'s body has, the body with the shape the fingerprint recorded` : 'the fingerprint recorded'}`;
         // ...and the nulls its calls end in, which the listing leaves out:
         // a callee that gained or lost an optional parameter is said.
         if (c.callees?.length) console.log(f.warn(`${head}, but ${describeCallees(c.callees)} - the caller is the same program, and what the callee does with that parameter left null is the callee's to read; ${(c.at ?? c.in ?? []).slice(0, 2).join(', ')}`));
@@ -4575,7 +4589,7 @@ const commands = {
         const read = rereadOf(worklog.rereads, bodies.find((b) => b.qualified === c.qualified) ?? {});
         if (c.bodyDiff?.same) console.log(f.dim(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.opsWas ?? '?'} -> ${c.ops} ops${what}`));
         else if (read) console.log(f.dim(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.opsWas ?? '?'} -> ${c.ops} ops - re-read ${String(read.at).slice(0, 10)} (model/worklog.json)`));
-        else console.log(f.warn(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: the body is not the one the fingerprint recorded (${c.opsWas ?? '?'} -> ${c.ops} ops) - re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}${what}${c.bodyDiff && !c.bodyDiff.none ? ` (\`--fn ${c.qualified}\` prints it)` : ''}`));
+        else console.log(f.warn(`  CHANGED  ${c.name}@${c.cached}${c.now != null ? ` -> @${c.now}` : ''} ${c.qualified}: the body is not the one the fingerprint recorded (${c.opsWas ?? '?'} -> ${c.ops} ops)${c.byNames ? ` by the record's rules, which name an enum by its name, and ${c.byNames} enum${c.byNames === 1 ? '' : 's'} it holds ${c.byNames === 1 ? 'has' : 'have'} no name on this build` : ''} - re-read the formula at ${(c.at ?? c.in ?? []).slice(0, 4).join(', ')}${what}${c.bodyDiff && !c.bodyDiff.none ? ` (\`--fn ${c.qualified}\` prints it)` : ''}`));
       }
       // The re-reads: how many changed functions have one, and every one
       // recorded and not yet reviewed - before its acceptance and after it,

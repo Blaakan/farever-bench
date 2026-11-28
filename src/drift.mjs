@@ -931,22 +931,118 @@ export function throwOnly(code, findex) {
   return { ops: n, thrown: constantString(code, g.args[1]) };
 }
 
-// A type as it matters to a body: its name. A virtual is reduced to the word,
-// because its field list is the column list of a cdb sheet - one new constant
-// in a group and every function holding that group in a register would read
-// as rewritten.
-function typeNorm(code, tIdx, depth = 0) {
+// A type as it matters to a body, by the rules of one listing version
+// (LISTING_VERSION, which versions both shapes). A class, a struct and an
+// abstract are their names. A virtual is reduced to the word, because its
+// field list is the column list of a cdb sheet - one new constant in a group
+// and every function holding that group in a register would read as
+// rewritten.
+//
+// AN ENUM WITH NO NAME OF ITS OWN IS ITS STRUCTURE, from version 4: its
+// constructors in order, each with its parameter types named by these same
+// rules - `enum{String,i32}` is one constructor of two, `enum{|f64}` two,
+// the first carrying nothing - and never its name or its constructor's name.
+// Those are the enums a closure captures its values in. Every enum with no
+// global (written 0) is one: one constructor, the first argument of an
+// unnamed function, which an InstanceClosure binds it to - 1158 of 1561 on
+// build 25632706, 1255 of 1671 on 26790459 and 1262 of 1679 on 26954612,
+// each of them so used. Their name and their constructor's are string 0 of
+// the table: "String" up to 26790459, and "" on 26954612, whose table moved
+// "String" to 11. Up to version 3 they were that name, so every cited function
+// holding a closure's values read as rewritten across that patch - and on
+// every build before it, all of them read as one type, String, whatever they
+// held.
+//
+// An enum the source declares (it has a global) is still its name. Those
+// keep their names and their constructors' on 26954612 (413 of the 416 it
+// shares with 26790459 have the same constructor names; the other three
+// were changed), and by structure a body would move with every constructor
+// any enum it holds gains - the very ripple a virtual is reduced to a word
+// against. EReason went from 124 constructors to 126 between 25632706 and
+// 26790459, and by structure that moved the listings of eight cited
+// functions that hold one and had not moved otherwise; and the 417 declared
+// enums of 26954612 fall into 188 structures (68 of them three constructors
+// that carry nothing). One a build leaves nameless is written by its
+// structure, which no record of its name matches.
+//
+// A structure that holds itself names the type it is inside by how far out
+// that is (`^1` the type being written, `^2` the one around it): a type
+// index is a build's own numbering and never stands in a structure. That is
+// the guard against a recursive enum, and against any cycle - a walk that
+// comes back to a type it is inside stops there - and ENUM_DEPTH is the
+// guard against a nesting deeper than any build holds (`deep`). An enum's
+// text longer than ENUM_TEXT characters is written as its constructor count
+// and a hash of the text (`enum{12~486f7f38b21c}`), so a listing line stays
+// a line. What it costs: two closures that capture values of the same types
+// capture one type here, and in a body that is all the bytecode says of them.
+const ENUM_TEXT = 96;
+const ENUM_DEPTH = 48;
+// The last listing version that named an enum by its name.
+const ENUM_NAMES_UNTIL = 3;
+export function typeNorm(code, tIdx, version = LISTING_VERSION, nameless = null) {
+  if (version <= ENUM_NAMES_UNTIL) return typeByName(code, tIdx, 0, nameless);
+  const top = memo(code, 'typeTexts', () => new Map());
+  if (!top.has(tIdx)) top.set(tIdx, typeShape(code, tIdx, [], memo(code, 'typeShapes', () => new Map()))[0]);
+  return top.get(tIdx);
+}
+
+// Version 3's rule, kept to read the records it made: a type by its name.
+// `nameless` collects the enums it names whose name is "" on this build.
+function typeByName(code, tIdx, depth, nameless) {
   const t = code.types?.[tIdx];
   if (!t || depth > 6) return `t${tIdx}`;
   switch (t.kind) {
-    case 10: case 20: return `(${(t.args ?? []).map((a) => typeNorm(code, a, depth + 1)).join(',')})->${typeNorm(code, t.ret, depth + 1)}`;
-    case 11: case 21: case 17: case 18: return t.name;
-    case 14: return `ref<${typeNorm(code, t.type, depth + 1)}>`;
-    case 19: return `null<${typeNorm(code, t.type, depth + 1)}>`;
-    case 22: return `packed<${typeNorm(code, t.type, depth + 1)}>`;
+    case 10: case 20: return `(${(t.args ?? []).map((a) => typeByName(code, a, depth + 1, nameless)).join(',')})->${typeByName(code, t.ret, depth + 1, nameless)}`;
+    case 11: case 21: case 17: case 18:
+      if (t.kind === 18 && !t.name) nameless?.add(tIdx);
+      return t.name;
+    case 14: return `ref<${typeByName(code, t.type, depth + 1, nameless)}>`;
+    case 19: return `null<${typeByName(code, t.type, depth + 1, nameless)}>`;
+    case 22: return `packed<${typeByName(code, t.type, depth + 1, nameless)}>`;
     case 15: return 'virtual';
     default: return t.kindName ?? `kind${t.kind}`;
   }
+}
+
+// Version 4's rule. `open` is the walk's path, the types it is inside; the
+// result is [text, the outermost place on that path the text refers back
+// to]. A text that refers back to nothing outside it, nor to its own type,
+// reads the same wherever it is reached from, and is kept (`done`). A type
+// on a cycle is the walk's own, as is one that ran into ENUM_DEPTH: a cycle
+// written from another of its types unrolls another way, so a kept text of
+// it would make the text hang on which function happened to be read first,
+// and it is made afresh each time.
+function typeShape(code, tIdx, open, done) {
+  if (done.has(tIdx)) return [done.get(tIdx), Infinity];
+  const t = code.types?.[tIdx];
+  if (!t) return [`t${tIdx}`, Infinity];
+  const back = open.lastIndexOf(tIdx);
+  if (back >= 0) return [`^${open.length - back}`, back];
+  if (open.length >= ENUM_DEPTH) return ['deep', -1];
+  const at = open.length;
+  let reach = Infinity;
+  const sub = (i) => { const [s, r] = typeShape(code, i, open, done); if (r < reach) reach = r; return s; };
+  open.push(tIdx);
+  let s;
+  switch (t.kind) {
+    case 10: case 20: s = `(${(t.args ?? []).map(sub).join(',')})->${sub(t.ret)}`; break;
+    case 11: case 21: case 17: s = t.name; break;
+    case 14: s = `ref<${sub(t.type)}>`; break;
+    case 19: s = `null<${sub(t.type)}>`; break;
+    case 22: s = `packed<${sub(t.type)}>`; break;
+    case 15: s = 'virtual'; break;
+    case 18: {
+      if (t.global && t.name) { s = t.name; break; }
+      const cons = (t.constructs ?? []).map((c) => (c.params ?? []).map(sub).join(','));
+      const text = cons.join('|');
+      s = text.length <= ENUM_TEXT ? `enum{${text}}` : `enum{${cons.length}~${h(text)}}`;
+      break;
+    }
+    default: s = t.kindName ?? `kind${t.kind}`;
+  }
+  open.pop();
+  if (reach > at) done.set(tIdx, s);
+  return [s, reach];
 }
 
 // The object type behind a register type, through ref/null/packed wrappers.
@@ -1027,12 +1123,19 @@ export function stubCallees(code, findex) {
 // edit above it in the source file). Two builds give the same shape exactly
 // when the function was compiled from the same code - which is the question a
 // findex cannot answer: MOVED and identical, or MOVED and rewritten.
-export function bodyShape(code, findex) {
+//
+// `version` is the listing version whose rules name the types (typeNorm):
+// this one, or 3 to read a record made before enums were named by their
+// structure. A shape by version 3 carries `nameless`, the count of enums it
+// named that have no name on this build - there those rules read a name
+// another build wrote otherwise. No other version can be made here (null).
+export function bodyShape(code, findex, version = LISTING_VERSION) {
   const f = code?.byFindex?.get?.(findex);
-  if (!f || !code.types) return null;
-  const cache = memo(code, 'shapes', () => new Map());
+  if (!f || !code.types || !SHAPE_VERSIONS.has(version)) return null;
+  const cache = memo(code, `shapes@${version}`, () => new Map());
   if (cache.has(findex)) return cache.get(findex);
-  const T = (i) => typeNorm(code, i);
+  const nameless = version <= ENUM_NAMES_UNTIL ? new Set() : null;
+  const T = (i) => typeNorm(code, i, version, nameless);
   const fn = (i) => code.fnNames?.get?.(i) ?? 'fn';
   const G = (i) => {
     const s = constantString(code, i);
@@ -1084,6 +1187,7 @@ export function bodyShape(code, findex) {
     lines.push(`${o.op} ${s}`);
   }
   const out = { ops: f.ops.length, shape: h(lines.join('\n')) };
+  if (nameless?.size) out.nameless = nameless.size;
   cache.set(findex, out);
   return out;
 }
@@ -1117,6 +1221,13 @@ export function bodyShape(code, findex) {
 // LISTING_VERSION is recorded beside every listing shape and every kept
 // listing, and only listings of one version are ever compared. Version 2
 // named a read by the last store in op order and is compared with nothing.
+// Version 3 named an enum by its name, and version 4 by its structure
+// (typeNorm). From version 4 the number is recorded beside the version-1
+// shape too, which typeNorm names its types for as well: a record that names
+// no version, or 2 or 3, made its version-1 shape with enums by their names
+// (shapeVersionOf), and what is compared with it is brought to its rules
+// first (bodyVerdict). Whatever changes either shape from here on moves this
+// number.
 //
 // And two rewritings the toolchain of the preview build made everywhere,
 // folded: a cast tested as `check(T, x)` then JFalse/JTrue on that result,
@@ -1146,7 +1257,13 @@ const OPERANDS = {
   Assert: '', RefData: 'dr', RefOffset: 'drr', Nop: '', Prefetch: 'rii', Asm: 'iii', Catch: 'g',
 };
 const CAST_TEST = { JFalse: 'JNull', JTrue: 'JNotNull' };
-export const LISTING_VERSION = 3;
+export const LISTING_VERSION = 4;
+// The versions whose rules this file can still apply: a shape of any other
+// is compared with nothing.
+const SHAPE_VERSIONS = new Set([ENUM_NAMES_UNTIL, LISTING_VERSION]);
+// The rules a record's version-1 shape was made by, and its listing shape's.
+export const shapeVersionOf = (rec) => (Number.isInteger(rec?.listing) && rec.listing > ENUM_NAMES_UNTIL ? rec.listing : ENUM_NAMES_UNTIL);
+const listingVersionOf = (rec) => (Number.isInteger(rec?.listing) ? rec.listing : 2);
 const COND_JUMP = new Set(['JTrue', 'JFalse', 'JNull', 'JNotNull', 'JSLt', 'JSGte', 'JSGt', 'JSLte', 'JULt', 'JUGte', 'JNotLt', 'JNotGte', 'JEq', 'JNotEq']);
 
 // WHICH DEFINITIONS REACH EACH READ: forward reaching definitions over the op
@@ -1282,15 +1399,17 @@ function reachingDefs(ops, nregs, readsAt, defOf) {
   return uses;
 }
 
-export function bodyListing(code, findex) {
+// By this version's rules, or by version 3's (an enum by its name) to read a
+// record made by them; version 2's are not kept, and give null.
+export function bodyListing(code, findex, version = LISTING_VERSION) {
   const f = code?.byFindex?.get?.(findex);
-  if (!f || !code.types) return null;
-  const cache = memo(code, 'listings', () => new Map());
-  if (!cache.has(findex)) cache.set(findex, listingOf(code, f));
+  if (!f || !code.types || !SHAPE_VERSIONS.has(version)) return null;
+  const cache = memo(code, `listings@${version}`, () => new Map());
+  if (!cache.has(findex)) cache.set(findex, listingOf(code, f, version));
   return cache.get(findex);
 }
-function listingOf(code, f) {
-  const T = (i) => typeNorm(code, i);
+function listingOf(code, f, version) {
+  const T = (i) => typeNorm(code, i, version);
   const fname = (i) => code.fnNames?.get?.(i) ?? 'fn';
   const G = (i) => {
     const s = constantString(code, i);
@@ -1650,6 +1769,66 @@ function trailingMoves(was, now) {
   return out;
 }
 
+// A BODY AGAINST ITS RECORD, by the rules the record was made by. `now` is
+// the body's two shapes by this listing version ({ shape, shape2, trailing
+// }); the answer is { body: SAME | RECOMPILED | CHANGED, callees, rederived,
+// byNames }. A record of this version is compared as it stands: SAME by the
+// version-1 shape, RECOMPILED by the listing shape, CHANGED otherwise.
+//
+// A record of another version is never compared with a shape this version
+// made. The two name an enum otherwise (typeNorm), so a match would be a
+// verdict of neither's rules, and a mismatch says nothing. Version 3 read all
+// 1262 closures' captured values of build 26954612 as "", where the accepted
+// build read "String". The record and the body are brought to one set of
+// rules first, the accepted body's side the honest way round:
+//
+//   re-derived    the older install (--against) holds the function under its
+//                 recorded name with the very shape the record holds, by the
+//                 record's own rules - the test acceptedBodyOf holds it to.
+//                 That body is then the accepted one as far as those rules
+//                 can tell, and its shapes by this version stand in for the
+//                 record's (`rederived` names the install). Taken first: this
+//                 version tells apart what closures capture, which version 3
+//                 read as one type.
+//   its own rules  otherwise this body is made by the record's version and
+//                 compared with the record as it stands (a listing shape only
+//                 where the record holds one of that version). Where the body
+//                 holds enums this build names "" (`nameless`), those rules
+//                 read a name the accepted build may have written otherwise: a
+//                 SAME is still a SAME by them, and a CHANGED says it may be
+//                 the names alone (`byNames`, the count of such enums) - a
+//                 CHANGED all the same, which asks for a re-read, and never a
+//                 SAME the record's rules did not give.
+//
+// A record whose rules this file does not apply (a version-2 listing shape,
+// or a version newer than this one) has nothing to be held to: CHANGED, as an
+// unreadable record always read.
+function bodyVerdict(rec, now, { code = null, findex = null, qualified = null, oldCode = null, oldLabel = null } = {}) {
+  const judge = (was, is) => {
+    const body = was.shape === is.shape ? 'SAME' : was.shape2 && was.shape2 === is.shape2 ? 'RECOMPILED' : 'CHANGED';
+    return { body, ...(body === 'RECOMPILED' ? { callees: trailingMoves(was.trailing, is.trailing) } : {}) };
+  };
+  const v = shapeVersionOf(rec);
+  const listed = (r) => (r.shape2 && listingVersionOf(r) === v ? r.shape2 : null);
+  if (v === LISTING_VERSION) return judge({ ...rec, shape2: listed(rec) }, now);
+  const oi = acceptedOn(oldCode, qualified, rec);
+  if (oi != null) {
+    const b = bodyShape(oldCode, oi), l = bodyListing(oldCode, oi);
+    if (b && l) {
+      const was = { shape: b.shape, shape2: l.shape, trailing: [...new Set(l.trailing)].sort() };
+      return { ...judge(was, now), rederived: oldLabel ?? 'the older install' };
+    }
+  }
+  const b = code && findex != null ? bodyShape(code, findex, v) : null;
+  if (!b) return { body: 'CHANGED' };
+  const shape2 = listed(rec);
+  const l = shape2 ? bodyListing(code, findex, v) : null;
+  const is = { shape: b.shape, shape2: l?.shape ?? null, trailing: l ? [...new Set(l.trailing)].sort() : null };
+  const out = judge({ shape: rec.shape, shape2, trailing: rec.trailing }, is);
+  if (out.body === 'CHANGED' && b.nameless) out.byNames = b.nameless;
+  return out;
+}
+
 // One clause per callee whose optional parameters moved under a listing that
 // did not: more nulls last is a parameter gained, fewer one lost.
 export function describeCallees(callees) {
@@ -1688,7 +1867,10 @@ export function describeCallees(callees) {
 // the citation may be newer than the table and its body never recorded at all
 // (UNHASHED and `unrecorded` - unread on any other build: unreadCitations).
 // (No example with a findex here: this file is scanned too.)
-export function resolveCitations(code, roots, { known = null, deferred = null } = {}) {
+// `oldCode` (and `oldLabel`) is an older install's bytecode, `bench update
+// --against`: a record made by another listing version's rules is
+// re-derived from it where it holds the accepted body (bodyVerdict).
+export function resolveCitations(code, roots, { known = null, deferred = null, oldCode = null, oldLabel = null } = {}) {
   const sites = scanCitationSites(roots);
   const all = [];
   for (const [findex, name] of code.fnNames?.entries?.() ?? []) {
@@ -1817,16 +1999,19 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
     // the callee's to read. (Not CHANGED: between the September build and the
     // preview, 10 of the 19 such citations differed in a logging call's arity
     // alone.) A record that holds no trailing list says nothing of callees.
+    // Both by this listing version's rules; a record of another version is
+    // compared by its own (bodyVerdict).
     const listing = b1 ? bodyListing(code, findex) : null;
     const b = b1 ? { ...b1, shape2: listing?.shape ?? null, trailing: listing ? [...new Set(listing.trailing)].sort() : null } : null;
     const thrown = throwOnly(code, findex);
     if (b) {
       entry.ops = b.ops;
       if (rec?.shape) {
-        const listed = rec.shape2 && rec.listing === LISTING_VERSION;
-        entry.body = rec.shape === b.shape ? 'SAME' : listed && rec.shape2 === b.shape2 ? 'RECOMPILED' : 'CHANGED';
-        const callees = entry.body === 'RECOMPILED' ? trailingMoves(rec.trailing, b.trailing) : null;
-        if (callees?.length) entry.callees = callees;
+        const v = bodyVerdict(rec, b, { code, findex, qualified: entry.qualified, oldCode, oldLabel });
+        entry.body = v.body;
+        if (v.callees?.length) entry.callees = v.callees;
+        if (v.rederived) entry.rederived = v.rederived;
+        if (v.byNames) entry.byNames = v.byNames;
         if (entry.body !== 'SAME') entry.opsWas = rec.ops ?? null;
       } else {
         entry.body = 'UNHASHED';
@@ -1862,9 +2047,17 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
     }
     return b;
   };
+  // What --accept writes: both shapes by this version, and the version beside
+  // them - beside the version-1 shape too, which a record before version 4
+  // left unnumbered (shapeVersionOf).
   const record = (entry, pick, b) => {
     const out = { findex: pick.findex, qualified: pick.name };
-    if (b) { out.ops = b.ops; out.shape = b.shape; if (b.shape2) { out.shape2 = b.shape2; out.listing = LISTING_VERSION; out.trailing = b.trailing ?? []; } }
+    if (b) {
+      out.ops = b.ops; out.shape = b.shape;
+      if (b.shape2) out.shape2 = b.shape2;
+      out.listing = LISTING_VERSION;
+      if (b.shape2) out.trailing = b.trailing ?? [];
+    }
     // A stub keeps the annotation it was first accepted with; a new one says
     // what the stored record knew of the body, for buildFingerprint to date.
     const rec = entry.rec;
@@ -2001,14 +2194,20 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
       // for by everything the record holds, and when that leaves more than
       // one candidate nothing is resolved - the candidates are listed for a
       // person, and the number is never rewritten.
+      // (Looked for by the record's own rules, shapeVersionOf: a record by
+      // version 3 names a closure's captured values "String", so on build
+      // 26954612, which writes them "", it finds no closure that holds them,
+      // and a closure it does find is SAME by those rules. What is recorded
+      // for it is this build's, by this version.)
       const found = closureNow(code, rec, { at: n, near: predicted ?? n });
       if (found.hit === n) {
         entry.state = 'OK'; entry.ops = here.ops; entry.body = 'SAME';
         if (found.twins) entry.twins = found.twins;
-        resolved[key] = { findex: n, anon: true, ops: here.ops, shape: here.shape, ...closureIdentity(code, n) };
+        resolved[key] = { findex: n, anon: true, ops: here.ops, shape: here.shape, listing: LISTING_VERSION, ...closureIdentity(code, n) };
       } else if (found.hit != null) {
         Object.assign(entry, { state: 'MOVED', now: found.hit, body: 'SAME', ambiguous: false, via: found.via });
-        resolved[key] = { findex: found.hit, anon: true, ops: rec.ops, shape: rec.shape, ...closureIdentity(code, found.hit) };
+        const there = bodyShape(code, found.hit);
+        resolved[key] = { findex: found.hit, anon: true, ops: there.ops, shape: there.shape, listing: LISTING_VERSION, ...closureIdentity(code, found.hit) };
       } else if (found.candidates.length) {
         entry.closure = list.some((s) => !s.bare);
         entry.stale = true;
@@ -2059,7 +2258,7 @@ export function resolveCitations(code, roots, { known = null, deferred = null } 
         entry.predicted = predicted;
         entry.via = viaOf(anchor);
       }
-      if (here && entry.stale === false) resolved[key] = { findex: n, anon: true, ops: here.ops, shape: here.shape, ...closureIdentity(code, n) };
+      if (here && entry.stale === false) resolved[key] = { findex: n, anon: true, ops: here.ops, shape: here.shape, listing: LISTING_VERSION, ...closureIdentity(code, n) };
     }
     report.push(entry);
   }
@@ -2077,13 +2276,15 @@ function debugPlace(code, f) {
 }
 
 // Every unnamed function with the recorded body shape within the window of a
-// findex, nearest first.
+// findex, nearest first - each made by the rules the record was
+// (shapeVersionOf).
 function sameShapeNear(code, rec, predicted) {
   const out = [];
+  const v = shapeVersionOf(rec);
   for (const f of code.functions ?? []) {
     if (Math.abs(f.findex - predicted) > ANON_WINDOW || f.ops.length !== rec.ops) continue;
     if (code.fnNames?.has?.(f.findex)) continue;
-    if (bodyShape(code, f.findex)?.shape !== rec.shape) continue;
+    if (bodyShape(code, f.findex, v)?.shape !== rec.shape) continue;
     out.push(f.findex);
   }
   return out.sort((a, b) => Math.abs(a - predicted) - Math.abs(b - predicted) || a - b);
@@ -2120,8 +2321,9 @@ function closureOwner(code, findex) {
 
 // The closures of one owner that have one body shape, in findex order - the
 // order the compiler emitted them, which is the order they stand in the
-// source.
-function closureSiblings(code, owner, rec) {
+// source. By the rules the shape was made by (`version`, a record's own by
+// default): `nth` and `of` count twins by the rules that recorded them.
+function closureSiblings(code, owner, rec, version = shapeVersionOf(rec)) {
   const byOwner = memo(code, 'closuresByOwner', () => {
     const m = new Map();
     for (const f of code.functions ?? []) {
@@ -2132,7 +2334,7 @@ function closureSiblings(code, owner, rec) {
     return m;
   });
   return (byOwner.get(owner) ?? [])
-    .filter((i) => code.byFindex.get(i)?.ops.length === rec.ops && bodyShape(code, i)?.shape === rec.shape)
+    .filter((i) => code.byFindex.get(i)?.ops.length === rec.ops && bodyShape(code, i, version)?.shape === rec.shape)
     .sort((a, b) => a - b);
 }
 
@@ -2146,7 +2348,7 @@ function closureIdentity(code, findex) {
   const owner = code?.byFindex ? closureOwner(code, findex) : null;
   const b = owner ? bodyShape(code, findex) : null;
   if (!b) return {};
-  const sibs = closureSiblings(code, owner, b);
+  const sibs = closureSiblings(code, owner, b, LISTING_VERSION);
   const nth = sibs.indexOf(findex) + 1;
   // And where it stands in the game's source, from the debug info: when the
   // body is rewritten, this is what tells its successor among the owner's
@@ -8798,18 +9000,19 @@ export function recordedBody(known, qualified, key = null) {
 // and when the --against install holds a function of that name with another
 // shape, `other` is its listing - a body of ANOTHER build, which diffs in
 // whatever changed between that build and the accepted one, already absorbed.
+// The shapes are held to each other by the rules the record was made by
+// (acceptedOn); the listing handed back is this version's, made from that
+// install's own bytecode.
 export function acceptedBodyOf(qualified, { rec = null, oldCode = null, oldLabel = null, accepted = null } = {}) {
   const label = oldLabel ?? 'the older install';
-  const byName = oldCode?.fnNames ? memo(oldCode, 'byQualified', () => {
-    const m = new Map();
-    for (const [i, n] of oldCode.fnNames) if (!m.has(String(n))) m.set(String(n), i);
-    return m;
-  }) : null;
+  const byName = oldCode?.fnNames ? byQualifiedOf(oldCode) : null;
   const oi = byName?.get(qualified);
   const there = oi != null ? bodyListing(oldCode, oi)?.lines ?? null : null;
-  if (there && rec?.shape && bodyShape(oldCode, oi)?.shape === rec.shape) return { lines: there, from: label };
+  if (there && acceptedOn(oldCode, qualified, rec) === oi) return { lines: there, from: label };
   const keptVersion = accepted?.listing ?? 2;
   const kept = accepted?.bodies?.[qualified] ?? null;
+  // Kept lines are text: no rule can be applied to them again, so lines of
+  // another version are compared with nothing.
   if (kept && keptVersion === LISTING_VERSION) return { lines: kept, from: 'the accepted bodies kept in .cache/' };
   const why = [];
   if (byName) {
@@ -8817,12 +9020,35 @@ export function acceptedBodyOf(qualified, { rec = null, oldCode = null, oldLabel
       : rec?.shape ? `${label} holds no ${qualified} with the shape the fingerprint recorded`
         : `the fingerprint recorded no shape of ${qualified} to tell ${label}'s body for the accepted one`);
   }
-  if (kept) why.push(`the listing kept of it in .cache/ was written by listing version ${keptVersion}, which names a read by other rules, and is compared with nothing`);
+  if (kept) why.push(`the listing kept of it in .cache/ was written by listing version ${keptVersion}, which ${KEPT_RULES[keptVersion] ?? 'follows rules this version does not apply'}, and is compared with nothing`);
   else if (byName) why.push('no listing of it was kept here');
   return {
     none: why.length ? why.join(', and ') : 'no accepted body on hand - pass --against <an older install> whose bytecode holds it; from the next --accept on, the listings are kept in .cache/',
     ...(there ? { other: { lines: there, from: label } } : {}),
   };
+}
+
+// What the listings of an older version did otherwise, said where one kept
+// in .cache/ is compared with nothing.
+const KEPT_RULES = { 2: 'names a read by other rules', 3: 'names an enum by its name' };
+
+// An install's functions by qualified name, the first of each name.
+function byQualifiedOf(code) {
+  return memo(code, 'byQualified', () => {
+    const m = new Map();
+    for (const [i, n] of code.fnNames ?? []) if (!m.has(String(n))) m.set(String(n), i);
+    return m;
+  });
+}
+
+// Where an older install holds the accepted body of a function: its function
+// of that name, when that function's version-1 shape, made by the rules the
+// record was made by (shapeVersionOf), is the shape the record holds - or
+// null. A body so found is the accepted one as far as those rules can tell.
+export function acceptedOn(oldCode, qualified, rec) {
+  if (!oldCode?.fnNames || !qualified || !rec?.shape) return null;
+  const oi = byQualifiedOf(oldCode).get(qualified);
+  return oi != null && bodyShape(oldCode, oi, shapeVersionOf(rec))?.shape === rec.shape ? oi : null;
 }
 
 // WHICH FUNCTION `bench update --fn <want>` MEANS. <want> is a citation as it
