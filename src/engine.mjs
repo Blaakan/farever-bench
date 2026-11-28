@@ -263,6 +263,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // its cap (Flame Bomb) - see plan.magicCountersOf.
     const magicCounters = plan.magicCountersOf(runable,
       { rank, runes: new Set(rot.runes ?? []) });
+    // What a skill leaves lying for a later hit to throw, and every node that
+    // hangs on it (Shadow Blades) - see plan.objectBankOf.
+    const objectBank = plan.objectBankOf(runable,
+      { rank, runes: new Set(rot.runes ?? []), points: loadout.talents ?? {} });
     // Every cast in the build that puts crowd control on what it hits, with
     // each control's own duration. A grafted entry is asked as its host, and
     // a script-played step as the row whose script plays it.
@@ -510,6 +514,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       markProcs,
       detonations,
       magicCounters,
+      objectBank,
       rank,
       gates: (() => {
         const bleeding = rot.dots?.some((d) => (d.types ?? []).some((t) => /Bleed|Hemorage/i.test(t)))
@@ -2365,6 +2370,38 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         extraGaps.push({
           id: rot.sparkSurge?.status ?? 'SparkSurge', name: 'Spark Surge', source: 'assumption', kind: 'asked, not read', why: no,
         });
+      }
+    }
+    // THE OBJECT BANK (plan.objectBankOf: Shadow Blades) answers for every
+    // row it reads: what the fight prices leaves the unscored list, and what
+    // it reads and does not price says why there, once, in its own words.
+    if (objectBank) {
+      const mine = (u) => objectBank.ids.has(String(u.id).split('#')[0]);
+      tp.unmodelled = tp.unmodelled.filter((u) => !mine(u));
+      for (let i = extraGaps.length - 1; i >= 0; i--) if (mine(extraGaps[i])) extraGaps.splice(i, 1);
+      for (const n of objectBank.named) extraGaps.push({ id: n.id, name: n.name, source: 'script', kind: n.kind, why: n.why });
+      // A status a throw puts up that carries nothing this fight prices.
+      const PRICED = new Set(['CooldownReduction']);
+      for (const x of objectBank.onThrow) {
+        if (x.kind !== 'buff' || x.affixes.some((a) => PRICED.has(a.target.attribute))) continue;
+        extraGaps.push({
+          id: x.id, name: x.name, source: 'script', kind: 'foe is passive',
+          why: `a throw of ${x.min} or more puts ${x.statusName} up for ${x.duration}s - `
+            + `${x.affixes.map((a) => `${a.target.attribute} ${a.val > 0 ? '+' : ''}${a.ref === 'TAttribute_ARatio' ? `${+(a.val * 100).toFixed(2)}%` : a.val}`).join(', ')}: `
+            + 'worth nothing against a foe that never attacks, and moving faster is no part of this fight',
+        });
+      }
+      // ...and the free cast a counter hands out, when what it casts is not
+      // priced in this fight.
+      for (const c of objectBank.onCreate) {
+        const un = tp.unmodelled.find((u) => String(u.id).split('#')[0] === c.cast);
+        if (c.kind === 'cast' && un) {
+          extraGaps.push({
+            id: c.id, name: c.name, source: 'script', kind: 'no rate',
+            why: `it casts ${c.castName} for every ${c.cap} blades laid, and its line is ${c.castName}'s cast as this fight prices it - `
+              + `which leaves out ${un.name ?? un.id}: ${un.why}`,
+          });
+        }
       }
     }
     if (extraGaps.length) tp.unmodelled = [...tp.unmodelled, ...extraGaps];

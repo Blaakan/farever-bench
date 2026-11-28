@@ -3043,11 +3043,13 @@ const commands = {
             // A node's own gate, where it is not its tree's (that one is said above).
             const g = n.skill === t.root ? null : T.gateOf(n.skill);
             return ["  " + n.tier, n.branch, n.name,
-              v.readable ? f.bold(v.kind) : f.dim("nothing"),
+              v.readable ? f.bold(v.kind) : f.dim(v.bank?.named ? v.kind : "nothing"),
               (g && g.open !== true ? f.warn(`${g.open === false ? 'shut' : 'not judged'} on this build (${g.status ?? 'its release gate'}); `) : '')
               + (n.waitsOn ? f.dim(`only while ${n.waitsOn} is up; `) : '')
               + (wanted ? f.dim(`${wanted.join(' and ')} need${wanted.length > 1 ? '' : 's'} it; `) : '')
-              + (v.affixes.length ? f.affixSummary(v.affixes)
+              // (A node of an object bank says what the bank makes of it.)
+              + (v.bank?.named ? f.dim(v.bank.what) : v.bank ? "its script - played on the blades' own clock (bench sheet prices it)"
+                : v.affixes.length ? f.affixSummary(v.affixes)
                 : v.buffs.length ? v.buffs.map((x) => x.name + " x" + x.stacks).join(", ")
                   : v.effects.length ? v.effects.map((x) => x.kind).join(", ")
                     // A node read off its SCRIPT declares none of the three, and

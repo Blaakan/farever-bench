@@ -14852,6 +14852,281 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return hit;
   }
 
+  // --- AN OBJECT BANK: what a skill leaves lying, thrown by a later hit -----
+  //
+  // Shadow Blades (the Rogue's second tree, build 26790459 on) is the shape,
+  // read off its script and the client's own helpers:
+  //   * onUseSkill - raised at the press (GameObject.doUseSkill) - plays a
+  //     SkillObject step at the hero's feet while she is in combat, for a use
+  //     of any skill BaseSkill.isMovement@12090 calls one (the row's flag
+  //     IsMovement, flags & 16) or of the ids the guard names (the Finisher);
+  //     the step's duration is the object's life;
+  //   * its Spawn event caps the objects at vars.N: limitSkillObjects@39059
+  //     shifts the OLDEST off the skill's list while it holds more, so the
+  //     newest N lie;
+  //   * onSkillProc, once per use (tryConsumeCharge), on a use isFinalCombo
+  //     calls one (get_isFinalCombo@48151 is BaseSkill.isFinalAttack: the
+  //     chain's AttackCombo link), fires one Projectile step per object
+  //     lying and per stack of the status it counts beside them (the
+  //     orbiting ones), vars.time apart, and raises a hook of its own on
+  //     every row of the hero with the count (`doAllSkills`);
+  //   * a row of the hero that answers those hooks, or plays the object
+  //     step again by its global id, or guards a hook on the bank's own hits
+  //     (`skillId == Skill.<the bank>`), is one of the shapes below, each
+  //     read to the letter at its own points. What is read and not priced
+  //     says why on its own line (`named`).
+  // addStatus, addStacks and Status.refresh are server-only stubs on this
+  // client (GameObject.addStatus@12659, addStacks@12660, Status.refresh@12255
+  // each throw), so how a status already up takes another application is
+  // not read: the fight puts its life back and adds the stacks, to the
+  // row's cap, which is the rule measured on the 2026-10-13 dummy for the
+  // stacks the fight counts - and says so on the lines that hang on it.
+  const objectBankCache = new Map();
+  function objectBankOf(ownedIds, { rank = 1, runes = null, points = null } = {}) {
+    ownedIds = [...new Set(ownedIds)];
+    const key = `${rank}|${runes?.size ? [...runes].sort().join('+') : '-'}|${[...ownedIds].sort().join(',')}|${JSON.stringify(Object.entries(points ?? {}).filter(([id]) => ownedIds.includes(id)).sort())}`;
+    if (objectBankCache.has(key)) return objectBankCache.get(key);
+    const out = readObjectBank(ownedIds, { rank, runes, points });
+    objectBankCache.set(key, out);
+    if (objectBankCache.size > 2000) objectBankCache.delete(objectBankCache.keys().next().value);
+    return out;
+  }
+  const handedByCache = new Map();
+  function readObjectBank(ownedIds, { rank, runes, points }) {
+    const pts = (id) => (typeOf(id) === 'Talent' ? (points?.[id] ?? 1) : rank);
+    const varsAt = (id, at = pts(id)) => varsOf(id, at, runes);
+    const compact = (s) => liveScript(s ?? '').replace(/\s+/g, '');
+    const C = (id) => compact(skills.get(id)?.script);
+    const hookC = (id, hook) => hookBody(liveScript(skills.get(id)?.script ?? ''), hook).replace(/\s+/g, '');
+    // (A status named `::ref_name::` goes by the row its text points at.)
+    const nameOf = (id, depth = 0) => {
+      const t = skills.get(id)?.texts;
+      return t?.name === '::ref_name::' && t.refs?.ref && depth < 3 ? nameOf(t.refs.ref, depth + 1) : t?.name ?? id;
+    };
+    const stepTypes = cdb.enumValues('skill@steps', 'type');
+    const effKinds = cdb.enumValues('skill@steps@effects', 'effect');
+    const effFlags = cdb.enumValues('skill@steps@effects', 'flags');
+    const moveBit = cdb.enumValues('skill', 'flags').indexOf('IsMovement');
+    const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const inRank = (c, r) => !(c?.minRank != null && r < c.minRank) && !(c?.maxRank != null && r > c.maxRank)
+      && !(c?.equalRank != null && r !== c.equalRank);
+    const affixesAt = (id, r) => (skills.get(id)?.affixes ?? []).filter((a) => a.target?.attribute && inRank(a.conds, r));
+    const stepOf = (id, sid) => (skills.get(id)?.steps ?? []).find((s) => s.id === sid) ?? null;
+    const lifeOf = (id) => (Number(skills.get(id)?.duration) > 0 ? Number(skills.get(id).duration) : null);
+    const typesOf = (id) => (skills.get(id)?.props?.status?.types ?? []).map((x) => x.type);
+    for (const R of ownedIds) {
+      const c = C(R);
+      const use = /functiononUseSkill\((\w+)\)\{if\(owner\.isInCombat&&\(\1\.skill\.isMovement\(\)((?:\|\|\1\.skillId==Skill\.\w+)*)\)\)\{playStep\(Steps\.(\w+),null,owner\.position,owner\.position\);\}\}/.exec(c);
+      if (!use) continue;
+      const lay = stepOf(R, use[3]);
+      if (stepTypes[lay?.type] !== 'SkillObject') continue;
+      const v = varsAt(R);
+      const life = typeof lay.duration === 'number' ? lay.duration : v[lay.duration];
+      const spawn = /if\(event==SkillObjectEvent\.Spawn\)\{limitSkillObjects\(vars\.(\w+)\);skill\.owner\.doAllSkills\(s->s\.script\.(\w+)\(\w+\)\);\}/.exec(c);
+      const spend = /if\((\w+)\.isFinalCombo\)\{var(\w+)=skill\.getSkillObjects\(\);var(\w+)=0;var(\w+)=\2\.length(?:\+getStatusCount\(owner,Skill\.(\w+)\))?;while\(\3<\4\)\{wait\(\3\*vars\.(\w+),\(\)->\{(\w+)\(\);\}\);\3\+\+;\}owner\.doAllSkills\(s->\{s\.script\.(\w+)\(\4\);\}\);\}/.exec(c);
+      if (!spawn || !spend || !(life > 0) || !(v[spawn[1]] > 0)) continue;
+      const fire = new RegExp(`function${esc(spend[7])}\\(\\)\\{if\\(isServer\\)\\{var(\\w+)=skill\\.getSkillObjects\\(\\);var(\\w+)=\\1\\.shift\\(\\);if\\(\\2!=null\\)\\{playStep\\(Steps\\.(\\w+),owner\\.getTarget\\(\\),null,\\2\\.position\\);\\2\\.remove\\(\\);return;\\}(\\w+)\\(true\\);\\}\\}`).exec(c);
+      const shot = fire ? stepOf(R, fire[3]) : null;
+      if (stepTypes[shot?.type] !== 'Projectile' || !(shot.effects ?? []).some((e) => effKinds[e.effect] === 'Damage' && (e.scaling ?? []).length)) continue;
+      const O = spend[5] ?? null;
+      // The orbiting ones: fired by the same helper from the counted status's
+      // own objects, the newest first, and removed only when it is told to.
+      const orbitFn = fire[4];
+      const orbitOk = O && new RegExp(`function${esc(orbitFn)}\\((\\w+)=true\\)\\{var(\\w+)=getStatus\\(owner,Skill\\.${esc(O)}\\);var(\\w+)=\\2\\?\\.getSkillObjects\\(\\);if\\(\\3!=null\\)\\{var(\\w+)=\\3\\[\\3\\.length-1\\];if\\(\\4!=null\\)\\{playStep\\(Steps\\.${esc(fire[3])},owner\\.getTarget\\(\\),null,\\4\\.position\\);if\\(\\1\\)\\{\\4\\.remove\\(\\);\\}\\}\\}\\}`).test(c);
+      const phantomM = new RegExp(`if\\((\\w+)\\.isAttack\\)\\{var(\\w+)=getSkill\\(Skill\\.(\\w+)\\);if\\(\\2!=null&&checkProba\\(\\2\\.vars\\.(\\w+)\\)\\)\\{${esc(orbitFn)}\\(false\\);\\}\\}`).exec(c);
+      const pickupM = O ? new RegExp(`if\\(event==SkillObjectEvent\\.Pickup\\)\\{if\\(hasTalent\\(Skill\\.(\\w+)\\)&&!hasStatusMaxStacked\\(owner,Skill\\.${esc(O)}\\)\\)\\{addStatus\\(owner,Skill\\.${esc(O)}\\);\\w+\\.remove\\(\\);\\}\\}`).exec(c) : null;
+      const T = spend[8], CR = spawn[2], G = lay.props?.stepGlobal?.globalId ?? null;
+      const owned = new Set(ownedIds);
+      const bank = {
+        host: R, name: nameOf(R), rank: pts(R), layStep: lay.id, shotStep: fire[3], life, cap: v[spawn[1]],
+        laidBy: [...use[2].matchAll(/Skill\.(\w+)/g)].map((m) => m[1]).filter((id) => skills.has(id)),
+        movers: ownedIds.filter((id) => moveBit >= 0 && ((skills.get(id)?.flags ?? 0) >> moveBit) & 1),
+        spacing: v[spend[6]] ?? 0, thrownHook: T, createdHook: CR, layGlobal: G,
+        orbit: O && orbitOk ? { status: O, name: nameOf(O), cap: maxStacksOf(O), life: lifeOf(O) } : null,
+        phantom: phantomM && owned.has(phantomM[3]) && orbitOk
+          ? { id: phantomM[3], name: nameOf(phantomM[3]), chance: varsAt(phantomM[3])[phantomM[4]] ?? 0 } : null,
+        onThrow: [], onCreate: [], onHit: [], onCast: [], riders: [], named: [], ids: new Set([R]),
+      };
+      if (bank.phantom) bank.ids.add(bank.phantom.id);
+      bank.names = Object.fromEntries([...bank.movers, ...bank.laidBy].map((id) => [id, nameOf(id)]));
+      if (pickupM) {
+        bank.ids.add(pickupM[1]);
+        if (owned.has(pickupM[1])) {
+          bank.named.push({
+            id: pickupM[1], name: nameOf(pickupM[1]), kind: 'where you stand',
+            why: `${nameOf(pickupM[1])} lets a ${bank.name} blade be picked up by walking onto it (its pickup event, `
+              + `in ${bank.name}'s own script) for a stack of ${nameOf(O)}, to ${maxStacksOf(O)} - and where you walk is no `
+              + 'part of this fight, so it picks none up. The stacks other nodes hand out are counted; this one is not',
+          });
+        }
+      }
+      if (O) bank.ids.add(O);
+      for (const id of ownedIds) {
+        if (id === R) continue;
+        const c2 = C(id);
+        if (!c2) continue;
+        const v2 = varsAt(id);
+        const name = nameOf(id);
+        const p2 = pts(id);
+        let took = false;
+        const take = (list, x) => { list.push({ id, name, ...x }); bank.ids.add(id); took = true; };
+        // On a throw: a status at a count, a reset at a count, or stacks of a
+        // status by the count, which the next weapon skill spends.
+        if (T) {
+          const tb = hookC(id, T);
+          let m;
+          if ((m = /^if\((\w+)>=vars\.(\w+)\)\{addStatus\(owner,Skill\.(\w+)\);\}$/.exec(tb)) && skills.has(m[3])) {
+            take(bank.onThrow, { kind: 'buff', min: v2[m[2]], status: m[3], statusName: nameOf(m[3]),
+              affixes: affixesAt(m[3], p2), duration: lifeOf(m[3]), rank: p2 });
+            bank.ids.add(m[3]);
+          } else if ((m = /^if\((\w+)>=vars\.(\w+)\)\{resetCooldown\(Skill\.(\w+)\);\}$/.exec(tb)) && skills.has(m[3])) {
+            take(bank.onThrow, { kind: 'reset', min: v2[m[2]], target: m[3], targetName: nameOf(m[3]) });
+          } else if ((m = /^addStatus\(owner,Skill\.(\w+),(\w+)\);$/.exec(tb)) && skills.has(m[1])) {
+            const sb = compact(skills.get(m[1]).script);
+            const sp = /^functiononSkillProc\((\w+)\)\{if\(\1\.isWeaponSkill\)\{\1\.dmgMult\+=vars\.(\w+)\*stacks;stop\(\);\}\}$/.exec(sb);
+            const per = sp ? varsAt(m[1], p2)[sp[2]] : null;
+            if (per > 0) {
+              take(bank.onThrow, { kind: 'stage', status: m[1], statusName: nameOf(m[1]), per, life: lifeOf(m[1]),
+                cap: maxStacksOf(m[1], p2) });
+              bank.ids.add(m[1]);
+            }
+          }
+        }
+        // On each object laid: a counter that casts a skill at its cap.
+        if (CR) {
+          const m = /^addStatus\(owner,Skill\.(\w+)\);if\(hasStatusMaxStacked\(owner,Skill\.\1\)\)\{removeStatus\(owner,Skill\.\1\);startSkillAtPosition\(Skill\.(\w+),owner\.position,true\);\}$/.exec(hookC(id, CR));
+          if (m && skills.has(m[2]) && Number.isFinite(maxStacksOf(m[1]))) {
+            take(bank.onCreate, { kind: 'cast', status: m[1], cap: maxStacksOf(m[1]), cast: m[2], castName: nameOf(m[2]) });
+            bank.ids.add(m[1]);
+          }
+        }
+        // On each of the bank's own hits.
+        const hit = hookC(id, 'onInflictDamage');
+        const RR = esc(R);
+        if (hit) {
+          let m;
+          if ((m = new RegExp(`^if\\((\\w+)\\.skillId==Skill\\.${RR}\\)\\{setDynVal\\((\\d+),\\1\\.amount\\*vars\\.(\\w+)\\);playStep\\(Steps\\.(\\w+)\\);\\}$`).exec(hit))) {
+            const st = stepOf(id, m[4]);
+            const fx = st?.effects ?? [];
+            if (fx.length && fx.every((e) => effKinds[e.effect] === 'Heal' && e.dynVal === Number(m[2]) && !(e.scaling ?? []).length && !e.baseVal)
+              && v2[m[3]] > 0) take(bank.onHit, { kind: 'heal', share: v2[m[3]], step: m[4] });
+          } else if ((m = new RegExp(`^if\\((\\w+)\\.skillId==Skill\\.${RR}\\)\\{addStatus\\(\\1\\.target,Skill\\.(\\w+)\\);\\}$`).exec(hit))) {
+            const aff = affixesAt(m[2], p2);
+            if (aff.length && typesOf(m[2]).includes('Debuff')) {
+              take(bank.onHit, { kind: 'debuff', status: m[2], statusName: nameOf(m[2]), affixes: aff, duration: lifeOf(m[2]), types: typesOf(m[2]), rank: p2 });
+              bank.ids.add(m[2]);
+            }
+          } else if ((m = new RegExp(`^if\\((\\w+)\\.skillId==Skill\\.${RR}&&\\1\\.critical\\)\\{addStatus\\(\\1\\.target,Skill\\.(\\w+)\\);\\}$`).exec(hit))) {
+            const st = (skills.get(m[2])?.steps ?? []).find((s) => s.props?.loop?.tick > 0 && (s.effects ?? []).some((e) => effKinds[e.effect] === 'Damage'));
+            if (st && lifeOf(m[2])) {
+              take(bank.onHit, { kind: 'dot', status: m[2], statusName: nameOf(m[2]), duration: lifeOf(m[2]), rank: p2, crit: true });
+              bank.ids.add(m[2]);
+            }
+          } else if ((m = new RegExp(`^if\\((\\w+)\\.skillId==Skill\\.${RR}\\)\\{if\\(checkProba\\(vars\\.(\\w+)\\)\\)\\{addStatus\\(\\1\\.target,Skill\\.(\\w+)\\);\\}\\}$`).exec(hit))) {
+            const M = m[3];
+            const mk = /^functiononReceiveDamage\((\w+)\)\{if\(\1\.source==status\.getInstigator\(\)&&\1\.skillId==Skill\.(\w+)\)\{playStep\(Steps\.(\w+),\1\.target\);\}if\(\1\.skillId==kind&&\1\.stepId==Steps\.\3\)\{setDynVal\((\d+),\1\.amount\*vars\.(\w+)\);playStep\(Steps\.(\w+),\1\.source\);stop\(\);\}\}$/.exec(compact(skills.get(M)?.script));
+            const dmgStep = mk ? stepOf(M, mk[3]) : null;
+            const healStep = mk ? stepOf(M, mk[6]) : null;
+            const scales = (dmgStep?.effects ?? []).every((e) => effFlags.filter((_, i) => ((e.flags ?? 0) >> i) & 1).includes('ScaleWithStacks'));
+            if (mk && dmgStep && scales && skills.has(mk[2]) && Number.isFinite(maxStacksOf(M))) {
+              const healFx = (healStep?.effects ?? []).filter((e) => effKinds[e.effect] === 'Heal' && e.dynVal === Number(mk[4]));
+              take(bank.onHit, {
+                kind: 'mark', status: M, statusName: nameOf(M), chance: v2[m[2]] ?? 0, cap: maxStacksOf(M), life: lifeOf(M),
+                spender: mk[2], spenderName: nameOf(mk[2]), step: mk[3], heal: healFx.length ? varsAt(M, p2)[mk[5]] ?? 0 : 0,
+                healStep: mk[6], healScaling: healFx.flatMap((e) => e.scaling ?? []), rank: p2,
+              });
+              bank.ids.add(M);
+            }
+          } else if ((m = new RegExp(`^if\\((\\w+)\\.skillId==Skill\\.${RR}&&\\1\\.ctx\\.projectile!=null\\)\\{addStatus\\(\\1\\.target,Skill\\.(\\w+)\\);if\\(getStatusCount\\(\\1\\.target,Skill\\.\\2\\)>=vars\\.(\\w+)\\)\\{consumeStatus\\(\\1\\.target,Skill\\.\\2,vars\\.\\3\\);playStep\\(Steps\\.(\\w+),null,\\1\\.target\\.position\\);\\}\\}$`).exec(hit))) {
+            const st = stepOf(id, m[4]);
+            if (stepTypes[st?.type] === 'Area' && (st.effects ?? []).some((e) => effKinds[e.effect] === 'Damage') && v2[m[3]] > 0) {
+              take(bank.onHit, { kind: 'counter', status: m[2], statusName: nameOf(m[2]), need: v2[m[3]], cap: maxStacksOf(m[2]),
+                life: lifeOf(m[2]), step: m[4], rank: p2 });
+              bank.ids.add(m[2]);
+            }
+          } else if (new RegExp(`^if\\((\\w+)\\.ctx\\.projectile!=null&&\\1\\.skillId==Skill\\.${RR}\\)\\{\\1\\.ctx\\.projectile\\.skillContext\\.scriptData=\\{critical:\\1\\.critical\\};\\}$`).test(hit) && G) {
+            const end = hookC(id, 'onAnyProjectileEnd');
+            const em = new RegExp(`^if\\((\\w+)\\?\\.baseSkill\\?\\.kind!=Skill\\.${RR}\\)\\{return;\\}if\\(\\1\\?\\.skillContext\\?\\.scriptData\\?\\.critical&&checkProba\\(vars\\.(\\w+)\\)\\)\\{var(\\w+)=getRandomGroundPos\\([^;]*\\);playGlobalStep\\(StepGlobal\\.${esc(G)},null,\\3,\\1\\.position\\);\\}$`).exec(end);
+            if (em && v2[em[2]] > 0) take(bank.onHit, { kind: 'relay', chance: v2[em[2]] });
+          }
+        }
+        // On a named cast: objects laid at once and orbiting stacks, and one
+        // stack a clock while that cast's status stands.
+        if (O && G) {
+          const sp = hookC(id, 'onSkillProc');
+          const m = new RegExp(`^if\\((\\w+)\\.skillId==Skill\\.(\\w+)\\)\\{(\\w+)=0;for\\(\\w+in0\\.\\.\\.Math\\.round\\(vars\\.(\\w+)\\)\\)\\{var(\\w+)=getRandomGroundPos\\([^;]*\\);playGlobalStep\\(StepGlobal\\.${esc(G)},null,\\5,owner\\.getCenter\\(\\)\\);\\}addStatus\\(owner,Skill\\.${esc(O)},vars\\.(\\w+)\\);\\}$`).exec(sp);
+          if (m && skills.has(m[2])) {
+            const up = new RegExp(`^if\\(hasStatus\\(owner,Skill\\.(\\w+)\\)\\)\\{${esc(m[3])}\\+=dt;if\\(${esc(m[3])}>vars\\.(\\w+)\\)\\{${esc(m[3])}-=vars\\.\\2;addStatus\\(owner,Skill\\.${esc(O)}\\);\\}\\}$`).exec(hookC(id, 'onUpdate'));
+            const stStep = up ? (skills.get(m[2])?.steps ?? []).find((s) => s.props?.status?.ref === up[1]) : null;
+            take(bank.onCast, {
+              kind: 'urge', cast: m[2], castName: nameOf(m[2]), blades: Math.round(v2[m[4]] ?? 0), charges: v2[m[6]] ?? 0,
+              ...(up && stStep && lifeOf(up[1]) ? { whileStatus: up[1], whileName: nameOf(up[1]), every: v2[up[2]], delay: stStep.delay ?? 0, statusLife: lifeOf(up[1]) } : {}),
+            });
+          }
+          const ev = hookC(id, 'onInflictDamageEval');
+          const rm = new RegExp(`^if\\((\\w+)\\.isAttack\\|\\|\\1\\.isFinalCombo\\)\\{\\1\\.dmgMult\\+=vars\\.(\\w+)\\*getStatusCount\\(owner,Skill\\.${esc(O)}\\);\\}$`).exec(ev);
+          if (rm && v2[rm[2]] > 0) take(bank.riders, { kind: 'per-orbit', per: v2[rm[2]] });
+        }
+        if (took) continue;
+        // READ, AND NOT PRICED - each in its own words.
+        const mentions = new RegExp(`Skill\\.(?:${esc(R)}${O ? `|${esc(O)}` : ''})\\b|\\b(?:${[T, CR].filter(Boolean).map(esc).join('|') || '$^'})\\(`).test(c2);
+        if (!mentions) continue;
+        bank.ids.add(id);
+        let why = null;
+        const ks = /^if\((\w+)\.skillId==Skill\.(\w+)\)/.exec(hookC(id, 'onSkillProc'));
+        const kg = /playGlobalStep\(StepGlobal\.(\w+),null,\w+\.position,null,\((\w+)\)->\{\2\.dmgMult=vars\.(\w+);\}\)/.exec(c2);
+        if (kg && ks && skills.has(ks[2])) {
+          why = `when you cast ${nameOf(ks[2])}, each ${bank.name} blade lying and each ${O ? nameOf(O) : 'orbiting one'} casts ${nameOf(ks[2])}'s `
+            + `area again at its own position, at ${+(100 * (v2[kg[3]] ?? 0)).toFixed(2)}% of its damage (the context the script hands the `
+            + `step it plays, \`dmgMult = vars.${kg[3]}\`). Whether your target stands inside one of them is where the blades lie - `
+            + 'at the spot each movement press or Finisher left - and this fight places none of them on the ground';
+        } else if (/proj\.config\.additionalBounces\+=checkProba\(vars\.(\w+)\)\?1:0/.test(c2)) {
+          const bv = /checkProba\(vars\.(\w+)\)/.exec(c2)[1];
+          why = `each ${bank.name} blade thrown bounces once more ${+(100 * (v2[bv] ?? 0)).toFixed(2)}% of the time - to ANOTHER enemy near the one it hit, `
+            + 'and this fight prices one target, so there is none for it to reach';
+        } else if (/onInflictDamage/.test(c2) && /ignoreMainTarget/.test(JSON.stringify(skills.get(id)?.steps ?? []))) {
+          why = `each ${bank.name} blade's hit plays an area worth a share of that hit's damage that leaves out the enemy the blade was `
+            + 'thrown at - so against the one target this fight prices it lands nothing';
+        } else if (/functiononAnyProjectileCreated/.test(c2) && (skills.get(id)?.steps ?? []).some((s) => s.props?.area?.follow != null)) {
+          const fx = (skills.get(id).steps ?? []).flatMap((s) => s.effects ?? []).find((e) => e.status);
+          why = `each ${bank.name} blade thrown carries an area that hands ${fx ? nameOf(fx.status) : 'a status'} to you or an ally it `
+            + 'passes through on its way to the target - whether it passes through anyone is where you stand between the blade and the '
+            + 'target, which this fight does not place';
+        } else {
+          why = `its script names ${bank.name}'s blades in a shape this reader does not take, so it is in no number`;
+        }
+        bank.named.push({ id, name, kind: /in a shape this reader/.test(why) ? 'script' : 'where you stand', why });
+      }
+      // A node whose script keys on a status only a blade-borne area hands
+      // out (the shield a passing blade gives: a row whose script names the
+      // bank and whose step carries the status) waits on where you stand too,
+      // whether or not the build holds the row that hands it out.
+      let handedBy = handedByCache.get(R);
+      if (!handedBy) {
+        handedBy = new Map();
+        for (const r of cdb.lines('skill')) {
+          if (!new RegExp(`Skill\\.${esc(R)}\\b`).test(r.script ?? '')) continue;
+          for (const st of r.steps ?? []) for (const e of st.effects ?? []) if (e.status && !handedBy.has(e.status)) handedBy.set(e.status, r.id);
+        }
+        handedByCache.set(R, handedBy);
+      }
+      for (const id of ownedIds) {
+        if (bank.ids.has(id) || !C(id)) continue;
+        const keys = [...C(id).matchAll(/\.kind==Skill\.(\w+)/g)].map((m) => m[1]).filter((s) => handedBy.has(s));
+        if (!keys.length) continue;
+        bank.ids.add(id);
+        const via = handedBy.get(keys[0]);
+        bank.named.push({
+          id, name: nameOf(id), kind: 'where you stand',
+          why: `it acts when you take or lose ${nameOf(keys[0])}, which only ${nameOf(via)} hands out - `
+            + (owned.has(via) ? 'and that is where you stand (its own line)' : 'which this build does not hold, and which is where you stand when it does'),
+        });
+      }
+      return bank;
+    }
+    return null;
+  }
+
   /** Both halves of every stack-counter pair in the sheet, for the coverage report. */
   const stackIdCache = new Map();
   function stackProcIds(rank = 1, runes = null) {
@@ -15105,6 +15380,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     weaponSlotsAt, arsenalSlotsAt, typeOf, isBaseAttack, baseChain, resourceGainsOf, talentModifiers, maxStacksOf,
     doseGateOf, hitHooksOf, scriptedRiders, stepIsDead, cooldownGiftsOf, pressCooldownsOf, pressCooldownMissesOf, conduitCooldownOf,
     empowermentsOf, empowermentIds, empowermentLabel, scriptGapsOf, stackProcsOf, markProcsOf, detonationsOf, magicCountersOf,
+    objectBankOf,
     slotOpeners, cooldownWindowOf, comboPointGainsOf,
     ccStepOf, triggerRule,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),

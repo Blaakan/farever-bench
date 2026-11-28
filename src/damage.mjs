@@ -4774,6 +4774,32 @@ export function buildCombat(cdb, ctx, assume = {}) {
         };
         return { ...mc, prof, out: castOutput(prof, sheet, target, opts, NO_DEBUFF, live?.mods ?? NO_MODS) };
       }).filter((mc) => mc.prof),
+      // ...and an object bank (skills.mjs objectBankOf: Shadow Blades): each
+      // step it plays is its row's own scripted step, priced as a hit of that
+      // row - the fight prices it again at the state it lands in. A heal
+      // share takes the sheet's HealGivenMultiplier on the amount it shares.
+      objectBank: (() => {
+        const b = opts.objectBank;
+        if (!b) return null;
+        const bare = (sp, effects) => ({ ...sp, effects, occupancy: 0, cooldown: 0, charges: 1, costs: [], isFiller: false, isCombo: false, scripted: [] });
+        const stepProf = (id, stepId, rank = 1) => {
+          const sp = profile(id, rank);
+          const step = (sp?.scripted ?? []).find((x) => x.stepId === stepId);
+          return sp && step?.effects?.length ? bare(sp, step.effects) : null;
+        };
+        const shot = stepProf(b.host, b.shotStep, b.rank ?? 1);
+        if (!shot) return null;
+        return {
+          ...b, shot,
+          healGiven: ((live?.averagedSheet ?? sheet).get('HealGivenMultiplier') ?? 100) / 100,
+          onHit: b.onHit.map((h) => {
+            if (h.kind === 'mark' || h.kind === 'counter') return { ...h, prof: stepProf(h.kind === 'mark' ? h.status : h.id, h.step, h.rank ?? 1) };
+            if (h.kind === 'dot') { const sp = profile(h.status, h.rank ?? 1); return { ...h, prof: sp ? bare(sp, sp.effects) : null }; }
+            return h;
+          }),
+          onCreate: b.onCreate.map((c) => (c.kind === 'cast' ? { ...c, prof: profile(c.cast, opts.rank ?? 1) } : c)),
+        };
+      })(),
       comboWindow: cdb.byId('constant').get('ComboWindow')?.v?.float ?? 0.6,
       swingVariance: cdb.byId('constant').get('WeaponAttack_RandomRange')?.v?.float ?? 0.1,
       poolHealShare: (bleedMods.healShare ?? 0) * healGiven,

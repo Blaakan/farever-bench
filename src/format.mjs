@@ -464,6 +464,10 @@ export function skillsBlock(engine, loadout, ev, { pinnedSkills = new Set(), ver
       ['not pressed', 'slotted, and left unpressed: the fight was played with it and without it - the numbers are under each'],
       ['crowd control', 'a stun, root or slow - worth nothing while the simulated foe does not act'],
       ['foe is passive', 'it fires on a block or on being hit, and the simulated foe never attacks'],
+      // Read, and hung on where things stand on the ground - a blade lying,
+      // you between it and the target, another enemy beside yours - which
+      // this fight does not place.
+      ['where you stand', 'read, and it lands where you, your blades or other enemies stand on the ground, which this fight does not place'],
       // ...and the half-and-half case, which used to be filed under the line
       // above and was therefore only half true of it.
       ['half of it fires', 'it hooks damage you DEAL as well as damage you take - so "the foe is '
@@ -483,7 +487,7 @@ export function skillsBlock(engine, loadout, ev, { pinnedSkills = new Set(), ver
     // The kinds whose per-row reason is printed under the row - see the note
     // where it is used.
     const WHY_SHOWN = new Set(['off at this target health', 'half of it fires',
-      'off against this target', 'off at this target count', 'off in this build', 'not pressed']);
+      'off against this target', 'off at this target count', 'off in this build', 'not pressed', 'where you stand']);
     const byKind = new Map();
     for (const u of un) {
       const k = u.kind ?? 'script';

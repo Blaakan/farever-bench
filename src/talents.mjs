@@ -526,6 +526,63 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     const kept = combat.profile(row.id, 1)?.swingPlay?.keptBy;
     if (kept) keeps.set(kept, row.texts?.name ?? row.id);
   }
+  // What a node of an OBJECT BANK is in it, read over the node's own tree
+  // with the node at `rank` (plan.objectBankOf; the fight reads the build's).
+  const nodeTree = new Map();
+  for (const u of cdb.lines('unit')) {
+    for (const tr of u.talentTrees ?? []) {
+      const ids = (tr.talents ?? []).map((x) => x?.skill).filter(Boolean);
+      for (const id of ids) if (!nodeTree.has(id)) nodeTree.set(id, ids);
+    }
+  }
+  const bankParts = new Map();
+  function bankPartOf(skillId, rank = 1) {
+    const key = skillId + '@' + rank;
+    if (bankParts.has(key)) return bankParts.get(key);
+    const ids = nodeTree.get(skillId);
+    const b = ids ? plan.objectBankOf(ids, { points: { [skillId]: rank } }) : null;
+    let part = null;
+    if (b?.ids.has(skillId)) {
+      const pct = (x) => `${+(x * 100).toFixed(2)}%`;
+      const fx = (id, stepId) => {
+        const st = (skills.get(id)?.steps ?? []).find((x) => x.id === stepId);
+        return (st?.effects ?? []).flatMap((e) => (e.scaling ?? []).map((sc) => `${sc.ratio} x ${sc.atb}`)).join(' + ') || 'a flat amount';
+      };
+      const aff = (list) => list.map((a) => `${a.target.attribute} ${a.val > 0 ? '+' : ''}${a.ref === 'TAttribute_ARatio' ? pct(a.val) : a.val}`).join(', ');
+      const named = b.named.find((n) => n.id === skillId);
+      const find = (list) => list.find((x) => x.id === skillId);
+      let label = null;
+      if (named) part = { named: true, label: `named - ${named.kind}`, what: named.why };
+      else if (skillId === b.host) label = `a blade per movement press and ${b.laidBy.map((id) => skills.get(id)?.texts?.name ?? id).join(', ')}, `
+        + `${b.cap} at most for ${b.life}s, thrown by the chain's finisher (${fx(b.host, b.shotStep)} each)`;
+      else if (b.phantom?.id === skillId) label = `${pct(b.phantom.chance)} of attacks throw an orbiting ${b.orbit?.name ?? 'blade'}, which stays`;
+      else {
+        const x = find(b.onThrow) ?? find(b.onHit) ?? find(b.onCreate) ?? find(b.onCast) ?? find(b.riders);
+        label = !x ? null
+          : x.kind === 'buff' ? `${aff(x.affixes)} for ${x.duration}s on a throw of ${x.min} blades`
+            : x.kind === 'reset' ? `resets ${x.targetName} on a throw of ${x.min} blades`
+              : x.kind === 'stage' ? `+${pct(x.per)} on the next weapon skill per blade thrown`
+                : x.kind === 'heal' ? `${pct(x.share)} of the blades' damage healed back`
+                  : x.kind === 'debuff' ? `${aff(x.affixes)} on the target for ${x.duration}s after a blade's hit`
+                    : x.kind === 'dot' ? `a ${(skills.get(x.status)?.props?.status?.types ?? [])[0]?.type?.toLowerCase() ?? 'dot'} on a blade's critical hit (${(skills.get(x.status)?.steps ?? []).flatMap((st) => st.effects ?? []).flatMap((e) => e.scaling ?? []).filter((sc) => !sc.conds || ((sc.conds.minRank ?? 0) <= rank && rank <= (sc.conds.maxRank ?? Infinity))).map((sc) => `${sc.ratio} x ${sc.atb}`).join(' + ')} over ${x.duration}s)`
+                      : x.kind === 'mark' ? `${pct(x.chance)} of blade hits mark the target (to ${x.cap}), the ${x.spenderName} spends them for ${fx(x.status, x.step)} a mark, ${pct(x.heal)} healed`
+                        : x.kind === 'counter' ? `an area every ${x.need} blade hits (${fx(x.id, x.step)})`
+                          : x.kind === 'relay' ? `${pct(x.chance)} of critical blades laid again`
+                            : x.kind === 'cast' ? `a ${x.castName} every ${x.cap} blades laid`
+                              : x.kind === 'urge' ? `${x.castName} lays ${x.blades} blades and ${x.charges} ${b.orbit?.name ?? 'orbiting'} stacks${x.every ? `, +1 every ${x.every}s while it stands` : ''}`
+                                : x.kind === 'per-orbit' ? `+${pct(x.per)} on attacks per ${b.orbit?.name ?? 'orbiting'} stack` : null;
+      }
+      // A status a throw puts up that carries nothing the fight prices
+      // (dodge, move speed) is read, and worth no point here.
+      const idle = find(b.onThrow);
+      if (!part && label && idle?.kind === 'buff' && !idle.affixes.some((a) => a.target.attribute === 'CooldownReduction')) {
+        part = { named: true, label: 'named - foe is passive', what: `${label}: worth nothing against a foe that never attacks` };
+      }
+      if (!part && label) part = { named: false, label, what: label };
+    }
+    bankParts.set(key, part);
+    return part;
+  }
   function readableValue(skillId, rank = 1, { have = null } = {}) {
     const key = skillId + '@' + rank + (have?.size ? '%' + [...have].sort().join('+') : '');
     let v = valueCache.get(key);
@@ -794,6 +851,15 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       hasScript: !!s?.script,
       desc: s?.texts?.desc ?? '',
     };
+    // A node of an OBJECT BANK (plan.objectBankOf: Shadow Blades) reads as
+    // what the fight plays for it there - or, read and hung on where things
+    // stand on the ground, as named and worth no point here (`bank.named`).
+    const part = bankPartOf(skillId, rank);
+    if (part) {
+      v.bank = part;
+      if (part.named) Object.assign(v, { readable: false, liveEffects: [], kind: part.label });
+      else Object.assign(v, { readable: true, kind: part.label });
+    }
     valueCache.set(key, v);
     // The key carries the allocation set, so a long talent search mints
     // entries without bound; evicting the oldest only costs a re-read.
