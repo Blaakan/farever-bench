@@ -3225,6 +3225,370 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return loadout;
   }
 
+  // --- a companion summoned for good: the Spark Golem ----------------------
+  /**
+   * The Mage's second tree (build 26954612) is built around a summon its
+   * ROOT keeps for good. Mage_Talent_SparkGolem's script is
+   *
+   *   function onStart(ctx) { summonGolem(); }
+   *   function onStatusEnd(s, elapsed) { if (s.kind == Skill.Dead && s.owner == owner) summonGolem(); }
+   *   function summonGolem() { var summon = getSummon(Skill.<root>);
+   *     if (summon == null && !hasStatus(owner, Skill.<a status>)) requestSummonFoe(Unit.<golem>, owner.position, 2); }
+   *
+   * so the golem stands from the talent's start and comes back from a death:
+   * a window the whole fight long, which is none of the three shapes
+   * `summonSpecOf` reads (a Summon STEP played by a cast, by a status or by a
+   * proc). What it casts is its unit row's skill list, each AI-cast skill
+   * (unit skill flag NoAuto clear) gated by its own `checkEnabled` on a talent
+   * the owner holds (`if (!hasSkill(Skill.<T>)) return Invalid;`); the one
+   * with no cooldown is the attack it casts whenever nothing else is ready.
+   *
+   * WHOSE NUMBERS. A summon's hit is priced on its OWNER's sheet:
+   * $HSkill.getStepEffectVal@3848 op 8 and getStepEffectScaling@3850 ops
+   * 102-112 read every scaling attribute off `skill.owner.resolveProxy()`
+   * (GameObject.resolveProxy@12639: the proxy chain to the hero) and
+   * Foe.getDamageRatio@20073 hands the bracket to `summonOwner` whenever that
+   * is a hero (Foe.useSummonerStats@20077). Its riders are the owner's PROXY
+   * hooks (onProxyDamage), never the owner's onInflictDamageEval - the same
+   * routing the pets above carry as `proxied`.
+   *
+   * Every rider the tree's nodes put on the golem is read here by its shape,
+   * each from the script of a node the loadout holds, and a node read for a
+   * shape it does not carry is NAMED (`nodes`, with what it waits for), never
+   * priced. Returns null without the root.
+   */
+  const NO_AUTO = 1; // unit@skills.flags bit 0, NoAuto: the AI never picks it
+  const golemRootCache = new Map();
+  // The talent whose onStart keeps a unit summoned, and the unit.
+  function golemRootOf(tid) {
+    if (golemRootCache.has(tid)) return golemRootCache.get(tid);
+    let out = null;
+    const body = liveScript(skills.get(tid)?.script ?? '');
+    const callee = /^\s*(\w+)\s*\(\s*\)\s*;?\s*$/.exec(hookBody(body, 'onStart'))?.[1];
+    const fn = callee ? hookBody(body, callee) : '';
+    const m = /requestSummonFoe\s*\(\s*Unit\.(\w+)/.exec(fn);
+    if (m && new RegExp(`getSummon\\s*\\(\\s*Skill\\.${tid}\\s*\\)`).test(fn) && /==\s*null/.test(fn)
+      && cdb.byId('unit').has(m[1])) {
+      // The guard beside `summon == null`: a status on the owner that keeps it
+      // away (Beacon of Safety's revive timer). Named on the line.
+      const heldBack = /!\s*hasStatus\s*\(\s*owner\s*,\s*Skill\.(\w+)\s*\)/.exec(fn)?.[1] ?? null;
+      out = { root: tid, unit: m[1], heldBack };
+    }
+    golemRootCache.set(tid, out);
+    return out;
+  }
+  const scalingText = (prof) => (prof?.effects ?? []).filter((e) => e.kind === 'Damage')
+    .map((e) => e.scaling.map((x) => `${x.ratio} x ${x.atb}`).join(' + ')).join(', ');
+  function sparkGolemOf(loadout, { wield = null } = {}) {
+    const held = heldTalents(loadout);
+    const ranks = loadout.talents ?? {};
+    const rankOf = (id) => Math.max(1, Number(ranks[id]) || 1);
+    let rootInfo = null;
+    for (const tid of held) { rootInfo = golemRootOf(tid); if (rootInfo) break; }
+    if (!rootInfo) return null;
+    const { root, unit } = rootInfo;
+    const unitRow = cdb.byId('unit').get(unit);
+    const nameOf = (id) => skills.get(id)?.texts?.name ?? id;
+    const nodes = new Map();
+    const said = (id, read, label, why = null) => { if (!nodes.has(id)) nodes.set(id, { read, label, why }); };
+    const aliasesOf = (body) => {
+      const al = new Map();
+      SKILL_ALIAS.lastIndex = 0;
+      for (let m; (m = SKILL_ALIAS.exec(body));) al.set(m[1], m[2]);
+      return (x) => al.get(x) ?? String(x ?? '').replace(/^Skill\./, '');
+    };
+    // HOW LONG ONE CAST HOLDS THE GOLEM: its Cast step where it has one (the
+    // Bolt's 1.5, what Feed the Core's script divides by), else the longest
+    // authored step end - delay plus duration, a var where the row names one -
+    // or the row's own duration, whichever is longer. The authored clock: no
+    // frame hold, which is the hero's (the golem is the server's).
+    const castTimeOf = (sid) => {
+      const s = skills.get(sid);
+      const vars = varsOf(sid, 1);
+      const num = (x) => (typeof x === 'number' ? x : typeof x === 'string' ? Number(vars[x]) : NaN);
+      const castStep = (s?.steps ?? []).find((st) => stepTypeNames[st.type ?? -1] === 'Cast');
+      if (castStep && num(castStep.duration) > 0) return num(castStep.duration);
+      let end = Number(s?.duration) > 0 ? Number(s.duration) : 0;
+      for (const st of s?.steps ?? []) {
+        if (['Visuals', 'FreeRotation', 'Wait'].includes(stepTypeNames[st.type ?? -1])) continue;
+        const d = num(st.duration);
+        end = Math.max(end, (num(st.delay) > 0 ? num(st.delay) : 0) + (d > 0 ? d : 0));
+      }
+      return end;
+    };
+    const casts = [];
+    let attack = null;
+    for (const us of unitRow?.skills ?? []) {
+      const sid = us.skill ?? us.ref;
+      const s = skills.get(sid);
+      if (!s) continue;
+      const body = liveScript(s.script ?? '');
+      const gate = /function\s+checkEnabled\s*\(\s*\)\s*\{\s*if\s*\(\s*!\s*hasSkill\s*\(\s*Skill\.(\w+)\s*\)\s*\)\s*return\s+Invalid\s*;\s*return\s+Ok\s*;\s*\}/.exec(body)?.[1] ?? null;
+      if (/function\s+checkEnabled\b/.test(body) && !gate) continue;
+      if (((us.flags ?? 0) & NO_AUTO) !== 0) continue;
+      if (gate && !held.has(gate)) continue;
+      const prof = combat.profile(sid, 1);
+      if (!prof) continue;
+      const entry = {
+        id: sid, name: s.texts?.name ?? nameOf(skills.get(gate)?.texts?.refs?.ref ?? sid), prof,
+        cooldown: Number(s.cooldown) > 0 ? Number(s.cooldown) : 0, castTime: castTimeOf(sid), from: gate ?? root,
+      };
+      if (!entry.cooldown && !attack) attack = entry;
+      else if (entry.cooldown) casts.push(entry);
+      if (gate) {
+        said(gate, 'priced', `your ${unitRow.texts?.name ?? unit} casts a ${entry.name} every ${entry.cooldown}s `
+          + `(${scalingText(prof)} over ${entry.castTime}s)`);
+      }
+    }
+    if (!attack) return null;
+    // The attack's steps a STATUS on the golem picks between
+    // (`cond.status.{status, have}`): the Bolt and its Overload twin.
+    const condOf = (sid, stepId) => (skills.get(sid)?.steps ?? []).find((st) => st.id === stepId)?.cond?.status ?? null;
+    const onlyWhen = (prof, status, have) => ({
+      ...prof,
+      effects: prof.effects.filter((e) => {
+        const c = condOf(prof.id, e.stepId);
+        return status == null ? !c || c.have === false : !!c && c.status === status && c.have === have;
+      }),
+    });
+    attack.plain = onlyWhen(attack.prof, null);
+    const stepProf = (prof, stepId) => {
+      const st = (prof.scripted ?? []).find((x) => x.stepId === stepId);
+      return st?.effects?.length ? { ...prof, id: prof.id, effects: st.effects, scripted: [] } : null;
+    };
+    const golem = {
+      from: root, unit, name: unitRow.texts?.name ?? unit, heldBack: rootInfo.heldBack,
+      attack, casts, castAdd: null, feed: null, charge: null, overload: null, cadence: null,
+      debuffs: [], burn: null, heal: null, conduitBurst: null, nodes,
+    };
+    const atkBody = liveScript(skills.get(attack.id)?.script ?? '');
+    for (const tid of held) {
+      if (tid === root) continue;
+      const body = liveScript(skills.get(tid)?.script ?? '');
+      if (!body.includes(`Skill.${root}`) && !body.includes(attack.id)) continue;
+      const alias = aliasesOf(body);
+      const r = rankOf(tid);
+      const vars = varsOf(tid, r);
+      const use = hookBody(body, 'onUseSkill');
+      // (a) Static Affliction: +var to the dmgMult of every cast the golem uses.
+      const ride = new RegExp(`^\\s*var\\s+(\\w+)\\s*=\\s*getSummon\\s*\\(\\s*Skill\\.${root}\\s*\\)\\s*;\\s*if\\s*\\(\\s*\\1\\s*!=\\s*null\\s*&&\\s*(\\w+)\\.owner\\s*==\\s*\\1\\s*\\)\\s*\\{\\s*\\2\\.dmgMult\\s*\\+=\\s*vars\\.(\\w+)\\s*;\\s*\\}\\s*$`).exec(use);
+      if (ride && typeof vars[ride[3]] === 'number') {
+        golem.castAdd = { amount: vars[ride[3]], from: tid };
+        said(tid, 'priced', `+${+(vars[ride[3]] * 100).toFixed(2)}% damage on every cast of your ${golem.name}`);
+      }
+      // (b) Feed the Core: a finisher stacks a status on the golem that
+      // shortens its attack's Cast step by `per` a stack.
+      const feed = new RegExp(`^\\s*if\\s*\\(\\s*\\w+\\.isFinalCombo\\s*\\)\\s*\\{\\s*var\\s+(\\w+)\\s*=\\s*getSummon\\s*\\(\\s*Skill\\.${root}\\s*\\)\\s*;\\s*if\\s*\\(\\s*\\1\\s*!=\\s*null\\s*\\)\\s*\\{\\s*addStatus\\s*\\(\\s*\\1\\s*,\\s*Skill\\.(\\w+)\\s*\\)\\s*;\\s*\\}\\s*\\}\\s*$`).exec(use);
+      if (feed) {
+        const sid = feed[2];
+        const sb = liveScript(skills.get(sid)?.script ?? '');
+        const ct = /if\s*\(\s*(\w+)\.skillId\s*==\s*Skill\.(\w+)\s*\)\s*\{\s*var\s+(\w+)\s*=\s*owner\.getStatusCount\s*\(\s*Skill\.(\w+)\s*\)\s*;\s*if\s*\(\s*\3\s*>\s*0\s*\)\s*\{\s*var\s+(\w+)\s*=\s*owner\.getSkill\s*\(\s*Skill\.\2\s*\)\.getStepByType\s*\(\s*Cast\s*\)\.duration\s*;\s*var\s+(\w+)\s*=\s*\3\s*\*\s*vars\.(\w+)\s*\/\s*\5\s*;\s*\1\.castTimeFactor\s*=\s*1(?:\.0)?\s*-\s*\6\s*;/.exec(sb);
+        const per = ct ? varsOf(sid, r)[ct[7]] : null;
+        if (ct && ct[4] === sid && ct[2] === attack.id && typeof per === 'number' && /applyCastTime\s*\(/.test(hookBody(sb, 'onUseSkill'))) {
+          golem.feed = { status: sid, per, cap: maxStacksOf(sid, r), duration: Number(skills.get(sid)?.duration) || 0, from: tid };
+          said(tid, 'priced', `each combo finisher takes ${per}s off your ${golem.name}'s ${attack.name} cast for ${golem.feed.duration}s, up to ${golem.feed.cap} stacks`);
+        } else said(tid, 'named', null, `its stacks on the ${golem.name} shorten a cast by a rule this reader does not take (${nameOf(sid)}'s script)`);
+      }
+      // (c) The counters: N of an event, then a status on the golem or
+      // seconds off your weapon skills. Charged Bolt counts your attacks
+      // (BaseSkillAccess.get_isAttack@48152: isBaseAttack or isFinalAttack),
+      // Overload your finishers (get_isFinalCombo@48151: isFinalAttack),
+      // Cadence Surge the golem's own attack.
+      for (const hook of ['onUseSkill', 'onSkillProc']) {
+        const hb = hookBody(body, hook);
+        const cm = /var\s+(\w+)\s*=\s*getStatusCount\s*\(\s*(\w+)\s*,\s*(\w+(?:\.\w+)?)\s*\)\s*\+\s*1\s*;\s*if\s*\(\s*\1\s*<\s*vars\.(\w+)\s*\)\s*\{\s*setStatus\s*\(\s*\2\s*,\s*\3\s*,\s*\1\s*\)\s*;\s*\}\s*else\s*\{\s*removeStatus\s*\(\s*\2\s*,\s*\3\s*\)\s*;\s*([^{}]*?)\s*\}/.exec(hb);
+        if (!cm) continue;
+        const guard = hb.slice(0, cm.index);
+        const every = vars[cm[4]];
+        const ownerUse = /\.owner\s*(?:==|!=)\s*owner\b/.test(guard);
+        const on = /\.isFinalCombo\b/.test(guard) && ownerUse ? 'combo'
+          : /\.isAttack\b/.test(guard) && ownerUse ? 'attack'
+            : new RegExp(`\\.skillId\\s*!=\\s*Skill\\.${attack.id}\\b`).test(guard) ? 'golem-attack' : null;
+        const pause = /hasStatus\s*\(\s*\w+\s*,\s*(\w+(?:\.\w+)?)\s*\)/.exec(guard)?.[1];
+        // What the guard says beyond the readings above refuses the counter.
+        const rest = guard.replace(/var\s+\w+\s*=\s*getSummon\s*\([^)]*\)\s*;/g, ' ').replace(/\w+\s*(?:==|!=)\s*null/g, ' ')
+          .replace(/!?\s*isServer\b/g, ' ').replace(/\w+\.owner\s*(?:==|!=)\s*owner\b/g, ' ').replace(/!?\s*\w+\.(?:isFinalCombo|isAttack)\b/g, ' ')
+          .replace(/\w+\.skillId\s*!=\s*Skill\.\w+/g, ' ').replace(/!?\s*hasStatus\s*\(\s*\w+\s*,\s*\w+(?:\.\w+)?\s*\)/g, ' ')
+          .replace(/\b(?:if|return)\b|[(){};|&!]/g, ' ').trim();
+        if (!on || !(every > 0) || rest) {
+          said(tid, 'named', null, `a counter whose guard this reader does not take${rest ? ` (\`${rest.slice(0, 60)}\`)` : ''}`);
+          continue;
+        }
+        const pay = cm[5];
+        const st = /^addStatus\s*\(\s*\w+\s*,\s*(\w+(?:\.\w+)?)\s*\)\s*;?$/.exec(pay);
+        const cd = /^reduceWeaponsCooldown\s*\(\s*vars\.(\w+)\s*\)\s*;?$/.exec(pay);
+        const pausedBy = pause ? alias(pause) : null;
+        if (cd && typeof vars[cd[1]] === 'number') {
+          golem.cadence = { every, seconds: vars[cd[1]], on, from: tid };
+          said(tid, 'priced', `${vars[cd[1]]}s off your weapon skills every ${every} ${on === 'golem-attack' ? `${attack.name} casts of your ${golem.name}` : on === 'combo' ? 'combo finishers' : 'attacks'}`);
+          continue;
+        }
+        if (!st) { said(tid, 'named', null, `a counter that pays \`${pay.slice(0, 60)}\`, which this reader does not take`); continue; }
+        const sid = alias(st[1]);
+        const sb = liveScript(skills.get(sid)?.script ?? '');
+        // A status the golem's attack spends at its use for a dmgMult and a
+        // step its own onDamage then plays (Spark-charged Bolt).
+        const sp = new RegExp(`if\\s*\\(\\s*(\\w+)\\.skillId\\s*==\\s*Skill\\.${attack.id}\\s*\\)\\s*\\{\\s*\\1\\.dmgMult\\s*\\+=\\s*vars\\.(\\w+)\\s*;\\s*setCustom\\s*\\(\\s*\\1\\s*,\\s*1\\s*\\)\\s*;\\s*consumeStatus\\s*\\(\\s*owner\\s*,\\s*Skill\\.${sid}\\s*\\)\\s*;\\s*\\}`).exec(hookBody(sb, 'onSkillProc'));
+        const add = sp ? varsOf(sid, r)[sp[2]] : null;
+        const boom = new RegExp(`getCustom\\s*\\(\\s*\\w+\\.ctx\\s*,\\s*Skill\\.${sid}\\s*\\)\\s*!=\\s*null\\s*\\)\\s*\\{?\\s*playStepNewCtx\\s*\\(\\s*Steps\\.(\\w+)\\s*,\\s*\\w+\\.target\\s*\\)`).exec(hookBody(atkBody, 'onDamage'));
+        const overStep = (skills.get(attack.id)?.steps ?? []).some((x) => x.cond?.status?.status === sid && x.cond.status.have === true);
+        if (sp && typeof add === 'number') {
+          const explosion = boom ? stepProf(attack.prof, boom[1]) : null;
+          golem.charge = { every, on, add, status: sid, pausedBy, explosion, step: boom?.[1] ?? null, from: tid };
+          said(tid, 'priced', `every ${every} ${on === 'combo' ? 'combo finishers' : 'attacks'}, your ${golem.name}'s next ${attack.name} deals +${+(add * 100).toFixed(2)}%`
+            + (explosion ? ` and plays ${boom[1]} (${scalingText(explosion)})` : ''));
+        } else if (!sb.trim() && overStep && Number(skills.get(sid)?.duration) > 0) {
+          const over = onlyWhen(attack.prof, sid, true);
+          // The chain its projectile plays while the status stands goes to
+          // every OTHER enemy in range (`targets.remove(hit.targetUnit)` in
+          // the attack's onProjectileHit): on one target, none.
+          const chain = new RegExp(`if\\s*\\(\\s*!\\s*owner\\.hasStatus\\s*\\(\\s*Skill\\.${sid}\\s*\\)\\s*\\)\\s*return\\s*;[\\s\\S]*?\\.remove\\s*\\(\\s*\\w+\\.targetUnit\\s*\\)\\s*;\\s*chainStep\\s*\\(\\s*Steps\\.(\\w+)`).exec(hookBody(atkBody, 'onProjectileHit'))?.[1] ?? null;
+          golem.overload = { every, on, status: sid, duration: Number(skills.get(sid).duration), pausedBy, over, chain, from: tid };
+          said(tid, 'priced', `every ${every} ${on === 'combo' ? 'combo finishers' : 'attacks'}, your ${golem.name}'s ${attack.name} is ${scalingText(over)} for ${golem.overload.duration}s`
+            + (chain ? ` (its ${chain} goes to the other enemies in range: none on one target)` : ''));
+        } else said(tid, 'named', null, `a counter that puts ${nameOf(sid)} on the ${golem.name}, whose effect this reader does not take`);
+      }
+      // (d) What the golem's damage puts on the target, through your proxy
+      // hook: a debuff the fight prices (an armour shred), or one that moves
+      // no number this fight has (a slow, the foe's own damage).
+      const proxy = hookBody(body, 'onProxyDamage');
+      if (!proxy) continue;
+      const read = statusesOf(tid, { rank: r });
+      const onTarget = read.onTarget ?? [];
+      const bySkill = new RegExp(`\\.skillId\\s*==\\s*Skill\\.${attack.id}\\b`).test(proxy);
+      const byGolem = /\.instigator\s*(?:==|!=)\s*\w+/.test(proxy) && /getSummon\s*\(/.test(proxy);
+      const ranged = /if\s*\(\s*\w+\s*!=\s*null\s*&&\s*\w+\.isRanged\s*\(\s*\)\s*\)\s*addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)\s*\)\s*;\s*else\s*addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)\s*\)/.exec(proxy);
+      // `toUnit(dmg.sourceObject).isRanged()` is the HERO's main hand on the
+      // capture's own rows (Armor while a gauntlet led, MagicArmor while a
+      // scepter or a staff did): Unit.isRanged@13055 is the moveSet's
+      // `props.range`, which `wieldOf` reads.
+      const pick = ranged ? (wield?.ranged ? ranged[1] : ranged[2]) : null;
+      const affixText = (d) => `${(d.affixes ?? []).map((a) => `${a.target?.attribute} ${+(a.val * 100).toFixed(2)}%`).join(', ')}, ${d.duration}s`;
+      for (const d of onTarget) {
+        if (ranged && d.status !== pick) continue;
+        const moves = (d.affixes ?? []).some((a) => ['Armor', 'MagicArmor', 'DamageTakenModifier'].includes(a.target?.attribute)) || d.scriptTaken;
+        if (!(bySkill || byGolem) || !moves) continue;
+        golem.debuffs.push({ d, on: bySkill ? 'attack' : 'any', from: tid });
+        const other = ranged ? onTarget.find((x) => x.status === (pick === ranged[1] ? ranged[2] : ranged[1])) : null;
+        said(tid, 'priced', `your ${golem.name}'s ${bySkill ? attack.name : 'damage'} puts ${d.name ?? d.status} on the target `
+          + (ranged
+            ? `by your main hand: ${affixText(wield?.ranged ? d : other ?? d)} with a ranged one, ${affixText(wield?.ranged ? other ?? d : d)} with a melee one`
+            : `(${affixText(d)})`));
+      }
+      // A script-side taken rider on the status (Conductive Vulnerability:
+      // +var1 to the dmgMult of the Magic hits its wearer takes) is the plan's
+      // modifier reader's, credited at full uptime: the golem's attack lands
+      // every 1.5s at the longest, well inside the status's life.
+      if (!nodes.has(tid) && bySkill && talentModifiers(tid, r).some((m) => m.onTarget)) {
+        said(tid, 'priced', `kept on the target by your ${golem.name}'s ${attack.name}, so credited at full uptime`);
+      }
+      // (e) Magic Burn Mark: your weapon skills mark the target, and the
+      // golem's next damage on it spends the mark for a burn.
+      const markOn = /if\s*\(\s*(\w+)\.isWeaponSkill\s*\)\s*addStatus\s*\(\s*\1\.target\s*,\s*(\w+(?:\.\w+)?)\s*\)/.exec(hookBody(body, 'onInflictDamage'));
+      const mark = markOn ? alias(markOn[2]) : null;
+      const spend = markOn ? new RegExp(`if\\s*\\(\\s*consumeStatus\\s*\\(\\s*\\w+\\.target\\s*,\\s*${markOn[2].replace('.', '\\.')}\\s*\\)\\s*>\\s*0\\s*\\)\\s*\\{\\s*addStatus\\s*\\(\\s*\\w+\\.target\\s*,\\s*Skill\\.(\\w+)\\s*,\\s*1\\s*,\\s*null\\s*,\\s*\\w+\\s*\\)`).exec(proxy) : null;
+      if (mark && spend && byGolem) {
+        const dot = (read.dots ?? []).find((x) => x.status === spend[1]) ?? null;
+        if (dot) {
+          golem.burn = { mark, markDuration: Number(skills.get(mark)?.duration) || 0, dot, from: tid };
+          said(tid, 'priced', `your weapon skills mark the target for ${golem.burn.markDuration}s and your ${golem.name}'s next damage spends the mark for ${nameOf(spend[1])} (${scalingText(combat.profile(spend[1], 1))} over ${dot.duration}s, a tick each ${dot.tick}s)`);
+        }
+      }
+      // (f) Catalyst Recovery: a share of what the golem deals, healed.
+      const heal = /applyHeal\s*\(\s*owner\s*,\s*\w+\.amount\s*\*\s*vars\.(\w+)\s*\)/.exec(proxy);
+      if (heal && byGolem && typeof vars[heal[1]] === 'number') {
+        golem.heal = { share: vars[heal[1]], from: tid };
+        said(tid, 'priced', `${+(vars[heal[1]] * 100).toFixed(2)}% of what your ${golem.name} deals healed back`);
+      }
+      if (!nodes.has(tid) && (bySkill || byGolem)) {
+        const what = [...(read.all ?? [])].map((x) => skillNameOf(skills, x) ?? x).join(', ');
+        said(tid, 'named', null, `puts ${what || 'a status'} on what your ${golem.name} hits, which moves no number this fight prices - the foe here neither moves nor strikes`);
+      }
+    }
+    // (g) Fulminating Mark, read once the mark it counts is known: N marks
+    // spent, then every conduit fires free with a dmgMult.
+    for (const tid of held) {
+      if (nodes.has(tid)) continue;
+      const consumed = hookBody(liveScript(skills.get(tid)?.script ?? ''), 'onStatusConsumed');
+      if (!consumed) continue;
+      const vars = varsOf(tid, rankOf(tid));
+      const fm = /if\s*\(\s*\w+\.kind\s*==\s*Skill\.(\w+)\s*\)/.exec(consumed);
+      const cm = /var\s+(\w+)\s*=\s*getStatusCount\s*\(\s*owner\s*,\s*(\w+)\s*\)\s*\+\s*1\s*;\s*if\s*\(\s*\1\s*<\s*vars\.(\w+)\s*\)/.exec(consumed);
+      const fire = /triggerConduits\s*\(\s*ownerHero\.mage\.getAllConduits\s*\(\s*true\s*\)\s*,\s*0\s*,\s*function\s*\(\s*(\w+)\s*\)\s*\{\s*\1\.dmgMult\s*\+=\s*vars\.(\w+)\s*;\s*\}\s*\)/.exec(consumed);
+      if (fm && cm && fire && vars[cm[3]] > 0 && typeof vars[fire[2]] === 'number' && golem.burn?.mark === fm[1]) {
+        golem.conduitBurst = { mark: fm[1], every: vars[cm[3]], add: vars[fire[2]], from: tid };
+        said(tid, 'priced', `every ${vars[cm[3]]} ${nameOf(fm[1])} spent, every conduit you slot fires free at +${+(vars[fire[2]] * 100).toFixed(2)}% damage`);
+      } else if (fm) {
+        said(tid, 'named', null, golem.burn?.mark === fm[1]
+          ? `counts ${nameOf(fm[1])} spent and pays in a shape this reader does not take`
+          : `counts ${nameOf(fm[1])} spent, and nothing in this build spends one`);
+      }
+    }
+    // (h) What the remaining nodes wait for, by their shape: a hook this
+    // fight never raises, or a second enemy it never has.
+    for (const tid of held) {
+      if (tid === root || nodes.has(tid)) continue;
+      const body = liveScript(skills.get(tid)?.script ?? '');
+      if (!body.trim()) continue;
+      const why = /function\s+onAnyProjectileCreated\b/.test(body) && /additionalBounces/.test(body)
+        ? `a roll (checkProba, decided on the server) for its ${attack.name} to bounce on to more enemies, each bounce firing one of your conduits (onProjectileBounce): a bounce needs another enemy, and this fight has one`
+        : /function\s+onInflictHitNewTarget\b/.test(body) && /hitObjects/.test(body)
+          ? 'a weapon skill that hits two or more enemies at once, and this fight has one'
+          : /function\s+onStatusEnd\b/.test(body) && /isDead\s*\(\s*\)/.test(body)
+            ? 'an enemy dying under the burn, and the dummy does not die'
+            : /function\s+onSkillObjectEvent\b/.test(body) && /Pickup/.test(body)
+              ? 'an orb you walk over, and this fight does not walk'
+              : /addShield\s*\(/.test(body) || /function\s+onReceive\w*\b/.test(body)
+                ? 'damage you take, and the foe here never strikes'
+                : null;
+      if (why) said(tid, 'named', null, `waits for ${why}`);
+    }
+    // WHAT A CAPTURE CAN NAME THE GOLEM'S HITS BY (capture.mjs
+    // `hitAttributor`): the statuses your proxy hooks lay on what it hits.
+    // One laid behind `dmg.skillId == Skill.<attack>` marks a hit of its
+    // attack; one laid behind the instigator test alone, and not behind a
+    // consumed status, marks every hit of the golem's. Its burn ticks on its
+    // own clock, and the one cooldown cast it has is the rest.
+    golem.marks = { unit, skill: [], summon: [], dots: [], rest: casts.length === 1 ? casts[0].id : null };
+    for (const tid of held) {
+      const proxy = hookBody(liveScript(skills.get(tid)?.script ?? ''), 'onProxyDamage');
+      if (!proxy) continue;
+      const bySkill = new RegExp(`\\.skillId\\s*==\\s*Skill\\.${attack.id}\\b`).test(proxy);
+      const byGolem = /\.instigator\s*(?:==|!=)\s*\w+/.test(proxy) && /getSummon\s*\(/.test(proxy);
+      for (const m of proxy.matchAll(/addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)/g)) {
+        if (bySkill) golem.marks.skill.push({ status: m[1], skill: attack.id });
+        else if (byGolem && !/consumeStatus\s*\(/.test(enclosingBlock(proxy.slice(0, m.index)))) golem.marks.summon.push(m[1]);
+      }
+    }
+    if (golem.burn) golem.marks.dots.push({ status: golem.burn.dot.status, tick: golem.burn.dot.tick, source: unit });
+    // The names the fight's lines say, resolved here where the sheet is.
+    golem.names = Object.fromEntries([root, ...held, attack.id, ...casts.map((c) => c.id), golem.feed?.status, golem.charge?.status,
+      golem.overload?.status, golem.burn?.mark, golem.burn?.dot.status, ...golem.debuffs.map((x) => x.d.status)]
+      .filter(Boolean).map((id) => [id, skillNameOf(skills, id) ?? nameOf(id)]));
+    said(root, 'priced', `your ${golem.name} for the whole fight, casting ${attack.name} every ${attack.castTime}s `
+      + `(${scalingText(attack.plain)}), off your own sheet`);
+    return golem;
+  }
+  /**
+   * What the golem reader makes of ONE node of the tree its root opens, for
+   * the talent table, which asks node by node and holds no loadout: the
+   * reader is asked of a loadout holding every node of that tree (every gate
+   * open), this one at `rank`.
+   */
+  function golemNodeOf(skillId, rank = 1) {
+    for (const u of cdb.lines('unit')) {
+      for (const t of u.talentTrees ?? []) {
+        if (!golemRootOf(t.root)) continue;
+        if (t.root !== skillId && !(t.talents ?? []).some((x) => x.skill === skillId)) continue;
+        const talents = Object.fromEntries((t.talents ?? []).map((x) => [x.skill, x.skill === skillId ? rank : 1]));
+        talents[t.root] = 1;
+        const g = sparkGolemOf({ talents, gear: {} }, { wield: { ranged: true } });
+        return g?.nodes.get(skillId) ?? null;
+      }
+    }
+    return null;
+  }
+
   // --- the rotation --------------------------------------------------------
   /**
    * Turn a loadout into the buckets the throughput model needs.
@@ -8278,9 +8642,16 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (u.critStep) accountedLate.add(u.critStep.prof.id);
     }
 
+    // The Spark Golem, where the build holds its root (`sparkGolemOf`). Its
+    // burn is a dot of the fight's like any other, put up by the golem's
+    // damage and nothing else.
+    const golem = sparkGolemOf(loadout, { wield });
+    const golemDots = golem?.burn && !liveDots.some((d) => d.status === golem.burn.dot.status)
+      ? [{ ...golem.burn.dot, golemBurn: true }] : [];
     return {
       useRiders,
-      filler, active, triggered, passive, dots: liveDots,
+      filler, active, triggered, passive, dots: golemDots.length ? [...liveDots, ...golemDots] : liveDots,
+      golem,
       // `accountedLate` is filled by passes that run after `accounted` is
       // built, so it is applied here rather than folded in above. Neither
       // drops a clause refused where it would be priced (`clauseRefusals`).
@@ -15097,7 +15468,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     doseGateOf, hitHooksOf, scriptedRiders, stepIsDead, cooldownGiftsOf, pressCooldownsOf, pressCooldownMissesOf, conduitCooldownOf,
     empowermentsOf, empowermentIds, empowermentLabel, scriptGapsOf, stackProcsOf, markProcsOf, detonationsOf, magicCountersOf,
     slotOpeners, cooldownWindowOf, comboPointGainsOf,
-    ccStepOf, triggerRule,
+    ccStepOf, triggerRule, sparkGolemOf, golemNodeOf,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
     // (A rule with a condition over the play this does not read is not one the
     // audit can call read: null, as for a row without the shape.)

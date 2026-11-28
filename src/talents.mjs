@@ -711,7 +711,12 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       && ['dose-gate', 'cast-of', 'apply-of'].includes(d.trigger?.on));
     const hooks = plan.hitHooksOf(skillId, rank).filter((h) => h.kind !== 'companion');
     const gifts = plan.cooldownGiftsOf(skillId, rank);
+    // A node of the Spark Golem's tree, as its reader takes it
+    // (`plan.golemNodeOf`): what the fight plays for it on the golem's own
+    // timeline, or what it waits for that this fight never has.
+    const golemNode = plan.golemNodeOf(skillId, rank);
     const fightLabels = [
+      ...(golemNode?.read === 'priced' && golemNode.label ? [golemNode.label] : []),
       ...evented.map((d) => (d.trigger.on === 'dose-gate'
         ? `${d.name} at ${d.trigger.gate.need} doses`
           + (hooks.some((h) => h.kind === 'reapply' && h.status === d.status) ? ', a direct hit when re-applied' : '')
@@ -770,9 +775,11 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
         ...(prof?.scripted ?? []).filter((st) => !inert(st)).flatMap((st) => st.effects),
         ...granted.flatMap((g) => stepEffects(combat.profile(g, 3))),
       ],
-      readable: affixes.length > 0 || buffs.length > 0 || effects.length > 0
+      // (A node the golem reader names is worth nothing in this fight, whatever
+      // its row declares: Fulminating Echo's area plays on a death.)
+      readable: golemNode?.read !== 'named' && (affixes.length > 0 || buffs.length > 0 || effects.length > 0
         || dots.length > 0 || readMods.length > 0 || gains.length > 0 || fightLabels.length > 0
-        || !!register || swingRiders.length > 0,
+        || !!register || swingRiders.length > 0),
       kind: affixes.length ? 'affix' : buffs.length ? 'status'
         : dots.length ? `${Math.round(dots[0].pool.fraction * 100)}% of `
           + `${dots[0].pool.magic ? 'magic' : dots[0].pool.physical ? 'physical' : 'its'} `
@@ -791,6 +798,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       // so "one point per node" was wrong for more than half the tree.
       maxPoints: maxPointsOf(skillId),
       rank,
+      // What a node the golem reader names waits for, for the table to say.
+      named: golemNode?.read === 'named' ? golemNode.why : null,
       hasScript: !!s?.script,
       desc: s?.texts?.desc ?? '',
     };
