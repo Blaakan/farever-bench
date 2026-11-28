@@ -724,7 +724,10 @@ export function compare({ modelLines = [], captureGroups = [], only = null, pres
   // capture has rows under that id, and is left out of the join when it has
   // none - where it is neither MISSING nor a claim the rows could refute.
   const petHost = (l) => (l.petSkill && liveById.has(l.petSkill) ? l.petSkill : null);
-  const hostOf = (l) => (l.petSource ? petHost(l)
+  // ...and a line whose damage another row deals (`dealtBy`: a throw of
+  // Void Fangs is a press of its Shoot, and the fang it throws is Void
+  // Fangs' own projectile, which the log names) goes to that row.
+  const hostOf = (l) => (l.petSource ? petHost(l) : l.dealtBy ? l.dealtBy
     : l.id.includes('#') ? l.id.slice(0, l.id.indexOf('#')) : l.id);
   const affinitiesBySkill = new Map();
   for (const l of modelLines) {

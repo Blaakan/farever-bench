@@ -9859,6 +9859,60 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
     }
 
+    // EACH THROW A PRESS OF ITS OWN. A press whose every damaging hit is a
+    // throw of its recast (`throwHits`: Void Fangs) hands the key to the
+    // sub-skill for as long as the counter it lays stands, and every press
+    // of the key then is a use of the sub-skill - its own row (its span, its
+    // cooldown), throwing one fang. MEASURED 2026-11-28 (Emsey, 11 504 s):
+    // 467 presses of Void Fangs and 1 297 of its Shoot, each a press row of
+    // its own, and the throws fall between Infernal Plunges - throw, Plunge,
+    // throw, Plunge - where the fang's hit lays the Chaos Mark the next
+    // Plunge spends for its cooldown. Thrown back to back from the press
+    // (as the fight had them, off the 2026-10-13 rows), the throws marked
+    // once, and the third Plunge inside five seconds that lights Chaotic
+    // Flames never came: 2 034 of its hits were MISSING. So the press itself
+    // deals nothing (its fangs hover), and the fangs are a recast of `uses`
+    // presses inside the counter's own life, each waiting out the
+    // sub-skill's cooldown (sim.mjs, where a recast is pressed). The
+    // fight's order chooses when to throw them, as it chooses any press.
+    // Each throw's damage is the parent's (the probe logs dmg.baseSkill, the
+    // row the projectile is fired from): `dealtBy`. A mark the parent's
+    // damage laid is the throw's now. ASSUMED: the fang lands at the throw -
+    // its flight is not read (the rows show 0.2-0.4 s).
+    for (const sh of shots) {
+      const ru = recastUses.find((x) => x.parent === sh.parent && x.skill === sh.sub);
+      if (!ru?.throwHits || !(sh.perPress >= 1)) continue;
+      const a = active.find((x) => x.prof.id === sh.parent && !x.recast);
+      const sp = combat.profile(sh.sub, rank, runes);
+      const life = Number(skills.get(sh.counter)?.duration);
+      if (!a || !sp || !(life > 0)) continue;
+      const fang = (a.prof.effects ?? []).filter((e) => e.kind === 'Damage');
+      if (!fang.length) continue;
+      const pName = a.prof.name;
+      active.push({
+        source: a.source ?? null,
+        prof: {
+          ...a.prof, id: sh.sub, name: sp.name ?? pName, type: sp.type, cooldown: sp.cooldown ?? 0,
+          occupancy: sp.occupancy, execOffset: sp.execOffset ?? 0, takesControl: sp.takesControl, interrupts: sp.interrupts,
+          duration: sp.duration, costs: sp.costs ?? [], charges: 1, effects: fang, scripted: [], dealtBy: a.prof.id,
+        },
+        applies: a.applies,
+        recast: {
+          of: a.prof.id, parent: a.prof.id, sub: true, uses: sh.perPress, useCooldown: sp.cooldown ?? 0, window: life,
+          why: `${sh.read}: each a press of its own inside the ${life}s ${skills.get(sh.counter)?.texts?.name ?? sh.counter} `
+            + `stands, ${+(sp.cooldown ?? 0).toFixed(2)}s apart at the least, in the order the fight chooses`,
+        },
+      });
+      a.prof = { ...a.prof, effects: (a.prof.effects ?? []).filter((e) => e.kind !== 'Damage'), runeDamage: [], throwsApart: sh.sub };
+      // (The reading stays where it was read - what a press lays and how a
+      // use throws - and the fight prices it on the throws instead: `apart`.)
+      sh.apart = sh.sub;
+      ru.apart = sh.sub;
+      for (const mu of cdMutations) {
+        if (mu.supply?.includes(sh.parent)) mu.supply = mu.supply.map((x) => (x === sh.parent ? sh.sub : x));
+      }
+    }
+
     // WHICH ENTRIES LAND A SKILL'S HIT ON THE HERO WHO PLAYS THEM - what a
     // window opened by "a skill of yours lands on an ally" asks of each press
     // and of each rider that fires (Sunlight is the row). The pressed row is

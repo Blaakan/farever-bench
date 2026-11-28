@@ -4684,15 +4684,17 @@ if (on) await (async () => { try {
   const rot = eng.plan.resolve(l, 3);
   const ru = (rot.recastUses ?? []).find((x) => x.parent === PARENT);
   const own = eng.combat.profile(PARENT, 3).effects.filter((e) => e.kind === 'Damage');
-  const priced = rot.active.find((a) => a.prof.id === PARENT).prof.effects.filter((e) => e.kind === 'Damage');
-  // (Every fang is priced as one of the press's SHOTS - `shots`, lane KITW's
-  // multiplier in the fight - so the profile keeps the one fang it makes, and
-  // the uses played are those shots: three fangs, never nine. After the
-  // fang's own effects it carries what its script plays with it - the rank-3
-  // splash - folded in.)
+  // (Every fang is a use - `shots` reads how many a press lays - and since
+  // the throws are presses of their own (the 2026-11-28 rows: a press row
+  // each), the fang the press's profile makes is priced on the throw, one a
+  // use: three fangs, never nine. After the fang's own effects it carries
+  // what its script plays with it - the rank-3 splash - folded in.)
+  const thrower = rot.active.find((a) => a.prof.dealtBy === PARENT) ?? rot.active.find((a) => a.prof.id === PARENT);
+  const priced = thrower.prof.effects.filter((e) => e.kind === 'Damage');
   const shot = (rot.shots ?? []).find((s) => s.parent === PARENT);
   const scriptSteps = new Set((eng.combat.profile(PARENT, 3).scripted ?? []).map((st) => st.stepId));
-  ok('the press is priced for every fang it lays', !!ru && ru.plays === ru.uses && ru.uses > 1 && shot?.perPress === ru.uses
+  ok('the press is priced for every fang it lays, one on each throw', !!ru && ru.plays === ru.uses && ru.uses > 1 && shot?.perPress === ru.uses
+    && thrower.recast?.uses === ru.uses
     && priced.length > own.length && own.every((e, i) => priced[i].hits === e.hits) && priced.slice(own.length).every((e) => scriptSteps.has(e.stepId)),
   JSON.stringify({ ru: ru && { uses: ru.uses, plays: ru.plays }, shot: shot?.perPress, own: own.map((e) => e.hits), priced: priced.map((e) => [e.stepId, e.hits]) }));
   const num = (id) => eng.cdb.byId('constant').get(id)?.v?.float ?? eng.cdb.byId('constant').get(id)?.v?.int;
@@ -4701,8 +4703,9 @@ if (on) await (async () => { try {
     JSON.stringify(ru.prof.costs));
   const ev = eng.evaluate(l, { target: eng.combat.foe('boss', 25), rank: 3 });
   const line = ev.throughput.lines.find((x) => x.id === PARENT);
-  ok('the fight plays them: every press, every use', !!line && Math.abs(line.recastUses - line.casts * ru.plays) < 1e-9,
-    JSON.stringify(line && { casts: line.casts, recastUses: line.recastUses, why: line.why }));
+  const throws = ev.throughput.lines.find((x) => x.id === thrower.prof.id);
+  ok('the fight plays them: each throw a press of its own, never more than a press lays', !!line && !!throws && throws.casts > 0
+    && throws.casts <= line.casts * ru.plays + 1e-9, JSON.stringify(line && { casts: line.casts, throws: throws?.casts }));
 
   // The fight, on a schedule this test controls. A press every 10 s lays
   // three uses at 5 Spark each from a pool of 100; a conduit fires on every
@@ -5009,7 +5012,10 @@ if (on) await (async () => { try {
     const rot = e.plan.resolve(l, 3);
     const ratio = (fx) => (fx?.scaling ?? []).reduce((s, sc) => s + (sc.ratio ?? 0), 0) + (fx?.baseVal ?? 0);
     const raw = (e.combat.profile(PARENT, 3).scripted ?? []).find((st) => st.stepId === hit[4])?.effects.find((x) => x.kind === 'Damage');
-    const folded = rot.active.find((a) => a.prof.id === PARENT)?.prof.effects.find((x) => x.kind === 'Damage' && x.stepId === hit[4]);
+    // (Where the throws are presses of their own the fang is priced on the
+    // throw, one a use; the fold is the same.)
+    const host = rot.active.find((a) => a.prof.dealtBy === PARENT) ?? rot.active.find((a) => a.prof.id === PARENT);
+    const folded = host?.prof.effects.find((x) => x.kind === 'Damage' && x.stepId === hit[4]);
     const shot = (rot.shots ?? []).find((s) => s.parent === PARENT) ?? null;
     const ru = (rot.recastUses ?? []).find((x) => x.parent === PARENT) ?? null;
     const fangs = shot?.perPress ?? ru?.plays ?? NaN;
@@ -5060,7 +5066,10 @@ if (on) await (async () => { try {
     const rot = e.plan.resolve(l, 3);
     const ratio = (fx) => (fx?.scaling ?? []).reduce((s, sc) => s + (sc.ratio ?? 0), 0) + (fx?.baseVal ?? 0);
     const raw = (e.combat.profile(PARENT, 3).scripted ?? []).find((st) => st.stepId === hit[4])?.effects.find((x) => x.kind === 'Damage');
-    const folded = rot.active.find((a) => a.prof.id === PARENT)?.prof.effects.find((x) => x.kind === 'Damage' && x.stepId === hit[4]);
+    // (Where the throws are presses of their own the fang is priced on the
+    // throw, one a use; the fold is the same.)
+    const host = rot.active.find((a) => a.prof.dealtBy === PARENT) ?? rot.active.find((a) => a.prof.id === PARENT);
+    const folded = host?.prof.effects.find((x) => x.kind === 'Damage' && x.stepId === hit[4]);
     const shot = (rot.shots ?? []).find((s) => s.parent === PARENT) ?? null;
     const ru = (rot.recastUses ?? []).find((x) => x.parent === PARENT) ?? null;
     const fangs = shot?.perPress ?? ru?.plays ?? NaN;
@@ -9910,19 +9919,88 @@ if (on) await (async () => { try {
   const l = emptyLoadout(eng.cat, 'Rogue', 25);
   l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
   eng.plan.pruneSelection(l);
-  const press = eng.plan.resolve(l, 3).active.find((a) => a.prof.id === VF).prof;
-  const splash = press.effects.find((e) => e.eventShare != null);
-  const fang = press.effects.find((e) => e.kind === 'Damage' && e.eventShare == null);
+  // (The fang is priced on each throw, a press of its own: see the group on
+  // Void Fangs' throws below.)
+  const rot = eng.plan.resolve(l, 3);
+  const thrower = rot.active.find((a) => a.prof.dealtBy === VF).prof;
+  const splash = thrower.effects.find((e) => e.eventShare != null);
+  const fang = thrower.effects.find((e) => e.kind === 'Damage' && e.eventShare == null);
   ok('the folded splash carries the chance as its share of an event', Math.abs((splash?.eventShare ?? 0) - row.vars.chance) < 1e-12, JSON.stringify(splash?.eventShare));
   ok('...and its scalings at the same share of the fang\'s', !!fang && splash.scaling.every((sc, i) => Math.abs(sc.ratio - fang.scaling[i].ratio * row.vars.chance) < 1e-12));
   ok('premise: the bare profile holds the fang alone', prof.effects.filter((e) => e.kind === 'Damage').length === 1);
   const ev = eng.evaluate(l, { rank: 3, target: eng.combat.foe('none', 25), fight: 70, holdChain: true,
-    policy: ({ ready, actives }) => { for (const i of ready) if (actives[i].prof.id === VF) return i; return -1; } });
-  const x = ev.throughput.lines.find((y) => y.id === VF);
-  const shots = Math.round(x.hits / (1 + row.vars.chance) / x.casts);
-  near('a press lands (1 + chance) events a fang it throws', x.hits / x.casts, shots * (1 + row.vars.chance), 1e-9);
-  ok('...so a hit of the line is a fang\'s hit, not two thirds of one', shots >= 2 && x.split.ncDamage / x.split.ncHits > 0,
-    `${shots} fangs a press, ${(x.split.ncDamage / x.split.ncHits).toFixed(2)} a hit`);
+    policy: ({ ready, actives }) => { for (const i of ready) if (actives[i].prof.id === thrower.id || actives[i].prof.id === VF) return i; return -1; } });
+  const x = ev.throughput.lines.find((y) => y.id === thrower.id);
+  near('a throw lands (1 + chance) events', x.hits / x.casts, 1 + row.vars.chance, 1e-9);
+  ok('...so a hit of the line is a fang\'s hit, not two thirds of one', x.casts >= 2 && x.split.ncDamage / x.split.ncHits > 0,
+    `${x.casts} throws, ${(x.split.ncDamage / x.split.ncHits).toFixed(2)} a hit`);
+} catch (e) { crashed(e); } })();
+
+// Void Fangs' throws are presses of their own. On Emsey's rows of 2026-11-28
+// the Shoot is a press row every time (1 297 of them beside 467 of Void
+// Fangs), thrown between Infernal Plunges, where each fang's hit lays the mark
+// the next Plunge spends for its cooldown. Thrown back to back from the press,
+// the fight marked once and never lit Chaotic Flames.
+group('Void Fangs\' throws are presses of their own: the press deals nothing, each Shoot throws one fang inside the counter\'s life, and the fang\'s mark is the throw\'s');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const VF = 'Daggers_Demondash_Skill2', SHOOT = 'Daggers_Demondash_Skill2_Shoot', COUNTER = 'Daggers_Demondash_Skill2_Counter', PLUNGE = 'Daggers_Demondash_Skill1';
+  const l = emptyLoadout(eng.cat, 'Rogue', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
+  eng.plan.pruneSelection(l);
+  const rot = eng.plan.resolve(l, 3);
+  const press = rot.active.find((a) => a.prof.id === VF), thr = rot.active.find((a) => a.prof.id === SHOOT);
+  const fangs = eng.combat.profile(VF, 3).vars.var1;
+  ok('premise: a press lays a counter stack a fang, each Shoot spends one and throws one, and the counter has a life of its own',
+    /addStatus\(owner, Counter\)/.test(row(VF).script) && /consumeStatus\(owner, Skill\.Daggers_Demondash_Skill2_Counter\)/.test(row(SHOOT).script)
+      && row(COUNTER).duration > 0 && fangs >= 2);
+  ok('the press itself deals nothing, and hands its throws over', !!press && !press.prof.effects.some((e) => e.kind === 'Damage') && press.prof.throwsApart === SHOOT);
+  ok('each throw is a press of the Shoot, a recast of the press: one use a fang, the Shoot\'s own cooldown apart, inside the counter\'s life',
+    !!thr && thr.recast?.of === VF && thr.recast.uses === fangs && thr.recast.useCooldown === row(SHOOT).cooldown && thr.recast.window === row(COUNTER).duration
+      && thr.prof.type === 'WeaponSubSkill', JSON.stringify(thr?.recast ?? null));
+  ok('...dealing the fang (and its splash at its chance) as the press\'s own row, which the log names',
+    thr?.prof.dealtBy === VF && thr.prof.effects.filter((e) => e.kind === 'Damage').length === 2 && thr.prof.effects.some((e) => e.eventShare > 0 && e.eventShare < 1));
+  ok('...and no longer as the press\'s shots, nor its recast uses billed on the press: the reading stays, priced apart',
+    (rot.shots ?? []).find((x) => x.parent === VF)?.apart === SHOOT && (rot.recastUses ?? []).find((x) => x.parent === VF)?.apart === SHOOT);
+  {
+    const ev = eng.evaluate(l, { rank: 3, target: eng.combat.foe('none', 25), fight: 40 });
+    const pressLine = ev.throughput.lines.find((x) => x.id === VF);
+    ok('...so the press\'s own line deals nothing, and holds the hero for its own span alone', pressLine && !(pressLine.total.damage > 0) && !(pressLine.recastUses > 0),
+      JSON.stringify(pressLine && { dmg: pressLine.total.damage, uses: pressLine.recastUses }));
+  }
+  const reset = rot.cdMutations.find((m) => m.host === PLUNGE && m.kind === 'reset');
+  ok('the mark the fang\'s hit lays is the throw\'s: Infernal Plunge\'s reset is supplied by the Shoot, not by the press',
+    reset?.supply.includes(SHOOT) && !reset.supply.includes(VF), JSON.stringify(reset?.supply));
+  // By hand: P opens R, three uses, half a second apart, for eight seconds.
+  const P = (id, cooldown, occupancy = 0.3) => ({ id, name: id, cooldown, occupancy, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [], effects: [] });
+  const run = (waitUntil) => {
+    const at = [];
+    simulate({
+      rotation: {
+        active: [{ prof: P('P', 20), source: 't', applies: { self: [], target: [] } },
+          { prof: { ...P('R', 0.5), type: 'WeaponSubSkill' }, source: 't', applies: { self: [], target: [] }, recast: { of: 'P', parent: 'P', sub: true, uses: 3, useCooldown: 0.5, window: 8 } }],
+        filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3, dots: [],
+      },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30,
+      policy: ({ ready, actives, t }) => {
+        const r = ready.find((i) => actives[i].prof.id === 'R');
+        if (r != null && t >= waitUntil) { at.push(t); return r; }
+        return ready.find((i) => actives[i].prof.id === 'P') ?? -1;
+      },
+    });
+    return at;
+  };
+  const now = run(0), late = run(9);
+  ok('a press is thrown three times, each at least the cooldown after the one before', now.filter((t) => t < 20).length === 3
+    && now.slice(1, 3).every((t, i) => t - now[i] >= 0.5 - 1e-9), JSON.stringify(now));
+  ok('...and a fang still hovering when the counter ends is never thrown', late.filter((t) => t < 20).length === 0, JSON.stringify(late));
+  // The ledger holds a throw's damage under the row the log names it by.
+  const r = compare({
+    modelLines: [{ id: SHOOT, name: 'Void Fangs', hits: 10, total: { damage: 1000 }, dealtBy: VF }],
+    captureGroups: [{ key: VF, hits: 10, total: 1000, mean: 100, critRate: 0, integrality: 0.5 }],
+  });
+  ok('a line another row deals is compared with that row\'s', r.rows.length === 1 && r.rows[0].id === VF && r.rows[0].status === 'BOTH', JSON.stringify(r.rows.map((x) => [x.id, x.status])));
 } catch (e) { crashed(e); } })();
 
 // Gash counts every status of the owner's on the target, and the 2026-10-13

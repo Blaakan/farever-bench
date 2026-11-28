@@ -1887,7 +1887,12 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // the windows that stand. Without the answer a plain Rogue's Hunter Net
     // was a status on a Boss that refuses it. (A build nothing is refused of
     // keeps the rotation object it had.)
-    const fightRot = (() => {
+    // (A press whose throws are presses of their own - skills.mjs, "each
+    // throw a press of its own" - is not priced at its shots, nor billed its
+    // throws' time: those are the throws' now. The plan keeps the reading.)
+    const apartless = (r) => ((r.shots ?? []).some((x) => x.apart) || (r.recastUses ?? []).some((x) => x.apart)
+      ? { ...r, shots: (r.shots ?? []).filter((x) => !x.apart), recastUses: (r.recastUses ?? []).filter((x) => !x.apart) } : r);
+    const fightRot = apartless((() => {
       const f = infusion.fight;
       const castEvents = new Map();
       const foeRefuses = new Set();
@@ -1918,7 +1923,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         dots: [...(rot.dots ?? []), ...f.dots],
         foeDebuffs: f.foeDebuffs, eventProcs: f.eventProcs, castEvents, foeRefuses,
       };
-    })();
+    })());
     // THE WINDOW THE TALENTS OPEN (skills.mjs `selfWindowOf`) carries, while
     // it stands, the affixes of the statuses its companions hold with it - not
     // one this sheet already holds whole (Indomitable Spirit's, folded in by

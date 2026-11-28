@@ -333,6 +333,29 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **Void Fangs' throws are presses of their own.** Each press of the key
+  while the counter stands is a use of the Shoot: its own span, its own
+  0.5 s cooldown, one fang. On Emsey's rows of 2026-11-28 every throw is a
+  press row (1 297 beside 467 presses of Void Fangs), and she throws them
+  between Infernal Plunges. Each fang's hit lays the Chaos Mark the next
+  Plunge spends for its cooldown. The fight threw all three straight after
+  the press, so it marked once, never lit Chaotic Flames (a third Plunge
+  inside five seconds), and lost the Combo Point a change of skill earns.
+  Now the press deals nothing and opens a recast of one use a fang, inside
+  the counter's 8 s. The fang is priced on each throw, under Void Fangs'
+  own row, which the log names, and the mark is the throw's. The replay
+  plays each throw where she pressed it. On the dummy it replays 22 of her
+  25 presses (13 before), refuses no Plunge (3 before), and her Finisher's
+  ordinary hit reads -0.3% (it read -19.7%): the pool holds the five
+  points her throws earned. The free fight chooses the order itself, and
+  on Crabgantua it still throws all three at once while Plunge is cooling
+  down: 803.4 a second (777.9 before), the Finisher from -26.3% to -18.9%
+  as the change of skill pays its point, Void Fangs from -2.0% to +0.6%.
+  Held for a ready Plunge, a throw lights Chaotic Flames (32.4 hits in
+  200 s at 56.6; the window's 51.3) and the fight deals 815.0 (+1.4%):
+  the order is the rotation's to find, and Chaotic Flames stays MISSING
+  in the free fight. Emsai's and Emsay's verifies do
+  not change by a digit.
 - **A step a cast plays on a roll counts as that share of a hit.** A step
   the cast's own script plays at a chance is folded into the cast at that
   chance. Its damage was folded at the chance, but each one still counted

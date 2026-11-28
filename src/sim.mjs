@@ -1119,8 +1119,11 @@ function runFight(spec) {
       && rotation.active.some((x) => x.prof.id === mu.target));
     // Kept for the statuses it puts up and for nothing else: whether those
     // can ever land is asked once every press is known (`neverLands` below).
+    // ...and a press whose throws are presses of their own (skills.mjs, "each
+    // throw a press of its own"): it deals nothing and opens them.
+    const opensThrows = (rotation.active ?? []).some((x) => x.recast?.uses > 0 && x.recast.of === prof.id);
     const beyondSetUp = !!worth(out.damage, out.heal, out.shield) || appliesDot || appliesSummon || opensWindow
-      || laysDose || appliesFollowUp || releasesForRider || opensCdWindow || handsCooldowns;
+      || laysDose || appliesFollowUp || releasesForRider || opensCdWindow || handsCooldowns || opensThrows;
     const keptForMore = beyondSetUp || setsUp > 0;
     if (!keptForMore && !landsForRider) continue;
     // A lander is one of two things to the order (see `simulate`): a press
@@ -1884,7 +1887,7 @@ function runFight(spec) {
   function rollout(pick, t0, state0, self0, foe0, live0, chainIdx0 = 0, timeCursors = null, memory0 = null) {
     const horizon = Math.min(t0 + lookahead, fight);
     // Cheap copies: the horizon is short and these are all small.
-    const cd = state0.map((s) => ({ charges: s.charges, nextCharge: s.nextCharge, cdScale: s.cdScale ?? 1 }));
+    const cd = state0.map((s) => ({ charges: s.charges, nextCharge: s.nextCharge, cdScale: s.cdScale ?? 1, useAt: s.useAt }));
     // ...including the pools. Without them the rollout believes it can spend a
     // resource it does not have and scores a rotation nobody can play.
     const bank = new Map([...pools].map(([k, p]) => [k, p.value]));
@@ -2005,6 +2008,7 @@ function runFight(spec) {
           // (A link of a chain of sub-skills only inside the window the fight
           // has open, once, and its root's key answering with it meanwhile.)
           if (actives[i].recast?.sub && !(t < state0[i].openUntil)) continue;
+          if (actives[i].recast?.uses > 1 && t < (cd[i].useAt ?? -Infinity)) continue;
           if (rollChainLinks.get(i)?.some((j) => cd[j].charges > 0 && t < state0[j].openUntil)) continue;
           // (A press a status hands its parent's slot: inside its window,
           // once the parent's cooldown is back, the parent off the bar
@@ -2040,7 +2044,8 @@ function runFight(spec) {
           cd[chose].cdScale = scale;
           cd[chose].charges--;
           // (A chain's link has no clock to come back on: once a window.)
-          if (a.recast?.sub) { cd[chose].charges = 0; cd[chose].nextCharge = Infinity; }
+          if (a.recast?.uses > 1) { cd[chose].useAt = t + (a.recast.useCooldown ?? 0) * cooldownMult * scale; cd[chose].nextCharge = Infinity; }
+          else if (a.recast?.sub) { cd[chose].charges = 0; cd[chose].nextCharge = Infinity; }
         }
         // (What the press itself hands the other cooldowns as it starts -
         // `atPress`: Chrono Reset's charge back to every weapon skill - is
@@ -6028,6 +6033,8 @@ function runFight(spec) {
           ultSt[ultIdx.indexOf(i)].lost++;
         }
         if (state[i].charges <= 0) continue;
+        // (A use of several waits out the one before it.)
+        if (actives[i].recast?.uses > 1 && t < (state[i].useAt ?? -Infinity)) continue;
         // A press a status hands its parent's slot (skills.mjs `slotHandOf`):
         // ready once the parent's own cooldown is back, which it takes over
         // (CopyCDIn) - and the parent is off the bar while it stands.
@@ -6188,7 +6195,14 @@ function runFight(spec) {
         const instantAdd = instants.reduce((sum, mu) => sum + (mu.instant.rider?.amount ?? 0), 0);
         for (const mu of instants) if (mu.instant.consumed) mu.instantUntil = -Infinity;
         if (isInstant) { a.instantCasts = (a.instantCasts ?? 0) + 1; a.instantSaved = (a.instantSaved ?? 0) + (held - occupancy); }
-        if (a.recast) {
+        if (a.recast?.uses > 1) {
+          // One use of several: the next waits out the sub-skill's own
+          // cooldown, latched at this press, and the window closes with the
+          // last of them.
+          st.charges--;
+          st.useAt = t + (a.recast.useCooldown ?? 0) * cooldownMult * cdScaleNow;
+          if (st.charges <= 0) st.openUntil = -Infinity;
+        } else if (a.recast) {
           // The second press: it spends itself, and the cooldown is the first
           // press's - restarted from here, and one charge poorer if a reset
           // had handed one back (doConsumeCharge@9633: max(0, charges - 1)).
@@ -6240,7 +6254,12 @@ function runFight(spec) {
               handCount.set(ci, { n: open ? 0 : n, until: t + execOffset + (rc.counterLife > 0 ? rc.counterLife : Infinity) });
             }
             if (open) {
-              state[ci].charges = 1;
+              // (A recast of several uses - Void Fangs' throws, one a counter
+              // stack - opens with all of them, each ready once the one
+              // before it is `useCooldown` behind: skills.mjs, "each throw a
+              // press of its own".)
+              state[ci].charges = rc.uses ?? 1;
+              state[ci].useAt = t;
               state[ci].openUntil = t + execOffset + rc.window;
             }
           }
@@ -6873,6 +6892,9 @@ function runFight(spec) {
         // out ahead of one holding a sword.
         let next = fight;
         for (let i = 0; i < actives.length; i++) {
+          // (A use of several comes back when the one before it is behind it.)
+          if (state[i].charges > 0 && actives[i].recast?.uses > 1 && state[i].useAt > t && state[i].useAt < next
+            && state[i].useAt < state[i].openUntil) next = state[i].useAt;
           if (state[i].charges > 0) continue;
           if (state[i].nextCharge > t && state[i].nextCharge < next) next = state[i].nextCharge;
         }
@@ -7946,7 +7968,7 @@ function runFight(spec) {
     // worth more inside a window than outside one, and the average is the
     // number that actually adds up to the reported dps.
     lines.push({
-      id: a.prof.id, name: a.prof.name, kind: 'active', source: a.source,
+      id: a.prof.id, name: a.prof.name, kind: 'active', source: a.source, ...(a.prof.dealtBy ? { dealtBy: a.prof.dealtBy } : {}),
       perCast: { damage: e.damage / e.casts, heal: e.heal / e.casts, shield: e.shield / e.casts },
       // What it dealt over the WHOLE fight. `perCast x fight/interval` is not a
       // substitute: for the chain those two disagree by the share of the clock
