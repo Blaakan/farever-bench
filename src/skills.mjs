@@ -6721,6 +6721,35 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       accountedLate.add(r.host);
     }
 
+    // WHAT A HELD TALENT DOES ON A TRIGGERED LINE'S HITS (`hitRidersOf`),
+    // carried onto every triggered line that plays that row, so the fight
+    // does it where the line fires (sim.mjs, the triggered riders' `lays`
+    // and `weaponCooldown`). Melting Faith lays its -8% Armor and MagicArmor
+    // on the enemy each Sunlight hit lands on, Ascendant Blame its +4%
+    // damage taken on 25% of Luminescent Cleave's chain hits, and Swift
+    // Justice takes a second off every weapon skill each time Sunlight deals
+    // damage. A trigger carries no status otherwise (the NOTE in sim.mjs):
+    // these are laid at the fire's own share and chance, and a rolled one
+    // is rolled. A row no triggered line plays keeps its sentence.
+    // MEASURED 2026-11-28 (Emsei, 729 ordinary swings fitted on what stood
+    // at each): x1.030 a swing with Melting Faith on the target, x1.040 with
+    // Ascendant Blame, against the -8% Armor and +4% the rows write.
+    for (const [tid, nodeRank] of Object.entries(loadout.talents ?? {})) {
+      for (const hr of hitRidersOf(tid, nodeRank)) {
+        const lines = triggered.filter((x) => String(x.prof.id).split('#')[0] === hr.on);
+        if (!lines.length) continue;
+        if (hr.kind === 'lay') {
+          const d = (statusesOf(tid, { runes, rank: nodeRank, talents, talentRanks }).onTarget ?? []).find((x) => x.status === hr.status);
+          if (!d) continue;
+          const lay = { ...d, trigger: { ...d.trigger, on: 'hit-of', chance: hr.chance, per: 'hit', why: `laid by ${d.name}'s script on each hit of ${skillNameOf(skills, hr.on) ?? hr.on}` } };
+          for (const x of lines) x.rule = { ...x.rule, lays: [...(x.rule.lays ?? []), lay] };
+        } else if (hr.kind === 'weapon-cooldown') {
+          for (const x of lines) x.rule = { ...x.rule, weaponCooldown: (x.rule.weaponCooldown ?? 0) + hr.seconds };
+        }
+        accountedLate.add(tid);
+      }
+    }
+
     // Income is the same rule. A gain whose guard names no event is "when this
     // skill goes off", which is a rate only if the fight casts that skill -
     // `Warrior_Charge` with Juggernaut pays 5 Rage per CHARGE, and a talent is
@@ -17841,6 +17870,52 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * byChance, range, count }; `attack` is Y's chance at the rank `held` gives
    * it, 0 where Y is not held.
    */
+  /**
+   * WHAT A ROW DOES ON ANOTHER ROW'S HITS: a damage hook of its own that is one
+   * block guarded by that row, holding one statement -
+   *
+   *   onInflictHit(hit) { if (hit.skillId == Skill.X [&& checkProba(vars.k)])
+   *     addStatus(hit.target, Skill.S); }
+   *       S laid on the enemy X's hit lands on (Melting Faith on Sunlight's,
+   *       Ascendant Blame on Luminescent Cleave's, at its roll);
+   *   onInflictDamage(dmg) { if (dmg.status != null && dmg.status.kind == Skill.X)
+   *     reduceWeaponsCooldown(vars.t[, dmg.status.owner]); }
+   *       t seconds off every weapon skill each time X deals damage (Swift
+   *       Justice; the owner of a status worn by the hero is the hero).
+   *
+   * Returns [{ from, on: X, kind: 'lay' | 'weapon-cooldown', hook, status,
+   * chance, seconds }]. Any other guard or statement is not read.
+   */
+  function hitRidersOf(skillId, rank = 1) {
+    const s = skills.get(skillId);
+    const body = liveScript(s?.script ?? '');
+    if (!body.trim()) return [];
+    const vars = varsOf(skillId, rank) ?? s?.vars ?? {};
+    const alias = stateAlias(body);
+    const out = [];
+    for (const hook of ['onInflictHit', 'onInflictDamage']) {
+      const fn = stateHook(body, hook);
+      if (!fn?.params[0]) continue;
+      const p = fn.params[0];
+      const t = fn.text.replace(/\s+/g, '');
+      const lay = new RegExp(`^if\\(${p}\\.skillId==((?:Skill\\.)?\\w+)(?:&&checkProba\\(vars\\.(\\w+)\\))?\\)\\{?addStatus\\(${p}\\.target,((?:Skill\\.)?\\w+)\\);\\}?$`).exec(t);
+      if (lay) {
+        const on = stateNamed(alias, lay[1]), status = stateNamed(alias, lay[3]);
+        const chance = lay[2] ? vars[lay[2]] : 1;
+        if (on && status && typeof chance === 'number' && chance > 0 && chance <= 1) {
+          out.push({ from: skillId, on, kind: 'lay', hook, status, chance, seconds: null });
+        }
+        continue;
+      }
+      const cd = new RegExp(`^if\\(${p}\\.status!=null&&${p}\\.status\\.kind==((?:Skill\\.)?\\w+)\\)\\{?reduceWeaponsCooldown\\(vars\\.(\\w+)(?:,${p}\\.status\\.owner)?\\);\\}?$`).exec(t);
+      if (cd) {
+        const on = stateNamed(alias, cd[1]), seconds = vars[cd[2]];
+        if (on && typeof seconds === 'number' && seconds > 0) out.push({ from: skillId, on, kind: 'weapon-cooldown', hook, status: null, chance: 1, seconds });
+      }
+    }
+    return out;
+  }
+
   function swingChainOf(skillId, rank = 1, held = {}) {
     const s = skills.get(skillId);
     const body = liveScript(s?.script ?? '');
@@ -18189,7 +18264,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     ccStepOf, triggerRule, sparkGolemOf, golemNodeOf,
     releaseCounterOf: memoState('release', releaseCounterOf), companionsOf: memoState('companions', companionsOf),
     gainRidersOf: memoState('gain', gainRidersOf), stateExtendsOf: memoState('extends', stateExtendsOf),
-    swingChainOf,
+    swingChainOf, hitRidersOf,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
     // (A rule with a condition over the play this does not read is not one the
     // audit can call read: null, as for a row without the shape.)

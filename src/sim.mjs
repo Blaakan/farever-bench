@@ -5663,6 +5663,26 @@ function runFight(spec) {
         g.heal += out.heal * share;
         g.shield += out.shield * share;
         if (out.shield > 0) shieldSet(at, share);
+        // WHAT A TALENT DOES ON THIS LINE'S HITS (skills.mjs, "WHAT A HELD
+        // TALENT DOES ON A TRIGGERED LINE'S HITS"): a status laid on the enemy
+        // the hit lands on, at its roll, once for each hit this fire is - and
+        // at the fire's own share where that is less than one - and time off
+        // every weapon skill still on cooldown each time the line deals damage.
+        if (g.rule.lays?.length && out.damage > 0) {
+          for (const d of g.rule.lays) {
+            if (foeRefuses?.has(d.status)) continue;
+            const p = (d.trigger?.chance ?? 1) * Math.min(1, share);
+            if (p >= 1) { upFoe.set(d, at + (d.duration > 0 ? d.duration : fight)); stateDirty = true; }
+            else foeRoll(d, at, p, Math.max(1, Math.round(share)));
+            foeApplied(d.status, 1, at);
+          }
+        }
+        if (g.rule.weaponCooldown > 0 && out.damage > 0) {
+          for (let i = 0; i < actives.length; i++) {
+            if (!weaponSkillIds.has(actives[i].prof.id) || state[i].charges >= actives[i].maxCharges) continue;
+            state[i].nextCharge -= g.rule.weaponCooldown * share;
+          }
+        }
         // The same play REFRESHES that status (`status.refresh(null)`): its
         // timer goes back to its full authored life, never shorter than
         // what was left. One refresh per expected play, thinned like any

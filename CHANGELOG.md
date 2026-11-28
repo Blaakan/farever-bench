@@ -369,6 +369,26 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **What a talent does on another row's hits is done where that row's line
+  fires.** Three of Emsei's talents act on the hits of a row the fight plays
+  as a line of its own, and none was played: a triggered line carried no
+  status and gave no time.
+  - Melting Faith lays -8% Armor and MagicArmor for 10 s on the enemy each
+    Sunlight hit lands on.
+  - Ascendant Blame lays +4% damage taken for 8 s on 25% of Luminescent
+    Cleave's chain hits.
+  - Swift Justice takes 1 s off every weapon skill each time Sunlight deals
+    damage.
+
+  Each talent's own hook is read (`hitRidersOf`) and done where the line it
+  names fires, at that fire's share and roll. On Emsei's rows of 2026-11-28,
+  729 ordinary swings fitted on what stood at each read x1.030 with Melting
+  Faith on the target and x1.040 with Ascendant Blame. On Crabgantua her
+  per-hit lines go from 4 match / 7 close / 4 miss to 3 / 12 / 0, the swings
+  from -10.9%, -7.8% and -12.8% to -5.7%, -2.4% and -7.6%, and Purging
+  Strikes from -11.7% to -4.6%. On Cleodora they go from 8 / 5 / 2 to
+  2 / 11 / 2: that window held Ascendant Blame on 21% of its hits, where
+  Crabgantua's held it on 38%. Emsai's and Emsay's verifies do not change.
 - **Void Fangs' throws are presses of their own.** Each press of the key
   while the counter stands is a use of the Shoot: its own span, its own
   0.5 s cooldown, one fang. On Emsey's rows of 2026-11-28 every throw is a

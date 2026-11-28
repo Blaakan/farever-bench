@@ -2761,8 +2761,10 @@ if (on) await (async () => { try {
   ok('the chain is not said to be unplayed, nor its step to have no rate, nor the chance node to be unread',
     said(b, LC).length === 0 && said(b, RA).length === 0, JSON.stringify([...said(b, LC), ...said(b, RA)]));
   const blame = eng.talents.readableValue(BL, 1, { have: new Set([root, LC, BL]) });
-  ok('Ascendant Blame says the chain\'s hits are booked and what rides them is not played',
-    /the fight books those hits, and plays nothing that rides them/.test(blame.said?.why ?? ''), JSON.stringify(blame.said));
+  // (What rides the chain's hits is played too now - see the group on what a
+  // talent does on another row's hits.)
+  ok('Ascendant Blame reads as the status it lays on the chain\'s hits, at its roll',
+    !blame.said && /^Ascendant Blame \(\+4% DamageTakenModifier, 8s\) on the enemy Luminescent Cleave hits, 25% of the time/.test(blame.kind), blame.kind);
   const raV = eng.talents.readableValue(RA, 2, { have: new Set([root, LC, RA]) });
   ok('Radiant Annihilation held with the chain reads as its roll', raV.readable && !raV.said
     && new RegExp(`${raAt2 * 100}% of your base attacks set off Luminescent Cleave's chain while Ascendancy stands`).test(raV.kind), raV.kind);
@@ -2876,6 +2878,76 @@ if (on) await (async () => { try {
   ok('...and no other line\'s hit moves', Math.abs(per(whole, PS) / per(bare, PS) - 1) < 1e-9, `${per(bare, PS)} / ${per(whole, PS)}`);
   ok('...and it is no longer said to be read and not played', !whole.throughput.unmodelled.some((u) => u.id === PL),
     JSON.stringify(whole.throughput.unmodelled.filter((u) => u.id === PL)));
+} catch (e) { crashed(e); } })();
+
+// Melting Faith lays its -8% Armor and MagicArmor on the enemy each Sunlight
+// hit lands on, Ascendant Blame its +4% damage taken on 25% of Luminescent
+// Cleave's chain hits, and Swift Justice takes a second off the weapon skills
+// each time Sunlight deals damage - and none was played: a triggered line
+// carried no status and gave no time. Fitted on Emsei's 729 ordinary swings of
+// 2026-11-28, a swing read x1.030 with Melting Faith on the target and x1.040
+// with Ascendant Blame. The talent's own hook is read (skills.mjs
+// `hitRidersOf`) and done where the line it names fires (sim.mjs, the
+// triggered riders' `lays` and `weaponCooldown`).
+group('what a talent does on another row\'s hits is done where that row\'s line fires: Melting Faith, Ascendant Blame, Swift Justice');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const MF = 'Priest_Talent_MeltingFaith', BL = 'Priest_Talent_AscendantBlame', SJ = 'Priest_Talent_SwiftJustice';
+  const SUN = 'Priest_Talent_Sunlight_Status', LC = 'Priest_Talent_LuminescentCleave';
+  const one = (id) => eng.plan.hitRidersOf(id, 1);
+  ok('read: Melting Faith lays its status on each Sunlight hit, Ascendant Blame on a Light Chain hit at its own roll, Swift Justice its time on each Sunlight damage',
+    one(MF).length === 1 && one(MF)[0].on === SUN && one(MF)[0].kind === 'lay' && one(MF)[0].status === 'Priest_Talent_MeltingFaith_Status' && one(MF)[0].chance === 1
+      && one(BL)[0]?.on === LC && one(BL)[0].chance === skills.get(BL).vars.chance && one(BL)[0].status === 'Priest_Talent_AscendantBlame_Status'
+      && one(SJ)[0]?.on === SUN && one(SJ)[0].kind === 'weapon-cooldown' && one(SJ)[0].seconds === skills.get(SJ).vars.time,
+    JSON.stringify([one(MF), one(BL), one(SJ)]));
+  ok('...and a row of another shape reads as none', one('Priest_Talent_PurgingStrikes').length === 0 && one('Priest_Talent_Sunlight').length === 0);
+
+  // On a controlled schedule: a rider on every finisher lays a mark that a
+  // swing deals double under, and takes 4 s off a weapon skill each time.
+  const Pr = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type: 'ClassSkill', ...extra });
+  const mark = { status: 'Mark', name: 'Mark', duration: 1000, affixes: [], to: 'Target', stacks: 1, trigger: { chance: 1, per: 'hit' } };
+  const rotOf = (rule) => ({
+    active: [{ prof: Pr('WS', 30, { type: 'WeaponSkill' }), source: 'Slot_Weapon1', applies: { self: [], target: [] } }],
+    filler: [
+      { prof: { ...Pr('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } },
+      { prof: { ...Pr('Finish', 0), type: 'AttackCombo', isFiller: true, isCombo: true }, applies: { self: [], target: [] } },
+    ],
+    triggered: [{ prof: { ...Pr('Rider', 0), type: 'Talent', occupancy: 0 }, source: 'talent', rule: { kind: 'per-combo', chance: 1, ...rule } }],
+    passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+  });
+  const cast = (prof, st) => ({ damage: prof.id === 'Swing' && (st?.target ?? []).some((d) => d.status === 'Mark') ? 2 : 1, heal: 0, shield: 0, hits: 1 });
+  const run = (rule) => simulate({ rotation: rotOf(rule), cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 100, timedBuffs: [] });
+  const line = (r, id) => r.lines.find((x) => x.id === id);
+  const bare = run({}), laid = run({ lays: [mark] }), given = run({ weaponCooldown: 4 });
+  const sw = (r) => line(r, 'Swing');
+  ok('control: with nothing on the rider every swing deals its 1', Math.abs(sw(bare).total.damage - sw(bare).hits) < 1e-9, JSON.stringify(sw(bare)?.total));
+  ok('a status the rider lays stands on the target for the hits after it: every swing after the first finisher deals 2',
+    sw(laid).total.damage > 1.8 * sw(laid).hits && sw(laid).total.damage < 2 * sw(laid).hits, `${sw(laid).total.damage} over ${sw(laid).hits}`);
+  ok('...and time it gives brings the weapon skill back sooner', (line(given, 'WS')?.casts ?? 0) > (line(bare, 'WS')?.casts ?? 0),
+    `${line(bare, 'WS')?.casts} -> ${line(given, 'WS')?.casts}`);
+
+  // ...and in the fight the build plays.
+  const P = (talents) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Scepter_Flamie', rarity: 'Rare', stars: 3, level: 35 };
+    l.gear.Slot_Weapon2 = { item: 'Mace_Benediction', rarity: 'Rare', stars: 3, level: 35 };
+    l.talents = talents;
+    return eng.evaluate(l, { target: eng.combat.foe('boss', 35), rank: 3 });
+  };
+  const base = { Priest_Talent_Sunlight: 1, Priest_Talent_PurgingStrikes: 1 };
+  const plain = P(base), melt = P({ ...base, [MF]: 1 }), swift = P({ ...base, [SJ]: 1 });
+  const rule = (e, id) => e.rotation.triggered.find((t) => t.prof.id === id)?.rule;
+  const casts = (e) => e.throughput.lines.filter((x) => x.kind === 'active' && eng.plan.typeOf(x.id) === 'WeaponSkill').reduce((s, x) => s + (x.casts ?? 0), 0);
+  ok('Sunlight\'s line carries Melting Faith\'s status and Swift Justice\'s second where they are held, and nothing where they are not',
+    rule(melt, `${SUN}#Damage`)?.lays?.[0]?.status === 'Priest_Talent_MeltingFaith_Status' && rule(swift, `${SUN}#Damage`)?.weaponCooldown === skills.get(SJ).vars.time
+      && !rule(plain, `${SUN}#Damage`)?.lays && !rule(plain, `${SUN}#Damage`)?.weaponCooldown);
+  ok('...so Melting Faith is worth damage on a boss, and Swift Justice weapon-skill presses',
+    melt.throughput.dps > plain.throughput.dps && casts(swift) > casts(plain), `${plain.throughput.dps.toFixed(1)} -> ${melt.throughput.dps.toFixed(1)}; ${casts(plain)} -> ${casts(swift)} weapon skills`);
+  ok('...and neither is said to be read and not played', ![MF, SJ].some((id) => [...melt.throughput.unmodelled, ...swift.throughput.unmodelled].some((u) => u.id === id)));
+  const blame = P({ Priest_Talent_Ascendancy: 1, [LC]: 1, [BL]: 1 });
+  ok('Ascendant Blame rides the chain\'s line at its roll, and is not said', rule(blame, `${LC}#Lightchain`)?.lays?.[0]?.trigger?.chance === skills.get(BL).vars.chance
+    && !blame.throughput.unmodelled.some((u) => u.id === BL), JSON.stringify(rule(blame, `${LC}#Lightchain`)?.lays?.map((d) => d.trigger)));
 } catch (e) { crashed(e); } })();
 
 // --- "a skill lands on an ally" is a hit, of a skill, on the hero ----------------------
