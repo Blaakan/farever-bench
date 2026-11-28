@@ -490,10 +490,11 @@ function replayCombatLog(path, onRow) {
 // as the Mage's own - source the owner, no skill, and no hit, proj_hit or
 // step row of their own - but each runs its owner's proxy hooks on the
 // server, and the statuses those lay on the target are written just before
-// the hit's own row, at its millisecond and on its target (2026-11-27:
-// Static Affliction refreshed ahead of every golem hit, Conductive
-// Vulnerability and Symbiotic Charge ahead of every Spark Bolt). So the
-// status rows between the previous hit and this one, at this one's instant,
+// the hit's own row, on its target, at its millisecond or the one before
+// (2026-11-27: Static Affliction refreshed ahead of every golem hit,
+// Conductive Vulnerability and Symbiotic Charge ahead of every Spark Bolt;
+// now and then the stamp ticks over between them). So the status rows
+// between the previous hit and this one, within SAME_INSTANT_MS before it,
 // are its own (`lead`), and:
 // - a status only the summon's attack lays (`marks.skill`: a hook guarded by
 //   `dmg.skillId == Skill.<attack>`) names that attack (`by: 'mark'`);
@@ -611,13 +612,14 @@ export function hitAttributor(onRow, { marks = null } = {}) {
   }
   return {
     push(r) {
-      // The statuses written just before an unnamed hit at its own instant
-      // and on its target, back to the previous hit: its own hooks' (above).
+      // The statuses written just before an unnamed hit, within
+      // SAME_INSTANT_MS and on its target, back to the previous hit: its own
+      // hooks' (above).
       if (marks && r.event === 'inflict' && r.skill === '' && r.ts != null) {
         const lead = [];
         for (let j = buf.length - 1; j >= 0; j--) {
           const q = buf[j];
-          if (q.ts !== r.ts || q.event === 'inflict') break;
+          if (q.ts == null || r.ts - q.ts > SAME_INSTANT_MS || q.event === 'inflict') break;
           if (MARKED.has(q.event) && q.target === r.target) lead.push(q.skill);
         }
         if (lead.length) r.lead = lead;

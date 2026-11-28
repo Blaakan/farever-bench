@@ -39815,6 +39815,8 @@ if (on) await (async () => { try {
     ...hitAt(3495, 42),
     `4000,status_off,,Dummy#1,${BURN},,,1,,reason=?`,
     ...hitAt(4500, 42),
+    `5199,status_refresh,,Dummy#1,${SA},,,1,,dur=1;refresh_dur=3`,
+    '5200,inflict,Emsay,Dummy#1,,81,0,,,affinity=Magic;attack=0',
     '6000,inflict,Emsay,Dummy#1,,70,0,,,affinity=Magic;attack=0',
     '',
   ].join('\n'));
@@ -39840,9 +39842,10 @@ if (on) await (async () => { try {
   ok('of two hits near a due tick, the nearer takes it', got[5] === '3470:Mage_SparkGolem_RayOfSpark:summon' && got[6] === `3495:${BURN}:tick`,
     `${got[5]} ${got[6]}`);
   ok('a burn that has ended ticks no more', got[7] === '4500:Mage_SparkGolem_RayOfSpark:summon', got[7]);
-  ok('a hit no status leads is left to the other signals', got[8] === '6000::-', got[8]);
+  ok('a status stamped the millisecond before its hit is still the hit\'s', got[8] === '5200:Mage_SparkGolem_RayOfSpark:summon', got[8]);
+  ok('a hit no status leads is left to the other signals', got[9] === '6000::-', got[9]);
   ok('the reader counts the summon\'s three signals apart from the rest',
-    JSON.stringify(counts) === JSON.stringify({ attack: 0, hit: 1, proj: 0, step: 0, cast: 0, mark: 1, tick: 2, summon: 4, none: 1 }),
+    JSON.stringify(counts) === JSON.stringify({ attack: 0, hit: 1, proj: 0, step: 0, cast: 0, mark: 1, tick: 2, summon: 5, none: 1 }),
     JSON.stringify(counts));
   ok('...and a read handed no marks keeps the counts it always had',
     JSON.stringify(Object.keys(bare.counts)) === JSON.stringify(['attack', 'hit', 'proj', 'step', 'cast', 'none']), JSON.stringify(bare.counts));
