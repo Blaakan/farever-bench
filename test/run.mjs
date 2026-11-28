@@ -39784,6 +39784,71 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// The Spark Golem's hits reach the log as the Mage's own - source the owner,
+// no skill, no hit/proj/step row of their own - and on the 2026-11-27
+// sessions two thirds of them took a spare hit row of the Mage's (by=hit) or
+// a pressed skill's window (by=cast). What names them is what their owner's
+// proxy hooks lay on the target, written just before the hit at its own
+// instant (capture.mjs hitAttributor, `marks`).
+group("capture: a summon's hit is named by the statuses its owner's hooks lay at its instant, before a hit row can take it");
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-summon-marks-'));
+  const path = join(dir, 'golem.csv');
+  const SA = 'Mage_Talent_StaticAffliction_Status';
+  const CV = 'Mage_Talent_ConductiveVulnerability_Status';
+  const BURN = 'Mage_Talent_MagicBurnMark_Burn';
+  const hitAt = (ts, amount, lead = [SA]) => [
+    ...lead.map((s) => `${ts},status_refresh,,Dummy#1,${s},,,1,,dur=1;refresh_dur=3`),
+    `${ts},inflict,Emsay,Dummy#1,,${amount},0,,,affinity=Magic;attack=0`,
+  ];
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    '1000,hit,Emsay,Dummy#1,Scepter_Storm_Skill2,,,,,n=1',
+    ...hitAt(1010, 98, [SA, CV]),
+    '1010,inflict,Emsay,Dummy#1,,133,0,,,affinity=Magic;attack=0',
+    `1500,status_on,Mage_SparkGolem#-1,Dummy#1,${BURN},,,1,,ok=1;dur=4;refresh_dur=4`,
+    ...hitAt(1500, 81),
+    ...hitAt(2460, 42),
+    ...hitAt(2700, 81),
+    ...hitAt(3470, 81),
+    ...hitAt(3495, 42),
+    `4000,status_off,,Dummy#1,${BURN},,,1,,reason=?`,
+    ...hitAt(4500, 42),
+    '6000,inflict,Emsay,Dummy#1,,70,0,,,affinity=Magic;attack=0',
+    '',
+  ].join('\n'));
+  const marks = {
+    unit: 'Mage_SparkGolem', skill: [{ status: CV, skill: 'Mage_SparkGolem_Bolt' }], summon: [SA],
+    dots: [{ status: BURN, tick: 1, source: 'Mage_SparkGolem' }], rest: 'Mage_SparkGolem_RayOfSpark',
+  };
+  const read = async (m) => {
+    const got = [];
+    const r = await streamCapture(path, (row) => { if (row.event === 'inflict') got.push(`${row.ts}:${row.skill}:${row.by ?? '-'}`); }, { marks: m });
+    return { got, counts: r.attributed };
+  };
+  const bare = await read(null);
+  ok('without the marks the golem\'s bolt takes the Mage\'s spare hit row - the misnaming the marks end',
+    bare.got[0] === '1010:Scepter_Storm_Skill2:hit', bare.got.join(' '));
+  const { got, counts } = await read(marks);
+  ok('a status only the golem\'s attack lays names its attack', got[0] === '1010:Mage_SparkGolem_Bolt:mark', got[0]);
+  ok('...and the hit row is left for the hit beside it at that millisecond, which no status leads', got[1] === '1010:Scepter_Storm_Skill2:hit', got[1]);
+  ok('a status every hit of the golem\'s lays makes the hit its own; off its burn\'s clock it is the one other cast it has',
+    got[2] === '1500:Mage_SparkGolem_RayOfSpark:summon', got[2]);
+  ok('a hit on the burn\'s clock - a tick from where the golem laid it, 40 ms early - is the burn\'s tick', got[3] === `2460:${BURN}:tick`, got[3]);
+  ok('...and one between its ticks is the cast\'s', got[4] === '2700:Mage_SparkGolem_RayOfSpark:summon', got[4]);
+  ok('of two hits near a due tick, the nearer takes it', got[5] === '3470:Mage_SparkGolem_RayOfSpark:summon' && got[6] === `3495:${BURN}:tick`,
+    `${got[5]} ${got[6]}`);
+  ok('a burn that has ended ticks no more', got[7] === '4500:Mage_SparkGolem_RayOfSpark:summon', got[7]);
+  ok('a hit no status leads is left to the other signals', got[8] === '6000::-', got[8]);
+  ok('the reader counts the summon\'s three signals apart from the rest',
+    JSON.stringify(counts) === JSON.stringify({ attack: 0, hit: 1, proj: 0, step: 0, cast: 0, mark: 1, tick: 2, summon: 4, none: 1 }),
+    JSON.stringify(counts));
+  ok('...and a read handed no marks keeps the counts it always had',
+    JSON.stringify(Object.keys(bare.counts)) === JSON.stringify(['attack', 'hit', 'proj', 'step', 'cast', 'none']), JSON.stringify(bare.counts));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 // --- which log, and which build ---------------------------------------------
 // A log is evidence about the build it was recorded on, and only that one.
 // The probe's file is rotated when the game is patched, and from probe v10 on
@@ -44738,6 +44803,130 @@ if (on) await (async () => { try {
   ok('the schedule has pets and windows', pets > 10 && opens >= 4, `${pets} pet hits, ${opens} windows`);
   near('the proxy half is every summon hit at the share of the fight the window was open',
     fired(withPets) - fired(without), pets * Math.min(1, opens * 10 / 100), 1e-6);
+} catch (e) { crashed(e); } })();
+
+// --- the Spark Golem: a summon for the whole fight ----------------------------
+// Build 26954612's second Mage tree keeps a golem summoned from its root's
+// onStart (`requestSummonFoe(Unit.Mage_SparkGolem, ...)`), and every other
+// node of it rides that golem through the owner's hooks. skills.mjs
+// `sparkGolemOf` reads each node by its shape and sim.mjs plays the golem on
+// a timeline of its own beside the hero's. The allocation below is the one
+// Emsay held through the 2026-11-27 sessions.
+group('the Spark Golem casts beside the Mage for the whole fight, and every node of its tree is read off its script or named');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const ROOT = 'Mage_Talent_SparkGolem';
+  const held = {
+    [ROOT]: 1, Mage_Talent_SparkChargedBolt: 1, Mage_Talent_SymbioticCharge: 2, Mage_Talent_FeedTheCore: 2,
+    Mage_Talent_ConductiveVulnerability: 1, Mage_Talent_StaticAffliction: 1, Mage_Talent_Overload: 1,
+    Mage_Talent_MagicBurnMark: 1, Mage_Talent_CadenceSurge: 2, Mage_Talent_EtherealTether: 1,
+  };
+  const unitRow = eng.cdb.byId('unit').get('Mage_SparkGolem');
+  ok('the root keeps its golem summoned from its onStart, and the unit is the one it names',
+    /requestSummonFoe\s*\(\s*Unit\.Mage_SparkGolem/.test(row(ROOT).script) && !!unitRow, row(ROOT).script);
+  const g = eng.plan.sparkGolemOf({ talents: held, gear: {} }, { wield: { ranged: false } });
+  const step = (sid, id) => row(sid).steps.find((x) => x.id === id);
+  const ratioOf = (prof) => (prof?.effects ?? []).map((e) => e.scaling[0]?.ratio);
+  ok('its attack is the unit\'s one AI skill with no cooldown, on its Cast step\'s clock',
+    g?.attack.id === unitRow.skills[0].skill && g.attack.castTime === row(g.attack.id).steps.find((x) => x.type === 3).duration,
+    JSON.stringify({ id: g?.attack.id, castTime: g?.attack.castTime }));
+  ok('...its plain step and its Overload twin are told apart by the status the steps name',
+    JSON.stringify(ratioOf(g.attack.plain)) === JSON.stringify([step(g.attack.id, 'Bolt').effects[0].scaling[0].ratio])
+      && JSON.stringify(ratioOf(g.overload?.over)) === JSON.stringify([step(g.attack.id, 'BoltOverload').effects[0].scaling[0].ratio]),
+    `${ratioOf(g.attack.plain)} / ${ratioOf(g.overload?.over)}`);
+  ok('a cooldown cast joins only behind the talent its checkEnabled names',
+    g.casts.length === 1 && g.casts[0].id === 'Mage_SparkGolem_RayOfSpark' && g.casts[0].cooldown === row('Mage_SparkGolem_RayOfSpark').cooldown,
+    JSON.stringify(g.casts.map((c) => c.id)));
+  near('Static Affliction adds its var to every golem cast', g.castAdd?.amount, row('Mage_Talent_StaticAffliction').vars.var1, 1e-12);
+  near('Feed the Core takes its status\'s time off the cast a stack', g.feed?.per, row('Mage_Talent_FeedTheCore_Status').vars.time, 1e-12);
+  ok('...up to the stacks its rank opens', g.feed?.cap === 3
+    && eng.plan.sparkGolemOf({ talents: { ...held, Mage_Talent_FeedTheCore: 1 }, gear: {} }).feed?.cap === row('Mage_Talent_FeedTheCore_Status').props.status.maxStacks,
+    String(g.feed?.cap));
+  ok('Spark-charged Bolt counts your attacks, and its charge is +damage and an explosion in a context of its own',
+    g.charge?.on === 'attack' && g.charge.every === row('Mage_Talent_SparkChargedBolt').vars.var1
+      && g.charge.add === row('Mage_Talent_SparkChargedBolt_Status').vars.damage
+      && JSON.stringify(ratioOf(g.charge.explosion)) === JSON.stringify([step(g.attack.id, 'ChargedExplosion').effects[0].scaling[0].ratio]),
+    JSON.stringify({ ...g.charge, explosion: ratioOf(g.charge?.explosion) }));
+  ok('Overload counts your finishers, for its status\'s own duration, and its chain has no other target here',
+    g.overload?.on === 'combo' && g.overload.every === row('Mage_Talent_Overload').vars.var1
+      && g.overload.duration === row('Mage_Talent_Overload_Status').duration && g.overload.chain === 'Chain',
+    JSON.stringify({ on: g.overload?.on, every: g.overload?.every, duration: g.overload?.duration, chain: g.overload?.chain }));
+  ok('Cadence Surge counts the golem\'s own attack, at its rank\'s seconds',
+    g.cadence?.on === 'golem-attack' && g.cadence.every === row('Mage_Talent_CadenceSurge').vars.var1 && g.cadence.seconds === 1,
+    JSON.stringify(g.cadence));
+  const debuffOf = (ranged) => eng.plan.sparkGolemOf({ talents: held, gear: {} }, { wield: { ranged } }).debuffs.map((x) => x.d.status).join(',');
+  ok('Symbiotic Charge shreds Armor behind a melee main hand and MagicArmor behind a ranged one',
+    debuffOf(false) === 'Mage_Talent_SymbioticCharge_Armor_Status' && debuffOf(true) === 'Mage_Talent_SymbioticCharge_MagicArmor_Status',
+    `${debuffOf(false)} / ${debuffOf(true)}`);
+  ok('Magic Burn Mark\'s burn is the status the golem\'s damage lays when it spends the mark',
+    g.burn?.dot.status === 'Mage_Talent_MagicBurnMark_Burn' && g.burn.markDuration === row('Mage_Talent_MagicBurnMark_Mark').duration,
+    JSON.stringify({ dot: g.burn?.dot.status, mark: g.burn?.markDuration }));
+  ok('the marks a capture names its hits by: the attack\'s statuses, the one every hit lays, the burn\'s clock and the one other cast',
+    g.marks.skill.some((m) => m.status === 'Mage_Talent_ConductiveVulnerability_Status' && m.skill === g.attack.id)
+      && g.marks.skill.filter((m) => /SymbioticCharge/.test(m.status)).length === 2
+      && JSON.stringify(g.marks.summon) === JSON.stringify(['Mage_Talent_StaticAffliction_Status'])
+      && g.marks.dots[0]?.status === 'Mage_Talent_MagicBurnMark_Burn' && g.marks.rest === 'Mage_SparkGolem_RayOfSpark',
+    JSON.stringify(g.marks));
+  ok('no golem without the root', eng.plan.sparkGolemOf({ talents: { Mage_Talent_StaticAffliction: 1 }, gear: {} }) === null);
+  // Every node of the tree: read for the fight, or named with what it waits for.
+  const tree = eng.cdb.byId('unit').get('Mage').talentTrees.find((t) => t.root === ROOT);
+  const unread = tree.talents.map((t) => t.skill)
+    .filter((id) => !row(id).affixes?.length && !eng.plan.golemNodeOf(id, 1));
+  ok('every node of the tree but a plain affix is read or named', unread.length === 0, unread.join(', '));
+  ok('...and a node that waits for what this fight never has says so',
+    /another enemy/.test(eng.plan.golemNodeOf('Mage_Talent_ConductiveServant', 1)?.why ?? '')
+      && /two or more enemies/.test(eng.plan.golemNodeOf('Mage_Talent_SparkShard', 1)?.why ?? '')
+      && /dying/.test(eng.plan.golemNodeOf('Mage_Talent_FulminatingEcho', 1)?.why ?? '')
+      && /never strikes/.test(eng.plan.golemNodeOf('Mage_Talent_BeaconOfSafety', 1)?.why ?? ''),
+    ['Mage_Talent_ConductiveServant', 'Mage_Talent_SparkShard', 'Mage_Talent_FulminatingEcho', 'Mage_Talent_BeaconOfSafety']
+      .map((id) => eng.plan.golemNodeOf(id, 1)?.why).join(' | '));
+
+  // --- the fight ---------------------------------------------------------------
+  const target = eng.combat.foe('dummy', 35);
+  const build = (talents) => {
+    const l = emptyLoadout(eng.cat, 'Mage', 35);
+    l.gear.Slot_Weapon1 = { item: 'Scepter_Storm', rarity: 'Legendary', stars: 5 };
+    // (A node set to undefined is one the build does not hold.)
+    l.talents = Object.fromEntries(Object.entries(talents).filter(([, v]) => v > 0));
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  const fightOf = (talents) => eng.evaluate(build(talents), { target, rank: 3 });
+  const ev = fightOf(held);
+  const fight = ev.throughput.fight ?? 200;
+  const line = (e, id) => e.throughput.lines.find((x) => x.id === id);
+  const bolt = line(ev, `${ROOT}#pets`), ray = line(ev, 'Mage_Talent_EtherealTether#pets');
+  ok('the golem\'s attack and its beam are lines of their own, under the skills the capture names them by',
+    bolt?.petSkill === 'Mage_SparkGolem_Bolt' && bolt.total.damage > 0 && ray?.petSkill === 'Mage_SparkGolem_RayOfSpark' && ray.total.damage > 0,
+    JSON.stringify({ bolt: bolt?.total, ray: ray?.total }));
+  const rayCasts = (ray?.hits ?? 0) / 4;
+  ok('the beam comes as often as its cooldown and the cast in hand allow',
+    rayCasts >= Math.floor(fight / (g.casts[0].cooldown + g.attack.castTime)) && rayCasts <= Math.ceil(fight / g.casts[0].cooldown),
+    `${rayCasts} beams over ${fight}s`);
+  const boltHits = bolt?.hits ?? 0;
+  ok('the attack fills the rest at between the full Cast step and the one Feed the Core shortens most',
+    boltHits >= (fight - rayCasts * g.casts[0].castTime) / g.attack.castTime
+      && boltHits <= fight / (g.attack.castTime - g.feed.cap * g.feed.per) * 2,
+    `${boltHits.toFixed(1)} hits over ${fight}s`);
+  const noTether = fightOf({ ...held, Mage_Talent_EtherealTether: undefined });
+  ok('without Ethereal Tether there is no beam, and the attack takes its time',
+    !line(noTether, 'Mage_Talent_EtherealTether#pets') && line(noTether, `${ROOT}#pets`).hits > boltHits,
+    `${line(noTether, `${ROOT}#pets`)?.hits} against ${boltHits}`);
+  const noSA = fightOf({ ...held, Mage_Talent_StaticAffliction: undefined });
+  const perHit = (l) => l.total.damage / l.hits;
+  ok('Static Affliction raises every beam tick', perHit(ray) > perHit(line(noSA, 'Mage_Talent_EtherealTether#pets')),
+    `${perHit(ray)} against ${perHit(line(noSA, 'Mage_Talent_EtherealTether#pets'))}`);
+  const burn = line(ev, 'Mage_Talent_MagicBurnMark_Burn');
+  ok('the burn ticks where weapon skills mark the target for the golem to spend', (burn?.total?.damage ?? 0) > 0,
+    JSON.stringify(burn?.total ?? null));
+  ok('...and not without Magic Burn Mark', !(line(fightOf({ ...held, Mage_Talent_MagicBurnMark: undefined, Mage_Talent_EtherealTether: undefined, Mage_Talent_CadenceSurge: undefined }), 'Mage_Talent_MagicBurnMark_Burn')?.total?.damage > 0));
+  const wsCasts = (e) => e.throughput.lines.filter((x) => x.kind === 'active' && /Scepter_Storm_Skill/.test(x.id)).reduce((s, x) => s + (x.casts ?? 0), 0);
+  ok('Cadence Surge\'s seconds buy weapon-skill casts', wsCasts(ev) >= wsCasts(fightOf({ ...held, Mage_Talent_CadenceSurge: undefined })),
+    `${wsCasts(ev)} against ${wsCasts(fightOf({ ...held, Mage_Talent_CadenceSurge: undefined }))}`);
+  ok('the attack\'s line says what its timeline played and what it does not read',
+    /casts of 1\.5s/.test(bolt?.why ?? '') && /charged by/.test(bolt.why) && /under Overload/.test(bolt.why) && /not read/.test(bolt.why),
+    bolt?.why);
 } catch (e) { crashed(e); } })();
 
 // --- which swings a guard names ----------------------------------------------
