@@ -3047,15 +3047,18 @@ const commands = {
               (g && g.open !== true ? f.warn(`${g.open === false ? 'shut' : 'not judged'} on this build (${g.status ?? 'its release gate'}); `) : '')
               + (n.waitsOn ? f.dim(`only while ${n.waitsOn} is up; `) : '')
               + (wanted ? f.dim(`${wanted.join(' and ')} need${wanted.length > 1 ? '' : 's'} it; `) : '')
-              + (v.affixes.length ? f.affixSummary(v.affixes)
-                : v.buffs.length ? v.buffs.map((x) => x.name + " x" + x.stacks).join(", ")
-                  : v.effects.length ? v.effects.map((x) => x.kind).join(", ")
-                    // A node read off its SCRIPT declares none of the three, and
-                    // the column must not say "nothing" beside what it reads as.
-                    : f.dim(v.readable ? "its script - no affix, effect or Status step in the row"
-                      // (A node that answers only an event the fight never
-                      // raises says which: a block, being hit.)
-                      : /^nothing this fight raises: /.test(v.kind) ? v.kind.replace(/^nothing this fight raises: /, '')
+              // A node its reader names says what it waits for, whatever its
+              // row declares (the Spark Golem's tree: plan.golemNodeOf).
+              + (v.named ? f.dim(`its script: ${v.named}`)
+                : v.affixes.length ? f.affixSummary(v.affixes)
+                  : v.buffs.length ? v.buffs.map((x) => x.name + " x" + x.stacks).join(", ")
+                    : v.effects.length ? v.effects.map((x) => x.kind).join(", ")
+                      // A node read off its SCRIPT declares none of the three, and
+                      // the column must not say "nothing" beside what it reads as.
+                      : f.dim(v.readable ? "its script - no affix, effect or Status step in the row"
+                        // (A node that answers only an event the fight never
+                        // raises says which: a block, being hit.)
+                        : /^nothing this fight raises: /.test(v.kind) ? v.kind.replace(/^nothing this fight raises: /, '')
                         : "no affix, no effect, no status"))];
           })));
       }
@@ -6404,6 +6407,11 @@ const commands = {
       windows,
       instance: wantInstance,
       follow: followInstance ? { isBaseAttack: engine.plan.isBaseAttack } : null,
+      // A summon of the build's that the log files under its owner with no
+      // skill (the Spark Golem): the statuses its hits lay name them.
+      marks: (() => {
+        try { return engine.plan.sparkGolemOf(built.loadout, { wield: engine.plan.wieldOf(built.loadout) })?.marks ?? null; } catch { return null; }
+      })(),
     });
     // A GIVEN WINDOW WITH NOTHING IN IT IS NOT A LEDGER. It used to print one:
     // `--since 1 --until 2` dated the window from the numbers that were typed

@@ -6458,6 +6458,75 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'sheet\'s 22.1% plus the script\'s 15%, added to the chance (it was a factor on the finished ' +
            'swing). The dummy\'s level-1 pool holds for a pet\'s hit as for its owner\'s. Swarmstrike ' +
            'Accord\'s bonus hit on a summon\'s swing and Mad Buzz\'s roll were not in the capture.' },
+    { severity: 'assumption', what: 'the Spark Golem casts on its authored clock, picks a cooldown cast the moment it is ready, and hears each of its own hits once through your proxy hooks',
+      why: 'READ: Mage_Talent_SparkGolem\'s onStart summons Unit.Mage_SparkGolem for good (and again on its ' +
+           'death), so the fight plays it on a timeline of its own (skills.mjs sparkGolemOf, sim.mjs). Its hits ' +
+           'are priced on YOUR sheet: $HSkill.getStepEffectScaling@3850 ops 102-112 read every scaling ' +
+           'attribute off `skill.owner.resolveProxy()` and Foe.getDamageRatio@20073 hands the bracket to the ' +
+           'summoner whenever it is a hero (Foe.useSummonerStats@20077). Its attack is the unit row\'s one ' +
+           'AI skill with no cooldown, its Cast step 1.5s less Feed the Core\'s `time` a stack at the use; ' +
+           'Charged Bolt\'s status is spent at the use (onSkillProc) and its explosion is a step in a context ' +
+           'of its own (playStepNewCtx), so neither the charge nor Static Affliction rides it; Overload\'s ' +
+           'chain goes only to OTHER enemies in range. The pause between its casts is read as far as the ' +
+           'client goes: Foe.getSkillRecoveryTime@20089 takes the skill\'s aiProps.recoveryTime (ops 0-15), ' +
+           'else the unit\'s props.foe.skillRecupTime (ops 16-34), else 0 for a summon whose owner\'s ' +
+           'standaloneSummons() is false (ops 35-44: GameObject.standaloneSummons@12723 returns false and only ' +
+           'Element@19669 overrides it), before Skill_RecoveryTime or Skill_RecoveryTime_Boss (1.0 each); ' +
+           'neither field is authored on the golem\'s skills or on its unit\'s chain, so no recovery time ' +
+           'applies, and the rows\' 1577 ms at no stack rule out the 1 s. NOT READ, and these are the ' +
+           'assumptions: the AI\'s pick (the cooldown cast is taken as soon as the cast in hand ends - ' +
+           'aiProps.pickPrio 1 on the beam and the nova) and its reach (the nova\'s aiProps.castMaxRange is 6 ' +
+           'against the bolt\'s and the beam\'s 20, so its 25 s cadence assumes the golem closes to 6 m of the ' +
+           'target, which its AI decides on the server; no snapshot held Spark-Link Resonance); the 80-100 ms ' +
+           'a cast the rows show beyond the authored clock (the AI\'s tick or Skill_Pick_RetryCooldown\'s 0.2, ' +
+           'neither read); that onProxyDamage ' +
+           'fires once per damage event of the golem\'s (the same assumption as the entry above); that ' +
+           'your Cooldown Reduction does not shorten the golem\'s own cooldowns; and which unit ' +
+           '`toUnit(dmg.sourceObject).isRanged()` asks for Symbiotic Charge - your main hand, on the rows. ' +
+           'MEASURED 2026-11-27 (Emsay, three snapshots, probe v13): the attack ended every 1577 / 1393 / ' +
+           '1180 / 1001 ms at a median under 0 / 1 / 2 / 3 stacks of Feed the Core (n 53 / 51 / 47 / 448), ' +
+           'so 80-100 ms a cast slower than the authored 1.5 / 1.3 / 1.1 / 0.9 s - the pause, which the fight ' +
+           'does not have, so it casts the attack up to a tenth more often than the game. The bolt line\'s ' +
+           'hit rate runs further over than that (+23, +54 and +56% on the three replays) for another ' +
+           'reason: Spark-charged Bolt counts every swing of yours, and each charge adds its explosion, so a ' +
+           'fight that swings more than the game (the replays\' swings run over the rows\') also charges and ' +
+           'explodes more - the line follows your attack count, not the golem\'s clock. The beam came ' +
+           'every 10.05 to 10.99 s (p10-p90, n 83), its cooldown of 10 unreduced; Cadence Surge fired 27, 85 ' +
+           'and 59 times for 107, 340 and 236 attacks, one in four; Symbiotic Charge was the Armor shred ' +
+           'while a gauntlet led and the MagicArmor one while a scepter or a staff did. The golem\'s hits ' +
+           'stand where your sheet puts them: an ordinary bolt 97-98 on the dummy, charged 109-119 with its ' +
+           'explosion 55-60, overloaded 194-195, a beam tick 81 (its 1 x Intellect over four ticks), a burn ' +
+           'tick 42-45 (0.6 over four), beside your own beam\'s 148 a tick for 2 x Intellect. Those hits are ' +
+           'logged under you with no skill and no hit row of their own; the capture names them by the ' +
+           'statuses your proxy hooks lay just before each (capture.mjs hitAttributor, `marks`). ' +
+           'TO SETTLE the pause: one minute on the dummy with Feed the Core held at three stacks and no ' +
+           'Ethereal Tether - 60 attacks is the authored clock, about 54 is the pause the rows show. TO ' +
+           'SETTLE the nova\'s reach: two minutes at range from the dummy with Spark-Link Resonance held - ' +
+           'about 5 Static Novas (1.5 x Intellect, each led by a Static Affliction refresh) is the model, ' +
+           'fewer is a golem that keeps its distance.' },
+    { severity: 'assumption', what: 'Fulminating Mark fires every slotted conduit once, free, at +50% each 5 Spark Mark spent, and that volley pays what a conduit trigger pays - its script read, the two bodies it rests on server-side on this build',
+      why: 'READ: its onStatusConsumed counts Spark Mark (Mage_Talent_MagicBurnMark_Mark) consumed into a ' +
+           'status of its own and, at vars.var1, calls ownerHero.mage.triggerConduits(getAllConduits(true), 0, ' +
+           'function(ctx) { ctx.dmgMult += vars.damage; }); getAllConduits(true) is every slotted conduit with ' +
+           'its trigger test skipped (MageComponent.getAllConduits@21169 ops 8-17, fn@21167 ops 1-2). NOT READ ' +
+           'on build 26954612, and these are the assumptions (skills.mjs sparkGolemOf, sim.mjs fireConduits): ' +
+           '(1) that the hook reaches your talent when the golem\'s hit spends the mark - SkillScript.consumeStatus' +
+           '@38972 hands off to GameObject.consumeStatus@12662, which here only throws (ops 4-6); on build ' +
+           '24452851 that body (@4564 ops 22-72) took the stacks and then raised onStatusConsumed on every ' +
+           'skill and status of the consumer, your hero for a talent\'s script (SkillScript.getSource@38909 ' +
+           'ops 24-33); (2) what the volley does - MageComponent.triggerConduits@21171 also only throws here ' +
+           '(ops 4-6), and triggerAllConduits@21170 only gathers the conduits and calls it; on build 25632706 ' +
+           'the body it was split from (triggerAllConduits@30760 ops 55-131) played each conduit\'s ' +
+           'onStartConduit and then raised onConduitTriggers once on every skill and status script of the ' +
+           'hero. So the fight fires each conduit once at +0.5 in its own dmgMult bracket and pays the trigger ' +
+           'event as any other: Conduit Residues\' Spark, a cooldown handed back on that hook. NOT MEASURED: ' +
+           'no snapshot held it (Emsay\'s 2026-11-27 allocations stop short of it); held, it adds about 16 ' +
+           'dps on a Scepter_Storm build. TO SETTLE: hold Magic Burn Mark and Fulminating Mark with two or ' +
+           'more conduits slotted, one minute on the dummy; at each Mage_Talent_FulminatingMark_Accum_Status ' +
+           'status_off count the conduit hits at that instant and their size against an ordinary trigger\'s ' +
+           '(the model: each conduit once, +0.5 in its bracket - 1.5 of an ordinary hit where nothing else ' +
+           'adds to it), and look for Conduit Residues\' Spark and ' +
+           'a cooldown row at the same instant.' },
     { severity: 'unmodelled', what: 'most of what a rune or a talent does, pending the script kernel',
       why: 'Most talent nodes and most runes declare nothing this model reads, but they DO ship hscript ' +
            'bodies calling a small, closed set of host functions - so the gap is the script kernel, not ' +

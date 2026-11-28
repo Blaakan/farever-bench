@@ -484,6 +484,35 @@ function replayCombatLog(path, onRow) {
 //   its `skill_end`, plus CAST_TAIL_MS for what is in flight) is that skill's.
 // Each signal names one hit: a hit, step or projectile row is used once.
 // What none of them names (a status's tick, a summon's hit) stays empty.
+//
+// A SUMMON'S HIT, where the caller hands the marks its owner's build lays
+// (`marks`, skills.mjs `sparkGolemOf`). The Spark Golem's hits reach the log
+// as the Mage's own - source the owner, no skill, and no hit, proj_hit or
+// step row of their own - but each runs its owner's proxy hooks on the
+// server, and the statuses those lay on the target are written just before
+// the hit's own row, on its target, at its millisecond or the one before
+// (2026-11-27: Static Affliction refreshed ahead of every golem hit,
+// Conductive Vulnerability and Symbiotic Charge ahead of every Spark Bolt;
+// now and then the stamp ticks over between them). So the status rows
+// between the previous hit and this one, within SAME_INSTANT_MS before it,
+// are its own (`lead`), and:
+// - a status only the summon's attack lays (`marks.skill`: a hook guarded by
+//   `dmg.skillId == Skill.<attack>`) names that attack (`by: 'mark'`);
+// - a status every hit of the summon lays (`marks.summon`: a hook guarded by
+//   `dmg.instigator == golem`) makes it the summon's: a tick of one of the
+//   summon's own statuses on that target where one is due on that status's
+//   clock (`marks.dots`: from the status_on the summon laid, a tick every
+//   `tick` seconds, within DOT_JITTER_MS - a refresh keeps the clock; by:
+//   'tick'), else the one other skill the summon casts (`marks.rest`; by:
+//   'summon'). The tick nearest its due time takes it, so a skill tick that
+//   lands nearer a due tick than the tick itself can take the tick's name
+//   (two at one millisecond are told apart by nothing in the row). On the
+//   2026-11-27 rows a burn tick came 64 ms before to 2 ms after its due time
+//   (p1-p99 of 711): the status_on row reaches the client a little after the
+//   clock starts.
+// These come first: a summon's hit is never a hit row's, and left to them
+// it took one (by=hit) - on 2026-11-27 two thirds of the golem's hits were
+// filed under the Mage's own skills.
 // `row.by` says which signal named the hit. A capture whose hits carry their
 // skill passes through unchanged.
 const SAME_INSTANT_MS = 3;
@@ -491,21 +520,53 @@ const HIT_LEAD_MS = 100;
 const CAST_TAIL_MS = 150;
 const SWING_END_MS = 600;
 const ATTRIBUTION_HORIZON_MS = SWING_END_MS + 100;
+const DOT_JITTER_MS = 75;
 // A press whose end the log never wrote (cut by a death, a log restart)
 // stops naming hits this long after it started.
 const MAX_CAST_MS = 8000;
 
-export function hitAttributor(onRow) {
+export function hitAttributor(onRow, { marks = null } = {}) {
   const buf = [];               // rows not yet handed on, in file order
   const recent = [];            // hit, step and proj_hit rows handed on in the last HIT_LEAD_MS
   const casts = new Map();      // source -> Map(skill -> { start, end })
   const pressed = new Map();    // source -> Set(skill)
-  const counts = { attack: 0, hit: 0, proj: 0, step: 0, cast: 0, none: 0 };
+  // (The summon's three signals are counted where marks were handed in.)
+  const counts = marks
+    ? { attack: 0, hit: 0, proj: 0, step: 0, cast: 0, mark: 0, tick: 0, summon: 0, none: 0 }
+    : { attack: 0, hit: 0, proj: 0, step: 0, cast: 0, none: 0 };
+  const skillMark = new Map((marks?.skill ?? []).map((m) => [m.status, m.skill]));
+  const summonMark = new Set(marks?.summon ?? []);
+  const dotOf = new Map((marks?.dots ?? []).map((d) => [d.status, d]));
+  const clocks = new Map();     // "<status>\t<target>" -> next tick's ms
+  const MARKED = new Set(['status_on', 'status_refresh']);
+  const summonsOwn = (q) => q.event === 'inflict' && q.skill === '' && q.lead
+    && q.lead.some((s) => summonMark.has(s)) && !q.lead.some((s) => skillMark.has(s));
+  function summonHit(r) {
+    for (const d of dotOf.values()) {
+      const key = `${d.status}\t${r.target}`;
+      let due = clocks.get(key);
+      if (due == null) continue;
+      while (r.ts - due > DOT_JITTER_MS) due += d.tick * 1000;
+      clocks.set(key, due);
+      if (Math.abs(r.ts - due) > DOT_JITTER_MS) continue;
+      // A later hit of the summon's, still in hand, nearer the due time is
+      // the tick, and this one is not.
+      if (buf.some((q) => q.target === r.target && summonsOwn(q) && Math.abs(q.ts - due) < Math.abs(r.ts - due))) continue;
+      clocks.set(key, due + d.tick * 1000);
+      return ['tick', d.status];
+    }
+    return ['summon', marks.rest ?? null];
+  }
   const sameInstant = (q, r) => !q.used && q.source === r.source && q.target === r.target
     && Math.abs(q.ts - r.ts) <= SAME_INSTANT_MS;
   const leading = (q, r) => !q.used && q.source === r.source && q.target === r.target
     && q.ts >= r.ts - HIT_LEAD_MS && q.ts <= r.ts + SAME_INSTANT_MS;
   function place(r) {
+    if (r.lead?.length) {
+      const sk = r.lead.map((s) => skillMark.get(s)).find(Boolean);
+      if (sk) return ['mark', sk];
+      if (r.lead.some((s) => summonMark.has(s))) return summonHit(r);
+    }
     const pool = [...recent, ...buf];
     if (parseExtra(r.extra).attack === '1') {
       const own = pool.find((x) => x.event === 'hit' && leading(x, r));
@@ -534,6 +595,13 @@ export function hitAttributor(onRow) {
     } else if (r.event === 'skill_end') {
       const w = casts.get(r.target)?.get(r.skill);
       if (w) w.end = r.ts;
+    } else if (dotOf.size && (r.event === 'status_on' || r.event === 'status_off') && dotOf.has(r.skill) && r.ts != null) {
+      // The summon's own status on a target: its tick clock starts where the
+      // summon laid it and stops where it ends.
+      const d = dotOf.get(r.skill);
+      const key = `${r.skill}\t${r.target}`;
+      if (r.event === 'status_off') clocks.delete(key);
+      else if (!d.source || archetype(r.source) === d.source) clocks.set(key, r.ts + d.tick * 1000);
     } else if (r.event === 'inflict' && r.skill === '' && r.ts != null) {
       const [by, skill] = place(r);
       if (by) { r.by = by; if (skill) r.skill = skill; counts[by]++; } else counts.none++;
@@ -544,6 +612,18 @@ export function hitAttributor(onRow) {
   }
   return {
     push(r) {
+      // The statuses written just before an unnamed hit, within
+      // SAME_INSTANT_MS and on its target, back to the previous hit: its own
+      // hooks' (above).
+      if (marks && r.event === 'inflict' && r.skill === '' && r.ts != null) {
+        const lead = [];
+        for (let j = buf.length - 1; j >= 0; j--) {
+          const q = buf[j];
+          if (q.ts == null || r.ts - q.ts > SAME_INSTANT_MS || q.event === 'inflict') break;
+          if (MARKED.has(q.event) && q.target === r.target) lead.push(q.skill);
+        }
+        if (lead.length) r.lead = lead;
+      }
       buf.push(r);
       while (buf.length > 1 && r.ts != null && buf[0].ts != null && r.ts - buf[0].ts > ATTRIBUTION_HORIZON_MS) handOn(buf.shift());
       while (buf.length > 1 && buf[0].ts == null) handOn(buf.shift());
@@ -552,7 +632,7 @@ export function hitAttributor(onRow) {
   };
 }
 
-export async function streamCapture(path, onRow) {
+export async function streamCapture(path, onRow, { marks = null } = {}) {
   if (!existsSync(path)) throw new Error(`capture: no such file ${path}`);
   // A combat log (gzip, or JSON on its first line): see the block above.
   if (sniffCombatLog(path)) return replayCombatLog(path, onRow);
@@ -566,7 +646,7 @@ export async function streamCapture(path, onRow) {
   let rows = 0;
   let malformed = 0;
   const sessionRows = [];
-  const attributor = hitAttributor(onRow);
+  const attributor = hitAttributor(onRow, { marks });
 
   for await (const line of rl) {
     lineNo++;
@@ -800,6 +880,8 @@ export async function aggregate(path, {
   windows = null,
   instance = null,
   follow = null,
+  // The statuses a summon's hits lay, for naming them (`hitAttributor`).
+  marks = null,
 } = {}) {
   if ((instance || follow) && !source) throw new Error('capture: aggregate() holds rows to an instance for one source only');
   if (follow && !target) throw new Error('capture: aggregate() follows the fought instance of one target unit');
@@ -945,7 +1027,7 @@ export async function aggregate(path, {
     if (instance && r.target !== instance) { leave(r); return; }
     if (follow) { pending.push(r); return; }
     take(r);
-  });
+  }, { marks });
   if (follow) settle();
 
   return {
