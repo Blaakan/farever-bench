@@ -41146,11 +41146,12 @@ if (on) await (async () => { try {
 } catch (e) { crashed(e); } })();
 
 // --- the Blade of the Four Winds (Katana_Hasaki, build 26954612) -----------
-// Four readers the Katana needed, each read by its shape (skills.mjs
-// `slotHandOf`, `groundBounceOf`, `stackBoltsOf`; engine.mjs
-// `weaponPowerOf`), and the capture reader's name for a bouncing tornado's
-// passes. Each fight below is a hand-built rotation whose answer is
-// arithmetic; the premises hold the data and the bytecode to the shapes.
+// Three readers the Katana needed, each read by its shape (skills.mjs
+// `slotHandOf`, `groundBounceOf`, `stackBoltsOf`), the arsenal weapon's
+// own power reaching the rows they add (engine.mjs `itemPower`), and the
+// capture reader's name for a bouncing tornado's passes. Each fight below
+// is a hand-built rotation whose answer is arithmetic; the premises hold
+// the data and the bytecode to the shapes.
 function katanaLoadout(eng, rank = 3, picks = ['Katana_Hasaki_Skill1', 'Katana_Hasaki_Skill2']) {
   const l = emptyLoadout(eng.cat, 'Warrior', 35);
   l.gear.Slot_Weapon1 = { item: 'GM_Winter', rarity: 'Rare', stars: 0, level: 35 };
@@ -41244,42 +41245,42 @@ if (on) await (async () => { try {
   near('the grace is the replay\'s tolerance, half a second', HAND_GRACE, 0.5);
 } catch (e) { crashed(e); } })();
 
-group('an arsenal weapon\'s rows read their own weapon\'s power: the Katana\'s Strength and Dexterity behind Chasm-Carver\'s Strength and Intellect');
+group('an arsenal Katana\'s own power reaches every row it prices: Steel Storm in Steel Thrust\'s slot and Energy Accumulation on its own clock, behind Chasm-Carver');
 if (on) await (async () => { try {
+  // (The bytecode and the price by hand are the group "an arsenal weapon's
+  // skills read their own weapon's WeaponPower"; this holds the rows the
+  // Katana adds - a press its status hands Steel Thrust's slot and a status
+  // that strikes on a loop of its own - to the same item.)
   const eng = createEngine({ quiet: true });
-  const code = readHlb(requireBoot([]));
-  const { disasm } = await import('../src/lib/hl.mjs');
-  const listing = (name) => disasm(code, [...code.fnNames].find(([, n]) => n === name)?.[0]);
-  const val = listing('$HSkill.getStepEffectVal');
-  ok('premise: the scaling is handed the row\'s own item (BaseSkill proto55) when the row is weapon-based',
-    /isWeaponBased@/.test(val) && /proto55\(\)\s+\/\/ item/.test(val) && /getStepEffectScaling@\d+\(/.test(val));
-  const sc = listing('$HSkill.getStepEffectScaling');
-  ok('premise: a WeaponPower entry\'s attribute half is converted off that item, the active weapon only for a row no item grants',
-    /get_activeWeapon@/.test(sc) && /convertWeaponPowerScaling@\d+\(/.test(sc) && /\/\/ mainWeapon/.test(sc));
   const katana = eng.cat.itemById.get('Katana_Hasaki'), winter = eng.cat.itemById.get('GM_Winter');
   const prim = (it) => it.aptitudes.map((a) => eng.combat.primaryAtbFor({ aptitude: a }));
   ok('premise: the two weapons name different primaries',
     prim(katana).join('+') === 'Strength+Dexterity' && prim(winter).join('+') === 'Strength+Intellect', `${prim(katana)} / ${prim(winter)}`);
-  const { l } = katanaLoadout(eng);
+  const { l, rot } = katanaLoadout(eng);
+  ok('premise: the build plays Steel Storm as a press and Energy Accumulation as a status that strikes per stack',
+    rot.active.some((x) => x.prof.id === 'Katana_Hasaki_Skill1_B') && (rot.stackBolts ?? []).some((b) => b.status === 'Katana_Hasaki_EnergyAccumulation'));
   const ev = eng.evaluate(l, { rank: 3 });
+  const own = ev.itemPower?.get('Katana_Hasaki_Skill2');
+  ok('Electrified Ground reads the Katana', own?.item === 'Katana_Hasaki' && own.attrs.join('+') === 'Strength+Dexterity', JSON.stringify(own));
+  ok('...and so do Steel Thrust, Steel Storm and Energy Accumulation, which Electrified Ground stacks',
+    ['Katana_Hasaki_Skill1', 'Katana_Hasaki_Skill1_B', 'Katana_Hasaki_EnergyAccumulation'].every((id) => ev.itemPower.get(id) === own),
+    [...ev.itemPower.keys()].join(', '));
+  ok('...where Chasm-Carver\'s own casts keep the sheet\'s', ![...ev.itemPower.keys()].some((id) => (winter.skills ?? []).includes(id)));
+
+  // Electrified Ground's hit is 2 x WeaponPower: on a sheet with no crit
+  // and no mastery, its price stands in the ratio of the two weapons' powers.
   const p = eng.combat.profile('Katana_Hasaki_Skill2', 3);
-  const R = p.effects.find((e) => e.kind === 'Damage').scaling.find((s) => s.atb === 'WeaponPower').ratio;
-  const sheet = new Map(ev.sheet);
-  sheet.set('Strength', 200); sheet.set('Dexterity', 80); sheet.set('Intellect', 120); sheet.set('PhysicalMastery', 0);
+  const dmg = p.effects.filter((e) => e.kind === 'Damage');
+  ok('premise: Electrified Ground\'s hit scales on WeaponPower alone', dmg.length === 1 && !(dmg[0].baseVal > 0)
+    && dmg[0].scaling.length === 1 && dmg[0].scaling[0].atb === 'WeaponPower', JSON.stringify(dmg[0]?.scaling));
+  const sheet = new Map([['WeaponPower', ev.weaponPower], ['Strength', 200], ['Dexterity', 80], ['Intellect', 120], ['CritChance', 0], ['CritDamage', 150]]);
   const dummy = { name: 'dummy', level: 35, armor: 0, magicArmor: 0 };
-  const keep = eng.ctx.attrTable.byId.get('WeaponPower').flags.has('ItemScaling') ? 0.6 : 1;
-  const critMult = 1 + Math.min(1, sheet.get('CritChance') / 100) * (sheet.get('CritDamage') / 100 - 1);
-  const opts = { assume: { fervorScope: 'skills', mastery: true }, targets: 1, swingAttrs: prim(winter) };
-  const flat = 42;
-  const own = eng.combat.castOutput(p, sheet, dummy, { ...opts, weaponPowerOf: new Map([[p.id, { attrs: prim(katana), flat }]]) });
-  const hand = eng.combat.castOutput(p, sheet, dummy, opts);
-  ok('premise: Electrified Ground\'s hit scales on WeaponPower alone', R === 2 && p.effects.filter((e) => e.kind === 'Damage').length === 1
-    && !(p.effects.find((e) => e.kind === 'Damage').baseVal > 0), String(R));
-  // (Everything else on the hit - Fervor, the crit, the dummy - multiplies
-  // both alike, so the two prices stand in the ratio of their weapon powers.)
-  near('a row its own weapon grants reads that weapon\'s flat and the mean of its primaries, where the hand\'s reads the hand\'s',
-    own.damage / hand.damage, (flat + keep * (200 + 80) / 2) / (ev.weaponPower + keep * (200 + 120) / 2), 1e-9);
-  ok('...and both are priced', own.damage > 0 && hand.damage > 0 && critMult >= 1);
+  const opts = (ip) => ({ assume: { fervorScope: 'skills', mastery: true }, targets: 1, swingAttrs: prim(winter), ...(ip ? { itemPower: ip } : {}) });
+  const keep = eng.combat.scaling.weaponPowerKeep;
+  const read = eng.combat.castOutput(p, sheet, dummy, opts(new Map([[p.id, own]]))).damage;
+  const hand = eng.combat.castOutput(p, sheet, dummy, opts(null)).damage;
+  near('priced off the Katana: its flat and the mean of Strength and Dexterity, where the hand\'s reads Strength and Intellect', read / hand,
+    (own.flat + keep * (200 + 80) / 2) / (ev.weaponPower + keep * (200 + 120) / 2), 1e-9);
 } catch (e) { crashed(e); } })();
 
 group('a throw that bounces in a ground of its own: Steel Storm\'s tornado on Electrified Ground at rank 3');

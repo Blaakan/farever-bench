@@ -471,6 +471,11 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           ...(rot.dots ?? []).filter((d) => d.source === slot).map((d) => d.status),
           ...(rot.catchVolleys ?? []).filter((v) => v.source === slot).map((v) => v.prof.id),
           ...stackProcs.filter((sp) => grants.has(sp.from)).map((sp) => sp.skill),
+          // ...and a status that strikes per stack on its own loop (skills.mjs
+          // `stackBoltsOf`) when every row that stacks it is this weapon's:
+          // the Katana's Energy Accumulation, laid by its Electrified Ground
+          // and its passive, reads the Katana's power behind Chasm-Carver.
+          ...(rot.stackBolts ?? []).filter((b) => b.feeds.length && b.feeds.every((f) => grants.has(f.host ?? f.from))).map((b) => b.status),
         ];
         return ids.length ? new Map(ids.map((id) => [id, own])) : null;
       })(),

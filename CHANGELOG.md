@@ -362,17 +362,6 @@ and judged by `bench update`.
   fight the Glacial Sash presses the replay refused went from 6 to 3.
 - `bench verify --replay` names the skill behind each press it refused as
   not ready or left outside the model's rotation.
-- **An arsenal weapon's skills read their own weapon's power.** A skill's
-  WeaponPower takes its attributes from the aptitudes of the weapon that
-  grants it, and so does a status that skill lays
-  (`$HSkill.getStepEffectVal` hands the scaling the skill's own item). The
-  bench read the main hand's aptitudes for every skill. Behind Chasm-Carver
-  (Strength, Intellect), the Katana's skills (Strength, Dexterity) read
-  Intellect where the game reads Dexterity. Electrified Ground's
-  2 x WeaponPower priced at 407.6 where it logs 369, and every Katana hit
-  read 5 to 10% high. Electrified Ground's 33% per-hit excess on Emsai's
-  window is now +2.4% on its ordinary hits. The rest is the die (none of
-  its six hits crit) and where the replay's Havoc Reaper fell.
 - **Discipline's PhysicalMastery is half the MagicMastery.** The affix
   authors a value of 1 that the talent's script fills each regeneration tick
   from the owner's finished MagicMastery; the bench read the raw 1. The
@@ -466,8 +455,16 @@ and judged by `bench update`.
   Winterwaker (Wizard) read Intellect alone where the game reads the mean of
   Dexterity and Intellect. On Emsay's 2026-11-28 session Snow Dance's
   critical hit read 676.2 against 547.9 logged, and reads 547.9 now;
-  Spinning Crescent's read 460.2 and reads 372.8, against 375.9. A weapon
-  whose aptitudes' attributes are the main hand's prices as it did.
+  Spinning Crescent's read 460.2 and reads 372.8, against 375.9. The
+  Katana (Strength, Dexterity) behind Chasm-Carver (Strength, Intellect)
+  read Intellect where the game reads Dexterity: Electrified Ground's
+  2 x WeaponPower priced at 407.6 where it logs 369, and every Katana hit
+  read 5 to 10% high. Its 33% per-hit excess on Emsai's window is now
+  +2.4% on its ordinary hits; the rest is the die (none of its six hits
+  crit) and where the replay's Havoc Reaper fell. Steel Storm and Energy
+  Accumulation, which its Electrified Ground stacks, read the Katana's
+  too, and so does a skill's tooltip. A weapon whose aptitudes'
+  attributes are the main hand's prices as it did.
 - **A press `bench verify`'s replay refuses as not ready still moves the
   Mage's chain counter.** The game took the press, and Chaincast counts
   every active-skill use. The replay let the other use counters hear such a

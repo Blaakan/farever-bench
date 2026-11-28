@@ -17,7 +17,7 @@ import { Worker } from 'node:worker_threads';
 import { randomBytes } from 'node:crypto';
 
 import { createEngine, GOALS } from '../src/engine.mjs';
-import { illegalReason, infusionIllegalReason, infusionSets } from '../src/loadout.mjs';
+import { illegalReason, infusionIllegalReason, infusionSets, classOf } from '../src/loadout.mjs';
 import { ratingGiven, affixSummary } from '../src/format.mjs';
 import { acceptedBuild } from '../src/drift.mjs';
 import { readSheet, reportItems, SheetError, benchVersion } from '../src/charsheet.mjs';
@@ -739,6 +739,23 @@ function createPricer(engine, { loadout, sheet, rank = 1, mixIds = null }) {
   const swingAttrs = mainItem
     ? mainItem.aptitudes.map((a) => combat.primaryAtbFor({ aptitude: a })).filter(Boolean)
     : [];
+  // ...and a skill of the ARSENAL weapon reads that weapon's own flat and
+  // its own aptitudes' attributes (engine.mjs `itemPower`: the scaling is
+  // handed the skill's source item), so an arsenal Katana's tooltip reads
+  // its Strength and Dexterity behind a Strength-Intellect main hand.
+  const ownWeapon = new Map();
+  {
+    const slot = 'Slot_Weapon2';
+    const it = loadout?.gear?.[slot]?.item ? cat.itemById.get(loadout.gear[slot].item) : null;
+    const cls = it?.chain?.includes('MainhandWeapon') ? classOf(cat, loadout) : null;
+    if (cls) {
+      const attrs = (it.aptitudes ?? []).map((a) => combat.primaryAtbFor({ aptitude: a })).filter(Boolean);
+      const flat = combat.weaponPowerFor(cat, loadout, cls, slot);
+      const own = { attrs, sheet: { get: (k) => (k === 'WeaponPower' ? flat : sheet.get(k)) } };
+      for (const id of it.skills ?? []) ownWeapon.set(id, own);
+    }
+  }
+
   const mixFlats = (mainItem || loadout?.gear?.Slot_Weapon2?.item)
     ? combat.attributeBudgets(loadout.level) : null;
 
@@ -773,9 +790,12 @@ function createPricer(engine, { loadout, sheet, rank = 1, mixIds = null }) {
   const amountOf = (row, e) => {
     let a = num(e.baseVal);
     const mix = takesMix(row) ? mixFlats : null;
+    const own = ownWeapon.get(row?.id) ?? null;
     for (const sc of e.scaling ?? []) {
       if (!sc.atb || !condsHold(sc.conds, rank, null)) continue;
-      a += num(sc.ratio) * combat.scalingValue(sc.atb, sheet, swingAttrs, mix);
+      a += num(sc.ratio) * (own
+        ? combat.scalingValue(sc.atb, own.sheet, own.attrs, mix)
+        : combat.scalingValue(sc.atb, sheet, swingAttrs, mix));
     }
     return a;
   };
