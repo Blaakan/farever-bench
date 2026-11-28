@@ -273,6 +273,17 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **Discipline's PhysicalMastery is half the MagicMastery.** The affix
+  authors a value of 1 that the talent's script fills each regeneration tick
+  from the owner's finished MagicMastery; the bench read the raw 1. The
+  sheet now adds such a line after its first pass, from the attribute it is
+  read off, and a dynamic affix of any other script shape is left out rather
+  than read raw. A level-35 Mage's sheet matches the game on all twelve
+  attributes it checks.
+- `tools/bake-diff.mjs` takes a row's authored affixes (the starter
+  weapons' +1 to +3) back out before comparing: the game's bake does not
+  return them. On build 26954612's bake log it now reads 3,176 lines exact
+  of 3,176.
 - **`bench verify` names a hit only after a skill that can deal its damage
   type.** A status's tick has no hit row of its own, so the oldest unused hit
   row before it took it: a Warrior's Raw bleed was filed under Rage Strike

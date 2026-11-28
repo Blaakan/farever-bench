@@ -26210,6 +26210,48 @@ if (on) await (async () => { try {
   near('armor 1930 mitigates 40.08% at attacker level 25', red * 100, 40.08, 0.005);
 } catch (e) { crashed(e); } })();
 
+// --- a talent affix its script fills from a finished attribute -----------------
+// Discipline's PhysicalMastery affix authors `val: 1` with a dynVal its script
+// fills each regeneration tick: `setDynVal(1, vars.var2 * magicm * 100)`, magicm
+// being getAtb(owner, MagicMastery), which GameObject.atbVal scales by 0.01 on
+// a Percent attribute. The bench read the raw 1; Emsay's sheet of 2026-11-28
+// holds 2.5, half her MagicMastery of 5.
+group('a talent affix its script fills from a finished attribute is that share of it: Discipline\'s PhysicalMastery is half the MagicMastery');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const row = eng.cdb.byId('skill').get('Mage_Talent_Discipline');
+  const pm = (row?.affixes ?? []).find((a) => a.target?.attribute === 'PhysicalMastery');
+  ok('premise: its PhysicalMastery affix is a dynVal that onRegUpdate fills from getAtb(owner, MagicMastery)',
+    !!pm?.mod?.dynVal && /function\s+onRegUpdate/.test(row.script ?? '')
+      && /getAtb\s*\(\s*owner\s*,\s*Attribute\.MagicMastery\s*\)/.test(row.script ?? '')
+      && /setDynVal\s*\(\s*1\s*,/.test(row.script ?? ''), row?.script);
+  const sheetOf = (talents) => {
+    const l = emptyLoadout(eng.cat, 'Mage', 35);
+    eng.plan.pruneSelection(l);
+    l.talents = talents;
+    return eng.evaluate(l, { target: eng.combat.foe('none', 35), rank: 3 }).sheet;
+  };
+  const without = sheetOf({});
+  const held = sheetOf({ Mage_Talent_Discipline: 1 });
+  const mm = held.get('MagicMastery') ?? 0;
+  near('Discipline adds its MagicMastery as authored (+5)', mm - (without.get('MagicMastery') ?? 0), 5, 1e-9);
+  near('...and PhysicalMastery of half the finished MagicMastery, not the raw 1',
+    (held.get('PhysicalMastery') ?? 0) - (without.get('PhysicalMastery') ?? 0), (row.vars?.var2 ?? 0) * mm, 1e-9);
+  // The sheet's derived line, by its three dynVal ops, on a synthetic entry.
+  const { computeSheet } = await import('../src/model.mjs');
+  const base = eng.baseStatsFor('Mage', 35);
+  const run = (op) => computeSheet(eng.ctx, { base, level: 35,
+    mods: { flat: new Map([['MagicMastery', 10]]), addRatio: new Map(), mulRatio: new Map(),
+      derived: [{ atb: 'PhysicalMastery', from: 'MagicMastery', k: 0.5, op, val: 2 }] } }).get('PhysicalMastery');
+  const plain = computeSheet(eng.ctx, { base, level: 35,
+    mods: { flat: new Map([['MagicMastery', 10]]), addRatio: new Map(), mulRatio: new Map() } });
+  const p0 = plain.get('PhysicalMastery') ?? 0, m0 = plain.get('MagicMastery') ?? 0;
+  ok('a derived line takes the finished source by its op: Multiply val x k x src, Override k x src, Additive val + k x src',
+    Math.abs(run('Multiply') - (p0 + 2 * 0.5 * m0)) < 1e-9 && Math.abs(run('Override') - (p0 + 0.5 * m0)) < 1e-9
+      && Math.abs(run('Additive') - (p0 + 2 + 0.5 * m0)) < 1e-9,
+    `${run('Multiply')} ${run('Override')} ${run('Additive')} (base ${p0}, src ${m0})`);
+} catch (e) { crashed(e); } })();
+
 // --- a rank override restates vars, not only props ---------------------------
 // `updateSkillInf@21787` (HSkill.hx:368-373) calls BOTH applyProps and
 // applyVars for every override the rank clears. The model merged props alone,

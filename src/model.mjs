@@ -324,10 +324,29 @@ export function loadConstants(cdb) {
  * @param ctx      {attrTable, consts}
  * @param base     Map|object of attribute id -> stored value (unit stats)
  * @param mods     {flat, addRatio, mulRatio} - each attribute id -> number,
- *                 as produced by the gear layer
+ *                 as produced by the gear layer - and `derived`, flat lines
+ *                 the game computes from a FINISHED attribute (see below)
  * @param level    character level, used by every Rating denominator
  */
 export function computeSheet(ctx, { base, mods, level, force = null }) {
+  // A DERIVED FLAT is an affix whose script fills its value from an attribute
+  // the owner holds (engine.mjs `regDynVal`: Discipline's PhysicalMastery is
+  // half its owner's MagicMastery). The game reads that attribute finished, so
+  // the sheet is walked once without them, each is added from the walk, and
+  // the sheet is walked again. `{ atb, from, k, op, val }`: the slot's value is
+  // k x the finished `from`, and the affix's `val` takes it by `op`
+  // (Multiply, Override or Additive, the dynVal's own enum).
+  const derived = mods?.derived ?? [];
+  if (derived.length) {
+    const first = computeSheet(ctx, { base, mods: { ...mods, derived: null }, level, force });
+    const flat = new Map(mods.flat ?? []);
+    for (const d of derived) {
+      const dyn = d.k * (first.get(d.from) ?? 0);
+      const v = d.op === 'Override' ? dyn : d.op === 'Additive' ? d.val + dyn : d.val * dyn;
+      flat.set(d.atb, (flat.get(d.atb) ?? 0) + v);
+    }
+    return computeSheet(ctx, { base, mods: { ...mods, flat, derived: null }, level, force });
+  }
   const { attrTable, consts } = ctx;
   const out = new Map();
   const flat = mods?.flat ?? new Map();

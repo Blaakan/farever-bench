@@ -107,6 +107,47 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
   const talents = buildTalentPlan(cdb, ctx, cat, combat, plan);
   const profiles = buildProfiles(cdb, ctx, cat);
   const infusionPlan = buildInfusionPlan(cdb, cat, combat, plan);
+
+  // A DYNAMIC AFFIX whose slot the row's script fills each regeneration tick
+  // from an attribute its owner holds. One shape is read, the only one the
+  // data has: `function onRegUpdate(dt)` setting the slot to a product of
+  // vars, numbers and one `getAtb(owner, Attribute.X)` (directly or through a
+  // local) - Discipline's `setDynVal(1, vars.var2 * magicm * 100)` with
+  // `magicm = getAtb(owner, Attribute.MagicMastery)`. `getAtb` is
+  // GameObject.atbVal (ent/GameObject.hx:817), which scales a Percent
+  // attribute by 0.01, so the slot is that factor times the finished
+  // attribute; the affix takes it by its dynVal op. Returns a derived line for
+  // the sheet (model.mjs computeSheet), or null where the shape is any other.
+  const dynOps = cdb.enumValues('skill@affixes@mod@dynVal', 'op');
+  const atbFlagNames = cdb.enumValues('attribute', 'flags');
+  const PERCENT_BIT = 1 << atbFlagNames.indexOf('Percent');
+  function regDynVal(rowId, rank, affix) {
+    const row = cdb.byId('skill').get(rowId);
+    const atb = affix.target?.attribute;
+    if (!row || !atb || ctx.affix.kindOf(affix.ref) !== 'flat') return null;
+    const body = /function\s+onRegUpdate\s*\([^)]*\)\s*\{([\s\S]*?)\n\}/.exec(row.script ?? '')?.[1];
+    if (!body) return null;
+    const slot = affix.mod.dynVal.id;
+    const set = new RegExp(`setDynVal\\s*\\(\\s*${slot}\\s*,\\s*([^;]+?)\\)\\s*;`).exec(body);
+    if (!set) return null;
+    const locals = new Map();
+    for (const m of body.matchAll(/var\s+(\w+)\s*=\s*getAtb\s*\(\s*owner\s*,\s*Attribute\.(\w+)\s*\)\s*;/g)) locals.set(m[1], m[2]);
+    const vars = combat.profile(rowId, rank)?.vars ?? row.vars ?? {};
+    let k = 1, from = null;
+    for (const f of set[1].split('*').map((s) => s.trim())) {
+      const inline = /^getAtb\s*\(\s*owner\s*,\s*Attribute\.(\w+)\s*\)$/.exec(f)?.[1];
+      const a = inline ?? locals.get(f);
+      if (a) { if (from) return null; from = a; continue; }
+      const v = /^vars\.(\w+)$/.exec(f)?.[1];
+      if (v != null) { if (typeof vars[v] !== 'number') return null; k *= vars[v]; continue; }
+      if (/^\d+(?:\.\d+)?$/.test(f)) { k *= Number(f); continue; }
+      return null;
+    }
+    const fromRow = cdb.byId('attribute').get(from ?? '');
+    if (!fromRow) return null;
+    if ((fromRow.flags ?? 0) & PERCENT_BIT) k *= 0.01;
+    return { atb, from, k, op: dynOps[affix.mod.dynVal.op ?? 0], val: affix.val ?? 0, row: rowId };
+  }
   const opts = {
     assume: assumeAll,
     // The fight the numbers are computed over. 200 seconds because that is the
@@ -660,6 +701,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     const addRatio = new Map();
     const mulRatio = new Map();
     const addFlat = (atb, v) => inject.set(atb, (inject.get(atb) ?? 0) + v);
+    // Flat lines the game fills from a finished attribute (`regDynVal`), added
+    // by the sheet after its first walk (model.mjs computeSheet).
+    const derived = [];
 
     // A named stat profile stands IN PLACE OF the armour, so a rotation can be
     // searched against a fixed corner of the stat space instead of against
@@ -950,7 +994,18 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     for (const [id, rank] of Object.entries(loadout.talents ?? {})) {
       const v = talents.readableValue(id, rank, { have: allocated });
       for (const n of v.needs ?? []) talentDepGaps.push({ ...n, from: id });
-      for (const a of v.affixes) applyAffix(a);
+      for (const a of v.affixes) {
+        // A dynVal affix's number is its script's, not its `val`: read where
+        // the script's shape is one `regDynVal` reads, left out otherwise (its
+        // raw `val` read Discipline's PhysicalMastery as 1 where the game
+        // holds 2.5).
+        if (a.mod?.dynVal) {
+          const d = regDynVal(id, rank, a);
+          if (d) derived.push(d);
+          continue;
+        }
+        applyAffix(a);
+      }
       for (const b of v.buffs) {
         const dep = b.trigger?.whileApplied ?? null;
         if (dep && !appliedInFight(dep)) {
@@ -1636,7 +1691,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // included - adds only its own layer on top.
     const gear = gearLayer(cat, loadout);
     const combatBase = evaluateLoadout(cat, loadout, {
-      baseStatsFor, injectFlat: inject, injectAddRatio: addRatio, injectMulRatio: mulRatio, force, gear,
+      baseStatsFor, injectFlat: inject, injectAddRatio: addRatio, injectMulRatio: mulRatio, injectDerived: derived, force, gear,
     });
     // A status its own build EXTENDS while it runs lasts longer than the row
     // says. Battle Fury (`Warrior_BattleShout_M1`) adds 0.25s to Battle Shout
@@ -1711,7 +1766,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       injectFlat: standFlat,
       injectAddRatio: standAddRatio,
       injectMulRatio: standMulRatio,
-      force, gear,
+      injectDerived: derived, force, gear,
     });
     const resting = { ...combatBase, sheet: standing.sheet };
     for (const b of timed) {
@@ -1719,7 +1774,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       for (const a of b.affixes) if (!isScriptDmgMult(a)) applyAffix(a, b.stacks, b.uptime);
     }
     const averaged = evaluateLoadout(cat, loadout, {
-      baseStatsFor, injectFlat: inject, injectAddRatio: addRatio, injectMulRatio: mulRatio, force, gear,
+      baseStatsFor, injectFlat: inject, injectAddRatio: addRatio, injectMulRatio: mulRatio, injectDerived: derived, force, gear,
     });
     const r = { ...resting, averaged: averaged.sheet };
 
@@ -1745,7 +1800,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       };
       for (const b of active) for (const a of b.affixes) put(a, b.stacks ?? 1);
       hit = evaluateLoadout(cat, loadout, {
-        baseStatsFor, injectFlat: f2, injectAddRatio: a2, injectMulRatio: m2, force, gear,
+        baseStatsFor, injectFlat: f2, injectAddRatio: a2, injectMulRatio: m2, injectDerived: derived, force, gear,
       }).sheet;
       restatCache.set(key, hit);
       return hit;
@@ -1862,7 +1917,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         }
       }
       r.averaged = evaluateLoadout(cat, loadout, {
-        baseStatsFor, injectFlat: f2, injectAddRatio: a2, injectMulRatio: mulRatio, force, gear,
+        baseStatsFor, injectFlat: f2, injectAddRatio: a2, injectMulRatio: mulRatio, injectDerived: derived, force, gear,
       }).sheet;
     }
     // Survivability is what you average over a fight, so it reads the averaged

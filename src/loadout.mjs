@@ -233,7 +233,7 @@ export function gearLayer(cat, loadout) {
 // `gearLayer` of this same loadout, when the caller already has it.
 export function evaluate(cat, loadout, {
   baseStatsFor, injectFlat = null, injectAddRatio = null, injectMulRatio = null,
-  force = null, gear = null,
+  injectDerived = null, force = null, gear = null,
 }) {
   const layer = gear ?? gearLayer(cat, loadout);
   const { cls, armorReduction } = layer;
@@ -252,6 +252,9 @@ export function evaluate(cat, loadout, {
   for (const [atb, v] of injectMulRatio ?? []) {
     mods.mulRatio.set(atb, (mods.mulRatio.get(atb) ?? 1) * v);
   }
+
+  // Flat lines the game computes from a finished attribute (computeSheet).
+  if (injectDerived?.length) mods.derived = injectDerived;
 
   const base = baseStatsFor(cls.unit, loadout.level);
   const sheet = computeSheet(cat.ctx, { base, mods, level: loadout.level, force });

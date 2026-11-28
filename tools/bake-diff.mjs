@@ -123,6 +123,14 @@ function modelBake(itemId, rarity, iLevel) {
       armorReduction: 0.4, aptitude: 'Fighter', allAptitudes: false,
     }, sink);
   } catch (e) { return { error: e.message }; }
+  // `contribute` also adds the row's AUTHORED affixes (the starter weapons'
+  // +1..+3), which the game appends when the piece is worn and
+  // generateItemAffixes does not return: they are taken back out, so the two
+  // sides hold the same lines.
+  for (const a of item.affixes ?? []) {
+    const atb = a.target?.attribute;
+    if (a.ref === 'TAttribute_Flat' && atb && mods.flat.has(atb)) mods.flat.set(atb, mods.flat.get(atb) - (a.val ?? 0));
+  }
   return mods.flat;
 }
 
