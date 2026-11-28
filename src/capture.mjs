@@ -1286,7 +1286,8 @@ export async function stretches(path, { source, target = null, windows = null, g
 // `applications` are the status_on rows inside the windows - never the rows
 // of a combat log's initial[] (`isInitialRow`): what stood when the recording
 // opened was put up before it, and is counted at its hits, not as an
-// application the window made.
+// application the window made. `refreshes`, where there are any, are its
+// status_refresh rows inside the windows, counted the same way.
 //
 // Returns { hits, any, statuses: { <id>: { hits, applications } },
 // bySkill: { <skill>: { hits, any, statuses: { <id>: hits } } } } - `any` the
@@ -1357,6 +1358,12 @@ export async function statusHits(path, { source, target = null, windows = null, 
     if (r.event === 'status_refresh') {
       const again = seconds(parseExtra(r.extra).refresh_dur);
       if (again !== null && life.exp !== null) life.exp = Math.max(life.exp, r.ts + again * 1000);
+      // (...and counted, as `applications` are: an application to a life
+      // standing.)
+      if (inWindows(r.ts) && !isInitialRow(r)) {
+        out.statuses[r.skill].refreshes = (out.statuses[r.skill].refreshes ?? 0) + 1;
+        for (const g of groupsOf.get(r.skill) ?? []) out.groups[g].refreshes = (out.groups[g].refreshes ?? 0) + 1;
+      }
     }
   });
   return out;

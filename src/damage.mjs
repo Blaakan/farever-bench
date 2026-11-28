@@ -4711,6 +4711,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
       poolScale: poolScale.size ? poolScale : null,
       poolFactor,
       poolContext,
+      // The sheet a state of the fight stands on, for a script that reads an
+      // attribute of the hero's live (Combat Science's sort, sim.mjs `swBest`).
+      sheetOf: (state) => restat(state?.self ?? []),
       goal: live?.goal ?? null,
       chainResets: opts.assume?.chainResets ?? true,
       // The share of a passive's drops the hero walks into (--pickups).
@@ -4783,6 +4786,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       stackBuffs: live?.stackBuffs ?? [],
       fight: opts.fight ?? 200,
       chainFeeds: opts.chainFeeds ?? [],
+      useFeeds: opts.useFeeds ?? [],
       holdChain: opts.holdChain === true,
       // The crowd controls each entry lands on this target, for the fight to
       // carry as state of the foe (sim.mjs "CROWD CONTROL ON THE FOE").
@@ -5704,6 +5708,44 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'final combo 96 / 140 and 106 / 150; the trinket\'s Raw curse under Powerful Toxins 44 and ' +
            '49 (1.35 / 1.2). Alone on a hit it is the plain x1.15: Gaping Wound 172 -> 197, the curse ' +
            '37 -> 42. Every status read this way (`scriptTaken`) is priced so; Sentence is another.' },
+    { severity: 'assumption', what: 'Enraged (the Warrior\'s Enrage tree): what the server does to the window is held to a capture, not read',
+      why: 'The tree puts Enraged up, puts it up again while it stands, and stretches it - addStatus, Status.refresh@12255 and ' +
+           'Status.extendDuration@12251 (through SkillScript.extendStatusDuration@38935), all server-only stubs on this client. ' +
+           'MEASURED 2026-11-27 (Emsai, build 26954612, 23 lives of it, 45 refreshes): each refresh row reads `dur` = the time it had ' +
+           'stood + 5 (within 0.06 s), so a second application puts the remaining time back to 5 s; and each life ended 5 s after its last ' +
+           'application plus 0.15 s - Unstoppable Momentum\'s dur1 - for each finisher used and each Slam Fury stack received since ' +
+           '(within -0.04..+0.05 s, up to nine stretches in one life), so no cap was met. ASSUMED: an application that finds MORE than ' +
+           '5 s left keeps it (no life stood that long when one came); Enrage\'s use counter, which `setStatus` sets again at every use ' +
+           '(its refresh rows read the same `dur`), lapses its row\'s 5 s after the LAST use; Two-handed Master\'s status, held by an ' +
+           'onRegUpdate (it went up 0.27 s after Enraged on the first life of the capture), stands for the whole of every life, so the ' +
+           'fight pays its +0.10 Slam chance and its crit damage on Slam\'s hits in that first quarter second too, and One-handed ' +
+           'Master\'s, held the same way, its crit chance; and Combat Science\'s array starts each fight in the order its script lists ' +
+           '(Strength, Dexterity, Intellect, Faith) - the script outlives a fight, and the order it held before the first pull is in no ' +
+           'row. Slam\'s rate held: 131 plays on 374 base-attack hits under Enraged with a two-handed main ' +
+           'hand (0.350 = 0.25 + 0.10), 26 on 74 with GM_Winter, 46 on 150 with a one-handed Mace_Ice (0.307 against 0.25). ' +
+           'READ, and held to the same rows: COMBAT SCIENCE\'S PAIR is put up at every application, a refresh as well as a new life (in ' +
+           'the 2026-11-28 capture its pair rows follow every Enraged status_on and status_refresh row), by a sort of a script-level ' +
+           'array the sort leaves in its new order - the client\'s insertion sort (hl.types.ArrayObj.sort@28263, haxe.ds.$ArraySort.rec' +
+           '@27389 ops 3-31: a[j] moves ahead of a[j-1] while the comparator answers below 0). The comparator answers -1 where the first ' +
+           'attribute\'s live value is higher and never 1 by value (its second test, `c2 < c1`, repeats the first), then asks the main ' +
+           'hand and the off hand, in turn, whether one of the two is among the item\'s primary attributes and the other is not ' +
+           '(getItemPrimaryAttributes@39063: the endAtb of the first statGroup-0 atbScaling row of each aptitude). So a lower attribute ' +
+           'that is an off hand\'s primary moves ahead of a higher one that is nobody\'s, and the next application starts from there: ' +
+           'with Mace_Ice (Fighter) and Shield_Avalanche (Fighter, Cleric) - Strength 183, Intellect 69, Dexterity 54, Faith 52 on the ' +
+           'model\'s sheet - the pair goes Strength-Faith, Strength-Intellect, Strength-Faith... - 17 and 17 in that snapshot\'s rows, ' +
+           'and the fight plays 16.7 and 16.1; with DA_Lightning in the arsenal in GM_Winter\'s place (Dexterity 66 above Intellect 57) ' +
+           'it goes Strength-Faith, Strength-Dexterity instead - 7 and 6 in that snapshot\'s rows, 11.4 and 10.9 in the model\'s fight; ' +
+           'Strength-Intellect 9 of 9 with GM_Winter (the fight: all 34), Strength-Dexterity 23 of 23 with Katana_Hasaki (the fight: all ' +
+           '60). The first pair of both sittings that opened on Mace_Ice and Shield_Avalanche was Strength-Faith, the one the listed order gives. ' +
+           'OPEN, no rule found: Slam\'s area (Warrior_Talent_Slam_SmashAoe, 0.25 x Strength a ' +
+           'tick, a tick a second for 6 s) reads 7-25 points further below the game than the window\'s other lines on its ordinary hits ' +
+           '(43.0 against 52.8 on 33 hits in a 51-55 range with GM_Winter, -17.7% where its base attacks read -8..-13% and Slam -12.7%; ' +
+           '-25.5% with Mace_Ice, -35.8% overall with Katana_Hasaki), and its row carries a var1 = 1 that no script and no step reads. ' +
+           'What moves the other lines, by the node taken out of the Mace_Ice snapshot\'s build: Combat Science\'s Strength share is ' +
+           '+3.8% on Raging Smash (337.8 against 325.4), and Havoc Reaper\'s +0.20 on the next weapon skill is +10% on GM_Winter_Skill2 ' +
+           '(564.5 against 511.8) and +15% on Mace_Ice_Skill1 (352.3 against 305.7). Raging Smash reads +11.6% above the game on that ' +
+           'window, every pair carrying Strength; it read +3.8% there before the tree was priced, against a -8..-15% common shortfall, ' +
+           'so most of that overshoot is older than this tree.' },
     { severity: 'assumption', what: 'Nibsham\'s Liberators: the Chaos Mark, Chaotic Flames and the armour break are in the fight as read and measured; the fight still presses Infernal Plunge too eagerly',
       why: 'Three readings of this weapon\'s kit were wrong and are measured now (2026-10-13, Rogue). ' +
            '(1) THE CHAOS MARK is laid by the chain\'s own finisher - Demonic Bite\'s hit effect carries ' +

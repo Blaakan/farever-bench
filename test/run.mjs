@@ -11019,8 +11019,11 @@ if (on) await (async () => { try {
   ok('the header counts the ranks kept, and the gate list is the unreadable points a tier stands on', offBook.length === 0, offBook.join(' | '));
 
   // The table: a gate is tagged at any rank it holds. (It used to be tagged
-  // at one point only, so a two-point node printed nothing beside it.)
-  const gated = runs.find((r) => (r.res.talentAlloc.blind ?? []).length);
+  // at one point only, so a two-point node printed nothing beside it.) At
+  // the level-25 budget the Warrior's Enrage tree held the last such gates
+  // until its nodes were priced (build 26954612), so the searches at more
+  // points are asked too, as the count above asks them.
+  const gated = [...runs, ...moreRuns].find((r) => (r.res.talentAlloc.blind ?? []).length);
   ok('premise: some build stands a tier on a point that reads as nothing', !!gated && gates > 0, String(gates));
   if (gated) {
     const { res } = gated;
@@ -19193,9 +19196,17 @@ if (on) await (async () => { try {
   ok('premise: Combat Focus counts the Rage spent and rolls nothing', /accum\s*-=\s*amount/.test(ref.cdb.byId('skill').get(CF).script)
     && !/checkProba/.test(ref.cdb.byId('skill').get(CF).script));
   {
+    // As installed it is the spend counter's (skills.mjs `spendBanksOf`): the
+    // Rage spent counted to vars.var1, then vars.time off every active skill -
+    // weapon, class and signature, not a weapon sub-skill
+    // (BaseSkill.isActiveSkill@12080) - and the walk reader says nothing of it.
     const said = cfSaid(ref);
-    ok('Combat Focus as installed: one line, naming the closure it does not take, and no roll', said.length === 1 && /isActiveSkill/.test(said[0])
-      && /doAllSkills/.test(said[0]) && !/\broll/.test(said[0]), JSON.stringify(said));
+    const v = ref.cdb.byId('skill').get(CF).vars;
+    const sb = (ref.plan.resolve(warrior(ref), 3).spendBanks ?? []).find((b) => b.from === CF);
+    ok('Combat Focus as installed: read as a count of the Rage spent, time off every active skill at each var1, and not said as a walk it does not take',
+      !said.length && sb?.atb === 'Rage' && sb.every === v.var1 && sb.seconds === v.time
+        && ['WeaponSkill', 'ClassSkill', 'SignatureSkill'].every((t) => sb.types.includes(t)) && !sb.types.includes('WeaponSubSkill'),
+      JSON.stringify({ said, sb }));
   }
   {
     const e = respelled(CF, CF_WALK, NF_WALK);
@@ -19216,6 +19227,225 @@ if (on) await (async () => { try {
     const [s] = e.plan.allWeaponSkillCdOf(CF, 1);
     ok('...behind a roll it writes: the roll is said', s?.chance == null && /roll/.test(s?.said ?? ''), JSON.stringify(s));
   }
+} catch (e) { crashed(e); } })();
+
+// --- the window the Enrage tree opens ------------------------------------------
+// Enraged (the Warrior's Enrage tree, build 26954612) is a status on the hero
+// its nodes put up, stretch and test before they do anything. skills.mjs
+// `selfWindowOf` reads it node by node off the scripts and every number off
+// the rows at the node's points, and the fight holds it as a window: what
+// puts it up, what a second application and a stretch do to it, its loop's
+// Rage, its proc on base-attack hits and the area the proc's stacks start.
+group('the Enrage tree opens a window the fight holds: what puts Enraged up, stretches it and rides it is read off each node, and the fight plays it');
+if (on) await (async () => { try {
+  const e = createEngine({ quiet: true });
+  const sk = e.cdb.byId('skill');
+  const ENR = 'Warrior_Talent_Enrage_Status';
+  const held = {
+    Warrior_Talent_Enrage: 1, Warrior_Talent_Slam: 1, Warrior_Talent_Flurry_Of_Fury: 2, Warrior_Talent_Unbroken_Streak: 1,
+    Warrior_Talent_Two_Handed_Master: 2, Warrior_Talent_Unstoppable_Momentum: 1, Warrior_Talent_Infinite_Rage: 1,
+    Warrior_Talent_Havoc_Reaper: 2, Warrior_Talent_Combat_Focus: 2, Warrior_Talent_Fueled_By_Anger: 1,
+    Warrior_Talent_Combat_Science: 2, Warrior_Talent_Rapid_Assault: 1, Warrior_Talent_Stonewall_Stance: 1,
+  };
+  const build = (eng, weapon, talents = held) => {
+    const l = emptyLoadout(eng.cat, 'Warrior', 35);
+    l.gear.Slot_Weapon1 = { item: weapon, rarity: 'Rare', stars: 0, level: 35 };
+    eng.plan.pruneSelection(l);
+    l.talents = { ...talents };
+    return l;
+  };
+  const varsAt = (id, rank) => {
+    const r = sk.get(id);
+    let v = { ...(r.vars ?? {}) };
+    for (const ov of r.props?.rankOverride ?? []) if ((ov.minRank ?? 0) <= rank) v = { ...v, ...(ov.vars ?? {}) };
+    return v;
+  };
+  ok('premise: Katana_Hasaki is a two-handed main hand (THWeapon through DualWeapon) and Mace_Ice a one-handed one',
+    e.cat.chain(e.cat.itemById.get('Katana_Hasaki').type).includes('THWeapon') && e.cat.chain(e.cat.itemById.get('Mace_Ice').type).includes('OHWeapon'));
+  const rot = e.plan.resolve(build(e, 'Katana_Hasaki'), 3);
+  const w = rot.selfWindow;
+  ok('the window is Enraged, at its row\'s duration, with its loop\'s Rage every dur1', w?.status === ENR && w.duration === sk.get(ENR).duration
+    && w.tick?.atb === 'Rage' && w.tick.amount === 1 && w.tick.every === sk.get(ENR).vars.dur1, JSON.stringify({ status: w?.status, duration: w?.duration, tick: w?.tick }));
+  const by = (from) => w.appliers.find((a) => a.from === from);
+  const uses = by('Warrior_Talent_Enrage');
+  ok('Enrage puts it up at vars.var1 class or weapon skill uses, each inside its counter\'s duration of the last; a sub-skill counts and a signature skill does not',
+    uses?.kind === 'uses' && uses.count === sk.get('Warrior_Talent_Enrage').vars.var1 && uses.within === sk.get('Warrior_Talent_Enrage_Accum_Status').duration
+      && ['ClassSkill', 'WeaponSkill', 'WeaponSubSkill'].every((t) => uses.types.includes(t)) && !uses.types.includes('SignatureSkill'), JSON.stringify(uses));
+  const ra = by('Warrior_Talent_Rapid_Assault');
+  ok('Rapid Assault: the first Raging Smash in combat, then vars.chance of the rest', ra?.kind === 'use-of' && ra.skill === 'Warrior_Rage_Strike' && ra.first
+    && ra.chance === sk.get('Warrior_Talent_Rapid_Assault').vars.chance, JSON.stringify(ra));
+  const ir = by('Warrior_Talent_Infinite_Rage');
+  ok('Infinite Rage: the Rage bar at its cap, once a cooldown status\'s duration', ir?.kind === 'pool-full' && ir.atb === 'Rage' && ir.capAtb === 'MaxRage'
+    && ir.cooldown === sk.get('Warrior_Talent_Infinite_Rage_CooldownStatus').duration, JSON.stringify(ir));
+  ok('Stonewall Stance puts it up on a block: named, and in no applier', !by('Warrior_Talent_Stonewall_Stance')
+    && w.unread.some((u) => u.from === 'Warrior_Talent_Stonewall_Stance' && /block/.test(u.why)), JSON.stringify(w.unread));
+  const um = sk.get('Warrior_Talent_Unstoppable_Momentum').vars.dur1;
+  ok('Unstoppable Momentum stretches it by dur1 on each finisher and each Slam Fury stack received', w.extenders.length === 2
+    && w.extenders.every((x) => x.by === um) && w.extenders.some((x) => x.on === 'combo')
+    && w.extenders.some((x) => x.on === 'status' && x.status === 'Warrior_Talent_Slam_Stack'), JSON.stringify(w.extenders));
+  const fueled = w.gains.find((g) => g.from === 'Warrior_Talent_Fueled_By_Anger');
+  const flurry = w.gains.find((g) => g.from === 'Warrior_Talent_Flurry_Of_Fury');
+  ok('Fueled by Anger, which names the status bare: vars.var1 Rage on a weapon skill\'s first hit while it stands', fueled?.on === 'weapon-skill-first-hit'
+    && fueled.amount === sk.get('Warrior_Talent_Fueled_By_Anger').vars.var1, JSON.stringify(fueled));
+  ok('Flurry of Fury: its Rage at its rank-2 chance on each Slam Fury stack, and its swing rider read by the Chain Strike reader on Enraged',
+    flurry?.chance === varsAt('Warrior_Talent_Flurry_Of_Fury', 2).chance && rot.chainStrike?.status === ENR && rot.chainStrike.finisher
+      && rot.chainStrike.amount === varsAt('Warrior_Talent_Flurry_Of_Fury', 2).damage, JSON.stringify({ flurry, cs: rot.chainStrike }));
+  const p = w.proc;
+  ok('Slam: vars.chance a base-attack hit, plus Two-handed Master\'s rank-2 chance with a two-handed main hand, its crit damage on Slam\'s own hits',
+    p?.chance === sk.get('Warrior_Talent_Slam').vars.chance && p.plus === varsAt('Warrior_Talent_Two_Handed_Master_Status', 2).chance
+      && p.riders?.length === 1 && p.riders[0].field === 'critDmgMult' && p.riders[0].amount === varsAt('Warrior_Talent_Two_Handed_Master_Status', 2).damage
+      && p.stack.cap === sk.get('Warrior_Talent_Slam_Stack').props.status.maxStacks && p.spend?.skill === 'Warrior_Rage_Strike'
+      && p.spend.prof?.id === 'Warrior_Talent_Slam_SmashAoe', JSON.stringify({ ...p, prof: p?.prof?.id, spend: p?.spend && { ...p.spend, prof: p.spend.prof?.id } }));
+  const sci = w.companions.find((c) => c.best);
+  ok('Combat Science: the pairs of its four attributes, each its status\'s rank-2 affixes', sci?.best.among.length === 4 && sci.best.pairs.length === 6
+    && sci.best.pairs.every((x) => x.affixes.length === 2 && x.affixes.every((a) => a.val === 0.04)), JSON.stringify(sci?.best.pairs.map((x) => x.status)));
+  // Its comparator, read test by test: `c1 > c2 -> -1`, then `c2 < c1 -> 1`
+  // (the same test again), then the main hand's primaries and the off hand's.
+  ok('...and its sort\'s comparator: the two value tests as written, then the main hand and the off hand', JSON.stringify(sci?.best.tests)
+    === JSON.stringify([{ l: 'a', op: '>', r: 'b', ret: -1 }, { l: 'b', op: '<', r: 'a', ret: 1 }])
+    && JSON.stringify(sci.best.slots) === JSON.stringify(['Slot_Weapon1', 'Slot_OffhandWeapon']), JSON.stringify(sci?.best && { tests: sci.best.tests, slots: sci.best.slots }));
+  const one = e.plan.resolve(build(e, 'Mace_Ice'), 3).selfWindow;
+  ok('...and with a one-handed main hand Two-handed Master adds nothing to the roll', one?.proc?.plus === 0 && !(one.proc.riders ?? []).length,
+    JSON.stringify(one?.proc && { plus: one.proc.plus, riders: one.proc.riders }));
+  ok('Havoc Reaper is a next-weapon-skill register armed by Raging Smash; Unbroken Streak a finisher bank, to its maxStacks; Combat Focus a spend counter',
+    rot.wsRiders.some((r) => r.status === 'Warrior_Talent_Havoc_Reaper_Status' && r.armedBy.has('Warrior_Rage_Strike') && r.amount === varsAt('Warrior_Talent_Havoc_Reaper_Status', 2).damage)
+      && rot.finisherBanks.some((b) => b.status === 'Warrior_Talent_Unbroken_Streak_Status' && b.cap === sk.get('Warrior_Talent_Unbroken_Streak_Status').props.status.maxStacks)
+      && rot.spendBanks.some((b) => b.from === 'Warrior_Talent_Combat_Focus' && b.every === 30 && b.seconds === varsAt('Warrior_Talent_Combat_Focus', 2).time),
+    JSON.stringify({ ws: rot.wsRiders.map((r) => r.status), fb: rot.finisherBanks, sb: rot.spendBanks }));
+  ok('the proc\'s step is the window\'s to price, not a question about live state', !(rot.unmodelled ?? []).some((u) => /Warrior_Talent_Slam/.test(u.id))
+    && !(rot.unmodelled ?? []).some((u) => u.id === 'Warrior_Talent_Combat_Focus'), JSON.stringify((rot.unmodelled ?? []).map((u) => u.id)));
+
+  // A SHAPE NOT READ PUTS NOTHING UP: Enrage's counter behind a rank test
+  // the node does not reach is no applier, and the window stands on the rest.
+  {
+    const f = createEngine({ quiet: true });
+    const row = f.cdb.byId('skill').get('Warrior_Talent_Enrage');
+    row.script = row.script.replace('&& isInCombat()', '&& isInCombat() && rank >= 2');
+    const w2 = f.plan.resolve(build(f, 'Katana_Hasaki'), 3).selfWindow;
+    ok('(the fixture respelled Enrage)', /rank >= 2/.test(row.script));
+    ok('Enrage respelled behind a rank test: no use counter, the other appliers stand', w2 && !w2.appliers.some((a) => a.kind === 'uses')
+      && w2.appliers.some((a) => a.kind === 'use-of'), JSON.stringify(w2?.appliers.map((a) => a.kind)));
+  }
+
+  // THE FIGHT. A two-handed Warrior holding the tree: Enraged stands, its loop
+  // pays a point at each life's start and every second after, Slam plays on
+  // the base attacks' hits while it stands and its stacks start the area on
+  // a Raging Smash, and the registers and the counter are spent.
+  const target = e.combat.foe('Dummy', 1);
+  const ev = e.evaluate(build(e, 'Katana_Hasaki'), { target, rank: 3 });
+  const sw = ev.throughput.selfWindow;
+  const line = (id) => ev.throughput.lines.find((x) => x.id === id);
+  ok('the fight holds Enraged up, put up and refreshed by what reads, and says by what', sw?.applied > 0 && sw.refreshed > 0 && sw.upSeconds > 0
+    && sw.share <= 1 && sw.by.some((b) => b.from === 'Warrior_Talent_Enrage' && b.on + b.refresh > 0), JSON.stringify(sw));
+  ok('its loop pays a point at each life and one every second it stands: no more ticks than lives plus whole seconds up', sw.ticks >= sw.applied
+    && sw.ticks <= sw.applied + sw.upSeconds + 1e-6 && sw.tickPaid <= sw.ticks + 1e-9, JSON.stringify({ ticks: sw.ticks, applied: sw.applied, up: sw.upSeconds }));
+  ok('it is stretched by finishers and stacks, and Fueled by Anger and Flurry of Fury pay Rage', sw.extended > 0 && Math.abs(sw.extendedBy - sw.extended * um) < 1e-6
+    && sw.gainPaid.some((g) => g.from === 'Warrior_Talent_Fueled_By_Anger' && g.paid > 0), JSON.stringify({ ext: sw.extended, by: sw.extendedBy, gains: sw.gainPaid }));
+  const slam = line('Warrior_Talent_Slam#SlamDamage'), smash = line('Warrior_Talent_Slam_SmashAoe');
+  ok('Slam and its area are lines of the fight, the area spent once per three plays at most', slam?.total.damage > 0 && smash?.total.damage > 0
+    && Math.abs(slam.hits - sw.procs) < 1e-6 && sw.spends <= sw.procs / 3 + 1e-6, JSON.stringify({ slam: slam?.hits, smash: smash?.hits, procs: sw.procs, spends: sw.spends }));
+  ok('Havoc Reaper fires, Unbroken Streak is spent by finishers, Combat Focus hands back time', (ev.throughput.wsRiders ?? []).some((x) => x.status === 'Warrior_Talent_Havoc_Reaper_Status' && x.fires > 0)
+    && ev.throughput.finisherBanks.some((b) => b.spent > 0) && ev.throughput.spendBanks.some((b) => b.fires > 0 && b.given > 0),
+    JSON.stringify({ ws: ev.throughput.wsRiders, fb: ev.throughput.finisherBanks, sb: ev.throughput.spendBanks }));
+  // Without the root's counter, a window nothing else puts up early is up less.
+  const lone = e.evaluate(build(e, 'Katana_Hasaki', { Warrior_Talent_Enrage: 1, Warrior_Talent_Slam: 1 }), { target, rank: 3 });
+  ok('Enrage and Slam alone: the window stands on the counter, and Slam still plays', lone.throughput.selfWindow?.applied > 0
+    && lone.throughput.lines.some((x) => x.id === 'Warrior_Talent_Slam#SlamDamage' && x.total.damage > 0), JSON.stringify(lone.throughput.selfWindow));
+  const none = e.evaluate(build(e, 'Katana_Hasaki', { Warrior_Talent_Slam: 1 }), { target, rank: 3 });
+  ok('Slam with nothing that puts Enraged up: no window and no Slam', !none.throughput.selfWindow && !none.throughput.lines.some((x) => /Warrior_Talent_Slam/.test(x.id)),
+    JSON.stringify(none.throughput.lines.map((x) => x.id)));
+
+  // WHAT THE MASTERS WRITE ON THE HITS IS PAID IN THE FIGHT. Two-handed
+  // Master's crit damage rides Slam's own hits, so Slam's hit is worth more at
+  // each rank with a two-handed main hand and the same with a one-handed one;
+  // One-handed Master's crit chance rides every link of the chain and Slam's
+  // hits with a one-handed main hand, and nothing with a two-handed one.
+  const T0 = (id) => e.talents.readableValue(id, 2).kind;
+  const slamAt = (weapon, talents) => {
+    const r = e.evaluate(build(e, weapon, talents), { target, rank: 3 });
+    return { per: r.throughput.lines.find((x) => x.id === 'Warrior_Talent_Slam#SlamDamage')?.perCast.damage ?? null,
+      combo: r.throughput.lines.find((x) => x.id === 'Mace_Ice_Combo')?.perCast.damage ?? null,
+      why: r.throughput.lines.find((x) => x.id === 'Warrior_Talent_Slam#SlamDamage')?.why ?? '' };
+  };
+  const thm = (n) => (n ? { ...held, Warrior_Talent_Two_Handed_Master: n } : Object.fromEntries(Object.entries(held).filter(([k]) => k !== 'Warrior_Talent_Two_Handed_Master')));
+  const k2 = { per: slam.perCast.damage, why: slam.why }, k1 = slamAt('Katana_Hasaki', thm(1)), k0 = slamAt('Katana_Hasaki', thm(0));
+  ok('Two-handed Master on a two-handed main hand: Slam\'s hit is worth more at each rank, and its line says the crit damage it takes',
+    k2.per > k1.per + 1e-6 && k1.per > k0.per + 1e-6 && /crit damage \(Two-handed Master\)/.test(k2.why) && !/Two-handed Master\)/.test(k0.why),
+    JSON.stringify({ k2: k2.per, k1: k1.per, k0: k0.per, why: k2.why }));
+  const m2 = slamAt('Mace_Ice', thm(2)), m0 = slamAt('Mace_Ice', thm(0));
+  ok('...and on a one-handed main hand it changes nothing on Slam', m2.per > 0 && Math.abs(m2.per - m0.per) < 1e-9, JSON.stringify({ m2: m2.per, m0: m0.per }));
+  const ohm = { ...thm(0), Warrior_Talent_One_Handed_Master: 2 };
+  const ohmW = e.plan.resolve(build(e, 'Mace_Ice', ohm), 3).selfWindow;
+  const ohmV = varsAt('Warrior_Talent_One_Handed_Master_Status', 2).var1;
+  ok('One-handed Master: its rank-2 crit chance read on attacks and finishers, and on Slam\'s own hits', ohmW.swingRiders.some((r) => r.field === 'critChance'
+    && r.amount === ohmV && r.attacks && r.combos) && ohmW.proc.riders.some((r) => r.field === 'critChance' && r.amount === ohmV),
+    JSON.stringify({ swing: ohmW.swingRiders, proc: ohmW.proc.riders }));
+  const o2 = slamAt('Mace_Ice', ohm);
+  ok('...paid in the fight with a one-handed main hand: Slam\'s hit and the finisher\'s are worth more', o2.per > m0.per + 1e-6 && o2.combo > m0.combo + 1e-6,
+    JSON.stringify({ slam: [o2.per, m0.per], combo: [o2.combo, m0.combo] }));
+  const ok2 = slamAt('Katana_Hasaki', { ...thm(0), Warrior_Talent_One_Handed_Master: 2 });
+  ok('...and nothing with a two-handed one', Math.abs(ok2.per - k0.per) < 1e-9, JSON.stringify({ ohm: ok2.per, none: k0.per }));
+  ok('...and the talent table says it', /crit chance on attacks, finishers and Slam while Enraged, with a one-handed main hand/.test(T0('Warrior_Talent_One_Handed_Master')),
+    T0('Warrior_Talent_One_Handed_Master'));
+
+  // COMBAT SCIENCE'S PAIR IS THE ONE ITS SORT LEAVES, AT EVERY APPLICATION. A
+  // Fighter mace (Strength its primary) with a Fighter and Cleric shield
+  // (Strength and Faith) and Fighter-and-Wizard armour: Strength stands
+  // highest, then Intellect, and Faith, lower, is the off hand's primary. The
+  // client's insertion sort, starting each application from the order the
+  // last one left, then alternates the pair - Strength and Faith, Strength and
+  // Intellect - as the 2026-11-27 capture's rows did on such a build (17 and
+  // 17 in one sitting). The mace alone leaves Strength and Intellect every
+  // time.
+  const s13 = (pieces) => {
+    const l = emptyLoadout(e.cat, 'Warrior', 35);
+    for (const id of pieces) {
+      const it = e.cat.itemById.get(id);
+      const slot = it.slots.includes('Slot_OffhandWeapon') ? 'Slot_OffhandWeapon' : it.slots.find((s) => !l.gear[s]?.item);
+      l.gear[slot] = { item: id, rarity: 'Rare', stars: 0, level: 35 };
+    }
+    e.plan.pruneSelection(l);
+    l.talents = { Warrior_Talent_Enrage: 1, Warrior_Talent_Combat_Science: 2, Warrior_Talent_Slam: 1 };
+    const r = e.evaluate(l, { target, rank: 3 });
+    return { sw: r.throughput.selfWindow, sheet: r.sheet };
+  };
+  const shaped = s13(['Mace_Ice', 'Shield_Avalanche', 'Chest_RSwarowl_FigWiz', 'Feet_RSwarowl_FigWiz']);
+  const nOf = (x, s) => x.sw?.pairs?.find((p) => p.status === `Warrior_Talent_Combat_Science_Status_${s}`)?.n ?? 0;
+  ok('premise: on that build Strength stands highest, Intellect above Faith', shaped.sheet.get('Strength') > shaped.sheet.get('Intellect')
+    && shaped.sheet.get('Intellect') > shaped.sheet.get('Faith'), JSON.stringify(['Strength', 'Dexterity', 'Intellect', 'Faith'].map((a) => shaped.sheet.get(a))));
+  ok('a Fighter mace with a Fighter and Cleric shield: Combat Science alternates Strength-Faith and Strength-Intellect, one pair at each application',
+    nOf(shaped, 'StrFai') > 0 && nOf(shaped, 'StrInt') > 0 && Math.abs(nOf(shaped, 'StrFai') - nOf(shaped, 'StrInt')) <= 1
+      && Math.abs(nOf(shaped, 'StrFai') + nOf(shaped, 'StrInt') - shaped.sw.applied - shaped.sw.refreshed) < 1e-6, JSON.stringify(shaped.sw?.pairs));
+  const bare = s13(['Mace_Ice', 'Chest_RSwarowl_FigWiz', 'Feet_RSwarowl_FigWiz']);
+  ok('...and the mace alone: Strength and Intellect every time', nOf(bare, 'StrInt') > 0 && bare.sw.pairs.length === 1, JSON.stringify(bare.sw?.pairs));
+
+  // A PRESS THE REPLAY REFUSED AS NOT READY WAS A USE IN GAME ALL THE SAME,
+  // and Enrage's counter hears it: one weapon skill pressed three times inside
+  // its own cooldown is one cast and two refusals, and three uses put Enraged
+  // up. Its cast is not played.
+  {
+    const { replaySchedule } = await import('../src/verify.mjs');
+    const lo = build(e, 'Katana_Hasaki', { Warrior_Talent_Enrage: 1 });
+    const wsId = e.plan.resolve(lo, 3).active.find((a) => a.prof.type === 'WeaponSkill' && a.prof.cooldown > 2)?.prof.id;
+    const s = replaySchedule([{ t: 0.5, id: wsId }, { t: 1, id: wsId }, { t: 1.5, id: wsId }], { fight: 6 });
+    const r = e.evaluate(lo, { target, rank: 3, policy: s.policy, fight: s.fight });
+    const x = r.throughput.selfWindow;
+    ok('premise: a weapon skill with a cooldown longer than the presses\' span', !!wsId, String(wsId));
+    ok('a weapon skill replayed inside its cooldown: two presses refused, heard as uses, and the third use puts Enraged up', s.tally.notReady === 2
+      && s.tally.replayed === 1 && x?.refusedUses === 2 && x.applied >= 1 && x.by.some((b) => b.from === 'Warrior_Talent_Enrage' && b.on >= 1),
+    JSON.stringify({ tally: s.tally, sw: x && { refused: x.refusedUses, applied: x.applied, by: x.by } }));
+  }
+
+  // The talent table says what each node is.
+  const T = e.talents;
+  for (const [id, re] of [['Warrior_Talent_Enrage', /Enraged at \d+ class or weapon skill uses/], ['Warrior_Talent_Flurry_Of_Fury', /damage on attacks and finishers while Enraged/],
+    ['Warrior_Talent_Rapid_Assault', /first Raging Smash/], ['Warrior_Talent_Combat_Focus', /off every active skill per \d+ Rage spent/],
+    ['Warrior_Talent_Havoc_Reaper', /next weapon skill per Raging Smash/], ['Warrior_Talent_Unbroken_Streak', /next finisher per Raging Smash/]]) {
+    const v = T.readableValue(id, 2);
+    ok(`the talent table reads ${sk.get(id).texts.name}`, v.readable && re.test(v.kind), v.kind);
+  }
+  const stone = T.readableValue('Warrior_Talent_Stonewall_Stance', 1);
+  ok('...and says Stonewall Stance answers a block the foe never makes', !stone.readable && /block/.test(stone.kind), stone.kind);
 } catch (e) { crashed(e); } })();
 
 // Nimble Fingers' walk written in a function of its own that its hook calls -

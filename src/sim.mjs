@@ -537,8 +537,8 @@ function runFight(spec) {
     rotation, cast, dotOutput, rollCrit = null, cooldownMult = 1, weaponSkillRefund = 0, fight = 200, fights = 1,
     timedBuffs = [], lookahead = 0, seed = 0x9e3779b9, resources = null,
     poolMultiplier = 1, poolHealShare = 0, critChance = 0, policy = null,
-    poolScale = null, poolFactor = null, poolContext = null, goal = null, chainResets = true, wsReset = null,
-    swingVariance = 0, comboWindow = 0.6, empowerments = [], stackProcs = [], markProcs = [], chainFeeds = [],
+    poolScale = null, poolFactor = null, poolContext = null, sheetOf = null, goal = null, chainResets = true, wsReset = null,
+    swingVariance = 0, comboWindow = 0.6, empowerments = [], stackProcs = [], markProcs = [], chainFeeds = [], useFeeds = [],
     holdChain = false,
     statusHitScale = null, whileTyped = [],
     detonations = [],
@@ -2025,6 +2025,81 @@ function runFight(spec) {
     return total;
   }
 
+  // --- A WINDOW ON THE HERO THAT THE TALENTS OPEN (skills.mjs `selfWindowOf`)
+  //
+  // Enraged is the one (the Warrior's Enrage tree). The fight holds it as a
+  // window on the hero: put up by the events its appliers name, put back to
+  // its row's life by a second application while it stands, stretched by its
+  // extenders, and gone when its time runs out. While it stands it is a
+  // status in the state every cast is priced against (`swObj`, which carries
+  // the affixes of the statuses its companions hold with it, and beside it
+  // the pair Combat Science's sort puts up, `swBest`), the swing rider it
+  // gates is paid (`chainStrike`) and so are its companions' (`swSwing`,
+  // `swProcProf`), its own loop pays its Rage, its gains are paid, and its
+  // proc rolls on every damage instance of a base attack. The proc's stacks
+  // are counted, and the named skill's use at the cap spends them on the
+  // area its script starts.
+  //
+  // THE SERVER'S HALF IS NOT READ, AND THE CAPTURE HOLDS IT. addStatus,
+  // Status.refresh@12255 and Status.extendDuration@12251 are server-only stubs
+  // on this client. MEASURED 2026-11-27 (Emsai, 23 lives of it in one sitting,
+  // 45 refreshes): every refresh row reads `dur` = the time it had stood + 5
+  // (within 0.06 s) - a second application puts the remaining time back to
+  // the row's 5 s - and every life ended 5 s after its last application plus
+  // 0.15 s for each finisher used and each Slam Fury stack received since
+  // (within -0.04..+0.05 s, up to nine stretches in one life): a stretch is
+  // its vars.dur1, and none was capped. Whether an application cuts a longer
+  // remaining time back to 5 s, no row says (none stood longer than 5 s when
+  // it came); the fight keeps the longer, the reading Status.refresh had on
+  // the 2026-08-11 build. Its loop step paid its first point 1 ms after each
+  // status_on row and then one every 1.007 s on average, through refreshes,
+  // so the fight pays one at the application and one every `every` after it
+  // while the window stands. And 131 Slam steps were played on 374
+  // base-attack hits under it with Two-handed Master's status up: 0.350, the
+  // row's 0.25 and the status's 0.10 (on 74 such hits with GM_Winter, 26).
+  //
+  // ROLLED ON THE TIMELINES' DIE (`back`, "THE APPLICATIONS LANDED ON A
+  // ROLL"): each roll its scripts make - the proc on each damage instance,
+  // Rapid Assault's on each later Raging Smash, Flurry of Fury's Rage on each
+  // stack - is a coin there, so a timeline is one run of the window, and the
+  // figure is their mean. Played once with no die, it thins each roll on a
+  // running credit like `put`.
+  const swSpec = rotation.selfWindow?.duration > 0 ? rotation.selfWindow : null;
+  const swObj = swSpec ? {
+    status: swSpec.status, name: swSpec.name, from: swSpec.appliers?.[0]?.from ?? null,
+    affixes: swSpec.affixes ?? [], stacks: 1, duration: swSpec.duration,
+  } : null;
+  const swProc = swSpec?.proc?.prof ? swSpec.proc : null;
+  // What a companion held with it writes on the proc's own hits (Two-handed
+  // Master's `hit.critDmgMult += vars.damage` on Slam, One-handed Master's
+  // crit chance): a rider of the hit like any its row carries (`runeDamage`,
+  // priced at the hit's crit and damage brackets in damage.mjs). The proc
+  // plays only while the window stands, and the companion stands with it.
+  const swProcProf = swProc?.riders?.length
+    ? { ...swProc.prof, runeDamage: [...(swProc.prof.runeDamage ?? []), ...swProc.riders.map((r) => ({ field: r.field, amount: r.amount, from: r.from }))] }
+    : swProc?.prof ?? null;
+  // ...and what one writes on every link of the chain while it stands
+  // (One-handed Master): a crit chance, or a damage share into the swing's
+  // one bracket, at the swing's hit.
+  const swSwing = (swSpec?.swingRiders ?? []).filter((r) => r.field === 'critChance' || r.field === 'dmgMult');
+  // COMBAT SCIENCE'S PAIR (`swBest`, skills.mjs reads its sort and engine.mjs
+  // the primaries of the weapons its comparator asks about): one status of a
+  // set, the one the script's sort leaves first, put up at every application
+  // and gone with the window. Each pair is one object on the hero, so a state
+  // under one is priced apart from a state under another.
+  const swBest = (swSpec?.best ?? []).map((c) => ({
+    c, objs: new Map(c.best.pairs.map((p) => [p, { status: p.status, name: p.status, from: c.from, affixes: p.affixes, stacks: 1, duration: swSpec.duration }])),
+  }));
+  // Its damage lines, booked as a trigger's are.
+  const swProcLine = swProc ? { prof: swProcProf, source: swProc.from, fires: 0, damage: 0, heal: 0, shield: 0, hits: 0, split: null } : null;
+  const swSpendLine = swProc?.spend?.prof
+    ? { prof: swProc.spend.prof, source: swProc.from, fires: 0, damage: 0, heal: 0, shield: 0, hits: 0, split: null } : null;
+  const swLines = [swProcLine, swSpendLine].filter(Boolean);
+  // The finisher's banks a named cast arms (Unbroken Streak), and the
+  // cooldown handed back every so many points spent (Combat Focus).
+  const finisherBanks = rotation.finisherBanks ?? [];
+  const spendBanks = (rotation.spendBanks ?? []).filter((b) => pools.has(b.atb));
+
   // `back`: in a deterministic fight played over several timelines, the die
   // its cooldowns handed back on a roll are rolled on (`giveBackDie`), and
   // nothing else; null hands them out on the credit.
@@ -2500,6 +2575,7 @@ function runFight(spec) {
     const armAll = () => { for (const r of emp.values()) r.p += (1 - r.p) * r.chance; };
     let activeCasts = 0;
     let chainFeedAt = 0;
+    let useFeedAt = 0;
     // Is this chain arm still standing at `at`? ONE test, used by the spend,
     // the hold, the counter and Chain Strike alike - they used to carry
     // three copies of a literal 15 and one site with no expiry at all.
@@ -3042,6 +3118,277 @@ function runFight(spec) {
         if (heard) foeApplied(d.status, 1, at);
       }
     };
+    // --- THE WINDOW THE TALENTS OPEN (`swSpec`, above `runOne`), this run ----
+    const sw = swSpec ? {
+      until: -Infinity, nextTick: Infinity, lifeFrom: 0, upSeconds: 0,
+      // the use counter (`uses` appliers), each named use's count, and each
+      // pool-full applier's cooldown
+      count: 0, countUntil: -Infinity, named: new Map(), poolCd: new Map(),
+      // the proc's counter
+      stacks: 0, stacksUntil: -Infinity,
+      credit: new Map(),
+      applied: 0, refreshed: 0, by: new Map(), extended: 0, extendedBy: 0,
+      ticks: 0, tickPaid: 0, procs: 0, spends: 0, lapsed: 0, gainPaid: new Map(),
+      // each sorting companion's array, in the order its script lists it at
+      // the fight's start (the script's own `final attributes = [...]`), the
+      // pair standing, and how often each pair went up; and the presses the
+      // schedule refused that were uses all the same
+      order: new Map(swBest.map((b) => [b, [...b.c.best.among]])), pairOn: new Map(), pairs: new Map(), refusedUses: 0,
+    } : null;
+    for (const l of swLines) { l.fires = 0; l.damage = 0; l.heal = 0; l.shield = 0; l.hits = 0; l.split = null; }
+    const swUp = (at) => !!sw && at < sw.until;
+    // ONE APPLICATION'S SORT (`swBest`): the client's insertion sort over the
+    // script's array as the last application left it, the comparator's value
+    // tests on the live sheet - the window and the pair standing in it - and
+    // then each weapon's primaries; the pair of its first two goes up, and
+    // every other pair of the set comes down (the script's loop over them).
+    const swPick = (at) => {
+      if (!swBest.length) return;
+      const sh = sheetOf ? sheetOf(refresh(at)) : null;
+      const val = (atb) => sh?.get(atb) ?? 0;
+      for (const b of swBest) {
+        const { tests, slots } = b.c.best;
+        const cmp = (a1, a2) => {
+          const v = { a: val(a1), b: val(a2) };
+          for (const t of tests) if (t.op === '>' ? v[t.l] > v[t.r] : v[t.l] < v[t.r]) return t.ret;
+          for (const s of slots) {
+            const prim = b.c.primaries?.[s];
+            if (!prim) continue;
+            const h1 = prim.includes(a1), h2 = prim.includes(a2);
+            if (h1 && !h2) return -1;
+            if (!h1 && h2) return 1;
+          }
+          return 0;
+        };
+        const ord = sw.order.get(b);
+        for (let i = 1; i < ord.length; i++) {
+          for (let j = i; j > 0 && cmp(ord[j], ord[j - 1]) < 0; j--) [ord[j - 1], ord[j]] = [ord[j], ord[j - 1]];
+        }
+        const pair = b.c.best.pairs.find((p) => (p.atbs[0] === ord[0] || p.atbs[0] === ord[1]) && (p.atbs[1] === ord[0] || p.atbs[1] === ord[1]));
+        const obj = pair ? b.objs.get(pair) : null;
+        const was = sw.pairOn.get(b) ?? null;
+        if (was && was !== obj) upSelf.delete(was);
+        if (obj) {
+          upSelf.set(obj, sw.until);
+          sw.pairs.set(obj.status, (sw.pairs.get(obj.status) ?? 0) + 1);
+        }
+        sw.pairOn.set(b, obj);
+        stateDirty = true;
+      }
+    };
+    // One of its scripts' rolls: rolled, on the timelines' die, or thinned.
+    const swRoll = (key, p) => {
+      if (!(p > 0)) return false;
+      if (p >= 1) return true;
+      if (rand) return rand() < p;
+      if (back) return back(`selfwin:${key}`) < p;
+      const c = (sw.credit.get(key) ?? 0) + p;
+      sw.credit.set(key, c >= 1 - 1e-9 ? c - 1 : c);
+      return c >= 1 - 1e-9;
+    };
+    // The window's clock on the hero, and its span for the report.
+    const swHold = () => {
+      upSelf.set(swObj, sw.until);
+      for (const o of sw.pairOn.values()) if (o && upSelf.has(o)) upSelf.set(o, sw.until);
+      stateDirty = true;
+      const sp = selfSpans.get(swObj.status);
+      if (sp) sp.until = upUntil(swObj.status);
+    };
+    // Its own loop: a point at each application and one every `every` after,
+    // while it stands (an authored GainAtb step: the raw gain factor).
+    const swTicks = (upTo) => {
+      const tk = swSpec.tick;
+      if (!tk) return;
+      while (sw.nextTick <= upTo + 1e-9 && sw.nextTick < sw.until && sw.nextTick < fight) {
+        const at = sw.nextTick;
+        const p = pools.get(tk.atb);
+        const before = p ? p.value : 0;
+        earn(tk.atb, tk.amount, false);
+        sw.ticks++;
+        sw.tickPaid += p ? p.value - before : 0;
+        sw.nextTick += tk.every;
+        swPoolFull(at);
+      }
+    };
+    // An application: a new life, or the one standing put back to its row's
+    // life (never shorter than it has left).
+    const swApply = (at, from) => {
+      swTicks(at);
+      const tl = sw.by.get(from) ?? { on: 0, refresh: 0 };
+      if (at < sw.until) {
+        sw.until = Math.max(sw.until, at + swSpec.duration);
+        sw.refreshed++; tl.refresh++;
+        swHold();
+      } else {
+        if (sw.until > -Infinity) sw.upSeconds += Math.max(0, Math.min(sw.until, fight) - sw.lifeFrom);
+        sw.lifeFrom = at;
+        sw.until = at + swSpec.duration;
+        sw.nextTick = at;
+        sw.applied++; tl.on++;
+        upSelf.set(swObj, sw.until);
+        stateDirty = true;
+        selfSpan(swObj, at);
+      }
+      sw.by.set(from, tl);
+      // (onReceiveStatus, on a new life and on a refresh alike.)
+      swPick(at);
+      swTicks(at);
+    };
+    // A stretch, while it stands.
+    const swExtend = (at, on, status = null) => {
+      if (!(at < sw.until)) return;
+      let by = 0;
+      for (const x of swSpec.extenders ?? []) if (x.on === on && (on !== 'status' || x.status === status)) by += x.by;
+      if (!(by > 0)) return;
+      sw.until += by;
+      sw.extended++; sw.extendedBy += by;
+      swHold();
+    };
+    // The pool at its cap puts it up, off the cooldown status's clock.
+    const swPoolFull = (at) => {
+      for (const a of swSpec.appliers) {
+        if (a.kind !== 'pool-full' || at < (sw.poolCd.get(a.from) ?? -Infinity)) continue;
+        const p = pools.get(a.atb);
+        if (!p || !Number.isFinite(p.max) || p.value < p.max - 1e-9) continue;
+        sw.poolCd.set(a.from, at + a.cooldown);
+        swApply(at, a.from);
+      }
+    };
+    // A gain its scripts pay (addAtb: the live gain factor).
+    const swEarn = (g, at) => {
+      const p = pools.get(g.atb);
+      const before = p ? p.value : 0;
+      earn(g.atb, g.amount, g.addAtb === true);
+      sw.gainPaid.set(g.from, (sw.gainPaid.get(g.from) ?? 0) + (p ? p.value - before : 0));
+      swPoolFull(at);
+    };
+    // A line of its own, booked as a trigger's is - and its hits are the
+    // owner's damage instances like any other: they feed the pools, the
+    // crit-gated Rage of an onInflictDamage script (Seasoned Soldier), and
+    // what counts instances - every damage event, the physical ones a stack
+    // counter or an ultimate's counter arms on, and a Magic counter's.
+    const critGains = (rotation.resources?.gains ?? [])
+      .filter((g) => g.critGated && g.hook === 'onInflictDamage' && !g.needsSkill && pools.has(g.atb));
+    const swBook = (line, o, at, share = 1) => {
+      line.fires += share;
+      line.damage += o.damage * share;
+      line.heal += (o.heal ?? 0) * share;
+      line.shield += (o.shield ?? 0) * share;
+      line.hits += (o.hits ?? 1) * share;
+      damageEvents += (o.hits ?? 1) * share;
+      physicalHits += (o.hitsPhysical ?? 0) * share;
+      if (ults.length) ultFeed((o.hitsPhysical ?? 0) * share, at);
+      if (o.damage > 0) landed((o.hits ?? 1) * share);
+      mcFeed(o, share, at, line.prof.id);
+      noteCrits(at, o.magicCrits ?? 0, o.magicCritHits ?? 0, share);
+      splitAdd(line, o, share);
+      feedPools(o, at, line.prof.id, share);
+      for (const g of critGains) {
+        if (g.affinity === 'Physical' && !((o.hitsPhysical ?? 0) > 0)) continue;
+        const n = g.affinity === 'Physical' ? (o.hitsPhysical ?? 0) : (o.hits ?? 1);
+        earn(g.atb, g.amount * (g.chance ?? 1) * (o.critRoll?.p ?? critChance) * n * share, g.liveFactor !== false);
+      }
+    };
+    // A USE - a press, or a sub-skill a press fires: what puts the window up
+    // on a use, and the proc's spend.
+    const swUse = (prof, at) => {
+      for (const a of swSpec.appliers) {
+        if (a.kind === 'uses') {
+          if (!a.types.includes(prof.type)) continue;
+          if (!(at < sw.countUntil)) sw.count = 0;
+          sw.count++;
+          if (sw.count < a.count) { sw.countUntil = at + a.within; continue; }
+          sw.count = 0; sw.countUntil = -Infinity;
+          swApply(at, a.from);
+        } else if (a.kind === 'use-of' && prof.id === a.skill) {
+          const n = sw.named.get(a.from) ?? 0;
+          sw.named.set(a.from, n + 1);
+          if ((a.first && n === 0) || swRoll(a.from, a.chance)) swApply(at, a.from);
+        }
+      }
+      // The named skill's use with the counter at its cap: the counter goes,
+      // and the area its script starts is played, priced as it stands now.
+      const sp = swProc?.spend;
+      if (sp && prof.id === sp.skill && swProc.stack.cap && at < sw.stacksUntil && sw.stacks >= swProc.stack.cap) {
+        sw.stacks = 0; sw.stacksUntil = -Infinity; sw.spends++;
+        swBook(swSpendLine, hit(sp.prof, refresh(at)), at);
+      }
+    };
+    // The damage instances of a base attack, at `at`: the proc rolls on each
+    // while the window stands, and each play lays a stack of its counter -
+    // which is a status received, and what waits on that runs.
+    const swAttackHits = (at, n) => {
+      if (!swProc || !swUp(at) || !(n > 0)) return;
+      const p = Math.min(1, swProc.chance + (swProc.plus ?? 0));
+      let k = 0;
+      const whole = Math.floor(n + 1e-9);
+      for (let i = 0; i < whole; i++) if (swRoll(swProc.from, p)) k++;
+      if (n - whole > 1e-9 && swRoll(swProc.from, p * (n - whole))) k++;
+      if (!k) return;
+      const o = hit(swProcProf, now);
+      const st = swProc.stack;
+      for (let i = 0; i < k; i++) {
+        swBook(swProcLine, o, at);
+        sw.procs++;
+        sw.stacks = Math.min(st.cap ?? Infinity, (at < sw.stacksUntil ? sw.stacks : 0) + 1);
+        sw.stacksUntil = st.duration > 0 ? at + st.duration : Infinity;
+        swExtend(at, 'status', st.status);
+        for (const g of swSpec.gains ?? []) {
+          if (g.on !== 'status' || g.status !== st.status || !swUp(at)) continue;
+          if (swRoll(`${g.from}:${g.status}`, g.chance)) swEarn(g, at);
+        }
+      }
+    };
+    // A weapon skill's first hit, while the window stands.
+    const swFirstHit = (at) => {
+      if (!swUp(at)) return;
+      for (const g of swSpec.gains ?? []) if (g.on === 'weapon-skill-first-hit') swEarn(g, at);
+    };
+    // THE FINISHER'S BANKS A NAMED CAST ARMS (`finisherBanks`, skills.mjs
+    // `talentArmedRegisters`: Unbroken Streak). Each use of the armer adds a
+    // stack to the bank's cap and puts its life back; the next finisher's use
+    // writes per x stacks into its context - the one additive bracket, every
+    // hit of it - and the status stops itself (`stop()`).
+    const fbState = finisherBanks.map((b) => ({ b, stacks: 0, until: -Infinity, arms: 0, spent: 0, combos: 0 }));
+    const fbArm = (id, at) => {
+      for (const f of fbState) {
+        if (f.b.armedBy !== id) continue;
+        f.stacks = Math.min(f.b.cap, (at < f.until ? f.stacks : 0) + 1);
+        f.until = f.b.life > 0 ? at + f.b.life : Infinity;
+        f.arms++;
+      }
+    };
+    const fbSpend = (at) => {
+      let add = 0;
+      for (const f of fbState) {
+        if (!(at < f.until) || !(f.stacks > 0)) continue;
+        add += f.b.per * f.stacks;
+        f.spent += f.stacks; f.combos++;
+        f.stacks = 0; f.until = -Infinity;
+      }
+      return add;
+    };
+    // COOLDOWN HANDED BACK EVERY SO MANY POINTS SPENT (`spendBanks`, skills.mjs
+    // `spendBanksOf`: Combat Focus). The points the pool LOST climb a count;
+    // at `every` the count drops by it - once a spend - and every active of
+    // the types it names gets `seconds` off what is left of its recharge.
+    const sbState = spendBanks.map((b) => ({ b, accum: 0, fires: 0, given: 0 }));
+    const sbSpent = (atb, lost) => {
+      if (!(lost > 0)) return;
+      for (const s of sbState) {
+        if (s.b.atb !== atb) continue;
+        s.accum += lost;
+        if (s.accum < s.b.every - 1e-9) continue;
+        s.accum -= s.b.every;
+        s.fires++;
+        for (let i = 0; i < actives.length; i++) {
+          if (!s.b.types.includes(actives[i].prof.type) || !(actives[i].cooldown > 0)) continue;
+          if (state[i].charges >= actives[i].maxCharges) continue;
+          state[i].nextCharge -= s.b.seconds;
+          s.given += s.b.seconds;
+        }
+      }
+    };
     // A DEBUFF A CAST LANDS AT A CHANCE - a roll in its script, or a crit of
     // its own hits (`critGated`: Sinister Strike's Sinister Fracture, on a
     // critical one of its two instances) - rolled on each damage instance or
@@ -3294,6 +3641,9 @@ function runFight(spec) {
           if (timeIncome[k].until != null && timeIncome[k].next > timeIncome[k].until) timeIncome.splice(k, 1);
         }
       }
+      // ...and the window's own loop, and the pool reaching its cap on the
+      // clock (`swSpec`).
+      if (sw) { swPoolFull(until); swTicks(until); }
     };
 
 
@@ -4442,7 +4792,7 @@ function runFight(spec) {
         // not inside it - for what rides the event: the income, the
         // per-weapon-skill procs, the cooldown riders.
         if (g.on === 'parent' && share >= 1 && isWeaponSkill(g.prof)) {
-          subUses.push({ id: g.prof.id, hits: (out.hits ?? 1) * share, magic: (out.totalMagic ?? 0) > 0 });
+          subUses.push({ id: g.prof.id, type: g.prof.type, hits: (out.hits ?? 1) * share, magic: (out.totalMagic ?? 0) > 0 });
         }
         // NOTE deliberately absent: a status a TRIGGER applies. No triggered
         // entry ships an `applies` today, and wiring one through casually
@@ -4457,6 +4807,12 @@ function runFight(spec) {
       // changes), and no second look for a follow-up of a follow-up.
       for (const u of subUses.splice(0)) {
         subSkillUses++;
+        // (A use for the window, and a weapon skill's first hit while it
+        // stands, as a press is - `swSpec`.)
+        if (sw) {
+          swUse({ id: u.id, type: u.type }, at);
+          if (u.hits > 0) swFirstHit(at);
+        }
         applyDots(u.id, at, { weaponSkill: true, hits: u.hits, subUse: true, landed: u.hits > 0, magic: u.magic === true });
       }
       // Everything this event landed is in: roll what rides the count.
@@ -4580,6 +4936,12 @@ function runFight(spec) {
         countActiveUse(chainFeeds[chainFeedAt]);
         chainFeedAt++;
       }
+      // ...and they are uses for the window the talents open (`useFeeds`).
+      while (sw && useFeedAt < useFeeds.length && useFeeds[useFeedAt].t <= t) {
+        swUse(useFeeds[useFeedAt], useFeeds[useFeedAt].t);
+        useFeedAt++;
+      }
+      if (sw && stateDirty) refresh(t);
       const ready = [];
       for (let i = 0; i < actives.length; i++) {
         // A recast is there only inside the window its first press opened.
@@ -4645,6 +5007,21 @@ function runFight(spec) {
           remains: (i) => Math.max(0, state[i].nextCharge - t),
         });
         if (pressed >= 0 && !ready.includes(pressed)) pressed = -1;
+        // A recorded press the schedule refused as not ready was a use in
+        // game all the same (verify.mjs `refusedSince`): the window's use
+        // counter, a named use's roll and the proc's spend hear it, and so
+        // do the finisher's banks - as the press would, at the fight's clock.
+        // Its cast is not played.
+        const refusedNow = policy.refusedSince ? policy.refusedSince() : [];
+        if (refusedNow.length && (sw || fbState.length)) {
+          for (const r of refusedNow) {
+            const a = actives[r.i];
+            if (!a || a.recast) continue;
+            if (sw) { swUse(a.prof, t); sw.refusedUses++; }
+            if (fbState.length) fbArm(a.prof.id, t);
+          }
+          if (sw && stateDirty) refresh(t);
+        }
       } else if (ready.length === 1 || (!lookahead && ready.length)) {
         pressed = ready[0];
       } else if (ready.length) {
@@ -4780,6 +5157,8 @@ function runFight(spec) {
           chain = comboRegs.find((r) => chainUp(r, t)) ?? null;
           if (chain) chain.armed = false;
         }
+        // (What each pool a spend counter watches held before the price.)
+        const sbBefore = sbState.length ? new Map(sbState.map((s) => [s.b.atb, pools.get(s.b.atb).value])) : null;
         if (chain?.chainSpend?.freeSpark) {
           for (const c of a.prof.costs ?? []) {
             // The free half: Mage_SparkMaster.onPreSkillProc@45397 ops 80-87
@@ -4809,6 +5188,16 @@ function runFight(spec) {
           chain.p += (1 - chain.p) * chain.chance;
           if (chain.chainSpend.resetsCooldown && st.nextCharge > t) st.nextCharge = t;
         }
+        // What the price took from a pool a spend counter watches (Combat
+        // Focus), and the cooldown it hands back.
+        if (sbBefore) for (const [atb, v] of sbBefore) sbSpent(atb, v - pools.get(atb).value);
+        // THE USE, AS THE WINDOW AND THE FINISHER'S BANKS HEAR IT (`swSpec`,
+        // `finisherBanks`): onSkillProc, raised once per use before the
+        // cast's hits exist (Skill.tryConsumeCharge, ops 67-121) - so a use
+        // that puts the window up is priced with it standing.
+        if (sw) swUse(a.prof, t);
+        if (fbState.length) fbArm(a.prof.id, t);
+        if (sw && stateDirty) refresh(t);
         // ...and a GUARANTEED critical strike with the same probability. The
         // cast decomposes as `fixed + base x (1 + p(cd-1))`, so lifting the
         // effective crit chance to `p + (1-p) x base` is exactly what a forced
@@ -5183,6 +5572,9 @@ function runFight(spec) {
           // before it adds the new stacks), it does not add to it.
           if (g.window.charges) g.left = g.window.charges;
         }
+        // A weapon skill's first hit, while the window stands (Fueled by
+        // Anger: `hit.isFirstHit && hit.isWeaponSkill`, at the hit).
+        if (sw && weaponSkillIds.has(a.prof.id) && a.prof.isStatusTick !== true && (out.hits ?? 0) > 0) swFirstHit(t + execOffset);
         applyDots(a.prof.id, t, {
           cast: true,
           weaponSkill: weaponSkillIds.has(a.prof.id),
@@ -5442,9 +5834,21 @@ function runFight(spec) {
       // `hit.dmgMult +=` joins the one additive bracket every dmgMult rider
       // shares, so the swing is RE-PRICED with the amount in that bracket
       // rather than multiplied afterwards.
+      // The same shape gated on a window the talents open (`swSpec`: Flurry
+      // of Fury's `hasStatus(owner, <Enraged>)`) is paid while it stands at
+      // the swing's hit.
       const cs = rotation.chainStrike;
       const struck = !!cs && (cs.finisher || !link.prof.isCombo)
-        && comboRegs.some((r) => r.chainSpend?.status === cs.status && chainUp(r, t));
+        && (comboRegs.some((r) => r.chainSpend?.status === cs.status && chainUp(r, t))
+          || (cs.status === swSpec?.status && swUp(linkHitAt)));
+      // The finisher's USE (onSkillProc isFinalAttack, before its hits): it
+      // stretches the window, and spends the banks a named cast armed - into
+      // the same bracket as the rest (`finisherBanks`).
+      let fbAdd = 0;
+      if (link.prof.isCombo) {
+        if (sw) swExtend(t, 'combo');
+        if (fbState.length) fbAdd = fbSpend(t);
+      }
       // A COMBO BANK is the same kind of write one hook earlier. Improved
       // Mixture's status reads `onSkillProc(ctx) { if
       // (ctx.skill.isFinalAttack()) { ctx.dmgMult *= (1 + vars.damage *
@@ -5497,12 +5901,23 @@ function runFight(spec) {
           gateAdd += g.gateComboAdd;
         }
       }
+      // ...and what a companion of the window writes on every link while it
+      // stands at the swing's hit (`swSwing`: One-handed Master's crit chance
+      // on attacks and finishers), into the same two fields.
+      let swCrit = 0, swAdd = 0;
+      if (swSwing.length && swUp(linkHitAt)) {
+        for (const r of swSwing) {
+          if (!(link.prof.isCombo ? r.attacks || r.combos : r.attacks)) continue;
+          if (r.field === 'critChance') swCrit += r.amount; else swAdd += r.amount;
+        }
+      }
       // Chain Strike, the bank, the mark, the gate and the typed riders are
       // all `+=` into the one scalar, so they are one sum and one re-pricing.
-      const swingAdd = (struck ? cs.amount : 0) + bankAdd + markAdd + gateAdd + tyS.add;
-      let swingOut = swingAdd || tyS.critAdd || tyS.critAddBy
-        ? hit(link.prof, linkState, tyS.critAdd || tyS.critAddBy
-          ? { add: swingAdd, critAdd: tyS.critAdd, ...(tyS.critAddBy ? { critAddBy: tyS.critAddBy } : {}) } : { add: swingAdd })
+      const swingAdd = (struck ? cs.amount : 0) + bankAdd + markAdd + gateAdd + tyS.add + fbAdd + swAdd;
+      const swingCrit = tyS.critAdd + swCrit;
+      let swingOut = swingAdd || swingCrit || tyS.critAddBy
+        ? hit(link.prof, linkState, swingCrit || tyS.critAddBy
+          ? { add: swingAdd, critAdd: swingCrit, ...(tyS.critAddBy ? { critAddBy: tyS.critAddBy } : {}) } : { add: swingAdd })
         : hit(link.prof, linkState);
       // The combo registers spend HERE: the finisher's own cast is the
       // consumer (onUseSkill isFinalAttack -> critChance += 1, consume). Same
@@ -5529,6 +5944,8 @@ function runFight(spec) {
       const roll = rand && swingVariance > 0 && !link.prof.isCombo
         ? 1 + (rand() * 2 - 1) * swingVariance : 1;
       link.hits = (link.hits ?? 0) + (swingOut.hits ?? 0);
+      // Its damage instances, for the window's proc.
+      if (sw) swAttackHits(linkHitAt, swingOut.hits ?? 0);
       physicalHits += swingOut.hitsPhysical ?? 0;
       if (ults.length) ultFeed(swingOut.hitsPhysical ?? 0, t);
       damageEvents += swingOut.hits ?? 0;
@@ -5781,6 +6198,19 @@ function runFight(spec) {
       // Each use rider: how many presses spent it, and how many critical
       // hits the owner landed while its cooldown ran.
       useRiders: useRegs.map((r) => ({ from: r.u.from, fires: r.fires, crits: r.crits })),
+      // The window the talents open: its lives and what put each up, its
+      // stretches, its own loop's points, the proc's plays and spends, and
+      // what each gain paid - and the finisher's banks and spend counters.
+      selfWindow: sw ? {
+        applied: sw.applied, refreshed: sw.refreshed,
+        upSeconds: sw.upSeconds + (sw.until > -Infinity ? Math.max(0, Math.min(sw.until, fight) - sw.lifeFrom) : 0),
+        by: [...sw.by].map(([from, tl]) => ({ from, ...tl })),
+        extended: sw.extended, extendedBy: sw.extendedBy, ticks: sw.ticks, tickPaid: sw.tickPaid,
+        procs: sw.procs, spends: sw.spends, gainPaid: [...sw.gainPaid].map(([from, paid]) => ({ from, paid })),
+        pairs: [...sw.pairs].map(([status, n]) => ({ status, n })), refusedUses: sw.refusedUses,
+      } : null,
+      finisherBanks: fbState.map((f) => ({ status: f.b.status, arms: f.arms, spent: f.spent, combos: f.combos })),
+      spendBanks: sbState.map((s) => ({ from: s.b.from, fires: s.fires, given: s.given })),
       // Spark Surge's windows and what they paid, when the fight played it.
       sparkSurge: surge ? { ...surgeOut } : null,
       // Each press's recasts: how many were played, how many took a chain.
@@ -5952,7 +6382,12 @@ function runFight(spec) {
   const appChance = (x) => (x.perPoint ? x.perPoint.chance : x.chance ?? 1);
   const backApplied = [...new Set([...dotChannels.map((w) => (appChance(w) > 0 && appChance(w) < 1 ? w.d.status : null)),
     ...dots.map((d) => (appChance(d) > 0 && appChance(d) < 1 ? d.status : null))].filter(Boolean))];
-  const backs = !rand && giveBackFights > 1 && (backsHeld.length || backRiders.length || backApplied.length || critFed.length) ? Math.floor(giveBackFights) : 1;
+  // ...and a window the talents open whose scripts roll (`swSpec`): its proc,
+  // a named use's chance, a gain's.
+  const between = (p) => p > 0 && p < 1;
+  const swRolls = !!swSpec && (between((swSpec.proc?.chance ?? 0) + (swSpec.proc?.plus ?? 0))
+    || (swSpec.appliers ?? []).some((a) => between(a.chance)) || (swSpec.gains ?? []).some((g) => between(g.chance)));
+  const backs = !rand && giveBackFights > 1 && (backsHeld.length || backRiders.length || backApplied.length || critFed.length || swRolls) ? Math.floor(giveBackFights) : 1;
   const rolls = rand ? rolledFights : backs;
   // How many of them rolled every die: what a line's crit halves ask.
   const fightsRolled = rand ? rolls : 1;
@@ -5969,7 +6404,7 @@ function runFight(spec) {
     for (const link of chain) { link.damage = 0; link.heal = 0; link.shield = 0; link.hits = 0; link.fires = 0; link.split = null; }
     last = runOne(rand, backs > 1 ? giveBackDie(seed, i, backs, backShared) : null);
     if (splitSum) {
-      for (const s of [...actives, ...dots, ...triggers, ...chain]) {
+      for (const s of [...actives, ...dots, ...triggers, ...swLines, ...chain]) {
         if (s.split) {
           const e = splitSum.get(s) ?? { ncDamage: 0, ncHits: 0, cDamage: 0, cHits: 0 };
           for (const k of Object.keys(e)) e[k] += s.split[k] ?? 0;
@@ -6049,11 +6484,33 @@ function runFight(spec) {
       e.live = (e.live ?? 0) + (p.tick > 0 ? p.paidLive : p.fedLive);
       acc.pool.set(p, e);
     }
-    for (const g of triggers) {
+    for (const g of [...triggers, ...swLines]) {
       damage += g.damage; heal += g.heal; shield += g.shield;
-      const e = acc.trig.get(g) ?? { fires: 0, damage: 0, heal: 0, shield: 0 };
-      e.fires += g.fires; e.damage += g.damage; e.heal += g.heal; e.shield += g.shield;
+      const e = acc.trig.get(g) ?? { fires: 0, damage: 0, heal: 0, shield: 0, hits: 0 };
+      e.fires += g.fires; e.damage += g.damage; e.heal += g.heal; e.shield += g.shield; e.hits += g.hits ?? 0;
       acc.trig.set(g, e);
+    }
+    // The window's tallies, summed like the lines.
+    if (last.selfWindow) {
+      const s = last.selfWindow;
+      const e = (acc.selfWin ??= { applied: 0, refreshed: 0, upSeconds: 0, extended: 0, extendedBy: 0, ticks: 0, tickPaid: 0, procs: 0, spends: 0, refusedUses: 0, by: new Map(), gainPaid: new Map(), pairs: new Map() });
+      for (const k of ['applied', 'refreshed', 'upSeconds', 'extended', 'extendedBy', 'ticks', 'tickPaid', 'procs', 'spends', 'refusedUses']) e[k] += s[k];
+      for (const p of s.pairs) e.pairs.set(p.status, (e.pairs.get(p.status) ?? 0) + p.n);
+      for (const b of s.by) {
+        const x = e.by.get(b.from) ?? { on: 0, refresh: 0 };
+        x.on += b.on; x.refresh += b.refresh;
+        e.by.set(b.from, x);
+      }
+      for (const g of s.gainPaid) e.gainPaid.set(g.from, (e.gainPaid.get(g.from) ?? 0) + g.paid);
+    }
+    for (const [k, list] of [['fb', last.finisherBanks], ['sb', last.spendBanks]]) {
+      const m = (acc[k] ??= new Map());
+      for (const x of list ?? []) {
+        const key = x.status ?? x.from;
+        const e = m.get(key) ?? Object.fromEntries(Object.keys(x).map((f) => [f, typeof x[f] === 'number' ? 0 : x[f]]));
+        for (const f of Object.keys(x)) if (typeof x[f] === 'number') e[f] += x[f];
+        m.set(key, e);
+      }
     }
     for (const p2 of last.pets ?? []) {
       damage += p2.damage;
@@ -6127,7 +6584,7 @@ function runFight(spec) {
     totals.push({ damage, heal, shield, ...last });
   }
   if (splitSum) {
-    for (const s of [...actives, ...dots, ...triggers, ...chain]) {
+    for (const s of [...actives, ...dots, ...triggers, ...swLines, ...chain]) {
       const e = splitSum.get(s);
       s.split = e ? Object.fromEntries(Object.entries(e).map(([k, v]) => [k, v / rolls])) : null;
       if (splitLost.has(s)) s.splitUnknown = true;
@@ -6869,6 +7326,36 @@ function runFight(spec) {
     });
   }
   lines.push(...triggeredLines);
+  // The window's proc and the area its spend starts (`swSpec`).
+  if (swSpec) {
+    const sw = acc.selfWin;
+    const per = (x) => +(x / rolls).toFixed(1);
+    for (const l of swLines) {
+      const e = acc.trig.get(l);
+      if (!e || !(e.fires > 0)) continue;
+      const fires = e.fires / rolls;
+      const proc = swSpec.proc;
+      const isSpend = l === swSpendLine;
+      lines.push({
+        id: l.prof.id, name: l.prof.name, kind: 'triggered', source: l.source,
+        affinity: affinitiesOf(l.prof),
+        perCast: { damage: e.damage / e.fires, heal: e.heal / e.fires, shield: e.shield / e.fires },
+        interval: elapsed / fires, share: 0,
+        total: { damage: e.damage / rolls, heal: e.heal / rolls, shield: e.shield / rolls },
+        hits: e.hits / rolls,
+        ...splitOf(l, e.damage / rolls, fightsRolled),
+        why: isSpend
+          ? `started by ${proc.spend.skillName} when ${proc.stack.name} stands at ${proc.stack.cap} stacks, which it consumes - `
+            + `${per(sw?.spends ?? 0)} times in this fight, from the ${per(sw?.procs ?? 0)} ${proc.fromName} plays that laid a stack`
+          : `played on ${Math.round((proc.chance + (proc.plus ?? 0)) * 100)}% of the damage instances of your base attacks and finishers `
+            + `while ${swSpec.name} stands (${Math.round(proc.chance * 100)}%`
+            + (proc.plus > 0 ? ` and ${Math.round(proc.plus * 100)}% more while ${proc.plusName} stands with it` : '')
+            + `), each a stack of ${proc.stack.name}`
+            + (proc.riders ?? []).map((r) => `, each hit at +${+(r.amount * 100).toFixed(2)}% ${r.field === 'critDmgMult' ? 'crit damage' : r.field === 'critChance' ? 'crit chance' : 'damage'} (${r.fromName})`).join('')
+            + ` - ${swSpec.name} stood ${per(sw?.upSeconds ?? 0)}s of the ${+elapsed.toFixed(1)}s`,
+      });
+    }
+  }
   // Spark Surge's payouts, under the mark whose Consume step deals them -
   // the id a capture logs them under (an `inflict` row, Raw).
   if (acc.surge?.windows > 0) {
@@ -7021,6 +7508,27 @@ function runFight(spec) {
       return [...by.values()].map((e) => ({ ...e, uptime: elapsed > 0 ? e.seconds / elapsed : 0 }));
     })(),
     eventProcs: eventProcFacts,
+    // The window the talents open (`swSpec`), per fight: its lives, by what
+    // put each up, its stretches, its loop's points, the proc's plays and the
+    // spends, and each gain's paid points - and the finisher's banks and the
+    // spend counters.
+    selfWindow: swSpec && acc.selfWin ? (() => {
+      const e = acc.selfWin, per = (x) => x / rolls;
+      return {
+        status: swSpec.status, name: swSpec.name, applied: per(e.applied), refreshed: per(e.refreshed),
+        upSeconds: per(e.upSeconds), share: per(e.upSeconds) / elapsed,
+        by: [...e.by].map(([from, x]) => ({ from, on: per(x.on), refresh: per(x.refresh) })),
+        extended: per(e.extended), extendedBy: per(e.extendedBy), ticks: per(e.ticks), tickPaid: per(e.tickPaid),
+        tickAtb: swSpec.tick?.atb ?? null, procFrom: swSpec.proc?.from ?? null,
+        procs: per(e.procs), spends: per(e.spends),
+        gainPaid: [...e.gainPaid].map(([from, paid]) => ({ from, paid: per(paid) })),
+        // Which pair Combat Science's sort put up, how often, and the presses
+        // the schedule refused that were heard as uses.
+        pairs: [...e.pairs].map(([status, n]) => ({ status, n: per(n) })), pairsFrom: swBest[0]?.c.fromName ?? null, refusedUses: per(e.refusedUses),
+      };
+    })() : null,
+    finisherBanks: [...(acc.fb?.values() ?? [])].map((x) => ({ ...x, arms: x.arms / rolls, spent: x.spent / rolls, combos: x.combos / rolls })),
+    spendBanks: [...(acc.sb?.values() ?? [])].map((x) => ({ ...x, fires: x.fires / rolls, given: x.given / rolls })),
     // The use riders: presses that spent each one's cooldown, and the
     // critical hits landed while it ran.
     useRiders: useRiderFacts,

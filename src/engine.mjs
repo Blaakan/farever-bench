@@ -214,7 +214,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
   }
 
   /** Full evaluation: stat sheet, throughput, survivability, rotation lines. */
-  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null } = {}) {
+  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, useFeeds = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null } = {}) {
     checkTargetHealth(targetHealth);
     const cls = classOf(cat, loadout);
     const tgt = target ?? combat.foe('reference', loadout.level);
@@ -364,6 +364,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // timelines a give-back is rolled over (optimize.mjs, SEARCH_GIVE_BACK_FIGHTS).
       ...(giveBackFights > 0 ? { giveBackFights } : {}),
       ...(chainFeeds ? { chainFeeds } : {}),
+      ...(useFeeds ? { useFeeds } : {}),
       // A fight in which the base-attack chain is never swung: what a
       // recorded window of isolated presses was (`bench verify` asks for it
       // when a window holds no hit of the build's own chain). The fight
@@ -906,6 +907,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       || [...(rot.active ?? []), ...(rot.filler ?? [])]
         .some((e) => (e.applies?.target ?? []).some((x) => x.status === statusId));
     const talentOffGaps = [];
+    // ...and the talent statuses this sheet holds whole, which a window the
+    // fight holds must not carry a second time (`fightView`, below).
+    const talentFolded = new Set();
     for (const [id, rank] of Object.entries(loadout.talents ?? {})) {
       const v = talents.readableValue(id, rank, { have: allocated });
       for (const n of v.needs ?? []) talentDepGaps.push({ ...n, from: id });
@@ -923,6 +927,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           continue;
         }
         for (const a of b.affixes) applyAffix(a, b.stacks);
+        if (b.affixes.length) talentFolded.add(b.status);
       }
     }
 
@@ -1682,7 +1687,31 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         foeDebuffs: f.foeDebuffs, eventProcs: f.eventProcs, castEvents, foeRefuses,
       };
     })();
-    const tp = combat.throughput(fightRot, combatBase.sheet, tgt, evalOpts,
+    // THE WINDOW THE TALENTS OPEN (skills.mjs `selfWindowOf`) carries, while
+    // it stands, the affixes of the statuses its companions hold with it - not
+    // one this sheet already holds whole (Indomitable Spirit's, folded in by
+    // the talent pass above), which would stand twice. One is picked at each
+    // application by the script's own sort, which the fight runs (sim.mjs
+    // `swBest`): Combat Science's pair. Its comparator asks the weapons the
+    // hero holds for their primary attributes, so each weapon slot it names
+    // is read here: getItemPrimaryAttributes@39063, the endAtb of the first
+    // statGroup-0 atbScaling row of each aptitude the item lists.
+    const fightView = (() => {
+      const w = rot.selfWindow;
+      if (!w) return fightRot;
+      const aptRows = cdb.byId('aptitude');
+      const primariesOf = (slot) => {
+        const it = loadout.gear?.[slot]?.item ? cat.itemById.get(loadout.gear[slot].item) : null;
+        return it ? (it.aptitudes ?? []).map((id) => (aptRows.get(id)?.atbScaling ?? []).find((e) => (e.statGroup ?? 0) === 0)?.endAtb).filter(Boolean) : null;
+      };
+      const affixes = [], best = [];
+      for (const c of w.companions ?? []) {
+        if (c.best) best.push({ ...c, primaries: Object.fromEntries(c.best.slots.map((s) => [s, primariesOf(s)])) });
+        else if (c.status && !talentFolded.has(c.status) && (c.affixes ?? []).length && (c.needs == null || c.held)) affixes.push(...c.affixes);
+      }
+      return { ...fightRot, selfWindow: { ...w, affixes, best } };
+    })();
+    const tp = combat.throughput(fightView, combatBase.sheet, tgt, evalOpts,
       { restat, timedBuffs: timed, stackBuffs: tracked, averagedSheet: averaged.sheet, mods, policy, goal });
     // ...and the averaged sheet takes a counted stack at the mean the fight
     // held it at, not at the cap it was folded in at: it is what the fight
