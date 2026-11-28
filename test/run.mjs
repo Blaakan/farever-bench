@@ -17220,6 +17220,245 @@ if (on) await (async () => { try {
     !evNo.throughput.lines.some((x) => x.id === `${markId}#${stepId}`));
 } catch (e) { crashed(e); } })();
 
+// --- a mark the next finisher consumes ------------------------------------------
+// Mark of Ice (Obral's Bane): Glacial Fissure's hit lays it, and its own
+// script plays a 1.0 x WeaponPower step and stops itself the moment the
+// wearer takes a finisher's hit - "Your [ComboAttack] consumes ::ref_name::,
+// dealing an additional ::ref_dmg::". The status is no row the build owns, so
+// the step had no line and no sentence on build 26954612.
+group('a mark the next finisher consumes is played on that finisher: Mark of Ice');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const markId = row('Mace_Ice_Skill1').steps.flatMap((st) => st.effects ?? []).find((e) => e.status)?.status;
+  const mark = row(markId);
+  ok('Glacial Fissure\'s damage effect lays Mark of Ice, a status of one stack', markId === 'Mace_Ice_Skill1_Status'
+    && mark?.texts?.name === 'Mark of Ice' && mark.props?.status?.maxStacks == null, String(markId));
+  const hook = (mark.script ?? '').replace(/\s+/g, '');
+  ok('...whose script plays a step on the finisher\'s hit and stops itself', /functiononReceiveDamage\((\w+)\)\{if\(\1\.isFinalCombo\)\{playStep\(Steps\.Consume\);wait\(0,\(\)->stop\(\)\);/.test(hook), mark.script);
+  const at = (r) => eng.plan.detonationsOf(['Mace_Ice_Skill1'], { rank: r });
+  ok('the reader finds it, spent by the next finisher, one stack, its window the row\'s duration', [1, 2, 3].every((r) => at(r).length === 1
+    && at(r)[0].status === markId && at(r)[0].step === 'Consume' && at(r)[0].spender === 'combo' && at(r)[0].cap === 1
+    && at(r)[0].window === mark.duration && at(r)[0].perStack === false), JSON.stringify(at(1)));
+  ok('...and what the consume hands you from rank 3 is carried to be said, not priced',
+    !at(2)[0].also && at(3)[0].also?.status === 'Mace_Ice_Skill1_Buff' && /Armor \+6%/.test(at(3)[0].also.carries), JSON.stringify(at(3)[0].also));
+  const l = emptyLoadout(eng.cat, 'Warrior', 35);
+  l.gear.Slot_Weapon1 = { item: 'Mace_Ice', stars: 0 };
+  eng.plan.pruneSelection(l);
+  const boss = eng.combat.foe('boss', 35);
+  const ev = eng.evaluate(l, { target: boss, rank: 1 });
+  const line = ev.throughput.lines.find((x) => x.id === `${markId}#Consume`);
+  const gf = ev.throughput.lines.find((x) => x.id === 'Mace_Ice_Skill1');
+  // Glacial Fissure comes back every 12s and the mark lasts 10: a finisher
+  // lands inside every window, so every mark is consumed, once.
+  ok('Mark of Ice has a line, one consume for each Glacial Fissure', !!line && gf?.casts > 0 && Math.abs(line.hits - gf.casts) < 1e-9,
+    JSON.stringify(line ? [line.hits, gf?.casts] : null));
+  ok('...said as the finisher consuming it', /next finisher's hit/.test(line?.why ?? '') && /Glacial Fissure/.test(line.why), line?.why);
+  ok('...and no longer in the unscored list', !ev.throughput.unmodelled.some((u) => String(u.id).split('#')[0] === markId));
+  // Priced at the step: the rank does not move the step's 1.0 x WeaponPower.
+  const ev3 = eng.evaluate(l, { target: boss, rank: 3 });
+  const line3 = ev3.throughput.lines.find((x) => x.id === `${markId}#Consume`);
+  near('the consume is worth the same at rank 3, its step being the same', line3.perCast.damage, line.perCast.damage, 1e-6);
+  ok('...where its line names the buff it also puts on you', /Mace_Ice_Skill1_Buff/.test(line3.why) && !/Mace_Ice_Skill1_Buff/.test(line.why), line3.why);
+  // Without Glacial Fissure nothing lays it.
+  const no = JSON.parse(JSON.stringify(l));
+  for (const p of eng.plan.pools(no)) if (p.kind === 'weapon') no.skills = { ...(no.skills ?? {}), [p.key]: [] };
+  ok('with no Glacial Fissure the mark deals nothing',
+    !eng.evaluate(no, { target: boss, rank: 1 }).throughput.lines.some((x) => x.id === `${markId}#Consume`));
+  // A spender this reader does not take is not priced - and not silent.
+  const e2 = createEngine({ quiet: true });
+  e2.cdb.byId('skill').get(markId).script = mark.script.replace(/dmg\.isFinalCombo/, 'dmg.critical');
+  const ev2 = e2.evaluate(l, { target: e2.combat.foe('boss', 35), rank: 1 });
+  ok('a mark spent on a hit this reader does not take has no line, and is named',
+    !ev2.throughput.lines.some((x) => String(x.id).startsWith(markId))
+      && ev2.throughput.unmodelled.some((u) => u.id === markId && /Glacial Fissure/.test(u.why)),
+    JSON.stringify(ev2.throughput.unmodelled.filter((u) => u.id === markId)));
+} catch (e) { crashed(e); } })();
+
+// --- a stack the applier's hits fill ---------------------------------------------
+// Touch of the Storm (the Flying Blades of the Tormented Bird's finisher):
+// each of its three blades lays a stack on what it hits, and the stack row's
+// own script plays a 3 x WeaponPower step at full stacks and stops - "At
+// ::ref_stacks:: stacks, the enemy is dealt ::ref_dmg::". Nine stacks, six
+// from rank 2. No line and no sentence on build 26954612.
+group('a stack the applier\'s hits fill on the target plays its step at the cap: Touch of the Storm');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const stackId = 'Thrown_Thunderlink_Combo_Stack';
+  const st = eng.cdb.byId('skill').get(stackId);
+  const fin = eng.combat.profile('Thrown_Thunderlink_Combo', 1);
+  ok('the finisher\'s blades lay the stack on what they hit, one a blade',
+    fin.statusRefs.some((r) => r.ref === stackId && r.target === 'Target' && r.on === 'ProjectileHit')
+      && fin.effects.some((e) => e.kind === 'Damage' && e.projectiles === 3), JSON.stringify(fin.statusRefs));
+  ok('...and the stack\'s script plays its step at full stacks and stops',
+    /functiononStacksChange\(\)\{if\(hasStatusMaxStacked\(owner,skill\.kind\)\)\{playStep\(Steps\.Damage,owner\);stop\(\);\}\}/.test(st.script.replace(/\s+/g, '')), st.script);
+  const capAt = (r) => (st.props.rankOverride ?? []).filter((o) => (o.minRank ?? 0) <= r && o.props?.maxStacks != null)
+    .map((o) => o.props.maxStacks).pop() ?? st.props.status.maxStacks;
+  const at = (r) => eng.plan.detonationsOf(['Thrown_Thunderlink_Combo'], { rank: r });
+  ok('the reader finds it, filled by its applier\'s hits, at the rank\'s cap', [1, 2, 3].every((r) => at(r).length === 1
+    && at(r)[0].status === stackId && at(r)[0].spender === 'cap' && at(r)[0].cap === capAt(r) && at(r)[0].step === 'Damage')
+    && capAt(1) === 9 && capAt(2) === 6, JSON.stringify([1, 2, 3].map((r) => at(r)[0]?.cap)));
+  const l = emptyLoadout(eng.cat, 'Rogue', 35);
+  l.gear.Slot_Weapon1 = { item: 'Thrown_Thunderlink', stars: 0 };
+  eng.plan.pruneSelection(l);
+  const boss = eng.combat.foe('boss', 35);
+  const lineAt = (r) => {
+    const ev = eng.evaluate(l, { target: boss, rank: r });
+    return { burst: ev.throughput.lines.find((x) => x.id === `${stackId}#Damage`), fin: ev.throughput.lines.find((x) => x.id === 'Thrown_Thunderlink_Combo') };
+  };
+  const r1 = lineAt(1), r2 = lineAt(2);
+  // The finisher lands every few seconds and the stack lasts 10, so none is
+  // lost: one burst for every full cap of blades that hit.
+  ok('one burst for each full stack the blades fill, at rank 1 and at rank 2',
+    !!r1.burst && !!r2.burst && r1.burst.hits === Math.floor(r1.fin.hits / 9) && r2.burst.hits === Math.floor(r2.fin.hits / 6),
+    JSON.stringify([r1.fin?.hits, r1.burst?.hits, r2.fin?.hits, r2.burst?.hits]));
+  near('...each worth the same at either rank, its step being the same', r2.burst.perCast.damage, r1.burst.perCast.damage, 1e-6);
+  ok('...said as the stacks filling', /each time 9 stacks fill/.test(r1.burst.why) && /Touch of the Storm/.test(r1.burst.why), r1.burst.why);
+} catch (e) { crashed(e); } })();
+
+// --- a script-played step behind a test handed to a function of its own -----------
+// Avalanche (the shield) plays two steps from onProc, each behind a count of
+// Ice Block stacks the script asks for through a function of its own:
+//
+//   var stacks = getStacks();
+//   if (stacks >= vars.var2) playStep(Steps.Area);
+//   if (rank >= 3 && stacks >= vars.var3) playStep(Steps.AreaErupt);
+//   function getStacks() { return getStatusCount(owner, Skill.Shield_Avalanche_Passive_Buff); }
+//
+// The step reader judged the scope as written and found no test at all, so
+// both were played on every cast: half of the rank-1 line on build 26954612,
+// for stacks only blocking lays.
+group('a script-played step behind a test handed to a function of the script\'s own is read put back: Avalanche waits on Ice Block');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const row = eng.cdb.byId('skill').get('Shield_Avalanche_Skill1');
+  ok('Avalanche asks its stacks of a function whose whole body is a status count',
+    /functiongetStacks\(\)\{returngetStatusCount\(owner,Skill\.Shield_Avalanche_Passive_Buff\);\}/.test(row.script.replace(/\s+/g, ''))
+      && /varstacks=getStacks\(\);if\(stacks>=vars\.var2\)\{playStep\(Steps\.Area\);\}/.test(row.script.replace(/\s+/g, '')), row.script);
+  // Who lays Ice Block, from the sheet: a block, and nothing else.
+  const lays = eng.cdb.lines('skill').filter((s) => /Shield_Avalanche_Passive_Buff/.test(s.script ?? '') && /addStatus\s*\([^;]*Shield_Avalanche_Passive_Buff/.test(s.script))
+    .map((s) => s.id);
+  ok('...a status only Ice Block\'s block hooks lay', lays.length === 1 && lays[0] === 'Shield_Avalanche_Passive'
+    && /GameBeat\.AttackBlock/.test(eng.cdb.byId('skill').get(lays[0]).script), lays.join(', '));
+  const refusedAt = (e, r) => {
+    const prof = e.combat.profile('Shield_Avalanche_Skill1', r);
+    return e.plan.scriptedRiders('Shield_Avalanche_Skill1', prof, { rank: r }).refused;
+  };
+  const say = (rs, step) => rs.find((x) => x.step === step)?.why ?? null;
+  for (const r of [1, 2, 3]) {
+    const rs = refusedAt(eng, r);
+    ok(`rank ${r}: the Area step is refused for the count it waits on`, /getStatusCount\(\) holds/.test(say(rs, 'Area') ?? ''), JSON.stringify(rs));
+    ok(`rank ${r}: the AreaErupt step is ${r < 3 ? 'gated off by its rank' : 'refused for the count it waits on'}`,
+      r < 3 ? /rank >= 3/.test(say(rs, 'AreaErupt') ?? '') : /getStatusCount\(\) holds/.test(say(rs, 'AreaErupt') ?? ''), JSON.stringify(rs));
+  }
+  // The same test written in place reads the same; with no test the step is
+  // played - the refusal is the test's.
+  const withScript = (edit) => {
+    const e2 = createEngine({ quiet: true });
+    const r2 = e2.cdb.byId('skill').get('Shield_Avalanche_Skill1');
+    const s = edit(r2.script);
+    if (s === r2.script) throw new Error('the rewrite did not take');
+    r2.script = s;
+    return e2;
+  };
+  const inPlace = withScript((s) => s.replace(/var stacks = getStacks\(\);/g, 'var stacks = getStatusCount(owner, Skill.Shield_Avalanche_Passive_Buff);'));
+  ok('written in place, the count is the same refusal', /getStatusCount\(\) holds/.test(say(refusedAt(inPlace, 1), 'Area') ?? ''));
+  const open = withScript((s) => s.replace(/function onProc\(ctx\) \{[\s\S]*?\n\}/, 'function onProc(ctx) {\n\tplayStep(Steps.Area);\n}'));
+  const lOf = (e) => {
+    const l = emptyLoadout(e.cat, 'Warrior', 35);
+    l.gear.Slot_Weapon1 = { item: 'Axe_Boomerang', stars: 0 };
+    l.gear.Slot_OffhandWeapon = { item: 'Shield_Avalanche', stars: 0 };
+    e.plan.pruneSelection(l);
+    return e.evaluate(l, { target: e.combat.foe('boss', 35), rank: 1 }).throughput;
+  };
+  const shut = lOf(eng).lines.find((x) => x.id === 'Shield_Avalanche_Skill1');
+  const played = lOf(open).lines.find((x) => x.id === 'Shield_Avalanche_Skill1');
+  ok('behind the count, a cast lands its blast alone: one hit a cast', !!shut && Math.abs(shut.hits - shut.casts) < 1e-9, JSON.stringify([shut?.hits, shut?.casts]));
+  ok('...with no test, the area is played on every cast and the line carries it', !!played && played.hits > played.casts
+    && played.total.damage / played.casts > 1.5 * (shut.total.damage / shut.casts), JSON.stringify([played?.hits, played?.casts]));
+  ok('the refusal is in the unscored list, and so is the shield behind the same count',
+    lOf(eng).unmodelled.some((u) => u.id === 'Shield_Avalanche_Skill1#Area' && /getStatusCount/.test(u.why))
+      && lOf(eng).unmodelled.some((u) => u.id === 'Shield_Avalanche_Skill1_Shield' && u.kind === 'foe is passive'
+        && /getStatusCount\(owner, Skill\.Shield_Avalanche_Passive_Buff\)/.test(u.why)));
+} catch (e) { crashed(e); } })();
+
+// --- a payload the build hands out that nothing prices or names -----------------
+// Eight rows on six weapons of build 26954612 carried damage, a heal or a
+// shield, were reached by what the build holds, and had neither a line nor a
+// gap: each is named now by the way it is reached (plan.silentPayloadsOf),
+// and a row the build switches off, or one a line prices, is not.
+group('a payload the build hands out that no line prices is named by the way it is reached, never silent');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const boss = eng.combat.foe('boss', 35);
+  const run = (e, unit, item, rank) => {
+    const l = emptyLoadout(e.cat, unit, 35);
+    const it = e.cat.itemById.get(item);
+    if (!it.slots.includes('Slot_Weapon1')) l.gear.Slot_Weapon1 = { item: 'Axe_Boomerang', stars: 0 };
+    l.gear[it.slots.includes('Slot_Weapon1') ? 'Slot_Weapon1' : 'Slot_OffhandWeapon'] = { item, stars: 0 };
+    e.plan.pruneSelection(l);
+    return e.evaluate(l, { target: e.combat.foe('boss', 35), rank }).throughput;
+  };
+  const cases = [
+    // [row, class, weapon, ranks named, ranks not, kind, what the sentence quotes]
+    ['Shield_Avalanche_Skill1_Shield', 'Warrior', 'Shield_Avalanche', [1, 3], [], 'foe is passive', /isAlly\(hit\.target\) && stacks >= vars\.var1/],
+    ['Daggers_Demondash_Skill1_Status', 'Rogue', 'Daggers_Demondash', [3], [1, 2], 'no rate', /lastUses\.length >= vars\.var2.*a var its script keeps/],
+    ['Book_Frozenground_Combo_Mortars', 'Priest', 'Book_Frozenground', [1, 3], [], 'no rate', /starts Book_Frozenground_Combo_Mortars from onDamage, behind `ctx\.scriptData\.hasConsumed`/],
+    ['Book_Frozenground_Skill2_Dot', 'Priest', 'Book_Frozenground', [3], [1], 'no rate', /Biting Cold \(Book_Frozenground_Skill2_Debuff\).*from onStacksChange/],
+    ['Book_Frozenground_Skill2_HoT', 'Priest', 'Book_Frozenground', [3], [1], 'no rate', /Protective Cold \(Book_Frozenground_Skill2_Buff\).*from onStacksChange/],
+    ['Book_Frozenground_Passive_Shield', 'Priest', 'Book_Frozenground', [3], [1], 'foe is passive', /from onStop, behind `ctx\.stopReason == Consume`/],
+    ['Scepter_Start_Skill2_Shield', 'Priest', 'Scepter_Start', [3], [1], 'foe is passive', /Radiance's step 5 \(on Hit\).*\(Allies, Self\), from rank 3/],
+    ['Scepter_Flamie_Skill1_Shield', 'Priest', 'Scepter_Flamie', [3], [1], 'foe is passive', /Heat Emission's Shield step.*from rank 3/],
+    ['Scepter_Flamie_Skill1_Area', 'Priest', 'Scepter_Flamie', [3], [1], 'off in this build', /Burst step carries damage.*nothing plays it/],
+  ];
+  const memo = new Map();
+  const tp = (unit, item, rank) => {
+    const k = `${unit}|${item}|${rank}`;
+    if (!memo.has(k)) memo.set(k, run(eng, unit, item, rank));
+    return memo.get(k);
+  };
+  for (const [id, unit, item, yes, no, kind, says] of cases) {
+    for (const r of yes) {
+      const t = tp(unit, item, r);
+      const u = t.unmodelled.filter((x) => x.id === id);
+      ok(`${id} at rank ${r}: no line, and one entry naming it, as ${kind}`,
+        u.length === 1 && u[0].kind === kind && says.test(u[0].why) && !t.lines.some((x) => String(x.id).split('#')[0] === id),
+        JSON.stringify(u));
+    }
+    for (const r of no) {
+      const t = tp(unit, item, r);
+      ok(`${id} at rank ${r}: switched off by the rank, and so not named`, !t.unmodelled.some((x) => x.id === id));
+    }
+  }
+  // NAMED ONLY WHERE IT IS IN NO NUMBER: the row's every amount zeroed in a
+  // fresh engine moves no line of the build (the survey's own test).
+  for (const [id, unit, item, r] of [['Book_Frozenground_Combo_Mortars', 'Priest', 'Book_Frozenground', 1], ['Daggers_Demondash_Skill1_Status', 'Rogue', 'Daggers_Demondash', 3]]) {
+    const e2 = createEngine({ quiet: true });
+    for (const st of e2.cdb.byId('skill').get(id).steps ?? []) for (const fx of st.effects ?? []) { fx.baseVal = 0; for (const sc of fx.scaling ?? []) sc.ratio = 0; }
+    const a = tp(unit, item, r), b = run(e2, unit, item, r);
+    const moved = a.lines.filter((x) => Math.abs((x.total?.damage ?? 0) - (b.lines.find((y) => y.id === x.id)?.total?.damage ?? 0)) > 0.5);
+    ok(`${id}: zeroed, no line moves - it is in no number`, moved.length === 0 && a.lines.length === b.lines.length, moved.map((x) => x.id).join(', '));
+  }
+  // A row a line prices is not named: Mark of Ice and the Storm's stack.
+  ok('a row a line prices is not named', !tp('Warrior', 'Mace_Ice', 1).unmodelled.some((u) => u.id === 'Mace_Ice_Skill1_Status')
+    && tp('Warrior', 'Mace_Ice', 1).lines.some((x) => x.id === 'Mace_Ice_Skill1_Status#Consume'));
+  // A step only a script plays, behind a rune the build did not slot, is not
+  // a payload: Static Drag's damage is played from onStop behind
+  // hasMastery(Mage_StaticNova_M2).
+  const drag = eng.cdb.byId('skill').get('Mage_StaticNova_Status_Root');
+  ok('Static Drag\'s damage step plays only behind its rune', /hasMastery\(Mastery\.Mage_StaticNova_M2\)\)\s*\{\s*playStep\(Steps\.M2_Damage/.test(drag.script), drag.script);
+  const mage = tp('Mage', 'Staff_Craft', 1);
+  ok('...so a Mage without the rune is not told it is unpriced', mage.lines.some((x) => x.id === 'Mage_StaticNova')
+    && !mage.unmodelled.some((u) => u.id === 'Mage_StaticNova_Status_Root'), JSON.stringify(mage.unmodelled.filter((u) => /StaticNova/.test(u.id))));
+  // The area a Flamie casts deals nothing, by the data: its Burst is on Code
+  // in a row with no script, and no script that names the row names a Burst.
+  const area = eng.cdb.byId('skill').get('Scepter_Flamie_Skill1_Area');
+  const naming = eng.cdb.lines('skill').filter((s) => s.id !== area.id && (s.script ?? '').includes(area.id) && /Steps\.Burst\b/.test(s.script));
+  ok('the area a Flamie casts carries its Burst on a step no script plays', !area.script
+    && area.steps.find((st) => st.id === 'Burst')?.on === eng.cdb.enumValues('skill@steps', 'on').indexOf('Code') && naming.length === 0,
+    naming.map((s) => s.id).join(', '));
+} catch (e) { crashed(e); } })();
+
 // --- a counter every Magic hit climbs on the target, popping at its cap -----------
 // Flame Bomb, Radiance's passive: each non-periodic Magic hit of yours puts a
 // stack on the target (two on a critical one from rank 3), and at maxStacks the

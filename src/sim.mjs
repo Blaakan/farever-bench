@@ -5079,15 +5079,32 @@ function runFight(spec) {
       for (const s of detoState) {
         // Spend first: a cast that both detonates and applies (none today)
         // would find the stacks it left on an earlier hit, not its own.
-        if (weaponSkill && ev.magic === true && s.value > 0 && at - s.last <= s.d.window) {
-          s.damage += s.d.out.damage * s.value;
+        // WHAT SPENDS IT is the mark's own (`spender`, skills.mjs
+        // detonationsOf): a weapon skill landing Magic damage (Void
+        // Bomblet), or a finisher that lands a hit (Mark of Ice).
+        const spends = s.d.spender === 'combo' ? combo && ev.landed !== false && (ev.hits ?? 1) > 0
+          : s.d.spender === 'cap' ? false
+            : weaponSkill && ev.magic === true;
+        if (spends && s.value > 0 && at - s.last <= s.d.window) {
+          s.damage += s.d.out.damage * (s.d.perStack === false ? 1 : s.value);
           s.stacks += s.value;
           s.fires++;
           s.value = 0;
         }
         if (s.d.appliers.includes(skillId) && (ev.hits ?? 1) > 0) {
-          s.value = Math.min(s.d.cap, (at - s.last > s.d.window ? 0 : s.value) + (ev.hits ?? 1));
+          const held = (at - s.last > s.d.window ? 0 : s.value) + (ev.hits ?? 1);
           s.last = at;
+          if (s.d.spender !== 'cap') { s.value = Math.min(s.d.cap, held); continue; }
+          // ...or the hit that FILLS it (Touch of the Storm): each full stack
+          // plays the step once and is gone, and the hits left over start
+          // the next one.
+          const k = Math.floor(held / s.d.cap + 1e-9);
+          s.value = held - k * s.d.cap;
+          if (k > 0) {
+            s.damage += s.d.out.damage * (s.d.perStack ? s.d.cap : 1) * k;
+            s.stacks += s.d.cap * k;
+            s.fires += k;
+          }
         }
       }
       if (attack) put(onAttack, at, hits);
@@ -7756,15 +7773,20 @@ function runFight(spec) {
     const e = acc.deto?.get(dt.status);
     if (!dt.prof || !dt.out || !e || !(e.fires > 0)) continue;
     const fires = e.fires / rolls;
+    const by = (dt.applierNames ?? dt.appliers).join(', ');
+    const lost = Number.isFinite(dt.window) ? `, lost if ${dt.window}s pass without one` : '';
     lines.push({
       id: `${dt.status}#${dt.step}`, name: dt.name ?? dt.prof.name, kind: 'triggered', source: dt.appliers.join('+'),
       perCast: { damage: (e.damage / rolls) / fires, heal: 0, shield: 0 },
       total: { damage: e.damage / rolls, heal: 0, shield: 0 },
       hits: fires, interval: elapsed / fires, share: 0,
-      why: `${+(e.stacks / e.fires).toFixed(1)} stacks on average (of ${dt.cap}) when a Magic weapon skill's hit `
-        + `detonates it - one stack per hit of ${(dt.applierNames ?? dt.appliers).join(', ')}`
-        + (Number.isFinite(dt.window) ? `, lost if ${dt.window}s pass without one` : '')
-        + '; the step is priced per stack',
+      why: dt.spender === 'combo'
+        ? `played when your next finisher's hit finds it on the target and consumes it - laid by each hit of ${by}${lost}`
+          + (dt.also ? `; from rank ${dt.also.minRank} the consume also puts ${dt.also.status}${dt.also.carries ? ` (${dt.also.carries})` : ''} on you, which is not in this number` : '')
+        : dt.spender === 'cap'
+          ? `played each time ${dt.cap} stacks fill on the target - one stack per hit of ${by}${lost} - and the full stack is gone with it`
+          : `${+(e.stacks / e.fires).toFixed(1)} stacks on average (of ${dt.cap}) when a Magic weapon skill's hit `
+            + `detonates it - one stack per hit of ${by}${lost}; the step is priced per stack`,
     });
   }
 

@@ -9762,6 +9762,22 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           why ??= `${label} is played from ${/^[aeiou]/i.test(hook ?? 'top-level') ? 'an' : 'a'} ${hook ?? 'top-level'} hook, which is an event this fight does not produce`;
           continue;
         }
+        // A TEST THE SCRIPT HANDS TO A FUNCTION OF ITS OWN is read put back
+        // (`gateHelpersOf`), as every other guard reader reads it, and one
+        // that cannot be is said by its call - once a rank or a rune that
+        // switches the step off has had its say (below). Read as written, the
+        // scope held no test at all: Avalanche's onProc is
+        //
+        //   var stacks = getStacks();
+        //   if (stacks >= vars.var2) playStep(Steps.Area);
+        //   if (rank >= 3 && stacks >= vars.var3) playStep(Steps.AreaErupt);
+        //
+        // beside `function getStacks() { return getStatusCount(owner,
+        // Skill.Shield_Avalanche_Passive_Buff); }`, so both steps were played
+        // on every cast - half of the rank-1 line - when they wait on 4 and 6
+        // stacks of a status only blocking lays.
+        const helped = gateHelpersOf(scope, body, rollHook);
+        scope = helped.text;
         // A FAN: the site sits in `for (x in <list>)` where the list is
         // `getInflictedStatuses(Skill.S)` - every S the owner has put on
         // anyone (SkillScript.getInflictedStatuses@6873 filters the unit's
@@ -9984,6 +10000,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const g = guardOf(
           cleaned.replace(/\b(?:critical|isCrit|isPhysical|isMagic)\b/g, ' '), opts);
         if (!g.fires) { why ??= `${label}: ${g.why}`; gated = true; continue; }
+        if (helped.unread) {
+          why ??= `${label} is played only while ${helped.unread} holds - a function of its own this reader does not follow`;
+          continue;
+        }
         if (g.unread) {
           // ...unless the row is the `consumeCooldown` shape, where the
           // "unreadable" condition IS the mechanism. Dominion holds a status up
@@ -15746,6 +15766,37 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * hit of an applier, to the cap, inside the status's own refreshing
    * duration, and the next weapon-skill cast that lands Magic damage spends
    * the bank - once: `stop()` removes the status before the cast's next hit.
+   *
+   * Two more spenders are read, each whole or not at all (`spender`):
+   *
+   *   'combo'  the next FINISHER's hit. Mark of Ice (Obral's Bane) is the
+   *            shape: Glacial Fissure's hit lays it (the Damage effect's own
+   *            `status`; no maxStacks, so one), and its script is
+   *
+   *              function onReceiveDamage(dmg) {
+   *                if (dmg.isFinalCombo) { playStep(Steps.Consume);
+   *                  wait(0, () -> stop());
+   *                  if (rank >= 3) addStatus(sourceObject, Skill.<buff>); } }
+   *
+   *            - "Your [ComboAttack] consumes ::ref_name::, dealing an
+   *            additional ::ref_dmg::". The rank-3 buff it hands whoever laid
+   *            the mark (`sourceObject`, "increases your [Armor]") is carried
+   *            to be said (`also`), not priced.
+   *   'cap'    the applier's own hit that FILLS it. Touch of the Storm (the
+   *            Flying Blades' finisher) lays one stack a blade, and the stack
+   *            row's script is
+   *
+   *              function onStacksChange() {
+   *                if (hasStatusMaxStacked(owner, skill.kind)) {
+   *                  playStep(Steps.Damage, owner); stop(); } }
+   *
+   *            - "At ::ref_stacks:: stacks, the enemy is dealt ::ref_dmg::".
+   *            `owner` in a status's script is the unit that wears it, the
+   *            target here, and `stop()` takes the full stack away, so the
+   *            next blade starts a new one.
+   *
+   * `perStack`: the step's Damage effect is flagged ScaleWithStacks, so a
+   * spend pays it once for each stack (Void Bomblet); otherwise once a spend.
    */
   function detonationsOf(applierIds, { rank = 1, runes = null } = {}) {
     const byStatus = new Map();
@@ -15755,16 +15806,38 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // (`target` is the enum's NAME - `profile().statusRefs`, decoded there.)
         if (r.target !== 'Target' || typeof r.ref !== 'string') continue;
         const row = skills.get(r.ref);
-        if (!row?.script || !row.props?.status) continue;
-        const hook = hookBody(liveScript(row.script), 'onReceiveDamage').replace(/\s+/g, '');
-        const m = /^if\((\w+)\.isWeaponSkill&&\1\.isMagic\)\{playStep\(Steps\.(\w+)\);(?:wait\(0,\(\)->\{stop\(\);\}\);|stop\(\);)\}$/.exec(hook);
+        // (A status row: Mark of Ice authors no props.status at all - one
+        // stack, Status.getMaxStacks@15831's default - and is one by nature.)
+        if (!row?.script || !(row.props?.status || combat.profile(r.ref, rank, runes)?.nature === 'Status')) continue;
+        const body = liveScript(row.script);
+        const hook = hookBody(body, 'onReceiveDamage').replace(/\s+/g, '');
+        const stacksHook = hookBody(body, 'onStacksChange').replace(/\s+/g, '');
+        const STOP = String.raw`(?:wait\(0,\(\)->\{?stop\(\);?\}?\);|stop\(\);)`;
+        const magic = new RegExp(String.raw`^if\((\w+)\.isWeaponSkill&&\1\.isMagic\)\{playStep\(Steps\.(\w+)\);${STOP}\}$`).exec(hook);
+        const combo = magic ? null
+          : new RegExp(String.raw`^if\((\w+)\.isFinalCombo\)\{playStep\(Steps\.(\w+)\);${STOP}(?:if\(rank>=(\d+)\)\{addStatus\(sourceObject,(?:Skill\.)?(\w+)\);\})?\}$`).exec(hook);
+        const full = magic || combo || hook ? null
+          : new RegExp(String.raw`^if\(hasStatusMaxStacked\(owner,(?:skill\.kind|kind|Skill\.${r.ref})\)\)\{playStep\(Steps\.(\w+)(?:,owner)?\);stop\(\);\}$`).exec(stacksHook);
+        const m = magic ?? combo ?? (full ? [full[0], null, full[1]] : null);
         if (!m) continue;
+        const spender = magic ? 'magic-weapon-skill' : combo ? 'combo' : 'cap';
         const step = (combat.profile(r.ref, rank, runes)?.scripted ?? []).find((x) => x.stepId === m[2]);
-        if (!step?.effects?.some((e) => e.kind === 'Damage' && e.scaleWithStacks && (e.baseVal || e.scaling.length))) continue;
+        const pays = (step?.effects ?? []).filter((e) => e.kind === 'Damage' && (e.baseVal || e.scaling.length));
+        if (!pays.length || (spender === 'magic-weapon-skill' && !pays.some((e) => e.scaleWithStacks))) continue;
         const cap = maxStacksOf(r.ref, rank);
-        if (!Number.isFinite(cap) || cap < 1) continue;
+        if (!Number.isFinite(cap) || cap < 1 || (spender === 'cap' && cap < 2)) continue;
+        // (What the consume hands whoever laid the mark at its rank, said by
+        // what it carries: the buff's own name is a placeholder no ref fills.)
+        const alsoRow = combo?.[4] && rank >= Number(combo[3]) ? skills.get(combo[4]) : null;
+        const also = alsoRow ? {
+          status: combo[4], minRank: Number(combo[3]),
+          carries: (alsoRow.affixes ?? []).filter((a) => a.target?.attribute && typeof a.val === 'number')
+            .map((a) => `${a.target.attribute} ${a.val > 0 ? '+' : ''}${a.ref === 'TAttribute_ARatio' ? `${+(a.val * 100).toFixed(2)}%` : a.val}`)
+            .join(', ') + (Number(alsoRow.duration) > 0 ? ` for ${Number(alsoRow.duration)}s` : ''),
+        } : null;
         const e = byStatus.get(r.ref) ?? {
-          status: r.ref, name: row.texts?.name ?? r.ref, step: m[2], cap,
+          status: r.ref, name: row.texts?.name ?? r.ref, step: m[2], cap, spender,
+          perStack: pays.some((x) => x.scaleWithStacks), also,
           window: Number(row.duration) > 0 ? Number(row.duration) : Infinity, appliers: [],
           // ...and what a player calls them: the line names its appliers.
           applierNames: [],
@@ -16673,6 +16746,287 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return stateMemo.get(key);
   };
 
+  /**
+   * A PAYLOAD THE BUILD HANDS OUT THAT NO LINE PRICES AND NO GAP NAMES - the
+   * one thing this file must never do with a row (see `startsDamage`), found
+   * by walking what the build holds rather than by any one reader.
+   *
+   * From every row the build can run (`ownedIds`), up to three hand-offs: a
+   * status a step puts up (props.status.ref, an effect's `status`) at this
+   * rank and with these runes, and a status a script puts up or a row it
+   * starts (`addStatus` / `enforceStatus` / `setStatus`, `startSkill...`),
+   * at a site this build does not switch off (`guardOf`, with what the script
+   * hands to functions of its own put back: `gateHelpersOf`). A row reached
+   * that carries a Damage, Heal or Shield effect with an amount, that the
+   * build does not hold itself, and that `said` does not know - no line
+   * prices it and no gap names it - is returned as a gap, with the way it is
+   * reached in the script's own words: each hand-off, the hook it sits in and
+   * every test in front of it that is not a rank or a build test. Nothing is
+   * priced here. A step only a script plays counts where a site that plays
+   * it is live for this build (`liveAt`). The weapon survey of build 26954612
+   * found eight such rows on six weapons - Avalanche's shield, Chaotic
+   * Flames, the Chronicles of the First Bagon's mortars, burn, heal and
+   * shield, Radiance's shield and Heat Emission's - each a sentence now
+   * where it was a silence; the walk finds more (a class skill's shield, a
+   * prayer's), and says them the same way.
+   *
+   * A shield is said as the fight model refuses one (`shieldOnly` in
+   * `resolve`): worth exactly zero against a foe that never attacks. So is a
+   * hand-off raised when you are hit (`DEF_HOOK_NAME`, on a row you hold),
+   * and a payload whose every step plays on a block. A row whose only
+   * damage sits on a step no script anywhere names is said as worth
+   * nothing (`off in this build`): the area a Flamie casts is the one.
+   */
+  const silentMemo = new Map();
+  function silentPayloadsOf(ownedIds, { rank = 1, runes = null, talents = null, said = () => false } = {}) {
+    // (What a row hands out and carries is a function of the row and the
+    // build's rank, runes and talents: kept per row and build, bounded.)
+    const bkey = `${rank}|${[...(runes ?? [])].sort().join('+')}|${[...(talents ?? [])].sort().join('+')}`;
+    if (silentMemo.size > 20000) silentMemo.clear();
+    const memo = (kind, id, fn) => {
+      const k = `${kind}|${id}|${bkey}`;
+      if (!silentMemo.has(k)) silentMemo.set(k, fn());
+      return silentMemo.get(k);
+    };
+    const owned = new Set(ownedIds);
+    const alignNames = (bits) => { try { return cdb.flagNames('skill@steps@cond', 'alignment', bits); } catch { return []; } };
+    const stepLives = (st) => {
+      const c = st.cond ?? {};
+      if (c.minRank != null && rank < c.minRank) return false;
+      if (c.maxRank != null && rank > c.maxRank) return false;
+      if (c.equalRank != null && rank !== c.equalRank) return false;
+      if (c.mastery && !runes?.has(c.mastery)) return false;
+      if (c.masteryExclude && runes?.has(c.masteryExclude)) return false;
+      return true;
+    };
+    const named = (id) => { const n = skillNameOf(skills, id); return n && n !== id ? `${n} (${id})` : id; };
+    const isStatusRow = (id) => combat.profile(id, rank, runes)?.nature === 'Status';
+    // A site this build does not switch off (a rank, a rune, a talent).
+    const fires = (body, at) => guardOf(gateHelpersOf(enclosingBlock(body.slice(0, at)), body, hookUpTo(body, at)).text,
+      { rank, runes, talents }).fires;
+    // The steps of a row that can play at this rank: every step the cast or
+    // the status plays itself, and a step only a script plays (`on: Code` or
+    // Trigger) where a site that names it - in the row's script, or in
+    // another row's - is not switched off, or another step starts it. Static
+    // Drag's damage step is played from onStop behind a rune: no rune, no
+    // payload, and nothing to name.
+    // (A row that plays a step by index - not by `Steps.<id>` - is not
+    // judged: its steps are taken as live.)
+    const liveAt = (id) => {
+      const row = skills.get(id);
+      const body = liveScript(row?.script ?? '');
+      const byIndex = /\bplay\w*Step\w*\s*\(\s*(?!Steps\.)[\w.]+\s*[,)]/.test(body);
+      // (By step: null where the step plays itself, else the live sites
+      // that play it, each with whether it is a block's - onGameBeat on
+      // GameBeat.AttackBlock or BlockWellTimed, as `foeGating` reads one.)
+      const live = new Map();
+      const BLOCK = /GameBeat\.(?:AttackBlock|BlockWellTimed)/;
+      const sitesIn = (text, re) => [...text.matchAll(re)].filter((m) => fires(text, m.index))
+        .map((m) => ({ hook: hookAt(text, m.index), block: hookAt(text, m.index) === 'onGameBeat' && BLOCK.test(enclosingBlock(text.slice(0, m.index))) }));
+      (row?.steps ?? []).forEach((st, at) => {
+        if (!stepLives(st)) return;
+        const on = stepOnNames[st.on ?? -1] ?? null;
+        if (on !== 'Code' && on !== 'Trigger') { live.set(at, null); return; }
+        if (byIndex) { live.set(at, null); return; }
+        if (!st.id) return;
+        if ((row.steps ?? []).some((o) => (o.props?.startSteps ?? []).some((e) => (e?.step ?? e) === st.id))) { live.set(at, null); return; }
+        const re = new RegExp(String.raw`\bSteps\.${st.id}\b`, 'g');
+        const names = new RegExp(re.source);
+        const sites = sitesIn(body, re);
+        let named = names.test(body);
+        for (const o of cdb.lines('skill')) {
+          if (o.id === id || !o.script?.includes(id)) continue;
+          const ob = liveScript(o.script);
+          named ||= names.test(ob);
+          sites.push(...sitesIn(ob, re));
+        }
+        if (sites.length) live.set(at, sites);
+        // ...and a step NOTHING names anywhere (not one a rank or a rune
+        // switches off): it is in the row and nothing plays it.
+        else if (!named) live.set(at, 'unplayed');
+      });
+      return live;
+    };
+    const effectsOf = (id) => {
+      const p = combat.profile(id, rank, runes);
+      return [...(p?.effects ?? []), ...(p?.scripted ?? []).flatMap((x) => x.effects ?? [])]
+        .filter((e) => ['Damage', 'Heal', 'Shield'].includes(e.kind) && (e.baseVal || e.scaling?.length || e.hasDynVal));
+    };
+    const payloadOf = (id) => memo('pay', id, () => {
+      const live = liveAt(id);
+      return effectsOf(id).filter((e) => live.has(e.stepAt) && live.get(e.stepAt) !== 'unplayed')
+        .map((e) => ({ ...e, sites: live.get(e.stepAt) }));
+    });
+    const unplayedOf = (id) => memo('dead', id, () => {
+      const live = liveAt(id);
+      return effectsOf(id).filter((e) => live.get(e.stepAt) === 'unplayed');
+    });
+    const hopsFrom = (id) => memo('hops', id, () => {
+      const row = skills.get(id);
+      const hops = [];
+      (row?.steps ?? []).forEach((st, at) => {
+        if (!stepLives(st)) return;
+        const refs = [[st.props?.status?.ref, null], ...(st.effects ?? []).map((e) => [e.status, e])];
+        for (const [to, eff] of refs) {
+          if (!to || !skills.has(to)) continue;
+          hops.push({
+            from: id, to, via: 'step', step: st.id ? `${st.id} step` : `step ${at}`, on: stepOnNames[st.on ?? -1] ?? null,
+            align: eff?.alignment ?? st.cond?.alignment ?? st.props?.area?.hitFilter ?? null,
+            target: eff ? null : (statusTargetNames[st.props?.status?.target ?? -1] ?? null), minRank: st.cond?.minRank ?? null,
+          });
+        }
+      });
+      const body = liveScript(row?.script ?? '');
+      if (!body.trim()) return hops;
+      const alias = new Map();
+      SKILL_ALIAS.lastIndex = 0;
+      for (let m; (m = SKILL_ALIAS.exec(body));) alias.set(m[1], m[2]);
+      const sites = [];
+      ADD_STATUS.lastIndex = 0;
+      for (let m; (m = ADD_STATUS.exec(body));) sites.push({ at: m.index, who: m[1], raw: m[2], call: /^\w+/.exec(m[0])[0] });
+      for (const m of body.matchAll(/\b(startSkill\w*)\s*\(\s*(?:Skill\.)?(\w+)/g)) sites.push({ at: m.index, who: null, raw: m[2], call: m[1] });
+      for (const x of sites) {
+        const to = skills.has(x.raw) ? x.raw : alias.get(x.raw);
+        if (!to || !skills.has(to) || to === id) continue;
+        const helped = gateHelpersOf(enclosingBlock(body.slice(0, x.at)), body, hookUpTo(body, x.at));
+        if (!guardOf(helped.text, { rank, runes, talents }).fires) continue;
+        // Each test in front of the call - a way out as the test it leaves
+        // on, turned over - with the rank and build tests answered above
+        // left out.
+        const conds = [];
+        for (const c of ifConds(helped.text)) {
+          // (A term keeps its own brackets: `(a || b) && c` is said as written.)
+          const ts = conjuncts(bare(c.cond)).map((t) => t.trim().replace(/\s+/g, ' '))
+            .filter((t) => !rankTermOf(t) && !PLAIN_BUILD.test(bare(t)));
+          if (!ts.length) continue;
+          const said = c.exits ? `!(${bare(c.cond).replace(/\s+/g, ' ')})` : ts.join(' && ');
+          if (!conds.includes(said)) conds.push(said);
+        }
+        // ...and what a name those tests read stands for: a local of the
+        // hook (`var stacks = getStacks();`, its function put back), or a
+        // var the script keeps outside every function (a memory of its own).
+        const fn = fnTail(helped.text);
+        const top = scriptVarsOf(body);
+        const means = [];
+        for (const v of new Set(conds.join(' ').match(/(?<![\w.$])[A-Za-z_]\w*(?=\s*(?:[<>=!]=?|\.|\)|&&|\|\||$))/g) ?? [])) {
+          if (['rank', 'owner', 'true', 'false', 'null', 'vars', 'skill', 'kind'].includes(v)) continue;
+          const local = new RegExp(String.raw`\bvar\s+${v}\s*(?::\s*[\w.<>]+\s*)?=\s*([^;]+?)\s*;`).exec(fn)?.[1];
+          if (local) means.push(`\`${v}\` is \`${bare(local).replace(/\s+/g, ' ')}\``);
+          else if (new RegExp(String.raw`(?:^|[;{}\n])\s*var\s+${v}\b`).test(body.replace(/function\s+\w+\s*\([^)]*\)\s*(?::\s*[\w.<>]+\s*)?\{[\s\S]*?\n\}/g, ''))
+            && (top.rolled.has(v) || top.tested.has(v) || new RegExp(String.raw`(?<![\w.])${v}\s*(?:\.\w+\s*\(|[-+*/]?=(?!=))`).test(body))) {
+            means.push(`\`${v}\` is a var its script keeps for itself`);
+          }
+        }
+        hops.push({ from: id, to, via: 'script', call: x.call, who: x.who, hook: hookAt(body, x.at) || null, conds, means });
+      }
+      return hops;
+    });
+    const path = new Map();
+    let frontier = [...owned].map((id) => ({ id, via: [] }));
+    for (let depth = 0; depth < 3 && frontier.length; depth++) {
+      const next = [];
+      for (const { id, via } of frontier) {
+        for (const h of hopsFrom(id)) {
+          if (owned.has(h.to) || path.has(h.to)) continue;
+          path.set(h.to, [...via, h]);
+          next.push({ id: h.to, via: [...via, h] });
+        }
+      }
+      frontier = next;
+    }
+    const whom = (h) => {
+      if (h.via === 'step') {
+        if (h.target === 'Self') return 'on you';
+        const al = h.align ? alignNames(h.align) : [];
+        return al.length ? `on what it lands on (${al.join(', ')})` : `on what its ${h.on ?? 'step'} lands on`;
+      }
+      if (h.who == null) return '';
+      if (h.who === 'owner') return isStatusRow(h.from) ? 'on whoever wears it (`owner`)' : 'on you (`owner`)';
+      if (/^\w+\.target$/.test(h.who)) return `on what it hits (\`${h.who}\`)`;
+      if (h.who === 'sourceObject') return 'on whoever laid it (`sourceObject`)';
+      return `on \`${h.who}\``;
+    };
+    const VERB = { addStatus: 'puts', enforceStatus: 'holds', setStatus: 'sets' };
+    // (A row the build holds by its name; one handed out on the way, by its
+    // name and id - a status is often named for the skill that lays it.)
+    const hopSaid = (h, i) => {
+      const of = (what) => (i === 0 ? `${skillNameOf(skills, h.from) ?? h.from}'s ${what}` : `the ${what} of ${named(h.from)}`);
+      if (h.via === 'step') {
+        return `${of(h.step)}${h.on ? ` (on ${h.on})` : ''} puts ${named(h.to)} ${whom(h)}`
+          + (h.minRank ? `, from rank ${h.minRank}` : '');
+      }
+      const verb = VERB[h.call] ?? 'starts';
+      return `${of('script')} ${verb} ${named(h.to)}${whom(h) ? ` ${whom(h)}` : ''} from ${h.hook ?? 'its top level'}`
+        + (h.conds.length ? `, behind \`${h.conds.join('` and `')}\`` : '')
+        + (h.means?.length ? ` (where ${h.means.join(', and ')})` : '');
+    };
+    // (An amount the script sets - `setDynVal` - is said as that, not as the
+    // placeholder the row carries.)
+    const formula = (es) => [...new Set(es.map((e) => (e.hasDynVal && !e.scaling?.length ? 'an amount its script sets'
+      : [e.baseVal ? String(e.baseVal) : null, ...(e.scaling ?? []).map((x) => `${x.ratio} x ${x.atb}`)].filter(Boolean).join(' + '))))]
+      .join(', ');
+    const out = [];
+    for (const [id, hops] of path) {
+      const pays = payloadOf(id);
+      if (said(id)) continue;
+      if (!pays.length) {
+        // A row handed out whose only payload sits on steps nothing plays:
+        // read, and worth nothing - said, so that it is not a silence.
+        // Scepter_Flamie_Skill1_Area is the row: a Flamie's script starts it,
+        // and its Burst is `on: Code` in a row with no script, which no
+        // other script names (Heat Emission plays a Burst of its own).
+        // (Damage only, and not damage a buff of yours deals to you: Dark
+        // Gift's SelfDamage and Bloodrage Aura's heal are leftovers of the
+        // kind `stepIsDead` leaves alone outside the talents.)
+        const row = skills.get(id);
+        const types = (row?.props?.status?.types ?? []).map((x) => x.type);
+        const yours = types.includes('Buff') && !types.includes('Debuff');
+        const dead = unplayedOf(id).filter((e) => e.kind === 'Damage'
+          && !(yours && stepTypeNames[row?.steps?.[e.stepAt]?.type ?? -1] === 'SelfEffect'));
+        const steps = [...new Set(dead.map((e) => e.stepId).filter(Boolean))];
+        const ons = [...new Set(dead.map((e) => stepOnNames[skills.get(id)?.steps?.[e.stepAt]?.on ?? -1]).filter(Boolean))];
+        if (dead.length) {
+          out.push({
+            id, name: skillNameOf(skills, id) ?? id, source: 'script', kind: 'off in this build',
+            why: `${hops.map(hopSaid).join(', and ')}. Its ${steps.join(' and ')} step${steps.length > 1 ? 's carry' : ' carries'} `
+              + `${[...new Set(dead.map((e) => e.kind.toLowerCase()))].join(' and ')} (${formula(dead)}), and ${steps.length > 1 ? 'they are' : 'it is'} `
+              + `\`on: ${ons.join('/')}\` with no script anywhere naming it - nothing plays it, so it is worth nothing`,
+          });
+        }
+        continue;
+      }
+      // A hand-off raised when YOU are hit or block (a hook of a row you
+      // hold, not of a status a foe wears - Mark of Ice's onReceiveDamage is
+      // the target's): the simulated foe never attacks.
+      const struck = hops.find((h) => h.via === 'script' && h.hook && DEF_HOOK_NAME.test(h.hook) && !isStatusRow(h.from));
+      // ...and a payload whose every step plays on a block.
+      const blocked = pays.every((e) => e.sites?.length && e.sites.every((x) => x.block));
+      const steps = [...new Set(pays.map((e) => e.stepId).filter(Boolean))];
+      // (Where a step only a script plays is played only from hooks outside
+      // the ones a rider is read on, they are said.)
+      const playHooks = pays.every((e) => e.sites?.length)
+        ? [...new Set(pays.flatMap((e) => e.sites.map((x) => x.hook || 'its top level')))] : [];
+      const plays = playHooks.length && !playHooks.some((x) => RIDER_HOOKS.test(x))
+        ? ` - its ${steps.join(' and ')} step${steps.length > 1 ? 's are' : ' is'} played from ${playHooks.join(' and ')}` : '';
+      const route = hops.map(hopSaid).join(', and ')
+        + (struck ? ` - ${struck.hook} is raised when you are hit, and the simulated foe never attacks`
+          : blocked ? ` - its ${steps.join(' and ')} step${steps.length > 1 ? 's are' : ' is'} played from onGameBeat on a block, `
+            + 'and the simulated foe never attacks' : plays);
+      const shields = pays.every((e) => e.kind === 'Shield');
+      const kinds = [...new Set(pays.map((e) => e.kind.toLowerCase()))];
+      out.push({
+        id, name: skillNameOf(skills, id) ?? skillNameOf(skills, hops[hops.length - 1].from) ?? id, source: 'script',
+        kind: shields || struck || blocked ? 'foe is passive' : 'no rate',
+        why: shields
+          ? `${route}. It is an absorb shield (${formula(pays)}) and no line here prices it: a shield is worth exactly zero `
+            + 'against a foe that never attacks, and the magnitude is in the data'
+          : `${route}. No line here prices it and nothing else names it, so its ${kinds.join(' and ')} (${formula(pays)}) `
+            + `${kinds.length > 1 ? 'are' : 'is'} in no number`,
+      });
+    }
+    return out;
+  }
+
   return {
     pools, defaultSelection, pruneSelection, resolve, selfBuffs, selfBuffsOf, statusesOf, crowdControlOf,
     ownCrowdControlOf, crowdControlIfOf, refusalOf, wieldOf, recastOf, recastUsesOf, runeStatusesOf, conduitRefundOf, sparkRefundOf, allWeaponSkillCdOf, selfCritProcsOf, sparkSurgeOf,
@@ -16680,6 +17034,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     weaponSlotsAt, arsenalSlotsAt, typeOf, isBaseAttack, baseChain, resourceGainsOf, talentModifiers, maxStacksOf,
     doseGateOf, hitHooksOf, scriptedRiders, stepIsDead, cooldownGiftsOf, pressCooldownsOf, pressCooldownMissesOf, conduitCooldownOf,
     empowermentsOf, empowermentIds, empowermentLabel, scriptGapsOf, stackProcsOf, markProcsOf, detonationsOf, magicCountersOf,
+    silentPayloadsOf,
     objectBankOf,
     slotOpeners, cooldownWindowOf, comboPointGainsOf, selfWindowNodeOf,
     ccStepOf, triggerRule, sparkGolemOf, golemNodeOf,
