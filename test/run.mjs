@@ -41916,6 +41916,55 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- an affix row on a build that strips enum names ------------------------------
+// HLB v7 (build 26954612) names no enum constructor, so bench-probe v13 wrote
+// "?" for every affix row's target and source and the SHEET check had nothing
+// to sum; v14 writes the constructor's index and the String it carries.
+group('capture: an affix row whose enum the build leaves nameless is read by its constructor index');
+if (on) await (async () => { try {
+  const { affixEnumNamed, TARGET_KINDS, SOURCE_KINDS } = await import('../src/capture.mjs');
+  const { typeName } = await import('../src/lib/hl.mjs');
+  ok('ETargetKind 0 is an attribute, and its parameter is kept',
+    affixEnumNamed('#0:Intellect', TARGET_KINDS) === 'ETAttribute:Intellect');
+  ok('ESourceKind 1 is an item and 0 a skill', affixEnumNamed('#1:Head_RBagon_AssWiz', SOURCE_KINDS) === 'EItem:Head_RBagon_AssWiz'
+    && affixEnumNamed('#0:Mage_Talent_Discipline', SOURCE_KINDS) === 'ESkill:Mage_Talent_Discipline');
+  ok('a constructor with no parameter is its name alone', affixEnumNamed('#2', SOURCE_KINDS) === 'ECheat');
+  ok('a row that names its constructor is kept as written, and so is "?" and an index past the list',
+    affixEnumNamed('ETAttribute:Dexterity', TARGET_KINDS) === 'ETAttribute:Dexterity' && affixEnumNamed('?', TARGET_KINDS) === '?'
+      && affixEnumNamed('#9:X', TARGET_KINDS) === '#9:X' && affixEnumNamed(null, TARGET_KINDS) === null);
+  // The lists are the constructor order of the builds that still named them,
+  // and the installed boot keeps their shapes: nine String constructors, and
+  // String, String, none. Where it still names them, the names are the lists'.
+  const h = readHlb(requireBoot([]));
+  const enumOf = (nm) => h.types.find((t) => t.kind === 18 && t.name === nm);
+  const tk = enumOf('ETargetKind'), sk = enumOf('ESourceKind');
+  const oneString = (c) => c.params.length === 1 && typeName(h, c.params[0]) === 'String';
+  ok('the installed boot holds ETargetKind as nine one-String constructors, the list\'s length',
+    !!tk && tk.constructs.length === TARGET_KINDS.length && tk.constructs.every(oneString),
+    tk ? tk.constructs.map((c) => c.params.map((p) => typeName(h, p)).join('+')).join(',') : 'no ETargetKind');
+  ok('...and ESourceKind as String, String and none',
+    !!sk && sk.constructs.length === SOURCE_KINDS.length && oneString(sk.constructs[0]) && oneString(sk.constructs[1]) && sk.constructs[2].params.length === 0,
+    sk ? sk.constructs.map((c) => c.params.length).join(',') : 'no ESourceKind');
+  const named = (t) => t.constructs.every((c) => c.name);
+  ok('...and where the boot still names them, the names are the lists\'',
+    !tk || !sk || !named(tk) || (tk.constructs.every((c, i) => c.name === TARGET_KINDS[i]) && sk.constructs.every((c, i) => c.name === SOURCE_KINDS[i])));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-affix-v14-'));
+  const path = join(dir, 'a.csv');
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    '1000,snap,Me,,,,,,,level=35',
+    '1000,snap_affix,Me,#0:Intellect,TAttribute_Flat,24,,,,uid=1;src=#1:Chest_RBagon_Wiz',
+    '1000,snap_affix,Me,ETAttribute:Vitality,TAttribute_Flat,22,,,,uid=2;src=EItem:Chest_RBagon_Wiz',
+    '1000,snap_affix,Me,?,TAttribute_Flat,16,,,,uid=3;src=?',
+    '',
+  ].join('\n'));
+  const s = await snapshots(path, { source: 'Me' });
+  const a = s.snapshots[0]?.affixes ?? [];
+  ok('a v14 row reads as a row of a build that names its enums', a[0]?.target === 'ETAttribute:Intellect' && a[0]?.source === 'EItem:Chest_RBagon_Wiz', JSON.stringify(a[0]));
+  ok('...a named row is unchanged, and a v13 "?" stays unread', a[1]?.target === 'ETAttribute:Vitality' && a[2]?.target === '?' && a[2]?.source === '?', JSON.stringify(a.slice(1)));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 // --- the two halves of a crit ---------------------------------------------------
 // A window of three presses is two crits and a miss, and its mean says more
 // about the die than about the formula. The fight keeps what its ordinary and

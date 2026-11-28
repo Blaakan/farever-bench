@@ -1466,6 +1466,24 @@ export async function statusHits(path, { source, target = null, windows = null, 
 //
 // A snapshot's `ts` is therefore also a boundary: the build it describes stands
 // until the next marker for the same actor.
+// An affix row's target and source, where the build leaves the enum nameless.
+// HLB v7 (build 26954612) ships every enum constructor without its name, so
+// bench-probe v13 wrote "?" for each and v14 writes the constructor's INDEX,
+// `#<index>` or `#<index>:<param>`; the parameter is a plain String (an
+// attribute, item or skill id) and survives. ETargetKind and ESourceKind keep
+// the constructor shapes they had on build 26790459, which still named them -
+// nine String constructors and String, String, none - so an index is the name
+// those builds gave it. A row that names its constructor is kept as written,
+// and an index past the list stays as the probe wrote it.
+export const TARGET_KINDS = Object.freeze(['ETAttribute', 'ETItem', 'ETItemType', 'ETSkill', 'ETStatusType', 'ETUnit', 'ETAffinity', 'ETGameBeat', 'ETAptitude']);
+export const SOURCE_KINDS = Object.freeze(['ESkill', 'EItem', 'ECheat']);
+export function affixEnumNamed(s, kinds) {
+  const m = /^#(\d+)(?::(.*))?$/.exec(s ?? '');
+  const name = m ? kinds[Number(m[1])] : null;
+  if (!name) return s;
+  return m[2] != null ? `${name}:${m[2]}` : name;
+}
+
 export async function snapshots(path, { source = null } = {}) {
   const open = new Map();   // actor -> the snapshot currently being filled
   const out = [];
@@ -1572,11 +1590,11 @@ export async function snapshots(path, { source = null } = {}) {
         const x2 = parseExtra(r.extra);
         s.affixes.push({
           id: r.skill,
-          target: r.target,
+          target: affixEnumNamed(r.target, TARGET_KINDS),
           value: r.amount,
           uid: x2.uid ?? null,
-          source: x2.src ?? null,
-          target2: x2.tgt2 ?? null,
+          source: affixEnumNamed(x2.src ?? null, SOURCE_KINDS),
+          target2: affixEnumNamed(x2.tgt2 ?? null, TARGET_KINDS),
         });
         break;
       }

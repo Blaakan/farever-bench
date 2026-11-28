@@ -229,6 +229,11 @@ and judged by `bench update`.
   what put the window up and how often, beside the window's own lives and
   refreshes, and a press its replay refused as not ready counts as the use
   it was. `bench talents` says what each node does.
+- **An affix row from bench-probe v14 is read.** Build 26954612 names no
+  enum constructor, so v13 wrote `?` for every affix row's target and
+  source, and `bench verify` had no sheet to check. v14 writes the
+  constructor's index and the id it carries (`#0:Intellect`), and the
+  capture reader names it as earlier builds did (`ETAttribute:Intellect`).
 - `--incomplete` on `bench submit`, read with `--send` only.
 - `complete`, `missing` and `refusal` (`kind`, `headline`, `reasons`) in
   `/api/submit/preview`'s answer; `complete` and `missing` in a bundle's
@@ -290,6 +295,10 @@ and judged by `bench update`.
 - **Slam's area reads 7 to 25 points further below the game** than the
   other lines of the same window, on its ordinary hits. The rule behind the
   gap was not found.
+- **The sheet cannot be checked on a build-26954612 capture of probe v13**:
+  its affix rows name no target. Its hits read 13 to 29% low on most lines
+  of Emsai's and Emsay's windows, crits lower still. A v14 capture is what
+  says which attributes the model's sheet lacks.
 - **Enraged stands less of a replayed fight than of the window's hits**:
   74 to 81% of the model's clock against 87 to 92% of the hits, with about
   as many applications. Every line it rides reads below the rows by that
