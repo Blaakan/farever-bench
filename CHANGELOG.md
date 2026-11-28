@@ -287,6 +287,15 @@ and judged by `bench update`.
   thinned: Smite counted its fifteen ticks on one target, and the Katana's
   tornado counted twenty a cast. The wait is read as `AreaStep.canHitTarget`
   reads it.
+- **An arsenal weapon's skills read their own weapon's WeaponPower.** A
+  WeaponPower entry is priced off the item that grants the skill: its flat,
+  and the mean of its own aptitudes' attributes. The bench priced every cast
+  off the main hand's. So Stalagmite Ripper (Assassin and Wizard) behind
+  Winterwaker (Wizard) read Intellect alone where the game reads the mean of
+  Dexterity and Intellect. On Emsay's 2026-11-28 session Snow Dance's
+  critical hit read 676.2 against 547.9 logged, and reads 547.9 now;
+  Spinning Crescent's read 460.2 and reads 372.8, against 375.9. A weapon
+  whose aptitudes' attributes are the main hand's prices as it did.
 - A Wink summary given alone was said to file its rows under the skill that
   started each hit; the first real one filed them under the ids that dealt
   them - a status's own, a pet's own skill - and the note, the report's

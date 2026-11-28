@@ -6165,6 +6165,74 @@ if (on) await (async () => { try {
     [...mixedOn].every((a) => curves.get(a) > 0), [...mixedOn].filter((a) => !(curves.get(a) > 0)).join(', '));
 } catch (e) { crashed(e); } })();
 
+// --- an arsenal weapon's skills read their own weapon's WeaponPower -------------
+// The item a WeaponPower entry is priced off is the skill's own: getStepEffectVal
+// hands getStepEffectScaling the skill's getSourceItem, its originItem, which
+// Weapon.applySkills sets to the weapon that grants it and a status copies from
+// the skill that laid it; the flat is that item's aptitudes' budget, and the
+// attribute half the mean of THEIR primaries. The fight priced every cast off
+// the main hand's. Stalagmite Ripper (Assassin and Wizard) behind Winterwaker
+// (Wizard) is the case: Snow Dance read Intellect alone where the game reads the
+// mean of Dexterity and Intellect - 676.2 a critical hit against 547.9 logged on
+// Emsay's 2026-11-28 session, 547.9 priced off its own weapon.
+group('an arsenal weapon\'s skills read their own weapon\'s WeaponPower: its flat and its aptitudes\' attributes');
+if (on) await (async () => { try {
+  const { readHlb, disasm } = await import('../src/lib/hl.mjs');
+  const { findBoot } = await import('../src/lib/game.mjs');
+  const code = readHlb(findBoot([]));
+  const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
+  // The slot getSourceItem sits at on BaseSkill, by name: a patch that moves it
+  // moves the number the listing calls.
+  let sourceSlot = null;
+  for (let t = code.types.find((x) => x.name === 'st.skill.BaseSkill'); t && sourceSlot == null; t = t.super != null ? code.types[t.super] : null) {
+    sourceSlot = (t.protos ?? []).find((p) => p.name === 'getSourceItem')?.pindex ?? null;
+  }
+  ok('the effect\'s value is priced off the skill\'s source item',
+    sourceSlot != null && new RegExp(`\\.proto${sourceSlot}\\(\\)`).test(listing('$HSkill.getStepEffectVal'))
+      && /\$HSkill\.getStepEffectScaling@/.test(listing('$HSkill.getStepEffectVal')), String(sourceSlot));
+  ok('...which is the skill\'s originItem', /this\.originItem/.test(listing('st.skill.BaseSkill.getSourceItem')));
+  ok('...set to the weapon that grants it', /set_originItem@/.test(listing('st.item.Weapon.applySkills')));
+  ok('...and copied by a status from the skill that laid it',
+    /\.originItem/.test(listing('st.skill.$Status.__constructor__')) && /set_originItem@/.test(listing('st.skill.$Status.__constructor__')));
+  ok('...and the attribute half is the mean over THAT item\'s aptitudes',
+    /\.aptitudes/.test(listing('$HSkill.convertWeaponPowerScaling')) && /\.aptitudes/.test(listing('$HSkill.getStepEffectItemScaling')));
+
+  const eng = createEngine({ quiet: true });
+  const items = eng.cat.itemById;
+  const primaries = (id) => items.get(id).aptitudes.map((a) => eng.combat.primaryAtbFor({ aptitude: a })).filter(Boolean);
+  ok('premise: Stalagmite Ripper names two aptitudes and Winterwaker one, with other primaries',
+    primaries('Crescent_Dance').length === 2 && primaries('Staff_Magefrost').length === 1
+      && primaries('Crescent_Dance').some((a) => !primaries('Staff_Magefrost').includes(a)),
+    `${primaries('Crescent_Dance')} / ${primaries('Staff_Magefrost')}`);
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Staff_Magefrost', rarity: 'Rare', stars: 0, level: 35 };
+  l.gear.Slot_Weapon2 = { item: 'Crescent_Dance', rarity: 'Rare', stars: 0, level: 35 };
+  l.skills = { Slot_Weapon2: ['Crescent_Dance_Skill1', 'Crescent_Dance_Skill2'] };
+  const ev = eng.evaluate(l, { rank: 3, fight: 60 });
+  const cls = eng.cat.classes.find((c) => c.unit === 'Mage');
+  const own = ev.itemPower?.get('Crescent_Dance_Skill1');
+  ok('the arsenal\'s press reads the arsenal weapon', own?.item === 'Crescent_Dance' && own.attrs.join() === primaries('Crescent_Dance').join(), JSON.stringify(own));
+  near('...its flat, the weapon\'s own', own.flat, eng.combat.weaponPowerFor(eng.cat, l, cls, 'Slot_Weapon2'), 1e-9);
+  ok('...and so does its other press',
+    ['Crescent_Dance_Skill2']
+      .every((id) => ev.itemPower.get(id) === own), [...ev.itemPower.keys()].join(', '));
+  ok('...where the main hand\'s own casts keep the sheet\'s', !ev.itemPower.has('Staff_Magefrost_Skill1') && !ev.itemPower.has('Staff_Base_Attack'));
+
+  // The price, by hand: R x (flat + keep x the mean of the item's primaries),
+  // on a sheet with no crit, no mastery, against no armour.
+  const p = eng.combat.profile('Crescent_Dance_Skill1', 3);
+  const R = p.effects.find((e) => e.kind === 'Damage').scaling.find((s) => s.atb === 'WeaponPower').ratio;
+  const sheet = new Map([['WeaponPower', ev.weaponPower], ['Intellect', 250], ['Dexterity', 90], ['CritChance', 0], ['CritDamage', 150]]);
+  const dummy = { name: 'dummy', level: 35, armor: 0, magicArmor: 0 };
+  const opts = (ip) => ({ assume: { fervorScope: 'skills', mastery: true }, targets: 1, swingAttrs: primaries('Staff_Magefrost'), ...(ip ? { itemPower: ip } : {}) });
+  const keep = eng.combat.scaling.weaponPowerKeep;
+  const read = eng.combat.castOutput(p, sheet, dummy, opts(new Map([[p.id, { flat: 40, attrs: ['Dexterity', 'Intellect'] }]]))).damage;
+  const main = eng.combat.castOutput(p, sheet, dummy, opts(null)).damage;
+  near('priced off its own weapon: R x (its flat + keep x the mean of Dexterity and Intellect)', read / main,
+    (40 + keep * (90 + 250) / 2) / (ev.weaponPower + keep * 250), 1e-9);
+  ok('...not off the main hand\'s Intellect alone', Math.abs(read - main) > 1e-6);
+} catch (e) { crashed(e); } })();
+
 // --- the base-attack rule, held to a block that was in two states ------------------
 // The audit entry printed the staff as agreement on a block mean: "28.8
 // against 27.5-28.9 over 42", "each in the buff state the block was in". The

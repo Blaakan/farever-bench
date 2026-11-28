@@ -3424,6 +3424,17 @@ export function buildCombat(cdb, ctx, assume = {}) {
       && (opts.assume.tickSource !== 'carrier' || prof.tickCarrierSelf === true);
 
     const wantTargets = Math.max(1, opts.targets ?? 1);
+    // WHOSE WEAPON A WeaponPower ENTRY READS: the item that grants the skill
+    // (`weaponPowerFor`). The sheet carries the main hand's flat and
+    // `swingAttrs` its aptitudes' attributes; a skill of the ARSENAL weapon
+    // takes that weapon's own (`opts.itemPower`, engine.mjs), the flat over
+    // its aptitudes and the mean of their attributes - Stalagmite Ripper's
+    // Assassin and Wizard are Dexterity and Intellect, where Winterwaker's
+    // Wizard is Intellect alone. Nothing but WeaponPower changes: every other
+    // attribute is the sheet's, and its item share the same mix.
+    const ownItem = opts.itemPower?.get(prof.id) ?? null;
+    const swing = ownItem ? ownItem.attrs : (opts.swingAttrs ?? null);
+    const wpSheet = ownItem ? { get: (k) => (k === 'WeaponPower' ? ownItem.flat : sheet.get(k)) } : sheet;
     // The per-press rider, in its two shapes - see `cast` in throughput():
     // a bare number is a spent stack BANK (first target only); an object may
     // also carry `add`, a context-level dmgMult every hit of the cast takes,
@@ -3501,7 +3512,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     for (const e of prof.effects) {
       if (e.kind === 'GainAtb') {
         if (!e.atb) continue;
-        const got = amountOf(e, sheet, opts.swingAttrs ?? null) * (e.hits ?? 1);
+        const got = amountOf(e, wpSheet, swing) * (e.hits ?? 1);
         if (!got) continue;
         (gains ??= []).push({ atb: e.atb, amount: got });
         continue;
@@ -3543,8 +3554,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // rows refused it (45.0 priced, 37 logged).
       const itemFlats = !mixFlats ? (opts.tickScaling?.itemFlats?.get(prof.id) ?? null) : null;
       const raw = (itemFlats
-        ? amountOf(e, sheet, opts.swingAttrs ?? null, itemFlats, 1)
-        : amountOf(e, sheet, opts.swingAttrs ?? null, mixFlats))
+        ? amountOf(e, wpSheet, swing, itemFlats, 1)
+        : amountOf(e, wpSheet, swing, mixFlats))
         * (e.hits ?? 1);
       if (!raw) continue;
       // Only an Area or Aura step reaches the crowd, and `props.hitCount` is a
@@ -4902,6 +4913,15 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // combo at all. The base attacks come from the weapon in your hands, so that
   // is the only weapon whose power they can be reading.
   //
+  // ...and the arsenal's OWN skills read the arsenal weapon's: `slot` names
+  // the hand. The item a WeaponPower entry is priced off is the skill's own
+  // (getStepEffectVal@3848 ops 64-106 hand getStepEffectScaling@3850 the
+  // skill's getSourceItem@12037, its originItem, which Weapon.applySkills
+  // and Item.createSkill set to the item that grants the skill, and a
+  // status copies from the skill that laid it: Status.__constructor__@12233
+  // op 19), on build 26954612. The sheet's WeaponPower is this flat for the
+  // main hand; engine.mjs `itemPower` hands an arsenal skill its own.
+  //
   // `aptitude.props.flags` has one case today, EquipCondition, and the flat's
   // closure tests it by position (bit 0). Resolved by name, loudly: a silent
   // miss here would zero every base attack in the game.
@@ -4910,11 +4930,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
     if (i < 0) throw new Error('cdb: aptitude@props.flags has no EquipCondition case (game data changed?)');
     return 1 << i;
   })();
-  function weaponPowerFor(cat, loadout, cls) {
+  function weaponPowerFor(cat, loadout, cls, slot = 'Slot_Weapon1') {
     const apt = cdb.byId('aptitude').get(cls.aptitude);
     const primary = (apt?.atbScaling ?? []).find((e) => (e.statGroup ?? 0) === 0);
     if (!primary) return 0;
-    const g = loadout.gear.Slot_Weapon1;
+    const g = loadout.gear[slot];
     if (!g?.item) return 0;
     const item = cat.itemById.get(g.item);
     if (!item) return 0;

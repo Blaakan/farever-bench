@@ -390,6 +390,35 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       swingAttrs: mainItem
         ? mainItem.aptitudes.map((a) => combat.primaryAtbFor({ aptitude: a })).filter(Boolean)
         : null,
+      // ...and what a skill of the ARSENAL weapon reads in their place: that
+      // weapon's own flat and its own aptitudes' attributes, by the profile
+      // id the fight prices it under. getStepEffectScaling@3850 is handed
+      // the skill's source item (getStepEffectVal@3848 ops 64-106), its
+      // originItem - the arsenal weapon for the skills it grants and for
+      // the statuses they lay (Status.__constructor__@12233 op 19) - and both
+      // halves are read off it: getStepEffectItemScaling@3854 ops 49-115 the
+      // flat over its aptitudes, convertWeaponPowerScaling@3851 ops 6-82 the
+      // mean of their attributes, on build 26954612. Priced off the main
+      // hand's, Stalagmite Ripper's Snow Dance behind Winterwaker read
+      // Intellect alone where the game reads the mean of Dexterity and
+      // Intellect: 676.2 a critical hit against 547.9 logged (2026-11-28,
+      // Emsay), 547.9 with the arsenal's own. A weapon in another slot, or
+      // one whose chain never reaches MainhandWeapon (a shield), is not
+      // read here (that rule is getStepEffectScaling's other branch).
+      itemPower: (() => {
+        const slot = 'Slot_Weapon2';
+        const item = loadout.gear[slot]?.item ? cat.itemById.get(loadout.gear[slot].item) : null;
+        if (!item || !item.chain?.includes('MainhandWeapon')) return null;
+        const attrs = (item.aptitudes ?? []).map((a) => combat.primaryAtbFor({ aptitude: a })).filter(Boolean);
+        const own = { slot, item: item.id, flat: combat.weaponPowerFor(cat, loadout, cls, slot), attrs };
+        const grants = new Set(item.skills ?? []);
+        const ids = [
+          ...[...rot.active, ...rot.filler, ...(rot.triggered ?? [])].filter((x) => x.source === slot).map((x) => x.prof.id),
+          ...(rot.dots ?? []).filter((d) => d.source === slot).map((d) => d.status),
+          ...stackProcs.filter((sp) => grants.has(sp.from)).map((sp) => sp.skill),
+        ];
+        return ids.length ? new Map(ids.map((id) => [id, own])) : null;
+      })(),
       // The mix has NO slot gate - getStepEffectItemScaling@21779 checks only
       // isWeaponBased on the skill type - so the arsenal's weapon skills mix
       // exactly like the mainhand's. Class skills (type 9) stay pure
@@ -2576,6 +2605,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     return {
       ...r, target: tgt, weaponPower, profile, rotation: rot, buffs,
       throughput: tp, survivability: sv, ccPending,
+      // What the arsenal weapon's own casts read in place of the sheet's
+      // WeaponPower (`itemPower` above), by profile id, or null.
+      itemPower: evalOpts.itemPower ?? null,
       // ...and on the pass that closed it (`evaluate`), what it was closed
       // on: the interval the first pass played each applier at. Null on a
       // pass that priced the gate off cooldowns - which is every evaluation
@@ -3224,6 +3256,21 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'a recast written another way (Chaotic Distorsion, Blink) is named as unread. MEASURE: presses ' +
            'of Zealous Spins in 60s on a dummy (cooldown 10: twelve presses = two per cooldown from the ' +
            'first press, about eleven = from the second).',
+    },
+    {
+      severity: 'verified',
+      what: 'an arsenal weapon\'s skills read their own weapon\'s WeaponPower: its flat and the mean of its own aptitudes\' attributes',
+      why: 'READ on build 26954612: getStepEffectVal@3848 ops 64-106 hand getStepEffectScaling@3850 the skill\'s ' +
+           'getSourceItem@12037 - its originItem, which Weapon.applySkills@47031 sets to the weapon that grants it ' +
+           'and Status.__constructor__@12233 copies from the skill that laid the status - and the WeaponPower entry ' +
+           'is that item\'s flat (getStepEffectItemScaling@3854) plus the keep of the mean of its aptitudes\' ' +
+           'primaries (convertWeaponPowerScaling@3851 ops 6-82). The fight priced every cast off the main hand. ' +
+           'MEASURED 2026-11-28 (Emsay: Winterwaker, Wizard, in the hand; Stalagmite Ripper, Assassin and Wizard, ' +
+           'in the arsenal; Intellect 259, Dexterity 93): Snow Dance\'s critical hit read 676.2 off Intellect alone ' +
+           'and 547.9 off the mean, logged 547.9 (n 15); Snow Dance 3 a critical hit 1347.7 against 1351.8 (n 12), ' +
+           'a plain Snowball 86.1 (86.6 with the ceiling\'s half point) against the 87 most of them logged. A shield or another off-hand piece takes the ' +
+           'other branch (an item ratio of 0: no flat, the active weapon\'s attributes at the whole ratio) and is not ' +
+           'read here.',
     },
     {
       severity: 'assumption',
