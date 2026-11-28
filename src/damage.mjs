@@ -5846,6 +5846,33 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '(564.5 against 511.8) and +15% on Mace_Ice_Skill1 (352.3 against 305.7). Raging Smash reads +11.6% above the game on that ' +
            'window, every pair carrying Strength; it read +3.8% there before the tree was priced, against a -8..-15% common shortfall, ' +
            'so most of that overshoot is older than this tree.' },
+    { severity: 'assumption', what: 'Blade of the Four Winds: Steel Storm is a press of its own in Steel Thrust\'s slot, its tornado bounces in Electrified Ground, and Energy Accumulation strikes on its own clock - read and measured; how often a bouncing tornado passes its target, that you stand on the ground, and the passive\'s knock-ups are assumed',
+      why: 'READ, and held to Emsai\'s 2026-11-28 rows (snapshot 18, Katana_Hasaki in the arsenal at rank 3). ' +
+           '(1) STEEL STORM: Steel Thrust\'s first hit lays Katana_Hasaki_Skill1_Status and at its cap (one from rank 2) the proc status whose ' +
+           'skillOverride puts Steel Storm in Steel Thrust\'s place, CopyCDIn | CopyCDOut (Status.applySkillOverride@12262 copies the charges ' +
+           'both ways), stopped by Storm\'s use; so the slot is one cooldown pressed Thrust, Storm, Thrust... (13 and 12 presses alternating ' +
+           'in the window, each Storm 3.2-5.4 s after its Thrust). It had been a follow-up the Thrust\'s own cast played at the same instant, ' +
+           'which twice-counted the slot in a free fight and spent no Havoc Reaper. ' +
+           '(2) WEAPON POWER: an arsenal weapon\'s rows read their OWN weapon\'s aptitudes ($HSkill.getStepEffectVal@3848 ops 64-117, ' +
+           'getStepEffectScaling@3850 ops 224-232): Strength and Dexterity for the Katana, not Chasm-Carver\'s Strength and Intellect, ' +
+           'which priced every Katana hit 5-6% high and Electrified Ground\'s 2 x WeaponPower at 407.6 against 369 logged. ' +
+           '(3) THE TORNADO: at rank 3 bounceInArea@39036 holds the nearest of your Electrified Grounds - one standing at its spawn or one ' +
+           'put down while it lives (the centre it first holds is its own position, moved in place by set_posx@12335) - reflects off the ' +
+           'ground\'s 10 m edge at 15 m/s and calls resetLife@48304, which restarts its 2 s life and clears its hit map, so the 5 s wait ' +
+           'on a target starts over at every bounce. ASSUMED: one pass over the target per chord, a diameter through it - 0.75 a second - and ' +
+           'half a pass after the ground ends. MEASURED share of that on Emsai\'s rows with hit rows (probe v13 and v14): 0.85 in the ' +
+           'verify window (39 passes of 45.8), 0.75 and 0.88 on two other dummies, 0.08 on a third (7 of 89.8) - where you stand, which ' +
+           'no row holds. The capture reader names a pass (`by: bounce`, capture.mjs). ' +
+           '(4) ENERGY ACCUMULATION: a bolt as it goes up, 2.1 s later, then every 2 s (shouldApplyOnStart@48553, SkillStep.start@48481), ' +
+           '0.05 x WeaponPower a stack at the hero\'s state as it lands; a stack refreshes its 10 s and leaves the clock; the tenth stack ' +
+           'strikes at once (rank 2); a Charge starts the loop over (rank 3, IsMovement). MEASURED: 10, 19, 28, 37, 47 at one to five ' +
+           'stacks, the loop 2.12 s then 1.97-2.02 s, a Charge\'s bolt at once and 2.1 s on; on the window\'s first 50 s the line reads +5.9% ' +
+           'a hit and +3.3% in rate. ASSUMED that you stand on Electrified Ground for its whole 10 s (each of Emsai\'s six Skill2_Status ' +
+           'lives ended 10.08-10.11 s after the press). READ, NOT MEASURED: the passive\'s onTryApplyKnockUp (a stack for each hit that ' +
+           'lifts, knockUpForce above 0) and Tense Slash\'s stack on the ground: no capture holds either, and who raises the knock-up hook ' +
+           'is server-only. On the whole window the Katana lines read low in rate because Electrified Ground is refused twice, its cooldown ' +
+           'back 0.2-0.6 s after Emsai pressed it: Combat Focus hands back 1 s every 30 Rage at two points, three times between each pair ' +
+           'in the rows, and the model spends less Rage there (Raging Smash refused as not ready).' },
     { severity: 'assumption', what: 'Nibsham\'s Liberators: the Chaos Mark, Chaotic Flames and the armour break are in the fight as read and measured; the fight still presses Infernal Plunge too eagerly',
       why: 'Three readings of this weapon\'s kit were wrong and are measured now (2026-10-13, Rogue). ' +
            '(1) THE CHAOS MARK is laid by the chain\'s own finisher - Demonic Bite\'s hit effect carries ' +

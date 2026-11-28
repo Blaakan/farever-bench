@@ -196,6 +196,41 @@ and judged by `bench update`.
 
 ### Added
 
+- **The Blade of the Four Winds (Katana_Hasaki) is played as its scripts
+  write it** (build 26954612):
+  - **Steel Storm is a press of its own.** Steel Thrust's hit hands its slot
+    to Steel Storm for 10 s, and the two share one cooldown (the override's
+    CopyCDIn and CopyCDOut), so the slot is pressed Thrust, Storm, Thrust.
+    Steel Storm had been a follow-up played at the Thrust's own instant. So
+    a free fight pressed the slot twice as often as the game allows, and a
+    Storm spent none of the Havoc Reaper it finds in the rows.
+  - **Its tornado bounces in Electrified Ground from rank 3.** The tornado
+    holds a ground of yours that stands when it spawns, or one put down
+    while it lives. Each bounce restarts its life and its wait on a target,
+    so it lives as long as the ground. Each pass over the target is a hit
+    of the Storm's own, at the cast's context. How often it passes the
+    target is assumed (Known issues).
+  - **Energy Accumulation strikes per stack on its own clock.** A bolt of
+    0.05 x WeaponPower a stack lands when the status goes up, 2.1 s later,
+    then every 2 s for 10 s from the last stack. The tenth stack strikes at
+    once, and a Charge starts the loop over. Electrified Ground lays a stack
+    every 2 s while you stand on it, five a ground. The passive's knock-ups
+    and Tense Slash on the ground lay one each.
+
+  On Emsai's 2026-11-28 window (snapshot 18) the model reads 908.3 a
+  second against 972.7, where it read 774.5. 99.6% of the damage now has a
+  model line, against 84.5%. Over the window's first 50 s, the two grounds
+  the replay presses as Emsai did, it reads 977.8 against 985.7. There
+  Energy Accumulation reads +5.9% a hit and +3.3% in rate, and Steel Storm
+  +5.8% a hit and +2.3% in rate.
+- **`bench verify` names a bouncing tornado's passes.** The client logs a
+  hit row for Steel Storm's first hit and none for the passes after. On
+  Emsai's window those 39 numbers had no line, or were filed under Raging
+  Smash, Glacial Sash and Battle Shout. The capture reader now names a
+  number with no row after the throw (`by: bounce`). It does so only for a
+  type the throw can deal, while a ground holds the throw, and in a capture
+  that logs the throw's own row. A number whose own hit row comes up to
+  20 ms after it keeps its cast.
 - **The bytecode of build 26954612 (HLB v7) is read**: the 20-byte block
   after the version, a name for each parameter of an enum constructor, and
   the index that opens each function's debug info. `bench update` runs on
@@ -327,6 +362,17 @@ and judged by `bench update`.
   fight the Glacial Sash presses the replay refused went from 6 to 3.
 - `bench verify --replay` names the skill behind each press it refused as
   not ready or left outside the model's rotation.
+- **An arsenal weapon's skills read their own weapon's power.** A skill's
+  WeaponPower takes its attributes from the aptitudes of the weapon that
+  grants it, and so does a status that skill lays
+  (`$HSkill.getStepEffectVal` hands the scaling the skill's own item). The
+  bench read the main hand's aptitudes for every skill. Behind Chasm-Carver
+  (Strength, Intellect), the Katana's skills (Strength, Dexterity) read
+  Intellect where the game reads Dexterity. Electrified Ground's
+  2 x WeaponPower priced at 407.6 where it logs 369, and every Katana hit
+  read 5 to 10% high. Electrified Ground's 33% per-hit excess on Emsai's
+  window is now +2.4% on its ordinary hits. The rest is the die (none of
+  its six hits crit) and where the replay's Havoc Reaper fell.
 - **Discipline's PhysicalMastery is half the MagicMastery.** The affix
   authors a value of 1 that the talent's script fills each regeneration tick
   from the owner's finished MagicMastery; the bench read the raw 1. The
@@ -441,6 +487,32 @@ and judged by `bench update`.
 
 ### Known issues
 
+- **How often a bouncing tornado passes its target is assumed.** The fight
+  takes one pass for each chord: a diameter through the target, the
+  caster at the ground's centre facing it. That is 0.75 passes a second,
+  and half a pass after the ground ends. It is the most a tornado can pass
+  a target that stands still, and where you and the target stand decides
+  how much of it lands. The share measured on Emsai's sittings that log
+  hit rows: 0.85 in the verify window (39 passes of 45.8), 0.75 and 0.88
+  at two other dummies, 0.08 at a third.
+- **Assumed on the Katana, not measured.** That you stand on Electrified
+  Ground for all of its 10 s: Emsai did on each of her six. That the
+  passive's onTryApplyKnockUp lays a stack for each hit that lifts: who
+  raises the hook is server-only, and no capture holds the passive. That
+  Tense Slash lays one on the ground. With the Katana in the main hand,
+  that knock-up reading puts most of the passive's bolts at the cap.
+- **Electrified Ground comes back late in Emsai's replay**: 0.2 to 0.6 s
+  after she pressed it, twice in the window. Combat Focus hands back 1 s
+  for every 30 Rage spent, three times between each pair of presses in the
+  rows. The replay spends less Rage there, and refuses Raging Smash as not
+  ready. Fewer grounds mean fewer stacks and passes, and Energy
+  Accumulation and Steel Storm read low in rate over the whole window.
+- **A pass that lands beside another skill's number can swap names with
+  it.** A pass and another skill's hit can land within about 60 ms of each
+  other, with one hit row between them. The row then goes to whichever
+  number comes first. The counts stay right. On Emsai's window this
+  happened twice: a Raging Smash 322 was filed as a pass and the pass's
+  944 under Raging Smash, and the same at Electrified Ground's sixth press.
 - **A modkit dump always makes a fight incomplete**: it carries no
   sockets, talents, skill picks, runes or weapon-skill ranks.
 - **A Wink log never names its character's level**, so the level is never
