@@ -218,9 +218,10 @@ and judged by `bench update`.
     and Tense Slash on the ground lay one each.
 
   On Emsai's 2026-11-28 window (snapshot 18) the model reads 908.3 a
-  second against 972.7, where it read 774.5. 99.6% of the damage now has a
+  second against 972.7, where it read 769.7. 99.6% of the damage now has a
   model line, against 84.5%. Over the window's first 50 s, the two grounds
-  the replay presses as Emsai did, it reads 977.8 against 985.7. There
+  the replay presses as Emsai did, it reads 977.8 against 985.7, where it
+  read 854.0 (87.8% of the damage with a line, now 99.8%). There
   Energy Accumulation reads +5.9% a hit and +3.3% in rate, and Steel Storm
   +5.8% a hit and +2.3% in rate.
 - **`bench verify` names a bouncing tornado's passes.** The client logs a
