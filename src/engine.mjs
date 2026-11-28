@@ -2621,6 +2621,23 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         }
       }
     }
+    // LAST, A PAYLOAD NOTHING ABOVE PRICES OR NAMES (plan.silentPayloadsOf):
+    // a row the build hands out - a status a step or a script puts up, a row
+    // a script starts - that carries damage, a heal or a shield and has
+    // neither a line nor a gap. Named by the way it is reached. Known to a
+    // line by its id (or `<id>#<step>`, a scripted step's line) and to a gap
+    // by its id or by naming it in its sentence.
+    {
+      const baseOf = (x) => String(x ?? '').split('#')[0];
+      const priced = new Set(tp.lines.map((l) => baseOf(l.id)));
+      const gaps = [...tp.unmodelled, ...extraGaps];
+      const known = new Set(gaps.map((u) => baseOf(u.id)));
+      const said = (id) => priced.has(id) || known.has(id)
+        || gaps.some((u) => new RegExp(`(?<![\\w.])${id}(?!\\w)`).test(String(u.why ?? '')));
+      extraGaps.push(...plan.silentPayloadsOf(runable, {
+        rank, runes: new Set(rot.runes ?? []), talents: new Set(Object.keys(loadout.talents ?? {})), said,
+      }));
+    }
     if (extraGaps.length) tp.unmodelled = [...tp.unmodelled, ...extraGaps];
     // The crowd-control share (what a price outside the fight's states takes)
     // was priced off an interval, and on a first pass that interval is a

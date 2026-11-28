@@ -292,6 +292,43 @@ and judged by `bench update`.
   weapons' +1 to +3) back out before comparing: the game's bake does not
   return them. On build 26954612's bake log it now reads 3,176 lines exact
   of 3,176.
+- **Avalanche waits for its Ice Block stacks.** Its cast plays its area
+  only at 4 stacks of Ice Block, and from rank 3 its eruption only at 6.
+  Only blocking lays Ice Block. The script asks for the count through a
+  function of its own, and the reader of a step a script plays did not
+  follow it, so it played both steps on every cast. That reader now reads
+  such a test with the function put back, as every other guard reader
+  does, and refuses both steps, naming the count. At level 35 against a
+  boss, a Warrior's Avalanche went from 4,927 to 2,403 at rank 1, and from
+  6,417 (with 1,640 healed) to 3,130 at rank 3. A Priest's went from 4,833
+  to 2,357 and from 6,338 to 3,092. No other weapon's line moved, and no
+  talent's.
+- **Mark of Ice and Touch of the Storm's stack are priced.** Glacial
+  Fissure lays Mark of Ice, and the next finisher's hit consumes it for 1 x
+  WeaponPower: one consume for each Glacial Fissure, 1,482 for a rank-1
+  Warrior. Touch of the Storm's blades lay a stack each, and when they fill
+  9 stacks (6 from rank 2) the stack deals 3 x WeaponPower: 5,182 for a
+  rank-1 Rogue and 8,061 at rank 2. Neither had a line or a sentence
+  before. The armour buff Mark of Ice also hands you from rank 3 is named on
+  its line, not priced.
+- **Nothing the build hands out goes unsaid.** Some rows carry damage, a
+  heal or a shield, are reached from what the build holds, and had no line
+  and no entry. That is a status a step or a script puts up, or a row a
+  script starts. Each is now in the unscored list, with how it is reached
+  in the script's own words: each hand-off, its hook and the tests in front
+  of it. A shield is said as worth nothing against a foe that never
+  attacks. The weapon survey of build 26954612 found eight such rows on six
+  weapons:
+  - Avalanche's shield;
+  - Chaotic Flames;
+  - the Chronicles of the First Bagon's mortars, burn, heal and shield;
+  - Radiance's shield;
+  - Heat Emission's shield.
+
+  The same walk names a class skill's or a prayer's shield the same way. A
+  step behind a rune or a rank the build lacks is not named. The area a
+  Flamie casts is said to be worth nothing: its Burst sits on a step no
+  script plays.
 - **`bench verify` names a hit only after a skill that can deal its damage
   type.** A status's tick has no hit row of its own, so the oldest unused hit
   row before it took it: a Warrior's Raw bleed was filed under Rage Strike
