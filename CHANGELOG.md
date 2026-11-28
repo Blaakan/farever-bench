@@ -250,6 +250,30 @@ and judged by `bench update`.
   keeps a bank of blades: one for each movement press and Finisher, the
   newest five thrown by the chain's finisher. Every node of the tree is
   priced on those blades, or named where it depends on where you stand.
+- **Stalagmite Ripper's Snow Dance is three presses** (build 26954612).
+  While the status a press lays stands, the key presses the next link: Snow
+  Dance's dash, then its spin, then its jump and smash. Each link is its own
+  row with its own hits, open for the 3 s the status before it lasts. The
+  links leave Snow Dance's cooldown alone, and from rank 3 the smash's hit
+  gives it 6 s back. The fight now presses all three, and `bench verify`'s
+  replay takes the recorded presses of the links. The bench had priced the
+  dash alone. On Emsay's 2026-11-28 session the two other links logged 85
+  hits with no line of the model's; they are now priced at 862.3 and 1347.7
+  a plain and a critical smash, where the rows log 867 and 1355, and 492.5
+  and 769.7 a spin, where they log 496 and 775.
+- **Spinning Crescent's Snowballs are priced** (build 26954612). A throw
+  that hits lands again 1.5 s later a few units off. If you walk into it,
+  it sets Snowballs to 3 stacks, and each weapon-skill use after it spends
+  one and throws 20 snowballs around you (12 at rank 1). The fight keeps the
+  stacks and throws the volleys, the links of Snow Dance among the uses. On
+  Emsay's session the snowballs were 799 hits, a fifth of the damage, with
+  no line of the model's. A plain one is priced at 86.1 and a critical one
+  at 134.6, where the rows log 87 and 136.
+- `--catches <f>` and `--volley-lands <f>`: the share of a thrown weapon's
+  landings you walk into, and of a volley thrown around you that reaches
+  the target. Neither is in the game data. The defaults are Emsay's
+  2026-11-28 session: 22 catches of 28 throws (0.786), and 822 of 1,200
+  snowballs (0.685).
 - **An affix row from bench-probe v14 is read.** Build 26954612 names no
   enum constructor, so v13 wrote `?` for every affix row's target and
   source, and `bench verify` had no sheet to check. v14 writes the
@@ -349,6 +373,22 @@ and judged by `bench update`.
   74 to 81% of the model's clock against 87 to 92% of the hits, with about
   as many applications. Every line it rides reads below the rows by that
   mix.
+- **Snow Dance and its links land about a fifth less often in a replay
+  than in the game.** On Emsay's 2026-11-28 window the replay refuses 13 of
+  45 Snow Dance presses as not ready, and with each the two links it would
+  have opened. Mystic Empowerment, whose Cooldown Reduction shortens Snow
+  Dance, stands 20% of the model's fight against 29% of the window's hits,
+  and the Chaincast arm that resets Snow Dance falls on another press. The
+  snowballs follow Spinning Crescent's throws, 21 of the window's 28 in the
+  replay.
+- **Ice-infused Blades is not priced.** Stalagmite Ripper's passive, held
+  when the weapon is in the hand or the passive is one of the arsenal's two
+  skills, puts up a stack for each weapon-skill use, and the next attack
+  spends it for an extra hit. Circle of Cold resets Spinning Crescent and
+  crits on that stack. The fight plays none of it: the stack is spent a
+  frame after the hit, which the swing-rider reader does not follow. Emsay's
+  2026-11-28 window holds the Ripper in the arsenal with its two weapon
+  skills, so none of it is in that window.
 
 ## [0.6.0] - 2026-10-20
 

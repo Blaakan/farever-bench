@@ -5157,6 +5157,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // false of the skill.
       for (const id of subSkillsFor(chosen, all)) {
         const parent = parentOf(id, all);
+        // (A link of a chain its parent hands its key down is a press of its
+        // own, not a follow-up of every parent press: `subRecastChainOf`,
+        // pressed below.)
+        if (parent && subRecastChainOf(parent, rank, runes).links.some((l) => l.skill === id)) continue;
         pushTriggered(id, p.key, { followUp: true, parent });
       }
       for (const id of orphanSubSkills(all, chosen)) {
@@ -7617,6 +7621,70 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // across builds and a mutated cached prof would leak between classes.
     const constNum = (id, dflt) => cdb.byId('constant').get(id)?.v?.float
       ?? cdb.byId('constant').get(id)?.v?.int ?? dflt;
+    // --- a key handed down a chain of sub-skills ------------------------------
+    // See `subRecastChainOf`. Each link is a PRESS of its own row - its own
+    // steps, hits, line and time - that only the press before it opens, for
+    // the life of the status that press lays, and that leaves the parent's
+    // cooldown where the parent's own press started it (`recast.sub`, sim.mjs).
+    // Here before the Mage's price of a weapon skill is attached below: a
+    // link is a weapon sub-skill's use and pays a sub-skill's Spark (the 5 a
+    // recast paid on the rows `subCost` cites).
+    for (const a of [...active]) {
+      if (a.recast || a.prof.type !== 'WeaponSkill') continue;
+      const chain = subRecastChainOf(a.prof.id, rank, runes);
+      if (chain.unread) {
+        unmodelled.push({
+          id: a.prof.id, name: a.prof.name, source: a.source ?? null, kind: 'recast not priced',
+          why: `${a.prof.name} hands its key to a sub-skill while a status stands, and ${chain.unread} - so that press and what it deals are not in the number`,
+        });
+        continue;
+      }
+      for (const link of chain.links) {
+        // (One a follow-up already plays, or a row the fight holds already,
+        // is not pressed twice.)
+        if (seen.has(link.skill) || triggered.some((t) => t.prof.id === link.skill)) break;
+        const prof = profileOf(link.skill);
+        if (!prof || !carriesPayload(prof)) {
+          unmodelled.push({
+            id: link.skill, name: prof?.name ?? link.skill, source: a.source ?? null, kind: 'recast not priced',
+            why: `${a.prof.name} hands its key to ${prof?.name ?? link.skill} while ${link.status} stands, and that press carries nothing this reader prices - it and the links after it are not pressed`,
+          });
+          break;
+        }
+        seen.add(link.skill);
+        const st = statusesOf(link.skill, { runes, rank, talents, talentRanks });
+        noteDots(link.skill, st, { source: a.source });
+        const openerName = active.find((x) => x.prof.id === link.opener)?.prof.name ?? link.opener;
+        active.push({
+          source: a.source ?? null,
+          prof: { ...prof, isFiller: false, isCombo: false },
+          applies: { self: st.self, target: st.onTarget },
+          recast: {
+            of: link.opener, window: link.window, sub: true, parent: a.prof.id, status: link.status,
+            why: `pressed after ${openerName}, inside the ${link.window}s its press lays ${link.status} for; `
+              + `${a.prof.name}'s cooldown runs from its own press`,
+          },
+        });
+      }
+    }
+    // --- a status caught off a throw, spent a volley at a time -----------------
+    // See `catchVolleyOf`. The press is the throw; the fight keeps the
+    // stacks a catch sets and spends one on each weapon-skill use after it,
+    // pricing the volley at the use (sim.mjs `cvState`).
+    const catchVolleys = [];
+    for (const a of active) {
+      if (a.recast || (a.prof.type !== 'WeaponSkill' && a.prof.type !== 'WeaponSubSkill')) continue;
+      const cv = catchVolleyOf(a.prof.id, rank, runes);
+      if (!cv) continue;
+      if (cv.unread) {
+        unmodelled.push({
+          id: cv.status, name: skills.get(cv.status)?.texts?.name ?? cv.status, source: a.source ?? null, kind: 'no rate',
+          why: `${a.prof.name} puts it on you when you catch it, and ${cv.unread} - what it throws is not in the number`,
+        });
+        continue;
+      }
+      catchVolleys.push({ ...cv, source: a.source ?? null, fromName: a.prof.name });
+    }
     // A GainAtb a CAST carries is income the fight produces - Mage_RayOfSpark
     // returns 18% of MaxSpark per cast - so the pool it fills is trackable
     // the moment the skill is in the rotation, and a cost in it can gate.
@@ -8702,6 +8770,33 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         }
       }
     }
+    // ...AND WHAT A WHOLE CHAIN OF SUB-SKILLS HANDS ITS ROOT (`chainRefundOf`:
+    // Snow Dance's rank 3, "If all recasts hit a target, reduces the cooldown
+    // by ::time::"). Every link the fight presses was opened by the one
+    // before, and every one hits what it is pressed at, so the count the
+    // script keeps reaches its number at the last link's first hit: one
+    // refund a chain, fired by the last link's press ('host').
+    for (const root of active) {
+      if (root.recast || !activeIds.has(root.prof.id)) continue;
+      const links = active.filter((x) => x.recast?.sub && x.recast.parent === root.prof.id);
+      if (!links.length) continue;
+      const rf = chainRefundOf(root.prof.id, links.map((x) => x.prof.id), rank, runes);
+      if (!rf) continue;
+      if (rf.unread) {
+        sayClause({
+          id: root.prof.id, name: root.prof.name, source: root.source ?? null, kind: 'rider not read',
+          why: `${root.prof.name} is scored, but one clause of its script is not: ${rf.unread} - what it gives back of its own cooldown is not in the number`,
+        });
+        continue;
+      }
+      const last = links[links.length - 1];
+      cdMutations.push({
+        host: last.prof.id, target: root.prof.id, on: 'host', per: 'cast', supply: null, mark: null,
+        chance: 1, critGated: false, kind: 'reduce', seconds: rf.seconds, alt: null, via: null, instant: null,
+        why: `${root.prof.name} gives back ${rf.seconds}s of its own cooldown when ${last.prof.name}, the last of its ${rf.count} presses, `
+          + 'lands its first hit (its script counts the first hit of each since the first press)',
+      });
+    }
     // A row whose mechanism the fight plays is not "everything it does lives
     // in its hscript body" - Deadeye Focus would sit under that sentence with
     // its reset priced. Only that sentence is withdrawn: a row filed for a
@@ -9325,6 +9420,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         || (!accounted.has(u.id) && !accountedLate.has(u.id) && !pendingBankSteps.has(u.id))),
       selection: sel, runes: [...runes], rank, chain, cdMutations, sparkGauge,
       recastUses, selfProcs, sparkSurge: sparkSurgeOf(loadout),
+      catchVolleys,
       cooldownWindows,
       resources: { gains, tracked: [...tracked], capOverride: poolCapOverride },
       summons,
@@ -15116,6 +15212,277 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return out;
   }
 
+  /**
+   * A KEY HANDED DOWN A CHAIN OF SUB-SKILLS, ONE PRESS A LINK. Snow Dance
+   * (Stalagmite Ripper, build 26954612) is the shape:
+   *
+   *   Crescent_Dance_Skill1       getOverrideSkill: if (hasStatus(owner,
+   *                               Recast1_Proc)) return Hit2; if (hasStatus(
+   *                               owner, Recast2_Proc)) return Hit3;
+   *                               onProc: addStatus(owner, Recast1_Proc)
+   *   ..._Recast_1 (type 8)       onProc: removeStatus(owner, Recast1_Proc);
+   *                               addStatus(owner, Recast2_Proc)
+   *   ..._Recast_2 (type 8)       onProc: removeStatus(owner, Recast2_Proc)
+   *
+   * so while a status stands the key presses the sub-skill the parent hands
+   * it to, and each press lays the status that opens the next: three presses,
+   * each its own row with its own steps and hits, the second open for the
+   * life of the status the first lays (3 s, the status row's duration) and
+   * the third for the life of the one the second lays. A sub-skill has no
+   * cooldown of its own, and its press leaves its parent's alone: the
+   * parent's runs from the parent's own press.
+   * MEASURED 2026-11-28 (Emsay, probe v14, a training dummy): 45 presses of
+   * Snow Dance, 44 of its second link and 45 of its third, each link in its
+   * own `press` row; every Recast1_Proc went up at a Snow Dance's hit
+   * (0.1 s after the press) and came off at the second link's, the moment
+   * Recast2_Proc went up, and Recast2_Proc came off at the third link's hit,
+   * 44 times each. The fight used to price Snow Dance's dash alone and file
+   * the other two links' 85 hits as damage it had no line for.
+   *
+   * READ, each piece by what it says: the hand-over a bare `hasStatus` on
+   * the owner (any of its names, `selfCall`) behind which getOverrideSkill
+   * returns a sub-skill the row lists in `props.subskills`, by its id or the
+   * script's own name for it; the opener the ONE row of the chain - the
+   * parent or a link before - whose onProc lays that status on its owner in
+   * a plain statement (`addStatus(owner, S)`, no count, under no `if`, loop
+   * or closure: onProc is raised once a use, tryConsumeCharge's op 124); and
+   * the link's own onProc taking the status off again, so it is pressed once
+   * a window. A parent that hands its key over in any other test is not this
+   * shape and returns nothing (Expulse asks for its orbs as well, Void Fangs
+   * lays its counter in a loop and spends it with consumeStatus - both read
+   * elsewhere); one that does and is written in a way this does not follow
+   * returns `{ links: [], unread }`.
+   *
+   * Returns `{ links: [{ skill, opener, status, window }], unread }`, links
+   * in the order the hand-over asks them.
+   */
+  function subRecastChainOf(parentId, rank = 1, runes = null) {
+    const row = skills.get(parentId);
+    const body = liveScript(row?.script ?? '');
+    const over = hookBody(body, 'getOverrideSkill');
+    const none = { links: [], unread: null };
+    if (!over) return none;
+    const subs = new Set((row?.props?.subskills ?? []).map((x) => x.skill ?? x.ref)
+      .filter((id) => id && typeOf(id) === 'WeaponSubSkill'));
+    if (!subs.size) return none;
+    // The id a name in a script stands for: `Skill.<id>`, or the script's own
+    // `var X = Skill.<id>;`.
+    const idOf = (text, name) => {
+      const n = String(name).replace(/^Skill\./, '');
+      SKILL_ALIAS.lastIndex = 0;
+      for (let am; (am = SKILL_ALIAS.exec(text));) if (am[1] === n) return am[2];
+      return n;
+    };
+    const namesOf = (text, id) => {
+      const names = [`Skill\\.${id}`, id];
+      SKILL_ALIAS.lastIndex = 0;
+      for (let am; (am = SKILL_ALIAS.exec(text));) if (am[2] === id) names.push(am[1]);
+      return `(?:${names.join('|')})`;
+    };
+    const HAND = new RegExp(String.raw`\bif\s*\(\s*${selfCall('hasStatus')}([\w.]+)\s*\)\s*\)\s*\{?\s*return\s+([\w.]+)\s*;`, 'g');
+    const asked = [...over.matchAll(HAND)].map((m) => ({ status: idOf(body, m[1]), skill: idOf(body, m[2]) }))
+      .filter((h) => subs.has(h.skill));
+    if (!asked.length) return none;
+    // A plain statement of a hook: its enclosing block within the hook holds
+    // no test, loop or closure around it.
+    const plain = (hook, at) => !/\b(?:if|else|for|while|do|switch)\b|->|\bfunction\b/.test(enclosingBlock(hook.slice(0, at)));
+    const scriptOf = (id) => liveScript(skills.get(id)?.script ?? '');
+    const onProcOf = (id) => hookBody(scriptOf(id), 'onProc');
+    const links = [];
+    const reached = new Set([parentId]);
+    for (const h of asked) {
+      const unread = (why) => ({ links: [], unread: `${skillNameOf(skills, h.skill) ?? h.skill}: ${why}` });
+      if (!skills.get(h.status)?.props?.status) return unread(`the hand-over asks for ${h.status}, which is not a status row`);
+      // Who lays it: the one row of the chain whose onProc lays it, plainly.
+      const openers = [parentId, ...subs].filter((id) => {
+        const hook = onProcOf(id);
+        const LAY = new RegExp(String.raw`${selfCall('addStatus')}${namesOf(scriptOf(id), h.status)}\s*\)`, 'g');
+        return [...hook.matchAll(LAY)].some((m) => plain(hook, m.index) && !rankVeto(enclosingBlock(hook.slice(0, m.index)), rank));
+      });
+      if (openers.length !== 1) {
+        return unread(openers.length ? `${openers.length} rows of the chain lay ${h.status} in their onProc, and this reader takes one`
+          : `no row of the chain lays ${h.status} in a plain statement of its onProc - the window is laid in a shape this reader does not follow`);
+      }
+      const [opener] = openers;
+      if (!reached.has(opener)) return unread(`${opener} lays ${h.status} and is not pressed before it in the chain`);
+      // ...and the link takes it off when pressed: one press a window.
+      const own = onProcOf(h.skill);
+      const TAKE = new RegExp(String.raw`${selfCall('removeStatus')}${namesOf(scriptOf(h.skill), h.status)}\s*\)`);
+      const tk = TAKE.exec(own);
+      if (!tk || !plain(own, tk.index)) return unread(`its onProc does not take ${h.status} off in a plain statement, so how often a window lets it be pressed is not read`);
+      const window = combat.profile(h.status, rank, runes)?.duration;
+      if (!(typeof window === 'number' && window > 0)) return unread(`${h.status} has no life of its own, so the window it opens is not read`);
+      links.push({ skill: h.skill, opener, status: h.status, window });
+      reached.add(h.skill);
+    }
+    return { links, unread: null };
+  }
+
+  /**
+   * WHAT A WHOLE CHAIN HANDS ITS ROOT: a count of the script's own that the
+   * root's use zeroes and the first hit of each row of the chain climbs, and
+   * a reduction of the root's cooldown when it reaches the number of rows.
+   * Snow Dance's rank 3, on build 26954612:
+   *
+   *   var comboSequence = 0;
+   *   function onUseSkill(ctx) { if (ctx.skillId == Hit1) { comboSequence = 0; } }
+   *   function onInflictHit(hit) {
+   *     if (rank >= 3 && hit.isFirstHit) {
+   *       if (hit.skillId == Hit1 || hit.skillId == Hit2 || hit.skillId == Hit3) {
+   *         comboSequence++;
+   *         if (comboSequence == 3) { reduceCooldown(Hit1, vars.time); } } } }
+   *
+   * READ: the reduction of the root (by its id or the script's name for it)
+   * by a var; the test it sits behind, `<count> == N`; the `<count>++` before
+   * it; the rows whose hits climb it, exactly the root and `linkIds`, N of
+   * them; the first-hit test and the rank around it, and nothing else; and
+   * the root's own use zeroing the count (`ctx.skillId == <root>`). Returns
+   * `{ seconds, count }`, null where the script holds no such reduction or
+   * the rank does not reach it, and `{ unread }` naming the piece not read.
+   */
+  function chainRefundOf(rootId, linkIds, rank = 1, runes = null) {
+    const body = liveScript(skills.get(rootId)?.script ?? '');
+    const onHit = hookBody(body, 'onInflictHit');
+    if (!onHit) return null;
+    const idOf = (name) => {
+      const n = String(name).replace(/^Skill\./, '');
+      SKILL_ALIAS.lastIndex = 0;
+      for (let am; (am = SKILL_ALIAS.exec(body));) if (am[1] === n) return am[2];
+      return n;
+    };
+    const rows = new Set([rootId, ...linkIds]);
+    for (const m of onHit.matchAll(/\breduceCooldown\s*\(\s*([\w.]+)\s*,\s*vars\.(\w+)\s*\)\s*;/g)) {
+      if (idOf(m[1]) !== rootId) continue;
+      const scope = enclosingBlock(onHit.slice(0, m.index));
+      if (rankVeto(scope, rank)) return null;
+      const unread = (why) => ({ unread: `its onInflictHit reduces its cooldown by vars.${m[2]} ${why}` });
+      const conds = ifConds(scope).map((c) => c.cond.replace(/\s+/g, ' ').trim());
+      const countTest = conds.map((c) => /^(\w+) == (\d+)$/.exec(c)).find(Boolean);
+      if (!countTest) return unread('behind a test this reader does not take as a count');
+      const [, counter, n] = countTest;
+      const N = Number(n);
+      if (!new RegExp(String.raw`\b${counter}\s*(?:\+\+|\+=\s*1\b)`).test(scope)) return unread(`behind ${counter} == ${N}, which nothing before it climbs one at a time`);
+      const climbers = conds.map((c) => splitTop(c, '||').map((t) => /^\s*\w+\.skillId\s*==\s*([\w.]+)\s*$/.exec(t)))
+        .find((ts) => ts.length > 1 && ts.every(Boolean));
+      const ids = climbers ? new Set(climbers.map((x) => idOf(x[1]))) : null;
+      if (!ids || ids.size !== rows.size || ![...rows].every((id) => ids.has(id)) || ids.size !== N) {
+        return unread(`once ${counter} reaches ${N}, and the hits that climb it are not the ${rows.size} rows of the chain the fight presses`);
+      }
+      // Nothing else gates it: the first-hit test and the rank, and the
+      // count's own two.
+      const rest = conds.filter((c) => c !== countTest[0] && !(climbers && splitTop(c, '||').length === climbers.length && /skillId/.test(c)))
+        .flatMap((c) => splitTop(c, '&&').map((t) => t.trim()))
+        .filter((t) => !/^\w+\.isFirstHit$/.test(t) && !rankTermOf(t));
+      if (rest.length) return unread(`behind ${rest.map((t) => `\`${t}\``).join(' and ')}, which this reader does not answer`);
+      if (!conds.some((c) => splitTop(c, '&&').some((t) => /^\s*\w+\.isFirstHit\s*$/.test(t)))) return unread('on every hit, not on a first hit, so how many hits climb it is not read');
+      const use = hookBody(body, 'onUseSkill');
+      const zero = new RegExp(String.raw`\bif\s*\(\s*\w+\.skillId\s*==\s*([\w.]+)\s*\)\s*\{?\s*${counter}\s*=\s*0\s*;`).exec(use);
+      if (!zero || idOf(zero[1]) !== rootId) return unread(`once ${counter} reaches ${N}, and what sets it back is not the root's own use`);
+      const seconds = varsOf(rootId, rank, runes)[m[2]];
+      if (!(typeof seconds === 'number' && seconds > 0)) return unread(`and vars.${m[2]} is not a number of seconds`);
+      return { seconds, count: N };
+    }
+    return null;
+  }
+
+  /**
+   * A STATUS CAUGHT OFF A THROW, AND THE VOLLEYS ITS STACKS BUY. Spinning
+   * Crescent (Stalagmite Ripper, build 26954612) lays it and Snowballs is it:
+   *
+   *   Crescent_Dance_Skill2       onProjectileEnd(proj, wasHit): a hit plays
+   *                               Steps.Catch, an area landing 1.5 s later
+   *                               (travelTime) 3-5 m from the impact, toward
+   *                               its owner, whose filter admits its owner
+   *                               onHit(hit): if (hit.stepId == Steps.Catch)
+   *                               setStatus(owner, Skill2_Buff, vars.var1)
+   *   Crescent_Dance_Skill2_Buff  onSkillProc(ctx): if (ctx.isWeaponSkill) {
+   *                               consumeStatus(owner, skill.kind, 1);
+   *                               playStep(Steps.Projectiles); }
+   *                               Projectiles: generation.count "var1"
+   *                               (12, 20 from rank 2), 0.35 x WeaponPower
+   *
+   * so a throw the hero CATCHES - walks into where it lands - sets the
+   * status to vars.var1 stacks (setStatus: to the count, not by it), and
+   * each weapon-skill use after it (type 7 or 8, the sub-skills too:
+   * BaseSkill.isWeaponSkill@12085) spends one and throws the step's volley
+   * around the hero. MEASURED 2026-11-28 (Emsay, probe v14, a training
+   * dummy): 22 catches of 28 throws (27 of them hit), each 1.51 s after the
+   * throw's hit (n 22), the status set to 3 each time; 60 volleys, each
+   * one stack spent at the use's proc (Frozen Orb, Ice Lance, Snow Dance and
+   * both of its links), 20 projectiles a volley at rank 3 and 822 of the
+   * 1,200 landing on the dummy (3 to 20 a volley).
+   *
+   * READ: the catch - a step of the press's own row its script plays and
+   * whose hit lands on its caster (`profile().casterHits`), the status set
+   * or added on the owner (any of its names) in a plain statement behind
+   * `<hit>.stepId == Steps.<it>` in onHit, its count a var or a literal; the
+   * volley - the status's onSkillProc, whole, `if (<ctx>.isWeaponSkill)`
+   * around one spend of one of its own stacks and one playStep of its own
+   * step, in either order, that step carrying Damage and a projectile
+   * generation count (a number, or the row's var by name). NOT READ, and
+   * the fight's inputs: whether the hero walks into the catch (`catchShare`)
+   * and how many of a volley thrown all around the hero reach one target
+   * (`volleyLands`) - the player's feet and where they stand, in no row.
+   *
+   * Returns `{ from, status, laid, setsTo, cap, catchStep, catchAt, step,
+   * count, prof, name }`, null where the row is not this shape, or `{ from,
+   * status, unread }` where it lays such a status and a piece is not read.
+   */
+  function catchVolleyOf(skillId, rank = 1, runes = null) {
+    const row = skills.get(skillId);
+    const body = liveScript(row?.script ?? '');
+    const onHit = hookBody(body, 'onHit');
+    if (!onHit) return null;
+    const prof = combat.profile(skillId, rank, runes);
+    const caught = new Set((prof?.casterHits ?? []).filter((c) => c.stepId && c.by === 'script').map((c) => c.stepId));
+    if (!caught.size) return null;
+    const LAY = new RegExp(String.raw`${selfCall('(?:setStatus|addStatus)')}(?:Skill\.)?(\w+)\s*(?:,\s*([^()]*?)\s*)?\)\s*;`, 'g');
+    for (const m of onHit.matchAll(LAY)) {
+      const status = m[1];
+      const srow = skills.get(status);
+      if (!srow?.props?.status) continue;
+      const scope = enclosingBlock(onHit.slice(0, m.index));
+      const conds = ifConds(scope).map((c) => c.cond.replace(/\s+/g, ' ').trim());
+      const stepTest = conds.length === 1 ? /^\w+\.stepId == Steps\.(\w+)$/.exec(conds[0]) : null;
+      if (!stepTest || !caught.has(stepTest[1]) || /\b(?:for|while)\b|->/.test(scope)) continue;
+      const catchStep = stepTest[1];
+      const unread = (why) => ({ from: skillId, status, unread: why });
+      // The volley the status's own script throws.
+      const sb = liveScript(srow.script ?? '').replace(/\s+/g, '');
+      const SPEND = String.raw`consumeStatus\((?:${SELF_ALT}),(?:skill\.kind|Skill\.${status}),1\);`;
+      const PLAY = String.raw`playStep\(Steps\.(\w+)\);`;
+      const vm = new RegExp(String.raw`^functiononSkillProc\((\w+)\)\{if\(\1\.isWeaponSkill\)\{(?:${SPEND}${PLAY}|${PLAY}${SPEND})\}\}$`).exec(sb);
+      if (!vm) return unread(`${srow.texts?.name ?? status}'s script is not one spend of its own stack and one step thrown on each weapon-skill use, in a shape this reader follows`);
+      const step = vm[2] ?? vm[3];
+      const srank = combat.profile(status, rank, runes);
+      const effects = ((srank?.scripted ?? []).find((x) => x.stepId === step)?.effects ?? []).filter((e) => e.kind === 'Damage');
+      if (!effects.length) return unread(`the step its stacks throw (${step}) carries no damage this reader prices`);
+      const gen = (srow.steps ?? []).find((x) => x.id === step)?.props?.projectile?.generation;
+      const count = typeof gen?.count === 'number' ? gen.count
+        : typeof gen?.count === 'string' ? (srank?.vars ?? {})[gen.count] : null;
+      if (!(typeof count === 'number' && count > 0)) return unread(`how many projectiles its step throws (${JSON.stringify(gen?.count ?? null)}) is not read`);
+      // How many stacks a catch lays: the count written, or one.
+      const arg = m[2] == null ? null : m[2].trim();
+      const laidRaw = arg == null ? 1 : /^vars\.(\w+)$/.test(arg) ? varsOf(skillId, rank, runes)[/^vars\.(\w+)$/.exec(arg)[1]]
+        : /^\d+$/.test(arg) ? Number(arg) : null;
+      if (!(typeof laidRaw === 'number' && laidRaw > 0)) return unread(`the stacks a catch lays (${arg}) are not read`);
+      const cap = maxStacksOf(status, rank);
+      // When it lands: the throw's hit, then the catch's own travel.
+      const cst = (row.steps ?? []).find((x) => x.id === catchStep);
+      const travel = Number(cst?.props?.area?.travelTime ?? 0) || 0;
+      const catchAt = (prof.hitTimes?.[0]?.at ?? prof.execOffset ?? 0) + travel;
+      return {
+        from: skillId, status, catchStep, catchAt, step, count, name: srow.texts?.name ?? status,
+        setsTo: /setStatus/.test(m[0]), laid: Number.isFinite(cap) && cap > 0 ? Math.min(laidRaw, cap) : laidRaw, cap,
+        prof: {
+          ...srank, id: `${status}#${step}`, effects,
+          occupancy: 0, cooldown: 0, charges: 1, costs: [], isFiller: false, isCombo: false, scripted: [],
+        },
+      };
+    }
+    return null;
+  }
+
   // HOW MANY TIMES THE LOOPS AROUND A POSITION RUN, each off its own bound:
   // `for (i in 0...B)`, B a count the row states in the spellings its scripts
   // use - `vars.X`, `round(vars.X)`, `Math.round(vars.X)`, a literal - or a
@@ -16675,7 +17042,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
 
   return {
     pools, defaultSelection, pruneSelection, resolve, selfBuffs, selfBuffsOf, statusesOf, crowdControlOf,
-    ownCrowdControlOf, crowdControlIfOf, refusalOf, wieldOf, recastOf, recastUsesOf, runeStatusesOf, conduitRefundOf, sparkRefundOf, allWeaponSkillCdOf, selfCritProcsOf, sparkSurgeOf,
+    ownCrowdControlOf, crowdControlIfOf, refusalOf, wieldOf, recastOf, recastUsesOf, subRecastChainOf, chainRefundOf, catchVolleyOf, runeStatusesOf, conduitRefundOf, sparkRefundOf, allWeaponSkillCdOf, selfCritProcsOf, sparkSurgeOf,
     sparkSurgeRefusal,
     weaponSlotsAt, arsenalSlotsAt, typeOf, isBaseAttack, baseChain, resourceGainsOf, talentModifiers, maxStacksOf,
     doseGateOf, hitHooksOf, scriptedRiders, stepIsDead, cooldownGiftsOf, pressCooldownsOf, pressCooldownMissesOf, conduitCooldownOf,

@@ -4734,6 +4734,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
       chainResets: opts.assume?.chainResets ?? true,
       // The share of a passive's drops the hero walks into (--pickups).
       pickupShare: Math.max(0, Math.min(1, opts.assume?.pickupShare ?? 1)),
+      // ...of the throws whose landing the hero walks into, for a status laid
+      // on the catch (--catches), and of a volley thrown around the hero that
+      // reaches the one target (--volley-lands): `catchVolleys`, sim.mjs.
+      catchShare: Math.max(0, Math.min(1, opts.assume?.catchShare ?? 1)),
+      volleyLands: Math.max(0, Math.min(1, opts.assume?.volleyLands ?? 1)),
       // Spark Surge's bank, when the fight is told to play it - pressed off
       // its gauge (--spark-surge) and/or from a Spark Cube at the pull
       // (--spark-cube). See plan.sparkSurgeOf and the audit.
