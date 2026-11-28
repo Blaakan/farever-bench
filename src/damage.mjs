@@ -5748,7 +5748,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'MEASURED 2026-11-27 (Emsai, build 26954612, 23 lives of it, 45 refreshes): each refresh row reads `dur` = the time it had ' +
            'stood + 5 (within 0.06 s), so a second application puts the remaining time back to 5 s; and each life ended 5 s after its last ' +
            'application plus 0.15 s - Unstoppable Momentum\'s dur1 - for each finisher used and each Slam Fury stack received since ' +
-           '(within -0.04..+0.05 s, up to nine stretches in one life), so no cap was met. ASSUMED: an application that finds MORE than ' +
+           '(within -0.04..+0.05 s, up to nine stretches in one life), so no cap was met. MEASURED on the 2026-11-28 copy of the same ' +
+           'sittings (66 lives): a Slam play with Slam Fury ALREADY at its 3 stacks stretches it too, as its refresh row says the status ' +
+           'was received - of 61 lives whose end no finisher straddles, 56 end on finishers + new stacks + at-cap plays and 43 on the first ' +
+           'two alone, and of the 18 with an at-cap play after the last application 15 against 2 - so Flurry of Fury\'s roll, on the same ' +
+           'hook, is heard at the cap as well, as the fight plays both; Slam Fury (211 refreshes), Havoc Reaper (114) and Unbroken Streak ' +
+           '(259) each read `dur` = the time stood + their row\'s life, within 0.06 s, so a second arm puts each back to full, as the ' +
+           'fight does; after a pause of 10 s or more the next Raging Smash put Enraged up 0.30-0.36 s later in 8 of 10 pulls, against ' +
+           '37 of the 388 later ones (Rapid Assault\'s 0.1), so its first-in-combat grant comes again with each pull, which a fight of one ' +
+           'pull grants once; and Combat Focus\'s counter moved only in steps of 10 (132 at 10, 127 at 20), a press\'s price, while Rage ' +
+           'fell between pulls with no row of it - so a fall other than a price does not reach a fight. ASSUMED: an application that finds MORE than ' +
            '5 s left keeps it (no life stood that long when one came); Enrage\'s use counter, which `setStatus` sets again at every use ' +
            '(its refresh rows read the same `dur`), lapses its row\'s 5 s after the LAST use; Two-handed Master\'s status, held by an ' +
            'onRegUpdate (it went up 0.27 s after Enraged on the first life of the capture), stands for the whole of every life, so the ' +
