@@ -6545,8 +6545,12 @@ if (on) await (async () => { try {
       eng.combat.weaponPowerFor(eng.cat, wl, cls), itemRatio * curve(sameCurve.aptitudes[0]), 1e-9);
   }
 
-  // WHO reads WeaponPower. The fight hands the mainhand's aptitude attributes
-  // to every cast, on the claim that only a base attack scales on the stat.
+  // WHO reads WeaponPower. Up to build 25959898 only a base attack scaled on
+  // the stat. Since build 26790459 weapon skills, their combos, sub-skills and
+  // the statuses they lay do too (Mace_Ice_Skill1, Katana_Hasaki_Skill1,
+  // Scepter_Storm_Combo, Book_Frozenground_Skill2_Dot, ... scaling atb
+  // WeaponPower), and each is priced off the weapon that grants it, not the
+  // main hand's - the next group holds that.
   const typeNames = cdb.enumValues('skill', 'type');
   const readers = new Set();
   for (const s of cdb.lines('skill')) {
@@ -6554,8 +6558,8 @@ if (on) await (async () => { try {
       if ((e.scaling ?? []).some((sc) => sc.atb === 'WeaponPower')) readers.add(typeNames[s.type ?? -1] ?? '(untyped)');
     }
   }
-  ok('only base attacks scale on WeaponPower',
-    readers.size > 0 && [...readers].every((t) => /^Attack[234]?$/.test(t)), [...readers].join(', '));
+  ok('base attacks scale on WeaponPower, and since build 26790459 weapon skills and their combos too',
+    ['Attack', 'Attack2', 'Attack3', 'WeaponSkill', 'AttackCombo'].every((t) => readers.has(t)), [...readers].join(', '));
   // ...and every attribute a skill can mix on has a curve to mix with: an
   // ItemScaling attribute outside the aptitude primaries would keep its 60%
   // and silently lose the 40%.
