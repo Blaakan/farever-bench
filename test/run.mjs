@@ -6138,8 +6138,13 @@ if (on) await (async () => { try {
   const slotName = call ? code.types[init.regs[call.extra[0]]]?.protos?.find((p) => p.pindex === call.args[1])?.name : null;
   ok('initVars seeds the context from skill.getSourceObject()', slotName === 'getSourceObject', String(slotName));
   ok('...and no longer reads the owner anywhere', !/\.owner\b/.test(listing('st.skill.SkillContext.initVars')));
-  ok('a Status answers with its instigator', /this\.instigator/.test(listing('st.skill.Status.getSourceObject'))
-    && fn('st.skill.Status.getSourceObject').ops.length === 2);
+  // (Since build 26790459 a Status holds its instigator twice - the server's
+  // own reference while the client simulates the server, a weak one
+  // otherwise - and answers with one or the other; before, with `instigator`.)
+  const src = listing('st.skill.Status.getSourceObject');
+  const rets = fn('st.skill.Status.getSourceObject')?.ops.filter((o) => o.op === 'Ret').length;
+  ok('a Status answers with its instigator', (/this\.instigator/.test(src) && fn('st.skill.Status.getSourceObject').ops.length === 2)
+    || (/this\.serverInstigator/.test(src) && /this\.weakInstigator/.test(src) && rets === 2 && !/this\.owner/.test(src)), src);
   ok('any other skill answers with its owner', /this\.owner/.test(listing('st.skill.BaseSkill.getSourceObject')));
   ok('the DoT / HoT test that zeroes the crit chance is still in it',
     /isDoT/.test(listing('st.skill.SkillContext.initVars')) && /isHoT/.test(listing('st.skill.SkillContext.initVars')));
@@ -7842,10 +7847,24 @@ if (on) await (async () => { try {
   ok('Riptide refunds its own cooldown by a bare `kind`, from a rank, in onHitNewTarget', !!rip, row('Halos_Totem_Skill2').script);
   ok('the compiled hook passes its own skill\'s kind', /= r\d+\.kind/.test(listing('script.skills.Halos_Totem_Skill2.onHitNewTarget'))
     && /SkillScript\.reduceCooldown@/.test(listing('script.skills.Halos_Totem_Skill2.onHitNewTarget')));
-  const onHit = listing('st.skill.BaseSkill.onHit');
+  // Up to build 25959898 onHit called BaseSkill.onHitNewTarget; since build
+  // 26790459 it raises the script's hook itself, through the method slot
+  // (`rN.protoK(hit)`), which is named here off the register's class.
+  const virtual = (text) => {
+    const regs = new Map([...(/\/\/ \d+ regs: ([^\n]*)/.exec(text)?.[1] ?? '').matchAll(/r(\d+):(\S+)/g)].map((m) => [m[1], m[2]]));
+    return text.replace(/r(\d+)\.proto(\d+)\(/g, (all, r, k) => {
+      for (let t = code.types.find((x) => x.name === regs.get(r)); t; t = t.super >= 0 ? code.types[t.super] : null) {
+        const p = (t.protos ?? []).find((q) => q.pindex === Number(k));
+        if (p) return `r${r}.${t.name}.${p.name}@(`;
+      }
+      return all;
+    });
+  };
+  const onHit = virtual(listing('st.skill.BaseSkill.onHit'));
+  const raise = /(?:BaseSkill|SkillScript)\.onHitNewTarget@/;
   ok('onHitNewTarget is raised only for a target the cast had not hit yet',
-    onHit.search(/ArrayObj\.contains@/) > 0 && onHit.search(/BaseSkill\.onHitNewTarget@/) > onHit.search(/ArrayObj\.contains@/)
-      && (onHit.match(/BaseSkill\.onHitNewTarget@/g) ?? []).length === 1);
+    onHit.search(/ArrayObj\.contains@/) > 0 && onHit.search(raise) > onHit.search(/ArrayObj\.contains@/)
+      && (onHit.match(new RegExp(raise.source, 'g')) ?? []).length === 1);
   const priest = build('Priest', 'Halos_Totem');
   const ripRank = Number(rip[1]), ripMu = muOf(priest, ripRank, 'Halos_Totem_Skill2');
   ok('the refund is read at that rank: its own cooldown, on its own landing, by the row\'s var',
@@ -8634,13 +8653,25 @@ if (on) await (async () => { try {
   // with (props.flags & 2 || isSkillExecutionStep) && checkStaticConds.
   // isSkillExecutionStep@21769: `on` 13 or 8 -> false; any rank/mastery
   // condition -> false (hasSkillConds@21767); then the type switch at op 16 -
-  // true for 0, 1, 4, 5, 6, 7, 17, 18, 19, 26 and 22, and for 3 only with
-  // castFlags & 4.
-  const EXEC_IX = new Set([0, 1, 4, 5, 6, 7, 17, 18, 19, 22, 26]);
+  // true for some indexes, and for one (Cast) only with castFlags & 4. The
+  // indexes are the switch's own, read off the listing: build 26790459 took
+  // Aura (19) out of the type column and every later case moved down one, so
+  // the 0, 1, 4, 5, 6, 7, 17, 18, 19, 26 and 22 written here when the test was
+  // are 0, 1, 4, 5, 6, 7, 17, 18, 25 and 21 since.
+  const { readHlb: readHlb2, disasm: disasm2 } = await import('../src/lib/hl.mjs');
+  const code2 = readHlb2(requireBoot([]));
+  const isExec = disasm2(code2, [...code2.fnNames].find(([, n]) => n === '$HSkill.isSkillExecutionStep')?.[0]) ?? '';
+  const cases = (/switch r\d+ \[([^\]]*)\]/.exec(isExec)?.[1] ?? '').trim().split(/\s+/).map((x) => x.split(':').map(Number));
+  const opAt = (n) => new RegExp(`^\\s*${n}: ([^;\\n]*)`, 'm').exec(isExec)?.[1].trim() ?? '';
+  const EXEC_IX = new Set(cases.filter(([, at]) => /^r\d+ = true$/.test(opAt(at))).map(([c]) => c));
+  const CAST_IX = new Set(cases.filter(([, at]) => /\.props$/.test(opAt(at))).map(([c]) => c));
+  ok('premise: the switch reads as cases that are an exec step, and one that is with castFlags & 4',
+    EXEC_IX.size >= 8 && CAST_IX.size === 1 && [...CAST_IX][0] === eng.cdb.enumValues('skill@steps', 'type').indexOf('Cast'),
+    `${[...EXEC_IX].join(',')} / ${[...CAST_IX].join(',')}`);
   const skillConds = (c) => c != null && (c.minRank != null || c.maxRank != null || c.equalRank != null
     || c.mastery != null || c.masteryExclude != null);
   const typed = (st) => st.on !== 13 && st.on !== 8 && !skillConds(st.cond)
-    && (EXEC_IX.has(st.type) || (st.type === 3 && ((st.props?.castFlags ?? 0) & 4) !== 0));
+    && (EXEC_IX.has(st.type) || (CAST_IX.has(st.type) && ((st.props?.castFlags ?? 0) & 4) !== 0));
   const staticOk = (st, rank, ranged) => {
     const c = st.cond ?? {};
     return !(c.minRank != null && rank < c.minRank) && !(c.maxRank != null && rank > c.maxRank)
@@ -9173,7 +9204,20 @@ if (on) await (async () => { try {
     const T = eng.cdb.enumValues('skill', 'type');
     ok('...and isFinalAttack is the AttackCombo type, which is the chain\'s last link',
       new RegExp(`= ${T.indexOf('AttackCombo')} ;`).test(listing('st.skill.BaseSkill.isFinalAttack')), String(T.indexOf('AttackCombo')));
-    const onHit = listing('st.skill.BaseSkill.onHit');
+    // Since build 26790459 onHit raises the script hooks through the
+    // script's method slots (`rN.protoK(hit)`), named here off the
+    // register's class; up to build 25959898 it called BaseSkill.onHitNewTarget.
+    const virtual = (text) => {
+      const regs = new Map([...(/\/\/ \d+ regs: ([^\n]*)/.exec(text)?.[1] ?? '').matchAll(/r(\d+):(\S+)/g)].map((m) => [m[1], m[2]]));
+      return text.replace(/r(\d+)\.proto(\d+)\(/g, (all, r, k) => {
+        for (let t = code.types.find((x) => x.name === regs.get(r)); t; t = t.super >= 0 ? code.types[t.super] : null) {
+          const p = (t.protos ?? []).find((q) => q.pindex === Number(k));
+          if (p) return `r${r}.${t.name}.${p.name}@(`;
+        }
+        return all;
+      });
+    };
+    const onHit = virtual(listing('st.skill.BaseSkill.onHit'));
     ok('onHit raises the new-target hooks before the instigator\'s onInflictHit',
       onHit.indexOf('onHitNewTarget@') > 0 && onHit.indexOf('onHitNewTarget@') < onHit.indexOf('get_instigator@'));
     // The hook Improved Mixture banks on. onInflictStatus has one raise site
@@ -9195,13 +9239,25 @@ if (on) await (async () => { try {
         }
       }
       const names = (fx) => [...(refs.get(fx) ?? [])].join(',');
-      ok('onInflictStatus is raised from exactly one place', slot != null && raisers.size === 1, [...raisers].join(','));
-      ok('...a closure only GameObject.onApplyStatus hands out', names([...raisers][0]) === 'ent.GameObject.onApplyStatus', names([...raisers][0]));
-      ok('...which only Status.start calls: once per status that starts',
-        names(findexOf('ent.GameObject.onApplyStatus')) === 'st.skill.Status.start', names(findexOf('ent.GameObject.onApplyStatus')));
-      const stacks = listing('ent.GameObject.addStacks');
-      ok('addStacks - all a dose already held gets - starts nothing: it refreshes, and raises no apply hook',
-        /Status\.refresh@/.test(stacks) && !/onApplyStatus@|Status\.start@|&fn@/.test(stacks));
+      // Since build 26790459 the client carries neither GameObject.onApplyStatus
+      // nor GameObject.addStacks - each a server-only stub that throws - and
+      // nothing on it raises onInflictStatus: what follows was read on the
+      // builds before (on 25632706: onApplyStatus's closure, called by Status.start alone;
+      // addStacks refreshing), and is held here where the client still
+      // carries the bodies, and said to be server-only where it does not.
+      const stub = (n) => findexOf(n) != null && !!drift.throwOnly(code, findexOf(n));
+      if (stub('ent.GameObject.onApplyStatus') || stub('ent.GameObject.addStacks')) {
+        ok('onInflictStatus\'s raise and addStacks are server-only on this client: both stubs, and no raiser left',
+          stub('ent.GameObject.onApplyStatus') && stub('ent.GameObject.addStacks') && slot != null && raisers.size === 0, [...raisers].join(','));
+      } else {
+        ok('onInflictStatus is raised from exactly one place', slot != null && raisers.size === 1, [...raisers].join(','));
+        ok('...a closure only GameObject.onApplyStatus hands out', names([...raisers][0]) === 'ent.GameObject.onApplyStatus', names([...raisers][0]));
+        ok('...which only Status.start calls: once per status that starts',
+          names(findexOf('ent.GameObject.onApplyStatus')) === 'st.skill.Status.start', names(findexOf('ent.GameObject.onApplyStatus')));
+        const stacks = listing('ent.GameObject.addStacks');
+        ok('addStacks - all a dose already held gets - starts nothing: it refreshes, and raises no apply hook',
+          /Status\.refresh@/.test(stacks) && !/onApplyStatus@|Status\.start@|&fn@/.test(stacks));
+      }
       // (That a status found on the target is not created again is
       // GameObject.addStatus, read on the 2026-08-11 build and a server-only
       // stub on this client - nothing to pin here.)
@@ -29682,8 +29738,13 @@ if (on) await (async () => { try {
   const fx = [...code.fnNames].find(([, n]) => n === 'ent.Unit.canReceiveStatus')?.[0];
   const text = fx != null ? disasm(code, fx) : '';
   const noStunBit = 1 << cdb.enumValues('unit', 'flags').indexOf('NoStun');
+  // Up to build 26790459 it walked the parents itself; since build 26954612
+  // it reads $DataCache.STATUS_TYPES, the type list of each status that
+  // $DataCache.initSkills builds walking the same parents.
+  const init = (() => { const f = [...code.fnNames].find(([, n]) => n === '$DataCache.initSkills')?.[0]; return f != null ? disasm(code, f) : ''; })();
   ok('Unit.canReceiveStatus tests the NoStun flag and walks the status type\'s parents',
-    new RegExp(`= ${noStunBit} ;`).test(text) && /StatusType_Impl_\.get_parent@/.test(text), text.slice(0, 200));
+    new RegExp(`= ${noStunBit} ;`).test(text) && (/StatusType_Impl_\.get_parent@/.test(text)
+      || (/\.STATUS_TYPES\b/.test(text) && /\.STATUS_TYPES = /.test(init) && /StatusType_Impl_\.get_parent@/.test(init))), text.slice(0, 200));
 
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
