@@ -60,7 +60,7 @@ import {
 import {
   compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
   sideShare, swingFactors, sayMissing, pointsSpent, instanceSpan, INSTANCE_SPAN, heldPolicy, nearestHold, instanceFights, addTallies, BOSS_FIGHT,
-  swingGate, healthBands, bandShares, scaleLine, windowFight,
+  swingGate, linkSwings, linkGate, healthBands, bandShares, scaleLine, windowFight,
 } from '../src/verify.mjs';
 import { readDump, toLoadout, listCharacters, fromSnapshot, classFromSnapshot } from '../src/inventory.mjs';
 import { skillNameOf } from '../src/skills.mjs';
@@ -6809,8 +6809,21 @@ const commands = {
       // 2026-11-28 window swung 214 times with 41 finishers, where she swung
       // 95 times with 19: some 61 s of her 287 s she neither pressed nor
       // swung.
+      // ...and each recorded link hit names its link (`swingLinks`), so the
+      // chain swings THAT link there, once (verify.mjs linkGate). Gated on
+      // the hits alone, a link could start wherever a hit lay within a second
+      // after it, and the deeper links ran on past where she stopped: on the
+      // window's clock her staff links read +18.7%, +31.6% and +42.2%, and
+      // Emsai's second and third +20.3% and +11.9%; swung link by link they
+      // read 0.0%, 0.0% and 0.0%, and 0.0%, +5.3% and 0.0%. The boss windows
+      // keep the gate on hits alone: link by link there, their per-hit
+      // error went from 3.51% to 3.81%.
       swungAt = Object.values(cap.swingHits ?? {}).flat().map((ts) => (ts - since) / 1000).filter((x) => x >= 0);
-      if (swungAt.length) Object.assign(policy, swingGate(swungAt));
+      if (swungAt.length) {
+        const links = linkSwings(Object.values(cap.swingLinks ?? {}).flat().map(([ts, id]) => [(ts - since) / 1000, id]).filter(([x]) => x >= 0));
+        if (links.length) Object.assign(policy, linkGate(links));
+        else Object.assign(policy, swingGate(swungAt));
+      }
     } else if (pressed.size) {
       const allowed = new Set(pressed);
       try {

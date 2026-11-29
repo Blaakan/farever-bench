@@ -1300,6 +1300,8 @@ export async function aggregate(path, {
   // instance), inside the window read: the cadence the hero swung at, and
   // the swings that were that instance's where several were fought at once.
   const swingHits = new Map();
+  // ...and the link each of those hits names, beside it (`swingLinks`: [ts, link]).
+  const swingLinks = new Map();
   // ...and every row of damage on a fought instance, the source's and other
   // players': instance -> [[ts, amount, 1 for the source's own]].
   const damageOn = new Map();
@@ -1388,6 +1390,7 @@ export async function aggregate(path, {
     } else if (r.event === 'hit' && r.ts != null && r.target && archetype(r.target) === target && follow.isSwing?.(r.skill)
       && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) {
       (swingHits.get(r.target) ?? swingHits.set(r.target, []).get(r.target)).push(r.ts);
+      (swingLinks.get(r.target) ?? swingLinks.set(r.target, []).get(r.target)).push([r.ts, r.skill]);
     }
   };
 
@@ -1457,6 +1460,7 @@ export async function aggregate(path, {
     // ...and the source's link hits on each instance, in time order
     // ({ instance: [ts] }; empty without `follow.isSwing`).
     swingHits: follow ? Object.fromEntries([...swingHits].map(([k, l]) => [k, l.sort((a, b) => a - b)])) : {},
+    swingLinks: follow ? Object.fromEntries([...swingLinks].map(([k, l]) => [k, l.sort((a, b) => a[0] - b[0])])) : {},
     // ...and, with `follow`, every row of damage on each fought instance,
     // other players' among them, in time order: { instance: [[ts, amount,
     // 1 for the source's own or 0]] }.

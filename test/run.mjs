@@ -42254,7 +42254,7 @@ if (on) await (async () => { try {
   ok('ungated, the chain swings the whole fight', swings(free) === 20, String(swings(free)));
   ok('gated, it swings where the recorded links were, and stands between', swings(gated) === 6, String(swings(gated)));
   const src = readFileSync(fileURLToPath(new URL('../src/sim.mjs', import.meta.url)), 'utf8');
-  ok('the sim asks only a policy that says when the hero swung', /const noSwing = policy\?\.swingsAt \? !policy\.swingsAt\(t\) : false;/.test(src));
+  ok('the sim asks only a policy that says when the hero swung (or which link, verify.mjs linkGate)', /const noSwing = policy\?\.nextSwing \? !recSwing : policy\?\.swingsAt \? !policy\.swingsAt\(t\) : false;/.test(src));
   // The capture's read: the client's hit rows of the source's links, by the
   // instance each names - where several were fought at once, a swing at one
   // is not the other's (on a Crab Summon, the swings at Crabgantua were).
@@ -42591,7 +42591,7 @@ if (on) await (async () => { try {
   ok('premise: the replay of a whole window is the schedule of its presses', /replaySchedule\(presses, \{/.test(block) && /policy = schedule\.policy;/.test(block));
   ok('...and it swings at the link hits the read keeps on the target, from the window\'s own start',
     block.includes('swungAt = Object.values(cap.swingHits ?? {}).flat().map((ts) => (ts - since) / 1000).filter((x) => x >= 0);')
-      && block.includes('if (swungAt.length) Object.assign(policy, swingGate(swungAt));'));
+      && block.includes('if (links.length) Object.assign(policy, linkGate(links));') && block.includes('else Object.assign(policy, swingGate(swungAt));'));
   ok('...and the replay line says so', src.includes("link hit rows say it was and held between them"));
   // The gate on a fight by hand: a chain alone, presses none, link hits at
   // 1-3 s and 10 s - three links swung there and one at 10 s, none between.
@@ -42603,6 +42603,20 @@ if (on) await (async () => { try {
   const r = simulate({ rotation, cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 12, policy: s.policy });
   const swings = r.lines.find((l) => l.id === 'Swing')?.hits ?? 0;
   ok('a replay with that gate swings where the links were and stands between them', swings >= 3 && swings <= 5, String(swings));
+  // ...and LINK BY LINK (verify.mjs linkSwings, linkGate): a chain of three,
+  // each hitting 0.2 s in; the window swung A (two rows a millisecond
+  // apart), B, and later A again - a reset - and never C.
+  const { linkSwings, linkGate } = await import('../src/verify.mjs');
+  const runs = linkSwings([[1.2, 'A'], [1.201, 'A'], [1.7, 'B'], [5.2, 'A']]);
+  ok("a link's own rows are one swing, and a link swung again is another", JSON.stringify(runs) === '[{"t":1.2,"id":"A"},{"t":1.7,"id":"B"},{"t":5.2,"id":"A"}]', JSON.stringify(runs));
+  const L = (id) => ({ prof: { id, name: id, cooldown: 0, occupancy: 0.5, execOffset: 0.2, charges: 1, isCombo: id === 'C', type: 'Attack', isFiller: true }, applies: { self: [], target: [] } });
+  const chained = { active: [], filler: [L('A'), L('B'), L('C')], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 };
+  const s2 = replaySchedule([], { fight: 8 });
+  Object.assign(s2.policy, linkGate(runs));
+  const r2 = simulate({ rotation: chained, cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 8, policy: s2.policy });
+  const hits = (id) => r2.lines.find((l) => l.id === id)?.hits ?? 0;
+  ok('...and the chain swings the link each names, once, where it was swung: A twice, B once, C never',
+    hits('A') === 2 && hits('B') === 1 && hits('C') === 0, JSON.stringify(['A', 'B', 'C'].map(hits)));
 } catch (e) { crashed(e); } })();
 
 // A replay read the hero's presses and swings and rolled her procs itself:

@@ -2344,6 +2344,7 @@ function runFight(spec) {
     // 2026-10-13 Warrior's rotation as MISSING, beside "45/48 presses
     // replayed" - the count of the pass that was thrown away.
     if (policy?.reset) policy.reset();
+    if (policy?.resetSwings) policy.resetSwings();
     for (const a of actives) { a.casts = 0; a.hits = 0; a.damage = 0; a.heal = 0; a.shield = 0; a.instantCasts = 0; a.instantSaved = 0; a.poolPresses = 0; a.poolHeld = 0; a.split = null; }
     for (const a of actives) { a.heldPast = 0; a.reHits = 0; a.latched = 0; }
     for (const L of boltLines) { L.damage = 0; L.hits = 0; L.fires = 0; L.split = null; L.stats = { applied: 0, refreshed: 0, capProcs: 0, restarts: 0, stackSum: 0, by: {} }; }
@@ -7301,7 +7302,26 @@ function runFight(spec) {
       // recorded window's own swings): between them the hero stood, walked
       // or dodged, and the chain is not swung (`policy.nextSwingAt` says
       // when it may be again).
-      const noSwing = policy?.swingsAt ? !policy.swingsAt(t) : false;
+      // ...or, where it says WHICH link the hero swung at each of them
+      // (`policy.nextSwing`, verify.mjs linkGate), the chain swings that link,
+      // once, started so its hit lands where the recorded one did: the chain
+      // goes where the game's went, a reset or a finisher included, and a
+      // link the game did not swing is not swung.
+      let recSwing = null, recWake = null;
+      if (policy?.nextSwing && chain.length && !holdChain && !notOpen) {
+        for (;;) {
+          const rec = policy.nextSwing(t);
+          if (!rec) break;
+          const k = chain.findIndex((l) => l.prof.id === rec.id);
+          if (k < 0) { policy.swingTaken(); continue; }
+          const lead = Math.min(chain[k].prof.execOffset ?? 0, chain[k].occupancy);
+          if (t + lead < rec.at - 0.1) { recWake = rec.at - 0.1 - lead + 1e-6; break; }
+          chainIndex += (k - (chainIndex % chain.length) + chain.length) % chain.length;
+          recSwing = rec;
+          break;
+        }
+      }
+      const noSwing = policy?.nextSwing ? !recSwing : policy?.swingsAt ? !policy.swingsAt(t) : false;
       const link = chain.length && !holdChain && !notOpen && !noSwing ? chain[chainIndex % chain.length] : null;
       if (!link || t + link.occupancy > fight) {
         // No filler, or no room for the next swing: stand there until the next
@@ -7352,6 +7372,7 @@ function runFight(spec) {
           const swings = policy.nextSwingAt(t);
           if (swings > t && swings < next) next = swings;
         }
+        if (recWake > t && recWake < next) next = recWake;
         // ...and a charge dump waiting for its first charge comes back when
         // the combat timer banks one, not when a cooldown does: its charge
         // was never spent, so the scan above does not see it either.
@@ -7365,6 +7386,8 @@ function runFight(spec) {
         t = next;
         continue;
       }
+      // (The recorded link this one is: taken.)
+      if (recSwing) policy.swingTaken();
       // A RECORDED PRESS INSIDE THIS SWING. The fight presses between swings,
       // which is the game's own rule for a skill that interrupts nothing: its
       // use waits for the running skill to end. A skill whose row authors

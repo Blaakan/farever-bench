@@ -1411,6 +1411,33 @@ export function swingGate(ends = [], { window = 1.0, lead = 0.05 } = {}) {
   };
 }
 
+// WHICH LINK THE HERO SWUNG, AND WHEN, for a replayed fight (sim.mjs
+// `policy.nextSwing`): the client's hit rows of the window's links, each
+// naming its link ([t, link] in seconds), one swing per run of rows of one
+// link (`merge` seconds: a link's two bolts a millisecond apart, a
+// finisher's over a second). The fight swings that link where its hit
+// lands at the recorded one, once: a link it could not swing by `late`
+// seconds after the record (a cast held it) is not swung later.
+export function linkSwings(rows = [], { merge = 1.0 } = {}) {
+  const e = [...rows].sort((a, b) => a[0] - b[0]);
+  const out = [];
+  for (const [t, id] of e) {
+    const prev = out.length ? out[out.length - 1] : null;
+    if (prev && prev.id === id && t - prev.last <= merge) { prev.last = t; continue; }
+    out.push({ t, id, last: t });
+  }
+  return out.map(({ t, id }) => ({ t, id }));
+}
+export function linkGate(swings = [], { late = 0.6 } = {}) {
+  const e = [...swings].sort((a, b) => a.t - b.t);
+  let k = 0;
+  return {
+    nextSwing: (t) => { while (k < e.length && e[k].t < t - late) k++; return k < e.length ? { at: e[k].t, id: e[k].id } : null; },
+    swingTaken: () => { if (k < e.length) k++; },
+    resetSwings: () => { k = 0; },
+  };
+}
+
 // THE HEALTH BANDS a build's target-health clauses cut the bar into
 // (`thresholds`, each clause's own number): the representative health of
 // each, top first - full health above the highest, and just under each

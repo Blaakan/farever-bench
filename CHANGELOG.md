@@ -349,6 +349,28 @@ and judged by `bench update`.
   rows had them run out, and took her error from 6.33% to 7.08%. Emsai's
   ten refusals (Raging Smash 5, Glacial Sash 3, Freezing Blast 1,
   Electrified Ground 1) do not move: none waits on a status this reads.
+- **A replayed window swings each link where that link was swung.** Each
+  recorded link hit names its link, and the replay's chain now swings that
+  link there, once, started so its hit lands where the recorded one did: a
+  reset or a finisher where the game had one, and no link the game did not
+  swing. Gated on the hits alone, a link could start wherever a hit lay
+  within a second after it, and the deeper links ran on past where the
+  hero stopped. On the window's clock:
+
+  | | before | now |
+  | --- | --- | --- |
+  | Emsay's staff links 1 / 2 / 3, rate | +18.7% / +31.6% / +42.2% | 0.0% / 0.0% / 0.0% |
+  | Emsai's links 1 / 2 / 3, rate | -2.0% / +20.3% / +11.9% | 0.0% / +5.3% / 0.0% |
+  | Emsai per-hit, rate | 8.40%, -5.1% | 8.47%, -5.6% |
+  | Emsay per-hit, rate | 2.23%, -4.7% | 2.16%, -7.2% |
+
+  Pooled by hits (3 081), 3.20% becomes 3.16%. The totals' rates fall
+  because the extra links had been covering presses that land too seldom.
+  Blizzard's hits go from +16.5% to +12.7%, Ice Smash from +1.3% to +8.3%
+  (13 against 12: the replay swings at links on every instance of the
+  target, the window counts the one fought). The boss windows keep the
+  gate on hits alone: swung link by link there, their per-hit error went
+  from 3.51% to 3.81%.
 - **A window replayed whole reads its RATE on the window's clock.** Once
   its chain swings only where its own link hits were (below), it plays the
   same presses at the same instants as the window and holds the chain
