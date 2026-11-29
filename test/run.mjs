@@ -24180,12 +24180,20 @@ if (on) await (async () => { try {
     for (const t of tables) for (const l of t.loot ?? []) if (l.lootTable) namedOtherwise.add(l.lootTable);
     const heroicShut = (u) => { const h = src.heroicOf(u); return h.known && h.open === false; };
     const shutTable = (t) => !namedOtherwise.has(t) && (heroicOwners.get(t) ?? []).every(heroicShut);
-    ok('every withheld row sits in a loot table, and only in tables nothing names or a shut Heroic names',
-      gone.length > 0 && gone.every((x) => tablesOf(x.item.id).length > 0 && tablesOf(x.item.id).every(shutTable)),
-      gone.filter((x) => !tablesOf(x.item.id).every(shutTable)).map((x) => x.item.id).join(', '));
+    // A row is held back by a shut table, or by a merchant whose gate is
+    // shut on the live server. Since build 26790459 the level files release
+    // every dungeon's Heroic, and on build 26954612 what is held back is the
+    // two rows a Beta-gated debug merchant alone sells (Chest_RSwarowl_AssWiz,
+    // Waist_RBagon_Ass): a shut table holds none.
+    const byTable = gone.filter((x) => /loot table/.test(x.why));
+    const byMerchant = gone.filter((x) => /merchant is \w+-gated/.test(x.why));
+    ok('every withheld row sits in a shut loot table - one nothing names or a shut Heroic names - or is sold by a gated merchant alone',
+      gone.length > 0 && byTable.length + byMerchant.length === gone.length
+        && byTable.every((x) => tablesOf(x.item.id).length > 0 && tablesOf(x.item.id).every(shutTable)),
+      gone.filter((x) => !byMerchant.includes(x) && !tablesOf(x.item.id).every(shutTable)).map((x) => x.item.id).join(', '));
     ok('...and the compiled code names none of those tables either',
-      gone.every((x) => tablesOf(x.item.id).every((t) => src.code.namedBy(t).length === 0)));
-    ok('every withheld row says why in a sentence', gone.every((x) => /loot table/.test(x.why)));
+      byTable.every((x) => tablesOf(x.item.id).every((t) => src.code.namedBy(t).length === 0)));
+    ok('every withheld row says why in a sentence', gone.every((x) => /loot table|merchant/.test(x.why)), gone.map((x) => x.why).join(' | '));
     // A heroic table whose boss's Heroic IS released withholds nothing: the two
     // dungeons build 25959898 released (Cheese Station, Crimson Barracks) gave
     // back every row of MunsterChuck_HM and RobinHoof_HM.
@@ -24221,12 +24229,19 @@ if (on) await (async () => { try {
       `${cat.augmentCandidates('AugmentDemonSigil').length} of ${sigils.length}`);
     ok('...because a shop sells it, at a price', sigils.every((s) => cat.release(s).sources.some((x) => x.kind === 'shop' && x.cost.length)));
 
-    // AN INSTANCE THAT ONLY EXISTS AT THE CAP. Every source of an Epic chest
-    // is a Heroic boss table or a container whose levelRange is the cap.
+    // AN INSTANCE THAT ONLY EXISTS FROM A LEVEL. Every source of an Epic chest
+    // is a Heroic boss table or a container whose levelRange is 25 -
+    // HM_Gear_Cache_25 and HM_Demon_Cache_25 - which was the cap up to build
+    // 25959898; the cap is 35 since build 26954612 (28 on 26790459), and the
+    // containers kept 25. So it is offered from the lowest level a source
+    // makes it at, and not one level below.
     const epicAt = (lvl) => cat.candidates('Slot_Chest', { aptitude: 'Fighter', charLevel: lvl })
       .filter((c) => c.rarity === 'Epic').length;
+    const epicFrom = Math.min(...cat.candidates('Slot_Chest', { aptitude: 'Fighter', charLevel: maxLevel })
+      .filter((c) => c.rarity === 'Epic').map((c) => Math.min(...cat.release(c.item).sources.map((s) => s.floor ?? maxLevel))));
     ok('an Epic chest is offered at the level cap', epicAt(maxLevel) > 0);
-    ok('...and not one level below it', epicAt(maxLevel - 1) === 0, String(epicAt(maxLevel - 1)));
+    ok('...and from the lowest level a source makes it at, not one level below it', epicFrom <= maxLevel && epicAt(epicFrom) > 0
+      && epicAt(epicFrom - 1) === 0, `${epicFrom}: ${epicAt(epicFrom)} / ${epicAt(epicFrom - 1)}`);
     // The shared catalog prices drops as authored, which is where an Epic
     // Demon row (authored level 1, iLevel 1) used to read 1 + 50 = iLevel 51.
     const demon = cat.items.find((i) => i.rarity === 'Epic' && i.level === 1 && cat.canInfuse(i));
@@ -24245,8 +24260,11 @@ if (on) await (async () => { try {
     const state = (id) => cat.infusionSource(id);
     const shut = ids.filter((id) => state(id).state === 'unreleased');
     const inNoTable = ids.filter((id) => tablesOf(cat.infusions.get(id).pattern).length === 0);
-    ok('a pattern in no loot table at all is still learnable when a merchant sells it',
-      inNoTable.length > 0 && inNoTable.every((id) => state(id).state === 'live' && /sells it for/.test(state(id).why)),
+    // (Build 26790459 added the Swarowl infusion, whose three patterns no
+    // source row names at all: neither live nor withheld, and said so.)
+    const sold = inNoTable.filter((id) => state(id).state === 'live' && /sells it for/.test(state(id).why));
+    ok('a pattern in no loot table at all is still learnable when a merchant sells it, and unjudged where nothing names it',
+      sold.length > 0 && inNoTable.every((id) => sold.includes(id) || (state(id).state === 'unknown' && /no source row names it/.test(state(id).why))),
       inNoTable.map((id) => `${id}: ${state(id).state}`).join(', '));
     ok('every unobtainable pattern names the Heroic that is shut',
       shut.every((id) => /Heroic is not released for/.test(state(id).why) && /heroicReleaseStatus/.test(state(id).why)),
