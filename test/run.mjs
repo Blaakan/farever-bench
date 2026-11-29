@@ -54792,7 +54792,8 @@ if (on) await (async () => { try {
     && lines.includes('Character: Example, Rogue (aptitude Assassin), level 25.') && lines.includes('Weapon-skill rank: 3.'));
   ok('...every drop with its field, id and why', rr.dropped.every((d) => lines.some((l) => l.startsWith(`Dropped ${d.field} (${d.id})`) && l.includes(d.why))));
   ok('...every gap and every unknown key', rr.gaps.every((x) => lines.some((l) => l.includes(x))) && lines.some((l) => /^Unknown key, named and not read: mood\.$/.test(l)));
-  ok('...and an item level the game reported that the bench reads differently', lines.some((l) => /^Item level of Slot_Chest \(Chest_EKobold_AssWiz\): 999 in game, 310 as the bench reads the same piece\.$/.test(l)), lines.join(' | '));
+  // (290: the Epic rarity bonus is 30 since build 26790459, 50 before.)
+  ok('...and an item level the game reported that the bench reads differently', lines.some((l) => /^Item level of Slot_Chest \(Chest_EKobold_AssWiz\): 999 in game, 290 as the bench reads the same piece\.$/.test(l)), lines.join(' | '));
   ok('...while matching ones are summed up in one line', reportLines(readSheet(engine, sheetFull())).includes('Item levels: all 3 the game reported match the bench\'s.'));
 } catch (e) { crashed(e); } })();
 

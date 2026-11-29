@@ -36,7 +36,10 @@ everything a fight sent to the project needs of a sheet
 ([below](#what-a-fight-sent-to-the-project-needs)): it is the build of the
 example combat log, [examples/combat-log.jsonl](examples/combat-log.jsonl),
 and the two make a complete submission. The bench's suite reads all three on
-every run and fails if any loses an id.
+every run and fails if any loses an id. The item levels sheet-full records are
+build 26954612's: build 26790459 lowered the rarity bonus to them
+(`rarity.props.iLevelBonus` Epic 50 to 30, Legendary 70 to 50), so on build
+25959898 the same three pieces read 340, 370 and 310.
 
 ## The smallest sheet
 
@@ -116,7 +119,7 @@ checks that this block, with its comments taken out, is that file.
       // one augment per socket type: the dagger has an AugmentDemon and an
       // AugmentEnchantWeapon socket, and each augment's own type places it
       "sockets": ["DemonGearUpgradeRare_MPToAP", "FormulaWeaponDevote"],
-      "iLevel": 340                      // observed, Gear.getILevel(); checked, never priced
+      "iLevel": 320                      // observed, Gear.getILevel(); checked, never priced
     },
     "Slot_Weapon2": {                    // the arsenal weapon; its picks are in weaponSkills
       "item": "Daggers_DuplicatePoison",
@@ -127,7 +130,7 @@ checks that this block, with its comments taken out, is that file.
       "prismatic": false,
       "infusion": null,
       "sockets": ["FormulaWeaponFlamingWeapon"],   // its AugmentDemon socket is recorded empty
-      "iLevel": 370
+      "iLevel": 350
     },
     "Slot_OffhandWeapon": null,          // recorded: empty (daggers allow no offhand)
     "Slot_Head": {
@@ -153,7 +156,7 @@ checks that this block, with its comments taken out, is that file.
       "infusion": "Infusion_Kobold_DPS",           // an InfusionPassive skill id
       "infusionStat": "CritChanceRating",          // the rating its bonus rolled
       "sockets": ["ReinforcedCopperPlate"],
-      "iLevel": 310
+      "iLevel": 290
     },
     "Slot_Back": {
       "item": "Back_EKobold_Ass", "level": 25, "upgrade": 0,
