@@ -77,92 +77,46 @@ open:
   say which build the capture they read was recorded on, the way
   `bench verify` does.
 
-## Open, the boss windows' adds: their rate (build 26954612)
+## Open, the boss windows after the presses at other units (build 26954612)
 
 The owner's twelve boss windows are replayed as one fight per window
-(verify.mjs `windowFight`). Their per-hit error is 3.49%, but the adds land
-far more often than the window did, on the window's clock:
+(verify.mjs `windowFight`). What the hero pressed or swung at another unit
+is played for her side alone (sim.mjs `awayBag`), unless one of its own hit
+rows struck the target. Toxic Miasmas' Area lays its Lethal Poison where its
+rows say it struck the boss (bench `rowSteps`). That took the per-hit error
+from 3.32% to 3.05% and the line rate error from 32.4% to 13.7% (CHANGELOG).
+The adds' rate had read +86% on the Crab Summons and +185% on the Crabs of
+the Lost City; on the Summons it is now +17% and +6%.
 
-| Window | Rate |
-| --- | --- |
-| Emsey's Crab Summons (#6, #7) | +86%, +80% |
-| Emsey's Crabs of the Lost City (#6, #7) | +185%, +75% |
-| Emsei's Crabs of the Lost City | +88% |
-
-- **Where it comes from.** A press is filed to the instance being followed.
-  On the Crab Summons (#6), 1 239 of the 2 537 presses filed to the adds
-  were named at Crabgantua, the summon still followed while the hero
-  struck the boss.
-- **Playing those presses for the hero's side alone was tried.** Their
-  damage and statuses stay off the window's target. It closes the rates
-  (Emsey -8.6%, Emsei +10.7%) but raises the per-hit error from 3.51% to
-  4.19%. Keeping Lethal Poison's doses, its Venom Infusion counter and the
-  poison itself on the boss after such a press brings it back to 3.79%
-  (Emsey 3.52%). So most of the cost runs through Lethal Poison.
-- **The census, Crabgantua #6 (whole window, every instance of the boss):**
-
-  | | Rows | Model (all presses) |
-  | --- | --- | --- |
-  | Weapon-skill doses | 904 | 971 |
-  | Finisher (signature) doses | 797 | 868 |
-  | Finisher-combo doses | 703 | 682 |
-  | Class-skill doses | 357 | 494 |
-  | Lethal Poison laid by its doses | about 920 | 975 |
-  | Venom Infusion at Lethal Poison's ticks | 7.54 stacks | 7.47 (5.12 with the presses above played for the hero alone) |
-
-  Traced to the hit that laid them (the hero's hit row on that instance
-  within 60 ms of the dose), only 49 of the boss's 2 761 doses came from a
-  press named at an add: Knives Tempest 32, Void Fangs 8, Finisher 8,
-  Gaping Wound 1. The finisher-combo doses come from swings (661), and some
-  doses come from hits no press makes: Acidic Splatter's area 96, Shadow
-  Blades 27, Infernal Plunge's status 33.
-- **The contradiction.** Per the rows, those presses did not feed the boss.
-  Yet taking them off the boss in the model drops its Venom Infusion from
-  7.47 to 5.12. Either the model's own presses at the boss lay fewer doses
-  than the game's (with the presses at adds standing in for them), or
-  putting the foe back after such a press undoes more than that press did.
-- **Logged cause by cause (round 12).** The model's doses on the boss are
-  now logged by what laid them, with the add-named presses played for the
-  hero alone. Crabgantua #6, whole window, every instance of the boss:
-
-  | Dose | Laid by | Rows | Model, all presses | Model, those for the hero alone |
-  | --- | --- | --- | --- | --- |
-  | Finisher | the Finisher | 691 | 868 | 784 |
-  | Finisher | Acidic Splatter's area | 96 | none | none |
-  | Finisher-combo | the chain's finisher (swings) | 661 | 682 | 679 |
-  | Finisher-combo | Shadow Blades | 27 | none | none |
-  | Weapon skill | Infernal Plunge | 415 | 390 | 342 |
-  | Weapon skill | Void Fangs | 261 | 299 | 292 |
-  | Weapon skill | Gaping Wound | 212 | 282 | 219 |
-  | Class skill | Knives Tempest | 196 | 277 | 172 |
-  | Class skill | Shadowstep | 156 | 217 | 160 |
-  | any | Infernal Plunge's status | 33 | none | none |
-  | Lethal Poison laid by its doses | | about 920 | 975 (830 on a standing poison) | 854 (695) |
-
-  With those presses played for the hero alone, the model lays fewer than
-  the rows. Two leads were checked in round 13:
-  - **The procs do not dose.** Every hit row of the hero on the boss within
-    60 ms of each dose was read, not only the first. 718 of the Finisher
-    doses have both the Finisher's and Acidic Splatter's hit rows beside
-    them, and only 4 have Acidic Splatter's alone. 600 of the finisher-combo
-    doses have the combo's and Shadow Blades' together; 24 have the blades
-    alone. Infernal Plunge's status is always beside a press's own hit. The
-    model laying a dose only for a press or a swing is what the rows say. A
-    proc dose tried from Acidic Splatter's script put the boss at 1 102
-    signature doses against the rows' 797.
-  - **Infernal Plunge lands as often as the rows say.** Its line is +2% on
-    rate on Crabgantua #6 with every press played. Over that window the
-    model lays Chaos Mark 2 201 times (combo 1 008, Void Fangs' throws
-    1 193), against the rows' 1 706 marks put up and 675 put up again. 1 467
-    of its 1 674 Plunges spend one. The 342 against 415 above are doses,
-    not Plunges: a Plunge doses only where its category is not held.
-- **What is left.** The rows show the presses named at an add moving the
-  boss's statuses within 1.5 s 13-25% of the time, against 73-83% after a
-  press named at the boss. Yet those presses, played for the hero alone,
-  take Venom Infusion on the boss from 7.47 to 5.12 (rows 7.54). What they
-  move on the boss has to be read event by event, the model's against the
-  rows' at the same instants. Start with the Lethal Poison doses and
-  Venom Infusion's stacks around the presses named at an add.
+- **How the cause was found (Crabgantua #6, event by event).** The rows
+  show 1 140 presses named at an add, and only 59 of them have a hit row of
+  their own on the boss within 1.5 s (Knives Tempest 39 of 115, the
+  Finisher 10 of 81). Played for the hero alone, they cut the boss's Venom
+  Infusion from 7.43 to 4.90 stacks a poison hit (rows 7.54). Handing the
+  boss's side back undoes only what the press did: nothing moves the clock
+  between taking it and handing it back. What the rows kept was elsewhere.
+  151 of the 929 Blasts of Lethal Poison on the boss came within 60 ms of
+  Toxic Miasmas' hit rows, not from a press: 144 of its 186 hits there
+  Blast. Without them the poison dropped (13 fresh applications on
+  Crabgantua#454 against the rows' 6) and Venom Infusion ran out under it
+  (at most 5 stacks there, the rows reaching 20). The presses at the adds
+  had stood in for the Area.
+- **Still losing per hit.** Emsey's Crabgantua #6 (2.72% to 2.98%), her
+  Crabs of the Lost City #6 (2.89% to 3.55%) and Emsei's Crabs of the Lost
+  City (8.10% to 9.30%).
+- **The rate on Emsei's Champions overshoots.** +17%, +15% and +14% became
+  +34%, +20% and +30%, with her per-hit at 5.93%, 5.14% and 10.03%
+  (from 10.29%, 8.98% and 13.11%). Her refusals there fell from 36, 19 and
+  26 to 7, 6 and 4. Not yet read: which lines carry it, and whether they
+  ride Ascendancy. Ascendant Crusader stands 67.9% of the model's fight on
+  the first Champion, against 65.5% of the window's hits.
+- **Toxic Miasmas' own damage has no line.** Its Area lays the poison
+  from the rows, and its hit is still MISSING in the ledger (4.4% of the
+  Crabs of the Lost City's damage on #6).
+- **The other kill hooks are not read.** Death Mark's M1 reset, Urge to
+  Kill's M3, Battle Shout's M2 and Crusader's M3 play from a kill. The rows
+  hold no kill row, but they do hold the `step` rows and hit rows of what a
+  kill played, which is what the Area is read from.
 
 ## Open, where the model and the 2026-10-13 rows disagree
 

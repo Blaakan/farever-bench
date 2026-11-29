@@ -1260,6 +1260,10 @@ class Tally {
 // rows is this source's damage. The ones on ITS targets are still worth a
 // word: whatever such a player put on the target was there for this
 // source's hits too.
+// How long after a press named at another unit one of its own hit rows on
+// the target still says the press struck the target (`fought`, `away`).
+export const AWAY_STRUCK_MS = 1500;
+
 export async function aggregate(path, {
   source = null,
   target = null,
@@ -1357,7 +1361,8 @@ export async function aggregate(path, {
   // MEASURED on the owner's twelve boss windows of build 26954612: leaving
   // out the ones whose own hit rows (`hit`) all landed elsewhere brought
   // Emsey's per-hit error from 6.01% to 5.66% and took Emsei's from 6.96%
-  // to 7.56%, so the one rule that helps both is to keep them.
+  // to 7.56%, so the one rule that helps both is to keep them. They are
+  // kept as made AWAY (`fought`): played for the hero's side alone.
   const pressesOf = new Map();
   let momentPresses = [];
   // ...and, per instance, when a link of the source's chain struck it (the
@@ -1367,6 +1372,12 @@ export async function aggregate(path, {
   const swingHits = new Map();
   // ...and the link each of those hits names, beside it (`swingLinks`: [ts, link]).
   const swingLinks = new Map();
+  // ...and the source's hit rows on any instance of the target, skill by
+  // skill (skill -> [ts]), to tell a press named at another unit that
+  // struck the target all the same; and its link hits on other units
+  // ([ts, link]): the swings the hero made at the window's other units.
+  const targetHits = new Map();
+  const awayLinks = [];
   // ...and every row of damage on a fought instance, the source's and other
   // players': instance -> [[ts, amount, 1 for the source's own]].
   const damageOn = new Map();
@@ -1448,14 +1459,19 @@ export async function aggregate(path, {
       const m = /^T:(.+#\d+)$/.exec(r.target ?? '');
       if (m && archetype(m[1]) === target) momentPress = m[1];
       if (r.ts != null && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) {
-        momentPresses.push({ ts: r.ts, id: r.skill });
+        momentPresses.push({ ts: r.ts, id: r.skill, ...(m ? { named: m[1] } : {}) });
       }
     } else if (r.event === 'inflict' && archetype(r.target) === target && follow.isBaseAttack(r.skill)) {
       momentBase.push(r.target);
-    } else if (r.event === 'hit' && r.ts != null && r.target && archetype(r.target) === target && follow.isSwing?.(r.skill)
+    } else if (r.event === 'hit' && r.ts != null && r.target
       && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) {
-      (swingHits.get(r.target) ?? swingHits.set(r.target, []).get(r.target)).push(r.ts);
-      (swingLinks.get(r.target) ?? swingLinks.set(r.target, []).get(r.target)).push([r.ts, r.skill]);
+      if (archetype(r.target) === target) {
+        if (r.skill) (targetHits.get(r.skill) ?? targetHits.set(r.skill, []).get(r.skill)).push(r.ts);
+        if (follow.isSwing?.(r.skill)) {
+          (swingHits.get(r.target) ?? swingHits.set(r.target, []).get(r.target)).push(r.ts);
+          (swingLinks.get(r.target) ?? swingLinks.set(r.target, []).get(r.target)).push([r.ts, r.skill]);
+        }
+      } else if (r.target !== source && /#\d+$/.test(r.target) && follow.isSwing?.(r.skill)) awayLinks.push([r.ts, r.skill]);
     }
   };
 
@@ -1520,12 +1536,22 @@ export async function aggregate(path, {
     // ...and, with `follow`, each instance's stretches of play (its rows, a
     // break of more than `gapCeilMs` ending one: [from, to] in ms) and the
     // presses filed to it, in time order. Empty without `follow`.
-    fought: follow ? [...foughtSpans].map(([instance, spans]) => ({ instance, spans: spans.map((x) => [...x]), presses: pressesOf.get(instance) ?? [] }))
+    // A press named at a unit of another kind than the target (an add's,
+    // `T:<unit>#<n>`) is `away` unless one of its own hit rows (its skill,
+    // `hit`) landed on an instance of the target within AWAY_STRUCK_MS of
+    // it: it was made at the other unit, and what it struck was not the
+    // target (verify.mjs `windowFight`, sim.mjs `policy.lastAway`).
+    fought: follow ? [...foughtSpans].map(([instance, spans]) => ({ instance, spans: spans.map((x) => [...x]),
+      presses: (pressesOf.get(instance) ?? []).map((p) => (p.named == null || archetype(p.named) === target ? p
+        : (targetHits.get(p.id) ?? []).some((ts) => ts >= p.ts && ts <= p.ts + AWAY_STRUCK_MS) ? { ...p, struck: true } : { ...p, away: true })) }))
       .sort((a, b) => a.spans[0][0] - b.spans[0][0]) : [],
     // ...and the source's link hits on each instance, in time order
     // ({ instance: [ts] }; empty without `follow.isSwing`).
     swingHits: follow ? Object.fromEntries([...swingHits].map(([k, l]) => [k, l.sort((a, b) => a - b)])) : {},
     swingLinks: follow ? Object.fromEntries([...swingLinks].map(([k, l]) => [k, l.sort((a, b) => a[0] - b[0])])) : {},
+    // ...and its link hits on units of other kinds than the target (not on
+    // itself), in time order: [[ts, link]] (empty without `follow.isSwing`).
+    awaySwings: follow ? awayLinks.sort((a, b) => a[0] - b[0]) : [],
     // ...and, with `follow`, every row of damage on each fought instance,
     // other players' among them, in time order: { instance: [[ts, amount,
     // 1 for the source's own or 0]] }.

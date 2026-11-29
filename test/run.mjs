@@ -42630,8 +42630,8 @@ if (on) await (async () => { try {
     JSON.stringify(cap.swingHits) === '{"Dummy#1":[1500,2600],"Dummy#2":[2100]}', JSON.stringify(cap.swingHits));
   const src2 = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('...and a replayed window swings at each instance\'s own, its RATE on the window\'s clock, as is a window replayed whole whose swings were gated',
-    src2.includes('const wf = windowFight(fights, { swingHits: cap.swingHits ?? {} });')
-      && src2.includes('Object.assign(schedule.policy, swingGate(wf.swings));')
+    src2.includes('const wf = windowFight(fights, { swingHits: cap.swingHits ?? {}, awaySwings: cap.awaySwings ?? [] });')
+      && src2.includes('Object.assign(schedule.policy, swingGate(wf.swings, { away: wf.away }));')
       && src2.includes('if ((perInstance || swungAt?.length) && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;')
       && src2.includes('if (k === 0) windowSelfBuffs = e.throughput?.selfBuffs ?? null;')
       && src2.includes('...(windowSelfBuffs ? { selfBuffs: windowSelfBuffs } : {})'));
@@ -42682,7 +42682,7 @@ if (on) await (async () => { try {
   ok('...plays each band at its health, weighs its lines by the share every stretch put in it, and swings where the rows did',
     /\.\.\.\(b\.rep < 1 \? \{ targetHealth: b\.rep \} : \{\}\)/.test(src) && /const sl = scaleLine\(l, w\);/.test(src)
       && /pooled\[k\] \+= \(sh\[k\] \?\? 0\) \* x\.seconds;/.test(src)
-      && /Object\.assign\(schedule\.policy, swingGate\(wf\.swings\)\);/.test(src));
+      && /Object\.assign\(schedule\.policy, swingGate\(wf\.swings, \{ away: wf\.away \}\)\);/.test(src));
 } catch (e) { crashed(e); } })();
 
 // Sharpen Fangs rolls Gash on every damage instance of a base attack OR a
@@ -42931,6 +42931,101 @@ if (on) await (async () => { try {
     JSON.stringify(visit.swaps));
 } catch (e) { crashed(e); } })();
 
+// What the hero pressed or swung at another unit than the window's target
+// (an add) is hers - her cooldown, her resources, her prayers, her Combo
+// Points - and none of the target's. On Emsey's Crab Summons (#6) 1 239 of
+// the 2 537 presses filed to the adds were named at Crabgantua, and the
+// summons' rate read +86%. And where her rows show a step of hers played
+// from a hook the fight never raises (Toxic Miasmas' Area, onKill) striking
+// the target, what the step lays is laid there.
+group('verify: a press or a swing the hero made at another unit is played for her side alone, and a step a kill played lays its status where the rows say it struck');
+if (on) await (async () => { try {
+  const { windowFight, swingGate, instanceFights } = await import('../src/verify.mjs');
+  const { AWAY_STRUCK_MS } = await import('../src/capture.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-away-'));
+  const path = join(dir, 'v14.csv');
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    '1000,press,Tester,T:Dummy#1,GA_Skill,,,,,kind=GA_Skill',
+    '1200,hit,Tester,Dummy#1,GA_Skill,,,,,n=1',
+    '1230,inflict,Tester,Dummy#1,GA_Base_Attack,20,0,,,affinity=Physical;attack=1',
+    '3000,press,Tester,T:Crab#5,GA_Skill,,,,,kind=GA_Skill',
+    '3200,hit,Tester,Crab#5,GA_Skill,,,,,n=1',
+    '4000,press,Tester,T:Crab#5,GA_Area,,,,,kind=GA_Area',
+    '4300,hit,Tester,Dummy#1,GA_Area,,,,,n=1',
+    '4500,hit,Tester,Crab#5,GA_Base_Attack2,,,,,n=1',
+    '4600,hit,Tester,Tester,GA_Base_Attack3,,,,,n=1',
+    '5000,inflict,Tester,Dummy#1,GA_Base_Attack,20,0,,,affinity=Physical;attack=1',
+    '',
+  ].join('\n'));
+  const cap = await aggregate(path, { source: 'Tester', target: 'Dummy', groupBy: 'skill',
+    follow: { isBaseAttack: (id) => /^GA_Base_Attack/.test(id), isSwing: (id) => /^GA_Base_Attack/.test(id) } });
+  const ps = cap.fought.find((x) => x.instance === 'Dummy#1')?.presses ?? [];
+  ok('a press named at another unit is filed to the fought instance as made away, unless its own hit row struck the target within AWAY_STRUCK_MS',
+    AWAY_STRUCK_MS === 1500 && ps.length === 3 && !ps[0].away && ps[1].away === true && !ps[2].away && ps[2].struck === true, JSON.stringify(ps));
+  ok('...and the link hits on other units than the target and the hero are read apart', JSON.stringify(cap.awaySwings) === '[[4500,"GA_Base_Attack2"]]', JSON.stringify(cap.awaySwings));
+  ok('...and an instance\'s stretch carries the flag to its presses',
+    instanceFights(cap.fought).fights[0].presses.map((x) => x.id + (x.away ? '!' : '')).join(',') === 'GA_Skill,GA_Skill!,GA_Area');
+  rmSync(dir, { recursive: true, force: true });
+  // The window as one fight: a press made away does not turn the foe, and a
+  // swing at another unit counts inside a stretch, beside no link of the target's.
+  const wf = windowFight([
+    { instance: 'Add#1', from: 0, to: 6000, presses: [{ t: 0, id: 'P' }] },
+    { instance: 'Add#2', from: 1000, to: 3000, presses: [{ t: 0.5, id: 'S', away: true }] },
+  ], { swingHits: { 'Add#1': [2000] }, awaySwings: [[2020, 'L'], [2500, 'L'], [7000, 'L']] });
+  ok('a press made away is the fight\'s at its instant and does not turn the foe to the instance it was filed to',
+    JSON.stringify(wf.presses) === JSON.stringify([{ t: 0, id: 'P' }, { t: 1.5, id: 'S', away: true }]) && JSON.stringify(wf.swaps) === JSON.stringify([{ at: 0, key: 'Add#1', ready: true }]),
+    JSON.stringify(wf));
+  ok('...and a swing at another unit is kept inside a stretch, but for one beside a link that struck the target', JSON.stringify(wf.away) === '[2.5]', JSON.stringify(wf.away));
+  const g = swingGate([2.0], { window: 1.0, lead: 0.05, away: [5.0] });
+  ok('the gate swings at both and says which recorded swing was made away', g.swingsAt(1.5) && g.swingsAt(4.5) && g.swingAway(4.5) && !g.swingAway(1.5)
+    && swingGate([2.0]).swingAway === undefined);
+  // In the fight, by hand: S (cooldown 4) lays G on the target, 6 s ticking every 2.
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const rotation = {
+    active: [{ prof: P('S', 4), source: 't', applies: { self: [], target: [] } }], filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+    dots: [{ status: 'G', name: 'G', from: 'S', fromName: 'S', to: 'Target', on: 'cast', chance: 1, duration: 6, tick: 2, stacks: 1, scaleByStacks: false,
+      types: ['Debuff'], prof: { id: 'G', effects: [] } }],
+  };
+  const fight = (presses, more = {}) => {
+    const sc = replaySchedule(presses, { fight: 10 });
+    const r = simulate({ rotation, cast: () => ({ damage: 10, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 1, heal: 0 }), fight: 10, policy: sc.policy, ...more });
+    const line = (id) => r.lines.find((x) => x.id === id);
+    return { ticks: line('G')?.hits ?? 0, hits: line('S')?.hits ?? 0, refused: sc.tally.notReady };
+  };
+  const away = fight([{ t: 0, id: 'S', away: true }, { t: 2, id: 'S' }]);
+  ok('a press made away spends its cooldown - the next S is refused - and lays nothing on the foe, nor any line',
+    away.hits === 0 && away.ticks === 0 && away.refused === 1, JSON.stringify(away));
+  const after = fight([{ t: 0, id: 'S', away: true }, { t: 5, id: 'S' }]);
+  ok('...and the next one after it lands, with its status (two ticks before the bell)', after.hits === 1 && after.ticks === 2 && after.refused === 0, JSON.stringify(after));
+  const fed = fight([], { rowSteps: [{ t: 1, statuses: ['G'] }] });
+  ok('a step the rows show played from a hook the fight never raises lays its status on the foe at its instant', fed.ticks === 3 && fed.hits === 0, JSON.stringify(fed));
+  // ...and a swing made away: a chain alone, its links gated, every one away.
+  const L = (id) => ({ id, name: id, cooldown: 0, occupancy: 1, charges: 1, isCombo: false, type: 'Attack', isFiller: true });
+  const chainRot = { active: [], filler: [{ prof: L('Swing'), applies: { self: [], target: [] } }], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 };
+  const swung = (gate) => {
+    const sc = replaySchedule([], { fight: 12 });
+    Object.assign(sc.policy, gate);
+    const r = simulate({ rotation: chainRot, cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 12, policy: sc.policy });
+    return r.lines.find((l) => l.id === 'Swing')?.hits ?? 0;
+  };
+  const own = swung(swingGate([1, 2, 3, 10])), made = swung(swingGate([], { away: [1, 2, 3, 10] }));
+  ok('a swing made away lays none of its hits on the target', own >= 3 && made === 0, own + ' ' + made);
+  // Every store that keeps a line's tallies is in the bag an away press takes.
+  const { FIGHT_STORES, FIGHT_FIELDS } = await import('../src/sim.mjs');
+  const text = readFileSync(new URL('../src/sim.mjs', import.meta.url), 'utf8');
+  const listed = (/const lineStores = \(\) => \(\{ ([^}]*) \}\);/.exec(text)?.[1] ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  const lineKeeping = [...new Set([
+    ...Object.keys(FIGHT_FIELDS).filter((n) => Object.values(FIGHT_FIELDS[n]).includes('line')),
+    ...Object.keys(FIGHT_STORES).filter((n) => (FIGHT_STORES[n]?.line ?? []).length),
+  ])];
+  ok('every store that keeps a line\'s tallies is handed back after a press or a swing made away', lineKeeping.length >= 12 && lineKeeping.every((n) => listed.includes(n)),
+    lineKeeping.filter((n) => !listed.includes(n)).join(', '));
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('a replayed window reads the hook steps off its own rows and hands them to the fight', src.includes('rowSteps: wfSteps,') && /const ROW_STEP_MS = 100;/.test(src)
+    && src.includes('plays(onKill) > 0 && plays(onKill) === plays(script)'));
+} catch (e) { crashed(e); } })();
+
 // A dummy window replayed whole swung its chain whenever nothing was
 // pressed: Emsay's 2026-11-28 window swung 214 times with 41 finishers,
 // where she swung 95 times with 19. Its chain is swung where the window's own
@@ -43049,7 +43144,7 @@ if (on) await (async () => { try {
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('verify reads the hero\'s own status rows for a replayed window and for a window of many instances, and hands them to the fight',
     (src.match(/r\.target === character && r\.skill && \(r\.event === 'status_on' \|\| r\.event === 'status_refresh' \|\| r\.event === 'status_off'\)/g) ?? []).length === 1
-      && src.includes("if (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off') (wfFeeds ??= []).push(")
+      && src.includes("if (r.target === character && (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off')) (wfFeeds ??= []).push(")
       && /chainFeeds, useFeeds, statusFeeds, holdChain/.test(src) && /foeSwaps: wf\.swaps, statusFeeds: wfFeeds,/.test(src));
 } catch (e) { crashed(e); } })();
 

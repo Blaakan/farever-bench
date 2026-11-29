@@ -349,6 +349,51 @@ and judged by `bench update`.
   rows had them run out, and took her error from 6.33% to 7.08%. Emsai's
   ten refusals (Raging Smash 5, Glacial Sash 3, Freezing Blast 1,
   Electrified Ground 1) do not move: none waits on a status this reads.
+- **What the hero pressed or swung at another unit is played for her side
+  alone, and Toxic Miasmas' Area lays its poison where the rows say it
+  struck.** In a window of many instances, a press named at another kind
+  of unit (an add's `T:<unit>#<n>`) was played in full on the instance being
+  fought. On Emsey's Crabgantua (#6), 59 of the 1 140 presses she named at
+  an add had a hit row of their own on the boss within 1.5 s (Knives
+  Tempest 39 of 115, the Finisher 10 of 81). Such a press is now played for
+  her side alone: her cooldown, resources, prayers, Combo Points and
+  statuses. Its damage and the statuses it lays stay off the target, unless
+  one of its own hit rows struck the target within 1.5 s. A link she swung
+  at another unit inside a stretch is played the same way, unless it fell
+  within 50 ms of a link that struck the target. Read event by event on
+  Crabgantua #6, playing those presses for her alone had cut Venom
+  Infusion on the boss from 7.43 to 4.90 stacks a poison hit (rows: 7.54).
+  The cause was not the hand-back of the boss's side, which undoes only the
+  press itself. It was 151 of the boss's 929 Blasts of Lethal Poison, which
+  came from no press: they fell within 60 ms of Toxic Miasmas' hit rows.
+  The Area plays from onKill, when an enemy wearing Lethal Poison dies, and
+  it lays Lethal Poison on the enemies around it. The fight has no kill. So
+  a replayed window reads the Area's `step` rows and, where one of its hit
+  rows struck the instance the fight is on within 100 ms, lays that
+  application there. A Blast is laid where the poison stands. The presses
+  at the adds had been standing in for those Blasts. Without them the
+  poison dropped where the rows hold it (13 fresh applications on
+  Crabgantua#454 against the rows' 6), and Venom Infusion ran out under it.
+
+  | the 12 boss windows | per-hit | line rate (by damage) |
+  | --- | --- | --- |
+  | before | 3.32% (Emsey 3.06%, Emsei 6.81%) | 32.36% (Emsey 31.96%, Emsei 40.19%) |
+  | presses at other units for her alone | 3.87% | 15.70% |
+  | ...and the swings at them | 3.71% | 15.56% |
+  | ...and the Area laid from the rows (kept) | 3.05% (Emsey 2.88%, Emsei 5.35%) | 13.71% (Emsey 12.30%, Emsei 40.71%) |
+  | the Area alone, every press played in full | 3.54% | 32.78% |
+
+  Window by window (per-hit / line rate / rate): Emsey's Crab Summons #6
+  2.89% / 85.5% / +86% to 1.69% / 24.7% / +17%, and #7 4.34% / 85.2% / +80%
+  to 3.31% / 13.0% / +6%. Her Crabgantua #7 goes from 3.29% to 2.84%, and
+  Emsei's Champions from 10.29%, 8.98% and 13.11% to 5.93%, 5.14% and
+  10.03%. Her refusals there fall from 36, 19 and 26 to 7, 6 and 4. Three
+  windows lose per hit: Emsey's Crabgantua #6 (2.72% to 2.98%), her Crabs
+  of the Lost City #6 (2.89% to 3.55%) and Emsei's Crabs of the Lost City
+  (8.10% to 9.30%). The rate overshoots on Emsei's Champions (+17% to +34%
+  on the first). Emsai's and Emsay's dummy replays do not move (7.09% and
+  2.09% per hit). Toxic Miasmas' own damage keeps no line: the ledger still
+  says it MISSING.
 - **A window of many instances says the self-buff uptimes of the fight its
   lines come from.** Its lines are the replay's, and PRESSED SELF-BUFFS
   printed the free fight's uptimes beside them. On Princess Beeatrice it

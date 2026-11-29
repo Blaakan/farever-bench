@@ -598,7 +598,7 @@ export const FIGHT_STORES = {
   subUses: 'hero', subSkillUses: 'report', recastUseOf: 'hero',
   surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
-  landingTally: 'report', swapNext: 'hero', foeNow: 'hero', foeBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
+  landingTally: 'report', swapNext: 'hero', rowStepAt: 'hero', foeNow: 'hero', foeBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
   fedStatuses: 'fixed', fedMu: 'fixed', scheduled: 'fixed', pressReads: 'fixed', pendingReset: 'hero', resetsRead: 'report', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', chargeExt: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
@@ -634,6 +634,13 @@ export const FIGHT_FIELDS = {
   summonState: { fires: 'line' },
 };
 const lineFields = (name) => Object.keys(FIGHT_FIELDS[name] ?? {}).filter((f) => FIGHT_FIELDS[name][f] === 'line');
+// ...and every field a line keeps of one store, whichever table says it.
+const lineKept = (name) => [...new Set([...lineFields(name), ...(FIGHT_STORES[name]?.line ?? [])])];
+// (A line's tallies, copied: plain objects and arrays all the way down, a
+// Map's entries each.)
+const tallyCopy = (v) => (v instanceof Map ? [...v].map(([k, x]) => [k, tallyCopy(x)])
+  : Array.isArray(v) ? v.map(tallyCopy)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, tallyCopy(x)])) : v);
 const foeFields = (name) => Object.keys(FIGHT_FIELDS[name] ?? {}).filter((f) => FIGHT_FIELDS[name][f] === 'foe');
 
 function runFight(spec) {
@@ -648,6 +655,10 @@ function runFight(spec) {
     // The hero's own status rows a replay read ({ t, status, ev: 'on' | 'refresh' | 'off' }, in order):
     // `statusFeeds` in runOne.
     statusFeeds = [],
+    // The steps a replay's rows show played from a hook the fight never
+    // raises, where they struck its foe ({ t, statuses }, in order): `rowSteps`
+    // in runOne.
+    rowSteps = [],
     holdChain = false,
     statusHitScale = null, whileTyped = [],
     detonations = [],
@@ -4562,11 +4573,42 @@ function runFight(spec) {
     // statuses tick up to it, and the new one's from it.
     let swapNext = 0, foeNow = null;
     const foeBags = new Map();
+    // ...and A STEP PLAYED FROM A HOOK THE FIGHT NEVER RAISES (spec
+    // `rowSteps`, a replay's): a kill is not a thing this fight has, and
+    // Toxic Miasmas' Area is played from onKill - an enemy wearing Lethal
+    // Poison dies and explodes, laying Lethal Poison on the enemies around
+    // it. Where the rows show the step played and its hit rows on the foe,
+    // the fight makes each status its effects lay an application on the foe
+    // at that instant: an attempt at a gated status (`convert`: its Blast
+    // where it stands), or the status itself.
+    // MEASURED on Emsey's Crabgantua (#6, build 26954612): 151 of the 929
+    // Blasts of Lethal Poison on the boss came within 60 ms of the Area's hit
+    // rows on it, 144 of its 186 hits there; with none of them the poison
+    // dropped where the rows hold it and Venom Infusion ran out under it.
+    let rowStepAt = 0;
+    const rowStep = (e) => {
+      for (const sid of e.statuses ?? []) {
+        const g = gates.find((x) => x.d.status === sid);
+        if (g) { convert(g, e.t); continue; }
+        const d = dotByStatus.get(sid);
+        if (d && d.to !== 'Self') put([d], e.t);
+      }
+      stateDirty = true;
+    };
     const tickTo = (until) => {
-      while (swapNext < foeSwaps.length && foeSwaps[swapNext].at <= until) {
-        const due = foeSwaps[swapNext++];
-        tickBare(due.at);
-        foeTurn(due.key, due.at, due.ready === true);
+      for (;;) {
+        const sw = swapNext < foeSwaps.length && foeSwaps[swapNext].at <= until ? foeSwaps[swapNext].at : Infinity;
+        const rs = rowStepAt < rowSteps.length && rowSteps[rowStepAt].t <= until ? rowSteps[rowStepAt].t : Infinity;
+        if (sw === Infinity && rs === Infinity) break;
+        if (sw <= rs) {
+          const due = foeSwaps[swapNext++];
+          tickBare(due.at);
+          foeTurn(due.key, due.at, due.ready === true);
+        } else {
+          const e = rowSteps[rowStepAt++];
+          tickBare(e.t);
+          rowStep(e);
+        }
       }
       tickBare(until);
     };
@@ -6392,6 +6434,27 @@ function runFight(spec) {
       stateDirty = true;
       refresh(at);
     }
+    // A PRESS OR A SWING MADE AT ANOTHER UNIT (`policy.lastAway`,
+    // `policy.swingAway`: verify.mjs windowFight's `away`) is the hero's all
+    // the same - her cooldown, her resources, her prayers, her Combo Points
+    // and her own statuses - and none of the foe's: what it dealt and laid
+    // there landed on another unit. So the fight takes the foe's side and
+    // every line's tallies before it and hands them back after it (`awayBag`,
+    // `awayLoad`), and keeps the rest. Nothing moves the clock in between.
+    // (Every store that keeps a line's tallies, by its FIGHT_STORES name.)
+    const lineStores = () => ({ actives, chain, boltLines, dots, poolDots, triggers, swLines, wsRegs, summonState, cvState, detoState, mcState, shardSt, acSt, golSt });
+    function awayBag() {
+      const lines = Object.entries(lineStores()).map(([name, v]) => (Array.isArray(v) ? v : v ? [v] : []).map((o) => lineKept(name).map((f) => tallyCopy(o[f]))));
+      return { foe: foeBag(), lines };
+    }
+    function awayLoad(b, at) {
+      Object.entries(lineStores()).forEach(([name, v], i) => (Array.isArray(v) ? v : v ? [v] : []).forEach((o, j) => lineKept(name).forEach((f, k) => {
+        const x = b.lines[i][j][k];
+        if (o[f] instanceof Map) for (const [key, y] of x) Object.assign(o[f].get(key), y);
+        else o[f] = x;
+      })));
+      foeLoad(b.foe, at);
+    }
     function foeTurn(key, at, ready = false) {
       if (key === foeNow) return;
       foeBags.set(foeNow, foeBag());
@@ -6781,6 +6844,8 @@ function runFight(spec) {
 
       if (pressed >= 0) {
         const a = actives[pressed], st = state[pressed];
+        // (A press made at another unit: the hero's side alone, `awayBag`.)
+        const awayFrom = policy?.lastAway?.() ? awayBag() : null;
         // AN INSTANT CAST: a reset that came with the status this skill's
         // shouldPlayInstantly waits for, still inside that status's window.
         // The press costs what an instant cast costs (profile().instant - no
@@ -7464,6 +7529,7 @@ function runFight(spec) {
         if (a.via) armWs(a.via, false, t, out.landings ?? out.hits ?? 1);
         // The object bank hears the press (`bkPress`).
         if (bk) bkPress(String(a.via ?? a.prof.id).split('#')[0], t);
+        if (awayFrom) awayLoad(awayFrom, t);
         const end = t + occupancy;
         tickTo(end); advanceIncome(end);
         busy += occupancy;
@@ -7632,6 +7698,8 @@ function runFight(spec) {
           policy.cut?.('kept', link.prof.id, nx.t - t);
         }
       }
+      // (A swing made at another unit: the hero's side alone, `awayBag`.)
+      const awaySwing = policy?.swingAway?.(t) ? awayBag() : null;
       chainIndex++;
       if (link.prof.isCombo) combos++; else swings++;
       // The object bank hears the link's use first: the finisher's throw
@@ -7836,6 +7904,7 @@ function runFight(spec) {
         }
       }
       // (A swing a recorded press cut short after its hit ends at the press.)
+      if (awaySwing) awayLoad(awaySwing, t);
       const end = cutAt ?? t + link.occupancy;
       tickTo(end); advanceIncome(end);
       fillerTime += end - t;

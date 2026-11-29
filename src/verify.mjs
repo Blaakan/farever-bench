@@ -557,7 +557,7 @@ function handPair(actives, i) {
 }
 
 export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: asked = null, opens = null } = {}) {
-  const seq = presses.map((p) => ({ t: p.t, id: p.id })).sort((a, b) => a.t - b.t);
+  const seq = presses.map((p) => ({ t: p.t, id: p.id, ...(p.away ? { away: true } : {}) })).sort((a, b) => a.t - b.t);
   let cutAtSilence = false;
   for (let i = 1; i < seq.length; i++) {
     if (seq[i].t - seq[i - 1].t > silence) { seq.length = i; cutAtSilence = true; break; }
@@ -612,6 +612,10 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   // When the next recorded press is due, for a fight with nothing to do until
   // then (sim.mjs, where it stands still).
   policy.nextAt = () => (cursor < seq.length ? seq[cursor].t : Infinity);
+  // ...and whether the press it handed the fight last was made at another
+  // unit than the fight's foe (`away`, windowFight): the fight plays it for
+  // the hero's side alone.
+  policy.lastAway = () => cursor > 0 && seq[cursor - 1].away === true;
   // Until when the fight stands still at its opening (see `opens`).
   policy.opensAt = () => (opens > 0 ? opens : 0);
   // ...and what it is, for a fight about to start a swing that press falls
@@ -1243,7 +1247,7 @@ export function instanceFights(fought = [], { breakMs = 30_000 } = {}) {
       return {
         instance: x.instance, from: start, to: x.to,
         seconds: Math.max(0.5, (x.to - start) / 1000),
-        presses: x.raw.map((p) => ({ t: (p.ts - start) / 1000, id: p.id })).sort((a, b) => a.t - b.t),
+        presses: x.raw.map((p) => ({ t: (p.ts - start) / 1000, id: p.id, ...(p.away ? { away: true } : {}) })).sort((a, b) => a.t - b.t),
       };
     }),
   };
@@ -1277,16 +1281,29 @@ export function instanceFights(fought = [], { breakMs = 30_000 } = {}) {
 // (59.8% instance by instance), every line of the window some 3 points
 // lower a hit, and the per-hit error over the twelve was 5.05%; with the
 // cooldowns ready it is 3.58% (see BOSS_FIGHT).
-// Returns { from, seconds, presses: [{ t, id }], swings: [t], swaps: [{ at,
+// WHAT THE HERO MADE AT THE WINDOW'S OTHER UNITS is hers and none of the
+// target's (sim.mjs `awayBag`): a press capture.mjs files as made `away`
+// (named at another kind of unit, none of its own hit rows on the target)
+// turns no foe and is played for her side alone, and so is each link she
+// swung at another unit inside a stretch (`awaySwings`, [ts, link]) but for
+// one within `sameMs` of a link that struck an instance (one swing that
+// struck both). MEASURED on the owner's twelve boss windows of build
+// 26954612, with Toxic Miasmas' Area laid from the rows (bench `rowSteps`):
+// the per-hit error weighed by hits from 3.32% to 3.05% (Emsey 3.06% to
+// 2.88%, Emsei 6.81% to 5.35%) and the line rate error weighed by damage
+// from 32.4% to 13.7%; Emsey's Crab Summons (#6) from 85.5% to 24.7% on
+// rate. Without the Area it was 3.71%: the presses at the adds had stood in
+// for the Lethal Poison it lays on the boss.
+// Returns { from, seconds, presses: [{ t, id, away? }], swings: [t], away: [t], swaps: [{ at,
 // key, ready? }] } in seconds from the window's first stretch (`from`, in
 // the log's ms), or null.
-export function windowFight(fights = [], { swingHits = {}, slackMs = 1000 } = {}) {
+export function windowFight(fights = [], { swingHits = {}, awaySwings = [], slackMs = 1000, sameMs = 50 } = {}) {
   if (!fights.length) return null;
   const t0 = Math.min(...fights.map((x) => x.from));
   const t1 = Math.max(...fights.map((x) => x.to));
   const sec = (ms) => (ms - t0) / 1000;
   const presses = [];
-  for (const x of fights) for (const p of x.presses) presses.push({ t: sec(x.from) + p.t, id: p.id, inst: x.instance });
+  for (const x of fights) for (const p of x.presses) presses.push({ t: sec(x.from) + p.t, id: p.id, inst: x.instance, ...(p.away ? { away: true } : {}) });
   presses.sort((a, b) => a.t - b.t);
   const swingSet = new Map();
   for (const x of fights) {
@@ -1295,8 +1312,19 @@ export function windowFight(fights = [], { swingHits = {}, slackMs = 1000 } = {}
     }
   }
   const swings = [...swingSet.values()].sort((a, b) => a.t - b.t);
+  // ...and the links the hero swung at the window's other units inside one
+  // of its stretches (`awaySwings`, [ts, link]), but for one that also
+  // struck an instance of it within `sameMs` (one swing, a cleave).
+  const ownMs = Object.values(swingHits).flat().sort((a, b) => a - b);
+  const near = (ts) => {
+    let lo = 0, hi = ownMs.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (ownMs[m] < ts - sameMs) lo = m + 1; else hi = m; }
+    return lo < ownMs.length && ownMs[lo] <= ts + sameMs;
+  };
+  const away = [...new Set(awaySwings.filter(([ts]) => fights.some((x) => ts >= x.from && ts <= x.to) && !near(ts)).map(([ts]) => ts))]
+    .sort((a, b) => a - b).map(sec);
   const marks = [
-    ...[...presses, ...swings].map((e) => ({ t: e.t, inst: e.inst, ev: 1 })),
+    ...[...presses.filter((p) => !p.away), ...swings].map((e) => ({ t: e.t, inst: e.inst, ev: 1 })),
     ...fights.map((x) => ({ t: sec(x.to), inst: x.instance, ev: 0 })),
   ].sort((a, b) => a.t - b.t || b.ev - a.ev);
   // (An instance's fight runs at `t` while one of its stretches does.)
@@ -1337,8 +1365,9 @@ export function windowFight(fights = [], { swingHits = {}, slackMs = 1000 } = {}
     // (The fight's first instant, in the log's ms, for rows read beside it.)
     from: t0,
     seconds: Math.max(0.5, sec(t1)),
-    presses: presses.map((p) => ({ t: p.t, id: p.id })),
+    presses: presses.map((p) => ({ t: p.t, id: p.id, ...(p.away ? { away: true } : {}) })),
     swings: swings.map((x) => x.t),
+    away,
     swaps: all.map((x) => {
       const fresh = !seen.has(x.key);
       seen.add(x.key);
@@ -1401,8 +1430,9 @@ export const BOSS_FIGHT = {
 // seconds after it (and not before `lead`): the game's own cadence, with
 // room for the model's link to run a hair apart. Elsewhere the hero stood,
 // walked or dodged. `nextSwingAt` is the next moment a link may start.
-export function swingGate(ends = [], { window = 1.0, lead = 0.05 } = {}) {
-  const e = [...ends].sort((a, b) => a - b);
+export function swingGate(ends = [], { window = 1.0, lead = 0.05, away = [] } = {}) {
+  const all = [...ends.map((t) => [t, false]), ...away.map((t) => [t, true])].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const e = all.map((x) => x[0]);
   const atOrAfter = (x) => {
     let lo = 0, hi = e.length;
     while (lo < hi) { const m = (lo + hi) >> 1; if (e[m] < x) lo = m + 1; else hi = m; }
@@ -1411,6 +1441,9 @@ export function swingGate(ends = [], { window = 1.0, lead = 0.05 } = {}) {
   return {
     swingsAt: (t) => { const i = atOrAfter(t + lead); return i < e.length && e[i] <= t + window + 1e-9; },
     nextSwingAt: (t) => { const i = atOrAfter(t + window + 1e-6); return i < e.length ? e[i] - window : Infinity; },
+    // ...and whether the recorded swing a link started at `t` is was made at
+    // another unit (`away`): the fight plays it for the hero's side alone.
+    ...(away.length ? { swingAway: (t) => { const i = atOrAfter(t + lead); return i < e.length && all[i][1]; } } : {}),
   };
 }
 

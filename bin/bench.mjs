@@ -776,6 +776,11 @@ function acquisitionLines(ad, cdb) {
 // moving while the search gets slower. 0 turns it off and gives a plain
 // first-available priority list.
 const DEFAULT_LOOKAHEAD = 8;
+// How long after a step row of the hero's its hit row on the instance fought
+// still says the step struck it (a boss window's `rowSteps`): Toxic Miasmas'
+// Area on Emsey's 2026-11-28 rows hit 0 to 20 ms after its step row on 385
+// of the 386 plays that hit anything.
+const ROW_STEP_MS = 100;
 
 // --- saved builds ----------------------------------------------------------
 //
@@ -7033,20 +7038,54 @@ const commands = {
       // `skill_end`, were every swing of hers, and on a Crab Summon its fight
       // was swung for every swing at Crabgantua and its other summons - Gash
       // +35% a hit).
-      const wf = windowFight(fights, { swingHits: cap.swingHits ?? {} });
-      // ...and the hero's own status rows over it (sim.mjs `statusFeeds`).
-      let wfFeeds = null;
+      const wf = windowFight(fights, { swingHits: cap.swingHits ?? {}, awaySwings: cap.awaySwings ?? [] });
+      // ...and the hero's own status rows over it (sim.mjs `statusFeeds`),
+      // and the steps of hers its rows show played from a hook this fight
+      // never raises, where they struck the instance it fights then (sim.mjs
+      // `rowSteps`): a step its skill's script plays only from onKill, its
+      // `step` row and one of its hit rows on that instance within
+      // ROW_STEP_MS after it; what that step's effects lay is what it lays.
+      let wfFeeds = null, wfSteps = null;
       if (wf) {
         const until = wf.from + wf.seconds * 1000;
+        const killSteps = new Map();
+        const killStatuses = (skill, step) => {
+          const key = `${skill}#${step}`;
+          if (!killSteps.has(key)) {
+            const row = engine.cdb.byId('skill').get(skill);
+            const script = row?.script ?? '';
+            const onKill = /function\s+onKill\s*\([^)]*\)\s*\{([\s\S]*?)\n\}/.exec(script)?.[1] ?? '';
+            const plays = (s) => (s.match(new RegExp(`playStep\\s*\\(\\s*Steps\\.${step}\\b`, 'g')) ?? []).length;
+            const st = plays(onKill) > 0 && plays(onKill) === plays(script) ? (row.steps ?? []).find((x) => x.id === step) : null;
+            const statuses = [...new Set((st?.effects ?? []).map((e) => e.status).filter(Boolean))];
+            killSteps.set(key, statuses.length ? statuses : null);
+          }
+          return killSteps.get(key);
+        };
+        const played = [], struck = new Map();
         await streamCapture(capturePath, (r) => {
-          if (r.ts < wf.from || r.ts > until || r.target !== character || !r.skill) return;
-          if (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off') (wfFeeds ??= []).push({ t: (r.ts - wf.from) / 1000, status: r.skill, ev: r.event.slice(7), ...(r.stacks != null ? { stacks: r.stacks } : {}) });
+          if (r.ts < wf.from || r.ts > until || !r.skill) return;
+          if (r.target === character && (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off')) (wfFeeds ??= []).push({ t: (r.ts - wf.from) / 1000, status: r.skill, ev: r.event.slice(7), ...(r.stacks != null ? { stacks: r.stacks } : {}) });
+          if (r.source !== character) return;
+          if (r.event === 'step') {
+            const k = /(?:^|;)k=([^;]*)/.exec(r.extra ?? '')?.[1];
+            const statuses = k ? killStatuses(r.skill, k) : null;
+            if (statuses) played.push({ ts: r.ts, skill: r.skill, statuses });
+          } else if (r.event === 'hit' && r.target && r.target.split('#')[0] === wantArchetype) {
+            (struck.get(r.skill) ?? struck.set(r.skill, []).get(r.skill)).push([r.ts, r.target]);
+          }
         });
+        const keyAt = (t) => { let k = null; for (const x of wf.swaps) if (x.at <= t + 1e-9) k = x.key; return k; };
+        for (const p of played) {
+          const t = (p.ts - wf.from) / 1000;
+          const foe = keyAt(t);
+          if ((struck.get(p.skill) ?? []).some(([ts, inst]) => ts >= p.ts && ts <= p.ts + ROW_STEP_MS && inst === foe)) (wfSteps ??= []).push({ t, statuses: p.statuses });
+        }
       }
       // (No stretch of play at all: nothing to price.)
       if (wf) {
         const schedule = replaySchedule(wf.presses, { fight: wf.seconds, silence: Infinity });
-        Object.assign(schedule.policy, swingGate(wf.swings));
+        Object.assign(schedule.policy, swingGate(wf.swings, { away: wf.away }));
         const feeds = replayFeeds(schedule.seq);
         // (The health bands weighed over every stretch's time: the share each
         // instance's own damage rows put in each.)
@@ -7063,7 +7102,7 @@ const commands = {
           const w = pooledOver > 0 ? pooled[k] / pooledOver : (k === 0 ? 1 : 0);
           if (!(w > 0) && k > 0) return;
           const e = engine.evaluate(built.loadout, { ...fightOpts, fight: wf.seconds, policy: schedule.policy, chainFeeds: feeds.chainFeeds, useFeeds: feeds.useFeeds,
-            foeSwaps: wf.swaps, statusFeeds: wfFeeds, ...(b.rep < 1 ? { targetHealth: b.rep } : {}) });
+            foeSwaps: wf.swaps, statusFeeds: wfFeeds, rowSteps: wfSteps, ...(b.rep < 1 ? { targetHealth: b.rep } : {}) });
           if (k === 0) tallies.push({ ...schedule.tally, cut: { ...schedule.tally.cut }, notReadyBy: { ...schedule.tally.notReadyBy }, unknownBy: { ...schedule.tally.unknownBy } });
           // (...and the self-buffs of the fight its lines come from: the
           // ledger's PRESSED SELF-BUFFS read the free fight's before.)
@@ -7079,6 +7118,10 @@ const commands = {
         // The window's link ends the chain was swung at, and the target's
         // health clauses with the share of the fights' time under their bar.
         swings: swung,
+        // ...and what of the hero's she made at the window's other units,
+        // played for her side alone (verify.mjs windowFight's `away`).
+        awayPresses: wf ? wf.presses.filter((p) => p.away).length : 0, awaySwings: wf ? wf.away.length : 0,
+        hookSteps: wfSteps?.length ?? 0,
         health: healthCuts.length ? { cuts: healthCuts, below: seconds > 0 ? bandTime.slice(1).reduce((n, v) => n + v, 0) / seconds : 0 } : null,
       };
       // A spender's points a press, over every fight's presses of it.
@@ -7769,6 +7812,8 @@ const commands = {
         + `its ${perInstance.presses.toLocaleString()} presses replayed where they were pressed`
         + (perInstance.dropped ? ` (${perInstance.dropped.toLocaleString()} presses filed to its instances that fall in no stretch of play are left out)` : '')
         + `; the chain is swung where the window's ${perInstance.swings.toLocaleString()} link hits on its instances say it was`
+        + (perInstance.awayPresses || perInstance.awaySwings ? `; ${perInstance.awayPresses.toLocaleString()} presses and ${perInstance.awaySwings.toLocaleString()} link hits she made at its other units are played for her side alone, their damage and their statuses kept off the target` : '')
+        + (perInstance.hookSteps ? `; ${perInstance.hookSteps.toLocaleString()} plays of a step from a hook the fight never raises (a kill) lay their statuses on the target where its rows say they struck it` : '')
         + (perInstance.health ? `, and ${(perInstance.health.below * 100).toFixed(0)}% of the time the target stood under `
           + `${[...new Set(perInstance.health.cuts.map((c) => `${+(c.threshold * 100).toFixed(2)}%`))].join(', ')} health (${[...new Set(perInstance.health.cuts.map((c) => skillNameOf(engine.cdb.byId('skill'), c.row) ?? c.row))].join(', ')}), `
           + 'read off the damage every source dealt it, the instance taken to die at its last row' : '')

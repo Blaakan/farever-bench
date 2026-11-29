@@ -5064,6 +5064,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       foeSwaps: opts.foeSwaps ?? [],
       // ...and the hero's own status rows a replay read (sim.mjs `statusFeeds`).
       statusFeeds: opts.statusFeeds ?? [],
+      // ...and the steps its rows show played from a hook the fight never raises (sim.mjs `rowSteps`).
+      rowSteps: opts.rowSteps ?? [],
       holdChain: opts.holdChain === true,
       // The crowd controls each entry lands on this target, for the fight to
       // carry as state of the foe (sim.mjs "CROWD CONTROL ON THE FOE").
