@@ -59182,6 +59182,312 @@ if (on) await (async () => { try {
     said.includes(`this install's $HItem.computeAtbScaling@${fn?.findex} ${loads ? 'scales by it' : 'does not load it, and halves'}`), said.slice(-260));
 } catch (e) { crashed(e); } })();
 
+// Emsey's snapshot of 2026-11-29 on build 26297974 (bench-probe v16): her
+// worn pieces, sockets, talents, runes, arsenal and the server's own affix
+// rows, the rows her sheet is built from, each with the piece that applied
+// it. The bag's rows, the base-value scalars (snap_attr, snap_hattr) and the
+// marker's summary key are left out. On the recording build the bench's sheet
+// is held to her rows to the integer; on another build those rows are another
+// build's arithmetic, and what is held is the rule an infused piece pays by:
+// round(Item_InfusionBonusRatio x the piece's own rating line, not divided by
+// its aptitude count), lit by the infusion's faction or Prismatic
+// (st.item.Gear.getInfusionBonusAffix@9837 and
+// st.item.Gear.isInfusionBonusActive@9836 on 26297974, the same bodies on
+// 26954612).
+group('build by build: Emsey\'s snapshot of build 26297974 - the sheet her own pieces give, and each infused one paying 0.4 of its own rating');
+if (on) await (async () => { try {
+  const PUBLIC_26297974 = '5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c';
+  const EMSEY_26297974 = [
+    'snap,,,,,,,level=25',
+    'snap_gear,,Daggers_Demondash,,,,,upgrade=3;level=25;rarity=Epic;ilevel=300;flags=0',
+    'snap_socket,,DemonGearUpgrade_MPToAP,,,0,,host=Daggers_Demondash',
+    'snap_socket,,FormulaWeaponFlamingWeapon,,,1,,host=Daggers_Demondash',
+    'snap_gear,,Daggers_DuplicatePoison,,,,,upgrade=4;level=25;rarity=Legendary;ilevel=320;flags=0',
+    'snap_socket,,DemonGearUpgrade_MPToAP,,,0,,host=Daggers_DuplicatePoison',
+    'snap_socket,,FormulaWeaponDevote,,,1,,host=Daggers_DuplicatePoison',
+    'snap_gear,,Head_EBee_AssWiz,,,,,upgrade=0;level=25;rarity=Epic;ilevel=300;flags=0;infusion=Infusion_Bee_DPS;infusion_stat=CritChanceRating',
+    'snap_socket,,DemonSigil_Rogue_VirulentMagic,,,0,,host=Head_EBee_AssWiz',
+    'snap_gear,,Necklace_Z2_Ap,,,,,upgrade=0;level=17;rarity=Uncommon;ilevel=170;flags=0',
+    'snap_socket,,BrutalityCursedCutEye,,,0,,host=Necklace_Z2_Ap',
+    'snap_gear,,Shoulders_RKobold_Ass,,,,,upgrade=0;level=25;rarity=Rare;ilevel=260;flags=0',
+    'snap_gear,,Chest_EBee_AssCle,,,,,upgrade=0;level=25;rarity=Epic;ilevel=300;flags=0;infusion=Infusion_Bee_DPS;infusion_stat=ArmorPenetrationRating',
+    'snap_gear,,Back_RKobold_Ass,,,,,upgrade=0;level=25;rarity=Rare;ilevel=260;flags=0',
+    'snap_socket,,MysticEmbroidery,,,0,,host=Back_RKobold_Ass',
+    'snap_gear,,Hands_RManfish_Ass,,,,,upgrade=0;level=25;rarity=Rare;ilevel=260;flags=0',
+    'snap_socket,,FormulaHandsDexterity_Z2,,,0,,host=Hands_RManfish_Ass',
+    'snap_gear,,Waist_RKobold_Ass,,,,,upgrade=0;level=25;rarity=Rare;ilevel=260;flags=0',
+    'snap_gear,,Legs_RBee_Ass,,,,,upgrade=0;level=25;rarity=Rare;ilevel=260;flags=0',
+    'snap_gear,,Feet_RCrimson_Ass,,,,,upgrade=0;level=25;rarity=Rare;ilevel=260;flags=0',
+    'snap_socket,,FormulaFeetArmorPen_Z2,,,0,,host=Feet_RCrimson_Ass',
+    'snap_gear,,Finger_Z3RCraft_Ap,,,,,upgrade=0;level=0;rarity=Rare;ilevel=;flags=0',
+    'snap_socket,,BrutalityCursedCutEye,,,0,,host=Finger_Z3RCraft_Ap',
+    'snap_gear,,Trinket_Demon,,,,,upgrade=0;level=25;rarity=Rare;ilevel=260;flags=0',
+    'snap_gear,,Finger_Z3RCraft_Ap,,,,,upgrade=0;level=0;rarity=Rare;ilevel=;flags=0',
+    'snap_socket,,BrutalityCursedCutEye,,,0,,host=Finger_Z3RCraft_Ap',
+    'snap_infusion,,Infusion_Bee_DPS,2,,1,,pieces=Head_EBee_AssWiz|Chest_EBee_AssCle;skill=1',
+    'snap_talent,,Rogue_Talent_LethalDose,,,2,,',
+    'snap_talent,,Rogue_Talent_DeadlyPoison,,,2,,',
+    'snap_talent,,Rogue_Talent_OpportunityStrike,,,1,,',
+    'snap_talent,,Rogue_Talent_FinishTheJob,,,1,,',
+    'snap_talent,,Rogue_Talent_AcidicSplatter,,,1,,',
+    'snap_talent,,Rogue_Talent_NoxiousStrategem,,,2,,',
+    'snap_talent,,Rogue_Talent_VenomInfusion,,,1,,',
+    'snap_talent,,Rogue_Talent_ImprovedMixture,,,2,,',
+    'snap_talent,,Rogue_Talent_LethalPoison,,,1,,',
+    'snap_talent,,Rogue_Talent_Envenom,,,1,,',
+    'snap_talent,,Rogue_Talent_IntentToKill,,,2,,',
+    'snap_arsenal,,Daggers_Demondash,,,,,',
+    'snap_wskill,,Daggers_Demondash_Skill1,,,,,host=Daggers_Demondash',
+    'snap_arsenal,,DM_Multispin,,,,,',
+    'snap_wskill,,DM_Multispin_Skill1,,,,,host=DM_Multispin',
+    'snap_arsenal,,Daggers_DuplicatePoison,,,,,',
+    'snap_wskill,,Daggers_DuplicatePoison_Skill1,,,,,host=Daggers_DuplicatePoison',
+    'snap_wskill,,Daggers_DuplicatePoison_Passive,,,,,host=Daggers_DuplicatePoison',
+    'snap_arsenal,,Fists_WaterUppecut,,,,,',
+    'snap_wskill,,Fists_WaterUppercut_P,,,,,host=Fists_WaterUppecut',
+    'snap_arsenal,,Crescent_FlowerSpiral,,,,,',
+    'snap_wskill,,Crescent_FlowerSpiral_Skill_1,,,,,host=Crescent_FlowerSpiral',
+    'snap_wskill,,Crescent_FlowerSpiral_Skill_2,,,,,host=Crescent_FlowerSpiral',
+    'snap_arsenal,,DA_Water,,,,,',
+    'snap_wskill,,DA_Water_Skill1,,,,,host=DA_Water',
+    'snap_arsenal,,Axe_Boomerang,,,,,',
+    'snap_wskill,,Axe_Boomerang_Skill1,,,,,host=Axe_Boomerang',
+    'snap_arsenal,,Bow_BigGame,,,,,',
+    'snap_wskill,,Bow_BigGame_Passive,,,,,host=Bow_BigGame',
+    'snap_wskill,,Bow_BigGame_Skill2,,,,,host=Bow_BigGame',
+    'snap_rune,,Rogue_SmokeBomb_M1,,,,,host=spec',
+    'snap_rune,,Rogue_DeathMark_M1,,,,,host=spec',
+    'snap_rune,,Rogue_UrgeToKill_M2,,,,,host=spec',
+    'snap_rune,,MasterOfShadows,,,,,host=spec',
+    'snap_rune,,Rogue_Finisher_M1,,,,,host=spec',
+    'snap_rune,,Rogue_KnivesTempest_M3,,,,,host=spec',
+    'snap_affix,ETAttribute:Vitality,TAttribute_Flat,5,,,,uid=186147;src=EItem:Back_RKobold_Ass',
+    'snap_affix,ETAttribute:Dexterity,TAttribute_Flat,7,,,,uid=186148;src=EItem:Back_RKobold_Ass',
+    'snap_affix,ETAttribute:Vitality,TAttribute_Flat,51,,,,uid=186111;src=EItem:Daggers_Demondash',
+    'snap_affix,ETAttribute:ArmorPenetrationRating,TAttribute_Flat,16,,,,uid=186149;src=EItem:Back_RKobold_Ass',
+    'snap_affix,ETAttribute:Dexterity,TAttribute_Flat,26,,,,uid=186112;src=EItem:Daggers_Demondash',
+    'snap_affix,ETAttribute:Intellect,TAttribute_Flat,26,,,,uid=186113;src=EItem:Daggers_Demondash',
+    'snap_affix,ETAttribute:Dexterity,TAttribute_Flat,2,,,,uid=186150;src=EItem:Back_RKobold_Ass',
+    'snap_affix,ETAttribute:FervorRating,TAttribute_Flat,94,,,,uid=186114;src=EItem:Daggers_Demondash',
+    'snap_affix,ETAttribute:MaxComboPoint,TAttribute_Flat,1,,,,uid=186188;src=ESkill:Rogue_ComboMax',
+    'snap_affix,ETAttribute:Intellect,TAttribute_Flat,2,,,,uid=186151;src=EItem:Back_RKobold_Ass',
+    'snap_affix,ETAttribute:SpellPenetrationRating,TAttribute_Flat,-40,,,,uid=186115;src=EItem:Daggers_Demondash',
+    'snap_affix,ETAttribute:Armor,TAttribute_Flat,141,,,,uid=186152;src=EItem:Hands_RManfish_Ass',
+    'snap_affix,ETAttribute:Vitality,TAttribute_Flat,6,,,,uid=186153;src=EItem:Hands_RManfish_Ass',
+    'snap_affix,ETAttribute:ArmorPenetrationRating,TAttribute_Flat,40,,,,uid=186116;src=EItem:Daggers_Demondash',
+    'snap_affix,ETAttribute:Dexterity,TAttribute_Flat,8,,,,uid=186154;src=EItem:Hands_RManfish_Ass',
+    'snap_affix,ETAttribute:CritChanceRating,TAttribute_Flat,22,,,,uid=186155;src=EItem:Hands_RManfish_Ass',
+    'snap_affix,ETAttribute:BlockMitigation,TAttribute_Flat,50,,,,uid=186118;src=ESkill:PhysicalBlock',
+    'snap_affix,ETAttribute:Dexterity,TAttribute_Flat,4,,,,uid=186156;src=EItem:Hands_RManfish_Ass',
+    'snap_affix,ETAttribute:Vitality,TAttribute_Flat,23,,,,uid=186119;src=EItem:Daggers_DuplicatePoison',
+    'snap_affix,ETAttribute:Armor,TAttribute_Flat,141,,,,uid=186157;src=EItem:Waist_RKobold_Ass',
+    'snap_affix,ETAttribute:Dexterity,TAttribute_Flat,26,,,,uid=186120;src=EItem:Daggers_DuplicatePoison',
+    'snap_affix,ETAttribute:Vitality,TAttribute_Flat,6,,,,uid=186158;src=EItem:Waist_RKobold_Ass',
+    'snap_affix,ETAttribute:CritChanceRating,TAttribute_Flat,43,,,,uid=186121;src=EItem:Daggers_DuplicatePoison',
+    'snap_affix,ETAttribute:Dexterity,TAttribute_Flat,8,,,,uid=186159;src=EItem:Waist_RKobold_Ass',
+    'snap_affix,ETAttribute:SpellPenetrationRating,TAttribute_Flat,-16,,,,uid=186122;src=EItem:Daggers_DuplicatePoison',
+    'snap_affix,ETAttribute:ArmorPenetrationRating,TAttribute_Flat,22,,,,uid=186160;src=EItem:Waist_RKobold_Ass',
+    'snap_affix,ETAttribute:ArmorPenetrationRating,TAttribute_Flat,16,,,,uid=186123;src=EItem:Daggers_DuplicatePoison',
+    'snap_affix,ETAttribute:Armor,TAttribute_Flat,205,,,,uid=186161;src=EItem:Legs_RBee_Ass',
+    'snap_affix,ETAttribute:Armor,TAttribute_Flat,180,,,,uid=186124;src=EItem:Head_EBee_AssWiz',
+    'snap_affix,ETAttribute:Vitality,TAttribute_Flat,9,,,,uid=186162;src=EItem:Legs_RBee_Ass',
+    'snap_affix,ETAttribute:Vitality,TAttribute_Flat,13,,,,uid=186125;src=EItem:Head_EBee_AssWiz',
+    'snap_affix,ETAttribute:Dexterity,TAttribute_Flat,12,,,,uid=186163;src=EItem:Legs_RBee_Ass',
+    'snap_affix,ETAttribute:Dexterity,TAttribute_Flat,8,,,,uid=186126;src=EItem:Head_EBee_AssWiz',
+    'snap_affix,ETAttribute:FervorRating,TAttribute_Flat,30,,,,uid=186164;src=EItem:Legs_RBee_Ass',
+    'snap_affix,ETAttribute:Intellect,TAttribute_Flat,8,,,,uid=186127;src=EItem:Head_EBee_AssWiz',
+    'snap_affix,ETAttribute:Armor,TAttribute_Flat,154,,,,uid=186165;src=EItem:Feet_RCrimson_Ass',
+    'snap_affix,ETAttribute:FervorRating,TAttribute_Flat,35,,,,uid=186128;src=EItem:Head_EBee_AssWiz',
+    'snap_affix,ETAttribute:Vitality,TAttribute_Flat,7,,,,uid=186166;src=EItem:Feet_RCrimson_Ass',
+    'snap_affix,ETAttribute:CritChanceRating,TAttribute_Flat,14,,,,uid=186129;src=EItem:Head_EBee_AssWiz',
+    'snap_affix,ETAttribute:ArmorPenetrationRating,TAttribute_Flat,39,,,,uid=186130;src=EItem:Necklace_Z2_Ap',
+    'snap_affix,ETAttribute:Dexterity,TAttribute_Flat,8,,,,uid=186167;src=EItem:Feet_RCrimson_Ass',
+    'snap_affix,ETAttribute:CritChanceRating,TAttribute_Flat,9,,,,uid=186131;src=EItem:Necklace_Z2_Ap',
+    'snap_affix,ETAttribute:CritChanceRating,TAttribute_Flat,22,,,,uid=186168;src=EItem:Feet_RCrimson_Ass',
+    'snap_affix,ETAttribute:FervorRating,TAttribute_Flat,9,,,,uid=186132;src=EItem:Necklace_Z2_Ap',
+    'snap_affix,ETAttribute:ArmorPenetrationRating,TAttribute_Flat,15,,,,uid=186169;src=EItem:Feet_RCrimson_Ass',
+    'snap_affix,ETAttribute:Vitality,TAttribute_Flat,6,,,,uid=186170;src=EItem:Finger_Z3RCraft_Ap',
+    'snap_affix,ETAttribute:ArmorPenetrationRating,TAttribute_Flat,9,,,,uid=186133;src=EItem:Necklace_Z2_Ap',
+    'snap_affix,ETAttribute:ArmorPenetrationRating,TAttribute_Flat,39,,,,uid=186171;src=EItem:Finger_Z3RCraft_Ap',
+    'snap_affix,ETAttribute:SpellPenetrationRating,TAttribute_Flat,-9,,,,uid=186134;src=EItem:Necklace_Z2_Ap',
+    'snap_affix,ETAttribute:CritChanceRating,TAttribute_Flat,9,,,,uid=186172;src=EItem:Finger_Z3RCraft_Ap',
+    'snap_affix,ETAttribute:Armor,TAttribute_Flat,166,,,,uid=186135;src=EItem:Shoulders_RKobold_Ass',
+    'snap_affix,ETAttribute:FervorRating,TAttribute_Flat,9,,,,uid=186173;src=EItem:Finger_Z3RCraft_Ap',
+    'snap_affix,ETAttribute:Vitality,TAttribute_Flat,7,,,,uid=186136;src=EItem:Shoulders_RKobold_Ass',
+    'snap_affix,ETAttribute:ArmorPenetrationRating,TAttribute_Flat,9,,,,uid=186174;src=EItem:Finger_Z3RCraft_Ap',
+    'snap_affix,ETAttribute:Dexterity,TAttribute_Flat,8,,,,uid=186137;src=EItem:Shoulders_RKobold_Ass',
+    'snap_affix,ETAttribute:SpellPenetrationRating,TAttribute_Flat,-9,,,,uid=186175;src=EItem:Finger_Z3RCraft_Ap',
+    'snap_affix,ETAttribute:ArmorPenetrationRating,TAttribute_Flat,22,,,,uid=186138;src=EItem:Shoulders_RKobold_Ass',
+    'snap_affix,ETAttribute:Armor,TAttribute_Flat,231,,,,uid=186139;src=EItem:Chest_EBee_AssCle',
+    'snap_affix,ETAttribute:CritChanceRating,TAttribute_Flat,32,,,,uid=186176;src=EItem:Trinket_Demon',
+    'snap_affix,ETAttribute:Vitality,TAttribute_Flat,13,,,,uid=186140;src=EItem:Chest_EBee_AssCle',
+    'snap_affix,ETAttribute:Vitality,TAttribute_Flat,6,,,,uid=186177;src=EItem:Finger_Z3RCraft_Ap',
+    'snap_affix,ETAttribute:Dexterity,TAttribute_Flat,8,,,,uid=186141;src=EItem:Chest_EBee_AssCle',
+    'snap_affix,ETAttribute:ArmorPenetrationRating,TAttribute_Flat,39,,,,uid=186178;src=EItem:Finger_Z3RCraft_Ap',
+    'snap_affix,ETAttribute:Faith,TAttribute_Flat,6,,,,uid=186142;src=EItem:Chest_EBee_AssCle',
+    'snap_affix,ETAttribute:CritChanceRating,TAttribute_Flat,9,,,,uid=186179;src=EItem:Finger_Z3RCraft_Ap',
+    'snap_affix,ETAttribute:SpellPenetrationRating,TAttribute_Flat,17,,,,uid=186143;src=EItem:Chest_EBee_AssCle',
+    'snap_affix,ETAttribute:FervorRating,TAttribute_Flat,9,,,,uid=186180;src=EItem:Finger_Z3RCraft_Ap',
+    'snap_affix,ETAttribute:FervorRating,TAttribute_Flat,17,,,,uid=186144;src=EItem:Chest_EBee_AssCle',
+    'snap_affix,ETAttribute:ArmorPenetrationRating,TAttribute_Flat,9,,,,uid=186181;src=EItem:Finger_Z3RCraft_Ap',
+    'snap_affix,ETAttribute:ArmorPenetrationRating,TAttribute_Flat,14,,,,uid=186145;src=EItem:Chest_EBee_AssCle',
+    'snap_affix,ETAttribute:SpellPenetrationRating,TAttribute_Flat,-9,,,,uid=186182;src=EItem:Finger_Z3RCraft_Ap',
+    'snap_affix,ETAttribute:Armor,TAttribute_Flat,64,,,,uid=186146;src=EItem:Back_RKobold_Ass',
+    'snap_sheet,,63,1105,,,,',
+    'snap_sheet,,36,100,,,,',
+    'snap_sheet,,57,0,,,,',
+    'snap_sheet,,64,850,,,,',
+    'snap_sheet,,65,200,,,,',
+    'snap_sheet,,52,4,,,,',
+    'snap_sheet,,53,0,,,,',
+    'snap_sheet,,25,70,,,,',
+    'snap_sheet,,74,1,,,,',
+    'snap_sheet,,20,100,,,,',
+    'snap_sheet,,41,100,,,,',
+    'snap_sheet,,55,100,,,,',
+  ];
+  const engine = createEngine({ quiet: true });
+  const { cat, cdb } = engine;
+  const onIt = cdb.meta.bootSha === PUBLIC_26297974;
+  const RATIO = cdb.constant('Item_InfusionBonusRatio');
+  const T = 1795959003858;
+  const HEADER = 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra';
+  const dir = mkdtempSync(join(tmpdir(), 'bench-build-by-build-'));
+  try {
+    const log = join(dir, 'emsey-26297974.csv');
+    writeFileSync(log, [HEADER, ...EMSEY_26297974.map((r) => { const i = r.indexOf(','); return `${T},${r.slice(0, i)},Emsey,${r.slice(i + 1)}`; }), ''].join('\n'));
+    const snap = (await snapshots(log, { source: 'Emsey' })).snapshots[0];
+    // Probe v16 writes the rolled bonus stat as `infusion_stat`, which the
+    // capture reader does not read yet (it reads infusionStat and the game's
+    // infusionBonusStat): read here, off the same rows, until it does.
+    const rolled = new Map(EMSEY_26297974.filter((r) => r.startsWith('snap_gear,'))
+      .map((r) => [r.split(',')[2], /(?:^|;)infusion_stat=([^;]+)/.exec(r)?.[1]]).filter(([, s]) => s));
+    for (const g of snap?.gear ?? []) if (g.infusionStat === undefined && rolled.has(g.kind)) g.infusionStat = rolled.get(g.kind);
+    ok('premise: one snapshot, 14 worn pieces, two infused with Hive Venom and a rolled stat',
+      !!snap && snap.gear.length === 14 && snap.gear.filter((g) => g.infusion === 'Infusion_Bee_DPS' && g.infusionStat).length === 2,
+      JSON.stringify(snap?.gear?.filter((g) => g.infusion)));
+    const built = fromSnapshot(cat, snap, { level: snap.level, unit: 'Rogue' });
+    ok('...and every piece is placed, with its sockets', built.placed.length === 14 && !built.gaps.some((g) => /could not be placed|cannot wear/.test(g)),
+      built.gaps.join(' | '));
+    const ev = engine.evaluate(built.loadout, { target: engine.combat.foe('none', snap.level), fight: 10, policy: () => -1 });
+
+    // What one worn piece pays as the bench prices it (its own lines, no
+    // socket), and what her rows say it applied.
+    const piece = (id, extra = {}) => {
+      const slot = built.placed.find((p) => p.item === id)?.slot;
+      const g = built.loadout.gear[slot];
+      const flat = new Map();
+      cat.contribute(cat.itemById.get(id), slot, { aptitude: 'Assassin', charLevel: snap.level, stars: g.stars, level: g.level, rarity: g.rarity,
+        infusion: g.infusion, infusionStat: g.infusionStat, prismatic: g.prismatic, ...extra }, { flat, addRatio: new Map(), mulRatio: new Map() });
+      return flat;
+    };
+    const rowsOf = (id) => {
+      const m = new Map();
+      for (const a of snap.affixes) {
+        const t = /^ETAttribute:(.+)$/.exec(a.target ?? '');
+        if (t && a.source === `EItem:${id}`) m.set(t[1], (m.get(t[1]) ?? 0) + a.value);
+      }
+      return m;
+    };
+    const RATINGS = [...new Set(cdb.byId('aptitude').get('InfusionBonus').atbScaling.map((e) => e.endAtb))];
+    const ownRating = (flat, but) => RATINGS.filter((r) => r !== but).reduce((s, r) => s + (flat.get(r) ?? 0), 0);
+    // Each of the piece's rating lines is rounded once and the bonus once.
+    const within = (bonus, own) => Math.abs(bonus - RATIO * own) <= 0.5 + 0.5 * RATIO * RATINGS.length;
+
+    // THE INFUSED PIECES: lit by Hive Venom, of their own faction, at 0.4 of
+    // their own rating on every build; her very rows on the recording one.
+    for (const id of ['Head_EBee_AssWiz', 'Chest_EBee_AssCle']) {
+      const g = snap.gear.find((x) => x.kind === id);
+      const lit = piece(id);
+      const dark = piece(id, { infusion: null });
+      const bonus = (lit.get(g.infusionStat) ?? 0) - (dark.get(g.infusionStat) ?? 0);
+      const own = ownRating(dark, g.infusionStat);
+      ok(`${id}: Hive Venom is of its own faction, so its ${g.infusionStat} line is lit`,
+        cat.infusions.get(g.infusion)?.faction === cat.factionOrigin(cat.itemById.get(id)) && bonus > 0, String(bonus));
+      ok(`${id}: the line (+${bonus}) is ${RATIO} of the piece's own rating ${own}, to the rounding`, within(bonus, own));
+      if (onIt) {
+        const rows = rowsOf(id);
+        const keys = [...new Set([...lit.keys(), ...rows.keys()])];
+        ok(`${id} on build 26297974 pays exactly her affix rows, its bonus line (+${rows.get(g.infusionStat)}) among them`,
+          keys.every((k) => (lit.get(k) ?? 0) === (rows.get(k) ?? 0)), keys.map((k) => `${k} ${lit.get(k) ?? 0}/${rows.get(k) ?? 0}`).join(', '));
+      }
+    }
+    if (onIt) {
+      ok('...the head\'s +14 CritChanceRating beside its own FervorRating 35, and the chest\'s +14 ArmorPenetrationRating',
+        rowsOf('Head_EBee_AssWiz').get('CritChanceRating') === 14 && rowsOf('Head_EBee_AssWiz').get('FervorRating') === 35
+          && rowsOf('Chest_EBee_AssCle').get('ArmorPenetrationRating') === 14);
+    }
+
+    // A PIECE SHE CARRIED AND DID NOT INFUSE: Feet_EManfish_Ass, a level-25
+    // Epic in her bag with SpellPenetrationRating rolled, whose tooltip on
+    // build 26297974 reads "+25 Critical" and a greyed "Infusion bonus
+    // (Nepsids) +10 Magic Penetration". Dark while not infused, lit by an
+    // infusion of the Nepsids (its faction) or by Prismatic.
+    {
+      const feet = cat.itemById.get('Feet_EManfish_Ass');
+      const opts = { aptitude: 'Assassin', charLevel: 25, level: 25 };
+      const pay = (extra) => {
+        const flat = new Map();
+        cat.contribute(feet, 'Slot_Feet', { ...opts, infusionStat: 'SpellPenetrationRating', ...extra }, { flat, addRatio: new Map(), mulRatio: new Map() });
+        return flat.get('SpellPenetrationRating') ?? 0;
+      };
+      const plain = new Map();
+      cat.contribute(feet, 'Slot_Feet', opts, { flat: plain, addRatio: new Map(), mulRatio: new Map() });
+      const own = [...cat.infusions.values()].find((i) => i.faction === cat.factionOrigin(feet));
+      const other = [...cat.infusions.values()].find((i) => i.faction !== cat.factionOrigin(feet));
+      const bonus = cat.infusionBonus(feet, 'SpellPenetrationRating', opts);
+      ok('premise: Feet_EManfish_Ass can be infused, and an infusion of its faction and one of another exist',
+        cat.canInfuse(feet) && !!own && !!other, cat.whyNotInfusable(feet) ?? '');
+      ok('Feet_EManfish_Ass: dark when not infused, and under another faction\'s infusion', pay({}) === 0 && pay({ infusion: other.id }) === 0);
+      ok('...lit by an infusion of its own faction, and by Prismatic under another\'s',
+        bonus > 0 && pay({ infusion: own.id }) === bonus && pay({ infusion: other.id, prismatic: true }) === bonus);
+      ok(`...at ${RATIO} of its own rating ${ownRating(plain, 'SpellPenetrationRating')}, to the rounding (+${bonus})`,
+        within(bonus, ownRating(plain, 'SpellPenetrationRating')));
+      if (onIt) {
+        ok('on build 26297974: the tooltip\'s +25 Critical and its greyed +10 Magic Penetration',
+          plain.get('CritChanceRating') === 25 && bonus === 10, `${plain.get('CritChanceRating')} / ${bonus}`);
+      }
+    }
+
+    // ...and the audit says so: verified where it was measured, an
+    // assumption on any other build.
+    const said = engine.audit.find((a) => /an infused piece pays a bonus rating/.test(a.what));
+    ok(`the audit's entry for the bonus line is ${onIt ? 'verified on this build' : 'an assumption on this build'}, and names what was measured`,
+      said?.severity === (onIt ? 'verified' : 'assumption') && /MEASURED on build 26297974/.test(said?.why ?? '') && /\+14 CritChanceRating/.test(said?.why ?? ''),
+      `${said?.severity}`);
+
+    // THE SHEET: every attribute her rows fully determine - the unit's base
+    // plus the affix rows, a status's left out, a rating's conversion not
+    // among them, floored at 0 and rounded where the attribute's row says -
+    // against the bench's.
+    const base = engine.baseStatsFor('Rogue', snap.level);
+    const natures = cdb.enumValues('skill', 'nature');
+    const skillRows = cdb.byId('skill');
+    const sums = new Map();
+    for (const a of snap.affixes) {
+      const t = /^ETAttribute:(.+)$/.exec(a.target ?? '');
+      const s = /^ESkill:(.+)$/.exec(a.source ?? '');
+      if (!t || (s && natures[skillRows.get(s[1])?.nature] === 'Status')) continue;
+      sums.set(t[1], (sums.get(t[1]) ?? 0) + a.value);
+    }
+    const attrs = new Map(engine.ctx.attrTable.attrs.map((a) => [a.id, a]));
+    const held = [...sums].filter(([k]) => attrs.has(k) && !(attrs.get(k).scaling ?? []).length);
+    ok('premise: her rows determine ten attributes or more', held.length >= 10, held.map(([k]) => k).join());
+    if (onIt) {
+      const off = held.map(([k, v]) => {
+        let live = (base.get(k) ?? 0) + v;
+        if (!attrs.get(k).negativeAllowed && live < 0) live = 0;
+        if (attrs.get(k).roundUp) live = Math.round(live);
+        return [k, live, ev.sheet.get(k) ?? 0];
+      }).filter(([, live, model]) => Math.abs(live - model) > 1e-9);
+      ok('on build 26297974 the bench\'s sheet is her rows\' arithmetic on every one of them, to the integer',
+        off.length === 0, off.map(([k, l, m]) => `${k} ${l} game, ${m} bench`).join('; '));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); } })();
+
 // --- the Send a fight dialog's own steps ------------------------------------------
 // What the page does with /api/submit/*'s answers is exchange.js's alone,
 // and ui/lib/check-exchange.mjs drives it under a stand-in DOM, with the
