@@ -52,7 +52,8 @@ and judged by `bench update`.
   A window of many instances fought one after another is many shorter
   fights: Emsey's Crabgantua window of 2026-11-28 holds 73, a mean of
   125.2 s in play on each. A followed window of two or more instances is
-  now priced at that mean, and the ledger says so with the count; a
+  now priced at that mean (the median since, in the next entry), and the
+  ledger says so with the count; a
   replay keeps its own length and `--fight` still names one. On Emsey's
   window, against the 200 s fight, Lethal Poison's blast goes from +15.1%
   to +11.1% per hit, its tick from +17.0% to +13.2%, Gash's tick from
@@ -60,6 +61,72 @@ and judged by `bench update`.
   the other way, from -18.9% to -22.6%. Emsei's Crabgantua window (4
   instances, 175.4 s) goes from 407.5 to 411.6 a second. Emsai's and
   Emsay's replays do not change by a digit.
+- **That one fight is the median time in play on an instance, the
+  statistic that leaves the least error.** The instances of a window are
+  not one length. Emsey's 73 Crabgantuas run a mean of 125.2 s and a
+  median of 81.6 s, a few long fights pulling the mean up. Three
+  statistics were priced over the owner's twelve many-instance windows of
+  build 26954612: the mean, the median, and the play-weighted mean (the
+  span of the instance a moment of play falls on). The windows are
+  Emsey's Crabgantua, its Crab Summons and the Crabs of the Lost City on
+  snapshots #6 and #7, and Emsei's Crabgantua, Crabs of the Lost City,
+  Feeder Bees, Prince Beelliams, Prince Beeter and Princess Beeatrice. The
+  error is taken on the 131 lines whose price moves with the span and
+  whose per-hit the ledger judges (a pool's is judged by its share), with
+  the Finisher held as the next entry says. Weighed by hits, it is 5.9% a
+  hit at the median, 7.1% at the mean and 8.4% at the play-weighted mean
+  (root mean square 8.2%, 9.8% and 12.0%). The median is the least on each
+  character: Emsey 5.8%, 7.1% and 8.4%; Emsei 7.1%, 7.3% and 7.3%. It is
+  the default now, and the ledger names the statistic and why.
+  `--instance-span mean|median|weighted` names another, and `--fight`
+  still names a length outright. On Emsey's Crabgantua window (#6) Lethal
+  Poison's tick goes from +11.9% to +3.6% per hit, its blast from +10.4%
+  to +1.3% and Gash's tick from +15.4% to +10.7%. The swings go the other
+  way by a point or two: Infernal Plunge from -2.6% to -5.3%, Demonic Bite
+  from -3.9% to -5.3%, the base attacks from -0.6..-4.3% to -2.1..-5.5%,
+  and the Finisher from -1.0% to -2.1%. Emsei's Crabgantua window (161.9 s
+  against 175.4 s) moves toward the game by half a point or less a line,
+  and Heartsteel (29 hits) from -5.1% to -2.3%. Emsai's and Emsay's
+  replays do not change by a digit.
+- **The free fight holds the Finisher for the points the window's own
+  Finishers spent.** It used to press the Finisher whenever it was ready.
+  On Emsey's Crabgantua window of 2026-11-28 (#6) that found 2.7 Combo
+  Points a press, where Acidic Splatter's roll says the window's found
+  4.75, and the hit was -24.0%: all of it the points. Held until the pool
+  holds 4, the same fight spends 4.6 a press and the hit is -2.1%. Holding
+  is not the model's best play: it costs that fight 3.8% a second (776.4
+  against 746.7), so the rotation search never keeps it, though
+  `combopoint>=5` is in its vocabulary. But it is what the window did.
+  Wherever the window's spend is read, bench verify now plays the free
+  fight held for each count of points up to the pool's bar. It keeps the
+  hold whose spend comes nearest the window's, or none where pressing
+  whenever ready comes nearer, and the ledger says which and what the
+  others spent. Over Emsey's six windows of build 26954612 the Finisher
+  goes from -9.8..-24.0% to -2.1..+16.2% a hit (weighed by hits, 21.6% off
+  to 4.1%). The per-hit error of every line, weighed by hits, goes from
+  6.6% to 6.1%, and the shares from 257.8 to 251.5 points summed. On the
+  short windows (the Crab Summons and the Crabs of the Lost City, 6 to
+  19 s) the held Finisher lands 8% to 16% above the window's hit, which
+  the points do not explain. A replay presses where the window pressed,
+  and a given rotation holds as it is written.
+- **`bench verify --search-rotation [restarts]` plays the window's presses
+  in the order the rotation search finds.** The free fight presses what
+  the window pressed whenever it is ready, in the model's own order, and
+  that order cannot hold one press for another. Void Fangs' throws went
+  out back to back while Infernal Plunge cooled, so Chaotic Flames never
+  lit: MISSING, 12.7% of Emsey's Crabgantua window. The search `bench
+  rotation` runs, started from the free fight's order over the same
+  presses, finds orders that light it, and the flag plays the better of
+  the two. It is not the default, because the model's damage does not
+  tell the window's order among the ones it finds. On that window (81.6 s)
+  one climb found an order 4.1% above the free fight (809.3 against
+  777.2 a second over 8 timelines, 5 671 fights in 66 s). Coverage goes
+  from 95.9% to 98.2%, but Flames lands 77% fewer hits than the window's.
+  Four climbs on 125.2 s found another order, Void Fangs' throws first, at
+  847.5 against the free fight's 812.8. Played on the window, it lands
+  Flames 2% short of the window's rate and 10.8% high a hit (55.7 against
+  50.7). The two orders come within 0.5% of each other in the model and
+  light Flames at rates about four times apart.
 - **A fight is the mean of 512 timelines.** Each chance the game rolls
   during a fight, where the roll changes what comes next, is rolled over
   512 seeded timelines of the one fight, each roll dealt once in each

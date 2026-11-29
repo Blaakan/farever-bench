@@ -10162,6 +10162,77 @@ if (on) await (async () => { try {
   ok('the model\'s Finisher says what it found, beside it', fin?.poolSpent > 0 && fin.poolSpent <= 5, JSON.stringify(fin?.poolSpent));
 } catch (e) { crashed(e); } })();
 
+// The window's Finishers spent at least 4.7 points a press (above) and the
+// free fight's 2.7, pressing it whenever it was ready: -24.0% a hit on
+// Emsey's Crabgantua window of 2026-11-28, all of it the points. Held until
+// the pool holds 4, the same fight spends 4.6 and the hit is -2.1%.
+// Holding is not the model's best play - it costs that fight 3.8% a second,
+// so no rotation search keeps it - but it is the window's. The free fight is
+// played held for each count up to the pool's bar, and the hold whose spend
+// comes nearest the window's is kept where it comes nearer than none.
+group('verify: the free fight holds a spender for the points the window spent, where pressing whenever ready spends fewer');
+if (on) await (async () => { try {
+  const { heldPolicy, nearestHold } = await import('../src/verify.mjs');
+  const eng = createEngine({ quiet: true });
+  const l = emptyLoadout(eng.cat, 'Rogue', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_Demondash', rarity: 'Epic', stars: 3, level: 25 };
+  l.talents = { Rogue_Talent_LethalPoison: 1, Rogue_Talent_AcidicSplatter: 1 };
+  eng.plan.pruneSelection(l);
+  const rot = eng.plan.resolve(l, 3);
+  const FIN = 'Rogue_Sig_Finisher';
+  const rider = rot.active.find((a) => a.prof.id === FIN)?.prof.poolRider;
+  ok('premise: the Finisher spends a pool of its own, with a bar', rider?.atb === 'ComboPoint' && rider.full > 1, JSON.stringify(rider ?? null));
+  const allowed = new Set(rot.active.map((a) => a.prof.id));
+  const free = Object.assign(({ ready, actives }) => {
+    for (const i of ready) if (allowed.has(actives[i].prof.id)) return i;
+    return -1;
+  }, { pressSet: true, allowed });
+  const fight = (policy) => eng.evaluate(l, { rank: 3, target: eng.combat.foe('none', 25), fight: 90, policy });
+  const finOf = (ev) => ev.throughput.lines.find((x) => x.id === FIN);
+  const unheld = finOf(fight(free));
+  const held = heldPolicy(free, { spender: FIN, atb: rider.atb, n: rider.full - 1 });
+  ok('a held press set is still a press set, over the same presses', held.pressSet === true && held.allowed === allowed);
+  const h = finOf(fight(held));
+  ok('held for a point short of the bar, the Finisher finds more points a press, and fewer presses', h?.poolSpent >= rider.full - 1 - 1e-9 && h.poolSpent > unheld.poolSpent + 0.5
+    && h.hits < unheld.hits, JSON.stringify({ unheld: [unheld.poolSpent, unheld.hits], held: [h?.poolSpent, h?.hits] }));
+  ok('...and its hit is the larger for it', h.total.damage / h.hits > unheld.total.damage / unheld.hits * 1.1);
+  ok('a hold of no point is pressing whenever ready', Math.abs(finOf(fight(heldPolicy(free, { spender: FIN, atb: rider.atb, n: 0 }))).poolSpent - unheld.poolSpent) < 1e-9);
+  // The choice, on what Emsey's window of 2026-11-28 came to.
+  const tried = [{ n: 1, spent: 2.9 }, { n: 2, spent: 3.1 }, { n: 3, spent: 3.9 }, { n: 4, spent: 4.71 }, { n: 5, spent: 5 }];
+  ok('the hold kept is the one whose spend comes nearest the window\'s', nearestHold(tried, { unheld: 2.7, want: 4.75 }).n === 4);
+  ok('...none where pressing whenever ready comes nearer, and the bar where the roll says all of it',
+    nearestHold(tried, { unheld: 2.7, want: 2.75 }).n === 0 && nearestHold(tried, { unheld: 2.7, want: 5 }).n === 5);
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('verify holds only a free fight it plays itself, priced again and compared again before the MISSING reasons are said',
+    /if \(pointsRead && pointsRead\.cap > 0 && !authoredPolicy && \(policy\?\.pressSet \|\| searchedOrder\?\.kept\)\)/.test(src)
+      && /const best = nearestHold\(tried, \{ unheld: pointsRead\.model, want: pointsRead\.atLeast \}\);/.test(src)
+      && /cmp = compare\(\{ modelLines: ev\.throughput\.lines, captureGroups: cap\.groups, pressed, \.\.\.clocks \}\);\n\s+heldFor = /.test(src)
+      && src.indexOf('const best = nearestHold(') < src.indexOf('    sayMissing(cmp.rows, ev.throughput.unmodelled'));
+  ok('...and the ledger says the hold, and what pressing whenever ready spent',
+    /until the pool holds \$\{heldFor\.n\}, the hold whose spend comes nearest/.test(src) && /pressed whenever it is ready; /.test(src));
+} catch (e) { crashed(e); } })();
+
+// The free fight presses what the window pressed whenever it is ready, in the
+// model's own order, and that order cannot hold one press for another: Void
+// Fangs' throws went out back to back while Infernal Plunge cooled, and
+// Chaotic Flames never lit (MISSING, 12.7% of the window). The rotation search
+// bench rotation runs finds orders over the same presses that light it.
+// Asked, the free fight plays the better of the two.
+group('verify: --search-rotation plays the window\'s presses in the order the rotation search finds, where it beats pressing each whenever ready');
+if (on) await (async () => { try {
+  const { FLAGS } = await import('../src/flags.mjs');
+  ok('--search-rotation is a flag of its own, taking an optional count of restarts', FLAGS['search-rotation'] === FLAGS.capture);
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('it searches only a free fight, never a replay or a given rotation', /if \(args\.flags\['search-rotation'\] && policy\?\.pressSet && !authoredPolicy\)/.test(src));
+  ok('...over the presses the window pressed, from the free fight\'s order, with the build\'s own vocabulary',
+    /\.filter\(\(x\) => x\.kind === 'active' && policy\.allowed\.has\(x\.id\)\)/.test(src)
+      && /searchApl\(\{ score: \(apl\) => dpsOf\(makePolicy\(apl\)\), ids, vocabulary: vocabularyFor\(ev\.rotation\), restarts, startFrom: derivedApl\(ids\) \}\)/.test(src));
+  ok('...and keeps the order found only where it scores above pressing each whenever ready, both over the same timelines',
+    /kept: got\.score > free \+ 1e-9/.test(src) && /const free = dpsOf\(policy\);/.test(src));
+  ok('the ledger says the order played, or that none was better', /searched over the window's presses \(--search-rotation\), the fight plays/.test(src)
+    && /found no order better than pressing each whenever it is ready/.test(src));
+} catch (e) { crashed(e); } })();
+
 // Which side of the target a swing lands on is in no data, and the daggers'
 // upgrade perks pay from behind. A window's own swings say it: each one's
 // number over what stood on it falls in one of the swing roll's two bands,
@@ -41773,7 +41844,7 @@ if (on) await (async () => { try {
 // for as long as the model's one fight runs: Emsey's Crabgantua window of
 // 2026-11-28 holds 73 instances, priced as one 200 s fight. The time in play
 // on each instance says how long one fight was.
-group('verify: a window of many instances of its target is priced as one fight of the mean time in play on one');
+group('verify: a window of many instances of its target is priced as one fight of the time in play on one');
 if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-instance-play-'));
   const path = join(dir, 'v14.csv');
@@ -41789,12 +41860,47 @@ if (on) await (async () => { try {
   ok('each instance\'s time in play is its own clock, a break of more than 30 s left out', play.get('Dummy#1')?.ms === 10000 && play.get('Dummy#2')?.ms === 1000 + 4000
     && play.get('Dummy#1').hits === 3 && play.get('Dummy#2').hits === 4, JSON.stringify(cap.instancePlay));
   rmSync(dir, { recursive: true, force: true });
-  // The verify command takes that mean for its fight, says so, and leaves a
-  // replay and a given --fight alone (bin/bench.mjs, read as written).
+  // The verify command takes one statistic of those times for its fight,
+  // says so, and leaves a replay and a given --fight alone (bin/bench.mjs,
+  // read as written).
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
-  ok('verify prices a followed window of two or more instances at their mean time in play, unless replayed or told --fight',
+  ok('verify prices a followed window of two or more instances at their time in play, unless replayed or told --fight',
     /if \(!args\.flags\.replay && args\.flags\.fight === undefined && followInstance && \(cap\.instancePlay\?\.length \?\? 0\) >= 2\)/.test(src)
-      && /fightLen = mean;/.test(src) && /fought one after another: the model is priced as one fight/.test(src));
+      && /fightLen = got\.seconds;/.test(src) && /fought one after another: the model is priced as one fight/.test(src));
+} catch (e) { crashed(e); } })();
+
+// WHICH time in play: the instances of a window are not one length - Emsey's
+// 73 Crabgantuas of 2026-11-28 run a mean of 125.2 s and a median of 81.6 s -
+// and the statistic was chosen by the per-hit error it leaves over the
+// owner's twelve many-instance windows of build 26954612, Emsey's and
+// Emsei's, on every line the span moves whose per-hit the ledger judges:
+// 5.9% a hit at the median, 7.1% at the mean, 8.4% at the play-weighted
+// mean, the median least on each character. The ledger names the statistic
+// and why; --instance-span names another.
+group('verify: a window of many instances is priced at the median time in play on one, the statistic of least measured error');
+if (on) await (async () => { try {
+  const { instanceSpan, INSTANCE_SPAN } = await import('../src/verify.mjs');
+  const { FLAGS } = await import('../src/flags.mjs');
+  ok('the default statistic is the median, and the why the ledger prints says the error it was chosen by',
+    INSTANCE_SPAN.stat === 'median' && INSTANCE_SPAN.stats.includes('median')
+      && /least per-hit error/.test(INSTANCE_SPAN.why) && /5\.9%/.test(INSTANCE_SPAN.why) && /26954612/.test(INSTANCE_SPAN.why), INSTANCE_SPAN.why);
+  ok('every statistic has a name the ledger prints', INSTANCE_SPAN.stats.every((s) => typeof INSTANCE_SPAN.label[s] === 'string'));
+  const spans = [10, 2, 3];
+  near('the median of an odd count is its middle span', instanceSpan(spans).seconds, 3);
+  ok('...and is the default when none is asked', instanceSpan(spans).stat === 'median');
+  near('the median of an even count is the mean of its middle two', instanceSpan([1, 2, 3, 10], 'median').seconds, 2.5);
+  near('the mean is the sum over the count', instanceSpan(spans, 'mean').seconds, 5);
+  near('the play-weighted mean is the sum of the squares over the sum', instanceSpan(spans, 'weighted').seconds, (100 + 4 + 9) / 15);
+  near('an instance with no time in play is left out', instanceSpan([0, 4, 6], 'median').seconds, 5);
+  ok('no span at all is no fight', instanceSpan([]).seconds === 0);
+  ok('--instance-span is a flag of its own, taking one value', FLAGS['instance-span'] != null && FLAGS['instance-span'] === FLAGS.capture);
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('verify takes the statistic INSTANCE_SPAN holds unless --instance-span names one, and refuses a name it does not hold',
+    /args\.flags\['instance-span'\] : INSTANCE_SPAN\.stat/.test(src)
+      && /if \(!INSTANCE_SPAN\.stats\.includes\(asked\)\) die\(/.test(src));
+  ok('the ledger line names the statistic, and says why when it is the default',
+    /of the \$\{INSTANCE_SPAN\.label\[instanceFight\.stat\]\} time in play on one/.test(src)
+      && /instanceFight\.asked \? ' \(--instance-span\)' : ` - \$\{INSTANCE_SPAN\.why\}`/.test(src));
 } catch (e) { crashed(e); } })();
 
 // A MISSING row the model leaves out on purpose - Toxic Miasmas explodes when

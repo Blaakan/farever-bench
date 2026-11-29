@@ -59,7 +59,7 @@ import {
 } from '../src/capture.mjs';
 import {
   compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
-  sideShare, swingFactors, sayMissing, pointsSpent,
+  sideShare, swingFactors, sayMissing, pointsSpent, instanceSpan, INSTANCE_SPAN, heldPolicy, nearestHold,
 } from '../src/verify.mjs';
 import { readDump, toLoadout, listCharacters, fromSnapshot, classFromSnapshot } from '../src/inventory.mjs';
 import { skillNameOf } from '../src/skills.mjs';
@@ -6796,7 +6796,7 @@ const commands = {
       policy = Object.assign(({ ready, actives }) => {
         for (const i of ready) if (allowed.has(actives[i].prof.id)) return i;
         return -1;
-      }, { pressSet: true });
+      }, { pressSet: true, allowed });
     } else if (nothingPressed) {
       policy = () => -1;
     }
@@ -6807,16 +6807,19 @@ const commands = {
     // another is that many short fights: Emsey's 2026-11-28 Crabgantua
     // window holds 73, and over the default 200 s Venom Infusion's stacks
     // stood well past what any one of them reached. So such a window is
-    // priced as one fight of the mean time in play on an instance (capture
+    // priced as one fight of the time in play on an instance (capture
     // aggregate, `instancePlay`); --fight still says otherwise, and a replay
-    // keeps its own length.
+    // keeps its own length. WHICH statistic of the instances' times is
+    // verify.mjs INSTANCE_SPAN's, chosen by measured error (the median);
+    // --instance-span names another.
     let instanceFight = null;
     if (!args.flags.replay && args.flags.fight === undefined && followInstance && (cap.instancePlay?.length ?? 0) >= 2) {
-      const spans = cap.instancePlay.map((x) => x.ms / 1000);
-      const mean = spans.reduce((a, b) => a + b, 0) / spans.length;
-      if (mean > 0) {
-        instanceFight = { seconds: mean, instances: spans.length };
-        fightLen = mean;
+      const asked = typeof args.flags['instance-span'] === 'string' ? args.flags['instance-span'] : INSTANCE_SPAN.stat;
+      if (!INSTANCE_SPAN.stats.includes(asked)) die(`--instance-span must be one of ${INSTANCE_SPAN.stats.join(', ')}`);
+      const got = instanceSpan(cap.instancePlay.map((x) => x.ms / 1000), asked);
+      if (got.seconds > 0) {
+        instanceFight = { ...got, instances: cap.instancePlay.length, asked: asked !== INSTANCE_SPAN.stat };
+        fightLen = got.seconds;
       }
     }
     // THE CHAIN, when the window never swung it. A block of isolated presses
@@ -6903,6 +6906,41 @@ const commands = {
         }
       } catch { sideRead = null; }
     }
+    // THE ORDER OF THE WINDOW'S PRESSES, SEARCHED (--search-rotation
+    // [restarts]). The free fight presses what the window pressed whenever it
+    // is ready, in the model's own order, and that order cannot hold one
+    // press for another: Emsey's Void Fangs throws went out back to back
+    // while Infernal Plunge cooled, so Chaotic Flames never lit (MISSING, 12.7%
+    // of the 2026-11-28 Crabgantua window). The rotation search bench
+    // rotation runs (rotation.mjs searchApl, from the free fight's order,
+    // over the same presses and the build's own vocabulary) finds an order
+    // that does. Asked, the free fight plays the better of the two, each
+    // scored over SEARCH_TIMELINES timelines, and the one kept is priced as
+    // every fight is.
+    const SEARCH_TIMELINES = 8;
+    // (Every fight played again from here is the one above, on the share the
+    // window's swings were read at.)
+    const fightOpts = { rank, mix, target: verifyTarget, fight: fightLen, chainFeeds, useFeeds, holdChain: holdChain || nothingToPlay, poolStart,
+      ...(sideRead ? { behindFraction: sideRead.share } : {}) };
+    let searchedOrder = null;
+    if (args.flags['search-rotation'] && policy?.pressSet && !authoredPolicy) {
+      const restarts = args.flags['search-rotation'] === true ? 0 : Number(args.flags['search-rotation']);
+      if (!Number.isInteger(restarts) || restarts < 0) die('--search-rotation takes a count of restarts, 0 or more');
+      const ids = (ev.throughput.lines ?? []).filter((x) => x.kind === 'active' && policy.allowed.has(x.id)).map((x) => x.id);
+      const dpsOf = (p) => {
+        try { return engine.evaluate(built.loadout, { ...fightOpts, policy: p, giveBackFights: SEARCH_TIMELINES }).throughput.dps; } catch { return -Infinity; }
+      };
+      if (ids.length > 1 && ev.rotation) {
+        const t0 = Date.now();
+        const got = searchApl({ score: (apl) => dpsOf(makePolicy(apl)), ids, vocabulary: vocabularyFor(ev.rotation), restarts, startFrom: derivedApl(ids) });
+        const free = dpsOf(policy);
+        searchedOrder = { apl: got.apl, score: got.score, free, fights: got.evaluations, seconds: (Date.now() - t0) / 1000, restarts, kept: got.score > free + 1e-9 };
+        if (searchedOrder.kept) {
+          policy = makePolicy(got.apl);
+          ev = engine.evaluate(built.loadout, { ...fightOpts, policy });
+        }
+      }
+    }
     // Both clocks, for the RATE: the model's fight as it was played, and the
     // capture's time in play over the rows read.
     const clocks = { modelSeconds: ev.throughput.fight ?? fightLen ?? fightSetup.seconds, liveSeconds: cap.activeMs > 0 ? cap.activeMs / 1000 : null };
@@ -6986,12 +7024,6 @@ const commands = {
           + 'They are out of MISSING and out of coverage.';
       }
     }
-    // A MISSING ROW THE MODEL ALREADY SAYS IT LEAVES OUT. The plan names
-    // every step it refuses and why (`unmodelled`: Toxic Miasmas' Area is
-    // played from onKill, a death the one-target fight never produces). A
-    // row of that skill is still MISSING - damage with no line - but not a
-    // silent one: the ledger says the reason beside its share.
-    sayMissing(cmp.rows, ev.throughput.unmodelled, new Set((ev.rotation?.dots ?? []).map((d) => d.status)));
     // THE POINTS A SPENDER FOUND. The probe writes a hero's Rage and Spark on
     // its press rows, and no Combo Point, so a press says nothing of what the
     // pool held. A status its spender lays at a chance PER POINT spent
@@ -7013,6 +7045,48 @@ const commands = {
         if (read) pointsRead = { ...read, spender: d.castOf, by: d.from, chance: d.perPoint.chance, name: d.perPoint.name ?? d.perPoint.atb, model: spend.poolSpent, cap };
       }
     }
+    // THE SPENDER HELD FOR THE POINTS THE WINDOW SPENT. Pressed whenever it
+    // is ready, the Finisher of Emsey's free fight on the 2026-11-28
+    // Crabgantua window (#6) found 2.7 Combo Points a press, the window's
+    // at least 4.7 (above), and it was -24.0% a hit: all of it the points.
+    // Held until the pool holds 4, the same fight spends 4.6 a press and
+    // the hit is -2.1%. Holding is not what the model would choose - it
+    // costs that fight 3.8% a second, so no rotation search keeps it (the
+    // search scores the model's damage, and `combopoint>=5` is in its
+    // vocabulary) - but it is what the window did. So the free fight is played held for each count of points up to
+    // the pool's bar, over SEARCH_TIMELINES timelines, and the hold whose
+    // spend comes nearest the window's is kept where it comes nearer than
+    // pressing whenever ready; the ledger says which. (A replay presses
+    // where the window pressed, and an authored rotation holds as written.)
+    let heldFor = null;
+    if (pointsRead && pointsRead.cap > 0 && !authoredPolicy && (policy?.pressSet || searchedOrder?.kept)) {
+      const atb = (ev.rotation?.active ?? []).find((a) => a.prof.id === pointsRead.spender)?.prof.poolRider?.atb ?? null;
+      const inner = policy;
+      const held = (n) => heldPolicy(inner, { spender: pointsRead.spender, atb, n });
+      const spentOf = (e) => (e.throughput.lines ?? []).find((l) => l.id === pointsRead.spender)?.poolSpent ?? null;
+      if (atb) {
+        const tried = [];
+        for (let n = 1; n <= Math.floor(pointsRead.cap); n++) {
+          let spent = null;
+          try { spent = spentOf(engine.evaluate(built.loadout, { ...fightOpts, policy: held(n), giveBackFights: SEARCH_TIMELINES })); } catch { spent = null; }
+          if (spent != null) tried.push({ n, spent });
+        }
+        const best = nearestHold(tried, { unheld: pointsRead.model, want: pointsRead.atLeast });
+        if (best.n > 0) {
+          policy = held(best.n);
+          ev = engine.evaluate(built.loadout, { ...fightOpts, policy });
+          cmp = compare({ modelLines: ev.throughput.lines, captureGroups: cap.groups, pressed, ...clocks });
+          heldFor = { n: best.n, unheld: pointsRead.model, tried };
+          pointsRead.model = spentOf(ev) ?? best.spent;
+        }
+      }
+    }
+    // A MISSING ROW THE MODEL ALREADY SAYS IT LEAVES OUT. The plan names
+    // every step it refuses and why (`unmodelled`: Toxic Miasmas' Area is
+    // played from onKill, a death the one-target fight never produces). A
+    // row of that skill is still MISSING - damage with no line - but not a
+    // silent one: the ledger says the reason beside its share.
+    sayMissing(cmp.rows, ev.throughput.unmodelled, new Set((ev.rotation?.dots ?? []).map((d) => d.status)));
 
     // What the model stood on, in words. With no --target the capture is
     // every hit the character landed and the model keeps the engine's own
@@ -7222,6 +7296,7 @@ const commands = {
             + `${pressing.length} press something${silent ? `, ${silent} press nothing` : ''}`
             + (partial.length ? `; ${partial.map((x) => `${x.name} was pressed in ${x.stretches} of the ${pressing.length}`).join(', ')}` : '') + '.\n'
             + (authoredPolicy ? 'The model plays one fight, by the rotation it was given.'
+              : searchedOrder?.kept ? 'The model plays one fight, by the order the search found over everything the window pressed anywhere.'
               : divergence ? 'The model replays one recorded sequence, as one fight.'
                 : 'The model plays one fight that presses, whenever it is ready, everything the window pressed anywhere.')
             + ' PER-HIT below\n'
@@ -7420,6 +7495,16 @@ const commands = {
         replay: divergence ? { ...divergence, fight: fightLen, opens: replayOpens, opensFrom: replayOpensFrom } : null,
         // The gauge pool at the opening of a given window, where the log says.
         poolStart,
+        // The points a spender found, read off its per-point status (null:
+        // none to read), and the hold the free fight was played at to spend
+        // as many (`held`: null when pressing whenever ready came nearest).
+        points: pointsRead, held: heldFor,
+        // --search-rotation: the order found, what it and the free fight
+        // scored, and whether it was `kept`.
+        searched: searchedOrder,
+        // A window of many instances: the statistic of their time in play
+        // the fight was priced at, and its length.
+        instanceSpan: instanceFight,
         // Which build the window was recorded on: true, false, or null when
         // it cannot be told - and the sentence that says why.
         captureEra: {
@@ -7480,11 +7565,26 @@ const commands = {
       console.log(f.dim(`${p.name}s: the probe writes none on a press. ${nameOf(p.by)} came up on ${p.plays.toLocaleString()} of the window's `
         + `${p.presses.toLocaleString()} ${nameOf(p.spender)} presses (${Math.round(p.chance * 100)}% a point), so they spent at least `
         + `${p.atLeast.toFixed(1)} a press on average${p.rate >= 0.999 ? ' - the most its roll can tell' : ''}; `
-        + `the model's spent ${p.model.toFixed(1)}${p.cap != null ? ` (the pool holds ${p.cap})` : ''}`));
+        + (heldFor
+          ? `the model's fight holds the ${nameOf(p.spender)} until the pool holds ${heldFor.n}, the hold whose spend comes nearest, and spends ${p.model.toFixed(1)}`
+            + ` (${heldFor.unheld.toFixed(1)} pressed whenever it is ready; ${heldFor.tried.filter((x) => x.n !== heldFor.n).map((x) => `${x.spent.toFixed(1)} held for ${x.n}`).join(', ')})`
+            + `${p.cap != null ? `; the pool holds ${p.cap}` : ''}`
+          : `the model's spent ${p.model.toFixed(1)}${p.cap != null ? ` (the pool holds ${p.cap})` : ''}`)));
     }
     if (instanceFight) {
       console.log(f.dim(`  the window holds ${instanceFight.instances} instances of ${wantArchetype}, fought one after another: the model is priced as one fight `
-        + `of the mean time in play on one, ${instanceFight.seconds.toFixed(1)}s (--fight <s> says otherwise)`));
+        + `of the ${INSTANCE_SPAN.label[instanceFight.stat]} time in play on one, ${instanceFight.seconds.toFixed(1)}s`
+        + (instanceFight.asked ? ' (--instance-span)' : ` - ${INSTANCE_SPAN.why}`)
+        + ' (--fight <s> says otherwise)'));
+    }
+    if (searchedOrder) {
+      const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+      const order = searchedOrder.apl.entries.map((e) => nameOf(e.skill) + (condLabel(e.cond) ? ` if ${condLabel(e.cond)}` : '')).join(' > ');
+      const scored = `${searchedOrder.score.toFixed(1)} a second against ${searchedOrder.free.toFixed(1)} pressing each whenever it is ready, `
+        + `over ${SEARCH_TIMELINES} timelines (${searchedOrder.fights} fights, ${searchedOrder.seconds.toFixed(0)}s, ${searchedOrder.restarts} restart${searchedOrder.restarts === 1 ? '' : 's'})`;
+      console.log(f.dim(searchedOrder.kept
+        ? `rotation: searched over the window's presses (--search-rotation), the fight plays ${order} - ${scored}`
+        : `rotation: the search over the window's presses (--search-rotation) found no order better than pressing each whenever it is ready - ${scored}`));
     }
     if (cap.leftOut.hits > 0) {
       const lo = cap.leftOut;
@@ -8082,7 +8182,15 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    does --targets above 1). The ledger prints the capture's
                    damage a second over its time in play beside the model's,
                    and RATE per line: how often it lands, model against
-                   capture.
+                   capture. A window of many instances is priced as one
+                   fight of the median time in play on one (the statistic
+                   of least measured error); --instance-span
+                   mean|median|weighted names another.
+                   --search-rotation [restarts] plays the window's presses
+                   in the order the rotation search finds (bench rotation's
+                   search, from the free fight's order) where it beats
+                   pressing each whenever it is ready, and says which; on a
+                   long window it costs a minute or more.
                    A summon's swings are logged under the pet's own skill
                    and compared there when the capture holds them under the
                    character's name (probe v10 on). Slots the snapshot

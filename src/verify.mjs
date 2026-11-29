@@ -1151,3 +1151,59 @@ export function pointsSpent({ plays = 0, presses = 0, chance } = {}) {
   const rate = Math.min(1, plays / presses);
   return { plays, presses, rate, atLeast: rate / chance };
 }
+
+// HOW LONG ONE FIGHT OF A WINDOW OF MANY INSTANCES IS, from the time in play
+// on each (capture.mjs aggregate, `instancePlay`): `mean`, `median`, or
+// `weighted` - the mean span of the instance a moment of the window's play is
+// spent on (sum of the squares over the sum), which leans to the long fights
+// the window's hits mostly come from.
+// THE DEFAULT IS THE MEDIAN, by measured error. Over the owner's twelve
+// many-instance windows of build 26954612 (Emsey's Crabgantua, its Crab
+// Summons and the Crabs of the Lost City on snapshots #6 and #7; Emsei's
+// Crabgantua, Crabs of the Lost City, Feeder Bees and three Champions),
+// on the 131 lines whose model price moves with the span and whose per-hit
+// the ledger judges (a pool's is judged by share), the per-hit error weighed
+// by the window's hits is 5.9% at the median, 7.1% at the mean and 8.4% at
+// the play-weighted mean (root mean square 8.2%, 9.8%, 12.0%); the median is
+// the least on each character (Emsey 5.8, 7.1, 8.4; Emsei 7.1, 7.3, 7.3).
+// Measured with the free fight's Finisher held for the window's points
+// (bench verify, `heldPolicy`); without the hold it was 6.6, 7.5 and 8.6.
+export const INSTANCE_SPAN = {
+  stats: ['mean', 'median', 'weighted'],
+  label: { mean: 'mean', median: 'median', weighted: 'play-weighted mean' },
+  stat: 'median',
+  why: "the least per-hit error of mean, median and play-weighted mean over the owner's 12 such windows of build 26954612 (5.9% against 7.1% and 8.4% a hit)",
+};
+export function instanceSpan(spans = [], stat = INSTANCE_SPAN.stat) {
+  const xs = spans.filter((x) => x > 0).sort((a, b) => a - b);
+  if (!xs.length) return { seconds: 0, stat };
+  const sum = xs.reduce((a, b) => a + b, 0);
+  const seconds = stat === 'median'
+    ? (xs.length % 2 ? xs[(xs.length - 1) / 2] : (xs[xs.length / 2 - 1] + xs[xs.length / 2]) / 2)
+    : stat === 'weighted' ? xs.reduce((a, b) => a + b * b, 0) / sum
+      : sum / xs.length;
+  return { seconds, stat };
+}
+
+// A FREE FIGHT'S SPENDER HELD for `n` points of its pool: the press is not
+// offered to the policy until the pool holds n. bench verify plays it where
+// the window's own spend was read off a per-point status (`pointsSpent`) and
+// pressing whenever ready spends fewer: the model's best play is not the
+// window's. A press set stays one (sim.mjs `spendChoice`).
+export function heldPolicy(inner, { spender, atb, n }) {
+  return Object.assign((ctx) => inner({
+    ...ctx,
+    ready: ctx.ready.filter((i) => ctx.actives[i].prof.id !== spender || (ctx.pools?.get(atb)?.value ?? 0) >= n - 1e-9),
+  }), inner.pressSet ? { pressSet: true, allowed: inner.allowed } : {});
+}
+
+// ...and which hold: of the counts tried (`tried`, [{ n, spent }]), the one
+// whose spend comes nearest the window's (`want`), where it comes nearer
+// than none (`unheld`, the spend pressing whenever ready); n 0 is none.
+export function nearestHold(tried = [], { unheld, want }) {
+  let best = { n: 0, spent: unheld, off: Math.abs(unheld - want) };
+  for (const t of tried) {
+    if (t.spent != null && Math.abs(t.spent - want) < best.off - 1e-9) best = { n: t.n, spent: t.spent, off: Math.abs(t.spent - want) };
+  }
+  return best;
+}
