@@ -6760,6 +6760,10 @@ const commands = {
       } catch { /* no feeds - replay still runs */ }
       return out;
     };
+    // (The link hits a replay swung at, for the line that says so.)
+    let swungAt = null;
+    // ...and the hero's own status rows it read (sim.mjs `statusFeeds`).
+    let statusFeeds = null;
     if (args.flags.replay && pressed.size) {
       const presses = [];
       // ...and where the recorded sitting OPENS: the character's first skill
@@ -6774,6 +6778,9 @@ const commands = {
         if (!inWindow(r.ts)) return;
         if (opensTs === null && r.event === 'go_state' && r.target === character && parseExtra(r.extra).state === 'Skill') opensTs = r.ts;
         watch?.see(r);
+        if (r.target === character && r.skill && (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off')) {
+          (statusFeeds ??= []).push({ t: (r.ts - since) / 1000, status: r.skill, ev: r.event.slice(7) });
+        }
         if (r.source !== character || r.event !== 'press') return;
         presses.push({ t: (r.ts - since) / 1000, id: r.skill });
       });
@@ -6794,6 +6801,16 @@ const commands = {
       // over with every fight the evaluation plays.
       divergence = schedule.tally;
       policy = schedule.policy;
+      // WHEN THE HERO SWUNG: the chain is swung where the window's own link
+      // hits say it was (capture.mjs aggregate, `swingHits`: the client's hit
+      // row of a link, on every instance of the target read), and held
+      // between them, as a window of many instances is (verify.mjs
+      // windowFight). Swinging whenever nothing was pressed, Emsay's
+      // 2026-11-28 window swung 214 times with 41 finishers, where she swung
+      // 95 times with 19: some 61 s of her 287 s she neither pressed nor
+      // swung.
+      swungAt = Object.values(cap.swingHits ?? {}).flat().map((ts) => (ts - since) / 1000).filter((x) => x >= 0);
+      if (swungAt.length) Object.assign(policy, swingGate(swungAt));
     } else if (pressed.size) {
       const allowed = new Set(pressed);
       try {
@@ -6888,7 +6905,7 @@ const commands = {
     }
     // Where a combat log leaves the fight to the model: no press recorded, no gauge carried (logPlayNotes).
     const logPlay = logPlayNotes(engine, combatLog, built, { rank, poolStart, replay: !!args.flags.replay });
-    let ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, holdChain: holdChain || nothingToPlay, poolStart });
+    let ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, holdChain: holdChain || nothingToPlay, poolStart });
     // THE SIDE THE WINDOW'S OWN SWINGS LANDED ON, where the build holds a perk
     // that pays from behind and the window holds the swings to read it from
     // (verify.mjs `sideShare`): the model is priced at that share, and
@@ -6915,7 +6932,7 @@ const commands = {
         if (sideRead) {
           sideRead.was = ev.sidePerks.fraction;
           sideRead.wasFrom = ev.sidePerks.from;
-          ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, holdChain: holdChain || nothingToPlay, poolStart, behindFraction: sideRead.share });
+          ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, holdChain: holdChain || nothingToPlay, poolStart, behindFraction: sideRead.share });
         }
       } catch { sideRead = null; }
     }
@@ -6933,7 +6950,7 @@ const commands = {
     const SEARCH_TIMELINES = 8;
     // (Every fight played again from here is the one above, on the share the
     // window's swings were read at.)
-    const fightOpts = { rank, mix, target: verifyTarget, fight: fightLen, chainFeeds, useFeeds, holdChain: holdChain || nothingToPlay, poolStart,
+    const fightOpts = { rank, mix, target: verifyTarget, fight: fightLen, chainFeeds, useFeeds, statusFeeds, holdChain: holdChain || nothingToPlay, poolStart,
       ...(sideRead ? { behindFraction: sideRead.share } : {}) };
     // THE INSTANCES AS ONE FIGHT, THEIR OWN PRESSES REPLAYED. A window of many
     // instances is the hero walking from one to the next, and the window's
@@ -7003,6 +7020,15 @@ const commands = {
       // was swung for every swing at Crabgantua and its other summons - Gash
       // +35% a hit).
       const wf = windowFight(fights, { swingHits: cap.swingHits ?? {} });
+      // ...and the hero's own status rows over it (sim.mjs `statusFeeds`).
+      let wfFeeds = null;
+      if (wf) {
+        const until = wf.from + wf.seconds * 1000;
+        await streamCapture(capturePath, (r) => {
+          if (r.ts < wf.from || r.ts > until || r.target !== character || !r.skill) return;
+          if (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off') (wfFeeds ??= []).push({ t: (r.ts - wf.from) / 1000, status: r.skill, ev: r.event.slice(7) });
+        });
+      }
       // (No stretch of play at all: nothing to price.)
       if (wf) {
         const schedule = replaySchedule(wf.presses, { fight: wf.seconds, silence: Infinity });
@@ -7023,7 +7049,7 @@ const commands = {
           const w = pooledOver > 0 ? pooled[k] / pooledOver : (k === 0 ? 1 : 0);
           if (!(w > 0) && k > 0) return;
           const e = engine.evaluate(built.loadout, { ...fightOpts, fight: wf.seconds, policy: schedule.policy, chainFeeds: feeds.chainFeeds, useFeeds: feeds.useFeeds,
-            foeSwaps: wf.swaps, ...(b.rep < 1 ? { targetHealth: b.rep } : {}) });
+            foeSwaps: wf.swaps, statusFeeds: wfFeeds, ...(b.rep < 1 ? { targetHealth: b.rep } : {}) });
           if (k === 0) tallies.push({ ...schedule.tally, cut: { ...schedule.tally.cut }, notReadyBy: { ...schedule.tally.notReadyBy }, unknownBy: { ...schedule.tally.unknownBy } });
           bandTime[k] += w * wf.seconds;
           if (!(w > 0)) return;
@@ -7076,8 +7102,14 @@ const commands = {
     // A window replayed instance by instance is the window: its one fight
     // runs from its first stretch to its last, through the breaks between
     // them that the window's time in play leaves out, so its RATE is taken
-    // on the window's own clock, its lines against the window's.
-    if (perInstance && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;
+    // on the window's own clock, its lines against the window's. So is a
+    // window replayed whole whose chain swung only where its own link hits
+    // were (`swungAt`): it plays the same presses at the same instants and
+    // holds the chain through the same breaks, so the two totals are read
+    // on one clock. Read on its own 147.1 s fight against the 126.8 s
+    // Emsai's 2026-11-28 dummy window was in play, every line read 13-33%
+    // low and the total -18.2% where the totals differ by -5.1%.
+    if ((perInstance || swungAt?.length) && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;
     let cmp = compare({ modelLines: ev.throughput.lines, captureGroups: cap.groups, pressed, ...clocks });
     // WHAT WAS CARRIED INTO A WINDOW THAT PRESSED NOTHING. Such a window is
     // played with the chain alone, and that is right: nothing WAS pressed in
@@ -7759,6 +7791,7 @@ const commands = {
           : replayOpensFrom === 'hit' ? `at ${character}'s first base-attack hit (the log writes no skill start or press before it; the swing began a windup earlier)`
             : 'where the log\'s first skill state does'}` : '')
         + (divergence.beyond ? ` (${divergence.beyond} more were pressed after the fight's end)` : '')
+        + (swungAt?.length ? `, the chain swung where the window's ${swungAt.length.toLocaleString()} link hit rows say it was and held between them` : '')
         + (divergence.cut && divergence.cut.kept + divergence.cut.voided > 0
           ? `, ${divergence.cut.kept + divergence.cut.voided} swing${divergence.cut.kept + divergence.cut.voided === 1 ? '' : 's'} cut short by a press that interrupts - ${divergence.cut.voided} before the hit (nothing landed), ${divergence.cut.kept} after it` : '')
         + (divergence.notReady ? `, ${divergence.notReady} the model refused as not ready` : '')

@@ -1274,8 +1274,9 @@ export function instanceFights(fought = [], { breakMs = 30_000 } = {}) {
 // (59.8% instance by instance), every line of the window some 3 points
 // lower a hit, and the per-hit error over the twelve was 5.05%; with the
 // cooldowns ready it is 3.58% (see BOSS_FIGHT).
-// Returns { seconds, presses: [{ t, id }], swings: [t], swaps: [{ at, key,
-// ready? }] } in seconds from the window's first stretch, or null.
+// Returns { from, seconds, presses: [{ t, id }], swings: [t], swaps: [{ at,
+// key, ready? }] } in seconds from the window's first stretch (`from`, in
+// the log's ms), or null.
 export function windowFight(fights = [], { swingHits = {}, slackMs = 1000 } = {}) {
   if (!fights.length) return null;
   const t0 = Math.min(...fights.map((x) => x.from));
@@ -1330,6 +1331,8 @@ export function windowFight(fights = [], { swingHits = {}, slackMs = 1000 } = {}
   const seen = new Set();
   const all = [...swaps.map((x) => ({ at: x.at, key: x.key, visit: 0 })), ...visits].sort((a, b) => a.at - b.at || a.visit - b.visit);
   return {
+    // (The fight's first instant, in the log's ms, for rows read beside it.)
+    from: t0,
     seconds: Math.max(0.5, sec(t1)),
     presses: presses.map((p) => ({ t: p.t, id: p.id })),
     swings: swings.map((x) => x.t),

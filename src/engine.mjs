@@ -288,7 +288,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
   }
 
   /** Full evaluation: stat sheet, throughput, survivability, rotation lines. */
-  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, useFeeds = null, foeSwaps = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null, behindFraction = null } = {}) {
+  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, useFeeds = null, foeSwaps = null, statusFeeds = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null, behindFraction = null } = {}) {
     checkTargetHealth(targetHealth);
     const cls = classOf(cat, loadout);
     const tgt = target ?? combat.foe('reference', loadout.level);
@@ -453,6 +453,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       ...(useFeeds ? { useFeeds } : {}),
       // ...and when the fight's foe changes, to which (sim.mjs FIGHT_STORES).
       ...(foeSwaps?.length ? { foeSwaps } : {}),
+      // ...and the hero's own status rows a replay read (sim.mjs `statusFeeds`).
+      ...(statusFeeds?.length ? { statusFeeds } : {}),
       // A fight in which the base-attack chain is never swung: what a
       // recorded window of isolated presses was (`bench verify` asks for it
       // when a window holds no hit of the build's own chain). The fight

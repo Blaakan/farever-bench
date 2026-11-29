@@ -318,6 +318,72 @@ and judged by `bench update`.
   the least on each character and on 10 of the 12 windows, losing Emsei's
   Feeder Bees and Princess Beeatrice. Emsai's and Emsay's replays do not
   change by a digit.
+- **A replay reads the hero's own status rows.** A replay played the
+  presses and the swings the log recorded and rolled the hero's procs
+  itself. On Emsay's 2026-11-28 window Ice Lance was refused as not ready
+  22 times, and at 45 of the 58 refusals its timelines made, the rows had
+  Hand of Frost up: the status Freezing Cold lays with the reset that
+  hands Ice Lance back. Snow Dance 2 and 3 were refused at every one of
+  theirs with their own recast status up. The replay now reads the hero's
+  status rows (sim.mjs `statusFeeds`), each as its data says:
+  - the status a cooldown roll lays with its reset (Hand of Frost) going up
+    is that roll: the cooldown is handed back there, and the fight no
+    longer rolls it - no row, no reset;
+  - a recast's status (Snow Dance 2's and 3's) going up opens the recast;
+  - Chaincast's arm is put up and taken down where the rows say;
+  - a status the rows end early - before its own life from where they last
+    put it up - ends the fight's copy there. One that ran out, or that the
+    rows put straight back up, ends nothing.
+
+  | | per-hit | rate | refused |
+  | --- | --- | --- | --- |
+  | Emsai (#18) | 8.41% to 8.40% | -18.0% to -18.2% | 10 to 10 |
+  | Emsay (#21) | 2.21% to 2.23% | -16.8% to -9.5% | 48 to 27 |
+  | the 12 boss windows | 3.51% to 3.51% | | |
+
+  Emsay's Ice Lance is refused 7 times, Snow Dance 3 once, Snow Dance 2
+  never. The per-hit error does not move: lines that now land more often
+  are priced where the fight used to miss them (Ice Lance +2.1% to +3.7% a
+  hit). Ending every status at its last row, not only the early ends, cut
+  Ascendancy, Blessing of Fervor and the Swarm on Emsei's windows where the
+  rows had them run out, and took her error from 6.33% to 7.08%. Emsai's
+  ten refusals (Raging Smash 5, Glacial Sash 3, Freezing Blast 1,
+  Electrified Ground 1) do not move: none waits on a status this reads.
+- **A window replayed whole reads its RATE on the window's clock.** Once
+  its chain swings only where its own link hits were (below), it plays the
+  same presses at the same instants as the window and holds the chain
+  through the same breaks, as a window of many instances does. Its rate
+  was still taken on its own fight's length against the window's time in
+  play. Emsai's 2026-11-28 dummy window was replayed over 147.1 s and was
+  in play 126.8 s, so every line read 13-33% low. The two totals are now
+  read on one clock: Emsai's rate goes from -18.2% to -5.1%, Emsay's
+  (302.2 s against 287.0 s) from -9.5% to -4.7%. Per-hit does not move.
+- **A replayed window swings its chain where its own link hits were, and
+  holds it between them.** A window replayed whole (`--replay`) swung
+  whenever nothing was pressed. Emsay's 2026-11-28 window swung 214 times
+  with 41 finishers, where she swung 95 times with 19: some 61 s of her
+  287 s she neither pressed nor swung. The chain is now swung only where
+  the client's hit row of a link says it was, as a window of many
+  instances already is. Measured on the two dummy replays:
+
+  | | per-hit | model / window dps | rate |
+  | --- | --- | --- | --- |
+  | Emsai (#18), before | 9.37% | 908.3 / 972.7 | -6.6% |
+  | Emsai, now | 8.41% | 797.3 / 972.7 | -18.0% |
+  | Emsay (#21), before | 2.63% | 1305.1 / 1413.6 | -7.7% |
+  | Emsay, now | 2.21% | 1175.5 / 1413.6 | -16.8% |
+
+  Pooled by hits (3 081), 3.69% becomes 3.19%. The swung lines come to the
+  window's counts: Emsai's Ice Smash 24 to 12 against 12 and her base
+  attacks 45/33/28 to 31/23/16 against 32/19/14; Emsay's staff base attacks
+  95/69/50 to 51/39/25 against 43/28/18, Blizzard's hits 282 to 173
+  against 147, and the golem's Spark Bolts 323 to 250 against 238 (+6.1%
+  to +0.9% a hit). The rate falls because the swings had been hiding the
+  presses the replay lands too seldom: Raging Smash -27%, Steel Storm
+  -27%, Energy Accumulation -32%, Ice Lance -38%, Snowballs -27%. One link per
+  recorded link, a link's own hits read as one swing, was tried as well:
+  Emsai 8.50%, Emsay 2.76%, left out. The boss windows do not take this
+  path and do not move.
 - **A window of many instances is played as one fight whose target
   changes.** The replay played each stretch of play as a fight of its own,
   each opened cold. On Emsei's Feeder Bees the stretches are seconds long:
