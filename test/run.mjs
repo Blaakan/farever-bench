@@ -55454,14 +55454,20 @@ if (on) await (async () => { try {
   const smite = shown(ev, 'pool', 'class/PriestPrayer Priest_Prayer_Smite');
   const life = shown(ev, 'pool', 'class/PriestPrayer Priest_Prayer_Life');
   const beacon = shown(ev, 'pool', 'class/ClassSkill Priest_BeaconOfHope');
-  ok('the prayers Smite and Life (a healing row), strongly, and the class skill Beacon of Hope from its status - not strongly: the skill puts it on the beacon it summons',
-    smite?.strong === true && life?.strong === true && life.via.join() === 'Priest_Prayer_Life'
+  // The prayers Smite and Life prove nothing on their own since build
+  // 26790459: a talent can start each - Hysterical Prayer's status
+  // `startSkill(Skill.Priest_Prayer_Smite)`, Protective Prayer's buff
+  // `startSkillAtPosition(Skill.Priest_Prayer_Life, ..)` - so either row has a
+  // holder of two kinds, the prayer pool and a talent node, and is evidence of
+  // neither. (Up to build 25959898 the pool alone held them: both strongly.)
+  ok('the prayers Smite and Life are evidence of nothing, a talent starting each as well, and the class skill Beacon of Hope is, from its status - not strongly: the skill puts it on the beacon it summons',
+    smite === null && life === null
       && beacon?.strong === false && beacon.via.join() === 'Priest_BeaconOfHope_Status', says([smite, life, beacon]));
   const bee = shown(ev, 'infusion', 'Infusion_Bee_DPS');
   ok('the infusion Bee (Infusion_Bee_DPS) from its dot - not strongly: the passive puts the dot on the foe',
     bee?.strong === false && bee.via.join() === 'Infusion_Bee_DPS_Dot', says(bee));
   ok('...and nothing else: no entry from the consumables (SparkSurge_Mark, ConsumeFlask, ConsumeFood), Wink\'s own bucket or the other cleric\'s rows',
-    ev.length === 10 && [mace, shield, totem, purging, soothing, sunlight, smite, life, beacon, bee].every(Boolean)
+    ev.length === 8 && [mace, shield, totem, purging, soothing, sunlight, beacon, bee].every(Boolean)
       && !ev.some((e) => e.via.some((id) => ['SparkSurge_Mark', 'ConsumeFlask', 'ConsumeFood', 'Regen / unattributed', 'Sword_Swarm_Skill1', 'Sword_Base_Attack',
         'Enchant_Lifestealing', 'Infusion_Crimson_Support'].includes(id))), says(ev));
 
