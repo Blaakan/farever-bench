@@ -882,6 +882,22 @@ and judged by `bench update`.
   from -16.0% to -7.3%. Freezing Blast's rate goes from -6.7% to -3.3%,
   Glacial Sash's from -18.5% to -16.5%. Emsay's, Emsey's and Emsei's
   verifies do not change.
+- **Glacial Sash's buff doubles the next Freezing Blast.** Glacial Sash
+  plays its Buff step on its first hit at `vars.chance` (0.5), and the step
+  lays a status whose `onUseSkill` adds `vars.damage` (1) to the context of
+  a press of Freezing Blast and whose `onSkillProc` stops it there. Nothing
+  read it, and nothing said so. It is now a register one named skill spends
+  (skills.mjs `namedSpendRegisters`): the armer's roll arms it, the next
+  Freezing Blast alone spends it for its amount in the cast's dmgMult
+  bracket, and it runs out with the status's 10 s. In a replay the hero's
+  own status rows arm and end it, not the roll. On Emsai's 2026-11-28
+  window 7 of her 15 Freezing Blasts found it (630-703 against 287-410),
+  each the first after a Glacial Sash whose Buff step the rows logged.
+  Freezing Blast goes from -24.8% to +7.5% a hit (its ordinary hits -24.4%
+  to +8.0%: two of the seven buffed casts crit, which the mix of the
+  ordinary half does not hold), and Emsai's per-hit error from 8.08% to
+  7.54%; the line rate (9.94%) does not move, nor does any other line.
+  Emsay's, Emsey's and Emsei's verifies do not change.
 - **Blizzard fires its Ice Stakes and its Frost Pillar.** Winterwaker's
   finisher lays an Ice Stake on each critical hit of your weapon skills, up
   to the stack's cap (5, 10 from rank 2). Its ShootShards step fires every

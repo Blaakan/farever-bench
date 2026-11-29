@@ -3883,6 +3883,56 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * rank). Returns { ws: [...], combo: [...] }: weapon-skill registers in the
    * shape the fight's `wsRiders` carry, and finisher banks.
    */
+  /**
+   * A REGISTER ONE NAMED SKILL SPENDS, laid by a step its armer plays on a
+   * roll. Glacial Sash and Freezing Blast are the shape (GM_Winter, build
+   * 26954612):
+   *
+   *   GM_Winter_Skill2.onDamageEval(hit) {
+   *     ... if (hit.isFirstHit) { if (checkProba(vars.chance)) playStep(Steps.Buff); } }
+   *   (its Buff step a SelfEffect laying GM_Winter_Skill2_Buff)
+   *   GM_Winter_Skill2_Buff.onUseSkill(ctx)  { if (ctx.skillId == Skill.GM_Winter_Skill1) ctx.dmgMult += vars.damage; }
+   *   GM_Winter_Skill2_Buff.onSkillProc(ctx) { if (ctx.skillId == Skill.GM_Winter_Skill1) stop(); }
+   *
+   * "a chance to increase the damage of your next Freezing Blast". The next
+   * press of that one skill takes the amount in its context's dmgMult and
+   * spends it; no other press touches it, and it runs out with its row's
+   * life. MEASURED on Emsai's 2026-11-28 rows: 7 of her 15 Freezing Blasts
+   * found it (630-703 against 287-410), each the first after a Glacial Sash
+   * whose Buff step was logged, and its status came off with that press.
+   * Returns the registers in the shape `wsRiders` carries, with the spender
+   * (`spentBy`) and the arm's roll (`armChance`).
+   */
+  function namedSpendRegisters(actives, { rank = 1, runes = null } = {}) {
+    const out = [];
+    const statusKind = cdb.enumValues('skill@steps@effects', 'effect').indexOf('Status');
+    for (const armer of new Set(actives)) {
+      const c = compactScript(armer);
+      if (!c) continue;
+      for (const m of c.matchAll(/if\((\w+)\.isFirstHit\)\{if\(checkProba\(vars\.(\w+)\)\)\{playStep\(Steps\.(\w+)\);\}\}/g)) {
+        if (!/^on(?:DamageEval|Hit|FirstHit|InflictDamageEval)$/.test(compactHookAt(c, m.index))) continue;
+        const chance = varsOf(armer, rank, runes)[m[2]];
+        if (!(typeof chance === 'number' && chance > 0 && chance <= 1)) continue;
+        const step = (skills.get(armer)?.steps ?? []).find((st) => st.id === m[3]);
+        for (const status of (step?.effects ?? []).filter((e) => e.effect === statusKind && e.status).map((e) => e.status)) {
+          const sc = compactScript(status);
+          const use = sc ? compactFn(sc, 'onUseSkill') : null;
+          const proc = sc ? compactFn(sc, 'onSkillProc') : null;
+          if (!use || !proc) continue;
+          const u = new RegExp(`^if\\(${use.param}\\.skillId==Skill\\.(\\w+)\\)\\{${use.param}\\.dmgMult\\+=vars\\.(\\w+);\\}$`).exec(use.body);
+          const p = new RegExp(`^if\\(${proc.param}\\.skillId==Skill\\.(\\w+)\\)\\{stop\\(\\);\\}$`).exec(proc.body);
+          if (!u || !p || u[1] !== p[1] || !skills.has(u[1])) continue;
+          const amount = varsOf(status, rank, runes)[u[2]];
+          if (!(typeof amount === 'number' && amount > 0)) continue;
+          out.push({
+            amount, level: 'ctx', forcedCrit: false, status, from: armer, armedBy: new Set([armer]), spentBy: new Set([u[1]]),
+            armChance: chance, otherSpend: null, ...(lifeOf(status) > 0 ? { life: lifeOf(status) } : {}),
+          });
+        }
+      }
+    }
+    return out;
+  }
   function talentArmedRegisters(loadout) {
     const ws = [], combo = [];
     for (const [tid, pts] of Object.entries(loadout?.talents ?? {})) {
@@ -8005,6 +8055,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
       wsRiders.push({ amount: r.per, level: 'ctx', forcedCrit: false, status: r.status, from: r.from, armedBy: new Set([r.armedBy]),
         otherSpend: null, ...(r.life > 0 ? { life: r.life } : {}) });
+    }
+    // THE FIFTH: a register one named skill spends, laid by a step its armer
+    // plays on a roll (`namedSpendRegisters`: Glacial Sash's buff on the
+    // next Freezing Blast). Only a spender the build presses can spend it.
+    for (const r of namedSpendRegisters(active.map((a) => a.prof.id), { rank, runes })) {
+      if (wsRiders.some((w) => w.status === r.status)) continue;
+      if (![...r.spentBy].every((id) => active.some((a) => a.prof.id === id))) continue;
+      wsRiders.push(r);
     }
     // THE MIRROR IMAGE: a mark a weapon skill's hit puts on the TARGET, which
     // the next finisher's hit spends. Thrill of the Hunter (Horns of the

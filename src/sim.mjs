@@ -3031,7 +3031,14 @@ function runFight(spec) {
     // its own armer, so each keeps its own flag. A press spends every one
     // that is armed: they are separate scripts answering the same hook.
     const wsRegs = (rotation.wsRiders ?? (rotation.wsRider ? [rotation.wsRider] : []))
-      .map((r) => ({ r, armed: false, fires: 0 }));
+      .map((r) => ({ r, armed: false, fires: 0, credit: 0 }));
+    // Who spends one: the next weapon-skill press, or the one skill it names
+    // (`spentBy`, skills.mjs namedSpendRegisters: Glacial Sash's buff, spent
+    // and paid by the next Freezing Blast alone).
+    const wsSpends = (w, id) => (w.r.spentBy ? w.r.spentBy.has(id) : weaponSkillIds.has(id));
+    // ...and one whose status the replay's own rows put up and take down
+    // (`statusFeeds`) is armed by them, not by its armer's roll.
+    const wsFed = (w) => !!w.r.armChance && fedStatuses.has(w.r.status);
     // A register with a SECOND SPENDER and a count (`otherSpend`, skills.mjs
     // otherSpendOf: Royal Severance's Bladeleaf) keeps its stacks and its
     // status's life: each arm adds `perArm` (and the armer's per-hit roll,
@@ -3050,6 +3057,19 @@ function runFight(spec) {
     const armWs = (id, isCombo = false, at = 0, hits = 1) => {
       for (const w of wsRegs) {
         if ((isCombo && w.r.armedBy === 'combo') || (w.r.armedBy instanceof Set && w.r.armedBy.has(id))) {
+          // An arm on a roll (`armChance`: the armer's checkProba in front of
+          // the step that lays it) is rolled on the timelines' die, or
+          // credited; one the rows feed is theirs.
+          if (w.r.armChance != null) {
+            if (wsFed(w) || !(hits > 0)) continue;
+            const q = w.r.armChance;
+            let won;
+            if (q >= 1) won = true;
+            else if (rand) won = rand() < q;
+            else if (back) won = back(`register:${w.r.status}`) < q;
+            else { w.credit += q; won = w.credit >= 1 - 1e-9; if (won) w.credit -= 1; }
+            if (!won) continue;
+          }
           if (w.until !== undefined) {
             const os = w.r.otherSpend?.prof ? w.r.otherSpend : null;
             if (os) w.stacks = Math.min(os.cap, (w.armed && w.until > at ? w.stacks : 0) + os.perArm + os.perHit * Math.max(0, hits));
@@ -5841,7 +5861,7 @@ function runFight(spec) {
         // recast throws, so the play is worth (share + amount) orbs - and a
         // use that lands no hit leaves it waiting.
         const subUse = g.on === 'parent' && share >= 1 && g.prof.type === 'WeaponSubSkill';
-        const wsSub = subUse ? wsRegs.filter((w) => w.armed && (w.r.level === 'ctx' || (g.out?.damage ?? 0) > 0)) : [];
+        const wsSub = subUse ? wsRegs.filter((w) => w.armed && (!w.r.spentBy || w.r.spentBy.has(g.prof.id)) && (w.r.level === 'ctx' || (g.out?.damage ?? 0) > 0)) : [];
         for (const w of wsSub) { w.armed = false; w.fires++; }
         const subAdd = wsSub.reduce((sum, w) => sum + (w.r.level === 'ctx' ? w.r.amount : 0), 0);
         const subCrit = wsSub.some((w) => w.r.level === 'ctx' && w.r.forcedCrit === true);
@@ -6382,6 +6402,12 @@ function runFight(spec) {
           if (mu.kind === 'reset') { if (stT.nextCharge > f.t) stT.nextCharge = f.t; } else stT.nextCharge -= mu.seconds;
         }
         for (const r of fedRegs) if (r.chainSpend.status === f.status) { r.armed = true; r.armedAt = f.t; }
+        // (...and a register laid on a roll, its life from the row.)
+        for (const w of wsRegs) {
+          if (!wsFed(w) || w.r.status !== f.status) continue;
+          w.armed = true;
+          if (w.until !== undefined) w.until = f.t + (w.r.life ?? Infinity);
+        }
         if (f.ev === 'on') {
           for (const ci of fedRecasts.get(f.status) ?? []) {
             const rc = actives[ci].recast;
@@ -6396,6 +6422,7 @@ function runFight(spec) {
         const o = feedOffs.shift();
         const at = o.t - 0.1;
         for (const r of fedRegs) if (r.chainSpend.status === o.status && r.armed && r.armedAt <= at + 1e-9) r.armed = false;
+        for (const w of wsRegs) if (wsFed(w) && w.r.status === o.status) w.armed = false;
         // (...and the register a reset's status opens - Hand of Frost's on Ice Lance - is gone with it.)
         if (tBank?.register && tBank.register.status === o.status && [...fedMu].some((mu) => mu.arms === o.status) && tBank.procUntil > at) tBank.procUntil = at;
         // (Only an end the rows have come early - before the status's own life
@@ -6831,8 +6858,7 @@ function runFight(spec) {
         // One written on a HIT (level 'hit', onInflictDamageEval) waits for a
         // press that lands one: Expulse's press deals nothing, and its
         // recast's first orb is the next weapon-skill hit.
-        const wsSpent = weaponSkillIds.has(a.prof.id)
-          ? wsRegs.filter((w) => w.armed && (w.r.level === 'ctx' || (a.out?.damage ?? 0) > 0)) : [];
+        const wsSpent = wsRegs.filter((w) => w.armed && wsSpends(w, a.prof.id) && (w.r.level === 'ctx' || (a.out?.damage ?? 0) > 0));
         for (const w of wsSpent) { w.armed = false; w.fires++; }
         // A context-level register joins the bank in the press's own rider, so
         // the two share the bracket the game puts them both in.

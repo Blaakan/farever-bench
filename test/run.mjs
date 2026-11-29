@@ -21063,6 +21063,55 @@ if (on) await (async () => { try {
     spends(play(soldier)) === 1 && spends(play({ ...soldier, hook: 'onInflictHit' })) === 0, `${spends(play(soldier))} ${spends(play({ ...soldier, hook: 'onInflictHit' }))}`);
 } catch (e) { crashed(e); } })();
 
+// Glacial Sash's Buff step, played on its first hit at vars.chance, lays a
+// status the next Freezing Blast alone spends for vars.damage in its
+// context (skills.mjs namedSpendRegisters, sim.mjs `spentBy`, `armChance`).
+group('a register one named skill spends: Glacial Sash\'s buff on the next Freezing Blast, armed on its roll or by the rows');
+if (on) await (async () => { try {
+  const e = createEngine({ quiet: true });
+  const sk = e.cdb.byId('skill');
+  const GS = 'GM_Winter_Skill2', FB = 'GM_Winter_Skill1', BUFF = 'GM_Winter_Skill2_Buff';
+  ok('premise: Glacial Sash plays its Buff step on its first hit behind checkProba(vars.chance), and the step lays the buff on its caster',
+    /if\s*\(\s*hit\.isFirstHit\s*\)\s*\{\s*if\s*\(\s*checkProba\s*\(\s*vars\.chance\s*\)\s*\)\s*\{\s*playStep\s*\(\s*Steps\.Buff\s*\)/.test(sk.get(GS).script)
+      && sk.get(GS).steps.some((st) => st.id === 'Buff' && (st.effects ?? []).some((x) => x.status === BUFF)), sk.get(GS).script);
+  ok('premise: the buff adds vars.damage to the context of a press of Freezing Blast, and stops on one',
+    /onUseSkill\s*\(\s*ctx\s*\)\s*\{\s*if\s*\(\s*ctx\.skillId\s*==\s*Skill\.GM_Winter_Skill1\s*\)\s*\{\s*ctx\.dmgMult\s*\+=\s*vars\.damage/.test(sk.get(BUFF).script)
+      && /onSkillProc\s*\(\s*ctx\s*\)\s*\{\s*if\s*\(\s*ctx\.skillId\s*==\s*Skill\.GM_Winter_Skill1\s*\)\s*\{\s*stop\s*\(\s*\)/.test(sk.get(BUFF).script), sk.get(BUFF).script);
+  const l = emptyLoadout(e.cat, 'Warrior', 35);
+  l.gear.Slot_Weapon1 = { item: 'GM_Winter', rarity: 'Rare', stars: 0, level: 35 };
+  e.plan.pruneSelection(l);
+  const w = (e.plan.resolve(l, 3).wsRiders ?? []).find((x) => x.status === BUFF);
+  ok('the register is read: Glacial Sash arms it at its roll, Freezing Blast alone spends it, for the buff\'s vars.damage in its context, within the row\'s life',
+    w && w.armedBy.has(GS) && w.armedBy.size === 1 && w.spentBy?.has(FB) && w.spentBy.size === 1 && w.level === 'ctx'
+      && w.amount === sk.get(BUFF).vars.damage && w.armChance === sk.get(GS).vars.chance && w.life === sk.get(BUFF).duration,
+    JSON.stringify(w && { ...w, armedBy: [...w.armedBy], spentBy: [...(w.spentBy ?? [])] }));
+  // A fight by hand: A arms it every 4 s, B spends it, C - another weapon
+  // skill pressed between them - does not; B is worth 100, and 100 more
+  // with the register in its context.
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type: 'WeaponSkill', costs: [] });
+  const reg = { amount: 1, level: 'ctx', forcedCrit: false, status: 'R', from: 'A', armedBy: new Set(['A']), spentBy: new Set(['B']), otherSpend: null, life: 10 };
+  const play = (r, opts = {}) => simulate({
+    rotation: {
+      active: ['A', 'C', 'B'].map((id) => ({ prof: P(id, 4), source: 't', applies: { self: [], target: [] } })),
+      filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, wsRiders: [r],
+    },
+    cast: (p, st, xr) => ({ damage: p.id === 'B' ? 100 * (1 + (xr?.add ?? 0)) : 1, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 40, ...opts,
+  });
+  // How many presses of B found it, and how many A made before B's last.
+  const found = (r) => { const b = r.lines.find((x) => x.id === 'B'); return b ? Math.round((b.total.damage - 100 * b.casts) / 100) : 0; };
+  const casts = (r, id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+  const all = play({ ...reg, armChance: 1 });
+  ok('armed on every press of its armer, B finds it after each, whatever C pressed between',
+    casts(all, 'B') >= 8 && casts(all, 'C') >= 8 && found(all) >= casts(all, 'B') - 1 && found(all) <= casts(all, 'A'), `${found(all)} of ${casts(all, 'B')}`);
+  const half = play({ ...reg, armChance: 0.5 });
+  ok('...and on a roll of one in two, half as often', Math.abs(found(half) - found(all) / 2) <= 1, `${found(half)} against ${found(all)}`);
+  ok('a register any weapon skill spends goes to C between, and B finds none', found(play({ ...reg, spentBy: undefined, armChance: 1 })) === 0);
+  // The rows put it up and take it down: armed by them, not by the roll.
+  const fed = play({ ...reg, armChance: 1 }, { statusFeeds: [{ t: 0.5, status: 'R', ev: 'on' }] });
+  ok('where the replay\'s rows hold its status, they arm it and the roll arms nothing: one press of B finds it', found(fed) === 1, String(found(fed)));
+} catch (e) { crashed(e); } })();
+
 // Nimble Fingers' walk written in a function of its own that its hook calls -
 // the way Mad Buzz writes its payload - dropped the talent from the fight
 // without a word, where the press reads the same walk one function away. Read
