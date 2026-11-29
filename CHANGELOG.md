@@ -318,6 +318,32 @@ and judged by `bench update`.
   the least on each character and on 10 of the 12 windows, losing Emsei's
   Feeder Bees and Princess Beeatrice. Emsai's and Emsay's replays do not
   change by a digit.
+- **A replayed window swings its chain where its own link hits were, and
+  holds it between them.** A window replayed whole (`--replay`) swung
+  whenever nothing was pressed. Emsay's 2026-11-28 window swung 214 times
+  with 41 finishers, where she swung 95 times with 19: some 61 s of her
+  287 s she neither pressed nor swung. The chain is now swung only where
+  the client's hit row of a link says it was, as a window of many
+  instances already is. Measured on the two dummy replays:
+
+  | | per-hit | model / window dps | rate |
+  | --- | --- | --- | --- |
+  | Emsai (#18), before | 9.37% | 908.3 / 972.7 | -6.6% |
+  | Emsai, now | 8.41% | 797.3 / 972.7 | -18.0% |
+  | Emsay (#21), before | 2.63% | 1305.1 / 1413.6 | -7.7% |
+  | Emsay, now | 2.21% | 1175.5 / 1413.6 | -16.8% |
+
+  Pooled by hits (3 081), 3.69% becomes 3.19%. The swung lines come to the
+  window's counts: Emsai's Ice Smash 24 to 12 against 12 and her base
+  attacks 45/33/28 to 31/23/16 against 32/19/14; Emsay's staff base attacks
+  95/69/50 to 51/39/25 against 43/28/18, Blizzard's hits 282 to 173
+  against 147, and the golem's Spark Bolts 323 to 250 against 238 (+6.1%
+  to +0.9% a hit). The rate falls because the swings had been hiding the
+  presses the replay lands too seldom: Raging Smash -27%, Steel Storm
+  -27%, Energy Accumulation -32%, Ice Lance -38%, Snowballs -27%. One link per
+  recorded link, a link's own hits read as one swing, was tried as well:
+  Emsai 8.50%, Emsay 2.76%, left out. The boss windows do not take this
+  path and do not move.
 - **A window of many instances is played as one fight whose target
   changes.** The replay played each stretch of play as a fight of its own,
   each opened cold. On Emsei's Feeder Bees the stretches are seconds long:

@@ -42578,6 +42578,33 @@ if (on) await (async () => { try {
     JSON.stringify(visit.swaps));
 } catch (e) { crashed(e); } })();
 
+// A dummy window replayed whole swung its chain whenever nothing was
+// pressed: Emsay's 2026-11-28 window swung 214 times with 41 finishers,
+// where she swung 95 times with 19. Its chain is swung where the window's own
+// link hits were, as a window of many instances' is, and held between them.
+group('verify: a replayed window swings its chain where its own link hits were, and holds it between them');
+if (on) await (async () => { try {
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  const at = src.indexOf('    if (args.flags.replay && pressed.size) {');
+  const end = src.indexOf('    } else if (pressed.size) {', at);
+  const block = at >= 0 && end > at ? src.slice(at, end) : '';
+  ok('premise: the replay of a whole window is the schedule of its presses', /replaySchedule\(presses, \{/.test(block) && /policy = schedule\.policy;/.test(block));
+  ok('...and it swings at the link hits the read keeps on the target, from the window\'s own start',
+    block.includes('swungAt = Object.values(cap.swingHits ?? {}).flat().map((ts) => (ts - since) / 1000).filter((x) => x >= 0);')
+      && block.includes('if (swungAt.length) Object.assign(policy, swingGate(swungAt));'));
+  ok('...and the replay line says so', src.includes("link hit rows say it was and held between them"));
+  // The gate on a fight by hand: a chain alone, presses none, link hits at
+  // 1-3 s and 10 s - three links swung there and one at 10 s, none between.
+  const { swingGate } = await import('../src/verify.mjs');
+  const P = (id) => ({ id, name: id, cooldown: 0, occupancy: 1, charges: 1, isCombo: false, type: 'Attack', isFiller: true });
+  const rotation = { active: [], filler: [{ prof: P('Swing'), applies: { self: [], target: [] } }], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 };
+  const s = replaySchedule([], { fight: 12 });
+  Object.assign(s.policy, swingGate([1, 2, 3, 10]));
+  const r = simulate({ rotation, cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 12, policy: s.policy });
+  const swings = r.lines.find((l) => l.id === 'Swing')?.hits ?? 0;
+  ok('a replay with that gate swings where the links were and stands between them', swings >= 3 && swings <= 5, String(swings));
+} catch (e) { crashed(e); } })();
+
 // A MISSING row the model leaves out on purpose - Toxic Miasmas explodes when
 // a poisoned enemy dies, a death the one-target fight never produces - was
 // as silent as a hole the model does not know of. It keeps its status and

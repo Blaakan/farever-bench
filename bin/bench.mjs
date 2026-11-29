@@ -6760,6 +6760,8 @@ const commands = {
       } catch { /* no feeds - replay still runs */ }
       return out;
     };
+    // (The link hits a replay swung at, for the line that says so.)
+    let swungAt = null;
     if (args.flags.replay && pressed.size) {
       const presses = [];
       // ...and where the recorded sitting OPENS: the character's first skill
@@ -6794,6 +6796,16 @@ const commands = {
       // over with every fight the evaluation plays.
       divergence = schedule.tally;
       policy = schedule.policy;
+      // WHEN THE HERO SWUNG: the chain is swung where the window's own link
+      // hits say it was (capture.mjs aggregate, `swingHits`: the client's hit
+      // row of a link, on every instance of the target read), and held
+      // between them, as a window of many instances is (verify.mjs
+      // windowFight). Swinging whenever nothing was pressed, Emsay's
+      // 2026-11-28 window swung 214 times with 41 finishers, where she swung
+      // 95 times with 19: some 61 s of her 287 s she neither pressed nor
+      // swung.
+      swungAt = Object.values(cap.swingHits ?? {}).flat().map((ts) => (ts - since) / 1000).filter((x) => x >= 0);
+      if (swungAt.length) Object.assign(policy, swingGate(swungAt));
     } else if (pressed.size) {
       const allowed = new Set(pressed);
       try {
@@ -7759,6 +7771,7 @@ const commands = {
           : replayOpensFrom === 'hit' ? `at ${character}'s first base-attack hit (the log writes no skill start or press before it; the swing began a windup earlier)`
             : 'where the log\'s first skill state does'}` : '')
         + (divergence.beyond ? ` (${divergence.beyond} more were pressed after the fight's end)` : '')
+        + (swungAt?.length ? `, the chain swung where the window's ${swungAt.length.toLocaleString()} link hit rows say it was and held between them` : '')
         + (divergence.cut && divergence.cut.kept + divergence.cut.voided > 0
           ? `, ${divergence.cut.kept + divergence.cut.voided} swing${divergence.cut.kept + divergence.cut.voided === 1 ? '' : 's'} cut short by a press that interrupts - ${divergence.cut.voided} before the hit (nothing landed), ${divergence.cut.kept} after it` : '')
         + (divergence.notReady ? `, ${divergence.notReady} the model refused as not ready` : '')
