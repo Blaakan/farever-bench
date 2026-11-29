@@ -14629,10 +14629,14 @@ if (on) await (async () => { try {
     `onProc ${slot('onProc')} / onSkillProc ${slot('onSkillProc')}`);
 
   const heat = row('Scepter_Flamie_Skill1'), flamie = row('Scepter_Flamie_Flamie');
-  const fanRe = /getInflictedStatuses\s*\(\s*Skill\.(\w+)\s*\)/;
-  const fanned = fanRe.exec(heat.script)?.[1];
+  // The fan, as a loop over getInflictedStatuses up to build 25959898 and,
+  // since build 26790459, as a closure handed to
+  // `owner.forAllInstigatedStatuses(Skill.<status>, s -> { ... })`.
+  const fanRe = /getInflictedStatuses\s*\(\s*Skill\.(\w+)\s*\)|\bowner\.forAllInstigatedStatuses\s*\(\s*Skill\.(\w+)\s*,\s*\w+\s*->/;
+  const fanM = fanRe.exec(heat.script);
+  const fanned = fanM?.[1] ?? fanM?.[2];
   ok('Heat Emission still plays its Burst from onProc, once per status it fans over',
-    /function\s+onProc\b[\s\S]*for\s*\(\s*\w+\s+in\s+\w+\s*\)[\s\S]*playStep\s*\(\s*Steps\.Burst\b/.test(heat.script)
+    /function\s+onProc\b[\s\S]*(?:for\s*\(\s*\w+\s+in\s+\w+\s*\)|forAllInstigatedStatuses\s*\([^,]*,\s*\w+\s*->\s*\{)[\s\S]*playStep\s*\(\s*Steps\.Burst\b/.test(heat.script)
       && fanned === 'Scepter_Flamie_Flamie', heat.script);
   // The keeper is found by shape: a WeaponPassive of the same item whose own
   // Status step - on Refresh, duration -1 - is that status.

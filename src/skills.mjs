@@ -10910,9 +10910,19 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // refreshed: Emsay's rows of 2026-11-27 hold at most one on the dummy
         // at a time, 1 143 laid and 1 143 gone), so on one target it is
         // exactly one, and each other marked target adds a play: a floor.
+        //
+        // Since build 26790459 Heat Emission writes its loop as a closure over
+        // the same list, `owner.forAllInstigatedStatuses(Skill.S, s -> {
+        // ... playStep(Steps.Burst, null, s.owner.position) ...
+        // ctx.dmgMult = s.stacks; })` - the statuses S this owner instigated,
+        // by the method's name (its client body is a server-only stub) - and
+        // that is read as the same fan, its parameter the loop's variable.
+        // (The scope holds the open blocks' headers without their braces.)
         let fanNote = null;
         {
-          const fan = /\bvar\s+(\w+)\s*=\s*getInflictedStatuses\s*\(\s*(?:owner\s*,\s*)?(?:Skill\.)?(\w+)\s*\)\s*;[\s\S]*?\bfor\s*\(\s*(\w+)\s+in\s+\1\s*\)/.exec(scope);
+          const closure = /\bowner\.forAllInstigatedStatuses\s*\(\s*(?:Skill\.)?(\w+)\s*,\s*(\w+)\s*->\s*\{?/.exec(scope);
+          const fan = /\bvar\s+(\w+)\s*=\s*getInflictedStatuses\s*\(\s*(?:owner\s*,\s*)?(?:Skill\.)?(\w+)\s*\)\s*;[\s\S]*?\bfor\s*\(\s*(\w+)\s+in\s+\1\s*\)/.exec(scope)
+            ?? (closure ? [closure[0], null, closure[1], closure[2]] : null);
           if (fan) {
             const alias = (n) => new RegExp(`\\bvar\\s+${n}\\s*=\\s*Skill\\.(\\w+)\\s*;`).exec(body)?.[1] ?? n;
             const stId = skills.get(fan[2]) ? fan[2] : alias(fan[2]);
