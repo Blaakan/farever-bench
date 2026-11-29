@@ -599,7 +599,7 @@ export const FIGHT_STORES = {
   surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
   landingTally: 'report', swapNext: 'hero', foeNow: 'hero', foeBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
-  fedStatuses: 'fixed', fedMu: 'fixed', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
+  fedStatuses: 'fixed', fedMu: 'fixed', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', chargeExt: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
 };
@@ -6389,6 +6389,7 @@ function runFight(spec) {
             state[ci].useAt = f.t;
             state[ci].openUntil = f.t + rc.window;
             state[ci].fedOpen = true;
+            if (weaponSkillIds.has(actives[ci].prof.id)) chargeGained(f.t);
           }
         }
       }
@@ -6413,8 +6414,40 @@ function runFight(spec) {
         if (tBank?.register && tBank.register.status === o.status && [...fedMu].some((mu) => mu.arms === o.status) && tBank.procUntil > at) tBank.procUntil = at;
         // (Only an end the rows have come early - before the status's own life
         // from where it last went up: a shield the hits broke, a buff spent.)
-        for (const [b, exp] of upSelf) if (b.status === o.status && exp > at + 1e-9 && at - o.up < lifeOf(b) - 0.25) { upSelf.set(b, at); stateDirty = true; }
+        // (...against the copy's own life as it now stands: its row's, and
+        // what each charge returned since the rows put it up added to it.)
+        for (const [b, exp] of upSelf) {
+          if (b.status !== o.status || !(exp > at + 1e-9)) continue;
+          const ext = (chargeExt.get(b.status) ?? []).reduce((n, [x, v]) => (x >= o.up - 1e-9 && x <= at + 1e-9 ? n + v : n), 0);
+          if (at - o.up < lifeOf(b) + ext - 0.25) { upSelf.set(b, at); stateDirty = true; }
+        }
         for (const [d, x] of live) if (d.status === o.status && !wornByFoe(d) && x.expires > at + 1e-9 && d.duration > 0 && at - o.up < d.duration - 0.25) x.expires = at;
+      }
+    }
+
+    // A WEAPON SKILL GETS A CHARGE BACK, and a status its owner's script
+    // extends on that hook (`extendOn`, skills.mjs: Mystic Empowerment's
+    // first mastery, `onSkillGainCharge` behind `s.isWeaponSkill()`) is
+    // extended, if it still stands then. A weapon sub-skill is a weapon
+    // skill (BaseSkill.isWeaponSkill@6161: types 7 and 8), and a recast's
+    // window opening is its charge: Snow Dance's two recasts gain one each
+    // time it is pressed. MEASURED on Emsay's 2026-11-28 window: Mystic
+    // Empowerment, 15 s by its row and 0.5 s more a charge, stood 31 s and
+    // 34 s; inside them she pressed 35 and 39 weapon skills and sub-skills,
+    // 22 and 25 weapon skills alone - 32.5 s and 34.5 s counting the
+    // sub-skills, 26 s and 27.5 s without them. (`chargeExt`: when each copy
+    // was extended and by how much, for the early end the rows can read.)
+    const chargeExt = new Map();
+    function chargeGained(at) {
+      for (const [b, exp] of upSelf) {
+        if (b.extendOn?.on === 'weapon-skill-charge' && exp > at) {
+          upSelf.set(b, exp + b.extendOn.amount);
+          chargeExtends.set(b.status, (chargeExtends.get(b.status) ?? 0) + 1);
+          (chargeExt.get(b.status) ?? chargeExt.set(b.status, []).get(b.status)).push([at, b.extendOn.amount]);
+          // ...and the life the report holds is the one the fight now holds.
+          const sp = selfSpans.get(b.status);
+          if (sp) sp.until = upUntil(b.status);
+        }
       }
     }
 
@@ -6439,17 +6472,7 @@ function runFight(spec) {
           // stands at that instant. A charge a RESET hands back comes
           // through here too (a reset sets the clock to now and this loop
           // hands the charge over), as it raises the hook in game.
-          if (weaponSkillIds.has(a.prof.id) && !a.recast) {
-            for (const [b, exp] of upSelf) {
-              if (b.extendOn?.on === 'weapon-skill-charge' && exp > st.nextCharge) {
-                upSelf.set(b, exp + b.extendOn.amount);
-                chargeExtends.set(b.status, (chargeExtends.get(b.status) ?? 0) + 1);
-                // ...and the life the report holds is the one the fight now holds.
-                const sp = selfSpans.get(b.status);
-                if (sp) sp.until = upUntil(b.status);
-              }
-            }
-          }
+          if (weaponSkillIds.has(a.prof.id) && !a.recast) chargeGained(st.nextCharge);
           st.nextCharge += scaledCooldown(a, st.cdScale ?? 1);
         }
       }
@@ -6716,6 +6739,7 @@ function runFight(spec) {
               state[ci].useAt = t;
               state[ci].openUntil = t + execOffset + rc.window;
               state[ci].fedOpen = false;
+              if (weaponSkillIds.has(actives[ci].prof.id)) chargeGained(t + execOffset);
             }
           }
         }
