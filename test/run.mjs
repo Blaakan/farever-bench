@@ -50062,16 +50062,25 @@ if (on) await (async () => { try {
   for (const s of cdb.lines('skill')) {
     const body = strip(s.script);
     const alias = new Map([...body.matchAll(/\bvar\s+(\w+)\s*=\s*Skill\.(\w+)\s*;/g)].map((m) => [m[1], m[2]]));
-    for (const m of body.matchAll(/\baddStatus\s*\(\s*([A-Za-z_.]+)\s*,\s*(?:Skill\.)?(\w+)/g)) {
+    // (setStatus as well as addStatus: since build 26790459 the Spark Golem
+    // talents set a count on the golem, `setStatus(golem, Accum, count)`.)
+    for (const m of body.matchAll(/\b(?:addStatus|setStatus)\s*\(\s*([A-Za-z_.]+)\s*,\s*(?:Skill\.)?(\w+)/g)) {
       const status = skills.has(m[2]) ? m[2] : alias.get(m[2]);
       if (!status) continue;
       const fnAt = body.lastIndexOf('function ', m.index);
       const head = /function\s+(\w+)\s*\(([^)]*)\)/.exec(body.slice(fnAt)) ?? [];
       const before = body.slice(fnAt, m.index);
       const who = m[1], params = (head[2] ?? '').split(',').map((x) => x.trim());
+      const whoRe = who.replace(/\./g, '\\.');
+      // A summon is named by its unit (`Unit.Summon_`), by the hook it is
+      // handed in, or - since build 26790459 - by the skill that summoned it,
+      // `var golem = getSummon(Skill.<talent>)`; an ally by a test on the
+      // very unit the call names, `isAlly(hit.target)` (Avalanche's shield).
       const says = /^(?:owner|ownerHero|skill\.owner)$/.test(who) ? 'owner'
-        : new RegExp(`\\b${who.replace(/\./g, '\\.')}\\s*!=\\s*owner\\b`).test(before) ? 'not-owner'
-          : /Unit\.Summon_/.test(before) || (head[1] === 'onSummon' && who === params[0]) ? 'summon'
+        : new RegExp(`\\b${whoRe}\\s*!=\\s*owner\\b`).test(before) ? 'not-owner'
+          : /Unit\.Summon_/.test(before) || (head[1] === 'onSummon' && who === params[0])
+            || new RegExp(`\\bvar\\s+${whoRe}\\s*=\\s*getSummon\\s*\\(`).test(before) ? 'summon'
+          : new RegExp(`(?<![!\\w])isAlly\\s*\\(\\s*${whoRe}\\s*\\)`).test(before) ? 'ally'
             : new RegExp(`for\\s*\\(\\s*${who}\\s+in\\s+getPartyHeroes\\w*\\s*\\(\\s*(?:owner|ownerHero)\\b`).test(before) ? 'party'
               : head[1] === 'onShield' && who === `${params[0]}.owner` ? 'shield-wearer'
                 : /^onAreaEnter(?:ed)?$/.test(head[1] ?? '') && who === params[1] ? 'area-unit' : null;
@@ -50162,8 +50171,8 @@ if (on) await (async () => { try {
       }
     }
   }
-  const unexplained = filed.filter((f) => !sites.some((x) => x.host === f.host && x.status === f.status && (x.says === 'not-owner' || x.says === 'summon')));
-  ok('every status a hero\'s row files as landing on an ally is behind `!= owner` or a summon in its script',
+  const unexplained = filed.filter((f) => !sites.some((x) => x.host === f.host && x.status === f.status && ['not-owner', 'summon', 'ally'].includes(x.says)));
+  ok('every status a hero\'s row files as landing on an ally is behind `!= owner`, an ally test on its recipient or a summon in its script',
     filed.length > 0 && unexplained.length === 0, unexplained.map(label).join(', '));
 
   // A status handed to the WEARER of a status the script names by type goes
