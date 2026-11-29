@@ -581,6 +581,22 @@ function replayCombatLog(path, onRow) {
 // one instant is taken this way, and the others' numbers are left to their
 // hit rows as before. So is Sunlight's Damage step, played from onStep when
 // its Trigger plays: it lands 29-38 ms after its row.
+// A PROJECTILE'S OWN ROW. The client writes a projectile's `proj_hit` row
+// just after its number, before the next number of that source on that
+// target (on the 2026-11-28 rows: 5 248 of Shadow Blades' 5 263, 1 932 of the
+// conduit's 1 934, all 288 of Blizzard's, 164 of Ice Lance's 165), while its
+// hit rows come 20-35 ms ahead - the conduit writes two. The oldest unused
+// hit row went first, so Ice Lance's crit took the conduit's row 20 ms before
+// it and the conduit's number Ice Lance's (the conduit read 232.8 a crit, its
+// own 128-142). So a proj_hit row after a number, within SAME_INSTANT_MS and
+// before the next number, names it before anything else, and the oldest
+// unused hit row of that projectile's skill in the hit-row window is spent
+// with it. And a hit row of a row whose every Damage only a projectile lands
+// (`affinities.projectile`: a Projectile step's own effects, or a step played
+// on ProjectileHit) names no number - once this capture has written that
+// projectile's rows for that source, so a capture without them reads as it
+// did: the conduit's spare row and the Snowballs' named Frozen Orb's, Snow
+// Dance's and the base attacks' numbers.
 const TRAIL_MS = 20;
 const SAME_INSTANT_MS = 3;
 const HIT_LEAD_MS = 100;
@@ -726,6 +742,8 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     return k;
   };
   const atOnce = affinities?.atOnce ?? null;
+  const projectileOnly = affinities?.projectile ?? null;
+  const landing = new Set();    // "<source>\t<skill>" whose proj_hit rows this capture writes
   // An earlier row of the same chain at the same instant, on another unit:
   // this row is one of the chain's later links, which land a frame later.
   const chainLink = (q, pool) => {
@@ -733,6 +751,17 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     return pool.some((y, i) => i < at && y.event === 'step' && y.source === q.source && y.target !== q.target
       && q.ts - y.ts <= SAME_INSTANT_MS && stepKey(y) === stepKey(q));
   };
+  // The proj_hit row of the number's source on its target that comes after it
+  // in the file, within SAME_INSTANT_MS and before their next number.
+  function projAfter(r, root, deals) {
+    for (const x of buf) {
+      if (x.ts != null && x.ts - r.ts > SAME_INSTANT_MS) return null;
+      if (x.source !== r.source || x.target !== r.target) continue;
+      if (x.event === 'inflict') return null;
+      if (x.event === 'proj_hit' && free(x, root) && deals(x.skill)) return x;
+    }
+    return null;
+  }
   function place(r) {
     const extra = parseExtra(r.extra);
     const root = affinities && extra.affinity ? affinities.root(extra.affinity) : null;
@@ -746,6 +775,13 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       if (r.lead.some((s) => summonMark.has(s))) return summonHit(r);
     }
     const pool = [...recent, ...buf];
+    const proj = projAfter(r, root, deals);
+    if (proj) {
+      spend(proj, root);
+      const own = pool.find((x) => x.event === 'hit' && leading(x, r, root) && x.skill === proj.skill);
+      if (own) spend(own, root);
+      return [extra.attack === '1' ? 'attack' : 'proj', proj.skill];
+    }
     if (atOnce?.size && extra.attack !== '1') {
       const stepDeals = (q) => !root || !!affinities.steps?.get(stepKey(q))?.has(root);
       const q = pool.find((x) => x.event === 'step' && sameInstant(x, r, root) && atOnce.has(stepKey(x)) && stepDeals(x) && deals(x.skill)
@@ -758,8 +794,11 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
         return ['step', q.skill];
       }
     }
+    // A hit row of a row whose damage only a projectile lands names no number:
+    // the projectile's own row does (above).
+    const landsOwn = (x) => !projectileOnly?.has(x.skill) || !landing.has(`${x.source}\t${x.skill}`);
     if (extra.attack === '1') {
-      const own = pool.find((x) => x.event === 'hit' && leading(x, r, root) && deals(x.skill));
+      const own = pool.find((x) => x.event === 'hit' && leading(x, r, root) && deals(x.skill) && landsOwn(x));
       if (own) { spend(own, root); return ['attack', own.skill]; }
       const before = pressed.get(r.source);
       const end = buf.find((q) => q.event === 'skill_end' && q.target === r.source
@@ -768,7 +807,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       return ['attack', end?.skill ?? null];
     }
     for (const [kind, by, near] of [['hit', 'hit', leading], ['proj_hit', 'proj', sameInstant], ['step', 'step', sameInstant]]) {
-      const q = pool.find((x) => x.event === kind && near(x, r, root) && deals(x.skill));
+      const q = pool.find((x) => x.event === kind && near(x, r, root) && deals(x.skill) && (kind !== 'hit' || landsOwn(x)));
       if (q) { spend(q, root); return [by, q.skill]; }
     }
     if (bounces?.length && held.has(r.source)) {
@@ -850,6 +889,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
         }
         if (lead.length) r.lead = lead;
       }
+      if (r.event === 'proj_hit') landing.add(`${r.source}\t${r.skill}`);
       buf.push(r);
       while (buf.length > 1 && r.ts != null && buf[0].ts != null && r.ts - buf[0].ts > ATTRIBUTION_HORIZON_MS) handOn(buf.shift());
       while (buf.length > 1 && buf[0].ts == null) handOn(buf.shift());

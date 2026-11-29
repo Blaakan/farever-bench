@@ -1630,6 +1630,34 @@ if (on) await (async () => { try {
   rmSync(empty, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// Blizzard (Staff_Magefrost_Combo) casts four frost bolts, "each dealing" its
+// damage, from a Projectile step that carries its own effects - and the count
+// was read only for a step that lands on ProjectileHit, so the finisher was
+// one bolt. On Emsay's dummy rows of 2026-11-28 its MainProjectiles step
+// landed 15 bursts of 4. A projectile base that follows its target for its
+// whole life and passes through everything else (MissileHoming) lands each
+// one; one that flies straight (Blades Maelstrom's kunais) is not read so.
+group('a Projectile step carrying its own effects lands once per projectile where each seeks the target: Blizzard\'s four bolts');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const TYPES = eng.cdb.enumValues('skill@steps', 'type');
+  const bases = eng.cdb.byId('projectile');
+  const stepOf = (id, sid) => (skills.get(id)?.steps ?? []).find((s) => s.id === sid);
+  const bolt = stepOf('Staff_Magefrost_Combo', 'MainProjectiles');
+  const homing = bases.get(bolt?.props?.projectile?.base);
+  ok('premise: Blizzard\'s bolts are a Projectile step with its own Damage effect, four generated, on a base that follows its target and ignores the rest',
+    TYPES[bolt?.type] === 'Projectile' && (bolt.effects ?? []).length > 0 && bolt.props.projectile.generation.count === 4
+      && homing?.props?.followTime === -1 && eng.cdb.flagNames('projectile', 'flags', homing.flags ?? 0).includes('IgnoreNonTarget'),
+    JSON.stringify({ gen: bolt?.props?.projectile?.generation, base: homing }));
+  const eff = (id, sid) => eng.combat.profile(id, 3).effects.find((e) => e.stepId === sid);
+  ok('...so its bolt lands four times a cast', eff('Staff_Magefrost_Combo', 'MainProjectiles')?.hits === 4, JSON.stringify(eff('Staff_Magefrost_Combo', 'MainProjectiles')));
+  const kunai = stepOf('Thrown_Thunderlink_Skill2', 'Projectile');
+  ok('Blades Maelstrom\'s fifteen kunais fly straight, and land once on the one target', bases.get(kunai?.props?.projectile?.base)?.props?.followTime == null
+    && kunai.props.projectile.generation.count === 15 && eff('Thrown_Thunderlink_Skill2', 'Projectile')?.hits === 1);
+  ok('...and a ProjectileHit step still counts the projectiles its row generates', eff('Staff_Censer_Combo', 'Hit')?.hits === 4);
+} catch (e) { crashed(e); } })();
+
 // --- hit counts, areas and the fight ---------------------------------------
 // Everything in this group used to read as exactly one hit on exactly one
 // target, which is why the tool's dps sat at a third of what a meter shows.
@@ -10925,7 +10953,19 @@ if (on) await (async () => { try {
   const meets = (need, k) => (need.op === '==' ? k === need.n : need.op === '!=' ? k !== need.n
     : need.op === '>=' ? k >= need.n : need.op === '<=' ? k <= need.n : need.op === '>' ? k > need.n : k < need.n);
   let unreachable = 0, reachable = 0, asked = 0;
+  // A rune the cooldown reader takes - Alacrity, the time a prayer readied
+  // hands back (skills.mjs `prayerReadyGiftOf`) - is a press more, not a
+  // status: it is held to that, with each prayer alone.
+  const gift = eng.plan.prayerReadyGiftOf(J);
   for (const rune of runes) {
+    if (gift?.rune === rune) {
+      for (const prayer of pool.options.filter(isPrayer)) {
+        const bare = fight(prayer, null, 'dps'), with_ = fight(prayer, rune, 'dps');
+        ok(`${rune} with ${eng.cdb.byId('skill').get(prayer).texts.name} alone: the time back brings no fewer presses, and costs no damage`,
+          castsOf(with_) >= castsOf(bare) && with_.dps >= bare.dps - 1e-9, `${castsOf(bare)} -> ${castsOf(with_)}; ${bare.dps.toFixed(2)} -> ${with_.dps.toFixed(2)}`);
+      }
+      continue;
+    }
     const st = eng.plan.statusesOf(J, { rank: 3, runes: new Set([rune]) });
     const hung = [...st.self, ...st.onTarget];
     const dead = hung.filter((b) => b.trigger?.readyPrayers && !meets(b.trigger.readyPrayers, 1));
@@ -12212,9 +12252,12 @@ if (on) await (async () => { try {
     }
     return { runs: out, blind };
   };
+  // (Every budget of the list is asked: once Swift Justice was played on
+  // Sunlight's line the Priest no longer handed two points back at six, and
+  // no search did at four, six or eight.)
   const EXTRA = [4, 6, 8, 10, 12];
   let more = 0, moreRuns = [];
-  for (const extra of EXTRA.slice(0, 3)) {
+  for (const extra of EXTRA) {
     more = T.pointsAt(25, null) + extra;
     ({ runs: moreRuns, blind: walkedBlind } = searchAt(more));
     if (moreRuns.some((r) => handedBackOf(r) > 0)) break;
@@ -41923,6 +41966,79 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// A projectile's number comes with its proj_hit row: the client writes the
+// row just after the number, before the next number of that source on that
+// target (on the 2026-11-28 rows, 5 248 of Shadow Blades' 5 263, 1 932 of the
+// conduit's 1 934, all 288 of Blizzard's), while the hit rows of a projectile
+// come 20-35 ms ahead (the conduit writes two). The oldest unused hit row
+// named the number first, so on Emsay's window Ice Lance's crit took the
+// conduit's hit row 20 ms before it and the conduit's number Ice Lance's: the
+// conduit read 236.7 a crit (its own are 128-142) and Ice Lance 198.4 an
+// ordinary hit. The conduit's second row, and the Snowballs' spare rows, named
+// Frozen Orb's and Snow Dance's numbers. So a proj_hit row just after a number
+// names it first, and takes the projectile's own hit row with it; and the hit
+// row of a row whose every Damage only a projectile lands (a Projectile
+// step's own, or a step played on ProjectileHit) names nothing, once the
+// capture writes that projectile's rows (capture.mjs hitAttributor, damage.mjs
+// hitAffinities `projectile`).
+group('capture: a projectile\'s number is named by the proj_hit row just after it, before an older hit row, and a hit row of a row only a projectile lands names nothing');
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const affinities = eng.combat.hitAffinities();
+  const IL = 'Staff_Magefrost_Skill1', CON = 'Mage_Conduit_Projectile', SB = 'Crescent_Dance_Skill2_Buff';
+  const SD2 = 'Crescent_Dance_Skill1_Recast_1', BL = 'Rogue_Talent_Shadow_Blades';
+  ok('premise: the conduit, Ice Lance and the Snowballs deal only where a projectile lands',
+    [IL, CON, SB].every((s) => affinities.projectile.has(s)), [IL, CON, SB].map((s) => affinities.projectile.has(s)).join(' '));
+  ok('...while Shadow Blades (a SkillObject step), Demondash\'s second skill (an Area on Code) and Frozen Orb (an Area) are not held to it',
+    ![BL, 'Daggers_Demondash_Skill2', 'Staff_Magefrost_Skill2'].some((s) => affinities.projectile.has(s)));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-proj-hit-'));
+  const mag = (ts, amount, crit = 0, who = 'Emsay') => `${ts},inflict,${who},Dummy#1,,${amount},${crit},,,affinity=Magic;attack=0`;
+  const phys = (ts, amount) => `${ts},inflict,Emsey,Dummy#1,,${amount},0,,,affinity=Physical;attack=0`;
+  const hit = (ts, skill, who = 'Emsay') => `${ts},hit,${who},Dummy#1,${skill},,,,,n=1`;
+  const proj = (ts, skill, s, who = 'Emsay') => `${ts},proj_hit,${who},Dummy#1,${skill},,,,,step=${s};n=1`;
+  const rows = [
+    // The conduit's two hit rows, then Ice Lance's crit and its rows, then the
+    // conduit's number and its proj_hit.
+    hit(1980, CON), hit(1980, CON),
+    mag(2000, 824, 1), hit(2002, IL), proj(2002, IL, 3),
+    mag(2002, 87), proj(2002, CON, 0),
+    // Snow Dance 2 pressed: its first number takes its hit row; the conduit's
+    // next rows come, then a number of the press with no row of its own, then
+    // the conduit's number.
+    `3960,press,Emsay,T:Dummy#1,${SD2},,,,,kind=${SD2}`,
+    hit(3971, SD2), mag(3975, 460),
+    hit(3979, CON), hit(3980, CON),
+    mag(4000, 496),
+    mag(4033, 142, 1), proj(4033, CON, 0),
+    `4200,skill_end,,Emsay,${SD2},,,,`,
+    // A blade's number with its hit row and proj_hit, and a number after the
+    // proj_hit that no row names.
+    phys(5999, 118), hit(6000, BL, 'Emsey'), proj(6000, BL, 1, 'Emsey'), phys(6000, 66),
+  ];
+  const read = async (lines) => {
+    const path = join(dir, `v14-${lines.length}.csv`);
+    writeFileSync(path, ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra', ...lines, ''].join('\n'));
+    const got = [];
+    const r = await streamCapture(path, (row) => {
+      if (row.event === 'inflict') got.push(`${row.amount}:${row.skill || '-'}:${row.by ?? '-'}`);
+    }, { affinities });
+    return { got, counts: r.attributed };
+  };
+  const old = await read(rows.filter((l) => !l.includes(',proj_hit,')));
+  ok('control: a capture that writes no proj_hit rows reads the hit rows as before - Ice Lance\'s crit under the conduit\'s first row, the conduit\'s number under its second',
+    old.got[0] === `824:${CON}:hit` && old.got[1] === `87:${CON}:hit`, old.got.slice(0, 2).join(' '));
+  const { got, counts } = await read(rows);
+  ok('Ice Lance\'s crit is Ice Lance\'s and the conduit\'s number the conduit\'s, each by its proj_hit',
+    got[0] === `824:${IL}:proj` && got[1] === `87:${CON}:proj`, got.slice(0, 2).join(' '));
+  ok('the conduit\'s hit rows name nothing else: the press\'s number with no row of its own falls to the press, and the conduit\'s own to its proj_hit',
+    got[2] === `460:${SD2}:hit` && got[3] === `496:${SD2}:cast` && got[4] === `142:${CON}:proj`, got.slice(2, 5).join(' '));
+  ok('a blade lands one number: the one its proj_hit follows, which takes the blade\'s hit row with it, and the number after it is not the blade\'s',
+    got[5] === `118:${BL}:proj` && got[6] === '66:-:-', got.slice(5).join(' '));
+  ok('the reader counts what the projectiles named', counts?.proj === 4 && counts?.cast === 1 && counts?.hit === 1, JSON.stringify(counts));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 // Three rows at one millisecond that named the wrong number on Emsey's
 // Crabgantua fights of 2026-11-28. Acidic Splatter's Area deals nothing (the
 // poison it lays does), and its step and hit rows took the Finisher's own
@@ -51940,6 +52056,57 @@ if (on) await (async () => { try {
   ok('without Freezing Cold no stack is laid, no cast spends one, and the line says so',
     evA.rotation.targetBank?.feeds.length === 0 && /nothing in this build lays Freezing Cold/.test(la?.why ?? '')
       && !/spent [1-9]/.test(la?.why ?? '') && la.split.cHits / la.hits < 0.5, la?.why);
+} catch (e) { crashed(e); } })();
+
+// Blizzard lays an Ice Stake on each critical hit of your weapon skills, up
+// to the stack's cap, and its ShootShards step fires every one held; from
+// rank 3 each fifteen fired lay a Frost Pillar, fired with the next Blizzard.
+// Both steps were named "not read" and priced at nothing: on Emsay's
+// 2026-11-28 window 82 Ice Stakes and 5 Frost Pillars landed, about 45 a
+// second of her 1,414 (skills.mjs shardBanksOf, sim.mjs `shardFire`).
+group('Blizzard holds an Ice Stake for each weapon-skill crit, to its cap, fires them all, and lays a Frost Pillar for every fifteen from rank 3');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const sk = cdb.byId('skill');
+  const combo = sk.get('Staff_Magefrost_Combo'), stack = sk.get('Staff_Magefrost_Combo_Stack');
+  const counter = sk.get('Staff_Magefrost_Combo_Counter'), pillarRow = sk.get('Staff_Magefrost_Combo_Pillar');
+  ok('premise: the finisher lays a stack on a weapon skill\'s crit and fires every projectile at ShootShards',
+    /dmg\.isWeaponSkill && dmg\.critical\) \{\s*addStatus\(owner, Shard\)/.test(combo.script)
+      && /hit\.kind == Steps\.ShootShards/.test(combo.script) && /skill\.fireProjectiles\(/.test(combo.script), combo.script.slice(0, 200));
+  const capAt = (rank) => (stack.props.rankOverride ?? []).filter((o) => (o.minRank ?? 0) <= rank && o.props?.maxStacks != null)
+    .reduce((v, o) => o.props.maxStacks, stack.props.status.maxStacks);
+  const [b1] = eng.plan.shardBanksOf([combo.id], { rank: 1 });
+  const [b2] = eng.plan.shardBanksOf([combo.id], { rank: 2 });
+  const [b3] = eng.plan.shardBanksOf([combo.id], { rank: 3 });
+  ok('read: the stack it lays, the step each one plays and the step that fires them, named from the data',
+    b3?.bank === stack.id && b3.step === 'Shard' && b3.fire === 'ShootShards' && b3.bankName === stack.texts.name && b3.hostName === combo.texts.name,
+    JSON.stringify(b3 ?? null));
+  ok('...held to the stack\'s own cap at the rank', b1?.cap === stack.props.status.maxStacks && b2?.cap === capAt(2) && b2.cap > b1.cap,
+    `${b1?.cap} / ${b2?.cap}`);
+  ok('...and a pillar each time the counter fills, from rank 3 only',
+    b3.pillar?.step === 'Pillar' && b3.pillar.every === counter.props.status.maxStacks && b3.pillar.minRank === 3
+      && b3.pillar.name === pillarRow.texts.name && !b2.pillar && b2.pillarGated?.minRank === 3, JSON.stringify([b3.pillar, b2.pillarGated]));
+  ok('a row without the shape holds none', eng.plan.shardBanksOf(['Staff_Magefrost_Skill1', 'Staff_Base_Attack', 'Thrown_Thunderlink_Combo'], { rank: 3 }).length === 0);
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Staff_Magefrost', rarity: 'Rare', stars: 0 };
+  eng.plan.pruneSelection(l);
+  const target = eng.combat.foe('Dummy', 35);
+  const ev3 = eng.evaluate(l, { target, rank: 3 });
+  const lineOf = (ev, id) => ev.throughput.lines.find((x) => x.id === id);
+  const shard = lineOf(ev3, `${combo.id}#Shard`), pillar = lineOf(ev3, `${combo.id}#Pillar`);
+  const m = /([0-9.]+) a finisher over ([0-9.]+) finishers/.exec(shard?.why ?? '');
+  ok('the fight lands the stakes and the pillars as lines of the finisher', shard?.hits > 0 && pillar?.hits > 0 && !!m, shard?.why);
+  ok('...no more stakes a release than the cap', Number(m?.[1]) > 0 && Number(m[1]) <= b3.cap, shard?.why);
+  ok('...a pillar for every fifteen fired, all but the last release\'s',
+    pillar.hits * b3.pillar.every <= shard.hits + 1e-9 && pillar.hits * b3.pillar.every >= shard.hits - b3.cap, `${pillar.hits} pillars, ${shard.hits} stakes`);
+  ok('...each half critical at the sheet\'s chance, the pillar dealing three stakes\' worth',
+    shard.split?.cHits > 0 && Math.abs(pillar.perCast.damage / shard.perCast.damage - 3) < 0.05, `${pillar.perCast.damage} / ${shard.perCast.damage}`);
+  const named = [...(ev3.rotation.unmodelled ?? []), ...(ev3.throughput.unmodelled ?? [])];
+  ok('neither step is named as not read', !named.some((u) => u.id === `${combo.id}#Shard` || u.id === `${combo.id}#Pillar`),
+    JSON.stringify(named.filter((u) => String(u.id).startsWith(combo.id))));
+  const ev1 = eng.evaluate(l, { target, rank: 1 });
+  ok('at rank 1 the stakes fly and no pillar is laid', lineOf(ev1, `${combo.id}#Shard`)?.hits > 0 && !lineOf(ev1, `${combo.id}#Pillar`));
+  ok('...and the stakes add to the fight', ev3.throughput.dps > 0 && shard.total.damage > 0);
 } catch (e) { crashed(e); } })();
 
 // The mechanics on a schedule this test controls: a stack for each damage

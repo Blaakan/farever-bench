@@ -99,6 +99,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
   const skillTypeNames = cdb.enumValues('skill', 'type');
   const skillNatureNames = cdb.enumValues('skill', 'nature');
   const stepTypeNames = cdb.enumValues('skill@steps', 'type');
+  // The projectile bases a Projectile step names (`props.projectile.base`).
+  const projectileBases = (() => { try { return cdb.byId('projectile'); } catch { return new Map(); } })();
   const stepOnNames = cdb.enumValues('skill@steps', 'on');
 
   // Does a statusType carry the DoT (bit 0) or HoT (bit 3) flag, its parent
@@ -304,6 +306,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // target's does). A step any call site plays otherwise is left out, and so
   // is named as before (capture.mjs hitAttributor, a step a script plays at
   // once).
+  // And the rows whose every Damage only a projectile lands (`projectile`): a
+  // Projectile step's own effects, or a step played on ProjectileHit (the
+  // conduit's EffectTarget), and no other damaging step - none on a
+  // SkillObject, a Summon or another skill. The client writes such a hit's
+  // proj_hit row just after its number, and its hit rows name none
+  // (capture.mjs hitAttributor, a projectile's own row).
   let hitAffinitiesMemo = null;
   function hitAffinities() {
     if (hitAffinitiesMemo) return hitAffinitiesMemo;
@@ -331,9 +339,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
     }
     const steps = new Map();
     const atOnce = new Map();
+    const projectile = new Set();
     for (const row of cdb.lines('skill')) {
       const roots = new Set();
       let other = false;
+      let landed = 0, unlanded = 0;
       for (const st of row.steps ?? []) {
         let deals = false;
         const own = new Set();
@@ -342,6 +352,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
             deals = true;
             own.add(e.affinity ? affinityOf(e.affinity).root : 'Physical');
           }
+        }
+        if (deals) {
+          if ((stepTypes[st.type] ?? '') === 'Projectile' || stepOnNames[st.on ?? 0] === 'ProjectileHit') landed++;
+          else unlanded++;
         }
         for (const x of own) roots.add(x);
         if (own.size > 1) multi.add(row.id);
@@ -356,6 +370,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       if (roots.size) of.set(row.id, roots);
       else if ((row.steps ?? []).length && !other
         && !elsewhere.test(String(row.script ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' '))) none.add(row.id);
+      if (landed && !unlanded && !other && !elsewhere.test(bare(row.script))) projectile.add(row.id);
       const body = liveScript(row.script ?? '');
       if (!/\b(?:playStep|chainStep)\s*\(/.test(body)) continue;
       const refused = new Set();
@@ -377,7 +392,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       for (const k of refused) atOnce.delete(k);
     }
     hitAffinitiesMemo = {
-      of, tick, none, multi, steps, atOnce, root: (id) => affinityOf(id).root,
+      of, tick, none, multi, steps, atOnce, projectile, root: (id) => affinityOf(id).root,
       marks: marks.filter((m) => laid.get(m.status) === 1),
     };
     return hitAffinitiesMemo;
@@ -1283,6 +1298,21 @@ export function buildCombat(cdb, ctx, assume = {}) {
         if (g?.count > 0) n += g.count;
       }
       if (n > 0) projectiles = n;
+    } else if (stepTypeName === 'Projectile' && (step.effects ?? []).some((e) => effectNames[e.effect ?? -1] === 'Damage')) {
+      // ...and a Projectile step that carries its OWN effects lands them once
+      // per projectile it generates, where each of those seeks the target: a
+      // projectile base that follows its target for its whole life
+      // (`props.followTime` -1) and passes through everything else
+      // (IgnoreNonTarget). Blizzard (Staff_Magefrost_Combo) is the row: four
+      // MissileHoming frost bolts, "each dealing" its damage, and it was priced
+      // as one. MEASURED 2026-11-28 (Emsay, the dummy): 15 bursts of its
+      // MainProjectiles step, 4 projectile hits each. A base that flies
+      // straight (Blades Maelstrom's fifteen kunais, MissileStraight, thrown
+      // all around you) is not read as landing them all on one target.
+      const g = step.props?.projectile?.generation;
+      const base = step.props?.projectile?.base ? projectileBases.get(step.props.projectile.base) : null;
+      if (g?.count > 1 && base && base.props?.followTime === -1
+        && cdb.flagNames('projectile', 'flags', base.flags ?? 0).includes('IgnoreNonTarget')) projectiles = g.count;
     }
     return { ticks, spread, projectiles, mult: (spread ? spreadMult : ticks) * projectiles };
   }
@@ -3606,6 +3636,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // of them crits AND passes its roll" needs: 1 - (1 - q x c)^n is not
     // 1 - (1 - c)^(n x q) unless q is 1.
     let magicCritHits = 0;
+    // ...and how many of its damage events of any root (`dmg.critical` alone:
+    // Blizzard's Ice Stake, one a weapon-skill crit).
+    let crits = 0;
     let totalPhysical = 0, totalMagic = 0;
     // The crit decomposition, so a rolled fight can roll the crit instead of
     // taking its mean. `damage` above stays the EXPECTED value, which is what
@@ -4076,6 +4109,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
           magicCrits += events * pLocal;
           magicCritHits += events;
         }
+        if (localCrit > 1 && !statusTick) crits += (e.spread ? Math.max(1, e.ticks ?? 1) : (e.hits ?? 1)) * landed * share * pLocal;
         // Split this effect into the part a die can move and the part it
         // cannot. `localCrit` is 1 for a status tick, which is exactly the
         // "cannot" case, so the test is the multiplier itself.
@@ -4163,7 +4197,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     return {
       damage, heal, shield, singleTargetDamage, gains,
       hits: hitCount, hitsPhysical: hitCountPhysical, hitsMagic: hitCountMagic,
-      critPhysical, critMagic, totalPhysical, totalMagic, magicCrits, magicCritHits,
+      critPhysical, critMagic, totalPhysical, totalMagic, magicCrits, magicCritHits, crits,
       // (`partsP`: the `p` the parts were kept beside, so a roll can tell a
       // reader that raised `p` afterwards - a register's forced crit.)
       critRoll: critRoll.hits > 0
@@ -4921,6 +4955,24 @@ export function buildCombat(cdb, ctx, assume = {}) {
         };
         return { ...dt, prof, out: castOutput(prof, sheet, target, opts, NO_DEBUFF, live?.mods ?? NO_MODS) };
       }).filter((dt) => dt.prof),
+      // ...and the projectiles a finisher holds (Blizzard's Ice Stakes, and
+      // its Frost Pillar): each is a hit of the finisher's own scripted step,
+      // priced once here as one projectile; the fight counts how many fly.
+      shardBanks: (opts.shardBanks ?? []).map((b) => {
+        const hp = profile(b.host, opts.rank ?? 1);
+        const priced = (stepId) => {
+          const step = (hp?.scripted ?? []).find((x) => x.stepId === stepId);
+          if (!hp || !step?.effects?.length) return null;
+          const prof = {
+            ...hp, effects: step.effects,
+            occupancy: 0, cooldown: 0, charges: 1, costs: [], isFiller: false, isCombo: false,
+            scripted: [],
+          };
+          return { prof, out: castOutput(prof, sheet, target, opts, NO_DEBUFF, live?.mods ?? NO_MODS) };
+        };
+        const shard = priced(b.step);
+        return shard ? { ...b, shard, pillarPriced: b.pillar ? priced(b.pillar.step) : null } : null;
+      }).filter(Boolean),
       // ...and a counter every Magic hit climbs on the target: its pop is the
       // status's scripted step, priced like a detonation's.
       magicCounters: (opts.magicCounters ?? []).map((mc) => {

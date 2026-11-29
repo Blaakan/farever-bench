@@ -10478,8 +10478,13 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       return sp && skills.get(sp.status) ? sp : null;
     })();
 
+    // The projectiles a finisher holds and fires (`shardBanksOf`) are the
+    // fight's own lines, counted where it plays the finisher.
+    const heldBank = typeOf(skillId) === 'AttackCombo' || prof.isCombo
+      ? shardBanksOf([skillId], { rank: opts.rank ?? 1 })[0] ?? null : null;
     for (const step of prof.scripted) {
       const label = `${name}'s ${step.stepId ?? 'unnamed'} step`;
+      if (heldBank && (step.stepId === heldBank.step || step.stepId === heldBank.pillar?.step)) continue;
       if (!step.stepId) {
         // With no script on the row there is no script to play it from, and
         // saying "played only from script" about it is a reason that is
@@ -17000,6 +17005,92 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   }
 
   /**
+   * PROJECTILES A FINISHER HOLDS UNTIL IT FIRES THEM: one laid on each
+   * critical hit of your weapon skills, all of them fired by one step of the
+   * finisher's. Blizzard (Winterwaker's finisher) is the shape. Its script
+   * reads, with `var Shard = Skill.<bank>` above it:
+   *
+   *   function onInflictDamage(dmg) {
+   *     if (dmg.isWeaponSkill && dmg.critical) {
+   *       addStatus(owner, Shard);
+   *       var stacks = getStatusCount(owner, Shard);
+   *       var existingProjs = skill.getProjectiles().filter(p -> p.step?.kind == Steps.Shard).length;
+   *       if (stacks > existingProjs) { playStep(Steps.Shard); } } }
+   *   function onStep(hit) {
+   *     if (hit.kind == Steps.ShootShards) {
+   *       removeStatus(owner, Pillar);
+   *       if (rank >= 3) { var count = getStatusCount(owner, Shard);
+   *         for (i in 0...Math.round(count)) { addStatus(owner, Pillar_Counter); } }
+   *       skill.fireProjectiles(owner.getTarget(), null, -1, 0.1);
+   *       removeStatus(owner, Shard); } }
+   *
+   * So each critical damage instance of a weapon skill (BaseSkill.isWeaponSkill:
+   * type 7 or 8) lays a stack and a projectile of the Shard step, up to the
+   * stack's cap (props.status.maxStacks at the rank: 5, 10 from rank 2), and
+   * the finisher's ShootShards step fires every one of them and clears the
+   * stack. The stack authors no life. From rank 3 each shard fired adds a
+   * stack of a counter, and its onReceiveStatus lays one projectile of the
+   * Pillar step each time the counter is full (`hasStatusMaxStacked`, 15),
+   * fired with the shards of the next finisher.
+   * MEASURED 2026-11-28 (Emsay, probe v14, a training dummy, Winterwaker at
+   * rank 3): 117 stack adds, each in the millisecond of a weapon skill's
+   * critical hit (48 of Ice Lance's 64 crits, 27 of Frozen Orb's 31, 35 of the
+   * three Snow Dances' 43, 7 of Spinning Crescent's 9; the rest came at 10
+   * stacks) and none of the Snowballs' 205 or the finisher's own 85; 17
+   * releases of 2 to 10 stacks, each followed by as many Ice Stake hits where
+   * the finisher's bolts hit the dummy; a Frost Pillar after the 3rd, 5th,
+   * 8th, 10th and 12th release, each fired with the next one.
+   * Returned per finisher of the build: `{ host, hostName, bank, bankName, cap,
+   * step, fire, pillar: { step, counter, every, minRank } | null }`.
+   */
+  function shardBanksOf(ownedIds, { rank = 1 } = {}) {
+    const out = [];
+    const effKinds = cdb.enumValues('skill@steps@effects', 'effect');
+    const compact = (s) => s.replace(/\s+/g, '');
+    for (const id of new Set(ownedIds)) {
+      const row = skills.get(id);
+      if (!row?.script) continue;
+      const body = liveScript(row.script);
+      const alias = new Map([...body.matchAll(/\bvar\s+(\w+)\s*=\s*Skill\.(\w+)\s*;/g)].map((m) => [m[1], m[2]]));
+      const sid = (x) => (x.startsWith('Skill.') ? x.slice(6) : alias.get(x) ?? null);
+      const feed = /^if\((\w+)\.isWeaponSkill&&\1\.critical\)\{addStatus\(owner,([\w.]+)\);var(\w+)=getStatusCount\(owner,\2\);var(\w+)=skill\.getProjectiles\(\)\.filter\((\w+)->\5\.step\?\.kind==Steps\.(\w+)\)\.length;if\(\3>\4\)\{playStep\(Steps\.\6\);\}\}$/
+        .exec(compact(hookBody(body, 'onInflictDamage')));
+      if (!feed) continue;
+      const bank = sid(feed[2]);
+      const fire = /^if\((\w+)\.kind==Steps\.(\w+)\)\{(?:removeStatus\(owner,([\w.]+)\);)?(?:if\(rank>=(\d+)\)\{var(\w+)=getStatusCount\(owner,([\w.]+)\);for\((\w+)in0\.\.\.Math\.round\(\5\)\)\{addStatus\(owner,([\w.]+)\);\}\})?skill\.fireProjectiles\([^;]*\);removeStatus\(owner,([\w.]+)\);\}$/
+        .exec(compact(hookBody(body, 'onStep')));
+      if (!fire || sid(fire[9]) !== bank || (fire[6] && sid(fire[6]) !== bank)) continue;
+      const stepOf = (s) => (row.steps ?? []).find((x) => x.id === s) ?? null;
+      const shard = stepOf(feed[6]);
+      const pays = (st) => stepTypeNames[st?.type ?? -1] === 'Projectile'
+        && (st.effects ?? []).some((e) => effKinds[e.effect ?? -1] === 'Damage' && (e.scaling ?? []).length);
+      if (!pays(shard) || !stepOf(fire[2])) continue;
+      const cap = maxStacksOf(bank, rank);
+      if (!Number.isFinite(cap) || cap < 1) continue;
+      // The pillar: a counter the release climbs, full at its own cap, and a
+      // hook on that which lays one projectile of a step of the row's.
+      let pillar = null;
+      if (fire[8]) {
+        const counter = sid(fire[8]);
+        const pm = /^if\(hasStatusMaxStacked\(owner,([\w.]+)\)\)\{removeStatus\(owner,\1\);addStatus\(owner,([\w.]+)\);var(\w+)=getStatusCount\(owner,\2\);var(\w+)=skill\.getProjectiles\(\)\.filter\((\w+)->\5\.step\?\.kind==Steps\.(\w+)\)\.length;if\(\3>\4\)\{playStep\(Steps\.\6\);\}\}$/
+          .exec(compact(hookBody(body, 'onReceiveStatus')));
+        const every = counter ? maxStacksOf(counter, rank) : NaN;
+        if (pm && sid(pm[1]) === counter && (!fire[3] || sid(fire[3]) === sid(pm[2])) && pays(stepOf(pm[6])) && Number.isFinite(every) && every >= 1) {
+          pillar = { step: pm[6], counter, every, minRank: Number(fire[4]), name: skills.get(sid(pm[2]))?.texts?.name ?? sid(pm[2]) };
+        }
+      }
+      out.push({
+        host: id, hostName: row.texts?.name ?? id, bank, bankName: skills.get(bank)?.texts?.name ?? bank, cap,
+        step: feed[6], fire: fire[2], pillar: pillar && rank >= pillar.minRank ? pillar : null,
+        // (A pillar the rank has not reached is still the row's: its step is
+        // read, and named as gated where the fight asks.)
+        pillarGated: pillar && rank < pillar.minRank ? pillar : null,
+      });
+    }
+    return out;
+  }
+
+  /**
    * A COUNTER ON THE TARGET THAT EVERY MAGIC HIT OF YOURS CLIMBS, and that
    * explodes at its cap. Flame Bomb (Radiance's passive) is the shape:
    *
@@ -18322,7 +18413,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     sparkSurgeRefusal,
     weaponSlotsAt, arsenalSlotsAt, typeOf, isBaseAttack, baseChain, resourceGainsOf, talentModifiers, maxStacksOf,
     doseGateOf, hitHooksOf, scriptedRiders, stepIsDead, cooldownGiftsOf, pressCooldownsOf, pressCooldownMissesOf, conduitCooldownOf,
-    empowermentsOf, empowermentIds, empowermentLabel, scriptGapsOf, stackProcsOf, markProcsOf, detonationsOf, magicCountersOf,
+    empowermentsOf, empowermentIds, empowermentLabel, scriptGapsOf, stackProcsOf, markProcsOf, detonationsOf, shardBanksOf, magicCountersOf,
     silentPayloadsOf,
     objectBankOf,
     slotOpeners, cooldownWindowOf, comboPointGainsOf, selfWindowNodeOf,

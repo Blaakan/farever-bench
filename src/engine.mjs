@@ -338,6 +338,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     const detonations = plan.detonationsOf(
       [...rot.active, ...rot.filler].map((x) => x.prof.id),
       { rank, runes: new Set(rot.runes ?? []) });
+    // Projectiles the chain's finisher holds, one a weapon-skill crit, and
+    // fires all at once (Blizzard's Ice Stakes) - see plan.shardBanksOf.
+    const shardBanks = plan.shardBanksOf(rot.filler.map((x) => x.prof.id), { rank });
     // A counter every Magic hit of the build climbs on the target, popping at
     // its cap (Flame Bomb) - see plan.magicCountersOf.
     const magicCounters = plan.magicCountersOf(runable,
@@ -628,6 +631,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       stackProcs,
       markProcs,
       detonations,
+      shardBanks,
       magicCounters,
       objectBank,
       rank,
@@ -3411,6 +3415,23 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'Snowballs line against, so that line\'s RATE cannot test them. A press bench verify\'s replay refused as ' +
            'not ready still spends a stack and throws: it was a weapon-skill use in game. MEASURE: the shares on ' +
            'another session, standing where the player usually stands.',
+    },
+    {
+      severity: 'assumption',
+      what: 'a finisher\'s held projectiles land on its target as their expected count and at the finisher\'s state: Blizzard\'s Ice Stakes, one a weapon-skill crit to the stack\'s cap, and a Frost Pillar every fifteen fired',
+      why: 'READ on build 26954612 (Staff_Magefrost_Combo\'s script, skills.mjs shardBanksOf): onInflictDamage adds a ' +
+           'stack of Ice Stake and plays its Shard step (a hovering projectile) on each critical hit of a weapon skill, ' +
+           'while the stacks outnumber the projectiles; the stack authors no life and caps at 5, 10 from rank 2; ' +
+           'onStep at ShootShards fires every projectile and clears the stack, and from rank 3 adds a Frost Pillar ' +
+           'counter stack per shard fired, whose onReceiveStatus lays a Pillar projectile at 15. MEASURED 2026-11-28 ' +
+           '(Emsay, a training dummy, Winterwaker at rank 3): 117 stack adds, each in the millisecond of a weapon ' +
+           'skill\'s crit, none on the Snowballs\' 205 crits or the finisher\'s own; 17 releases of 2 to 10, each ' +
+           'followed by as many stake hits where the bolts hit the dummy; a pillar laid at a release was fired by the ' +
+           'next (5 of 5). Stake to bolt read 0.918 on their crits (0.3 against 0.33 x WeaponPower is 0.909), so the ' +
+           'stakes are priced at the foe\'s state when the finisher fires them, with Chain Strike where it strikes the ' +
+           'finisher (`hit.skill.isBaseAttack()` holds for a hit of the finisher\'s own step). The fight counts crits as ' +
+           'their expectation; what is held at the bell is never fired. NOT READ: the pillar\'s crit - all 5 critted ' +
+           'on those rows, the stakes 24 of 82 (29.3%) - so it rolls the sheet\'s chance.',
     },
     {
       severity: 'verified',

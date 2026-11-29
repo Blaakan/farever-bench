@@ -542,6 +542,7 @@ function runFight(spec) {
     holdChain = false,
     statusHitScale = null, whileTyped = [],
     detonations = [],
+    shardBanks = [],
     magicCounters = [],
     objectBank = null,
     placing = null, orderOnly = false,
@@ -2943,6 +2944,40 @@ function runFight(spec) {
     // Magic damage spends the lot for the mark's step, once per stack.
     const detoState = (detonations ?? []).filter((d) => d.prof && d.out)
       .map((d) => ({ d, value: 0, last: -Infinity, fires: 0, stacks: 0, damage: 0 }));
+    // PROJECTILES A FINISHER HOLDS (`shardBanks`, skills.mjs shardBanksOf:
+    // Blizzard's Ice Stakes). Each critical damage instance of a weapon skill
+    // lays one, to the bank's cap - the expected crits of the event
+    // (`crits`) - and the host finisher's hit fires every one held, a hit of
+    // the shard step each. From the rank the row names, every `every` shards
+    // fired lay a pillar, fired with the next finisher. From a cold start;
+    // what is held at the bell is never fired.
+    const shardSt = (shardBanks ?? []).filter((b) => b.shard?.out)
+      .map((b) => ({ b, value: 0, pend: 0, fires: 0, shards: 0, damage: 0, pillars: 0, pillarDamage: 0, capped: 0, ss: {}, ps: {} }));
+    // The host finisher's hit fires every shard held - and the pillar laid at
+    // the release before - each priced at what stands on the foe then.
+    const shardFire = (id, st, add = 0) => {
+      for (const s of shardSt) {
+        if (id !== s.b.host) continue;
+        const k = s.value;
+        s.fires++;
+        if (k > 0) {
+          const o = add ? hit(s.b.shard.prof, st, { add }) : hit(s.b.shard.prof, st);
+          s.shards += k;
+          s.damage += o.damage * k;
+          splitTally(s.ss, o, k);
+        }
+        if (s.b.pillar && s.b.pillarPriced?.prof) {
+          if (s.pend > 0) {
+            const o = add ? hit(s.b.pillarPriced.prof, st, { add }) : hit(s.b.pillarPriced.prof, st);
+            s.pillars += s.pend;
+            s.pillarDamage += o.damage * s.pend;
+            splitTally(s.ps, o, s.pend);
+          }
+          s.pend = k / s.b.pillar.every;
+        }
+        s.value = 0;
+      }
+    };
     // A COUNTER EVERY MAGIC HIT CLIMBS ON THE TARGET (`magicCounters`, skills.mjs
     // magicCountersOf: Flame Bomb). Each non-periodic Magic damage instance of
     // the owner's own adds a stack (`hitsMagic`, a cast's own events), a
@@ -5279,6 +5314,15 @@ function runFight(spec) {
       // A weapon skill that LANDS A HIT marks the target (a cast that deals
       // nothing marks nothing: the script arms in onInflictHit).
       if (weaponSkill && comboMark && (ev.hits ?? 1) > 0) comboMark.until = at + comboMark.r.window;
+      // A weapon skill's crits lay the finisher's held projectiles (fired
+      // where the chain plays the finisher: `shardFire`).
+      for (const s of shardSt) {
+        if (weaponSkill && ev.landed !== false && (ev.crits ?? 0) > 0) {
+          const held = s.value + ev.crits;
+          s.capped += Math.max(0, held - s.b.cap);
+          s.value = Math.min(s.b.cap, held);
+        }
+      }
       for (const s of detoState) {
         // Spend first: a cast that both detonates and applies (none today)
         // would find the stacks it left on an earlier hit, not its own.
@@ -5767,7 +5811,7 @@ function runFight(spec) {
         // not inside it - for what rides the event: the income, the
         // per-weapon-skill procs, the cooldown riders.
         if (g.on === 'parent' && share >= 1 && isWeaponSkill(g.prof)) {
-          subUses.push({ id: g.prof.id, type: g.prof.type, hits: (out.hits ?? 1) * share, magic: (out.totalMagic ?? 0) > 0 });
+          subUses.push({ id: g.prof.id, type: g.prof.type, hits: (out.hits ?? 1) * share, crits: (out.crits ?? 0) * share, magic: (out.totalMagic ?? 0) > 0 });
         }
         // NOTE deliberately absent: a status a TRIGGER applies. No triggered
         // entry ships an `applies` today, and wiring one through casually
@@ -5788,7 +5832,7 @@ function runFight(spec) {
           swUse({ id: u.id, type: u.type }, at);
           if (u.hits > 0) swFirstHit(at);
         }
-        applyDots(u.id, at, { weaponSkill: true, hits: u.hits, subUse: true, landed: u.hits > 0, magic: u.magic === true });
+        applyDots(u.id, at, { weaponSkill: true, hits: u.hits, crits: u.crits ?? 0, subUse: true, landed: u.hits > 0, magic: u.magic === true });
       }
       // Everything this event landed is in: roll what rides the count.
       if (!ev.subUse) settleInstances(at);
@@ -5845,6 +5889,7 @@ function runFight(spec) {
       for (const g of triggers) d += g.damage;
       for (const s2 of summonState) d += s2.damage;
       for (const s of detoState) d += s.damage;
+      for (const s of shardSt) d += s.damage + s.pillarDamage;
       for (const s of mcState) d += s.damage;
       for (const w of wsRegs) d += w.damage ?? 0;
       return d;
@@ -6619,7 +6664,7 @@ function runFight(spec) {
             hits: (out.hits ?? 0) * k, hitsPhysical: (out.hitsPhysical ?? 0) * k,
             totalPhysical: (out.totalPhysical ?? 0) * f, totalMagic: (out.totalMagic ?? 0) * f,
             critPhysical: (out.critPhysical ?? 0) * f, critMagic: (out.critMagic ?? 0) * f,
-            magicCrits: (out.magicCrits ?? 0) * k, magicCritHits: (out.magicCritHits ?? 0) * k,
+            magicCrits: (out.magicCrits ?? 0) * k, magicCritHits: (out.magicCritHits ?? 0) * k, crits: (out.crits ?? 0) * k,
             ...(out.landings != null ? { landings: out.landings * k } : {}),
           };
           shot.presses++; shot.thrown += k;
@@ -6861,6 +6906,7 @@ function runFight(spec) {
           // skill, and has no skill type) lands none.
           landed: a.prof.isStatusTick !== true && (out.hits ?? 0) > 0,
           magicCrits: out.magicCrits ?? 0, magicCritHits: out.magicCritHits ?? 0,
+          crits: out.crits ?? 0,
           magic: (out.totalMagic ?? 0) > 0,
           // The points this press consumed, for a status rolled on them.
           spent: found ? { [found.atb]: found.held } : null,
@@ -7267,6 +7313,7 @@ function runFight(spec) {
         // What the swing dealt, for a chain its hits set off (`g.chain`).
         swingDamage: swingOut.damage * roll,
       });
+      if (shardSt.length && link.prof.isCombo && (swingOut.hits ?? 0) > 0) shardFire(link.prof.id, linkState, struck ? cs.amount : 0);
       // ...and a gate this swing shortens (`gateRelief`): once per swing, the
       // critical amount at the swing's own crit chance. After the trigger
       // loop, because the script tests its cooldown before it reduces it -
@@ -7581,6 +7628,7 @@ function runFight(spec) {
       })),
       comboMarkFires: comboMark ? comboMark.fires : 0,
       detonations: detoState.map((s) => ({ status: s.d.status, fires: s.fires, stacks: s.stacks, damage: s.damage })),
+      shardBanks: shardSt.map((s) => ({ host: s.b.host, fires: s.fires, shards: s.shards, damage: s.damage, pillars: s.pillars, pillarDamage: s.pillarDamage, capped: s.capped, split: s.ss.split ?? null, pillarSplit: s.ps.split ?? null })),
       magicCounters: mcState.map((s) => ({ status: s.c.status, fires: s.fires, fed: s.fed, damage: s.damage, hits: s.hits })),
       // What the object bank laid, threw and paid (the dot settled at the
       // bell, on what its ticks paid before it).
@@ -7946,6 +7994,19 @@ function runFight(spec) {
       const e = (acc.mc ??= new Map()).get(mc.status) ?? { fires: 0, fed: 0, damage: 0, hits: 0 };
       e.fires += mc.fires; e.fed += mc.fed; e.damage += mc.damage; e.hits += mc.hits;
       acc.mc.set(mc.status, e);
+    }
+    for (const sb of last.shardBanks ?? []) {
+      damage += sb.damage + sb.pillarDamage;
+      const e = (acc.shard ??= new Map()).get(sb.host) ?? { fires: 0, shards: 0, damage: 0, pillars: 0, pillarDamage: 0, capped: 0 };
+      for (const k of ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped']) e[k] += sb[k];
+      // (Each timeline's crit halves, summed like the rest and averaged where
+      // the line is written - a rolled fight's are not halves: `splitOf`.)
+      for (const [k, x] of [['split', sb.split], ['pillarSplit', sb.pillarSplit]]) {
+        if (!x) continue;
+        const t = (e[k] ??= { ncDamage: 0, ncHits: 0, cDamage: 0, cHits: 0 });
+        for (const f of Object.keys(t)) t[f] += x[f] ?? 0;
+      }
+      acc.shard.set(sb.host, e);
     }
     for (const dt of last.detonations ?? []) {
       damage += dt.damage;
@@ -8404,6 +8465,38 @@ function runFight(spec) {
         + (c.feeders?.length ? `, ${c.feeders.map((f) => `${Math.round(f.chance * 100)}% more on each hit of ${f.name}`).join(', ')}` : '')
         + ` - ${+(e.fed / rolls).toFixed(1)} stacks laid in this fight, from a cold start (a summon's hit lays none)`,
     });
+  }
+
+  // The projectiles a finisher holds: a line for its shards and one for its
+  // pillar, under the finisher's own row (the log names them so).
+  const avgSplit = (x) => (x ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, v / rolls])) : null);
+  for (const b of shardBanks ?? []) {
+    const e = acc.shard?.get(b.host);
+    if (!b.shard?.out || !e || !(e.fires > 0)) continue;
+    const fires = e.fires / rolls, shards = e.shards / rolls;
+    if (shards > 0) {
+      lines.push({
+        id: `${b.host}#${b.step}`, name: b.bankName, kind: 'triggered', source: b.host,
+        perCast: { damage: e.damage / e.shards, heal: 0, shield: 0 },
+        total: { damage: e.damage / rolls, heal: 0, shield: 0 },
+        hits: shards, interval: elapsed / shards, share: 0, affinity: affinitiesOf(b.shard.prof),
+        ...splitOf({ split: avgSplit(e.split) }, e.damage / rolls, fightsRolled),
+        why: `one laid by each critical hit of your weapon skills, up to ${b.cap}, and every one fired by your next ${b.hostName}: `
+          + `${+(shards / fires).toFixed(2)} a finisher over ${+fires.toFixed(1)} finishers`
+          + (e.capped > 0 ? `, ${+(e.capped / rolls).toFixed(1)} crits lost to the cap` : ''),
+      });
+    }
+    const pillars = e.pillars / rolls;
+    if (b.pillar && b.pillarPriced?.out && pillars > 0) {
+      lines.push({
+        id: `${b.host}#${b.pillar.step}`, name: b.pillar.name ?? b.pillar.step, kind: 'triggered', source: b.host,
+        perCast: { damage: e.pillarDamage / e.pillars, heal: 0, shield: 0 },
+        total: { damage: e.pillarDamage / rolls, heal: 0, shield: 0 },
+        hits: pillars, interval: elapsed / pillars, share: 0, affinity: affinitiesOf(b.pillarPriced.prof),
+        ...splitOf({ split: avgSplit(e.pillarSplit) }, e.pillarDamage / rolls, fightsRolled),
+        why: `one laid for every ${b.pillar.every} ${b.bankName} fired, from rank ${b.pillar.minRank}, and fired by the ${b.hostName} after it`,
+      });
+    }
   }
 
   // A detonating mark: one line per mark, its stacks spent inside the fight.
