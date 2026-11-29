@@ -25616,6 +25616,9 @@ if (on) await (async () => { try {
   // THE BONUS LINE. The row, the level, the type's ratings ratio and the
   // constant - and nothing else: no aptitude divisor (the divide flag is passed
   // false at op 31), no gear ratio (the InfusionBonus rows are gearOnly).
+  // Held on a piece pinned at level 25: since build 26954612 the chest's only
+  // sources (Heroic boss tables) make it at MaxLevel 35, so unpinned on a
+  // level-25 character it stands at 35, not at the 25 the line is worked at.
   const rows = cdb.byId('aptitude').get('InfusionBonus').atbScaling;
   const pool = cat.infusionBonusPool(epic);
   const stat = pool[0];
@@ -25626,17 +25629,17 @@ if (on) await (async () => { try {
     * budget((25 * 10 + epicBonus) / 10, row.start, row.end, K2.earlyMaxLevel) * ratio);
   ok('the bonus rows pay off the gear ratio\'s books', rows.length > 0 && rows.every((e) => e.gearOnly === true));
   near('the line is ratio x the curve at the piece\'s item level x the type\'s ratings ratio, rounded once',
-    cat.infusionBonus(epic, stat, { charLevel: 25 }), want, 1e-9);
+    cat.infusionBonus(epic, stat, { charLevel: 25, level: 25 }), want, 1e-9);
   // By hand on build 25782799: item level 25 x 10 + the Epic bonus 50 = 300, so
   // the curve is read at level 30: budget(30, 150 -> 1000) = 461.0; a Chest's
   // ratings ratio is 0.075 and Item_InfusionBonusRatio 0.4: 13.83, shown as 14.
   if (K2.infusion.bonusRatio === 0.4 && epicBonus === 50 && ratio === 0.075 && row.start === 150 && row.end === 1000) {
-    near('...which is +14 on a level-25 Epic chest', cat.infusionBonus(epic, stat, { charLevel: 25 }), 14, 1e-9);
+    near('...which is +14 on a level-25 Epic chest', cat.infusionBonus(epic, stat, { charLevel: 25, level: 25 }), 14, 1e-9);
   }
   const dual = cat.items.find((i) => i.type === epic.type && cat.canInfuse(i) && i.aptitudes.length === 2
     && cat.release(i).state !== 'unreleased');
   near('a two-aptitude chest pays the same line - no aptitude divisor',
-    cat.infusionBonus(dual, cat.infusionBonusPool(dual)[0], { charLevel: 25 }), want, 1e-9);
+    cat.infusionBonus(dual, cat.infusionBonusPool(dual)[0], { charLevel: 25, level: 25 }), want, 1e-9);
   // An upgraded or socketed piece is a higher item level, and the line rides it.
   ok('the line rides the INSTANCE\'s item level',
     cat.infusionBonus(epic, stat, { charLevel: 25, level: 20 }) < want);
@@ -25658,28 +25661,28 @@ if (on) await (async () => { try {
 
   // THE GATE, on the sheet.
   const rating = (g) => evalChest(g).sheet.get(stat) ?? 0;
-  const base = rating({ item: epic.id });
+  const base = rating({ level: 25, item: epic.id });
   near('lit: an infusion of the piece\'s own faction pays the line - one piece, no set',
-    rating({ item: epic.id, infusion: own, infusionStat: stat }) - base, want, 1e-9);
+    rating({ level: 25, item: epic.id, infusion: own, infusionStat: stat }) - base, want, 1e-9);
   near('dark: another faction\'s infusion pays nothing',
-    rating({ item: epic.id, infusion: other, infusionStat: stat }) - base, 0, 1e-9);
+    rating({ level: 25, item: epic.id, infusion: other, infusionStat: stat }) - base, 0, 1e-9);
   near('lit again when the piece is Prismatic',
-    rating({ item: epic.id, infusion: other, infusionStat: stat, prismatic: true }) - base, want, 1e-9);
-  near('a rolled stat with no infusion pays nothing', rating({ item: epic.id, infusionStat: stat }) - base, 0, 1e-9);
+    rating({ level: 25, item: epic.id, infusion: other, infusionStat: stat, prismatic: true }) - base, want, 1e-9);
+  near('a rolled stat with no infusion pays nothing', rating({ level: 25, item: epic.id, infusionStat: stat }) - base, 0, 1e-9);
   near('an infusion with no stated roll pays nothing - the roll is not guessed',
-    rating({ item: epic.id, infusion: own }) - base, 0, 1e-9);
+    rating({ level: 25, item: epic.id, infusion: own }) - base, 0, 1e-9);
   {
     // ...and the build says what that leaves out, with the ceiling.
-    const ev = evalChest({ item: epic.id, infusion: own });
+    const ev = evalChest({ level: 25, item: epic.id, infusion: own });
     ok('an unstated roll is named, with what it could be worth',
       ev.throughput.unmodelled.some((u) => /state no bonus stat/.test(u.why) && new RegExp(`up to ${want} rating`).test(u.why)),
       JSON.stringify(ev.throughput.unmodelled.filter((u) => u.source === 'infusion').map((u) => u.why)));
     // A stat OUTSIDE the computed pool: a real piece carries whatever the
     // server rolled, so it is priced as stored and named - never refused.
     const paid = [...new Set(rows.map((e) => e.endAtb))].find((a) => !pool.includes(a));
-    const odd = evalChest({ item: epic.id, infusion: own, infusionStat: paid });
+    const odd = evalChest({ level: 25, item: epic.id, infusion: own, infusionStat: paid });
     near('a roll outside the computed pool is priced as stored',
-      (odd.sheet.get(paid) ?? 0) - (evalChest({ item: epic.id }).sheet.get(paid) ?? 0), want, 1e-9);
+      (odd.sheet.get(paid) ?? 0) - (evalChest({ level: 25, item: epic.id }).sheet.get(paid) ?? 0), want, 1e-9);
     ok('...and named as one', odd.throughput.unmodelled.some((u) => /priced as stored/.test(u.why)));
   }
 } catch (e) { crashed(e); } })();
