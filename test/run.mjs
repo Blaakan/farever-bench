@@ -23913,9 +23913,11 @@ group('a bug net is not a weapon');
 if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const net = eng.cat.itemById.get('Net_Basic');
-  ok('the net is the only aptitude-less item that fits a weapon slot',
+  // (Beside the dev/test rows the catalog holds back: build 26790459 added
+  // S_Test, a nameless sword row with no aptitudes.)
+  ok('the net is the only aptitude-less item that fits a weapon slot, dev/test rows aside',
     eng.cat.items.filter((i) => (i.slots ?? []).some((s) => /Slot_Weapon1|Slot_Weapon2|Slot_OffhandWeapon/.test(s))
-      && !(i.aptitudes ?? []).length).map((i) => i.id).join(',') === 'Net_Basic');
+      && !(i.aptitudes ?? []).length && eng.cat.withheld(i)?.kind !== 'dev').map((i) => i.id).join(',') === 'Net_Basic');
   ok('...so it inherits no upgrade perk', eng.cat.upgradeSkillFor(net) === null);
   ok('...and no sockets', eng.cat.socketsFor(net).length === 0);
   ok('...while a real weapon keeps both',
@@ -24927,12 +24929,30 @@ if (on) try {
     atRow ? `${atRow.id} at ${atRow.level}: ${cat.sourceLabel(atRow, { charLevel: atRow.level }).text}` : 'none');
   // A row sold by a merchant and by nothing else is priced at the level the
   // merchant makes it at, and names the merchant - a synthetic merchant
-  // selling a row with a level that nothing in the install names.
-  const lonely = cat.items.find((it) => it.aptitudes.length && (it.level ?? 0) > 0 && src.release(it.id).noSource);
+  // selling a row with a level that nothing in the install names. Not a
+  // dev/test row: that one is held back for its id whoever sells it. On build
+  // 26954612 the only row of this shape is one, Snowball_Test (a level-1
+  // sword added by build 26790459, which nothing names), so it is taken under
+  // an id that does not read as a test row, the data moved under the reader.
+  const unnamed = (it) => it.aptitudes.length && (it.level ?? 0) > 0 && src.release(it.id).noSource;
+  let lonely = cat.items.find((it) => unnamed(it) && cat.withheld(it)?.kind !== 'dev');
+  let rowsCdb = cdb;
+  if (!lonely) {
+    const dev = cat.items.find(unnamed);
+    if (dev) {
+      const id = 'SynthLonelyRow';
+      rowsCdb = Object.create(cdb, {
+        sheets: { value: new Map([...cdb.sheets].map(([k, v]) => [k, k === 'item' ? { ...v, lines: v.lines.map((r) => (r.id === dev.id ? { ...r, id } : r)) } : v])) },
+        _byId: { value: new Map() },
+        meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-lonely` } },
+      });
+      lonely = { id, level: dev.level };
+    }
+  }
   if (lonely) {
     const asRead = (await import('../src/sources.mjs')).readPrefabRows(cdb.meta.game, { named: src.code.paks });
     const currency = [...cdb.byId('item').values()].find((i) => i.props?.currency);
-    const only = buildCatalog(cdb, eng.ctx, {
+    const only = buildCatalog(rowsCdb, eng.ctx, {
       levelFiles: {
         ...asRead,
         rows: [...asRead.rows, {
