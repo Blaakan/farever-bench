@@ -462,6 +462,23 @@ function fieldName(code, regType, fieldIdx) {
   return flat[fieldIdx]?.name ?? `f${fieldIdx}`;
 }
 
+/**
+ * The names of the fields one function READS (its Field and GetThis ops),
+ * each resolved the way `disasm` prints it. A fact a build's code either
+ * consults or does not - a constant the data carries on every build and only
+ * some builds' code reads - is told by this, not by the data.
+ */
+export function fieldsRead(code, findex) {
+  const f = code.byFindex.get(findex);
+  if (!f) throw new Error(`no function with findex ${findex}`);
+  const out = new Set();
+  for (const o of f.ops) {
+    if (o.op === 'Field') out.add(fieldName(code, f.regs[o.args[1]], o.args[2]));
+    else if (o.op === 'GetThis') out.add(fieldName(code, f.regs[0], o.args[1]));
+  }
+  return out;
+}
+
 /** A readable listing of one function, refs resolved. */
 export function disasm(code, findex) {
   const f = code.byFindex.get(findex);

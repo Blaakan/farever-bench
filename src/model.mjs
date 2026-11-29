@@ -53,6 +53,8 @@
 //      stats: they are the stored layer, not the sheet.
 // ---------------------------------------------------------------------------
 
+import { gearCodeFacts } from './codefacts.mjs';
+
 export const STAT_GROUPS = ['primary', 'vitality', 'armor', 'ratings'];
 
 // --- the universal curve ---------------------------------------------------
@@ -291,6 +293,22 @@ function loadInfusionConstants(cdb) {
   };
 }
 
+// The two-aptitude primary rule of this install: `biAptitudesScale` the
+// factor (null: halved), and `biAptitudesRead` where that was read -
+// {from: 'code', at} off the compiled computeAtbScaling, or {from: 'data',
+// why} when the code could not be read and the constant's presence stood in.
+function biAptitudesOf(cdb) {
+  const authored = cdb.has('constant', 'GearStats_BiAptitudesScale') ? cdb.constant('GearStats_BiAptitudesScale') : null;
+  const code = gearCodeFacts(cdb.meta?.game ?? null);
+  if (code.read) {
+    return { biAptitudesScale: code.biAptitudes ? authored : null, biAptitudesRead: { from: 'code', at: code.at, authored } };
+  }
+  return { biAptitudesScale: authored, biAptitudesRead: { from: 'data', why: code.why, authored } };
+}
+
+// Constants that are null on a build where the rule they carry does not run.
+const MAY_BE_NULL = new Set(['biAptitudesScale']);
+
 export function loadConstants(cdb) {
   return {
     maxLevel: cdb.constant('MaxLevel'),
@@ -299,10 +317,12 @@ export function loadConstants(cdb) {
     // an item pays that is not flagged `gearOnly`. See catalog's `contribute`.
     gearStatsBounds: cdb.constantFloats('GearStatsRatio_Scaling_Bounds'),
     // What a PRIMARY line on an item naming exactly two aptitudes is scaled
-    // by, in place of halving it (computeAtbScaling, L497-503): 0.75 from
-    // build 26790459 on. The September build had no such row; null there,
-    // and the line is halved like every other.
-    biAptitudesScale: cdb.has('constant', 'GearStats_BiAptitudesScale') ? cdb.constant('GearStats_BiAptitudesScale') : null,
+    // by, in place of halving it (computeAtbScaling, L497-503 on build
+    // 26954612), or null where it is halved like every other line. The CODE
+    // decides it, not the data: build 26297974 authors the constant at 0.75
+    // too and its computeAtbScaling never loads it (codefacts.mjs). The data's
+    // word stands only where the code cannot be read.
+    ...biAptitudesOf(cdb),
     resistFormula: cdb.constantFloats('ResistanceScalableReductionFormula'),
     gearUpgradeILevelBonus: cdb.constant('Item_GearUpgradeILevelBonus'),
     flawlessILevelBonus: cdb.constant('Item_FlawlessILevelBonus'),
@@ -479,7 +499,7 @@ export function auditModel(cdb, ctx) {
 export function buildContext(cdb) {
   const consts = loadConstants(cdb);
   for (const [k, v] of Object.entries(consts)) {
-    if (v == null) throw new Error(`constant ${k} missing from data.cdb - the game changed shape`);
+    if (v == null && !MAY_BE_NULL.has(k)) throw new Error(`constant ${k} missing from data.cdb - the game changed shape`);
   }
   const attrTable = buildAttributeTable(cdb);
   const affix = buildAffixRules(cdb);

@@ -59103,6 +59103,85 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- build by build ----------------------------------------------------------
+// The bench runs on whichever build FAREVER_DIR names, and reads that build's
+// data and code: the public branch's 26297974 and the test branch's 26954612
+// are the two read so far. A rule a build's data carries and its code may or
+// may not run is read off the code; a number one build's game showed is held
+// on that build alone, found by its hlboot.dat's sha256, and on the other build
+// the rule it is an instance of is held instead.
+
+// GearStats_BiAptitudesScale is 0.75 in both builds' data. Build 26954612's
+// $HItem.computeAtbScaling scales a two-aptitude piece's primary line by it
+// (HItem.hx L497-503); build 26297974's divides every line by the aptitude
+// count (L486-487) and loads no such field - and Emsey's snapshot on 26297974
+// paid half a primary on each of her three two-aptitude pieces (Dexterity and
+// Intellect 8 each on Head_EBee_AssWiz, where three quarters is 12).
+group('build by build: a two-aptitude piece\'s primary line is scaled as the install\'s own computeAtbScaling says, and the data alone decides it only where no code can be read');
+if (on) await (async () => { try {
+  const { loadConstants } = await import('../src/model.mjs');
+  const { gearCodeFacts } = await import('../src/codefacts.mjs');
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const { dirname } = await import('node:path');
+  const PUBLIC_26297974 = '5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c';
+  const PTR_26954612 = '6799fd02f38e2d2f5bb82097f16c00e74f46d19c2e91d2293c4c0ec84b4582fa';
+  const engine = createEngine({ quiet: true });
+  const { cat, cdb } = engine;
+  const K = engine.ctx.consts;
+  const code = readHlb(requireBoot([]));
+  const fn = code.functions.find((f) => code.nameOf(f.findex) === '$HItem.computeAtbScaling');
+  ok('premise: this build\'s code has a $HItem.computeAtbScaling', !!fn);
+  // The read by hand: a field load of the constant in the function's listing
+  // (`rN = rM.GearStats_BiAptitudesScale`; the name alone also sits in the
+  // register list at the head of the listing, on both builds).
+  const loads = /= r\d+\.GearStats_BiAptitudesScale\b/.test(fn ? disasm(code, fn.findex) : '');
+  const authored = cdb.has('constant', 'GearStats_BiAptitudesScale') ? cdb.constant('GearStats_BiAptitudesScale') : null;
+  ok('the engine reads the rule off this install\'s code, and names the function at its findex on this build',
+    K.biAptitudesRead?.from === 'code' && K.biAptitudesRead.at === `$HItem.computeAtbScaling@${fn?.findex}`, JSON.stringify(K.biAptitudesRead));
+  ok('...and scales by the constant exactly when that code loads it, else halves',
+    K.biAptitudesScale === (loads && authored != null ? authored : null), `scale ${K.biAptitudesScale}, loads ${loads}, authored ${authored}`);
+  if (cdb.meta.bootSha === PUBLIC_26297974) {
+    ok('build 26297974 authors 0.75 and its computeAtbScaling never loads it', authored === 0.75 && !loads && K.biAptitudesScale === null);
+  }
+  if (cdb.meta.bootSha === PTR_26954612) {
+    ok('build 26954612 authors 0.75 and its computeAtbScaling scales by it', authored === 0.75 && loads && K.biAptitudesScale === 0.75);
+  }
+  // Data with no install beside it: the data's word, said to be one.
+  const bare = loadConstants(new Cdb(cdb.raw, { cdbSha: cdb.meta.cdbSha }));
+  ok('data with no install beside it takes the constant\'s presence for the rule, and says why',
+    bare.biAptitudesRead.from === 'data' && bare.biAptitudesScale === authored && /no install directory/.test(bare.biAptitudesRead.why ?? ''),
+    JSON.stringify(bare.biAptitudesRead));
+  const game = dirname(requireBoot([]));
+  ok('one hlboot.dat is read once a process', gearCodeFacts(game) === gearCodeFacts(game));
+
+  // ON A PIECE: the two-aptitude head against its own one-aptitude twin (the
+  // same row naming only its first aptitude), at one instance level.
+  const head = cat.itemById.get('Head_EBee_AssWiz');
+  ok('premise: Head_EBee_AssWiz names two aptitudes', head?.aptitudes?.length === 2, String(head?.aptitudes));
+  if (head?.aptitudes?.length === 2) {
+    const pay = (item) => {
+      const flat = new Map();
+      cat.contribute(item, 'Slot_Head', { aptitude: 'Assassin', charLevel: 25, level: 25 }, { flat, addRatio: new Map(), mulRatio: new Map() });
+      return flat;
+    };
+    const two = pay(head);
+    const one = pay({ ...head, aptitudes: [head.aptitudes[0]] });
+    const f = K.biAptitudesScale ?? 1 / 2;
+    const primary = [...one.keys()].find((k) => two.has(k) && (cdb.byId('aptitude').get(head.aptitudes[0])?.atbScaling ?? [])
+      .some((e) => (e.statGroup ?? 0) === 0 && (e.sourceAtb ?? e.endAtb) === k));
+    ok('premise: the first aptitude pays a primary on it', !!primary, [...one.keys()].join());
+    ok(`its ${primary} is ${f} of the one-aptitude twin's, to the rounding`,
+      Math.abs((two.get(primary) ?? 0) - f * (one.get(primary) ?? 0)) <= 0.5 + f * 0.5, `${two.get(primary)} against ${one.get(primary)}`);
+    if (cdb.meta.bootSha === PUBLIC_26297974) {
+      ok('on build 26297974 a level-25 Epic one pays Dexterity 8 and Intellect 8, Emsey\'s affix rows', two.get('Dexterity') === 8 && two.get('Intellect') === 8,
+        `${two.get('Dexterity')} / ${two.get('Intellect')}`);
+    }
+  }
+  const said = engine.audit.find((a) => /the gear bake, landed/.test(a.what))?.why ?? '';
+  ok('the audit says which the install\'s code does, at its findex',
+    said.includes(`this install's $HItem.computeAtbScaling@${fn?.findex} ${loads ? 'scales by it' : 'does not load it, and halves'}`), said.slice(-260));
+} catch (e) { crashed(e); } })();
+
 // --- the Send a fight dialog's own steps ------------------------------------------
 // What the page does with /api/submit/*'s answers is exchange.js's alone,
 // and ui/lib/check-exchange.mjs drives it under a stand-in DOM, with the
