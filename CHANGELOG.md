@@ -127,6 +127,89 @@ and judged by `bench update`.
   Flames 2% short of the window's rate and 10.8% high a hit (55.7 against
   50.7). The two orders come within 0.5% of each other in the model and
   light Flames at rates about four times apart.
+- **A window of many instances is replayed instance by instance.** Each
+  stretch of play on an instance is a fight of its own, from a fresh
+  target, with the presses the window filed to that instance replayed
+  where they were pressed. A press that names an instance of the unit
+  goes to it. An unnamed press, or one cast at another unit, goes to the
+  instance being fought. A press filed after an instance's last row, such
+  as Void Fangs on the way to the next crab, opens the next stretch that
+  starts within 30 s. The ledger compares the window's rows with all the
+  stretches' lines together, over their summed time. Three fights were
+  priced over the owner's twelve boss windows of build 26954612, Emsey's
+  six and Emsei's six: this replay, the held free fight of the median
+  time in play, and that fight in the searched order. On the lines all
+  three price per hit (54 474 hits), the per-hit error weighed by hits is
+  6.05% replayed, 6.13% free and 6.35% searched. It is the least on each
+  character (Emsey 5.98%, 6.05% and 6.16%; Emsei 6.96%, 7.24% and 8.89%)
+  and on 9 of the 12 windows. It also prices as much of the windows'
+  damage as the free fight or more on all twelve: Emsei's Feeder Bees go
+  from 29.4% to 97.5%, the Crabs of the Lost City from 65.7..74.4% to
+  93.0..96.5%, and Emsey's Crabgantua lights Chaotic Flames (95.9% to
+  98.2%). Replaying the whole window as one sequence (`--replay`) comes
+  to 11.5%. The three windows the replay loses are Emsey's two
+  Crabgantuas (5.3% and 5.5% against 3.8% and 4.3%: the swings and
+  Demonic Bite land lower) and Emsei's Crabgantua (6.0% against 4.5%).
+  On every line each fight prices, not the same lines, the free fight
+  reads lower (6.11% against 6.96%), because it leaves out what it does
+  not price. Leaving out the presses cast at another unit whose hits all
+  landed there helps Emsey (5.66%) but hurts Emsei (7.56%), so they are
+  kept. The hero's state between two instances (cooldowns, the pool) is
+  not carried; each fight opens cold. The Finisher's hold (above) is the
+  free fight's: replayed, it is pressed where it was, and on Emsey's
+  Crabgantua it is -2.1% a hit either way. This is now the default for a
+  followed window of two or more instances that pressed something.
+  `--boss-fight free` prices one fight of the median time in play as
+  before, `--boss-fight search` prices that fight in the searched order,
+  and `--fight` or `--search-rotation` still ask for theirs. A replay of
+  the whole window is unchanged. Emsey's Crabgantua window takes about
+  75 s for 75 stretches, against 15 s. Emsai's and Emsay's replays do not
+  change by a digit.
+- **A replayed instance swings its chain where the window swung it, and
+  prices its target-health clauses at the health the damage dealt it
+  says.** Three gaps of the replay were each measured on their own and
+  together, over the same twelve windows and lines as above (54 474 hits):
+  - **The chain's cadence: kept.** Pressing nothing, the fight swung the
+    chain whenever it could, about twice as often as the window's links (a
+    base attack's rate +212% on Emsey's Crabgantua). The rows say when
+    each link ended (`skill_end`). A link now starts only where a recorded
+    link ends within a second after it; between them the hero stood,
+    walked or dodged. Alone it takes the error from 6.05% to 5.11%. Demonic
+    Bite on Emsey's Crabgantua goes from -18.7% to -3.4% a hit, the base
+    attacks' rate from +212% to +39%, and Emsei's Crabgantua from 5.95% to
+    3.70% (the free fight's 4.48%).
+  - **The target's health: kept.** Demonic Bite's +25% and Bullying the
+    Weak's bonus, at or under 35% of the target's health, were priced at
+    full health and never fired. No v14 row carries a target's health,
+    and none says it died. So the health is read off the damage every
+    source dealt the instance through the stretch, taking it to die at the
+    stretch's last row. Crabgantua's stretches end anywhere from 3 000 to
+    159 000 dealt, so its own health row cannot stand in for this. Each
+    stretch is played once a band the build's thresholds cut the bar into,
+    and its lines are weighed by the share of the hero's rows in each band;
+    on Emsey's Crab Summons that share is 33% under the bar. Alone it takes
+    the error from 6.05% to 5.90%. Of the four classes' rows, the target
+    clauses are the Rogue's two, Raging Smash's 20% (Warrior) and some
+    weapon rows (Spark Shot, Thrill of the Hunter, Hiveborn Blossom,
+    Nectar-infused Blade, Ice-infused Blades, Glacial Sash, Blind
+    Breakthrough, Scatterbloom). Emsei's Hive Bite reads her own health
+    and is left as it was.
+  - **Carrying the hero's state from one stretch to the next: left out.**
+    The only way this fight can carry cooldowns, Combo Points and the
+    hero's statuses is one fight through the walks, and that carries the
+    target's statuses into the next instance too. It took the error to
+    8.72% (Emsey 8.83%), and 7.63% with the other two.
+
+  Together, the cadence and the health come to 4.85%, against 6.13% for
+  the free fight and 6.35% searched. That is the least on each character
+  (Emsey 4.80%, Emsei 5.59%) and on 10 of the 12 windows. On every line
+  each fight prices, not just the shared ones, it is 5.58% against 6.11%.
+  The free fight still wins Emsey's two Crabgantuas, 3.8% and 4.3% against
+  4.8% and 5.0%. There Gash's tick reads a fifth low (-20.6% over 2 478
+  hits), and its bonus counts the hero's other statuses on the target.
+  Each stretch with a health clause is played twice: Emsey's Crabgantua
+  window takes about 110 s. Emsai's and Emsay's replays do not change by a
+  digit.
 - **A fight is the mean of 512 timelines.** Each chance the game rolls
   during a fight, where the roll changes what comes next, is rolled over
   512 seeded timelines of the one fight, each roll dealt once in each

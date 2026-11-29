@@ -65,7 +65,7 @@ export const FLAGS = {
   // verify
   character: one, char: { alias: 'character' }, capture: one, sessions: one, dump: one,
   since: one, until: one, window: many, snapshot: one, snapshots: one,
-  split: one, replay: one, 'all-instances': one, 'price-as': one, 'instance-span': one, 'search-rotation': one,
+  split: one, replay: one, 'all-instances': one, 'price-as': one, 'instance-span': one, 'search-rotation': one, 'boss-fight': one,
   // update
   'with-unread-citations': one,
   accept: one, 'with-stale-citations': one, reanchor: one, write: one, only: one, against: one, row: one, fn: one,

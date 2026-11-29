@@ -10351,7 +10351,7 @@ if (on) await (async () => { try {
     nearestHold(tried, { unheld: 2.7, want: 2.75 }).n === 0 && nearestHold(tried, { unheld: 2.7, want: 5 }).n === 5);
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('verify holds only a free fight it plays itself, priced again and compared again before the MISSING reasons are said',
-    /if \(pointsRead && pointsRead\.cap > 0 && !authoredPolicy && \(policy\?\.pressSet \|\| searchedOrder\?\.kept\)\)/.test(src)
+    /if \(pointsRead && pointsRead\.cap > 0 && !authoredPolicy && !perInstance && \(policy\?\.pressSet \|\| searchedOrder\?\.kept\)\)/.test(src)
       && /const best = nearestHold\(tried, \{ unheld: pointsRead\.model, want: pointsRead\.atLeast \}\);/.test(src)
       && /cmp = compare\(\{ modelLines: ev\.throughput\.lines, captureGroups: cap\.groups, pressed, \.\.\.clocks \}\);\n\s+heldFor = /.test(src)
       && src.indexOf('const best = nearestHold(') < src.indexOf('    sayMissing(cmp.rows, ev.throughput.unmodelled'));
@@ -10370,7 +10370,8 @@ if (on) await (async () => { try {
   const { FLAGS } = await import('../src/flags.mjs');
   ok('--search-rotation is a flag of its own, taking an optional count of restarts', FLAGS['search-rotation'] === FLAGS.capture);
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
-  ok('it searches only a free fight, never a replay or a given rotation', /if \(args\.flags\['search-rotation'\] && policy\?\.pressSet && !authoredPolicy\)/.test(src));
+  ok('it searches only a free fight, never a replay, a given rotation or a window replayed instance by instance', /if \(searchAsked && policy\?\.pressSet && !authoredPolicy && !perInstance\)/.test(src)
+    && /const searchAsked = args\.flags\['search-rotation'\] \?\? \(bossMode === 'search' \? true : undefined\);/.test(src));
   ok('...over the presses the window pressed, from the free fight\'s order, with the build\'s own vocabulary',
     /\.filter\(\(x\) => x\.kind === 'active' && policy\.allowed\.has\(x\.id\)\)/.test(src)
       && /searchApl\(\{ score: \(apl\) => dpsOf\(makePolicy\(apl\)\), ids, vocabulary: vocabularyFor\(ev\.rotation\), restarts, startFrom: derivedApl\(ids\) \}\)/.test(src));
@@ -42063,6 +42064,158 @@ if (on) await (async () => { try {
   ok('the ledger line names the statistic, and says why when it is the default',
     /of the \$\{INSTANCE_SPAN\.label\[instanceFight\.stat\]\} time in play on one/.test(src)
       && /instanceFight\.asked \? ' \(--instance-span\)' : ` - \$\{INSTANCE_SPAN\.why\}`/.test(src));
+} catch (e) { crashed(e); } })();
+
+// A window of many instances is that many fights, each from a fresh target,
+// and the rows say which presses went into which: a press that names an
+// instance names it, an unnamed one is the fought instance's. Each stretch
+// of play is then a fight of its own, its presses replayed where they were
+// pressed; a press filed to an instance after its last row (Void Fangs on
+// the way to the next crab names no target) opens the next stretch.
+group('verify: each instance of a window is a fight of its own, its own presses replayed');
+if (on) await (async () => { try {
+  const { instanceFights, addTallies } = await import('../src/verify.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-instance-fights-'));
+  const path = join(dir, 'v14.csv');
+  const hit = (ts, inst) => `${ts},inflict,Tester,Dummy#${inst},GA_Base_Attack,20,0,,,affinity=Physical;attack=1`;
+  const press = (ts, id, inst = '') => `${ts},press,Tester,T:${inst ? `Dummy#${inst}` : ''},${id},,,,,kind=${id}`;
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    press(1500, 'GA_Skill', 1), hit(2000, 1),
+    hit(3000, 1),
+    '5000,press,Tester,T:Crab#5,GA_Away,,,,,kind=GA_Away',   // aimed at another unit's instance: still the fought one's
+    '5100,hit,Tester,Crab#5,GA_Away,,,,,n=1',
+    hit(12000, 1),
+    press(20000, 'GA_Other'),                 // unnamed, after #1's last row: #1's by filing
+    press(20500, 'GA_Skill', 2), hit(21000, 2), hit(25000, 2),
+    press(100000, 'GA_Other'),                // unnamed, long after #2's last row
+    '',
+  ].join('\n'));
+  const cap = await aggregate(path, { source: 'Tester', target: 'Dummy', groupBy: 'skill', follow: { isBaseAttack: (id) => /^GA_Base_Attack/.test(id) } });
+  const by = new Map((cap.fought ?? []).map((x) => [x.instance, x]));
+  ok('each followed instance holds its stretches of play and the presses filed to it, one aimed at another unit\'s instance among them',
+    JSON.stringify(by.get('Dummy#1')?.spans) === '[[2000,12000]]' && JSON.stringify(by.get('Dummy#2')?.spans) === '[[21000,25000]]'
+      && by.get('Dummy#1').presses.map((p) => p.ts).join(',') === '1500,5000,20000' && by.get('Dummy#2').presses.map((p) => p.ts).join(',') === '20500,100000',
+    JSON.stringify(cap.fought));
+  ok('...and nothing without following', (await aggregate(path, { source: 'Tester', target: 'Dummy' })).fought.length === 0);
+  const got = instanceFights(cap.fought);
+  const [a, b] = got.fights;
+  ok('a stretch opens at the press filed to it before its first row, and lasts to its last row',
+    got.fights.length === 2 && a.instance === 'Dummy#1' && a.from === 1500 && Math.abs(a.seconds - 10.5) < 1e-9
+      && a.presses.map((p) => `${p.t}:${p.id}`).join(',') === '0:GA_Skill,3.5:GA_Away', JSON.stringify(a));
+  ok('a press filed to an instance after its last row opens the next stretch that starts within a break',
+    b.instance === 'Dummy#2' && b.from === 20000 && Math.abs(b.seconds - 5) < 1e-9
+      && b.presses.map((p) => `${p.t}:${p.id}`).join(',') === '0:GA_Other,0.5:GA_Skill', JSON.stringify(b));
+  ok('...and one that opens none is dropped and counted', got.dropped === 1);
+  const t = addTallies([{ total: 3, replayed: 2, notReady: 1, cut: { voided: 1, kept: 0 }, notReadyBy: { X: 1 } }, { total: 2, replayed: 2, cut: { voided: 0, kept: 2 }, unknownBy: { Y: 4 } }]);
+  const { BOSS_FIGHT } = await import('../src/verify.mjs');
+  const { FLAGS } = await import('../src/flags.mjs');
+  ok('a window of many instances is replayed instance by instance by default, the fight of least measured error, and the ledger says why',
+    BOSS_FIGHT.mode === 'instances' && ['instances', 'free', 'search'].every((m) => BOSS_FIGHT.modes.includes(m))
+      && /least per-hit error/.test(BOSS_FIGHT.why) && /26954612/.test(BOSS_FIGHT.why), BOSS_FIGHT.why);
+  ok('--boss-fight names another, taking one value', FLAGS['boss-fight'] === FLAGS.capture);
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('the default holds for a followed window of two or more instances, with no --fight or --search-rotation given',
+    /const bossMode = bossAsked \?\? \(args\.flags\.fight === undefined && !args\.flags\['search-rotation'\] && manyInstances \? BOSS_FIGHT\.mode : null\);/.test(src)
+      && /const manyInstances = \(cap\.instancePlay\?\.length \?\? 0\) >= 2;/.test(src));
+  ok('...and replays only a window that pressed something, neither replayed whole nor given a rotation',
+    /if \(perInstanceAsked && !args\.flags\.replay && !authoredPolicy && followInstance && pressed\.size > 0 && \(cap\.fought\?\.length \?\? 0\) > 0\)/.test(src));
+  ok('...each stretch over its own length, never cut at a silence, and its lines compared together over the summed time',
+    /replaySchedule\(x\.presses, \{ fight: x\.seconds, silence: Infinity \}\)/.test(src)
+      && /ev = \{ \.\.\.ev, throughput: \{ \.\.\.ev\.throughput, lines: merged, fight: seconds/.test(src)
+      && /` - \$\{BOSS_FIGHT\.why\}`/.test(src));
+  ok('the replay tallies of many fights add up', t.total === 5 && t.replayed === 4 && t.notReady === 1 && t.cut.voided === 1 && t.cut.kept === 2
+    && t.notReadyBy.X === 1 && t.unknownBy.Y === 4, JSON.stringify(t));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// A replayed instance swung its chain between presses about twice as often
+// as the game did: the fight swings whenever nothing is pressed, and the
+// hero in the game walked, dodged and stood. The rows say when it swung (a
+// link's `skill_end`), and the replay swings there and nowhere else.
+group('verify: a replayed instance swings its chain where the window\'s rows swung it');
+if (on) await (async () => { try {
+  const { swingGate } = await import('../src/verify.mjs');
+  const g = swingGate([2.0, 2.6, 10.0], { window: 1.0, lead: 0.05 });
+  ok('a link may start where a recorded swing ends within the window after it', g.swingsAt(1.5) && g.swingsAt(1.95) && g.swingsAt(2.0) && !g.swingsAt(2.6) && !g.swingsAt(3));
+  near('...and between two the next start is a window before the next recorded end', g.nextSwingAt(3), 9.0, 1e-9);
+  ok('...and none after the last', g.nextSwingAt(10) === Infinity);
+  // A hero that swung from 5 s to 10 s: link ends a second apart there.
+  const sg = swingGate([6, 7, 8, 9, 10, 11], { window: 1.0, lead: 0.05 });
+  // In the fight: a chain alone over 20 s, swung everywhere or where the links were.
+  const P = (id) => ({ id, name: id, cooldown: 0, occupancy: 1, charges: 1, isCombo: false, type: 'Attack', isFiller: true });
+  const rotation = { active: [], filler: [{ prof: P('Swing'), applies: { self: [], target: [] } }], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 };
+  const fight = (policy) => simulate({ rotation, cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 20, policy });
+  const swings = (r) => r.lines.find((l) => l.id === 'Swing')?.hits ?? 0;
+  const free = fight(() => -1), gated = fight(Object.assign(() => -1, sg));
+  ok('ungated, the chain swings the whole fight', swings(free) === 20, String(swings(free)));
+  ok('gated, it swings where the recorded links were, and stands between', swings(gated) === 6, String(swings(gated)));
+  const src = readFileSync(fileURLToPath(new URL('../src/sim.mjs', import.meta.url)), 'utf8');
+  ok('the sim asks only a policy that says when the hero swung', /const noSwing = policy\?\.swingsAt \? !policy\.swingsAt\(t\) : false;/.test(src));
+  // The capture's read: the source's link ends, inside the window.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-swing-ends-'));
+  const path = join(dir, 'v14.csv');
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    '1000,press,Tester,T:Dummy#1,GA_Skill,,,,,kind=GA_Skill',
+    '1500,inflict,Tester,Dummy#1,GA_Base_Attack,20,0,,,affinity=Physical;attack=1',
+    '1600,skill_end,,Tester,GA_Base_Attack,,,,,',
+    '1700,skill_end,,Tester,GA_Skill,,,,,',
+    '2100,inflict,Tester,Dummy#1,GA_Base_Attack2,20,0,,,affinity=Physical;attack=1',
+    '2200,skill_end,,Tester,GA_Base_Attack2,,,,,',
+    '2300,skill_end,,Other,GA_Base_Attack,,,,,',
+    '',
+  ].join('\n'));
+  const cap = await aggregate(path, { source: 'Tester', target: 'Dummy', groupBy: 'skill',
+    follow: { isBaseAttack: (id) => /^GA_Base_Attack/.test(id), isSwing: (id) => /^GA_Base_Attack/.test(id) } });
+  ok('the read keeps the ends of the source\'s own links, and no other skill\'s or player\'s', JSON.stringify(cap.swings) === '[1600,2200]', JSON.stringify(cap.swings));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// Demonic Bite's +25% and Bullying the Weak's, at or under 35% of the
+// target's health, were priced at full health and never fired. No v14 row
+// carries the target's health and none says it died; the damage every
+// source dealt the instance says how far down it was at each row, taking it
+// to die at the stretch's last row. Each stretch is played once a band its
+// thresholds cut the bar into, its lines weighed by the hero's rows in each.
+group('verify: a replayed instance prices its target-health clauses at the health the damage dealt it says');
+if (on) await (async () => { try {
+  const { healthBands, bandShares, scaleLine } = await import('../src/verify.mjs');
+  const b = healthBands([0.35, 0.35]);
+  ok('one threshold cuts the bar in two: full health above it, just under it below', b.length === 2 && b[0].rep === 1 && b[0].lo === 0.35
+    && b[1].rep < 0.35 && b[1].rep > 0.349 && b[1].hi === 0.35 && b[1].lo === 0, JSON.stringify(b));
+  ok('...and no threshold leaves one band, full health', healthBands([]).length === 1 && healthBands([])[0].rep === 1);
+  ok('...a `>` and a `<=` at once are three bands', healthBands([0.35, 0.8]).map((x) => x.hi).join(',') === '1,0.8,0.35');
+  // 300 dealt in all; the hero's rows land at 1, 2/3 and 1/3 of it.
+  const rows = [[0, 50, 1], [1, 50, 0], [2, 100, 1], [3, 100, 1]];
+  const sh = bandShares(rows, b, { from: 0, to: 3 });
+  near('the share of the hero\'s rows above the bar', sh[0], 2 / 3, 1e-12);
+  near('...and under it, other players\' damage counted toward it', sh[1], 1 / 3, 1e-12);
+  ok('...the stretch alone: rows outside it are not its damage (its last two rows land at 1 and 1/2 of their own 200)', bandShares(rows, b, { from: 2, to: 3 }).join(',') === '1,0');
+  const l = scaleLine({ id: 'X', hits: 10, total: { damage: 100 }, split: { ncDamage: 60, ncHits: 8, cDamage: 40, cHits: 2 }, poolSpent: 3 }, 0.25);
+  ok('a line is weighed by its band: hits, damage and crit split, and nothing else', l.hits === 2.5 && l.total.damage === 25
+    && l.split.ncHits === 2 && l.split.cDamage === 10 && l.poolSpent === 3, JSON.stringify(l));
+  // The capture's read: every source's damage on a fought instance.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-damage-on-'));
+  const path = join(dir, 'v14.csv');
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    '1000,press,Tester,T:Dummy#1,GA_Skill,,,,,kind=GA_Skill',
+    '1500,inflict,Tester,Dummy#1,GA_Base_Attack,20,0,,,affinity=Physical;attack=1',
+    '1600,inflict,Other,Dummy#1,GA_Base_Attack,30,0,,,affinity=Physical;attack=1',
+    '2100,inflict,Tester,Dummy#1,GA_Base_Attack2,25,0,,,affinity=Physical;attack=1',
+    '',
+  ].join('\n'));
+  const cap = await aggregate(path, { source: 'Tester', target: 'Dummy', groupBy: 'skill', follow: { isBaseAttack: (id) => /^GA_Base_Attack/.test(id) } });
+  ok('the read keeps every source\'s damage on the fought instance, in time order, the hero\'s marked',
+    JSON.stringify(cap.damageOn?.['Dummy#1']) === '[[1500,20,1],[1600,30,0],[2100,25,1]]', JSON.stringify(cap.damageOn));
+  rmSync(dir, { recursive: true, force: true });
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('verify finds the clauses in the rows the fight holds, the target\'s and not the hero\'s own',
+    src.includes("if (/^owner\\b|\\.ownerUnit$/.test(m[1])) continue;") && src.includes('...Object.keys(built.loadout.talents ?? {}),'));
+  ok('...plays each band at its health, weighs its lines by the share, and swings each fight where its rows did',
+    /\.\.\.\(b\.rep < 1 \? \{ targetHealth: b\.rep \} : \{\}\)/.test(src) && /const s = scaleLine\(l, w\);/.test(src)
+      && /Object\.assign\(schedule\.policy, swingGate\(ends\.map\(\(e\) => \(e - x\.from\) \/ 1000\)\)\);/.test(src));
 } catch (e) { crashed(e); } })();
 
 // A MISSING row the model leaves out on purpose - Toxic Miasmas explodes when

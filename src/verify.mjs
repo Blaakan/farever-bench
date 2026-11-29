@@ -1207,3 +1207,146 @@ export function nearestHold(tried = [], { unheld, want }) {
   }
   return best;
 }
+
+// A WINDOW OF MANY INSTANCES, ONE FIGHT EACH. capture.mjs aggregate's
+// `fought` holds every followed instance's stretches of play ([from, to] in
+// ms, a break of more than `breakMs` ending one) and the presses filed to it.
+// Each stretch is a fight: it opens at its first row or the first press
+// filed to it, whichever is earlier, and lasts to its last row. A press goes
+// to the stretch of its own instance it falls in, from a break before that
+// stretch's first row to its last; one that falls in none of them - filed
+// to an instance after its last row, as an unnamed press on the way to the
+// next one is - opens the next stretch of any instance that starts within a
+// break; else it is `dropped`. Returns the stretches in time order, each
+// with its presses in seconds from its opening, and the count dropped.
+export function instanceFights(fought = [], { breakMs = 30_000 } = {}) {
+  const parts = [];
+  for (const f of fought) for (const [from, to] of f.spans ?? []) parts.push({ instance: f.instance, from, to, raw: [] });
+  parts.sort((a, b) => a.from - b.from || (a.instance < b.instance ? -1 : 1));
+  let dropped = 0;
+  for (const f of fought) {
+    const own = parts.filter((x) => x.instance === f.instance);
+    for (const p of f.presses ?? []) {
+      const home = own.find((x) => p.ts >= x.from - breakMs && p.ts <= x.to)
+        ?? parts.find((x) => x.from >= p.ts && x.from - p.ts <= breakMs);
+      if (home) home.raw.push(p); else dropped++;
+    }
+  }
+  return {
+    dropped,
+    fights: parts.map((x) => {
+      const start = Math.min(x.from, ...x.raw.map((p) => p.ts));
+      return {
+        instance: x.instance, from: start, to: x.to,
+        seconds: Math.max(0.5, (x.to - start) / 1000),
+        presses: x.raw.map((p) => ({ t: (p.ts - start) / 1000, id: p.id })).sort((a, b) => a.t - b.t),
+      };
+    }),
+  };
+}
+
+// ...and the replay tallies of many fights (replaySchedule's `tally`), added.
+export function addTallies(tallies = []) {
+  const out = { total: 0, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond: 0, cut: { voided: 0, kept: 0 }, fights: 0, notReadyBy: {}, unknownBy: {} };
+  for (const t of tallies) {
+    for (const k of ['total', 'replayed', 'notReady', 'unknown', 'pressedLate', 'beyond', 'fights']) out[k] += t?.[k] ?? 0;
+    out.cut.voided += t?.cut?.voided ?? 0; out.cut.kept += t?.cut?.kept ?? 0;
+    for (const k of ['notReadyBy', 'unknownBy']) for (const [id, n] of Object.entries(t?.[k] ?? {})) out[k][id] = (out[k][id] ?? 0) + n;
+  }
+  return out;
+}
+
+// THE FIGHT A WINDOW OF MANY INSTANCES IS PRICED WITH (bench verify, a
+// followed window of two or more instances that pressed something, neither
+// replayed whole nor given a rotation, a --fight or --search-rotation):
+// `instances`, each instance's stretches of play a fight of its own with its
+// own presses replayed (`instanceFights`); `free`, one fight of the median
+// time in play on one (`instanceSpan`), pressing what the window pressed
+// whenever it is ready; or `search`, that fight in the order the rotation
+// search finds.
+// THE DEFAULT IS `instances`, by measured error. Over the owner's twelve
+// such windows of build 26954612 (Emsey's Crabgantua, Crab Summons and
+// Crabs of the Lost City on snapshots #6 and #7; Emsei's Crabgantua, Feeder
+// Bees, Crabs of the Lost City and three Champions), on the lines all three
+// price per hit (54 474 of the windows' hits), the per-hit error weighed by
+// hits is 4.85% replayed instance by instance - its chain swung where the
+// rows swung it and its target's health read off the damage dealt it -
+// 6.13% in the free fight and 6.35% in the searched order; the least on
+// each character (Emsey 4.80, 6.05, 6.16; Emsei 5.59, 7.24, 8.89) and on 10
+// of the 12 windows, and it prices as much of the windows' damage as the
+// free fight or more on all 12 (Emsei's Feeder Bees 97.5% against 29.4%). On
+// every line each prices, not the same lines, it is also the least (5.58%
+// against 6.11% and 6.36%). The two it loses are Emsey's two Crabgantuas
+// (4.8% and 5.0% against 3.8% and 4.3%), where Gash's tick reads a fifth low.
+// Replayed as it was the round before - swinging whenever nothing was
+// pressed, at full health - it was 6.05%; the whole window replayed as one
+// sequence (--replay) is 11.5%.
+export const BOSS_FIGHT = {
+  modes: ['instances', 'free', 'search'],
+  mode: 'instances',
+  why: "the least per-hit error of the three over the owner's 12 such windows of build 26954612, on the lines all three price (4.85% against 6.13% free and 6.35% searched)",
+};
+
+// WHEN THE HERO SWUNG, for a replayed fight (sim.mjs `policy.swingsAt`):
+// `ends`, the seconds into the fight a chain swing of the window's ended. A
+// link may start at `t` where a recorded swing ended within `window`
+// seconds after it (and not before `lead`): the game's own cadence, with
+// room for the model's link to run a hair apart. Elsewhere the hero stood,
+// walked or dodged. `nextSwingAt` is the next moment a link may start.
+export function swingGate(ends = [], { window = 1.0, lead = 0.05 } = {}) {
+  const e = [...ends].sort((a, b) => a - b);
+  const atOrAfter = (x) => {
+    let lo = 0, hi = e.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (e[m] < x) lo = m + 1; else hi = m; }
+    return lo;
+  };
+  return {
+    swingsAt: (t) => { const i = atOrAfter(t + lead); return i < e.length && e[i] <= t + window + 1e-9; },
+    nextSwingAt: (t) => { const i = atOrAfter(t + window + 1e-6); return i < e.length ? e[i] - window : Infinity; },
+  };
+}
+
+// THE HEALTH BANDS a build's target-health clauses cut the bar into
+// (`thresholds`, each clause's own number): the representative health of
+// each, top first - full health above the highest, and just under each
+// threshold below it, which answers a `<` and a `<=` alike.
+export function healthBands(thresholds = []) {
+  const T = [...new Set(thresholds.filter((x) => x > 0 && x < 1))].sort((a, b) => b - a);
+  const bands = [{ rep: 1, hi: 1, lo: T[0] ?? 0 }];
+  for (let k = 0; k < T.length; k++) bands.push({ rep: T[k] - 1e-4, hi: T[k], lo: T[k + 1] ?? 0 });
+  return bands;
+}
+
+// ...and the share of the source's rows of one stretch that landed in each
+// band (`rows`: [[ts, amount, mine]] on the instance, every source's, in time
+// order; `from`, `to` in ms). The health a row lands at is what the damage
+// before it, every source's, left of the stretch's whole: the instance is
+// taken to die at the stretch's last row, which the rows cannot say.
+export function bandShares(rows = [], bands = [], { from = -Infinity, to = Infinity } = {}) {
+  const inside = rows.filter(([ts]) => ts >= from && ts <= to);
+  const total = inside.reduce((n, r) => n + (r[1] ?? 0), 0);
+  const counts = bands.map(() => 0);
+  let cum = 0, mine = 0;
+  for (const [, amount, own] of inside) {
+    const h = total > 0 ? 1 - cum / total : 1;
+    if (own) {
+      mine++;
+      let k = bands.findIndex((b) => h > b.lo - 1e-12 && h <= b.hi + 1e-12);
+      if (k < 0) k = bands.length - 1;
+      counts[k]++;
+    }
+    cum += amount ?? 0;
+  }
+  return counts.map((c) => (mine ? c / mine : (bands.length ? 1 / bands.length : 0)));
+}
+
+// A fight's line scaled by `w`: its hits, its damage and its crit split.
+export function scaleLine(l, w) {
+  if (w === 1) return l;
+  return {
+    ...l,
+    hits: (l.hits ?? 0) * w,
+    total: { ...(l.total ?? {}), damage: (l.total?.damage ?? 0) * w, ...(l.total?.heal != null ? { heal: l.total.heal * w } : {}) },
+    split: l.split ? { ncDamage: l.split.ncDamage * w, ncHits: l.split.ncHits * w, cDamage: l.split.cDamage * w, cHits: l.split.cHits * w } : l.split,
+  };
+}

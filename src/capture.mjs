@@ -1182,6 +1182,25 @@ export async function aggregate(path, {
   let momentPress = null;
   let momentBase = [];
   let pending = [];
+  // ...and the source's PRESSES, each filed to the instance being fought
+  // when its moment settles - a press that names one (`T:<unit>#<n>`) names
+  // it, an unnamed one is the fought instance's - inside the window read:
+  // instance -> [{ ts, id }]. Each instance's own presses, for a window of
+  // many replayed one instance at a time. A press that names another unit's
+  // instance (an add's) is filed to the fought one all the same: whatever it
+  // struck, it spent the hero's cooldown and changed the hero's state.
+  // MEASURED on the owner's twelve boss windows of build 26954612: leaving
+  // out the ones whose own hit rows (`hit`) all landed elsewhere brought
+  // Emsey's per-hit error from 6.01% to 5.66% and took Emsei's from 6.96%
+  // to 7.56%, so the one rule that helps both is to keep them.
+  const pressesOf = new Map();
+  let momentPresses = [];
+  // ...and when the source's chain swings ended (`skill_end` of a link,
+  // `follow.isSwing`), inside the window read: the cadence the hero swung at.
+  const swingEnds = [];
+  // ...and every row of damage on a fought instance, the source's and other
+  // players': instance -> [[ts, amount, 1 for the source's own]].
+  const damageOn = new Map();
 
   const keyOf = (r) => {
     switch (groupBy) {
@@ -1198,6 +1217,7 @@ export async function aggregate(path, {
   const instancePlay = new Map();   // instance -> { ms, hits, prevTs, prevRange }
   const take = (r) => {
     if (source) { hitInstances.add(r.target); if (r.ts != null) foughtAt(r.target, r.ts); }
+    if (follow && r.ts != null) (damageOn.get(r.target) ?? damageOn.set(r.target, []).get(r.target)).push([r.ts, r.amount ?? 0, 1]);
     if (source && r.ts != null) {
       const e = instancePlay.get(r.target) ?? { ms: 0, hits: 0, prevTs: null, prevRange: -1 };
       const range = rangeOf(r.ts);
@@ -1246,17 +1266,23 @@ export async function aggregate(path, {
     for (const r of pending) {
       if (fought === null || r.target === fought) take(r); else leave(r);
     }
-    momentPress = null; momentBase = []; pending = [];
+    if (fought !== null) for (const p of momentPresses) (pressesOf.get(fought) ?? pressesOf.set(fought, []).get(fought)).push(p);
+    momentPress = null; momentBase = []; pending = []; momentPresses = [];
   };
   // What a row says about the instance being fought, whatever the window and
   // the event filter make of the row afterwards.
   const track = (r) => {
     if (r.ts !== momentTs) { settle(); momentTs = r.ts; }
     if (r.event === 'session') { fought = null; return; }
+    if (r.event === 'skill_end' && r.target === source && r.ts != null && follow.isSwing?.(r.skill)
+      && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) swingEnds.push(r.ts);
     if (r.source !== source) return;
     if (r.event === 'press') {
       const m = /^T:(.+#\d+)$/.exec(r.target ?? '');
       if (m && archetype(m[1]) === target) momentPress = m[1];
+      if (r.ts != null && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) {
+        momentPresses.push({ ts: r.ts, id: r.skill });
+      }
     } else if (r.event === 'inflict' && archetype(r.target) === target && follow.isBaseAttack(r.skill)) {
       momentBase.push(r.target);
     }
@@ -1320,6 +1346,26 @@ export async function aggregate(path, {
     // instance), most first.
     instancePlay: [...instancePlay].map(([instance, e]) => ({ instance, ms: e.ms, hits: e.hits }))
       .sort((a, b) => b.ms - a.ms || (a.instance < b.instance ? -1 : 1)),
+    // ...and, with `follow`, each instance's stretches of play (its rows, a
+    // break of more than `gapCeilMs` ending one: [from, to] in ms) and the
+    // presses filed to it, in time order. Empty without `follow`.
+    fought: follow ? [...foughtSpans].map(([instance, spans]) => ({ instance, spans: spans.map((x) => [...x]), presses: pressesOf.get(instance) ?? [] }))
+      .sort((a, b) => a.spans[0][0] - b.spans[0][0]) : [],
+    // ...and the ends of the source's chain swings, in time order (empty
+    // without `follow.isSwing`).
+    swings: follow ? swingEnds.sort((a, b) => a - b) : [],
+    // ...and, with `follow`, every row of damage on each fought instance,
+    // other players' among them, in time order: { instance: [[ts, amount,
+    // 1 for the source's own or 0]] }.
+    damageOn: follow ? (() => {
+      for (const f of foreign.values()) {
+        const l = damageOn.get(f.target);
+        if (l) for (const [ts, amount] of f.rows) if (ts != null) l.push([ts, amount, 0]);
+      }
+      const out = {};
+      for (const [inst, l] of damageOn) out[inst] = l.sort((a, b) => a[0] - b[0]);
+      return out;
+    })() : {},
     // Other players' rows on the target instances the source itself hit in
     // this read, landed while the source was fighting each (`foughtSpans`;
     // a row or a fight with no time counts, as it always did), per player,
