@@ -599,7 +599,7 @@ export const FIGHT_STORES = {
   surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
   landingTally: 'report', swapNext: 'hero', foeNow: 'hero', foeBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
-  fedStatuses: 'fixed', fedMu: 'fixed', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed',
+  fedStatuses: 'fixed', fedMu: 'fixed', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
 };
@@ -6325,6 +6325,17 @@ function runFight(spec) {
     const feedOffs = [];
     // (When each status of the hero's last went up in the rows, to tell an early end from a run-out one.)
     const feedLastUp = new Map();
+    // (...and each status's spans in the rows, up to down, for one the rows held longer than the fight's copy.)
+    const rowSpans = new Map();
+    {
+      const open = new Map();
+      for (const f of statusFeeds) {
+        if (f.ev === 'off') { if (open.has(f.status)) { (rowSpans.get(f.status) ?? rowSpans.set(f.status, []).get(f.status)).push([open.get(f.status), f.t]); open.delete(f.status); } }
+        else if (!open.has(f.status)) open.set(f.status, f.t);
+      }
+      for (const [st, from] of open) (rowSpans.get(st) ?? rowSpans.set(st, []).get(st)).push([from, Infinity]);
+    }
+    const spanAt = new Map();
     // (A row is read as far ahead as a recorded press is played early -
     // replaySchedule takes one 50 ms before its row - and what it does is
     // done by the instant it is read: the arm Chaincast puts up as Ice
@@ -6369,6 +6380,19 @@ function runFight(spec) {
             state[ci].fedOpen = true;
           }
         }
+      }
+      // A status of the hero's the rows hold up longer than the fight's own
+      // copy would stand - Mystic Empowerment, 15 s by its row, that the
+      // rows hold 31 s and 34 s while each weapon skill's charge returning
+      // extends it - stands as long as the rows hold it.
+      for (const [b, exp] of upSelf) {
+        const spans = rowSpans.get(b.status);
+        if (!spans) continue;
+        let k = spanAt.get(b.status) ?? 0;
+        while (k < spans.length && spans[k][1] < now) k++;
+        spanAt.set(b.status, k);
+        const sp = spans[k];
+        if (sp && sp[0] <= now + 1e-9 && sp[1] > exp && Number.isFinite(sp[1])) { upSelf.set(b, sp[1]); stateDirty = true; }
       }
       while (feedOffs.length && feedOffs[0].t <= now) {
         const o = feedOffs.shift();

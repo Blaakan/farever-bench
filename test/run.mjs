@@ -42663,6 +42663,17 @@ if (on) await (async () => { try {
   ok('a status the rows ended early ends there: H after it lands without B', under([{ t: 0, status: 'B', ev: 'on' }, { t: 2, status: 'B', ev: 'off' }]) === 1);
   ok('...and one the rows put straight back up was a refresh, and ends nothing',
     under([{ t: 0, status: 'B', ev: 'on' }, { t: 2, status: 'B', ev: 'off' }, { t: 2.05, status: 'B', ev: 'on' }]) === 10);
+  // ...and one the rows held longer than its own life (Mystic Empowerment,
+  // 15 s by its row and 31 s in Emsay's) stands as long as the rows hold it.
+  const late = (statusFeeds) => {
+    const s = replaySchedule([{ t: 0, id: 'S' }, { t: 12, id: 'H' }], { fight: 20 });
+    const r = simulate({ rotation: { active: [entry(P('S', 30), [B]), entry(P('H', 1))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: (prof, st) => ({ damage: prof.id === 'H' && (st?.self ?? []).some((b) => b.status === 'B') ? 10 : 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 20, policy: s.policy, statusFeeds, timedBuffs: [B] });
+    return r.lines.find((l) => l.id === 'H')?.total?.damage;
+  };
+  ok('premise: past its own 10 s, H lands without B', late([]) === 1);
+  ok('...and with the rows holding B to 14 s, H at 12 s lands under it', late([{ t: 0, status: 'B', ev: 'on' }, { t: 14, status: 'B', ev: 'off' }]) === 10);
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('verify reads the hero\'s own status rows for a replayed window and for a window of many instances, and hands them to the fight',
     (src.match(/r\.target === character && r\.skill && \(r\.event === 'status_on' \|\| r\.event === 'status_refresh' \|\| r\.event === 'status_off'\)/g) ?? []).length === 1

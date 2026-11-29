@@ -349,6 +349,32 @@ and judged by `bench update`.
   rows had them run out, and took her error from 6.33% to 7.08%. Emsai's
   ten refusals (Raging Smash 5, Glacial Sash 3, Freezing Blast 1,
   Electrified Ground 1) do not move: none waits on a status this reads.
+- **A replay holds the hero's statuses as long as the rows hold them.**
+  Emsay's refused presses were cooldowns the model held longer than the
+  game. Her cooldowns are her rows' at her rank (Snow Dance 16 s, Spinning
+  Crescent 15 s, Ice Lance 8 s, Frozen Orb 20 s), and what shortens them
+  is Mystic Empowerment's Cooldown Reduction: 0.71 of the cooldown while it
+  stands. Its row says 15 s, and its first mastery extends it each time a
+  weapon skill gets a charge back. The rows hold it 31 s and 34 s, so the
+  fight let it run out and the next presses waited on full cooldowns.
+  Where the rows hold a status of the hero's longer than the fight's own
+  copy, the copy now stands as long as the rows hold it, the mirror of the
+  early end it already read.
+
+  | | per-hit | line rate (by damage) | rate | refused |
+  | --- | --- | --- | --- | --- |
+  | Emsay (#21) | 2.11% to 2.10% | 8.24% to 7.22% | -7.1% to -2.8% | 25 to 17 |
+  | Emsai (#18) | 8.47% to 8.42% | 13.74% to 13.74% | -5.6% to -5.5% | 11 to 11 |
+  | Emsey, 6 boss windows | 3.29% to 3.28% | 32.21% to 32.21% | | |
+  | Emsei, 6 boss windows | 6.34% to 6.25% | 39.99% to 40.07% | | |
+
+  Emsai and Emsei move because their own statuses are held to the rows
+  too. Emsei's Crabgantua goes from 4.07% to 3.68% and her Champion2 from
+  8.09% to 7.89%; her Feeder Bees go from 6.12% to 6.63% and her Champion
+  from 8.55% to 9.08%. Emsay's 17 left: Snow Dance 5, Spinning Crescent 5,
+  Ice Lance 3, Frozen Orb 3, Snow Dance 3 1; Spark Beam's two are gone.
+  The model's own Mystic Empowerment (21.2% of its fight against 29.1% of
+  the window's hits) is still short where no rows hold it.
 - **The headline says which clock each number is on.** It printed the
   model's dps on its own fight beside the clock the rate was read on:
   Emsai's replay read "model: 796.1 dps over a 126.8s fight" for a 147.1 s
