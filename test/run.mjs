@@ -59520,6 +59520,38 @@ if (on) await (async () => { try {
   ok('...and below rank 3 it carries none', !at(2)?.atCap, JSON.stringify(at(2)?.atCap ?? null));
 } catch (e) { crashed(e); } })();
 
+// A status's hits are counted on its own clock. Hive Venom's eruption Area
+// (`on: Code`, played by its script from rank 3 at a chance) was counted as a
+// fourth event of every three-tick life, and each tick read 4/3 of a hit at
+// any rank: on Emsey's two sessions of 2026-11-29 (build 26297974, rank 1)
+// the line read -27.6% and -30.6% a hit and +32% and +41% in rate, where her
+// rows hold one every 2.0 s and none at the application. The same rows are in
+// both builds' data.
+group('build by build: a status\'s hits are its own clock\'s ticks, and a step its script plays is not one: Hive Venom');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const { cat } = eng;
+  const DOT = 'Infusion_Bee_DPS_Dot';
+  const prof = eng.combat.profile(DOT, 1, new Set());
+  const times = prof?.hitTimes ?? [];
+  ok('premise: the status\'s loop lands its ticks on its clock, and its script-played Area is a hit with no time of its own',
+    times.filter((h) => h.at != null).length >= 2 && times.some((h) => h.at == null), JSON.stringify(times));
+  // Two pieces of the Apix faction infused with Hive Venom: its first rank.
+  const l = emptyLoadout(cat, 'Rogue', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Epic', stars: 3, level: 25 };
+  for (const [slot, item] of [['Slot_Head', 'Head_EBee_AssWiz'], ['Slot_Chest', 'Chest_EBee_AssCle']]) {
+    l.gear[slot] = { item, level: 25, infusion: 'Infusion_Bee_DPS' };
+  }
+  eng.plan.pruneSelection(l);
+  const ev = eng.evaluate(l, { target: eng.combat.foe('reference', 25), rank: 3, fight: 60 });
+  const line = ev.throughput.lines.find((x) => x.id === DOT);
+  const ticks = Number(/(\d+) ticks of/.exec(line?.why ?? '')?.[1]);
+  ok('the set is at its first rank, and Hive Venom ticks in the fight', ev.infusions.sets.some((s) => s.id === 'Infusion_Bee_DPS' && s.rank === 1) && line?.total?.damage > 0,
+    JSON.stringify(ev.infusions.sets.map((s) => [s.id, s.rank])));
+  ok('...each tick one hit: no share of a hit for the Area its script plays from rank 3', line?.perTickHits == null && Math.abs(line.hits - ticks) <= 1,
+    `${line?.hits} hits, ${ticks} ticks, ${line?.perTickHits ?? 1} a tick`);
+} catch (e) { crashed(e); } })();
+
 // --- the Send a fight dialog's own steps ------------------------------------------
 // What the page does with /api/submit/*'s answers is exchange.js's alone,
 // and ui/lib/check-exchange.mjs drives it under a stand-in DOM, with the
