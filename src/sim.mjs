@@ -4106,21 +4106,33 @@ function runFight(spec) {
     // `spendBanksOf`: Combat Focus). The points the pool LOST climb a count;
     // at `every` the count drops by it - once a spend - and every active of
     // the types it names gets `seconds` off what is left of its recharge.
-    const sbState = spendBanks.map((b) => ({ b, accum: 0, fires: 0, given: 0 }));
+    // In a replay whose rows hold the counter's status (`b.status`, the
+    // count the script writes with setStatus), the rows say where each
+    // hand-back came: the status goes off where the count drops to nothing.
+    // There the fight hands back, and keeps no count of its own: one spend
+    // the replay refused or paid late put every hand-back after it a press
+    // out. MEASURED on Emsai's 2026-11-28 window: the counter went off 16
+    // times, three times between each pair of Electrified Grounds 17.2 s
+    // apart, where the replay's count, a Raging Smash short on some
+    // timelines, gave two and refused the second ground on all of them.
+    const sbState = spendBanks.map((b) => ({ b, accum: 0, fires: 0, given: 0, fed: !!b.status && fedStatuses.has(b.status) }));
+    const sbGive = (s) => {
+      s.fires++;
+      for (let i = 0; i < actives.length; i++) {
+        if (!s.b.types.includes(actives[i].prof.type) || !(actives[i].cooldown > 0)) continue;
+        if (state[i].charges >= actives[i].maxCharges) continue;
+        state[i].nextCharge -= s.b.seconds;
+        s.given += s.b.seconds;
+      }
+    };
     const sbSpent = (atb, lost) => {
       if (!(lost > 0)) return;
       for (const s of sbState) {
-        if (s.b.atb !== atb) continue;
+        if (s.b.atb !== atb || s.fed) continue;
         s.accum += lost;
         if (s.accum < s.b.every - 1e-9) continue;
         s.accum -= s.b.every;
-        s.fires++;
-        for (let i = 0; i < actives.length; i++) {
-          if (!s.b.types.includes(actives[i].prof.type) || !(actives[i].cooldown > 0)) continue;
-          if (state[i].charges >= actives[i].maxCharges) continue;
-          state[i].nextCharge -= s.b.seconds;
-          s.given += s.b.seconds;
-        }
+        sbGive(s);
       }
     };
     // A DEBUFF A CAST LANDS AT A CHANCE - a roll in its script, or a crit of
@@ -6407,6 +6419,8 @@ function runFight(spec) {
             if (statusFeeds[j].status === f.status && statusFeeds[j].ev !== 'off') { again = true; break; }
           }
           if (!again) feedOffs.push({ t: f.t + 0.1, status: f.status, up: feedLastUp.get(f.status) ?? -Infinity });
+          // (A spend bank's counter going off is its hand-back: `sbState`.)
+          if (!again) for (const sb of sbState) if (sb.fed && sb.b.status === f.status) sbGive(sb);
           continue;
         }
         feedLastUp.set(f.status, f.t);

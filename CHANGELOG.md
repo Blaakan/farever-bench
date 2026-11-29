@@ -921,6 +921,27 @@ and judged by `bench update`.
   strikes read 1.3% lower a hit (-17.3% to -18.5%, 57 hits) with the
   presses played after the accepted Glacial Sashes. Emsay's, Emsey's and
   Emsei's verifies do not change.
+- **A replay hands Combat Focus's seconds back where its counter's rows
+  say.** Combat Focus writes the Rage spent into a status of the hero's
+  (`setStatus(owner, Combat_Focus_AccumStatus, accum)`), and the status
+  goes off where the count drops past 30: the hand-back of 1 s to every
+  active skill. A replay whose rows hold that status now hands back there
+  and keeps no count of its own. Its own count ran a Raging Smash out of
+  step on the timelines where one was refused or played late, and every
+  hand-back after it with it. On Emsai's 2026-11-28 window the counter went
+  off 16 times; on one timeline the replay's gave two of the three between
+  her Electrified Grounds at 61.3 s and 78.9 s, and two of three after the
+  one at 99.9 s:
+
+  | | per-hit | line rate | net rate |
+  | --- | --- | --- | --- |
+  | before | 7.62% | 8.91% | +1.0% |
+  | now | 6.98% | 7.30% | +2.4% |
+
+  Energy Accumulation goes from -18.5% to -14.3% a hit and from -20.6% to
+  -15.8% in rate, Steel Storm's passes from -16.5% to -11.5% in rate,
+  Electrified Ground from -21.7% to -16.7%, and Freezing Blast's rate from
+  -3.3% to 0.0%. Emsay's, Emsey's and Emsei's verifies do not change.
 - **Blizzard fires its Ice Stakes and its Frost Pillar.** Winterwaker's
   finisher lays an Ice Stake on each critical hit of your weapon skills, up
   to the stack's cap (5, 10 from rank 2). Its ShootShards step fires every

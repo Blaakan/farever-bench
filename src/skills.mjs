@@ -3990,12 +3990,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!f || !amt) continue;
       const m = new RegExp(`^if\\(${k}==Attribute\\.(\\w+)\\)\\{(\\w+)-=${amt};if\\(\\2>=vars\\.(\\w+)\\)\\{\\2-=vars\\.\\3;`
         + 'owner\\.doAllSkills\\((\\w+)->if\\(\\4\\.isActiveSkill\\(\\)\\)reduceCooldown\\(\\4\\.kind,vars\\.(\\w+)\\)\\);\\}'
-        + `setStatus\\(owner,Skill\\.\\w+,\\2\\);\\}$`).exec(f.body);
+        + `setStatus\\(owner,Skill\\.(\\w+),\\2\\);\\}$`).exec(f.body);
       if (!m || !new RegExp(`(?:^|[;}])var${m[2]}=0\\.?;`).test(c)) continue;
       const v = varsOf(tid, pts);
       const every = v[m[3]], seconds = v[m[5]];
       if (!(every > 0) || !(seconds > 0)) continue;
-      out.push({ from: tid, fromName: nameOfRow(tid), atb: m[1], every, seconds, types: ['WeaponSkill', 'ClassSkill', 'SignatureSkill'] });
+      // (`status`: the counter the script writes the count into - a status on
+      // the hero whose rows a replay reads; it goes off where the count drops
+      // to nothing, which is the hand-back.)
+      out.push({ from: tid, fromName: nameOfRow(tid), atb: m[1], every, seconds, types: ['WeaponSkill', 'ClassSkill', 'SignatureSkill'], status: m[6] });
     }
     return out;
   }

@@ -21152,6 +21152,44 @@ if (on) await (async () => { try {
     run([{ t: 0, id: 'T' }, { t: 1, id: 'H' }, { t: 3, id: 'T' }, { t: 5, id: 'T' }]).notReady === 1);
 } catch (e) { crashed(e); } })();
 
+// Combat Focus writes its count into a status of the hero's, which goes off
+// where the count drops to nothing: the hand-back. A replay holding those
+// rows hands back there and keeps no count of its own (sim.mjs `sbState`,
+// skills.mjs spendBanksOf `status`).
+group('a spend bank\'s hand-back is read off its counter\'s rows in a replay: Combat Focus');
+if (on) await (async () => { try {
+  const e = createEngine({ quiet: true });
+  const sk = e.cdb.byId('skill');
+  const CF = 'Warrior_Talent_Combat_Focus';
+  const l = emptyLoadout(e.cat, 'Warrior', 35);
+  l.gear.Slot_Weapon1 = { item: 'GM_Winter', rarity: 'Rare', stars: 0, level: 35 };
+  e.plan.pruneSelection(l);
+  l.talents = { [CF]: 2 };
+  const sb = (e.plan.resolve(l, 3).spendBanks ?? []).find((b) => b.from === CF);
+  const counter = /setStatus\s*\(\s*owner\s*,\s*Skill\.(\w+)\s*,\s*accum\s*\)/.exec(sk.get(CF).script)?.[1];
+  ok('the counter is read: the status its script writes the count into', !!counter && sb?.status === counter, JSON.stringify(sb));
+  // By hand: S spends 10 a press and every 30 spent hands 5 s back; T cools
+  // 20 s. The window's rows put the counter off at 2 s and 4 s, where the
+  // fight's own count would have handed back once (three presses of S).
+  const P = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [], ...extra });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const run = (feeds) => {
+    const s = replaySchedule([{ t: 0, id: 'T' }, { t: 0.5, id: 'S' }, { t: 1, id: 'S' }, { t: 1.5, id: 'S' }, { t: 11, id: 'T' }], { fight: 14 });
+    simulate({
+      rotation: {
+        active: [entry(P('T', 20)), entry(P('S', 0, { costs: [{ atb: 'Rage', amount: 10 }] }))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+        spendBanks: [{ from: 'cf', atb: 'Rage', every: 30, seconds: 5, types: ['WeaponSkill'], status: 'CF' }],
+      },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 14, policy: s.policy,
+      resources: { Rage: { max: 100, start: 100, factor: 1 } }, ...(feeds ? { statusFeeds: feeds } : {}),
+    });
+    return s.tally;
+  };
+  ok('control: its own count hands back 5 s once, and T 10.8 s after its press is refused', run(null).notReady === 1, JSON.stringify(run(null)));
+  const fed = [{ t: 0.6, status: 'CF', ev: 'on' }, { t: 2, status: 'CF', ev: 'off' }, { t: 3, status: 'CF', ev: 'on' }, { t: 4, status: 'CF', ev: 'off' }];
+  ok('fed, it hands back where the counter went off, twice, and T is played', run(fed).notReady === 0 && run(fed).replayed === 5, JSON.stringify(run(fed)));
+} catch (e) { crashed(e); } })();
+
 // Nimble Fingers' walk written in a function of its own that its hook calls -
 // the way Mad Buzz writes its payload - dropped the talent from the fight
 // without a word, where the press reads the same walk one function away. Read
