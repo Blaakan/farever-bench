@@ -16686,7 +16686,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *   the bank    a status whose `onInflictDamage` and `onProxyDamage` add
    *               `dmg * vars.X` stacks of a mark to the target (any skill but
    *               the mark's own), and whose `onStop` consumes every mark it
-   *               put out: SparkSurge_Status, 0.2, 20 s. The mark's Consume
+   *               put out (`owner.forAllInstigatedStatuses(Skill.<mark>, s ->
+   *               s.consume())` since build 26790459, a loop over
+   *               getInflictedStatuses before): SparkSurge_Status, 0.2, 20 s. The mark's Consume
    *               step is one Damage effect, Raw, ScaleWithStacks |
    *               Unmodifiable: one point per stack, nothing on top.
    *   the gauge   the skill whose `onInflictHit` calls
@@ -16738,9 +16740,17 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         }
         continue;
       }
-      if (!new RegExp(`getInflictedStatuses\\s*\\(\\s*Skill\\.${m[3]}\\s*\\)`).test(stop)) {
+      // Every mark it put out, consumed: `for (s in getInflictedStatuses(
+      // Skill.<mark>)) s.consume()` up to build 25959898, and since build
+      // 26790459 `owner.forAllInstigatedStatuses(Skill.<mark>, s ->
+      // s.consume())` - the same set by its name (the instigated statuses of
+      // that kind; the client's GameObject.forAllInstigatedStatuses is
+      // a stub that throws, the server runs it), as Sharpen Fangs is read.
+      const consumes = new RegExp(`getInflictedStatuses\\s*\\(\\s*Skill\\.${m[3]}\\s*\\)[\\s\\S]*?\\.consume\\s*\\(`).test(stop)
+        || new RegExp(`\\bowner\\.forAllInstigatedStatuses\\s*\\(\\s*Skill\\.${m[3]}\\s*,\\s*(\\w+)\\s*->\\s*\\{?\\s*\\1\\.consume\\s*\\(\\s*\\)`).test(stop);
+      if (!consumes) {
         near ??= `${s.id} banks vars.${m[2]} of the damage dealt as stacks of ${m[3]}, but its onStop does not consume them `
-          + `through getInflictedStatuses(Skill.${m[3]}) - it reads ${quote(stop)}`;
+          + `through getInflictedStatuses(Skill.${m[3]}) or owner.forAllInstigatedStatuses(Skill.${m[3]}, ...) - it reads ${quote(stop)}`;
         continue;
       }
       const share = s.vars?.[m[2]];
