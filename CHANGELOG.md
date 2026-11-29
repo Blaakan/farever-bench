@@ -1441,12 +1441,22 @@ and judged by `bench update`.
   raises the hook is server-only, and no capture holds the passive. That
   Tense Slash lays one on the ground. With the Katana in the main hand,
   that knock-up reading puts most of the passive's bolts at the cap.
-- **Electrified Ground comes back late in Emsai's replay**: 0.2 to 0.6 s
-  after she pressed it, twice in the window. Combat Focus hands back 1 s
-  for every 30 Rage spent, three times between each pair of presses in the
-  rows. The replay spends less Rage there, and refuses Raging Smash as not
-  ready. Fewer grounds mean fewer stacks and passes, and Energy
-  Accumulation and Steel Storm read low in rate over the whole window.
+  Emsai's 2026-11-28 window does not test it: every rise of the stacks
+  there (30 of 30) is the ground's 2 s tick, and her arsenal holds the
+  Katana's two weapon skills, not its passive. A dummy sitting with the
+  Katana in the main hand, Steel Storm pressed with no ground down, would
+  show it: a stack coming up at each tornado hit says the hook fires on a
+  dummy.
+- **Electrified Ground's sixth press is refused in Emsai's replay by 7 ms.**
+  With Combat Focus's hand-backs where the rows put them, the ground of
+  99.9 s comes back at 117.103 s and she pressed the next at 117.096 s.
+  The replay pressed that one 42 ms late: Glacial Sash, pressed before it,
+  holds the hero 0.555 s (its 0.53 s and a frame and a half), where she
+  pressed the ground 0.513 s after it. That ground's ten strikes of 6 to 10
+  stacks are then missing, which is most of what Energy Accumulation reads
+  low: let the replay wait 50 ms for a press whose skill is about to come
+  back, and it goes from -14.3% to +2.2% a hit and from -15.8% to +3.5% in
+  rate (not done: a rule of the replay's, not the class's).
 - **A pass that lands beside another skill's number can swap names with
   it.** A pass and another skill's hit can land within about 60 ms of each
   other, with one hit row between them. The row then goes to whichever
@@ -1478,7 +1488,10 @@ and judged by `bench update`.
   an attack.
 - **Slam's area reads 7 to 25 points further below the game** than the
   other lines of the same window, on its ordinary hits. The rule behind the
-  gap was not found.
+  gap was not found. On Emsai's 2026-11-28 window it was the capture's
+  names: two of the area's hit rows took Glacial Sash's 479 and Raging
+  Smash's 336, and with each number named after the row it came with
+  (Fixed, above) its ordinary hits read +4.2%.
 - **The sheet cannot be checked on a build-26954612 capture of probe v13**:
   its affix rows name no target. Its hits read 13 to 29% low on most lines
   of Emsai's and Emsay's windows, crits lower still. A v14 capture is what
