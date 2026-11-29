@@ -43344,6 +43344,41 @@ if (on) await (async () => { try {
   ok('...and the link hits on other units than the target and the hero are read apart', JSON.stringify(cap.awaySwings) === '[[4500,"GA_Base_Attack2"]]', JSON.stringify(cap.awaySwings));
   ok('...and an instance\'s stretch carries the flag to its presses',
     instanceFights(cap.fought).fights[0].presses.map((x) => x.id + (x.away ? '!' : '')).join(',') === 'GA_Skill,GA_Skill!,GA_Area');
+  // A press that names NO unit (`T:<unit>#-1`, `T:` on the v14 probe) is
+  // filed where its own first hit row struck: an instance of the target is
+  // then the one being fought, and its hit is that instance's; hits on other
+  // units only make it away (an area's next hit may still be the target's,
+  // and the hit is the latest press's of its skill); no hit at all (a
+  // self-buff) leaves it where it was. Emsey's Shadowstep is the row: on her
+  // public Crabgantua sessions of 2026-11-29, 20 and 22 of her presses of it
+  // named no unit, and each teleported her to the Crabgantua she named next.
+  const path2 = join(dir, 'unnamed.csv');
+  writeFileSync(path2, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    '1000,inflict,Tester,Dummy#1,GA_Base_Attack,20,0,,,affinity=Physical;attack=1',
+    '2000,press,Tester,T:Dummy#-1,GA_Step,,,,,kind=GA_Step',
+    '2200,hit,Tester,Dummy#2,GA_Step,,,,,n=1',
+    '2210,inflict,Tester,Dummy#2,GA_Step,30,0,,,affinity=Physical',
+    '3000,press,Tester,T:,GA_Buff,,,,,kind=GA_Buff',
+    '3500,press,Tester,T:Dummy#-1,GA_Step,,,,,kind=GA_Step',
+    '3700,hit,Tester,Add#7,GA_Step,,,,,n=1',
+    '4000,inflict,Tester,Dummy#1,GA_Base_Attack,20,0,,,affinity=Physical;attack=1',
+    '4500,press,Tester,T:Dummy#-1,GA_Step,,,,,kind=GA_Step',
+    '4800,hit,Tester,Dummy#1,GA_Step,,,,,n=1',
+    '4810,inflict,Tester,Dummy#1,GA_Step,30,0,,,affinity=Physical',
+    '5000,press,Tester,T:Dummy#-1,GA_Area,,,,,kind=GA_Area',
+    '5100,hit,Tester,Add#8,GA_Area,,,,,n=1',
+    '5150,hit,Tester,Dummy#1,GA_Area,,,,,n=1',
+    '5160,inflict,Tester,Dummy#1,GA_Area,30,0,,,affinity=Physical',
+    '',
+  ].join('\n'));
+  const cap2 = await aggregate(path2, { source: 'Tester', target: 'Dummy', groupBy: 'skill',
+    follow: { isBaseAttack: (id) => /^GA_Base_Attack/.test(id), isSwing: (id) => /^GA_Base_Attack/.test(id) } });
+  const of2 = (inst) => (cap2.fought.find((x) => x.instance === inst)?.presses ?? []).map((x) => x.id + (x.away ? '!' : '')).join(',');
+  ok('a press that names no unit is filed to the instance its own first hit struck, and the fight turns to it there',
+    of2('Dummy#2') === 'GA_Step,GA_Buff,GA_Step!' && of2('Dummy#1') === 'GA_Step,GA_Area', `${of2('Dummy#1')} | ${of2('Dummy#2')}`);
+  ok('...its hit is that instance\'s, not one left out', cap2.leftOut.hits === 0 && cap2.groups.find((g) => g.key === 'GA_Step')?.hits === 2,
+    JSON.stringify(cap2.leftOut));
   rmSync(dir, { recursive: true, force: true });
   // The window as one fight: a press made away does not turn the foe, and a
   // swing at another unit counts inside a stretch, beside no link of the target's.

@@ -1477,6 +1477,20 @@ export async function aggregate(path, {
   // ([ts, link]): the swings the hero made at the window's other units.
   const targetHits = new Map();
   const awayLinks = [];
+  // A PRESS THAT NAMES NO UNIT (`T:<unit>#-1`, `T:` on the v14 probe): the
+  // game chose its target, and the press's own first hit row (its skill,
+  // within AWAY_STRUCK_MS) says which. Struck on an instance of the target,
+  // the press is that instance's and the hero is fighting it from there
+  // (filed to it, and the fought instance turns to it as a press named at
+  // it would turn it); struck on other units only, it was made away; struck
+  // on nothing (a self-buff), it stays the fought instance's. Emsey's
+  // Shadowstep is the row: on her public Crabgantua sessions of 2026-11-29
+  // 20 and 22 of her presses of it named no unit, and every one teleported
+  // her to the Crabgantua she named next - the opener of that instance's
+  // fight - while the read filed the press to the one before, played it
+  // against that one, and left its hit out. Waiting: the presses, oldest first.
+  const unnamed = [];
+  const homeOf = new Map();
   // ...and every row of damage on a fought instance, the source's and other
   // players': instance -> [[ts, amount, 1 for the source's own]].
   const damageOn = new Map();
@@ -1545,7 +1559,12 @@ export async function aggregate(path, {
     for (const r of pending) {
       if (fought === null || r.target === fought) take(r); else leave(r);
     }
-    if (fought !== null) for (const p of momentPresses) (pressesOf.get(fought) ?? pressesOf.set(fought, []).get(fought)).push(p);
+    if (fought !== null) {
+      for (const p of momentPresses) {
+        (pressesOf.get(fought) ?? pressesOf.set(fought, []).get(fought)).push(p);
+        if (p.named == null) homeOf.set(p, fought);
+      }
+    }
     momentPress = null; momentBase = []; pending = []; momentPresses = [];
   };
   // What a row says about the instance being fought, whatever the window and
@@ -1558,12 +1577,42 @@ export async function aggregate(path, {
       const m = /^T:(.+#\d+)$/.exec(r.target ?? '');
       if (m && archetype(m[1]) === target) momentPress = m[1];
       if (r.ts != null && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) {
-        momentPresses.push({ ts: r.ts, id: r.skill, ...(m ? { named: m[1] } : {}) });
+        const p = { ts: r.ts, id: r.skill, ...(m ? { named: m[1] } : {}) };
+        momentPresses.push(p);
+        if (!m) unnamed.push(p);
       }
     } else if (r.event === 'inflict' && archetype(r.target) === target && follow.isBaseAttack(r.skill)) {
       momentBase.push(r.target);
     } else if (r.event === 'hit' && r.ts != null && r.target
       && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) {
+      while (unnamed.length && r.ts - unnamed[0].ts > AWAY_STRUCK_MS) unnamed.shift();
+      // (The latest press of the skill before the hit is the one it is of.)
+      const w = r.skill && r.target !== source ? unnamed.findLastIndex((p) => p.id === r.skill && r.ts >= p.ts) : -1;
+      // (A hit on another unit only marks the press: an area's next hit may
+      // still be the target's, as for a press named at another unit.)
+      if (w >= 0 && archetype(r.target) !== target) {
+        if (/#\d+$/.test(r.target)) unnamed[w].elsewhere = true;
+      } else if (w >= 0) {
+        const [p] = unnamed.splice(w, 1);
+        p.struckTarget = true;
+        const home = homeOf.get(p);
+        if (home !== r.target) {
+          // (Filed already: moved. Still in this moment: filed where the
+          // moment's fought instance turns, below. Filed nowhere - nothing
+          // was being fought when it was pressed: filed here.)
+          if (home != null) {
+            const list = pressesOf.get(home);
+            const i = list.indexOf(p);
+            if (i >= 0) list.splice(i, 1);
+          }
+          if (home != null || !momentPresses.includes(p)) {
+            (pressesOf.get(r.target) ?? pressesOf.set(r.target, []).get(r.target)).push(p);
+            homeOf.set(p, r.target);
+          }
+          p.refiled = true;
+          momentPress = r.target;
+        }
+      }
       if (archetype(r.target) === target) {
         if (r.skill) (targetHits.get(r.skill) ?? targetHits.set(r.skill, []).get(r.skill)).push(r.ts);
         if (follow.isSwing?.(r.skill)) {
@@ -1640,9 +1689,15 @@ export async function aggregate(path, {
     // `hit`) landed on an instance of the target within AWAY_STRUCK_MS of
     // it: it was made at the other unit, and what it struck was not the
     // target (verify.mjs `windowFight`, sim.mjs `policy.lastAway`).
+    // (A press that named no unit was filed where its own first hit on the
+    // target struck, as it was read - `unnamed` above - and is away where
+    // its own hits in that time struck other units only.)
     fought: follow ? [...foughtSpans].map(([instance, spans]) => ({ instance, spans: spans.map((x) => [...x]),
-      presses: (pressesOf.get(instance) ?? []).map((p) => (p.named == null || archetype(p.named) === target ? p
-        : (targetHits.get(p.id) ?? []).some((ts) => ts >= p.ts && ts <= p.ts + AWAY_STRUCK_MS) ? { ...p, struck: true } : { ...p, away: true })) }))
+      presses: (pressesOf.get(instance) ?? []).map((p) => (p.named == null
+        ? (p.elsewhere && !p.struckTarget ? { ...p, away: true, strayed: true } : p)
+        : archetype(p.named) === target ? p
+        : (targetHits.get(p.id) ?? []).some((ts) => ts >= p.ts && ts <= p.ts + AWAY_STRUCK_MS) ? { ...p, struck: true } : { ...p, away: true }))
+        .sort((a, b) => a.ts - b.ts) }))
       .sort((a, b) => a.spans[0][0] - b.spans[0][0]) : [],
     // ...and the source's link hits on each instance, in time order
     // ({ instance: [ts] }; empty without `follow.isSwing`).
